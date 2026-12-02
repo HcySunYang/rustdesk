@@ -1,0 +1,69 @@
+# VibeRemote 任务主计划（Roadmap · SSOT）
+
+> **唯一真相源**：任务顺序、前置依赖、负责角色、状态与完成摘要仅在本文件维护。
+> **状态图例**：`[ ]` 待开始 · `[~]` 进行中 · `[x]` 已完成 · `[!]` 阻塞
+> **参考规格**：[PRD.md](./PRD.md) · [aliyun-resource-spec.md](./infra/aliyun-resource-spec.md) · [macos-ui-spec.md](./design/macos-ui-spec.md) · [**AI Agent 20 步执行手册 (execution-plan.md)**](./execution-plan.md)
+
+---
+
+## Phase 0 · 云端隔离基础设施与微软中国网络实测
+
+| 任务 ID | 任务名称 | 负责角色 | 前置依赖 | 状态 | 核心交付与验收标准 |
+|---------|----------|----------|----------|------|--------------------|
+| `0.1` | 阿里云宿主机余量只读核验与网络路由实测 | Senior Core Engineer | 无 | `[ ]` | 只读检查 ECS 剩余内存/磁盘/带宽计费；从微软中国公司网 & 家里宽带/5G 实测到阿里云的 RTT、丢包与 `9443`/`21115–21117` 端口可达性，确认是否需要海外辅助中继 |
+| `0.2` | `deploy/` 零侵入编排脚本与安全模板 | Senior Core Engineer | `0.1` | `[ ]` | 编写 `deploy/docker-compose.yml`、`deploy/nginx/nginx.conf`、`deploy/prepare-cloud.sh`、`deploy/deploy.sh`、`.example` 模板；通过 **Architect** 零侵入隔离评审（不碰 `YangLao`/`CIT`） |
+| `0.3` | 个人设备簿极简 API 服务（`vr/api`） | Senior Core Engineer | `0.2` | `[ ]` | 实现个人账号登录、在线设备列表与别名同步（兼容 `src/hbbs_http/` 协议，SQLite 挂卷，关闭公开注册），单测通过 |
+| `0.4` | 首次隔离上线与双项目零影响验收 | CTO + Senior Core Engineer | `0.2`, `0.3` | `[ ]` | 经用户明确授权执行 `--apply`；验证 `vr.<BASE_DOMAIN>:9443`（WSS + API）与原生端口就绪，且 `YangLao` & `SunnyNest(CIT)` 双探针基线零变化 |
+
+---
+
+## Phase 1A · Mac 端基础编译、私有固化与签名跑通
+
+| 任务 ID | 任务名称 | 负责角色 | 前置依赖 | 状态 | 核心交付与验收标准 |
+|---------|----------|----------|----------|------|--------------------|
+| `1.1` | macOS 本地编译链跑通（Apple Silicon 基线） | Senior Core Engineer + Client Engineer | 无 | `[ ]` | 完成子模块与基线桥接文件初始化、升级 macOS 部署目标至 12.3、统一 Flutter SDK 基线，跑通完整特性集的本机构建与启动 |
+| `1.2` | 私有服务器构建期注入与免确认安全直连 | Senior Core Engineer | `0.4`, `1.1` | `[ ]` | 通过构建期注入私有服务器域名、公钥与 WSS `9443` 端口（严防直打 `443`、零敏感信息入库），固化个人白名单 + 免弹窗认证与快速中继回退 |
+| `1.3` | macOS Apple Developer ID 签名与公证脚本 | Senior Client Engineer | `1.1` | `[ ]` | 清理 Xcode 硬编码签名项改由本地忽略配置注入专属 Bundle ID，采用由内而外逐层签名并公证 `.dmg`，覆盖升级后三项权限不重弹 |
+
+---
+
+## Phase 1B · Mac 端核心体验（对标 UU 远程 + Vibe Coding 深度定制）
+
+| 任务 ID | 任务名称 | 负责角色 | 前置依赖 | 状态 | 核心交付与验收标准 |
+|---------|----------|----------|----------|------|--------------------|
+| `1.4` | 极简“我的设备”首页与权限自检向导 | Senior Client Engineer | `1.2` | `[ ]` | 重做 Mac 主界面（对齐 PRD 4.1 原型）：设备卡片流（进桌面/文件/终端/端口转发）、右上角被控开关、左下角三项权限绿灯自检；砍掉所有无关入口与营销卡片 |
+| `1.5` | 视频流「代码清晰（4:4:4）」预设 + 自定义码率与流量统计 | Senior Core Engineer + Client Engineer | `1.2` | `[ ]` | 落地三档画质预设（默认「代码清晰」走 VP9 I444 + 静态补帧，「均衡/省流」走 VideoToolbox 4:2:0）、跨端 `1–100 Mbps` 码率上限滑块、本次/预估流量统计与常驻网络 HUD |
+| `1.6` | 多屏顶部页签、独立窗口拖出分离与 HiDPI 自动适配 | Senior Core Engineer + Client Engineer | `1.4` | `[ ]` | 顶部多屏页签 + 快捷键切屏 + 页签拖出独立窗口（多屏对多屏）；连接时支持一键匹配 HiDPI 逻辑分辨率，断开自动还原原分辨率 |
+| `1.7` | 悬浮球「控制中心」与置顶小窗模式（PiP） | Senior Client Engineer | `1.5`, `1.6` | `[ ]` | 替换零散顶栏为可拖贴边悬浮球（`Ctrl+Opt+G` 显隐）与 5 组控制中心；实现 `Opt+G` 置顶悬浮小窗模式（盯远程 AI 进度），双击/热键秒回大窗 |
+| `1.8` | Mac ↔ Mac 快捷键透传、自定义热键与双向富剪贴板 | Senior Core Engineer + Client Engineer | `1.7` | `[ ]` | 系统快捷键透传独立开关（覆盖 `Cmd+Tab`、`Cmd+Space`、`Cmd+~` 并攻克 `Ctrl+方向键`）+ 自定义远控功能热键 + 全屏焦点恢复 + 文本/截图/文件双向剪贴板 |
+| `1.9` | 工位安全防窥（隐私屏 + 自动静音 + 断开锁屏）与防睡眠保活 | Senior Core Engineer | `1.2` | `[ ]` | 隐私屏开启时联动被控端静音，严格按 `turn_off_before_lock` 时序断开自动锁屏；内置防系统休眠断言；过 **Architect** 阶段终审 |
+| `1.10` | 控制中心集成一键端口转发 & 辅助终端 & 双向文件传输 | Senior Client Engineer | `1.3`, `1.7`, `1.8`, `1.9` | `[ ]` | 将常用端口（`3000`/`5173`/`8080`）一键转发到本地浏览器、一键弹辅助终端与文件传输窗口收口到极简入口，完成 Mac MVP 签名公证 `.dmg` 验收 |
+
+---
+
+## Phase 1.5 · macOS 手动虚拟屏（可选进阶）
+
+| 任务 ID | 任务名称 | 负责角色 | 前置依赖 | 状态 | 核心交付与验收标准 |
+|---------|----------|----------|----------|------|--------------------|
+| `1.11` | macOS `CGVirtualDisplay` 动态创建虚拟扩展屏 | Senior Core Engineer + Client Engineer | `1.6`, `1.9` | `[ ]` | 远控顶部 `+` 按钮按需创建/销毁 macOS 虚拟屏，支持把浏览器拖到独立虚拟屏且与物理主屏隐私黑屏兼容；无硬件欺骗器时亦可合盖/扩展工作空间 |
+
+---
+
+## Phase 2A · iOS / iPadOS 端编译与 TestFlight 首版
+
+| 任务 ID | 任务名称 | 负责角色 | 前置依赖 | 状态 | 核心交付与验收标准 |
+|---------|----------|----------|----------|------|--------------------|
+| `2.1` | iOS 交叉编译链与 `release-ios-testflight.sh` 自动化流水线 | Senior Client Engineer + Core Engineer | `1.2` | `[ ]` | 跑通 Rust iOS `arm64` 静态库与 `flutter build ipa`，落地 `--dry-run` Cloud Signing 预检脚本并完成首次 TestFlight 内部包发布 |
+| `2.2` | iOS 极简设备卡片首页与会话无缝接力 | Senior Client Engineer | `2.1`, `1.4` | `[ ]` | 复用阿里云设备列表，iPhone/iPad 一键免密连入公司 Mac 桌面 |
+
+---
+
+## Phase 2B · iOS 端 Vibe Coding 交互深度打磨
+
+| 任务 ID | 任务名称 | 负责角色 | 前置依赖 | 状态 | 核心交付与验收标准 |
+|---------|----------|----------|----------|------|--------------------|
+| `2.3` | 双触控模式（鼠标指针 / 屏幕触控）+ 外接键鼠直通 | Senior Client Engineer | `2.2` | `[ ]` | 打磨 iPhone 默认高精度相对光标触控板手势（单点/双指右键/双指滚轮/捏合缩放/拖拽），支持 iPad 切触控或直连 Magic Keyboard |
+| `2.4` | 手机友好 HiDPI 分辨率自适应与软键盘防遮挡 | Senior Core Engineer + Client Engineer | `2.3`, `1.6` | `[ ]` | iOS 连入时自动向 Mac 请求手机友好 HiDPI 分辨率，断开自动还原；软键盘弹出时远程光标区域自动平移居中不遮挡 |
+| `2.5` | 语音 / 中文 Prompt 直发框与自定义开发组合键条 | Senior Client Engineer | `2.3` | `[ ]` | 落地可折叠底部胶囊栏：原生 iOS 键盘/语音听写整段输入 → 一键粘贴/发送至远程 AI 对话框；预置并支持自定义 2–4 键开发组合键 |
+| `2.6a` | 一键端口转发应用内 Safari 真机测 H5 + 迷你网络角标（Step 18） | Senior Core Engineer + Client Engineer | `1.5`, `2.3`, `2.4` | `[ ]` | 解锁 Rust iOS 端口转发并做独立轻量隧道隔离（不误杀主远控页），通过应用内 `SFSafariViewController` 前台真机测 H5 防后台挂起；顶部迷你角标展示路由/RTT/流量 |
+| `2.6b` | iOS 系统级画中画（PiP）悬浮盯构建进度（Step 19 · 独立攻坚） | Senior Client Engineer + Core Engineer | `2.6a` | `[ ]` | 经 **Architect** 架构评审后接入 iOS 帧旁路至原生 `AVSampleBufferDisplayLayer` + `AVPictureInPictureController`，配合后台音频保活与后台暂停 Flutter 绘制防崩 |

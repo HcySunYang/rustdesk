@@ -60,3 +60,27 @@ flutter/web/
 /third_party/libdrmtap/
 # Local git worktrees
 .worktrees/
+
+# VibeRemote local deploy secrets & certificates (NEVER commit)
+deploy/.env.prod
+deploy/.env.local
+deploy/config.local.env
+deploy/known_hosts.local
+deploy/keys/
+deploy/secrets/
+deploy/certs/
+deploy/data/
+deploy/out/
+deploy/*.tar.gz
+deploy/*.sha256
+
+# VibeRemote local Apple signing, builds & credentials (NEVER commit)
+**/LocalSigning.xcconfig
+**/ExportOptions.local.plist
+*.p8
+*.p12
+*.mobileprovision
+*.ipa
+*.xcarchive
+*.notary.zip
+

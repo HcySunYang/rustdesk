@@ -1,0 +1,30 @@
+---
+name: "Rust 核心与 macOS 原生规范"
+description: "VibeRemote Rust 核心、视频流 QoS、网络穿透与 macOS 原生桥接编码规范。修改 src/**、libs/base/**、libs/scrap/** 时自动生效。"
+applyTo: "src/**,libs/base/**,libs/scrap/**"
+---
+
+# Rust 核心与 macOS 原生编码规范
+
+> 本规范建立在根目录 [`AGENTS.md`](../../AGENTS.md) 之上，补充 VibeRemote（Apple-only + Vibe Coding）专项约束。
+
+## 1. Rust 与 Tokio 铁律
+- 生产代码禁止 `unwrap()` / `expect()`（仅允许测试或防互斥锁中毒）；统一 `Result` + `?` 或显式降级处理，严禁静默吞错。
+- 严禁创建嵌套 Tokio Runtime、严禁在异步代码内调用 `block_on()` / `std::thread::sleep()` 或持锁跨 `.await`。
+- 每帧、每包、每输入事件等高频路径严禁无节流 `debug!`/`info!`，必须使用 `log::trace!` 或 `hbb_common::throttled_log!`。
+- 同 crate 导入合并为单条 `use` 语句（除独立 `#[cfg(...)]` 或 `pub use` 外）。
+
+## 2. 最小侵入与跨层边界
+- 客户端专属配置键统一定义于 `libs/base/src/config/keys.rs`；**尽量不修改 `libs/hbb_common/` 子模块**。
+- 新增功能以独立函数或 `#[cfg(target_os = "macos")]` / `#[cfg(target_os = "ios")]` 模块增量挂载，在共享文件（`src/server/connection.rs`、`src/rendezvous_mediator.rs` 等）中只保留薄钩子，便于未来合入上游修复。
+- **严禁向 `src/flutter_ffi.rs` 新增 FRB 函数或日常重跑 `flutter_rust_bridge_codegen`**；跨层需求一律优先复用既有选项/事件通道与 `MethodChannel`，底层确需导出时走独立 `#[no_mangle] pub extern "C"` 符号并与 Client Engineer 对齐。
+
+## 3. macOS 原生能力可靠性（`src/platform/macos.rs` / `macos.mm` / `src/privacy_mode/macos.rs`）
+- **HiDPI 分辨率切换**：调用 `MacSetMode(..., tryHiDPI: true)` 前必须记录原始显示模式，并在正常断连、异常掉线与服务析构路径均确保自动还原原分辨率。
+- **隐私屏与锁屏时序**：启用隐私屏时联动静音被控端音频；断开自动锁屏前必须调用 `turn_off_before_lock`；确保进程退出或 `Drop` 必复位 Gamma 表，防止本地 Mac 永久黑屏。
+- **快捷键透传**：全屏系统键透传（含 `CGEventTap` 拦截 `Cmd+Tab` / `Cmd+Space` / `Ctrl+方向键`）必须保留明确的本地逃逸热键，防止锁死本地控制端。
+- **防睡眠保活**：被控端防系统休眠使用 macOS `IOPMAssertion` 并在停止被控或进程退出时释放断言。
+
+## 4. 视频流与微软中国网络适配
+- 优先使用 `hwcodec`（VideoToolbox）+ `screencapturekit`；编码或 I444 不可用时必须干净回退至可用软件/4:2:0 编解码，不得黑屏或崩溃。
+- 网络回退逻辑（P2P → Relay / WSS `9443`）须避免长时间卡死在对称 NAT 打洞阶段，并向上层透出准确的路径类型（`P2P` / `Relay` / `WSS`）、RTT、帧延迟、丢包率与会话累计字节数，供 HUD 与流量统计展示。
