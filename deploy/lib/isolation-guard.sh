@@ -272,7 +272,7 @@ vr_assert_static_isolation() {
 
     # 4. 校验 Dockerfile 禁止 :latest
     local df
-    for df in "${deploy_dir}/hbbs/Dockerfile" "${deploy_dir}/hbbr/Dockerfile" "${deploy_dir}/nginx/Dockerfile"; do
+    for df in "${deploy_dir}/hbbs/Dockerfile" "${deploy_dir}/hbbr/Dockerfile" "${deploy_dir}/api/Dockerfile" "${deploy_dir}/nginx/Dockerfile"; do
         [[ -f "${df}" ]] || vr_log_fail "缺少 Dockerfile: ${df}"
         if grep -Eq '^[[:space:]]*FROM[[:space:]]+.*:latest([[:space:]]|$)' "${df}"; then
             vr_log_fail "Dockerfile 严禁使用 :latest 基础镜像: ${df}"
