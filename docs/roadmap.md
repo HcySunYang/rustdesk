@@ -10,8 +10,8 @@
 
 | 任务 ID | 任务名称 | 负责角色 | 前置依赖 | 状态 | 核心交付与验收标准 |
 |---------|----------|----------|----------|------|--------------------|
-| `0.1` | 阿里云宿主机余量只读核验与网络路由实测 | Senior Core Engineer | 无 | `[ ]` | 只读检查 ECS 剩余内存/磁盘/带宽计费；从微软中国公司网 & 家里宽带/5G 实测到阿里云的 RTT、丢包与 `9443`/`21115–21117` 端口可达性，确认是否需要海外辅助中继 |
-| `0.2` | `deploy/` 零侵入编排脚本与安全模板 | Senior Core Engineer | `0.1` | `[ ]` | 编写 `deploy/docker-compose.yml`、`deploy/nginx/nginx.conf`、`deploy/prepare-cloud.sh`、`deploy/deploy.sh`、`.example` 模板；通过 **Architect** 零侵入隔离评审（不碰 `YangLao`/`CIT`） |
+| `0.1` | 阿里云宿主机余量只读核验与网络路由实测 | Senior Core Engineer | 无 | `[x]` | 已完成杭州 ECS 只读核验、微软中国公司网路由/端口/NAT 实测及 Architect 复核（留证见 `docs/infra/step01-audit-and-network.md`）：**协议层分支 A**（全端口 + `21116/udp` + Cone NAT 畅通）、**基础设施层触发分支 C**（既有 ECS 仅剩 `458 MiB` 内存 + `3 Mbps` 固定带宽 + `146 ms` 绕东京延迟；阿里云东京 `57 ms`/香港 `102 ms`）。用户决策跳过前置家庭网全检，优先推进产品研发，买节点前按需补测东京/香港延迟 |
+| `0.2` | `deploy/` 零侵入编排脚本与安全模板 | Senior Core Engineer | `0.1` | `[x]` | 已落地 `deploy/` 全套 12 文件（`docker-compose.yml`、`hbbs`/`hbbr`/`nginx` Dockerfile 与 TLS `9443` WSS 配置、`.example` 安全模板、`lib/isolation-guard.sh`、`prepare-cloud.sh`、`deploy.sh`、`rollback.sh`、`deploy-cert-to-ecs.sh`）；通过 `bash -n`、`shellcheck`、`docker compose config`、真实容器 `nginx -t` / `hbbs` / `hbbr` 健康检查实测与 4 脚本 `--dry-run`，并完成专家审查与 **Architect** 终审 `APPROVE`（0 P0 / 0 P1 / 0 P2） |
 | `0.3` | 个人设备簿极简 API 服务（`vr/api`） | Senior Core Engineer | `0.2` | `[ ]` | 实现个人账号登录、在线设备列表与别名同步（兼容 `src/hbbs_http/` 协议，SQLite 挂卷，关闭公开注册），单测通过 |
 | `0.4` | 首次隔离上线与双项目零影响验收 | CTO + Senior Core Engineer | `0.2`, `0.3` | `[ ]` | 经用户明确授权执行 `--apply`；验证 `vr.<BASE_DOMAIN>:9443`（WSS + API）与原生端口就绪，且 `YangLao` & `SunnyNest(CIT)` 双探针基线零变化 |
 
