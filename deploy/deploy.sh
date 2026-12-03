@@ -220,11 +220,17 @@ main() {
     WORK_DIR="$(mktemp -d)"
     vr_log_info "本地 buildx 交叉构建 linux/amd64 镜像（tag=${RELEASE_TAG}）..."
 
+    local -a api_build_args=()
+    if [[ -n "${VR_PIP_INDEX_URL:-}" ]]; then
+        api_build_args+=(--build-arg "PIP_INDEX_URL=${VR_PIP_INDEX_URL}")
+    fi
+
     docker buildx build --platform linux/amd64 --provenance=false --load \
         -t "vr/hbbs:${RELEASE_TAG}" "${SCRIPT_DIR}/hbbs"
     docker buildx build --platform linux/amd64 --provenance=false --load \
         -t "vr/hbbr:${RELEASE_TAG}" "${SCRIPT_DIR}/hbbr"
     docker buildx build --platform linux/amd64 --provenance=false --load \
+        "${api_build_args[@]}" \
         -t "vr/api:${RELEASE_TAG}" "${SCRIPT_DIR}/api"
     docker buildx build --platform linux/amd64 --provenance=false --load \
         -t "vr/nginx:${RELEASE_TAG}" "${SCRIPT_DIR}/nginx"
