@@ -131,7 +131,22 @@ extern "C" {
     ) -> BOOL;
     fn majorVersion() -> u32;
     fn MacGetMode(display: u32, width: *mut u32, height: *mut u32) -> BOOL;
+    fn MacGetModeEx(
+        display: u32,
+        width: *mut u32,
+        height: *mut u32,
+        is_hidpi: *mut bool,
+        refresh_rate: *mut f64,
+    ) -> bool;
     fn MacSetMode(display: u32, width: u32, height: u32, tryHiDPI: bool) -> BOOL;
+    fn MacSetModeEx(
+        display: u32,
+        width: u32,
+        height: u32,
+        prefer_hidpi: bool,
+        exact_hidpi: bool,
+        preferred_refresh_rate: f64,
+    ) -> bool;
     fn CGWarpMouseCursorPosition(newCursorPosition: CGPoint) -> CGError;
     fn CGAssociateMouseAndMouseCursorPosition(connected: BooleanT) -> CGError;
 }
@@ -2058,6 +2073,133 @@ pub fn resolutions(name: &str) -> Vec<Resolution> {
     v
 }
 
+pub const REFRESH_RATE_TOLERANCE: f64 = 0.5;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DisplayModeSnapshot {
+    pub width: u32,
+    pub height: u32,
+    pub is_hidpi: bool,
+    pub refresh_rate: f64,
+}
+
+impl DisplayModeSnapshot {
+    pub fn matches(&self, target: &Self) -> bool {
+        if self.width != target.width
+            || self.height != target.height
+            || self.is_hidpi != target.is_hidpi
+        {
+            return false;
+        }
+        if target.refresh_rate > 0.0 {
+            (self.refresh_rate - target.refresh_rate).abs() < REFRESH_RATE_TOLERANCE
+        } else {
+            true
+        }
+    }
+}
+
+pub(crate) fn should_skip_active_change(
+    current: &DisplayModeSnapshot,
+    width: usize,
+    height: usize,
+) -> bool {
+    current.width as usize == width && current.height as usize == height && current.is_hidpi
+}
+
+pub fn current_display_mode(name: &str) -> ResultType<DisplayModeSnapshot> {
+    let display = name.parse::<u32>().map_err(|e| anyhow!(e))?;
+    unsafe {
+        let (mut width, mut height, mut is_hidpi, mut refresh_rate) = (0u32, 0u32, false, 0.0f64);
+        if !MacGetModeEx(
+            display,
+            &mut width,
+            &mut height,
+            &mut is_hidpi,
+            &mut refresh_rate,
+        ) {
+            bail!("MacGetModeEx failed");
+        }
+        Ok(DisplayModeSnapshot {
+            width,
+            height,
+            is_hidpi,
+            refresh_rate,
+        })
+    }
+}
+
+pub fn restore_display_mode(name: &str, snapshot: &DisplayModeSnapshot) -> ResultType<()> {
+    if let Ok(current) = current_display_mode(name) {
+        if current.matches(snapshot) {
+            return Ok(());
+        }
+    }
+    let display = name.parse::<u32>().map_err(|e| anyhow!(e))?;
+    log::info!(
+        "Restore display '{}' mode to ({}, {}, hidpi={}, refresh={:.2}Hz)",
+        name,
+        snapshot.width,
+        snapshot.height,
+        snapshot.is_hidpi,
+        snapshot.refresh_rate
+    );
+    unsafe {
+        if !MacSetModeEx(
+            display,
+            snapshot.width,
+            snapshot.height,
+            snapshot.is_hidpi,
+            true,
+            snapshot.refresh_rate,
+        ) {
+            bail!(
+                "MacSetModeEx failed to restore {}x{} (hidpi={}, refresh={:.2}Hz)",
+                snapshot.width,
+                snapshot.height,
+                snapshot.is_hidpi,
+                snapshot.refresh_rate
+            );
+        }
+    }
+    Ok(())
+}
+
+// Used by atexit shutdown hook: must not log or touch stdout/stderr.
+pub(crate) fn restore_display_mode_silent(name: &str, snapshot: &DisplayModeSnapshot) -> bool {
+    let Ok(display) = name.parse::<u32>() else {
+        return false;
+    };
+    unsafe {
+        let (mut width, mut height, mut is_hidpi, mut refresh_rate) = (0u32, 0u32, false, 0.0f64);
+        if MacGetModeEx(
+            display,
+            &mut width,
+            &mut height,
+            &mut is_hidpi,
+            &mut refresh_rate,
+        ) {
+            let current = DisplayModeSnapshot {
+                width,
+                height,
+                is_hidpi,
+                refresh_rate,
+            };
+            if current.matches(snapshot) {
+                return true;
+            }
+        }
+        MacSetModeEx(
+            display,
+            snapshot.width,
+            snapshot.height,
+            snapshot.is_hidpi,
+            true,
+            snapshot.refresh_rate,
+        )
+    }
+}
+
 pub fn current_resolution(name: &str) -> ResultType<Resolution> {
     let display = name.parse::<u32>().map_err(|e| anyhow!(e))?;
     unsafe {
@@ -2268,5 +2410,215 @@ mod update_tests {
         }
 
         std::fs::remove_dir_all(test_dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod display_mode_tests {
+    use super::*;
+
+    #[repr(C)]
+    struct MacDisplayModeCandidate {
+        width: u32,
+        height: u32,
+        is_hidpi: bool,
+        bit_depth: u32,
+        refresh_rate: f64,
+    }
+
+    extern "C" {
+        fn MacSelectDisplayModeIndex(
+            modes: *const MacDisplayModeCandidate,
+            count: u32,
+            target_width: u32,
+            target_height: u32,
+            prefer_hidpi: bool,
+            exact_hidpi: bool,
+            preferred_refresh_rate: f64,
+            current_bit_depth: u32,
+            current_refresh_rate: f64,
+        ) -> i32;
+    }
+
+    fn select_mode(
+        modes: &[MacDisplayModeCandidate],
+        w: u32,
+        h: u32,
+        prefer_hidpi: bool,
+        exact_hidpi: bool,
+        preferred_refresh: f64,
+        current_depth: u32,
+        current_refresh: f64,
+    ) -> i32 {
+        unsafe {
+            MacSelectDisplayModeIndex(
+                modes.as_ptr(),
+                modes.len() as u32,
+                w,
+                h,
+                prefer_hidpi,
+                exact_hidpi,
+                preferred_refresh,
+                current_depth,
+                current_refresh,
+            )
+        }
+    }
+
+    fn cand(w: u32, h: u32, is_hidpi: bool, bit_depth: u32, refresh_rate: f64) -> MacDisplayModeCandidate {
+        MacDisplayModeCandidate {
+            width: w,
+            height: h,
+            is_hidpi,
+            bit_depth,
+            refresh_rate,
+        }
+    }
+
+    #[test]
+    fn active_mode_selection_fixes_non_hidpi_bug_and_respects_priority() {
+        let modes = [
+            cand(1920, 1080, true, 32, 60.0),
+            cand(1920, 1080, false, 32, 60.0),
+        ];
+        // Regression test: previously tryHiDPI=false broke early on HiDPI mode index 0.
+        assert_eq!(select_mode(&modes, 1920, 1080, false, false, 0.0, 32, 60.0), 1);
+        assert_eq!(select_mode(&modes, 1920, 1080, true, false, 0.0, 32, 60.0), 0);
+
+        // Tier 2 (HiDPI + same depth, different refresh rate on ProMotion) beats Tier 3 (LoDPI + same refresh).
+        let promotion_modes = [
+            cand(1920, 1080, false, 32, 120.0),
+            cand(1920, 1080, true, 32, 60.0),
+        ];
+        assert_eq!(
+            select_mode(&promotion_modes, 1920, 1080, true, false, 0.0, 32, 120.0),
+            1
+        );
+
+        // Tier 3 (fallback opposite HiDPI + same refresh) beats Tier 4 (opposite HiDPI + different refresh).
+        let lodpi_only = [
+            cand(1920, 1080, false, 32, 30.0),
+            cand(1920, 1080, false, 32, 59.94),
+        ];
+        assert_eq!(
+            select_mode(&lodpi_only, 1920, 1080, true, false, 0.0, 32, 60.0),
+            1
+        );
+
+        // No matching resolution or depth returns -1.
+        let wrong_depth = [cand(1920, 1080, true, 16, 60.0)];
+        assert_eq!(
+            select_mode(&wrong_depth, 1920, 1080, true, false, 0.0, 32, 60.0),
+            -1
+        );
+    }
+
+    #[test]
+    fn exact_restore_mode_selection_prioritizes_hidpi_refresh_and_depth() {
+        let modes = [
+            cand(2560, 1440, true, 32, 60.0),
+            cand(2560, 1440, false, 32, 120.0),
+            cand(2560, 1440, false, 32, 59.94),
+            cand(2560, 1440, false, 16, 60.0),
+        ];
+        // Tier 1: exact non-HiDPI + same depth + refresh within 0.5Hz tolerance.
+        assert_eq!(select_mode(&modes, 2560, 1440, false, true, 60.0, 32, 120.0), 2);
+        // Tier 2: preferredRefreshRate=0 ignores refresh and picks first exact non-HiDPI + same depth.
+        assert_eq!(select_mode(&modes, 2560, 1440, false, true, 0.0, 32, 120.0), 1);
+
+        // Tier 3: exact HiDPI at different depth beats Tier 4 (wrong HiDPI at same depth).
+        let cross_depth = [
+            cand(2560, 1440, true, 32, 60.0),
+            cand(2560, 1440, false, 16, 60.0),
+        ];
+        assert_eq!(
+            select_mode(&cross_depth, 2560, 1440, false, true, 60.0, 32, 60.0),
+            1
+        );
+
+        // Tier 4: only fallback to opposite HiDPI when no exact HiDPI exists.
+        let opposite_only = [cand(2560, 1440, true, 32, 60.0)];
+        assert_eq!(
+            select_mode(&opposite_only, 2560, 1440, false, true, 60.0, 32, 60.0),
+            0
+        );
+    }
+
+    #[test]
+    fn same_tier_selection_prefers_closest_or_higher_refresh_rate() {
+        // Active switch from 120Hz where target HiDPI only has 30Hz and 60Hz (low-to-high order).
+        let active_modes = [
+            cand(1920, 1080, true, 32, 30.0),
+            cand(1920, 1080, true, 32, 60.0),
+        ];
+        assert_eq!(
+            select_mode(&active_modes, 1920, 1080, true, false, 0.0, 32, 120.0),
+            1
+        );
+
+        // Equidistant refresh rates from target 60Hz: 70Hz beats 50Hz.
+        let equidistant_modes = [
+            cand(1920, 1080, true, 32, 50.0),
+            cand(1920, 1080, true, 32, 70.0),
+        ];
+        assert_eq!(
+            select_mode(&equidistant_modes, 1920, 1080, true, false, 0.0, 32, 60.0),
+            1
+        );
+
+        // Exact restore with preferredRefreshRate == 0.0 picks highest refresh in same tier.
+        let restore_modes = [
+            cand(2560, 1440, false, 32, 24.0),
+            cand(2560, 1440, false, 32, 30.0),
+            cand(2560, 1440, false, 32, 60.0),
+        ];
+        assert_eq!(
+            select_mode(&restore_modes, 2560, 1440, false, true, 0.0, 32, 120.0),
+            2
+        );
+    }
+
+    #[test]
+    fn snapshot_match_and_active_skip_distinguish_hidpi_and_refresh() {
+        let target_lodpi_60 = DisplayModeSnapshot {
+            width: 1920,
+            height: 1080,
+            is_hidpi: false,
+            refresh_rate: 60.0,
+        };
+        let cur_hidpi_60 = DisplayModeSnapshot {
+            width: 1920,
+            height: 1080,
+            is_hidpi: true,
+            refresh_rate: 60.0,
+        };
+        let cur_lodpi_5994 = DisplayModeSnapshot {
+            width: 1920,
+            height: 1080,
+            is_hidpi: false,
+            refresh_rate: 59.94,
+        };
+        let cur_lodpi_120 = DisplayModeSnapshot {
+            width: 1920,
+            height: 1080,
+            is_hidpi: false,
+            refresh_rate: 120.0,
+        };
+        let target_lodpi_any_refresh = DisplayModeSnapshot {
+            width: 1920,
+            height: 1080,
+            is_hidpi: false,
+            refresh_rate: 0.0,
+        };
+
+        assert!(!cur_hidpi_60.matches(&target_lodpi_60));
+        assert!(cur_lodpi_5994.matches(&target_lodpi_60));
+        assert!(!cur_lodpi_120.matches(&target_lodpi_60));
+        assert!(cur_lodpi_120.matches(&target_lodpi_any_refresh));
+
+        // Same logical size: HiDPI skips active change, non-HiDPI does NOT skip.
+        assert!(should_skip_active_change(&cur_hidpi_60, 1920, 1080));
+        assert!(!should_skip_active_change(&cur_lodpi_5994, 1920, 1080));
+        assert!(!should_skip_active_change(&cur_hidpi_60, 1440, 900));
     }
 }

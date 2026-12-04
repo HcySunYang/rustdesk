@@ -4904,42 +4904,59 @@ impl Connection {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn change_resolution(&mut self, d: Option<usize>, r: &Resolution) {
-        if self.keyboard {
-            if let Ok(displays) = display_service::try_get_displays() {
-                let display_idx = d.unwrap_or(self.display_idx);
-                if let Some(display) = displays.get(display_idx) {
-                    let name = display.name();
-                    #[cfg(windows)]
-                    if let Some(_ok) =
-                        virtual_display_manager::rustdesk_idd::change_resolution_if_is_virtual_display(
-                            &name,
-                            r.width as _,
-                            r.height as _,
-                        )
-                    {
-                        return;
-                    }
-                    #[allow(unused_mut)]
-                    let mut record_changed = true;
-                    #[cfg(windows)]
-                    if virtual_display_manager::amyuni_idd::is_my_display(&name) {
-                        record_changed = false;
-                    }
-                    #[cfg(not(target_os = "macos"))]
-                    let scale = 1.0;
-                    #[cfg(target_os = "macos")]
+        if !self.keyboard || r.width <= 0 || r.height <= 0 {
+            return;
+        }
+        if let Ok(displays) = display_service::try_get_displays() {
+            let display_idx = d.unwrap_or(self.display_idx);
+            if let Some(display) = displays.get(display_idx) {
+                let name = display.name();
+                #[cfg(windows)]
+                if let Some(_ok) =
+                    virtual_display_manager::rustdesk_idd::change_resolution_if_is_virtual_display(
+                        &name,
+                        r.width as _,
+                        r.height as _,
+                    )
+                {
+                    return;
+                }
+                #[allow(unused_mut)]
+                let mut record_changed = true;
+                #[cfg(windows)]
+                if virtual_display_manager::amyuni_idd::is_my_display(&name) {
+                    record_changed = false;
+                }
+                #[cfg(target_os = "macos")]
+                {
                     let scale = display.scale();
-                    let original = (
-                        ((display.width() as f64) / scale).round() as _,
-                        (display.height() as f64 / scale).round() as _,
-                    );
-                    if record_changed {
-                        display_service::set_last_changed_resolution(
+                    let safe_scale = if scale > 0.0 { scale } else { 1.0 };
+                    let fallback_mode = crate::platform::macos::DisplayModeSnapshot {
+                        width: ((display.width() as f64) / safe_scale).round() as u32,
+                        height: ((display.height() as f64) / safe_scale).round() as u32,
+                        is_hidpi: scale > 1.0,
+                        refresh_rate: 0.0,
+                    };
+                    if let Err(e) = display_service::change_resolution_macos(
+                        &name,
+                        r.width,
+                        r.height,
+                        record_changed,
+                        fallback_mode,
+                    ) {
+                        log::error!(
+                            "Failed to change resolution '{}' to ({},{}): {:?}",
                             &name,
-                            original,
-                            (r.width, r.height),
+                            r.width,
+                            r.height,
+                            e
                         );
                     }
+                    return;
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let original = (display.width() as i32, display.height() as i32);
                     if let Err(e) =
                         crate::platform::change_resolution(&name, r.width as _, r.height as _)
                     {
@@ -4949,6 +4966,12 @@ impl Connection {
                             r.width,
                             r.height,
                             e
+                        );
+                    } else if record_changed {
+                        display_service::set_last_changed_resolution(
+                            &name,
+                            original,
+                            (r.width, r.height),
                         );
                     }
                 }
@@ -6946,6 +6969,8 @@ extern "C" fn connection_shutdown_hook() {
     {
         *WALLPAPER_REMOVER.lock().unwrap() = None;
     }
+    #[cfg(target_os = "macos")]
+    display_service::restore_resolutions_silent();
 }
 
 #[cfg(target_os = "macos")]

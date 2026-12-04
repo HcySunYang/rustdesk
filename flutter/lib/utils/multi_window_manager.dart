@@ -101,17 +101,22 @@ class RustDeskMultiWindowManager {
       Rect? screenRect, int windowType) async {
     final isCamera = windowType == WindowType.ViewCamera.index;
     final windowIDs = isCamera ? _viewCameraWindows : _remoteDesktopWindows;
-    if (windowIDs.length > 1) {
-      for (final windowId in windowIDs) {
-        if (await DesktopMultiWindow.invokeMethod(
-            windowId,
+    for (final wid in windowIDs) {
+      if (_inactiveWindows.contains(wid)) continue;
+      try {
+        final activated = await DesktopMultiWindow.invokeMethod(
+            wid,
             kWindowEventActiveDisplaySession,
             jsonEncode({
               'id': peerId,
               'display': display,
-            }))) {
+            }));
+        if (activated == true) {
           return;
         }
+      } catch (e) {
+        debugPrint(
+            'openMonitorSession: failed to probe window $wid for $peerId display $display: $e');
       }
     }
 

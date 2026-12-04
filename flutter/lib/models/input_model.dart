@@ -2272,7 +2272,7 @@ class InputModel {
       }
     }
 
-    y -= CanvasModel.topToEdge;
+    y -= parent.target?.canvasModel.effectiveTopToEdge ?? CanvasModel.topToEdge;
     x -= CanvasModel.leftToEdge;
     if (isMove) {
       final canvasModel = parent.target!.canvasModel;

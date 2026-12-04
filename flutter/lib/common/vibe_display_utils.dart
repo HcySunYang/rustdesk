@@ -1,0 +1,259 @@
+import 'dart:convert';
+import 'dart:ui' show Offset, Size;
+
+import 'package:flutter_hbb/models/model.dart';
+
+/// Fixed height of the macOS top Liquid Glass multi-display tab bar.
+const double kVibeDisplayTabBarHeight = 38.0;
+
+/// Minimum downward vertical drag distance (logical px) from a display tab
+/// required to detach that display into an independent window.
+const double kVibeDisplayDetachDragThresholdPx = 36.0;
+
+/// Vertical-to-horizontal dominance ratio so horizontal scrolling or accidental
+/// micro-jiggle clicks never trigger a detach.
+const double kVibeDisplayDetachVerticalDominanceRatio = 1.15;
+
+const double _kSameAspectRatioTolerance = 0.03;
+
+/// Single source of truth for whether the macOS top 38px [VibeDisplayTabBar]
+/// is mounted above the remote video canvas.
+///
+/// Shared by [RemotePage] (layout) and [CanvasModel] (viewport size & pointer
+/// coordinate offset) so layout and input coordinates never drift out of sync.
+bool shouldShowVibeDisplayTabBar({
+  required bool isMacOSHost,
+  required ConnType connType,
+  required bool isPeerInfoSet,
+}) =>
+    isMacOSHost && connType == ConnType.defaultConn && isPeerInfoSet;
+
+/// Identifies the primary display index from [displays].
+///
+/// Prefers the display anchored at `(0, 0)` (macOS primary display origin),
+/// falling back to index `0` when none sits at `(0, 0)` or `-1` when empty.
+int resolvePrimaryDisplayIndex(List<Display> displays) {
+  if (displays.isEmpty) return -1;
+  for (int i = 0; i < displays.length; i++) {
+    final d = displays[i];
+    if (d.x.abs() < 0.5 && d.y.abs() < 0.5) {
+      return i;
+    }
+  }
+  return 0;
+}
+
+/// Formats a concise display tab title (e.g. `屏幕 1 · 主` or `屏幕 2`).
+String formatDisplayTabLabel(int index, {required bool isPrimary}) {
+  final number = index + 1;
+  return isPrimary ? '屏幕 $number · 主' : '屏幕 $number';
+}
+
+/// Returns the logical resolution of a remote [display] (`width / scale`).
+///
+/// On macOS Retina hosts, `Display.width` and `Display.height` carry backing
+/// physical pixels while `Display.scale` carries the Retina factor (e.g. `2.0`).
+/// Dividing by `scale` produces logical points matching `MacGetModes`/`MacSetMode`.
+Resolution logicalResolutionOfDisplay(Display display) {
+  final scale = display.scale > 1.0 ? display.scale : 1.0;
+  final w = (display.width / scale).round();
+  final h = (display.height / scale).round();
+  return Resolution(w, h);
+}
+
+/// Returns true when the remote display is running in a HiDPI / Retina mode.
+bool isDisplayHiDpi(Display display) => display.scale > 1.05;
+
+/// Formats a `W×H` resolution label, returning `''` for invalid dimensions.
+String formatResolutionLabel(int width, int height) {
+  if (width <= 0 || height <= 0) return '';
+  return '$width×$height';
+}
+
+/// Parses `bind.mainGetMainDisplay()` JSON into a local logical [Resolution].
+///
+/// On macOS, `main_get_main_display()` returns `scrap::Display::width()/height()`,
+/// which are multiplied by `BackingScaleFactor` when Retina capture is enabled.
+/// When [divideByDprWhenNoScaleFactor] is true and JSON has no `scaleFactor`
+/// field, dividing by [devicePixelRatio] recovers logical points so matching
+/// against remote macOS logical modes (`MacGetModes`) does not 2x-overshoot.
+Resolution? parseMainDisplayLogicalResolution(
+  String rawJson, {
+  double devicePixelRatio = 1.0,
+  bool divideByDprWhenNoScaleFactor = false,
+}) {
+  final trimmed = rawJson.trim();
+  if (trimmed.isEmpty) return null;
+  try {
+    final decoded = jsonDecode(trimmed);
+    if (decoded is! Map<String, dynamic>) return null;
+    final rawW = decoded['w'];
+    final rawH = decoded['h'];
+    if (rawW is! num || rawH is! num) return null;
+    if (rawW <= 0 || rawH <= 0) return null;
+
+    final rawScale = decoded['scaleFactor'];
+    double divisor = 1.0;
+    if (rawScale is num && rawScale > 0) {
+      divisor = rawScale.toDouble();
+    } else if (divideByDprWhenNoScaleFactor && devicePixelRatio > 1.0) {
+      divisor = devicePixelRatio;
+    }
+
+    final logicalW = (rawW.toDouble() / divisor).round();
+    final logicalH = (rawH.toDouble() / divisor).round();
+    if (logicalW <= 0 || logicalH <= 0) return null;
+    return Resolution(logicalW, logicalH);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Resolves the local controller's logical display resolution.
+///
+/// Prefers the live Flutter [displayPhysicalSize] / [devicePixelRatio] of the
+/// monitor currently hosting the remote window (accurate across multi-monitor
+/// setups and unaffected by server-side `ENABLE_RETINA`), falling back to
+/// `bind.mainGetMainDisplay()` JSON when display metrics are unavailable.
+Resolution? resolveLocalLogicalResolution({
+  Size? displayPhysicalSize,
+  double devicePixelRatio = 1.0,
+  String? mainDisplayJson,
+  bool isMacOSHost = true,
+}) {
+  final dpr = devicePixelRatio > 0 ? devicePixelRatio : 1.0;
+  if (displayPhysicalSize != null &&
+      displayPhysicalSize.width.isFinite &&
+      displayPhysicalSize.height.isFinite &&
+      displayPhysicalSize.width > 0 &&
+      displayPhysicalSize.height > 0) {
+    final w = (displayPhysicalSize.width / dpr).round();
+    final h = (displayPhysicalSize.height / dpr).round();
+    if (w > 0 && h > 0) {
+      return Resolution(w, h);
+    }
+  }
+  if (mainDisplayJson == null || mainDisplayJson.isEmpty) return null;
+  return parseMainDisplayLogicalResolution(
+    mainDisplayJson,
+    devicePixelRatio: dpr,
+    divideByDprWhenNoScaleFactor: isMacOSHost,
+  );
+}
+
+/// Selects the best-fit target logical resolution from [availableResolutions]
+/// for a controller whose logical viewport is [localLogical].
+///
+/// Priority:
+/// 1. Virtual displays accept [localLogical] directly.
+/// 2. Exact `(width, height)` match.
+/// 3. Same aspect ratio (within tolerance) with smallest normalized dimension
+///    distance to [localLogical] (preferring crisp higher area on tie).
+/// 4. Nearest overall aspect ratio + dimension distance across all candidates.
+Resolution? pickBestFitResolution(
+  Resolution? localLogical,
+  List<Resolution> availableResolutions, {
+  bool isVirtualDisplay = false,
+}) {
+  if (localLogical == null ||
+      localLogical.width <= 0 ||
+      localLogical.height <= 0) {
+    return null;
+  }
+  if (isVirtualDisplay) {
+    return Resolution(localLogical.width, localLogical.height);
+  }
+
+  final valid = availableResolutions
+      .where((r) => r.width > 0 && r.height > 0)
+      .toList(growable: false);
+  if (valid.isEmpty) return null;
+
+  for (final r in valid) {
+    if (r.width == localLogical.width && r.height == localLogical.height) {
+      return r;
+    }
+  }
+
+  final targetAspect = localLogical.width / localLogical.height;
+
+  double sizeDistance(Resolution r) {
+    final dw = (r.width - localLogical.width).abs() / localLogical.width;
+    final dh = (r.height - localLogical.height).abs() / localLogical.height;
+    return dw + dh;
+  }
+
+  double aspectDelta(Resolution r) =>
+      ((r.width / r.height) - targetAspect).abs();
+
+  final sameAspect = valid
+      .where((r) => aspectDelta(r) <= _kSameAspectRatioTolerance)
+      .toList(growable: false);
+
+  final pool = sameAspect.isNotEmpty ? sameAspect : valid;
+  final useAspectWeight = sameAspect.isEmpty;
+
+  Resolution best = pool.first;
+  double bestScore = double.infinity;
+
+  for (final r in pool) {
+    final dist = sizeDistance(r);
+    final score = useAspectWeight ? aspectDelta(r) * 4.0 + dist : dist;
+    final isBetter = score < bestScore - 1e-6 ||
+        ((score - bestScore).abs() <= 1e-6 &&
+            (r.width * r.height) > (best.width * best.height));
+    if (isBetter) {
+      bestScore = score;
+      best = r;
+    }
+  }
+  return best;
+}
+
+/// Checks whether [currentDisplay]'s logical resolution already matches
+/// [targetResolution].
+///
+/// When [requireHiDpi] is true (default for the macOS "匹配本机 HiDPI" action),
+/// a LoDPI (`scale <= 1.05`) display at the same logical dimensions is not
+/// considered matched so the user can still click to upgrade to HiDPI.
+bool isCurrentResolutionMatched({
+  required Display? currentDisplay,
+  required Resolution? targetResolution,
+  bool requireHiDpi = true,
+}) {
+  if (currentDisplay == null || targetResolution == null) return false;
+  if (requireHiDpi && !isDisplayHiDpi(currentDisplay)) return false;
+  final logical = logicalResolutionOfDisplay(currentDisplay);
+  return logical.width == targetResolution.width &&
+      logical.height == targetResolution.height;
+}
+
+/// Determines whether a pointer drag delta away from the top tab bar should
+/// detach the dragged display tab into a standalone window.
+bool shouldDetachDisplayOnDrag(
+  Offset dragDelta, {
+  double verticalThreshold = kVibeDisplayDetachDragThresholdPx,
+  double verticalDominanceRatio = kVibeDisplayDetachVerticalDominanceRatio,
+}) {
+  if (dragDelta.dy < verticalThreshold) return false;
+  return dragDelta.dy.abs() >= dragDelta.dx.abs() * verticalDominanceRatio;
+}
+
+/// Computes an adjacent display index to switch the current window to before
+/// detaching [detachedDisplay], avoiding two windows mirroring the same screen.
+///
+/// Only switches when there is currently a single remote session window for the
+/// peer (`peerSessionCount <= 1`), multiple displays exist, and the user is
+/// detaching the exact display currently shown in this window.
+int? pickAdjacentDisplayAfterDetach({
+  required int detachedDisplay,
+  required int currentDisplay,
+  required int displayCount,
+  required int peerSessionCount,
+}) {
+  if (peerSessionCount > 1) return null;
+  if (displayCount <= 1) return null;
+  if (detachedDisplay != currentDisplay) return null;
+  if (detachedDisplay < 0 || detachedDisplay >= displayCount) return null;
+  return (detachedDisplay + 1) % displayCount;
+}

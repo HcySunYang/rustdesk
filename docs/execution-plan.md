@@ -187,8 +187,8 @@
   1. **HiDPI 匹配与安全还原**：复用上游既有的分辨率记录与断开自动还原机制，补齐原显示模式 HiDPI 标志的保存与还原，确保无论正常断开还是异常掉线，被控 Mac 分辨率与缩放状态 100% 还原。
   2. **顶部浏览器式多屏页签与单连接分离**：打造极薄液态玻璃多屏页签栏（零遮挡远程 macOS 菜单栏，支持快捷键切屏与 `+` 虚拟屏入口）；复用上游已验证的「单连接多窗口会话」机制，先稳妥打通点击 `↗ 拖出独立窗` 按钮将指定屏幕独立开窗（多屏对多屏零额外中继连接），再叠加页签拖拽脱离手势。
 - **验收标准（DoD）**：
-  - [ ] Rust 与 Flutter 检查测试通过；
-  - [ ] 双屏真机验证：切屏顺滑无黑屏，独立窗复用单连接且无焦点串扰，断开后被控端分辨率与 HiDPI 100% 恢复。
+  - [x] Rust 与 Flutter 检查测试通过（`cargo test --locked --lib` `295/295` 含 7 项 Step 10 单测、`cargo check --locked --bin service`、严格 `flutter analyze --no-pub` 0 errors/0 warnings、`flutter test --no-pub` `+237 ~2` 含 16 项 Step 10 单测/Widget 测、`scripts/build-macos-dev.sh --release --test` 产出 `VibeRemote.app` Release 实包且 `--version=1.5.3` 通过，以及 **Architect** 1+1 终审 `APPROVE` 与外部专家审查 `P2-1`/`P2-2`/`P2-3` 闭环）；
+  - [ ] 双屏真机验证：切屏顺滑无黑屏，独立窗复用单连接且无焦点串扰，断开后被控端分辨率与 HiDPI 100% 恢复（待两台真机 Mac 双屏联调实测）。
 
 ---
 

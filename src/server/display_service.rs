@@ -17,9 +17,14 @@ pub const NAME: &'static str = "display";
 #[cfg(windows)]
 const DUMMY_DISPLAY_SIDE_MAX_SIZE: usize = 1024;
 
+#[derive(Clone, Debug, PartialEq)]
 struct ChangedResolution {
     original: (i32, i32),
     changed: (i32, i32),
+    #[cfg(target_os = "macos")]
+    original_hidpi: Option<bool>,
+    #[cfg(target_os = "macos")]
+    original_refresh_rate: Option<f64>,
 }
 
 lazy_static::lazy_static! {
@@ -572,27 +577,180 @@ pub(super) fn check_display_changed(
     }
 }
 
-#[inline]
-pub fn set_last_changed_resolution(display_name: &str, original: (i32, i32), changed: (i32, i32)) {
-    let mut lock = CHANGED_RESOLUTIONS.write().unwrap();
-    match lock.get_mut(display_name) {
+fn record_changed_resolution_in_map(
+    map: &mut HashMap<String, ChangedResolution>,
+    display_name: &str,
+    original: (i32, i32),
+    changed: (i32, i32),
+    #[cfg(target_os = "macos")] original_hidpi: Option<bool>,
+    #[cfg(target_os = "macos")] original_refresh_rate: Option<f64>,
+) {
+    match map.get_mut(display_name) {
         Some(res) => res.changed = changed,
         None => {
-            lock.insert(
+            map.insert(
                 display_name.to_owned(),
-                ChangedResolution { original, changed },
+                ChangedResolution {
+                    original,
+                    changed,
+                    #[cfg(target_os = "macos")]
+                    original_hidpi,
+                    #[cfg(target_os = "macos")]
+                    original_refresh_rate,
+                },
             );
         }
     }
 }
 
+#[cfg(target_os = "macos")]
+fn find_matching_original_mode(
+    map: &HashMap<String, ChangedResolution>,
+    display_name: &str,
+    width: i32,
+    height: i32,
+) -> Option<crate::platform::macos::DisplayModeSnapshot> {
+    let res = map.get(display_name)?;
+    if res.original == (width, height) && width > 0 && height > 0 {
+        let is_hidpi = res.original_hidpi?;
+        Some(crate::platform::macos::DisplayModeSnapshot {
+            width: width as u32,
+            height: height as u32,
+            is_hidpi,
+            refresh_rate: res.original_refresh_rate.unwrap_or(0.0),
+        })
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn apply_macos_resolution_change_with<FChange, FRestore>(
+    changed_map: &RwLock<HashMap<String, ChangedResolution>>,
+    display_name: &str,
+    width: i32,
+    height: i32,
+    record_changed: bool,
+    current_mode: crate::platform::macos::DisplayModeSnapshot,
+    change_fn: FChange,
+    restore_fn: FRestore,
+) -> ResultType<()>
+where
+    FChange: FnOnce(&str, usize, usize) -> ResultType<()>,
+    FRestore: FnOnce(&str, &crate::platform::macos::DisplayModeSnapshot) -> ResultType<()>,
+{
+    let matching_original = {
+        let lock = changed_map.read().unwrap();
+        find_matching_original_mode(&lock, display_name, width, height)
+    };
+    if let Some(original_mode) = matching_original {
+        restore_fn(display_name, &original_mode)?;
+        changed_map.write().unwrap().remove(display_name);
+        return Ok(());
+    }
+
+    change_fn(display_name, width as _, height as _)?;
+    if record_changed {
+        let mut lock = changed_map.write().unwrap();
+        if lock.contains_key(display_name)
+            || !crate::platform::macos::should_skip_active_change(
+                &current_mode,
+                width as _,
+                height as _,
+            )
+        {
+            record_changed_resolution_in_map(
+                &mut lock,
+                display_name,
+                (current_mode.width as i32, current_mode.height as i32),
+                (width, height),
+                Some(current_mode.is_hidpi),
+                Some(current_mode.refresh_rate),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub fn change_resolution_macos(
+    display_name: &str,
+    width: i32,
+    height: i32,
+    record_changed: bool,
+    fallback_mode: crate::platform::macos::DisplayModeSnapshot,
+) -> ResultType<()> {
+    let current_mode =
+        crate::platform::macos::current_display_mode(display_name).unwrap_or(fallback_mode);
+    apply_macos_resolution_change_with(
+        &CHANGED_RESOLUTIONS,
+        display_name,
+        width,
+        height,
+        record_changed,
+        current_mode,
+        crate::platform::change_resolution,
+        crate::platform::macos::restore_display_mode,
+    )
+}
+
+#[inline]
+pub fn set_last_changed_resolution(display_name: &str, original: (i32, i32), changed: (i32, i32)) {
+    let mut lock = CHANGED_RESOLUTIONS.write().unwrap();
+    record_changed_resolution_in_map(
+        &mut lock,
+        display_name,
+        original,
+        changed,
+        #[cfg(target_os = "macos")]
+        None,
+        #[cfg(target_os = "macos")]
+        None,
+    );
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn drain_changed_resolutions(
+    changed_map: &RwLock<HashMap<String, ChangedResolution>>,
+) -> Vec<(String, ChangedResolution)> {
+    let mut lock = changed_map.write().unwrap();
+    if lock.is_empty() {
+        return Vec::new();
+    }
+    lock.drain().collect()
+}
+
 #[inline]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn restore_resolutions() {
-    for (name, res) in CHANGED_RESOLUTIONS.read().unwrap().iter() {
+    let to_restore = drain_changed_resolutions(&CHANGED_RESOLUTIONS);
+    for (name, res) in to_restore {
         let (w, h) = res.original;
+        #[cfg(target_os = "macos")]
+        if let Some(is_hidpi) = res.original_hidpi {
+            if w > 0 && h > 0 {
+                let snapshot = crate::platform::macos::DisplayModeSnapshot {
+                    width: w as u32,
+                    height: h as u32,
+                    is_hidpi,
+                    refresh_rate: res.original_refresh_rate.unwrap_or(0.0),
+                };
+                if let Err(e) = crate::platform::macos::restore_display_mode(&name, &snapshot) {
+                    log::error!(
+                        "Failed to restore display '{}' mode to ({}, {}, hidpi={}, refresh={:.2}Hz): {}",
+                        name,
+                        w,
+                        h,
+                        is_hidpi,
+                        snapshot.refresh_rate,
+                        e
+                    );
+                }
+                continue;
+            }
+        }
         log::info!("Restore resolution of display '{}' to ({}, {})", name, w, h);
-        if let Err(e) = crate::platform::change_resolution(name, w as _, h as _) {
+        if let Err(e) = crate::platform::change_resolution(&name, w as _, h as _) {
             log::error!(
                 "Failed to restore resolution of display '{}' to ({},{}): {}",
                 name,
@@ -602,8 +760,32 @@ pub fn restore_resolutions() {
             );
         }
     }
-    // Can be cleared because restore resolutions is called when there is no client connected.
-    CHANGED_RESOLUTIONS.write().unwrap().clear();
+}
+
+// Used by atexit shutdown hook: avoids blocking locks and stdout/logger access.
+#[cfg(target_os = "macos")]
+pub fn restore_resolutions_silent() {
+    let to_restore: Vec<(String, ChangedResolution)> = match CHANGED_RESOLUTIONS.try_write() {
+        Ok(mut lock) => {
+            if lock.is_empty() {
+                return;
+            }
+            lock.drain().collect()
+        }
+        Err(_) => return,
+    };
+    for (name, res) in to_restore {
+        let (w, h) = res.original;
+        if w > 0 && h > 0 {
+            let snapshot = crate::platform::macos::DisplayModeSnapshot {
+                width: w as u32,
+                height: h as u32,
+                is_hidpi: res.original_hidpi.unwrap_or(true),
+                refresh_rate: res.original_refresh_rate.unwrap_or(0.0),
+            };
+            let _ = crate::platform::macos::restore_display_mode_silent(&name, &snapshot);
+        }
+    }
 }
 
 #[inline]
@@ -1209,5 +1391,203 @@ mod wayland_layout_tests {
         l.observe(&rotated);
         l.reset_baseline(rotated.clone());
         assert!(!l.edge(&rotated, false, 0));
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod changed_resolution_tests {
+    use super::*;
+    use crate::platform::macos::DisplayModeSnapshot;
+
+    #[test]
+    fn record_preserves_original_hidpi_and_failure_does_not_pollute() {
+        let map: RwLock<HashMap<String, ChangedResolution>> = Default::default();
+        let orig = DisplayModeSnapshot {
+            width: 2560,
+            height: 1440,
+            is_hidpi: false,
+            refresh_rate: 60.0,
+        };
+
+        // Failed change must not pollute CHANGED_RESOLUTIONS.
+        let err = apply_macos_resolution_change_with(
+            &map,
+            "1",
+            1920,
+            1080,
+            true,
+            orig,
+            |_, _, _| hbb_common::bail!("unsupported mode"),
+            |_, _| panic!("restore should not be called"),
+        );
+        assert!(err.is_err());
+        assert!(map.read().unwrap().is_empty());
+
+        // Successful first change records original mode metadata; lock must not be held during change_fn.
+        apply_macos_resolution_change_with(
+            &map,
+            "1",
+            1920,
+            1080,
+            true,
+            orig,
+            |_, w, h| {
+                assert!(map.try_write().is_ok());
+                assert_eq!((w, h), (1920, 1080));
+                Ok(())
+            },
+            |_, _| panic!("restore should not be called"),
+        )
+        .unwrap();
+
+        let rec = map.read().unwrap().get("1").cloned().unwrap();
+        assert_eq!(rec.original, (2560, 1440));
+        assert_eq!(rec.changed, (1920, 1080));
+        assert_eq!(rec.original_hidpi, Some(false));
+        assert_eq!(rec.original_refresh_rate, Some(60.0));
+
+        // Second change updates `changed` only and never overwrites `original` / HiDPI / refresh rate.
+        let second_current = DisplayModeSnapshot {
+            width: 1920,
+            height: 1080,
+            is_hidpi: true,
+            refresh_rate: 120.0,
+        };
+        apply_macos_resolution_change_with(
+            &map,
+            "1",
+            1440,
+            900,
+            true,
+            second_current,
+            |_, w, h| {
+                assert_eq!((w, h), (1440, 900));
+                Ok(())
+            },
+            |_, _| panic!("restore should not be called"),
+        )
+        .unwrap();
+
+        let rec = map.read().unwrap().get("1").cloned().unwrap();
+        assert_eq!(rec.original, (2560, 1440));
+        assert_eq!(rec.changed, (1440, 900));
+        assert_eq!(rec.original_hidpi, Some(false));
+        assert_eq!(rec.original_refresh_rate, Some(60.0));
+    }
+
+    #[test]
+    fn manual_restore_to_original_uses_exact_snapshot_and_cleans_record() {
+        let map: RwLock<HashMap<String, ChangedResolution>> = Default::default();
+        let orig = DisplayModeSnapshot {
+            width: 2560,
+            height: 1440,
+            is_hidpi: false,
+            refresh_rate: 60.0,
+        };
+        apply_macos_resolution_change_with(
+            &map,
+            "1",
+            1920,
+            1080,
+            true,
+            orig,
+            |_, _, _| Ok(()),
+            |_, _| panic!("restore should not be called"),
+        )
+        .unwrap();
+
+        // Failed restore keeps the record so disconnect restore can retry.
+        let cur = DisplayModeSnapshot {
+            width: 1920,
+            height: 1080,
+            is_hidpi: true,
+            refresh_rate: 60.0,
+        };
+        let err = apply_macos_resolution_change_with(
+            &map,
+            "1",
+            2560,
+            1440,
+            true,
+            cur,
+            |_, _, _| panic!("active change should not be called when restoring original"),
+            |_, snap| {
+                assert!(map.try_write().is_ok());
+                assert_eq!(*snap, orig);
+                hbb_common::bail!("transient failure")
+            },
+        );
+        assert!(err.is_err());
+        assert!(map.read().unwrap().contains_key("1"));
+
+        // Successful restore removes the record.
+        let mut restored = None;
+        apply_macos_resolution_change_with(
+            &map,
+            "1",
+            2560,
+            1440,
+            true,
+            cur,
+            |_, _, _| panic!("active change should not be called when restoring original"),
+            |_, snap| {
+                assert!(map.try_write().is_ok());
+                restored = Some(*snap);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(restored, Some(orig));
+        assert!(!map.read().unwrap().contains_key("1"));
+    }
+
+    #[test]
+    fn same_dimensions_non_hidpi_records_original_while_hidpi_noop_does_not() {
+        let map: RwLock<HashMap<String, ChangedResolution>> = Default::default();
+        let cur_hidpi = DisplayModeSnapshot {
+            width: 1920,
+            height: 1080,
+            is_hidpi: true,
+            refresh_rate: 60.0,
+        };
+        apply_macos_resolution_change_with(
+            &map,
+            "1",
+            1920,
+            1080,
+            true,
+            cur_hidpi,
+            |_, _, _| Ok(()),
+            |_, _| panic!("restore should not be called"),
+        )
+        .unwrap();
+        assert!(!map.read().unwrap().contains_key("1"));
+
+        let cur_lodpi = DisplayModeSnapshot {
+            width: 1920,
+            height: 1080,
+            is_hidpi: false,
+            refresh_rate: 60.0,
+        };
+        apply_macos_resolution_change_with(
+            &map,
+            "2",
+            1920,
+            1080,
+            true,
+            cur_lodpi,
+            |_, _, _| Ok(()),
+            |_, _| panic!("restore should not be called"),
+        )
+        .unwrap();
+        let rec = map.read().unwrap().get("2").cloned().unwrap();
+        assert_eq!(rec.original, (1920, 1080));
+        assert_eq!(rec.original_hidpi, Some(false));
+        assert_eq!(rec.original_refresh_rate, Some(60.0));
+
+        // Drain releases map immediately for lock-free restoration.
+        let drained = drain_changed_resolutions(&map);
+        assert_eq!(drained.len(), 1);
+        assert!(map.read().unwrap().is_empty());
     }
 }

@@ -1,0 +1,727 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common.dart' show isMacOS;
+import 'package:flutter_hbb/common/vibe_display_utils.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
+import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_display_tab_bar.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_network_hud.dart';
+import 'package:flutter_hbb/models/model.dart';
+import 'package:flutter_hbb/models/state_model.dart';
+import 'package:flutter_test/flutter_test.dart' hide isMacOS;
+import 'package:uuid/uuid.dart';
+
+final _testSessionId = UuidValue('00000000-0000-4000-8000-000000000010');
+
+class _FakeFFI implements FFI {
+  _FakeFFI({this.connType = ConnType.defaultConn});
+
+  @override
+  ConnType connType;
+
+  @override
+  UuidValue get sessionId => _testSessionId;
+
+  @override
+  late final FfiModel ffiModel = FfiModel(WeakReference(this));
+
+  @override
+  late final CanvasModel canvasModel = CanvasModel(WeakReference(this));
+
+  @override
+  late final QualityMonitorModel qualityMonitorModel =
+      QualityMonitorModel(WeakReference(this));
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+Display _makeDisplay({
+  double x = 0,
+  double y = 0,
+  required int width,
+  required int height,
+  int? scaledWidth,
+  int originalWidth = kInvalidResolutionValue,
+  int originalHeight = kInvalidResolutionValue,
+}) {
+  final fakeFfi = _FakeFFI();
+  return fakeFfi.ffiModel.evtToDisplay({
+    'x': x,
+    'y': y,
+    'width': width,
+    'height': height,
+    if (scaledWidth != null) 'scaled_width': scaledWidth,
+    'original_width': originalWidth,
+    'original_height': originalHeight,
+  });
+}
+
+Widget _wrapWithTheme({
+  required Widget child,
+  required VibeGlassTheme glass,
+}) {
+  return MaterialApp(
+    theme: ThemeData(
+      brightness: glass.brightness,
+      extensions: [glass],
+    ),
+    home: Scaffold(
+      body: Column(
+        children: [
+          child,
+          const Expanded(child: SizedBox.expand()),
+        ],
+      ),
+    ),
+  );
+}
+
+void main() {
+  group('vibe_display_utils · display labels & primary detection', () {
+    test('detects primary display at origin (0, 0) or falls back to index 0', () {
+      expect(resolvePrimaryDisplayIndex(const []), -1);
+
+      final leftSecondary = _makeDisplay(x: -1920, y: 0, width: 1920, height: 1080);
+      final primary = _makeDisplay(x: 0, y: 0, width: 2880, height: 1800, scaledWidth: 1440);
+      expect(resolvePrimaryDisplayIndex([leftSecondary, primary]), 1);
+
+      final offsetA = _makeDisplay(x: 100, y: 0, width: 1920, height: 1080);
+      final offsetB = _makeDisplay(x: 2020, y: 0, width: 1920, height: 1080);
+      expect(resolvePrimaryDisplayIndex([offsetA, offsetB]), 0);
+    });
+
+    test('formats primary/secondary tab labels and logical Retina resolutions', () {
+      expect(formatDisplayTabLabel(0, isPrimary: true), '屏幕 1 · 主');
+      expect(formatDisplayTabLabel(1, isPrimary: false), '屏幕 2');
+
+      final retina = _makeDisplay(
+        width: 2880,
+        height: 1800,
+        scaledWidth: 1440,
+      );
+      final logical = logicalResolutionOfDisplay(retina);
+      expect(logical.width, 1440);
+      expect(logical.height, 900);
+      expect(isDisplayHiDpi(retina), isTrue);
+      expect(formatResolutionLabel(logical.width, logical.height), '1440×900');
+
+      final nonRetina = _makeDisplay(width: 1920, height: 1080);
+      expect(logicalResolutionOfDisplay(nonRetina).width, 1920);
+      expect(isDisplayHiDpi(nonRetina), isFalse);
+      expect(formatResolutionLabel(0, 1080), '');
+    });
+  });
+
+  group('vibe_display_utils · HiDPI local parsing & best-fit matching', () {
+    test('parses mainGetMainDisplay JSON with macOS DPR and scaleFactor safely', () {
+      // macOS Retina physical pixels without scaleFactor -> divide by DPR 2.0
+      final fromPhysical = parseMainDisplayLogicalResolution(
+        '{"w":3456,"h":2234}',
+        devicePixelRatio: 2.0,
+        divideByDprWhenNoScaleFactor: true,
+      );
+      expect(fromPhysical?.width, 1728);
+      expect(fromPhysical?.height, 1117);
+
+      // Explicit scaleFactor takes precedence
+      final withScale = parseMainDisplayLogicalResolution(
+        '{"w":2880,"h":1800,"scaleFactor":2}',
+        devicePixelRatio: 1.0,
+      );
+      expect(withScale?.width, 1440);
+      expect(withScale?.height, 900);
+
+      // Flutter displayPhysicalSize preferred when available
+      final preferred = resolveLocalLogicalResolution(
+        displayPhysicalSize: const Size(3024, 1964),
+        devicePixelRatio: 2.0,
+        mainDisplayJson: '{"w":5120,"h":2880}',
+      );
+      expect(preferred?.width, 1512);
+      expect(preferred?.height, 982);
+
+      // Malformed/empty JSON fails cleanly to null
+      expect(parseMainDisplayLogicalResolution(''), isNull);
+      expect(parseMainDisplayLogicalResolution('{bad'), isNull);
+      expect(parseMainDisplayLogicalResolution('{"w":0,"h":900}'), isNull);
+    });
+
+    test('picks exact match, same-aspect nearest match, virtual pass-through, and handles empty list', () {
+      final modes = [
+        Resolution(2560, 1440),
+        Resolution(1920, 1200),
+        Resolution(1920, 1080),
+        Resolution(1680, 1050),
+        Resolution(1440, 900),
+        Resolution(1280, 800),
+      ];
+
+      // Exact match
+      final exact = pickBestFitResolution(Resolution(1440, 900), modes);
+      expect(exact?.width, 1440);
+      expect(exact?.height, 900);
+
+      // 16:10 MBP logical 1728x1117 -> closest 16:10 candidate (1680x1050)
+      final sameAspect = pickBestFitResolution(Resolution(1728, 1117), modes);
+      expect(sameAspect?.width, 1680);
+      expect(sameAspect?.height, 1050);
+
+      // 16:9 2048x1152 -> closest 16:9 candidate (1920x1080)
+      final aspect169 = pickBestFitResolution(Resolution(2048, 1152), modes);
+      expect(aspect169?.width, 1920);
+      expect(aspect169?.height, 1080);
+
+      // Virtual display accepts exact local logical resolution
+      final virtualFit = pickBestFitResolution(
+        Resolution(1512, 982),
+        const [],
+        isVirtualDisplay: true,
+      );
+      expect(virtualFit?.width, 1512);
+      expect(virtualFit?.height, 982);
+
+      // Empty/null safety
+      expect(pickBestFitResolution(Resolution(1440, 900), const []), isNull);
+      expect(pickBestFitResolution(null, modes), isNull);
+    });
+
+    test('matches current display logical resolution and requires HiDPI by default', () {
+      final retina = _makeDisplay(width: 2880, height: 1800, scaledWidth: 1440);
+      expect(
+        isCurrentResolutionMatched(
+          currentDisplay: retina,
+          targetResolution: Resolution(1440, 900),
+        ),
+        isTrue,
+      );
+      expect(
+        isCurrentResolutionMatched(
+          currentDisplay: retina,
+          targetResolution: Resolution(1680, 1050),
+        ),
+        isFalse,
+      );
+
+      // Same logical dimensions in LoDPI must NOT be considered HiDPI-matched,
+      // allowing one-click upgrade to HiDPI on macOS hosts.
+      final lodpi = _makeDisplay(width: 1440, height: 900);
+      expect(
+        isCurrentResolutionMatched(
+          currentDisplay: lodpi,
+          targetResolution: Resolution(1440, 900),
+        ),
+        isFalse,
+      );
+      expect(
+        isCurrentResolutionMatched(
+          currentDisplay: lodpi,
+          targetResolution: Resolution(1440, 900),
+          requireHiDpi: false,
+        ),
+        isTrue,
+      );
+    });
+  });
+
+  group('vibe_display_utils & CanvasModel · top inset single source of truth', () {
+    test('shouldShowVibeDisplayTabBar gates strictly on macOS + defaultConn + peerInfoSet', () {
+      expect(
+        shouldShowVibeDisplayTabBar(
+          isMacOSHost: true,
+          connType: ConnType.defaultConn,
+          isPeerInfoSet: true,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldShowVibeDisplayTabBar(
+          isMacOSHost: false,
+          connType: ConnType.defaultConn,
+          isPeerInfoSet: true,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldShowVibeDisplayTabBar(
+          isMacOSHost: true,
+          connType: ConnType.viewCamera,
+          isPeerInfoSet: true,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldShowVibeDisplayTabBar(
+          isMacOSHost: true,
+          connType: ConnType.defaultConn,
+          isPeerInfoSet: false,
+        ),
+        isFalse,
+      );
+    });
+
+    test('CanvasModel.effectiveTopToEdge accounts for 38px bar in windowed & fullscreen and 0px when hidden', () {
+      final prevFullscreen = stateGlobal.fullscreen.value;
+      final prevWindowBorder = stateGlobal.windowBorderWidth.value;
+      addTearDown(() {
+        stateGlobal.fullscreen.value = prevFullscreen;
+        stateGlobal.windowBorderWidth.value = prevWindowBorder;
+      });
+      stateGlobal.windowBorderWidth.value = 0.0;
+
+      // Default session before pi.isSet -> no extra inset
+      final ffiDefault = _FakeFFI(connType: ConnType.defaultConn);
+      expect(ffiDefault.canvasModel.extraTopInset, 0.0);
+      expect(ffiDefault.canvasModel.effectiveTopToEdge, CanvasModel.topToEdge);
+
+      // ViewCamera session even when pi.isSet == true -> no extra inset
+      final ffiCamera = _FakeFFI(connType: ConnType.viewCamera);
+      ffiCamera.ffiModel.pi.isSet.value = true;
+      expect(ffiCamera.canvasModel.extraTopInset, 0.0);
+      expect(ffiCamera.canvasModel.effectiveTopToEdge, CanvasModel.topToEdge);
+
+      // Active default session -> +38px on macOS, +0px on non-macOS
+      ffiDefault.ffiModel.pi.isSet.value = true;
+      final expectedExtra = isMacOS ? kVibeDisplayTabBarHeight : 0.0;
+
+      stateGlobal.fullscreen.value = false;
+      expect(ffiDefault.canvasModel.extraTopInset, expectedExtra);
+      expect(
+        ffiDefault.canvasModel.effectiveTopToEdge,
+        CanvasModel.topToEdge + expectedExtra,
+      );
+      if (isMacOS) {
+        expect(
+          ffiDefault.canvasModel.effectiveTopToEdge,
+          kDesktopRemoteTabBarHeight + kVibeDisplayTabBarHeight,
+        );
+      }
+
+      stateGlobal.fullscreen.value = true;
+      expect(ffiDefault.canvasModel.extraTopInset, expectedExtra);
+      expect(
+        ffiDefault.canvasModel.effectiveTopToEdge,
+        CanvasModel.topToEdge + expectedExtra,
+      );
+      if (isMacOS) {
+        expect(
+          ffiDefault.canvasModel.effectiveTopToEdge,
+          kVibeDisplayTabBarHeight,
+        );
+      }
+    });
+  });
+
+  group('vibe_display_utils · drag detach threshold & adjacent switch-back', () {
+    test('evaluates vertical downward drag detach threshold accurately', () {
+      expect(shouldDetachDisplayOnDrag(const Offset(0, 36)), isTrue);
+      expect(shouldDetachDisplayOnDrag(const Offset(12, 48)), isTrue);
+      // Below vertical threshold
+      expect(shouldDetachDisplayOnDrag(const Offset(0, 35.9)), isFalse);
+      // Upward drag toward window title bar
+      expect(shouldDetachDisplayOnDrag(const Offset(0, -50)), isFalse);
+      // Predominantly horizontal drag (scrolling tabs)
+      expect(shouldDetachDisplayOnDrag(const Offset(60, 40)), isFalse);
+    });
+
+    test('picks adjacent display only when single window detaches its active display', () {
+      expect(
+        pickAdjacentDisplayAfterDetach(
+          detachedDisplay: 0,
+          currentDisplay: 0,
+          displayCount: 2,
+          peerSessionCount: 1,
+        ),
+        1,
+      );
+      expect(
+        pickAdjacentDisplayAfterDetach(
+          detachedDisplay: 1,
+          currentDisplay: 1,
+          displayCount: 2,
+          peerSessionCount: 1,
+        ),
+        0,
+      );
+      // Detaching non-active display: keep current window on its display
+      expect(
+        pickAdjacentDisplayAfterDetach(
+          detachedDisplay: 1,
+          currentDisplay: 0,
+          displayCount: 2,
+          peerSessionCount: 1,
+        ),
+        isNull,
+      );
+      // Multiple windows already open: do not disturb current window
+      expect(
+        pickAdjacentDisplayAfterDetach(
+          detachedDisplay: 0,
+          currentDisplay: 0,
+          displayCount: 2,
+          peerSessionCount: 2,
+        ),
+        isNull,
+      );
+      // Single display: no adjacent display
+      expect(
+        pickAdjacentDisplayAfterDetach(
+          detachedDisplay: 0,
+          currentDisplay: 0,
+          displayCount: 1,
+          peerSessionCount: 1,
+        ),
+        isNull,
+      );
+    });
+  });
+
+  group('VibeDisplayTabBar widget behavior & theming', () {
+    testWidgets('renders single & multi displays, switches tabs, detaches via button, and fires virtual display callback', (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final switched = <int>[];
+      final detached = <int>[];
+      var virtualClicks = 0;
+
+      final displays = [
+        _makeDisplay(x: 0, y: 0, width: 2880, height: 1800, scaledWidth: 1440),
+        _makeDisplay(x: 1440, y: 0, width: 1920, height: 1080),
+      ];
+
+      await tester.pumpWidget(
+        _wrapWithTheme(
+          glass: VibeGlassTheme.light,
+          child: VibeDisplayTabBar(
+            displays: displays,
+            currentDisplay: 0,
+            resolutions: [Resolution(1680, 1050), Resolution(1440, 900)],
+            localLogicalResolution: Resolution(1440, 900),
+            switchPrevShortcutHint: 'Cmd+Option+Shift+Left',
+            switchNextShortcutHint: 'Cmd+Option+Shift+Right',
+            onSwitchDisplay: switched.add,
+            onDetachDisplay: detached.add,
+            onVirtualDisplayPressed: () => virtualClicks++,
+          ),
+        ),
+      );
+
+      // Performance iron law: no BackdropFilter inside the persistent top bar
+      expect(
+        find.descendant(
+          of: find.byKey(VibeDisplayTabBar.barKey),
+          matching: find.byType(BackdropFilter),
+        ),
+        findsNothing,
+      );
+
+      expect(find.text('屏幕 1 · 主'), findsOneWidget);
+      expect(find.text('1440×900'), findsWidgets);
+      expect(find.text('屏幕 2'), findsOneWidget);
+      expect(find.text('1920×1080'), findsOneWidget);
+      expect(find.text('全部'), findsOneWidget);
+
+      // Tap display 2 tab -> switch callback
+      await tester.tap(find.byKey(VibeDisplayTabBar.displayTabKey(1)));
+      await tester.pump();
+      expect(switched, [1]);
+
+      // Tap "全部" pill -> kAllDisplayValue
+      await tester.tap(find.byKey(VibeDisplayTabBar.allDisplaysTabKey));
+      await tester.pump();
+      expect(switched, [1, kAllDisplayValue]);
+
+      // Detach icon on selected display 0 tab
+      expect(find.byKey(VibeDisplayTabBar.detachButtonKey(0)), findsOneWidget);
+      await tester.tap(find.byKey(VibeDisplayTabBar.detachButtonKey(0)));
+      await tester.pump();
+      expect(detached, [0]);
+      // Clicking detach should not fire switch callback
+      expect(switched, [1, kAllDisplayValue]);
+
+      // Tap "+" virtual display button
+      await tester.tap(find.byKey(VibeDisplayTabBar.addVirtualDisplayKey));
+      await tester.pump();
+      expect(virtualClicks, 1);
+    });
+
+    testWidgets('hides detach & all-displays pill on single display and blocks switching in privacy mode', (tester) async {
+      final switched = <int>[];
+      final single = [_makeDisplay(width: 2880, height: 1800, scaledWidth: 1440)];
+
+      await tester.pumpWidget(
+        _wrapWithTheme(
+          glass: VibeGlassTheme.dark,
+          child: VibeDisplayTabBar(
+            displays: single,
+            currentDisplay: 0,
+            canSwitchDisplay: false,
+            onSwitchDisplay: switched.add,
+          ),
+        ),
+      );
+
+      expect(find.text('屏幕 1 · 主'), findsOneWidget);
+      expect(find.byKey(VibeDisplayTabBar.allDisplaysTabKey), findsNothing);
+      expect(find.byKey(VibeDisplayTabBar.detachButtonKey(0)), findsNothing);
+
+      await tester.tap(find.byKey(VibeDisplayTabBar.displayTabKey(0)));
+      await tester.pump();
+      expect(switched, isEmpty);
+    });
+
+    testWidgets('vertical drag beyond threshold detaches display and shows floating preview', (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final detached = <int>[];
+      final displays = [
+        _makeDisplay(x: 0, y: 0, width: 2880, height: 1800, scaledWidth: 1440),
+        _makeDisplay(x: 1440, y: 0, width: 1920, height: 1080),
+      ];
+
+      await tester.pumpWidget(
+        _wrapWithTheme(
+          glass: VibeGlassTheme.dark,
+          child: VibeDisplayTabBar(
+            displays: displays,
+            currentDisplay: 0,
+            onDetachDisplay: detached.add,
+          ),
+        ),
+      );
+
+      final tab2Center =
+          tester.getCenter(find.byKey(VibeDisplayTabBar.displayTabKey(1)));
+
+      // Small downward drag (< 36px) should NOT detach
+      final shortGesture = await tester.startGesture(tab2Center);
+      await shortGesture.moveBy(const Offset(0, 20));
+      await tester.pump();
+      expect(find.textContaining('向下拖出独立窗口'), findsOneWidget);
+      await shortGesture.up();
+      await tester.pump();
+      expect(detached, isEmpty);
+
+      // Drag past threshold (>= 36px) shows ready preview and detaches on release
+      final detachGesture = await tester.startGesture(tab2Center);
+      await detachGesture.moveBy(const Offset(4, 56));
+      await tester.pump();
+      expect(find.textContaining('松开以在独立窗口打开 · 屏幕 2'), findsOneWidget);
+      await detachGesture.up();
+      await tester.pump();
+      expect(detached, [1]);
+      expect(find.textContaining('松开以在独立窗口打开'), findsNothing);
+    });
+
+    testWidgets('cleans up root Overlay drag preview immediately if canDetach turns false mid-drag', (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final detached = <int>[];
+      final displays = [
+        _makeDisplay(x: 0, y: 0, width: 2880, height: 1800, scaledWidth: 1440),
+        _makeDisplay(x: 1440, y: 0, width: 1920, height: 1080),
+      ];
+
+      await tester.pumpWidget(
+        _wrapWithTheme(
+          glass: VibeGlassTheme.dark,
+          child: VibeDisplayTabBar(
+            displays: displays,
+            currentDisplay: 0,
+            canDetachDisplay: true,
+            onDetachDisplay: detached.add,
+          ),
+        ),
+      );
+
+      final tab2Center =
+          tester.getCenter(find.byKey(VibeDisplayTabBar.displayTabKey(1)));
+      final gesture = await tester.startGesture(tab2Center);
+      await gesture.moveBy(const Offset(0, 52));
+      await tester.pump();
+      expect(find.textContaining('松开以在独立窗口打开 · 屏幕 2'), findsOneWidget);
+
+      // Simulate privacy mode / display hot-unplug disabling detach mid-drag
+      await tester.pumpWidget(
+        _wrapWithTheme(
+          glass: VibeGlassTheme.dark,
+          child: VibeDisplayTabBar(
+            displays: displays,
+            currentDisplay: 0,
+            canDetachDisplay: false,
+            onDetachDisplay: detached.add,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.textContaining('松开以在独立窗口打开'), findsNothing);
+      expect(find.textContaining('向下拖出独立窗口'), findsNothing);
+
+      await gesture.up();
+      await tester.pump();
+      expect(detached, isEmpty);
+    });
+
+    testWidgets('allows clicking 匹配本机 HiDPI when remote display is same logical size in LoDPI', (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final changes = <(int, int)>[];
+      final lodpiDisplay = _makeDisplay(width: 1440, height: 900);
+      final resolutions = [
+        Resolution(1680, 1050),
+        Resolution(1440, 900),
+      ];
+
+      await tester.pumpWidget(
+        _wrapWithTheme(
+          glass: VibeGlassTheme.light,
+          child: VibeDisplayTabBar(
+            displays: [lodpiDisplay],
+            currentDisplay: 0,
+            resolutions: resolutions,
+            localLogicalResolution: Resolution(1440, 900),
+            onChangeResolution: (w, h) => changes.add((w, h)),
+          ),
+        ),
+      );
+
+      expect(find.text('1x'), findsOneWidget);
+      expect(find.text('HiDPI'), findsNothing);
+
+      await tester.tap(find.byKey(VibeDisplayTabBar.hidpiCapsuleKey));
+      await tester.pumpAndSettle();
+      expect(find.text('匹配本机 HiDPI (1440×900)'), findsOneWidget);
+      expect(find.text('已匹配本机 HiDPI (1440×900)'), findsNothing);
+
+      await tester.tap(find.byKey(VibeDisplayTabBar.hidpiMatchLocalKey));
+      await tester.pumpAndSettle();
+      expect(changes, [(1440, 900)]);
+    });
+
+    testWidgets('HiDPI capsule triggers match-local, restore-original, and manual resolution selection', (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final changes = <(int, int)>[];
+      final display = _makeDisplay(
+        width: 2880,
+        height: 1800,
+        scaledWidth: 1440,
+        originalWidth: 1728,
+        originalHeight: 1117,
+      );
+      final resolutions = [
+        Resolution(1728, 1117),
+        Resolution(1680, 1050),
+        Resolution(1440, 900),
+      ];
+
+      await tester.pumpWidget(
+        _wrapWithTheme(
+          glass: VibeGlassTheme.light,
+          child: VibeDisplayTabBar(
+            displays: [display],
+            currentDisplay: 0,
+            resolutions: resolutions,
+            localLogicalResolution: Resolution(1680, 1050),
+            isOriginalResolutionSet: true,
+            isOriginalResolution: false,
+            onChangeResolution: (w, h) => changes.add((w, h)),
+          ),
+        ),
+      );
+
+      expect(find.byKey(VibeDisplayTabBar.hidpiCapsuleKey), findsOneWidget);
+      expect(find.text('HiDPI'), findsOneWidget);
+      expect(find.text('1x'), findsNothing);
+
+      // Open menu -> tapping already-active HiDPI resolution row is disabled (no-op)
+      await tester.tap(find.byKey(VibeDisplayTabBar.hidpiCapsuleKey));
+      await tester.pumpAndSettle();
+      expect(find.byKey(VibeDisplayTabBar.hidpiMatchLocalKey), findsOneWidget);
+      expect(find.byKey(VibeDisplayTabBar.hidpiRestoreOriginalKey), findsOneWidget);
+
+      await tester.tap(find.text('1440×900').last);
+      await tester.pumpAndSettle();
+      expect(changes, isEmpty);
+
+      // Click "匹配本机 HiDPI (1680×1050)"
+      await tester.tap(find.byKey(VibeDisplayTabBar.hidpiMatchLocalKey));
+      await tester.pumpAndSettle();
+      expect(changes, [(1680, 1050)]);
+
+      // Re-open menu -> click "恢复原始分辨率 (1728×1117)"
+      await tester.tap(find.byKey(VibeDisplayTabBar.hidpiCapsuleKey));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(VibeDisplayTabBar.hidpiRestoreOriginalKey));
+      await tester.pumpAndSettle();
+      expect(changes, [(1680, 1050), (1728, 1117)]);
+    });
+
+    testWidgets('embeds VibeNetworkHud in rightmost slot and avoids overflow in narrow Light & Dark viewports', (tester) async {
+      final fakeFfi = _FakeFFI();
+      final hudModel = fakeFfi.qualityMonitorModel;
+      fakeFfi.ffiModel.setConnectionType('peer-1', true, false, 'WebSocket');
+      hudModel.setShow(true);
+      hudModel.updateQualityStatus({
+        'fps': '{"0": 60}',
+        'speed_bps': '2250000',
+        'delay': '38',
+        'frame_delay_ms': '6',
+        'rx_bytes_total': '${128 * 1024 * 1024}',
+        'tx_bytes_total': '0',
+        'codec_format': 'VP9',
+        'chroma': '4:4:4',
+      });
+
+      final displays = [
+        _makeDisplay(x: 0, y: 0, width: 3456, height: 2234, scaledWidth: 1728),
+        _makeDisplay(x: 1728, y: 0, width: 2560, height: 1440),
+        _makeDisplay(x: 4288, y: 0, width: 1920, height: 1080),
+      ];
+
+      for (final glass in [VibeGlassTheme.light, VibeGlassTheme.dark]) {
+        for (final size in [const Size(620, 420), const Size(1440, 900)]) {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1.0;
+
+          await tester.pumpWidget(
+            _wrapWithTheme(
+              glass: glass,
+              child: VibeDisplayTabBar(
+                displays: displays,
+                currentDisplay: 0,
+                resolutions: [Resolution(1728, 1117), Resolution(1440, 900)],
+                localLogicalResolution: Resolution(1440, 900),
+                qualityMonitorModel: hudModel,
+              ),
+            ),
+          );
+          await tester.pump();
+
+          expect(tester.takeException(), isNull);
+          expect(find.byKey(VibeDisplayTabBar.hudSlotKey), findsOneWidget);
+          expect(find.byKey(VibeNetworkHud.pillKey), findsOneWidget);
+          expect(find.text('WSS'), findsOneWidget);
+          expect(find.text('60 fps'), findsOneWidget);
+        }
+      }
+
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+  });
+}

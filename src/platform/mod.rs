@@ -94,19 +94,35 @@ pub fn breakdown_callback() {
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn change_resolution(name: &str, width: usize, height: usize) -> ResultType<()> {
-    let cur_resolution = current_resolution(name)?;
-    // For MacOS
-    // to-do: Make sure the following comparison works.
-    // For Linux
-    // Just run "xrandr", dpi may not be taken into consideration.
-    // For Windows
-    // dmPelsWidth and dmPelsHeight is the same to width and height
-    // Because this process is running in dpi awareness mode.
-    if cur_resolution.width as usize == width && cur_resolution.height as usize == height {
-        return Ok(());
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(cur_mode) = macos::current_display_mode(name) {
+            if macos::should_skip_active_change(&cur_mode, width, height) {
+                return Ok(());
+            }
+        } else {
+            let cur_resolution = current_resolution(name)?;
+            if cur_resolution.width as usize == width && cur_resolution.height as usize == height {
+                return Ok(());
+            }
+        }
+        hbb_common::log::warn!("Change resolution of '{}' to ({},{})", name, width, height);
+        return change_resolution_directly(name, width, height);
     }
-    hbb_common::log::warn!("Change resolution of '{}' to ({},{})", name, width, height);
-    change_resolution_directly(name, width, height)
+    #[cfg(not(target_os = "macos"))]
+    {
+        let cur_resolution = current_resolution(name)?;
+        // For Linux
+        // Just run "xrandr", dpi may not be taken into consideration.
+        // For Windows
+        // dmPelsWidth and dmPelsHeight is the same to width and height
+        // Because this process is running in dpi awareness mode.
+        if cur_resolution.width as usize == width && cur_resolution.height as usize == height {
+            return Ok(());
+        }
+        hbb_common::log::warn!("Change resolution of '{}' to ({},{})", name, width, height);
+        change_resolution_directly(name, width, height)
+    }
 }
 
 // Android

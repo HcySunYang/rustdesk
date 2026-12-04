@@ -19,8 +19,10 @@ import '../../models/input_model.dart';
 import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../common/shared_state.dart';
+import '../../common/vibe_display_utils.dart';
 import '../../utils/image.dart';
 import '../widgets/remote_toolbar.dart';
+import '../widgets/vibe_display_tab_bar.dart';
 import '../widgets/kb_layout_type_chooser.dart';
 import '../widgets/tabbar_widget.dart';
 import 'macos_full_screen_focus_recovery.dart';
@@ -520,6 +522,9 @@ class _RemotePageState extends State<RemotePage>
     }
     if (isMacOS) stateGlobal.getInputSource(force: true);
     stateGlobal.isFocused.value = true;
+    if (!isWeb && _isSelectedTab) {
+      bind.setCurSessionId(sessionId: _ffi.sessionId);
+    }
 
     // Normal macOS windows wait for PointerEnter or PointerDown. A focused
     // fullscreen Space queues delayed recovery; if this window blurs again, the
@@ -711,6 +716,12 @@ class _RemotePageState extends State<RemotePage>
         ),
       );
 
+  bool get _showVibeDisplayTabBar => shouldShowVibeDisplayTabBar(
+        isMacOSHost: isMacOS,
+        connType: _ffi.connType,
+        isPeerInfoSet: _ffi.ffiModel.pi.isSet.isTrue,
+      );
+
   Widget buildBody(BuildContext context) {
     remoteToolbar(BuildContext context) => RemoteToolbar(
           id: widget.id,
@@ -732,7 +743,7 @@ class _RemotePageState extends State<RemotePage>
         );
 
     bodyWidget() {
-      return Stack(
+      final remoteCanvasStack = Stack(
         children: [
           Container(
               color: kColorCanvas,
@@ -795,6 +806,18 @@ class _RemotePageState extends State<RemotePage>
               _ffi.ffiModel.pi.isSet.isFalse ? emptyOverlay() : Offstage(),
             ],
           ),
+        ],
+      );
+      if (!_showVibeDisplayTabBar) {
+        return remoteCanvasStack;
+      }
+      return Column(
+        children: [
+          VibeRemoteDisplayTabBar(
+            id: widget.id,
+            ffi: _ffi,
+          ),
+          Expanded(child: remoteCanvasStack),
         ],
       );
     }
@@ -1004,14 +1027,16 @@ class _RemotePageState extends State<RemotePage>
                   zoomCursor: _zoomCursor,
                 )));
     }
-    paints.add(
-      Positioned(
-        top: 10,
-        right: 10,
-        child: _buildRawTouchAndPointerRegion(
-            QualityMonitor(_ffi.qualityMonitorModel), null, null),
-      ),
-    );
+    if (!_showVibeDisplayTabBar) {
+      paints.add(
+        Positioned(
+          top: 10,
+          right: 10,
+          child: _buildRawTouchAndPointerRegion(
+              QualityMonitor(_ffi.qualityMonitorModel), null, null),
+        ),
+      );
+    }
     return Stack(
       children: paints,
     );
