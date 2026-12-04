@@ -139,8 +139,8 @@
   2. 复用上游由内而外逐层签名范式（先签内嵌动态库、Framework 与 `service`，再签主 `.app`，不使用已弃用的 `--deep` 签名），保持非沙盒 + Hardened Runtime + 严格 ATS。
   3. 落地 `deploy/release-macos-dmg.sh`（默认 `--dry-run` 预检证书/配置/无硬编码，`--apply` 才执行签名、打包 `.dmg`、公证与装订）。
 - **验收标准（DoD）**：
-  - [ ] `git check-ignore -v` 确认本地签名配置文件被忽略，`--dry-run` 预检全绿；
-  - [ ] （用户本地执行一次 `--apply` 后）`spctl` 与 `codesign` 校验通过，覆盖升级后 macOS 三项系统权限不重弹。
+  - [x] `git check-ignore -v` 确认本地签名配置文件被忽略，`--dry-run` 预检全绿（`bash -n`/`shellcheck`、`xcodebuild -showBuildSettings`、`scripts/build-macos-dev.sh --release --test` Rust `283/283` + `clipboard` `22/22` + Flutter `193/193` + `VibeRemote.app` 实包校验、`deploy/release-macos-dmg.sh --dry-run` 0 failure & `--require-signing` fail-closed，以及 **Architect** 1+1 终审 `APPROVE`）；
+  - [ ] （用户本地执行一次 `--apply` 后）`spctl` 与 `codesign` 校验通过，覆盖升级后 macOS 三项系统权限不重弹（待用户本机填写 `LocalSigning.xcconfig`、安装 Developer ID Application 证书并配置 `VR_NOTARY_PROFILE` 或 0600 `.p8` API Key 后执行 `deploy/release-macos-dmg.sh --apply` 完成真机验收）。
 
 ---
 

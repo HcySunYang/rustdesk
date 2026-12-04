@@ -1,14 +1,29 @@
 // Application-level settings for the Runner target.
 //
-// This may be replaced with something auto-generated from metadata (e.g., pubspec.yaml) in the
-// future. If not, the values below would default to using the project name when this becomes a
-// 'flutter create' template.
+// Safe public-fork defaults live here; local Apple Developer ID signing and
+// personal bundle identifiers are injected via gitignored LocalSigning.xcconfig
+// (see LocalSigning.xcconfig.example).
 
-// The application's name. By default this is also the title of the Flutter window.
-PRODUCT_NAME = RustDesk
+// The application's name. Keep consistent with Rust VR_APP_NAME for service IPC auth.
+PRODUCT_NAME = VibeRemote
 
-// The application's bundle identifier
-PRODUCT_BUNDLE_IDENTIFIER = com.carriez.flutterHbb
+// Fixed Swift module name matching MainMenu.xib customModule="VibeRemote".
+PRODUCT_MODULE_NAME = VibeRemote
 
-// The copyright displayed in application information
-PRODUCT_COPYRIGHT = Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved.
+// Safe local-only default bundle identifier (override in LocalSigning.xcconfig for release).
+PRODUCT_BUNDLE_IDENTIFIER = dev.viberemote.app.local
+
+// The copyright displayed in application information.
+PRODUCT_COPYRIGHT = Copyright © 2026 VibeRemote Contributors. All rights reserved.
+
+// Custom URL scheme referenced by Info.plist CFBundleURLSchemes.
+VR_URL_SCHEME = viberemote
+
+// Safe local ad-hoc signing defaults so contributors can build without LocalSigning.xcconfig.
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = -
+DEVELOPMENT_TEAM =
+PROVISIONING_PROFILE_SPECIFIER =
+
+// Optional local signing & branding overrides (gitignored; NEVER commit).
+#include? "LocalSigning.xcconfig"

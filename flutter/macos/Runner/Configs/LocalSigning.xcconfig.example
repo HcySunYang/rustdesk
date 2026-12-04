@@ -1,0 +1,34 @@
+// ==============================================================================
+// VibeRemote macOS Local Signing & Branding Overrides (EXAMPLE TEMPLATE)
+//
+// Setup:
+//   cp flutter/macos/Runner/Configs/LocalSigning.xcconfig.example \
+//      flutter/macos/Runner/Configs/LocalSigning.xcconfig
+//   chmod 600 flutter/macos/Runner/Configs/LocalSigning.xcconfig
+//
+// Security rules (public fork):
+//   - LocalSigning.xcconfig is gitignored (**/LocalSigning.xcconfig).
+//   - NEVER commit real Apple Team IDs, personal domains, or signing identities.
+//   - Keep PRODUCT_NAME identical to VR_APP_NAME in deploy/vibe-build.local.env
+//     so the main app and bundled macOS `service` share identical IPC naming.
+//   - Use a dedicated VibeRemote bundle ID and keep it stable across upgrades
+//     so macOS preserves Screen Recording, Accessibility, and Input Monitoring
+//     permissions without re-prompting.
+// ==============================================================================
+
+// Application bundle name (must match VR_APP_NAME when building Rust core)
+PRODUCT_NAME = VibeRemote
+
+// Dedicated VibeRemote bundle identifier (replace with your personal reverse-DNS ID)
+PRODUCT_BUNDLE_IDENTIFIER = art.example.viberemote
+
+// URL scheme registered in Info.plist (CFBundleURLSchemes)
+VR_URL_SCHEME = viberemote
+
+// Apple Developer Program 10-character Team ID (replace with your real Team ID)
+DEVELOPMENT_TEAM = <APPLE_TEAM_ID>
+
+// Manual Developer ID Application signing for notarized .dmg distribution
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = Developer ID Application
+PROVISIONING_PROFILE_SPECIFIER =

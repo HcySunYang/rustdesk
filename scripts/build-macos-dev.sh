@@ -36,7 +36,7 @@ Options:
   --skip-cargo       Skip `cargo build` (and Rust tests when combined with --test)
   --skip-flutter     Skip `flutter build macos` and app bundling (and Flutter tests with --test)
   --test             Run Rust unit tests (--lib + clipboard) and Flutter analyze/test
-  --run              Launch the built RustDesk.app after building
+  --run              Launch the built macOS .app bundle after building
   --env-file <path>  Safely load allowlisted VR_* build env vars from file
   --no-vibe-env      Disable auto-loading deploy/vibe-build.local.env
   -h, --help         Show this help message
@@ -327,7 +327,7 @@ print_vibe_env_summary() {
 
   ok "VibeRemote build env active (source: ${src})"
   printf '       app=%s | server=%s | relay=%s | api=%s\n' \
-    "${VR_APP_NAME:-<default: RustDesk>}" \
+    "${VR_APP_NAME:-<default: ${RESOLVED_PRODUCT_NAME}>}" \
     "${VR_RENDEZVOUS_SERVER:-<unset>}" \
     "${VR_RELAY_SERVER:-<unset>}" \
     "${VR_API_SERVER:-<unset>}"
@@ -343,7 +343,52 @@ print_vibe_env_summary() {
     "$wl_state"
 }
 
+resolve_xcode_product_name() {
+  local result="VibeRemote"
+  local cfg raw_line line key val
+  for cfg in \
+    "${REPO_ROOT}/flutter/macos/Runner/Configs/AppInfo.xcconfig" \
+    "${REPO_ROOT}/flutter/macos/Runner/Configs/LocalSigning.xcconfig"; do
+    [[ -f "$cfg" ]] || continue
+    while IFS= read -r raw_line || [[ -n "$raw_line" ]]; do
+      raw_line="${raw_line%$'\r'}"
+      line="${raw_line%%//*}"
+      line="$(trim_whitespace "$line")"
+      [[ -z "$line" || "$line" != *=* ]] && continue
+      key="$(trim_whitespace "${line%%=*}")"
+      if [[ "$key" == "PRODUCT_NAME" ]]; then
+        val="$(trim_whitespace "${line#*=}")"
+        if [[ "$val" == \"*\" && ${#val} -ge 2 ]]; then
+          val="${val:1:${#val}-2}"
+        fi
+        if [[ -n "$val" ]]; then
+          result="$val"
+        fi
+      fi
+    done < "$cfg"
+  done
+  printf '%s' "$result"
+}
+
+resolve_app_bundle_path() {
+  local products_dir="${REPO_ROOT}/flutter/build/macos/Build/Products/${PRODUCTS_SUBDIR}"
+  local app_filename_file="${REPO_ROOT}/flutter/macos/Flutter/ephemeral/.app_filename"
+  local app_filename=""
+  if [[ -f "$app_filename_file" ]]; then
+    app_filename="$(trim_whitespace "$(head -n 1 "$app_filename_file" 2>/dev/null || true)")"
+    if [[ -n "$app_filename" && "$app_filename" != */* && "$app_filename" == *.app ]]; then
+      printf '%s/%s' "$products_dir" "$app_filename"
+      return 0
+    fi
+  fi
+  printf '%s/%s.app' "$products_dir" "$RESOLVED_PRODUCT_NAME"
+}
+
+RESOLVED_PRODUCT_NAME="VibeRemote"
+
 init_vibe_build_env() {
+  RESOLVED_PRODUCT_NAME="$(resolve_xcode_product_name)"
+
   if [[ -n "$VIBE_ENV_FILE" ]]; then
     if [[ ! -f "$VIBE_ENV_FILE" ]]; then
       fail "Specified --env-file not found: ${VIBE_ENV_FILE}"
@@ -354,8 +399,25 @@ init_vibe_build_env() {
     load_vibe_env_file "$DEFAULT_VIBE_ENV_FILE"
   fi
 
+  local had_explicit_env=0
   if [[ -n "$LOADED_VIBE_ENV_FILE" ]] || has_any_vibe_env; then
+    had_explicit_env=1
+  fi
+
+  local auto_synced_app_name=0
+  if [[ -n "${VR_APP_NAME:-}" ]]; then
+    if [[ "${VR_APP_NAME}" != "${RESOLVED_PRODUCT_NAME}" ]]; then
+      warn "VR_APP_NAME ('${VR_APP_NAME}') differs from Xcode PRODUCT_NAME ('${RESOLVED_PRODUCT_NAME}'); bundled macOS service IPC auth requires them to match"
+    fi
+  elif [[ "$NO_VIBE_ENV" -eq 0 || "$SKIP_FLUTTER" -eq 0 ]]; then
+    export VR_APP_NAME="${RESOLVED_PRODUCT_NAME}"
+    auto_synced_app_name=1
+  fi
+
+  if [[ "$had_explicit_env" -eq 1 ]]; then
     print_vibe_env_summary
+  elif [[ "$auto_synced_app_name" -eq 1 ]]; then
+    ok "Aligned Rust VR_APP_NAME with Xcode PRODUCT_NAME: ${VR_APP_NAME}"
   fi
 }
 
@@ -633,7 +695,7 @@ fi
 # ---------------------------------------------------------------------------
 # Step 2: Flutter macOS build & service bundling
 # ---------------------------------------------------------------------------
-APP_BUNDLE="${REPO_ROOT}/flutter/build/macos/Build/Products/${PRODUCTS_SUBDIR}/RustDesk.app"
+APP_BUNDLE="${REPO_ROOT}/flutter/build/macos/Build/Products/${PRODUCTS_SUBDIR}/${RESOLVED_PRODUCT_NAME}.app"
 ENTITLEMENTS_FILE="${REPO_ROOT}/flutter/macos/Runner/Release.entitlements"
 if [[ "$BUILD_MODE" == "debug" ]]; then
   ENTITLEMENTS_FILE="${REPO_ROOT}/flutter/macos/Runner/DebugProfile.entitlements"
@@ -667,24 +729,35 @@ if [[ "$SKIP_FLUTTER" -eq 0 ]]; then
     echo "==> Temporarily staged debug dylib for Xcode Embed Libraries (will restore target/release afterward)"
   fi
 
-  echo "==> Building Flutter macOS app (${BUILD_MODE}, arm64)..."
+  echo "==> Building Flutter macOS app (${BUILD_MODE}, arm64, product=${RESOLVED_PRODUCT_NAME})..."
   (
     cd "${REPO_ROOT}/flutter"
     flutter pub get --enforce-lockfile
-    # Local unsigned/ad-hoc dev builds disable Hardened Runtime Library Validation via xcodebuild
-    # override (keeping project.pbxproj's Hardened Runtime intact for Step 07 Developer ID signing)
-    # so dyld accepts ad-hoc signed FlutterMacOS.framework & liblibrustdesk.dylib on Apple Silicon.
+    # Local unsigned/ad-hoc dev builds disable Hardened Runtime Library Validation and pin
+    # ad-hoc manual signing via xcodebuild overrides (keeping project.pbxproj's Hardened Runtime
+    # and LocalSigning.xcconfig's PRODUCT_NAME/PRODUCT_BUNDLE_IDENTIFIER intact for Step 07
+    # Developer ID signing) so dyld accepts ad-hoc signed frameworks on Apple Silicon even when
+    # LocalSigning.xcconfig points to a Developer ID Application identity.
     FLUTTER_XCODE_ARCHS=arm64 \
     FLUTTER_XCODE_ONLY_ACTIVE_ARCH=YES \
     FLUTTER_XCODE_ENABLE_HARDENED_RUNTIME=NO \
+    FLUTTER_XCODE_CODE_SIGN_STYLE=Manual \
+    FLUTTER_XCODE_CODE_SIGN_IDENTITY=- \
+    FLUTTER_XCODE_DEVELOPMENT_TEAM='' \
       flutter build macos --no-pub "--${BUILD_MODE}"
   )
 
-  # Restore target/release immediately after Xcode copies the dylib into Debug/RustDesk.app.
+  # Restore target/release immediately after Xcode copies the dylib into the app bundle.
   cleanup_debug_stage
 
+  APP_BUNDLE="$(resolve_app_bundle_path)"
+  if [[ ! -d "${APP_BUNDLE}" ]]; then
+    echo "ERROR: Built app bundle not found at ${APP_BUNDLE}" >&2
+    exit 1
+  fi
+
   if [[ ! -f "${TARGET_DIR}/service" ]]; then
-    echo "ERROR: ${TARGET_DIR}/service not found; cannot bundle service into RustDesk.app" >&2
+    echo "ERROR: ${TARGET_DIR}/service not found; cannot bundle service into ${APP_BUNDLE}" >&2
     exit 1
   fi
   cp -f "${TARGET_DIR}/service" "${APP_BUNDLE}/Contents/MacOS/service"
@@ -696,6 +769,7 @@ if [[ "$SKIP_FLUTTER" -eq 0 ]]; then
   echo "==> Built app bundle: ${APP_BUNDLE}"
 else
   echo "==> Skipping Flutter macOS build (--skip-flutter)"
+  APP_BUNDLE="$(resolve_app_bundle_path)"
 fi
 
 # ---------------------------------------------------------------------------
