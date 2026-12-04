@@ -525,7 +525,12 @@ class _DesktopTabState extends State<DesktopTab>
   Widget build(BuildContext context) {
     return Column(children: [
       Obx(() {
+        final hideForMacStarportHome = isMacOS &&
+            tabType == DesktopTabType.main &&
+            state.value.tabs.length == 1 &&
+            !bind.isIncomingOnly();
         if (stateGlobal.showTabBar.isTrue &&
+            !hideForMacStarportHome &&
             !(kUseCompatibleUiMode && isHideSingleItem())) {
           final showBottomDivider = _showTabBarBottomDivider(tabType);
           return SizedBox(

@@ -157,8 +157,8 @@
      - macOS 三项权限自检已有现成 FFI，无需新增桥接；
      - 未建连前设备卡片展示真实可用数据（别名/主机名、平台、在线态与 `vr/api` 元数据），不伪造未连接前的单设备延迟或实时分辨率；若启用 WSS，确保消费 `vr/api` 心跳在线态且不被开源 `hbbs` 超时查询覆写为离线。
 - **验收标准（DoD）**：
-  - [ ] `flutter analyze` 与首页核心组件 Widget 测试通过；
-  - [ ] 本机启动视觉对齐 Figma `M01`/`M01-Dark`，主/子窗口及快捷工具路由全部正常。
+  - [x] `flutter analyze` 与首页核心组件 Widget 测试通过（5 项新增文件严格 `flutter analyze` 0 issues、`flutter test --no-pub` `207` 全绿含 14 项 Step 08 单测/Widget 测，已闭合 **Architect** 终审与外部专家审查 `P1-1`/`P2-1`）；
+  - [ ] 本机启动视觉对齐 Figma `M01`/`M01-Dark`，主/子窗口及快捷工具路由全部正常（已完成 `VibeRemote.app` Release 实包编译与 5s GUI 进程存活零崩溃/零刷屏烟测；待用户本机交互启动 `./scripts/build-macos-dev.sh --run` 肉眼走查 Light/Dark 质感并点击 4 个快捷入口实测真实子窗口路由）。
 
 ---
 
