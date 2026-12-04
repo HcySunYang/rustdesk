@@ -106,5 +106,21 @@ fn main() {
     if target_os == "android" {
         build_android_ifaddrs();
     }
+    for var in [
+        "VR_APP_NAME",
+        "VR_RENDEZVOUS_SERVER",
+        "VR_RELAY_SERVER",
+        "VR_API_SERVER",
+        "VR_RS_PUB_KEY",
+        "VR_WS_PORT",
+        "VR_ALLOW_WEBSOCKET",
+        "VR_RELAY_FALLBACK_DELAY",
+        "VR_ID_WHITELIST",
+        "VR_APPROVE_MODE",
+        "VR_VERIFICATION_METHOD",
+        "VR_ENABLE_TRUSTED_DEVICES",
+    ] {
+        println!("cargo:rerun-if-env-changed={}", var);
+    }
     println!("cargo:rerun-if-changed=build.rs");
 }

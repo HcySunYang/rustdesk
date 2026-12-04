@@ -65,6 +65,7 @@ flutter/web/
 deploy/.env.prod
 deploy/.env.local
 deploy/config.local.env
+deploy/vibe-build.local.env
 deploy/known_hosts.local
 deploy/keys/
 deploy/secrets/

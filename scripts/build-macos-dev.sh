@@ -18,6 +18,10 @@ SKIP_CARGO=0
 SKIP_FLUTTER=0
 RUN_TESTS=0
 RUN_APP=0
+VIBE_ENV_FILE=""
+NO_VIBE_ENV=0
+DEFAULT_VIBE_ENV_FILE="${REPO_ROOT}/deploy/vibe-build.local.env"
+LOADED_VIBE_ENV_FILE=""
 
 usage() {
   cat <<'EOF'
@@ -26,20 +30,24 @@ Usage: scripts/build-macos-dev.sh [options]
 Build, test, or verify the VibeRemote macOS Apple Silicon (arm64) dev chain.
 
 Options:
-  --check          Run environment & repository preflight checks only, then exit
-  --release        Build in Release mode (default)
-  --debug          Build in Debug mode
-  --skip-cargo     Skip `cargo build` (and Rust tests when combined with --test)
-  --skip-flutter   Skip `flutter build macos` and app bundling (and Flutter tests with --test)
-  --test           Run Rust unit tests (--lib + clipboard) and Flutter analyze/test
-  --run            Launch the built RustDesk.app after building
-  -h, --help       Show this help message
+  --check            Run environment & repository preflight checks only, then exit
+  --release          Build in Release mode (default)
+  --debug            Build in Debug mode
+  --skip-cargo       Skip `cargo build` (and Rust tests when combined with --test)
+  --skip-flutter     Skip `flutter build macos` and app bundling (and Flutter tests with --test)
+  --test             Run Rust unit tests (--lib + clipboard) and Flutter analyze/test
+  --run              Launch the built RustDesk.app after building
+  --env-file <path>  Safely load allowlisted VR_* build env vars from file
+  --no-vibe-env      Disable auto-loading deploy/vibe-build.local.env
+  -h, --help         Show this help message
 
 Environment overrides (preserved if already set):
   VCPKG_ROOT                Path to pinned vcpkg checkout (default: $HOME/vcpkg)
   FLUTTER_ROOT              Path to Flutter SDK root (default: $HOME/development/flutter)
   LIBCLANG_PATH             Directory containing libclang.dylib (auto-detected from Homebrew llvm)
   MACOSX_DEPLOYMENT_TARGET  macOS deployment target (default: 12.3)
+  VR_*                      Compile-time VibeRemote defaults (auto-loaded from
+                            deploy/vibe-build.local.env when present; shell overrides win)
 EOF
 }
 
@@ -73,6 +81,28 @@ while [[ $# -gt 0 ]]; do
       RUN_APP=1
       shift
       ;;
+    --env-file)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "ERROR: --env-file requires a file path argument" >&2
+        usage >&2
+        exit 2
+      fi
+      VIBE_ENV_FILE="$2"
+      shift 2
+      ;;
+    --env-file=*)
+      VIBE_ENV_FILE="${1#*=}"
+      if [[ -z "$VIBE_ENV_FILE" ]]; then
+        echo "ERROR: --env-file requires a non-empty file path" >&2
+        usage >&2
+        exit 2
+      fi
+      shift
+      ;;
+    --no-vibe-env)
+      NO_VIBE_ENV=1
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -84,6 +114,11 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "$NO_VIBE_ENV" -eq 1 && -n "$VIBE_ENV_FILE" ]]; then
+  echo "ERROR: --env-file and --no-vibe-env cannot be used together" >&2
+  exit 2
+fi
 
 # ---------------------------------------------------------------------------
 # Tool path auto-discovery (never clobber explicit caller overrides)
@@ -164,6 +199,165 @@ WARNINGS=0
 ok()   { printf '[OK]   %s\n' "$1"; }
 warn() { printf '[WARN] %s\n' "$1"; WARNINGS=$((WARNINGS + 1)); }
 fail() { printf '[FAIL] %s\n' "$1" >&2; FAILURES=$((FAILURES + 1)); }
+
+# ---------------------------------------------------------------------------
+# Safe VibeRemote build env loader (allowlisted VR_* keys only; never `source`)
+# ---------------------------------------------------------------------------
+trim_whitespace() {
+  local s="$1"
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
+
+is_allowed_vibe_env_key() {
+  case "$1" in
+    VR_APP_NAME|VR_RENDEZVOUS_SERVER|VR_RELAY_SERVER|VR_API_SERVER|\
+    VR_RS_PUB_KEY|VR_WS_PORT|VR_ALLOW_WEBSOCKET|VR_RELAY_FALLBACK_DELAY|\
+    VR_ID_WHITELIST|VR_APPROVE_MODE|VR_VERIFICATION_METHOD|VR_ENABLE_TRUSTED_DEVICES)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+load_vibe_env_file() {
+  local env_file="$1"
+  local file_mode raw_line line key val
+  local re_dquote='^"([^"]*)"([[:space:]]*(#.*)?)?$'
+  local re_squote="^'([^']*)'([[:space:]]*(#.*)?)?$"
+  local re_inline_comment='^([^#]*[^[:space:]])[[:space:]]+#.*$'
+
+  file_mode="$(stat -f '%Lp' "$env_file" 2>/dev/null || stat -c '%a' "$env_file" 2>/dev/null || echo "unknown")"
+  if [[ "$file_mode" != "600" && "$file_mode" != "400" ]]; then
+    warn "Build env file ${env_file} has mode ${file_mode}; recommend: chmod 600 '${env_file}'"
+  fi
+
+  while IFS= read -r raw_line || [[ -n "$raw_line" ]]; do
+    raw_line="${raw_line%$'\r'}"
+    line="$(trim_whitespace "$raw_line")"
+    [[ -z "$line" || "${line:0:1}" == "#" ]] && continue
+
+    if [[ "$line" == export[[:space:]]* ]]; then
+      line="$(trim_whitespace "${line#export}")"
+    fi
+
+    if [[ "$line" != *=* ]]; then
+      warn "Ignoring malformed line in ${env_file} (missing '=')"
+      continue
+    fi
+
+    key="$(trim_whitespace "${line%%=*}")"
+    val="$(trim_whitespace "${line#*=}")"
+
+    if ! is_allowed_vibe_env_key "$key"; then
+      warn "Ignoring non-allowlisted key '${key}' in ${env_file}"
+      continue
+    fi
+
+    if [[ "$val" =~ $re_dquote ]]; then
+      val="${BASH_REMATCH[1]}"
+    elif [[ "$val" =~ $re_squote ]]; then
+      val="${BASH_REMATCH[1]}"
+    elif [[ "$val" == \"* || "$val" == \'* ]]; then
+      fail "Malformed quoted value for '${key}' in ${env_file}"
+      continue
+    elif [[ "$val" == "#"* ]]; then
+      val=""
+    elif [[ "$val" =~ $re_inline_comment ]]; then
+      val="${BASH_REMATCH[1]}"
+    fi
+
+    # Preserve explicit caller environment overrides
+    if [[ -z "${!key+x}" ]]; then
+      export "${key}=${val}"
+    fi
+  done < "$env_file"
+
+  LOADED_VIBE_ENV_FILE="$env_file"
+}
+
+has_any_vibe_env() {
+  local k
+  for k in \
+    VR_APP_NAME VR_RENDEZVOUS_SERVER VR_RELAY_SERVER VR_API_SERVER \
+    VR_RS_PUB_KEY VR_WS_PORT VR_ALLOW_WEBSOCKET VR_RELAY_FALLBACK_DELAY \
+    VR_ID_WHITELIST VR_APPROVE_MODE VR_VERIFICATION_METHOD VR_ENABLE_TRUSTED_DEVICES; do
+    if [[ -n "${!k:-}" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+count_csv_entries() {
+  local csv="$1"
+  local count=0
+  local item trimmed
+  local IFS=','
+  read -r -a _parts <<< "$csv"
+  for item in "${_parts[@]+"${_parts[@]}"}"; do
+    trimmed="$(trim_whitespace "$item")"
+    if [[ -n "$trimmed" ]]; then
+      count=$((count + 1))
+    fi
+  done
+  printf '%d' "$count"
+}
+
+print_vibe_env_summary() {
+  local src="environment"
+  if [[ -n "$LOADED_VIBE_ENV_FILE" ]]; then
+    src="$LOADED_VIBE_ENV_FILE"
+  fi
+
+  local key_state="<unset>"
+  if [[ -n "${VR_RS_PUB_KEY:-}" ]]; then
+    key_state="<set (redacted)>"
+  fi
+
+  local wl_state="<unset>"
+  if [[ -n "${VR_ID_WHITELIST:-}" ]]; then
+    local wl_count
+    wl_count="$(count_csv_entries "${VR_ID_WHITELIST}")"
+    wl_state="<set (${wl_count} entries, redacted)>"
+  fi
+
+  ok "VibeRemote build env active (source: ${src})"
+  printf '       app=%s | server=%s | relay=%s | api=%s\n' \
+    "${VR_APP_NAME:-<default: RustDesk>}" \
+    "${VR_RENDEZVOUS_SERVER:-<unset>}" \
+    "${VR_RELAY_SERVER:-<unset>}" \
+    "${VR_API_SERVER:-<unset>}"
+  printf '       ws=%s (port=%s) | relay_delay=%s | approve=%s | verify=%s | trusted=%s\n' \
+    "${VR_ALLOW_WEBSOCKET:-N}" \
+    "${VR_WS_PORT:-<default: 9443>}" \
+    "${VR_RELAY_FALLBACK_DELAY:-<default: 1>}" \
+    "${VR_APPROVE_MODE:-<default: password>}" \
+    "${VR_VERIFICATION_METHOD:-<default: use-permanent-password>}" \
+    "${VR_ENABLE_TRUSTED_DEVICES:-<default: Y>}"
+  printf '       rs_pub_key=%s | id_whitelist=%s\n' \
+    "$key_state" \
+    "$wl_state"
+}
+
+init_vibe_build_env() {
+  if [[ -n "$VIBE_ENV_FILE" ]]; then
+    if [[ ! -f "$VIBE_ENV_FILE" ]]; then
+      fail "Specified --env-file not found: ${VIBE_ENV_FILE}"
+      return 0
+    fi
+    load_vibe_env_file "$VIBE_ENV_FILE"
+  elif [[ "$NO_VIBE_ENV" -eq 0 && -f "$DEFAULT_VIBE_ENV_FILE" ]]; then
+    load_vibe_env_file "$DEFAULT_VIBE_ENV_FILE"
+  fi
+
+  if [[ -n "$LOADED_VIBE_ENV_FILE" ]] || has_any_vibe_env; then
+    print_vibe_env_summary
+  fi
+}
 
 read_expected_vcpkg_baseline() {
   local vcpkg_json="${REPO_ROOT}/vcpkg.json"
@@ -351,6 +545,9 @@ except Exception:
        RustDesk GitHub Actions (`bridge.yml`) and unpack it into the repo root.
 EOF
   fi
+
+  # 10. Optional VibeRemote compile-time build env
+  init_vibe_build_env
 
   echo "==> Preflight summary: ${FAILURES} failure(s), ${WARNINGS} warning(s)"
   if [[ "$FAILURES" -gt 0 ]]; then
