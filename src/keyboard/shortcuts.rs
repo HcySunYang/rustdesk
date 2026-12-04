@@ -72,6 +72,8 @@ pub mod action_id {
     pub const SWITCH_TAB_PREV: &str           = "switch_tab_prev";
     pub const TOGGLE_VOICE_CALL: &str         = "toggle_voice_call";
     pub const TOGGLE_VIEW_ONLY: &str          = "toggle_view_only";
+    pub const VIBE_TOGGLE_ORB: &str           = "vibe_toggle_orb";
+    pub const VIBE_TOGGLE_PIP: &str           = "vibe_toggle_pip";
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -241,6 +243,314 @@ pub fn event_to_key_name(event: &rdev::Event) -> Option<String> {
     })
 }
 
+#[cfg(any(target_os = "macos", test))]
+const VIBE_HOTKEYS_FLUTTER_OPTION_KEY: &str = "vibe-control-hotkeys";
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VibeHotkeyBinding {
+    pub(crate) key: String,
+    pub(crate) control: bool,
+    pub(crate) alt: bool,
+    pub(crate) meta: bool,
+    pub(crate) shift: bool,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl VibeHotkeyBinding {
+    pub(crate) fn default_toggle_orb() -> Self {
+        Self {
+            key: "g".into(),
+            control: true,
+            alt: true,
+            meta: false,
+            shift: false,
+        }
+    }
+
+    pub(crate) fn default_toggle_pip() -> Self {
+        Self {
+            key: "g".into(),
+            control: false,
+            alt: true,
+            meta: false,
+            shift: false,
+        }
+    }
+
+    pub(crate) fn has_primary_modifier(&self) -> bool {
+        self.control || self.alt || self.meta
+    }
+
+    fn matches(&self, key: &str, alt: bool, ctrl: bool, shift: bool, command: bool) -> bool {
+        self.has_primary_modifier()
+            && !self.key.is_empty()
+            && self.key == key
+            && self.alt == alt
+            && self.control == ctrl
+            && self.shift == shift
+            && self.meta == command
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VibeControlHotkeys {
+    pub(crate) toggle_orb: Option<VibeHotkeyBinding>,
+    pub(crate) toggle_pip: Option<VibeHotkeyBinding>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Default for VibeControlHotkeys {
+    fn default() -> Self {
+        Self {
+            toggle_orb: Some(VibeHotkeyBinding::default_toggle_orb()),
+            toggle_pip: Some(VibeHotkeyBinding::default_toggle_pip()),
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawVibeHotkeyBinding {
+    #[serde(default)]
+    rust_key: Option<String>,
+    #[serde(default)]
+    key_label: Option<String>,
+    #[serde(default)]
+    control: bool,
+    #[serde(default)]
+    alt: bool,
+    #[serde(default)]
+    meta: bool,
+    #[serde(default)]
+    shift: bool,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn normalize_vibe_key_from_label(label: &str) -> Option<String> {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed {
+        "←" => return Some("arrow_left".into()),
+        "→" => return Some("arrow_right".into()),
+        "↑" => return Some("arrow_up".into()),
+        "↓" => return Some("arrow_down".into()),
+        "-" => return Some("minus".into()),
+        "=" => return Some("equal".into()),
+        "[" => return Some("bracket_left".into()),
+        "]" => return Some("bracket_right".into()),
+        ";" => return Some("semicolon".into()),
+        "'" => return Some("quote".into()),
+        "," => return Some("comma".into()),
+        "." => return Some("period".into()),
+        "/" => return Some("slash".into()),
+        "\\" => return Some("backslash".into()),
+        "`" => return Some("backquote".into()),
+        _ => {}
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.len() == 1 {
+        let b = lower.as_bytes()[0];
+        if b.is_ascii_lowercase() {
+            return Some(lower);
+        }
+        if b.is_ascii_digit() {
+            return Some(format!("digit{}", lower));
+        }
+        return None;
+    }
+    match lower.as_str() {
+        "space" => Some("space".into()),
+        "esc" | "escape" => Some("escape".into()),
+        "tab" => Some("tab".into()),
+        "enter" | "return" => Some("enter".into()),
+        "backspace" => Some("backspace".into()),
+        "delete" => Some("delete".into()),
+        "arrow_left" | "arrow left" => Some("arrow_left".into()),
+        "arrow_right" | "arrow right" => Some("arrow_right".into()),
+        "arrow_up" | "arrow up" => Some("arrow_up".into()),
+        "arrow_down" | "arrow down" => Some("arrow_down".into()),
+        "f1" | "f2" | "f3" | "f4" | "f5" | "f6" | "f7" | "f8" | "f9" | "f10" | "f11" | "f12" => {
+            Some(lower)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl RawVibeHotkeyBinding {
+    fn into_binding(self) -> Option<VibeHotkeyBinding> {
+        let key = self
+            .rust_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase)
+            .or_else(|| self.key_label.as_deref().and_then(normalize_vibe_key_from_label))?;
+        let binding = VibeHotkeyBinding {
+            key,
+            control: self.control,
+            alt: self.alt,
+            meta: self.meta,
+            shift: self.shift,
+        };
+        if !binding.has_primary_modifier() {
+            return None;
+        }
+        Some(binding)
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_vibe_binding_field(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    fallback: VibeHotkeyBinding,
+) -> Option<VibeHotkeyBinding> {
+    match obj.get(field) {
+        None | Some(serde_json::Value::Null) => Some(fallback),
+        Some(val) => match serde_json::from_value::<RawVibeHotkeyBinding>(val.clone()) {
+            Ok(raw_binding) => raw_binding.into_binding(),
+            Err(e) => {
+                log::warn!("Failed to parse vibe control hotkey '{}': {}", field, e);
+                Some(fallback)
+            }
+        },
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn parse_vibe_control_hotkeys(raw: &str) -> VibeControlHotkeys {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return VibeControlHotkeys::default();
+    }
+    let value: serde_json::Value = match serde_json::from_str(trimmed) {
+        Ok(v) => v,
+        Err(e) => {
+            log::warn!("Failed to parse vibe control hotkeys config: {}", e);
+            return VibeControlHotkeys::default();
+        }
+    };
+    let Some(obj) = value.as_object() else {
+        log::warn!("Vibe control hotkeys config is not a JSON object");
+        return VibeControlHotkeys::default();
+    };
+    let toggle_orb = parse_vibe_binding_field(
+        obj,
+        "toggleOrb",
+        VibeHotkeyBinding::default_toggle_orb(),
+    );
+    let toggle_pip = parse_vibe_binding_field(
+        obj,
+        "togglePip",
+        VibeHotkeyBinding::default_toggle_pip(),
+    );
+    if toggle_orb.is_some() && toggle_orb == toggle_pip {
+        return VibeControlHotkeys::default();
+    }
+    VibeControlHotkeys {
+        toggle_orb,
+        toggle_pip,
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+lazy_static::lazy_static! {
+    static ref VIBE_HOTKEYS_CACHE: RwLock<Arc<VibeControlHotkeys>> = RwLock::new(Arc::new(
+        parse_vibe_control_hotkeys(&hbb_common::config::LocalConfig::get_flutter_option(
+            VIBE_HOTKEYS_FLUTTER_OPTION_KEY,
+        ))
+    ));
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn current_vibe_hotkeys() -> Arc<VibeControlHotkeys> {
+    match VIBE_HOTKEYS_CACHE.read() {
+        Ok(h) => Arc::clone(&h),
+        Err(poison) => {
+            log::error!("Vibe control hotkeys cache read lock is poisoned");
+            Arc::clone(&poison.into_inner())
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn update_vibe_hotkeys_cache(raw: &str) {
+    let parsed = parse_vibe_control_hotkeys(raw);
+    match VIBE_HOTKEYS_CACHE.write() {
+        Ok(mut w) => {
+            *w = Arc::new(parsed);
+        }
+        Err(poison) => {
+            log::error!("Vibe control hotkeys cache write lock is poisoned");
+            *poison.into_inner() = Arc::new(parsed);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn reload_vibe_hotkeys_from_config() {
+    let raw = hbb_common::config::LocalConfig::get_flutter_option(VIBE_HOTKEYS_FLUTTER_OPTION_KEY);
+    update_vibe_hotkeys_cache(&raw);
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn vibe_event_to_key_name(event: &rdev::Event) -> Option<String> {
+    if let Some(name) = event_to_key_name(event) {
+        return Some(name);
+    }
+    use rdev::{EventType, Key};
+    let key = match event.event_type {
+        EventType::KeyPress(k) => k,
+        _ => return None,
+    };
+    Some(
+        match key {
+            Key::Escape => "escape",
+            Key::Minus => "minus",
+            Key::Equal => "equal",
+            Key::LeftBracket => "bracket_left",
+            Key::RightBracket => "bracket_right",
+            Key::SemiColon => "semicolon",
+            Key::Quote => "quote",
+            Key::Comma => "comma",
+            Key::Dot => "period",
+            Key::Slash => "slash",
+            Key::BackSlash => "backslash",
+            Key::BackQuote => "backquote",
+            _ => return None,
+        }
+        .into(),
+    )
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn match_vibe_control_normalized(
+    key: &str,
+    alt: bool,
+    ctrl: bool,
+    shift: bool,
+    command: bool,
+    hotkeys: &VibeControlHotkeys,
+) -> Option<&'static str> {
+    if let Some(binding) = &hotkeys.toggle_orb {
+        if binding.matches(key, alt, ctrl, shift, command) {
+            return Some(action_id::VIBE_TOGGLE_ORB);
+        }
+    }
+    if let Some(binding) = &hotkeys.toggle_pip {
+        if binding.matches(key, alt, ctrl, shift, command) {
+            return Some(action_id::VIBE_TOGGLE_PIP);
+        }
+    }
+    None
+}
+
 /// Read keyboard-shortcut bindings from `LocalConfig` and refresh the cache.
 ///
 /// Empty or invalid JSON falls back to `Bindings::default()` (disabled, no
@@ -253,6 +563,8 @@ pub fn reload_from_config() {
     #[cfg(not(target_os = "linux"))]
     let is_wayland = false;
     reload_from_raw(&raw, std::env::consts::OS, is_wayland);
+    #[cfg(target_os = "macos")]
+    reload_vibe_hotkeys_from_config();
 }
 
 fn reload_from_raw(raw: &str, platform: &str, is_wayland: bool) {
@@ -318,6 +630,22 @@ pub fn current() -> Arc<Bindings> {
 /// to the remote, so what a chord does depends on the binding alone, not on
 /// session state the user cannot see.
 pub fn match_event(event: &rdev::Event) -> Option<String> {
+    // Intercept macOS VibeRemote control hotkeys before upstream `enabled` /
+    // `pass_through` gating so `rdev::grab` (`CGEventTap`) still surfaces
+    // `vibe_toggle_orb` and `vibe_toggle_pip` to Flutter.
+    #[cfg(target_os = "macos")]
+    if let Some(key_name) = vibe_event_to_key_name(event) {
+        let (alt, ctrl, shift, command) =
+            crate::keyboard::client::get_modifiers_state(false, false, false, false);
+        if alt || ctrl || command {
+            let hotkeys = current_vibe_hotkeys();
+            if let Some(action) =
+                match_vibe_control_normalized(&key_name, alt, ctrl, shift, command, &hotkeys)
+            {
+                return Some(action.to_owned());
+            }
+        }
+    }
     let bindings = current();
     if !bindings.enabled || bindings.pass_through {
         return None;
@@ -397,7 +725,12 @@ const RELEASE_ACTION_IDS: &[&str] = &[
 pub fn runs_on_release(action_id: &str) -> bool {
     // A clipboard consent dialog can consume the trigger release. Web keeps
     // this action on key-down for browser clipboard user activation.
-    action_id == action_id::SEND_CLIPBOARD_KEYSTROKES || RELEASE_ACTION_IDS.contains(&action_id)
+    // `VIBE_TOGGLE_PIP` pauses macOS keyboard grab immediately on entry; firing
+    // on release lets the active grab receive the matching KeyRelease and clear
+    // `FIRED_KEYS` before grabbing stops.
+    action_id == action_id::SEND_CLIPBOARD_KEYSTROKES
+        || action_id == action_id::VIBE_TOGGLE_PIP
+        || RELEASE_ACTION_IDS.contains(&action_id)
 }
 
 /// Forget the modifiers a session released on its remote and the actions it
@@ -1610,5 +1943,205 @@ mod tests {
         for k in chord {
             super::super::event_to_key_events("windows".into(), &make_release(k), KeyboardMode::Map, None);
         }
+    }
+
+    #[test]
+    fn vibe_default_hotkeys_match_orb_and_pip_strictly() {
+        let hotkeys = VibeControlHotkeys::default();
+        assert_eq!(
+            match_vibe_control_normalized("g", true, true, false, false, &hotkeys),
+            Some(action_id::VIBE_TOGGLE_ORB)
+        );
+        assert_eq!(
+            match_vibe_control_normalized("g", true, false, false, false, &hotkeys),
+            Some(action_id::VIBE_TOGGLE_PIP)
+        );
+        // Extra modifiers must not match either binding.
+        assert_eq!(
+            match_vibe_control_normalized("g", true, true, true, false, &hotkeys),
+            None
+        );
+        assert_eq!(
+            match_vibe_control_normalized("g", true, false, false, true, &hotkeys),
+            None
+        );
+        // Verify macOS extended key mapping without altering `event_to_key_name`.
+        assert_eq!(vibe_event_to_key_name(&make_press(rdev::Key::KeyG)).as_deref(), Some("g"));
+        assert_eq!(vibe_event_to_key_name(&make_press(rdev::Key::Escape)).as_deref(), Some("escape"));
+        assert_eq!(vibe_event_to_key_name(&make_press(rdev::Key::Minus)).as_deref(), Some("minus"));
+        assert_eq!(vibe_event_to_key_name(&make_press(rdev::Key::Equal)).as_deref(), Some("equal"));
+        assert_eq!(vibe_event_to_key_name(&make_press(rdev::Key::LeftBracket)).as_deref(), Some("bracket_left"));
+        assert_eq!(vibe_event_to_key_name(&make_press(rdev::Key::RightBracket)).as_deref(), Some("bracket_right"));
+        assert_eq!(vibe_event_to_key_name(&make_press(rdev::Key::SemiColon)).as_deref(), Some("semicolon"));
+        assert_eq!(vibe_event_to_key_name(&make_press(rdev::Key::Quote)).as_deref(), Some("quote"));
+        assert_eq!(vibe_event_to_key_name(&make_press(rdev::Key::Comma)).as_deref(), Some("comma"));
+        assert_eq!(vibe_event_to_key_name(&make_press(rdev::Key::Dot)).as_deref(), Some("period"));
+        assert_eq!(vibe_event_to_key_name(&make_press(rdev::Key::Slash)).as_deref(), Some("slash"));
+        assert_eq!(vibe_event_to_key_name(&make_press(rdev::Key::BackSlash)).as_deref(), Some("backslash"));
+        assert_eq!(vibe_event_to_key_name(&make_press(rdev::Key::BackQuote)).as_deref(), Some("backquote"));
+        let mut release = make_press(rdev::Key::KeyG);
+        release.event_type = rdev::EventType::KeyRelease(rdev::Key::KeyG);
+        assert_eq!(vibe_event_to_key_name(&release), None);
+    }
+
+    #[test]
+    fn vibe_hotkeys_parse_json_with_rust_key_and_label_fallback() {
+        let with_rust_key = r#"{
+            "toggleOrb": {
+                "keyId": 91,
+                "keyLabel": "[",
+                "rustKey": "bracket_left",
+                "control": true,
+                "alt": false,
+                "meta": true,
+                "shift": false
+            },
+            "togglePip": {
+                "keyId": 107,
+                "keyLabel": "K",
+                "rustKey": "k",
+                "control": false,
+                "alt": true,
+                "meta": false,
+                "shift": true
+            }
+        }"#;
+        let parsed = parse_vibe_control_hotkeys(with_rust_key);
+        assert_eq!(
+            match_vibe_control_normalized("bracket_left", false, true, false, true, &parsed),
+            Some(action_id::VIBE_TOGGLE_ORB)
+        );
+        assert_eq!(
+            match_vibe_control_normalized("k", true, false, true, false, &parsed),
+            Some(action_id::VIBE_TOGGLE_PIP)
+        );
+
+        let label_fallback_cases = [
+            ("G", "g"),
+            ("9", "digit9"),
+            ("F10", "f10"),
+            ("Space", "space"),
+            ("Esc", "escape"),
+            ("Tab", "tab"),
+            ("←", "arrow_left"),
+            ("→", "arrow_right"),
+            ("↑", "arrow_up"),
+            ("↓", "arrow_down"),
+        ];
+        for (label, expected_key) in label_fallback_cases {
+            let raw = format!(
+                r#"{{"toggleOrb":{{"keyId":1,"keyLabel":"{}","control":true,"alt":false,"meta":false,"shift":false}},"togglePip":{{"keyId":2,"keyLabel":"P","rustKey":"","control":false,"alt":true,"meta":false,"shift":false}}}}"#,
+                label
+            );
+            let hotkeys = parse_vibe_control_hotkeys(&raw);
+            assert_eq!(
+                match_vibe_control_normalized(expected_key, false, true, false, false, &hotkeys),
+                Some(action_id::VIBE_TOGGLE_ORB),
+                "label fallback failed for {label}"
+            );
+            assert_eq!(
+                match_vibe_control_normalized("p", true, false, false, false, &hotkeys),
+                Some(action_id::VIBE_TOGGLE_PIP)
+            );
+        }
+    }
+
+    #[test]
+    fn vibe_hotkeys_reject_bindings_without_primary_modifier() {
+        let raw = r#"{
+            "toggleOrb": { "rustKey": "g", "control": false, "alt": false, "meta": false, "shift": true },
+            "togglePip": { "rustKey": "p", "control": false, "alt": false, "meta": false, "shift": false }
+        }"#;
+        let hotkeys = parse_vibe_control_hotkeys(raw);
+        assert_eq!(hotkeys.toggle_orb, None);
+        assert_eq!(hotkeys.toggle_pip, None);
+        assert_eq!(match_vibe_control_normalized("g", false, false, true, false, &hotkeys), None);
+        assert_eq!(match_vibe_control_normalized("p", false, false, false, false, &hotkeys), None);
+
+        // Defense-in-depth directly on matcher.
+        let manual = VibeControlHotkeys {
+            toggle_orb: Some(VibeHotkeyBinding {
+                key: "g".into(),
+                control: false,
+                alt: false,
+                meta: false,
+                shift: true,
+            }),
+            toggle_pip: Some(VibeHotkeyBinding {
+                key: "p".into(),
+                control: false,
+                alt: false,
+                meta: false,
+                shift: false,
+            }),
+        };
+        assert_eq!(match_vibe_control_normalized("g", false, false, true, false, &manual), None);
+        assert_eq!(match_vibe_control_normalized("p", false, false, false, false, &manual), None);
+    }
+
+    #[test]
+    fn vibe_hotkeys_invalid_json_and_conflict_fall_back_to_defaults() {
+        let defaults = VibeControlHotkeys::default();
+        assert_eq!(parse_vibe_control_hotkeys(""), defaults);
+        assert_eq!(parse_vibe_control_hotkeys("{not valid json"), defaults);
+        assert_eq!(parse_vibe_control_hotkeys("[]"), defaults);
+
+        let conflict = r#"{
+            "toggleOrb": { "rustKey": "k", "control": false, "alt": true, "meta": false, "shift": false },
+            "togglePip": { "rustKey": "k", "control": false, "alt": true, "meta": false, "shift": false }
+        }"#;
+        assert_eq!(parse_vibe_control_hotkeys(conflict), defaults);
+    }
+
+    #[test]
+    fn vibe_hotkeys_cache_and_macos_match_event_work_when_upstream_disabled() {
+        let _guard = CACHE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_vibe = current_vibe_hotkeys();
+        update_vibe_hotkeys_cache("");
+        assert_eq!(*current_vibe_hotkeys(), VibeControlHotkeys::default());
+
+        #[cfg(target_os = "macos")]
+        {
+            use base::message_proto::KeyboardMode;
+            use rdev::Key;
+
+            let prev_bindings = current();
+            *CACHE.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(Bindings {
+                enabled: false,
+                pass_through: true,
+                bindings: vec![],
+            });
+            let mut rel_ctrl = make_press(Key::ControlLeft);
+            rel_ctrl.event_type = rdev::EventType::KeyRelease(Key::ControlLeft);
+            let mut rel_alt = make_press(Key::Alt);
+            rel_alt.event_type = rdev::EventType::KeyRelease(Key::Alt);
+
+            super::super::event_to_key_events(
+                "macos".into(), &make_press(Key::ControlLeft), KeyboardMode::Map, None,
+            );
+            super::super::event_to_key_events(
+                "macos".into(), &make_press(Key::Alt), KeyboardMode::Map, None,
+            );
+            let orb_hit = match_event(&make_press(Key::KeyG));
+            super::super::event_to_key_events(
+                "macos".into(), &rel_ctrl, KeyboardMode::Map, None,
+            );
+            let pip_hit = match_event(&make_press(Key::KeyG));
+            super::super::event_to_key_events(
+                "macos".into(), &rel_alt, KeyboardMode::Map, None,
+            );
+            *CACHE.write().unwrap_or_else(|e| e.into_inner()) = prev_bindings;
+
+            assert_eq!(orb_hit.as_deref(), Some(action_id::VIBE_TOGGLE_ORB));
+            assert_eq!(pip_hit.as_deref(), Some(action_id::VIBE_TOGGLE_PIP));
+        }
+
+        *VIBE_HOTKEYS_CACHE.write().unwrap_or_else(|e| e.into_inner()) = prev_vibe;
+    }
+
+    #[test]
+    fn vibe_toggle_pip_runs_on_release_without_drifting_shared_fixture() {
+        assert!(runs_on_release(action_id::VIBE_TOGGLE_PIP));
+        assert!(!runs_on_release(action_id::VIBE_TOGGLE_ORB));
     }
 }

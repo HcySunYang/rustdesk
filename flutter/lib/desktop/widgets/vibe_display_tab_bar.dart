@@ -21,10 +21,16 @@ class VibeRemoteDisplayTabBar extends StatelessWidget {
     super.key,
     required this.id,
     required this.ffi,
+    this.showOrbRecallButton = false,
+    this.orbShortcutHint,
+    this.onRecallOrb,
   });
 
   final String id;
   final FFI ffi;
+  final bool showOrbRecallButton;
+  final String? orbShortcutHint;
+  final VoidCallback? onRecallOrb;
 
   Resolution? _resolveLocalLogical(BuildContext context) {
     final flutterView = View.maybeOf(context);
@@ -141,6 +147,9 @@ class VibeRemoteDisplayTabBar extends StatelessWidget {
         onDetachDisplay: _handleDetachDisplay,
         onChangeResolution: _handleChangeResolution,
         onVirtualDisplayPressed: _handleVirtualDisplayPressed,
+        showOrbRecallButton: showOrbRecallButton,
+        orbShortcutHint: orbShortcutHint,
+        onRecallOrb: onRecallOrb,
       );
     });
   }
@@ -171,6 +180,9 @@ class VibeDisplayTabBar extends StatelessWidget {
     this.onDetachDisplay,
     this.onChangeResolution,
     this.onVirtualDisplayPressed,
+    this.showOrbRecallButton = false,
+    this.orbShortcutHint,
+    this.onRecallOrb,
   });
 
   final List<Display> displays;
@@ -190,6 +202,9 @@ class VibeDisplayTabBar extends StatelessWidget {
   final ValueChanged<int>? onDetachDisplay;
   final void Function(int width, int height)? onChangeResolution;
   final VoidCallback? onVirtualDisplayPressed;
+  final bool showOrbRecallButton;
+  final String? orbShortcutHint;
+  final VoidCallback? onRecallOrb;
 
   static const Key barKey = Key('vibe_display_tab_bar');
   static const Key allDisplaysTabKey = Key('vibe_display_tab_all');
@@ -198,6 +213,7 @@ class VibeDisplayTabBar extends StatelessWidget {
   static const Key hidpiMatchLocalKey = Key('vibe_hidpi_match_local');
   static const Key hidpiRestoreOriginalKey = Key('vibe_hidpi_restore_original');
   static const Key hudSlotKey = Key('vibe_tab_bar_hud_slot');
+  static const Key recallOrbButtonKey = Key('vibe_tab_bar_recall_orb');
 
   static Key displayTabKey(int index) => Key('vibe_display_tab_$index');
   static Key detachButtonKey(int index) => Key('vibe_display_detach_$index');
@@ -334,6 +350,14 @@ class VibeDisplayTabBar extends StatelessWidget {
                     child: VibeNetworkHud(
                       qualityMonitorModel: qualityMonitorModel!,
                     ),
+                  ),
+                ],
+                if (showOrbRecallButton) ...[
+                  const SizedBox(width: 6),
+                  _RecallOrbButton(
+                    key: recallOrbButtonKey,
+                    shortcutHint: orbShortcutHint,
+                    onPressed: onRecallOrb,
                   ),
                 ],
               ],
@@ -1207,3 +1231,63 @@ class _HiDpiResolutionCapsuleState extends State<_HiDpiResolutionCapsule> {
     );
   }
 }
+
+class _RecallOrbButton extends StatefulWidget {
+  const _RecallOrbButton({
+    super.key,
+    required this.shortcutHint,
+    required this.onPressed,
+  });
+
+  final String? shortcutHint;
+  final VoidCallback? onPressed;
+
+  @override
+  State<_RecallOrbButton> createState() => _RecallOrbButtonState();
+}
+
+class _RecallOrbButtonState extends State<_RecallOrbButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    final hint = (widget.shortcutHint?.trim().isNotEmpty ?? false)
+        ? widget.shortcutHint!.trim()
+        : '⌃ ⌥ G';
+
+    return Tooltip(
+      message: '唤回星核悬浮球 ($hint)',
+      waitDuration: const Duration(milliseconds: 350),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onPressed,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            width: 26,
+            height: 26,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: _hovered ? glass.orbitGradient : null,
+              color: _hovered ? null : glass.brandSoft,
+              border: Border.all(
+                color: glass.brandOrbitStart.withAlpha(_hovered ? 230 : 120),
+                width: 0.9,
+              ),
+            ),
+            child: Icon(
+              Icons.blur_circular_rounded,
+              size: 14,
+              color: _hovered ? Colors.white : glass.brandOrbitStart,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+

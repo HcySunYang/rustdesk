@@ -6,6 +6,7 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
+import 'package:flutter_hbb/common/vibe_control_center_state.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -361,6 +362,13 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
 
   void onRemoveId(String id) async {
     if (tabController.state.value.tabs.isEmpty) {
+      if (stateGlobal.vibePipMode.isTrue ||
+          VibePipController.windowInstance.isActive) {
+        await VibePipController.windowInstance.exit(
+          restoreFullscreen: false,
+          force: true,
+        );
+      }
       // Keep calling until the window status is hidden.
       //
       // Workaround for Windows:
@@ -401,6 +409,13 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       }
     }
     if (connLength <= 1) {
+      if (stateGlobal.vibePipMode.isTrue ||
+          VibePipController.windowInstance.isActive) {
+        await VibePipController.windowInstance.exit(
+          restoreFullscreen: false,
+          force: true,
+        );
+      }
       tabController.clear();
       return true;
     } else {
@@ -412,6 +427,13 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         res = await closeConfirmDialog();
       }
       if (res) {
+        if (stateGlobal.vibePipMode.isTrue ||
+            VibePipController.windowInstance.isActive) {
+          await VibePipController.windowInstance.exit(
+            restoreFullscreen: false,
+            force: true,
+          );
+        }
         tabController.clear();
       }
       return res;
@@ -438,6 +460,13 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       final screenRect = parseParamScreenRect(args);
       final prePeerCount = tabController.length;
       Future.delayed(Duration.zero, () async {
+        if (stateGlobal.vibePipMode.isTrue ||
+            VibePipController.windowInstance.isActive) {
+          await VibePipController.windowInstance.exit(
+            restoreFullscreen: false,
+            force: true,
+          );
+        }
         if (stateGlobal.fullscreen.isTrue) {
           await WindowController.fromWindowId(windowId()).setFullscreen(false);
           stateGlobal.setFullscreen(false, procWnd: false);
@@ -482,6 +511,13 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
     } else if (call.method == kWindowDisableGrabKeyboard) {
       // ???
     } else if (call.method == "onDestroy") {
+      if (stateGlobal.vibePipMode.isTrue ||
+          VibePipController.windowInstance.isActive) {
+        await VibePipController.windowInstance.exit(
+          restoreFullscreen: false,
+          force: true,
+        );
+      }
       tabController.clear();
     } else if (call.method == kWindowActionRebuild) {
       reloadCurrentWindow();

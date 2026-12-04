@@ -20,6 +20,7 @@ class VibeQualityPanel extends StatefulWidget {
     required this.onCommitMaxBitrateMbps,
     required this.onToggleHud,
     this.compact = false,
+    this.showHudToggle = true,
   });
 
   final QualityMonitorModel qualityMonitorModel;
@@ -30,6 +31,7 @@ class VibeQualityPanel extends StatefulWidget {
   final ValueChanged<int> onCommitMaxBitrateMbps;
   final ValueChanged<bool> onToggleHud;
   final bool compact;
+  final bool showHudToggle;
 
   static const Key sliderKey = Key('vibe_bitrate_slider');
   static const Key bitrateValueKey = Key('vibe_bitrate_value');
@@ -48,12 +50,14 @@ class VibeQualityPanel extends StatefulWidget {
     Key? key,
     required FFI ffi,
     bool compact = false,
+    bool showHudToggle = true,
     VibeQualitySessionBridge? bridge,
   }) {
     return _VibeQualitySessionLoader(
       key: key,
       ffi: ffi,
       compact: compact,
+      showHudToggle: showHudToggle,
       bridge: bridge,
     );
   }
@@ -184,8 +188,10 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
                 _buildBitrateSliderSection(glass),
                 SizedBox(height: sectionGap),
                 _buildTrafficCard(glass, data),
-                SizedBox(height: sectionGap),
-                _buildHudToggleRow(glass, hudEnabled),
+                if (widget.showHudToggle) ...[
+                  SizedBox(height: sectionGap),
+                  _buildHudToggleRow(glass, hudEnabled),
+                ],
               ],
             ),
           ),
@@ -562,11 +568,13 @@ class _VibeQualitySessionLoader extends StatefulWidget {
     super.key,
     required this.ffi,
     required this.compact,
+    required this.showHudToggle,
     this.bridge,
   });
 
   final FFI ffi;
   final bool compact;
+  final bool showHudToggle;
   final VibeQualitySessionBridge? bridge;
 
   @override
@@ -699,6 +707,7 @@ class _VibeQualitySessionLoaderState extends State<_VibeQualitySessionLoader> {
       onCommitMaxBitrateMbps: _onCommitMaxBitrateMbps,
       onToggleHud: _onToggleHud,
       compact: widget.compact,
+      showHudToggle: widget.showHudToggle,
     );
   }
 }

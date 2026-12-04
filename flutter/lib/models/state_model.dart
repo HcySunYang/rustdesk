@@ -10,6 +10,7 @@ enum SvcStatus { notReady, connecting, ready }
 class StateGlobal {
   int _windowId = -1;
   final RxBool _fullscreen = false.obs;
+  final RxBool vibePipMode = false.obs;
   bool _isMinimized = false;
   final RxBool isMaximized = false.obs;
   final RxBool _showTabBar = true.obs;
@@ -40,7 +41,10 @@ class StateGlobal {
   int get windowId => _windowId;
   RxBool get fullscreen => _fullscreen;
   bool get isMinimized => _isMinimized;
-  double get tabBarHeight => fullscreen.isTrue ? 0 : kDesktopRemoteTabBarHeight;
+  double get tabBarHeight =>
+      (fullscreen.isTrue || vibePipMode.isTrue)
+          ? 0
+          : kDesktopRemoteTabBarHeight;
   RxBool get showTabBar => _showTabBar;
   RxDouble get resizeEdgeSize => _resizeEdgeSize;
   RxDouble get windowBorderWidth => _windowBorderWidth;
@@ -79,11 +83,23 @@ class StateGlobal {
   setFullscreen(bool v, {bool procWnd = true}) {
     if (_fullscreen.value != v) {
       _fullscreen.value = v;
-      _showTabBar.value = !_fullscreen.value;
+      _showTabBar.value = !_fullscreen.value && !vibePipMode.value;
       if (isWebDesktop) {
         procFullscreenWeb();
       } else {
         procFullscreenNative(procWnd);
+      }
+    }
+  }
+
+  setVibePipMode(bool v) {
+    if (vibePipMode.value != v) {
+      vibePipMode.value = v;
+      _showTabBar.value = !_fullscreen.value && !v;
+      refreshResizeEdgeSize();
+      if (!isWebDesktop) {
+        _windowBorderWidth.value =
+            (fullscreen.isTrue || v) ? 0 : kWindowBorderWidth;
       }
     }
   }
@@ -104,7 +120,8 @@ class StateGlobal {
   procFullscreenNative(bool procWnd) {
     refreshResizeEdgeSize();
     print("fullscreen: $fullscreen, resizeEdgeSize: ${_resizeEdgeSize.value}");
-    _windowBorderWidth.value = fullscreen.isTrue ? 0 : kWindowBorderWidth;
+    _windowBorderWidth.value =
+        (fullscreen.isTrue || vibePipMode.isTrue) ? 0 : kWindowBorderWidth;
     if (procWnd) {
       final wc = WindowController.fromWindowId(windowId);
       wc.setFullscreen(_fullscreen.isTrue).then((_) {
@@ -114,11 +131,12 @@ class StateGlobal {
     }
   }
 
-  refreshResizeEdgeSize() => _resizeEdgeSize.value = fullscreen.isTrue
-      ? kFullScreenEdgeSize
-      : isMaximized.isTrue
-          ? kMaximizeEdgeSize
-          : windowResizeEdgeSize;
+  refreshResizeEdgeSize() =>
+      _resizeEdgeSize.value = (fullscreen.isTrue || vibePipMode.isTrue)
+          ? kFullScreenEdgeSize
+          : isMaximized.isTrue
+              ? kMaximizeEdgeSize
+              : windowResizeEdgeSize;
 
   String getInputSource({bool force = false}) {
     if (force || _inputSource.isEmpty) {

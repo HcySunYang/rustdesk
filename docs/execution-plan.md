@@ -202,8 +202,8 @@
      - 远控页运行在多窗口子 Isolate，未注册 `window_manager`——须通过主/子窗口均已注册的原生 macOS 宿主通道直接控制当前 `NSWindow`（置顶层级、无边框比例缩放、原位置尺寸保存与还原）；
      - 进入小窗前若处于全屏须先退出全屏；暂停远程键盘抓取时须使用**可逆**状态门控（确保退回大窗后键盘抓取无缝恢复，不可误用一次性销毁逻辑）。
 - **验收标准（DoD）**：
-  - [ ] `flutter analyze` 与 Widget/状态测试通过；
-  - [ ] 本机实测：60fps 远控流畅拖动悬浮球与开关面板；从窗口态与全屏态反复进出 `Opt+G` 小窗均无异常、位置与键盘焦点完整恢复。
+  - [x] `flutter analyze` 与 Widget/状态测试通过（`scripts/build-macos-dev.sh --release --test` / `--skip-cargo --test` 全绿：Rust `301/301` 含 6 项 macOS 热键单测、`clipboard` `22/22`、严格 `flutter analyze --no-pub` 新增代码 0 issues、`flutter test --no-pub` `+260 ~2` 含 23 项 Step 11 单元/Widget 测、`VibeRemote.app` Release 实包 `codesign --verify --deep --strict` 与 `--version=1.5.3` 通过，并闭合 **Architect** 1+1 终审与两轮外部专家审查全部 `P1`/`P2`）；
+  - [ ] 本机实测：60fps 远控流畅拖动悬浮球与开关面板；从窗口态与全屏态反复进出 `Opt+G` 小窗均无异常、位置与键盘焦点完整恢复（待用户本机双 Mac 真机交互实测）。
 
 ---
 

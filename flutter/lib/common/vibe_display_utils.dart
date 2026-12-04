@@ -6,6 +6,9 @@ import 'package:flutter_hbb/models/model.dart';
 /// Fixed height of the macOS top Liquid Glass multi-display tab bar.
 const double kVibeDisplayTabBarHeight = 38.0;
 
+/// Fixed height of the macOS PiP cruise window header bar (M04).
+const double kVibePipHeaderHeight = 30.0;
+
 /// Minimum downward vertical drag distance (logical px) from a display tab
 /// required to detach that display into an independent window.
 const double kVibeDisplayDetachDragThresholdPx = 36.0;
@@ -25,8 +28,48 @@ bool shouldShowVibeDisplayTabBar({
   required bool isMacOSHost,
   required ConnType connType,
   required bool isPeerInfoSet,
+  bool isPipMode = false,
 }) =>
-    isMacOSHost && connType == ConnType.defaultConn && isPeerInfoSet;
+    isMacOSHost &&
+    connType == ConnType.defaultConn &&
+    isPeerInfoSet &&
+    !isPipMode;
+
+/// Single source of truth for whether the macOS 30px [VibePipHeaderBar]
+/// replaces the display tab bar above the remote canvas.
+bool shouldShowVibePipHeader({
+  required bool isMacOSHost,
+  required ConnType connType,
+  required bool isPipMode,
+}) =>
+    isMacOSHost && connType == ConnType.defaultConn && isPipMode;
+
+/// Resolves the exact extra top inset above the remote canvas so [RemotePage]
+/// and [CanvasModel.effectiveTopToEdge] stay strictly aligned across normal,
+/// fullscreen, and PiP cruise window modes.
+double resolveVibeExtraTopInset({
+  required bool isMacOSHost,
+  required ConnType connType,
+  required bool isPeerInfoSet,
+  required bool isPipMode,
+}) {
+  if (shouldShowVibePipHeader(
+    isMacOSHost: isMacOSHost,
+    connType: connType,
+    isPipMode: isPipMode,
+  )) {
+    return kVibePipHeaderHeight;
+  }
+  if (shouldShowVibeDisplayTabBar(
+    isMacOSHost: isMacOSHost,
+    connType: connType,
+    isPeerInfoSet: isPeerInfoSet,
+    isPipMode: isPipMode,
+  )) {
+    return kVibeDisplayTabBarHeight;
+  }
+  return 0.0;
+}
 
 /// Identifies the primary display index from [displays].
 ///

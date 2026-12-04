@@ -2354,13 +2354,12 @@ class CanvasModel with ChangeNotifier {
   double get extraTopInset {
     final ffi = parent.target;
     if (ffi == null) return 0.0;
-    return shouldShowVibeDisplayTabBar(
+    return resolveVibeExtraTopInset(
       isMacOSHost: isMacOS,
       connType: ffi.connType,
       isPeerInfoSet: ffi.ffiModel.pi.isSet.value,
-    )
-        ? kVibeDisplayTabBarHeight
-        : 0.0;
+      isPipMode: stateGlobal.vibePipMode.value,
+    );
   }
 
   double get effectiveTopToEdge => topToEdge + extraTopInset;

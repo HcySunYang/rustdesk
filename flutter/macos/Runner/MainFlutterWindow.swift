@@ -35,7 +35,48 @@ class RelativeMouseState {
     private init() {}
 }
 
+private final class VibePipWindowSnapshot: NSObject {
+    let frame: NSRect
+    let styleMask: NSWindow.StyleMask
+    let level: NSWindow.Level
+    let collectionBehavior: NSWindow.CollectionBehavior
+    let titlebarAppearsTransparent: Bool
+    let titleVisibility: NSWindow.TitleVisibility
+    let minSize: NSSize
+    let contentAspectRatio: NSSize
+    let resizeIncrements: NSSize
+    let isMovable: Bool
+    let isMovableByWindowBackground: Bool
+    let hasShadow: Bool
+    let closeButtonHidden: Bool
+    let miniaturizeButtonHidden: Bool
+    let zoomButtonHidden: Bool
+
+    init(window: NSWindow) {
+        self.frame = window.frame
+        self.styleMask = window.styleMask
+        self.level = window.level
+        self.collectionBehavior = window.collectionBehavior
+        self.titlebarAppearsTransparent = window.titlebarAppearsTransparent
+        self.titleVisibility = window.titleVisibility
+        self.minSize = window.minSize
+        self.contentAspectRatio = window.contentAspectRatio
+        self.resizeIncrements = window.resizeIncrements
+        self.isMovable = window.isMovable
+        self.isMovableByWindowBackground = window.isMovableByWindowBackground
+        self.hasShadow = window.hasShadow
+        self.closeButtonHidden = window.standardWindowButton(.closeButton)?.isHidden ?? false
+        self.miniaturizeButtonHidden = window.standardWindowButton(.miniaturizeButton)?.isHidden ?? false
+        self.zoomButtonHidden = window.standardWindowButton(.zoomButton)?.isHidden ?? false
+        super.init()
+    }
+}
+
 class MainFlutterWindow: NSWindow {
+    private static let vibePipSnapshots = NSMapTable<NSWindow, VibePipWindowSnapshot>(
+        keyOptions: [.weakMemory, .objectPointerPersonality],
+        valueOptions: .strongMemory
+    )
     private static let fullscreenWorkAreaSizes = NSMapTable<NSWindow, NSValue>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
         valueOptions: .strongMemory
@@ -198,6 +239,170 @@ class MainFlutterWindow: NSWindow {
         }
     }
 
+    private func runOnMainThread(_ block: @escaping () -> Void) {
+        if Thread.isMainThread {
+            block()
+        } else {
+            DispatchQueue.main.async(execute: block)
+        }
+    }
+
+    private func clampRect(_ rect: NSRect, within visibleFrame: NSRect) -> NSRect {
+        let clampedW = min(rect.size.width, max(100.0, visibleFrame.size.width))
+        let clampedH = min(rect.size.height, max(100.0, visibleFrame.size.height))
+        let maxX = max(visibleFrame.minX, visibleFrame.maxX - clampedW)
+        let maxY = max(visibleFrame.minY, visibleFrame.maxY - clampedH)
+        let clampedX = min(max(rect.origin.x, visibleFrame.minX), maxX)
+        let clampedY = min(max(rect.origin.y, visibleFrame.minY), maxY)
+        return NSRect(x: clampedX, y: clampedY, width: clampedW, height: clampedH)
+    }
+
+    private func screenContainingOrIntersecting(_ rect: NSRect) -> NSScreen? {
+        let center = NSPoint(x: rect.midX, y: rect.midY)
+        if let containing = NSScreen.screens.first(where: { $0.visibleFrame.contains(center) }) {
+            return containing
+        }
+        var bestScreen: NSScreen?
+        var bestArea: CGFloat = 0
+        for screen in NSScreen.screens {
+            let inter = screen.visibleFrame.intersection(rect)
+            if !inter.isNull && !inter.isEmpty {
+                let area = inter.width * inter.height
+                if area > bestArea {
+                    bestArea = area
+                    bestScreen = screen
+                }
+            }
+        }
+        return bestScreen
+    }
+
+    private func enterVibePipMode(window: NSWindow, arguments: [String: Any]?) -> Bool {
+        assert(Thread.isMainThread, "enterVibePipMode must run on the main thread")
+        if window.styleMask.contains(.fullScreen) {
+            return false
+        }
+
+        if MainFlutterWindow.vibePipSnapshots.object(forKey: window) == nil {
+            MainFlutterWindow.vibePipSnapshots.setObject(
+                VibePipWindowSnapshot(window: window),
+                forKey: window
+            )
+        }
+
+        let minPipSize = NSSize(width: 320.0, height: 200.0)
+        let rawWidth = (arguments?["width"] as? NSNumber)?.doubleValue ?? 460.0
+        let rawHeight = (arguments?["height"] as? NSNumber)?.doubleValue ?? 288.0
+        var targetWidth = (rawWidth.isFinite && rawWidth > 0) ? max(minPipSize.width, CGFloat(rawWidth)) : 460.0
+        var targetHeight = (rawHeight.isFinite && rawHeight > 0) ? max(minPipSize.height, CGFloat(rawHeight)) : 288.0
+
+        var aspectW = targetWidth
+        var aspectH = targetHeight
+        if let rawRatio = (arguments?["aspectRatio"] as? NSNumber)?.doubleValue,
+           rawRatio.isFinite && rawRatio > 0.2 && rawRatio < 5.0 {
+            aspectW = CGFloat(rawRatio * 1000.0)
+            aspectH = 1000.0
+        }
+
+        let fallbackScreen = window.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let fallbackVisible = fallbackScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        targetWidth = min(targetWidth, max(minPipSize.width, fallbackVisible.width - 40.0))
+        targetHeight = min(targetHeight, max(minPipSize.height, fallbackVisible.height - 40.0))
+
+        var targetFrame: NSRect
+        if let rawX = (arguments?["x"] as? NSNumber)?.doubleValue,
+           let rawY = (arguments?["y"] as? NSNumber)?.doubleValue,
+           rawX.isFinite && rawY.isFinite {
+            let candidate = NSRect(x: CGFloat(rawX), y: CGFloat(rawY), width: targetWidth, height: targetHeight)
+            if let matchedScreen = screenContainingOrIntersecting(candidate) {
+                targetFrame = clampRect(candidate, within: matchedScreen.visibleFrame)
+            } else {
+                let margin: CGFloat = 20.0
+                let defaultRect = NSRect(
+                    x: fallbackVisible.maxX - targetWidth - margin,
+                    y: fallbackVisible.minY + margin,
+                    width: targetWidth,
+                    height: targetHeight
+                )
+                targetFrame = clampRect(defaultRect, within: fallbackVisible)
+            }
+        } else {
+            let margin: CGFloat = 20.0
+            let defaultRect = NSRect(
+                x: fallbackVisible.maxX - targetWidth - margin,
+                y: fallbackVisible.minY + margin,
+                width: targetWidth,
+                height: targetHeight
+            )
+            targetFrame = clampRect(defaultRect, within: fallbackVisible)
+        }
+
+        var nextStyleMask = window.styleMask
+        nextStyleMask.insert(.resizable)
+        nextStyleMask.insert(.fullSizeContentView)
+        window.styleMask = nextStyleMask
+
+        window.level = .floating
+        var nextBehavior = window.collectionBehavior
+        nextBehavior.remove([.moveToActiveSpace, .fullScreenPrimary, .fullScreenNone])
+        nextBehavior.insert(.canJoinAllSpaces)
+        nextBehavior.insert(.fullScreenAuxiliary)
+        window.collectionBehavior = nextBehavior
+
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.standardWindowButton(.closeButton)?.isHidden = true
+        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        window.standardWindowButton(.zoomButton)?.isHidden = true
+        window.minSize = minPipSize
+        if aspectW > 0 && aspectH > 0 {
+            window.contentAspectRatio = NSSize(width: aspectW, height: aspectH)
+        }
+        window.isMovable = true
+        window.isMovableByWindowBackground = false
+        window.hasShadow = true
+        window.setFrame(targetFrame, display: true, animate: false)
+        window.makeKeyAndOrderFront(nil)
+        return true
+    }
+
+    private func exitVibePipMode(window: NSWindow) -> Bool {
+        assert(Thread.isMainThread, "exitVibePipMode must run on the main thread")
+        guard let snapshot = MainFlutterWindow.vibePipSnapshots.object(forKey: window) else {
+            return true
+        }
+        MainFlutterWindow.vibePipSnapshots.removeObject(forKey: window)
+
+        window.level = snapshot.level
+        window.collectionBehavior = snapshot.collectionBehavior
+        let restoredStyleMask = snapshot.styleMask.subtracting(.fullScreen)
+        window.styleMask = restoredStyleMask
+        window.titlebarAppearsTransparent = snapshot.titlebarAppearsTransparent
+        window.titleVisibility = snapshot.titleVisibility
+        window.standardWindowButton(.closeButton)?.isHidden = snapshot.closeButtonHidden
+        window.standardWindowButton(.miniaturizeButton)?.isHidden = snapshot.miniaturizeButtonHidden
+        window.standardWindowButton(.zoomButton)?.isHidden = snapshot.zoomButtonHidden
+        window.minSize = snapshot.minSize
+        // Reset resizeIncrements to clear contentAspectRatio lock.
+        let restoredIncrements = (snapshot.resizeIncrements.width > 0 && snapshot.resizeIncrements.height > 0)
+            ? snapshot.resizeIncrements
+            : NSSize(width: 1.0, height: 1.0)
+        window.resizeIncrements = restoredIncrements
+        window.isMovable = snapshot.isMovable
+        window.isMovableByWindowBackground = snapshot.isMovableByWindowBackground
+        window.hasShadow = snapshot.hasShadow
+
+        var restoredFrame = snapshot.frame
+        if screenContainingOrIntersecting(restoredFrame) == nil {
+            let fallbackVisible = (window.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+                ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            restoredFrame = clampRect(restoredFrame, within: fallbackVisible)
+        }
+        window.setFrame(restoredFrame, display: true, animate: false)
+        window.makeKeyAndOrderFront(nil)
+        return true
+    }
+
     public func setMethodHandler(registrar: FlutterPluginRegistrar) {
         let channel = FlutterMethodChannel(name: "org.rustdesk.rustdesk/host", binaryMessenger: registrar.messenger)
         channel.setMethodCallHandler({
@@ -307,6 +512,58 @@ class MainFlutterWindow: NSWindow {
                         break
                     }
                     result([Double(size.width), Double(size.height)])
+
+                case "enterVibePipMode":
+                    let args = call.arguments as? [String: Any]
+                    self.runOnMainThread {
+                        guard let window = registrar.view?.window else {
+                            result(false)
+                            return
+                        }
+                        result(self.enterVibePipMode(window: window, arguments: args))
+                    }
+
+                case "exitVibePipMode":
+                    self.runOnMainThread {
+                        guard let window = registrar.view?.window else {
+                            result(false)
+                            return
+                        }
+                        result(self.exitVibePipMode(window: window))
+                    }
+
+                case "isMacOSWindowFullScreen":
+                    self.runOnMainThread {
+                        let isFs = registrar.view?.window?.styleMask.contains(.fullScreen) ?? false
+                        result(isFs)
+                    }
+
+                case "startVibeWindowDrag":
+                    self.runOnMainThread {
+                        guard let window = registrar.view?.window,
+                              let event = window.currentEvent ?? NSApp.currentEvent,
+                              event.type == .leftMouseDown || event.type == .leftMouseDragged else {
+                            result(false)
+                            return
+                        }
+                        window.isMovable = true
+                        window.performDrag(with: event)
+                        result(true)
+                    }
+
+                case "getVibeWindowFrame":
+                    self.runOnMainThread {
+                        guard let frame = registrar.view?.window?.frame else {
+                            result(nil)
+                            return
+                        }
+                        result([
+                            Double(frame.origin.x),
+                            Double(frame.origin.y),
+                            Double(frame.size.width),
+                            Double(frame.size.height),
+                        ])
+                    }
 
                 default:
                     result(FlutterMethodNotImplemented)
