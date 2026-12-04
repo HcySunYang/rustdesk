@@ -52,6 +52,8 @@ pub const FPS: u32 = 30;
 pub const MIN_FPS: u32 = 1;
 pub const MAX_FPS: u32 = 120;
 pub const INIT_FPS: u32 = 15;
+pub const MIN_MAX_BITRATE_KBPS: u32 = 1_000;
+pub const MAX_MAX_BITRATE_KBPS: u32 = 100_000;
 const MIN_AUTO_FPS: u32 = 5;
 
 // Bitrate ratio constants for different quality levels
@@ -262,6 +264,7 @@ impl UserDelay {
 struct UserData {
     auto_adjust_fps: Option<u32>, // reserve for compatibility
     custom_fps: Option<u32>,
+    max_bitrate_kbps: Option<u32>,
     quality: Option<(i64, Quality)>, // (time, quality)
     delay: UserDelay,
     record: bool,
@@ -421,6 +424,17 @@ impl VideoQoS {
         if let Some(user) = self.users.get_mut(&id) {
             user.custom_fps = Some(fps);
         }
+    }
+
+    pub fn user_max_bitrate_kbps(&mut self, id: i32, kbps: Option<u32>) {
+        if let Some(user) = self.users.get_mut(&id) {
+            user.max_bitrate_kbps =
+                kbps.map(|v| v.clamp(MIN_MAX_BITRATE_KBPS, MAX_MAX_BITRATE_KBPS));
+        }
+    }
+
+    pub fn max_bitrate_kbps(&self) -> Option<u32> {
+        self.users.values().filter_map(|u| u.max_bitrate_kbps).min()
     }
 
     pub fn user_auto_adjust_fps(&mut self, id: i32, fps: u32) {
@@ -967,6 +981,34 @@ mod tests {
         );
         qos.user_network_delay(1, 10);
         assert_eq!(qos.fps(), FPS, "ordinary recovery can still reach the cap");
+    }
+
+    #[test]
+    fn user_max_bitrate_clamps_picks_min_clears_and_releases_on_close() {
+        let mut qos = VideoQoS::default();
+        assert_eq!(qos.max_bitrate_kbps(), None);
+
+        qos.on_connection_open(1);
+        qos.on_connection_open(2);
+
+        // Clamps below 1 Mbps and above 100 Mbps.
+        qos.user_max_bitrate_kbps(1, Some(500));
+        assert_eq!(qos.max_bitrate_kbps(), Some(MIN_MAX_BITRATE_KBPS));
+        qos.user_max_bitrate_kbps(1, Some(250_000));
+        assert_eq!(qos.max_bitrate_kbps(), Some(MAX_MAX_BITRATE_KBPS));
+
+        // Multiple users take the minimum active cap.
+        qos.user_max_bitrate_kbps(1, Some(30_000));
+        qos.user_max_bitrate_kbps(2, Some(12_000));
+        assert_eq!(qos.max_bitrate_kbps(), Some(12_000));
+
+        // Disconnecting the stricter user releases its cap.
+        qos.on_connection_close(2);
+        assert_eq!(qos.max_bitrate_kbps(), Some(30_000));
+
+        // Explicit None clears the remaining user's cap.
+        qos.user_max_bitrate_kbps(1, None);
+        assert_eq!(qos.max_bitrate_kbps(), None);
     }
 
     mod adaptation;

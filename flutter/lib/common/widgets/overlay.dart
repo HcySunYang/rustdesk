@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 
 import '../../consts.dart';
 import '../../desktop/widgets/tabbar_widget.dart';
+import '../../desktop/widgets/vibe_network_hud.dart';
 import '../../models/chat_model.dart';
 import '../../models/model.dart';
 import 'chat_page.dart';
@@ -582,7 +583,11 @@ class QualityMonitor extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => ChangeNotifierProvider.value(
+  Widget build(BuildContext context) {
+    if (isMacOS) {
+      return VibeNetworkHud(qualityMonitorModel: qualityMonitorModel);
+    }
+    return ChangeNotifierProvider.value(
       value: qualityMonitorModel,
       child: Consumer<QualityMonitorModel>(
           builder: (context, qualityMonitorModel, child) => qualityMonitorModel
@@ -613,6 +618,7 @@ class QualityMonitor extends StatelessWidget {
                   ),
                 )
               : const SizedBox.shrink()));
+  }
 }
 
 class BlockableOverlayState extends OverlayKeyState {

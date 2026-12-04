@@ -23,6 +23,7 @@ import '../../models/platform_model.dart';
 import '../../common/shared_state.dart';
 import './popup_menu.dart';
 import './kb_layout_type_chooser.dart';
+import './vibe_quality_panel.dart';
 import 'package:flutter_hbb/utils/scale.dart';
 import 'package:flutter_hbb/common/widgets/custom_scale_base.dart';
 
@@ -1762,13 +1763,33 @@ class _DisplayMenuState extends State<_DisplayMenu> {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final useVibeQualityMenu = isMacOS && ffi.connType == ConnType.defaultConn;
     menuChildrenGetter(_IconSubmenuButtonState state) {
       final menuChildren = <Widget>[
+        if (useVibeQualityMenu) ...[
+          _SubmenuButton(
+            ffi: widget.ffi,
+            menuChildren: [
+              Padding(
+                padding: const EdgeInsets.all(6),
+                child: SizedBox(
+                  width: 316,
+                  child: VibeQualityPanel.forSession(
+                    ffi: widget.ffi,
+                    compact: true,
+                  ),
+                ),
+              ),
+            ],
+            child: const Text('画面与码率'),
+          ),
+          const Divider(),
+        ],
         _screenAdjustor.adjustWindow(context),
         viewStyle(customPercent: _customPercent),
         scrollStyle(state, colorScheme),
-        imageQuality(),
-        codec(),
+        if (!useVibeQualityMenu) imageQuality(),
+        if (!useVibeQualityMenu) codec(),
         if (ffi.connType == ConnType.defaultConn)
           _ResolutionsMenu(
             id: widget.id,

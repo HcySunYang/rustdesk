@@ -10,6 +10,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter_hbb/common/vibe_quality.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/ab_model.dart';
@@ -320,6 +321,7 @@ class FfiModel with ChangeNotifier {
     }, sessionId, peerId);
     updatePrivacyMode(data.updatePrivacyMode, sessionId, peerId);
     setConnectionType(peerId, data.secure, data.direct, data.streamType);
+    parent.target?.qualityMonitorModel.notifyTransportChanged();
     await handlePeerInfo(data.peerInfo, peerId, true);
     if (data.lastCursorId.isNotEmpty) {
       updateLastCursorId(data.lastCursorId);
@@ -346,6 +348,7 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'connection_ready') {
         setConnectionType(peerId, evt['secure'] == 'true',
             evt['direct'] == 'true', evt['stream_type'] ?? '');
+        parent.target?.qualityMonitorModel.resetSessionStats();
         resetRestartReconnectState();
       } else if (name == 'switch_display') {
         // switch display is kept for backward compatibility
@@ -3902,9 +3905,32 @@ class QualityMonitorData {
   String? speed;
   String? fps;
   String? delay;
+  int? delayMs;
   String? targetBitrate;
   String? codecFormat;
   String? chroma;
+  int? speedBps;
+  int rxBytesTotal = 0;
+  int txBytesTotal = 0;
+  int? frameDelayMs;
+  double? packetLossPct;
+
+  int get totalBytes => rxBytesTotal + txBytesTotal;
+
+  void reset() {
+    speed = null;
+    fps = null;
+    delay = null;
+    delayMs = null;
+    targetBitrate = null;
+    codecFormat = null;
+    chroma = null;
+    speedBps = null;
+    rxBytesTotal = 0;
+    txBytesTotal = 0;
+    frameDelayMs = null;
+    packetLossPct = null;
+  }
 }
 
 class QualityMonitorModel with ChangeNotifier {
@@ -3916,6 +3942,17 @@ class QualityMonitorModel with ChangeNotifier {
 
   bool get show => _show;
   QualityMonitorData get data => _data;
+
+  /// Concise transport path (`WSS` / `P2P` / `Relay` / `-`) derived from
+  /// `connection_ready` metadata.
+  String get transportLabel {
+    final ffiModel = parent.target?.ffiModel;
+    if (ffiModel == null) return '-';
+    return resolveTransportLabel(
+      direct: ffiModel.direct,
+      streamType: ffiModel.cachedPeerData.streamType,
+    );
+  }
 
   // Only a WebRTC session on the web names its transport here: web has no
   // session tab to show it on (the desktop tab's tooltip already does), and
@@ -3929,22 +3966,39 @@ class QualityMonitorModel with ChangeNotifier {
     return ffiModel.direct == false ? '$streamType (TURN)' : streamType;
   }
 
-  checkShowQualityMonitor(SessionID sessionId) async {
-    final show = await bind.sessionGetToggleOption(
-            sessionId: sessionId, arg: 'show-quality-monitor') ==
-        true;
+  void setShow(bool show) {
     if (_show != show) {
       _show = show;
       notifyListeners();
     }
   }
 
+  void notifyTransportChanged() {
+    notifyListeners();
+  }
+
+  void resetSessionStats() {
+    _data.reset();
+    notifyListeners();
+  }
+
+  checkShowQualityMonitor(SessionID sessionId) async {
+    final show = await bind.sessionGetToggleOption(
+            sessionId: sessionId, arg: 'show-quality-monitor') ==
+        true;
+    setShow(show);
+  }
+
   updateQualityStatus(Map<String, dynamic> evt) {
     try {
-      if (evt.containsKey('speed') && (evt['speed'] as String).isNotEmpty) {
+      if (evt.containsKey('speed') &&
+          evt['speed'] is String &&
+          (evt['speed'] as String).isNotEmpty) {
         _data.speed = evt['speed'];
       }
-      if (evt.containsKey('fps') && (evt['fps'] as String).isNotEmpty) {
+      if (evt.containsKey('fps') &&
+          evt['fps'] is String &&
+          (evt['fps'] as String).isNotEmpty) {
         final fps = jsonDecode(evt['fps']) as Map<String, dynamic>;
         final pi = parent.target?.ffiModel.pi;
         if (pi != null) {
@@ -3965,19 +4019,82 @@ class QualityMonitorModel with ChangeNotifier {
           _data.fps = null;
         }
       }
-      if (evt.containsKey('delay') && (evt['delay'] as String).isNotEmpty) {
-        _data.delay = evt['delay'];
+      if (evt.containsKey('delay') &&
+          evt['delay'] is String &&
+          (evt['delay'] as String).isNotEmpty) {
+        final delayStr = (evt['delay'] as String).trim();
+        _data.delay = delayStr;
+        _data.delayMs = int.tryParse(delayStr);
       }
       if (evt.containsKey('target_bitrate') &&
+          evt['target_bitrate'] is String &&
           (evt['target_bitrate'] as String).isNotEmpty) {
         _data.targetBitrate = evt['target_bitrate'];
       }
       if (evt.containsKey('codec_format') &&
+          evt['codec_format'] is String &&
           (evt['codec_format'] as String).isNotEmpty) {
         _data.codecFormat = evt['codec_format'];
       }
-      if (evt.containsKey('chroma') && (evt['chroma'] as String).isNotEmpty) {
+      if (evt.containsKey('chroma') &&
+          evt['chroma'] is String &&
+          (evt['chroma'] as String).isNotEmpty) {
         _data.chroma = evt['chroma'];
+      }
+      if (evt.containsKey('speed_bps')) {
+        final raw = (evt['speed_bps'] ?? '').toString().trim();
+        if (raw.isNotEmpty) {
+          final parsed = int.tryParse(raw);
+          if (parsed != null && parsed >= 0) {
+            _data.speedBps = parsed;
+          }
+        }
+      }
+      if (evt.containsKey('rx_bytes_total')) {
+        final raw = (evt['rx_bytes_total'] ?? '').toString().trim();
+        if (raw.isNotEmpty) {
+          final parsed = int.tryParse(raw);
+          if (parsed != null && parsed >= 0) {
+            _data.rxBytesTotal = parsed;
+          }
+        }
+      }
+      if (evt.containsKey('tx_bytes_total')) {
+        final raw = (evt['tx_bytes_total'] ?? '').toString().trim();
+        if (raw.isNotEmpty) {
+          final parsed = int.tryParse(raw);
+          if (parsed != null && parsed >= 0) {
+            _data.txBytesTotal = parsed;
+          }
+        }
+      }
+      if (evt.containsKey('frame_delay_ms')) {
+        final raw = (evt['frame_delay_ms'] ?? '').toString().trim();
+        if (raw.isNotEmpty) {
+          final parsed = int.tryParse(raw);
+          if (parsed != null && parsed >= 0) {
+            _data.frameDelayMs = parsed;
+          }
+        }
+      }
+      if (evt.containsKey('packet_loss_pct')) {
+        final raw = (evt['packet_loss_pct'] ?? '').toString().trim();
+        if (raw.isNotEmpty) {
+          final parsed = double.tryParse(raw);
+          _data.packetLossPct =
+              (parsed != null && parsed.isFinite && parsed >= 0)
+                  ? parsed
+                  : null;
+        } else {
+          // Only clear packet_loss_pct on periodic status_timer samples (which
+          // populate speed_bps), not on handle_test_delay incremental updates
+          // that serialize unset Option fields as empty strings.
+          final isPeriodicSample =
+              (evt['speed_bps'] ?? '').toString().trim().isNotEmpty;
+          if (isPeriodicSample) {
+            _data.packetLossPct = null;
+          }
+        }
       }
       notifyListeners();
     } catch (e) {
@@ -4114,6 +4231,7 @@ class FFI {
     ffiModel.waitForImageDialogShow.value = true;
     ffiModel.waitForImageTimer?.cancel();
     ffiModel.waitForImageTimer = null;
+    qualityMonitorModel.resetSessionStats();
   }
 
   /// Start with the given [id]. Only transfer file if [isFileTransfer], only view camera if [isViewCamera], only port forward if [isPortForward].
@@ -4164,6 +4282,7 @@ class FFI {
     // If tabWindowId != null, this session is a "tab -> window" one.
     // Else this session is a new one.
     if (isNewPeer) {
+      qualityMonitorModel.resetSessionStats();
       // ignore: unused_local_variable
       final addRes = bind.sessionAddSync(
         sessionId: sessionId,

@@ -6,7 +6,7 @@
 
 include!(concat!(env!("OUT_DIR"), "/aom_ffi.rs"));
 
-use crate::codec::{base_bitrate, codec_thread_num};
+use crate::codec::{apply_max_bitrate, base_bitrate, codec_thread_num};
 use crate::{codec::EncoderApi, EncodeFrame, STRIDE_ALIGN};
 use crate::{common::GoogleImage, generate_call_macro, generate_call_ptr_macro, Error, Result};
 use crate::{EncodeInput, EncodeYuvFormat, Pixfmt};
@@ -54,6 +54,8 @@ pub struct AomEncoder {
     height: usize,
     i444: bool,
     yuvfmt: EncodeYuvFormat,
+    quality: f32,
+    max_bitrate_kbps: Option<u32>,
 }
 
 // https://webrtc.googlesource.com/src/+/refs/heads/main/modules/video_coding/codecs/av1/libaom_av1_encoder.cc
@@ -228,6 +230,8 @@ impl EncoderApi for AomEncoder {
                     height: config.height as _,
                     i444,
                     yuvfmt: Self::get_yuvfmt(config.width, config.height, i444),
+                    quality: config.quality,
+                    max_bitrate_kbps: None,
                 })
             }
             _ => Err(anyhow!("encoder type mismatch")),
@@ -259,11 +263,26 @@ impl EncoderApi for AomEncoder {
     }
 
     fn set_quality(&mut self, ratio: f32) -> ResultType<()> {
+        self.quality = ratio;
         let mut c = unsafe { *self.ctx.config.enc.to_owned() };
         let (q_min, q_max) = Self::calc_q_values(ratio);
         c.rc_min_quantizer = q_min;
         c.rc_max_quantizer = q_max;
-        c.rc_target_bitrate = Self::bitrate(self.width as _, self.height as _, ratio);
+        c.rc_target_bitrate = apply_max_bitrate(
+            Self::bitrate(self.width as _, self.height as _, ratio),
+            self.max_bitrate_kbps,
+        );
+        call_aom!(aom_codec_enc_config_set(&mut self.ctx, &c));
+        Ok(())
+    }
+
+    fn set_max_bitrate(&mut self, max_kbps: Option<u32>) -> ResultType<()> {
+        self.max_bitrate_kbps = max_kbps;
+        let mut c = unsafe { *self.ctx.config.enc.to_owned() };
+        c.rc_target_bitrate = apply_max_bitrate(
+            Self::bitrate(self.width as _, self.height as _, self.quality),
+            self.max_bitrate_kbps,
+        );
         call_aom!(aom_codec_enc_config_set(&mut self.ctx, &c));
         Ok(())
     }

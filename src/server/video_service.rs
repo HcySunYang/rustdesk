@@ -699,6 +699,11 @@ fn run(vs: VideoService) -> ResultType<()> {
             bail!(e);
         }
     }
+    let mut i444_fallback = !use_i444 && Encoder::use_i444(&encoder_cfg);
+    let mut last_max_bitrate_kbps = VIDEO_QOS.lock().unwrap().max_bitrate_kbps();
+    if last_max_bitrate_kbps.is_some() {
+        allow_err!(encoder.set_max_bitrate(last_max_bitrate_kbps));
+    }
     VIDEO_QOS.lock().unwrap().store_bitrate(encoder.bitrate());
     VIDEO_QOS
         .lock()
@@ -751,6 +756,7 @@ fn run(vs: VideoService) -> ResultType<()> {
         check_qos(
             &mut encoder,
             &mut quality,
+            &mut last_max_bitrate_kbps,
             &mut spf,
             client_record,
             &mut send_counter,
@@ -782,7 +788,10 @@ fn run(vs: VideoService) -> ResultType<()> {
             log::info!("switch due to portable service running changed");
             bail!("SWITCH");
         }
-        if Encoder::use_i444(&encoder_cfg) != use_i444 {
+        let want_i444 = Encoder::use_i444(&encoder_cfg);
+        if i444_fallback && !want_i444 {
+            i444_fallback = false;
+        } else if !i444_fallback && want_i444 != use_i444 {
             log::info!("switch due to i444 changed");
             bail!("SWITCH");
         }
@@ -1092,7 +1101,14 @@ fn setup_encoder(
     let codec_format = Encoder::negotiated_codec();
     let recorder = get_recorder(record_incoming, display_idx, source == VideoSource::Camera);
     let use_i444 = Encoder::use_i444(&encoder_cfg);
-    let encoder = Encoder::new(encoder_cfg.clone(), use_i444)?;
+    let (encoder, use_i444) = match Encoder::new(encoder_cfg.clone(), use_i444) {
+        Ok(encoder) => (encoder, use_i444),
+        Err(err) if use_i444 => {
+            log::warn!("Failed to create i444 encoder ({err:?}), falling back to 4:2:0");
+            (Encoder::new(encoder_cfg.clone(), false)?, false)
+        }
+        Err(err) => return Err(err),
+    };
     Ok((encoder, encoder_cfg, codec_format, use_i444, recorder))
 }
 
@@ -1465,6 +1481,7 @@ pub fn make_display_changed_msg(
 fn check_qos(
     encoder: &mut Encoder,
     ratio: &mut f32,
+    max_bitrate_kbps: &mut Option<u32>,
     spf: &mut Duration,
     client_record: bool,
     send_counter: &mut usize,
@@ -1484,6 +1501,13 @@ fn check_qos(
                 log::info!("switch to change quality");
                 bail!("SWITCH");
             }
+        }
+    }
+    if *max_bitrate_kbps != video_qos.max_bitrate_kbps() {
+        *max_bitrate_kbps = video_qos.max_bitrate_kbps();
+        if encoder.support_changing_quality() {
+            allow_err!(encoder.set_max_bitrate(*max_bitrate_kbps));
+            video_qos.store_bitrate(encoder.bitrate());
         }
     }
     if client_record != video_qos.record() {

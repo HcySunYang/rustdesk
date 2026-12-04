@@ -71,6 +71,10 @@ pub trait EncoderApi {
 
     fn set_quality(&mut self, ratio: f32) -> ResultType<()>;
 
+    fn set_max_bitrate(&mut self, _max_kbps: Option<u32>) -> ResultType<()> {
+        Ok(())
+    }
+
     fn bitrate(&self) -> u32;
 
     fn support_changing_quality(&self) -> bool;
@@ -822,23 +826,35 @@ impl Decoder {
             return (PreferCodec::Auto, Chroma::I420);
         }
         let options = PeerConfig::load(id).options;
-        let codec = options
+        Self::preference_from_options(&options)
+    }
+
+    fn preference_from_options(options: &HashMap<String, String>) -> (PreferCodec, Chroma) {
+        let codec_str = options
             .get("codec-preference")
-            .map_or("".to_owned(), |c| c.to_owned());
-        let codec = if codec == "vp8" {
-            PreferCodec::VP8
-        } else if codec == "vp9" {
-            PreferCodec::VP9
-        } else if codec == "av1" {
-            PreferCodec::AV1
-        } else if codec == "h264" {
-            PreferCodec::H264
-        } else if codec == "h265" {
-            PreferCodec::H265
-        } else {
-            PreferCodec::Auto
+            .map(String::as_str)
+            .unwrap_or("");
+        let i444_str = options.get("i444").map(String::as_str).unwrap_or("");
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            // PeerConfig::default() seeds codec-preference="auto" and i444="" from UserDefaultConfig.
+            let has_preset = options
+                .get(base::config::keys::OPTION_VIBE_QUALITY_PRESET)
+                .is_some_and(|v| !v.is_empty());
+            let has_explicit_codec = !codec_str.is_empty() && codec_str != "auto";
+            if !has_preset && !has_explicit_codec && i444_str.is_empty() {
+                return (PreferCodec::VP9, Chroma::I444);
+            }
+        }
+        let codec = match codec_str {
+            "vp8" => PreferCodec::VP8,
+            "vp9" => PreferCodec::VP9,
+            "av1" => PreferCodec::AV1,
+            "h264" => PreferCodec::H264,
+            "h265" => PreferCodec::H265,
+            _ => PreferCodec::Auto,
         };
-        let chroma = if options.get("i444") == Some(&"Y".to_string()) {
+        let chroma = if i444_str == "Y" {
             Chroma::I444
         } else {
             Chroma::I420
@@ -888,6 +904,21 @@ pub fn enable_directx_capture() -> bool {
 pub fn allow_d3d_render() -> bool {
     use base::config::keys::OPTION_ALLOW_D3D_RENDER as OPTION;
     option2bool(OPTION, &hbb_common::config::LocalConfig::get_option(OPTION))
+}
+
+pub const MIN_SAFE_BITRATE_KBPS: u32 = 100;
+
+#[inline]
+pub fn apply_max_bitrate(target_kbps: u32, max_kbps: Option<u32>) -> u32 {
+    match max_kbps {
+        Some(cap) => {
+            let safe_cap = cap.max(MIN_SAFE_BITRATE_KBPS);
+            target_kbps
+                .min(safe_cap)
+                .max(MIN_SAFE_BITRATE_KBPS.min(target_kbps))
+        }
+        None => target_kbps,
+    }
 }
 
 pub const BR_BEST: f32 = 1.5;
@@ -1154,4 +1185,80 @@ pub fn test_av1() {
             );
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apply_max_bitrate_caps_and_preserves_none() {
+        assert_eq!(apply_max_bitrate(7500, None), 7500);
+        assert_eq!(apply_max_bitrate(7500, Some(1000)), 1000);
+        assert_eq!(apply_max_bitrate(7500, Some(30_000)), 7500);
+        assert_eq!(apply_max_bitrate(7500, Some(0)), MIN_SAFE_BITRATE_KBPS);
+        assert_eq!(apply_max_bitrate(50, Some(1000)), 50);
+    }
+
+    #[test]
+    fn decoder_preference_empty_id_remains_auto_i420() {
+        assert_eq!(Decoder::preference(None), (PreferCodec::Auto, Chroma::I420));
+        assert_eq!(
+            Decoder::preference(Some("")),
+            (PreferCodec::Auto, Chroma::I420)
+        );
+    }
+
+    #[test]
+    fn decoder_preference_from_options_defaults_and_overrides() {
+        let empty = HashMap::new();
+        let peer_default = PeerConfig::default().options;
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            assert_eq!(
+                Decoder::preference_from_options(&empty),
+                (PreferCodec::VP9, Chroma::I444)
+            );
+            assert_eq!(
+                Decoder::preference_from_options(&peer_default),
+                (PreferCodec::VP9, Chroma::I444)
+            );
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        {
+            assert_eq!(
+                Decoder::preference_from_options(&empty),
+                (PreferCodec::Auto, Chroma::I420)
+            );
+            assert_eq!(
+                Decoder::preference_from_options(&peer_default),
+                (PreferCodec::Auto, Chroma::I420)
+            );
+        }
+
+        let balanced = HashMap::from([
+            (
+                base::config::keys::OPTION_VIBE_QUALITY_PRESET.to_owned(),
+                "balanced".to_owned(),
+            ),
+            ("codec-preference".to_owned(), "auto".to_owned()),
+            ("i444".to_owned(), "N".to_owned()),
+        ]);
+        assert_eq!(
+            Decoder::preference_from_options(&balanced),
+            (PreferCodec::Auto, Chroma::I420)
+        );
+
+        let explicit_h265 = HashMap::from([("codec-preference".to_owned(), "h265".to_owned())]);
+        assert_eq!(
+            Decoder::preference_from_options(&explicit_h265),
+            (PreferCodec::H265, Chroma::I420)
+        );
+
+        let explicit_i444_off = HashMap::from([("i444".to_owned(), "N".to_owned())]);
+        assert_eq!(
+            Decoder::preference_from_options(&explicit_i444_off),
+            (PreferCodec::Auto, Chroma::I420)
+        );
+    }
 }

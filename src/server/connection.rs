@@ -5024,6 +5024,12 @@ impl Connection {
                 .unwrap()
                 .user_custom_fps(self.inner.id(), o.custom_fps as _);
         }
+        if let Some(kbps) = o.max_bitrate_kbps {
+            video_service::VIDEO_QOS
+                .lock()
+                .unwrap()
+                .user_max_bitrate_kbps(self.inner.id(), (kbps > 0).then_some(kbps));
+        }
         if let Some(q) = o.supported_decoding.clone().take() {
             scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Update(self.inner.id(), q));
         }
@@ -6146,6 +6152,7 @@ impl Connection {
             && option.image_quality.enum_value() == Ok(ImageQuality::NotSet)
             && option.custom_image_quality == 0
             && option.custom_fps == 0
+            && option.max_bitrate_kbps.is_none()
             && Self::is_bool_option_not_set(option.lock_after_session_end)
             && Self::is_bool_option_not_set(option.show_remote_cursor)
             && Self::is_bool_option_not_set(option.privacy_mode)
@@ -6277,6 +6284,7 @@ impl Connection {
         if option.custom_fps >= 0 {
             scoped.custom_fps = option.custom_fps;
         }
+        scoped.max_bitrate_kbps = option.max_bitrate_kbps;
         scoped.supported_decoding = option.supported_decoding.clone();
         if let Ok(value) = option.disable_audio.enum_value() {
             scoped.disable_audio = value.into();
@@ -6307,6 +6315,7 @@ impl Connection {
         option.image_quality.enum_value() != Ok(ImageQuality::NotSet)
             || option.custom_image_quality != 0
             || option.custom_fps != 0
+            || option.max_bitrate_kbps.is_some()
             || option.supported_decoding.is_some()
             || !Self::is_bool_option_not_set(option.lock_after_session_end)
             || !Self::is_bool_option_not_set(option.show_remote_cursor)
@@ -8011,6 +8020,47 @@ mod test {
 
         let (scoped, violation) =
             Connection::scoped_login_option(AuthConnType::FileTransfer, &option);
+        assert!(scoped.is_none());
+        assert_eq!(violation, Some("login.option"));
+    }
+
+    #[test]
+    fn max_bitrate_kbps_option_scope_checks() {
+        let mut decoding_only = OptionMessage::new();
+        decoding_only.supported_decoding = Some(SupportedDecoding::new()).into();
+        assert!(Connection::is_supported_decoding_only_option(&decoding_only));
+
+        let mut decoding_with_cap = decoding_only.clone();
+        decoding_with_cap.max_bitrate_kbps = Some(30_000);
+        assert!(!Connection::is_supported_decoding_only_option(
+            &decoding_with_cap
+        ));
+
+        let mut cap_only = OptionMessage::new();
+        cap_only.max_bitrate_kbps = Some(30_000);
+
+        let (scoped, violation) =
+            Connection::scoped_login_option(AuthConnType::Remote, &cap_only);
+        assert_eq!(violation, None);
+        assert_eq!(scoped.unwrap().max_bitrate_kbps, Some(30_000));
+
+        let (scoped, violation) =
+            Connection::scoped_login_option(AuthConnType::ViewCamera, &cap_only);
+        assert_eq!(violation, None);
+        assert_eq!(scoped.unwrap().max_bitrate_kbps, Some(30_000));
+
+        let (scoped, violation) =
+            Connection::scoped_login_option(AuthConnType::Terminal, &cap_only);
+        assert!(scoped.is_none());
+        assert_eq!(violation, Some("login.option"));
+
+        let (scoped, violation) =
+            Connection::scoped_login_option(AuthConnType::FileTransfer, &cap_only);
+        assert!(scoped.is_none());
+        assert_eq!(violation, Some("login.option"));
+
+        let (scoped, violation) =
+            Connection::scoped_login_option(AuthConnType::PortForward, &cap_only);
         assert!(scoped.is_none());
         assert_eq!(violation, Some("login.option"));
     }

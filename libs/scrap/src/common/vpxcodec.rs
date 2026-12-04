@@ -8,7 +8,7 @@ use hbb_common::log;
 use hbb_common::ResultType;
 use base::message_proto::{Chroma, EncodedVideoFrame, EncodedVideoFrames, VideoFrame};
 
-use crate::codec::{base_bitrate, codec_thread_num, EncoderApi};
+use crate::codec::{apply_max_bitrate, base_bitrate, codec_thread_num, EncoderApi};
 use crate::{EncodeInput, EncodeYuvFormat, GoogleImage, Pixfmt, STRIDE_ALIGN};
 
 use super::vpx::{vp8e_enc_control_id::*, vpx_codec_err_t::*, *};
@@ -50,6 +50,8 @@ pub struct VpxEncoder {
     id: VpxVideoCodecId,
     i444: bool,
     yuvfmt: EncodeYuvFormat,
+    quality: f32,
+    max_bitrate_kbps: Option<u32>,
 }
 
 pub struct VpxDecoder {
@@ -176,6 +178,8 @@ impl EncoderApi for VpxEncoder {
                     id: config.codec,
                     i444,
                     yuvfmt: Self::get_yuvfmt(config.width, config.height, i444),
+                    quality: config.quality,
+                    max_bitrate_kbps: None,
                 })
             }
             _ => Err(anyhow!("encoder type mismatch")),
@@ -212,11 +216,26 @@ impl EncoderApi for VpxEncoder {
     }
 
     fn set_quality(&mut self, ratio: f32) -> ResultType<()> {
+        self.quality = ratio;
         let mut c = unsafe { *self.ctx.config.enc.to_owned() };
         let (q_min, q_max) = Self::calc_q_values(ratio);
         c.rc_min_quantizer = q_min;
         c.rc_max_quantizer = q_max;
-        c.rc_target_bitrate = Self::bitrate(self.width as _, self.height as _, ratio);
+        c.rc_target_bitrate = apply_max_bitrate(
+            Self::bitrate(self.width as _, self.height as _, ratio),
+            self.max_bitrate_kbps,
+        );
+        call_vpx!(vpx_codec_enc_config_set(&mut self.ctx, &c));
+        Ok(())
+    }
+
+    fn set_max_bitrate(&mut self, max_kbps: Option<u32>) -> ResultType<()> {
+        self.max_bitrate_kbps = max_kbps;
+        let mut c = unsafe { *self.ctx.config.enc.to_owned() };
+        c.rc_target_bitrate = apply_max_bitrate(
+            Self::bitrate(self.width as _, self.height as _, self.quality),
+            self.max_bitrate_kbps,
+        );
         call_vpx!(vpx_codec_enc_config_set(&mut self.ctx, &c));
         Ok(())
     }
@@ -606,3 +625,42 @@ impl Drop for Image {
 }
 
 unsafe impl Send for vpx_codec_ctx_t {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codec::{EncoderCfg, BR_BEST};
+
+    #[test]
+    fn vpx_encoder_caps_and_restores_max_bitrate() {
+        let mut enc = VpxEncoder::new(
+            EncoderCfg::VPX(VpxEncoderConfig {
+                width: 1920,
+                height: 1080,
+                quality: BR_BEST,
+                codec: VpxVideoCodecId::VP9,
+                keyframe_interval: None,
+            }),
+            true,
+        )
+        .expect("VP9 I444 encoder should initialize");
+
+        let uncapped = enc.bitrate();
+        assert!(
+            uncapped > 1000,
+            "1080p Best uncapped bitrate={}",
+            uncapped
+        );
+
+        enc.set_max_bitrate(Some(1000)).unwrap();
+        assert_eq!(enc.bitrate(), 1000);
+
+        // Changing quality keeps the cap in effect.
+        enc.set_quality(BR_BEST * 2.0).unwrap();
+        assert_eq!(enc.bitrate(), 1000);
+
+        // Clearing the cap restores the uncapped target bitrate for current quality.
+        enc.set_max_bitrate(None).unwrap();
+        assert!(enc.bitrate() > uncapped);
+    }
+}

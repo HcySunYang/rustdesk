@@ -1,0 +1,405 @@
+import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
+
+const int kVibeMinBitrateMbps = 1;
+const int kVibeMaxBitrateMbps = 100;
+const int kVibeDefaultBitrateMbps = 30;
+const int kVibeDefaultFps = 60;
+
+/// Three VibeRemote video quality presets aligned with Rust Core QoS defaults.
+enum VibeQualityPreset {
+  codeClarity(
+    key: 'code_clarity',
+    title: '代码清晰 4:4:4',
+    shortTitle: '代码清晰',
+    subtitle: 'VP9 真彩 + 静态高清补帧 · 60fps',
+    imageQuality: kRemoteImageQualityBest,
+    codecPreference: 'vp9',
+    i444: true,
+    customFps: 60,
+    defaultBitrateMbps: 30,
+  ),
+  balanced(
+    key: 'balanced',
+    title: '均衡流畅',
+    shortTitle: '均衡流畅',
+    subtitle: 'VideoToolbox 硬编 4:2:0 · 60fps',
+    imageQuality: kRemoteImageQualityBalanced,
+    codecPreference: 'auto',
+    i444: false,
+    customFps: 60,
+    defaultBitrateMbps: 20,
+  ),
+  lowBandwidth(
+    key: 'low_bandwidth',
+    title: '极速省流',
+    shortTitle: '极速省流',
+    subtitle: 'VideoToolbox 低码率 4:2:0 · 30fps',
+    imageQuality: kRemoteImageQualityLow,
+    codecPreference: 'auto',
+    i444: false,
+    customFps: 30,
+    defaultBitrateMbps: 6,
+  );
+
+  const VibeQualityPreset({
+    required this.key,
+    required this.title,
+    required this.shortTitle,
+    required this.subtitle,
+    required this.imageQuality,
+    required this.codecPreference,
+    required this.i444,
+    required this.customFps,
+    required this.defaultBitrateMbps,
+  });
+
+  final String key;
+  final String title;
+  final String shortTitle;
+  final String subtitle;
+  final String imageQuality;
+  final String codecPreference;
+  final bool i444;
+  final int customFps;
+  final int defaultBitrateMbps;
+
+  static VibeQualityPreset? tryParse(String? raw) {
+    final normalized = raw?.trim().toLowerCase();
+    switch (normalized) {
+      case 'code_clarity':
+        return VibeQualityPreset.codeClarity;
+      case 'balanced':
+        return VibeQualityPreset.balanced;
+      case 'low_bandwidth':
+        return VibeQualityPreset.lowBandwidth;
+      default:
+        return null;
+    }
+  }
+
+  /// Resolves the active preset from persisted `vibe-quality-preset`, falling
+  /// back to legacy RustDesk options and defaulting to [codeClarity].
+  ///
+  /// Mirrors Rust Core (`src/client.rs` & `libs/scrap/src/common/codec.rs`):
+  /// `PeerConfig::default()` seeds `image_quality="balanced"`,
+  /// `codec-preference="auto"`, and `i444=""` for untouched peers, which Core
+  /// treats as the Apple [codeClarity] default unless `vibe-quality-preset`
+  /// or an explicit non-auto codec / quality override was saved.
+  static VibeQualityPreset resolve({
+    String? savedPreset,
+    String? imageQuality,
+    String? codecPreference,
+    String? i444,
+  }) {
+    final parsed = tryParse(savedPreset);
+    if (parsed != null) return parsed;
+
+    final iq = (imageQuality ?? '').trim().toLowerCase();
+    final codec = (codecPreference ?? '').trim().toLowerCase();
+    final i444Enabled = (i444 ?? '').trim().toUpperCase() == 'Y';
+    final hasExplicitCodec = codec.isNotEmpty && codec != 'auto';
+
+    if (iq == kRemoteImageQualityLow) {
+      return VibeQualityPreset.lowBandwidth;
+    }
+    if (i444Enabled) {
+      return VibeQualityPreset.codeClarity;
+    }
+    if (iq == kRemoteImageQualityBalanced && hasExplicitCodec) {
+      return VibeQualityPreset.balanced;
+    }
+    if (iq == kRemoteImageQualityBest && codec == 'vp9') {
+      return VibeQualityPreset.codeClarity;
+    }
+    if (iq == kRemoteImageQualityBest &&
+        hasExplicitCodec &&
+        codec != 'vp9' &&
+        codec != 'av1') {
+      return VibeQualityPreset.balanced;
+    }
+    return VibeQualityPreset.codeClarity;
+  }
+}
+
+/// Clamps [mbps] into the supported `1..100` Mbps ceiling range.
+int clampVibeBitrateMbps(int mbps) =>
+    mbps.clamp(kVibeMinBitrateMbps, kVibeMaxBitrateMbps);
+
+/// Parses an explicit bitrate ceiling (`1..100`), returning `null` for `0` / empty.
+int? parseExplicitBitrateMbps(String? raw) {
+  final trimmed = raw?.trim() ?? '';
+  if (trimmed.isEmpty) return null;
+  final parsed = int.tryParse(trimmed);
+  if (parsed == null || parsed <= 0) return null;
+  return clampVibeBitrateMbps(parsed);
+}
+
+/// Resolves the slider bitrate value, falling back to [fallbackPreset]'s default.
+int parseVibeBitrateMbps(
+  String? raw, {
+  VibeQualityPreset fallbackPreset = VibeQualityPreset.codeClarity,
+}) {
+  return parseExplicitBitrateMbps(raw) ?? fallbackPreset.defaultBitrateMbps;
+}
+
+/// Formats cumulative byte counts for traffic stats (e.g. `0 B`, `512 KB`, `128.4 MB`, `1.24 GB`).
+String formatTrafficBytes(int bytes) {
+  if (bytes <= 0) return '0 B';
+  const double kb = 1024.0;
+  const double mb = kb * 1024.0;
+  const double gb = mb * 1024.0;
+  const double tb = gb * 1024.0;
+
+  if (bytes < kb) {
+    return '$bytes B';
+  }
+  if (bytes < mb) {
+    final val = bytes / kb;
+    if (val >= 1023.5) {
+      return '1.0 MB';
+    }
+    return '${val.toStringAsFixed(val < 10 ? 1 : 0)} KB';
+  }
+  if (bytes < gb) {
+    final val = bytes / mb;
+    if (val >= 1023.95) {
+      return '1.00 GB';
+    }
+    return '${val.toStringAsFixed(1)} MB';
+  }
+  if (bytes < tb) {
+    final val = bytes / gb;
+    if (val >= 1023.995) {
+      return '1.00 TB';
+    }
+    return '${val.toStringAsFixed(2)} GB';
+  }
+  return '${(bytes / tb).toStringAsFixed(2)} TB';
+}
+
+/// Computes worst-case full-load hourly traffic bytes for [maxBitrateMbps].
+///
+/// Formula: `maxBitrateMbps * 1_000_000 / 8 * 3600` (= `maxBitrateMbps * 450_000_000`),
+/// matching SI Mbps and cloud traffic billing (e.g. `30 Mbps` = `13.5 GB/h`).
+int estimateMaxHourlyBytes(int maxBitrateMbps) {
+  if (maxBitrateMbps <= 0) return 0;
+  return maxBitrateMbps * 450000000;
+}
+
+/// Formats worst-case full-load hourly traffic (e.g. `≤ 13.5 GB/h（满载）`).
+String formatHourlyTrafficEstimate(int maxBitrateMbps) {
+  final bytes = estimateMaxHourlyBytes(maxBitrateMbps);
+  if (bytes <= 0) return '不限（满载）';
+  const double siMb = 1000000.0;
+  const double siGb = 1000000000.0;
+  if (bytes < siGb) {
+    return '≤ ${(bytes / siMb).round()} MB/h（满载）';
+  }
+  return '≤ ${(bytes / siGb).toStringAsFixed(1)} GB/h（满载）';
+}
+
+final RegExp _legacySpeedPattern = RegExp(
+  r'^\s*([0-9]+(?:\.[0-9]+)?)\s*([kKmMgG]?)[bB]/s\s*$',
+);
+
+double? _parseLegacySpeedBps(String? fallbackSpeedStr) {
+  if (fallbackSpeedStr == null || fallbackSpeedStr.isEmpty) return null;
+  final match = _legacySpeedPattern.firstMatch(fallbackSpeedStr);
+  if (match == null) return null;
+  final value = double.tryParse(match.group(1) ?? '');
+  if (value == null || !value.isFinite || value < 0) return null;
+  final unit = (match.group(2) ?? '').toLowerCase();
+  switch (unit) {
+    case 'k':
+      return value * 1024.0;
+    case 'm':
+      return value * 1024.0 * 1024.0;
+    case 'g':
+      return value * 1024.0 * 1024.0 * 1024.0;
+    default:
+      return value;
+  }
+}
+
+/// Formats current receive rate in Mbps, preferring exact [speedBps] and falling
+/// back to legacy RustDesk speed strings such as `"512.00kB/s"`.
+String formatSpeedMbps(int? speedBps, [String? fallbackSpeedStr]) {
+  double? bps;
+  if (speedBps != null) {
+    if (speedBps < 0) {
+      bps = 0.0;
+    } else {
+      bps = speedBps.toDouble();
+    }
+  } else {
+    bps = _parseLegacySpeedBps(fallbackSpeedStr);
+  }
+  if (bps == null) return '-';
+  if (bps <= 0) return '0.0 Mbps';
+
+  final mbps = bps * 8.0 / 1000000.0;
+  if (mbps < 0.01) {
+    return '<0.01 Mbps';
+  }
+  if (mbps < 0.1) {
+    return '${mbps.toStringAsFixed(2)} Mbps';
+  }
+  return '${mbps.toStringAsFixed(1)} Mbps';
+}
+
+/// Resolves concise HUD transport label (`WSS` / `P2P` / `Relay` / `-`).
+String resolveTransportLabel({
+  required bool? direct,
+  required String streamType,
+}) {
+  final normalized = streamType.trim().toLowerCase();
+  if (normalized.contains('ws') || normalized.contains('websocket')) {
+    return 'WSS';
+  }
+  if (direct == true) return 'P2P';
+  if (direct == false) return 'Relay';
+  return '-';
+}
+
+/// Visual severity level for HUD network metrics.
+enum VibeMetricSeverity { normal, warn, critical }
+
+VibeMetricSeverity classifyRttSeverity(int? rttMs) {
+  if (rttMs == null || rttMs < 80) return VibeMetricSeverity.normal;
+  if (rttMs < 150) return VibeMetricSeverity.warn;
+  return VibeMetricSeverity.critical;
+}
+
+VibeMetricSeverity classifyFrameDelaySeverity(int? frameMs) {
+  if (frameMs == null || frameMs < 16) return VibeMetricSeverity.normal;
+  if (frameMs <= 32) return VibeMetricSeverity.warn;
+  return VibeMetricSeverity.critical;
+}
+
+VibeMetricSeverity classifyPacketLossSeverity(double? lossPct) {
+  if (lossPct == null || lossPct < 0.5) return VibeMetricSeverity.normal;
+  if (lossPct < 2.0) return VibeMetricSeverity.warn;
+  return VibeMetricSeverity.critical;
+}
+
+/// Injectable session option/QoS bridge so preset and bitrate helpers can be
+/// unit-tested without native FFI bindings.
+abstract class VibeQualitySessionBridge {
+  Future<String> getPeerOption(String name);
+  Future<void> setPeerOption(String name, String value);
+  Future<String?> getImageQuality();
+  Future<void> setImageQuality(String value);
+  Future<void> setCustomFps(int fps);
+  Future<void> changePreferCodec();
+  Future<void> toggleShowQualityMonitor();
+  bool getShowQualityMonitorSync();
+}
+
+/// Default production bridge backed by existing `bind.session*` FFI calls.
+class BindVibeQualitySessionBridge implements VibeQualitySessionBridge {
+  const BindVibeQualitySessionBridge(this.sessionId);
+
+  final SessionID sessionId;
+
+  @override
+  Future<String> getPeerOption(String name) =>
+      bind.sessionGetPeerOption(sessionId: sessionId, name: name);
+
+  @override
+  Future<void> setPeerOption(String name, String value) =>
+      bind.sessionPeerOption(sessionId: sessionId, name: name, value: value);
+
+  @override
+  Future<String?> getImageQuality() =>
+      bind.sessionGetImageQuality(sessionId: sessionId);
+
+  @override
+  Future<void> setImageQuality(String value) =>
+      bind.sessionSetImageQuality(sessionId: sessionId, value: value);
+
+  @override
+  Future<void> setCustomFps(int fps) =>
+      bind.sessionSetCustomFps(sessionId: sessionId, fps: fps);
+
+  @override
+  Future<void> changePreferCodec() =>
+      bind.sessionChangePreferCodec(sessionId: sessionId);
+
+  @override
+  Future<void> toggleShowQualityMonitor() => bind.sessionToggleOption(
+      sessionId: sessionId, value: 'show-quality-monitor');
+
+  @override
+  bool getShowQualityMonitorSync() => bind.sessionGetToggleOptionSync(
+      sessionId: sessionId, arg: 'show-quality-monitor');
+}
+
+class VibeQualitySettings {
+  const VibeQualitySettings({
+    required this.preset,
+    required this.maxBitrateMbps,
+  });
+
+  final VibeQualityPreset preset;
+  final int maxBitrateMbps;
+}
+
+/// Loads persisted preset and bitrate ceiling for the active session.
+Future<VibeQualitySettings> loadVibeQualitySettings({
+  required VibeQualitySessionBridge bridge,
+}) async {
+  final savedPreset = await bridge.getPeerOption(kOptionVibeQualityPreset);
+  final imageQuality = await bridge.getImageQuality();
+  final codecPreference = await bridge.getPeerOption(kOptionCodecPreference);
+  final i444 = await bridge.getPeerOption(kOptionI444);
+  final rawBitrate = await bridge.getPeerOption(kOptionMaxBitrateMbps);
+
+  final preset = VibeQualityPreset.resolve(
+    savedPreset: savedPreset,
+    imageQuality: imageQuality,
+    codecPreference: codecPreference,
+    i444: i444,
+  );
+  final maxBitrateMbps = parseVibeBitrateMbps(
+    rawBitrate,
+    fallbackPreset: preset,
+  );
+  return VibeQualitySettings(
+    preset: preset,
+    maxBitrateMbps: maxBitrateMbps,
+  );
+}
+
+/// Atomically applies a [VibeQualityPreset] and its target bitrate ceiling to
+/// the active session via existing FFI options (zero new FRB signatures).
+Future<int> applyVibeQualityPreset({
+  required VibeQualitySessionBridge bridge,
+  required VibeQualityPreset preset,
+  int? maxBitrateMbps,
+}) async {
+  final targetBitrate =
+      clampVibeBitrateMbps(maxBitrateMbps ?? preset.defaultBitrateMbps);
+  await bridge.setPeerOption(kOptionVibeQualityPreset, preset.key);
+  await bridge.setPeerOption(kOptionCodecPreference, preset.codecPreference);
+  // Use '' rather than 'N' when disabling i444: scrap checks `== Some("Y")`
+  // while client.rs `get_toggle_option("i444")` checks `!is_empty()`, so ''
+  // keeps encoder negotiation and legacy toolbar checkbox state aligned.
+  await bridge.setPeerOption(kOptionI444, preset.i444 ? 'Y' : '');
+  await bridge.changePreferCodec();
+  await bridge.setImageQuality(preset.imageQuality);
+  await bridge.setCustomFps(preset.customFps);
+  await bridge.setPeerOption(kOptionMaxBitrateMbps, '$targetBitrate');
+  return targetBitrate;
+}
+
+/// Clamps [maxBitrateMbps] to `1..100` and pushes it to the peer QoS engine.
+Future<int> applyVibeMaxBitrateMbps({
+  required VibeQualitySessionBridge bridge,
+  required int maxBitrateMbps,
+}) async {
+  final clamped = clampVibeBitrateMbps(maxBitrateMbps);
+  await bridge.setPeerOption(kOptionMaxBitrateMbps, '$clamped');
+  return clamped;
+}

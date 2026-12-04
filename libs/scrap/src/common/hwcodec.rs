@@ -1,5 +1,8 @@
 use crate::{
-    codec::{base_bitrate, codec_thread_num, enable_hwcodec_option, EncoderApi, EncoderCfg},
+    codec::{
+        apply_max_bitrate, base_bitrate, codec_thread_num, enable_hwcodec_option, EncoderApi,
+        EncoderCfg,
+    },
     convert::*,
     CodecFormat, EncodeInput, ImageFormat, ImageRgb, Pixfmt, HW_STRIDE_ALIGN,
 };
@@ -58,6 +61,7 @@ pub struct HwRamEncoder {
     pub pixfmt: AVPixelFormat,
     bitrate: u32, //kbs
     config: HwRamEncoderConfig,
+    max_bitrate_kbps: Option<u32>,
 }
 
 impl EncoderApi for HwRamEncoder {
@@ -103,6 +107,7 @@ impl EncoderApi for HwRamEncoder {
                         pixfmt: ctx.pixfmt,
                         bitrate,
                         config,
+                        max_bitrate_kbps: None,
                     }),
                     Err(_) => Err(anyhow!(format!("Failed to create encoder"))),
                 }
@@ -182,10 +187,28 @@ impl EncoderApi for HwRamEncoder {
         );
         if bitrate > 0 {
             bitrate = Self::check_bitrate_range(&self.config, bitrate);
+            bitrate = apply_max_bitrate(bitrate, self.max_bitrate_kbps);
             self.encoder.set_bitrate(bitrate as _).ok();
             self.bitrate = bitrate;
         }
         self.config.quality = ratio;
+        Ok(())
+    }
+
+    fn set_max_bitrate(&mut self, max_kbps: Option<u32>) -> ResultType<()> {
+        self.max_bitrate_kbps = max_kbps;
+        let mut bitrate = Self::bitrate(
+            &self.config.name,
+            self.config.width,
+            self.config.height,
+            self.config.quality,
+        );
+        if bitrate > 0 {
+            bitrate = Self::check_bitrate_range(&self.config, bitrate);
+            bitrate = apply_max_bitrate(bitrate, self.max_bitrate_kbps);
+            self.encoder.set_bitrate(bitrate as _).ok();
+            self.bitrate = bitrate;
+        }
         Ok(())
     }
 

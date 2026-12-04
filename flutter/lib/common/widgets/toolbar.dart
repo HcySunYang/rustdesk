@@ -1197,9 +1197,10 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
         child: Text(translate('Use all my displays for the remote session'))));
   }
 
-  // 444
+  // 444 (managed exclusively by VibeQualityPanel on macOS default sessions)
   final codec_format = ffi.qualityMonitorModel.data.codecFormat;
-  if (versionCmp(pi.version, "1.2.4") >= 0 &&
+  if (!(isMacOS && isDefaultConn) &&
+      versionCmp(pi.version, "1.2.4") >= 0 &&
       (codec_format == "AV1" || codec_format == "VP9")) {
     final option = 'i444';
     final value =
@@ -1465,16 +1466,21 @@ void registerToolbarShortcuts(BuildContext context, String id, FFI ffi) {
   register(_kToolbarDisplayToggleActionIds,
       () => toolbarDisplayToggle(context, id, ffi));
   register(_kToolbarViewStyleActionIds, () => toolbarViewStyle(context, id, ffi));
-  register(_kToolbarImageQualityActionIds,
-      () => toolbarImageQuality(context, id, ffi));
-  register(_kToolbarCodecActionIds, () => toolbarCodec(context, id, ffi));
+  final useVibeQualityMenu = isMacOS && ffi.connType == ConnType.defaultConn;
+  if (!useVibeQualityMenu) {
+    register(_kToolbarImageQualityActionIds,
+        () => toolbarImageQuality(context, id, ffi));
+    register(_kToolbarCodecActionIds, () => toolbarCodec(context, id, ffi));
+  }
 
   if (isDesktop) toolbarKeyboardToggles(ffi);
   unawaited(toolbarCursor(context, id, ffi));
   unawaited(toolbarDisplayToggle(context, id, ffi));
   unawaited(toolbarViewStyle(context, id, ffi));
-  unawaited(toolbarImageQuality(context, id, ffi));
-  unawaited(toolbarCodec(context, id, ffi));
+  if (!useVibeQualityMenu) {
+    unawaited(toolbarImageQuality(context, id, ffi));
+    unawaited(toolbarCodec(context, id, ffi));
+  }
   toolbarPrivacyMode(PrivacyModeState.find(id), context, id, ffi);
 }
 

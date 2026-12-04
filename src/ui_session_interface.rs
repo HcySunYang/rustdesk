@@ -7,11 +7,9 @@ use crate::{
     ui_interface::use_texture_render,
 };
 use async_trait::async_trait;
-#[cfg(all(target_os = "windows", not(feature = "flutter")))]
-use base::config::keys;
 #[cfg(not(feature = "flutter"))]
 use base::fs;
-use base::message_proto::*;
+use base::{config::keys, message_proto::*};
 #[cfg(feature = "flutter")]
 use bytes::Bytes;
 use hbb_common::{
@@ -493,17 +491,9 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn save_image_quality(&self, value: String) {
-        let msg = self.lc.write().unwrap().save_image_quality(value.clone());
+        let msg = self.lc.write().unwrap().save_image_quality(value);
         if let Some(msg) = msg {
             self.send(Data::Message(msg));
-        }
-        if value != "custom" {
-            let custom_fps = *self.lc.read().unwrap().custom_fps.lock().unwrap();
-            if custom_fps.unwrap_or(30) != 30 {
-                // non custom quality use 30 fps
-                let msg = self.lc.write().unwrap().set_custom_fps(30, false);
-                self.send(Data::Message(msg));
-            }
         }
     }
 
@@ -641,6 +631,15 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn set_option(&self, k: String, mut v: String) {
+        if k == keys::OPTION_MAX_BITRATE_MBPS {
+            let Some((normalized, msg)) = build_max_bitrate_option_message(&v) else {
+                log::warn!("Ignoring invalid {}: {:?}", keys::OPTION_MAX_BITRATE_MBPS, v);
+                return;
+            };
+            self.lc.write().unwrap().set_option(k, normalized);
+            self.send(Data::Message(msg));
+            return;
+        }
         let mut lc = self.lc.write().unwrap();
         if k.eq("remote_dir") {
             v = lc.get_all_remote_dir(v);
@@ -2106,6 +2105,48 @@ async fn start_one_port_forward<T: InvokeUiSession>(
         handler.on_error(&format!("Failed to listen on {}: {}", port, err));
     }
     log::info!("port forward (:{}) exit", port);
+}
+
+fn build_max_bitrate_option_message(raw: &str) -> Option<(String, Message)> {
+    let parsed = crate::client::parse_max_bitrate_mbps(raw)?;
+    let normalized = match parsed {
+        Some(mbps) => mbps.to_string(),
+        None => raw.trim().to_owned(),
+    };
+    let mut misc = Misc::new();
+    misc.set_option(OptionMessage {
+        max_bitrate_kbps: Some(parsed.map_or(0, |mbps| mbps * 1000)),
+        ..Default::default()
+    });
+    let mut msg = Message::new();
+    msg.set_misc(misc);
+    Some((normalized, msg))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_max_bitrate_option_message_handles_valid_clamp_clear_and_invalid() {
+        let (norm, msg) = build_max_bitrate_option_message("30").unwrap();
+        assert_eq!(norm, "30");
+        assert_eq!(msg.misc().option().max_bitrate_kbps, Some(30_000));
+
+        let (norm, msg) = build_max_bitrate_option_message("999").unwrap();
+        assert_eq!(norm, "100");
+        assert_eq!(msg.misc().option().max_bitrate_kbps, Some(100_000));
+
+        let (norm, msg) = build_max_bitrate_option_message("0").unwrap();
+        assert_eq!(norm, "0");
+        assert_eq!(msg.misc().option().max_bitrate_kbps, Some(0));
+
+        let (norm, msg) = build_max_bitrate_option_message("").unwrap();
+        assert_eq!(norm, "");
+        assert_eq!(msg.misc().option().max_bitrate_kbps, Some(0));
+
+        assert!(build_max_bitrate_option_message("abc").is_none());
+    }
 }
 
 #[tokio::main(flavor = "current_thread")]

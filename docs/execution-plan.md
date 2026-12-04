@@ -174,8 +174,8 @@
      - 通过现有客户端 → 被控端选项协议扩展绝对码率上限（`1–100 Mbps`），并保证控制端滑块调整实时下发至被控端 QoS 生效；
      - 复用既有 1Hz 质量状态推送与连接就绪事件，在客户端会话层累计总收发字节数，为控制中心与常驻液态玻璃网络 HUD 提供真实流量、延迟、帧率与路径类型（无底层丢包统计的 TCP/WSS 路径显式展示 `"-"`，严禁高频打日志）。
 - **验收标准（DoD）**：
-  - [ ] 相关 Rust QoS 单测与 Flutter 流量计算/HUD 单测通过；
-  - [ ] 双 Mac 联调验证：默认 `4:4:4` 代码文字锐利、静止自动降码率，拖动 `1–100 Mbps` 滑块即时生效。
+  - [x] 相关 Rust QoS 单测与 Flutter 流量计算/HUD 单测通过（`cargo test -p scrap --features hwcodec` `5/5`、`cargo check --bin service`、`scripts/build-macos-dev.sh --release --test` Rust `288/288` + `clipboard` `22/22` + `VibeRemote.app` Release 实包、严格 `flutter analyze` 0 errors/0 warnings、`flutter test --no-pub` `+221 ~2` 含 14 项 Step 09 测试，以及 **Architect** 1+1 终审与外部专家审查 `APPROVE` 闭合 `P1-1` / `P2-1` / `P2-2`）；
+  - [ ] 双 Mac 联调验证：默认 `4:4:4` 代码文字锐利、静止自动降码率，拖动 `1–100 Mbps` 滑块即时生效（待用户两台真机 Mac 联调实测）。
 
 ---
 

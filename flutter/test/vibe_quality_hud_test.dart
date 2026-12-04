@@ -1,0 +1,750 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
+import 'package:flutter_hbb/common/vibe_quality.dart';
+import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_network_hud.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_quality_panel.dart';
+import 'package:flutter_hbb/models/model.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:uuid/uuid.dart';
+
+final _testSessionId = UuidValue('00000000-0000-4000-8000-000000000009');
+
+class _FakeFFI implements FFI {
+  @override
+  UuidValue get sessionId => _testSessionId;
+
+  @override
+  late final FfiModel ffiModel = FfiModel(WeakReference(this));
+
+  @override
+  late final QualityMonitorModel qualityMonitorModel =
+      QualityMonitorModel(WeakReference(this));
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _MockVibeQualityBridge implements VibeQualitySessionBridge {
+  final Map<String, String> peerOptions = {};
+  final List<String> callLog = [];
+  String? imageQuality;
+  int? customFps;
+  int changePreferCodecCalls = 0;
+  bool showQualityMonitor = false;
+
+  @override
+  Future<String> getPeerOption(String name) async => peerOptions[name] ?? '';
+
+  @override
+  Future<void> setPeerOption(String name, String value) async {
+    peerOptions[name] = value;
+    callLog.add('peerOption:$name=$value');
+  }
+
+  @override
+  Future<String?> getImageQuality() async => imageQuality;
+
+  @override
+  Future<void> setImageQuality(String value) async {
+    imageQuality = value;
+    callLog.add('imageQuality:$value');
+  }
+
+  @override
+  Future<void> setCustomFps(int fps) async {
+    customFps = fps;
+    callLog.add('customFps:$fps');
+  }
+
+  @override
+  Future<void> changePreferCodec() async {
+    changePreferCodecCalls++;
+    callLog.add('changePreferCodec');
+  }
+
+  @override
+  Future<void> toggleShowQualityMonitor() async {
+    showQualityMonitor = !showQualityMonitor;
+    callLog.add('toggleHud:$showQualityMonitor');
+  }
+
+  @override
+  bool getShowQualityMonitorSync() => showQualityMonitor;
+}
+
+void main() {
+  group('VibeQualityPreset mapping, resolution & bridge helpers', () {
+    test('matches locked Core preset table', () {
+      expect(VibeQualityPreset.codeClarity.key, 'code_clarity');
+      expect(VibeQualityPreset.codeClarity.imageQuality, 'best');
+      expect(VibeQualityPreset.codeClarity.codecPreference, 'vp9');
+      expect(VibeQualityPreset.codeClarity.i444, isTrue);
+      expect(VibeQualityPreset.codeClarity.customFps, 60);
+      expect(VibeQualityPreset.codeClarity.defaultBitrateMbps, 30);
+
+      expect(VibeQualityPreset.balanced.key, 'balanced');
+      expect(VibeQualityPreset.balanced.imageQuality, 'balanced');
+      expect(VibeQualityPreset.balanced.codecPreference, 'auto');
+      expect(VibeQualityPreset.balanced.i444, isFalse);
+      expect(VibeQualityPreset.balanced.customFps, 60);
+      expect(VibeQualityPreset.balanced.defaultBitrateMbps, 20);
+
+      expect(VibeQualityPreset.lowBandwidth.key, 'low_bandwidth');
+      expect(VibeQualityPreset.lowBandwidth.imageQuality, 'low');
+      expect(VibeQualityPreset.lowBandwidth.codecPreference, 'auto');
+      expect(VibeQualityPreset.lowBandwidth.i444, isFalse);
+      expect(VibeQualityPreset.lowBandwidth.customFps, 30);
+      expect(VibeQualityPreset.lowBandwidth.defaultBitrateMbps, 6);
+    });
+
+    test('resolves saved preset, falls back to legacy options and defaults to codeClarity', () {
+      expect(
+        VibeQualityPreset.resolve(savedPreset: 'balanced', imageQuality: 'low'),
+        VibeQualityPreset.balanced,
+      );
+      expect(
+        VibeQualityPreset.resolve(savedPreset: 'LOW_BANDWIDTH'),
+        VibeQualityPreset.lowBandwidth,
+      );
+      expect(
+        VibeQualityPreset.resolve(savedPreset: '', imageQuality: '', i444: ''),
+        VibeQualityPreset.codeClarity,
+      );
+      expect(
+        VibeQualityPreset.resolve(
+          savedPreset: 'unknown',
+          imageQuality: 'low',
+          codecPreference: 'auto',
+          i444: '',
+        ),
+        VibeQualityPreset.lowBandwidth,
+      );
+      // Untouched PeerConfig::default() seed (balanced/auto/empty) mirrors
+      // Rust Core and resolves to the Apple default `codeClarity`.
+      expect(
+        VibeQualityPreset.resolve(
+          savedPreset: '',
+          imageQuality: 'balanced',
+          codecPreference: 'auto',
+          i444: '',
+        ),
+        VibeQualityPreset.codeClarity,
+      );
+      expect(
+        VibeQualityPreset.resolve(
+          savedPreset: '',
+          imageQuality: 'balanced',
+          codecPreference: 'h265',
+          i444: '',
+        ),
+        VibeQualityPreset.balanced,
+      );
+      expect(
+        VibeQualityPreset.resolve(
+          savedPreset: '',
+          imageQuality: 'balanced',
+          codecPreference: 'vp9',
+          i444: 'Y',
+        ),
+        VibeQualityPreset.codeClarity,
+      );
+    });
+
+    test('applyVibeQualityPreset & applyVibeMaxBitrateMbps sync options in order and clamp 1..100', () async {
+      final bridge = _MockVibeQualityBridge();
+
+      final appliedCode = await applyVibeQualityPreset(
+        bridge: bridge,
+        preset: VibeQualityPreset.codeClarity,
+      );
+      expect(appliedCode, 30);
+      expect(bridge.peerOptions[kOptionVibeQualityPreset], 'code_clarity');
+      expect(bridge.peerOptions[kOptionCodecPreference], 'vp9');
+      expect(bridge.peerOptions[kOptionI444], 'Y');
+      expect(bridge.peerOptions[kOptionMaxBitrateMbps], '30');
+      expect(bridge.imageQuality, 'best');
+      expect(bridge.customFps, 60);
+      expect(bridge.changePreferCodecCalls, 1);
+      // Codec & i444 must be written before changePreferCodec().
+      expect(
+        bridge.callLog.indexOf('peerOption:$kOptionI444=Y'),
+        lessThan(bridge.callLog.indexOf('changePreferCodec')),
+      );
+
+      final appliedBalanced = await applyVibeQualityPreset(
+        bridge: bridge,
+        preset: VibeQualityPreset.balanced,
+      );
+      expect(appliedBalanced, 20);
+      expect(bridge.peerOptions[kOptionVibeQualityPreset], 'balanced');
+      expect(bridge.peerOptions[kOptionCodecPreference], 'auto');
+      expect(bridge.peerOptions[kOptionI444], '');
+      expect(bridge.peerOptions[kOptionMaxBitrateMbps], '20');
+      expect(bridge.imageQuality, 'balanced');
+      expect(bridge.customFps, 60);
+
+      expect(
+        await applyVibeMaxBitrateMbps(bridge: bridge, maxBitrateMbps: 0),
+        kVibeMinBitrateMbps,
+      );
+      expect(bridge.peerOptions[kOptionMaxBitrateMbps], '1');
+
+      expect(
+        await applyVibeMaxBitrateMbps(bridge: bridge, maxBitrateMbps: 250),
+        kVibeMaxBitrateMbps,
+      );
+      expect(bridge.peerOptions[kOptionMaxBitrateMbps], '100');
+
+      final loaded = await loadVibeQualitySettings(bridge: bridge);
+      expect(loaded.preset, VibeQualityPreset.balanced);
+      expect(loaded.maxBitrateMbps, 100);
+    });
+  });
+
+  group('Pure formatting, estimation & transport helpers', () {
+    test('formatTrafficBytes handles negative, zero, B, KB, MB, GB, TB', () {
+      expect(formatTrafficBytes(-100), '0 B');
+      expect(formatTrafficBytes(0), '0 B');
+      expect(formatTrafficBytes(512), '512 B');
+      expect(formatTrafficBytes(1024), '1.0 KB');
+      expect(formatTrafficBytes(512 * 1024), '512 KB');
+      expect(formatTrafficBytes(134217728), '128.0 MB');
+      expect(formatTrafficBytes((128.4 * 1024 * 1024).round()), '128.4 MB');
+      expect(
+        formatTrafficBytes((1.24 * 1024 * 1024 * 1024).round()),
+        '1.24 GB',
+      );
+      expect(
+        formatTrafficBytes((2.5 * 1024 * 1024 * 1024 * 1024).round()),
+        '2.50 TB',
+      );
+    });
+
+    test('estimateMaxHourlyBytes and formatHourlyTrafficEstimate match SI Mbps formula', () {
+      expect(estimateMaxHourlyBytes(0), 0);
+      expect(estimateMaxHourlyBytes(-5), 0);
+      expect(estimateMaxHourlyBytes(1), 450000000);
+      expect(estimateMaxHourlyBytes(6), 2700000000);
+      expect(estimateMaxHourlyBytes(30), 13500000000);
+      expect(estimateMaxHourlyBytes(100), 45000000000);
+
+      expect(formatHourlyTrafficEstimate(0), '不限（满载）');
+      expect(formatHourlyTrafficEstimate(1), '≤ 450 MB/h（满载）');
+      expect(formatHourlyTrafficEstimate(6), '≤ 2.7 GB/h（满载）');
+      expect(formatHourlyTrafficEstimate(30), '≤ 13.5 GB/h（满载）');
+      expect(formatHourlyTrafficEstimate(100), '≤ 45.0 GB/h（满载）');
+    });
+
+    test('formatSpeedMbps prefers speedBps and falls back to legacy speed string', () {
+      expect(formatSpeedMbps(2275000, '10.00kB/s'), '18.2 Mbps');
+      expect(formatSpeedMbps(2250000, null), '18.0 Mbps');
+      expect(formatSpeedMbps(6250, null), '0.05 Mbps');
+      expect(formatSpeedMbps(100, null), '<0.01 Mbps');
+      expect(formatSpeedMbps(0, '512.00kB/s'), '0.0 Mbps');
+      expect(formatSpeedMbps(-5, null), '0.0 Mbps');
+      expect(formatSpeedMbps(null, '512.00kB/s'), '4.2 Mbps');
+      expect(formatSpeedMbps(null, '2.00MB/s'), '16.8 Mbps');
+      expect(formatSpeedMbps(null, '0.00kB/s'), '0.0 Mbps');
+      expect(formatSpeedMbps(null, ''), '-');
+      expect(formatSpeedMbps(null, null), '-');
+    });
+
+    test('resolveTransportLabel classifies WSS, P2P, Relay, WebRTC TURN & unknown', () {
+      expect(
+        resolveTransportLabel(direct: false, streamType: 'WS'),
+        'WSS',
+      );
+      expect(
+        resolveTransportLabel(direct: null, streamType: 'WebSocket'),
+        'WSS',
+      );
+      expect(
+        resolveTransportLabel(direct: true, streamType: 'TCP'),
+        'P2P',
+      );
+      expect(
+        resolveTransportLabel(direct: true, streamType: 'WebRTC'),
+        'P2P',
+      );
+      expect(
+        resolveTransportLabel(direct: false, streamType: 'WebRTC'),
+        'Relay',
+      );
+      expect(
+        resolveTransportLabel(direct: false, streamType: 'TCP'),
+        'Relay',
+      );
+      expect(
+        resolveTransportLabel(direct: null, streamType: ''),
+        '-',
+      );
+    });
+
+    test('metric severity classifiers follow exact PRD thresholds', () {
+      expect(classifyRttSeverity(null), VibeMetricSeverity.normal);
+      expect(classifyRttSeverity(79), VibeMetricSeverity.normal);
+      expect(classifyRttSeverity(80), VibeMetricSeverity.warn);
+      expect(classifyRttSeverity(149), VibeMetricSeverity.warn);
+      expect(classifyRttSeverity(150), VibeMetricSeverity.critical);
+
+      expect(classifyFrameDelaySeverity(null), VibeMetricSeverity.normal);
+      expect(classifyFrameDelaySeverity(0), VibeMetricSeverity.normal);
+      expect(classifyFrameDelaySeverity(15), VibeMetricSeverity.normal);
+      expect(classifyFrameDelaySeverity(16), VibeMetricSeverity.warn);
+      expect(classifyFrameDelaySeverity(32), VibeMetricSeverity.warn);
+      expect(classifyFrameDelaySeverity(33), VibeMetricSeverity.critical);
+
+      expect(classifyPacketLossSeverity(null), VibeMetricSeverity.normal);
+      expect(classifyPacketLossSeverity(0.0), VibeMetricSeverity.normal);
+      expect(classifyPacketLossSeverity(0.49), VibeMetricSeverity.normal);
+      expect(classifyPacketLossSeverity(0.5), VibeMetricSeverity.warn);
+      expect(classifyPacketLossSeverity(1.99), VibeMetricSeverity.warn);
+      expect(classifyPacketLossSeverity(2.0), VibeMetricSeverity.critical);
+    });
+  });
+
+  group('QualityMonitorModel telemetry parsing & reset', () {
+    test('parses 5 new fields, keeps empty packet_loss_pct as null, and resets stats', () {
+      final ffi = _FakeFFI();
+      final model = ffi.qualityMonitorModel;
+
+      expect(model.transportLabel, '-');
+
+      ffi.ffiModel.setConnectionType('peer-1', true, false, 'WebSocket');
+      expect(model.transportLabel, 'WSS');
+
+      model.updateQualityStatus({
+        'speed': '2197.27kB/s',
+        'fps': '{"0": 60}',
+        'delay': '38',
+        'target_bitrate': '24000',
+        'codec_format': 'VP9',
+        'chroma': '4:4:4',
+        'speed_bps': '2250000',
+        'rx_bytes_total': '134217728',
+        'tx_bytes_total': '5242880',
+        'frame_delay_ms': '6',
+        'packet_loss_pct': '0.4',
+      });
+
+      expect(model.data.speedBps, 2250000);
+      expect(model.data.rxBytesTotal, 134217728);
+      expect(model.data.txBytesTotal, 5242880);
+      expect(model.data.totalBytes, 134217728 + 5242880);
+      expect(model.data.delayMs, 38);
+      expect(model.data.frameDelayMs, 6);
+      expect(model.data.packetLossPct, 0.4);
+      expect(model.data.fps, '60');
+      expect(model.data.codecFormat, 'VP9');
+      expect(model.data.chroma, '4:4:4');
+
+      // Incremental handle_test_delay events serialize unset Option fields as
+      // empty strings; they must update delay/target_bitrate without wiping
+      // frame_delay_ms or packet_loss_pct from the periodic status_timer tick.
+      model.updateQualityStatus({
+        'speed': '',
+        'fps': '{}',
+        'delay': '42',
+        'target_bitrate': '22000',
+        'codec_format': '',
+        'chroma': '',
+        'speed_bps': '',
+        'rx_bytes_total': '',
+        'tx_bytes_total': '',
+        'frame_delay_ms': '',
+        'packet_loss_pct': '',
+      });
+      expect(model.data.delayMs, 42);
+      expect(model.data.targetBitrate, '22000');
+      expect(model.data.frameDelayMs, 6);
+      expect(model.data.packetLossPct, 0.4);
+
+      // Periodic status_timer sample with empty packet_loss_pct (TCP/WSS) must
+      // explicitly clear packetLossPct back to null and update frameDelayMs.
+      model.updateQualityStatus({
+        'speed': '0.00kB/s',
+        'fps': '{"0": 0}',
+        'delay': '',
+        'target_bitrate': '',
+        'codec_format': 'VP9',
+        'chroma': '4:4:4',
+        'speed_bps': '0',
+        'rx_bytes_total': '134217728',
+        'tx_bytes_total': '5242880',
+        'frame_delay_ms': '0',
+        'packet_loss_pct': '',
+      });
+      expect(model.data.packetLossPct, isNull);
+      expect(model.data.frameDelayMs, 0);
+
+      // Reset clears cumulative traffic & metrics and notifies listeners.
+      var notifications = 0;
+      model.addListener(() => notifications++);
+      model.resetSessionStats();
+      expect(notifications, 1);
+      expect(model.data.rxBytesTotal, 0);
+      expect(model.data.txBytesTotal, 0);
+      expect(model.data.totalBytes, 0);
+      expect(model.data.speedBps, isNull);
+      expect(model.data.delayMs, isNull);
+      expect(model.data.frameDelayMs, isNull);
+      expect(model.data.packetLossPct, isNull);
+      expect(model.data.codecFormat, isNull);
+    });
+  });
+
+  group('VibeNetworkHud widget tests', () {
+    Future<void> pumpHud(
+      WidgetTester tester, {
+      required QualityMonitorModel model,
+      required ThemeData theme,
+      Size size = const Size(1280, 720),
+    }) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          home: Scaffold(
+            body: Stack(
+              children: [
+                Positioned(
+                  top: 10,
+                  right: 10,
+                  child: VibeNetworkHud(qualityMonitorModel: model),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('hides completely when show == false', (tester) async {
+      final ffi = _FakeFFI();
+      final model = ffi.qualityMonitorModel;
+      expect(model.show, isFalse);
+
+      await pumpHud(tester, model: model, theme: MyTheme.lightTheme);
+      expect(find.byKey(VibeNetworkHud.pillKey), findsNothing);
+    });
+
+    testWidgets('renders WSS/P2P/Relay telemetry, explicit loss -, traffic, codec & 4:4:4', (tester) async {
+      final ffi = _FakeFFI();
+      final model = ffi.qualityMonitorModel;
+      ffi.ffiModel.setConnectionType('peer-1', true, false, 'WebSocket');
+      model.setShow(true);
+      model.updateQualityStatus({
+        'fps': '{"0": 60}',
+        'delay': '38',
+        'codec_format': 'VP9',
+        'chroma': '4:4:4',
+        'speed_bps': '2275000',
+        'rx_bytes_total': '134217728',
+        'tx_bytes_total': '5242880',
+        'frame_delay_ms': '6',
+        'packet_loss_pct': '',
+      });
+
+      await pumpHud(tester, model: model, theme: MyTheme.lightTheme);
+
+      expect(find.byKey(VibeNetworkHud.pillKey), findsOneWidget);
+      expect(find.text('WSS'), findsOneWidget);
+      expect(find.text('60 fps'), findsOneWidget);
+      expect(find.text('18.2 Mbps'), findsOneWidget);
+      expect(find.text('38 ms'), findsOneWidget);
+      expect(find.text('frm 6ms'), findsOneWidget);
+      expect(find.text('loss -'), findsOneWidget);
+      expect(find.text('133.0 MB'), findsOneWidget);
+      expect(find.text('VP9 4:4:4'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // Switch to P2P and verify live update.
+      ffi.ffiModel.setConnectionType('peer-1', true, true, 'TCP');
+      model.notifyTransportChanged();
+      await tester.pump();
+      expect(find.text('P2P'), findsOneWidget);
+
+      // Switch to Relay and verify live update.
+      ffi.ffiModel.setConnectionType('peer-1', true, false, 'TCP');
+      model.notifyTransportChanged();
+      await tester.pump();
+      expect(find.text('Relay'), findsOneWidget);
+    });
+
+    testWidgets('highlights high RTT, frame delay & packet loss in Light and Dark themes without overflow', (tester) async {
+      final ffi = _FakeFFI();
+      final model = ffi.qualityMonitorModel;
+      ffi.ffiModel.setConnectionType('peer-1', true, true, 'UDP');
+      model.setShow(true);
+      model.updateQualityStatus({
+        'fps': '{"0": 45}',
+        'delay': '185',
+        'codec_format': 'H265',
+        'chroma': '4:2:0',
+        'speed_bps': '1500000',
+        'rx_bytes_total': '52428800',
+        'tx_bytes_total': '1048576',
+        'frame_delay_ms': '22',
+        'packet_loss_pct': '3.5',
+      });
+
+      for (final theme in [MyTheme.lightTheme, MyTheme.darkTheme]) {
+        await pumpHud(
+          tester,
+          model: model,
+          theme: theme,
+          size: const Size(640, 480),
+        );
+        final glass = theme.extension<VibeGlassTheme>()!;
+
+        final rttText = tester.widget<Text>(find.byKey(VibeNetworkHud.rttKey));
+        expect(rttText.data, '185 ms');
+        expect(rttText.style?.color, glass.coral);
+
+        final frmText =
+            tester.widget<Text>(find.byKey(VibeNetworkHud.frameDelayKey));
+        expect(frmText.data, 'frm 22ms');
+        expect(frmText.style?.color, glass.amber);
+
+        final lossText =
+            tester.widget<Text>(find.byKey(VibeNetworkHud.packetLossKey));
+        expect(lossText.data, 'loss 3.5%');
+        expect(lossText.style?.color, glass.coral);
+
+        expect(find.text('H265 4:2:0'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }
+    });
+  });
+
+  group('VibeQualityPanel widget tests', () {
+    testWidgets('switches presets, drags bitrate slider, shows live traffic & toggles HUD', (tester) async {
+      final ffi = _FakeFFI();
+      final model = ffi.qualityMonitorModel;
+      model.setShow(false);
+      model.updateQualityStatus({
+        'codec_format': 'VP9',
+        'chroma': '4:4:4',
+        'rx_bytes_total': '134217728',
+        'tx_bytes_total': '5242880',
+      });
+
+      final presetCalls = <(VibeQualityPreset, int)>[];
+      final bitrateCommits = <int>[];
+      final hudToggles = <bool>[];
+
+      Future<void> pumpPanel(ThemeData theme) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: Scaffold(
+              body: Center(
+                child: SizedBox(
+                  width: 316,
+                  child: VibeQualityPanel(
+                    qualityMonitorModel: model,
+                    initialPreset: VibeQualityPreset.codeClarity,
+                    initialMaxBitrateMbps: 30,
+                    onSelectPreset: (preset, mbps) =>
+                        presetCalls.add((preset, mbps)),
+                    onCommitMaxBitrateMbps: (mbps) => bitrateCommits.add(mbps),
+                    onToggleHud: (enabled) {
+                      hudToggles.add(enabled);
+                      model.setShow(enabled);
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await pumpPanel(MyTheme.lightTheme);
+
+      // Initial state: codeClarity (30 Mbps, <= 13.5 GB/h), live traffic & active codec.
+      expect(find.text('30 Mbps'), findsWidgets);
+      expect(find.text('≤ 13.5 GB/h（满载）'), findsOneWidget);
+      expect(find.text('133.0 MB'), findsOneWidget);
+      expect(find.text('↓ 128.0 MB  ↑ 5.0 MB'), findsOneWidget);
+      expect(find.text('当前：VP9 · 4:4:4'), findsOneWidget);
+
+      // Switch to lowBandwidth preset -> callback (lowBandwidth, 6) & estimate updates.
+      await tester.tap(
+        find.byKey(VibeQualityPanel.presetKey(VibeQualityPreset.lowBandwidth)),
+      );
+      await tester.pumpAndSettle();
+      expect(presetCalls.last, (VibeQualityPreset.lowBandwidth, 6));
+      expect(
+        tester
+            .widget<Text>(find.byKey(VibeQualityPanel.bitrateValueKey))
+            .data,
+        '6 Mbps',
+      );
+      expect(find.text('≤ 2.7 GB/h（满载）'), findsOneWidget);
+
+      // Switch to balanced preset -> callback (balanced, 20).
+      await tester.tap(
+        find.byKey(VibeQualityPanel.presetKey(VibeQualityPreset.balanced)),
+      );
+      await tester.pumpAndSettle();
+      expect(presetCalls.last, (VibeQualityPreset.balanced, 20));
+      expect(
+        tester
+            .widget<Text>(find.byKey(VibeQualityPanel.bitrateValueKey))
+            .data,
+        '20 Mbps',
+      );
+      expect(find.text('≤ 9.0 GB/h（满载）'), findsOneWidget);
+
+      // Drag bitrate slider toward maximum and release -> commits clamped Mbps.
+      final sliderFinder = find.byKey(VibeQualityPanel.sliderKey);
+      final sliderRect = tester.getRect(sliderFinder);
+      await tester.dragFrom(
+        sliderRect.centerLeft + const Offset(20, 0),
+        Offset(sliderRect.width, 0),
+      );
+      await tester.pumpAndSettle();
+
+      expect(bitrateCommits, isNotEmpty);
+      expect(bitrateCommits.last, inInclusiveRange(80, 100));
+      final updatedBitrateLabel = tester
+          .widget<Text>(find.byKey(VibeQualityPanel.bitrateValueKey))
+          .data!;
+      expect(updatedBitrateLabel, '${bitrateCommits.last} Mbps');
+      expect(
+        tester
+            .widget<Text>(find.byKey(VibeQualityPanel.hourlyEstimateKey))
+            .data,
+        formatHourlyTrafficEstimate(bitrateCommits.last),
+      );
+
+      // Toggle persistent HUD switch.
+      await tester.tap(find.byKey(VibeQualityPanel.hudSwitchKey));
+      await tester.pumpAndSettle();
+      expect(hudToggles, [true]);
+      expect(model.show, isTrue);
+
+      // Live traffic update propagates to card.
+      model.updateQualityStatus({
+        'rx_bytes_total': '268435456',
+        'tx_bytes_total': '10485760',
+      });
+      await tester.pump();
+      expect(find.text('266.0 MB'), findsOneWidget);
+      expect(find.text('↓ 256.0 MB  ↑ 10.0 MB'), findsOneWidget);
+
+      // Dark theme renders cleanly with zero exceptions/overflows.
+      await pumpPanel(MyTheme.darkTheme);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'forSession serializes async preset & slider writes without clobbering',
+        (tester) async {
+      final ffi = _FakeFFI();
+      final slowBridge = _SlowVibeQualityBridge();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: MyTheme.lightTheme,
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 316,
+                child: VibeQualityPanel.forSession(
+                  ffi: ffi,
+                  compact: true,
+                  bridge: slowBridge,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1) Tap balanced preset, then immediately drag slider toward max before
+      //    the 7-step async preset write finishes. Serialized queue must keep
+      //    the later slider bitrate instead of letting step 7 overwrite it back to 20.
+      await tester.tap(
+        find.byKey(VibeQualityPanel.presetKey(VibeQualityPreset.balanced)),
+      );
+      await tester.pump(); // start preset async work, do NOT settle yet
+
+      final sliderFinder = find.byKey(VibeQualityPanel.sliderKey);
+      final sliderRect = tester.getRect(sliderFinder);
+      await tester.dragFrom(
+        sliderRect.centerLeft + const Offset(20, 0),
+        Offset(sliderRect.width, 0),
+      );
+      await tester.pumpAndSettle();
+
+      final committedBitrate = int.parse(
+        slowBridge.peerOptions[kOptionMaxBitrateMbps] ?? '0',
+      );
+      expect(slowBridge.peerOptions[kOptionVibeQualityPreset], 'balanced');
+      expect(committedBitrate, inInclusiveRange(80, 100));
+      expect(
+        tester
+            .widget<Text>(find.byKey(VibeQualityPanel.bitrateValueKey))
+            .data,
+        '$committedBitrate Mbps',
+      );
+
+      // 2) Rapidly tap codeClarity -> lowBandwidth back-to-back. The superseded
+      //    preset write must not tear/mix the persisted config.
+      await tester.tap(
+        find.byKey(VibeQualityPanel.presetKey(VibeQualityPreset.codeClarity)),
+      );
+      await tester.pump();
+      await tester.tap(
+        find.byKey(VibeQualityPanel.presetKey(VibeQualityPreset.lowBandwidth)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(slowBridge.peerOptions[kOptionVibeQualityPreset], 'low_bandwidth');
+      expect(slowBridge.peerOptions[kOptionCodecPreference], 'auto');
+      expect(slowBridge.peerOptions[kOptionI444], '');
+      expect(slowBridge.peerOptions[kOptionMaxBitrateMbps], '6');
+      expect(slowBridge.imageQuality, kRemoteImageQualityLow);
+      expect(slowBridge.customFps, 30);
+    });
+  });
+}
+
+class _SlowVibeQualityBridge extends _MockVibeQualityBridge {
+  @override
+  Future<void> setPeerOption(String name, String value) async {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    await super.setPeerOption(name, value);
+  }
+
+  @override
+  Future<void> setImageQuality(String value) async {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    await super.setImageQuality(value);
+  }
+
+  @override
+  Future<void> setCustomFps(int fps) async {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    await super.setCustomFps(fps);
+  }
+
+  @override
+  Future<void> changePreferCodec() async {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    await super.changePreferCodec();
+  }
+}

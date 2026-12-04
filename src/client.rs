@@ -19,6 +19,7 @@ use std::{
     ops::Deref,
     str::FromStr,
     sync::{
+        atomic::{AtomicU32, AtomicU64, Ordering},
         mpsc::{self, RecvTimeoutError},
         Arc, Mutex, RwLock,
     },
@@ -2829,6 +2830,32 @@ struct ConnToken {
 }
 
 /// Login config handler for [`Client`].
+pub const MIN_MAX_BITRATE_MBPS: u32 = 1;
+pub const MAX_MAX_BITRATE_MBPS: u32 = 100;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+const APPLE_DEFAULT_FPS: i32 = 60;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+const APPLE_DEFAULT_MAX_BITRATE_KBPS: u32 = 30_000;
+
+/// Parse `max-bitrate-mbps` peer option.
+/// - `""` or `"0"` => `Some(None)` (clear / no custom cap)
+/// - positive integer => `Some(Some(mbps.clamp(1, 100)))`
+/// - invalid string => `None` (ignore)
+pub fn parse_max_bitrate_mbps(raw: &str) -> Option<Option<u32>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Some(None);
+    }
+    let parsed = trimmed.parse::<u32>().ok()?;
+    if parsed == 0 {
+        Some(None)
+    } else {
+        Some(Some(
+            parsed.clamp(MIN_MAX_BITRATE_MBPS, MAX_MAX_BITRATE_MBPS),
+        ))
+    }
+}
+
 #[derive(Default)]
 pub struct LoginConfigHandler {
     id: String,
@@ -3382,12 +3409,26 @@ impl LoginConfigHandler {
                 return None;
             }
         }
+        let allow_more = !crate::using_public_server() || self.direct == Some(true);
         let q = self.image_quality.clone();
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let use_apple_code_clarity_default = (q.is_empty() || (ignore_default && q == "balanced"))
+            && self
+                .options
+                .get(keys::OPTION_VIBE_QUALITY_PRESET)
+                .map_or(true, String::is_empty)
+            && self
+                .options
+                .get("codec-preference")
+                .map_or(true, |v| v.is_empty() || v == "auto")
+            && self.options.get("i444").map_or(true, String::is_empty);
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        let use_apple_code_clarity_default = false;
+
         if let Some(q) = self.get_image_quality_enum(&q, ignore_default) {
             msg.image_quality = q.into();
         } else if q == "custom" {
             let config = self.load_config();
-            let allow_more = !crate::using_public_server() || self.direct == Some(true);
             let quality = if config.custom_image_quality.is_empty() {
                 50
             } else {
@@ -3398,15 +3439,51 @@ impl LoginConfigHandler {
                 quality
             };
             msg.custom_image_quality = quality << 8;
-            #[cfg(feature = "flutter")]
-            if let Some(custom_fps) = self.options.get("custom-fps") {
-                let mut custom_fps = custom_fps.parse().unwrap_or(30);
-                if !allow_more && custom_fps > 30 {
-                    custom_fps = 30;
-                }
-                msg.custom_fps = custom_fps;
-                *self.custom_fps.lock().unwrap() = Some(custom_fps as _);
+        } else if use_apple_code_clarity_default {
+            msg.image_quality = ImageQuality::Best.into();
+        }
+
+        let configured_fps = self
+            .options
+            .get("custom-fps")
+            .and_then(|s| s.parse::<i32>().ok())
+            .filter(|&fps| fps > 0);
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        let desired_fps = if use_apple_code_clarity_default
+            && matches!(configured_fps, None | Some(30))
+        {
+            Some(APPLE_DEFAULT_FPS)
+        } else {
+            configured_fps
+        };
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        let desired_fps = configured_fps;
+
+        if let Some(mut custom_fps) = desired_fps {
+            if !allow_more && custom_fps > 30 {
+                custom_fps = 30;
             }
+            msg.custom_fps = custom_fps;
+            *self.custom_fps.lock().unwrap() = Some(custom_fps as _);
+        }
+
+        let max_bitrate_kbps = match self.options.get(keys::OPTION_MAX_BITRATE_MBPS) {
+            Some(raw) => parse_max_bitrate_mbps(raw)
+                .flatten()
+                .map(|mbps| mbps * 1000),
+            None => {
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
+                if use_apple_code_clarity_default {
+                    Some(APPLE_DEFAULT_MAX_BITRATE_KBPS)
+                } else {
+                    None
+                }
+                #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+                None
+            }
+        };
+        if let Some(kbps) = max_bitrate_kbps {
+            msg.max_bitrate_kbps = Some(kbps);
         }
         let view_only = self.get_toggle_option("view-only");
         if view_only {
@@ -4001,6 +4078,8 @@ pub fn start_video_thread<F, T>(
     fps: Arc<RwLock<Option<usize>>>,
     chroma: Arc<RwLock<Option<Chroma>>>,
     discard_queue: Arc<RwLock<bool>>,
+    decode_time_us: Arc<AtomicU64>,
+    decode_frames: Arc<AtomicU32>,
     video_callback: F,
 ) where
     F: 'static + FnMut(usize, &mut scrap::ImageRgb, *mut c_void, bool) + Send,
@@ -4074,12 +4153,18 @@ pub fn start_video_thread<F, T>(
                                         *chroma.write().unwrap() = tmp_chroma;
                                     }
 
-                                    // fps calculation
+                                    // fps calculation & per-frame decode delay telemetry
+                                    let frame_elapsed = start.elapsed();
+                                    decode_time_us.fetch_add(
+                                        frame_elapsed.as_micros().min(u64::MAX as u128) as u64,
+                                        Ordering::Relaxed,
+                                    );
+                                    decode_frames.fetch_add(1, Ordering::Relaxed);
                                     fps_calculate(
                                         &mut skip_beginning,
                                         &fps,
                                         format_changed,
-                                        start.elapsed(),
+                                        frame_elapsed,
                                         &mut count,
                                         &mut duration,
                                     );
@@ -5826,6 +5911,79 @@ mod auto_login_tests {
 
         assert!(hidden.is_empty());
         assert_eq!(visible, "saved");
+    }
+
+    #[test]
+    fn parse_max_bitrate_mbps_validates_clamps_and_clears() {
+        assert_eq!(parse_max_bitrate_mbps(""), Some(None));
+        assert_eq!(parse_max_bitrate_mbps("0"), Some(None));
+        assert_eq!(parse_max_bitrate_mbps(" 0 "), Some(None));
+        assert_eq!(parse_max_bitrate_mbps("1"), Some(Some(1)));
+        assert_eq!(parse_max_bitrate_mbps("30"), Some(Some(30)));
+        assert_eq!(parse_max_bitrate_mbps("100"), Some(Some(100)));
+        assert_eq!(parse_max_bitrate_mbps("999"), Some(Some(100)));
+        assert_eq!(parse_max_bitrate_mbps("abc"), None);
+        assert_eq!(parse_max_bitrate_mbps("-5"), None);
+    }
+
+    #[test]
+    fn get_option_message_carries_custom_fps_and_max_bitrate_for_all_presets() {
+        for (quality, expected_q, fps, mbps) in [
+            ("best", ImageQuality::Best, 60, 30u32),
+            ("balanced", ImageQuality::Balanced, 60, 20u32),
+            ("low", ImageQuality::Low, 30, 6u32),
+        ] {
+            let mut lc = LoginConfigHandler::default();
+            lc.id = "123456789".to_owned();
+            lc.direct = Some(true);
+            lc.config.image_quality = quality.to_owned();
+            lc.config
+                .options
+                .insert("custom-fps".to_owned(), fps.to_string());
+            lc.config
+                .options
+                .insert(keys::OPTION_MAX_BITRATE_MBPS.to_owned(), mbps.to_string());
+
+            let opt = lc.get_option_message(false).unwrap();
+            assert_eq!(opt.image_quality.enum_value(), Ok(expected_q));
+            assert_eq!(opt.custom_fps, fps);
+            assert_eq!(opt.max_bitrate_kbps, Some(mbps * 1000));
+            assert_eq!(*lc.custom_fps.lock().unwrap(), Some(fps as usize));
+        }
+
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            // Fresh peer with PeerConfig::default() gets Apple code_clarity defaults on login.
+            let mut lc = LoginConfigHandler::default();
+            lc.id = "123456789".to_owned();
+            lc.direct = Some(true);
+            let opt = lc.get_option_message(true).unwrap();
+            assert_eq!(opt.image_quality.enum_value(), Ok(ImageQuality::Best));
+            assert_eq!(opt.custom_fps, 60);
+            assert_eq!(opt.max_bitrate_kbps, Some(30_000));
+            assert_eq!(*lc.custom_fps.lock().unwrap(), Some(60));
+
+            // Explicit balanced preset does not get overridden to Best/30Mbps.
+            let mut lc_balanced = LoginConfigHandler::default();
+            lc_balanced.id = "123456789".to_owned();
+            lc_balanced.direct = Some(true);
+            lc_balanced.config.options.insert(
+                keys::OPTION_VIBE_QUALITY_PRESET.to_owned(),
+                "balanced".to_owned(),
+            );
+            lc_balanced
+                .config
+                .options
+                .insert("custom-fps".to_owned(), "60".to_owned());
+            lc_balanced
+                .config
+                .options
+                .insert(keys::OPTION_MAX_BITRATE_MBPS.to_owned(), "20".to_owned());
+            let opt = lc_balanced.get_option_message(true).unwrap();
+            assert_eq!(opt.image_quality.enum_value(), Ok(ImageQuality::NotSet));
+            assert_eq!(opt.custom_fps, 60);
+            assert_eq!(opt.max_bitrate_kbps, Some(20_000));
+        }
     }
 }
 

@@ -11,6 +11,11 @@ pub struct QualityStatus {
     pub target_bitrate: Option<i32>,
     pub codec_format: Option<CodecFormat>,
     pub chroma: Option<String>,
+    pub speed_bps: Option<u64>,
+    pub rx_bytes_total: Option<u64>,
+    pub tx_bytes_total: Option<u64>,
+    pub frame_delay_ms: Option<u32>,
+    pub packet_loss_pct: Option<f32>,
 }
 
 #[inline]

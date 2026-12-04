@@ -55,10 +55,10 @@ use hbb_common::{
         sync::mpsc,
         time::{self, Duration, Instant},
     },
-    Stream,
+    ResultType, Stream,
 };
 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
-use hbb_common::{tokio::sync::Mutex as TokioMutex, ResultType};
+use hbb_common::tokio::sync::Mutex as TokioMutex;
 use scrap::CodecFormat;
 use std::{
     collections::{HashMap, HashSet},
@@ -66,10 +66,24 @@ use std::{
     num::NonZeroI64,
     path::PathBuf,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
         Arc, RwLock,
     },
 };
+
+#[inline]
+async fn send_msg_counted(
+    peer: &mut Stream,
+    msg: &Message,
+    tx_bytes_total: &AtomicU64,
+) -> ResultType<()> {
+    let size = msg.compute_size();
+    let res = peer.send(msg).await;
+    if res.is_ok() {
+        tx_bytes_total.fetch_add(size, Ordering::Relaxed);
+    }
+    res
+}
 
 pub struct Remote<T: InvokeUiSession> {
     handler: Session<T>,
@@ -94,6 +108,8 @@ pub struct Remote<T: InvokeUiSession> {
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
     client_conn_id: i32, // used for file clipboard
     data_count: Arc<AtomicUsize>,
+    rx_bytes_total: Arc<AtomicU64>,
+    tx_bytes_total: Arc<AtomicU64>,
     video_format: CodecFormat,
     elevation_requested: bool,
     peer_info: ParsedPeerInfo,
@@ -146,6 +162,8 @@ impl<T: InvokeUiSession> Remote<T> {
             #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
             client_conn_id: 0,
             data_count: Arc::new(AtomicUsize::new(0)),
+            rx_bytes_total: Arc::new(AtomicU64::new(0)),
+            tx_bytes_total: Arc::new(AtomicU64::new(0)),
             video_format: CodecFormat::Unknown,
             stop_voice_call_sender: None,
             voice_call_request_timestamp: None,
@@ -306,6 +324,8 @@ impl<T: InvokeUiSession> Remote<T> {
                                             self.handler.update_received(true);
                                         }
                                         self.data_count.fetch_add(bytes.len(), Ordering::Relaxed);
+                                        self.rx_bytes_total
+                                            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
                                         if !self.handle_msg_from_peer(bytes, &mut peer).await {
                                             break
                                         }
@@ -391,17 +411,31 @@ impl<T: InvokeUiSession> Remote<T> {
                                 continue;
                             }
                             fps_instant = Instant::now();
-                            let mut speed = self.data_count.swap(0, Ordering::Relaxed);
-                            speed = speed * 1000 / elapsed as usize;
-                            let speed = format!("{:.2}kB/s", speed as f32 / 1024 as f32);
+                            let bytes_in_window = self.data_count.swap(0, Ordering::Relaxed);
+                            let speed_bps = ((bytes_in_window as u128) * 1000 / elapsed) as u64;
+                            let speed = format!("{:.2}kB/s", speed_bps as f32 / 1024 as f32);
+                            let rx_bytes_total = self.rx_bytes_total.load(Ordering::Relaxed);
+                            let tx_bytes_total = self.tx_bytes_total.load(Ordering::Relaxed);
 
                             let fps = self.video_threads.iter().map(|(k, v)| {
                                 // Correcting the inaccuracy of status_timer
                                 (k.clone(), (*v.frame_count.read().unwrap() as i32) * 1000 / elapsed as i32)
                             }).collect::<HashMap<usize, i32>>();
+                            let mut decode_time_us_sum = 0u64;
+                            let mut decode_frames_sum = 0u64;
                             self.video_threads.iter().for_each(|(_, v)| {
                                 *v.frame_count.write().unwrap() = 0;
+                                decode_time_us_sum = decode_time_us_sum
+                                    .saturating_add(v.decode_time_us.swap(0, Ordering::Relaxed));
+                                decode_frames_sum = decode_frames_sum
+                                    .saturating_add(v.decode_frames.swap(0, Ordering::Relaxed) as u64);
                             });
+                            let frame_delay_ms = if decode_frames_sum > 0 {
+                                let avg_ms = (decode_time_us_sum / decode_frames_sum) / 1000;
+                                Some(avg_ms.min(u32::MAX as u64) as u32)
+                            } else {
+                                Some(0)
+                            };
                             self.fps_control(direct, fps.clone(), &mut peer).await;
                             let chroma = self.chroma.read().unwrap().clone();
                             let chroma = match chroma {
@@ -420,6 +454,11 @@ impl<T: InvokeUiSession> Remote<T> {
                                 fps,
                                 chroma,
                                 codec_format,
+                                speed_bps: Some(speed_bps),
+                                rx_bytes_total: Some(rx_bytes_total),
+                                tx_bytes_total: Some(tx_bytes_total),
+                                frame_delay_ms,
+                                packet_loss_pct: None,
                                 ..Default::default()
                             });
                         }
@@ -539,7 +578,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.initial_clipboard_pending = false;
                         }
                         let msg = crate::clipboard_file::clip_2_msg(clip);
-                        allow_err!(peer.send(&msg).await);
+                        allow_err!(send_msg_counted(peer, &msg, &self.tx_bytes_total).await);
                     }
                 }
             },
@@ -674,7 +713,7 @@ impl<T: InvokeUiSession> Remote<T> {
         misc.set_close_reason(reason.to_owned());
         let mut msg = Message::new();
         msg.set_misc(misc);
-        allow_err!(peer.send(&msg).await);
+        allow_err!(send_msg_counted(peer, &msg, &self.tx_bytes_total).await);
         self.sent_close_reason = true;
     }
 
@@ -794,7 +833,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     return true;
                 }
                 if let Some(msg) = msg {
-                    allow_err!(peer.send(&msg).await);
+                    allow_err!(send_msg_counted(peer, &msg, &self.tx_bytes_total).await);
                 }
             }
             Data::Message(msg) => {
@@ -847,7 +886,7 @@ impl<T: InvokeUiSession> Remote<T> {
                     },
                     _ => {}
                 }
-                allow_err!(peer.send(&msg).await);
+                allow_err!(send_msg_counted(peer, &msg, &self.tx_bytes_total).await);
             }
             Data::SendFiles((id, r#type, path, to, file_num, include_hidden, is_remote)) => {
                 log::info!("send files, is remote {}", is_remote);
@@ -1632,7 +1671,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 let mut msg = Message::new();
                 msg.set_misc(misc);
                 // Send inline so a queued manual FPS update is applied after this decision.
-                allow_err!(peer.send(&msg).await);
+                allow_err!(send_msg_counted(peer, &msg, &self.tx_bytes_total).await);
                 log::info!("Set fps to {}", auto_fps);
                 self.last_auto_fps = Some(auto_fps);
             }
@@ -2891,12 +2930,16 @@ impl<T: InvokeUiSession> Remote<T> {
         let (video_sender, video_receiver) = std::sync::mpsc::channel::<MediaData>();
         let decode_fps = Arc::new(RwLock::new(None));
         let frame_count = Arc::new(RwLock::new(0));
+        let decode_time_us = Arc::new(AtomicU64::new(0));
+        let decode_frames = Arc::new(AtomicU32::new(0));
         let discard_queue = Arc::new(RwLock::new(false));
         let video_thread = VideoThread {
             video_queue: video_queue.clone(),
             video_sender,
             decode_fps: decode_fps.clone(),
             frame_count: frame_count.clone(),
+            decode_time_us: decode_time_us.clone(),
+            decode_frames: decode_frames.clone(),
             fps_control: Default::default(),
             discard_queue: discard_queue.clone(),
         };
@@ -2909,6 +2952,8 @@ impl<T: InvokeUiSession> Remote<T> {
             decode_fps,
             self.chroma.clone(),
             discard_queue,
+            decode_time_us,
+            decode_frames,
             move |display: usize,
                   data: &mut scrap::ImageRgb,
                   _texture: *mut c_void,
@@ -3147,6 +3192,8 @@ struct VideoThread {
     video_sender: MediaSender,
     decode_fps: Arc<RwLock<Option<usize>>>,
     frame_count: Arc<RwLock<usize>>,
+    decode_time_us: Arc<AtomicU64>,
+    decode_frames: Arc<AtomicU32>,
     discard_queue: Arc<RwLock<bool>>,
     fps_control: FpsControl,
 }
@@ -3237,6 +3284,8 @@ mod tests {
                 video_sender,
                 decode_fps: Arc::new(RwLock::new(Some(23))),
                 frame_count: Default::default(),
+                decode_time_us: Default::default(),
+                decode_frames: Default::default(),
                 discard_queue: Default::default(),
                 fps_control: Default::default(),
             },
@@ -3262,6 +3311,10 @@ mod tests {
             let msg = Message::parse_from_bytes(&bytes).unwrap();
             assert_eq!(msg.misc().option().custom_fps, expected);
         }
+        assert!(
+            remote.tx_bytes_total.load(Ordering::Relaxed) > 0,
+            "outgoing UI/FPS messages should be counted in tx_bytes_total"
+        );
     }
 }
 
