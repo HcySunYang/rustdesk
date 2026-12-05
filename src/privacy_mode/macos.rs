@@ -1,27 +1,155 @@
-use super::{PrivacyMode, PrivacyModeState};
-use hbb_common::{anyhow::anyhow, ResultType};
+use super::{PrivacyMode, PrivacyModeState, INVALID_PRIVACY_MODE_CONN_ID};
+use base::config::keys;
+use hbb_common::{anyhow::anyhow, config::Config, lazy_static, log, ResultType};
+use std::sync::{
+    atomic::{AtomicI32, Ordering},
+    Arc, Mutex, Once,
+};
 
-extern "C" {
-    fn MacSetPrivacyMode(on: bool) -> bool;
+pub const MAC_AUDIO_MAX_CHANNELS: usize = 8;
+pub const MAC_AUDIO_MODE_NONE: u8 = 0;
+pub const MAC_AUDIO_MODE_MUTE_MAIN: u8 = 1;
+pub const MAC_AUDIO_MODE_MUTE_CHANNELS: u8 = 2;
+pub const MAC_AUDIO_MODE_VOLUME_SCALAR: u8 = 3;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MacAudioMuteSnapshot {
+    pub device_id: u32,
+    pub valid: u8,
+    pub was_muted: u8,
+    pub mode: u8,
+    pub channel_count: u8,
+    pub channels: [u32; MAC_AUDIO_MAX_CHANNELS],
+    pub prev_mute: [u32; MAC_AUDIO_MAX_CHANNELS],
+    pub prev_volume: [f32; MAC_AUDIO_MAX_CHANNELS],
 }
 
-pub const PRIVACY_MODE_IMPL: &str = "privacy_mode_impl_macos";
-
-pub struct PrivacyModeImpl {
-    impl_key: String,
-    conn_id: i32,
-}
-
-impl PrivacyModeImpl {
-    pub fn new(impl_key: &str) -> Self {
+impl Default for MacAudioMuteSnapshot {
+    fn default() -> Self {
         Self {
-            impl_key: impl_key.to_owned(),
-            conn_id: 0,
+            device_id: 0,
+            valid: 0,
+            was_muted: 0,
+            mode: MAC_AUDIO_MODE_NONE,
+            channel_count: 0,
+            channels: [0; MAC_AUDIO_MAX_CHANNELS],
+            prev_mute: [0; MAC_AUDIO_MAX_CHANNELS],
+            prev_volume: [0.0; MAC_AUDIO_MAX_CHANNELS],
         }
     }
 }
 
-impl PrivacyMode for PrivacyModeImpl {
+impl MacAudioMuteSnapshot {
+    #[inline]
+    pub fn should_restore(&self) -> bool {
+        self.valid != 0 && self.was_muted == 0
+    }
+}
+
+extern "C" {
+    fn MacSetPrivacyMode(on: bool) -> bool;
+    fn MacRestorePrivacyModeSilent();
+    fn MacSetPrivacyAsyncShutdownCallback(cb: Option<extern "C" fn()>);
+    fn MacCaptureAndMuteDefaultOutput(out_snapshot: *mut MacAudioMuteSnapshot) -> bool;
+    fn MacRestoreOutputMute(snapshot: *const MacAudioMuteSnapshot, silent: bool) -> bool;
+}
+
+pub const PRIVACY_MODE_IMPL: &str = "privacy_mode_impl_macos";
+
+lazy_static::lazy_static! {
+    static ref ACTIVE_CONN_ID: Arc<AtomicI32> = Arc::new(AtomicI32::new(INVALID_PRIVACY_MODE_CONN_ID));
+    static ref ACTIVE_AUDIO_MUTE_SNAPSHOT: Arc<Mutex<Option<MacAudioMuteSnapshot>>> =
+        Arc::new(Mutex::new(None));
+}
+
+trait MacPrivacyBackend: Send + Sync {
+    fn set_privacy_mode(&self, on: bool) -> bool;
+    fn is_auto_mute_enabled(&self) -> bool;
+    fn capture_and_mute_default_output(&self) -> Option<MacAudioMuteSnapshot>;
+    fn restore_output_mute(&self, snapshot: &MacAudioMuteSnapshot, silent: bool) -> bool;
+    fn restore_privacy_mode_silent(&self);
+    fn register_hooks(&self) {}
+}
+
+struct RealMacPrivacyBackend;
+
+impl MacPrivacyBackend for RealMacPrivacyBackend {
+    fn set_privacy_mode(&self, on: bool) -> bool {
+        unsafe { MacSetPrivacyMode(on) }
+    }
+
+    fn is_auto_mute_enabled(&self) -> bool {
+        Config::get_bool_option(keys::OPTION_ENABLE_PRIVACY_MODE_AUTO_MUTE)
+    }
+
+    fn capture_and_mute_default_output(&self) -> Option<MacAudioMuteSnapshot> {
+        let mut snapshot = MacAudioMuteSnapshot::default();
+        let ok = unsafe { MacCaptureAndMuteDefaultOutput(&mut snapshot) };
+        if ok && snapshot.valid != 0 {
+            Some(snapshot)
+        } else {
+            None
+        }
+    }
+
+    fn restore_output_mute(&self, snapshot: &MacAudioMuteSnapshot, silent: bool) -> bool {
+        unsafe { MacRestoreOutputMute(snapshot, silent) }
+    }
+
+    fn restore_privacy_mode_silent(&self) {
+        unsafe { MacRestorePrivacyModeSilent() }
+    }
+
+    fn register_hooks(&self) {
+        static HOOKS_ONCE: Once = Once::new();
+        HOOKS_ONCE.call_once(|| {
+            unsafe {
+                MacSetPrivacyAsyncShutdownCallback(Some(on_async_privacy_shutdown));
+            }
+            shutdown_hooks::add_shutdown_hook(privacy_shutdown_hook);
+        });
+    }
+}
+
+struct MacPrivacyController<B: MacPrivacyBackend> {
+    impl_key: String,
+    conn_id: Arc<AtomicI32>,
+    audio_snapshot: Arc<Mutex<Option<MacAudioMuteSnapshot>>>,
+    backend: B,
+}
+
+impl<B: MacPrivacyBackend> MacPrivacyController<B> {
+    fn with_shared_state(
+        impl_key: &str,
+        backend: B,
+        conn_id: Arc<AtomicI32>,
+        audio_snapshot: Arc<Mutex<Option<MacAudioMuteSnapshot>>>,
+    ) -> Self {
+        Self {
+            impl_key: impl_key.to_owned(),
+            conn_id,
+            audio_snapshot,
+            backend,
+        }
+    }
+
+    fn restore_audio_snapshot(&self, silent: bool) {
+        let snapshot = self
+            .audio_snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(snap) = snapshot {
+            if snap.should_restore() && !self.backend.restore_output_mute(&snap, silent) && !silent
+            {
+                log::warn!("Failed to restore default audio output mute state");
+            }
+        }
+    }
+}
+
+impl<B: MacPrivacyBackend> PrivacyMode for MacPrivacyController<B> {
     fn is_async_privacy_mode(&self) -> bool {
         false
     }
@@ -31,40 +159,60 @@ impl PrivacyMode for PrivacyModeImpl {
     }
 
     fn clear(&mut self) {
-        unsafe {
-            MacSetPrivacyMode(false);
-        }
-        self.conn_id = 0;
+        let _ = self.backend.set_privacy_mode(false);
+        self.restore_audio_snapshot(false);
+        self.conn_id
+            .store(INVALID_PRIVACY_MODE_CONN_ID, Ordering::SeqCst);
     }
 
     fn turn_on_privacy(&mut self, conn_id: i32) -> ResultType<bool> {
         if self.check_on_conn_id(conn_id)? {
             return Ok(true);
         }
-        let success = unsafe { MacSetPrivacyMode(true) };
-        if !success {
+        self.backend.register_hooks();
+        if !self.backend.set_privacy_mode(true) {
             return Err(anyhow!("Failed to turn on privacy mode"));
         }
-        self.conn_id = conn_id;
+        self.conn_id.store(conn_id, Ordering::SeqCst);
+        if self.backend.is_auto_mute_enabled() {
+            match self.backend.capture_and_mute_default_output() {
+                Some(snapshot) => {
+                    *self.audio_snapshot.lock().unwrap_or_else(|e| e.into_inner()) = Some(snapshot);
+                }
+                None => {
+                    log::warn!(
+                        "Privacy mode enabled, but failed to mute default audio output device"
+                    );
+                }
+            }
+        }
         Ok(true)
     }
 
-    fn turn_off_privacy(&mut self, conn_id: i32, _state: Option<PrivacyModeState>) -> ResultType<()> {
+    fn turn_off_privacy(
+        &mut self,
+        conn_id: i32,
+        _state: Option<PrivacyModeState>,
+    ) -> ResultType<()> {
         // Note: The `_state` parameter is intentionally ignored on macOS.
         // On Windows, it's used to notify the connection manager about privacy mode state changes
         // (see win_topmost_window.rs). macOS currently has a simpler single-mode implementation
         // without the need for such cross-component state synchronization.
         self.check_off_conn_id(conn_id)?;
-        let success = unsafe { MacSetPrivacyMode(false) };
+        let success = self.backend.set_privacy_mode(false);
+        // Always attempt to restore audio even if blackout teardown failed so physical
+        // speakers are never left permanently muted.
+        self.restore_audio_snapshot(false);
         if !success {
             return Err(anyhow!("Failed to turn off privacy mode"));
         }
-        self.conn_id = 0;
+        self.conn_id
+            .store(INVALID_PRIVACY_MODE_CONN_ID, Ordering::SeqCst);
         Ok(())
     }
 
     fn pre_conn_id(&self) -> i32 {
-        self.conn_id
+        self.conn_id.load(Ordering::SeqCst)
     }
 
     fn get_impl_key(&self) -> &str {
@@ -72,7 +220,7 @@ impl PrivacyMode for PrivacyModeImpl {
     }
 }
 
-impl Drop for PrivacyModeImpl {
+impl<B: MacPrivacyBackend> Drop for MacPrivacyController<B> {
     fn drop(&mut self) {
         // Use the same cleanup logic as other code paths to keep conn_id consistent
         // and ensure all cleanup is centralized in one place.
@@ -80,12 +228,575 @@ impl Drop for PrivacyModeImpl {
     }
 }
 
+fn notify_privacy_mode_off(owner_id: i32, state: PrivacyModeState) {
+    if owner_id == INVALID_PRIVACY_MODE_CONN_ID {
+        return;
+    }
+    let sender = {
+        let conns = crate::server::AUTHED_CONNS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        conns
+            .iter()
+            .find(|c| c.conn_id == owner_id)
+            .map(|c| c.sender.clone())
+    };
+    if let Some(tx) = sender {
+        if let Err(err) = tx.send(crate::ipc::Data::PrivacyModeState((
+            owner_id,
+            state,
+            PRIVACY_MODE_IMPL.to_owned(),
+        ))) {
+            log::debug!(
+                "Failed to notify connection {} of privacy mode off: {}",
+                owner_id,
+                err
+            );
+        }
+    }
+}
+
+fn handle_async_shutdown_with<B: MacPrivacyBackend>(
+    backend: &B,
+    conn_id: &AtomicI32,
+    audio_snapshot: &Mutex<Option<MacAudioMuteSnapshot>>,
+) -> i32 {
+    let snapshot = audio_snapshot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some(snap) = snapshot {
+        if snap.should_restore() && !backend.restore_output_mute(&snap, false) {
+            log::warn!("Failed to restore audio output mute state after async privacy shutdown");
+        }
+    }
+    conn_id.swap(INVALID_PRIVACY_MODE_CONN_ID, Ordering::SeqCst)
+}
+
+fn restore_privacy_silent_with<B: MacPrivacyBackend>(
+    backend: &B,
+    audio_snapshot: &Mutex<Option<MacAudioMuteSnapshot>>,
+) {
+    backend.restore_privacy_mode_silent();
+    if let Ok(mut guard) = audio_snapshot.try_lock() {
+        if let Some(snap) = guard.take() {
+            if snap.should_restore() {
+                let _ = backend.restore_output_mute(&snap, true);
+            }
+        }
+    }
+}
+
+extern "C" fn on_async_privacy_shutdown() {
+    let owner_id = handle_async_shutdown_with(
+        &RealMacPrivacyBackend,
+        &ACTIVE_CONN_ID,
+        &ACTIVE_AUDIO_MUTE_SNAPSHOT,
+    );
+    if owner_id != INVALID_PRIVACY_MODE_CONN_ID {
+        notify_privacy_mode_off(owner_id, PrivacyModeState::OffUnknown);
+    }
+}
+
+extern "C" fn privacy_shutdown_hook() {
+    restore_privacy_mode_silent();
+}
+
+/// Silent best-effort recovery for `atexit` shutdown hooks:
+/// no logging, no blocking locks, and no main-queue `dispatch_sync`.
+pub fn restore_privacy_mode_silent() {
+    restore_privacy_silent_with(&RealMacPrivacyBackend, &ACTIVE_AUDIO_MUTE_SNAPSHOT);
+}
+
+pub struct PrivacyModeImpl(MacPrivacyController<RealMacPrivacyBackend>);
+
+impl PrivacyModeImpl {
+    pub fn new(impl_key: &str) -> Self {
+        Self(MacPrivacyController::with_shared_state(
+            impl_key,
+            RealMacPrivacyBackend,
+            Arc::clone(&ACTIVE_CONN_ID),
+            Arc::clone(&ACTIVE_AUDIO_MUTE_SNAPSHOT),
+        ))
+    }
+}
+
+impl PrivacyMode for PrivacyModeImpl {
+    fn is_async_privacy_mode(&self) -> bool {
+        self.0.is_async_privacy_mode()
+    }
+
+    fn init(&self) -> ResultType<()> {
+        self.0.init()
+    }
+
+    fn clear(&mut self) {
+        self.0.clear()
+    }
+
+    fn turn_on_privacy(&mut self, conn_id: i32) -> ResultType<bool> {
+        self.0.turn_on_privacy(conn_id)
+    }
+
+    fn turn_off_privacy(
+        &mut self,
+        conn_id: i32,
+        state: Option<PrivacyModeState>,
+    ) -> ResultType<()> {
+        self.0.turn_off_privacy(conn_id, state)
+    }
+
+    fn pre_conn_id(&self) -> i32 {
+        self.0.pre_conn_id()
+    }
+
+    fn get_impl_key(&self) -> &str {
+        self.0.get_impl_key()
+    }
+}
+
+pub fn execute_lock_after_privacy_off<FOff, FLock>(turn_off: FOff, lock: FLock)
+where
+    FOff: FnOnce() -> ResultType<()>,
+    FLock: FnOnce(),
+{
+    if let Err(e) = turn_off() {
+        log::error!("Failed to turn off privacy mode before locking: {}", e);
+    }
+    lock();
+}
+
 /// Most closes lock before the connection loop turns privacy mode off, and a lock shortcut
 /// injected while the tap and the blackout are torn down can be lost (#15875).
 pub fn turn_off_before_lock(conn_id: i32) {
     if super::get_privacy_mode_conn_id() == Some(conn_id) {
         if let Some(Err(e)) = super::turn_off_privacy(conn_id, None) {
-            hbb_common::log::error!("Failed to turn off privacy mode before locking: {}", e);
+            log::error!("Failed to turn off privacy mode before locking: {}", e);
+        }
+    }
+}
+
+fn turn_off_any_and_notify<FOff, FNotify>(
+    owner_id: Option<i32>,
+    turn_off: FOff,
+    notify: FNotify,
+) -> ResultType<()>
+where
+    FOff: FnOnce() -> Option<ResultType<()>>,
+    FNotify: FnOnce(i32, PrivacyModeState),
+{
+    let Some(owner_id) = owner_id.filter(|&id| id != INVALID_PRIVACY_MODE_CONN_ID) else {
+        return Ok(());
+    };
+    match turn_off() {
+        Some(Ok(())) => {
+            notify(owner_id, PrivacyModeState::OffSucceeded);
+            Ok(())
+        }
+        Some(Err(err)) => Err(err),
+        None => Ok(()),
+    }
+}
+
+/// Turns off any active privacy mode regardless of owner before manually locking the screen,
+/// ensuring display gamma, EventTap, and physical speaker mute are restored first, and
+/// notifies the owning peer if privacy mode was turned off.
+pub fn turn_off_before_lock_any() -> ResultType<()> {
+    turn_off_any_and_notify(
+        super::get_privacy_mode_conn_id(),
+        || super::turn_off_privacy(INVALID_PRIVACY_MODE_CONN_ID, None),
+        notify_privacy_mode_off,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::privacy_mode::{OCCUPIED, TURN_OFF_OTHER_ID};
+
+    #[derive(Default)]
+    struct MockState {
+        set_on_result: bool,
+        set_off_result: bool,
+        auto_mute_enabled: bool,
+        capture_result: Option<MacAudioMuteSnapshot>,
+        restore_result: bool,
+        set_calls: Vec<bool>,
+        capture_calls: usize,
+        restore_calls: Vec<(MacAudioMuteSnapshot, bool)>,
+        silent_privacy_restore_calls: usize,
+        hook_registrations: usize,
+    }
+
+    #[derive(Clone)]
+    struct MockBackend {
+        state: Arc<Mutex<MockState>>,
+    }
+
+    impl MockBackend {
+        fn new() -> Self {
+            Self {
+                state: Arc::new(Mutex::new(MockState {
+                    set_on_result: true,
+                    set_off_result: true,
+                    auto_mute_enabled: true,
+                    capture_result: Some(unmuted_snapshot()),
+                    restore_result: true,
+                    ..Default::default()
+                })),
+            }
+        }
+    }
+
+    impl MacPrivacyBackend for MockBackend {
+        fn set_privacy_mode(&self, on: bool) -> bool {
+            let mut st = self.state.lock().unwrap();
+            st.set_calls.push(on);
+            if on {
+                st.set_on_result
+            } else {
+                st.set_off_result
+            }
+        }
+
+        fn is_auto_mute_enabled(&self) -> bool {
+            self.state.lock().unwrap().auto_mute_enabled
+        }
+
+        fn capture_and_mute_default_output(&self) -> Option<MacAudioMuteSnapshot> {
+            let mut st = self.state.lock().unwrap();
+            st.capture_calls += 1;
+            st.capture_result
+        }
+
+        fn restore_output_mute(&self, snapshot: &MacAudioMuteSnapshot, silent: bool) -> bool {
+            let mut st = self.state.lock().unwrap();
+            st.restore_calls.push((*snapshot, silent));
+            st.restore_result
+        }
+
+        fn restore_privacy_mode_silent(&self) {
+            self.state.lock().unwrap().silent_privacy_restore_calls += 1;
+        }
+
+        fn register_hooks(&self) {
+            self.state.lock().unwrap().hook_registrations += 1;
+        }
+    }
+
+    fn unmuted_snapshot() -> MacAudioMuteSnapshot {
+        let mut s = MacAudioMuteSnapshot {
+            device_id: 42,
+            valid: 1,
+            was_muted: 0,
+            mode: MAC_AUDIO_MODE_MUTE_MAIN,
+            channel_count: 1,
+            ..Default::default()
+        };
+        s.channels[0] = 0;
+        s.prev_mute[0] = 0;
+        s
+    }
+
+    fn already_muted_snapshot() -> MacAudioMuteSnapshot {
+        let mut s = unmuted_snapshot();
+        s.was_muted = 1;
+        s.prev_mute[0] = 1;
+        s
+    }
+
+    fn new_controller(
+        backend: MockBackend,
+    ) -> (
+        MacPrivacyController<MockBackend>,
+        Arc<AtomicI32>,
+        Arc<Mutex<Option<MacAudioMuteSnapshot>>>,
+    ) {
+        let conn_id = Arc::new(AtomicI32::new(INVALID_PRIVACY_MODE_CONN_ID));
+        let snap = Arc::new(Mutex::new(None));
+        let ctrl = MacPrivacyController::with_shared_state(
+            PRIVACY_MODE_IMPL,
+            backend,
+            Arc::clone(&conn_id),
+            Arc::clone(&snap),
+        );
+        (ctrl, conn_id, snap)
+    }
+
+    #[test]
+    fn mute_unmuted_speaker_and_restore_on_turn_off() {
+        let backend = MockBackend::new();
+        let (mut ctrl, _, _) = new_controller(backend.clone());
+
+        assert!(ctrl.turn_on_privacy(7).unwrap());
+        assert_eq!(ctrl.pre_conn_id(), 7);
+        {
+            let st = backend.state.lock().unwrap();
+            assert_eq!(st.set_calls, vec![true]);
+            assert_eq!(st.capture_calls, 1);
+            assert!(st.restore_calls.is_empty());
+        }
+
+        ctrl.turn_off_privacy(7, None).unwrap();
+        assert_eq!(ctrl.pre_conn_id(), INVALID_PRIVACY_MODE_CONN_ID);
+        {
+            let st = backend.state.lock().unwrap();
+            assert_eq!(st.set_calls, vec![true, false]);
+            assert_eq!(st.restore_calls, vec![(unmuted_snapshot(), false)]);
+        }
+    }
+
+    #[test]
+    fn already_muted_speaker_is_not_unmuted_on_turn_off() {
+        let backend = MockBackend::new();
+        backend.state.lock().unwrap().capture_result = Some(already_muted_snapshot());
+        let (mut ctrl, _, _) = new_controller(backend.clone());
+
+        assert!(ctrl.turn_on_privacy(9).unwrap());
+        ctrl.turn_off_privacy(9, None).unwrap();
+
+        let st = backend.state.lock().unwrap();
+        assert_eq!(st.capture_calls, 1);
+        assert!(
+            st.restore_calls.is_empty(),
+            "speakers that were already muted must stay muted"
+        );
+    }
+
+    #[test]
+    fn auto_mute_disabled_does_not_touch_audio() {
+        let backend = MockBackend::new();
+        backend.state.lock().unwrap().auto_mute_enabled = false;
+        let (mut ctrl, _, _) = new_controller(backend.clone());
+
+        assert!(ctrl.turn_on_privacy(11).unwrap());
+        ctrl.turn_off_privacy(11, None).unwrap();
+
+        let st = backend.state.lock().unwrap();
+        assert_eq!(st.capture_calls, 0);
+        assert!(st.restore_calls.is_empty());
+    }
+
+    #[test]
+    fn blackout_failure_does_not_mute_audio() {
+        let backend = MockBackend::new();
+        backend.state.lock().unwrap().set_on_result = false;
+        let (mut ctrl, _, _) = new_controller(backend.clone());
+
+        assert!(ctrl.turn_on_privacy(12).is_err());
+        assert_eq!(ctrl.pre_conn_id(), INVALID_PRIVACY_MODE_CONN_ID);
+
+        let st = backend.state.lock().unwrap();
+        assert_eq!(st.capture_calls, 0);
+        assert!(st.restore_calls.is_empty());
+    }
+
+    #[test]
+    fn audio_mute_failure_does_not_block_privacy_mode() {
+        let backend = MockBackend::new();
+        backend.state.lock().unwrap().capture_result = None;
+        let (mut ctrl, _, _) = new_controller(backend.clone());
+
+        assert!(ctrl.turn_on_privacy(13).unwrap());
+        assert_eq!(ctrl.pre_conn_id(), 13);
+
+        ctrl.turn_off_privacy(13, None).unwrap();
+        assert_eq!(ctrl.pre_conn_id(), INVALID_PRIVACY_MODE_CONN_ID);
+        let st = backend.state.lock().unwrap();
+        assert_eq!(st.capture_calls, 1);
+        assert!(st.restore_calls.is_empty());
+    }
+
+    #[test]
+    fn turn_off_failure_still_restores_audio_and_returns_error() {
+        let backend = MockBackend::new();
+        backend.state.lock().unwrap().set_off_result = false;
+        let (mut ctrl, _, _) = new_controller(backend.clone());
+
+        assert!(ctrl.turn_on_privacy(14).unwrap());
+        assert!(ctrl.turn_off_privacy(14, None).is_err());
+
+        let st = backend.state.lock().unwrap();
+        assert_eq!(st.restore_calls, vec![(unmuted_snapshot(), false)]);
+    }
+
+    #[test]
+    fn idempotent_reentry_preserves_original_mute_snapshot_and_rejects_other_conn() {
+        let backend = MockBackend::new();
+        let (mut ctrl, _, _) = new_controller(backend.clone());
+
+        assert!(ctrl.turn_on_privacy(20).unwrap());
+
+        // Simulate speakers now being muted; re-entering with same conn_id must not re-capture.
+        backend.state.lock().unwrap().capture_result = Some(already_muted_snapshot());
+        assert!(ctrl.turn_on_privacy(20).unwrap());
+        assert_eq!(backend.state.lock().unwrap().capture_calls, 1);
+
+        // Another conn_id cannot hijack or turn off.
+        let err_on = ctrl.turn_on_privacy(21).unwrap_err();
+        assert!(err_on.to_string().contains(OCCUPIED));
+        let err_off = ctrl.turn_off_privacy(21, None).unwrap_err();
+        assert!(err_off.to_string().contains(TURN_OFF_OTHER_ID));
+        assert_eq!(ctrl.pre_conn_id(), 20);
+        assert!(backend.state.lock().unwrap().restore_calls.is_empty());
+
+        // Original owner turning off restores the original unmuted snapshot.
+        ctrl.turn_off_privacy(20, None).unwrap();
+        assert_eq!(
+            backend.state.lock().unwrap().restore_calls,
+            vec![(unmuted_snapshot(), false)]
+        );
+    }
+
+    #[test]
+    fn clear_drop_async_shutdown_and_silent_restore_are_idempotent() {
+        // 1. clear() + Drop
+        let backend = MockBackend::new();
+        {
+            let (mut ctrl, _, _) = new_controller(backend.clone());
+            assert!(ctrl.turn_on_privacy(30).unwrap());
+            ctrl.clear();
+            ctrl.clear();
+            assert_eq!(ctrl.pre_conn_id(), INVALID_PRIVACY_MODE_CONN_ID);
+        }
+        assert_eq!(backend.state.lock().unwrap().restore_calls.len(), 1);
+
+        // 2. Drop alone without explicit turn_off
+        let backend_drop = MockBackend::new();
+        {
+            let (mut ctrl, _, _) = new_controller(backend_drop.clone());
+            assert!(ctrl.turn_on_privacy(31).unwrap());
+        }
+        assert_eq!(backend_drop.state.lock().unwrap().restore_calls.len(), 1);
+
+        // 3. Async shutdown callback
+        let backend_async = MockBackend::new();
+        let (mut ctrl, conn_id, snap) = new_controller(backend_async.clone());
+        assert!(ctrl.turn_on_privacy(32).unwrap());
+        assert_eq!(
+            handle_async_shutdown_with(&backend_async, &conn_id, &snap),
+            32
+        );
+        assert_eq!(
+            handle_async_shutdown_with(&backend_async, &conn_id, &snap),
+            INVALID_PRIVACY_MODE_CONN_ID
+        );
+        assert_eq!(ctrl.pre_conn_id(), INVALID_PRIVACY_MODE_CONN_ID);
+        assert_eq!(
+            backend_async.state.lock().unwrap().restore_calls,
+            vec![(unmuted_snapshot(), false)]
+        );
+        drop(ctrl);
+        assert_eq!(backend_async.state.lock().unwrap().restore_calls.len(), 1);
+
+        // 4. Silent atexit restore
+        let backend_silent = MockBackend::new();
+        let (mut ctrl, _, snap) = new_controller(backend_silent.clone());
+        assert!(ctrl.turn_on_privacy(33).unwrap());
+        restore_privacy_silent_with(&backend_silent, &snap);
+        restore_privacy_silent_with(&backend_silent, &snap);
+        {
+            let st = backend_silent.state.lock().unwrap();
+            assert_eq!(st.silent_privacy_restore_calls, 2);
+            assert_eq!(st.restore_calls, vec![(unmuted_snapshot(), true)]);
+        }
+        drop(ctrl);
+        // Drop after silent restore must not double-restore audio.
+        assert_eq!(backend_silent.state.lock().unwrap().restore_calls.len(), 1);
+    }
+
+    #[test]
+    fn execute_lock_after_privacy_off_enforces_strict_order_even_on_error() {
+        use std::cell::RefCell;
+
+        let backend = MockBackend::new();
+        let (mut ctrl, _, _) = new_controller(backend.clone());
+        assert!(ctrl.turn_on_privacy(40).unwrap());
+
+        let events = RefCell::new(Vec::<&'static str>::new());
+        execute_lock_after_privacy_off(
+            || {
+                ctrl.turn_off_privacy(40, None)?;
+                events.borrow_mut().push("privacy_off_and_audio_restored");
+                Ok(())
+            },
+            || {
+                events.borrow_mut().push("lock_screen");
+            },
+        );
+        assert_eq!(
+            *events.borrow(),
+            vec!["privacy_off_and_audio_restored", "lock_screen"]
+        );
+        assert_eq!(backend.state.lock().unwrap().restore_calls.len(), 1);
+
+        // Even if privacy teardown errors, lock_screen must still run without deadlocking.
+        let err_events = RefCell::new(Vec::<&'static str>::new());
+        execute_lock_after_privacy_off(
+            || {
+                err_events.borrow_mut().push("privacy_off_failed");
+                Err(anyhow!("simulated failure"))
+            },
+            || {
+                err_events.borrow_mut().push("lock_screen");
+            },
+        );
+        assert_eq!(
+            *err_events.borrow(),
+            vec!["privacy_off_failed", "lock_screen"]
+        );
+    }
+
+    #[test]
+    fn turn_off_any_and_notify_handles_success_failure_and_inactive_states() {
+        // 1. Active owner + turn_off succeeds -> notifies OffSucceeded.
+        let mut turn_off_calls = 0usize;
+        let mut notified: Option<(i32, PrivacyModeState)> = None;
+        let res = turn_off_any_and_notify(
+            Some(42),
+            || {
+                turn_off_calls += 1;
+                Some(Ok(()))
+            },
+            |id, state| notified = Some((id, state)),
+        );
+        assert!(res.is_ok());
+        assert_eq!(turn_off_calls, 1);
+        assert!(matches!(
+            notified,
+            Some((42, PrivacyModeState::OffSucceeded))
+        ));
+
+        // 2. Active owner + turn_off fails -> returns Err and does NOT notify.
+        let mut turn_off_calls = 0usize;
+        let mut notified = false;
+        let res = turn_off_any_and_notify(
+            Some(42),
+            || {
+                turn_off_calls += 1;
+                Some(Err(anyhow!("teardown failed")))
+            },
+            |_, _| notified = true,
+        );
+        assert!(res.is_err());
+        assert_eq!(turn_off_calls, 1);
+        assert!(!notified);
+
+        // 3. Inactive states (INVALID_PRIVACY_MODE_CONN_ID / None) -> skips turn_off and notify.
+        for owner in [Some(INVALID_PRIVACY_MODE_CONN_ID), None] {
+            let mut turn_off_calls = 0usize;
+            let mut notified = false;
+            let res = turn_off_any_and_notify(
+                owner,
+                || {
+                    turn_off_calls += 1;
+                    Some(Ok(()))
+                },
+                |_, _| notified = true,
+            );
+            assert!(res.is_ok());
+            assert_eq!(turn_off_calls, 0);
+            assert!(!notified);
         }
     }
 }

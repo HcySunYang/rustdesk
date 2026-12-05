@@ -1472,6 +1472,22 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
       _OptionCheckBox(context, 'keep-awake-during-incoming-sessions-label',
           kOptionKeepAwakeDuringIncomingSessions,
           reverse: false, enabled: enabled),
+      if (isMacOS)
+        _OptionCheckBox(
+          context,
+          '允许待机时保持系统唤醒（0 连接防系统休眠，允许熄屏省电）',
+          kOptionAllowKeepAwakeWhenIdle,
+          reverse: false,
+          enabled: enabled,
+        ),
+      if (isMacOS)
+        _OptionCheckBox(
+          context,
+          '开启隐私黑屏时自动静音本机扬声器',
+          kOptionEnablePrivacyModeAutoMute,
+          reverse: false,
+          enabled: enabled,
+        ),
       if (bind.mainIsInstalled())
         _OptionCheckBox(context, 'allow-only-conn-window-open-tip',
             'allow-only-conn-window-open',

@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common.dart' show option2bool;
 import 'package:flutter_hbb/common/vibe_control_center_state.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_quality.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
+import 'package:flutter_hbb/consts.dart'
+    show kOptionAllowKeepAwakeWhenIdle, kOptionEnablePrivacyModeAutoMute;
 import 'package:flutter_hbb/desktop/widgets/vibe_control_center.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_display_tab_bar.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_pip_overlay.dart';
@@ -513,10 +516,15 @@ void main() {
       expect(passThrough, isTrue);
       expect(hotkeyEditorTaps, 1);
 
-      // Group 4 Security Shield callbacks
+      // Group 4 Security Shield semantics & callbacks
       await tester.ensureVisible(
         find.byKey(VibeControlCenterView.lockAfterEndSwitchKey),
       );
+      expect(find.text('隐私黑屏'), findsOneWidget);
+      expect(find.text('隐藏远程物理屏并自动静音工位扬声器'), findsOneWidget);
+      expect(find.text('静音远程音频流'), findsOneWidget);
+      expect(find.text('被控端静音'), findsNothing);
+      expect(find.text('正在接收远程音频流'), findsOneWidget);
       await tester.tap(find.byKey(VibeControlCenterView.privacySwitchKey));
       await tester.tap(find.byKey(VibeControlCenterView.muteSwitchKey));
       await tester.tap(find.byKey(VibeControlCenterView.lockAfterEndSwitchKey));
@@ -524,6 +532,7 @@ void main() {
       expect(privacy, isFalse);
       expect(mute, isTrue);
       expect(lockAfterEnd, isFalse);
+      expect(find.text('已停收远程音频流（不改变工位扬声器）'), findsOneWidget);
 
       // Group 5 Dev Tools callbacks
       await tester.ensureVisible(find.byKey(VibeControlCenterView.hudSwitchKey));
@@ -1067,6 +1076,104 @@ void main() {
         identical(overlayState.key?.currentState, initialOverlayState),
         isTrue,
       );
+    });
+
+    testWidgets(
+      'distinguishes privacy auto-mute from remote audio stream mute and handles unavailable privacy mode',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final fakeFfi = _FakeFFI();
+        var muteEnabled = true;
+
+        await tester.pumpWidget(
+          _wrapApp(
+            child: SizedBox.expand(
+              child: StatefulBuilder(
+                builder: (_, setState) => VibeControlCenterView(
+                  orbState: const VibeOrbState(
+                    edge: VibeOrbEdge.right,
+                    yFraction: 0.5,
+                  ),
+                  hotkeyConfig: VibeHotkeyConfig.defaults,
+                  expanded: true,
+                  isFullscreen: false,
+                  isOriginalViewStyle: false,
+                  passThroughEnabled: false,
+                  privacyModeEnabled: false,
+                  privacyModeAvailable: false,
+                  muteEnabled: muteEnabled,
+                  lockAfterSessionEndEnabled: false,
+                  hudEnabled: false,
+                  idleDockDuration: const Duration(hours: 1),
+                  qualityPanelBuilder: (_) => VibeQualityPanel(
+                    qualityMonitorModel: fakeFfi.qualityMonitorModel,
+                    initialPreset: VibeQualityPreset.codeClarity,
+                    initialMaxBitrateMbps: 30,
+                    compact: true,
+                    showHudToggle: false,
+                    onSelectPreset: (_, __) {},
+                    onCommitMaxBitrateMbps: (_) {},
+                    onToggleHud: (_) {},
+                  ),
+                  onExpandedChanged: (_) {},
+                  onOrbStateChanged: (_) {},
+                  onToggleFullscreen: () {},
+                  onToggleViewStyle: () {},
+                  onEnterPip: () {},
+                  onTogglePassThrough: (_) {},
+                  onOpenHotkeyEditor: () {},
+                  onTogglePrivacyMode: (_) {},
+                  onToggleMute: (v) => setState(() => muteEnabled = v),
+                  onToggleLockAfterSessionEnd: (_) {},
+                  onOpenPortForward: () {},
+                  onOpenFileTransfer: () {},
+                  onOpenTerminal: () {},
+                  onToggleHud: (_) {},
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.ensureVisible(
+          find.byKey(VibeControlCenterView.muteSwitchKey),
+        );
+        expect(find.text('隐私黑屏'), findsOneWidget);
+        expect(find.text('当前会话不支持或无权限'), findsOneWidget);
+        expect(find.text('隐藏远程物理屏并自动静音工位扬声器'), findsNothing);
+        expect(find.text('静音远程音频流'), findsOneWidget);
+        expect(find.text('被控端静音'), findsNothing);
+        expect(find.text('已停收远程音频流（不改变工位扬声器）'), findsOneWidget);
+
+        await tester.tap(find.byKey(VibeControlCenterView.muteSwitchKey));
+        await tester.pump();
+        expect(muteEnabled, isFalse);
+        expect(find.text('正在接收远程音频流'), findsOneWidget);
+      },
+    );
+  });
+
+  group('Step 13 macOS security & keep-awake option semantics', () {
+    test('option keys and option2bool defaults align with Rust Core', () {
+      expect(kOptionAllowKeepAwakeWhenIdle, 'allow-keep-awake-when-idle');
+      expect(
+        kOptionEnablePrivacyModeAutoMute,
+        'enable-privacy-mode-auto-mute',
+      );
+
+      // allow-* defaults to false when unconfigured ("") and requires "Y" to enable
+      expect(option2bool(kOptionAllowKeepAwakeWhenIdle, ''), isFalse);
+      expect(option2bool(kOptionAllowKeepAwakeWhenIdle, 'N'), isFalse);
+      expect(option2bool(kOptionAllowKeepAwakeWhenIdle, 'Y'), isTrue);
+
+      // enable-* defaults to true when unconfigured ("") and disables only on "N"
+      expect(option2bool(kOptionEnablePrivacyModeAutoMute, ''), isTrue);
+      expect(option2bool(kOptionEnablePrivacyModeAutoMute, 'Y'), isTrue);
+      expect(option2bool(kOptionEnablePrivacyModeAutoMute, 'N'), isFalse);
     });
   });
 }

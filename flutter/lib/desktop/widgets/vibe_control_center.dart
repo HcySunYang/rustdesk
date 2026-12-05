@@ -1445,7 +1445,7 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
             switchKey: VibeControlCenterView.privacySwitchKey,
             title: '隐私黑屏',
             subtitle: widget.privacyModeAvailable
-                ? '隐藏远程物理显示器防工位偷窥'
+                ? '隐藏远程物理屏并自动静音工位扬声器'
                 : '当前会话不支持或无权限',
             value: widget.privacyModeEnabled,
             enabled: widget.privacyModeAvailable,
@@ -1455,8 +1455,10 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
           const SizedBox(height: 4),
           _SwitchRow(
             switchKey: VibeControlCenterView.muteSwitchKey,
-            title: '被控端静音',
-            subtitle: widget.muteEnabled ? '已关闭远程音频输出' : '接收远程声音',
+            title: '静音远程音频流',
+            subtitle: widget.muteEnabled
+                ? '已停收远程音频流（不改变工位扬声器）'
+                : '正在接收远程音频流',
             value: widget.muteEnabled,
             enabled: widget.muteAvailable,
             activeColor: glass.brandOrbitStart,

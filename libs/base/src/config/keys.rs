@@ -193,6 +193,10 @@ pub const OPTION_KEEP_SCREEN_ON: &str = "keep-screen-on";
 
 // Server-side: keep host system awake during incoming sessions (Security setting)
 pub const OPTION_KEEP_AWAKE_DURING_INCOMING_SESSIONS: &str = "keep-awake-during-incoming-sessions";
+// Server-side: automatically mute physical speakers while macOS privacy mode is active
+pub const OPTION_ENABLE_PRIVACY_MODE_AUTO_MUTE: &str = "enable-privacy-mode-auto-mute";
+// Server-side (macOS): prevent idle system sleep even with 0 active incoming sessions
+pub const OPTION_ALLOW_KEEP_AWAKE_WHEN_IDLE: &str = "allow-keep-awake-when-idle";
 
 // Client-side: keep client system awake during outgoing sessions (General setting)
 pub const OPTION_KEEP_AWAKE_DURING_OUTGOING_SESSIONS: &str = "keep-awake-during-outgoing-sessions";
@@ -353,6 +357,8 @@ pub const KEYS_SETTINGS: &[&str] = &[
     OPTION_DISABLE_UDP,
     OPTION_ALLOW_INSECURE_TLS_FALLBACK,
     OPTION_KEEP_AWAKE_DURING_INCOMING_SESSIONS,
+    OPTION_ENABLE_PRIVACY_MODE_AUTO_MUTE,
+    OPTION_ALLOW_KEEP_AWAKE_WHEN_IDLE,
     OPTION_ALLOW_AUTO_UPDATE,
     OPTION_ALLOW_KCP_CC,
     OPTION_ALLOW_WEBRTC_CC,

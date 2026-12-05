@@ -197,7 +197,54 @@ lazy_static::lazy_static! {
     pub static ref AUTHED_CONNS: Arc::<Mutex<Vec<AuthedConn>>> = Default::default();
     pub static ref CONTROL_PERMISSIONS_ARRAY: Arc::<Mutex<Vec<(i32, ControlPermissions)>>> = Default::default();
     static ref WAKELOCK_SENDER: Arc::<Mutex<std::sync::mpsc::Sender<(usize, usize)>>> = Arc::new(Mutex::new(start_wakelock_thread()));
-    static ref WAKELOCK_KEEP_AWAKE_OPTION: Arc::<Mutex<Option<bool>>> = Default::default();
+    static ref WAKELOCK_POLICY_CACHE: Arc::<Mutex<Option<WakeLockPolicy>>> = Default::default();
+}
+
+static WAKELOCK_THREAD_STARTED: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WakeLockPolicy {
+    keep_awake_incoming: bool,
+    keep_awake_when_idle: bool,
+    service_stopped: bool,
+}
+
+impl WakeLockPolicy {
+    fn current() -> Self {
+        let stop_service = config::Config::get_option("stop-service");
+        Self {
+            keep_awake_incoming: config::Config::get_bool_option(
+                keys::OPTION_KEEP_AWAKE_DURING_INCOMING_SESSIONS,
+            ),
+            keep_awake_when_idle: cfg!(target_os = "macos")
+                && config::Config::get_bool_option(keys::OPTION_ALLOW_KEEP_AWAKE_WHEN_IDLE),
+            service_stopped: config::option2bool("stop-service", &stop_service),
+        }
+    }
+}
+
+fn compute_wakelock_state(
+    conn_count: usize,
+    remote_count: usize,
+    keep_awake_incoming: bool,
+    keep_awake_when_idle: bool,
+    service_stopped: bool,
+) -> Option<bool> {
+    if service_stopped {
+        return None;
+    }
+    if conn_count > 0 && keep_awake_incoming {
+        let display = if cfg!(target_os = "linux") {
+            true
+        } else {
+            remote_count > 0
+        };
+        return Some(display);
+    }
+    if keep_awake_when_idle {
+        return Some(false);
+    }
+    None
 }
 
 #[cfg(feature = "flutter")]
@@ -1185,6 +1232,29 @@ impl Connection {
                                     back_notification::PrivacyModeState::PrvOffUnknown,
                                     impl_key,
                                 )).await;
+                            }
+                        }
+                        #[cfg(target_os = "macos")]
+                        ipc::Data::PrivacyModeState((_, state, impl_key)) => {
+                            let proto_state = match state {
+                                privacy_mode::PrivacyModeState::OffSucceeded => {
+                                    Some(back_notification::PrivacyModeState::PrvOffSucceeded)
+                                }
+                                privacy_mode::PrivacyModeState::OffUnknown => {
+                                    Some(back_notification::PrivacyModeState::PrvOffUnknown)
+                                }
+                                _ => None,
+                            };
+                            if let Some(proto_state) = proto_state {
+                                if privacy_mode::get_cur_impl_key().as_deref()
+                                    == Some(impl_key.as_str())
+                                {
+                                    conn.send(crate::common::make_privacy_mode_msg(
+                                        proto_state,
+                                        impl_key,
+                                    ))
+                                    .await;
+                                }
                             }
                         }
                         #[cfg(all(target_os = "windows", feature = "flutter"))]
@@ -6858,7 +6928,7 @@ impl FileRemoveLogControl {
 }
 
 fn start_wakelock_thread() -> std::sync::mpsc::Sender<(usize, usize)> {
-    // Check if we should keep awake during incoming sessions
+    // Check if we should keep awake during incoming sessions or while idle on macOS
     use crate::platform::{get_wakelock, WakeLock};
     let (tx, rx) = std::sync::mpsc::channel::<(usize, usize)>();
     std::thread::spawn(move || {
@@ -6867,36 +6937,39 @@ fn start_wakelock_thread() -> std::sync::mpsc::Sender<(usize, usize)> {
         loop {
             match rx.recv() {
                 Ok((conn_count, remote_count)) => {
-                    let keep_awake = config::Config::get_bool_option(
-                        keys::OPTION_KEEP_AWAKE_DURING_INCOMING_SESSIONS,
-                    );
-                    *WAKELOCK_KEEP_AWAKE_OPTION.lock().unwrap() = Some(keep_awake);
-                    if conn_count == 0 || !keep_awake {
-                        if wakelock.is_some() {
-                            wakelock = None;
-                            log::info!("drop wakelock");
+                    let policy = WakeLockPolicy::current();
+                    *WAKELOCK_POLICY_CACHE.lock().unwrap() = Some(policy);
+                    match compute_wakelock_state(
+                        conn_count,
+                        remote_count,
+                        policy.keep_awake_incoming,
+                        policy.keep_awake_when_idle,
+                        policy.service_stopped,
+                    ) {
+                        None => {
+                            if wakelock.is_some() {
+                                wakelock = None;
+                                log::info!("drop wakelock");
+                            }
                         }
-                    } else {
-                        let mut display = remote_count > 0;
-                        if let Some(_w) = wakelock.as_mut() {
-                            if display != last_display {
-                                #[cfg(any(target_os = "windows", target_os = "macos"))]
-                                {
-                                    log::info!("set wakelock display to {display}");
-                                    if let Err(e) = _w.set_display(display) {
-                                        log::error!(
-                                            "failed to set wakelock display to {display}: {e:?}"
-                                        );
+                        Some(display) => {
+                            if let Some(_w) = wakelock.as_mut() {
+                                if display != last_display {
+                                    #[cfg(any(target_os = "windows", target_os = "macos"))]
+                                    {
+                                        log::info!("set wakelock display to {display}");
+                                        if let Err(e) = _w.set_display(display) {
+                                            log::error!(
+                                                "failed to set wakelock display to {display}: {e:?}"
+                                            );
+                                        }
                                     }
                                 }
+                            } else {
+                                wakelock = Some(get_wakelock(display));
                             }
-                        } else {
-                            if cfg!(target_os = "linux") {
-                                display = true;
-                            }
-                            wakelock = Some(get_wakelock(display));
+                            last_display = display;
                         }
-                        last_display = display;
                     }
                 }
                 Err(e) => {
@@ -6970,7 +7043,10 @@ extern "C" fn connection_shutdown_hook() {
         *WALLPAPER_REMOVER.lock().unwrap() = None;
     }
     #[cfg(target_os = "macos")]
-    display_service::restore_resolutions_silent();
+    {
+        display_service::restore_resolutions_silent();
+        privacy_mode::macos::restore_privacy_mode_silent();
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -7073,7 +7149,7 @@ pub struct AuthedConn {
     pub printer: bool,
 }
 
-mod raii {
+pub mod raii {
     // ALIVE_CONNS: all connections, including unauthorized connections
     // AUTHED_CONNS: all authorized connections
     // CONTROL_PERMISSIONS_ARRAY: all non-None control permissions
@@ -7146,6 +7222,7 @@ mod raii {
         }
 
         fn check_wake_lock() {
+            WAKELOCK_THREAD_STARTED.store(true, Ordering::Release);
             let conn_count = AUTHED_CONNS.lock().unwrap().len();
             let remote_count = AUTHED_CONNS
                 .lock()
@@ -7160,12 +7237,18 @@ mod raii {
         }
 
         pub fn check_wake_lock_on_setting_changed() {
-            let current =
-                config::Config::get_bool_option(keys::OPTION_KEEP_AWAKE_DURING_INCOMING_SESSIONS);
-            let cached = *WAKELOCK_KEEP_AWAKE_OPTION.lock().unwrap();
-            if cached != Some(current) {
-                Self::check_wake_lock();
+            let current = WakeLockPolicy::current();
+            let cached = *WAKELOCK_POLICY_CACHE.lock().unwrap();
+            if cached == Some(current) {
+                return;
             }
+            if !WAKELOCK_THREAD_STARTED.load(Ordering::Acquire)
+                && (!current.keep_awake_when_idle || current.service_stopped)
+                && AUTHED_CONNS.lock().unwrap().is_empty()
+            {
+                return;
+            }
+            Self::check_wake_lock();
         }
 
         #[cfg(windows)]
@@ -8123,5 +8206,53 @@ mod test {
         // is all three fields, and either of those is someone else's screen to lock.
         assert!(!replaced_by(&conn(3, remote, key(8, "peer")), 2, &mine));
         assert!(!replaced_by(&conn(3, remote, key(7, "other")), 2, &mine));
+    }
+
+    #[test]
+    fn compute_wakelock_state_covers_idle_incoming_and_stop_service() {
+        // 0 connections, idle keep-awake disabled -> no wakelock.
+        assert_eq!(compute_wakelock_state(0, 0, true, false, false), None);
+        assert_eq!(compute_wakelock_state(0, 0, false, false, false), None);
+
+        // 0 connections, idle keep-awake enabled -> prevent system sleep, allow display sleep.
+        assert_eq!(compute_wakelock_state(0, 0, true, true, false), Some(false));
+        assert_eq!(
+            compute_wakelock_state(0, 0, false, true, false),
+            Some(false)
+        );
+
+        // stop-service=Y always releases wakelock regardless of idle or active sessions.
+        assert_eq!(compute_wakelock_state(0, 0, true, true, true), None);
+        assert_eq!(compute_wakelock_state(1, 1, true, true, true), None);
+        assert_eq!(compute_wakelock_state(1, 0, true, false, true), None);
+
+        // Remote desktop session upgrades from Some(false) to Some(true), then drops back to Some(false).
+        assert_eq!(compute_wakelock_state(1, 1, true, true, false), Some(true));
+        assert_eq!(compute_wakelock_state(1, 1, true, false, false), Some(true));
+        assert_eq!(compute_wakelock_state(0, 0, true, true, false), Some(false));
+
+        // File transfer / port forward only (conn_count > 0, remote_count == 0) keeps display off (non-Linux).
+        let expected_non_remote = if cfg!(target_os = "linux") {
+            Some(true)
+        } else {
+            Some(false)
+        };
+        assert_eq!(
+            compute_wakelock_state(1, 0, true, true, false),
+            expected_non_remote
+        );
+        assert_eq!(
+            compute_wakelock_state(1, 0, true, false, false),
+            expected_non_remote
+        );
+
+        // Active remote session with keep_awake_incoming=false:
+        // - idle keep-awake off -> None
+        // - idle keep-awake on  -> Some(false) (system awake, display not forced on)
+        assert_eq!(compute_wakelock_state(1, 1, false, false, false), None);
+        assert_eq!(
+            compute_wakelock_state(1, 1, false, true, false),
+            Some(false)
+        );
     }
 }

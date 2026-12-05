@@ -230,9 +230,9 @@
   2. **锁屏时序与防休眠**：严守「先退出隐私屏并恢复 Gamma → 再执行系统锁屏」时序，保留异常退出自动复位 Gamma 兜底；复用既有 macOS `WakeLock` 能力支持 0 连接待机态按设置常驻防系统休眠（允许熄屏省电）。
   3. 完成 Mac 端核心原生安全能力由 Architect 执行 1 轮阶段终审。
 - **验收标准（DoD）**：
-  - [ ] 单元测试覆盖静音状态保存/恢复与锁屏先后顺序；
-  - [ ] 真机实测：连入黑屏+工位静音，断开先复屏再锁屏，强杀进程后屏幕正常恢复；
-  - [ ] **通过 `VibeRemote Architect` 阶段终审（0 P0）**。
+  - [x] 单元测试覆盖静音状态保存/恢复与锁屏先后顺序（`./scripts/build-macos-dev.sh --release --test` 全绿：Rust release `--lib` `317/317` 含 10 项 `privacy_mode::macos` 与 1 项 `compute_wakelock_state` 单测、`base` `22/22`、`clipboard` `22/22`、`cargo check --locked --bin service` 通过、`flutter analyze --no-pub` 新增代码 0 issues、`flutter test --no-pub` `+277 ~2`、`VibeRemote.app` Release 实包 `codesign --verify --deep --strict` 与 `--version=1.5.3` 通过）；
+  - [ ] 真机实测：连入黑屏+工位静音，断开先复屏再锁屏，强杀进程后屏幕正常恢复（待用户真机 Mac 验证 CoreAudio 内置/外接音频静音恢复、手动/断连锁屏时序与控制端状态同步、`pmset -g assertions` 0 连接待机保活与 `stop-service=Y` 释放）；
+  - [x] **通过 `VibeRemote Architect` 阶段终审并闭合外部专家审查全部 `P1-1`/`P2-1`（1+1 整改复核 `APPROVE`，0 P0 / 0 P1 / 0 P2）**。
 
 ---
 

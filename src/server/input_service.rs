@@ -1549,19 +1549,24 @@ pub async fn lock_screen() {
         });
     } else if #[cfg(target_os = "macos")] {
         // CGSession -suspend not real lock screen, it is user switch
-        std::thread::spawn(|| {
-            let mut key_event = KeyEvent::new();
+        crate::privacy_mode::macos::execute_lock_after_privacy_off(
+            crate::privacy_mode::macos::turn_off_before_lock_any,
+            || {
+                std::thread::spawn(|| {
+                    let mut key_event = KeyEvent::new();
 
-            key_event.set_chr('q' as _);
-            key_event.modifiers.push(ControlKey::Meta.into());
-            key_event.modifiers.push(ControlKey::Control.into());
-            key_event.mode = KeyboardMode::Legacy.into();
+                    key_event.set_chr('q' as _);
+                    key_event.modifiers.push(ControlKey::Meta.into());
+                    key_event.modifiers.push(ControlKey::Control.into());
+                    key_event.mode = KeyboardMode::Legacy.into();
 
-            key_event.down = true;
-            handle_key(&key_event);
-            key_event.down = false;
-            handle_key(&key_event);
-        });
+                    key_event.down = true;
+                    handle_key(&key_event);
+                    key_event.down = false;
+                    handle_key(&key_event);
+                });
+            },
+        );
     } else {
     crate::platform::lock_screen();
     }

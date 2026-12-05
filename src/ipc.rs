@@ -1127,6 +1127,8 @@ async fn handle(data: Data, stream: &mut Connection) {
                     return;
                 }
                 allow_err!(stream.send(&Data::Options(None)).await);
+                #[cfg(target_os = "macos")]
+                crate::server::raii::AuthedConnID::check_wake_lock_on_setting_changed();
                 // Not from a UI that hosts this IPC itself: its copy of the config can be older
                 // than the service's, and the sync sends all of it.
                 #[cfg(all(target_os = "linux", feature = "drm"))]

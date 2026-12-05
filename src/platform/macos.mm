@@ -1,11 +1,14 @@
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <IOKit/hidsystem/IOHIDLib.h>
+#include <CoreAudio/CoreAudio.h>
 #include <Security/Authorization.h>
 #include <Security/AuthorizationTags.h>
 
 #include <CoreGraphics/CoreGraphics.h>
+#include <atomic>
 #include <cmath>
+#include <cstring>
 #include <vector>
 #include <map>
 #include <set>
@@ -569,6 +572,13 @@ static bool ApplyBlackoutToDisplay(CGDirectDisplayID display) {
     return false;
 }
 
+using MacPrivacyAsyncShutdownCallback = void (*)(void);
+static std::atomic<MacPrivacyAsyncShutdownCallback> g_privacyAsyncShutdownCallback{nullptr};
+
+extern "C" void MacSetPrivacyAsyncShutdownCallback(MacPrivacyAsyncShutdownCallback cb) {
+    g_privacyAsyncShutdownCallback.store(cb, std::memory_order_release);
+}
+
 // Forward declaration - defined later in the file
 // Must be called while holding g_privacyModeMutex
 static bool TurnOffPrivacyModeInternal();
@@ -589,12 +599,22 @@ static void ScheduleAsyncPrivacyModeShutdown(const char* reason) {
     // Schedule the actual shutdown on the main queue asynchronously
     // This ensures we're outside the callback when we unregister it
     dispatch_async(dispatch_get_main_queue(), ^{
-        std::lock_guard<std::mutex> lock(g_privacyModeMutex);
-        if (g_privacyModeShutdownRequested && g_privacyModeActive) {
-            NSLog(@"Executing deferred privacy mode shutdown");
-            TurnOffPrivacyModeInternal();
+        bool didTurnOff = false;
+        {
+            std::lock_guard<std::mutex> lock(g_privacyModeMutex);
+            if (g_privacyModeShutdownRequested && g_privacyModeActive) {
+                NSLog(@"Executing deferred privacy mode shutdown");
+                TurnOffPrivacyModeInternal();
+                didTurnOff = true;
+            }
+            g_privacyModeShutdownRequested = false;
         }
-        g_privacyModeShutdownRequested = false;
+        if (didTurnOff) {
+            auto cb = g_privacyAsyncShutdownCallback.load(std::memory_order_acquire);
+            if (cb != nullptr) {
+                cb();
+            }
+        }
     });
 }
 
@@ -1073,4 +1093,409 @@ extern "C" bool MacSetPrivacyMode(bool on) {
     } else {
         return TurnOffPrivacyModeInternal();
     }
+}
+
+// Silent gamma restore for atexit shutdown hook: must not log or dispatch_sync to main queue.
+static void RestoreAllGammasSilent() {
+    for (auto const& [uuid, gamma] : g_originalGammas) {
+        CGDirectDisplayID d = FindDisplayIdByUUID(uuid);
+        if (d == kCGNullDirectDisplay) {
+            continue;
+        }
+        uint32_t sampleCount = static_cast<uint32_t>(gamma.size() / 3);
+        if (sampleCount > 0) {
+            const CGGammaValue* red = gamma.data();
+            const CGGammaValue* green = red + sampleCount;
+            const CGGammaValue* blue = green + sampleCount;
+            CGSetDisplayTransferByTable(d, sampleCount, red, green, blue);
+        }
+    }
+}
+
+extern "C" void MacRestorePrivacyModeSilent() {
+    std::unique_lock<std::mutex> lock(g_privacyModeMutex, std::try_to_lock);
+    if (!lock.owns_lock() || !g_privacyModeActive) {
+        return;
+    }
+    CGDisplayRemoveReconfigurationCallback(DisplayReconfigurationCallback, NULL);
+    RestoreAllGammasSilent();
+    CGDisplayRestoreColorSyncSettings();
+    g_originalGammas.clear();
+    g_privacyModeActive = false;
+    g_privacyModeShutdownRequested = false;
+    g_lastReconfigTimestamp = 0;
+    g_blackoutReapplicationScheduled = false;
+}
+
+#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 120000
+static constexpr AudioObjectPropertyElement kVibeAudioElementMain = kAudioObjectPropertyElementMain;
+#else
+static constexpr AudioObjectPropertyElement kVibeAudioElementMain = kAudioObjectPropertyElementMaster;
+#endif
+
+static constexpr uint32_t MAC_AUDIO_MAX_CHANNELS = 8;
+static constexpr uint8_t MAC_AUDIO_MODE_NONE = 0;
+static constexpr uint8_t MAC_AUDIO_MODE_MUTE_MAIN = 1;
+static constexpr uint8_t MAC_AUDIO_MODE_MUTE_CHANNELS = 2;
+static constexpr uint8_t MAC_AUDIO_MODE_VOLUME_SCALAR = 3;
+
+struct MacAudioMuteSnapshot {
+    uint32_t device_id;
+    uint8_t valid;
+    uint8_t was_muted;
+    uint8_t mode;
+    uint8_t channel_count;
+    uint32_t channels[MAC_AUDIO_MAX_CHANNELS];
+    uint32_t prev_mute[MAC_AUDIO_MAX_CHANNELS];
+    float prev_volume[MAC_AUDIO_MAX_CHANNELS];
+};
+
+static bool isAudioOutputPropertyWritable(
+    AudioDeviceID deviceId,
+    AudioObjectPropertySelector selector,
+    AudioObjectPropertyElement element
+) {
+    AudioObjectPropertyAddress addr = {
+        selector,
+        kAudioObjectPropertyScopeOutput,
+        element
+    };
+    if (!AudioObjectHasProperty(deviceId, &addr)) {
+        return false;
+    }
+    Boolean settable = false;
+    OSStatus status = AudioObjectIsPropertySettable(deviceId, &addr, &settable);
+    return status == noErr && settable;
+}
+
+static uint32_t getAudioOutputChannelCount(AudioDeviceID deviceId) {
+    AudioObjectPropertyAddress addr = {
+        kAudioDevicePropertyStreamConfiguration,
+        kAudioObjectPropertyScopeOutput,
+        kVibeAudioElementMain
+    };
+    UInt32 dataSize = 0;
+    if (AudioObjectGetPropertyDataSize(deviceId, &addr, 0, NULL, &dataSize) != noErr || dataSize == 0) {
+        return 2;
+    }
+    std::vector<uint8_t> buffer(dataSize);
+    AudioBufferList* bufferList = reinterpret_cast<AudioBufferList*>(buffer.data());
+    if (AudioObjectGetPropertyData(deviceId, &addr, 0, NULL, &dataSize, bufferList) != noErr) {
+        return 2;
+    }
+    uint32_t totalChannels = 0;
+    for (UInt32 i = 0; i < bufferList->mNumberBuffers; i++) {
+        totalChannels += bufferList->mBuffers[i].mNumberChannels;
+    }
+    if (totalChannels == 0) {
+        return 2;
+    }
+    return totalChannels > MAC_AUDIO_MAX_CHANNELS ? MAC_AUDIO_MAX_CHANNELS : totalChannels;
+}
+
+extern "C" bool MacCaptureAndMuteDefaultOutput(MacAudioMuteSnapshot* out_snapshot) {
+    if (out_snapshot == NULL) {
+        return false;
+    }
+    std::memset(out_snapshot, 0, sizeof(MacAudioMuteSnapshot));
+
+    AudioDeviceID deviceId = kAudioObjectUnknown;
+    UInt32 dataSize = sizeof(deviceId);
+    AudioObjectPropertyAddress defaultAddr = {
+        kAudioHardwarePropertyDefaultOutputDevice,
+        kAudioObjectPropertyScopeGlobal,
+        kVibeAudioElementMain
+    };
+    OSStatus status = AudioObjectGetPropertyData(
+        kAudioObjectSystemObject,
+        &defaultAddr,
+        0,
+        NULL,
+        &dataSize,
+        &deviceId
+    );
+    if (status != noErr || deviceId == kAudioObjectUnknown) {
+        return false;
+    }
+
+    // 1. Prefer master/main output mute (element 0).
+    if (isAudioOutputPropertyWritable(deviceId, kAudioDevicePropertyMute, kVibeAudioElementMain)) {
+        AudioObjectPropertyAddress muteAddr = {
+            kAudioDevicePropertyMute,
+            kAudioObjectPropertyScopeOutput,
+            kVibeAudioElementMain
+        };
+        UInt32 muted = 0;
+        UInt32 muteSize = sizeof(muted);
+        if (AudioObjectGetPropertyData(deviceId, &muteAddr, 0, NULL, &muteSize, &muted) == noErr) {
+            out_snapshot->device_id = deviceId;
+            out_snapshot->valid = 1;
+            out_snapshot->mode = MAC_AUDIO_MODE_MUTE_MAIN;
+            out_snapshot->channel_count = 1;
+            out_snapshot->channels[0] = kVibeAudioElementMain;
+            out_snapshot->prev_mute[0] = muted;
+            if (muted != 0) {
+                out_snapshot->was_muted = 1;
+                return true;
+            }
+            UInt32 one = 1;
+            if (AudioObjectSetPropertyData(deviceId, &muteAddr, 0, NULL, sizeof(one), &one) == noErr) {
+                out_snapshot->was_muted = 0;
+                return true;
+            }
+            std::memset(out_snapshot, 0, sizeof(MacAudioMuteSnapshot));
+        }
+    }
+
+    uint32_t channelCount = getAudioOutputChannelCount(deviceId);
+
+    // 2. Fallback to per-channel mute (channels 1..=channelCount).
+    {
+        uint8_t found = 0;
+        bool allMuted = true;
+        for (uint32_t ch = 1; ch <= channelCount && found < MAC_AUDIO_MAX_CHANNELS; ch++) {
+            if (!isAudioOutputPropertyWritable(deviceId, kAudioDevicePropertyMute, ch)) {
+                continue;
+            }
+            AudioObjectPropertyAddress muteAddr = {
+                kAudioDevicePropertyMute,
+                kAudioObjectPropertyScopeOutput,
+                ch
+            };
+            UInt32 muted = 0;
+            UInt32 muteSize = sizeof(muted);
+            if (AudioObjectGetPropertyData(deviceId, &muteAddr, 0, NULL, &muteSize, &muted) != noErr) {
+                continue;
+            }
+            out_snapshot->channels[found] = ch;
+            out_snapshot->prev_mute[found] = muted;
+            if (muted == 0) {
+                allMuted = false;
+            }
+            found++;
+        }
+        if (found > 0) {
+            out_snapshot->device_id = deviceId;
+            out_snapshot->valid = 1;
+            out_snapshot->mode = MAC_AUDIO_MODE_MUTE_CHANNELS;
+            out_snapshot->channel_count = found;
+            if (allMuted) {
+                out_snapshot->was_muted = 1;
+                return true;
+            }
+            uint8_t mutedAny = 0;
+            UInt32 one = 1;
+            for (uint8_t i = 0; i < found; i++) {
+                if (out_snapshot->prev_mute[i] != 0) {
+                    continue;
+                }
+                AudioObjectPropertyAddress muteAddr = {
+                    kAudioDevicePropertyMute,
+                    kAudioObjectPropertyScopeOutput,
+                    out_snapshot->channels[i]
+                };
+                if (AudioObjectSetPropertyData(deviceId, &muteAddr, 0, NULL, sizeof(one), &one) == noErr) {
+                    mutedAny++;
+                }
+            }
+            if (mutedAny > 0) {
+                out_snapshot->was_muted = 0;
+                return true;
+            }
+            std::memset(out_snapshot, 0, sizeof(MacAudioMuteSnapshot));
+        }
+    }
+
+    // 3. Fallback to output volume scalar (main element first, then per-channel).
+    if (isAudioOutputPropertyWritable(deviceId, kAudioDevicePropertyVolumeScalar, kVibeAudioElementMain)) {
+        AudioObjectPropertyAddress volAddr = {
+            kAudioDevicePropertyVolumeScalar,
+            kAudioObjectPropertyScopeOutput,
+            kVibeAudioElementMain
+        };
+        Float32 vol = 0.0f;
+        UInt32 volSize = sizeof(vol);
+        if (AudioObjectGetPropertyData(deviceId, &volAddr, 0, NULL, &volSize, &vol) == noErr) {
+            out_snapshot->device_id = deviceId;
+            out_snapshot->valid = 1;
+            out_snapshot->mode = MAC_AUDIO_MODE_VOLUME_SCALAR;
+            out_snapshot->channel_count = 1;
+            out_snapshot->channels[0] = kVibeAudioElementMain;
+            out_snapshot->prev_volume[0] = vol;
+            if (vol <= 0.001f) {
+                out_snapshot->was_muted = 1;
+                return true;
+            }
+            Float32 zero = 0.0f;
+            if (AudioObjectSetPropertyData(deviceId, &volAddr, 0, NULL, sizeof(zero), &zero) == noErr) {
+                out_snapshot->was_muted = 0;
+                return true;
+            }
+            std::memset(out_snapshot, 0, sizeof(MacAudioMuteSnapshot));
+        }
+    }
+
+    {
+        uint8_t found = 0;
+        bool allZero = true;
+        for (uint32_t ch = 1; ch <= channelCount && found < MAC_AUDIO_MAX_CHANNELS; ch++) {
+            if (!isAudioOutputPropertyWritable(deviceId, kAudioDevicePropertyVolumeScalar, ch)) {
+                continue;
+            }
+            AudioObjectPropertyAddress volAddr = {
+                kAudioDevicePropertyVolumeScalar,
+                kAudioObjectPropertyScopeOutput,
+                ch
+            };
+            Float32 vol = 0.0f;
+            UInt32 volSize = sizeof(vol);
+            if (AudioObjectGetPropertyData(deviceId, &volAddr, 0, NULL, &volSize, &vol) != noErr) {
+                continue;
+            }
+            out_snapshot->channels[found] = ch;
+            out_snapshot->prev_volume[found] = vol;
+            if (vol > 0.001f) {
+                allZero = false;
+            }
+            found++;
+        }
+        if (found > 0) {
+            out_snapshot->device_id = deviceId;
+            out_snapshot->valid = 1;
+            out_snapshot->mode = MAC_AUDIO_MODE_VOLUME_SCALAR;
+            out_snapshot->channel_count = found;
+            if (allZero) {
+                out_snapshot->was_muted = 1;
+                return true;
+            }
+            uint8_t mutedAny = 0;
+            Float32 zero = 0.0f;
+            for (uint8_t i = 0; i < found; i++) {
+                if (out_snapshot->prev_volume[i] <= 0.001f) {
+                    continue;
+                }
+                AudioObjectPropertyAddress volAddr = {
+                    kAudioDevicePropertyVolumeScalar,
+                    kAudioObjectPropertyScopeOutput,
+                    out_snapshot->channels[i]
+                };
+                if (AudioObjectSetPropertyData(deviceId, &volAddr, 0, NULL, sizeof(zero), &zero) == noErr) {
+                    mutedAny++;
+                }
+            }
+            if (mutedAny > 0) {
+                out_snapshot->was_muted = 0;
+                return true;
+            }
+            std::memset(out_snapshot, 0, sizeof(MacAudioMuteSnapshot));
+        }
+    }
+
+    return false;
+}
+
+extern "C" bool MacRestoreOutputMute(const MacAudioMuteSnapshot* snapshot, bool silent) {
+    if (snapshot == NULL || snapshot->valid == 0 || snapshot->was_muted != 0) {
+        return true;
+    }
+    if (snapshot->mode == MAC_AUDIO_MODE_NONE) {
+        return false;
+    }
+    AudioDeviceID deviceId = snapshot->device_id;
+    if (deviceId == kAudioObjectUnknown) {
+        return false;
+    }
+
+    AudioObjectPropertyAddress aliveAddr = {
+        kAudioDevicePropertyDeviceIsAlive,
+        kAudioObjectPropertyScopeGlobal,
+        kVibeAudioElementMain
+    };
+    if (AudioObjectHasProperty(deviceId, &aliveAddr)) {
+        UInt32 isAlive = 0;
+        UInt32 aliveSize = sizeof(isAlive);
+        if (AudioObjectGetPropertyData(deviceId, &aliveAddr, 0, NULL, &aliveSize, &isAlive) == noErr && isAlive == 0) {
+            if (!silent) {
+                NSLog(@"MacRestoreOutputMute: Audio device %u is no longer alive", (unsigned)deviceId);
+            }
+            return false;
+        }
+    }
+
+    uint32_t count = snapshot->channel_count <= MAC_AUDIO_MAX_CHANNELS
+        ? snapshot->channel_count
+        : MAC_AUDIO_MAX_CHANNELS;
+
+    if (snapshot->mode == MAC_AUDIO_MODE_MUTE_MAIN) {
+        AudioObjectPropertyAddress muteAddr = {
+            kAudioDevicePropertyMute,
+            kAudioObjectPropertyScopeOutput,
+            kVibeAudioElementMain
+        };
+        if (!AudioObjectHasProperty(deviceId, &muteAddr)) {
+            return false;
+        }
+        UInt32 val = snapshot->prev_mute[0];
+        OSStatus status = AudioObjectSetPropertyData(deviceId, &muteAddr, 0, NULL, sizeof(val), &val);
+        if (status != noErr && !silent) {
+            NSLog(@"MacRestoreOutputMute: Failed to restore main mute on device %u (status %d)", (unsigned)deviceId, (int)status);
+        }
+        return status == noErr;
+    }
+
+    if (snapshot->mode == MAC_AUDIO_MODE_MUTE_CHANNELS) {
+        if (count == 0) {
+            return false;
+        }
+        bool allOk = true;
+        for (uint32_t i = 0; i < count; i++) {
+            AudioObjectPropertyAddress muteAddr = {
+                kAudioDevicePropertyMute,
+                kAudioObjectPropertyScopeOutput,
+                snapshot->channels[i]
+            };
+            if (!AudioObjectHasProperty(deviceId, &muteAddr)) {
+                allOk = false;
+                continue;
+            }
+            UInt32 val = snapshot->prev_mute[i];
+            OSStatus status = AudioObjectSetPropertyData(deviceId, &muteAddr, 0, NULL, sizeof(val), &val);
+            if (status != noErr) {
+                allOk = false;
+                if (!silent) {
+                    NSLog(@"MacRestoreOutputMute: Failed to restore mute on device %u ch %u (status %d)", (unsigned)deviceId, (unsigned)snapshot->channels[i], (int)status);
+                }
+            }
+        }
+        return allOk;
+    }
+
+    if (snapshot->mode == MAC_AUDIO_MODE_VOLUME_SCALAR) {
+        if (count == 0) {
+            return false;
+        }
+        bool allOk = true;
+        for (uint32_t i = 0; i < count; i++) {
+            AudioObjectPropertyAddress volAddr = {
+                kAudioDevicePropertyVolumeScalar,
+                kAudioObjectPropertyScopeOutput,
+                snapshot->channels[i]
+            };
+            if (!AudioObjectHasProperty(deviceId, &volAddr)) {
+                allOk = false;
+                continue;
+            }
+            Float32 val = snapshot->prev_volume[i];
+            OSStatus status = AudioObjectSetPropertyData(deviceId, &volAddr, 0, NULL, sizeof(val), &val);
+            if (status != noErr) {
+                allOk = false;
+                if (!silent) {
+                    NSLog(@"MacRestoreOutputMute: Failed to restore volume on device %u ch %u (status %d)", (unsigned)deviceId, (unsigned)snapshot->channels[i], (int)status);
+                }
+            }
+        }
+        return allOk;
+    }
+
+    return false;
 }
