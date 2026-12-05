@@ -15,7 +15,6 @@ import 'package:flutter_hbb/desktop/pages/desktop_keyboard_shortcuts_page.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_quality_panel.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
-import 'package:flutter_hbb/models/shortcut_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
@@ -36,6 +35,7 @@ class VibeFloatingControlCenter extends StatefulWidget {
     required this.onHotkeyConfigChanged,
     required this.onTogglePip,
     required this.onHotkeyRecordingChanged,
+    this.onEnsureGrabInputSource,
     this.forceRelay,
     this.loginMethod = '',
   });
@@ -50,6 +50,7 @@ class VibeFloatingControlCenter extends StatefulWidget {
   final ValueChanged<VibeHotkeyConfig> onHotkeyConfigChanged;
   final VoidCallback onTogglePip;
   final ValueChanged<bool> onHotkeyRecordingChanged;
+  final Future<void> Function()? onEnsureGrabInputSource;
   final bool? forceRelay;
   final String loginMethod;
 
@@ -60,7 +61,11 @@ class VibeFloatingControlCenter extends StatefulWidget {
 
 class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
   String _viewStyle = kRemoteViewStyleAdaptive;
-  bool _passThrough = false;
+  bool _passThrough = true;
+  VibeInputMonitoringStatus _inputMonitoringStatus =
+      VibeInputMonitoringStatus.ready;
+  bool _clipboardSyncEnabled = true;
+  bool _fileCopyPasteEnabled = false;
   bool _muteEnabled = false;
   bool _lockAfterEndEnabled = false;
 
@@ -78,12 +83,94 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
     }
   }
 
+  void _refreshInputMonitoringWarning() {
+    if (!isMacOS || !_passThrough) {
+      _inputMonitoringStatus = VibeInputMonitoringStatus.ready;
+      return;
+    }
+    var hasInputMonitoring = true;
+    try {
+      hasInputMonitoring = bind.mainIsCanInputMonitoring(prompt: false);
+    } catch (_) {
+      hasInputMonitoring = true;
+    }
+    var usingFlutterInputSource = false;
+    try {
+      stateGlobal.getInputSource(force: true);
+      usingFlutterInputSource = isInputSourceFlutter;
+    } catch (_) {
+      usingFlutterInputSource = false;
+    }
+    _inputMonitoringStatus = resolveVibeInputMonitoringStatus(
+      isMacOSHost: isMacOS,
+      passthroughEnabled: _passThrough,
+      hasInputMonitoring: hasInputMonitoring,
+      usingFlutterInputSource: usingFlutterInputSource,
+    );
+  }
+
+  Future<void> _switchToGrabInputSource() async {
+    if (!isMacOS) return;
+    if (widget.onEnsureGrabInputSource != null) {
+      await widget.onEnsureGrabInputSource!();
+      return;
+    }
+    var hasInputMonitoring = false;
+    try {
+      hasInputMonitoring = bind.mainIsCanInputMonitoring(prompt: false);
+    } catch (_) {
+      hasInputMonitoring = false;
+    }
+    var usingFlutterInputSource = false;
+    try {
+      stateGlobal.getInputSource(force: true);
+      usingFlutterInputSource = isInputSourceFlutter;
+    } catch (_) {
+      usingFlutterInputSource = false;
+    }
+    if (hasInputMonitoring && usingFlutterInputSource) {
+      try {
+        await bind.mainSetInputSource(
+          sessionId: widget.ffi.sessionId,
+          value: kVibeInputSourceGrab,
+        );
+        stateGlobal.getInputSource(force: true);
+        if (widget.expanded) {
+          widget.ffi.inputModel.enterOrLeave(false);
+        }
+      } catch (e) {
+        debugPrint('Failed to switch to $kVibeInputSourceGrab: $e');
+      }
+    }
+  }
+
+  Future<void> _handleSwitchToGrabInputSource() async {
+    await _switchToGrabInputSource();
+    if (mounted) {
+      setState(_refreshInputMonitoringWarning);
+    }
+  }
+
   void _refreshSessionOptions() {
     final sessionId = widget.ffi.sessionId;
+    _passThrough = VibeSystemShortcutPassthrough.load();
+    _refreshInputMonitoringWarning();
     try {
-      _passThrough = ShortcutModel.isPassThrough();
+      final disabled = bind.sessionGetToggleOptionSync(
+        sessionId: sessionId,
+        arg: 'disable-clipboard',
+      );
+      _clipboardSyncEnabled = !disabled;
     } catch (_) {
-      _passThrough = false;
+      _clipboardSyncEnabled = true;
+    }
+    try {
+      _fileCopyPasteEnabled = bind.sessionGetToggleOptionSync(
+        sessionId: sessionId,
+        arg: kOptionEnableFileCopyPaste,
+      );
+    } catch (_) {
+      _fileCopyPasteEnabled = false;
     }
     try {
       _muteEnabled = bind.sessionGetToggleOptionSync(
@@ -177,12 +264,67 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
   Future<void> _handleTogglePassThrough(bool enabled) async {
     setState(() => _passThrough = enabled);
     try {
-      await ShortcutModel.setPassThrough(enabled);
-    } catch (e) {
-      debugPrint('Failed to update pass_through: $e');
-      if (mounted) {
-        setState(() => _passThrough = ShortcutModel.isPassThrough());
+      await VibeSystemShortcutPassthrough.save(enabled);
+      if (enabled && isMacOS) {
+        await _switchToGrabInputSource();
       }
+      if (mounted) {
+        setState(_refreshInputMonitoringWarning);
+      }
+    } catch (e) {
+      debugPrint('Failed to update vibe-system-shortcut-passthrough: $e');
+      if (mounted) {
+        setState(() {
+          _passThrough = VibeSystemShortcutPassthrough.load();
+          _refreshInputMonitoringWarning();
+        });
+      }
+    }
+  }
+
+  Future<void> _handleToggleClipboardSync(bool enabled) async {
+    final ffiModel = widget.ffi.ffiModel;
+    if (ffiModel.viewOnly || ffiModel.permissions['clipboard'] == false) return;
+    setState(() => _clipboardSyncEnabled = enabled);
+    try {
+      await bind.sessionToggleOption(
+        sessionId: widget.ffi.sessionId,
+        value: 'disable-clipboard',
+      );
+      if (mounted) {
+        final disabled = bind.sessionGetToggleOptionSync(
+          sessionId: widget.ffi.sessionId,
+          arg: 'disable-clipboard',
+        );
+        setState(() => _clipboardSyncEnabled = !disabled);
+      }
+    } catch (e) {
+      debugPrint('Failed to toggle disable-clipboard: $e');
+    }
+  }
+
+  Future<void> _handleToggleFileCopyPaste(bool enabled) async {
+    final ffiModel = widget.ffi.ffiModel;
+    if (ffiModel.viewOnly ||
+        !_clipboardSyncEnabled ||
+        ffiModel.permissions['file'] == false) {
+      return;
+    }
+    setState(() => _fileCopyPasteEnabled = enabled);
+    try {
+      await bind.sessionToggleOption(
+        sessionId: widget.ffi.sessionId,
+        value: kOptionEnableFileCopyPaste,
+      );
+      if (mounted) {
+        final value = bind.sessionGetToggleOptionSync(
+          sessionId: widget.ffi.sessionId,
+          arg: kOptionEnableFileCopyPaste,
+        );
+        setState(() => _fileCopyPasteEnabled = value);
+      }
+    } catch (e) {
+      debugPrint('Failed to toggle $kOptionEnableFileCopyPaste: $e');
     }
   }
 
@@ -350,6 +492,24 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
       final muteAvailable = ffiModel.permissions['audio'] != false;
       final lockAvailable =
           ffiModel.keyboard && !ffiModel.isPeerAndroid && !ffiModel.viewOnly;
+      final clipboardAvailable = ffiModel.keyboard &&
+          !ffiModel.viewOnly &&
+          ffiModel.permissions['clipboard'] != false;
+      final rawHasFileClipboard =
+          pi.platformAdditions[kPlatformAdditionsHasFileClipboard];
+      final peerHasFileClipboard = rawHasFileClipboard == true ||
+          (rawHasFileClipboard != null && rawHasFileClipboard != false);
+      var localHasFileClipboard = false;
+      try {
+        localHasFileClipboard = bind.mainHasFileClipboard();
+      } catch (_) {
+        localHasFileClipboard = false;
+      }
+      final fileClipboardAvailable =
+          localHasFileClipboard && peerHasFileClipboard;
+      final fileClipboardInteractive = clipboardAvailable &&
+          _clipboardSyncEnabled &&
+          ffiModel.permissions['file'] != false;
 
       final currentIdx = currentDisplayState.value;
       final activeDisplay = (currentIdx != kAllDisplayValue &&
@@ -376,6 +536,14 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
             isOriginalResolutionSet: ffiModel.isOriginalResolutionSet,
             isOriginalResolution: ffiModel.isOriginalResolution,
             passThroughEnabled: _passThrough,
+            inputMonitoringStatus: _inputMonitoringStatus,
+            onSwitchToGrabInputSource: _handleSwitchToGrabInputSource,
+            clipboardSyncEnabled:
+                clipboardAvailable ? _clipboardSyncEnabled : false,
+            clipboardSyncAvailable: clipboardAvailable,
+            fileCopyPasteEnabled: _fileCopyPasteEnabled,
+            fileCopyPasteAvailable: fileClipboardAvailable,
+            fileCopyPasteInteractive: fileClipboardInteractive,
             privacyModeEnabled: privacyActive,
             privacyModeAvailable: privacyAvailable,
             muteEnabled: _muteEnabled,
@@ -395,6 +563,8 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
             onEnterPip: _handleEnterPip,
             onChangeResolution: _handleChangeResolution,
             onTogglePassThrough: _handleTogglePassThrough,
+            onToggleClipboardSync: _handleToggleClipboardSync,
+            onToggleFileCopyPaste: _handleToggleFileCopyPaste,
             onOpenHotkeyEditor: _handleOpenHotkeyEditor,
             onTogglePrivacyMode: _handleTogglePrivacyMode,
             onToggleMute: _handleToggleMute,
@@ -455,6 +625,16 @@ class VibeControlCenterView extends StatefulWidget {
     this.privacyModeAvailable = true,
     this.muteAvailable = true,
     this.lockAfterSessionEndAvailable = true,
+    this.inputMonitoringRequiredWarning = false,
+    this.inputMonitoringStatus,
+    this.onSwitchToGrabInputSource,
+    this.clipboardSyncEnabled = true,
+    this.clipboardSyncAvailable = true,
+    this.onToggleClipboardSync,
+    this.fileCopyPasteEnabled = true,
+    this.fileCopyPasteAvailable = false,
+    this.fileCopyPasteInteractive = true,
+    this.onToggleFileCopyPaste,
     this.idleDockDuration = kVibeOrbIdleDuration,
   });
 
@@ -472,6 +652,16 @@ class VibeControlCenterView extends StatefulWidget {
   final bool isOriginalResolution;
   final void Function(int width, int height)? onChangeResolution;
   final bool passThroughEnabled;
+  final bool inputMonitoringRequiredWarning;
+  final VibeInputMonitoringStatus? inputMonitoringStatus;
+  final VoidCallback? onSwitchToGrabInputSource;
+  final bool clipboardSyncEnabled;
+  final bool clipboardSyncAvailable;
+  final ValueChanged<bool>? onToggleClipboardSync;
+  final bool fileCopyPasteEnabled;
+  final bool fileCopyPasteAvailable;
+  final bool fileCopyPasteInteractive;
+  final ValueChanged<bool>? onToggleFileCopyPaste;
   final bool privacyModeEnabled;
   final bool privacyModeAvailable;
   final bool muteEnabled;
@@ -515,6 +705,13 @@ class VibeControlCenterView extends StatefulWidget {
 
   // Group 3: Peripherals & Shortcuts
   static const Key passThroughSwitchKey = Key('vibe_cc_passthrough_switch');
+  static const Key inputMonitoringHintKey = Key('vibe_cc_input_monitoring_hint');
+  static const Key flutterInputSourceHintKey =
+      Key('vibe_cc_flutter_input_source_hint');
+  static const Key switchGrabInputSourceButtonKey =
+      Key('vibe_cc_switch_grab_source_button');
+  static const Key clipboardSwitchKey = Key('vibe_cc_clipboard_switch');
+  static const Key fileClipboardSwitchKey = Key('vibe_cc_file_clipboard_switch');
   static const Key customHotkeysButtonKey = Key('vibe_cc_custom_hotkeys');
 
   // Group 4: Privacy Shield
@@ -1024,6 +1221,14 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
   Widget _buildPeripheralsGroup(VibeGlassTheme glass) {
     final hotkeySummary =
         '${widget.hotkeyConfig.toggleOrb.formatMacKeycaps(separator: '')} · ${widget.hotkeyConfig.togglePip.formatMacKeycaps(separator: '')}';
+    final fileCopyPasteEnabledInteractive = widget.clipboardSyncAvailable &&
+        widget.clipboardSyncEnabled &&
+        widget.fileCopyPasteInteractive;
+    final effectiveInputMonitoringStatus = widget.inputMonitoringStatus ??
+        (widget.inputMonitoringRequiredWarning
+            ? VibeInputMonitoringStatus.missingPermission
+            : VibeInputMonitoringStatus.ready);
+
     return _SectionContainer(
       title: '外设与快捷键',
       icon: Icons.keyboard_command_key_rounded,
@@ -1034,7 +1239,7 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
           _SwitchRow(
             switchKey: VibeControlCenterView.passThroughSwitchKey,
             title: '系统快捷键透传',
-            badgeText: 'Ctrl+方向键',
+            badgeText: 'Cmd+Tab / Ctrl+←→',
             subtitleWidget: Row(
               children: [
                 Text(
@@ -1042,13 +1247,126 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
                   style: TextStyle(fontSize: 10.5, color: glass.textMuted),
                 ),
                 const SizedBox(width: 5),
-                const _KeycapBadge(label: '⌃ ⌥ Esc'),
+                _KeycapBadge(
+                  label: widget.hotkeyConfig.escapeGrab.formatMacKeycaps(),
+                ),
               ],
             ),
             value: widget.passThroughEnabled,
             activeColor: glass.brandOrbitStart,
             onChanged: widget.onTogglePassThrough,
           ),
+          if (widget.passThroughEnabled &&
+              effectiveInputMonitoringStatus ==
+                  VibeInputMonitoringStatus.missingPermission) ...[
+            const SizedBox(height: 6),
+            Container(
+              key: VibeControlCenterView.inputMonitoringHintKey,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              decoration: BoxDecoration(
+                color: glass.amberSoft,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: glass.amber.withAlpha(115),
+                  width: 0.8,
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1),
+                    child: Icon(
+                      Icons.warning_amber_rounded,
+                      size: 13.5,
+                      color: glass.amber,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '需在系统设置授予「输入监控」权限以透传 Cmd+Tab / Ctrl+方向键',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: glass.amber,
+                        height: 1.3,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (widget.passThroughEnabled &&
+              effectiveInputMonitoringStatus ==
+                  VibeInputMonitoringStatus.flutterInputSource) ...[
+            const SizedBox(height: 6),
+            Container(
+              key: VibeControlCenterView.flutterInputSourceHintKey,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              decoration: BoxDecoration(
+                color: glass.amberSoft,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: glass.amber.withAlpha(115),
+                  width: 0.8,
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.sync_problem_rounded,
+                    size: 13.5,
+                    color: glass.amber,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '当前为 Flutter 输入源，切回系统抓键（Input source 1）后系统键透传方可生效',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: glass.amber,
+                        height: 1.3,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  _CompactActionPill(
+                    key: VibeControlCenterView.switchGrabInputSourceButtonKey,
+                    label: '立即切换',
+                    tint: glass.brandOrbitStart,
+                    softBg: glass.brandSoft,
+                    onPressed: widget.onSwitchToGrabInputSource,
+                  ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 6),
+          _SwitchRow(
+            switchKey: VibeControlCenterView.clipboardSwitchKey,
+            title: '双向剪贴板',
+            subtitle: '同步文本与 PNG 截图',
+            value: widget.clipboardSyncEnabled,
+            enabled: widget.clipboardSyncAvailable,
+            activeColor: glass.mint,
+            onChanged: widget.onToggleClipboardSync ?? (_) {},
+          ),
+          if (widget.fileCopyPasteAvailable) ...[
+            const SizedBox(height: 4),
+            _SwitchRow(
+              switchKey: VibeControlCenterView.fileClipboardSwitchKey,
+              title: '文件复制粘贴',
+              subtitle: 'Finder ⌘C / ⌘V 跨机传文件',
+              value: widget.fileCopyPasteEnabled,
+              enabled: fileCopyPasteEnabledInteractive,
+              activeColor: glass.brandOrbitStart,
+              onChanged: widget.onToggleFileCopyPaste ?? (_) {},
+            ),
+          ],
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 6),
             child: Divider(height: 1, thickness: 1, color: glass.divider),
@@ -1379,6 +1697,15 @@ class VibeHotkeyEditorDialog extends StatefulWidget {
   static const Key dialogKey = Key('vibe_hotkey_editor_dialog');
   static const Key orbRecordButtonKey = Key('vibe_hotkey_record_orb');
   static const Key pipRecordButtonKey = Key('vibe_hotkey_record_pip');
+  static const Key escapeRecordButtonKey = Key('vibe_hotkey_record_escape');
+  static const Key prevDisplayRecordButtonKey =
+      Key('vibe_hotkey_record_prev_display');
+  static const Key nextDisplayRecordButtonKey =
+      Key('vibe_hotkey_record_next_display');
+  static const Key clearPrevDisplayButtonKey =
+      Key('vibe_hotkey_clear_prev_display');
+  static const Key clearNextDisplayButtonKey =
+      Key('vibe_hotkey_clear_next_display');
   static const Key resetDefaultsButtonKey = Key('vibe_hotkey_reset_defaults');
   static const Key saveButtonKey = Key('vibe_hotkey_save');
   static const Key moreShortcutsButtonKey = Key('vibe_hotkey_more_shortcuts');
@@ -1392,6 +1719,7 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
   late VibeHotkeyConfig _draft;
   VibeHotkeyAction? _recordingAction;
   String? _errorText;
+  bool _suppressNextDismiss = false;
 
   @override
   void initState() {
@@ -1416,7 +1744,8 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
       return true;
     }
 
-    // Bare Escape cancels active recording without modifying bindings.
+    // Bare Escape cancels active recording without modifying bindings or
+    // letting Flutter's route DismissIntent close the dialog on the same key.
     if (normalized == LogicalKeyboardKey.escape &&
         !pressed.contains(LogicalKeyboardKey.controlLeft) &&
         !pressed.contains(LogicalKeyboardKey.controlRight) &&
@@ -1424,6 +1753,8 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
         !pressed.contains(LogicalKeyboardKey.altRight) &&
         !pressed.contains(LogicalKeyboardKey.metaLeft) &&
         !pressed.contains(LogicalKeyboardKey.metaRight)) {
+      _suppressNextDismiss = true;
+      scheduleMicrotask(() => _suppressNextDismiss = false);
       setState(() {
         _recordingAction = null;
         _errorText = null;
@@ -1450,9 +1781,24 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
       return true;
     }
 
-    final candidate = action == VibeHotkeyAction.toggleOrb
-        ? _draft.copyWith(toggleOrb: captured)
-        : _draft.copyWith(togglePip: captured);
+    final VibeHotkeyConfig candidate;
+    switch (action) {
+      case VibeHotkeyAction.toggleOrb:
+        candidate = _draft.copyWith(toggleOrb: captured);
+        break;
+      case VibeHotkeyAction.togglePip:
+        candidate = _draft.copyWith(togglePip: captured);
+        break;
+      case VibeHotkeyAction.escapeGrab:
+        candidate = _draft.copyWith(escapeGrab: captured);
+        break;
+      case VibeHotkeyAction.switchDisplayPrev:
+        candidate = _draft.copyWith(switchDisplayPrev: captured);
+        break;
+      case VibeHotkeyAction.switchDisplayNext:
+        candidate = _draft.copyWith(switchDisplayNext: captured);
+        break;
+    }
     final err = candidate.validate();
     setState(() {
       if (err != null) {
@@ -1466,21 +1812,54 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
     return true;
   }
 
+  void _toggleRecording(VibeHotkeyAction action) {
+    setState(() {
+      _errorText = null;
+      _recordingAction = _recordingAction == action ? null : action;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
     final validationError = _errorText ?? _draft.validate();
+    final maxDialogHeight =
+        (MediaQuery.sizeOf(context).height - 64).clamp(320.0, 620.0);
 
     return Dialog(
       backgroundColor: Colors.transparent,
       elevation: 0,
-      child: SizedBox(
-        width: 396,
-        child: VibeGlassCard(
+      child: Actions(
+        actions: <Type, Action<Intent>>{
+          DismissIntent: CallbackAction<DismissIntent>(
+            onInvoke: (_) {
+              if (_recordingAction != null || _suppressNextDismiss) {
+                _suppressNextDismiss = false;
+                if (_recordingAction != null) {
+                  setState(() {
+                    _recordingAction = null;
+                    _errorText = null;
+                  });
+                }
+                return null;
+              }
+              Navigator.of(context).maybePop();
+              return null;
+            },
+          ),
+        },
+        child: Focus(
+          autofocus: true,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 416,
+              maxHeight: maxDialogHeight,
+            ),
+            child: VibeGlassCard(
           key: VibeHotkeyEditorDialog.dialogKey,
           elevated: true,
           borderRadius: glass.panelRadius,
-          padding: const EdgeInsets.all(18),
+          padding: const EdgeInsets.all(16),
           child: Material(
             type: MaterialType.transparency,
             child: Column(
@@ -1512,48 +1891,116 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  '点击右侧热键槽后直接按下目标组合键（需含 ⌃ / ⌥ / ⌘，按 Esc 取消录制）。',
+                  '点击右侧热键槽后直接按下目标组合键（需含 ⌃ / ⌥ / ⌘，单按 Esc 取消录制）。',
                   style: TextStyle(
                     fontSize: 11.5,
                     color: glass.textSecondary,
                     height: 1.35,
                   ),
                 ),
-                const SizedBox(height: 14),
-                _buildBindingRow(
-                  glass: glass,
-                  buttonKey: VibeHotkeyEditorDialog.orbRecordButtonKey,
-                  title: '显隐星核悬浮球',
-                  subtitle: '切换悬浮球显示或隐藏',
-                  binding: _draft.toggleOrb,
-                  recording: _recordingAction == VibeHotkeyAction.toggleOrb,
-                  onTap: () {
-                    setState(() {
-                      _errorText = null;
-                      _recordingAction =
-                          _recordingAction == VibeHotkeyAction.toggleOrb
-                              ? null
-                              : VibeHotkeyAction.toggleOrb;
-                    });
-                  },
-                ),
-                const SizedBox(height: 10),
-                _buildBindingRow(
-                  glass: glass,
-                  buttonKey: VibeHotkeyEditorDialog.pipRecordButtonKey,
-                  title: '切换巡航小窗（PiP）',
-                  subtitle: '窗口/全屏与置顶巡航小窗秒切',
-                  binding: _draft.togglePip,
-                  recording: _recordingAction == VibeHotkeyAction.togglePip,
-                  onTap: () {
-                    setState(() {
-                      _errorText = null;
-                      _recordingAction =
-                          _recordingAction == VibeHotkeyAction.togglePip
-                              ? null
-                              : VibeHotkeyAction.togglePip;
-                    });
-                  },
+                const SizedBox(height: 12),
+                Flexible(
+                  child: SingleChildScrollView(
+                    physics: const ClampingScrollPhysics(),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _buildBindingRow(
+                          glass: glass,
+                          buttonKey: VibeHotkeyEditorDialog.orbRecordButtonKey,
+                          title: '显隐悬浮球',
+                          subtitle: '切换星核悬浮球显示或隐藏',
+                          binding: _draft.toggleOrb,
+                          recording:
+                              _recordingAction == VibeHotkeyAction.toggleOrb,
+                          onTap: () =>
+                              _toggleRecording(VibeHotkeyAction.toggleOrb),
+                        ),
+                        const SizedBox(height: 8),
+                        _buildBindingRow(
+                          glass: glass,
+                          buttonKey: VibeHotkeyEditorDialog.pipRecordButtonKey,
+                          title: '巡航小窗',
+                          subtitle: '窗口/全屏与置顶巡航小窗秒切',
+                          binding: _draft.togglePip,
+                          recording:
+                              _recordingAction == VibeHotkeyAction.togglePip,
+                          onTap: () =>
+                              _toggleRecording(VibeHotkeyAction.togglePip),
+                        ),
+                        const SizedBox(height: 8),
+                        _buildBindingRow(
+                          glass: glass,
+                          buttonKey:
+                              VibeHotkeyEditorDialog.escapeRecordButtonKey,
+                          title: '本地逃逸安全阀',
+                          subtitle: '立即释放键盘抓取并退出全屏',
+                          binding: _draft.escapeGrab,
+                          recording:
+                              _recordingAction == VibeHotkeyAction.escapeGrab,
+                          onTap: () =>
+                              _toggleRecording(VibeHotkeyAction.escapeGrab),
+                        ),
+                        const SizedBox(height: 8),
+                        _buildBindingRow(
+                          glass: glass,
+                          buttonKey:
+                              VibeHotkeyEditorDialog.prevDisplayRecordButtonKey,
+                          title: '切换上一屏',
+                          subtitle: '多显示器向前切屏（可清空以避让 Cursor ⌥⌘B）',
+                          binding: _draft.switchDisplayPrev,
+                          recording: _recordingAction ==
+                              VibeHotkeyAction.switchDisplayPrev,
+                          onTap: () => _toggleRecording(
+                            VibeHotkeyAction.switchDisplayPrev,
+                          ),
+                          clearButtonKey:
+                              VibeHotkeyEditorDialog.clearPrevDisplayButtonKey,
+                          onClear: () {
+                            setState(() {
+                              _draft = _draft.copyWith(
+                                clearSwitchDisplayPrev: true,
+                              );
+                              if (_recordingAction ==
+                                  VibeHotkeyAction.switchDisplayPrev) {
+                                _recordingAction = null;
+                              }
+                              _errorText = null;
+                            });
+                          },
+                        ),
+                        const SizedBox(height: 8),
+                        _buildBindingRow(
+                          glass: glass,
+                          buttonKey:
+                              VibeHotkeyEditorDialog.nextDisplayRecordButtonKey,
+                          title: '切换下一屏',
+                          subtitle: '多显示器向后切屏（可清空）',
+                          binding: _draft.switchDisplayNext,
+                          recording: _recordingAction ==
+                              VibeHotkeyAction.switchDisplayNext,
+                          onTap: () => _toggleRecording(
+                            VibeHotkeyAction.switchDisplayNext,
+                          ),
+                          clearButtonKey:
+                              VibeHotkeyEditorDialog.clearNextDisplayButtonKey,
+                          onClear: () {
+                            setState(() {
+                              _draft = _draft.copyWith(
+                                clearSwitchDisplayNext: true,
+                              );
+                              if (_recordingAction ==
+                                  VibeHotkeyAction.switchDisplayNext) {
+                                _recordingAction = null;
+                              }
+                              _errorText = null;
+                            });
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
                 if (validationError != null) ...[
                   const SizedBox(height: 10),
@@ -1666,6 +2113,8 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
           ),
         ),
       ),
+      ),
+      ),
     );
   }
 
@@ -1674,12 +2123,15 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
     required Key buttonKey,
     required String title,
     required String subtitle,
-    required VibeHotkeyBinding binding,
+    required VibeHotkeyBinding? binding,
     required bool recording,
     required VoidCallback onTap,
+    Key? clearButtonKey,
+    VoidCallback? onClear,
   }) {
+    final hasBinding = binding != null;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
       decoration: BoxDecoration(
         color: glass.isDark
             ? const Color.fromRGBO(255, 255, 255, 0.04)
@@ -1734,18 +2186,31 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
                   ),
                 ),
                 child: Text(
-                  recording ? '请按下组合键...' : binding.formatMacKeycaps(),
+                  recording
+                      ? '请按下组合键...'
+                      : (binding?.formatMacKeycaps() ?? '未设置'),
                   style: glass.monoStyle(
                     fontSize: 11.5,
                     color: recording
                         ? glass.brandOrbitStart
-                        : glass.textPrimary,
+                        : (hasBinding ? glass.textPrimary : glass.textMuted),
                     fontWeight: FontWeight.w700,
                   ),
                 ),
               ),
             ),
           ),
+          if (onClear != null && hasBinding) ...[
+            const SizedBox(width: 6),
+            Tooltip(
+              message: '清空热键',
+              child: _PanelHeaderIconButton(
+                key: clearButtonKey,
+                icon: Icons.close_rounded,
+                onPressed: onClear,
+              ),
+            ),
+          ],
         ],
       ),
     );

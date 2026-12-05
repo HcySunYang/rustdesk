@@ -246,9 +246,24 @@ pub fn check_clipboard_cm() -> ResultType<MultiClipboards> {
     }
 }
 
+#[cfg(all(not(target_os = "android"), any(target_os = "macos", test)))]
+fn dedup_macos_clipboard_images(data: Vec<ClipboardData>) -> Vec<ClipboardData> {
+    let has_png = data
+        .iter()
+        .any(|item| matches!(item, ClipboardData::Image(arboard::ImageData::Png(_))));
+    if !has_png {
+        return data;
+    }
+    data.into_iter()
+        .filter(|item| !matches!(item, ClipboardData::Image(arboard::ImageData::Rgba(_))))
+        .collect()
+}
+
 #[cfg(not(target_os = "android"))]
 fn update_clipboard_(multi_clipboards: Vec<Clipboard>, side: ClipboardSide) {
     let to_update_data = proto::from_multi_clipboards(multi_clipboards);
+    #[cfg(target_os = "macos")]
+    let to_update_data = dedup_macos_clipboard_images(to_update_data);
     if to_update_data.is_empty() {
         return;
     }
@@ -399,6 +414,8 @@ impl ClipboardContext {
                 return Ok(vec![]);
             }
         }
+        #[cfg(target_os = "macos")]
+        let data = dedup_macos_clipboard_images(data);
         Ok(data)
     }
 
@@ -832,7 +849,8 @@ mod proto {
 
 #[cfg(all(test, not(target_os = "android")))]
 mod rgba_tests {
-    use super::valid_rgba_dimensions;
+    use super::{dedup_macos_clipboard_images, valid_rgba_dimensions};
+    use arboard::{ClipboardData, ImageData};
 
     #[test]
     fn validates_dimensions_against_content_length() {
@@ -843,6 +861,36 @@ mod rgba_tests {
         assert_eq!(valid_rgba_dimensions(i32::MAX, i32::MAX, 4), None);
         #[cfg(target_pointer_width = "32")]
         assert_eq!(valid_rgba_dimensions(i32::MAX, 2, 0), None);
+    }
+
+    #[test]
+    fn dedup_macos_clipboard_images_drops_rgba_only_when_png_present() {
+        let mixed = vec![
+            ClipboardData::Text("caption".into()),
+            ClipboardData::Image(ImageData::rgba(1, 1, vec![255, 0, 0, 255].into())),
+            ClipboardData::Image(ImageData::png(vec![0x89, b'P', b'N', b'G'].into())),
+            ClipboardData::Image(ImageData::svg("<svg/>")),
+            ClipboardData::Special(("custom".into(), vec![1, 2])),
+        ];
+        let deduped = dedup_macos_clipboard_images(mixed);
+        assert_eq!(deduped.len(), 4);
+        assert!(matches!(&deduped[0], ClipboardData::Text(t) if t == "caption"));
+        assert!(matches!(&deduped[1], ClipboardData::Image(ImageData::Png(_))));
+        assert!(matches!(&deduped[2], ClipboardData::Image(ImageData::Svg(_))));
+        assert!(matches!(&deduped[3], ClipboardData::Special((k, v)) if k == "custom" && v == &[1, 2]));
+
+        let rgba_only = vec![
+            ClipboardData::Text("fallback".into()),
+            ClipboardData::Image(ImageData::rgba(1, 1, vec![0, 255, 0, 255].into())),
+        ];
+        let kept_rgba = dedup_macos_clipboard_images(rgba_only);
+        assert_eq!(kept_rgba.len(), 2);
+        assert!(matches!(&kept_rgba[1], ClipboardData::Image(ImageData::Rgba(_))));
+
+        let png_only = vec![ClipboardData::Image(ImageData::png(vec![1, 2, 3].into()))];
+        let kept_png = dedup_macos_clipboard_images(png_only);
+        assert_eq!(kept_png.len(), 1);
+        assert!(matches!(&kept_png[0], ClipboardData::Image(ImageData::Png(_))));
     }
 }
 

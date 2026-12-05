@@ -30,6 +30,7 @@ import '../../../common.dart';
 import '../../../consts.dart';
 import '../../../models/platform_model.dart';
 import '../../../models/shortcut_model.dart';
+import '../../vibe_control_center_state.dart';
 import 'display.dart';
 import 'recording_dialog.dart';
 import 'shortcut_actions.dart';
@@ -145,6 +146,8 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
   }
 
   String _labelFor(String actionId) {
+    final reservedLabel = VibeHotkeyConfig.reservedActionLabels[actionId];
+    if (reservedLabel != null) return reservedLabel;
     // Intentionally walks the unfiltered list (via the recursive helper, so
     // both direct entries and subgroup entries are covered) — a stale
     // cross-platform binding (e.g. Toggle Toolbar carried over from
@@ -171,12 +174,22 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
   Future<void> _onEdit(KeyboardShortcutActionEntry entry) async {
     final json = _readJson();
     final bindings = shortcutBindingMapsFrom(json['bindings']);
+    final reservedIds = isMacOS
+        ? VibeHotkeyConfig.reservedActionLabels.keys.toSet()
+        : const <String>{};
+    final existingBindings = isMacOS
+        ? <Map<String, dynamic>>[
+            ...bindings,
+            ...VibeHotkeyConfig.load().toUpstreamReservedBindings(),
+          ]
+        : bindings;
     final result = await showRecordingDialog(
       context: context,
       actionId: entry.id,
       actionLabel: translate(entry.labelKey),
-      existingBindings: bindings,
+      existingBindings: existingBindings,
       actionLabelLookup: _labelFor,
+      nonReplaceableConflictIds: reservedIds,
     );
     if (result == null) return;
     await _setBinding(
@@ -237,6 +250,20 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
             ),
         ],
         const SizedBox(height: 8),
+        if (isMacOS) ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Text(
+              '悬浮球、巡航小窗、本地逃逸与切屏热键由控制中心「自定义功能热键」统一管理。',
+              style: TextStyle(
+                color: theme.colorScheme.primary,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+        ],
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 8),
           child: Text(

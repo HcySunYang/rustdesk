@@ -12,11 +12,17 @@ import 'package:flutter_hbb/utils/platform_channel.dart';
 /// Local Flutter option keys persisted via `bind.getLocalFlutterOption` / `bind.setLocalFlutterOption`.
 const String kOptionVibeControlHotkeys = 'vibe-control-hotkeys';
 const String kOptionVibeOrbState = 'vibe-orb-state';
+const String kOptionVibeSystemShortcutPassthrough =
+    'vibe-system-shortcut-passthrough';
+
+/// macOS system keyboard grab input source (`rdev::grab`).
+const String kVibeInputSourceGrab = 'Input source 1';
 
 /// Cross-layer shortcut action IDs dispatched from Rust `src/keyboard/shortcuts.rs`
 /// via `ShortcutModel` when `rdev::grab` intercepts VibeRemote macOS hotkeys.
 const String kVibeShortcutActionToggleOrb = 'vibe_toggle_orb';
 const String kVibeShortcutActionTogglePip = 'vibe_toggle_pip';
+const String kVibeShortcutActionEscapeGrab = 'vibe_escape_grab';
 
 /// Orb & Control Center layout geometry constants (M03).
 const double kVibeOrbSize = 44.0;
@@ -40,6 +46,89 @@ const double kVibePipDefaultAspectRatio = 16.0 / 10.0;
 const String kVibePauseReasonControlCenter = 'control_center';
 const String kVibePauseReasonPipMode = 'pip_mode';
 const String kVibePauseReasonHotkeyEditor = 'hotkey_editor';
+const String kVibePauseReasonEscape = 'escape_grab';
+
+// ---------------------------------------------------------------------------
+// 0. Mac-to-Mac System Shortcut Passthrough Preference
+// ---------------------------------------------------------------------------
+
+/// Persists the `vibe-system-shortcut-passthrough` option (`'Y'` / `'N'`),
+/// matching Rust `VIBE_SYSTEM_SHORTCUT_PASSTHROUGH` semantics (enabled by
+/// default unless explicitly `'n'`, `'false'`, or `'0'`).
+class VibeSystemShortcutPassthrough {
+  const VibeSystemShortcutPassthrough._();
+
+  static bool parse(String raw) {
+    final normalized = raw.trim().toLowerCase();
+    return normalized != 'n' && normalized != 'false' && normalized != '0';
+  }
+
+  static bool load({String Function(String key)? reader}) {
+    try {
+      final raw = reader != null
+          ? reader(kOptionVibeSystemShortcutPassthrough)
+          : bind.getLocalFlutterOption(k: kOptionVibeSystemShortcutPassthrough);
+      return parse(raw);
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static Future<void> save(
+    bool enabled, {
+    Future<void> Function(String key, String value)? writer,
+    VoidCallback? reloader,
+  }) async {
+    final value = enabled ? 'Y' : 'N';
+    try {
+      if (writer != null) {
+        await writer(kOptionVibeSystemShortcutPassthrough, value);
+      } else {
+        await bind.setLocalFlutterOption(
+          k: kOptionVibeSystemShortcutPassthrough,
+          v: value,
+        );
+      }
+    } catch (e) {
+      debugPrint('Failed to persist VibeSystemShortcutPassthrough: $e');
+    }
+    try {
+      if (reloader != null) {
+        reloader();
+      } else if (writer == null) {
+        bind.mainReloadKeyboardShortcuts();
+      }
+    } catch (e) {
+      debugPrint(
+        'Failed to reload keyboard shortcuts for VibeSystemShortcutPassthrough: $e',
+      );
+    }
+  }
+}
+
+enum VibeInputMonitoringStatus {
+  ready,
+  missingPermission,
+  flutterInputSource,
+}
+
+VibeInputMonitoringStatus resolveVibeInputMonitoringStatus({
+  required bool isMacOSHost,
+  required bool passthroughEnabled,
+  required bool hasInputMonitoring,
+  required bool usingFlutterInputSource,
+}) {
+  if (!isMacOSHost || !passthroughEnabled) {
+    return VibeInputMonitoringStatus.ready;
+  }
+  if (!hasInputMonitoring) {
+    return VibeInputMonitoringStatus.missingPermission;
+  }
+  if (usingFlutterInputSource) {
+    return VibeInputMonitoringStatus.flutterInputSource;
+  }
+  return VibeInputMonitoringStatus.ready;
+}
 
 // ---------------------------------------------------------------------------
 // 1. Reversible Keyboard Grab Pause Gate
@@ -78,12 +167,15 @@ class VibeInputPauseGate {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Customizable VibeRemote Hotkey Config (Toggle Orb / Toggle PiP)
+// 2. Customizable VibeRemote Hotkey Config
 // ---------------------------------------------------------------------------
 
 enum VibeHotkeyAction {
   toggleOrb,
   togglePip,
+  escapeGrab,
+  switchDisplayPrev,
+  switchDisplayNext,
 }
 
 final Map<PhysicalKeyboardKey, LogicalKeyboardKey> _kPhysicalToLogicalKey = {
@@ -308,6 +400,30 @@ class VibeHotkeyBinding {
     alt: true,
   );
 
+  /// Default: `⌃ ⌥ Esc` (`Ctrl+Opt+Esc`) local escape safety valve.
+  static const VibeHotkeyBinding defaultEscapeGrab = VibeHotkeyBinding(
+    keyId: 0x0010000001b, // LogicalKeyboardKey.escape.keyId
+    keyLabel: 'Esc',
+    control: true,
+    alt: true,
+  );
+
+  /// Default: `⌥ ⌘ B` (`Opt+Cmd+B`) to switch to previous remote display.
+  static const VibeHotkeyBinding defaultSwitchDisplayPrev = VibeHotkeyBinding(
+    keyId: 0x00000062, // LogicalKeyboardKey.keyB.keyId
+    keyLabel: 'B',
+    alt: true,
+    meta: true,
+  );
+
+  /// Default: `⌥ ⌘ N` (`Opt+Cmd+N`) to switch to next remote display.
+  static const VibeHotkeyBinding defaultSwitchDisplayNext = VibeHotkeyBinding(
+    keyId: 0x0000006e, // LogicalKeyboardKey.keyN.keyId
+    keyLabel: 'N',
+    alt: true,
+    meta: true,
+  );
+
   final int keyId;
   final String keyLabel;
   final bool control;
@@ -408,6 +524,23 @@ class VibeHotkeyBinding {
 
   String? get rustKey => resolveVibeRustKeyName(keyId);
 
+  /// Converts this VibeRemote binding to upstream `keyboard-shortcuts`
+  /// `{action, mods, key}` format for cross-store conflict detection on macOS.
+  Map<String, dynamic>? toUpstreamBindingMap(String actionId) {
+    final key = rustKey;
+    if (key == null || !isValid) return null;
+    return {
+      'action': actionId,
+      'key': key,
+      'mods': [
+        if (meta) 'primary',
+        if (control) 'ctrl',
+        if (alt) 'alt',
+        if (shift) 'shift',
+      ],
+    };
+  }
+
   Map<String, dynamic> toJson() => {
         'keyId': keyId,
         'keyLabel': keyLabel,
@@ -457,44 +590,109 @@ class VibeHotkeyConfig {
   const VibeHotkeyConfig({
     required this.toggleOrb,
     required this.togglePip,
+    this.escapeGrab = VibeHotkeyBinding.defaultEscapeGrab,
+    this.switchDisplayPrev = VibeHotkeyBinding.defaultSwitchDisplayPrev,
+    this.switchDisplayNext = VibeHotkeyBinding.defaultSwitchDisplayNext,
   });
 
   static const VibeHotkeyConfig defaults = VibeHotkeyConfig(
     toggleOrb: VibeHotkeyBinding.defaultToggleOrb,
     togglePip: VibeHotkeyBinding.defaultTogglePip,
+    escapeGrab: VibeHotkeyBinding.defaultEscapeGrab,
+    switchDisplayPrev: VibeHotkeyBinding.defaultSwitchDisplayPrev,
+    switchDisplayNext: VibeHotkeyBinding.defaultSwitchDisplayNext,
   );
+
+  static const String kReservedToggleOrbId = '__vibe_reserved_toggle_orb';
+  static const String kReservedTogglePipId = '__vibe_reserved_toggle_pip';
+  static const String kReservedEscapeGrabId = '__vibe_reserved_escape_grab';
+  static const String kReservedSwitchDisplayPrevId =
+      '__vibe_reserved_switch_display_prev';
+  static const String kReservedSwitchDisplayNextId =
+      '__vibe_reserved_switch_display_next';
+
+  static const Map<String, String> reservedActionLabels = {
+    kReservedToggleOrbId: '控制中心 · 显隐悬浮球',
+    kReservedTogglePipId: '控制中心 · 巡航小窗',
+    kReservedEscapeGrabId: '控制中心 · 本地逃逸安全阀',
+    kReservedSwitchDisplayPrevId: '控制中心 · 切换上一屏',
+    kReservedSwitchDisplayNextId: '控制中心 · 切换下一屏',
+  };
 
   final VibeHotkeyBinding toggleOrb;
   final VibeHotkeyBinding togglePip;
+  final VibeHotkeyBinding escapeGrab;
+  final VibeHotkeyBinding? switchDisplayPrev;
+  final VibeHotkeyBinding? switchDisplayNext;
 
   VibeHotkeyConfig copyWith({
     VibeHotkeyBinding? toggleOrb,
     VibeHotkeyBinding? togglePip,
+    VibeHotkeyBinding? escapeGrab,
+    VibeHotkeyBinding? switchDisplayPrev,
+    VibeHotkeyBinding? switchDisplayNext,
+    bool clearSwitchDisplayPrev = false,
+    bool clearSwitchDisplayNext = false,
   }) {
     return VibeHotkeyConfig(
       toggleOrb: toggleOrb ?? this.toggleOrb,
       togglePip: togglePip ?? this.togglePip,
+      escapeGrab: escapeGrab ?? this.escapeGrab,
+      switchDisplayPrev: clearSwitchDisplayPrev
+          ? null
+          : (switchDisplayPrev ?? this.switchDisplayPrev),
+      switchDisplayNext: clearSwitchDisplayNext
+          ? null
+          : (switchDisplayNext ?? this.switchDisplayNext),
     );
+  }
+
+  /// Returns all currently active (non-null) VibeRemote bindings in upstream
+  /// `keyboard-shortcuts` `{action, mods, key}` format for cross-store conflict
+  /// detection on macOS.
+  List<Map<String, dynamic>> toUpstreamReservedBindings() {
+    final pairs = <(String, VibeHotkeyBinding?)>[
+      (kReservedToggleOrbId, toggleOrb),
+      (kReservedTogglePipId, togglePip),
+      (kReservedEscapeGrabId, escapeGrab),
+      (kReservedSwitchDisplayPrevId, switchDisplayPrev),
+      (kReservedSwitchDisplayNextId, switchDisplayNext),
+    ];
+    final result = <Map<String, dynamic>>[];
+    for (final (actionId, binding) in pairs) {
+      final mapped = binding?.toUpstreamBindingMap(actionId);
+      if (mapped != null) {
+        result.add(mapped);
+      }
+    }
+    return result;
   }
 
   /// Validates the config and returns a user-facing Chinese error message on
   /// conflict, unsupported key, or invalid modifier-less binding, or `null`
   /// when valid.
   String? validate() {
-    if (!toggleOrb.hasPrimaryModifier) {
-      return '「显隐悬浮球」热键必须包含 ⌃ / ⌥ / ⌘ 修饰键';
+    final entries = <(String, VibeHotkeyBinding)>[
+      ('显隐悬浮球', toggleOrb),
+      ('巡航小窗', togglePip),
+      ('本地逃逸安全阀', escapeGrab),
+      if (switchDisplayPrev != null) ('切换上一屏', switchDisplayPrev!),
+      if (switchDisplayNext != null) ('切换下一屏', switchDisplayNext!),
+    ];
+    for (final (label, binding) in entries) {
+      if (!binding.hasPrimaryModifier) {
+        return '「$label」热键必须包含 ⌃ / ⌥ / ⌘ 修饰键';
+      }
+      if (!binding.isValid) {
+        return '「$label」暂不支持该按键，请使用字母、主键盘数字、方向键、常用符号或 F1–F12';
+      }
     }
-    if (!toggleOrb.isValid) {
-      return '「显隐悬浮球」暂不支持该按键，请使用字母、主键盘数字、方向键、常用符号或 F1–F12';
-    }
-    if (!togglePip.hasPrimaryModifier) {
-      return '「巡航小窗」热键必须包含 ⌃ / ⌥ / ⌘ 修饰键';
-    }
-    if (!togglePip.isValid) {
-      return '「巡航小窗」暂不支持该按键，请使用字母、主键盘数字、方向键、常用符号或 F1–F12';
-    }
-    if (toggleOrb == togglePip) {
-      return '「显隐悬浮球」与「巡航小窗」热键不能相同';
+    for (var i = 0; i < entries.length; i++) {
+      for (var j = i + 1; j < entries.length; j++) {
+        if (entries[i].$2 == entries[j].$2) {
+          return '「${entries[i].$1}」与「${entries[j].$1}」热键不能相同';
+        }
+      }
     }
     return null;
   }
@@ -504,13 +702,29 @@ class VibeHotkeyConfig {
     KeyEvent event, {
     required Set<LogicalKeyboardKey> pressedKeys,
     bool allowToggleOrb = true,
+    bool allowEscapeGrab = true,
+    bool allowSwitchDisplay = true,
   }) {
+    if (allowEscapeGrab &&
+        escapeGrab.matchesEvent(event, pressedKeys: pressedKeys)) {
+      return VibeHotkeyAction.escapeGrab;
+    }
     if (allowToggleOrb &&
         toggleOrb.matchesEvent(event, pressedKeys: pressedKeys)) {
       return VibeHotkeyAction.toggleOrb;
     }
     if (togglePip.matchesEvent(event, pressedKeys: pressedKeys)) {
       return VibeHotkeyAction.togglePip;
+    }
+    if (allowSwitchDisplay &&
+        switchDisplayPrev != null &&
+        switchDisplayPrev!.matchesEvent(event, pressedKeys: pressedKeys)) {
+      return VibeHotkeyAction.switchDisplayPrev;
+    }
+    if (allowSwitchDisplay &&
+        switchDisplayNext != null &&
+        switchDisplayNext!.matchesEvent(event, pressedKeys: pressedKeys)) {
+      return VibeHotkeyAction.switchDisplayNext;
     }
     return null;
   }
@@ -536,6 +750,9 @@ class VibeHotkeyConfig {
   String toJsonString() => jsonEncode({
         'toggleOrb': toggleOrb.toJson(),
         'togglePip': togglePip.toJson(),
+        'escapeGrab': escapeGrab.toJson(),
+        'switchDisplayPrev': switchDisplayPrev?.toJson(),
+        'switchDisplayNext': switchDisplayNext?.toJson(),
       });
 
   static VibeHotkeyConfig parse(String raw) {
@@ -548,7 +765,35 @@ class VibeHotkeyConfig {
           VibeHotkeyBinding.defaultToggleOrb;
       final pip = VibeHotkeyBinding.fromJson(decoded['togglePip']) ??
           VibeHotkeyBinding.defaultTogglePip;
-      final config = VibeHotkeyConfig(toggleOrb: orb, togglePip: pip);
+      final escape = VibeHotkeyBinding.fromJson(decoded['escapeGrab']) ??
+          VibeHotkeyBinding.defaultEscapeGrab;
+      final VibeHotkeyBinding? prevDisplay;
+      if (!decoded.containsKey('switchDisplayPrev')) {
+        prevDisplay = VibeHotkeyBinding.defaultSwitchDisplayPrev;
+      } else if (decoded['switchDisplayPrev'] == null) {
+        prevDisplay = null;
+      } else {
+        prevDisplay =
+            VibeHotkeyBinding.fromJson(decoded['switchDisplayPrev']) ??
+                VibeHotkeyBinding.defaultSwitchDisplayPrev;
+      }
+      final VibeHotkeyBinding? nextDisplay;
+      if (!decoded.containsKey('switchDisplayNext')) {
+        nextDisplay = VibeHotkeyBinding.defaultSwitchDisplayNext;
+      } else if (decoded['switchDisplayNext'] == null) {
+        nextDisplay = null;
+      } else {
+        nextDisplay =
+            VibeHotkeyBinding.fromJson(decoded['switchDisplayNext']) ??
+                VibeHotkeyBinding.defaultSwitchDisplayNext;
+      }
+      final config = VibeHotkeyConfig(
+        toggleOrb: orb,
+        togglePip: pip,
+        escapeGrab: escape,
+        switchDisplayPrev: prevDisplay,
+        switchDisplayNext: nextDisplay,
+      );
       return config.validate() == null ? config : defaults;
     } catch (_) {
       return defaults;
@@ -600,11 +845,20 @@ class VibeHotkeyConfig {
     if (identical(this, other)) return true;
     return other is VibeHotkeyConfig &&
         other.toggleOrb == toggleOrb &&
-        other.togglePip == togglePip;
+        other.togglePip == togglePip &&
+        other.escapeGrab == escapeGrab &&
+        other.switchDisplayPrev == switchDisplayPrev &&
+        other.switchDisplayNext == switchDisplayNext;
   }
 
   @override
-  int get hashCode => Object.hash(toggleOrb, togglePip);
+  int get hashCode => Object.hash(
+        toggleOrb,
+        togglePip,
+        escapeGrab,
+        switchDisplayPrev,
+        switchDisplayNext,
+      );
 }
 
 // ---------------------------------------------------------------------------

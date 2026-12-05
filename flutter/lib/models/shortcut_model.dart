@@ -240,6 +240,10 @@ class ShortcutModel {
           kShortcutActionSwitchDisplayAll,
           kShortcutActionToggleEnableFileCopyPaste,
         ],
+        if (isMacOS) ...[
+          kShortcutActionSwitchDisplayPrev,
+          kShortcutActionSwitchDisplayNext,
+        ],
         if (isMobile) ...[
           kShortcutActionKeyboardModeLegacy,
           kShortcutActionKeyboardModeMap,

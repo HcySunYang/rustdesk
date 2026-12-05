@@ -44,6 +44,7 @@ Future<RecordingResult?> showRecordingDialog({
   required String actionLabel,
   required List<Map<String, dynamic>> existingBindings,
   required String Function(String) actionLabelLookup,
+  Set<String> nonReplaceableConflictIds = const {},
 }) {
   return showDialog<RecordingResult>(
     context: context,
@@ -53,6 +54,7 @@ Future<RecordingResult?> showRecordingDialog({
       actionLabel: actionLabel,
       existingBindings: existingBindings,
       actionLabelLookup: actionLabelLookup,
+      nonReplaceableConflictIds: nonReplaceableConflictIds,
     ),
   );
 }
@@ -62,12 +64,14 @@ class _RecordingDialog extends StatefulWidget {
   final String actionLabel;
   final List<Map<String, dynamic>> existingBindings;
   final String Function(String) actionLabelLookup;
+  final Set<String> nonReplaceableConflictIds;
 
   const _RecordingDialog({
     required this.actionId,
     required this.actionLabel,
     required this.existingBindings,
     required this.actionLabelLookup,
+    this.nonReplaceableConflictIds = const {},
   });
 
   @override
@@ -228,13 +232,18 @@ class _RecordingDialogState extends State<_RecordingDialog> {
 
   void _onSave() {
     if (_key == null || !_hasRequiredPrefix) return;
+    final conflictId = _conflictActionId;
+    if (conflictId != null &&
+        widget.nonReplaceableConflictIds.contains(conflictId)) {
+      return;
+    }
     final ordered = canonicalShortcutModsForSave(_mods);
     final binding = <String, dynamic>{
       'action': widget.actionId,
       'mods': ordered,
       'key': _key!,
     };
-    Navigator.of(context).pop(RecordingResult(binding, _conflictActionId));
+    Navigator.of(context).pop(RecordingResult(binding, conflictId));
   }
 
   String _formatPrefix() {
@@ -298,7 +307,9 @@ class _RecordingDialogState extends State<_RecordingDialog> {
     final hasKey = _key != null;
     final conflictId = _conflictActionId;
     final hasConflict = conflictId != null;
-    final canSave = hasKey && _hasRequiredPrefix;
+    final isBlockedConflict =
+        hasConflict && widget.nonReplaceableConflictIds.contains(conflictId);
+    final canSave = hasKey && _hasRequiredPrefix && !isBlockedConflict;
 
     Widget statusLine;
     if (_unsupportedKey != null) {
@@ -338,6 +349,21 @@ class _RecordingDialogState extends State<_RecordingDialog> {
           ),
         ],
       );
+    } else if (isBlockedConflict) {
+      final otherLabel = widget.actionLabelLookup(conflictId);
+      statusLine = Row(
+        children: [
+          Icon(Icons.warning_amber_outlined,
+              size: 16, color: Colors.orange.shade700),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              '与 "$otherLabel" 冲突，请先在控制中心修改或清空',
+              style: TextStyle(color: Colors.orange.shade700),
+            ),
+          ),
+        ],
+      );
     } else if (hasConflict) {
       final otherLabel = widget.actionLabelLookup(conflictId);
       statusLine = Row(
@@ -363,7 +389,7 @@ class _RecordingDialogState extends State<_RecordingDialog> {
       );
     }
 
-    final saveLabel = hasConflict ? 'Replace' : 'Save';
+    final saveLabel = (hasConflict && !isBlockedConflict) ? 'Replace' : 'Save';
 
     return AlertDialog(
       title: Text(

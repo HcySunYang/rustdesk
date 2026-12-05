@@ -24,6 +24,10 @@ class VibeRemoteDisplayTabBar extends StatelessWidget {
     this.showOrbRecallButton = false,
     this.orbShortcutHint,
     this.onRecallOrb,
+    this.switchPrevShortcutHintOverride,
+    this.switchNextShortcutHintOverride,
+    this.inputEscaped = false,
+    this.onResumeEscapedInput,
   });
 
   final String id;
@@ -31,6 +35,10 @@ class VibeRemoteDisplayTabBar extends StatelessWidget {
   final bool showOrbRecallButton;
   final String? orbShortcutHint;
   final VoidCallback? onRecallOrb;
+  final String? switchPrevShortcutHintOverride;
+  final String? switchNextShortcutHintOverride;
+  final bool inputEscaped;
+  final VoidCallback? onResumeEscapedInput;
 
   Resolution? _resolveLocalLogical(BuildContext context) {
     final flutterView = View.maybeOf(context);
@@ -127,6 +135,17 @@ class VibeRemoteDisplayTabBar extends StatelessWidget {
           allowDisplaySwitchInPrivacyMode(pi, privacyMode);
       final canDetach = pi.isSupportMultiDisplay && displays.length > 1;
 
+      final prevHint = switchPrevShortcutHintOverride != null
+          ? (switchPrevShortcutHintOverride!.trim().isEmpty
+              ? null
+              : switchPrevShortcutHintOverride!.trim())
+          : _safeShortcutHint(kShortcutActionSwitchDisplayPrev);
+      final nextHint = switchNextShortcutHintOverride != null
+          ? (switchNextShortcutHintOverride!.trim().isEmpty
+              ? null
+              : switchNextShortcutHintOverride!.trim())
+          : _safeShortcutHint(kShortcutActionSwitchDisplayNext);
+
       return VibeDisplayTabBar(
         displays: displays,
         currentDisplay: currentDisplay,
@@ -139,10 +158,8 @@ class VibeRemoteDisplayTabBar extends StatelessWidget {
         isOriginalResolution: ffiModel.isOriginalResolution,
         localLogicalResolution: _resolveLocalLogical(context),
         qualityMonitorModel: ffi.qualityMonitorModel,
-        switchPrevShortcutHint:
-            _safeShortcutHint(kShortcutActionSwitchDisplayPrev),
-        switchNextShortcutHint:
-            _safeShortcutHint(kShortcutActionSwitchDisplayNext),
+        switchPrevShortcutHint: prevHint,
+        switchNextShortcutHint: nextHint,
         onSwitchDisplay: _handleSwitchDisplay,
         onDetachDisplay: _handleDetachDisplay,
         onChangeResolution: _handleChangeResolution,
@@ -150,6 +167,8 @@ class VibeRemoteDisplayTabBar extends StatelessWidget {
         showOrbRecallButton: showOrbRecallButton,
         orbShortcutHint: orbShortcutHint,
         onRecallOrb: onRecallOrb,
+        inputEscaped: inputEscaped,
+        onResumeEscapedInput: onResumeEscapedInput,
       );
     });
   }
@@ -183,6 +202,8 @@ class VibeDisplayTabBar extends StatelessWidget {
     this.showOrbRecallButton = false,
     this.orbShortcutHint,
     this.onRecallOrb,
+    this.inputEscaped = false,
+    this.onResumeEscapedInput,
   });
 
   final List<Display> displays;
@@ -205,6 +226,8 @@ class VibeDisplayTabBar extends StatelessWidget {
   final bool showOrbRecallButton;
   final String? orbShortcutHint;
   final VoidCallback? onRecallOrb;
+  final bool inputEscaped;
+  final VoidCallback? onResumeEscapedInput;
 
   static const Key barKey = Key('vibe_display_tab_bar');
   static const Key allDisplaysTabKey = Key('vibe_display_tab_all');
@@ -214,6 +237,7 @@ class VibeDisplayTabBar extends StatelessWidget {
   static const Key hidpiRestoreOriginalKey = Key('vibe_hidpi_restore_original');
   static const Key hudSlotKey = Key('vibe_tab_bar_hud_slot');
   static const Key recallOrbButtonKey = Key('vibe_tab_bar_recall_orb');
+  static const Key escapedInputPillKey = Key('vibe_display_bar_escaped_pill');
 
   static Key displayTabKey(int index) => Key('vibe_display_tab_$index');
   static Key detachButtonKey(int index) => Key('vibe_display_detach_$index');
@@ -329,6 +353,13 @@ class VibeDisplayTabBar extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (inputEscaped) ...[
+                  const SizedBox(width: 8),
+                  _EscapedInputPill(
+                    key: escapedInputPillKey,
+                    onPressed: onResumeEscapedInput,
+                  ),
+                ],
                 if (_showHiDpiCapsule) ...[
                   const SizedBox(width: 8),
                   _HiDpiResolutionCapsule(
@@ -1222,6 +1253,76 @@ class _HiDpiResolutionCapsuleState extends State<_HiDpiResolutionCapsule> {
                   Icons.keyboard_arrow_down_rounded,
                   size: 14,
                   color: glass.textMuted,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _EscapedInputPill extends StatefulWidget {
+  const _EscapedInputPill({
+    super.key,
+    required this.onPressed,
+  });
+
+  final VoidCallback? onPressed;
+
+  @override
+  State<_EscapedInputPill> createState() => _EscapedInputPillState();
+}
+
+class _EscapedInputPillState extends State<_EscapedInputPill> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    return Tooltip(
+      message: '远程键盘抓取已临时释放，点击此徽章或画面即可恢复',
+      waitDuration: const Duration(milliseconds: 350),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onPressed,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            height: 26,
+            padding: const EdgeInsets.symmetric(horizontal: 9),
+            decoration: BoxDecoration(
+              color: _hovered
+                  ? glass.amber.withAlpha(glass.isDark ? 68 : 44)
+                  : glass.amberSoft,
+              borderRadius: BorderRadius.circular(glass.pillRadius),
+              border: Border.all(
+                color: glass.amber.withAlpha(_hovered ? 220 : 155),
+                width: 0.95,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Icon(
+                  Icons.keyboard_return_rounded,
+                  size: 13,
+                  color: glass.amber,
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  '键盘已释放 · 点击恢复',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: glass.amber,
+                    height: 1.1,
+                  ),
                 ),
               ],
             ),

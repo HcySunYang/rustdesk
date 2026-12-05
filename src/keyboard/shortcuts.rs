@@ -74,6 +74,7 @@ pub mod action_id {
     pub const TOGGLE_VIEW_ONLY: &str          = "toggle_view_only";
     pub const VIBE_TOGGLE_ORB: &str           = "vibe_toggle_orb";
     pub const VIBE_TOGGLE_PIP: &str           = "vibe_toggle_pip";
+    pub const VIBE_ESCAPE_GRAB: &str          = "vibe_escape_grab";
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -278,6 +279,36 @@ impl VibeHotkeyBinding {
         }
     }
 
+    pub(crate) fn default_escape_grab() -> Self {
+        Self {
+            key: "escape".into(),
+            control: true,
+            alt: true,
+            meta: false,
+            shift: false,
+        }
+    }
+
+    pub(crate) fn default_switch_display_prev() -> Self {
+        Self {
+            key: "b".into(),
+            control: false,
+            alt: true,
+            meta: true,
+            shift: false,
+        }
+    }
+
+    pub(crate) fn default_switch_display_next() -> Self {
+        Self {
+            key: "n".into(),
+            control: false,
+            alt: true,
+            meta: true,
+            shift: false,
+        }
+    }
+
     pub(crate) fn has_primary_modifier(&self) -> bool {
         self.control || self.alt || self.meta
     }
@@ -298,6 +329,9 @@ impl VibeHotkeyBinding {
 pub(crate) struct VibeControlHotkeys {
     pub(crate) toggle_orb: Option<VibeHotkeyBinding>,
     pub(crate) toggle_pip: Option<VibeHotkeyBinding>,
+    pub(crate) escape_grab: Option<VibeHotkeyBinding>,
+    pub(crate) switch_display_prev: Option<VibeHotkeyBinding>,
+    pub(crate) switch_display_next: Option<VibeHotkeyBinding>,
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -306,6 +340,9 @@ impl Default for VibeControlHotkeys {
         Self {
             toggle_orb: Some(VibeHotkeyBinding::default_toggle_orb()),
             toggle_pip: Some(VibeHotkeyBinding::default_toggle_pip()),
+            escape_grab: Some(VibeHotkeyBinding::default_escape_grab()),
+            switch_display_prev: Some(VibeHotkeyBinding::default_switch_display_prev()),
+            switch_display_next: Some(VibeHotkeyBinding::default_switch_display_next()),
         }
     }
 }
@@ -410,9 +447,17 @@ fn parse_vibe_binding_field(
     obj: &serde_json::Map<String, serde_json::Value>,
     field: &str,
     fallback: VibeHotkeyBinding,
+    allow_explicit_null: bool,
 ) -> Option<VibeHotkeyBinding> {
     match obj.get(field) {
-        None | Some(serde_json::Value::Null) => Some(fallback),
+        None => Some(fallback),
+        Some(serde_json::Value::Null) => {
+            if allow_explicit_null {
+                None
+            } else {
+                Some(fallback)
+            }
+        }
         Some(val) => match serde_json::from_value::<RawVibeHotkeyBinding>(val.clone()) {
             Ok(raw_binding) => raw_binding.into_binding(),
             Err(e) => {
@@ -444,18 +489,56 @@ pub(crate) fn parse_vibe_control_hotkeys(raw: &str) -> VibeControlHotkeys {
         obj,
         "toggleOrb",
         VibeHotkeyBinding::default_toggle_orb(),
+        false,
     );
     let toggle_pip = parse_vibe_binding_field(
         obj,
         "togglePip",
         VibeHotkeyBinding::default_toggle_pip(),
+        false,
     );
-    if toggle_orb.is_some() && toggle_orb == toggle_pip {
-        return VibeControlHotkeys::default();
+    let escape_grab = parse_vibe_binding_field(
+        obj,
+        "escapeGrab",
+        VibeHotkeyBinding::default_escape_grab(),
+        false,
+    );
+    let switch_display_prev = parse_vibe_binding_field(
+        obj,
+        "switchDisplayPrev",
+        VibeHotkeyBinding::default_switch_display_prev(),
+        true,
+    );
+    let switch_display_next = parse_vibe_binding_field(
+        obj,
+        "switchDisplayNext",
+        VibeHotkeyBinding::default_switch_display_next(),
+        true,
+    );
+    let all = [
+        &toggle_orb,
+        &toggle_pip,
+        &escape_grab,
+        &switch_display_prev,
+        &switch_display_next,
+    ];
+    for i in 0..all.len() {
+        if let Some(left) = all[i] {
+            for other in &all[i + 1..] {
+                if let Some(right) = other {
+                    if left == right {
+                        return VibeControlHotkeys::default();
+                    }
+                }
+            }
+        }
     }
     VibeControlHotkeys {
         toggle_orb,
         toggle_pip,
+        escape_grab,
+        switch_display_prev,
+        switch_display_next,
     }
 }
 
@@ -480,7 +563,7 @@ fn current_vibe_hotkeys() -> Arc<VibeControlHotkeys> {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn update_vibe_hotkeys_cache(raw: &str) {
+pub(crate) fn update_vibe_hotkeys_cache(raw: &str) {
     let parsed = parse_vibe_control_hotkeys(raw);
     match VIBE_HOTKEYS_CACHE.write() {
         Ok(mut w) => {
@@ -497,6 +580,88 @@ fn update_vibe_hotkeys_cache(raw: &str) {
 fn reload_vibe_hotkeys_from_config() {
     let raw = hbb_common::config::LocalConfig::get_flutter_option(VIBE_HOTKEYS_FLUTTER_OPTION_KEY);
     update_vibe_hotkeys_cache(&raw);
+}
+
+#[cfg(any(target_os = "macos", test))]
+const VIBE_SYSTEM_SHORTCUT_PASSTHROUGH_OPTION_KEY: &str = "vibe-system-shortcut-passthrough";
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn parse_system_shortcut_passthrough(raw: &str) -> bool {
+    !matches!(raw.trim().to_ascii_lowercase().as_str(), "n" | "false" | "0")
+}
+
+#[cfg(any(target_os = "macos", test))]
+lazy_static::lazy_static! {
+    static ref VIBE_SYSTEM_SHORTCUT_PASSTHROUGH: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(parse_system_shortcut_passthrough(
+            &hbb_common::config::LocalConfig::get_flutter_option(
+                VIBE_SYSTEM_SHORTCUT_PASSTHROUGH_OPTION_KEY,
+            ),
+        ));
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn is_system_shortcut_passthrough_enabled() -> bool {
+    VIBE_SYSTEM_SHORTCUT_PASSTHROUGH.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn update_system_shortcut_passthrough_cache(raw: &str) {
+    VIBE_SYSTEM_SHORTCUT_PASSTHROUGH.store(
+        parse_system_shortcut_passthrough(raw),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+}
+
+#[cfg(target_os = "macos")]
+fn reload_vibe_system_shortcut_passthrough_from_config() {
+    let raw = hbb_common::config::LocalConfig::get_flutter_option(
+        VIBE_SYSTEM_SHORTCUT_PASSTHROUGH_OPTION_KEY,
+    );
+    update_system_shortcut_passthrough_cache(&raw);
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn is_macos_system_shortcut_chord(
+    key: rdev::Key,
+    alt: bool,
+    ctrl: bool,
+    shift: bool,
+    command: bool,
+) -> bool {
+    use rdev::Key;
+    match key {
+        Key::Tab => command && !ctrl && !alt,
+        Key::Space => command && !ctrl && !shift,
+        Key::BackQuote => command && !ctrl && !alt,
+        Key::LeftArrow | Key::RightArrow | Key::UpArrow | Key::DownArrow => {
+            ctrl && !command && !alt && !shift
+        }
+        _ => false,
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn should_bypass_macos_system_shortcut(event: &rdev::Event, key: rdev::Key) -> bool {
+    if is_system_shortcut_passthrough_enabled() {
+        return false;
+    }
+    if super::TO_RELEASE.lock().unwrap().contains_key(&key) {
+        return false;
+    }
+    let (alt, ctrl, shift, command) =
+        super::client::get_modifiers_state(false, false, false, false);
+    if !is_macos_system_shortcut_chord(key, alt, ctrl, shift, command) {
+        return false;
+    }
+    if let Some(key_name) = vibe_event_to_key_name(event) {
+        let hotkeys = current_vibe_hotkeys();
+        if match_vibe_control_normalized(&key_name, alt, ctrl, shift, command, &hotkeys).is_some()
+        {
+            return false;
+        }
+    }
+    match_event(event).is_none()
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -538,6 +703,11 @@ fn match_vibe_control_normalized(
     command: bool,
     hotkeys: &VibeControlHotkeys,
 ) -> Option<&'static str> {
+    if let Some(binding) = &hotkeys.escape_grab {
+        if binding.matches(key, alt, ctrl, shift, command) {
+            return Some(action_id::VIBE_ESCAPE_GRAB);
+        }
+    }
     if let Some(binding) = &hotkeys.toggle_orb {
         if binding.matches(key, alt, ctrl, shift, command) {
             return Some(action_id::VIBE_TOGGLE_ORB);
@@ -546,6 +716,16 @@ fn match_vibe_control_normalized(
     if let Some(binding) = &hotkeys.toggle_pip {
         if binding.matches(key, alt, ctrl, shift, command) {
             return Some(action_id::VIBE_TOGGLE_PIP);
+        }
+    }
+    if let Some(binding) = &hotkeys.switch_display_prev {
+        if binding.matches(key, alt, ctrl, shift, command) {
+            return Some(action_id::SWITCH_DISPLAY_PREV);
+        }
+    }
+    if let Some(binding) = &hotkeys.switch_display_next {
+        if binding.matches(key, alt, ctrl, shift, command) {
+            return Some(action_id::SWITCH_DISPLAY_NEXT);
         }
     }
     None
@@ -564,7 +744,10 @@ pub fn reload_from_config() {
     let is_wayland = false;
     reload_from_raw(&raw, std::env::consts::OS, is_wayland);
     #[cfg(target_os = "macos")]
-    reload_vibe_hotkeys_from_config();
+    {
+        reload_vibe_hotkeys_from_config();
+        reload_vibe_system_shortcut_passthrough_from_config();
+    }
 }
 
 fn reload_from_raw(raw: &str, platform: &str, is_wayland: bool) {
@@ -597,6 +780,9 @@ fn action_available_on_platform(action: &str, platform: &str, is_wayland: bool) 
     let mobile = matches!(platform, "android" | "ios");
     match action {
         action_id::TOGGLE_RELATIVE_MOUSE_MODE => !mobile && !is_wayland,
+        // On macOS, VibeRemote manages display-switch hotkeys centrally in
+        // `vibe-control-hotkeys` (single source of truth).
+        action_id::SWITCH_DISPLAY_PREV | action_id::SWITCH_DISPLAY_NEXT => platform != "macos",
         action_id::TOGGLE_FULLSCREEN | action_id::SCREENSHOT | action_id::SWITCH_TAB_NEXT
         | action_id::SWITCH_TAB_PREV | action_id::CLOSE_TAB | action_id::SWITCH_SIDES
         | action_id::TOGGLE_TOOLBAR | action_id::PIN_TOOLBAR | action_id::SWITCH_DISPLAY_ALL
@@ -725,11 +911,12 @@ const RELEASE_ACTION_IDS: &[&str] = &[
 pub fn runs_on_release(action_id: &str) -> bool {
     // A clipboard consent dialog can consume the trigger release. Web keeps
     // this action on key-down for browser clipboard user activation.
-    // `VIBE_TOGGLE_PIP` pauses macOS keyboard grab immediately on entry; firing
-    // on release lets the active grab receive the matching KeyRelease and clear
-    // `FIRED_KEYS` before grabbing stops.
+    // `VIBE_TOGGLE_PIP` and `VIBE_ESCAPE_GRAB` pause macOS keyboard grab
+    // immediately on entry; firing on release lets the active grab receive the
+    // matching KeyRelease and clear `FIRED_KEYS` before grabbing stops.
     action_id == action_id::SEND_CLIPBOARD_KEYSTROKES
         || action_id == action_id::VIBE_TOGGLE_PIP
+        || action_id == action_id::VIBE_ESCAPE_GRAB
         || RELEASE_ACTION_IDS.contains(&action_id)
 }
 
@@ -1013,6 +1200,17 @@ fn release_remote_keys(
     TO_RELEASE.lock().unwrap().extend(held);
 }
 
+#[cfg(all(feature = "flutter", any(target_os = "macos", test)))]
+pub(crate) fn release_remote_modifiers_for_system_bypass(
+    keyboard_mode: &str,
+    peer: impl FnOnce() -> String,
+    send: impl Fn(&base::message_proto::KeyEvent),
+) {
+    let sid = crate::flutter::get_cur_session_id();
+    let peer = peer();
+    release_remote_keys(&sid, keyboard_mode, &peer, &send);
+}
+
 #[cfg(feature = "flutter")]
 fn send_windows_menu_ctrl(
     down: bool,
@@ -1058,7 +1256,7 @@ fn mods_equal(a: &[Modifier], b: &[Modifier]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn make_press(k: rdev::Key) -> rdev::Event {
@@ -1258,7 +1456,7 @@ mod tests {
     }
 
     /// Serializes the tests that write the global `CACHE`.
-    static CACHE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(in crate::keyboard) static CACHE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn reload_handles_missing_and_invalid_json() {
@@ -2074,9 +2272,22 @@ mod tests {
                 meta: false,
                 shift: false,
             }),
+            escape_grab: Some(VibeHotkeyBinding {
+                key: "escape".into(),
+                control: false,
+                alt: false,
+                meta: false,
+                shift: false,
+            }),
+            switch_display_prev: None,
+            switch_display_next: None,
         };
         assert_eq!(match_vibe_control_normalized("g", false, false, true, false, &manual), None);
         assert_eq!(match_vibe_control_normalized("p", false, false, false, false, &manual), None);
+        assert_eq!(
+            match_vibe_control_normalized("escape", false, false, false, false, &manual),
+            None
+        );
     }
 
     #[test]
@@ -2086,11 +2297,132 @@ mod tests {
         assert_eq!(parse_vibe_control_hotkeys("{not valid json"), defaults);
         assert_eq!(parse_vibe_control_hotkeys("[]"), defaults);
 
-        let conflict = r#"{
+        let conflict_orb_pip = r#"{
             "toggleOrb": { "rustKey": "k", "control": false, "alt": true, "meta": false, "shift": false },
             "togglePip": { "rustKey": "k", "control": false, "alt": true, "meta": false, "shift": false }
         }"#;
-        assert_eq!(parse_vibe_control_hotkeys(conflict), defaults);
+        assert_eq!(parse_vibe_control_hotkeys(conflict_orb_pip), defaults);
+
+        let conflict_escape_display = r#"{
+            "escapeGrab": { "rustKey": "n", "control": false, "alt": true, "meta": true, "shift": false }
+        }"#;
+        assert_eq!(parse_vibe_control_hotkeys(conflict_escape_display), defaults);
+
+        let conflict_prev_next = r#"{
+            "switchDisplayPrev": { "rustKey": "bracket_left", "control": false, "alt": true, "meta": true, "shift": false },
+            "switchDisplayNext": { "rustKey": "bracket_left", "control": false, "alt": true, "meta": true, "shift": false }
+        }"#;
+        assert_eq!(parse_vibe_control_hotkeys(conflict_prev_next), defaults);
+    }
+
+    #[test]
+    fn vibe_five_hotkey_defaults_backward_compat_and_precedence() {
+        let defaults = VibeControlHotkeys::default();
+        assert_eq!(
+            match_vibe_control_normalized("escape", true, true, false, false, &defaults),
+            Some(action_id::VIBE_ESCAPE_GRAB)
+        );
+        assert_eq!(
+            match_vibe_control_normalized("g", true, true, false, false, &defaults),
+            Some(action_id::VIBE_TOGGLE_ORB)
+        );
+        assert_eq!(
+            match_vibe_control_normalized("g", true, false, false, false, &defaults),
+            Some(action_id::VIBE_TOGGLE_PIP)
+        );
+        assert_eq!(
+            match_vibe_control_normalized("b", true, false, false, true, &defaults),
+            Some(action_id::SWITCH_DISPLAY_PREV)
+        );
+        assert_eq!(
+            match_vibe_control_normalized("n", true, false, false, true, &defaults),
+            Some(action_id::SWITCH_DISPLAY_NEXT)
+        );
+
+        // Legacy JSON containing only toggleOrb & togglePip keeps defaults for the 3 new bindings.
+        let legacy_json = r#"{
+            "toggleOrb": { "rustKey": "k", "control": true, "alt": true, "meta": false, "shift": false },
+            "togglePip": { "rustKey": "j", "control": false, "alt": true, "meta": false, "shift": false },
+            "escapeGrab": null
+        }"#;
+        let parsed = parse_vibe_control_hotkeys(legacy_json);
+        assert_eq!(
+            match_vibe_control_normalized("k", true, true, false, false, &parsed),
+            Some(action_id::VIBE_TOGGLE_ORB)
+        );
+        assert_eq!(
+            match_vibe_control_normalized("j", true, false, false, false, &parsed),
+            Some(action_id::VIBE_TOGGLE_PIP)
+        );
+        assert_eq!(parsed.escape_grab, Some(VibeHotkeyBinding::default_escape_grab()));
+        assert_eq!(
+            parsed.switch_display_prev,
+            Some(VibeHotkeyBinding::default_switch_display_prev())
+        );
+        assert_eq!(
+            parsed.switch_display_next,
+            Some(VibeHotkeyBinding::default_switch_display_next())
+        );
+
+        // Precedence order when manually constructed with duplicate bindings:
+        // escape_grab > toggle_orb > toggle_pip > switch_display_prev > switch_display_next.
+        let shared = VibeHotkeyBinding::default_escape_grab();
+        let all_same = VibeControlHotkeys {
+            toggle_orb: Some(shared.clone()),
+            toggle_pip: Some(shared.clone()),
+            escape_grab: Some(shared.clone()),
+            switch_display_prev: Some(shared.clone()),
+            switch_display_next: Some(shared),
+        };
+        assert_eq!(
+            match_vibe_control_normalized("escape", true, true, false, false, &all_same),
+            Some(action_id::VIBE_ESCAPE_GRAB)
+        );
+    }
+
+    #[test]
+    fn vibe_system_shortcut_passthrough_parser_and_chord_matcher() {
+        for truthy in ["", "   ", "Y", "y", "true", "TRUE", "1", "yes", "anything"] {
+            assert!(
+                parse_system_shortcut_passthrough(truthy),
+                "expected passthrough true for {truthy:?}"
+            );
+        }
+        for falsy in ["N", "n", " n ", "false", "FALSE", " False ", "0", " 0 "] {
+            assert!(
+                !parse_system_shortcut_passthrough(falsy),
+                "expected passthrough false for {falsy:?}"
+            );
+        }
+
+        use rdev::Key;
+        // Positive: Cmd+Tab, Cmd+Shift+Tab
+        assert!(is_macos_system_shortcut_chord(Key::Tab, false, false, false, true));
+        assert!(is_macos_system_shortcut_chord(Key::Tab, false, false, true, true));
+        // Positive: Cmd+Space, Cmd+Opt+Space
+        assert!(is_macos_system_shortcut_chord(Key::Space, false, false, false, true));
+        assert!(is_macos_system_shortcut_chord(Key::Space, true, false, false, true));
+        // Positive: Cmd+~, Cmd+Shift+~
+        assert!(is_macos_system_shortcut_chord(Key::BackQuote, false, false, false, true));
+        assert!(is_macos_system_shortcut_chord(Key::BackQuote, false, false, true, true));
+        // Positive: Ctrl+Arrow (all 4 directions)
+        for arrow in [Key::LeftArrow, Key::RightArrow, Key::UpArrow, Key::DownArrow] {
+            assert!(is_macos_system_shortcut_chord(arrow, false, true, false, false));
+        }
+
+        // Negative: Ctrl+Space (IDE autocomplete), Cmd+C/V/Q, extra modifiers, plain keys
+        assert!(!is_macos_system_shortcut_chord(Key::Space, false, true, false, false));
+        assert!(!is_macos_system_shortcut_chord(Key::Space, false, false, true, true));
+        assert!(!is_macos_system_shortcut_chord(Key::Tab, true, false, false, true));
+        assert!(!is_macos_system_shortcut_chord(Key::Tab, false, true, false, true));
+        assert!(!is_macos_system_shortcut_chord(Key::BackQuote, true, false, false, true));
+        assert!(!is_macos_system_shortcut_chord(Key::LeftArrow, false, false, false, true));
+        assert!(!is_macos_system_shortcut_chord(Key::LeftArrow, false, true, true, false));
+        assert!(!is_macos_system_shortcut_chord(Key::LeftArrow, true, true, false, false));
+        assert!(!is_macos_system_shortcut_chord(Key::KeyC, false, false, false, true));
+        assert!(!is_macos_system_shortcut_chord(Key::KeyV, false, false, false, true));
+        assert!(!is_macos_system_shortcut_chord(Key::KeyQ, false, false, false, true));
+        assert!(!is_macos_system_shortcut_chord(Key::Escape, true, true, false, false));
     }
 
     #[test]
@@ -2115,6 +2447,8 @@ mod tests {
             rel_ctrl.event_type = rdev::EventType::KeyRelease(Key::ControlLeft);
             let mut rel_alt = make_press(Key::Alt);
             rel_alt.event_type = rdev::EventType::KeyRelease(Key::Alt);
+            let mut rel_meta = make_press(Key::MetaLeft);
+            rel_meta.event_type = rdev::EventType::KeyRelease(Key::MetaLeft);
 
             super::super::event_to_key_events(
                 "macos".into(), &make_press(Key::ControlLeft), KeyboardMode::Map, None,
@@ -2122,26 +2456,71 @@ mod tests {
             super::super::event_to_key_events(
                 "macos".into(), &make_press(Key::Alt), KeyboardMode::Map, None,
             );
+            let escape_hit = match_event(&make_press(Key::Escape));
             let orb_hit = match_event(&make_press(Key::KeyG));
             super::super::event_to_key_events(
                 "macos".into(), &rel_ctrl, KeyboardMode::Map, None,
             );
             let pip_hit = match_event(&make_press(Key::KeyG));
             super::super::event_to_key_events(
+                "macos".into(), &make_press(Key::MetaLeft), KeyboardMode::Map, None,
+            );
+            let disp_prev_hit = match_event(&make_press(Key::KeyB));
+            let disp_next_hit = match_event(&make_press(Key::KeyN));
+            super::super::event_to_key_events(
+                "macos".into(), &rel_meta, KeyboardMode::Map, None,
+            );
+            super::super::event_to_key_events(
                 "macos".into(), &rel_alt, KeyboardMode::Map, None,
             );
             *CACHE.write().unwrap_or_else(|e| e.into_inner()) = prev_bindings;
 
+            assert_eq!(escape_hit.as_deref(), Some(action_id::VIBE_ESCAPE_GRAB));
             assert_eq!(orb_hit.as_deref(), Some(action_id::VIBE_TOGGLE_ORB));
             assert_eq!(pip_hit.as_deref(), Some(action_id::VIBE_TOGGLE_PIP));
+            assert_eq!(disp_prev_hit.as_deref(), Some(action_id::SWITCH_DISPLAY_PREV));
+            assert_eq!(disp_next_hit.as_deref(), Some(action_id::SWITCH_DISPLAY_NEXT));
         }
 
         *VIBE_HOTKEYS_CACHE.write().unwrap_or_else(|e| e.into_inner()) = prev_vibe;
     }
 
     #[test]
-    fn vibe_toggle_pip_runs_on_release_without_drifting_shared_fixture() {
+    fn vibe_toggle_pip_and_escape_grab_run_on_release_without_drifting_shared_fixture() {
         assert!(runs_on_release(action_id::VIBE_TOGGLE_PIP));
+        assert!(runs_on_release(action_id::VIBE_ESCAPE_GRAB));
         assert!(!runs_on_release(action_id::VIBE_TOGGLE_ORB));
+        assert!(!runs_on_release(action_id::SWITCH_DISPLAY_PREV));
+        assert!(!runs_on_release(action_id::SWITCH_DISPLAY_NEXT));
+    }
+
+    #[test]
+    fn vibe_display_switch_hotkeys_support_explicit_null_clear_and_macos_single_source_of_truth() {
+        // Explicit `null` clears display-switch hotkeys (so Cmd+Opt+B can be freed for
+        // Cursor/VS Code) while keeping `escapeGrab` mandatory even if `null`.
+        let cleared_json = r#"{
+            "escapeGrab": null,
+            "switchDisplayPrev": null,
+            "switchDisplayNext": null
+        }"#;
+        let parsed = parse_vibe_control_hotkeys(cleared_json);
+        assert_eq!(parsed.escape_grab, Some(VibeHotkeyBinding::default_escape_grab()));
+        assert_eq!(parsed.switch_display_prev, None);
+        assert_eq!(parsed.switch_display_next, None);
+        assert_eq!(
+            match_vibe_control_normalized("b", true, false, false, true, &parsed),
+            None
+        );
+        assert_eq!(
+            match_vibe_control_normalized("n", true, false, false, true, &parsed),
+            None
+        );
+
+        // Upstream `keyboard-shortcuts` hides macOS `switch_display_prev/next` so
+        // `vibe-control-hotkeys` is the single source of truth on macOS.
+        assert!(!action_available_on_platform(action_id::SWITCH_DISPLAY_PREV, "macos", false));
+        assert!(!action_available_on_platform(action_id::SWITCH_DISPLAY_NEXT, "macos", false));
+        assert!(action_available_on_platform(action_id::SWITCH_DISPLAY_PREV, "windows", false));
+        assert!(action_available_on_platform(action_id::SWITCH_DISPLAY_NEXT, "linux", false));
     }
 }

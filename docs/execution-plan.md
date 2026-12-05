@@ -216,8 +216,8 @@
   2. **双向热键畅通与逃逸安全阀**：远控自身功能热键（显隐悬浮球、进出巡航小窗、切屏）与本地逃逸热键（默认 `Ctrl+Opt+Esc`）必须与底层抓键层协同注册，防止开启透传后自身热键被远程吞掉或“困在全屏”；失焦、进小窗、断连或退出时自动释放抓键与修饰键。
   3. 复用上游快捷键自定义能力（避开 Cursor / VS Code 冲突），强化全屏焦点恢复，并端到端验通文本、PNG 截图与文件双向剪贴板。
 - **验收标准（DoD）**：
-  - [ ] Rust 与 Flutter 测试通过；
-  - [ ] 双 Mac 实测：`Cmd+Tab` / `Cmd+Space` / `Ctrl+←→` 准确透传，开启透传下小窗/悬浮球/逃逸热键均能可靠触发，截图与文件双向粘贴顺畅。
+  - [x] Rust 与 Flutter 测试通过（`./scripts/build-macos-dev.sh --release --test` 全绿：Rust `--lib` `306/306`、`clipboard` `22/22`、`cargo check --locked --bin service` 通过、严格 `flutter analyze --no-pub` 0 新增 issues、`flutter test --no-pub` `+275 ~2` 含 15 项 Step 12 单元/Widget 测、`VibeRemote.app` Release 实包 `codesign --verify --deep --strict` 与 `--version=1.5.3` 通过，并闭合外部专家审查全部 `P1-1`/`P1-2`/`P2-1` 及 **VibeRemote Architect** 1+1 整改复核 `APPROVE` 0 P0 / 0 P1 / 0 P2）；
+  - [ ] 双 Mac 实测：`Cmd+Tab` / `Cmd+Space` / `Ctrl+←→` 准确透传，开启透传下小窗/悬浮球/逃逸热键均能可靠触发，截图与文件双向粘贴顺畅（待两台真机 Mac 联调实测）。
 
 ---
 

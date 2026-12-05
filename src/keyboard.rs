@@ -80,6 +80,42 @@ lazy_static::lazy_static! {
     };
 }
 
+#[cfg(any(target_os = "macos", test))]
+lazy_static::lazy_static! {
+    static ref BYPASSED_SYSTEM_KEYS: Mutex<std::collections::HashSet<Key>> =
+        Mutex::new(std::collections::HashSet::new());
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn clear_bypassed_system_keys() {
+    BYPASSED_SYSTEM_KEYS.lock().unwrap().clear();
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn handle_macos_system_shortcut_bypass(
+    event: &Event,
+    key: Key,
+    is_press: bool,
+    on_bypass: impl FnOnce(),
+) -> bool {
+    {
+        let mut bypassed = BYPASSED_SYSTEM_KEYS.lock().unwrap();
+        if is_press {
+            if bypassed.contains(&key) {
+                return true;
+            }
+        } else if bypassed.remove(&key) {
+            return true;
+        }
+    }
+    if is_press && shortcuts::should_bypass_macos_system_shortcut(event, key) {
+        BYPASSED_SYSTEM_KEYS.lock().unwrap().insert(key);
+        on_bypass();
+        return true;
+    }
+    false
+}
+
 pub mod shortcuts;
 
 pub mod client {
@@ -300,6 +336,8 @@ pub mod client {
 
                 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
                 KEYBOARD_HOOKED.store(false, Ordering::SeqCst);
+                #[cfg(target_os = "macos")]
+                clear_bypassed_system_keys();
 
                 gs.owner = None;
                 #[cfg(windows)]
@@ -723,11 +761,26 @@ fn start_grab_loop() {
             }
 
             let res = if KEYBOARD_HOOKED.load(Ordering::SeqCst) {
-                client::process_event(&get_keyboard_mode(), &event, None);
-                if is_press {
-                    None
-                } else {
+                #[cfg(target_os = "macos")]
+                let bypassed = handle_macos_system_shortcut_bypass(&event, key, is_press, || {
+                    #[cfg(feature = "flutter")]
+                    shortcuts::release_remote_modifiers_for_system_bypass(
+                        &get_keyboard_mode(),
+                        || get_peer_platform().to_lowercase(),
+                        send_key_event,
+                    );
+                });
+                #[cfg(not(target_os = "macos"))]
+                let bypassed = false;
+                if bypassed {
                     Some(event)
+                } else {
+                    client::process_event(&get_keyboard_mode(), &event, None);
+                    if is_press {
+                        None
+                    } else {
+                        Some(event)
+                    }
                 }
             } else {
                 Some(event)
@@ -1806,5 +1859,133 @@ mod tests {
         assert!(decoder.decode(0xD83D).unwrap().is_none());
         assert_eq!(decoder.decode(u32::from(b'A')).unwrap().unwrap().seq(), "A");
         assert_eq!(decoder.decode(u32::from(b'B')).unwrap().unwrap().seq(), "B");
+    }
+
+    fn make_key_event(key: rdev::Key, is_press: bool) -> rdev::Event {
+        rdev::Event {
+            time: std::time::SystemTime::now(),
+            unicode: None,
+            platform_code: 0,
+            position_code: 0,
+            event_type: if is_press {
+                rdev::EventType::KeyPress(key)
+            } else {
+                rdev::EventType::KeyRelease(key)
+            },
+            usb_hid: 0,
+            #[cfg(any(target_os = "windows", target_os = "macos"))]
+            extra_data: 0,
+        }
+    }
+
+    #[test]
+    fn macos_system_shortcut_bypass_state_machine() {
+        use super::{
+            clear_bypassed_system_keys, handle_macos_system_shortcut_bypass, shortcuts,
+            BYPASSED_SYSTEM_KEYS, MODIFIERS_STATE, TO_RELEASE,
+        };
+        use rdev::Key;
+
+        let _guard = shortcuts::tests::CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev_passthrough = shortcuts::is_system_shortcut_passthrough_enabled();
+        clear_bypassed_system_keys();
+        TO_RELEASE.lock().unwrap().clear();
+        for val in MODIFIERS_STATE.lock().unwrap().values_mut() {
+            *val = false;
+        }
+        shortcuts::update_vibe_hotkeys_cache("");
+
+        // Hold Cmd locally.
+        MODIFIERS_STATE.lock().unwrap().insert(Key::MetaLeft, true);
+
+        // Passthrough ON -> Cmd+Tab is NOT bypassed (forwards to remote).
+        shortcuts::update_system_shortcut_passthrough_cache("Y");
+        let mut bypass_calls = 0usize;
+        assert!(!handle_macos_system_shortcut_bypass(
+            &make_key_event(Key::Tab, true),
+            Key::Tab,
+            true,
+            || bypass_calls += 1,
+        ));
+        assert_eq!(bypass_calls, 0);
+        assert!(BYPASSED_SYSTEM_KEYS.lock().unwrap().is_empty());
+
+        // Passthrough OFF -> Cmd+Tab press bypasses, repeat bypasses without re-releasing,
+        // release bypasses and clears tracked key.
+        shortcuts::update_system_shortcut_passthrough_cache("N");
+        assert!(handle_macos_system_shortcut_bypass(
+            &make_key_event(Key::Tab, true),
+            Key::Tab,
+            true,
+            || bypass_calls += 1,
+        ));
+        assert_eq!(bypass_calls, 1);
+        assert!(BYPASSED_SYSTEM_KEYS.lock().unwrap().contains(&Key::Tab));
+
+        // Auto-repeat passes through to local macOS without invoking on_bypass again.
+        assert!(handle_macos_system_shortcut_bypass(
+            &make_key_event(Key::Tab, true),
+            Key::Tab,
+            true,
+            || bypass_calls += 1,
+        ));
+        assert_eq!(bypass_calls, 1);
+
+        // Key-up bypasses to local macOS and removes key from tracking set.
+        assert!(handle_macos_system_shortcut_bypass(
+            &make_key_event(Key::Tab, false),
+            Key::Tab,
+            false,
+            || bypass_calls += 1,
+        ));
+        assert!(BYPASSED_SYSTEM_KEYS.lock().unwrap().is_empty());
+        assert!(!handle_macos_system_shortcut_bypass(
+            &make_key_event(Key::Tab, false),
+            Key::Tab,
+            false,
+            || bypass_calls += 1,
+        ));
+
+        // If Tab is already held on the remote (in TO_RELEASE), do NOT bypass mid-hold.
+        TO_RELEASE
+            .lock()
+            .unwrap()
+            .insert(Key::Tab, make_key_event(Key::Tab, true));
+        assert!(!handle_macos_system_shortcut_bypass(
+            &make_key_event(Key::Tab, true),
+            Key::Tab,
+            true,
+            || bypass_calls += 1,
+        ));
+        TO_RELEASE.lock().unwrap().remove(&Key::Tab);
+
+        // Vibe hotkey bound to Cmd+Space ALWAYS wins over system bypass.
+        shortcuts::update_vibe_hotkeys_cache(
+            r#"{"toggleOrb":{"rustKey":"space","control":false,"alt":false,"meta":true,"shift":false}}"#,
+        );
+        assert!(!handle_macos_system_shortcut_bypass(
+            &make_key_event(Key::Space, true),
+            Key::Space,
+            true,
+            || bypass_calls += 1,
+        ));
+        shortcuts::update_vibe_hotkeys_cache("");
+
+        // GrabState::Wait clears stale bypassed keys.
+        assert!(handle_macos_system_shortcut_bypass(
+            &make_key_event(Key::Space, true),
+            Key::Space,
+            true,
+            || bypass_calls += 1,
+        ));
+        assert!(BYPASSED_SYSTEM_KEYS.lock().unwrap().contains(&Key::Space));
+        clear_bypassed_system_keys();
+        assert!(BYPASSED_SYSTEM_KEYS.lock().unwrap().is_empty());
+
+        // Restore shared test state.
+        MODIFIERS_STATE.lock().unwrap().insert(Key::MetaLeft, false);
+        shortcuts::update_system_shortcut_passthrough_cache(if prev_passthrough { "Y" } else { "N" });
     }
 }

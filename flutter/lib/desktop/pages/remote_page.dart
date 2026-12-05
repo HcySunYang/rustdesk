@@ -111,8 +111,10 @@ class _RemotePageState extends State<RemotePage>
   bool _macOSLocalFocusLost = false;
   bool _macOSInputActive = false;
   bool _macOSInputSuppressed = false;
+  bool _macOSGrabAutoRepairAttempted = false;
   final VibeInputPauseGate _macOSInputPauseGate = VibeInputPauseGate();
   final _macOSFullScreenFocusRecovery = MacOSFullScreenFocusRecovery();
+  Timer? _macOSFullScreenRetryTimer;
   bool _macOSExplicitFocusRequestPending = false;
   StreamSubscription<DesktopTabState>? _tabStateSubscription;
   late final VibePipController _vibePipController;
@@ -120,6 +122,7 @@ class _RemotePageState extends State<RemotePage>
   final Rx<VibeOrbState> _vibeOrbState = const VibeOrbState().obs;
   final Rx<VibeHotkeyConfig> _vibeHotkeyConfig = VibeHotkeyConfig.defaults.obs;
   final RxBool _vibeControlCenterExpanded = false.obs;
+  final RxBool _vibeInputEscaped = false.obs;
   bool _vibeHotkeyRecording = false;
   bool _vibeHardwareKeyRegistered = false;
   final _cursorOverImage = false.obs;
@@ -201,6 +204,12 @@ class _RemotePageState extends State<RemotePage>
             toolbarState: widget.toolbarState);
         registerToolbarShortcuts(context, widget.id, _ffi);
         _registerVibeShortcutActions();
+        if (_useVibeMacOSChrome &&
+            !_macOSGrabAutoRepairAttempted &&
+            VibeSystemShortcutPassthrough.load()) {
+          _macOSGrabAutoRepairAttempted = true;
+          unawaited(_ensureMacOSGrabInputSource());
+        }
       }
     });
     _ffi.canvasModel.initializeEdgeScrollFallback(this);
@@ -343,6 +352,12 @@ class _RemotePageState extends State<RemotePage>
     }
   }
 
+  void _cancelMacOSFullScreenRecovery() {
+    _macOSFullScreenRetryTimer?.cancel();
+    _macOSFullScreenRetryTimer = null;
+    _macOSFullScreenFocusRecovery.cancel();
+  }
+
   void _registerVibeShortcutActions() {
     if (!_useVibeMacOSChrome) return;
     _ffi.shortcutModel.register(
@@ -357,6 +372,31 @@ class _RemotePageState extends State<RemotePage>
       kVibeShortcutActionTogglePip,
       () => unawaited(_toggleVibePipMode()),
     );
+    _ffi.shortcutModel.register(
+      kVibeShortcutActionEscapeGrab,
+      _triggerVibeEscapeGrab,
+    );
+  }
+
+  void _triggerVibeEscapeGrab() {
+    if (!mounted || !_useVibeMacOSChrome) return;
+    _vibeInputEscaped.value = true;
+    _cancelMacOSFullScreenRecovery();
+    _macOSLocalFocusLost = true;
+    _setMacOSInputPaused(kVibePauseReasonEscape, true);
+    _rawKeyFocusNode.unfocus();
+    if (stateGlobal.fullscreen.isTrue) {
+      stateGlobal.setFullscreen(false);
+    }
+    showToast('已释放远程键盘抓取，点击画面恢复输入');
+  }
+
+  void _resumeVibeEscapedInput() {
+    if (!mounted || !isMacOS) return;
+    if (_macOSInputPauseGate.contains(kVibePauseReasonEscape)) {
+      _vibeInputEscaped.value = false;
+      _setMacOSInputPaused(kVibePauseReasonEscape, false);
+    }
   }
 
   void _onVibePipControllerChanged() {
@@ -499,15 +539,26 @@ class _RemotePageState extends State<RemotePage>
       event,
       pressedKeys: pressed,
       allowToggleOrb: !_vibePipController.isActive,
+      allowEscapeGrab: _macOSInputActive || stateGlobal.fullscreen.isTrue,
+      allowSwitchDisplay: true,
     );
     if (matched == null) return false;
 
     switch (matched) {
+      case VibeHotkeyAction.escapeGrab:
+        _triggerVibeEscapeGrab();
+        return true;
       case VibeHotkeyAction.toggleOrb:
         _toggleVibeOrbVisibility();
         return true;
       case VibeHotkeyAction.togglePip:
         unawaited(_toggleVibePipMode());
+        return true;
+      case VibeHotkeyAction.switchDisplayPrev:
+        _ffi.shortcutModel.onTriggered(kShortcutActionSwitchDisplayPrev);
+        return true;
+      case VibeHotkeyAction.switchDisplayNext:
+        _ffi.shortcutModel.onTriggered(kShortcutActionSwitchDisplayNext);
         return true;
     }
   }
@@ -517,7 +568,7 @@ class _RemotePageState extends State<RemotePage>
       if (_vibeControlCenterExpanded.value) {
         _setVibeControlCenterExpanded(false);
       }
-      _macOSFullScreenFocusRecovery.cancel();
+      _cancelMacOSFullScreenRecovery();
       _syncMacOSKeyboardGrab();
       return;
     }
@@ -532,7 +583,7 @@ class _RemotePageState extends State<RemotePage>
   }
 
   void _releaseMacOSRemoteInput() {
-    _macOSFullScreenFocusRecovery.cancel();
+    _cancelMacOSFullScreenRecovery();
     _macOSExplicitFocusRequestPending = false;
     _macOSInputSuppressed = true;
     _macOSLocalFocusLost = true;
@@ -562,6 +613,32 @@ class _RemotePageState extends State<RemotePage>
     }
   }
 
+  Future<void> _ensureMacOSGrabInputSource() async {
+    if (!mounted || !_useVibeMacOSChrome) return;
+    var hasInputMonitoring = false;
+    try {
+      hasInputMonitoring = bind.mainIsCanInputMonitoring(prompt: false);
+    } catch (_) {
+      hasInputMonitoring = false;
+    }
+    try {
+      stateGlobal.getInputSource(force: true);
+    } catch (_) {}
+    if (!hasInputMonitoring || !isInputSourceFlutter) return;
+    try {
+      await bind.mainSetInputSource(
+        sessionId: _ffi.sessionId,
+        value: kVibeInputSourceGrab,
+      );
+      stateGlobal.getInputSource(force: true);
+    } catch (e) {
+      debugPrint('Failed to switch to $kVibeInputSourceGrab: $e');
+      return;
+    }
+    if (!mounted) return;
+    _syncMacOSKeyboardGrab(forceSyncNative: true);
+  }
+
   // 1. Sync the keyboard grab state with the current context.
   // 2. Call enterOrLeave() to update the input state in the FFI layer.
   // 3. Request or unfocus the raw key focus node based on the current context.
@@ -570,6 +647,7 @@ class _RemotePageState extends State<RemotePage>
   void _syncMacOSKeyboardGrab({
     bool reassert = false,
     bool allowInactiveLifecycle = false,
+    bool forceSyncNative = false,
   }) {
     if (!isMacOS) return;
     // A secondary engine may stay hidden while its window is visible, so
@@ -589,7 +667,8 @@ class _RemotePageState extends State<RemotePage>
     final hasFocus = _rawKeyFocusNode.hasPrimaryFocus;
     final shouldActivateInput = shouldFocus && hasFocus;
 
-    if (shouldActivateInput != _macOSInputActive ||
+    if (forceSyncNative ||
+        shouldActivateInput != _macOSInputActive ||
         (shouldActivateInput && reassert)) {
       _ffi.inputModel.enterOrLeave(shouldActivateInput);
     }
@@ -610,13 +689,39 @@ class _RemotePageState extends State<RemotePage>
     required int generation,
     bool allowHiddenLifecycle = false,
   }) {
-    // Fullscreen callbacks preserve recovery while hidden. Native window focus
-    // may bypass a stale hidden lifecycle for the newly visible Space.
-    if (!_macOSFullScreenFocusRecovery.isCurrent(generation) ||
-        (!allowHiddenLifecycle &&
-            _macOSLifecycleState == AppLifecycleState.hidden)) {
+    if (!_macOSFullScreenFocusRecovery.isCurrent(generation)) {
       return;
     }
+    if (_macOSInputPauseGate.isPaused ||
+        _blockableOverlayState.middleBlocked.isTrue ||
+        !_isSelectedTab) {
+      _cancelMacOSFullScreenRecovery();
+      return;
+    }
+
+    // Fullscreen Space transitions on macOS can deliver post-frame callbacks
+    // before onWindowFocus / AppLifecycleState.resumed settle. Retry with a
+    // strict bound instead of dropping recovery on frame 1.
+    final hiddenBlocked =
+        !allowHiddenLifecycle && _macOSLifecycleState == AppLifecycleState.hidden;
+    final focusSettling = _isWindowBlur || !stateGlobal.isFocused.value;
+    if (hiddenBlocked || focusSettling) {
+      if (_macOSFullScreenFocusRecovery.retry(generation)) {
+        _macOSFullScreenRetryTimer?.cancel();
+        _macOSFullScreenRetryTimer = Timer(
+          const Duration(milliseconds: 90),
+          () {
+            if (!mounted) return;
+            _scheduleMacOSKeyboardAfterFullScreen(
+              generation: generation,
+              allowHiddenLifecycle: allowHiddenLifecycle,
+            );
+          },
+        );
+      }
+      return;
+    }
+
     final contextActive =
         stateGlobal.isFocused.value && !_isWindowBlur && _isSelectedTab;
     // macOS can focus a fullscreen Space without sending PointerEnter. Native
@@ -630,6 +735,8 @@ class _RemotePageState extends State<RemotePage>
         _blockableOverlayState.middleBlocked.isFalse &&
         (_cursorOverImage.value || shouldInferPointerInside);
     if (!_macOSFullScreenFocusRecovery.consume(generation)) return;
+    _macOSFullScreenRetryTimer?.cancel();
+    _macOSFullScreenRetryTimer = null;
     if (!canRestore) {
       // Consuming recovery here requires a later pointer/window/tab event.
       return;
@@ -664,10 +771,12 @@ class _RemotePageState extends State<RemotePage>
   void _queueMacOSKeyboardAfterFullScreen({
     bool allowHiddenLifecycle = false,
   }) {
+    _macOSFullScreenRetryTimer?.cancel();
+    _macOSFullScreenRetryTimer = null;
     final generation = _macOSFullScreenFocusRecovery.queue();
     if (_macOSLifecycleState == AppLifecycleState.paused ||
         _macOSLifecycleState == AppLifecycleState.detached) {
-      _macOSFullScreenFocusRecovery.cancel();
+      _cancelMacOSFullScreenRecovery();
       return;
     }
     _scheduleMacOSKeyboardAfterFullScreen(
@@ -695,7 +804,7 @@ class _RemotePageState extends State<RemotePage>
       _scheduleMacOSKeyboardAfterFullScreen(generation: generation);
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
-      _macOSFullScreenFocusRecovery.cancel();
+      _cancelMacOSFullScreenRecovery();
     }
   }
 
@@ -709,7 +818,11 @@ class _RemotePageState extends State<RemotePage>
       _isWindowBlur = true;
     }
     if (isMacOS) {
-      _macOSFullScreenFocusRecovery.cancel();
+      _cancelMacOSFullScreenRecovery();
+      if (_macOSInputPauseGate.contains(kVibePauseReasonEscape)) {
+        _vibeInputEscaped.value = false;
+        _macOSInputPauseGate.resume(kVibePauseReasonEscape);
+      }
       // A blur or Space switch may not emit PointerExit, so cursor state alone
       // cannot prevent the old remote surface from reclaiming the keyboard.
       _macOSLocalFocusLost = true;
@@ -845,7 +958,7 @@ class _RemotePageState extends State<RemotePage>
     super.onWindowMinimize();
     WakelockManager.disable(_uniqueKey);
     if (isMacOS) {
-      _macOSFullScreenFocusRecovery.cancel();
+      _cancelMacOSFullScreenRecovery();
       _isWindowBlur = true;
       _cursorOverImage.value = false;
       stateGlobal.isFocused.value = false;
@@ -873,7 +986,9 @@ class _RemotePageState extends State<RemotePage>
     if (isMacOS) {
       stateGlobal.setFullscreen(false);
       _vibePipController.notifyFullScreenChanged(false);
-      if (!_vibePipController.isTransitioning && !_vibePipController.isActive) {
+      if (!_vibePipController.isTransitioning &&
+          !_vibePipController.isActive &&
+          !_macOSInputPauseGate.contains(kVibePauseReasonEscape)) {
         _queueMacOSKeyboardAfterFullScreen();
       }
     }
@@ -888,6 +1003,7 @@ class _RemotePageState extends State<RemotePage>
     _vibePipModeWorker = null;
     _vibePipController.removeListener(_onVibePipControllerChanged);
     if (isMacOS) {
+      _cancelMacOSFullScreenRecovery();
       if (_vibeHardwareKeyRegistered) {
         HardwareKeyboard.instance.removeHandler(_handleVibeHardwareKeyEvent);
         _vibeHardwareKeyRegistered = false;
@@ -902,6 +1018,7 @@ class _RemotePageState extends State<RemotePage>
           force: true,
         ));
       }
+      _vibeInputEscaped.value = false;
       _macOSInputPauseGate.clear();
       // Tab moves release before transfer to avoid a late retained-session leave.
       if (closeSession) {
@@ -1079,6 +1196,7 @@ class _RemotePageState extends State<RemotePage>
                       onHotkeyConfigChanged: _updateVibeHotkeyConfig,
                       onTogglePip: () => unawaited(_toggleVibePipMode()),
                       onHotkeyRecordingChanged: _setVibeHotkeyRecording,
+                      onEnsureGrabInputSource: _ensureMacOSGrabInputSource,
                       forceRelay: widget.forceRelay,
                       loginMethod: widget.loginMethod,
                     ),
@@ -1108,13 +1226,19 @@ class _RemotePageState extends State<RemotePage>
               );
             }
             if (_showVibeDisplayTabBar) {
+              final hotkeyConfig = _vibeHotkeyConfig.value;
               return VibeRemoteDisplayTabBar(
                 id: widget.id,
                 ffi: _ffi,
                 showOrbRecallButton: _vibeOrbState.value.hidden,
-                orbShortcutHint:
-                    _vibeHotkeyConfig.value.toggleOrb.formatMacKeycaps(),
+                orbShortcutHint: hotkeyConfig.toggleOrb.formatMacKeycaps(),
                 onRecallOrb: _recallVibeOrb,
+                switchPrevShortcutHintOverride:
+                    hotkeyConfig.switchDisplayPrev?.formatMacKeycaps() ?? '',
+                switchNextShortcutHintOverride:
+                    hotkeyConfig.switchDisplayNext?.formatMacKeycaps() ?? '',
+                inputEscaped: _vibeInputEscaped.value,
+                onResumeEscapedInput: _resumeVibeEscapedInput,
               );
             }
             return const SizedBox.shrink();
@@ -1272,6 +1396,9 @@ class _RemotePageState extends State<RemotePage>
             stateGlobal.isFocused.value = true;
           }
           _cursorOverImage.value = true;
+          if (_macOSInputPauseGate.contains(kVibePauseReasonEscape)) {
+            _resumeVibeEscapedInput();
+          }
           if (!_macOSInputPauseGate.isPaused) {
             _macOSLocalFocusLost = false;
             stateGlobal.getInputSource(force: true);
