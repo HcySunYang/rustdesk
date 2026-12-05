@@ -23,6 +23,7 @@ const String kVibeInputSourceGrab = 'Input source 1';
 const String kVibeShortcutActionToggleOrb = 'vibe_toggle_orb';
 const String kVibeShortcutActionTogglePip = 'vibe_toggle_pip';
 const String kVibeShortcutActionEscapeGrab = 'vibe_escape_grab';
+const String kVibeShortcutActionOpenFileTransfer = 'vibe_open_file_transfer';
 
 /// Orb & Control Center layout geometry constants (M03).
 const double kVibeOrbSize = 44.0;
@@ -47,6 +48,7 @@ const String kVibePauseReasonControlCenter = 'control_center';
 const String kVibePauseReasonPipMode = 'pip_mode';
 const String kVibePauseReasonHotkeyEditor = 'hotkey_editor';
 const String kVibePauseReasonEscape = 'escape_grab';
+const String kVibePauseReasonPortForward = 'port_forward_popover';
 
 // ---------------------------------------------------------------------------
 // 0. Mac-to-Mac System Shortcut Passthrough Preference
@@ -176,6 +178,8 @@ enum VibeHotkeyAction {
   escapeGrab,
   switchDisplayPrev,
   switchDisplayNext,
+  openFileTransfer,
+  toggleHud,
 }
 
 final Map<PhysicalKeyboardKey, LogicalKeyboardKey> _kPhysicalToLogicalKey = {
@@ -424,6 +428,22 @@ class VibeHotkeyBinding {
     meta: true,
   );
 
+  /// Default: `⌃ ⌥ F` (`Ctrl+Opt+F`) to open bidirectional file transfer.
+  static const VibeHotkeyBinding defaultOpenFileTransfer = VibeHotkeyBinding(
+    keyId: 0x00000066, // LogicalKeyboardKey.keyF.keyId
+    keyLabel: 'F',
+    control: true,
+    alt: true,
+  );
+
+  /// Default: `⌃ ⌥ N` (`Ctrl+Opt+N`) to toggle the persistent network HUD.
+  static const VibeHotkeyBinding defaultToggleHud = VibeHotkeyBinding(
+    keyId: 0x0000006e, // LogicalKeyboardKey.keyN.keyId
+    keyLabel: 'N',
+    control: true,
+    alt: true,
+  );
+
   final int keyId;
   final String keyLabel;
   final bool control;
@@ -593,6 +613,8 @@ class VibeHotkeyConfig {
     this.escapeGrab = VibeHotkeyBinding.defaultEscapeGrab,
     this.switchDisplayPrev = VibeHotkeyBinding.defaultSwitchDisplayPrev,
     this.switchDisplayNext = VibeHotkeyBinding.defaultSwitchDisplayNext,
+    this.openFileTransfer = VibeHotkeyBinding.defaultOpenFileTransfer,
+    this.toggleHud = VibeHotkeyBinding.defaultToggleHud,
   });
 
   static const VibeHotkeyConfig defaults = VibeHotkeyConfig(
@@ -601,6 +623,8 @@ class VibeHotkeyConfig {
     escapeGrab: VibeHotkeyBinding.defaultEscapeGrab,
     switchDisplayPrev: VibeHotkeyBinding.defaultSwitchDisplayPrev,
     switchDisplayNext: VibeHotkeyBinding.defaultSwitchDisplayNext,
+    openFileTransfer: VibeHotkeyBinding.defaultOpenFileTransfer,
+    toggleHud: VibeHotkeyBinding.defaultToggleHud,
   );
 
   static const String kReservedToggleOrbId = '__vibe_reserved_toggle_orb';
@@ -610,6 +634,9 @@ class VibeHotkeyConfig {
       '__vibe_reserved_switch_display_prev';
   static const String kReservedSwitchDisplayNextId =
       '__vibe_reserved_switch_display_next';
+  static const String kReservedOpenFileTransferId =
+      '__vibe_reserved_open_file_transfer';
+  static const String kReservedToggleHudId = '__vibe_reserved_toggle_hud';
 
   static const Map<String, String> reservedActionLabels = {
     kReservedToggleOrbId: '控制中心 · 显隐悬浮球',
@@ -617,6 +644,8 @@ class VibeHotkeyConfig {
     kReservedEscapeGrabId: '控制中心 · 本地逃逸安全阀',
     kReservedSwitchDisplayPrevId: '控制中心 · 切换上一屏',
     kReservedSwitchDisplayNextId: '控制中心 · 切换下一屏',
+    kReservedOpenFileTransferId: '控制中心 · 打开双向文件传输',
+    kReservedToggleHudId: '控制中心 · 开关常驻网络 HUD',
   };
 
   final VibeHotkeyBinding toggleOrb;
@@ -624,6 +653,8 @@ class VibeHotkeyConfig {
   final VibeHotkeyBinding escapeGrab;
   final VibeHotkeyBinding? switchDisplayPrev;
   final VibeHotkeyBinding? switchDisplayNext;
+  final VibeHotkeyBinding? openFileTransfer;
+  final VibeHotkeyBinding? toggleHud;
 
   VibeHotkeyConfig copyWith({
     VibeHotkeyBinding? toggleOrb,
@@ -631,8 +662,12 @@ class VibeHotkeyConfig {
     VibeHotkeyBinding? escapeGrab,
     VibeHotkeyBinding? switchDisplayPrev,
     VibeHotkeyBinding? switchDisplayNext,
+    VibeHotkeyBinding? openFileTransfer,
+    VibeHotkeyBinding? toggleHud,
     bool clearSwitchDisplayPrev = false,
     bool clearSwitchDisplayNext = false,
+    bool clearOpenFileTransfer = false,
+    bool clearToggleHud = false,
   }) {
     return VibeHotkeyConfig(
       toggleOrb: toggleOrb ?? this.toggleOrb,
@@ -644,6 +679,10 @@ class VibeHotkeyConfig {
       switchDisplayNext: clearSwitchDisplayNext
           ? null
           : (switchDisplayNext ?? this.switchDisplayNext),
+      openFileTransfer: clearOpenFileTransfer
+          ? null
+          : (openFileTransfer ?? this.openFileTransfer),
+      toggleHud: clearToggleHud ? null : (toggleHud ?? this.toggleHud),
     );
   }
 
@@ -657,6 +696,8 @@ class VibeHotkeyConfig {
       (kReservedEscapeGrabId, escapeGrab),
       (kReservedSwitchDisplayPrevId, switchDisplayPrev),
       (kReservedSwitchDisplayNextId, switchDisplayNext),
+      (kReservedOpenFileTransferId, openFileTransfer),
+      (kReservedToggleHudId, toggleHud),
     ];
     final result = <Map<String, dynamic>>[];
     for (final (actionId, binding) in pairs) {
@@ -678,6 +719,8 @@ class VibeHotkeyConfig {
       ('本地逃逸安全阀', escapeGrab),
       if (switchDisplayPrev != null) ('切换上一屏', switchDisplayPrev!),
       if (switchDisplayNext != null) ('切换下一屏', switchDisplayNext!),
+      if (openFileTransfer != null) ('打开双向文件传输', openFileTransfer!),
+      if (toggleHud != null) ('开关常驻网络 HUD', toggleHud!),
     ];
     for (final (label, binding) in entries) {
       if (!binding.hasPrimaryModifier) {
@@ -704,6 +747,8 @@ class VibeHotkeyConfig {
     bool allowToggleOrb = true,
     bool allowEscapeGrab = true,
     bool allowSwitchDisplay = true,
+    bool allowOpenFileTransfer = true,
+    bool allowToggleHud = true,
   }) {
     if (allowEscapeGrab &&
         escapeGrab.matchesEvent(event, pressedKeys: pressedKeys)) {
@@ -725,6 +770,16 @@ class VibeHotkeyConfig {
         switchDisplayNext != null &&
         switchDisplayNext!.matchesEvent(event, pressedKeys: pressedKeys)) {
       return VibeHotkeyAction.switchDisplayNext;
+    }
+    if (allowOpenFileTransfer &&
+        openFileTransfer != null &&
+        openFileTransfer!.matchesEvent(event, pressedKeys: pressedKeys)) {
+      return VibeHotkeyAction.openFileTransfer;
+    }
+    if (allowToggleHud &&
+        toggleHud != null &&
+        toggleHud!.matchesEvent(event, pressedKeys: pressedKeys)) {
+      return VibeHotkeyAction.toggleHud;
     }
     return null;
   }
@@ -753,7 +808,27 @@ class VibeHotkeyConfig {
         'escapeGrab': escapeGrab.toJson(),
         'switchDisplayPrev': switchDisplayPrev?.toJson(),
         'switchDisplayNext': switchDisplayNext?.toJson(),
+        'openFileTransfer': openFileTransfer?.toJson(),
+        'toggleHud': toggleHud?.toJson(),
       });
+
+  static VibeHotkeyBinding? _parseOptionalField(
+    Map<dynamic, dynamic> decoded,
+    String key,
+    VibeHotkeyBinding fallback,
+    Set<VibeHotkeyBinding> occupied,
+  ) {
+    if (!decoded.containsKey(key)) {
+      return occupied.contains(fallback) ? null : fallback;
+    }
+    if (decoded[key] == null) {
+      return null;
+    }
+    return VibeHotkeyBinding.fromJson(decoded[key]) ??
+        (occupied.contains(fallback) ? null : fallback);
+  }
+
+  static VibeHotkeyConfig fromJsonString(String raw) => parse(raw);
 
   static VibeHotkeyConfig parse(String raw) {
     final trimmed = raw.trim();
@@ -767,32 +842,47 @@ class VibeHotkeyConfig {
           VibeHotkeyBinding.defaultTogglePip;
       final escape = VibeHotkeyBinding.fromJson(decoded['escapeGrab']) ??
           VibeHotkeyBinding.defaultEscapeGrab;
-      final VibeHotkeyBinding? prevDisplay;
-      if (!decoded.containsKey('switchDisplayPrev')) {
-        prevDisplay = VibeHotkeyBinding.defaultSwitchDisplayPrev;
-      } else if (decoded['switchDisplayPrev'] == null) {
-        prevDisplay = null;
-      } else {
-        prevDisplay =
-            VibeHotkeyBinding.fromJson(decoded['switchDisplayPrev']) ??
-                VibeHotkeyBinding.defaultSwitchDisplayPrev;
-      }
-      final VibeHotkeyBinding? nextDisplay;
-      if (!decoded.containsKey('switchDisplayNext')) {
-        nextDisplay = VibeHotkeyBinding.defaultSwitchDisplayNext;
-      } else if (decoded['switchDisplayNext'] == null) {
-        nextDisplay = null;
-      } else {
-        nextDisplay =
-            VibeHotkeyBinding.fromJson(decoded['switchDisplayNext']) ??
-                VibeHotkeyBinding.defaultSwitchDisplayNext;
-      }
+      final occupied = <VibeHotkeyBinding>{orb, pip, escape};
+
+      final prevDisplay = _parseOptionalField(
+        decoded,
+        'switchDisplayPrev',
+        VibeHotkeyBinding.defaultSwitchDisplayPrev,
+        occupied,
+      );
+      if (prevDisplay != null) occupied.add(prevDisplay);
+
+      final nextDisplay = _parseOptionalField(
+        decoded,
+        'switchDisplayNext',
+        VibeHotkeyBinding.defaultSwitchDisplayNext,
+        occupied,
+      );
+      if (nextDisplay != null) occupied.add(nextDisplay);
+
+      final openFileTransfer = _parseOptionalField(
+        decoded,
+        'openFileTransfer',
+        VibeHotkeyBinding.defaultOpenFileTransfer,
+        occupied,
+      );
+      if (openFileTransfer != null) occupied.add(openFileTransfer);
+
+      final toggleHud = _parseOptionalField(
+        decoded,
+        'toggleHud',
+        VibeHotkeyBinding.defaultToggleHud,
+        occupied,
+      );
+
       final config = VibeHotkeyConfig(
         toggleOrb: orb,
         togglePip: pip,
         escapeGrab: escape,
         switchDisplayPrev: prevDisplay,
         switchDisplayNext: nextDisplay,
+        openFileTransfer: openFileTransfer,
+        toggleHud: toggleHud,
       );
       return config.validate() == null ? config : defaults;
     } catch (_) {
@@ -848,7 +938,9 @@ class VibeHotkeyConfig {
         other.togglePip == togglePip &&
         other.escapeGrab == escapeGrab &&
         other.switchDisplayPrev == switchDisplayPrev &&
-        other.switchDisplayNext == switchDisplayNext;
+        other.switchDisplayNext == switchDisplayNext &&
+        other.openFileTransfer == openFileTransfer &&
+        other.toggleHud == toggleHud;
   }
 
   @override
@@ -858,6 +950,8 @@ class VibeHotkeyConfig {
         escapeGrab,
         switchDisplayPrev,
         switchDisplayNext,
+        openFileTransfer,
+        toggleHud,
       );
 }
 

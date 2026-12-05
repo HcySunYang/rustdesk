@@ -2005,7 +2005,7 @@ pub async fn io_loop<T: InvokeUiSession>(handler: Session<T>, round: u32) {
             loop {
                 match receiver.recv().await {
                     Some(Data::AddPortForward((port, remote_host, remote_port))) => {
-                        if port <= 0 || remote_port <= 0 {
+                        if should_skip_port_forward_add(&queues, port, remote_port) {
                             continue;
                         }
                         let (sender, receiver) = mpsc::unbounded_channel::<Data>();
@@ -2079,6 +2079,15 @@ pub async fn io_loop<T: InvokeUiSession>(handler: Session<T>, round: u32) {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn should_skip_port_forward_add(
+    queues: &HashMap<i32, mpsc::UnboundedSender<Data>>,
+    port: i32,
+    remote_port: i32,
+) -> bool {
+    port <= 0 || remote_port <= 0 || queues.get(&port).map_or(false, |s| !s.is_closed())
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 async fn start_one_port_forward<T: InvokeUiSession>(
     handler: Session<T>,
     port: i32,
@@ -2146,6 +2155,26 @@ mod tests {
         assert_eq!(msg.misc().option().max_bitrate_kbps, Some(0));
 
         assert!(build_max_bitrate_option_message("abc").is_none());
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[test]
+    fn should_skip_port_forward_add_rejects_invalid_and_live_duplicates_and_allows_retry() {
+        let mut queues = HashMap::<i32, mpsc::UnboundedSender<Data>>::new();
+
+        assert!(should_skip_port_forward_add(&queues, 0, 3000));
+        assert!(should_skip_port_forward_add(&queues, -1, 3000));
+        assert!(should_skip_port_forward_add(&queues, 3000, 0));
+        assert!(should_skip_port_forward_add(&queues, 3000, -1));
+        assert!(!should_skip_port_forward_add(&queues, 3000, 3000));
+
+        let (tx, rx) = mpsc::unbounded_channel::<Data>();
+        queues.insert(3000, tx);
+        assert!(should_skip_port_forward_add(&queues, 3000, 3000));
+        assert!(!should_skip_port_forward_add(&queues, 5173, 5173));
+
+        drop(rx);
+        assert!(!should_skip_port_forward_add(&queues, 3000, 3000));
     }
 }
 

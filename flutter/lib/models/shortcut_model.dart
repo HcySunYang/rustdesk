@@ -243,6 +243,7 @@ class ShortcutModel {
         if (isMacOS) ...[
           kShortcutActionSwitchDisplayPrev,
           kShortcutActionSwitchDisplayNext,
+          kShortcutActionToggleQualityMonitor,
         ],
         if (isMobile) ...[
           kShortcutActionKeyboardModeLegacy,

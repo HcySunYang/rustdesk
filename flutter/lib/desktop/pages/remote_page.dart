@@ -21,11 +21,13 @@ import '../../models/shortcut_model.dart';
 import '../../common/shared_state.dart';
 import '../../common/vibe_control_center_state.dart';
 import '../../common/vibe_display_utils.dart';
+import '../../common/vibe_port_forward_controller.dart';
 import '../../utils/image.dart';
 import '../widgets/remote_toolbar.dart';
 import '../widgets/vibe_control_center.dart';
 import '../widgets/vibe_display_tab_bar.dart';
 import '../widgets/vibe_pip_overlay.dart';
+import '../widgets/vibe_port_forward_popover.dart';
 import '../widgets/kb_layout_type_chooser.dart';
 import '../widgets/tabbar_widget.dart';
 import 'macos_full_screen_focus_recovery.dart';
@@ -123,6 +125,8 @@ class _RemotePageState extends State<RemotePage>
   final Rx<VibeHotkeyConfig> _vibeHotkeyConfig = VibeHotkeyConfig.defaults.obs;
   final RxBool _vibeControlCenterExpanded = false.obs;
   final RxBool _vibeInputEscaped = false.obs;
+  final RxInt _vibeActivePortForwardCount = 0.obs;
+  VibePortForwardTunnelController? _vibePortForwardController;
   bool _vibeHotkeyRecording = false;
   bool _vibeHardwareKeyRegistered = false;
   final _cursorOverImage = false.obs;
@@ -376,6 +380,117 @@ class _RemotePageState extends State<RemotePage>
       kVibeShortcutActionEscapeGrab,
       _triggerVibeEscapeGrab,
     );
+    _ffi.shortcutModel.register(
+      kVibeShortcutActionOpenFileTransfer,
+      () => unawaited(_openVibeCompanionTool(isFileTransfer: true)),
+    );
+    _ffi.shortcutModel.register(
+      kShortcutActionToggleQualityMonitor,
+      () => unawaited(_toggleVibeHud()),
+    );
+  }
+
+  VibePortForwardTunnelController _ensureVibePortForwardController() {
+    final existing = _vibePortForwardController;
+    if (existing != null && !existing.isDisposed) {
+      return existing;
+    }
+    final created = VibePortForwardTunnelController(
+      peerId: widget.id,
+      forceRelay: widget.forceRelay ?? false,
+      password: widget.password ?? '',
+      isSharedPassword: widget.isSharedPassword ?? false,
+      connTokenProvider: () {
+        try {
+          return bind.sessionGetConnToken(sessionId: _ffi.sessionId);
+        } catch (_) {
+          return null;
+        }
+      },
+      loginMethodProvider: () {
+        try {
+          return bind.sessionGetCommonSync(
+                sessionId: _ffi.sessionId,
+                key: 'login_method',
+                param: '',
+              ) ??
+              '';
+        } catch (_) {
+          return '';
+        }
+      },
+      loginMethod: widget.loginMethod,
+    );
+    created.addListener(_onVibePortForwardChanged);
+    _vibePortForwardController = created;
+    return created;
+  }
+
+  void _onVibePortForwardChanged() {
+    if (!mounted) return;
+    _vibeActivePortForwardCount.value =
+        _vibePortForwardController?.activeCount ?? 0;
+  }
+
+  Future<void> _openVibePortForwardPopover() async {
+    if (!mounted || !_useVibeMacOSChrome) return;
+    final controller = _ensureVibePortForwardController();
+    await showVibePortForwardPopover(
+      context: context,
+      controller: controller,
+      onPauseGrabChanged: (paused) =>
+          _setMacOSInputPaused(kVibePauseReasonPortForward, paused),
+      onOpenStandaloneWindow: () =>
+          unawaited(_openVibeCompanionTool(isTcpTunneling: true)),
+    );
+  }
+
+  Future<void> _openVibeCompanionTool({
+    bool isFileTransfer = false,
+    bool isTerminal = false,
+    bool isTcpTunneling = false,
+  }) async {
+    if (!mounted || !_useVibeMacOSChrome) return;
+    if (_vibeControlCenterExpanded.value) {
+      _setVibeControlCenterExpanded(false);
+    }
+    try {
+      final connToken = bind.sessionGetConnToken(sessionId: _ffi.sessionId);
+      final sessionLoginMethod = bind.sessionGetCommonSync(
+        sessionId: _ffi.sessionId,
+        key: 'login_method',
+        param: '',
+      );
+      final resolvedLoginMethod =
+          (sessionLoginMethod != null && sessionLoginMethod.isNotEmpty)
+              ? sessionLoginMethod
+              : widget.loginMethod;
+      await connect(
+        context,
+        widget.id,
+        isFileTransfer: isFileTransfer,
+        isTerminal: isTerminal,
+        isTcpTunneling: isTcpTunneling,
+        forceRelay: widget.forceRelay ?? false,
+        connToken: connToken,
+        loginMethod: resolvedLoginMethod,
+      );
+    } catch (e) {
+      debugPrint('Failed to launch VibeRemote companion tool: $e');
+    }
+  }
+
+  Future<void> _toggleVibeHud() async {
+    if (!mounted || !_useVibeMacOSChrome) return;
+    try {
+      await bind.sessionToggleOption(
+        sessionId: _ffi.sessionId,
+        value: 'show-quality-monitor',
+      );
+      await _ffi.qualityMonitorModel.checkShowQualityMonitor(_ffi.sessionId);
+    } catch (e) {
+      debugPrint('Failed to toggle VibeRemote HUD: $e');
+    }
   }
 
   void _triggerVibeEscapeGrab() {
@@ -559,6 +674,12 @@ class _RemotePageState extends State<RemotePage>
         return true;
       case VibeHotkeyAction.switchDisplayNext:
         _ffi.shortcutModel.onTriggered(kShortcutActionSwitchDisplayNext);
+        return true;
+      case VibeHotkeyAction.openFileTransfer:
+        unawaited(_openVibeCompanionTool(isFileTransfer: true));
+        return true;
+      case VibeHotkeyAction.toggleHud:
+        unawaited(_toggleVibeHud());
         return true;
     }
   }
@@ -999,6 +1120,12 @@ class _RemotePageState extends State<RemotePage>
     final closeSession = closeSessionOnDispose.remove(widget.id) ?? true;
 
     // https://github.com/flutter/flutter/issues/64935
+    final pfController = _vibePortForwardController;
+    _vibePortForwardController = null;
+    if (pfController != null) {
+      pfController.removeListener(_onVibePortForwardChanged);
+      pfController.dispose();
+    }
     _vibePipModeWorker?.dispose();
     _vibePipModeWorker = null;
     _vibePipController.removeListener(_onVibePipControllerChanged);
@@ -1197,6 +1324,9 @@ class _RemotePageState extends State<RemotePage>
                       onTogglePip: () => unawaited(_toggleVibePipMode()),
                       onHotkeyRecordingChanged: _setVibeHotkeyRecording,
                       onEnsureGrabInputSource: _ensureMacOSGrabInputSource,
+                      onOpenPortForward: () =>
+                          unawaited(_openVibePortForwardPopover()),
+                      activePortForwardCount: _vibeActivePortForwardCount.value,
                       forceRelay: widget.forceRelay,
                       loginMethod: widget.loginMethod,
                     ),

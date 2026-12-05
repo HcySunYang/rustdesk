@@ -3,10 +3,15 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
+import 'package:flutter_hbb/common/vibe_port_forward_controller.dart';
+import 'package:flutter_hbb/consts.dart' show kOptionEnablePortForwardMux;
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_port_forward_popover.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 const double _kColumn1Width = 30;
 const double _kColumn4Width = 100;
@@ -62,6 +67,8 @@ class _PortForwardPageState extends State<PortForwardPage>
   final TextEditingController remoteHostController = TextEditingController();
   final TextEditingController remotePortController = TextEditingController();
   RxList<_PortForward> pfs = RxList.empty(growable: true);
+  final RxnString _vibeError = RxnString();
+  final RxBool _vibeBusy = false.obs;
   late FFI _ffi;
 
   @override
@@ -103,6 +110,9 @@ class _PortForwardPageState extends State<PortForwardPage>
         }
       }(), builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.done) {
+          if (isMacOS && !widget.isRDP) {
+            return _buildVibeMacOSPortForward(context);
+          }
           return Container(
             decoration: BoxDecoration(
                 border: Border.all(
@@ -127,6 +137,141 @@ class _PortForwardPageState extends State<PortForwardPage>
         }
         return const Offstage();
       }),
+    );
+  }
+
+  Widget _buildVibeMacOSPortForward(BuildContext context) {
+    var muxEnabled = false;
+    try {
+      muxEnabled = mainGetLocalBoolOptionSync(kOptionEnablePortForwardMux);
+    } catch (_) {
+      muxEnabled = false;
+    }
+    return VibeAuroraBackdrop(
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: Obx(() {
+              final entries = pfs
+                  .map(
+                    (e) => VibePortForwardEntry(
+                      localPort: e.localPort,
+                      remoteHost: e.remoteHost,
+                      remotePort: e.remotePort,
+                    ),
+                  )
+                  .toList(growable: false);
+              return VibePortForwardCardView(
+                entries: entries,
+                isTunnelRunning: true,
+                isBusy: _vibeBusy.value,
+                muxEnabled: muxEnabled,
+                lastError: _vibeError.value,
+                statusRightTag: '独立窗口 · 实时监听',
+                onTogglePreset: (port, enabled) async {
+                  if (_vibeBusy.value) return;
+                  if (enabled) {
+                    if (entries.any(
+                      (e) => e.localPort == port && !e.matchesPreset(port),
+                    )) {
+                      _vibeError.value = '本地端口 :$port 已被自定义转发规则占用';
+                      return;
+                    }
+                    if (entries.any((e) => e.matchesPreset(port))) {
+                      return;
+                    }
+                  }
+                  _vibeBusy.value = true;
+                  _vibeError.value = null;
+                  try {
+                    if (enabled) {
+                      await bind.sessionAddPortForward(
+                        sessionId: _ffi.sessionId,
+                        localPort: port,
+                        remoteHost: 'localhost',
+                        remotePort: port,
+                      );
+                    } else {
+                      await bind.sessionRemovePortForward(
+                        sessionId: _ffi.sessionId,
+                        localPort: port,
+                      );
+                    }
+                    refreshTunnelConfig();
+                  } catch (e) {
+                    _vibeError.value = '端口 :$port 操作失败：$e';
+                  } finally {
+                    _vibeBusy.value = false;
+                  }
+                },
+                onAddCustomMapping: (rawInput) async {
+                  if (_vibeBusy.value) return false;
+                  final parsed = parseVibeCustomPortInput(rawInput);
+                  if (!parsed.isOk) {
+                    _vibeError.value = parsed.error;
+                    return false;
+                  }
+                  final entry = parsed.entry!;
+                  if (pfs.any((e) => e.localPort == entry.localPort)) {
+                    _vibeError.value = '本地端口 :${entry.localPort} 已存在转发规则';
+                    return false;
+                  }
+                  _vibeBusy.value = true;
+                  _vibeError.value = null;
+                  try {
+                    await bind.sessionAddPortForward(
+                      sessionId: _ffi.sessionId,
+                      localPort: entry.localPort,
+                      remoteHost: entry.normalizedRemoteHost,
+                      remotePort: entry.remotePort,
+                    );
+                    refreshTunnelConfig();
+                    return true;
+                  } catch (e) {
+                    _vibeError.value = '添加端口 :${entry.localPort} 失败：$e';
+                    return false;
+                  } finally {
+                    _vibeBusy.value = false;
+                  }
+                },
+                onRemovePort: (localPort) async {
+                  if (_vibeBusy.value) return;
+                  _vibeBusy.value = true;
+                  _vibeError.value = null;
+                  try {
+                    await bind.sessionRemovePortForward(
+                      sessionId: _ffi.sessionId,
+                      localPort: localPort,
+                    );
+                    refreshTunnelConfig();
+                  } catch (e) {
+                    _vibeError.value = '移除端口 :$localPort 失败：$e';
+                  } finally {
+                    _vibeBusy.value = false;
+                  }
+                },
+                onOpenInBrowser: (localPort) async {
+                  final uri = Uri.parse('http://127.0.0.1:$localPort');
+                  try {
+                    final ok = await launchUrl(
+                      uri,
+                      mode: LaunchMode.externalApplication,
+                    );
+                    if (!ok) {
+                      _vibeError.value = '无法打开本地浏览器：$uri';
+                    }
+                  } catch (e) {
+                    _vibeError.value = '无法打开本地浏览器：$uri ($e)';
+                  }
+                },
+                onDismissError: () => _vibeError.value = null,
+              );
+            }),
+          ),
+        ),
+      ),
     );
   }
 

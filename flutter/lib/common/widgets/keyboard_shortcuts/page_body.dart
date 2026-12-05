@@ -254,7 +254,7 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: Text(
-              '悬浮球、巡航小窗、本地逃逸与切屏热键由控制中心「自定义功能热键」统一管理。',
+              '悬浮球、巡航小窗、本地逃逸、切屏、文件传输与网络 HUD 热键由控制中心「自定义功能热键」统一管理。',
               style: TextStyle(
                 color: theme.colorScheme.primary,
                 fontSize: 12.5,

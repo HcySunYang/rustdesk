@@ -142,7 +142,7 @@ pub async fn listen(
             }
             d = ui_receiver.recv() => {
                 match d {
-                    Some(Data::Close) => {
+                    Some(Data::Close) | None => {
                         break;
                     }
                     Some(Data::NewRDP) => {
@@ -245,7 +245,7 @@ async fn connect_and_login(
                     },
                     // The Close is the listener's, which never sees it once the login has
                     // taken it: end the login and have the listener stop.
-                    Some(Data::Close) => {
+                    Some(Data::Close) | None => {
                         *close_port_forward = true;
                         return Ok(None);
                     }
@@ -501,7 +501,7 @@ async fn connect_and_login_mux(
                     },
                     // The Close is the listener's, which never sees it once the login has
                     // taken it: end the login and have the listener stop.
-                    Some(Data::Close) => {
+                    Some(Data::Close) | None => {
                         *close_port_forward = true;
                         return Ok(None);
                     }
@@ -793,6 +793,48 @@ mod login_tests {
             let (mut a, mut a_peer) = loopback().await;
             assert!(login_with_hash(&ui, "pw", hash("a"), "a", 1, true, &mut Default::default(), &mut a).await);
             assert!(login_at(&mut a_peer).await.port_forward().multiplex);
+        });
+    }
+
+    #[test]
+    fn listen_exits_promptly_when_ui_sender_is_dropped() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = i32::from(probe.local_addr().unwrap().port());
+            drop(probe);
+            assert!(port > 0);
+
+            let ui = window();
+            let lc = ui.get_lch();
+            let (tx, rx) = mpsc::unbounded_channel::<Data>();
+            tokio::spawn(async move {
+                sleep(Duration::from_millis(20)).await;
+                drop(tx);
+            });
+
+            let res = tokio::time::timeout(
+                Duration::from_secs(2),
+                listen(
+                    "peer".to_owned(),
+                    String::new(),
+                    port,
+                    ui,
+                    rx,
+                    "",
+                    "",
+                    lc,
+                    "127.0.0.1".to_owned(),
+                    3000,
+                ),
+            )
+            .await;
+
+            assert!(res.is_ok(), "listen() timed out after ui_receiver sender was dropped");
+            assert!(res.unwrap().is_ok());
         });
     }
 }

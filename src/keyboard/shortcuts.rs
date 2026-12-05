@@ -75,6 +75,7 @@ pub mod action_id {
     pub const VIBE_TOGGLE_ORB: &str           = "vibe_toggle_orb";
     pub const VIBE_TOGGLE_PIP: &str           = "vibe_toggle_pip";
     pub const VIBE_ESCAPE_GRAB: &str          = "vibe_escape_grab";
+    pub const VIBE_OPEN_FILE_TRANSFER: &str   = "vibe_open_file_transfer";
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -309,6 +310,26 @@ impl VibeHotkeyBinding {
         }
     }
 
+    pub(crate) fn default_open_file_transfer() -> Self {
+        Self {
+            key: "f".into(),
+            control: true,
+            alt: true,
+            meta: false,
+            shift: false,
+        }
+    }
+
+    pub(crate) fn default_toggle_hud() -> Self {
+        Self {
+            key: "n".into(),
+            control: true,
+            alt: true,
+            meta: false,
+            shift: false,
+        }
+    }
+
     pub(crate) fn has_primary_modifier(&self) -> bool {
         self.control || self.alt || self.meta
     }
@@ -332,6 +353,8 @@ pub(crate) struct VibeControlHotkeys {
     pub(crate) escape_grab: Option<VibeHotkeyBinding>,
     pub(crate) switch_display_prev: Option<VibeHotkeyBinding>,
     pub(crate) switch_display_next: Option<VibeHotkeyBinding>,
+    pub(crate) open_file_transfer: Option<VibeHotkeyBinding>,
+    pub(crate) toggle_hud: Option<VibeHotkeyBinding>,
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -343,6 +366,8 @@ impl Default for VibeControlHotkeys {
             escape_grab: Some(VibeHotkeyBinding::default_escape_grab()),
             switch_display_prev: Some(VibeHotkeyBinding::default_switch_display_prev()),
             switch_display_next: Some(VibeHotkeyBinding::default_switch_display_next()),
+            open_file_transfer: Some(VibeHotkeyBinding::default_open_file_transfer()),
+            toggle_hud: Some(VibeHotkeyBinding::default_toggle_hud()),
         }
     }
 }
@@ -515,12 +540,55 @@ pub(crate) fn parse_vibe_control_hotkeys(raw: &str) -> VibeControlHotkeys {
         VibeHotkeyBinding::default_switch_display_next(),
         true,
     );
+    let open_file_transfer = parse_vibe_binding_field(
+        obj,
+        "openFileTransfer",
+        VibeHotkeyBinding::default_open_file_transfer(),
+        true,
+    );
+    let toggle_hud = parse_vibe_binding_field(
+        obj,
+        "toggleHud",
+        VibeHotkeyBinding::default_toggle_hud(),
+        true,
+    );
+    // Preserve older saved configs when newly added optional fields were omitted
+    // and their defaults collide with an explicitly configured binding.
+    let collides_with_explicit = |candidate: &Option<VibeHotkeyBinding>| -> bool {
+        let Some(candidate) = candidate else {
+            return false;
+        };
+        [
+            ("toggleOrb", &toggle_orb),
+            ("togglePip", &toggle_pip),
+            ("escapeGrab", &escape_grab),
+            ("switchDisplayPrev", &switch_display_prev),
+            ("switchDisplayNext", &switch_display_next),
+            ("openFileTransfer", &open_file_transfer),
+            ("toggleHud", &toggle_hud),
+        ]
+        .into_iter()
+        .any(|(field, binding)| obj.contains_key(field) && binding.as_ref() == Some(candidate))
+    };
+    let drop_prev =
+        !obj.contains_key("switchDisplayPrev") && collides_with_explicit(&switch_display_prev);
+    let drop_next =
+        !obj.contains_key("switchDisplayNext") && collides_with_explicit(&switch_display_next);
+    let drop_file =
+        !obj.contains_key("openFileTransfer") && collides_with_explicit(&open_file_transfer);
+    let drop_hud = !obj.contains_key("toggleHud") && collides_with_explicit(&toggle_hud);
+    let switch_display_prev = if drop_prev { None } else { switch_display_prev };
+    let switch_display_next = if drop_next { None } else { switch_display_next };
+    let open_file_transfer = if drop_file { None } else { open_file_transfer };
+    let toggle_hud = if drop_hud { None } else { toggle_hud };
     let all = [
         &toggle_orb,
         &toggle_pip,
         &escape_grab,
         &switch_display_prev,
         &switch_display_next,
+        &open_file_transfer,
+        &toggle_hud,
     ];
     for i in 0..all.len() {
         if let Some(left) = all[i] {
@@ -539,6 +607,8 @@ pub(crate) fn parse_vibe_control_hotkeys(raw: &str) -> VibeControlHotkeys {
         escape_grab,
         switch_display_prev,
         switch_display_next,
+        open_file_transfer,
+        toggle_hud,
     }
 }
 
@@ -728,6 +798,16 @@ fn match_vibe_control_normalized(
             return Some(action_id::SWITCH_DISPLAY_NEXT);
         }
     }
+    if let Some(binding) = &hotkeys.open_file_transfer {
+        if binding.matches(key, alt, ctrl, shift, command) {
+            return Some(action_id::VIBE_OPEN_FILE_TRANSFER);
+        }
+    }
+    if let Some(binding) = &hotkeys.toggle_hud {
+        if binding.matches(key, alt, ctrl, shift, command) {
+            return Some(action_id::TOGGLE_QUALITY_MONITOR);
+        }
+    }
     None
 }
 
@@ -780,9 +860,11 @@ fn action_available_on_platform(action: &str, platform: &str, is_wayland: bool) 
     let mobile = matches!(platform, "android" | "ios");
     match action {
         action_id::TOGGLE_RELATIVE_MOUSE_MODE => !mobile && !is_wayland,
-        // On macOS, VibeRemote manages display-switch hotkeys centrally in
-        // `vibe-control-hotkeys` (single source of truth).
-        action_id::SWITCH_DISPLAY_PREV | action_id::SWITCH_DISPLAY_NEXT => platform != "macos",
+        // On macOS, VibeRemote manages display-switch and HUD hotkeys centrally
+        // in `vibe-control-hotkeys` (single source of truth).
+        action_id::SWITCH_DISPLAY_PREV
+        | action_id::SWITCH_DISPLAY_NEXT
+        | action_id::TOGGLE_QUALITY_MONITOR => platform != "macos",
         action_id::TOGGLE_FULLSCREEN | action_id::SCREENSHOT | action_id::SWITCH_TAB_NEXT
         | action_id::SWITCH_TAB_PREV | action_id::CLOSE_TAB | action_id::SWITCH_SIDES
         | action_id::TOGGLE_TOOLBAR | action_id::PIN_TOOLBAR | action_id::SWITCH_DISPLAY_ALL
@@ -911,12 +993,14 @@ const RELEASE_ACTION_IDS: &[&str] = &[
 pub fn runs_on_release(action_id: &str) -> bool {
     // A clipboard consent dialog can consume the trigger release. Web keeps
     // this action on key-down for browser clipboard user activation.
-    // `VIBE_TOGGLE_PIP` and `VIBE_ESCAPE_GRAB` pause macOS keyboard grab
-    // immediately on entry; firing on release lets the active grab receive the
-    // matching KeyRelease and clear `FIRED_KEYS` before grabbing stops.
+    // `VIBE_TOGGLE_PIP`, `VIBE_ESCAPE_GRAB`, and `VIBE_OPEN_FILE_TRANSFER`
+    // pause macOS keyboard grab or open a window that shifts focus; firing on
+    // release lets the active grab receive the matching KeyRelease and clear
+    // `FIRED_KEYS` before focus/grab changes.
     action_id == action_id::SEND_CLIPBOARD_KEYSTROKES
         || action_id == action_id::VIBE_TOGGLE_PIP
         || action_id == action_id::VIBE_ESCAPE_GRAB
+        || action_id == action_id::VIBE_OPEN_FILE_TRANSFER
         || RELEASE_ACTION_IDS.contains(&action_id)
 }
 
@@ -2281,6 +2365,8 @@ pub(super) mod tests {
             }),
             switch_display_prev: None,
             switch_display_next: None,
+            open_file_transfer: None,
+            toggle_hud: None,
         };
         assert_eq!(match_vibe_control_normalized("g", false, false, true, false, &manual), None);
         assert_eq!(match_vibe_control_normalized("p", false, false, false, false, &manual), None);
@@ -2304,15 +2390,27 @@ pub(super) mod tests {
         assert_eq!(parse_vibe_control_hotkeys(conflict_orb_pip), defaults);
 
         let conflict_escape_display = r#"{
-            "escapeGrab": { "rustKey": "n", "control": false, "alt": true, "meta": true, "shift": false }
+            "escapeGrab": { "rustKey": "n", "control": false, "alt": true, "meta": true, "shift": false },
+            "switchDisplayNext": { "rustKey": "n", "control": false, "alt": true, "meta": true, "shift": false }
         }"#;
         assert_eq!(parse_vibe_control_hotkeys(conflict_escape_display), defaults);
+
+        let conflict_escape_mandatory_default = r#"{
+            "escapeGrab": { "rustKey": "g", "control": true, "alt": true, "meta": false, "shift": false }
+        }"#;
+        assert_eq!(parse_vibe_control_hotkeys(conflict_escape_mandatory_default), defaults);
 
         let conflict_prev_next = r#"{
             "switchDisplayPrev": { "rustKey": "bracket_left", "control": false, "alt": true, "meta": true, "shift": false },
             "switchDisplayNext": { "rustKey": "bracket_left", "control": false, "alt": true, "meta": true, "shift": false }
         }"#;
         assert_eq!(parse_vibe_control_hotkeys(conflict_prev_next), defaults);
+
+        let conflict_file_hud = r#"{
+            "openFileTransfer": { "rustKey": "f", "control": true, "alt": true, "meta": false, "shift": false },
+            "toggleHud": { "rustKey": "f", "control": true, "alt": true, "meta": false, "shift": false }
+        }"#;
+        assert_eq!(parse_vibe_control_hotkeys(conflict_file_hud), defaults);
     }
 
     #[test]
@@ -2372,7 +2470,9 @@ pub(super) mod tests {
             toggle_pip: Some(shared.clone()),
             escape_grab: Some(shared.clone()),
             switch_display_prev: Some(shared.clone()),
-            switch_display_next: Some(shared),
+            switch_display_next: Some(shared.clone()),
+            open_file_transfer: Some(shared.clone()),
+            toggle_hud: Some(shared),
         };
         assert_eq!(
             match_vibe_control_normalized("escape", true, true, false, false, &all_same),
@@ -2458,6 +2558,8 @@ pub(super) mod tests {
             );
             let escape_hit = match_event(&make_press(Key::Escape));
             let orb_hit = match_event(&make_press(Key::KeyG));
+            let file_hit = match_event(&make_press(Key::KeyF));
+            let hud_hit = match_event(&make_press(Key::KeyN));
             super::super::event_to_key_events(
                 "macos".into(), &rel_ctrl, KeyboardMode::Map, None,
             );
@@ -2477,6 +2579,8 @@ pub(super) mod tests {
 
             assert_eq!(escape_hit.as_deref(), Some(action_id::VIBE_ESCAPE_GRAB));
             assert_eq!(orb_hit.as_deref(), Some(action_id::VIBE_TOGGLE_ORB));
+            assert_eq!(file_hit.as_deref(), Some(action_id::VIBE_OPEN_FILE_TRANSFER));
+            assert_eq!(hud_hit.as_deref(), Some(action_id::TOGGLE_QUALITY_MONITOR));
             assert_eq!(pip_hit.as_deref(), Some(action_id::VIBE_TOGGLE_PIP));
             assert_eq!(disp_prev_hit.as_deref(), Some(action_id::SWITCH_DISPLAY_PREV));
             assert_eq!(disp_next_hit.as_deref(), Some(action_id::SWITCH_DISPLAY_NEXT));
@@ -2522,5 +2626,146 @@ pub(super) mod tests {
         assert!(!action_available_on_platform(action_id::SWITCH_DISPLAY_NEXT, "macos", false));
         assert!(action_available_on_platform(action_id::SWITCH_DISPLAY_PREV, "windows", false));
         assert!(action_available_on_platform(action_id::SWITCH_DISPLAY_NEXT, "linux", false));
+    }
+
+    #[test]
+    fn vibe_seven_hotkeys_file_transfer_and_hud_defaults_clear_release_and_platform_scope() {
+        let defaults = VibeControlHotkeys::default();
+        assert_eq!(
+            match_vibe_control_normalized("f", true, true, false, false, &defaults),
+            Some(action_id::VIBE_OPEN_FILE_TRANSFER)
+        );
+        assert_eq!(
+            match_vibe_control_normalized("n", true, true, false, false, &defaults),
+            Some(action_id::TOGGLE_QUALITY_MONITOR)
+        );
+        // Cmd+Opt+N still routes to switch_display_next (distinct from Ctrl+Opt+N).
+        assert_eq!(
+            match_vibe_control_normalized("n", true, false, false, true, &defaults),
+            Some(action_id::SWITCH_DISPLAY_NEXT)
+        );
+
+        let custom_seven = r#"{
+            "toggleOrb": { "rustKey": "g", "control": true, "alt": true, "meta": false, "shift": false },
+            "togglePip": { "rustKey": "g", "control": false, "alt": true, "meta": false, "shift": false },
+            "escapeGrab": { "rustKey": "escape", "control": true, "alt": true, "meta": false, "shift": false },
+            "switchDisplayPrev": { "rustKey": "b", "control": false, "alt": true, "meta": true, "shift": false },
+            "switchDisplayNext": { "rustKey": "n", "control": false, "alt": true, "meta": true, "shift": false },
+            "openFileTransfer": { "rustKey": "t", "control": true, "alt": true, "meta": false, "shift": false },
+            "toggleHud": { "rustKey": "h", "control": true, "alt": true, "meta": false, "shift": false }
+        }"#;
+        let parsed = parse_vibe_control_hotkeys(custom_seven);
+        assert_eq!(
+            match_vibe_control_normalized("t", true, true, false, false, &parsed),
+            Some(action_id::VIBE_OPEN_FILE_TRANSFER)
+        );
+        assert_eq!(
+            match_vibe_control_normalized("h", true, true, false, false, &parsed),
+            Some(action_id::TOGGLE_QUALITY_MONITOR)
+        );
+
+        // Explicit `null` clears `openFileTransfer` and `toggleHud`.
+        let cleared = r#"{
+            "openFileTransfer": null,
+            "toggleHud": null
+        }"#;
+        let parsed_cleared = parse_vibe_control_hotkeys(cleared);
+        assert_eq!(parsed_cleared.open_file_transfer, None);
+        assert_eq!(parsed_cleared.toggle_hud, None);
+        assert_eq!(
+            match_vibe_control_normalized("f", true, true, false, false, &parsed_cleared),
+            None
+        );
+        assert_eq!(
+            match_vibe_control_normalized("n", true, true, false, false, &parsed_cleared),
+            None
+        );
+
+        // `VIBE_OPEN_FILE_TRANSFER` opens a separate window and must run on release;
+        // `TOGGLE_QUALITY_MONITOR` toggles the overlay in place.
+        assert!(runs_on_release(action_id::VIBE_OPEN_FILE_TRANSFER));
+        assert!(!runs_on_release(action_id::TOGGLE_QUALITY_MONITOR));
+
+        // Upstream `keyboard-shortcuts` excludes `toggle_quality_monitor` on macOS.
+        assert!(!action_available_on_platform(action_id::TOGGLE_QUALITY_MONITOR, "macos", false));
+        assert!(action_available_on_platform(action_id::TOGGLE_QUALITY_MONITOR, "windows", false));
+        assert!(action_available_on_platform(action_id::TOGGLE_QUALITY_MONITOR, "linux", false));
+    }
+
+    #[test]
+    fn vibe_five_key_legacy_json_defaults_and_preserves_custom_on_optional_collision() {
+        // Non-colliding 5-key JSON receives defaults for omitted `openFileTransfer` and `toggleHud`.
+        let legacy_five = r#"{
+            "toggleOrb": { "rustKey": "k", "control": true, "alt": true, "meta": false, "shift": false },
+            "togglePip": { "rustKey": "j", "control": false, "alt": true, "meta": false, "shift": false },
+            "escapeGrab": { "rustKey": "escape", "control": true, "alt": true, "meta": false, "shift": false },
+            "switchDisplayPrev": { "rustKey": "bracket_left", "control": false, "alt": true, "meta": true, "shift": false },
+            "switchDisplayNext": { "rustKey": "bracket_right", "control": false, "alt": true, "meta": true, "shift": false }
+        }"#;
+        let parsed = parse_vibe_control_hotkeys(legacy_five);
+        assert_eq!(
+            parsed.open_file_transfer,
+            Some(VibeHotkeyBinding::default_open_file_transfer())
+        );
+        assert_eq!(parsed.toggle_hud, Some(VibeHotkeyBinding::default_toggle_hud()));
+        assert_eq!(
+            match_vibe_control_normalized("f", true, true, false, false, &parsed),
+            Some(action_id::VIBE_OPEN_FILE_TRANSFER)
+        );
+        assert_eq!(
+            match_vibe_control_normalized("n", true, true, false, false, &parsed),
+            Some(action_id::TOGGLE_QUALITY_MONITOR)
+        );
+
+        // Older 5-key JSON where `toggleOrb` was customized to `Ctrl+Opt+F` (colliding
+        // with omitted `openFileTransfer` default) keeps all 5 user bindings and drops
+        // only `open_file_transfer` to `None`.
+        let legacy_colliding_file = r#"{
+            "toggleOrb": { "rustKey": "f", "control": true, "alt": true, "meta": false, "shift": false },
+            "togglePip": { "rustKey": "j", "control": false, "alt": true, "meta": false, "shift": false },
+            "escapeGrab": { "rustKey": "escape", "control": true, "alt": true, "meta": false, "shift": false },
+            "switchDisplayPrev": { "rustKey": "b", "control": false, "alt": true, "meta": true, "shift": false },
+            "switchDisplayNext": { "rustKey": "n", "control": false, "alt": true, "meta": true, "shift": false }
+        }"#;
+        let preserved = parse_vibe_control_hotkeys(legacy_colliding_file);
+        assert_eq!(
+            match_vibe_control_normalized("f", true, true, false, false, &preserved),
+            Some(action_id::VIBE_TOGGLE_ORB)
+        );
+        assert_eq!(
+            match_vibe_control_normalized("j", true, false, false, false, &preserved),
+            Some(action_id::VIBE_TOGGLE_PIP)
+        );
+        assert_eq!(preserved.open_file_transfer, None);
+        assert_eq!(preserved.toggle_hud, Some(VibeHotkeyBinding::default_toggle_hud()));
+        assert_eq!(
+            match_vibe_control_normalized("n", true, true, false, false, &preserved),
+            Some(action_id::TOGGLE_QUALITY_MONITOR)
+        );
+
+        // Same preservation when an omitted optional display-switch key collides with an explicit binding.
+        let legacy_two_colliding_display = r#"{
+            "toggleOrb": { "rustKey": "b", "control": false, "alt": true, "meta": true, "shift": false },
+            "togglePip": { "rustKey": "n", "control": true, "alt": true, "meta": false, "shift": false }
+        }"#;
+        let preserved_two = parse_vibe_control_hotkeys(legacy_two_colliding_display);
+        assert_eq!(
+            match_vibe_control_normalized("b", true, false, false, true, &preserved_two),
+            Some(action_id::VIBE_TOGGLE_ORB)
+        );
+        assert_eq!(
+            match_vibe_control_normalized("n", true, true, false, false, &preserved_two),
+            Some(action_id::VIBE_TOGGLE_PIP)
+        );
+        assert_eq!(preserved_two.switch_display_prev, None);
+        assert_eq!(preserved_two.toggle_hud, None);
+        assert_eq!(
+            preserved_two.switch_display_next,
+            Some(VibeHotkeyBinding::default_switch_display_next())
+        );
+        assert_eq!(
+            preserved_two.open_file_transfer,
+            Some(VibeHotkeyBinding::default_open_file_transfer())
+        );
     }
 }

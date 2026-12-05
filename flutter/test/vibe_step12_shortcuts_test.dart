@@ -954,9 +954,9 @@ void main() {
         isNull,
       );
 
-      // toUpstreamReservedBindings includes all 5 by default and omits cleared entries
+      // toUpstreamReservedBindings includes all 7 by default and omits cleared entries
       final allReserved = VibeHotkeyConfig.defaults.toUpstreamReservedBindings();
-      expect(allReserved.length, 5);
+      expect(allReserved.length, 7);
       final prevEntry = allReserved.firstWhere(
         (b) => b['action'] == VibeHotkeyConfig.kReservedSwitchDisplayPrevId,
       );
@@ -964,7 +964,7 @@ void main() {
       expect(prevEntry['mods'], containsAll(['primary', 'alt']));
 
       final clearedReserved = cleared.toUpstreamReservedBindings();
-      expect(clearedReserved.length, 3);
+      expect(clearedReserved.length, 5);
       expect(
         clearedReserved.any(
           (b) =>

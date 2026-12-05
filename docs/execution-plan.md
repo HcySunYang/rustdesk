@@ -245,8 +245,8 @@
   2. **会话生命周期隔离原则**：内嵌在远控页的端口转发隧道出错或关闭时，必须与主桌面会话彻底隔离（绝不能触发全局断连把正在写代码的远程桌面关掉）。
   3. 将辅助终端与双向文件传输统一收口至首页设备卡与控制中心，执行 Mac 主力版 ≥ 2 小时连续 Vibe Coding 端到端验收。
 - **验收标准（DoD）**：
-  - [ ] `flutter analyze` 与全量 `flutter test` 通过，产出首版签名公证 `.dmg`；
-  - [ ] **🎉 里程碑达成：VibeRemote macOS 主力可用版（100% 替代 UU 远程写代码）**。
+  - [x] `flutter analyze` 与全量 `flutter test` 通过（`./scripts/build-macos-dev.sh --release --test` 全绿：Rust release `--lib` `321/321`、`clipboard` `22/22`、`cargo check --locked --bin service` 通过、`flutter analyze --no-pub` 新增代码 0 issues、`flutter test --no-pub` `+291 ~2` 含 14 项 Step 14 单元/Widget 测、`VibeRemote.app` `74.5MB` Release 实包 `codesign --verify --deep --strict` 与 `--version=1.5.3` 通过，`./deploy/release-macos-dmg.sh --dry-run` `0 failure(s)`，并闭合内部审查 `P1-1`/`P2-1` 与外部专家审查 `P1-1` 经 `VibeRemote Architect` 复核 `APPROVE`）；
+  - [ ] 待用户本机配置 Apple Developer ID 签名与公证凭据后执行 `deploy/release-macos-dmg.sh --apply` 产出首版签名公证 `.dmg`，并完成两台真机 Mac ≥ 2 小时连续 Vibe Coding 端到端验收（**🎉 里程碑：VibeRemote macOS 主力可用版**）。
 
 ---
 
