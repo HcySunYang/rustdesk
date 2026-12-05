@@ -6,11 +6,11 @@ applyTo: "flutter/**"
 
 # Flutter Apple 客户端编码规范（macOS & iOS）
 
-> 本规范建立在根目录 [`AGENTS.md`](../../AGENTS.md) 与 [`docs/PRD.md`](../../docs/PRD.md) 之上。
+> 本规范建立在根目录 [`AGENTS.md`](../../AGENTS.md) 与 [`docs/viberemote/PRD.md`](../../docs/viberemote/PRD.md) 之上。
 
 ## 1. 目标平台与极简剪枝原则
 - 本项目仅聚焦 **macOS 桌面端（`flutter/lib/desktop/`）** 与 **iOS / iPadOS 移动端（`flutter/lib/mobile/`）**。
-- 新建或重构页面严格对齐 `docs/PRD.md` 第 4 章原型与第 2 章 UU 远程取舍矩阵：
+- 新建或重构页面严格对齐 `docs/viberemote/PRD.md` 第 4 章原型与第 2 章 UU 远程取舍矩阵：
   - 保留并打磨：我的设备卡片、权限自检、多屏页签与拖出独立窗、悬浮球控制中心、小窗置顶 / iOS PiP、画质/自定义码率与流量统计、常驻网络 HUD、防窥+静音+锁屏、文件传输、一键端口转发、辅助终端、iOS 双触控模式 + 外接妙控键盘 + 语音/Prompt 直发框 + 开发组合键条。
   - 隐藏/移除：游戏摇杆/手柄入口、远程打印、查看摄像头、语音通话、白板、公共服务器提示、帮助/推广卡片、Windows/Linux/Android 专属设置项。
 

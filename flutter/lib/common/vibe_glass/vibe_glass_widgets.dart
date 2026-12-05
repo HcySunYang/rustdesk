@@ -461,98 +461,67 @@ class _VibeBotPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final w = size.width;
-    final h = size.height;
-    final center = Offset(w / 2, h * 0.54);
+    final sx = size.width / 128.0;
+    final sy = size.height / 128.0;
+    canvas.save();
+    canvas.scale(sx, sy);
 
-    // Subtle orbit ring
-    final ringPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = w * 0.055
-      ..shader = LinearGradient(
-        colors: [glass.brandOrbitStart, glass.brandOrbitEnd],
+    // Continuous-curvature macOS squircle background (V-Prism brand mark)
+    final squircle = Path()
+      ..moveTo(64, 4)
+      ..cubicTo(92, 4, 106, 4, 115, 13)
+      ..cubicTo(124, 22, 124, 36, 124, 64)
+      ..cubicTo(124, 92, 124, 106, 115, 115)
+      ..cubicTo(106, 124, 92, 124, 64, 124)
+      ..cubicTo(36, 124, 22, 124, 13, 115)
+      ..cubicTo(4, 106, 4, 92, 4, 64)
+      ..cubicTo(4, 36, 4, 22, 13, 13)
+      ..cubicTo(22, 4, 36, 4, 64, 4)
+      ..close();
+
+    final bgPaint = Paint()
+      ..shader = const LinearGradient(
+        colors: [Color(0xFF312E81), Color(0xFF4F46E5), Color(0xFF38BDF8)],
+        stops: [0.0, 0.5, 1.0],
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
-      ).createShader(Rect.fromLTWH(0, 0, w, h));
+      ).createShader(const Rect.fromLTWH(8, 8, 112, 112));
+    canvas.drawPath(squircle, bgPaint);
 
-    // Antenna nubs
-    final antennaPaint = Paint()
-      ..color = glass.brandOrbitStart
-      ..strokeWidth = w * 0.075
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(
-      Offset(w * 0.30, h * 0.24),
-      Offset(w * 0.22, h * 0.12),
-      antennaPaint,
+    // Left translucent glass wing
+    final leftWing = Path()
+      ..moveTo(31, 39)
+      ..lineTo(47, 39)
+      ..lineTo(71.5, 91)
+      ..lineTo(55.5, 91)
+      ..close();
+    canvas.drawPath(
+      leftWing,
+      Paint()..color = const Color.fromRGBO(255, 255, 255, 0.68),
     );
-    canvas.drawLine(
-      Offset(w * 0.70, h * 0.24),
-      Offset(w * 0.78, h * 0.12),
-      antennaPaint,
+
+    // Right bright glass wing overlapping at the base
+    final rightWing = Path()
+      ..moveTo(81, 39)
+      ..lineTo(97, 39)
+      ..lineTo(71.5, 91)
+      ..lineTo(55.5, 91)
+      ..close();
+    canvas.drawPath(
+      rightWing,
+      Paint()..color = const Color.fromRGBO(255, 255, 255, 0.94),
     );
+
+    // Status accent dot (aurora mint by default, coral when privacy shield mood)
+    final dotColor =
+        mood == VibeBotMood.shield ? glass.coral : const Color(0xFF34D399);
     canvas.drawCircle(
-      Offset(w * 0.78, h * 0.12),
-      w * 0.055,
-      Paint()..color = glass.mint,
+      const Offset(96.5, 32.5),
+      4.2,
+      Paint()..color = dotColor,
     );
 
-    // Helmet shell
-    final helmetRect = Rect.fromCenter(
-      center: center,
-      width: w * 0.78,
-      height: h * 0.68,
-    );
-    final helmetRRect =
-        RRect.fromRectAndRadius(helmetRect, Radius.circular(w * 0.28));
-    final shellPaint = Paint()
-      ..shader = LinearGradient(
-        colors: [
-          glass.isDark ? const Color(0xFF3A4972) : const Color(0xFFFFFFFF),
-          glass.isDark ? const Color(0xFF25304D) : const Color(0xFFE6EEFF),
-        ],
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-      ).createShader(helmetRect);
-    canvas.drawRRect(helmetRRect, shellPaint);
-    canvas.drawRRect(helmetRRect, ringPaint);
-
-    // Visor
-    final visorRect = Rect.fromCenter(
-      center: Offset(w / 2, h * 0.55),
-      width: w * 0.56,
-      height: h * 0.40,
-    );
-    final visorRRect =
-        RRect.fromRectAndRadius(visorRect, Radius.circular(w * 0.17));
-    canvas.drawRRect(
-      visorRRect,
-      Paint()
-        ..shader = const LinearGradient(
-          colors: [Color(0xFF1E293B), Color(0xFF312E81)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ).createShader(visorRect),
-    );
-
-    // Glowing eyes
-    final eyeColor =
-        mood == VibeBotMood.shield ? glass.coral : glass.brandOrbitEnd;
-    final eyePaint = Paint()..color = eyeColor;
-    canvas.drawCircle(Offset(w * 0.40, h * 0.53), w * 0.055, eyePaint);
-    canvas.drawCircle(Offset(w * 0.60, h * 0.53), w * 0.055, eyePaint);
-
-    // Friendly smile arc
-    final smilePaint = Paint()
-      ..color = Colors.white.withAlpha(220)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = w * 0.045
-      ..strokeCap = StrokeCap.round;
-    final smileRect = Rect.fromCenter(
-      center: Offset(w * 0.50, h * 0.58),
-      width: w * 0.20,
-      height: h * 0.12,
-    );
-    canvas.drawArc(smileRect, 0.18 * math.pi, 0.64 * math.pi, false, smilePaint);
+    canvas.restore();
   }
 
   @override

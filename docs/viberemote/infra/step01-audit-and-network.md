@@ -2,7 +2,7 @@
 
 > **审计时间**：`2026-12-02`（Asia/Shanghai, UTC+8）
 > **执行角色**：`VibeRemote Senior Core Engineer`
-> **关联任务**：`docs/execution-plan.md` Step 01 · `docs/roadmap.md` `0.1`
+> **关联任务**：`docs/viberemote/execution-plan.md` Step 01 · `docs/viberemote/roadmap.md` `0.1`
 > **操作范围**：100% 只读巡检与主动出站网络探测（**0 线上资源变更、0 容器/配置修改、0 敏感信息入库**）
 
 ---

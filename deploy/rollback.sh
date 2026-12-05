@@ -168,7 +168,7 @@ REMOTE
 
     local ts_utc
     ts_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    vr_log_ok "回滚完成（to-tag=${TARGET_TAG}）。请将以下脱敏记录追加至 docs/infra/deployment-log.md："
+    vr_log_ok "回滚完成（to-tag=${TARGET_TAG}）。请将以下脱敏记录追加至 docs/viberemote/infra/deployment-log.md："
     # shellcheck disable=SC2016
     printf '  | %s | rollback | `%s` | vr /health=200 & /ready=404; 共存项目零变化 |\n' "${ts_utc}" "${TARGET_TAG}"
 }

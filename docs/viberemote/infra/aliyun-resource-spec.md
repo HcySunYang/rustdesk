@@ -46,7 +46,7 @@
      - `wss://vr.<BASE_DOMAIN>:9443/ws/relay` → 容器内 `vr/hbbr:21119`
      - `https://vr.<BASE_DOMAIN>:9443/api/*` → 容器内 `vr/api:8000`
      - `https://vr.<BASE_DOMAIN>:9443/health` → 轻量健康探针（公网 `/ready` 固定返回 `404`）
-  - Nginx WebSocket 代理必须配置 `proxy_read_timeout 180s;`、`proxy_send_timeout 180s;` 与 `proxy_buffering off;`，防止长连接在 60s 空闲时被切断（参见 [rendezvous_mediator.rs](../../src/rendezvous_mediator.rs) 注释要求）。
+  - Nginx WebSocket 代理必须配置 `proxy_read_timeout 180s;`、`proxy_send_timeout 180s;` 与 `proxy_buffering off;`，防止长连接在 60s 空闲时被切断（参见 [rendezvous_mediator.rs](../../../src/rendezvous_mediator.rs) 注释要求）。
   - **⚠️ 开源 `hbbs` 协议与 `9443` 端口强约束（代码实证）**：
     1. 原版开源 OSS `hbbs` 仅在 `21116/udp` 接受被控端注册，且其 WebSocket 通道不处理在线状态查询（`OnlineRequest`）。因此 Phase 0 实测必须区分 `21116/udp` 与 `9443/tcp` 可达性：若 `21116/udp` 可达，被控端走原生注册、WSS 下的在线状态可由 `vr/api` 心跳兜底；若公司网封禁 `21116/udp`，切勿低估开源 `hbbs` 改造量（需持久 WS 推送路由与保活），应先评估是否改走独立隧道或 Pro 方案；
     2. 客户端启用 WSS 时必须显式配置 WebSocket 端口 `9443`，严防默认省略端口直打同机 `YangLao` 的 `443`；Nginx 反代 `21118/21119` 时应覆写 `X-Real-IP` 为真实来源地址。
@@ -90,7 +90,7 @@ Phase 0 实测微软中国企业网时，如出现以下两种情况之一，按
    - 发版前、发版后分别只读探活：
      - `YangLao`：`https://<BASE_DOMAIN>/health` 返回 `200` 且 `yanglao` 容器 `Name|Image|StartedAt` 零变化；
      - `SunnyNest (CIT)`：`https://cit.<BASE_DOMAIN>:8443/health` 返回 `200` 且 `cit` 容器 `Name|Image|StartedAt` 零变化。
-   - 任何一项基线偏离立即告警中止并记录到 `docs/infra/deployment-log.md`（仅存无密钥操作留证）。
+   - 任何一项基线偏离立即告警中止并记录到 `docs/viberemote/infra/deployment-log.md`（仅存无密钥操作留证）。
 3. **本机凭据文件契约（均在 `.gitignore` 中忽略）**：
    - `deploy/config.local.env`（`0600`）：本机执行脚本使用的 ECS IP、域名、安全组 ID、Apple Team ID、ASC API Key ID 等（模板为 `deploy/config.local.env.example`）；
    - `deploy/.env.prod`（`0600`）：远端 `vr/api` 使用的管理员账号口令哈希、签名密钥等（模板为 `deploy/.env.prod.example`）；

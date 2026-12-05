@@ -16,8 +16,8 @@ description: "VibeRemote（RustDesk Fork · Apple 生态）Rust/Tokio/macOS 原�
 
 ## Step 0 · 定位范围与必读上下文
 
-1. 明确改动范围（`git diff` / 目标文件），读对应 [PRD](../../../docs/PRD.md)、[Roadmap](../../../docs/roadmap.md)、[安全规范](../../instructions/security.instructions.md) 与 [DoD](../../instructions/definition-of-done.instructions.md)。
-2. 涉 `deploy/**` 或服务端时必读 [阿里云隔离 Spec](../../../docs/infra/aliyun-resource-spec.md)；涉 `src/**` 时必读 [Rust & macOS 规范](../../instructions/rust-macos.instructions.md) 与根目录 [AGENTS.md](../../../AGENTS.md)；涉 `flutter/**` 时必读 [Flutter Apple 规范](../../instructions/flutter-apple.instructions.md)。
+1. 明确改动范围（`git diff` / 目标文件），读对应 [PRD](../../../docs/viberemote/PRD.md)、[Roadmap](../../../docs/viberemote/roadmap.md)、[安全规范](../../instructions/security.instructions.md) 与 [DoD](../../instructions/definition-of-done.instructions.md)。
+2. 涉 `deploy/**` 或服务端时必读 [阿里云隔离 Spec](../../../docs/viberemote/infra/aliyun-resource-spec.md)；涉 `src/**` 时必读 [Rust & macOS 规范](../../instructions/rust-macos.instructions.md) 与根目录 [AGENTS.md](../../../AGENTS.md)；涉 `flutter/**` 时必读 [Flutter Apple 规范](../../instructions/flutter-apple.instructions.md)。
 
 ## Step 1 · VibeRemote 6 大红线（最先查）
 

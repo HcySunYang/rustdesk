@@ -10,11 +10,11 @@ argument-hint: "要执行什么（如 '宿主机余量核验'、'dry-run 预检'
 > 1. **未经用户明确指令，严禁执行 `--apply`、云端写入命令或任何改变阿里云线上状态的操作**（默认只允许 `--dry-run` 与只读探查）。
 > 2. **双项目零触碰红线（Zero-Touch YangLao & SunnyNest/CIT）**：绝不修改 `/opt/yanglao` 与 `/opt/cit`，绝不触碰端口 **`80`/`443`/`8443`**、Docker 子网 **`172.28.0.0/16` & `172.30.0.0/16`**、数据库 **`yanglao_prod` & `cit_prod`**、账号 **`albumstudio_app` & `cit_app`** 或 Redis DB **`5`**；严禁执行无过滤 `docker system/network/volume prune`。
 > 3. **公开 Fork 零泄密**：所有真实 IP、云实例 ID、域名密钥、SSH 私钥与 `id_ed25519` 仅存于 `.gitignore` 忽略的本地 `deploy/config.local.env`、`deploy/.env.prod` 与 `deploy/keys/`，严禁打印或提交到仓库。
-> 4. **留证台账**：每次线上变更后，仅将无密钥的版本 tag、时间戳与双项目零影响探活结果记录到 `docs/infra/deployment-log.md`。
+> 4. **留证台账**：每次线上变更后，仅将无密钥的版本 tag、时间戳与双项目零影响探活结果记录到 `docs/viberemote/infra/deployment-log.md`。
 
 ---
 
-## 1. 隔离拓扑速查（完整见 [`docs/infra/aliyun-resource-spec.md`](../../../docs/infra/aliyun-resource-spec.md)）
+## 1. 隔离拓扑速查（完整见 [`docs/viberemote/infra/aliyun-resource-spec.md`](../../../docs/viberemote/infra/aliyun-resource-spec.md)）
 
 | 项目 | 宿主机目录 | Compose / 镜像 | Docker 子网 | 宿主机端口 | 健康守护探针 |
 |------|------------|----------------|-------------|------------|--------------|

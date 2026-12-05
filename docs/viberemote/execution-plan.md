@@ -2,7 +2,7 @@
 
 > **文档定位**：本手册用于为 AI Agent **引领方向、锁定架构边界与验收目标**（Step 01 → Step 20）。
 > **编写原则**：只写经代码实证确认的**正确方向、关键边界、红线约束与行为级验收标准**，**不列伪代码、不写死行号或实现级函数签名**——每个 Step 开工前，由执行该步的 Agent 现场阅读对应真实源码，再落地具体实现。
-> **关联真相源**：[roadmap.md](./roadmap.md)（任务状态 SSOT）· [PRD.md](./PRD.md) · [aliyun-resource-spec.md](./infra/aliyun-resource-spec.md) · [macos-ui-spec.md](./design/macos-ui-spec.md) · [AGENTS.md](../AGENTS.md)
+> **关联真相源**：[roadmap.md](./roadmap.md)（任务状态 SSOT）· [PRD.md](./PRD.md) · [aliyun-resource-spec.md](./infra/aliyun-resource-spec.md) · [portal-launch-spec.md](./infra/portal-launch-spec.md) · [macos-ui-spec.md](./design/macos-ui-spec.md) · [portal-ui-spec.md](./design/portal-ui-spec.md) · [AGENTS.md](../../AGENTS.md)
 
 ---
 
@@ -16,7 +16,7 @@
    - ⛔ **日常开发严禁向 Flutter-Rust-Bridge 新增桥接函数或重跑 codegen**：仅在 Step 05 环境初始化阶段一次性拉取或生成 gitignored 基线桥接文件；后续跨层通信优先复用既有 JSON 事件、配置读写与平台 `MethodChannel`，必要时走独立 C ABI。
 3. **审查防内卷**：需要 Architect 评审的节点最多 `1 轮主审 + 1 轮整改核验`，0 遗留 P0 即结项。
 4. **给 AI Agent 下达下一步的标准口令**：
-   > 「请阅读 `docs/execution-plan.md` 中的 **Step XX** 及对应参考文档，先核查当前仓库真实代码再完成开发与验证，汇报变更清单、验证结果、回归面与未验证边界，并更新 `docs/roadmap.md`。」
+   > 「请阅读 `docs/viberemote/execution-plan.md` 中的 **Step XX** 及对应参考文档，先核查当前仓库真实代码再完成开发与验证，汇报变更清单、验证结果、回归面与未验证边界，并更新 `docs/viberemote/roadmap.md`。」
 
 ---
 
@@ -41,7 +41,7 @@
 ### Step 01 · 阿里云宿主机余量核验与公司/家庭网络路由实测
 - **对应 Roadmap**：`0.1` ｜ **负责角色**：`VibeRemote Senior Core Engineer` ｜ **人工闸门**：用户在公司网 & 家庭网实测
 - **前置依赖**：无
-- **参考文档**：`docs/infra/aliyun-resource-spec.md`、`docs/PRD.md` 第 5 章
+- **参考文档**：`docs/viberemote/infra/aliyun-resource-spec.md`、`docs/viberemote/PRD.md` 第 5 章
 - **目标与已确认方向**：
   1. 只读盘点既有阿里云 ECS 剩余内存（确保可安全容纳 `vr` ≤ 576 MB 上限）、磁盘、运行中容器及带宽计费模式，绝不改动任何线上资源。
   2. 在**微软中国公司网**与**家里宽带/5G** 分别实测到阿里云的 RTT、丢包，以及 **`21116/udp`**、**`21115–21117/tcp`** 和 **`9443/tcp`** 的端口可达性。
@@ -50,7 +50,7 @@
      - **分支 B（公司网封禁 `21116/udp`，仅 `9443/tcp` 可达）**：不可按“小补丁”低估原版开源 `hbbs` 改造量（需完整持久 WS 推送表与保活续期），需先评估定制信令服务、官方 Pro 或独立隧道方案再进入 Step 02。
      - **分支 C（连 `9443` 亦受限或绕海外 RTT > 150ms）**：增配海外/香港按流量轻量中继节点独占 `443`，**绝不触碰原 ECS 的 `443`**。
 - **验收标准（DoD）**：
-  - [ ] 输出脱敏巡检与路由决策留证至 `docs/infra/`（0 真实 IP / 实例 ID）；
+  - [ ] 输出脱敏巡检与路由决策留证至 `docs/viberemote/infra/`（0 真实 IP / 实例 ID）；
   - [ ] 明确锁定分支 A / B / C，指导 Step 02 选型。
 
 ---
@@ -58,7 +58,7 @@
 ### Step 02 · `deploy/` 零侵入编排脚本、WSS 网关与安全模板
 - **对应 Roadmap**：`0.2` ｜ **负责角色**：`VibeRemote Senior Core Engineer` + **`VibeRemote Architect`（必审）**
 - **前置依赖**：Step 01
-- **参考文档**：`docs/infra/aliyun-resource-spec.md`、`.github/skills/deploy/SKILL.md`、`.github/instructions/security.instructions.md`
+- **参考文档**：`docs/viberemote/infra/aliyun-resource-spec.md`、`.github/skills/deploy/SKILL.md`、`.github/instructions/security.instructions.md`
 - **目标与已确认方向**：
   1. 严格在 `vr` 隔离命名空间下编排 `deploy/docker-compose.yml`（`/opt/vr`、网桥 `172.32.0.0/16`、端口 `9443` + `21115–21117`、四容器总内存硬上限 ≤ 576 MB、日志轮转、`hbbs`/`hbbr` 强制公钥验签 `-k _`）。
   2. 配置 `deploy/nginx/` 监听 TLS `9443` 承载 `/ws/id`、`/ws/relay`、`/api/*` 与 `/health`（`/ready` 固定返回 `404`；WebSocket 代理配置长超时、关闭缓冲，并显式覆写 `X-Real-IP` 为真实来源 IP）。
@@ -94,7 +94,7 @@
 - **验收标准（DoD）**：
   - [ ] `vr` 四容器全部健康且总内存 ≤ 576 MB；
   - [ ] `YangLao` 与 `SunnyNest(CIT)` 部署前后容器状态与 `/health` 零变化；
-  - [ ] 脱敏上线留证写入 `docs/infra/` 台账。
+  - [ ] 脱敏上线留证写入 `docs/viberemote/infra/` 台账。
 
 ---
 
@@ -149,7 +149,7 @@
 ### Step 08 · VibeGlass 主题令牌层 + 极简「我的设备」首页（`M01` / `M01-Dark`）与权限自检
 - **对应 Roadmap**：`1.4` ｜ **负责角色**：`VibeRemote Senior Client Engineer`
 - **前置依赖**：Step 06
-- **参考文件**：`docs/design/macos-ui-spec.md`（Figma `D01` / `M01` / `M01-Dark`）、`docs/PRD.md` 4.1 & F1.1、`flutter/lib/desktop/pages/desktop_home_page.dart`
+- **参考文件**：`docs/viberemote/design/macos-ui-spec.md`（Figma `D01` / `M01` / `M01-Dark`）、`docs/viberemote/PRD.md` 4.1 & F1.1、`flutter/lib/desktop/pages/desktop_home_page.dart`
 - **目标与已确认方向**：
   1. 落地 `VibeGlass` Light / Dark 双色主题令牌与液态玻璃基础组件（卡片、胶囊、主 CTA、键帽），对齐 Figma `M01` / `M01-Dark` 双栏「星港工作台」（我的设备卡片流 + 4 个快捷入口、右上角被控总开关、左下角三项 macOS 权限实时绿/红灯自检），彻底裁剪游戏、营销与陌生人远程协助等旧入口。
   2. **已确认架构红线**：
@@ -195,7 +195,7 @@
 ### Step 11 · 星核悬浮球「控制中心」（`M03`）与置顶巡航小窗模式（`M04`）
 - **对应 Roadmap**：`1.7` ｜ **负责角色**：`VibeRemote Senior Client Engineer`
 - **前置依赖**：Step 09、Step 10
-- **参考文件**：Figma `M03` & `M04`、`docs/PRD.md` 4.2 & F1.5、`flutter/macos/Runner/MainFlutterWindow.swift`、`flutter/lib/desktop/widgets/remote_toolbar.dart`、`flutter/lib/desktop/pages/remote_page.dart`
+- **参考文件**：Figma `M03` & `M04`、`docs/viberemote/PRD.md` 4.2 & F1.5、`flutter/macos/Runner/MainFlutterWindow.swift`、`flutter/lib/desktop/widgets/remote_toolbar.dart`、`flutter/lib/desktop/pages/remote_page.dart`
 - **目标与已确认方向**：
   1. **星核悬浮球 + 5 组液态玻璃控制中心**：替代旧顶栏；支持自由拖拽贴边半透明隐藏与自定义显隐热键；面板覆盖窗口模式、画面与码率流量、外设与快捷键、工位安全护盾、开发快捷工具 5 大分组。仅在面板展开时启用背景模糊，收起态零 GPU 模糊开销，保证 60fps 流畅。
   2. **置顶巡航小窗模式（`Opt+G` · 原生窗口通道方向）**：
@@ -272,7 +272,7 @@
 ### Step 16 · iOS 双触控模式（相对光标 / 屏幕触控）+ 外接 Magic Keyboard 直通
 - **对应 Roadmap**：`2.3` ｜ **负责角色**：`VibeRemote Senior Client Engineer`
 - **前置依赖**：Step 15
-- **参考模块**：`docs/PRD.md` 4.3 & F2.3、`flutter/lib/mobile/pages/remote_page.dart`、`flutter/lib/mobile/widgets/floating_mouse.dart`
+- **参考模块**：`docs/viberemote/PRD.md` 4.3 & F2.3、`flutter/lib/mobile/pages/remote_page.dart`、`flutter/lib/mobile/widgets/floating_mouse.dart`
 - **目标与已确认方向**：
   1. 打磨 iPhone 默认高精度相对光标模式（单点左键、双指右键、双指平滑滚动、双指捏合缩放、按住拖拽）并支持 iPad 一键切换直接触控模式，切模式时清理残留按键态。
   2. 兼容外接蓝牙键鼠与 iPad Magic Keyboard，外设接入时自动避让冲突的屏幕手势拦截、直通原生滚轮与组合键。
@@ -285,7 +285,7 @@
 ### Step 17 · 手机友好 HiDPI 分辨率自适应与软键盘防遮挡
 - **对应 Roadmap**：`2.4` ｜ **负责角色**：`VibeRemote Senior Core Engineer` + `VibeRemote Senior Client Engineer`
 - **前置依赖**：Step 10、Step 16
-- **参考模块**：`docs/PRD.md` F2.2、`src/platform/macos.mm`、`flutter/lib/mobile/pages/remote_page.dart`
+- **参考模块**：`docs/viberemote/PRD.md` F2.2、`src/platform/macos.mm`、`flutter/lib/mobile/pages/remote_page.dart`
 - **目标与已确认方向**：
   1. **动态优选可用分辨率**：iOS 连入时从被控 Mac 上报的实际支持模式列表中自动挑选最贴近手机可视比例的 HiDPI 逻辑分辨率（不硬编码物理显示器未必存在的固定分辨率），断开时复用 Step 10 机制自动还原原分辨率。
   2. 软键盘弹起时自动平移视口，使远程光标所在输入区域位于键盘上方可视区，收起后平滑复位。
@@ -298,7 +298,7 @@
 ### Step 18 · 语音/中文 Prompt 直发框 + 自定义开发组合键条 + 一键端口转发应用内 Safari 测 H5
 - **对应 Roadmap**：`2.5` + `2.6a` ｜ **负责角色**：**`VibeRemote Senior Core Engineer` + `VibeRemote Senior Client Engineer`（跨层协同）**
 - **前置依赖**：Step 09、Step 16、Step 17
-- **参考模块**：`docs/PRD.md` 4.3 & F2.5 & F2.6、`src/port_forward.rs`、`src/ui_session_interface.rs`、`flutter/lib/mobile/pages/remote_page.dart`
+- **参考模块**：`docs/viberemote/PRD.md` 4.3 & F2.5 & F2.6、`src/port_forward.rs`、`src/ui_session_interface.rs`、`flutter/lib/mobile/pages/remote_page.dart`
 - **目标与已确认方向**：
   1. **可折叠底部胶囊栏**：
      - **语音/中文 Prompt 直发框**（已确认 iOS 剪贴板边界）：RustDesk 在 iOS 端默认未编译上行剪贴板模块（仅支持 Mac → iOS 下行），因此「发送」主路径优先复用既有直接文本输入通道将中文/语音内容直发远程输入框（无需依赖本地剪贴板）；如需支持大段多行真剪贴板粘贴，则在 Core 侧显式补齐 iOS 上行剪贴板发送；失败显式提示不静默吞错；
@@ -319,7 +319,7 @@
 ### Step 19 · iOS 系统级画中画（PiP）悬浮盯构建进度
 - **对应 Roadmap**：`2.6b` ｜ **负责角色**：`VibeRemote Senior Client Engineer` + `VibeRemote Senior Core Engineer` + **`VibeRemote Architect`（方案评审）**
 - **前置依赖**：Step 18
-- **参考模块**：`docs/PRD.md` F2.4 & 第 9 章、`src/flutter.rs`、`flutter/ios/Runner/`
+- **参考模块**：`docs/viberemote/PRD.md` F2.4 & 第 9 章、`src/flutter.rs`、`flutter/ios/Runner/`
 - **目标与已确认方向**：
   1. **先评审再编码**：iOS 上游采用软件 RGBA 缓冲渲染（无现成 GPU 纹理直出），需经 Architect 评审确定 PiP 帧旁路设计——仅在 PiP 激活时通过原生旁路将解码帧送入 `AVSampleBufferDisplayLayer` + `AVPictureInPictureController`，避免后台渲染与帧缓冲互锁。
   2. 配合开启必要的后台音频会话保活模式，并在后台 PiP 期间暂停 Flutter 前台帧绘制以防 iOS 后台 GPU 崩溃，切回前台或中断时干净释放资源。
@@ -332,7 +332,7 @@
 ### Step 20 · macOS `CGVirtualDisplay` 动态创建虚拟扩展屏（可选）
 - **对应 Roadmap**：`1.11` ｜ **负责角色**：`VibeRemote Senior Core Engineer` + `VibeRemote Senior Client Engineer` + **`VibeRemote Architect`（必审）**
 - **前置依赖**：Step 10、Step 13
-- **参考模块**：`docs/PRD.md` F1.4 & 第 9 章、`src/platform/macos.mm`、`src/privacy_mode/macos.rs`、`src/server/`
+- **参考模块**：`docs/viberemote/PRD.md` F1.4 & 第 9 章、`src/platform/macos.mm`、`src/privacy_mode/macos.rs`、`src/server/`
 - **目标与已确认方向**：
   1. 在 macOS 原生层封装 `CGVirtualDisplay` 创建/销毁能力，确保断连或进程异常退出自动销毁，不残留幽灵显示器；同时在跨端虚拟屏指令链路上解除上游的 Windows-only 限制，并接入远控顶栏 `+` 按钮。
   2. **与隐私屏兼容边界**：本进程创建的虚拟屏无物理硬件 Gamma 表，须在隐私黑屏逻辑中排除自身虚拟屏，确保创建虚拟屏后物理主屏防窥黑屏依然正常生效。
@@ -366,3 +366,17 @@
 | Step 18 | `2.5`, `2.6a` | Core + Client | — | ✅ iPhone 真机闭环验收 |
 | Step 19 | `2.6b` | Client + Core | ✅ 必审（PiP 架构） | — |
 | Step 20 | `1.11` | Core + Client | ✅ 必审（SPI/隐私屏） | — |
+
+### 延伸模块 · Portal 门户网站研发与上线（Roadmap `1.10c` · `Step P1`–`Step P7`）
+
+> 面向外部访客的 VibeRemote macOS 门户与 `.dmg` 下载分发（采用 **Vite + TypeScript + 原生现代 CSS** 静态站 + **阿里云独立私有 OSS + CDN**，零触碰既有 ECS），完整 7 步执行手册（`Step P1`–`Step P7`）、目录规划与验收门禁见 [portal-launch-spec.md](./infra/portal-launch-spec.md) 第 5–7 节与 [portal-ui-spec.md](./design/portal-ui-spec.md)。
+
+| Step | Roadmap ID | 负责 Agent | Architect 评审 | 人工闸门 |
+|---|---|---|---|---|
+| Step P1 | `1.10c` | Client Engineer | — | ✅ 重打新版 `.dmg` & 采集 3 张脱敏真机图 |
+| Step P2 | `1.10c` | Client Engineer | — | — |
+| Step P3 | `1.10c` | Client Engineer | — | — |
+| Step P4 | `1.10c` | Client + Architect | ✅ 轻量复核（视觉/红线） | — |
+| Step P5 | `1.10c` | Core Engineer | — | ✅ 阿里云 OSS/CDN/用量封顶置备授权 |
+| Step P6 | `1.10c` | Core Engineer | ✅ 必审（隔离/安全） | — |
+| Step P7 | `1.10c` | CTO + Core | — | ✅ 批准 `publish-portal.sh --apply` 上线 |

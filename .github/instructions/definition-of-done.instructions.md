@@ -6,9 +6,9 @@ description: "VibeRemote 全队统一的完成标准与验收门禁。任何任�
 # Definition of Done（全队共享完成标准）
 
 ## 1. Spec 与路线图一致性
-- [ ] 已先阅读 `docs/PRD.md`、`docs/roadmap.md` 与（涉及部署/网络时）`docs/infra/aliyun-resource-spec.md`。
-- [ ] 代码行为与 PRD 保持一致；如经用户确认调整需求口径，已同步更新 `docs/PRD.md`。
-- [ ] 任务完成后在 `docs/roadmap.md` 更新状态与简明结果摘要。
+- [ ] 已先阅读 `docs/viberemote/PRD.md`、`docs/viberemote/roadmap.md` 与（涉及部署/网络时）`docs/viberemote/infra/aliyun-resource-spec.md`。
+- [ ] 代码行为与 PRD 保持一致；如经用户确认调整需求口径，已同步更新 `docs/viberemote/PRD.md`。
+- [ ] 任务完成后在 `docs/viberemote/roadmap.md` 更新状态与简明结果摘要。
 
 ## 2. 最小侵入与代码质量
 - [ ] 遵守根目录 `AGENTS.md` 中的 Rust / Tokio / 日志节流 / Flutter-Rust-Bridge（**禁跑 `flutter_rust_bridge_codegen`**）规范。
@@ -17,7 +17,7 @@ description: "VibeRemote 全队统一的完成标准与验收门禁。任何任�
 
 ## 3. 安全、防泄密与阿里云双项目隔离（P0 红线）
 - [ ] 公开 Fork 零敏感信息核验：变更 diff 中无真实公网 IP、云实例 ID、密码、私钥、Token 或 `.p8` 凭据。
-- [ ] 任何 `deploy/**` 或服务端改动 100% 遵守 `docs/infra/aliyun-resource-spec.md`（不碰 `/opt/yanglao`、`/opt/cit`、`80`/`443`/`8443`、`172.28`、`172.30`、`yanglao_prod`、`cit_prod`，无全局 `docker prune`）。
+- [ ] 任何 `deploy/**` 或服务端改动 100% 遵守 `docs/viberemote/infra/aliyun-resource-spec.md`（不碰 `/opt/yanglao`、`/opt/cit`、`80`/`443`/`8443`、`172.28`、`172.30`、`yanglao_prod`、`cit_prod`，无全局 `docker prune`）。
 - [ ] macOS 隐私屏、HiDPI 分辨率切换、全屏快捷键透传均具备异常退出/断连自动恢复与本地逃逸机制。
 
 ## 4. 测试与验证门禁

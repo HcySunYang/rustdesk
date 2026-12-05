@@ -1,8 +1,9 @@
 # VibeRemote · macOS 端 UI/UX 与 Figma 视觉设计规范（V1.0）
 
 > **目标 Figma 文件**：[VibeRemote (Figma)](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=0-1)（`fileKey: WGLm5izQ0rOEUII8ELFRd2`）
+> **品牌 Logo 与门户规范**：[portal-ui-spec.md](./portal-ui-spec.md)（`V-Prism` 正式图标规范与门户官网设计）
 > **功能真相源**：[PRD.md](../PRD.md)（Phase 1A / 1B / 1.5 macOS 全部功能）
-> **状态**：`已完成 Figma 写入与视觉走查 · V1.0 定稿`
+> **状态**：`已完成 Figma 写入与视觉走查 · V1.1（品牌 Logo 已升级为 V-Prism）`
 
 ---
 
@@ -85,3 +86,13 @@
 | **`M03` · 星核悬浮球展开（液态玻璃控制中心）** | `1440 × 900` | `6:717` | [打开 M03](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=6-717) |
 | **`M04` · 置顶巡航小窗模式（Always-on-Top PiP）** | `1440 × 900` | `7:565` | [打开 M04](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=7-565) |
 | **`M05` · 开发提效弹层集合（端口转发 / 热键 / 本机设置）** | `1440 × 900` | `7:710` | [打开 M05](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=7-710) |
+
+---
+
+## 5. V1.1 品牌 Logo 升级记录（2026-12-05）
+
+客户端应用图标与品牌徽章已从初版卡通头盔升级为定稿品牌标识 **`V-Prism 折射之翼`**（完整规格与三套提案见 [portal-ui-spec.md](./portal-ui-spec.md)）：
+- **macOS Dock / Finder / DMG 图标**：`flutter/macos/Runner/AppIcon.icns`、`res/mac-icon.png`、`res/icon.png`；
+- **macOS 菜单栏状态图标**：`res/mac-tray-dark-x2.png`（Template 单色双翼）、`res/mac-tray-light-x2.png`；
+- **客户端标题栏 / 首页 / 设置页品牌徽章**：`flutter/lib/common/vibe_glass/vibe_glass_widgets.dart`（`_VibeBotPainter` 纯矢量绘制 `V-Prism`，兼容既有 `VibeBotBadge` / `VibeBotMood` 接口）；
+- **通用 SVG 与 iOS 图标同步**：`flutter/assets/icon.svg`、`res/logo.svg` 及 `flutter/ios/Runner/Assets.xcassets/AppIcon.appiconset/*.png`（15 档无 alpha 通道 24-bit RGB）。

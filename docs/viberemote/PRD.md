@@ -47,7 +47,7 @@
 | **常驻网络状态 HUD** | 可开启常驻迷你浮窗：`P2P/Relay`、`FPS`、`Mbps`、`网络延迟 ms`、`帧延迟 frm`、`丢包率 loss`，异常标红 | **✅ 采纳** | 增强为显示 `P2P / Relay / WSS` 路径与实时 RTT/丢包/FPS，方便随时判断微软中国网络路由是否绕路 |
 | **系统快捷键透传 & 自定义功能快捷键** | 独立开关“发送系统快捷键到被控端”；支持自定义远控自身的功能快捷键（切屏/显隐悬浮球/小窗/文件传输） | **✅ 采纳并超越** | UU 远程 Mac 端存在已知限制（暂不支持 `Ctrl+方向键` 远程传输）；我们在 RustDesk fork 中重点打通 Mac ↔ Mac 全套快捷键透传，且支持自定义防冲突热键 |
 | **防窥隐私屏 + 被控静音 + 断开锁屏** | “被控端防窥模式”（黑屏或自定义隐私屏保）+ 联动**关闭被控端现场声音** + 断开自动锁屏 | **✅ 采纳** | 公司工位刚需：连上自动黑屏 + 静音防外放社死 + 断开先恢复 Gamma 再自动锁屏 |
-| **文件双向传输** | 支持批量、断点续传、不限大小与类型的双向文件传输 | **✅ 采纳** | 直接复用 RustDesk 原生 [fs.rs](../libs/base/src/fs.rs) 与文件剪贴板 [clipboard_file.rs](../src/clipboard_file.rs)，统一入口到设备卡片和控制中心 |
+| **文件双向传输** | 支持批量、断点续传、不限大小与类型的双向文件传输 | **✅ 采纳** | 直接复用 RustDesk 原生 [fs.rs](../../libs/base/src/fs.rs) 与文件剪贴板 [clipboard_file.rs](../../src/clipboard_file.rs)，统一入口到设备卡片和控制中心 |
 | **移动端双触控模式 + 外接键鼠** | 提供“鼠标指针（相对）”与“屏幕触控（直接）”双模式切换；支持 iPad/iPhone 外接蓝牙键鼠（如 Magic Keyboard） | **✅ 采纳** | 手机默认相对鼠标指针模式、iPad 可切触控或直连妙控键盘（自动避让触控冲突） |
 | **移动端自定义组合键** | 原生用于游戏/办公的自定义 2–4 键虚拟组合键（命名、自定义组合） | **✨ 魔改超越** | 去掉游戏摇杆，改造成 **Vibe Coding 快捷组合键条 + iOS 语音/中文 Prompt 直发输入框 + 一键端口转发到 iPhone Safari 真机测网页** |
 | **游戏识别 / 手柄 / 144Hz / 虚拟摇杆 / 无线副屏 / 超级屏 / 远程协助验证码** | 偏游戏串流、跨陌生人协助或商业变现设计 | **❌ 明确舍弃** | 彻底砍掉，保持软件极致纯净、启动飞快、维护成本最低 |
@@ -192,11 +192,11 @@
 微软中国办公网常见特征：**出口可能走海外节点（香港/新加坡/欧美）**、**可能存在企业代理或严格出站策略（拦截 UDP 或非常规 TCP 端口 21115–21119）**、**对称 NAT 导致 P2P 打洞失败率高**。同时，既有阿里云宿主机已稳定运行 **`YangLao`（占 `80/443`）** 与 **`SunnyNest/CIT`（占 `8443`）** 两个生产项目，必须严格遵守 [阿里云三项目零侵入隔离 Spec](./infra/aliyun-resource-spec.md)：
 
 1. **TLS WSS 穿透通道（首版零侵入 `9443/tcp` · P0）**
-   - 复用仓库已有的 WebSocket 传输链路（见 [rendezvous_mediator.rs](../src/rendezvous_mediator.rs) 的 `use_ws()` 与 TCP/WS 通道）。
+   - 复用仓库已有的 WebSocket 传输链路（见 [rendezvous_mediator.rs](../../src/rendezvous_mediator.rs) 的 `use_ws()` 与 TCP/WS 通道）。
    - 阿里云上用独立容器 `vr/nginx` 监听 **`9443/tcp`**（DNS-01 签发 Let's Encrypt ECC 证书，绝不触碰 `80/443/8443`），统一反代 `/ws/id` → `hbbs`、`/ws/relay` → `hbbr`、`/api/*` → `vr/api`（配置 `proxy_read_timeout >= 180s` 与 `proxy_buffering off`，避免长连接 60s 断连）。
    - 支持系统/手动配置 HTTP/SOCKS5 代理；若 Phase 0 实测微软中国防火墙连 `9443` 也被拦截（仅放行 443），优先评估新开极轻量海外/香港节点独占 443，或经用户书面批准后再做宿主机统一反代改造（**严禁擅自改动 `YangLao` 的 80/443**）。
 2. **快速中继回退（P0）**
-   - 缩短 `OPTION_RELAY_FALLBACK_DELAY`（见 [keys.rs](../libs/base/src/config/keys.rs)），避免企业对称 NAT 下白等数秒才切到阿里云中继。
+   - 缩短 `OPTION_RELAY_FALLBACK_DELAY`（见 [keys.rs](../../libs/base/src/config/keys.rs)），避免企业对称 NAT 下白等数秒才切到阿里云中继。
 3. **阿里云节点选型与按量高带宽策略（P0）**
    - **带宽策略**：采用**按使用流量计费 + 高峰值带宽（建议 50–100 Mbps）**。写代码和看网页时绝大部分时间为静态画面，实际流量极低；而滚动网页、切换应用时瞬时码率高，高峰值带宽配合客户端码率上限与流量统计，既流畅又省钱。
    - **机房选型验证（Phase 0 必做）**：
@@ -218,27 +218,27 @@
 - 复刻 UU 远程的极简双栏布局（见 4.1 线框图）：默认直达“我的设备”卡片流，展示设备别名/主机名、在线状态、平台类别与快捷操作（*注：未建连前以设备簿与 `vr/api` 上报元数据为准，实时分辨率与端到端路由延迟在会话建立后于顶栏/HUD 展示，不强依赖未建连测速*）。
 - 卡片操作：主按钮一键进入桌面，辅按钮快速打开**双向文件传输**、**辅助终端**、**端口转发**。
 - 右上角提供“允许本设备被控”总开关；左下角实时检测 macOS **屏幕录制、辅助功能、输入监控**三项权限状态并支持一键打开系统设置。
-- **代码落点**：[desktop_home_page.dart](../flutter/lib/desktop/pages/desktop_home_page.dart)、[connection_page.dart](../flutter/lib/desktop/pages/connection_page.dart)、[macos.rs](../src/platform/macos.rs)。
+- **代码落点**：[desktop_home_page.dart](../../flutter/lib/desktop/pages/desktop_home_page.dart)、[connection_page.dart](../../flutter/lib/desktop/pages/connection_page.dart)、[macos.rs](../../src/platform/macos.rs)。
 
 #### F1.2 私有配置固化与免密信任登录
 - 将个人阿里云 `rendezvous_server`、`relay_server`、`api_server`、`key` 及 WSS 端口 `9443` 通过构建期参数固化为默认配置（不将真实密钥提交至 Git 历史）。
 - 通过固定强密码模式 + 个人设备 ID 白名单实现自己设备免确认直连（如开启 2FA 则叠加 `trusted_devices` 免重复验证码）；未授权设备静默拒绝。
-- **代码落点**：[src/common.rs](../src/common.rs)、[src/hbbs_http/](../src/hbbs_http)、[src/trusted_devices/](../src/trusted_devices)。
+- **代码落点**：[src/common.rs](../../src/common.rs)、[src/hbbs_http/](../../src/hbbs_http)、[src/trusted_devices/](../../src/trusted_devices)。
 
 #### F1.3 视频流画质预设、自定义码率与流量统计（参考 UU 远程）
 - **三档开发画质预设**（依据上游编解码真实边界：`hwcodec` VideoToolbox 仅支持 4:2:0，`I444` 由软件 VP9/AV1 提供）：
-  1. **代码清晰（默认）**：优先 **VP9 + I444（4:4:4 真彩采样）** + 静态高清补帧（[static_refresh.rs](../src/server/video_service/static_refresh.rs)）+ 60fps 动态帧率（画面静止自动降帧停编，兼顾文字锐利与低 CPU/低流量）。
+  1. **代码清晰（默认）**：优先 **VP9 + I444（4:4:4 真彩采样）** + 静态高清补帧（[static_refresh.rs](../../src/server/video_service/static_refresh.rs)）+ 60fps 动态帧率（画面静止自动降帧停编，兼顾文字锐利与低 CPU/低流量）。
   2. **均衡流畅**：VideoToolbox 硬编/硬解（H.265 / H.264 4:2:0）+ 60fps，适合弱网或频繁滚动长页面/看动画。
   3. **极速省流**：VideoToolbox 低码率 4:2:0 + 30fps，适合热点/弱网应急。
 - **自定义码率上限 & 流量感知**：
   - 在控制中心提供 `1–100 Mbps` 码率上限滑块，并实时展示**当前档位满载预估流量**与**本次会话已消耗流量（MB/GB）**（走阿里云按流量中继时一目了然）。
-- **QoS 快速恢复**：调优 [video_qos.rs](../src/server/video_qos.rs) 的初始码率与恢复斜率，切窗口/滚网页不糊屏。
-- **代码落点**：[video_service.rs](../src/server/video_service.rs)、[video_qos.rs](../src/server/video_qos.rs)、[static_refresh.rs](../src/server/video_service/static_refresh.rs)、`Cargo.toml`（启用 `hwcodec` + `screencapturekit`）。
+- **QoS 快速恢复**：调优 [video_qos.rs](../../src/server/video_qos.rs) 的初始码率与恢复斜率，切窗口/滚网页不糊屏。
+- **代码落点**：[video_service.rs](../../src/server/video_service.rs)、[video_qos.rs](../../src/server/video_qos.rs)、[static_refresh.rs](../../src/server/video_service/static_refresh.rs)、`Cargo.toml`（启用 `hwcodec` + `screencapturekit`）。
 
 #### F1.4 多屏协作、窗口分离与 HiDPI 分辨率自适应（参考 UU 远程）
 - **顶部浏览器式多屏页签**：远控窗口顶部以 Tab 展示公司 Mac 的所有显示器（`屏幕 1`、`屏幕 2`），支持点击或快捷键（如 `Option+Command+B / N`）秒切。
 - **页签拖出独立窗口（多屏对多屏）**：支持按住某个屏幕页签拖出为独立远控窗口，家里双屏 Mac 可分别全屏显示公司 Mac 的双屏（如左屏 IDE、右屏浏览器 DevTools）。
-- **HiDPI 分辨率匹配与自动还原**：调用 [macos.mm](../src/platform/macos.mm) 中的 `MacGetModes` / `MacSetMode(..., tryHiDPI: true)`，一键匹配当前主控端屏幕比例与 HiDPI 清晰度，断开连接后自动恢复公司显示器原有分辨率。
+- **HiDPI 分辨率匹配与自动还原**：调用 [macos.mm](../../src/platform/macos.mm) 中的 `MacGetModes` / `MacSetMode(..., tryHiDPI: true)`，一键匹配当前主控端屏幕比例与 HiDPI 清晰度，断开连接后自动恢复公司显示器原有分辨率。
 - **手动虚拟屏（Phase 1.5 进阶）**：预留顶部 `+` 按钮，在 macOS 11+ 通过 `CGVirtualDisplay` 按需创建虚拟扩展屏（供单屏/无头 Mac 扩展浏览空间）。
 
 #### F1.5 悬浮球「控制中心」、小窗置顶模式与网络状态 HUD（参考 UU 远程）
@@ -249,18 +249,18 @@
   - 支持快捷键（默认 `Option+G`，可自定义）或控制中心一键将远程窗口切换为可缩放、置顶悬浮的迷你小窗，方便在本地查资料/回消息时持续盯着远程 AI 写代码、跑构建或测试进度；双击或再按快捷键秒回原窗口。
 - **常驻网络状态 HUD**：
   - 可选在角落常驻显示：`连接方式 (P2P / Relay / WSS)`、`FPS`、`实时码率 (Mbps)`、`网络延迟 (ms)`、`帧延迟 (frm ms)`、`丢包率 (loss %)`，超过阈值自动标红提示。
-- **代码落点**：[remote_toolbar.dart](../flutter/lib/desktop/widgets/remote_toolbar.dart)、[remote_page.dart](../flutter/lib/desktop/pages/remote_page.dart)、[desktop_remote_screen.dart](../flutter/lib/desktop/screen/desktop_remote_screen.dart)。
+- **代码落点**：[remote_toolbar.dart](../../flutter/lib/desktop/widgets/remote_toolbar.dart)、[remote_page.dart](../../flutter/lib/desktop/pages/remote_page.dart)、[desktop_remote_screen.dart](../../flutter/lib/desktop/screen/desktop_remote_screen.dart)。
 
 #### F1.6 Mac ↔ Mac 原生快捷键、自定义功能热键与富剪贴板
 - **系统快捷键透传独立开关**：参考 UU 远程“发送系统快捷键到被控端”开关，开启后全屏下 `Cmd+Tab`、`Cmd+Space`、`Cmd+~` 以及 `Ctrl+方向键`（尝试补齐 UU 远程的已知缺失）透传至远程 Mac；提供明确的本地逃逸快捷键防止“困在全屏”。
 - **自定义远控功能快捷键**：允许用户自定义切屏、显隐悬浮球、切小窗模式、开关网络 HUD、打开文件传输等远控操作热键，避免和 VS Code / Cursor 快捷键冲突。
-- **全屏焦点恢复**：复用并强化 [macos_full_screen_focus_recovery.dart](../flutter/lib/desktop/pages/macos_full_screen_focus_recovery.dart)。
+- **全屏焦点恢复**：复用并强化 [macos_full_screen_focus_recovery.dart](../../flutter/lib/desktop/pages/macos_full_screen_focus_recovery.dart)。
 - **触控板与双向富剪贴板**：原生双指上下/水平平滑滚动 + 文本、**截图/图片**、文件双向秒同步（方便把网页 UI 截图直接 `Cmd+V` 给远程 AI）。
-- **双向文件传输窗口**：复用 [fs.rs](../libs/base/src/fs.rs) 与 [file_manager_page.dart](../flutter/lib/desktop/pages/file_manager_page.dart)，支持批量、断点续传。
-- **一键端口转发 & 辅助终端**：在控制中心集成常用开发端口（`3000` / `5173` / `8080`）一键转发到本地浏览器（[port_forward.rs](../src/port_forward.rs)），以及一键弹出远程终端窗口（[terminal_page.dart](../flutter/lib/desktop/pages/terminal_page.dart)）。
+- **双向文件传输窗口**：复用 [fs.rs](../../libs/base/src/fs.rs) 与 [file_manager_page.dart](../../flutter/lib/desktop/pages/file_manager_page.dart)，支持批量、断点续传。
+- **一键端口转发 & 辅助终端**：在控制中心集成常用开发端口（`3000` / `5173` / `8080`）一键转发到本地浏览器（[port_forward.rs](../../src/port_forward.rs)），以及一键弹出远程终端窗口（[terminal_page.dart](../../flutter/lib/desktop/pages/terminal_page.dart)）。
 
 #### F1.7 公司 Mac 工位安全与保活（参考 UU 远程防窥方案）
-- **防窥模式 + 被控端自动静音联动**：基于 [src/privacy_mode/macos.rs](../src/privacy_mode/macos.rs)（Gamma 黑屏 + 本地输入屏蔽），支持配置“连上自动开启隐私屏 + 自动静音被控端扬声器”（防止浏览器播放音频或通知提示音在工位外放）；后续可扩展自定义隐私屏保遮挡图。
+- **防窥模式 + 被控端自动静音联动**：基于 [src/privacy_mode/macos.rs](../../src/privacy_mode/macos.rs)（Gamma 黑屏 + 本地输入屏蔽），支持配置“连上自动开启隐私屏 + 自动静音被控端扬声器”（防止浏览器播放音频或通知提示音在工位外放）；后续可扩展自定义隐私屏保遮挡图。
 - **断开自动锁屏**：启用 `OPTION_LOCK_AFTER_SESSION_END`，严格执行 `turn_off_before_lock` 时序，断开后自动锁定公司 Mac。
 - **防休眠保活**：作为被控端运行时维持系统防睡眠断言（允许屏幕熄灭但保持网络与唤醒），并在设置页提示合盖使用建议（虚拟显示器欺骗器或软件虚拟屏）。
 
@@ -277,7 +277,7 @@
 - iOS 连接公司 2K/4K 显示器时，自动向被控 Mac 申请切换至**“移动端预设 HiDPI 分辨率”**（如 `1280×720 HiDPI` / `1440×900 HiDPI`，横竖屏可选），让网页文字和浏览器控件在 6 寸屏上清晰可读、不需反复放大；断开后自动还原公司大屏分辨率。
 
 #### F2.3 双触控模式 + 外接键鼠直连（参考 UU 远程 iOS 规范）
-- 改造 [flutter/lib/mobile/pages/remote_page.dart](../flutter/lib/mobile/pages/remote_page.dart) 与 [floating_mouse.dart](../flutter/lib/mobile/widgets/floating_mouse.dart)：
+- 改造 [flutter/lib/mobile/pages/remote_page.dart](../../flutter/lib/mobile/pages/remote_page.dart) 与 [floating_mouse.dart](../../flutter/lib/mobile/widgets/floating_mouse.dart)：
   1. **鼠标指针模式（iPhone 默认）**：指针常驻、相对滑动（手指不挡视野，带平滑加速度曲线）；单指轻点=左键、双指轻点=右键（浏览器“检查元素”）、双指滑动=平滑滚轮、双指捏合=局部画面缩放、轻点按住拖动=左键拖拽选文本/拖 DevTools。
   2. **屏幕触控模式（iPad 可选）**：指哪点哪，适合大屏快速操作网页。
   3. **外接蓝牙键鼠 / iPad Magic Keyboard 兼容**：检测到外接键盘/鼠标时自动切换至外设直通模式（关闭冲突的屏幕触控拦截），让 iPad + 妙控键盘直接化身便携远程 Mac。
@@ -286,7 +286,7 @@
 - 支持一键进入 iOS 系统级画中画（PiP）：手机切回微信、飞书或本地 Safari 查资料时，远程 Mac 画面以悬浮小窗置顶显示，随时观察 AI 编程输出或页面构建是否完成，点击悬浮窗一键切回全屏远控。
 
 #### F2.5 Vibe Coding 专属快捷条 & 语音/Prompt 直发框（超越 UU 远程的核心亮点）
-- 在 [flutter/lib/mobile/pages/remote_page.dart](../flutter/lib/mobile/pages/remote_page.dart) 新增独立可折叠底部胶囊栏（不与面向外接物理键盘的既有快捷键页混用，见 4.3 原型）：
+- 在 [flutter/lib/mobile/pages/remote_page.dart](../../flutter/lib/mobile/pages/remote_page.dart) 新增独立可折叠底部胶囊栏（不与面向外接物理键盘的既有快捷键页混用，见 4.3 原型）：
   1. **语音 / 中文 Prompt 直发输入框**：
      - 点击唤起原生 iOS 输入框，支持 **iOS 键盘与系统语音听写**流畅输入整段中文/中英混排需求；
      - 点击“发送”或“发送↵”：优先通过既有直接文本输入通道送入远程 Cursor / VS Code / 浏览器输入框（天然支持中文混排，无需依赖 iOS 端默认缺失的上行剪贴板模块；如需支持超长多行真剪贴板粘贴，则在 Core 侧显式补齐 iOS 上行剪贴板）。
@@ -305,7 +305,7 @@
 
 ### 7.1 安全与隐私
 - 全链路加密：复用 RustDesk 原生端到端加密（NaCl/Sodium），WSS 模式叠加 TLS 1.3。
-- 身份认证：阿里云 API 仅开放个人账号（关闭公开注册），强密码 + 可选 TOTP 2FA（[src/auth_2fa.rs](../src/auth_2fa.rs)）+ 个人设备白名单。
+- 身份认证：阿里云 API 仅开放个人账号（关闭公开注册），强密码 + 可选 TOTP 2FA（[src/auth_2fa.rs](../../src/auth_2fa.rs)）+ 个人设备白名单。
 - 密钥管理：自定义服务器域名、公钥、API Token 通过构建期配置注入，**严禁明文提交至 Git 仓库**。
 
 ### 7.2 构建、签名与分发（Apple 开发者账号）
@@ -342,7 +342,7 @@
 | **公司网络出口走海外导致连国内阿里云绕路高延迟** | 远程鼠标发粘、滚动卡顿 | Phase 0 优先路由实测；若内地节点绕路严重，在阿里云香港/新加坡开按流量轻量中继，客户端支持双节点切换 |
 | **公司网络封禁 UDP 及 21115–21119 端口** | 无法注册或建立中继连接 | 默认启用 Nginx `9443` 端口 WSS 穿透通道，并兼容 HTTP/SOCKS5 系统代理；若 `9443` 亦受限则评估海外轻量节点独占 443，绝不擅自改动 `YangLao` 的 443 |
 | **公司 Mac 合盖或熄屏后 ScreenCaptureKit 停帧** | 远程黑屏或画面卡死 | 启用防睡眠保活；合盖长期运行可配低成本 Type-C/HDMI 虚拟显示器欺骗器，或推进 Phase 1.5 `CGVirtualDisplay` |
-| **macOS 隐私屏在部分系统版本/外接屏下异常** | 工位未黑屏或本地无法恢复 | 充分测试 [src/privacy_mode/macos.rs](../src/privacy_mode/macos.rs)；保留热键与进程 `Drop` 自动复位 Gamma 的兜底机制 |
+| **macOS 隐私屏在部分系统版本/外接屏下异常** | 工位未黑屏或本地无法恢复 | 充分测试 [src/privacy_mode/macos.rs](../../src/privacy_mode/macos.rs)；保留热键与进程 `Drop` 自动复位 Gamma 的兜底机制 |
 | **macOS 全屏快捷键透传（尤其是 `Ctrl+方向键`）被本地系统截获** | 无法切换远程桌面空间 | 在 Mac 控制端使用 `CGEventTap` + 输入监控权限拦截透传，并配合本地逃逸热键 |
 | **iOS 画中画（PiP）与 Flutter 纹理渲染集成复杂度** | PiP 画面黑屏或切后台断流 | 在 iOS 原生侧接入 `AVPictureInPictureController` + `AVSampleBufferDisplayLayer` 承接解码帧，确保切后台保活 |
 | **`flutter_rust_bridge` 桥接维护成本** | 编译失败拖慢进度 | 仅初始化阶段拉取/生成一次基线桥接文件；日常开发严禁向 `src/flutter_ffi.rs` 新增 FRB 函数或重跑 codegen，跨层一律复用既有选项/事件/`MethodChannel` 或独立 C ABI |
@@ -353,16 +353,16 @@
 
 | 模块 | 路径 | 用途 |
 | :--- | :--- | :--- |
-| 配置键定义 | [libs/base/src/config/keys.rs](../libs/base/src/config/keys.rs) | 固化服务器、画质、码率、隐私屏、打洞、隐藏菜单等开关 |
-| 默认配置注入入口 | [src/common.rs](../src/common.rs) | 内置私有阿里云配置与默认策略 |
-| 网络穿透与中继 | [src/rendezvous_mediator.rs](../src/rendezvous_mediator.rs) | UDP/TCP/WebRTC 打洞、WSS/中继快速回退策略 |
-| 视频采集与画质 QoS | [src/server/video_service.rs](../src/server/video_service.rs) / [video_qos.rs](../src/server/video_qos.rs) / [static_refresh.rs](../src/server/video_service/static_refresh.rs) | I444 清晰度预设、自定义码率上限、静态帧清晰刷新、流量统计 |
-| macOS 平台能力 | [src/platform/macos.rs](../src/platform/macos.rs) / [macos.mm](../src/platform/macos.mm) | HiDPI 分辨率切换、隐私屏、权限检测、防睡眠保活 |
-| macOS 隐私屏 | [src/privacy_mode/macos.rs](../src/privacy_mode/macos.rs) | 工位黑屏防窥、被控静音联动与锁屏时序 |
-| 账号与设备列表协议 | [src/hbbs_http/](../src/hbbs_http) | 对接阿里云极简 API 实现“我的设备”在线列表 |
-| 受信任设备 | [src/trusted_devices/](../src/trusted_devices) | 个人设备免重复确认安全直连 |
-| 文件传输与富剪贴板 | [libs/base/src/fs.rs](../libs/base/src/fs.rs) / [src/clipboard_file.rs](../src/clipboard_file.rs) / [src/server/clipboard_service.rs](../src/server/clipboard_service.rs) | 批量断点续传文件传输、文本/截图/文件双向剪贴板 |
-| 端口转发 | [src/port_forward.rs](../src/port_forward.rs) | 将远程 `localhost` Dev Server 映射到本机/iPhone Safari |
-| Mac 端 UI | [flutter/lib/desktop/](../flutter/lib/desktop) | 极简设备首页、多屏页签与窗口分离、悬浮球控制中心、置顶小窗、全屏焦点恢复 |
-| iOS 端 UI | [flutter/lib/mobile/](../flutter/lib/mobile) | 鼠标指针/触控双模式、PiP 画中画、Prompt 直发框、可自定义开发组合键条 |
+| 配置键定义 | [libs/base/src/config/keys.rs](../../libs/base/src/config/keys.rs) | 固化服务器、画质、码率、隐私屏、打洞、隐藏菜单等开关 |
+| 默认配置注入入口 | [src/common.rs](../../src/common.rs) | 内置私有阿里云配置与默认策略 |
+| 网络穿透与中继 | [src/rendezvous_mediator.rs](../../src/rendezvous_mediator.rs) | UDP/TCP/WebRTC 打洞、WSS/中继快速回退策略 |
+| 视频采集与画质 QoS | [src/server/video_service.rs](../../src/server/video_service.rs) / [video_qos.rs](../../src/server/video_qos.rs) / [static_refresh.rs](../../src/server/video_service/static_refresh.rs) | I444 清晰度预设、自定义码率上限、静态帧清晰刷新、流量统计 |
+| macOS 平台能力 | [src/platform/macos.rs](../../src/platform/macos.rs) / [macos.mm](../../src/platform/macos.mm) | HiDPI 分辨率切换、隐私屏、权限检测、防睡眠保活 |
+| macOS 隐私屏 | [src/privacy_mode/macos.rs](../../src/privacy_mode/macos.rs) | 工位黑屏防窥、被控静音联动与锁屏时序 |
+| 账号与设备列表协议 | [src/hbbs_http/](../../src/hbbs_http) | 对接阿里云极简 API 实现“我的设备”在线列表 |
+| 受信任设备 | [src/trusted_devices/](../../src/trusted_devices) | 个人设备免重复确认安全直连 |
+| 文件传输与富剪贴板 | [libs/base/src/fs.rs](../../libs/base/src/fs.rs) / [src/clipboard_file.rs](../../src/clipboard_file.rs) / [src/server/clipboard_service.rs](../../src/server/clipboard_service.rs) | 批量断点续传文件传输、文本/截图/文件双向剪贴板 |
+| 端口转发 | [src/port_forward.rs](../../src/port_forward.rs) | 将远程 `localhost` Dev Server 映射到本机/iPhone Safari |
+| Mac 端 UI | [flutter/lib/desktop/](../../flutter/lib/desktop) | 极简设备首页、多屏页签与窗口分离、悬浮球控制中心、置顶小窗、全屏焦点恢复 |
+| iOS 端 UI | [flutter/lib/mobile/](../../flutter/lib/mobile) | 鼠标指针/触控双模式、PiP 画中画、Prompt 直发框、可自定义开发组合键条 |
 | iOS 打包脚本 | `deploy/release-ios-testflight.sh`（Step 15 新建） | TestFlight IPA 构建与上传入口 |

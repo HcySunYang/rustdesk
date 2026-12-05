@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 /// Design tokens for VibeRemote's "Liquid Glass Cozy Sci-Fi" macOS theme.
 ///
 /// Mirrors the Light ("Cloud Nebula Light") and Dark ("Deep Orbit Dark")
-/// palettes defined in `docs/design/macos-ui-spec.md` §2.1 & Figma `D01`.
+/// palettes defined in `docs/viberemote/design/macos-ui-spec.md` §2.1 & Figma `D01`.
 class VibeGlassTheme extends ThemeExtension<VibeGlassTheme> {
   const VibeGlassTheme({
     required this.brightness,
