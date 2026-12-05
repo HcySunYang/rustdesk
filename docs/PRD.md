@@ -1,8 +1,8 @@
 # 产品需求文档（PRD）：基于 RustDesk 的 Apple 生态 Vibe Coding 远程桌面（UU 远程平替）
 
 - **文档版本**：v2.0（已融入网易 UU 远程官网与 Mac/iOS 端深度竞品调研）
-- **状态**：Draft
-- **目标平台**：macOS（Phase 1 优先）→ iOS / iPadOS（Phase 2）
+- **状态**：macOS MVP 首版已签名公证交付（进入真机实测）；iOS / iPadOS（Phase 2）暂缓
+- **目标平台**：macOS（当前聚焦，Phase 1 主力版已构建公证）→ iOS / iPadOS（Phase 2，暂缓延后）
 - **基于代码库**：当前 RustDesk Fork（`v1.5.3`）
 - **核心定位**：面向个人多台 Apple 设备、主打**完整图形桌面视频流**的“UU 远程平替”，吸收网易 UU 远程在界面美学、操控手感与多屏办公上的优秀设计，专为 **Vibe Coding（IDE 编程 + 浏览器实时预览调试）** 场景深度定制。
 

@@ -24,11 +24,11 @@
 
 | 阶段 | 包含步骤 | 对应 Roadmap | 核心里程碑产物 | 预计 AI 协同人日 |
 |---|---|---|---|---:|
-| **阶段一 · 云端隔离与网络破冰** | Step 01 – Step 04 | `0.1` – `0.4` | 阿里云 `vr` 私有中继 + WSS `9443` + 设备簿 API 上线，双项目零影响 | 2.8 – 3.5 |
-| **阶段二 · macOS 编译与私有签名** | Step 05 – Step 07 | `1.1` – `1.3` | Apple Silicon 原生构建、构建期配置注入、签名公证 `.dmg` 首通 | 2.0 – 3.8 |
-| **阶段三 · macOS 主力体验（UU 平替）** | Step 08 – Step 14 | `1.4` – `1.10` | 对齐 Figma `M01`–`M05` 的完整 macOS Vibe Coding 闭环（**🎉 Mac MVP 发布**） | 7.7 – 11.5 |
-| **阶段四 · iOS / iPadOS 实用版** | Step 15 – Step 18 | `2.1` – `2.5`, `2.6a` | TestFlight 内部包、双触控+妙控键盘、手机 HiDPI、Prompt 直发、应用内 Safari 测 H5（**🎉 iOS 实用版**） | 5.8 – 8.8 |
-| **阶段五 · 高阶选配攻坚（不卡主线）** | Step 19 – Step 20 | `2.6b`, `1.11` | iOS 系统级画中画 PiP、macOS `CGVirtualDisplay` 软件虚拟屏 | 5.5 – 8.5 |
+| **阶段一 · 云端隔离与网络破冰** | Step 01 – Step 04 | `0.1` – `0.4` | ✅ 已上线：阿里云 `vr` 私有中继 + WSS `9443` + 设备簿 API 上线，双项目零影响 | 2.8 – 3.5 |
+| **阶段二 · macOS 编译与私有签名** | Step 05 – Step 07 | `1.1` – `1.3` | ✅ 已完成：Apple Silicon 原生构建、私有配置固化、Developer ID 签名公证 `.dmg` 首通 | 2.0 – 3.8 |
+| **阶段三 · macOS 主力体验（UU 平替）** | Step 08 – Step 14 | `1.4` – `1.10` | ✅ 代码与首版公证 `.dmg` 已交付（进入双 Mac 真机实测验收） | 7.7 – 11.5 |
+| **阶段四 · iOS / iPadOS 实用版** | Step 15 – Step 18 | `2.1` – `2.5`, `2.6a` | ⏸️ **暂缓**（`2026-12-05` 用户决策：当前仅关注 macOS 端，手机端延后） | 5.8 – 8.8 |
+| **阶段五 · 高阶选配攻坚（不卡主线）** | Step 19 – Step 20 | `2.6b`, `1.11` | Step 19 iOS PiP 随阶段四暂缓；Step 20 macOS `CGVirtualDisplay` 按需推进 | 5.5 – 8.5 |
 
 > **关键降维决策**：
 > - 将 iOS 端拆分为 **Step 18（应用内 Safari 测 H5）** 与 **Step 19（系统级 PiP）**，不让原生 PiP 阻塞 TestFlight 实用版。
@@ -109,8 +109,8 @@
   2. 对齐上游 Apple Silicon 构建基线：统一升级仓库各处 macOS 部署目标至 `12.3`（ScreenCaptureKit 音频采集与现代 Flutter 必需）、锁定统一的 Flutter SDK 版本并关闭 SwiftPM（将上游 3.44 兼容性补丁固化到 Fork，避免重复跑依赖 GNU `sed` 的补丁脚本），预检 Rust ≥ 1.81 与 NASM 2.x。
   3. 对齐仓库既有 `build.py` 的 macOS 构建与打包链路（完整特性集含 `flutter`、`hwcodec`、`unix-file-copy-paste`、`screencapturekit`，同步编出 `service` 二进制与 arm64 动态库，避开 Apple Silicon 上已废弃的 Sciter 路径），封装为可复用的本机开发构建脚本 `scripts/build-macos-dev.sh`。
 - **验收标准（DoD）**：
-  - [ ] Rust 库、静态检查与 Flutter macOS 应用均可一键编译通过；
-  - [ ] 本机启动 App 正常渲染、无动态库缺失或崩溃，基线桥接文件保持 gitignored。
+  - [x] Rust 库、静态检查与 Flutter macOS 应用均可一键编译通过（`scripts/build-macos-dev.sh --release --test` 全绿 + Architect 复核 `APPROVE`）；
+  - [x] 本机启动 App 正常渲染、无动态库缺失或崩溃，基线桥接文件保持 gitignored。
 
 ---
 
@@ -126,7 +126,7 @@
      - 个人免弹窗安全直连通过「密码认证模式 + 强固定密码 + 个人设备 ID 白名单」落地（如启用 2FA 再配合受信任设备免重复验证码）。
 - **验收标准（DoD）**：
   - [x] 单元测试覆盖构建期注入、未注入回退、端口与回退时间解析及用户本地覆盖优先级（`cargo test --lib` `283/283` + Architect 1+1 终审 `APPROVE`）；
-  - [ ] 双 Mac 验证免手输服务器/公钥注册至阿里云 `vr`，免弹窗安全直连，`git diff` 0 敏感信息（代码层 `git diff` 0 敏感信息已核验；待用户本机填写 `deploy/vibe-build.local.env` 后执行双 Mac 真机联调）。
+  - [ ] 双 Mac 验证免手输服务器/公钥注册至阿里云 `vr`，免弹窗安全直连，`git diff` 0 敏感信息（`2026-12-05` 已在本机配齐 `deploy/vibe-build.local.env` 并编译固化进 `VibeRemote.app` 的 `liblibrustdesk.dylib` 与 `service`，`git status` 0 敏感信息；待两台真机 Mac 装包实测）。
 
 ---
 
@@ -139,8 +139,8 @@
   2. 复用上游由内而外逐层签名范式（先签内嵌动态库、Framework 与 `service`，再签主 `.app`，不使用已弃用的 `--deep` 签名），保持非沙盒 + Hardened Runtime + 严格 ATS。
   3. 落地 `deploy/release-macos-dmg.sh`（默认 `--dry-run` 预检证书/配置/无硬编码，`--apply` 才执行签名、打包 `.dmg`、公证与装订）。
 - **验收标准（DoD）**：
-  - [x] `git check-ignore -v` 确认本地签名配置文件被忽略，`--dry-run` 预检全绿（`bash -n`/`shellcheck`、`xcodebuild -showBuildSettings`、`scripts/build-macos-dev.sh --release --test` Rust `283/283` + `clipboard` `22/22` + Flutter `193/193` + `VibeRemote.app` 实包校验、`deploy/release-macos-dmg.sh --dry-run` 0 failure & `--require-signing` fail-closed，以及 **Architect** 1+1 终审 `APPROVE`）；
-  - [ ] （用户本地执行一次 `--apply` 后）`spctl` 与 `codesign` 校验通过，覆盖升级后 macOS 三项系统权限不重弹（待用户本机填写 `LocalSigning.xcconfig`、安装 Developer ID Application 证书并配置 `VR_NOTARY_PROFILE` 或 0600 `.p8` API Key 后执行 `deploy/release-macos-dmg.sh --apply` 完成真机验收）。
+  - [x] `git check-ignore -v` 确认本地签名配置文件被忽略，`--dry-run --require-signing` 预检全绿（`0 failure(s), 0 warning(s)` + **Architect** 1+1 终审 `APPROVE`）；
+  - [x] 已完成一次 `--apply` 产出正式公证包 `deploy/out/VibeRemote-1.5.3-arm64.dmg`（`34 MB`）：`codesign --verify --deep --strict`、`xcrun notarytool submit --wait`（`Accepted`）、`xcrun stapler staple/validate` 与 `spctl`（`.dmg` 及只读挂载 `VibeRemote.app` 均 `accepted`）全通过（覆盖升级后 macOS 三项系统权限留存待后续发版二次覆装验证）。
 
 ---
 
@@ -245,12 +245,15 @@
   2. **会话生命周期隔离原则**：内嵌在远控页的端口转发隧道出错或关闭时，必须与主桌面会话彻底隔离（绝不能触发全局断连把正在写代码的远程桌面关掉）。
   3. 将辅助终端与双向文件传输统一收口至首页设备卡与控制中心，执行 Mac 主力版 ≥ 2 小时连续 Vibe Coding 端到端验收。
 - **验收标准（DoD）**：
-  - [x] `flutter analyze` 与全量 `flutter test` 通过（`./scripts/build-macos-dev.sh --release --test` 全绿：Rust release `--lib` `321/321`、`clipboard` `22/22`、`cargo check --locked --bin service` 通过、`flutter analyze --no-pub` 新增代码 0 issues、`flutter test --no-pub` `+291 ~2` 含 14 项 Step 14 单元/Widget 测、`VibeRemote.app` `74.5MB` Release 实包 `codesign --verify --deep --strict` 与 `--version=1.5.3` 通过，`./deploy/release-macos-dmg.sh --dry-run` `0 failure(s)`，并闭合内部审查 `P1-1`/`P2-1` 与外部专家审查 `P1-1` 经 `VibeRemote Architect` 复核 `APPROVE`）；
-  - [ ] 待用户本机配置 Apple Developer ID 签名与公证凭据后执行 `deploy/release-macos-dmg.sh --apply` 产出首版签名公证 `.dmg`，并完成两台真机 Mac ≥ 2 小时连续 Vibe Coding 端到端验收（**🎉 里程碑：VibeRemote macOS 主力可用版**）。
+  - [x] `flutter analyze` 与全量 `flutter test` 通过（`./scripts/build-macos-dev.sh --release --test` 全绿：Rust release `--lib` `321/321`、`clipboard` `22/22`、`cargo check --locked --bin service` 通过、`flutter analyze --no-pub` 新增代码 0 issues、`flutter test --no-pub` `+291 ~2` 含 14 项 Step 14 单元/Widget 测、`VibeRemote.app` Release 实包校验通过，并闭合内部与外部审查经 `VibeRemote Architect` 复核 `APPROVE`）；
+  - [x] `2026-12-05` 已执行 `deploy/release-macos-dmg.sh --apply` 产出首版 Developer ID 签名公证包 `deploy/out/VibeRemote-1.5.3-arm64.dmg`（`34 MB`，内置阿里云 `vr` 私有配置并通过 `notarytool`/`stapler`/`spctl`）；
+  - [ ] 待完成两台真机 Mac ≥ 2 小时连续 Vibe Coding 端到端实测验收（**🎉 里程碑：VibeRemote macOS 主力可用版**）。
 
 ---
 
-## 阶段四 · iOS / iPadOS 实用版编译与 Vibe Coding 交互打磨（Phase 2A + 2B 核心）
+## 阶段四 · iOS / iPadOS 实用版编译与 Vibe Coding 交互打磨（Phase 2A + 2B 核心 · ⏸️ 当前暂缓）
+
+> **⏸️ 阶段暂缓说明（`2026-12-05` 用户决策）**：当前聚焦 macOS 端双机实测与体验打磨，iOS / iPadOS 端（Step 15–19）先暂缓推进，待后续需要移动控制端时直接从 Step 15 恢复。
 
 ### Step 15 · iOS 交叉编译链、TestFlight 流水线与极简设备首页
 - **对应 Roadmap**：`2.1` + `2.2` ｜ **负责角色**：`VibeRemote Senior Client Engineer` + `VibeRemote Senior Core Engineer` ｜ **🛑 人工授权闸门**：TestFlight 上传需用户明确批准
