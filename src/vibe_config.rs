@@ -11,16 +11,74 @@ use std::{
 use url::Url;
 
 static HAS_BUILD_DEFAULTS: AtomicBool = AtomicBool::new(false);
+static BUILTIN_RENDEZVOUS_HOST: RwLock<Option<String>> = RwLock::new(None);
 
 #[inline]
 pub(crate) fn has_build_defaults() -> bool {
     HAS_BUILD_DEFAULTS.load(Ordering::Acquire)
 }
 
+/// Omits `vr/api`'s Bearer `access_token` when dialing the built-in OSS `hbbs` server:
+/// classic open-source `hbbs` neither consumes `vr/api` tokens nor sends a server-initiated
+/// `KeyExchange` packet, so forwarding a non-empty token triggers `legacy_secure` -> `secure_tcp`
+/// and stalls 30s (`Failed to secure tcp: deadline has elapsed`).
+pub(crate) fn rendezvous_token_for_session(raw_token: String) -> String {
+    if raw_token.is_empty() || !has_build_defaults() {
+        return raw_token;
+    }
+    let builtin_host = BUILTIN_RENDEZVOUS_HOST
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let active_custom = config::Config::get_option(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER);
+    let active_server = if !active_custom.trim().is_empty() {
+        active_custom
+    } else {
+        config::Config::get_rendezvous_server()
+    };
+    if should_omit_rendezvous_token_for(builtin_host.as_deref(), &active_server) {
+        String::new()
+    } else {
+        raw_token
+    }
+}
+
+fn should_omit_rendezvous_token_for(builtin_host: Option<&str>, active_server: &str) -> bool {
+    let Some(builtin) = builtin_host.and_then(normalize_rendezvous_host) else {
+        return false;
+    };
+    let Some(active) = normalize_rendezvous_host(active_server) else {
+        return false;
+    };
+    active == builtin
+}
+
+fn normalize_rendezvous_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let host_only = if let Some(rest) = trimmed.strip_prefix('[') {
+        rest.split_once(']')?.0
+    } else if trimmed.parse::<Ipv6Addr>().is_ok() {
+        trimmed
+    } else if let Some((h, port)) = trimmed.rsplit_once(':') {
+        if port.parse::<u16>().is_ok() {
+            h
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    let normalized = host_only.trim().trim_end_matches('.').to_ascii_lowercase();
+    (!normalized.is_empty()).then_some(normalized)
+}
+
 const DEFAULT_WS_PORT: u16 = 9443;
 const DEFAULT_RELAY_FALLBACK_DELAY: &str = "1";
-const DEFAULT_APPROVE_MODE: &str = "password";
-const DEFAULT_VERIFICATION_METHOD: &str = "use-permanent-password";
+const DEFAULT_APPROVE_MODE: &str = "both";
+const DEFAULT_VERIFICATION_METHOD: &str = "use-both-passwords";
 const DEFAULT_ENABLE_TRUSTED_DEVICES: &str = "Y";
 const MAX_APP_NAME_CHARS: usize = 64;
 const MIN_RELAY_FALLBACK_DELAY_SECS: f64 = 0.1;
@@ -148,6 +206,14 @@ fn apply_config(cfg: &VibeBuildConfig<'_>) {
         &config::DEFAULT_LOCAL_SETTINGS,
     );
     if !resolved.default_settings.is_empty() || !resolved.default_local_settings.is_empty() {
+        let builtin_host = resolved
+            .default_settings
+            .iter()
+            .find(|(k, _)| *k == keys::OPTION_CUSTOM_RENDEZVOUS_SERVER)
+            .and_then(|(_, v)| normalize_rendezvous_host(v));
+        *BUILTIN_RENDEZVOUS_HOST
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = builtin_host;
         HAS_BUILD_DEFAULTS.store(true, Ordering::Release);
     }
     log::info!(
@@ -319,12 +385,11 @@ fn resolve_build_defaults(cfg: &VibeBuildConfig<'_>) -> ResolvedVibeDefaults {
     if private_server_active {
         out.default_local_settings
             .push((keys::OPTION_DISABLE_GROUP_PANEL, "Y".to_owned()));
-        // common::get_local_option() defaults UDP punch and WebRTC to "N" for non-rustdesk.com
-        // rendezvous servers unless explicitly set in local settings.
+        // common::get_local_option() defaults UDP punch to "N" for non-rustdesk.com rendezvous
+        // servers unless explicitly set. Keep WebRTC at upstream's "N" default because classic
+        // OSS hbbs does not send KeyExchange, which would stall secure_tcp_required for 30s.
         out.default_local_settings
             .push((keys::OPTION_ENABLE_UDP_PUNCH, "Y".to_owned()));
-        out.default_local_settings
-            .push((keys::OPTION_ENABLE_WEBRTC, "Y".to_owned()));
     }
 
     out
@@ -669,11 +734,11 @@ mod tests {
         );
         assert_eq!(
             ds.get(keys::OPTION_APPROVE_MODE).map(String::as_str),
-            Some("password")
+            Some("both")
         );
         assert_eq!(
             ds.get(keys::OPTION_VERIFICATION_METHOD).map(String::as_str),
-            Some("use-permanent-password")
+            Some("use-both-passwords")
         );
         assert_eq!(
             ds.get(keys::OPTION_ENABLE_TRUSTED_DEVICES).map(String::as_str),
@@ -692,10 +757,7 @@ mod tests {
             dls.get(keys::OPTION_ENABLE_UDP_PUNCH).map(String::as_str),
             Some("Y")
         );
-        assert_eq!(
-            dls.get(keys::OPTION_ENABLE_WEBRTC).map(String::as_str),
-            Some("Y")
-        );
+        assert!(!dls.contains_key(keys::OPTION_ENABLE_WEBRTC));
     }
 
     #[test]
@@ -826,20 +888,6 @@ mod tests {
         cfg.verification_method = Some("invalid");
         cfg.enable_trusted_devices = Some("maybe");
         let ds = to_map(&resolve_build_defaults(&cfg).default_settings);
-        assert_eq!(ds.get(keys::OPTION_APPROVE_MODE).map(String::as_str), Some("password"));
-        assert_eq!(
-            ds.get(keys::OPTION_VERIFICATION_METHOD).map(String::as_str),
-            Some("use-permanent-password")
-        );
-        assert_eq!(
-            ds.get(keys::OPTION_ENABLE_TRUSTED_DEVICES).map(String::as_str),
-            Some("Y")
-        );
-
-        cfg.approve_mode = Some("both");
-        cfg.verification_method = Some("use-both-passwords");
-        cfg.enable_trusted_devices = Some("N");
-        let ds = to_map(&resolve_build_defaults(&cfg).default_settings);
         assert_eq!(ds.get(keys::OPTION_APPROVE_MODE).map(String::as_str), Some("both"));
         assert_eq!(
             ds.get(keys::OPTION_VERIFICATION_METHOD).map(String::as_str),
@@ -847,8 +895,44 @@ mod tests {
         );
         assert_eq!(
             ds.get(keys::OPTION_ENABLE_TRUSTED_DEVICES).map(String::as_str),
+            Some("Y")
+        );
+
+        cfg.approve_mode = Some("password");
+        cfg.verification_method = Some("use-permanent-password");
+        cfg.enable_trusted_devices = Some("N");
+        let ds = to_map(&resolve_build_defaults(&cfg).default_settings);
+        assert_eq!(ds.get(keys::OPTION_APPROVE_MODE).map(String::as_str), Some("password"));
+        assert_eq!(
+            ds.get(keys::OPTION_VERIFICATION_METHOD).map(String::as_str),
+            Some("use-permanent-password")
+        );
+        assert_eq!(
+            ds.get(keys::OPTION_ENABLE_TRUSTED_DEVICES).map(String::as_str),
             Some("N")
         );
+    }
+
+    #[test]
+    fn rendezvous_token_omitted_only_for_builtin_oss_server() {
+        assert!(should_omit_rendezvous_token_for(
+            Some("vr.example.com"),
+            "vr.example.com"
+        ));
+        assert!(should_omit_rendezvous_token_for(
+            Some("vr.example.com"),
+            "VR.EXAMPLE.COM:21116"
+        ));
+        assert!(should_omit_rendezvous_token_for(
+            Some("[2001:db8::1]:21116"),
+            "2001:db8::1"
+        ));
+        assert!(!should_omit_rendezvous_token_for(
+            Some("vr.example.com"),
+            "pro.other.example.com:21116"
+        ));
+        assert!(!should_omit_rendezvous_token_for(None, "vr.example.com"));
+        assert!(!should_omit_rendezvous_token_for(Some("vr.example.com"), ""));
     }
 
     // Runs against real hbb_common globals in an isolated child test process so it cannot
@@ -909,19 +993,23 @@ mod tests {
         assert_eq!(Config::get_option(keys::OPTION_KEY), TEST_PUB_KEY);
         assert_eq!(Config::get_option(keys::OPTION_WEBSOCKET_PORT), "9443");
         assert_eq!(Config::get_option(keys::OPTION_ID_WHITELIST), "100001,100002");
-        assert_eq!(Config::get_option(keys::OPTION_APPROVE_MODE), "password");
+        assert_eq!(Config::get_option(keys::OPTION_APPROVE_MODE), "both");
         assert_eq!(
             Config::get_option(keys::OPTION_VERIFICATION_METHOD),
-            "use-permanent-password"
+            "use-both-passwords"
         );
         assert_eq!(Config::get_option(keys::OPTION_ENABLE_TRUSTED_DEVICES), "Y");
         assert!(!use_ws());
         assert_eq!(check_ws("vr.example.com:21116"), "vr.example.com:21116");
+        assert_eq!(
+            rendezvous_token_for_session("vr-api-session-token".to_owned()),
+            ""
+        );
 
         assert_eq!(LocalConfig::get_option(keys::OPTION_RELAY_FALLBACK_DELAY), "1");
         assert_eq!(LocalConfig::get_option(keys::OPTION_DISABLE_GROUP_PANEL), "Y");
         assert_eq!(crate::common::get_local_option(keys::OPTION_ENABLE_UDP_PUNCH), "Y");
-        assert_eq!(crate::common::get_local_option(keys::OPTION_ENABLE_WEBRTC), "Y");
+        assert_eq!(crate::common::get_local_option(keys::OPTION_ENABLE_WEBRTC), "N");
 
         // 3. Explicit WSS opt-in verifies check_ws() produces wss://vr.example.com:9443/ws/{id,relay}
         // and never omits :9443 (which would hit co-hosted port 443).
@@ -954,6 +1042,10 @@ mod tests {
             Config::get_option(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER),
             "custom-user.example.com"
         );
+        assert_eq!(
+            rendezvous_token_for_session("pro-session-token".to_owned()),
+            "pro-session-token"
+        );
         assert_eq!(Config::get_option(keys::OPTION_APPROVE_MODE), "click");
         assert_eq!(LocalConfig::get_option(keys::OPTION_RELAY_FALLBACK_DELAY), "3.5");
         assert_eq!(crate::common::get_local_option(keys::OPTION_ENABLE_UDP_PUNCH), "N");
@@ -961,11 +1053,11 @@ mod tests {
         // Custom-client GUI sentinels must override build defaults instead of falling back.
         Config::set_option(
             keys::OPTION_APPROVE_MODE.to_owned(),
-            "password-click".to_owned(),
+            "password".to_owned(),
         );
         Config::set_option(keys::OPTION_ID_WHITELIST.to_owned(), ",".to_owned());
         Config::set_option(keys::OPTION_ALLOW_WEBSOCKET.to_owned(), "N".to_owned());
-        assert_eq!(approve_mode(), ApproveMode::Both);
+        assert_eq!(approve_mode(), ApproveMode::Password);
         let raw_whitelist = Config::get_option(keys::OPTION_ID_WHITELIST);
         let cleaned_whitelist: Vec<&str> = raw_whitelist
             .split(',')
@@ -978,8 +1070,8 @@ mod tests {
         // Clearing user override cleanly falls back to build default.
         Config::set_option(keys::OPTION_APPROVE_MODE.to_owned(), "".to_owned());
         LocalConfig::set_option(keys::OPTION_ENABLE_UDP_PUNCH.to_owned(), "".to_owned());
-        assert_eq!(Config::get_option(keys::OPTION_APPROVE_MODE), "password");
-        assert_eq!(approve_mode(), ApproveMode::Password);
+        assert_eq!(Config::get_option(keys::OPTION_APPROVE_MODE), "both");
+        assert_eq!(approve_mode(), ApproveMode::Both);
         assert_eq!(crate::common::get_local_option(keys::OPTION_ENABLE_UDP_PUNCH), "Y");
 
         // 5. VR_APP_NAME valid vs invalid on real APP_NAME global.

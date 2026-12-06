@@ -553,12 +553,12 @@ def create_app(
 
     @app.post("/api/audit")
     @app.post("/api/audit/{typ}")
-    async def post_audit(request: Request, typ: str = "") -> JSONResponse:
+    async def post_audit(request: Request, typ: str = ""):
         _ = typ
         body = await request.body()
         if len(body) > MAX_AUDIT_BODY_BYTES:
             return JSONResponse(status_code=413, content={"error": "Payload too large"})
-        return JSONResponse(status_code=200, content={})
+        return PlainTextResponse("", status_code=200)
 
     # ------------------------------------------------------------------
     # 6. VibeRemote Presence Extension Endpoints

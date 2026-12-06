@@ -603,9 +603,11 @@ def test_sysinfo_heartbeat_audit_and_max_devices_protection(tmp_path: Path) -> N
         clock.advance(31 * 86400)
         assert client.post("/api/heartbeat", json={"id": "dev004", "uuid": "dXVpZC00"}).status_code == 200
 
-        # Audit endpoints silently accept and return 200 {}
-        assert client.post("/api/audit", json={"id": "dev001", "action": "new"}).json() == {}
-        assert client.post("/api/audit/conn", json={"id": "dev001", "type": 0}).json() == {}
+        # Audit endpoints silently accept and return 200 with empty body (matches RustDesk client expectation)
+        audit_root = client.post("/api/audit", json={"id": "dev001", "action": "new"})
+        assert audit_root.status_code == 200 and audit_root.text == ""
+        audit_conn = client.post("/api/audit/conn", json={"id": "dev001", "type": 0})
+        assert audit_conn.status_code == 200 and audit_conn.text == ""
 
 
 def test_allowed_device_ids_whitelist(tmp_path: Path) -> None:
