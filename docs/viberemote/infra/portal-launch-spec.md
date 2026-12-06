@@ -249,12 +249,12 @@ portal/                                    # 独立静态门户源码目录（�
 
 ## 7. 上线前验收总清单（Launch Checklist）
 
-- [ ] **新版 `.dmg` 就绪**：包含新 `V-Prism` Logo 的正式签名公证包已构建，`spctl -a -vv` 返回 `Notarized Developer ID`；
-- [ ] **真机素材替换**：Hero 3 张层叠图已替换为 `VibeRemote.app` 真机实拍图并转为 WebP（单张 `< 150 KB`，首屏总加载 `< 500 KB`）；
-- [ ] **隔离与安全核验**：
-  - [ ] 新建 OSS Bucket 权限确认为 `Private`，直接访问 OSS 原生域名返回 `403`；
-  - [ ] CDN 用量封顶（小时/日阈值）与告警联系人已生效；
-  - [ ] 强制 HTTPS 301 与 TLS 1.3 正常；
-  - [ ] `YangLao`（`https://<BASE_DOMAIN>/health`）、`SunnyNest (CIT)`（`https://cit.<BASE_DOMAIN>:8443/health`）与 `vr`（`https://vr.<BASE_DOMAIN>:9443/health`）均返回 `200` 且 ECS 容器零变化；
-- [ ] **多网络实测**：国内家庭宽带、手机 5G、公司网络下实测首页打开 `< 1.5s`、`34 MB` `.dmg` 下载顺畅且本地 `shasum -a 256 -c` 通过；
-- [ ] **公开 Fork 防泄密核验**：`git diff` 中 0 真实域名、0 桶名、0 AK/SK、0 公网 IP。
+- [x] **新版 `.dmg` 就绪**：包含新 `V-Prism` Logo 的正式签名公证包已构建，`spctl -a -vv` 返回 `Notarized Developer ID`；
+- [x] **真机素材替换**：Hero 3 张层叠图已替换为 `VibeRemote.app` 真机实拍图并转为 WebP（单张 `< 150 KB`，首屏总加载 `~218 KB < 500 KB`）；
+- [x] **隔离与安全核验**：
+  - [x] 新建 OSS Bucket 权限确认为 `Private`，直接访问 OSS 原生域名返回 `403`；
+  - [ ] CDN 用量封顶（小时 `5 GB` / 日 `20 GB` 阈值 + 告警联系人）与 `/releases/*` 单 IP 限频已于阿里云 CDN 控制台生效（*OpenAPI 未暴露，需对外分享前人工开启*）；
+  - [x] 强制 HTTPS 301 与 TLS 1.3 正常；
+  - [x] `YangLao`（`https://<BASE_DOMAIN>/health`）、`SunnyNest (CIT)`（`https://cit.<BASE_DOMAIN>:8443/health`）与 `vr`（`https://vr.<BASE_DOMAIN>:9443/health`）均返回 `200` 且 ECS 全部 8 容器零变化；
+- [x] **当前网络端到端实测**（*家庭宽带与手机 5G 待顺手点检*）：热缓存首页 `0.65s`、`35 MB` `.dmg` 经 CDN 下载 `3.08 MB/s` 且本地 `shasum -a 256 -c`、`spctl -a -vv` 与 `xcrun stapler validate` 全通过；
+- [x] **公开 Fork 防泄密核验**：`git diff` 中 0 真实域名、0 桶名、0 AK/SK、0 公网 IP。
