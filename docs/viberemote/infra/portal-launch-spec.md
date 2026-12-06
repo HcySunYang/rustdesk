@@ -253,7 +253,7 @@ portal/                                    # 独立静态门户源码目录（�
 - [x] **真机素材替换**：Hero 3 张层叠图已替换为 `VibeRemote.app` 真机实拍图并转为 WebP（单张 `< 150 KB`，首屏总加载 `~218 KB < 500 KB`）；
 - [x] **隔离与安全核验**：
   - [x] 新建 OSS Bucket 权限确认为 `Private`，直接访问 OSS 原生域名返回 `403`；
-  - [ ] CDN 用量封顶（小时 `5 GB` / 日 `20 GB` 阈值 + 告警联系人）与 `/releases/*` 单 IP 限频已于阿里云 CDN 控制台生效（*OpenAPI 未暴露，需对外分享前人工开启*）；
+  - [x] CDN 用量封顶（小时 `5 GB` / 日 `20 GB` 阈值 + 告警通知）已于阿里云 CDN 控制台生效；并已通过 `aliyun cdn` CLI 启用单请求限速 `limit_rate=5m`（5 MB/s）与仅作用于 `/releases/*.dmg` 的条件引擎 Referer 严格白名单（`allow_empty=off`，实测首页无 Referer `200`、官网 Referer 下载 `.dmg` `206`、空/第三方 Referer 盗链 `.dmg` `403`）；
   - [x] 强制 HTTPS 301 与 TLS 1.3 正常；
   - [x] `YangLao`（`https://<BASE_DOMAIN>/health`）、`SunnyNest (CIT)`（`https://cit.<BASE_DOMAIN>:8443/health`）与 `vr`（`https://vr.<BASE_DOMAIN>:9443/health`）均返回 `200` 且 ECS 全部 8 容器零变化；
 - [x] **当前网络端到端实测**（*家庭宽带与手机 5G 待顺手点检*）：热缓存首页 `0.65s`、`35 MB` `.dmg` 经 CDN 下载 `3.08 MB/s` 且本地 `shasum -a 256 -c`、`spctl -a -vv` 与 `xcrun stapler validate` 全通过；
