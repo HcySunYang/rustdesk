@@ -405,3 +405,134 @@ REMOTE
 
     vr_log_ok "vr 端点验活通过（内网 /ready=200，公网 /health=200，公网 /ready=404）。"
 }
+
+vr_assert_portal_isolation() {
+    local deploy_dir="$1"
+
+    vr_log_info "执行 VibeRemote 门户官网（OSS + CDN）静态与配置隔离断言..."
+
+    # 分片构造禁止命令与共存项目特征词，避免本护栏文件自身触发误报
+    local cmd_ssh="s""sh "
+    local cmd_scp="s""cp "
+    local cmd_docker="doc""ker "
+    local f_yl="yang""lao"
+    local f_cit="c""it"
+    local f_album="album""studio"
+    local f_sn="sunny""nest"
+    local forbidden_portal_tokens_re="(${f_yl}|${f_cit}|${f_album}|${f_sn})"
+
+    local portal_script
+    for portal_script in "${deploy_dir}/prepare-portal-cloud.sh" "${deploy_dir}/publish-portal.sh"; do
+        [[ -f "${portal_script}" ]] || continue
+        if grep -Fq "${cmd_ssh}" "${portal_script}" \
+            || grep -Fq "${cmd_scp}" "${portal_script}" \
+            || grep -Fq "${cmd_docker}" "${portal_script}"; then
+            vr_log_fail "门户脚本严禁包含 ECS 远端/容器操作命令（ssh/scp/docker）: ${portal_script}"
+        fi
+        if grep -Eq '(^|["'\''[:space:]])(80|443|8443):' "${portal_script}"; then
+            vr_log_fail "门户脚本严禁包含宿主机端口绑定（80:/443:/8443:）: ${portal_script}"
+        fi
+    done
+
+    # 校验 OSS Bucket 命名与共存项目硬隔离（非空且非占位符时生效）
+    local portal_bucket="${VR_PORTAL_OSS_BUCKET:-}"
+    if [[ -n "${portal_bucket}" ]] && ! vr_is_placeholder_value "${portal_bucket}"; then
+        if ! printf '%s' "${portal_bucket}" | grep -Eq '^vr-portal-[a-z0-9][a-z0-9-]{1,48}$'; then
+            vr_log_fail "VR_PORTAL_OSS_BUCKET 必须以 vr-portal- 开头并匹配 ^vr-portal-[a-z0-9][a-z0-9-]{1,48}\$（严禁复用既有桶）"
+        fi
+        if printf '%s' "${portal_bucket}" | grep -Eqi "${forbidden_portal_tokens_re}"; then
+            vr_log_fail "VR_PORTAL_OSS_BUCKET 严禁包含共存项目标识词！"
+        fi
+    fi
+
+    # 校验门户子域 RR（严禁冲突 vr / cit / www / @）
+    local portal_rr="${VR_PORTAL_SUBDOMAIN_RR:-}"
+    if [[ -n "${portal_rr}" ]] && ! vr_is_placeholder_value "${portal_rr}"; then
+        if [[ "${portal_rr}" == "vr" || "${portal_rr}" == "${f_cit}" || "${portal_rr}" == "www" || "${portal_rr}" == "@" ]]; then
+            vr_log_fail "VR_PORTAL_SUBDOMAIN_RR 严禁使用保留或冲突子域（vr/cit/www/@）: ${portal_rr}"
+        fi
+        if ! printf '%s' "${portal_rr}" | grep -Eq '^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$'; then
+            vr_log_fail "VR_PORTAL_SUBDOMAIN_RR 格式非法: ${portal_rr}"
+        fi
+    fi
+
+    # 校验门户域名与根域及 vr 远控域零冲突
+    local base_domain_lc="" vr_domain_lc="" portal_domain_lc="" portal_cdn_lc=""
+    if [[ -n "${VR_BASE_DOMAIN:-}" ]] && ! vr_is_placeholder_value "${VR_BASE_DOMAIN}"; then
+        base_domain_lc="$(printf '%s' "${VR_BASE_DOMAIN}" | tr '[:upper:]' '[:lower:]')"
+    fi
+    if [[ -n "${VR_DOMAIN:-}" ]] && ! vr_is_placeholder_value "${VR_DOMAIN}"; then
+        vr_domain_lc="$(printf '%s' "${VR_DOMAIN}" | tr '[:upper:]' '[:lower:]')"
+    elif [[ -n "${base_domain_lc}" ]]; then
+        vr_domain_lc="vr.${base_domain_lc}"
+    fi
+
+    if [[ -n "${VR_PORTAL_DOMAIN:-}" ]] && ! vr_is_placeholder_value "${VR_PORTAL_DOMAIN}"; then
+        portal_domain_lc="$(printf '%s' "${VR_PORTAL_DOMAIN}" | tr '[:upper:]' '[:lower:]')"
+        if [[ -n "${base_domain_lc}" && "${portal_domain_lc}" == "${base_domain_lc}" ]]; then
+            vr_log_fail "VR_PORTAL_DOMAIN 严禁与 VR_BASE_DOMAIN 相同！"
+        fi
+        if [[ -n "${base_domain_lc}" && "${portal_domain_lc}" == "www.${base_domain_lc}" ]]; then
+            vr_log_fail "VR_PORTAL_DOMAIN 严禁与 www.<VR_BASE_DOMAIN> 相同！"
+        fi
+        if [[ -n "${base_domain_lc}" && "${portal_domain_lc}" == "${f_cit}.${base_domain_lc}" ]]; then
+            vr_log_fail "VR_PORTAL_DOMAIN 严禁与共存项目子域相同！"
+        fi
+        if [[ -n "${vr_domain_lc}" && "${portal_domain_lc}" == "${vr_domain_lc}" ]]; then
+            vr_log_fail "VR_PORTAL_DOMAIN 严禁与 VR_DOMAIN 相同！"
+        fi
+    fi
+
+    if [[ -n "${VR_PORTAL_CDN_DOMAIN:-}" ]] && ! vr_is_placeholder_value "${VR_PORTAL_CDN_DOMAIN}"; then
+        portal_cdn_lc="$(printf '%s' "${VR_PORTAL_CDN_DOMAIN}" | tr '[:upper:]' '[:lower:]')"
+        if [[ -n "${base_domain_lc}" && "${portal_cdn_lc}" == "${base_domain_lc}" ]]; then
+            vr_log_fail "VR_PORTAL_CDN_DOMAIN 严禁与 VR_BASE_DOMAIN 相同！"
+        fi
+        if [[ -n "${base_domain_lc}" && "${portal_cdn_lc}" == "www.${base_domain_lc}" ]]; then
+            vr_log_fail "VR_PORTAL_CDN_DOMAIN 严禁与 www.<VR_BASE_DOMAIN> 相同！"
+        fi
+        if [[ -n "${base_domain_lc}" && "${portal_cdn_lc}" == "${f_cit}.${base_domain_lc}" ]]; then
+            vr_log_fail "VR_PORTAL_CDN_DOMAIN 严禁与共存项目子域相同！"
+        fi
+        if [[ -n "${vr_domain_lc}" && "${portal_cdn_lc}" == "${vr_domain_lc}" ]]; then
+            vr_log_fail "VR_PORTAL_CDN_DOMAIN 严禁与 VR_DOMAIN 相同！"
+        fi
+    fi
+
+    # 当子域 RR 与根域均为真实值时，强校验门户域名及 CDN 域名与之严格一致
+    local portal_rr_lc=""
+    if [[ -n "${portal_rr}" ]] && ! vr_is_placeholder_value "${portal_rr}"; then
+        portal_rr_lc="$(printf '%s' "${portal_rr}" | tr '[:upper:]' '[:lower:]')"
+    fi
+    if [[ -n "${portal_rr_lc}" && -n "${base_domain_lc}" ]]; then
+        if [[ "${portal_domain_lc}" != "${portal_rr_lc}.${base_domain_lc}" ]]; then
+            vr_log_fail "VR_PORTAL_DOMAIN 必须严格等于 \${VR_PORTAL_SUBDOMAIN_RR}.\${VR_BASE_DOMAIN}！"
+        fi
+        if [[ -n "${portal_cdn_lc}" && "${portal_cdn_lc}" != "${portal_domain_lc}" ]]; then
+            vr_log_fail "VR_PORTAL_CDN_DOMAIN 必须严格等于 VR_PORTAL_DOMAIN！"
+        fi
+    elif [[ -n "${portal_domain_lc}" && -n "${portal_cdn_lc}" && "${portal_cdn_lc}" != "${portal_domain_lc}" ]]; then
+        vr_log_fail "VR_PORTAL_CDN_DOMAIN 必须严格等于 VR_PORTAL_DOMAIN！"
+    fi
+
+    # 校验 OSS Endpoint 格式
+    local portal_ep="${VR_PORTAL_OSS_ENDPOINT:-}"
+    if [[ -n "${portal_ep}" ]] && ! vr_is_placeholder_value "${portal_ep}"; then
+        if ! printf '%s' "${portal_ep}" | grep -Eq '^oss-[a-z0-9-]+\.aliyuncs\.com$'; then
+            vr_log_fail "VR_PORTAL_OSS_ENDPOINT 格式非法（必须匹配 ^oss-[a-z0-9-]+\\.aliyuncs\\.com\$）"
+        fi
+    fi
+
+    # 校验最小权限分离：RAM 发布 profile 不得与管理员置备 profile 相同
+    local admin_profile="${VR_PORTAL_ADMIN_PROFILE:-}"
+    local ram_profile="${VR_PORTAL_RAM_PROFILE:-}"
+    if [[ -n "${ram_profile}" && -n "${admin_profile}" ]] \
+        && ! vr_is_placeholder_value "${ram_profile}" \
+        && ! vr_is_placeholder_value "${admin_profile}"; then
+        if [[ "${ram_profile}" == "${admin_profile}" ]]; then
+            vr_log_fail "VR_PORTAL_RAM_PROFILE（${ram_profile}）严禁与 VR_PORTAL_ADMIN_PROFILE 相同，必须执行最小权限分离！"
+        fi
+    fi
+
+    vr_log_ok "门户官网（OSS + CDN）隔离断言全部通过（0 ECS 触碰 · 独立 Bucket/子域 · 最小权限分离）。"
+}
