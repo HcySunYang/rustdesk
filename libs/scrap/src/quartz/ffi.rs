@@ -199,12 +199,29 @@ extern "C" {
 
     pub fn IOSurfaceGetAllocSize(buffer: IOSurfaceRef) -> usize;
     pub fn IOSurfaceGetBaseAddress(buffer: IOSurfaceRef) -> *mut c_void;
+    pub fn IOSurfaceGetBytesPerRow(buffer: IOSurfaceRef) -> usize;
+    pub fn IOSurfaceGetPlaneCount(buffer: IOSurfaceRef) -> usize;
     pub fn IOSurfaceIncrementUseCount(buffer: IOSurfaceRef);
     pub fn IOSurfaceDecrementUseCount(buffer: IOSurfaceRef);
     pub fn IOSurfaceLock(buffer: IOSurfaceRef, options: u32, seed: *mut u32) -> i32;
     pub fn IOSurfaceUnlock(buffer: IOSurfaceRef, options: u32, seed: *mut u32) -> i32;
     pub fn IOSurfaceGetBaseAddressOfPlane(buffer: IOSurfaceRef, index: usize) -> *mut c_void;
     pub fn IOSurfaceGetBytesPerRowOfPlane(buffer: IOSurfaceRef, index: usize) -> usize;
+
+    // ScreenCaptureKit bridge (implemented in src/platform/macos_sck.mm)
+
+    pub fn MacSckCapturerCreate(
+        display_id: u32,
+        width: usize,
+        height: usize,
+        show_cursor: bool,
+        min_frame_interval_secs: f64,
+        queue_depth: i32,
+        callback: extern "C" fn(*mut c_void, IOSurfaceRef),
+        ctx: *mut c_void,
+    ) -> *mut c_void;
+
+    pub fn MacSckCapturerDestroy(handle: *mut c_void);
 
     // Dispatch
 

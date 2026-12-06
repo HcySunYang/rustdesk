@@ -2622,3 +2622,183 @@ mod display_mode_tests {
         assert!(!should_skip_active_change(&cur_hidpi_60, 1440, 900));
     }
 }
+
+#[cfg(test)]
+mod sck_capture_tests {
+    use super::*;
+    use std::{
+        sync::{Arc, Condvar, Mutex},
+        time::{Duration, Instant},
+    };
+
+    struct FrameSlot {
+        state: Mutex<Option<(scrap::quartz::Frame, usize)>>,
+        ready: Condvar,
+    }
+
+    extern "C" fn test_sck_cb(ctx: *mut hbb_common::libc::c_void, surface: scrap::quartz::ffi::IOSurfaceRef) {
+        if ctx.is_null() || surface.is_null() {
+            return;
+        }
+        let slot = unsafe { &*(ctx as *const FrameSlot) };
+        let plane_count = unsafe { scrap::quartz::ffi::IOSurfaceGetPlaneCount(surface) };
+        let frame = unsafe { scrap::quartz::Frame::new(surface) };
+        let mut guard = slot.state.lock().unwrap();
+        if guard.is_none() {
+            *guard = Some((frame, plane_count));
+            slot.ready.notify_one();
+        }
+    }
+
+    #[test]
+    fn sck_capturer_captures_real_frame_and_destroys_cleanly() {
+        if !is_can_screen_recording(false) {
+            eprintln!("Skipping SCK capture test: Screen Recording permission not granted");
+            return;
+        }
+
+        let display = scrap::quartz::Display::primary();
+        let width = display.width();
+        let height = display.height();
+        if width == 0 || height == 0 {
+            eprintln!("Skipping SCK capture test: headless display ({}x{})", width, height);
+            return;
+        }
+
+        let slot = Arc::new(FrameSlot {
+            state: Mutex::new(None),
+            ready: Condvar::new(),
+        });
+        let ctx_ptr = Arc::as_ptr(&slot) as *mut hbb_common::libc::c_void;
+
+        let handle = unsafe {
+            scrap::quartz::ffi::MacSckCapturerCreate(
+                display.id(),
+                width,
+                height,
+                false,
+                0.0,
+                3,
+                test_sck_cb,
+                ctx_ptr,
+            )
+        };
+        if handle.is_null() {
+            eprintln!(
+                "Skipping SCK capture test: MacSckCapturerCreate returned null (headless or macOS < 12.3)"
+            );
+            return;
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let captured = {
+            let mut guard = slot.state.lock().unwrap();
+            while guard.is_none() {
+                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                let (next_guard, wait_res) = slot.ready.wait_timeout(guard, rem).unwrap();
+                guard = next_guard;
+                if wait_res.timed_out() {
+                    break;
+                }
+            }
+            guard.take()
+        };
+
+        // Always destroy SCStream before dropping slot.
+        unsafe {
+            scrap::quartz::ffi::MacSckCapturerDestroy(handle);
+        }
+
+        let (mut frame, plane_count) =
+            captured.expect("ScreenCaptureKit should deliver a real frame within 3s");
+        frame.surface_to_bgra(height);
+        let stride = frame.stride();
+        let bgra: &[u8] = &frame;
+        assert!(
+            stride >= width * 4,
+            "stride {} too small for width {}",
+            stride,
+            width
+        );
+        assert_eq!(bgra.len(), stride * height);
+
+        // Sample across the frame to verify non-black pixels and compute luminance stats.
+        let step_x = (width / 240).max(1);
+        let step_y = (height / 240).max(1);
+        let mut sampled = 0usize;
+        let mut non_black = 0usize;
+        let mut luma_sum = 0f64;
+        for y in (0..height).step_by(step_y) {
+            let row = &bgra[y * stride..y * stride + width * 4];
+            for x in (0..width).step_by(step_x) {
+                let b = row[x * 4] as f64;
+                let g = row[x * 4 + 1] as f64;
+                let r = row[x * 4 + 2] as f64;
+                sampled += 1;
+                if b > 0.0 || g > 0.0 || r > 0.0 {
+                    non_black += 1;
+                }
+                luma_sum += 0.114 * b + 0.587 * g + 0.299 * r;
+            }
+        }
+        let mean_luma = if sampled > 0 {
+            luma_sum / sampled as f64
+        } else {
+            0.0
+        };
+        eprintln!(
+            "[SCK TEST] display={} {}x{} bpr={} plane_count={} non_black={}/{} ({:.1}%) mean_luma={:.2}",
+            display.id(),
+            width,
+            height,
+            stride,
+            plane_count,
+            non_black,
+            sampled,
+            if sampled > 0 {
+                (non_black as f64) * 100.0 / (sampled as f64)
+            } else {
+                0.0
+            },
+            mean_luma
+        );
+        assert!(
+            non_black > 0,
+            "Captured SCK frame was 100% black (non_black=0/{})",
+            sampled
+        );
+
+        // Also exercise the full scrap::Capturer -> quartz::Capturer::Backend::ScreenCaptureKit
+        // -> TraitCapturer::frame() -> Drop pipeline.
+        use scrap::{Capturer, Display, TraitCapturer, TraitPixelBuffer};
+        let scrap_display = Display::primary().expect("primary display should exist");
+        let mut capturer =
+            Capturer::new(scrap_display).expect("scrap::Capturer::new should succeed via SCK");
+        let poll_deadline = Instant::now() + Duration::from_secs(3);
+        let mut got_high_level_frame = false;
+        while Instant::now() < poll_deadline {
+            match capturer.frame(Duration::from_millis(50)) {
+                Ok(scrap::Frame::PixelBuffer(pb)) => {
+                    assert_eq!(pb.width(), width);
+                    assert_eq!(pb.height(), height);
+                    assert!(!pb.data().is_empty());
+                    assert!(pb.data().iter().step_by(64).any(|&b| b != 0));
+                    got_high_level_frame = true;
+                    break;
+                }
+                Ok(_) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => panic!("scrap::Capturer::frame failed unexpectedly: {}", e),
+            }
+        }
+        drop(capturer);
+        assert!(
+            got_high_level_frame,
+            "scrap::Capturer::frame did not deliver a PixelBuffer frame within 3s"
+        );
+    }
+}

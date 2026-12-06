@@ -1,23 +1,45 @@
-use std::ptr;
+use std::{
+    ptr,
+    sync::{Arc, Mutex},
+};
 
 use block::{Block, ConcreteBlock};
-use hbb_common::libc::c_void;
-use std::sync::{Arc, Mutex};
+use hbb_common::{libc::c_void, log};
 
 use super::config::Config;
 use super::display::Display;
 use super::ffi::*;
 use super::frame::Frame;
 
+type SckCallback = Box<dyn Fn(Frame) + 'static>;
+
+extern "C" fn sck_frame_trampoline(ctx: *mut c_void, surface: IOSurfaceRef) {
+    if ctx.is_null() || surface.is_null() {
+        return;
+    }
+    let callback = unsafe { &*(ctx as *const SckCallback) };
+    callback(unsafe { Frame::new(surface) });
+}
+
+enum Backend {
+    ScreenCaptureKit {
+        handle: *mut c_void,
+        ctx: *mut SckCallback,
+    },
+    DisplayStream {
+        stream: CGDisplayStreamRef,
+        queue: DispatchQueue,
+        stopped: Arc<Mutex<bool>>,
+    },
+}
+
 pub struct Capturer {
-    stream: CGDisplayStreamRef,
-    queue: DispatchQueue,
+    backend: Backend,
 
     width: usize,
     height: usize,
     format: PixelFormat,
     display: Display,
-    stopped: Arc<Mutex<bool>>,
 }
 
 impl Capturer {
@@ -29,6 +51,51 @@ impl Capturer {
         config: Config,
         handler: F,
     ) -> Result<Capturer, CGError> {
+        let handler: SckCallback = Box::new(handler);
+
+        let handler = if format == PixelFormat::Argb8888 {
+            let ctx_ptr = Box::into_raw(Box::new(handler));
+            let handle = unsafe {
+                MacSckCapturerCreate(
+                    display.id(),
+                    width,
+                    height,
+                    config.cursor,
+                    config.throttle,
+                    config.queue_length as i32,
+                    sck_frame_trampoline,
+                    ctx_ptr as *mut c_void,
+                )
+            };
+            if !handle.is_null() {
+                log::info!(
+                    "macOS ScreenCaptureKit capturer started for display {} ({}x{})",
+                    display.id(),
+                    width,
+                    height
+                );
+                return Ok(Capturer {
+                    backend: Backend::ScreenCaptureKit {
+                        handle,
+                        ctx: ctx_ptr,
+                    },
+                    width,
+                    height,
+                    format,
+                    display,
+                });
+            }
+            log::warn!(
+                "macOS ScreenCaptureKit capturer unavailable for display {} ({}x{}), falling back to CGDisplayStream",
+                display.id(),
+                width,
+                height
+            );
+            *unsafe { Box::from_raw(ctx_ptr) }
+        } else {
+            handler
+        };
+
         let stopped = Arc::new(Mutex::new(false));
         let cloned_stopped = stopped.clone();
         let handler: FrameAvailableHandler = ConcreteBlock::new(move |status, _, surface, _| {
@@ -66,17 +133,32 @@ impl Capturer {
             stream
         };
 
+        if stream.is_null() {
+            unsafe {
+                dispatch_release(queue);
+            }
+            return Err(CGError::Failure);
+        }
+
         match unsafe { CGDisplayStreamStart(stream) } {
             CGError::Success => Ok(Capturer {
-                stream,
-                queue,
+                backend: Backend::DisplayStream {
+                    stream,
+                    queue,
+                    stopped,
+                },
                 width,
                 height,
                 format,
                 display,
-                stopped,
             }),
-            x => Err(x),
+            x => {
+                unsafe {
+                    CFRelease(stream);
+                    dispatch_release(queue);
+                }
+                Err(x)
+            }
         }
     }
 
@@ -96,16 +178,34 @@ impl Capturer {
 
 impl Drop for Capturer {
     fn drop(&mut self) {
-        unsafe {
-            let _ = CGDisplayStreamStop(self.stream);
-            loop {
-                if *self.stopped.lock().unwrap() {
-                    break;
+        match &mut self.backend {
+            Backend::ScreenCaptureKit { handle, ctx } => unsafe {
+                // Always destroy the native SCStream (including its serial queue barrier)
+                // before reclaiming and dropping the boxed Rust callback context.
+                if !handle.is_null() {
+                    MacSckCapturerDestroy(*handle);
+                    *handle = ptr::null_mut();
                 }
-                std::thread::sleep(std::time::Duration::from_millis(30));
-            }
-            CFRelease(self.stream);
-            dispatch_release(self.queue);
+                if !ctx.is_null() {
+                    drop(Box::from_raw(*ctx));
+                    *ctx = ptr::null_mut();
+                }
+            },
+            Backend::DisplayStream {
+                stream,
+                queue,
+                stopped,
+            } => unsafe {
+                let _ = CGDisplayStreamStop(*stream);
+                loop {
+                    if *stopped.lock().unwrap() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                }
+                CFRelease(*stream);
+                dispatch_release(*queue);
+            },
         }
     }
 }

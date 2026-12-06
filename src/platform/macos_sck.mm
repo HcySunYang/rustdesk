@@ -1,0 +1,318 @@
+#import <CoreGraphics/CoreGraphics.h>
+#import <CoreMedia/CoreMedia.h>
+#import <CoreVideo/CoreVideo.h>
+#import <Foundation/Foundation.h>
+#import <IOSurface/IOSurface.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+
+#include <atomic>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+
+extern "C" {
+
+typedef void (*MacSckFrameCallback)(void *ctx, IOSurfaceRef surface);
+
+void *MacSckCapturerCreate(
+    uint32_t display_id,
+    size_t width,
+    size_t height,
+    bool show_cursor,
+    double min_frame_interval_secs,
+    int32_t queue_depth,
+    MacSckFrameCallback callback,
+    void *ctx
+);
+
+void MacSckCapturerDestroy(void *handle);
+
+} // extern "C"
+
+API_AVAILABLE(macos(12.3))
+@interface VibeSckStreamDelegate : NSObject <SCStreamOutput, SCStreamDelegate> {
+@public
+    std::atomic<bool> _stopped;
+    MacSckFrameCallback _callback;
+    void *_ctx;
+    size_t _expectedWidth;
+    size_t _expectedHeight;
+}
+
+- (instancetype)initWithCallback:(MacSckFrameCallback)callback
+                             ctx:(void *)ctx
+                   expectedWidth:(size_t)expectedWidth
+                  expectedHeight:(size_t)expectedHeight;
+- (void)markStopped;
+
+@end
+
+@implementation VibeSckStreamDelegate
+
+- (instancetype)initWithCallback:(MacSckFrameCallback)callback
+                             ctx:(void *)ctx
+                   expectedWidth:(size_t)expectedWidth
+                  expectedHeight:(size_t)expectedHeight {
+    self = [super init];
+    if (self != nil) {
+        _stopped.store(false, std::memory_order_relaxed);
+        _callback = callback;
+        _ctx = ctx;
+        _expectedWidth = expectedWidth;
+        _expectedHeight = expectedHeight;
+    }
+    return self;
+}
+
+- (void)markStopped {
+    _stopped.store(true, std::memory_order_release);
+}
+
+- (void)stream:(SCStream *)stream
+didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
+        ofType:(SCStreamOutputType)type {
+    (void)stream;
+    if (type != SCStreamOutputTypeScreen) {
+        return;
+    }
+    if (_stopped.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (sampleBuffer == NULL || !CMSampleBufferIsValid(sampleBuffer)) {
+        return;
+    }
+
+    CFArrayRef attachmentsArray = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
+    if (attachmentsArray == NULL || CFArrayGetCount(attachmentsArray) == 0) {
+        return;
+    }
+    CFDictionaryRef attachments = (CFDictionaryRef)CFArrayGetValueAtIndex(attachmentsArray, 0);
+    if (attachments == NULL) {
+        return;
+    }
+    NSDictionary *attachmentDict = (__bridge NSDictionary *)attachments;
+    NSNumber *statusValue = attachmentDict[SCStreamFrameInfoStatus];
+    if (statusValue == nil || statusValue.integerValue != SCFrameStatusComplete) {
+        return;
+    }
+
+    CVImageBufferRef imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer);
+    if (imageBuffer == NULL) {
+        return;
+    }
+    IOSurfaceRef surface = CVPixelBufferGetIOSurface(imageBuffer);
+    if (surface == NULL) {
+        return;
+    }
+    if (IOSurfaceGetWidth(surface) != _expectedWidth ||
+        IOSurfaceGetHeight(surface) != _expectedHeight) {
+        return;
+    }
+
+    _callback(_ctx, surface);
+}
+
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+    (void)stream;
+    bool wasStopped = _stopped.exchange(true, std::memory_order_acq_rel);
+    if (!wasStopped) {
+        NSLog(@"[VibeRemote SCK] Stream stopped with error: %@", error);
+    }
+}
+
+@end
+
+API_AVAILABLE(macos(12.3))
+@interface VibeSckCapturerHolder : NSObject
+@property (nonatomic, strong) SCStream *stream;
+@property (nonatomic, strong) VibeSckStreamDelegate *delegate;
+@property (nonatomic, strong) dispatch_queue_t sampleQueue;
+@end
+
+@implementation VibeSckCapturerHolder
+@end
+
+void *MacSckCapturerCreate(
+    uint32_t display_id,
+    size_t width,
+    size_t height,
+    bool show_cursor,
+    double min_frame_interval_secs,
+    int32_t queue_depth,
+    MacSckFrameCallback callback,
+    void *ctx
+) {
+    if (callback == nullptr || width == 0 || height == 0) {
+        return nullptr;
+    }
+
+    if (@available(macOS 12.3, *)) {
+        @autoreleasepool {
+            dispatch_semaphore_t contentSem = dispatch_semaphore_create(0);
+            __block SCShareableContent *shareableContent = nil;
+            __block NSError *contentError = nil;
+
+            [SCShareableContent
+                getShareableContentExcludingDesktopWindows:NO
+                                       onScreenWindowsOnly:YES
+                                         completionHandler:^(SCShareableContent *_Nullable content,
+                                                             NSError *_Nullable error) {
+                                             shareableContent = content;
+                                             contentError = error;
+                                             dispatch_semaphore_signal(contentSem);
+                                         }];
+
+            dispatch_time_t contentTimeout =
+                dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC));
+            if (dispatch_semaphore_wait(contentSem, contentTimeout) != 0) {
+                NSLog(@"[VibeRemote SCK] Timed out waiting for SCShareableContent (display %u)",
+                      display_id);
+                return nullptr;
+            }
+            if (contentError != nil || shareableContent == nil) {
+                NSLog(@"[VibeRemote SCK] getShareableContent failed (display %u): %@",
+                      display_id, contentError);
+                return nullptr;
+            }
+
+            SCDisplay *targetDisplay = nil;
+            for (SCDisplay *d in shareableContent.displays) {
+                if (d.displayID == display_id) {
+                    targetDisplay = d;
+                    break;
+                }
+            }
+            if (targetDisplay == nil) {
+                NSLog(@"[VibeRemote SCK] Display %u not found in SCShareableContent (%lu displays)",
+                      display_id, (unsigned long)shareableContent.displays.count);
+                return nullptr;
+            }
+
+            SCContentFilter *filter =
+                [[SCContentFilter alloc] initWithDisplay:targetDisplay excludingWindows:@[]];
+
+            SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
+            config.width = width;
+            config.height = height;
+            config.pixelFormat = kCVPixelFormatType_32BGRA;
+            config.showsCursor = show_cursor ? YES : NO;
+            config.scalesToFit = YES;
+            config.queueDepth = (queue_depth >= 1 && queue_depth <= 8) ? queue_depth : 3;
+            if (min_frame_interval_secs > 0.0 && std::isfinite(min_frame_interval_secs)) {
+                config.minimumFrameInterval =
+                    CMTimeMakeWithSeconds(min_frame_interval_secs, 1000);
+            } else {
+                config.minimumFrameInterval = CMTimeMake(1, 60);
+            }
+
+            dispatch_queue_attr_t queueAttr = dispatch_queue_attr_make_with_qos_class(
+                DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+            dispatch_queue_t sampleQueue =
+                dispatch_queue_create("com.viberemote.sck.sample", queueAttr);
+
+            VibeSckStreamDelegate *delegate =
+                [[VibeSckStreamDelegate alloc] initWithCallback:callback
+                                                            ctx:ctx
+                                                  expectedWidth:width
+                                                 expectedHeight:height];
+
+            SCStream *stream = [[SCStream alloc] initWithFilter:filter
+                                                  configuration:config
+                                                       delegate:delegate];
+
+            NSError *addOutputError = nil;
+            BOOL added = [stream addStreamOutput:delegate
+                                            type:SCStreamOutputTypeScreen
+                              sampleHandlerQueue:sampleQueue
+                                           error:&addOutputError];
+            if (!added) {
+                NSLog(@"[VibeRemote SCK] addStreamOutput failed (display %u): %@",
+                      display_id, addOutputError);
+                return nullptr;
+            }
+
+            dispatch_semaphore_t startSem = dispatch_semaphore_create(0);
+            __block NSError *startError = nil;
+            [stream startCaptureWithCompletionHandler:^(NSError *_Nullable error) {
+                startError = error;
+                dispatch_semaphore_signal(startSem);
+            }];
+
+            dispatch_time_t startTimeout =
+                dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC));
+            if (dispatch_semaphore_wait(startSem, startTimeout) != 0) {
+                NSLog(@"[VibeRemote SCK] Timed out starting SCStream (display %u)", display_id);
+                [delegate markStopped];
+                [stream stopCaptureWithCompletionHandler:^(NSError *_Nullable _err) {
+                    (void)_err;
+                }];
+                dispatch_sync(sampleQueue, ^{});
+                NSError *removeErr = nil;
+                [stream removeStreamOutput:delegate
+                                      type:SCStreamOutputTypeScreen
+                                     error:&removeErr];
+                (void)removeErr;
+                return nullptr;
+            }
+            if (startError != nil) {
+                NSLog(@"[VibeRemote SCK] startCapture failed (display %u): %@",
+                      display_id, startError);
+                [delegate markStopped];
+                dispatch_sync(sampleQueue, ^{});
+                NSError *removeErr = nil;
+                [stream removeStreamOutput:delegate
+                                      type:SCStreamOutputTypeScreen
+                                     error:&removeErr];
+                (void)removeErr;
+                return nullptr;
+            }
+
+            VibeSckCapturerHolder *holder = [[VibeSckCapturerHolder alloc] init];
+            holder.stream = stream;
+            holder.delegate = delegate;
+            holder.sampleQueue = sampleQueue;
+
+            return (void *)CFBridgingRetain(holder);
+        }
+    }
+
+    return nullptr;
+}
+
+void MacSckCapturerDestroy(void *handle) {
+    if (handle == nullptr) {
+        return;
+    }
+
+    if (@available(macOS 12.3, *)) {
+        @autoreleasepool {
+            VibeSckCapturerHolder *holder = CFBridgingRelease(handle);
+            [holder.delegate markStopped];
+
+            dispatch_semaphore_t stopSem = dispatch_semaphore_create(0);
+            [holder.stream stopCaptureWithCompletionHandler:^(NSError *_Nullable _error) {
+                (void)_error;
+                dispatch_semaphore_signal(stopSem);
+            }];
+            dispatch_time_t stopTimeout =
+                dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC));
+            (void)dispatch_semaphore_wait(stopSem, stopTimeout);
+
+            if (holder.sampleQueue != nil) {
+                dispatch_sync(holder.sampleQueue, ^{
+                    // Barrier: ensures any in-flight didOutputSampleBuffer callback has
+                    // completely returned before Rust drops ctx.
+                });
+            }
+
+            NSError *removeErr = nil;
+            [holder.stream removeStreamOutput:holder.delegate
+                                         type:SCStreamOutputTypeScreen
+                                        error:&removeErr];
+            (void)removeErr;
+            holder.stream = nil;
+            holder.delegate = nil;
+            holder.sampleQueue = nil;
+        }
+    }
+}

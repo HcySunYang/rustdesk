@@ -663,4 +663,91 @@ mod tests {
         enc.set_max_bitrate(None).unwrap();
         assert!(enc.bitrate() > uncapped);
     }
+
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[test]
+    fn vp9_i444_roundtrip_preserves_color_in_argb() {
+        use crate::{convert::convert_to_yuv, ImageFormat, ImageRgb, PixelBuffer, Pixfmt};
+
+        const W: usize = 64;
+        const H: usize = 64;
+        let mut bgra = vec![0u8; W * H * 4];
+        for y in 0..H {
+            for x in 0..W {
+                let pixel = match (x < W / 2, y < H / 2) {
+                    (true, true) => [20u8, 30, 220, 255],   // bright red (BGRA)
+                    (false, true) => [20u8, 220, 30, 255],  // bright green (BGRA)
+                    (true, false) => [220u8, 30, 20, 255],  // bright blue (BGRA)
+                    (false, false) => [235u8, 235, 235, 255], // near white (BGRA)
+                };
+                let off = (y * W + x) * 4;
+                bgra[off..off + 4].copy_from_slice(&pixel);
+            }
+        }
+
+        let mut enc = VpxEncoder::new(
+            EncoderCfg::VPX(VpxEncoderConfig {
+                width: W as u32,
+                height: H as u32,
+                quality: BR_BEST,
+                codec: VpxVideoCodecId::VP9,
+                keyframe_interval: None,
+            }),
+            true,
+        )
+        .expect("VP9 I444 encoder should initialize");
+        let mut dec = VpxDecoder::new(VpxDecoderConfig {
+            codec: VpxVideoCodecId::VP9,
+        })
+        .expect("VP9 decoder should initialize");
+
+        let pb = PixelBuffer::new(&bgra, Pixfmt::BGRA, W, H);
+        let mut yuv = Vec::new();
+        let mut mid = Vec::new();
+        convert_to_yuv(&pb, enc.yuvfmt(), &mut yuv, &mut mid)
+            .expect("BGRA -> I444 conversion should succeed");
+
+        let mut encoded = Vec::new();
+        for pkt in enc.encode(0, &yuv, STRIDE_ALIGN).expect("encode should succeed") {
+            encoded.push(pkt.data.to_vec());
+        }
+        if encoded.is_empty() {
+            for pkt in enc.flush().expect("flush should succeed") {
+                encoded.push(pkt.data.to_vec());
+            }
+        }
+        assert!(!encoded.is_empty(), "VP9 I444 encoder produced no packets");
+
+        let mut rgb = ImageRgb::new(ImageFormat::ARGB, 1);
+        let mut decoded_frames = 0usize;
+        for pkt in &encoded {
+            for img in dec.decode(pkt).expect("decode should succeed") {
+                assert_eq!(img.chroma(), Chroma::I444);
+                assert_eq!(img.width(), W);
+                assert_eq!(img.height(), H);
+                img.to(&mut rgb);
+                decoded_frames += 1;
+            }
+        }
+        assert!(decoded_frames >= 1, "VP9 I444 decoder produced no frames");
+        assert_eq!(rgb.raw.len(), W * H * 4);
+
+        let sample = |x: usize, y: usize| -> [u8; 4] {
+            let off = (y * W + x) * 4;
+            [rgb.raw[off], rgb.raw[off + 1], rgb.raw[off + 2], rgb.raw[off + 3]]
+        };
+
+        // libyuv I444ToARGB writes little-endian ARGB = [B, G, R, A] in memory.
+        let red = sample(W / 4, H / 4);
+        assert!(red[2] > 160 && red[1] < 90 && red[0] < 90 && red[3] == 255, "red={:?}", red);
+
+        let green = sample(3 * W / 4, H / 4);
+        assert!(green[1] > 160 && green[2] < 90 && green[0] < 90 && green[3] == 255, "green={:?}", green);
+
+        let blue = sample(W / 4, 3 * H / 4);
+        assert!(blue[0] > 160 && blue[1] < 90 && blue[2] < 90 && blue[3] == 255, "blue={:?}", blue);
+
+        let white = sample(3 * W / 4, 3 * H / 4);
+        assert!(white[0] > 180 && white[1] > 180 && white[2] > 180 && white[3] == 255, "white={:?}", white);
+    }
 }
