@@ -145,6 +145,7 @@ struct ResolvedVibeDefaults {
     app_name: Option<String>,
     default_settings: Vec<(&'static str, String)>,
     default_local_settings: Vec<(&'static str, String)>,
+    default_display_settings: Vec<(&'static str, String)>,
     private_server_active: bool,
     ws_enabled: bool,
     ws_port: Option<u16>,
@@ -156,6 +157,7 @@ impl ResolvedVibeDefaults {
         self.app_name.is_none()
             && self.default_settings.is_empty()
             && self.default_local_settings.is_empty()
+            && self.default_display_settings.is_empty()
     }
 }
 
@@ -204,8 +206,12 @@ fn apply_config(cfg: &VibeBuildConfig<'_>) {
         &config::APP_NAME,
         &config::DEFAULT_SETTINGS,
         &config::DEFAULT_LOCAL_SETTINGS,
+        &config::DEFAULT_DISPLAY_SETTINGS,
     );
-    if !resolved.default_settings.is_empty() || !resolved.default_local_settings.is_empty() {
+    if !resolved.default_settings.is_empty()
+        || !resolved.default_local_settings.is_empty()
+        || !resolved.default_display_settings.is_empty()
+    {
         let builtin_host = resolved
             .default_settings
             .iter()
@@ -230,6 +236,7 @@ fn apply_resolved_to(
     app_name_slot: &RwLock<String>,
     default_settings: &RwLock<HashMap<String, String>>,
     default_local_settings: &RwLock<HashMap<String, String>>,
+    default_display_settings: &RwLock<HashMap<String, String>>,
 ) {
     if let Some(ref name) = resolved.app_name {
         *app_name_slot.write().unwrap_or_else(|e| e.into_inner()) = name.clone();
@@ -246,6 +253,14 @@ fn apply_resolved_to(
             .unwrap_or_else(|e| e.into_inner());
         for (k, v) in &resolved.default_local_settings {
             local_settings.insert((*k).to_owned(), v.clone());
+        }
+    }
+    if !resolved.default_display_settings.is_empty() {
+        let mut display_settings = default_display_settings
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        for (k, v) in &resolved.default_display_settings {
+            display_settings.insert((*k).to_owned(), v.clone());
         }
     }
 }
@@ -390,6 +405,12 @@ fn resolve_build_defaults(cfg: &VibeBuildConfig<'_>) -> ResolvedVibeDefaults {
         // OSS hbbs does not send KeyExchange, which would stall secure_tcp_required for 30s.
         out.default_local_settings
             .push((keys::OPTION_ENABLE_UDP_PUNCH, "Y".to_owned()));
+        // Default desktop sessions to Adaptive scaling (fit window, no unexpected mouse-chasing
+        // pan) and scrollbar scroll style when Original 1:1 is manually chosen.
+        out.default_display_settings
+            .push((keys::OPTION_VIEW_STYLE, "adaptive".to_owned()));
+        out.default_display_settings
+            .push((keys::OPTION_SCROLL_STYLE, "scrollbar".to_owned()));
     }
 
     out
@@ -674,11 +695,19 @@ mod tests {
         let app_name = RwLock::new("RustDesk".to_owned());
         let defaults = RwLock::new(HashMap::new());
         let local_defaults = RwLock::new(HashMap::new());
-        apply_resolved_to(&resolved, &app_name, &defaults, &local_defaults);
+        let display_defaults = RwLock::new(HashMap::new());
+        apply_resolved_to(
+            &resolved,
+            &app_name,
+            &defaults,
+            &local_defaults,
+            &display_defaults,
+        );
 
         assert_eq!(*app_name.read().unwrap(), "RustDesk");
         assert!(defaults.read().unwrap().is_empty());
         assert!(local_defaults.read().unwrap().is_empty());
+        assert!(display_defaults.read().unwrap().is_empty());
     }
 
     #[test]
@@ -706,6 +735,7 @@ mod tests {
 
         let ds = to_map(&resolved.default_settings);
         let dls = to_map(&resolved.default_local_settings);
+        let dds = to_map(&resolved.default_display_settings);
 
         assert_eq!(
             ds.get(keys::OPTION_CUSTOM_RENDEZVOUS_SERVER).map(String::as_str),
@@ -758,6 +788,14 @@ mod tests {
             Some("Y")
         );
         assert!(!dls.contains_key(keys::OPTION_ENABLE_WEBRTC));
+        assert_eq!(
+            dds.get(keys::OPTION_VIEW_STYLE).map(String::as_str),
+            Some("adaptive")
+        );
+        assert_eq!(
+            dds.get(keys::OPTION_SCROLL_STYLE).map(String::as_str),
+            Some("scrollbar")
+        );
     }
 
     #[test]
@@ -1010,6 +1048,14 @@ mod tests {
         assert_eq!(LocalConfig::get_option(keys::OPTION_DISABLE_GROUP_PANEL), "Y");
         assert_eq!(crate::common::get_local_option(keys::OPTION_ENABLE_UDP_PUNCH), "Y");
         assert_eq!(crate::common::get_local_option(keys::OPTION_ENABLE_WEBRTC), "N");
+        assert_eq!(
+            config::UserDefaultConfig::load().get(keys::OPTION_VIEW_STYLE),
+            "adaptive"
+        );
+        assert_eq!(
+            config::UserDefaultConfig::load().get(keys::OPTION_SCROLL_STYLE),
+            "scrollbar"
+        );
 
         // 3. Explicit WSS opt-in verifies check_ws() produces wss://vr.example.com:9443/ws/{id,relay}
         // and never omits :9443 (which would hit co-hosted port 443).
