@@ -1,0 +1,117 @@
+/* VibeRemote Portal Design Tokens
+ * 1:1 mirror of Figma "VibePortal Tokens" (VariableCollectionId:4:2)
+ */
+
+:root,
+:root[data-theme="light"] {
+  color-scheme: light dark;
+
+  /* Surfaces & Borders */
+  --bg-page: #f4f7fc;
+  --bg-surface: #ffffff;
+  --bg-subtle: #eef3fa;
+  --bg-code: #0f172a;
+  --border-default: #dce4f2;
+  --border-strong: #c4d2e8;
+
+  /* Typography Colors */
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --text-inverse: #ffffff;
+
+  /* Brand & Accents */
+  --brand-primary: #4f46e5;
+  --brand-sky: #0ea5e9;
+  --brand-soft: #eef2ff;
+  --accent-mint: #059669;
+  --accent-mint-soft: #e7faf2;
+  --accent-coral: #e11d48;
+  --accent-coral-soft: #fff1f3;
+  --accent-amber: #d97706;
+  --accent-amber-soft: #fef7e6;
+
+  /* Radii */
+  --radius-card: 22px;
+  --radius-button: 12px;
+  --radius-pill: 999px;
+
+  /* Apple Native Typography Stack */
+  --font-sans: "SF Pro Display", "PingFang SC", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Brand Gradient & Elevation */
+  --gradient-vprism: linear-gradient(135deg, #312e81 0%, #4f46e5 50%, #38bdf8 100%);
+  --shadow-card: 0 20px 50px rgba(15, 23, 42, 0.08), 0 2px 8px rgba(15, 23, 42, 0.04);
+  --shadow-button: 0 8px 20px rgba(79, 70, 229, 0.22);
+  --shadow-keycap: 0 2px 0 rgba(15, 23, 42, 0.078);
+
+  /* Motion & Layout Constants */
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --nav-height: 72px;
+  --container-max: 1200px;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg-page: #0b101d;
+    --bg-surface: #141c2f;
+    --bg-subtle: #1b2540;
+    --bg-code: #070b14;
+    --border-default: #263354;
+    --border-strong: #374873;
+
+    --text-primary: #f8fafc;
+    --text-secondary: #a3b3ce;
+    --text-muted: #788aa8;
+    --text-inverse: #0b101d;
+
+    --brand-primary: #818cf8;
+    --brand-sky: #38bdf8;
+    --brand-soft: #1e254d;
+    --accent-mint: #34d399;
+    --accent-mint-soft: #112e2a;
+    --accent-coral: #fb7185;
+    --accent-coral-soft: #361624;
+    --accent-amber: #fbbf24;
+    --accent-amber-soft: #332612;
+
+    --shadow-card: 0 24px 60px rgba(2, 6, 23, 0.55), 0 2px 10px rgba(2, 6, 23, 0.35);
+    --shadow-button: 0 8px 24px rgba(129, 140, 248, 0.28);
+    --shadow-keycap: 0 2px 0 rgba(2, 6, 23, 0.45);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-page: #0b101d;
+  --bg-surface: #141c2f;
+  --bg-subtle: #1b2540;
+  --bg-code: #070b14;
+  --border-default: #263354;
+  --border-strong: #374873;
+
+  --text-primary: #f8fafc;
+  --text-secondary: #a3b3ce;
+  --text-muted: #788aa8;
+  --text-inverse: #0b101d;
+
+  --brand-primary: #818cf8;
+  --brand-sky: #38bdf8;
+  --brand-soft: #1e254d;
+  --accent-mint: #34d399;
+  --accent-mint-soft: #112e2a;
+  --accent-coral: #fb7185;
+  --accent-coral-soft: #361624;
+  --accent-amber: #fbbf24;
+  --accent-amber-soft: #332612;
+
+  --shadow-card: 0 24px 60px rgba(2, 6, 23, 0.55), 0 2px 10px rgba(2, 6, 23, 0.35);
+  --shadow-button: 0 8px 24px rgba(129, 140, 248, 0.28);
+  --shadow-keycap: 0 2px 0 rgba(2, 6, 23, 0.45);
+}

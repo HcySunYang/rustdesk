@@ -1,0 +1,17 @@
+{
+  "name": "viberemote-portal",
+  "private": true,
+  "type": "module",
+  "version": "1.5.3",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "vite build",
+    "preview": "vite preview",
+    "check": "npm run typecheck && npm run build"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

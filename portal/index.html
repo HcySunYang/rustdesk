@@ -1,0 +1,821 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>VibeRemote — 远控 Mac，像坐在它面前</title>
+    <meta
+      name="description"
+      content="专注 Mac 高效远程办公，清晰文档画质、多屏协同、工位隐私防窥，纯净无广。"
+    />
+    <meta
+      name="theme-color"
+      content="#f4f7fc"
+      media="(prefers-color-scheme: light)"
+    />
+    <meta
+      name="theme-color"
+      content="#0b101d"
+      media="(prefers-color-scheme: dark)"
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:site_name" content="VibeRemote" />
+    <meta property="og:title" content="VibeRemote — 远控 Mac，像坐在它面前" />
+    <meta
+      property="og:description"
+      content="专注 Mac 高效远程办公，清晰文档画质、多屏协同、工位隐私防窥，纯净无广。"
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+  </head>
+  <body>
+    <header class="site-nav">
+      <div class="container site-nav__inner">
+        <a href="#top" class="brand" aria-label="VibeRemote 返回顶部">
+          <svg
+            class="brand__mark"
+            width="32"
+            height="32"
+            viewBox="0 0 128 128"
+            fill="none"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <defs>
+              <linearGradient
+                id="vprism-nav"
+                x1="12"
+                y1="12"
+                x2="116"
+                y2="116"
+                gradientUnits="userSpaceOnUse"
+              >
+                <stop offset="0" stop-color="#312E81" />
+                <stop offset="0.5" stop-color="#4F46E5" />
+                <stop offset="1" stop-color="#38BDF8" />
+              </linearGradient>
+            </defs>
+            <path
+              d="M64 8C89 8 103 8 111.5 16.5C120 25 120 39 120 64C120 89 120 103 111.5 111.5C103 120 89 120 64 120C39 120 25 120 16.5 111.5C8 103 8 89 8 64C8 39 8 25 16.5 16.5C25 8 39 8 64 8Z"
+              fill="url(#vprism-nav)"
+            />
+            <path
+              d="M33 41H48L71 89H56L33 41Z"
+              fill="#FFFFFF"
+              fill-opacity="0.68"
+            />
+            <path
+              d="M80 41H95L71 89H56L80 41Z"
+              fill="#FFFFFF"
+              fill-opacity="0.94"
+            />
+            <circle cx="94.5" cy="34.5" r="3" fill="#34D399" />
+          </svg>
+          <span class="brand__name">VibeRemote</span>
+        </a>
+
+        <nav class="site-nav__links" aria-label="主导航">
+          <a href="#experience" class="site-nav__link">体验</a>
+          <a href="#focus" class="site-nav__link">专注办公</a>
+          <a href="#security" class="site-nav__link">安全</a>
+        </nav>
+
+        <a
+          href="/releases/VibeRemote-1.5.3-arm64.dmg"
+          download
+          data-download-link
+          class="nav-cta"
+          aria-label="下载 macOS 版"
+        >
+          <svg
+            class="icon-apple"
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="currentColor"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <path
+              d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.78-.96 2.84 1.04.08 2.08-.52 2.72-1.3"
+            />
+          </svg>
+          <span class="nav-cta__full">下载 macOS 版</span>
+          <span class="nav-cta__short" aria-hidden="true">下载</span>
+        </a>
+      </div>
+    </header>
+
+    <main>
+      <section id="top" class="hero" aria-labelledby="hero-title">
+        <div class="container hero__inner">
+          <div class="hero__copy">
+            <h1 id="hero-title" class="hero__title">
+              <span class="hero__title-part">远控 Mac，</span><span class="hero__title-part">像坐在它面前</span>
+            </h1>
+            <p class="hero__subtitle">专注办公 · 纯净无广</p>
+
+            <div class="hero__actions">
+              <a
+                class="btn-primary"
+                href="/releases/VibeRemote-1.5.3-arm64.dmg"
+                download
+                data-download-link
+              >
+                <svg
+                  class="icon-apple"
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  aria-hidden="true"
+                  focusable="false"
+                >
+                  <path
+                    d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.78-.96 2.84 1.04.08 2.08-.52 2.72-1.3"
+                  />
+                </svg>
+                <span>下载 macOS 版 (.dmg)</span>
+                <span class="btn-meta" data-release-size>35 MB</span>
+              </a>
+
+              <button
+                type="button"
+                class="btn-copy-link"
+                data-copy-link
+              >
+                <svg
+                  class="icon-copy"
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                  focusable="false"
+                >
+                  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+                  <path
+                    d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"
+                  />
+                </svg>
+                <svg
+                  class="icon-copied"
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                  focusable="false"
+                >
+                  <circle cx="12" cy="12" r="10" />
+                  <path d="m9 12 2 2 4-4" />
+                </svg>
+                <span data-copy-label>复制链接到 Mac 下载</span>
+              </button>
+            </div>
+
+            <p
+              class="copy-feedback"
+              role="status"
+              aria-live="polite"
+              data-copy-feedback
+            ></p>
+
+            <p class="hero-meta">
+              <span data-release-version>v1.5.3</span> · Apple Silicon ·
+              <span data-release-macos>macOS 12.3+</span> · Apple 官方公证
+            </p>
+          </div>
+
+          <div class="hero-deck" data-active="1" role="region" aria-label="产品界面预览">
+            <figure
+              class="hero-card hero-card--left"
+              data-card="0"
+              tabindex="0"
+              aria-label="我的设备界面预览"
+            >
+              <img
+                src="./src/assets/shots/hero-devices.webp"
+                width="1480"
+                height="925"
+                decoding="async"
+                alt="VibeRemote 我的设备界面，展示在线 Mac 卡片与三项权限自检状态"
+              />
+            </figure>
+
+            <figure
+              class="hero-card hero-card--center is-active-card"
+              data-card="1"
+              tabindex="0"
+              aria-label="远控桌面界面预览"
+              aria-current="true"
+            >
+              <img
+                src="./src/assets/shots/hero-connected.webp"
+                width="1480"
+                height="925"
+                fetchpriority="high"
+                decoding="async"
+                alt="VibeRemote 远控 Mac 桌面，展示多屏页签、清晰演示文档与悬浮控制中心"
+              />
+            </figure>
+
+            <figure
+              class="hero-card hero-card--right"
+              data-card="2"
+              tabindex="0"
+              aria-label="置顶小窗界面预览"
+            >
+              <img
+                src="./src/assets/shots/hero-pip.webp"
+                width="1480"
+                height="925"
+                decoding="async"
+                alt="VibeRemote 置顶巡航小窗模式，在本地 Mac 桌面角落实时查看远程任务进度"
+              />
+            </figure>
+          </div>
+
+          <div class="deck-pills" role="group" aria-label="切换产品视图">
+            <button
+              type="button"
+              class="deck-pill"
+              data-deck-pill="0"
+              aria-pressed="false"
+            >
+              我的设备
+            </button>
+            <button
+              type="button"
+              class="deck-pill is-active"
+              data-deck-pill="1"
+              aria-pressed="true"
+            >
+              远控桌面
+            </button>
+            <button
+              type="button"
+              class="deck-pill"
+              data-deck-pill="2"
+              aria-pressed="false"
+            >
+              置顶小窗
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section id="experience" class="section experience" aria-label="核心办公体验">
+        <div class="container exp-grid">
+          <div class="exp-steps" role="list">
+            <button
+              type="button"
+              class="exp-step is-active"
+              data-exp-step="0"
+              aria-pressed="true"
+            >
+              <h2 class="exp-step__title">字字清晰</h2>
+              <p class="exp-step__desc">
+                真彩无损压缩，文档表格与图表锐利如本地。
+              </p>
+            </button>
+
+            <button
+              type="button"
+              class="exp-step"
+              data-exp-step="1"
+              aria-pressed="false"
+            >
+              <h2 class="exp-step__title">多屏自在</h2>
+              <p class="exp-step__desc">
+                多屏页签拖出即独立窗，小窗置顶不耽误事。
+              </p>
+            </button>
+
+            <button
+              type="button"
+              class="exp-step"
+              data-exp-step="2"
+              aria-pressed="false"
+            >
+              <h2 class="exp-step__title">工位安心</h2>
+              <p class="exp-step__desc">
+                连入自动黑屏静音，断开自动锁屏防窥视。
+              </p>
+            </button>
+          </div>
+
+          <div class="exp-stage-wrap">
+            <div class="exp-stage" data-active="0">
+              <div
+                class="exp-panel is-active"
+                data-panel="0"
+                aria-hidden="false"
+              >
+                <div class="compare-window">
+                  <div class="compare-window__bar">
+                    <div class="window-dots" aria-hidden="true">
+                      <span class="window-dot window-dot--red"></span>
+                      <span class="window-dot window-dot--amber"></span>
+                      <span class="window-dot window-dot--green"></span>
+                    </div>
+                    <span class="compare-window__title">
+                      Q4 财务预算与汇报.xlsx
+                    </span>
+                    <span class="compare-window__badge">4:4:4</span>
+                  </div>
+
+                  <div class="compare-window__body">
+                    <div class="compare-pane compare-pane--blur">
+                      <span class="compare-tag compare-tag--muted">
+                        普通远程画面
+                      </span>
+                      <div class="compare-sample compare-sample--blur">
+                        <div class="compare-amount">¥ 482,000.00</div>
+                        <div class="compare-table">
+                          <div class="compare-row compare-row--alert">
+                            重点项：华东区预算待终审
+                          </div>
+                          <div class="compare-row compare-row--growth">
+                            同比增幅 +18.6%
+                          </div>
+                        </div>
+                        <p class="compare-caption">细字与红蓝标注意外发虚</p>
+                      </div>
+                    </div>
+
+                    <div class="compare-pane compare-pane--sharp">
+                      <span class="compare-tag compare-tag--brand">
+                        VibeRemote 清晰模式
+                      </span>
+                      <div class="compare-sample compare-sample--sharp">
+                        <div class="compare-amount">¥ 482,000.00</div>
+                        <div class="compare-table">
+                          <div class="compare-row compare-row--alert">
+                            重点项：华东区预算待终审
+                          </div>
+                          <div class="compare-row compare-row--growth">
+                            同比增幅 +18.6%
+                          </div>
+                        </div>
+                        <p class="compare-caption compare-caption--sharp">
+                          小字与 1px 表格线刀刻般锐利
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="exp-panel" data-panel="1" aria-hidden="true">
+                <div class="multiscreen-showcase">
+                  <img
+                    src="./src/assets/shots/hero-pip.webp"
+                    width="1480"
+                    height="925"
+                    loading="lazy"
+                    decoding="async"
+                    alt="VibeRemote 多屏协同与置顶巡航小窗界面"
+                  />
+                  <div class="showcase-pills" aria-hidden="true">
+                    <span class="showcase-pill">多屏独立窗</span>
+                    <span class="showcase-pill showcase-pill--accent">
+                      置顶巡航小窗
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="exp-panel" data-panel="2" aria-hidden="true">
+                <div class="privacy-card">
+                  <div class="privacy-card__header">
+                    <div class="privacy-card__icon" aria-hidden="true">
+                      <svg
+                        width="22"
+                        height="22"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                      >
+                        <path
+                          d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"
+                        />
+                        <path d="m9 12 2 2 4-4" />
+                      </svg>
+                    </div>
+                    <div class="privacy-card__heading">
+                      <span class="privacy-card__title">工位防窥护盾</span>
+                      <span class="privacy-card__sub">连接期间全程守护被控端 Mac</span>
+                    </div>
+                    <span class="privacy-card__status">已开启</span>
+                  </div>
+
+                  <ul class="privacy-list">
+                    <li class="privacy-item">
+                      <span class="privacy-item__icon" aria-hidden="true">
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        >
+                          <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" />
+                          <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" />
+                          <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" />
+                          <path d="m2 2 20 20" />
+                        </svg>
+                      </span>
+                      <div class="privacy-item__text">
+                        <strong>被控端黑屏防窥</strong>
+                        <span>远程接入瞬间熄灭工位屏幕</span>
+                      </div>
+                      <span class="privacy-item__state">已保护</span>
+                    </li>
+
+                    <li class="privacy-item">
+                      <span class="privacy-item__icon" aria-hidden="true">
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        >
+                          <path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z" />
+                          <line x1="22" x2="16" y1="9" y2="15" />
+                          <line x1="16" x2="22" y1="9" y2="15" />
+                        </svg>
+                      </span>
+                      <div class="privacy-item__text">
+                        <strong>工位扬声器自动静音</strong>
+                        <span>避免办公室外放打扰同事</span>
+                      </div>
+                      <span class="privacy-item__state">已静音</span>
+                    </li>
+
+                    <li class="privacy-item">
+                      <span class="privacy-item__icon" aria-hidden="true">
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"
+                        >
+                          <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+                          <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                        </svg>
+                      </span>
+                      <div class="privacy-item__text">
+                        <strong>断开连接自动锁屏</strong>
+                        <span>结束会话即刻恢复屏幕保护与锁屏</span>
+                      </div>
+                      <span class="privacy-item__state">已就绪</span>
+                    </li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="focus" class="section focus" aria-labelledby="focus-title">
+        <div class="container">
+          <h2 id="focus-title" class="section-heading">只做办公，不做游戏</h2>
+
+          <div class="focus-grid">
+            <article class="focus-card focus-card--yes">
+              <div class="focus-card__head">
+                <div class="focus-card__icon focus-card__icon--yes" aria-hidden="true">
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.4"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M20 6 9 17l-5-5" />
+                  </svg>
+                </div>
+                <h3 class="focus-card__title">为 Mac 办公而生</h3>
+              </div>
+              <p class="focus-card__desc">
+                清晰文档 · 多屏独立窗 · 快捷键透传 · 隐私防窥 · 文件秒传
+              </p>
+            </article>
+
+            <article class="focus-card focus-card--no">
+              <div class="focus-card__head">
+                <div class="focus-card__icon focus-card__icon--no" aria-hidden="true">
+                  <svg
+                    width="18"
+                    height="18"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2.4"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path d="M18 6 6 18" />
+                    <path d="m6 6 12 12" />
+                  </svg>
+                </div>
+                <h3 class="focus-card__title">不做游戏串流</h3>
+              </div>
+              <p class="focus-card__desc">
+                放弃 144Hz 游戏与手柄，换来更稳的办公连接与 35 MB 轻量无广。
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="security" class="section closing" aria-label="安全保障与下载">
+        <div class="container">
+          <ul class="trust-grid">
+            <li class="trust-badge">
+              <span class="trust-badge__icon trust-badge__icon--mint" aria-hidden="true">
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path
+                    d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"
+                  />
+                  <path d="m9 12 2 2 4-4" />
+                </svg>
+              </span>
+              <span class="trust-badge__label">Apple 官方公证</span>
+            </li>
+
+            <li class="trust-badge">
+              <span class="trust-badge__icon trust-badge__icon--brand" aria-hidden="true">
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+              </span>
+              <span class="trust-badge__label">端到端加密</span>
+            </li>
+
+            <li class="trust-badge">
+              <span class="trust-badge__icon trust-badge__icon--coral" aria-hidden="true">
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" />
+                  <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" />
+                  <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" />
+                  <path d="m2 2 20 20" />
+                </svg>
+              </span>
+              <span class="trust-badge__label">黑屏静音防窥</span>
+            </li>
+
+            <li class="trust-badge">
+              <span class="trust-badge__icon trust-badge__icon--sky" aria-hidden="true">
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M12 20h.01" />
+                  <path d="M2 8.82a15 15 0 0 1 20 0" />
+                  <path d="M5 12.859a10 10 0 0 1 14 0" />
+                  <path d="M8.5 16.429a5 5 0 0 1 7 0" />
+                </svg>
+              </span>
+              <span class="trust-badge__label">企业网稳定直连</span>
+            </li>
+          </ul>
+
+          <div id="download" class="download-banner">
+            <svg
+              class="download-banner__mark"
+              width="58"
+              height="58"
+              viewBox="0 0 128 128"
+              fill="none"
+              aria-hidden="true"
+              focusable="false"
+            >
+              <defs>
+                <linearGradient
+                  id="vprism-dl"
+                  x1="12"
+                  y1="12"
+                  x2="116"
+                  y2="116"
+                  gradientUnits="userSpaceOnUse"
+                >
+                  <stop offset="0" stop-color="#312E81" />
+                  <stop offset="0.5" stop-color="#4F46E5" />
+                  <stop offset="1" stop-color="#38BDF8" />
+                </linearGradient>
+              </defs>
+              <path
+                d="M64 8C89 8 103 8 111.5 16.5C120 25 120 39 120 64C120 89 120 103 111.5 111.5C103 120 89 120 64 120C39 120 25 120 16.5 111.5C8 103 8 89 8 64C8 39 8 25 16.5 16.5C25 8 39 8 64 8Z"
+                fill="url(#vprism-dl)"
+              />
+              <path
+                d="M33 41H48L71 89H56L33 41Z"
+                fill="#FFFFFF"
+                fill-opacity="0.68"
+              />
+              <path
+                d="M80 41H95L71 89H56L80 41Z"
+                fill="#FFFFFF"
+                fill-opacity="0.94"
+              />
+              <circle cx="94.5" cy="34.5" r="3" fill="#34D399" />
+            </svg>
+
+            <h2 class="download-banner__title">立即下载 VibeRemote</h2>
+
+            <div class="download-banner__actions">
+              <a
+                class="btn-primary btn-primary--banner"
+                href="/releases/VibeRemote-1.5.3-arm64.dmg"
+                download
+                data-download-link
+              >
+                <svg
+                  class="icon-apple"
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  aria-hidden="true"
+                  focusable="false"
+                >
+                  <path
+                    d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.78-.96 2.84 1.04.08 2.08-.52 2.72-1.3"
+                  />
+                </svg>
+                <span>下载 macOS 版 (.dmg)</span>
+                <span class="btn-meta" data-release-size>35 MB</span>
+              </a>
+
+              <button
+                type="button"
+                class="btn-copy-link btn-copy-link--dark"
+                data-copy-link
+              >
+                <svg
+                  class="icon-copy"
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                  focusable="false"
+                >
+                  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+                  <path
+                    d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"
+                  />
+                </svg>
+                <svg
+                  class="icon-copied"
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                  focusable="false"
+                >
+                  <circle cx="12" cy="12" r="10" />
+                  <path d="m9 12 2 2 4-4" />
+                </svg>
+                <span data-copy-label>复制链接到 Mac 下载</span>
+              </button>
+            </div>
+
+            <p
+              class="copy-feedback copy-feedback--dark"
+              role="status"
+              aria-live="polite"
+              data-copy-feedback
+            ></p>
+
+            <p class="download-banner__meta">
+              <span class="mono-inline" data-release-filename>VibeRemote-1.5.3-arm64.dmg</span>
+              · <span data-release-macos>macOS 12.3+</span> · Apple Silicon (M1–M4)
+            </p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container site-footer__inner">
+        <div class="site-footer__brand">
+          <svg
+            width="24"
+            height="24"
+            viewBox="0 0 128 128"
+            fill="none"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <defs>
+              <linearGradient
+                id="vprism-ft"
+                x1="12"
+                y1="12"
+                x2="116"
+                y2="116"
+                gradientUnits="userSpaceOnUse"
+              >
+                <stop offset="0" stop-color="#312E81" />
+                <stop offset="0.5" stop-color="#4F46E5" />
+                <stop offset="1" stop-color="#38BDF8" />
+              </linearGradient>
+            </defs>
+            <path
+              d="M64 8C89 8 103 8 111.5 16.5C120 25 120 39 120 64C120 89 120 103 111.5 111.5C103 120 89 120 64 120C39 120 25 120 16.5 111.5C8 103 8 89 8 64C8 39 8 25 16.5 16.5C25 8 39 8 64 8Z"
+              fill="url(#vprism-ft)"
+            />
+            <path
+              d="M33 41H48L71 89H56L33 41Z"
+              fill="#FFFFFF"
+              fill-opacity="0.68"
+            />
+            <path
+              d="M80 41H95L71 89H56L80 41Z"
+              fill="#FFFFFF"
+              fill-opacity="0.94"
+            />
+            <circle cx="94.5" cy="34.5" r="3" fill="#34D399" />
+          </svg>
+          <span>VibeRemote · 专注 Mac 高效远程办公</span>
+        </div>
+        <span class="site-footer__copy">© 2026 VibeRemote</span>
+      </div>
+    </footer>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

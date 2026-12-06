@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="vprism-bg" x1="12" y1="12" x2="116" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#312E81"/>
+      <stop offset="0.5" stop-color="#4F46E5"/>
+      <stop offset="1" stop-color="#38BDF8"/>
+    </linearGradient>
+  </defs>
+  <path d="M64 8C89 8 103 8 111.5 16.5C120 25 120 39 120 64C120 89 120 103 111.5 111.5C103 120 89 120 64 120C39 120 25 120 16.5 111.5C8 103 8 89 8 64C8 39 8 25 16.5 16.5C25 8 39 8 64 8Z" fill="url(#vprism-bg)"/>
+  <path d="M33 41H48L71 89H56L33 41Z" fill="#FFFFFF" fill-opacity="0.68"/>
+  <path d="M80 41H95L71 89H56L80 41Z" fill="#FFFFFF" fill-opacity="0.94"/>
+  <circle cx="94.5" cy="34.5" r="3" fill="#34D399"/>
+</svg>

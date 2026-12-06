@@ -85,3 +85,9 @@ deploy/*.sha256
 *.xcarchive
 *.notary.zip
 
+# VibeRemote static portal
+portal/dist/
+portal/node_modules/
+!portal/public/favicon.svg
+!portal/public/apple-touch-icon.png
+
