@@ -4,15 +4,15 @@ import 'package:flutter_hbb/common/vibe_control_center_state.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/consts.dart';
-import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
+import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_devices_controller.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_home_workbench.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_control_center.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 
-/// Immutable snapshot of the 5 real backend toggles and sanitized gateway
-/// summary rendered in Figma M05 Card 3 (`VibeLocalSettingsView`).
+/// Immutable snapshot of the real backend toggles, preferences, and sanitized
+/// gateway summary rendered in `VibeLocalSettingsView`.
 @immutable
 class VibeLocalSettingsSnapshot {
   const VibeLocalSettingsSnapshot({
@@ -27,6 +27,10 @@ class VibeLocalSettingsSnapshot {
     this.idServerSummary = '',
     this.relayServerSummary = '',
     this.apiServerSummary = '',
+    this.hasPermanentPassword = false,
+    this.themeMode = ThemeMode.system,
+    this.languageCode = '',
+    this.appVersion = '',
   });
 
   final bool allowIncoming;
@@ -40,6 +44,10 @@ class VibeLocalSettingsSnapshot {
   final String idServerSummary;
   final String relayServerSummary;
   final String apiServerSummary;
+  final bool hasPermanentPassword;
+  final ThemeMode themeMode;
+  final String languageCode;
+  final String appVersion;
 
   VibeLocalSettingsSnapshot copyWith({
     bool? allowIncoming,
@@ -53,6 +61,10 @@ class VibeLocalSettingsSnapshot {
     String? idServerSummary,
     String? relayServerSummary,
     String? apiServerSummary,
+    bool? hasPermanentPassword,
+    ThemeMode? themeMode,
+    String? languageCode,
+    String? appVersion,
   }) {
     return VibeLocalSettingsSnapshot(
       allowIncoming: allowIncoming ?? this.allowIncoming,
@@ -67,6 +79,10 @@ class VibeLocalSettingsSnapshot {
       idServerSummary: idServerSummary ?? this.idServerSummary,
       relayServerSummary: relayServerSummary ?? this.relayServerSummary,
       apiServerSummary: apiServerSummary ?? this.apiServerSummary,
+      hasPermanentPassword: hasPermanentPassword ?? this.hasPermanentPassword,
+      themeMode: themeMode ?? this.themeMode,
+      languageCode: languageCode ?? this.languageCode,
+      appVersion: appVersion ?? this.appVersion,
     );
   }
 }
@@ -82,7 +98,7 @@ class VibeLocalSettingsPanel extends StatefulWidget {
     required this.svcStatus,
     required this.onToggleService,
     required this.onRequestPermission,
-    required this.onOpenAdvancedSettings,
+    this.onPasswordChanged,
   });
 
   final VibePermissionSnapshot permissions;
@@ -92,7 +108,7 @@ class VibeLocalSettingsPanel extends StatefulWidget {
   final SvcStatus svcStatus;
   final Future<void> Function(bool allowIncoming) onToggleService;
   final ValueChanged<VibePermissionKind> onRequestPermission;
-  final ValueChanged<SettingsTabKey> onOpenAdvancedSettings;
+  final VoidCallback? onPasswordChanged;
 
   @override
   State<VibeLocalSettingsPanel> createState() => _VibeLocalSettingsPanelState();
@@ -103,6 +119,10 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
   bool _defaultPrivacyMode = false;
   bool _defaultLockAfterSessionEnd = false;
   bool _keepAwakeWhenIdle = false;
+  bool _hasPermanentPassword = false;
+  ThemeMode _themeMode = ThemeMode.system;
+  String _languageCode = defaultOptionLang;
+  String _appVersion = '';
   String _idServerSummary = '';
   String _relayServerSummary = '';
   String _apiServerSummary = '';
@@ -120,6 +140,10 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
     var defaultPrivacy = false;
     var defaultLock = false;
     var keepAwake = false;
+    var hasPermanentPassword = false;
+    var themeMode = ThemeMode.system;
+    var languageCode = defaultOptionLang;
+    var appVersion = '';
     var idServer = '';
     var relayServer = '';
     var apiServer = '';
@@ -140,6 +164,24 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
           bind.mainGetUserDefaultOption(key: kOptionLockAfterSessionEnd) == 'Y';
     } catch (_) {}
     try {
+      hasPermanentPassword =
+          (await bind.mainGetCommon(key: 'permanent-password-set')) == 'true';
+    } catch (_) {}
+    try {
+      themeMode = MyTheme.getThemeModePreference();
+    } catch (_) {}
+    try {
+      final rawLang = bind.mainGetLocalOption(key: kCommConfKeyLang).trim();
+      if (rawLang == 'zh-cn' || rawLang == 'en') {
+        languageCode = rawLang;
+      } else {
+        languageCode = defaultOptionLang;
+      }
+    } catch (_) {}
+    try {
+      appVersion = (await bind.mainGetVersion()).trim();
+    } catch (_) {}
+    try {
       final rawId = await bind.mainGetOption(key: 'custom-rendezvous-server');
       final rawRelay = await bind.mainGetOption(key: 'relay-server');
       final rawApi = await bind.mainGetApiServer();
@@ -158,6 +200,10 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
       _defaultPrivacyMode = defaultPrivacy;
       _defaultLockAfterSessionEnd = defaultLock;
       _keepAwakeWhenIdle = keepAwake;
+      _hasPermanentPassword = hasPermanentPassword;
+      _themeMode = themeMode;
+      _languageCode = languageCode;
+      _appVersion = appVersion;
       _idServerSummary = idServer;
       _relayServerSummary = relayServer;
       _apiServerSummary = apiServer;
@@ -225,6 +271,37 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
     await VibeHotkeyConfig.save(updated);
   }
 
+  Future<void> _handleChangeThemeMode(ThemeMode mode) async {
+    setState(() => _themeMode = mode);
+    try {
+      await MyTheme.changeDarkMode(mode);
+    } catch (e) {
+      debugPrint('Failed to change theme mode: $e');
+    }
+  }
+
+  Future<void> _handleChangeLanguage(String lang) async {
+    setState(() => _languageCode = lang);
+    try {
+      await bind.mainSetLocalOption(key: kCommConfKeyLang, value: lang);
+      if (isWeb) {
+        reloadCurrentWindow();
+      } else {
+        reloadAllWindows();
+        bind.mainChangeLanguage(lang: lang);
+      }
+    } catch (e) {
+      debugPrint('Failed to change language: $e');
+    }
+  }
+
+  void _handleEditPermanentPassword() {
+    setPasswordDialog(notEmptyCallback: () {
+      _loadOptions();
+      widget.onPasswordChanged?.call();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return VibeLocalSettingsView(
@@ -240,6 +317,10 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
         idServerSummary: _idServerSummary,
         relayServerSummary: _relayServerSummary,
         apiServerSummary: _apiServerSummary,
+        hasPermanentPassword: _hasPermanentPassword,
+        themeMode: _themeMode,
+        languageCode: _languageCode,
+        appVersion: _appVersion,
       ),
       permissions: widget.permissions,
       hotkeyConfig: _hotkeyConfig,
@@ -264,9 +345,11 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
         v,
         (next) => _keepAwakeWhenIdle = next,
       ),
+      onEditPermanentPassword: _handleEditPermanentPassword,
+      onChangeThemeMode: _handleChangeThemeMode,
+      onChangeLanguage: _handleChangeLanguage,
       onOpenHotkeyEditor: _openHotkeyEditor,
       onRequestPermission: widget.onRequestPermission,
-      onOpenAdvancedSettings: widget.onOpenAdvancedSettings,
     );
   }
 }
@@ -285,7 +368,9 @@ class VibeLocalSettingsView extends StatefulWidget {
     required this.onToggleKeepAwakeWhenIdle,
     required this.onOpenHotkeyEditor,
     required this.onRequestPermission,
-    required this.onOpenAdvancedSettings,
+    this.onEditPermanentPassword,
+    this.onChangeThemeMode,
+    this.onChangeLanguage,
   });
 
   final VibeLocalSettingsSnapshot snapshot;
@@ -298,11 +383,11 @@ class VibeLocalSettingsView extends StatefulWidget {
   final ValueChanged<bool> onToggleKeepAwakeWhenIdle;
   final VoidCallback onOpenHotkeyEditor;
   final ValueChanged<VibePermissionKind> onRequestPermission;
-  final ValueChanged<SettingsTabKey> onOpenAdvancedSettings;
+  final VoidCallback? onEditPermanentPassword;
+  final ValueChanged<ThemeMode>? onChangeThemeMode;
+  final ValueChanged<String>? onChangeLanguage;
 
   static const Key viewKey = Key('vibe_local_settings_view');
-  static const Key advancedSettingsButtonKey =
-      Key('vibe_local_settings_advanced_btn');
   static const Key allowIncomingSwitchKey =
       Key('vibe_local_settings_allow_incoming');
   static const Key privacyAutoMuteSwitchKey =
@@ -318,10 +403,12 @@ class VibeLocalSettingsView extends StatefulWidget {
       Key('vibe_local_settings_gateway_expand');
   static const Key gatewayDetailsKey =
       Key('vibe_local_settings_gateway_details');
-  static const Key openNetworkSettingsButtonKey =
-      Key('vibe_local_settings_open_network');
   static const Key openHotkeysButtonKey =
       Key('vibe_local_settings_open_hotkeys');
+  static const Key editPasswordButtonKey =
+      Key('vibe_local_settings_edit_password');
+  static const Key preferencesCardKey =
+      Key('vibe_local_settings_preferences_card');
   static const Key permissionJumpStripKey =
       Key('vibe_local_settings_permission_strip');
   static const Key openSystemSettingsButtonKey =
@@ -381,6 +468,8 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               const SizedBox(height: 12),
               _buildClamshellTip(glass),
               const SizedBox(height: 12),
+              _buildPreferencesCard(glass, snap),
+              const SizedBox(height: 12),
               _buildGatewayCard(glass, snap),
               const SizedBox(height: 12),
               _buildHotkeysShortcutCard(glass),
@@ -413,7 +502,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               ),
               const SizedBox(height: 2),
               Text(
-                '工位防窥、防睡眠保活与私有中继路由',
+                '工位防窥、安全凭据、外观偏好与私有中继路由',
                 style: TextStyle(
                   fontSize: 12,
                   color: glass.textSecondary,
@@ -422,16 +511,207 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
             ],
           ),
         ),
-        const SizedBox(width: 10),
-        VibeGlassCapsule(
-          key: VibeLocalSettingsView.advancedSettingsButtonKey,
-          label: '高级设置（原版）',
-          icon: Icons.tune_rounded,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          fontSize: 12,
-          onPressed: () => widget.onOpenAdvancedSettings(SettingsTabKey.general),
-        ),
       ],
+    );
+  }
+
+  Widget _buildPreferencesCard(
+    VibeGlassTheme glass,
+    VibeLocalSettingsSnapshot snap,
+  ) {
+    final pwdColor = snap.hasPermanentPassword ? glass.mint : glass.textMuted;
+    final pwdBg = snap.hasPermanentPassword ? glass.mintSoft : glass.divider;
+
+    return Container(
+      key: VibeLocalSettingsView.preferencesCardKey,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: glass.isDark
+            ? const Color.fromRGBO(255, 255, 255, 0.04)
+            : const Color.fromRGBO(255, 255, 255, 0.66),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: glass.glassBorderOuter, width: 1),
+      ),
+      child: Column(
+        children: [
+          // 1. Permanent password
+          Row(
+            children: [
+              Icon(
+                Icons.key_rounded,
+                size: 17,
+                color: glass.brandOrbitStart,
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          '固定访问密码',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: glass.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: pwdBg,
+                            borderRadius:
+                                BorderRadius.circular(glass.pillRadius),
+                          ),
+                          child: Text(
+                            snap.hasPermanentPassword ? '已设置' : '未设置',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: pwdColor,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '同账号设备已免密直连；此处可配置临时跨账号接入密码',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: glass.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              VibeGlassCapsule(
+                key: VibeLocalSettingsView.editPasswordButtonKey,
+                label: snap.hasPermanentPassword ? '修改密码' : '设置密码',
+                icon: Icons.edit_outlined,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                fontSize: 11.5,
+                onPressed: widget.onEditPermanentPassword,
+              ),
+            ],
+          ),
+          Divider(height: 20, color: glass.divider),
+          // 2. Appearance theme
+          Row(
+            children: [
+              Icon(
+                Icons.palette_outlined,
+                size: 17,
+                color: glass.brandOrbitStart,
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Text(
+                  '外观主题',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: glass.textPrimary,
+                  ),
+                ),
+              ),
+              _VibeSegmentedPills<ThemeMode>(
+                value: snap.themeMode,
+                options: const [
+                  (ThemeMode.light, '浅色'),
+                  (ThemeMode.dark, '深色'),
+                  (ThemeMode.system, '跟随系统'),
+                ],
+                onChanged: widget.onChangeThemeMode,
+              ),
+            ],
+          ),
+          Divider(height: 20, color: glass.divider),
+          // 3. Language
+          Row(
+            children: [
+              Icon(
+                Icons.translate_rounded,
+                size: 17,
+                color: glass.brandOrbitStart,
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Text(
+                  '界面语言',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: glass.textPrimary,
+                  ),
+                ),
+              ),
+              _VibeSegmentedPills<String>(
+                value: snap.languageCode,
+                options: const [
+                  ('', '跟随系统'),
+                  ('zh-cn', '简体中文'),
+                  ('en', 'English'),
+                ],
+                onChanged: widget.onChangeLanguage,
+              ),
+            ],
+          ),
+          Divider(height: 20, color: glass.divider),
+          // 4. Version / About
+          Row(
+            children: [
+              const VibeBotBadge(size: 19),
+              const SizedBox(width: 9),
+              Text(
+                'VibeRemote',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: glass.textPrimary,
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (snap.appVersion.isNotEmpty)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: glass.brandSoft,
+                    borderRadius: BorderRadius.circular(glass.pillRadius),
+                  ),
+                  child: Text(
+                    snap.appVersion.startsWith('v')
+                        ? snap.appVersion
+                        : 'v${snap.appVersion}',
+                    style: glass.monoStyle(
+                      fontSize: 11,
+                      color: glass.brandOrbitStart,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              const Spacer(),
+              Text(
+                'macOS Apple Silicon · 专注办公',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: glass.textMuted,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -681,25 +961,6 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
                         ? '未配置'
                         : snap.apiServerSummary,
                   ),
-                  const SizedBox(height: 10),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: VibeGlassCapsule(
-                      key: VibeLocalSettingsView.openNetworkSettingsButtonKey,
-                      label: '打开高级网络设置',
-                      icon: Icons.open_in_new_rounded,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 11,
-                        vertical: 6,
-                      ),
-                      fontSize: 11.5,
-                      textColor: glass.brandOrbitStart,
-                      backgroundColor: glass.brandSoft,
-                      borderColor: glass.brandOrbitStart.withAlpha(85),
-                      onPressed: () =>
-                          widget.onOpenAdvancedSettings(SettingsTabKey.network),
-                    ),
-                  ),
                 ],
               ),
             ),
@@ -925,6 +1186,87 @@ class _GatewayMetaLine extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _VibeSegmentedPills<T> extends StatelessWidget {
+  const _VibeSegmentedPills({
+    required this.value,
+    required this.options,
+    required this.onChanged,
+  });
+
+  final T value;
+  final List<(T, String)> options;
+  final ValueChanged<T>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: glass.isDark
+            ? const Color.fromRGBO(255, 255, 255, 0.06)
+            : const Color.fromRGBO(15, 23, 42, 0.05),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: glass.divider, width: 1),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final (optValue, label) in options)
+            _buildSegment(
+              glass: glass,
+              selected: optValue == value,
+              label: label,
+              onTap: onChanged == null ? null : () => onChanged!(optValue),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSegment({
+    required VibeGlassTheme glass,
+    required bool selected,
+    required String label,
+    required VoidCallback? onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: MouseRegion(
+        cursor: onTap != null
+            ? SystemMouseCursors.click
+            : SystemMouseCursors.basic,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
+          decoration: BoxDecoration(
+            color: selected
+                ? (glass.isDark ? glass.brandSoft : Colors.white)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(7),
+            border: selected
+                ? Border.all(
+                    color: glass.brandOrbitStart
+                        .withAlpha(glass.isDark ? 95 : 55),
+                    width: 1,
+                  )
+                : null,
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: selected ? glass.brandOrbitStart : glass.textSecondary,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

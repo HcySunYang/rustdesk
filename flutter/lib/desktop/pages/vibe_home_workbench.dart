@@ -109,8 +109,6 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
   Worker? _userNameWorker;
 
   VibeHomeNavTab _activeNav = VibeHomeNavTab.devices;
-  SettingsTabKey _settingsInitialTab = SettingsTabKey.general;
-  bool _showAdvancedSettings = false;
   VibePermissionSnapshot _permissions = const VibePermissionSnapshot.none();
   String _gatewayHost = '未配置私有网关';
   bool _apiServerConfigured = false;
@@ -206,9 +204,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
   void _handleExternalOpenSettings(SettingsTabKey initialPage) {
     if (!mounted) return;
     setState(() {
-      _settingsInitialTab = initialPage;
       _activeNav = VibeHomeNavTab.settings;
-      _showAdvancedSettings = initialPage != SettingsTabKey.general;
     });
   }
 
@@ -425,10 +421,6 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
             tab == VibeHomeNavTab.devices;
         setState(() {
           _activeNav = tab;
-          if (leavingSettings) {
-            _showAdvancedSettings = false;
-            _settingsInitialTab = SettingsTabKey.general;
-          }
         });
         if (leavingSettings) {
           _refreshPermanentPasswordState();
@@ -454,15 +446,6 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       onToggleMaximize: () {
         toggleMaximize(true).then((v) => stateGlobal.setMaximized(v));
       },
-      showAdvancedSettings: _showAdvancedSettings,
-      onToggleAdvancedSettings: (advanced) {
-        setState(() {
-          _showAdvancedSettings = advanced;
-          if (!advanced) {
-            _settingsInitialTab = SettingsTabKey.general;
-          }
-        });
-      },
       localSettingsBuilder: (ctx) => VibeLocalSettingsPanel(
         permissions: _permissions,
         svcStopped: _svcStopped.value,
@@ -471,16 +454,17 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
         svcStatus: stateGlobal.svcStatus.value,
         onToggleService: _handleToggleService,
         onRequestPermission: _requestPermission,
-        onOpenAdvancedSettings: (tab) {
-          setState(() {
-            _settingsInitialTab = tab;
-            _showAdvancedSettings = true;
-          });
-        },
+        onPasswordChanged: _refreshPermanentPasswordState,
       ),
-      settingsBuilder: (ctx) => DesktopSettingPage(
-        key: ValueKey('${kTabLabelSettingPage}_${_settingsInitialTab.name}'),
-        initialTabkey: _settingsInitialTab,
+      settingsBuilder: (ctx) => VibeLocalSettingsPanel(
+        permissions: _permissions,
+        svcStopped: _svcStopped.value,
+        gatewayHost: _gatewayHost,
+        wssEnabled: _devicesController.wssEnabled,
+        svcStatus: stateGlobal.svcStatus.value,
+        onToggleService: _handleToggleService,
+        onRequestPermission: _requestPermission,
+        onPasswordChanged: _refreshPermanentPasswordState,
       ),
     );
   }
@@ -1499,8 +1483,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
   }
 
   Widget _buildSettingsPane(BuildContext context, VibeGlassTheme glass) {
-    final hasMinimalPanel = widget.localSettingsBuilder != null;
-    final showingAdvanced = !hasMinimalPanel || widget.showAdvancedSettings;
+    final contentBuilder = widget.localSettingsBuilder ?? widget.settingsBuilder;
 
     return VibeGlassCard(
       borderRadius: glass.panelRadius,
@@ -1527,29 +1510,13 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                 ),
                 const SizedBox(width: 12),
                 Text(
-                  showingAdvanced && hasMinimalPanel ? '高级设置（原版）' : '本机设置',
+                  '本机设置',
                   style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w700,
                     color: glass.textPrimary,
                   ),
                 ),
-                if (hasMinimalPanel &&
-                    widget.onToggleAdvancedSettings != null) ...[
-                  const Spacer(),
-                  VibeGlassCapsule(
-                    key: const ValueKey('vibe-settings-mode-toggle'),
-                    label: showingAdvanced ? '极简本机设置' : '高级设置（原版）',
-                    icon: showingAdvanced
-                        ? Icons.shield_outlined
-                        : Icons.tune_rounded,
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                    fontSize: 12,
-                    onPressed: () =>
-                        widget.onToggleAdvancedSettings!(!showingAdvanced),
-                  ),
-                ],
               ],
             ),
           ),
@@ -1559,9 +1526,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                 bottomLeft: Radius.circular(glass.panelRadius - 1),
                 bottomRight: Radius.circular(glass.panelRadius - 1),
               ),
-              child: showingAdvanced
-                  ? widget.settingsBuilder(context)
-                  : widget.localSettingsBuilder!(context),
+              child: contentBuilder(context),
             ),
           ),
         ],

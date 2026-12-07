@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/vibe_control_center_state.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_port_forward_controller.dart';
-import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_home_workbench.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_control_center.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_local_settings_panel.dart';
@@ -857,9 +856,9 @@ void main() {
     });
   });
 
-  group('VibeLocalSettingsView · M05 Card 3 real toggles, collapsed single-node gateway & permissions', () {
-    testWidgets('renders 5 real toggles, clamshell tip, single-node collapsed gateway, hotkeys & permission jump', (tester) async {
-      tester.view.physicalSize = const Size(1120, 860);
+  group('VibeLocalSettingsView · M05 Card 3 real toggles, preferences, collapsed single-node gateway & permissions', () {
+    testWidgets('renders 5 real toggles, preferences card, clamshell tip, single-node collapsed gateway, hotkeys & permission jump without legacy advanced settings', (tester) async {
+      tester.view.physicalSize = const Size(1120, 1080);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
@@ -876,10 +875,14 @@ void main() {
         idServerSummary: 'vr.example.test',
         relayServerSummary: 'vr.example.test',
         apiServerSummary: 'vr.example.test:9443',
+        hasPermanentPassword: true,
+        themeMode: ThemeMode.system,
+        languageCode: '',
+        appVersion: '1.5.9',
       );
       var hotkeyClicks = 0;
+      var passwordClicks = 0;
       final requestedPerms = <VibePermissionKind>[];
-      final openedAdvancedTabs = <SettingsTabKey>[];
 
       await tester.pumpWidget(
         StatefulBuilder(
@@ -903,21 +906,29 @@ void main() {
               ),
               onToggleKeepAwakeWhenIdle: (v) =>
                   setState(() => snap = snap.copyWith(keepAwakeWhenIdle: v)),
+              onEditPermanentPassword: () => passwordClicks++,
+              onChangeThemeMode: (mode) =>
+                  setState(() => snap = snap.copyWith(themeMode: mode)),
+              onChangeLanguage: (lang) =>
+                  setState(() => snap = snap.copyWith(languageCode: lang)),
               onOpenHotkeyEditor: () => hotkeyClicks++,
               onRequestPermission: requestedPerms.add,
-              onOpenAdvancedSettings: openedAdvancedTabs.add,
             ),
           ),
         ),
       );
 
-      // 5 real switches + clamshell tip
+      // 5 real switches + clamshell tip + preferences card; ZERO legacy advanced settings button
       expect(find.text('允许本设备被控'), findsOneWidget);
       expect(find.text('开启隐私黑屏时自动静音本机扬声器'), findsOneWidget);
       expect(find.text('默认连入自动开启隐私黑屏'), findsOneWidget);
       expect(find.text('默认断开会话自动锁屏'), findsOneWidget);
       expect(find.text('防系统休眠保活 (Caffeinate)'), findsOneWidget);
       expect(find.byKey(VibeLocalSettingsView.clamshellTipKey), findsOneWidget);
+      expect(find.byKey(VibeLocalSettingsView.preferencesCardKey), findsOneWidget);
+      expect(find.text('v1.5.9'), findsOneWidget);
+      expect(find.text('高级设置（原版）'), findsNothing);
+      expect(find.text('打开高级网络设置'), findsNothing);
 
       // Step 01 single-node gate: gateway details collapsed by default, ZERO fake Hong Kong / latency
       expect(find.byKey(VibeLocalSettingsView.gatewayDetailsKey), findsNothing);
@@ -939,19 +950,25 @@ void main() {
       expect(snap.defaultLockAfterSessionEnd, isFalse);
       expect(snap.keepAwakeWhenIdle, isTrue);
 
-      // Expand gateway details and open advanced network settings
+      // Preferences: permanent password, theme mode, language
+      await tester.ensureVisible(
+        find.byKey(VibeLocalSettingsView.editPasswordButtonKey),
+      );
+      await tester.tap(find.byKey(VibeLocalSettingsView.editPasswordButtonKey));
+      await tester.tap(find.text('深色'));
+      await tester.tap(find.text('English'));
+      await tester.pump();
+      expect(passwordClicks, 1);
+      expect(snap.themeMode, ThemeMode.dark);
+      expect(snap.languageCode, 'en');
+
+      // Expand gateway details (read-only sanitized summary, no legacy network jump)
       await tester.ensureVisible(
         find.byKey(VibeLocalSettingsView.gatewayExpandButtonKey),
       );
       await tester.tap(find.byKey(VibeLocalSettingsView.gatewayExpandButtonKey));
       await tester.pump();
       expect(find.byKey(VibeLocalSettingsView.gatewayDetailsKey), findsOneWidget);
-
-      await tester.tap(
-        find.byKey(VibeLocalSettingsView.openNetworkSettingsButtonKey),
-      );
-      await tester.pump();
-      expect(openedAdvancedTabs, [SettingsTabKey.network]);
 
       // Open custom hotkeys editor
       await tester.ensureVisible(
