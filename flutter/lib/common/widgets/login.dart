@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/hbbs/hbbs.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_auth_modal.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/user_model.dart';
 import 'package:get/get.dart';
@@ -714,6 +715,12 @@ Future<bool?> loginDialog() {
 
 Future<bool?> _openLoginDialogOnce() async {
   try {
+    if (isMacOS && !isTest) {
+      final ctx = globalKey.currentContext ?? Get.context;
+      if (ctx != null) {
+        return await showVibeAuthModal(ctx);
+      }
+    }
     return await _openLoginDialog();
   } finally {
     _activeLoginDialog = null;

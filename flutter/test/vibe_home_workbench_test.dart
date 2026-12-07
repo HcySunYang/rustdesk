@@ -199,7 +199,8 @@ void main() {
 
       expect(find.text('2/3 就绪'), findsOneWidget);
       expect(find.text('去授权'), findsOneWidget);
-      expect(find.text('WSS'), findsOneWidget);
+      expect(find.text('服务正常'), findsOneWidget);
+      expect(find.text('WSS'), findsNothing);
 
       // Tapping top-right allow-incoming switch disables service (true -> false).
       await tester

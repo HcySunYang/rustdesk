@@ -63,7 +63,9 @@ flutter/web/
 
 # VibeRemote local deploy secrets & certificates (NEVER commit)
 deploy/.env.prod
+deploy/.env.dev
 deploy/.env.local
+deploy/.env.*.local
 deploy/config.local.env
 deploy/vibe-build.local.env
 deploy/known_hosts.local

@@ -1,4 +1,4 @@
-"""VibeRemote isolated personal address book & heartbeat FastAPI application."""
+"""VibeRemote v2 multi-user SMS auth, address book & heartbeat FastAPI application."""
 
 from __future__ import annotations
 
@@ -6,23 +6,55 @@ import asyncio
 import json
 import logging
 import re
+import secrets
 from contextlib import asynccontextmanager
 from typing import Any, Callable
 
 from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
+from sqlalchemy.exc import IntegrityError
 
 from app.config import Settings, load_settings
-from app.db import Database, DeviceLimitExceededError
+from app.db import (
+    AccountDisabledError,
+    Database,
+    DeviceLimitExceededError,
+    DeviceOwnershipMismatchError,
+    DeviceQuotaExceededError,
+    InvalidInviteError,
+    InviteRequiredError,
+    PhoneAlreadyRegisteredError,
+    RegistrationClosedError,
+)
 from app.security import (
-    LoginRateLimiter,
+    RebindTicketStore,
+    SliderCaptchaStore,
+    compute_phone_hmac,
+    decrypt_phone,
+    encrypt_phone,
+    format_invite_code,
     generate_access_token,
+    generate_invite_code,
     hash_token,
+    mask_phone,
+    normalize_cn_phone,
+    normalize_invite_code,
     resolve_client_ip,
-    verify_admin_credentials,
+)
+from app.sms import (
+    SMS_CODE_LENGTH,
+    SMS_VALID_TIME_SECONDS,
+    AliyunPnvsSmsProvider,
+    DisabledSmsProvider,
+    SmsProvider,
 )
 
 DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{3,64}$")
+OTP_CODE_RE = re.compile(r"^\d{6}$")
+AVATAR_COLOR_RE = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
+
+VALID_SMS_SCENES = frozenset({"login", "bind_old", "bind_new", "delete_account"})
+
 MAX_JSON_BODY_BYTES = 262_144
 MAX_AUDIT_BODY_BYTES = 65_536
 MAX_AB_DATA_CHARS = 262_144
@@ -30,18 +62,64 @@ MAX_AB_TAGS = 512
 MAX_AB_PEERS = 1024
 MAX_ONLINE_QUERY_IDS = 512
 MAX_CONNS_ITEMS = 64
+
 CONNECT_TICKET_TTL_SECONDS = 45
 CONNECT_TICKET_MIN_LEN = 16
 CONNECT_TICKET_MAX_LEN = 128
+
+OTP_MAX_FAILURES = 5
+OTP_LOCKOUT_WINDOW_SECONDS = 900
+
+MAX_PHONE_LOCKS = 4096
 
 logger = logging.getLogger("vr.api")
 
 
 class _RequestBodyError(Exception):
-    def __init__(self, status_code: int, message: str) -> None:
+    def __init__(self, status_code: int, message: str, error_code: str = "INVALID_REQUEST") -> None:
         super().__init__(message)
         self.status_code = status_code
         self.message = message
+        self.error_code = error_code
+
+
+class _KeyedAsyncLockPool:
+    """Bounded per-key asyncio.Lock pool to serialize per-phone operations (L0 anti-TOCTOU)."""
+
+    def __init__(self, max_keys: int = MAX_PHONE_LOCKS) -> None:
+        self._max_keys = max_keys
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    def get(self, key: str) -> asyncio.Lock:
+        lock = self._locks.get(key)
+        if lock is not None:
+            return lock
+        if len(self._locks) >= self._max_keys:
+            removable = [k for k, lk in self._locks.items() if not lk.locked()]
+            for k in removable[: max(1, len(self._locks) // 4)]:
+                self._locks.pop(k, None)
+        lock = asyncio.Lock()
+        self._locks[key] = lock
+        return lock
+
+
+def _error_response(
+    status_code: int,
+    message: str,
+    error_code: str,
+    *,
+    retry_after: int | None = None,
+    extra: dict[str, Any] | None = None,
+) -> JSONResponse:
+    content: dict[str, Any] = {
+        "error": message,
+        "error_code": error_code,
+    }
+    if retry_after is not None:
+        content["retry_after"] = max(1, int(retry_after))
+    if extra:
+        content.update(extra)
+    return JSONResponse(status_code=status_code, content=content)
 
 
 def _truncate_str(value: Any, max_len: int) -> str:
@@ -52,21 +130,60 @@ def _truncate_str(value: Any, max_len: int) -> str:
     return value[:max_len]
 
 
-def _build_user_payload(username: str) -> dict[str, Any]:
+def _has_control_chars(value: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def _build_user_payload(
+    user: dict[str, Any],
+    bound_devices_count: int,
+    *,
+    effective_admin: bool | None = None,
+) -> dict[str, Any]:
+    is_admin = (user["role"] == "admin") if effective_admin is None else bool(effective_admin)
     return {
-        "name": username,
-        "display_name": username,
+        "uid": user["id"],
+        "name": user["username"],
+        "display_name": user["display_name"],
+        "masked_phone": user["phone_masked"],
         "avatar": "",
-        "email": "",
-        "note": "",
-        "status": 1,
-        "is_admin": True,
+        "avatar_color": user["avatar_color"],
+        "role": "admin" if is_admin else "user",
+        "status": 1 if user["status"] == "active" else 0,
+        "is_admin": is_admin,
+        "max_devices": int(user["max_devices"]),
+        "bound_devices_count": int(bound_devices_count),
+        "allow_passwordless": bool(user["allow_passwordless"]),
+        "onboarding_done": bool(user["onboarding_done"]),
         "info": {
             "email_verification": False,
             "email_alarm_notification": False,
             "login_device_whitelist": [],
             "other": {},
         },
+    }
+
+
+def _format_invite_item(inv: dict[str, Any], now: int) -> dict[str, Any]:
+    expires_at = inv["expires_at"]
+    used_count = int(inv["used_count"])
+    max_uses = int(inv["max_uses"])
+    expired = expires_at is not None and expires_at <= now
+    exhausted = used_count >= max_uses
+    revoked = bool(expired and exhausted)
+    return {
+        "code": inv["code"],
+        "formatted_code": format_invite_code(inv["code"]),
+        "max_uses": max_uses,
+        "used_count": used_count,
+        "remaining_uses": max(0, max_uses - used_count),
+        "note": inv["note"],
+        "created_by": inv["created_by"],
+        "expires_at": expires_at,
+        "revoked": revoked,
+        "expired": expired,
+        "is_active": (not expired and not exhausted),
+        "created_at": int(inv["created_at"]),
     }
 
 
@@ -78,17 +195,17 @@ async def _parse_json_object(
 ) -> dict[str, Any]:
     body = await request.body()
     if len(body) > max_bytes:
-        raise _RequestBodyError(413, "Payload too large")
+        raise _RequestBodyError(413, "Payload too large", "PAYLOAD_TOO_LARGE")
     if not body or not body.strip():
         if allow_empty:
             return {}
-        raise _RequestBodyError(400, "Invalid JSON payload")
+        raise _RequestBodyError(400, "Invalid JSON payload", "INVALID_JSON")
     try:
         parsed = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
-        raise _RequestBodyError(400, "Invalid JSON payload") from exc
+        raise _RequestBodyError(400, "Invalid JSON payload", "INVALID_JSON") from exc
     if not isinstance(parsed, dict):
-        raise _RequestBodyError(400, "Invalid JSON payload")
+        raise _RequestBodyError(400, "Invalid JSON payload", "INVALID_JSON")
     return parsed
 
 
@@ -96,12 +213,12 @@ def _validate_device_identity(payload: dict[str, Any]) -> tuple[str, str]:
     raw_id = payload.get("id")
     raw_uuid = payload.get("uuid")
     if not isinstance(raw_id, str) or not DEVICE_ID_RE.fullmatch(raw_id):
-        raise _RequestBodyError(400, "Invalid device id")
+        raise _RequestBodyError(400, "Invalid device id", "INVALID_DEVICE_ID")
     if not isinstance(raw_uuid, str):
-        raise _RequestBodyError(400, "Invalid device uuid")
+        raise _RequestBodyError(400, "Invalid device uuid", "INVALID_DEVICE_UUID")
     device_uuid = raw_uuid.strip()
     if not device_uuid or len(device_uuid) > 128:
-        raise _RequestBodyError(400, "Invalid device uuid")
+        raise _RequestBodyError(400, "Invalid device uuid", "INVALID_DEVICE_UUID")
     return raw_id, device_uuid
 
 
@@ -174,8 +291,9 @@ def _extract_bearer_token(request: Request) -> str | None:
 def create_app(
     settings: Settings | None = None,
     *,
+    sms_provider: SmsProvider | None = None,
     time_fn: Callable[[], float] | None = None,
-    monotonic_fn: Callable[[], float] | None = None,
+    auto_create_tables: bool | None = None,
 ) -> FastAPI:
     cfg = load_settings() if settings is None else settings
 
@@ -185,21 +303,38 @@ def create_app(
     )
     logger.setLevel(getattr(logging, cfg.log_level, logging.INFO))
 
-    db = Database(cfg.db_path, max_devices=cfg.max_devices, time_fn=time_fn)
-    rate_limiter = LoginRateLimiter(
-        max_failures=cfg.login_rate_limit_max,
-        window_seconds=cfg.login_rate_limit_window_seconds,
-        monotonic_fn=monotonic_fn,
+    db = Database(
+        cfg.database_url,
+        pool_size=cfg.db_pool_size,
+        max_overflow=cfg.db_max_overflow,
+        max_devices=cfg.max_devices,
+        time_fn=time_fn,
+        auto_create_tables=auto_create_tables,
+    )
+
+    if sms_provider is not None:
+        provider: SmsProvider = sms_provider
+    elif cfg.sms_enabled:
+        provider = AliyunPnvsSmsProvider(cfg)
+    else:
+        provider = DisabledSmsProvider()
+
+    captcha_store = SliderCaptchaStore(cfg.token_secret, time_fn=time_fn)
+    rebind_store = RebindTicketStore(cfg.token_secret, time_fn=time_fn)
+    phone_locks = _KeyedAsyncLockPool()
+    quota_lock = asyncio.Lock()
+    admin_phone_hmacs = frozenset(
+        compute_phone_hmac(p, cfg.token_secret) for p in cfg.admin_phones
     )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        _app.state.kdf_semaphore = asyncio.Semaphore(1)
         logger.info(
-            "vr/api started (user=%s, heartbeat_ttl=%ds, max_devices=%d)",
-            cfg.admin_username,
+            "vr/api started (env=%s, registration_mode=%s, sms_enabled=%s, heartbeat_ttl=%ds)",
+            cfg.env,
+            cfg.registration_mode,
+            cfg.sms_enabled,
             cfg.heartbeat_ttl_seconds,
-            cfg.max_devices,
         )
         try:
             yield
@@ -215,8 +350,9 @@ def create_app(
     )
     app.state.settings = cfg
     app.state.db = db
-    app.state.rate_limiter = rate_limiter
-    app.state.kdf_semaphore = None
+    app.state.sms_provider = provider
+    app.state.captcha_store = captcha_store
+    app.state.rebind_store = rebind_store
 
     @app.middleware("http")
     async def security_headers_middleware(request: Request, call_next):
@@ -228,12 +364,12 @@ def create_app(
 
     @app.exception_handler(_RequestBodyError)
     async def handle_body_error(_request: Request, exc: _RequestBodyError) -> JSONResponse:
-        return JSONResponse(status_code=exc.status_code, content={"error": exc.message})
+        return _error_response(exc.status_code, exc.message, exc.error_code)
 
     @app.exception_handler(Exception)
     async def handle_unexpected_error(_request: Request, _exc: Exception) -> JSONResponse:
         logger.error("Unhandled internal error during request processing")
-        return JSONResponse(status_code=500, content={"error": "Internal server error"})
+        return _error_response(500, "Internal server error", "INTERNAL_ERROR")
 
     def get_client_ip(request: Request) -> str:
         direct_host = request.client.host if request.client else None
@@ -243,22 +379,157 @@ def create_app(
             cfg.trusted_proxy_cidrs,
         )
 
-    def authenticate(request: Request) -> tuple[str, dict[str, Any]] | None:
+    def _is_effective_admin(user: dict[str, Any]) -> bool:
+        return (
+            user.get("role") == "admin"
+            and user.get("phone_hmac") in admin_phone_hmacs
+        )
+
+    def build_user_payload(user: dict[str, Any], bound_devices_count: int) -> dict[str, Any]:
+        return _build_user_payload(
+            user,
+            bound_devices_count,
+            effective_admin=_is_effective_admin(user),
+        )
+
+    def authenticate(request: Request) -> tuple[str, dict[str, Any], dict[str, Any]] | None:
         token = _extract_bearer_token(request)
         if token is None:
             return None
         token_hash = hash_token(token, cfg.token_secret)
-        session = db.get_valid_session(token_hash)
-        if session is None:
+        result = db.get_valid_session_with_user(token_hash)
+        if result is None:
             return None
-        return token_hash, session
+        session_dict, user_dict = result
+        return token_hash, session_dict, user_dict
+
+    async def authenticate_async(
+        request: Request,
+    ) -> tuple[str, dict[str, Any], dict[str, Any]] | None:
+        return await asyncio.to_thread(authenticate, request)
 
     def unauthorized_response() -> JSONResponse:
-        return JSONResponse(status_code=401, content={"error": "Unauthorized"})
+        return _error_response(401, "Unauthorized", "UNAUTHORIZED")
+
+    def forbidden_response(message: str = "Forbidden", code: str = "FORBIDDEN") -> JSONResponse:
+        return _error_response(403, message, code)
 
     def check_device_whitelist(device_id: str) -> JSONResponse | None:
         if cfg.allowed_device_ids and device_id not in cfg.allowed_device_ids:
-            return JSONResponse(status_code=403, content={"error": "Device ID is not allowed"})
+            return _error_response(403, "Device ID is not allowed", "DEVICE_NOT_ALLOWED")
+        return None
+
+    def decrypt_user_phone_digits(user: dict[str, Any]) -> str | None:
+        enc = user.get("phone_e164_enc")
+        if not enc:
+            return None
+        try:
+            e164 = decrypt_phone(enc, cfg.data_encryption_key)
+            return normalize_cn_phone(e164)
+        except ValueError:
+            logger.error("Failed to decrypt phone_e164_enc for uid=%s", user["id"])
+            return None
+
+    async def verify_otp_or_error(
+        *,
+        phone_digits: str,
+        phone_hmac: str,
+        code: str,
+        scene: str,
+        client_ip: str,
+        device_uuid: str = "",
+    ) -> JSONResponse | None:
+        if not isinstance(code, str) or not OTP_CODE_RE.fullmatch(code.strip()):
+            return _error_response(400, "请输入 6 位数字验证码", "INVALID_CODE")
+        clean_code = code.strip()
+        now = db.now()
+
+        fail_timestamps = await asyncio.to_thread(
+            db.get_otp_fail_timestamps,
+            phone_hmac=phone_hmac,
+            scene=scene,
+            now=now,
+            window_seconds=OTP_LOCKOUT_WINDOW_SECONDS,
+        )
+        if len(fail_timestamps) >= OTP_MAX_FAILURES:
+            oldest_relevant = fail_timestamps[-OTP_MAX_FAILURES]
+            retry_after = max(1, oldest_relevant + OTP_LOCKOUT_WINDOW_SECONDS - now)
+            return _error_response(
+                429,
+                "验证码错误次数过多，请 15 分钟后再试",
+                "OTP_LOCKED",
+                retry_after=retry_after,
+            )
+
+        out_id = await asyncio.to_thread(
+            db.get_recent_send_out_id,
+            phone_hmac=phone_hmac,
+            scene=scene,
+            now=now,
+            valid_seconds=SMS_VALID_TIME_SECONDS,
+        )
+        if not out_id:
+            await asyncio.to_thread(
+                db.record_sms_audit,
+                phone_hmac=phone_hmac,
+                scene=scene,
+                action="verify_fail",
+                client_ip=client_ip,
+                device_uuid=device_uuid,
+                out_id="",
+                provider_code="NO_ACTIVE_SEND",
+            )
+            return _error_response(
+                400,
+                "验证码不正确或已过期，请检查后重新输入",
+                "INVALID_OTP",
+            )
+        try:
+            verify_res = await provider.verify_code(
+                phone_digits=phone_digits,
+                code=clean_code,
+                scene=scene,
+                out_id=out_id,
+            )
+        except Exception:
+            logger.warning(
+                "SMS verify provider error phone=%s scene=%s",
+                mask_phone(phone_digits),
+                scene,
+            )
+            return _error_response(
+                503,
+                "短信验证服务暂时不可用，请稍后重试",
+                "SMS_PROVIDER_ERROR",
+            )
+
+        if not verify_res.valid:
+            await asyncio.to_thread(
+                db.record_sms_audit,
+                phone_hmac=phone_hmac,
+                scene=scene,
+                action="verify_fail",
+                client_ip=client_ip,
+                device_uuid=device_uuid,
+                out_id=out_id or "",
+                provider_code=verify_res.provider_code[:64],
+            )
+            return _error_response(
+                400,
+                "验证码不正确或已过期，请检查后重新输入",
+                "INVALID_OTP",
+            )
+
+        await asyncio.to_thread(
+            db.record_sms_audit,
+            phone_hmac=phone_hmac,
+            scene=scene,
+            action="verify_ok",
+            client_ip=client_ip,
+            device_uuid=device_uuid,
+            out_id=out_id or "",
+            provider_code=verify_res.provider_code[:64],
+        )
         return None
 
     # ------------------------------------------------------------------
@@ -269,150 +540,1015 @@ def create_app(
         return {"status": "ok"}
 
     @app.get("/ready")
-    async def ready() -> JSONResponse:
+    def ready() -> JSONResponse:
         if db.check_ready():
             return JSONResponse(status_code=200, content={"status": "ready"})
         return JSONResponse(status_code=503, content={"status": "not_ready"})
 
     # ------------------------------------------------------------------
-    # 2. Authentication & Session
+    # 2. Legacy Password Auth Disabled + Login Options Compatibility
     # ------------------------------------------------------------------
     @app.get("/api/login-options")
     async def login_options() -> list[str]:
         return []
 
     @app.post("/api/login")
-    async def login(request: Request) -> JSONResponse:
-        client_ip = get_client_ip(request)
-        if rate_limiter.is_limited(client_ip):
-            logger.warning("Login rate limited for client_ip=%s", client_ip)
-            return JSONResponse(
-                status_code=429,
-                content={"error": "Too many login attempts, please retry later"},
-            )
+    async def legacy_password_login() -> JSONResponse:
+        return _error_response(
+            403,
+            "Password login is disabled; please use SMS login",
+            "PASSWORD_LOGIN_DISABLED",
+        )
 
+    @app.post("/api/register")
+    @app.post("/api/signup")
+    @app.post("/api/users/register")
+    async def legacy_registration_disabled() -> JSONResponse:
+        return _error_response(
+            403,
+            "Password registration is disabled; please use SMS login",
+            "PASSWORD_LOGIN_DISABLED",
+        )
+
+    # ------------------------------------------------------------------
+    # 3. SMS Auth Endpoints (/api/vr/auth/*)
+    # ------------------------------------------------------------------
+    @app.get("/api/vr/auth/config")
+    async def vr_auth_config() -> JSONResponse:
+        return JSONResponse(
+            status_code=200,
+            content={
+                "sms_enabled": cfg.sms_enabled,
+                "registration_mode": cfg.registration_mode,
+                "invite_required_for_signup": cfg.registration_mode == "invite",
+                "code_length": SMS_CODE_LENGTH,
+                "cooldown_seconds": cfg.sms_cooldown_seconds,
+                "terms_url": cfg.terms_url,
+                "privacy_url": cfg.privacy_url,
+            },
+        )
+
+    @app.post("/api/vr/auth/captcha")
+    async def vr_auth_captcha() -> JSONResponse:
+        challenge = captcha_store.create_challenge()
+        return JSONResponse(
+            status_code=200,
+            content={
+                "challenge_id": challenge.challenge_id,
+                "target_ratio": challenge.target_ratio,
+                "expires_in": challenge.expires_in,
+            },
+        )
+
+    @app.post("/api/vr/auth/sms/send")
+    async def vr_auth_sms_send(request: Request) -> JSONResponse:
         payload = await _parse_json_object(request)
-        raw_username = payload.get("username")
-        raw_password = payload.get("password")
-        username = raw_username if isinstance(raw_username, str) else ""
-        password = raw_password if isinstance(raw_password, str) else ""
+        scene = str(payload.get("scene") or "login").strip().lower()
+        if scene not in VALID_SMS_SCENES:
+            return _error_response(400, "Invalid SMS scene", "INVALID_SCENE")
 
-        kdf_semaphore = app.state.kdf_semaphore
-        if kdf_semaphore is None:
-            kdf_semaphore = asyncio.Semaphore(1)
-            app.state.kdf_semaphore = kdf_semaphore
+        device_uuid = _truncate_str(payload.get("device_uuid"), 128).strip()
+        raw_invite = payload.get("invite_code")
+        norm_invite = normalize_invite_code(raw_invite) if isinstance(raw_invite, str) else ""
+        captcha_payload = payload.get("captcha")
+        client_ip = get_client_ip(request)
 
-        async with kdf_semaphore:
-            if rate_limiter.is_limited(client_ip):
-                logger.warning("Login rate limited for client_ip=%s", client_ip)
-                return JSONResponse(
-                    status_code=429,
-                    content={"error": "Too many login attempts, please retry later"},
+        current_user: dict[str, Any] | None = None
+        if scene in {"bind_old", "delete_account"}:
+            auth = await authenticate_async(request)
+            if auth is None:
+                return unauthorized_response()
+            _tok, _sess, current_user = auth
+            # Strictly IGNORE request phone; decrypt current user's bound phone!
+            phone_digits = decrypt_user_phone_digits(current_user)
+            if phone_digits is None:
+                return _error_response(400, "No bound phone number found", "PHONE_NOT_BOUND")
+        elif scene == "bind_new":
+            auth = await authenticate_async(request)
+            if auth is None:
+                return unauthorized_response()
+            _tok, _sess, current_user = auth
+            try:
+                phone_digits = normalize_cn_phone(str(payload.get("phone") or ""))
+            except ValueError:
+                return _error_response(400, "请输入正确的 11 位中国大陆手机号", "INVALID_PHONE")
+        else:
+            # scene == "login"
+            try:
+                phone_digits = normalize_cn_phone(str(payload.get("phone") or ""))
+            except ValueError:
+                return _error_response(400, "请输入正确的 11 位中国大陆手机号", "INVALID_PHONE")
+
+        phone_hmac = compute_phone_hmac(phone_digits, cfg.token_secret)
+        masked = mask_phone(phone_digits)
+
+        # L0: Per-phone serialization lock (eliminates same-phone concurrent bypass)
+        async with phone_locks.get(phone_hmac):
+            if scene == "bind_new":
+                existing = await asyncio.to_thread(db.get_user_by_phone_hmac, phone_hmac)
+                if existing is not None:
+                    return _error_response(
+                        409,
+                        "该手机号已被其他账号绑定",
+                        "PHONE_ALREADY_REGISTERED",
+                    )
+
+            # Dev-only SMS allowlist guard (fail-closed before calling Aliyun)
+            if cfg.env == "dev" and (cfg.sms_enabled or cfg.dev_sms_allowlist_phones):
+                if phone_digits not in cfg.dev_sms_allowlist_phones:
+                    return _error_response(
+                        403,
+                        "开发环境仅允许向测试白名单手机号发送真实短信",
+                        "DEV_PHONE_NOT_ALLOWED",
+                    )
+
+            # Invite / registration gating (BEFORE calling Aliyun to save SMS cost!)
+            if scene == "login":
+                existing = await asyncio.to_thread(db.get_user_by_phone_hmac, phone_hmac)
+                if existing is not None:
+                    if existing["status"] == "disabled":
+                        return _error_response(403, "账号已被停用", "ACCOUNT_DISABLED")
+                elif phone_digits not in cfg.admin_phones:
+                    if cfg.registration_mode == "closed":
+                        return _error_response(
+                            403,
+                            "当前暂未开放新用户注册",
+                            "REGISTRATION_CLOSED",
+                        )
+                    if cfg.registration_mode == "invite":
+                        if not norm_invite:
+                            return _error_response(
+                                403,
+                                "内测期间新用户注册需填写邀请码",
+                                "INVITE_REQUIRED",
+                            )
+                        if not await asyncio.to_thread(db.is_invite_valid, norm_invite):
+                            return _error_response(
+                                403,
+                                "邀请码无效、已过期或已用尽",
+                                "INVALID_INVITE",
+                            )
+
+            reserved_out_id = f"vr_{cfg.env}_{secrets.token_hex(8)}"
+            # Cross-phone atomic quota check + pre-reservation (released BEFORE network I/O)
+            async with quota_lock:
+                now = db.now()
+                stats = await asyncio.to_thread(
+                    db.get_sms_send_stats,
+                    phone_hmac=phone_hmac,
+                    client_ip=client_ip,
+                    device_uuid=device_uuid,
+                    now=now,
                 )
-            authenticated = await asyncio.to_thread(
-                verify_admin_credentials,
-                username,
-                password,
-                cfg.admin_username,
-                cfg.admin_password_hash,
+
+                # L4: Global daily budget circuit breaker
+                global_daily = stats["global_daily_count"]
+                if global_daily >= cfg.sms_daily_global_cap:
+                    logger.error(
+                        "SMS global daily cap reached (%d/%d)",
+                        global_daily,
+                        cfg.sms_daily_global_cap,
+                    )
+                    return _error_response(
+                        503,
+                        "今日短信服务已达安全上限，请明日再试",
+                        "SMS_BUDGET_EXCEEDED",
+                    )
+                if global_daily >= int(cfg.sms_daily_global_cap * 0.8):
+                    logger.warning(
+                        "SMS global daily usage >= 80%% (%d/%d)",
+                        global_daily,
+                        cfg.sms_daily_global_cap,
+                    )
+
+                # L1: Per-phone cooldown, hourly, daily
+                last_send = stats["last_phone_send_at"]
+                if last_send is not None and (now - last_send) < cfg.sms_cooldown_seconds:
+                    retry_after = cfg.sms_cooldown_seconds - (now - last_send)
+                    return _error_response(
+                        429,
+                        f"发送过于频繁，请 {retry_after} 秒后重试",
+                        "SMS_COOLDOWN",
+                        retry_after=retry_after,
+                    )
+
+                hourly_ts: list[int] = stats["phone_hourly_timestamps"]
+                if len(hourly_ts) >= cfg.sms_phone_hourly_limit:
+                    oldest = hourly_ts[0]
+                    retry_after = max(1, oldest + 3600 - now)
+                    return _error_response(
+                        429,
+                        "当前手机号每小时获取验证码次数已达上限，请稍后再试",
+                        "SMS_PHONE_HOURLY_LIMIT",
+                        retry_after=retry_after,
+                    )
+
+                if stats["phone_daily_count"] >= cfg.sms_phone_daily_limit:
+                    retry_after = max(1, (stats["day_start"] + 86400) - now)
+                    return _error_response(
+                        429,
+                        "当前手机号今日获取验证码次数已达上限",
+                        "SMS_PHONE_DAILY_LIMIT",
+                        retry_after=retry_after,
+                    )
+
+                # L2: Per-IP minute, daily & 10-minute captcha escalation
+                ip_min_ts: list[int] = stats["ip_minute_timestamps"]
+                if len(ip_min_ts) >= cfg.sms_ip_minute_limit:
+                    oldest = ip_min_ts[0]
+                    retry_after = max(1, oldest + 60 - now)
+                    return _error_response(
+                        429,
+                        "操作过于频繁，请稍后再试",
+                        "SMS_IP_MINUTE_LIMIT",
+                        retry_after=retry_after,
+                    )
+
+                if stats["ip_daily_count"] >= cfg.sms_ip_daily_limit:
+                    retry_after = max(1, (stats["day_start"] + 86400) - now)
+                    return _error_response(
+                        429,
+                        "当前网络今日获取验证码次数已达上限",
+                        "SMS_IP_DAILY_LIMIT",
+                        retry_after=retry_after,
+                    )
+
+                if stats["ip_10m_count"] >= cfg.sms_ip_captcha_threshold:
+                    captcha_ok = False
+                    if isinstance(captcha_payload, dict):
+                        captcha_ok = captcha_store.verify_and_consume(
+                            challenge_id=captcha_payload.get("challenge_id"),
+                            ratio=captcha_payload.get("ratio"),
+                            duration_ms=captcha_payload.get("duration_ms"),
+                        )
+                    if not captcha_ok:
+                        return _error_response(
+                            428,
+                            "请先完成滑块安全验证",
+                            "CAPTCHA_REQUIRED",
+                        )
+
+                # L3: Per-device daily limit
+                if device_uuid and stats["device_daily_count"] >= cfg.sms_device_daily_limit:
+                    retry_after = max(1, (stats["day_start"] + 86400) - now)
+                    return _error_response(
+                        429,
+                        "当前设备今日获取验证码次数已达上限",
+                        "SMS_DEVICE_DAILY_LIMIT",
+                        retry_after=retry_after,
+                    )
+
+                audit_id = await asyncio.to_thread(
+                    db.reserve_sms_send_audit,
+                    phone_hmac=phone_hmac,
+                    scene=scene,
+                    client_ip=client_ip,
+                    device_uuid=device_uuid,
+                    out_id=reserved_out_id,
+                )
+
+            # Send SMS via provider AFTER releasing quota_lock
+            try:
+                send_res = await provider.send_code(
+                    phone_digits=phone_digits,
+                    scene=scene,
+                    out_id=reserved_out_id,
+                )
+            except BaseException as exc:
+                await asyncio.to_thread(
+                    db.fail_sms_send_audit,
+                    audit_id,
+                    provider_code="PROVIDER_EXCEPTION",
+                )
+                if not isinstance(exc, Exception):
+                    raise
+                logger.warning(
+                    "SMS send provider exception phone=%s hmac=%s scene=%s",
+                    masked,
+                    phone_hmac[:8],
+                    scene,
+                )
+                return _error_response(
+                    503,
+                    "短信发送服务暂时不可用，请稍后重试",
+                    "SMS_PROVIDER_ERROR",
+                )
+
+            if not send_res.ok:
+                await asyncio.to_thread(
+                    db.fail_sms_send_audit,
+                    audit_id,
+                    provider_code=send_res.provider_code[:64] or "PROVIDER_ERROR",
+                )
+                logger.warning(
+                    "SMS send failed phone=%s hmac=%s scene=%s provider_code=%s",
+                    masked,
+                    phone_hmac[:8],
+                    scene,
+                    send_res.provider_code,
+                )
+                return _error_response(
+                    503,
+                    "短信发送失败，请稍后重试",
+                    "SMS_PROVIDER_ERROR",
+                )
+
+            await asyncio.to_thread(
+                db.finalize_sms_send_audit,
+                audit_id,
+                out_id=reserved_out_id,
+                provider_code=send_res.provider_code[:64],
             )
-            if not authenticated:
-                failures = rate_limiter.record_failure(client_ip)
-                logger.warning("Failed login attempt from client_ip=%s (count=%d)", client_ip, failures)
-                return JSONResponse(
-                    status_code=401,
-                    content={"error": "Invalid username or password"},
-                )
-            rate_limiter.reset(client_ip)
+            logger.info(
+                "SMS sent phone=%s hmac=%s scene=%s ip=%s",
+                masked,
+                phone_hmac[:8],
+                scene,
+                client_ip,
+            )
 
-        access_token = generate_access_token()
-        token_hash = hash_token(access_token, cfg.token_secret)
+        return JSONResponse(
+            status_code=200,
+            content={
+                "ok": True,
+                "masked_phone": masked,
+                "cooldown_seconds": cfg.sms_cooldown_seconds,
+                "valid_seconds": SMS_VALID_TIME_SECONDS,
+            },
+        )
 
-        device_id = _truncate_str(payload.get("id"), 64)
-        device_uuid = _truncate_str(payload.get("uuid"), 128)
+    @app.post("/api/vr/auth/sms/login")
+    async def vr_auth_sms_login(request: Request) -> JSONResponse:
+        payload = await _parse_json_object(request)
+        try:
+            phone_digits = normalize_cn_phone(str(payload.get("phone") or ""))
+        except ValueError:
+            return _error_response(400, "请输入正确的 11 位中国大陆手机号", "INVALID_PHONE")
+
+        code = payload.get("code")
+        if not isinstance(code, str) or not OTP_CODE_RE.fullmatch(code.strip()):
+            return _error_response(400, "请输入 6 位数字验证码", "INVALID_CODE")
+
+        raw_invite = payload.get("invite_code")
+        norm_invite = normalize_invite_code(raw_invite) if isinstance(raw_invite, str) else ""
+
+        raw_id = payload.get("id")
+        device_id = raw_id if isinstance(raw_id, str) and DEVICE_ID_RE.fullmatch(raw_id) else ""
+        device_uuid = _truncate_str(payload.get("uuid"), 128).strip()
         raw_device_info = payload.get("deviceInfo")
         if isinstance(raw_device_info, dict):
-            sanitized_info = {
-                "os": _truncate_str(raw_device_info.get("os"), 64),
-                "type": _truncate_str(raw_device_info.get("type"), 32),
-                "name": _truncate_str(raw_device_info.get("name"), 128),
-            }
+            device_name = _truncate_str(raw_device_info.get("name"), 128).strip()
+            os_name = _truncate_str(raw_device_info.get("os"), 64).strip()
+            app_version = _truncate_str(
+                raw_device_info.get("version") or payload.get("version"), 32
+            ).strip()
         else:
-            sanitized_info = {}
+            device_name = ""
+            os_name = ""
+            app_version = _truncate_str(payload.get("version"), 32).strip()
 
-        db.create_session(
-            token_hash=token_hash,
-            username=cfg.admin_username,
-            device_id=device_id,
-            device_uuid=device_uuid,
-            device_info_json=json.dumps(sanitized_info, separators=(",", ":")),
-            ttl_seconds=cfg.token_ttl_seconds,
+        client_ip = get_client_ip(request)
+        phone_hmac = compute_phone_hmac(phone_digits, cfg.token_secret)
+        masked = mask_phone(phone_digits)
+        is_admin = phone_digits in cfg.admin_phones
+
+        async with phone_locks.get(phone_hmac):
+            existing = await asyncio.to_thread(db.get_user_by_phone_hmac, phone_hmac)
+            if existing is not None and existing["status"] == "disabled":
+                return _error_response(403, "账号已被停用", "ACCOUNT_DISABLED")
+
+            otp_err = await verify_otp_or_error(
+                phone_digits=phone_digits,
+                phone_hmac=phone_hmac,
+                code=code,
+                scene="login",
+                client_ip=client_ip,
+                device_uuid=device_uuid,
+            )
+            if otp_err is not None:
+                return otp_err
+
+            access_token = generate_access_token()
+            token_hash = hash_token(access_token, cfg.token_secret)
+            phone_e164_enc = encrypt_phone(f"+86{phone_digits}", cfg.data_encryption_key)
+
+            try:
+                user, is_new_user, device_bound, quota_exceeded, bound_count = (
+                    await asyncio.to_thread(
+                        db.login_or_register_user,
+                        phone_hmac=phone_hmac,
+                        phone_e164_enc=phone_e164_enc,
+                        phone_masked=masked,
+                        phone_last4=phone_digits[-4:],
+                        is_admin=is_admin,
+                        registration_mode=cfg.registration_mode,
+                        invite_code=norm_invite,
+                        default_max_devices=cfg.default_max_devices,
+                        admin_max_devices=cfg.admin_max_devices,
+                        token_hash=token_hash,
+                        token_ttl_seconds=cfg.token_ttl_seconds,
+                        device_id=device_id,
+                        device_uuid=device_uuid,
+                        device_name=device_name,
+                        os_name=os_name,
+                        app_version=app_version,
+                        client_ip=client_ip,
+                    )
+                )
+            except AccountDisabledError:
+                return _error_response(403, "账号已被停用", "ACCOUNT_DISABLED")
+            except RegistrationClosedError:
+                return _error_response(403, "当前暂未开放新用户注册", "REGISTRATION_CLOSED")
+            except InviteRequiredError:
+                return _error_response(403, "内测期间新用户注册需填写邀请码", "INVITE_REQUIRED")
+            except InvalidInviteError:
+                return _error_response(403, "邀请码无效、已过期或已用尽", "INVALID_INVITE")
+
+        logger.info(
+            "SMS login success uid=%s new=%s device_id=%s ip=%s",
+            user["id"],
+            is_new_user,
+            device_id or "-",
+            client_ip,
         )
-        logger.info("Successful login from client_ip=%s device_id=%s", client_ip, device_id or "-")
         return JSONResponse(
             status_code=200,
             content={
                 "access_token": access_token,
                 "type": "access_token",
-                "user": _build_user_payload(cfg.admin_username),
+                "is_new_user": is_new_user,
+                "device_bound": device_bound,
+                "device_quota_exceeded": quota_exceeded,
+                "user": build_user_payload(user, bound_count),
             },
         )
 
-    @app.post("/api/currentUser")
-    async def current_user(request: Request) -> JSONResponse:
+    # ------------------------------------------------------------------
+    # 4. Account Center (/api/vr/me/*)
+    # ------------------------------------------------------------------
+    @app.get("/api/vr/me")
+    def vr_me_get(request: Request) -> JSONResponse:
         auth = authenticate(request)
         if auth is None:
             return unauthorized_response()
-        token_hash, session = auth
+        _tok, session, user = auth
+        bound_count = db.count_user_devices(user["id"])
+        return JSONResponse(
+            status_code=200,
+            content={
+                "user": build_user_payload(user, bound_count),
+                "current_device_id": session["device_id"],
+            },
+        )
+
+    @app.patch("/api/vr/me")
+    @app.put("/api/vr/me")
+    async def vr_me_update(request: Request) -> JSONResponse:
+        auth = await authenticate_async(request)
+        if auth is None:
+            return unauthorized_response()
+        _tok, session, user = auth
+        payload = await _parse_json_object(request)
+
+        display_name: str | None = None
+        if "display_name" in payload:
+            raw_dn = payload["display_name"]
+            if not isinstance(raw_dn, str):
+                return _error_response(400, "昵称格式无效", "INVALID_DISPLAY_NAME")
+            cleaned = raw_dn.strip()
+            if len(cleaned) < 2 or len(cleaned) > 24 or _has_control_chars(cleaned):
+                return _error_response(
+                    400,
+                    "昵称长度须为 2–24 个字符且不含控制字符",
+                    "INVALID_DISPLAY_NAME",
+                )
+            display_name = cleaned
+
+        allow_passwordless: bool | None = None
+        if "allow_passwordless" in payload:
+            raw_pwl = payload["allow_passwordless"]
+            if not isinstance(raw_pwl, bool):
+                return _error_response(400, "allow_passwordless must be boolean", "INVALID_FIELD")
+            allow_passwordless = raw_pwl
+
+        onboarding_done: bool | None = None
+        if "onboarding_done" in payload:
+            raw_ob = payload["onboarding_done"]
+            if not isinstance(raw_ob, bool):
+                return _error_response(400, "onboarding_done must be boolean", "INVALID_FIELD")
+            onboarding_done = raw_ob
+
+        avatar_color: str | None = None
+        if "avatar_color" in payload:
+            raw_color = payload["avatar_color"]
+            if not isinstance(raw_color, str) or not AVATAR_COLOR_RE.fullmatch(raw_color.strip()):
+                return _error_response(400, "Invalid avatar_color", "INVALID_FIELD")
+            avatar_color = raw_color.strip()
+
+        device_alias: str | None = None
+        if "device_alias" in payload:
+            raw_alias = payload["device_alias"]
+            if not isinstance(raw_alias, str):
+                return _error_response(400, "Invalid device_alias", "INVALID_FIELD")
+            cleaned_alias = raw_alias.strip()
+            if len(cleaned_alias) > 64 or _has_control_chars(cleaned_alias):
+                return _error_response(400, "Invalid device_alias", "INVALID_FIELD")
+            device_alias = cleaned_alias
+
+        updated = await asyncio.to_thread(
+            db.update_user_profile,
+            user["id"],
+            display_name=display_name,
+            allow_passwordless=allow_passwordless,
+            onboarding_done=onboarding_done,
+            avatar_color=avatar_color,
+            current_device_id=session["device_id"],
+            device_alias=device_alias,
+        )
+        if updated is None:
+            return unauthorized_response()
+        bound_count = await asyncio.to_thread(db.count_user_devices, updated["id"])
+        return JSONResponse(
+            status_code=200,
+            content={
+                "user": build_user_payload(updated, bound_count),
+                "current_device_id": session["device_id"],
+            },
+        )
+
+    @app.get("/api/vr/me/devices")
+    def vr_me_devices(request: Request) -> JSONResponse:
+        auth = authenticate(request)
+        if auth is None:
+            return unauthorized_response()
+        _tok, session, user = auth
+        devices, bound_count, server_time = db.list_account_devices_view(
+            user["id"],
+            current_device_id=session["device_id"],
+            heartbeat_ttl_seconds=cfg.heartbeat_ttl_seconds,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={
+                "devices": devices,
+                "max_devices": int(user["max_devices"]),
+                "bound_count": bound_count,
+                "server_time": server_time,
+            },
+        )
+
+    @app.post("/api/vr/me/devices/bind")
+    async def vr_me_devices_bind(request: Request) -> JSONResponse:
+        auth = await authenticate_async(request)
+        if auth is None:
+            return unauthorized_response()
+        token_hash, session, user = auth
+        payload = await _parse_json_object(request, allow_empty=True)
+
+        target_device_id = session["device_id"]
+        raw_uuid = payload.get("uuid")
+        req_uuid = _truncate_str(raw_uuid, 128).strip() if isinstance(raw_uuid, str) else ""
+        effective_uuid = str(session.get("device_uuid") or "").strip() or req_uuid
+
+        req_dev_id = payload.get("device_id")
+        if req_dev_id is not None:
+            if not isinstance(req_dev_id, str) or not DEVICE_ID_RE.fullmatch(req_dev_id):
+                return _error_response(400, "Invalid device_id", "INVALID_DEVICE_ID")
+            if target_device_id and req_dev_id != target_device_id:
+                return _error_response(
+                    403,
+                    "Can only bind current session device",
+                    "DEVICE_MISMATCH",
+                )
+            if not target_device_id:
+                backfilled = await asyncio.to_thread(
+                    db.backfill_session_device_id,
+                    token_hash,
+                    req_dev_id,
+                    device_uuid=effective_uuid,
+                )
+                if not backfilled:
+                    return _error_response(
+                        403,
+                        "Device ownership verification failed",
+                        "DEVICE_OWNERSHIP_MISMATCH",
+                    )
+                target_device_id = req_dev_id
+
+        if not target_device_id or not DEVICE_ID_RE.fullmatch(target_device_id):
+            return _error_response(
+                400,
+                "Current session has no valid device_id",
+                "INVALID_DEVICE_ID",
+            )
+
+        alias = ""
+        if "alias" in payload and isinstance(payload["alias"], str):
+            cleaned_alias = payload["alias"].strip()
+            if len(cleaned_alias) > 64 or _has_control_chars(cleaned_alias):
+                return _error_response(400, "Invalid alias", "INVALID_FIELD")
+            alias = cleaned_alias
+        elif session.get("device_name"):
+            alias = str(session["device_name"])[:64]
+
+        try:
+            bound_count, max_devices = await asyncio.to_thread(
+                db.bind_user_device,
+                user["id"],
+                target_device_id,
+                device_uuid=effective_uuid,
+                alias=alias,
+            )
+        except DeviceOwnershipMismatchError:
+            return _error_response(
+                403,
+                "Device ownership verification failed",
+                "DEVICE_OWNERSHIP_MISMATCH",
+            )
+        except DeviceQuotaExceededError:
+            return _error_response(
+                409,
+                f"已达设备绑定上限（{user['max_devices']}/{user['max_devices']}），请先移除旧设备",
+                "DEVICE_QUOTA_EXCEEDED",
+            )
+
+        return JSONResponse(
+            status_code=200,
+            content={
+                "ok": True,
+                "device_id": target_device_id,
+                "bound_count": bound_count,
+                "max_devices": max_devices,
+            },
+        )
+
+    @app.delete("/api/vr/me/devices/{device_id}")
+    def vr_me_devices_delete(request: Request, device_id: str) -> JSONResponse:
+        auth = authenticate(request)
+        if auth is None:
+            return unauthorized_response()
+        _tok, session, user = auth
+
+        if not DEVICE_ID_RE.fullmatch(device_id):
+            return _error_response(400, "Invalid device_id", "INVALID_DEVICE_ID")
+        if session["device_id"] and device_id == session["device_id"]:
+            return _error_response(
+                400,
+                "不能移除当前本机，请使用退出登录",
+                "CANNOT_REMOVE_CURRENT_DEVICE",
+            )
+
+        existed, revoked_sessions = db.unbind_and_kick_device(user["id"], device_id)
+        if not existed:
+            return _error_response(404, "设备不存在或不属于当前账号", "DEVICE_NOT_FOUND")
+
+        logger.info(
+            "User uid=%s removed device_id=%s revoked_sessions=%d",
+            user["id"],
+            device_id,
+            revoked_sessions,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={
+                "ok": True,
+                "device_id": device_id,
+                "revoked_sessions": revoked_sessions,
+            },
+        )
+
+    @app.post("/api/vr/me/sessions/revoke-others")
+    def vr_me_revoke_others(request: Request) -> JSONResponse:
+        auth = authenticate(request)
+        if auth is None:
+            return unauthorized_response()
+        token_hash, _session, user = auth
+        revoked_count = db.revoke_other_sessions(user["id"], token_hash)
+        logger.info("User uid=%s revoked %d other sessions", user["id"], revoked_count)
+        return JSONResponse(
+            status_code=200,
+            content={"ok": True, "revoked_count": revoked_count},
+        )
+
+    @app.post("/api/vr/me/phone/verify-old")
+    async def vr_me_phone_verify_old(request: Request) -> JSONResponse:
+        auth = await authenticate_async(request)
+        if auth is None:
+            return unauthorized_response()
+        _tok, session, user = auth
+        payload = await _parse_json_object(request)
+        code = payload.get("code")
+        phone_digits = decrypt_user_phone_digits(user)
+        if phone_digits is None:
+            return _error_response(400, "No bound phone number found", "PHONE_NOT_BOUND")
+
+        phone_hmac = compute_phone_hmac(phone_digits, cfg.token_secret)
+        client_ip = get_client_ip(request)
+        async with phone_locks.get(phone_hmac):
+            otp_err = await verify_otp_or_error(
+                phone_digits=phone_digits,
+                phone_hmac=phone_hmac,
+                code=code if isinstance(code, str) else "",
+                scene="bind_old",
+                client_ip=client_ip,
+                device_uuid=session["device_uuid"],
+            )
+            if otp_err is not None:
+                return otp_err
+
+        ticket, expires_in = rebind_store.issue(user["id"])
+        return JSONResponse(
+            status_code=200,
+            content={"rebind_ticket": ticket, "expires_in": expires_in},
+        )
+
+    @app.post("/api/vr/me/phone/change")
+    async def vr_me_phone_change(request: Request) -> JSONResponse:
+        auth = await authenticate_async(request)
+        if auth is None:
+            return unauthorized_response()
+        token_hash, session, user = auth
+        payload = await _parse_json_object(request)
+
+        rebind_ticket = payload.get("rebind_ticket")
+        if not isinstance(rebind_ticket, str) or not rebind_store.is_valid(rebind_ticket, user["id"]):
+            return _error_response(
+                400,
+                "换绑凭证无效或已过期，请重新验证原手机号",
+                "INVALID_REBIND_TICKET",
+            )
+
+        raw_new_phone = payload.get("new_phone") or payload.get("phone")
+        try:
+            new_digits = normalize_cn_phone(str(raw_new_phone or ""))
+        except ValueError:
+            return _error_response(400, "请输入正确的 11 位中国大陆手机号", "INVALID_PHONE")
+
+        code = payload.get("code")
+        revoke_others = bool(payload.get("revoke_others", False))
+        new_phone_hmac = compute_phone_hmac(new_digits, cfg.token_secret)
+        client_ip = get_client_ip(request)
+
+        async with phone_locks.get(new_phone_hmac):
+            existing = await asyncio.to_thread(db.get_user_by_phone_hmac, new_phone_hmac)
+            if existing is not None:
+                return _error_response(
+                    409,
+                    "该手机号已被其他账号绑定",
+                    "PHONE_ALREADY_REGISTERED",
+                )
+
+            otp_err = await verify_otp_or_error(
+                phone_digits=new_digits,
+                phone_hmac=new_phone_hmac,
+                code=code if isinstance(code, str) else "",
+                scene="bind_new",
+                client_ip=client_ip,
+                device_uuid=session["device_uuid"],
+            )
+            if otp_err is not None:
+                return otp_err
+
+            if not rebind_store.consume(rebind_ticket, user["id"]):
+                return _error_response(
+                    400,
+                    "换绑凭证无效或已使用",
+                    "INVALID_REBIND_TICKET",
+                )
+
+            new_enc = encrypt_phone(f"+86{new_digits}", cfg.data_encryption_key)
+            new_masked = mask_phone(new_digits)
+            try:
+                updated_user = await asyncio.to_thread(
+                    db.update_user_phone,
+                    user["id"],
+                    phone_e164_enc=new_enc,
+                    phone_hmac=new_phone_hmac,
+                    phone_masked=new_masked,
+                    is_new_phone_admin=(new_digits in cfg.admin_phones),
+                    default_max_devices=cfg.default_max_devices,
+                    admin_max_devices=cfg.admin_max_devices,
+                    revoke_other_token_hash=token_hash if revoke_others else None,
+                )
+            except PhoneAlreadyRegisteredError:
+                return _error_response(
+                    409,
+                    "该手机号已被其他账号绑定",
+                    "PHONE_ALREADY_REGISTERED",
+                )
+
+        bound_count = await asyncio.to_thread(db.count_user_devices, updated_user["id"])
+        logger.info("User uid=%s rebound phone to %s", updated_user["id"], new_masked)
+        return JSONResponse(
+            status_code=200,
+            content={
+                "ok": True,
+                "masked_phone": new_masked,
+                "user": build_user_payload(updated_user, bound_count),
+            },
+        )
+
+    @app.post("/api/vr/me/delete")
+    async def vr_me_delete(request: Request) -> JSONResponse:
+        auth = await authenticate_async(request)
+        if auth is None:
+            return unauthorized_response()
+        _tok, session, user = auth
+        payload = await _parse_json_object(request)
+
+        if payload.get("confirm") != "DELETE":
+            return _error_response(400, "请输入确认口令 DELETE", "CONFIRM_REQUIRED")
+
+        phone_digits = decrypt_user_phone_digits(user)
+        if phone_digits is None:
+            return _error_response(400, "No bound phone number found", "PHONE_NOT_BOUND")
+
+        phone_hmac = compute_phone_hmac(phone_digits, cfg.token_secret)
+        code = payload.get("code")
+        client_ip = get_client_ip(request)
+
+        async with phone_locks.get(phone_hmac):
+            otp_err = await verify_otp_or_error(
+                phone_digits=phone_digits,
+                phone_hmac=phone_hmac,
+                code=code if isinstance(code, str) else "",
+                scene="delete_account",
+                client_ip=client_ip,
+                device_uuid=session["device_uuid"],
+            )
+            if otp_err is not None:
+                return otp_err
+
+            await asyncio.to_thread(db.delete_user_account, user["id"])
+
+        logger.info("User uid=%s completed self-service account deletion", user["id"])
+        return JSONResponse(status_code=200, content={"ok": True})
+
+    # ------------------------------------------------------------------
+    # 5. Admin Invite Endpoints (/api/vr/admin/invites)
+    # ------------------------------------------------------------------
+    def require_admin(request: Request) -> tuple[dict[str, Any], JSONResponse | None]:
+        auth = authenticate(request)
+        if auth is None:
+            return {}, unauthorized_response()
+        _tok, _sess, user = auth
+        if not _is_effective_admin(user):
+            return {}, forbidden_response("Admin privileges required", "FORBIDDEN")
+        return user, None
+
+    async def require_admin_async(
+        request: Request,
+    ) -> tuple[dict[str, Any], JSONResponse | None]:
+        return await asyncio.to_thread(require_admin, request)
+
+    @app.get("/api/vr/admin/invites")
+    def vr_admin_list_invites(request: Request) -> JSONResponse:
+        _admin, err = require_admin(request)
+        if err is not None:
+            return err
+        now = db.now()
+        rows = db.list_invite_codes()
+        return JSONResponse(
+            status_code=200,
+            content={
+                "invites": [_format_invite_item(r, now) for r in rows],
+                "server_time": now,
+            },
+        )
+
+    @app.post("/api/vr/admin/invites")
+    async def vr_admin_create_invite(request: Request) -> JSONResponse:
+        admin, err = await require_admin_async(request)
+        if err is not None:
+            return err
+        payload = await _parse_json_object(request, allow_empty=True)
+
+        max_uses = payload.get("max_uses", 1)
+        if not isinstance(max_uses, int) or isinstance(max_uses, bool) or not (1 <= max_uses <= 1000):
+            return _error_response(400, "max_uses must be an integer between 1 and 1000", "INVALID_FIELD")
+
+        note = _truncate_str(payload.get("note", ""), 128).strip()
+        if _has_control_chars(note):
+            return _error_response(400, "Invalid note", "INVALID_FIELD")
+
+        expires_in_days = payload.get("expires_in_days")
+        expires_at: int | None = None
+        if expires_in_days is not None:
+            if (
+                not isinstance(expires_in_days, int)
+                or isinstance(expires_in_days, bool)
+                or not (1 <= expires_in_days <= 3650)
+            ):
+                return _error_response(
+                    400,
+                    "expires_in_days must be an integer between 1 and 3650",
+                    "INVALID_FIELD",
+                )
+            expires_at = db.now() + expires_in_days * 86400
+
+        created: dict[str, Any] | None = None
+        for _ in range(5):
+            code = generate_invite_code(8)
+            try:
+                created = await asyncio.to_thread(
+                    db.create_invite_code,
+                    code=code,
+                    max_uses=max_uses,
+                    note=note,
+                    created_by=admin["id"],
+                    expires_at=expires_at,
+                )
+                break
+            except IntegrityError:
+                continue
+
+        if created is None:
+            return _error_response(500, "Failed to allocate invite code", "INVITE_GENERATION_FAILED")
+
+        formatted = _format_invite_item(created, db.now())
+        return JSONResponse(
+            status_code=200,
+            content={
+                "invite": formatted,
+                "code": formatted["code"],
+                "formatted_code": formatted["formatted_code"],
+            },
+        )
+
+    @app.delete("/api/vr/admin/invites/{code}")
+    def vr_admin_revoke_invite(request: Request, code: str) -> JSONResponse:
+        _admin, err = require_admin(request)
+        if err is not None:
+            return err
+        norm = normalize_invite_code(code)
+        if not norm:
+            return _error_response(400, "Invalid invite code", "INVALID_INVITE")
+        ok = db.revoke_invite_code(norm)
+        if not ok:
+            return _error_response(404, "Invite code not found", "INVITE_NOT_FOUND")
+        return JSONResponse(status_code=200, content={"ok": True, "code": norm})
+
+    # ------------------------------------------------------------------
+    # 6. Multi-Tenant Upgraded Legacy Endpoints (Spec §8.2)
+    # ------------------------------------------------------------------
+    @app.post("/api/currentUser")
+    async def current_user(request: Request) -> JSONResponse:
+        auth = await authenticate_async(request)
+        if auth is None:
+            return unauthorized_response()
+        token_hash, session, user = auth
         if not session.get("device_id"):
             try:
                 payload = await _parse_json_object(request, allow_empty=True)
             except _RequestBodyError:
                 payload = {}
             raw_id = payload.get("id")
+            raw_uuid = payload.get("uuid")
+            req_uuid = _truncate_str(raw_uuid, 128).strip() if isinstance(raw_uuid, str) else ""
             if isinstance(raw_id, str) and DEVICE_ID_RE.fullmatch(raw_id):
-                db.backfill_session_device_id(token_hash, raw_id)
-        return JSONResponse(status_code=200, content=_build_user_payload(cfg.admin_username))
+                await asyncio.to_thread(
+                    db.backfill_session_device_id,
+                    token_hash,
+                    raw_id,
+                    device_uuid=req_uuid,
+                )
+        bound_count = await asyncio.to_thread(db.count_user_devices, user["id"])
+        return JSONResponse(status_code=200, content=build_user_payload(user, bound_count))
 
     @app.post("/api/logout")
-    async def logout(request: Request) -> JSONResponse:
+    def logout(request: Request) -> JSONResponse:
         auth = authenticate(request)
         if auth is None:
             return unauthorized_response()
-        token_hash, _session = auth
-        db.delete_session(token_hash)
+        token_hash, _session, _user = auth
+        db.revoke_session(token_hash)
         return JSONResponse(status_code=200, content={})
 
-    @app.post("/api/register")
-    @app.post("/api/signup")
-    @app.post("/api/users/register")
-    async def registration_disabled() -> JSONResponse:
-        return JSONResponse(
-            status_code=403,
-            content={"error": "Public registration is disabled"},
-        )
-
-    # ------------------------------------------------------------------
-    # 3. LegacyAb Personal Address Book
-    # ------------------------------------------------------------------
     @app.post("/api/ab/personal")
-    async def ab_personal(request: Request) -> JSONResponse:
+    def ab_personal(request: Request) -> JSONResponse:
         if authenticate(request) is None:
             return unauthorized_response()
-        return JSONResponse(status_code=404, content={"error": "Legacy address book mode"})
+        return _error_response(404, "Legacy address book mode", "LEGACY_AB_MODE")
 
-    def _get_enriched_ab_response() -> JSONResponse:
-        ab = db.get_address_book(cfg.admin_username)
-        devices_map = db.get_devices_map()
+    def _get_enriched_ab_response(user_id: str) -> JSONResponse:
+        ab = db.get_address_book(user_id)
+        ud_map = db.get_user_devices_map(user_id)
+        bound_peer_ids = [
+            str(p.get("id", ""))
+            for p in ab["peers"]
+            if str(p.get("id", "")) in ud_map
+        ]
+        devices_map = db.get_devices_map_for_ids(bound_peer_ids)
         enriched_peers: list[dict[str, Any]] = []
         for peer in ab["peers"]:
             item = dict(peer)
-            dev = devices_map.get(str(item.get("id", "")))
+            pid = str(item.get("id", ""))
+            dev = devices_map.get(pid) if pid in ud_map else None
             if dev is not None:
                 if not item.get("hostname") and dev["hostname"]:
                     item["hostname"] = dev["hostname"]
-                if not item.get("username") and dev["username"]:
-                    item["username"] = dev["username"]
+                if not item.get("username") and dev["os_username"]:
+                    item["username"] = dev["os_username"]
                 if not item.get("platform") and dev["platform"]:
                     item["platform"] = dev["platform"]
             enriched_peers.append(item)
@@ -432,76 +1568,93 @@ def create_app(
 
     @app.get("/api/ab")
     @app.post("/api/ab/get")
-    async def get_ab(request: Request) -> JSONResponse:
-        if authenticate(request) is None:
+    def get_ab(request: Request) -> JSONResponse:
+        auth = authenticate(request)
+        if auth is None:
             return unauthorized_response()
-        return _get_enriched_ab_response()
+        _tok, _sess, user = auth
+        return _get_enriched_ab_response(user["id"])
 
     @app.post("/api/ab")
     async def post_ab(request: Request) -> JSONResponse:
-        if authenticate(request) is None:
+        auth = await authenticate_async(request)
+        if auth is None:
             return unauthorized_response()
+        _tok, _sess, user = auth
         payload = await _parse_json_object(request)
         try:
             canonical_json = _validate_and_normalize_ab(payload.get("data"))
         except ValueError:
-            return JSONResponse(
-                status_code=400,
-                content={"error": "Invalid address book payload"},
-            )
-        db.save_address_book(cfg.admin_username, canonical_json)
+            return _error_response(400, "Invalid address book payload", "INVALID_AB_PAYLOAD")
+        await asyncio.to_thread(db.save_address_book, user["id"], canonical_json)
         return JSONResponse(status_code=200, content={})
 
-    # ------------------------------------------------------------------
-    # 4. Read-only Group Compatibility Endpoints
-    # ------------------------------------------------------------------
     @app.get("/api/device-group/accessible")
-    async def device_group_accessible(request: Request) -> JSONResponse:
+    def device_group_accessible(request: Request) -> JSONResponse:
         if authenticate(request) is None:
             return unauthorized_response()
         return JSONResponse(status_code=200, content={"total": 0, "data": []})
 
     @app.get("/api/users")
-    async def list_users(request: Request) -> JSONResponse:
-        if authenticate(request) is None:
+    def list_users(request: Request) -> JSONResponse:
+        auth = authenticate(request)
+        if auth is None:
             return unauthorized_response()
+        _tok, _sess, user = auth
+        bound_count = db.count_user_devices(user["id"])
         return JSONResponse(
             status_code=200,
-            content={"total": 1, "data": [_build_user_payload(cfg.admin_username)]},
+            content={"total": 1, "data": [build_user_payload(user, bound_count)]},
         )
 
     @app.get("/api/peers")
-    async def list_peers(
+    def list_peers(
         request: Request,
         current: int = Query(default=1, ge=1),
         pageSize: int = Query(default=100, ge=1, le=500),
     ) -> JSONResponse:
-        if authenticate(request) is None:
+        auth = authenticate(request)
+        if auth is None:
             return unauthorized_response()
-        devices = db.list_devices()
-        total = len(devices)
+        _tok, _sess, user = auth
+
+        ud_map = db.get_user_devices_map(user["id"])
+        dev_ids = sorted(ud_map.keys())
+        telemetry = db.get_devices_map_for_ids(dev_ids)
+
+        ordered = sorted(
+            dev_ids,
+            key=lambda did: (
+                -(int(telemetry[did]["last_heartbeat_at"]) if did in telemetry else 0),
+                did,
+            ),
+        )
+        total = len(ordered)
         start = (current - 1) * pageSize
-        page_slice = devices[start : start + pageSize]
-        data = [
-            {
-                "id": dev["id"],
-                "info": {
-                    "username": dev["username"],
-                    "os": dev["os"],
-                    "device_name": dev["hostname"],
-                },
-                "status": 1,
-                "user": cfg.admin_username,
-                "user_name": cfg.admin_username,
-                "device_group_name": "",
-                "note": "",
-            }
-            for dev in page_slice
-        ]
+        page_ids = ordered[start : start + pageSize]
+        data = []
+        for did in page_ids:
+            dev = telemetry.get(did)
+            ud = ud_map[did]
+            data.append(
+                {
+                    "id": did,
+                    "info": {
+                        "username": dev["os_username"] if dev else "",
+                        "os": dev["os"] if dev else "",
+                        "device_name": (dev["hostname"] if dev and dev["hostname"] else ud["alias"]),
+                    },
+                    "status": 1,
+                    "user": user["username"],
+                    "user_name": user["display_name"],
+                    "device_group_name": "",
+                    "note": ud["alias"],
+                }
+            )
         return JSONResponse(status_code=200, content={"total": total, "data": data})
 
     # ------------------------------------------------------------------
-    # 5. Device Sysinfo, Heartbeat & Audit (src/hbbs_http/sync.rs)
+    # 7. Unauthenticated Device Telemetry (src/hbbs_http/sync.rs)
     # ------------------------------------------------------------------
     @app.post("/api/sysinfo")
     async def post_sysinfo(request: Request):
@@ -513,7 +1666,8 @@ def create_app(
 
         client_ip = get_client_ip(request)
         try:
-            db.upsert_sysinfo(
+            await asyncio.to_thread(
+                db.upsert_sysinfo,
                 device_id=device_id,
                 device_uuid=device_uuid,
                 version=_truncate_str(payload.get("version"), 64),
@@ -524,8 +1678,14 @@ def create_app(
                 os_name=_truncate_str(payload.get("os"), 128),
                 last_ip=client_ip,
             )
+        except DeviceOwnershipMismatchError:
+            return _error_response(
+                403,
+                "Device ownership verification failed",
+                "DEVICE_OWNERSHIP_MISMATCH",
+            )
         except DeviceLimitExceededError:
-            return JSONResponse(status_code=429, content={"error": "Device limit exceeded"})
+            return _error_response(429, "Device limit exceeded", "DEVICE_LIMIT_EXCEEDED")
 
         return PlainTextResponse("SYSINFO_UPDATED", status_code=200)
 
@@ -550,14 +1710,21 @@ def create_app(
 
         client_ip = get_client_ip(request)
         try:
-            has_sysinfo = db.upsert_heartbeat(
+            has_sysinfo = await asyncio.to_thread(
+                db.upsert_heartbeat,
                 device_id=device_id,
                 device_uuid=device_uuid,
                 active_conns=active_conns,
                 last_ip=client_ip,
             )
+        except DeviceOwnershipMismatchError:
+            return _error_response(
+                403,
+                "Device ownership verification failed",
+                "DEVICE_OWNERSHIP_MISMATCH",
+            )
         except DeviceLimitExceededError:
-            return JSONResponse(status_code=429, content={"error": "Device limit exceeded"})
+            return _error_response(429, "Device limit exceeded", "DEVICE_LIMIT_EXCEEDED")
 
         if not has_sysinfo:
             return JSONResponse(status_code=200, content={"sysinfo": 1})
@@ -569,22 +1736,25 @@ def create_app(
         _ = typ
         body = await request.body()
         if len(body) > MAX_AUDIT_BODY_BYTES:
-            return JSONResponse(status_code=413, content={"error": "Payload too large"})
+            return _error_response(413, "Payload too large", "PAYLOAD_TOO_LARGE")
         return PlainTextResponse("", status_code=200)
 
     # ------------------------------------------------------------------
-    # 6. VibeRemote Presence Extension Endpoints
+    # 8. Multi-Tenant VibeRemote Presence Endpoints
     # ------------------------------------------------------------------
     def _is_online(last_heartbeat_at: int, now: int) -> bool:
         return last_heartbeat_at > 0 and (now - last_heartbeat_at) <= cfg.heartbeat_ttl_seconds
 
     @app.get("/api/vr/devices")
-    async def vr_devices(request: Request) -> JSONResponse:
-        if authenticate(request) is None:
+    def vr_devices(request: Request) -> JSONResponse:
+        auth = authenticate(request)
+        if auth is None:
             return unauthorized_response()
+        _tok, _sess, user = auth
+
         now = db.now()
-        ab = db.get_address_book(cfg.admin_username)
-        devices_map = db.get_devices_map()
+        ab = db.get_address_book(user["id"])
+        ud_map = db.get_user_devices_map(user["id"])
 
         ab_peers_map: dict[str, dict[str, Any]] = {}
         for peer in ab["peers"]:
@@ -592,25 +1762,36 @@ def create_app(
             if pid:
                 ab_peers_map[pid] = peer
 
-        all_ids = set(ab_peers_map.keys()) | set(devices_map.keys())
+        # STRICT multi-tenant scope: only fetch global `devices` telemetry for user-bound devices!
+        visible_ids = set(ud_map.keys()) | set(ab_peers_map.keys())
+        devices_map = db.get_devices_map_for_ids(ud_map.keys())
+
         result: list[dict[str, Any]] = []
-        for dev_id in all_ids:
+        for dev_id in visible_ids:
             peer = ab_peers_map.get(dev_id)
-            dev = devices_map.get(dev_id)
+            ud = ud_map.get(dev_id)
+            dev = devices_map.get(dev_id) if ud is not None else None
             last_hb = int(dev["last_heartbeat_at"]) if dev else 0
-            online = _is_online(last_hb, now)
+            online = _is_online(last_hb, now) if ud is not None else False
 
             peer_tags = peer.get("tags", []) if peer else []
             tags = [str(t) for t in peer_tags] if isinstance(peer_tags, list) else []
 
+            alias = ""
+            if peer and peer.get("alias"):
+                alias = str(peer["alias"])
+            elif ud and ud.get("alias"):
+                alias = str(ud["alias"])
+
             result.append(
                 {
                     "id": dev_id,
+                    "bound": ud is not None,
                     "in_address_book": peer is not None,
                     "online": online,
                     "last_heartbeat_at": last_hb,
                     "active_conns": list(dev["active_conns"]) if dev else [],
-                    "alias": str(peer.get("alias", "")) if peer else "",
+                    "alias": alias,
                     "hostname": (
                         str(peer.get("hostname", ""))
                         if peer and peer.get("hostname")
@@ -619,7 +1800,7 @@ def create_app(
                     "username": (
                         str(peer.get("username", ""))
                         if peer and peer.get("username")
-                        else (dev["username"] if dev else "")
+                        else (dev["os_username"] if dev else "")
                     ),
                     "platform": (
                         str(peer.get("platform", ""))
@@ -634,7 +1815,9 @@ def create_app(
                 }
             )
 
-        result.sort(key=lambda d: (not d["in_address_book"], not d["online"], d["id"]))
+        result.sort(
+            key=lambda d: (not d["bound"], not d["in_address_book"], not d["online"], d["id"])
+        )
         return JSONResponse(
             status_code=200,
             content={
@@ -646,27 +1829,39 @@ def create_app(
 
     @app.post("/api/vr/devices/online")
     async def vr_devices_online(request: Request) -> JSONResponse:
-        if authenticate(request) is None:
+        auth = await authenticate_async(request)
+        if auth is None:
             return unauthorized_response()
+        _tok, _sess, user = auth
+
         payload = await _parse_json_object(request)
         raw_ids = payload.get("ids")
         if not isinstance(raw_ids, list) or len(raw_ids) > MAX_ONLINE_QUERY_IDS:
-            return JSONResponse(status_code=400, content={"error": "Invalid ids payload"})
+            return _error_response(400, "Invalid ids payload", "INVALID_IDS")
 
         deduped_ids: list[str] = []
         seen: set[str] = set()
         for item in raw_ids:
             if not isinstance(item, str) or not item.strip() or len(item) > 128:
-                return JSONResponse(status_code=400, content={"error": "Invalid ids payload"})
+                return _error_response(400, "Invalid ids payload", "INVALID_IDS")
             if item not in seen:
                 seen.add(item)
                 deduped_ids.append(item)
 
+        # STRICT multi-tenant anti-enumeration: ONLY devices bound to user can report online
+        ud_map = await asyncio.to_thread(db.get_user_devices_map, user["id"])
+        visible_ids = set(ud_map.keys())
+
+        query_visible = [did for did in deduped_ids if did in visible_ids]
+        devices_map = await asyncio.to_thread(db.get_devices_map_for_ids, query_visible)
+
         now = db.now()
-        devices_map = db.get_devices_map()
         online: list[str] = []
         offline: list[str] = []
         for dev_id in deduped_ids:
+            if dev_id not in visible_ids:
+                offline.append(dev_id)
+                continue
             dev = devices_map.get(dev_id)
             last_hb = int(dev["last_heartbeat_at"]) if dev else 0
             if _is_online(last_hb, now):
@@ -685,14 +1880,14 @@ def create_app(
         )
 
     # ------------------------------------------------------------------
-    # 7. Same-Account One-Time Connect Ticket (UU-style passwordless connect)
+    # 9. Same-Account One-Time Connect Ticket (100% src/vibe_auth.rs compatible)
     # ------------------------------------------------------------------
     @app.post("/api/vr/connect-ticket")
     async def vr_connect_ticket(request: Request) -> JSONResponse:
-        auth = authenticate(request)
+        auth = await authenticate_async(request)
         if auth is None:
             return unauthorized_response()
-        _token_hash, session = auth
+        _tok, session, user = auth
 
         payload = await _parse_json_object(request)
         raw_source = payload.get("source_id")
@@ -703,35 +1898,46 @@ def create_app(
             or not isinstance(raw_target, str)
             or not DEVICE_ID_RE.fullmatch(raw_target)
         ):
-            return JSONResponse(status_code=400, content={"error": "Invalid device id"})
+            return _error_response(400, "Invalid device id", "INVALID_DEVICE_ID")
         if raw_source == raw_target:
-            return JSONResponse(
-                status_code=400,
-                content={"error": "source_id and target_id must differ"},
+            return _error_response(
+                400,
+                "source_id and target_id must differ",
+                "SAME_DEVICE_ID",
             )
 
-        session_device_id = str(session.get("device_id") or "")
-        if session_device_id != raw_source:
-            return JSONResponse(status_code=403, content={"error": "Source device mismatch"})
+        if str(session.get("device_id") or "") != raw_source:
+            return _error_response(403, "Source device mismatch", "SOURCE_DEVICE_MISMATCH")
 
-        username = str(session["username"])
-        if not db.has_active_session_for_device(username, raw_target):
-            return JSONResponse(
-                status_code=404,
-                content={"error": "Target device is not logged in under the same account"},
+        if not user["allow_passwordless"]:
+            return _error_response(
+                403,
+                "Passwordless same-account connect is disabled",
+                "PASSWORDLESS_DISABLED",
+            )
+
+        if not await asyncio.to_thread(
+            db.has_active_session_for_device, user["id"], raw_target
+        ):
+            return _error_response(
+                404,
+                "Target device is not logged in under the same account",
+                "TARGET_NOT_LOGGED_IN",
             )
 
         ticket = generate_access_token()
         ticket_hash = hash_token(ticket, cfg.token_secret)
-        db.create_connect_ticket(
+        await asyncio.to_thread(
+            db.create_connect_ticket,
             ticket_hash=ticket_hash,
-            username=username,
+            user_id=user["id"],
             source_id=raw_source,
             target_id=raw_target,
             ttl_seconds=CONNECT_TICKET_TTL_SECONDS,
         )
         logger.info(
-            "Issued same-account connect ticket source_id=%s target_id=%s",
+            "Issued same-account connect ticket uid=%s source_id=%s target_id=%s",
+            user["id"],
             raw_source,
             raw_target,
         )
@@ -745,10 +1951,10 @@ def create_app(
 
     @app.post("/api/vr/verify-ticket")
     async def vr_verify_ticket(request: Request) -> JSONResponse:
-        auth = authenticate(request)
+        auth = await authenticate_async(request)
         if auth is None:
             return unauthorized_response()
-        _token_hash, session = auth
+        _tok, session, user = auth
 
         payload = await _parse_json_object(request)
         raw_ticket = payload.get("ticket")
@@ -762,45 +1968,70 @@ def create_app(
             or not isinstance(raw_target, str)
             or not DEVICE_ID_RE.fullmatch(raw_target)
         ):
-            return JSONResponse(
-                status_code=400,
-                content={"ok": False, "error": "Invalid ticket verification payload"},
+            return _error_response(
+                400,
+                "Invalid ticket verification payload",
+                "INVALID_TICKET_PAYLOAD",
+                extra={"ok": False},
             )
 
-        session_device_id = str(session.get("device_id") or "")
-        if session_device_id != raw_target:
-            return JSONResponse(
-                status_code=403,
-                content={"ok": False, "error": "Target device mismatch"},
+        if str(session.get("device_id") or "") != raw_target:
+            return _error_response(
+                403,
+                "Target device mismatch",
+                "TARGET_DEVICE_MISMATCH",
+                extra={"ok": False},
             )
 
-        username = str(session["username"])
+        if not user["allow_passwordless"]:
+            return _error_response(
+                403,
+                "Passwordless same-account connect is disabled",
+                "PASSWORDLESS_DISABLED",
+                extra={"ok": False},
+            )
+
+        if not await asyncio.to_thread(
+            db.has_active_session_for_device, user["id"], raw_source
+        ):
+            return _error_response(
+                403,
+                "Source device session is no longer active",
+                "SOURCE_SESSION_INACTIVE",
+                extra={"ok": False},
+            )
+
         ticket_hash = hash_token(raw_ticket, cfg.token_secret)
-        valid = db.consume_connect_ticket(
+        valid = await asyncio.to_thread(
+            db.consume_connect_ticket,
             ticket_hash=ticket_hash,
-            username=username,
+            user_id=user["id"],
             source_id=raw_source,
             target_id=raw_target,
         )
         if not valid:
             logger.warning(
-                "Rejected connect ticket source_id=%s target_id=%s",
+                "Rejected connect ticket uid=%s source_id=%s target_id=%s",
+                user["id"],
                 raw_source,
                 raw_target,
             )
-            return JSONResponse(
-                status_code=403,
-                content={"ok": False, "error": "Invalid or expired connect ticket"},
+            return _error_response(
+                403,
+                "Invalid or expired connect ticket",
+                "INVALID_TICKET",
+                extra={"ok": False},
             )
 
         logger.info(
-            "Verified same-account connect ticket source_id=%s target_id=%s",
+            "Verified same-account connect ticket uid=%s source_id=%s target_id=%s",
+            user["id"],
             raw_source,
             raw_target,
         )
         return JSONResponse(
             status_code=200,
-            content={"ok": True, "username": username},
+            content={"ok": True, "username": user["username"], "uid": user["id"]},
         )
 
     return app

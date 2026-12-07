@@ -1,29 +1,72 @@
-"""SQLite (WAL mode) persistence layer for VibeRemote personal API."""
+"""SQLAlchemy 2.0 persistence layer for VibeRemote v2 (PostgreSQL 18 + SQLite)."""
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
-import sqlite3
-import threading
+import secrets
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
+
+import sqlalchemy as sa
+from sqlalchemy import and_, delete, event, func, inspect, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.models import (
+    REQUIRED_TABLES,
+    AddressBook,
+    Base,
+    ConnectTicket,
+    Device,
+    InviteCode,
+    SmsAuditLog,
+    User,
+    UserDevice,
+    UserSession,
+)
 
 STALE_DEVICE_EVICTION_SECONDS = 30 * 86400
 MAX_CONNECT_TICKETS_PER_USER = 64
-
-DEFAULT_ADDRESS_BOOK: dict[str, Any] = {
-    "tags": [],
-    "peers": [],
-    "tag_colors": "{}",
-}
-
-REQUIRED_TABLES = frozenset({"sessions", "address_book", "devices", "connect_tickets"})
+AVATAR_COLORS = ("orbit", "aurora", "prism", "nebula", "cobalt", "jade")
 
 
 class DeviceLimitExceededError(Exception):
-    """Raised when device table is full and no stale unpinned device can be evicted."""
+    """Raised when global device telemetry table is full and no stale row can be evicted."""
+
+
+class AccountDisabledError(Exception):
+    """Raised when a disabled user attempts to log in."""
+
+
+class RegistrationClosedError(Exception):
+    """Raised when new signup is attempted while registration_mode == 'closed'."""
+
+
+class InviteRequiredError(Exception):
+    """Raised when new signup is attempted in invite mode without an invite code."""
+
+
+class InvalidInviteError(Exception):
+    """Raised when an invite code is missing, exhausted, revoked, or expired."""
+
+
+class DeviceQuotaExceededError(Exception):
+    """Raised when a user attempts to bind more devices than user.max_devices."""
+
+
+class PhoneAlreadyRegisteredError(Exception):
+    """Raised when rebinding to a phone number already owned by another account."""
+
+
+class DeviceOwnershipMismatchError(Exception):
+    """Raised when a device_id is presented with a missing or mismatched hardware device_uuid."""
 
 
 def normalize_platform(os_str: str) -> str:
@@ -46,213 +89,895 @@ def normalize_platform(os_str: str) -> str:
     return ""
 
 
+def _pick_avatar_color(user_id: str) -> str:
+    idx = sum(ord(ch) for ch in user_id) % len(AVATAR_COLORS)
+    return AVATAR_COLORS[idx]
+
+
+def _user_to_dict(user: User) -> dict[str, Any]:
+    return {
+        "id": user.id,
+        "username": user.username,
+        "display_name": user.display_name,
+        "avatar_color": user.avatar_color,
+        "phone_e164_enc": user.phone_e164_enc,
+        "phone_hmac": user.phone_hmac,
+        "phone_masked": user.phone_masked,
+        "role": user.role,
+        "status": user.status,
+        "max_devices": int(user.max_devices),
+        "allow_passwordless": bool(user.allow_passwordless),
+        "onboarding_done": bool(user.onboarding_done),
+        "created_at": int(user.created_at),
+        "updated_at": int(user.updated_at),
+        "deleted_at": int(user.deleted_at) if user.deleted_at is not None else None,
+    }
+
+
+def _session_to_dict(sess: UserSession) -> dict[str, Any]:
+    return {
+        "token_hash": sess.token_hash,
+        "user_id": sess.user_id,
+        "device_id": sess.device_id,
+        "device_uuid": sess.device_uuid,
+        "device_name": sess.device_name,
+        "os": sess.os,
+        "app_version": sess.app_version,
+        "client_ip": sess.client_ip,
+        "created_at": int(sess.created_at),
+        "last_seen_at": int(sess.last_seen_at),
+        "expires_at": int(sess.expires_at),
+        "revoked_at": int(sess.revoked_at) if sess.revoked_at is not None else None,
+    }
+
+
+def _device_to_dict(dev: Device) -> dict[str, Any]:
+    try:
+        conns = json.loads(dev.active_conns_json or "[]")
+        if not isinstance(conns, list):
+            conns = []
+    except (TypeError, ValueError):
+        conns = []
+    return {
+        "id": dev.id,
+        "uuid": dev.uuid,
+        "version": dev.version,
+        "hostname": dev.hostname,
+        "os_username": dev.os_username,
+        "username": dev.os_username,
+        "cpu": dev.cpu,
+        "memory": dev.memory,
+        "os": dev.os,
+        "platform": dev.platform,
+        "last_ip": dev.last_ip,
+        "active_conns": [int(c) for c in conns if isinstance(c, int) and not isinstance(c, bool)],
+        "sysinfo_reported": int(dev.sysinfo_reported),
+        "sysinfo_updated_at": int(dev.sysinfo_updated_at),
+        "last_heartbeat_at": int(dev.last_heartbeat_at),
+        "created_at": int(dev.created_at),
+        "updated_at": int(dev.updated_at),
+    }
+
+
+def _invite_to_dict(inv: InviteCode) -> dict[str, Any]:
+    return {
+        "code": inv.code,
+        "max_uses": int(inv.max_uses),
+        "used_count": int(inv.used_count),
+        "note": inv.note,
+        "created_by": inv.created_by,
+        "expires_at": int(inv.expires_at) if inv.expires_at is not None else None,
+        "created_at": int(inv.created_at),
+    }
+
+
+def create_db_engine(
+    database_url: str,
+    *,
+    pool_size: int = 3,
+    max_overflow: int = 2,
+) -> tuple[Engine, bool]:
+    """Create a SQLAlchemy 2.0 Engine configured for PostgreSQL 18 or SQLite."""
+    url = make_url(database_url)
+    is_sqlite = url.drivername.startswith("sqlite")
+
+    if is_sqlite:
+        raw_db = (url.database or "").strip()
+        is_memory = raw_db in {"", ":memory:"}
+        if not is_memory:
+            db_file = Path(raw_db)
+            db_file.parent.mkdir(parents=True, exist_ok=True)
+            engine = sa.create_engine(
+                database_url,
+                connect_args={"check_same_thread": False},
+                future=True,
+            )
+        else:
+            engine = sa.create_engine(
+                database_url,
+                connect_args={"check_same_thread": False},
+                poolclass=StaticPool,
+                future=True,
+            )
+
+        @event.listens_for(engine, "connect")
+        def _set_sqlite_pragmas(dbapi_conn, _conn_record):
+            cursor = dbapi_conn.cursor()
+            cursor.execute("PRAGMA foreign_keys = ON;")
+            cursor.execute("PRAGMA busy_timeout = 5000;")
+            if not is_memory:
+                cursor.execute("PRAGMA journal_mode = WAL;")
+                cursor.execute("PRAGMA synchronous = NORMAL;")
+            cursor.close()
+
+        if not is_memory and os.path.exists(raw_db):
+            try:
+                os.chmod(raw_db, 0o600)
+            except OSError:
+                pass
+        return engine, True
+
+    if url.drivername.startswith("postgresql"):
+        engine = sa.create_engine(
+            database_url,
+            pool_size=pool_size,
+            max_overflow=max_overflow,
+            pool_timeout=5,
+            pool_pre_ping=True,
+            pool_recycle=1800,
+            connect_args={
+                "connect_timeout": 5,
+                "options": "-c statement_timeout=5000",
+            },
+            future=True,
+        )
+        return engine, False
+
+    engine = sa.create_engine(
+        database_url,
+        pool_size=pool_size,
+        max_overflow=max_overflow,
+        pool_timeout=5,
+        pool_pre_ping=True,
+        pool_recycle=1800,
+        future=True,
+    )
+    return engine, False
+
+
 class Database:
-    """Thread-safe single-connection SQLite WAL store."""
+    """SQLAlchemy 2.0 repository layer compatible with PostgreSQL 18 and SQLite."""
 
     def __init__(
         self,
-        db_path: str,
+        database_url: str,
         *,
-        max_devices: int = 64,
+        pool_size: int = 3,
+        max_overflow: int = 2,
+        max_devices: int = 50000,
         time_fn: Callable[[], float] | None = None,
+        auto_create_tables: bool | None = None,
     ) -> None:
-        self._db_path = db_path
+        self._database_url = database_url
         self._max_devices = max_devices
         self._time_fn = time.time if time_fn is None else time_fn
-        self._lock = threading.RLock()
+        self._engine, self._is_sqlite = create_db_engine(
+            database_url,
+            pool_size=pool_size,
+            max_overflow=max_overflow,
+        )
+        self._session_factory = sessionmaker(
+            bind=self._engine,
+            expire_on_commit=False,
+            class_=Session,
+        )
+        should_create = self._is_sqlite if auto_create_tables is None else auto_create_tables
+        if should_create:
+            Base.metadata.create_all(self._engine)
+            if self._is_sqlite:
+                url = make_url(database_url)
+                raw_db = (url.database or "").strip()
+                if raw_db and raw_db != ":memory:" and os.path.exists(raw_db):
+                    try:
+                        os.chmod(raw_db, 0o600)
+                    except OSError:
+                        pass
 
-        if db_path != ":memory:":
-            parent = Path(db_path).parent
-            parent.mkdir(parents=True, exist_ok=True)
+    @property
+    def engine(self) -> Engine:
+        return self._engine
 
-        self._conn = sqlite3.connect(db_path, check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
-        self._init_db()
-
-        if db_path != ":memory:":
-            try:
-                os.chmod(db_path, 0o600)
-            except OSError:
-                pass
+    @property
+    def is_sqlite(self) -> bool:
+        return self._is_sqlite
 
     def now(self) -> int:
         return int(self._time_fn())
 
-    def _init_db(self) -> None:
-        with self._lock:
-            self._conn.execute("PRAGMA journal_mode = WAL;")
-            self._conn.execute("PRAGMA synchronous = NORMAL;")
-            self._conn.execute("PRAGMA busy_timeout = 5000;")
-            self._conn.execute("PRAGMA foreign_keys = ON;")
-            self._conn.execute("PRAGMA temp_store = MEMORY;")
-            with self._conn:
-                self._conn.executescript(
-                    """
-                    CREATE TABLE IF NOT EXISTS sessions (
-                        token_hash TEXT PRIMARY KEY,
-                        username TEXT NOT NULL,
-                        device_id TEXT NOT NULL DEFAULT '',
-                        device_uuid TEXT NOT NULL DEFAULT '',
-                        device_info_json TEXT NOT NULL DEFAULT '{}',
-                        created_at INTEGER NOT NULL,
-                        last_seen_at INTEGER NOT NULL,
-                        expires_at INTEGER NOT NULL
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_sessions_expires_at
-                        ON sessions(expires_at);
-
-                    CREATE TABLE IF NOT EXISTS address_book (
-                        username TEXT PRIMARY KEY,
-                        data_json TEXT NOT NULL,
-                        updated_at INTEGER NOT NULL
-                    );
-
-                    CREATE TABLE IF NOT EXISTS devices (
-                        id TEXT PRIMARY KEY,
-                        uuid TEXT NOT NULL DEFAULT '',
-                        version TEXT NOT NULL DEFAULT '',
-                        hostname TEXT NOT NULL DEFAULT '',
-                        username TEXT NOT NULL DEFAULT '',
-                        cpu TEXT NOT NULL DEFAULT '',
-                        memory TEXT NOT NULL DEFAULT '',
-                        os TEXT NOT NULL DEFAULT '',
-                        platform TEXT NOT NULL DEFAULT '',
-                        last_ip TEXT NOT NULL DEFAULT '',
-                        active_conns_json TEXT NOT NULL DEFAULT '[]',
-                        sysinfo_reported INTEGER NOT NULL DEFAULT 0,
-                        sysinfo_updated_at INTEGER NOT NULL DEFAULT 0,
-                        last_heartbeat_at INTEGER NOT NULL DEFAULT 0,
-                        created_at INTEGER NOT NULL,
-                        updated_at INTEGER NOT NULL
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_devices_last_heartbeat_at
-                        ON devices(last_heartbeat_at);
-
-                    CREATE TABLE IF NOT EXISTS connect_tickets (
-                        ticket_hash TEXT PRIMARY KEY,
-                        username TEXT NOT NULL,
-                        source_id TEXT NOT NULL,
-                        target_id TEXT NOT NULL,
-                        created_at INTEGER NOT NULL,
-                        expires_at INTEGER NOT NULL
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_connect_tickets_expires_at
-                        ON connect_tickets(expires_at);
-                    """
-                )
-
     def close(self) -> None:
-        with self._lock:
-            self._conn.close()
+        self._engine.dispose()
+
+    def _upsert_stmt(self, model_cls: type[Base]):
+        return sqlite_insert(model_cls) if self._is_sqlite else pg_insert(model_cls)
 
     def check_ready(self) -> bool:
-        with self._lock:
-            try:
-                row = self._conn.execute("SELECT 1").fetchone()
-                if row is None or row[0] != 1:
+        try:
+            with self._engine.connect() as conn:
+                val = conn.execute(sa.text("SELECT 1")).scalar()
+                if val != 1:
                     return False
-                tables = {
-                    r["name"]
-                    for r in self._conn.execute(
-                        "SELECT name FROM sqlite_master WHERE type = 'table'"
-                    ).fetchall()
-                }
+                tables = set(inspect(conn).get_table_names())
                 return REQUIRED_TABLES.issubset(tables)
-            except sqlite3.Error:
+        except SQLAlchemyError:
+            return False
+
+    # ------------------------------------------------------------------
+    # Users & SMS Login / Registration
+    # ------------------------------------------------------------------
+    def get_user_by_id(self, user_id: str) -> dict[str, Any] | None:
+        with self._session_factory() as db_sess:
+            user = db_sess.get(User, user_id)
+            return _user_to_dict(user) if user is not None else None
+
+    def get_user_by_phone_hmac(self, phone_hmac: str) -> dict[str, Any] | None:
+        with self._session_factory() as db_sess:
+            user = db_sess.scalar(select(User).where(User.phone_hmac == phone_hmac))
+            return _user_to_dict(user) if user is not None else None
+
+    def _verify_or_anchor_device_uuid(
+        self,
+        db_sess: Session,
+        *,
+        device_id: str,
+        device_uuid: str,
+        now: int,
+        create_anchor: bool = True,
+    ) -> bool:
+        """Verify hardware `device_uuid` matches existing `devices.uuid`, or anchor it on first sight."""
+        clean_id = device_id.strip()
+        clean_uuid = device_uuid.strip()
+        if not clean_id or not clean_uuid:
+            return False
+
+        existing_dev = db_sess.get(Device, clean_id)
+        if existing_dev is not None:
+            if existing_dev.uuid:
+                return hmac.compare_digest(existing_dev.uuid, clean_uuid)
+            existing_dev.uuid = clean_uuid
+            existing_dev.updated_at = now
+            return True
+
+        if create_anchor:
+            try:
+                self._ensure_device_slot(db_sess, clean_id, now)
+                db_sess.add(
+                    Device(
+                        id=clean_id,
+                        uuid=clean_uuid,
+                        version="",
+                        hostname="",
+                        os_username="",
+                        cpu="",
+                        memory="",
+                        os="",
+                        platform="",
+                        last_ip="",
+                        active_conns_json="[]",
+                        sysinfo_reported=0,
+                        sysinfo_updated_at=0,
+                        last_heartbeat_at=0,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+            except DeviceLimitExceededError:
+                pass
+        return True
+
+    def login_or_register_user(
+        self,
+        *,
+        phone_hmac: str,
+        phone_e164_enc: str,
+        phone_masked: str,
+        phone_last4: str,
+        is_admin: bool,
+        registration_mode: str,
+        invite_code: str,
+        default_max_devices: int,
+        admin_max_devices: int,
+        token_hash: str,
+        token_ttl_seconds: int,
+        device_id: str,
+        device_uuid: str,
+        device_name: str,
+        os_name: str,
+        app_version: str,
+        client_ip: str,
+    ) -> tuple[dict[str, Any], bool, bool, bool, int]:
+        """Atomically authenticate or register a user, consume invite if needed, bind device, and issue session.
+
+        Returns `(user_dict, is_new_user, device_bound, device_quota_exceeded, bound_count)`.
+        """
+        now = self.now()
+        expires_at = now + token_ttl_seconds
+
+        def _bind_and_issue(db_sess: Session, user: User) -> tuple[bool, bool, int]:
+            # Clean up expired sessions lazily
+            db_sess.execute(delete(UserSession).where(UserSession.expires_at <= now))
+
+            device_bound = False
+            device_quota_exceeded = False
+            session_device_id = ""
+            bound_count = int(
+                db_sess.scalar(
+                    select(func.count()).select_from(UserDevice).where(UserDevice.user_id == user.id)
+                )
+                or 0
+            )
+            if device_id and device_uuid:
+                ownership_ok = self._verify_or_anchor_device_uuid(
+                    db_sess,
+                    device_id=device_id,
+                    device_uuid=device_uuid,
+                    now=now,
+                    create_anchor=True,
+                )
+                if ownership_ok:
+                    session_device_id = device_id
+                    existing_ud = db_sess.get(UserDevice, (user.id, device_id))
+                    if existing_ud is not None:
+                        existing_ud.last_active_at = now
+                        device_bound = True
+                    elif bound_count < user.max_devices:
+                        db_sess.add(
+                            UserDevice(
+                                user_id=user.id,
+                                device_id=device_id,
+                                alias=device_name,
+                                bound_at=now,
+                                last_active_at=now,
+                            )
+                        )
+                        bound_count += 1
+                        device_bound = True
+                    else:
+                        device_quota_exceeded = True
+
+            db_sess.add(
+                UserSession(
+                    token_hash=token_hash,
+                    user_id=user.id,
+                    device_id=session_device_id,
+                    device_uuid=device_uuid,
+                    device_name=device_name,
+                    os=os_name,
+                    app_version=app_version,
+                    client_ip=client_ip,
+                    created_at=now,
+                    last_seen_at=now,
+                    expires_at=expires_at,
+                    revoked_at=None,
+                )
+            )
+            return device_bound, device_quota_exceeded, bound_count
+
+        with self._session_factory() as db_sess:
+            user = db_sess.scalar(select(User).where(User.phone_hmac == phone_hmac))
+            if user is not None:
+                if user.status == "disabled":
+                    raise AccountDisabledError("Account is disabled")
+                if user.status != "active":
+                    raise AccountDisabledError("Account is not active")
+                target_role = "admin" if is_admin else "user"
+                target_max_devices = admin_max_devices if is_admin else default_max_devices
+                if user.role != target_role or user.max_devices != target_max_devices:
+                    user.role = target_role
+                    user.max_devices = target_max_devices
+                    user.updated_at = now
+                device_bound, quota_exceeded, bound_count = _bind_and_issue(db_sess, user)
+                db_sess.commit()
+                return _user_to_dict(user), False, device_bound, quota_exceeded, bound_count
+
+            # New user registration path
+            if not is_admin:
+                if registration_mode == "closed":
+                    raise RegistrationClosedError("Registration is currently closed")
+                if registration_mode == "invite":
+                    if not invite_code:
+                        raise InviteRequiredError("Invite code is required for new accounts")
+                    res = db_sess.execute(
+                        update(InviteCode)
+                        .where(
+                            and_(
+                                InviteCode.code == invite_code,
+                                InviteCode.used_count < InviteCode.max_uses,
+                                or_(
+                                    InviteCode.expires_at.is_(None),
+                                    InviteCode.expires_at > now,
+                                ),
+                            )
+                        )
+                        .values(used_count=InviteCode.used_count + 1)
+                    )
+                    if res.rowcount != 1:
+                        db_sess.rollback()
+                        raise InvalidInviteError("Invite code is invalid, expired, or exhausted")
+
+            user_id = f"vr_u_{secrets.token_hex(12)}"
+            username = f"u_{secrets.token_hex(6)}"
+            role = "admin" if is_admin else "user"
+            max_dev = admin_max_devices if is_admin else default_max_devices
+            new_user = User(
+                id=user_id,
+                username=username,
+                display_name=f"Vibe_{phone_last4}",
+                avatar_color=_pick_avatar_color(user_id),
+                phone_e164_enc=phone_e164_enc,
+                phone_hmac=phone_hmac,
+                phone_masked=phone_masked,
+                role=role,
+                status="active",
+                max_devices=max_dev,
+                allow_passwordless=True,
+                onboarding_done=False,
+                created_at=now,
+                updated_at=now,
+                deleted_at=None,
+            )
+            db_sess.add(new_user)
+            try:
+                db_sess.flush()
+            except IntegrityError:
+                # Concurrent first-time signup race on UNIQUE(phone_hmac):
+                # roll back (undoing any invite increment) and log into the existing row.
+                db_sess.rollback()
+                existing = db_sess.scalar(select(User).where(User.phone_hmac == phone_hmac))
+                if existing is None:
+                    raise
+                if existing.status != "active":
+                    raise AccountDisabledError("Account is disabled")
+                target_role = "admin" if is_admin else "user"
+                target_max_devices = admin_max_devices if is_admin else default_max_devices
+                if existing.role != target_role or existing.max_devices != target_max_devices:
+                    existing.role = target_role
+                    existing.max_devices = target_max_devices
+                    existing.updated_at = now
+                device_bound, quota_exceeded, bound_count = _bind_and_issue(db_sess, existing)
+                db_sess.commit()
+                return _user_to_dict(existing), False, device_bound, quota_exceeded, bound_count
+
+            device_bound, quota_exceeded, bound_count = _bind_and_issue(db_sess, new_user)
+            db_sess.commit()
+            return _user_to_dict(new_user), True, device_bound, quota_exceeded, bound_count
+
+    def update_user_profile(
+        self,
+        user_id: str,
+        *,
+        display_name: str | None = None,
+        allow_passwordless: bool | None = None,
+        onboarding_done: bool | None = None,
+        avatar_color: str | None = None,
+        current_device_id: str = "",
+        device_alias: str | None = None,
+    ) -> dict[str, Any] | None:
+        now = self.now()
+        with self._session_factory() as db_sess:
+            user = db_sess.get(User, user_id)
+            if user is None or user.status != "active":
+                return None
+            changed = False
+            if display_name is not None:
+                user.display_name = display_name
+                changed = True
+            if allow_passwordless is not None:
+                user.allow_passwordless = allow_passwordless
+                changed = True
+            if onboarding_done is not None:
+                user.onboarding_done = onboarding_done
+                changed = True
+            if avatar_color is not None:
+                user.avatar_color = avatar_color
+                changed = True
+            if changed:
+                user.updated_at = now
+
+            if device_alias is not None and current_device_id:
+                ud = db_sess.get(UserDevice, (user_id, current_device_id))
+                if ud is not None:
+                    ud.alias = device_alias
+                    ud.last_active_at = now
+
+            db_sess.commit()
+            return _user_to_dict(user)
+
+    def update_user_phone(
+        self,
+        user_id: str,
+        *,
+        phone_e164_enc: str,
+        phone_hmac: str,
+        phone_masked: str,
+        is_new_phone_admin: bool = False,
+        default_max_devices: int = 5,
+        admin_max_devices: int = 32,
+        revoke_other_token_hash: str | None = None,
+    ) -> dict[str, Any]:
+        now = self.now()
+        with self._session_factory() as db_sess:
+            existing = db_sess.scalar(
+                select(User).where(and_(User.phone_hmac == phone_hmac, User.id != user_id))
+            )
+            if existing is not None:
+                raise PhoneAlreadyRegisteredError("Phone number is already registered")
+
+            user = db_sess.get(User, user_id)
+            if user is None or user.status != "active":
+                raise AccountDisabledError("User not active")
+
+            user.phone_e164_enc = phone_e164_enc
+            user.phone_hmac = phone_hmac
+            user.phone_masked = phone_masked
+            user.role = "admin" if is_new_phone_admin else "user"
+            user.max_devices = admin_max_devices if is_new_phone_admin else default_max_devices
+            user.updated_at = now
+
+            if revoke_other_token_hash is not None:
+                db_sess.execute(
+                    update(UserSession)
+                    .where(
+                        and_(
+                            UserSession.user_id == user_id,
+                            UserSession.token_hash != revoke_other_token_hash,
+                            UserSession.revoked_at.is_(None),
+                        )
+                    )
+                    .values(revoked_at=now)
+                )
+                db_sess.execute(delete(ConnectTicket).where(ConnectTicket.user_id == user_id))
+
+            try:
+                db_sess.commit()
+            except IntegrityError as exc:
+                db_sess.rollback()
+                raise PhoneAlreadyRegisteredError("Phone number is already registered") from exc
+            return _user_to_dict(user)
+
+    def delete_user_account(self, user_id: str) -> bool:
+        now = self.now()
+        with self._session_factory() as db_sess:
+            user = db_sess.get(User, user_id)
+            if user is None or user.status == "deleted":
                 return False
+
+            db_sess.execute(
+                update(UserSession)
+                .where(and_(UserSession.user_id == user_id, UserSession.revoked_at.is_(None)))
+                .values(revoked_at=now)
+            )
+            db_sess.execute(delete(UserDevice).where(UserDevice.user_id == user_id))
+            db_sess.execute(delete(AddressBook).where(AddressBook.user_id == user_id))
+            db_sess.execute(delete(ConnectTicket).where(ConnectTicket.user_id == user_id))
+
+            user.status = "deleted"
+            user.phone_e164_enc = None
+            user.phone_hmac = None
+            user.phone_masked = ""
+            user.display_name = "已注销用户"
+            user.deleted_at = now
+            user.updated_at = now
+
+            db_sess.commit()
+            return True
 
     # ------------------------------------------------------------------
     # Sessions
     # ------------------------------------------------------------------
-    def create_session(
+    def get_valid_session_with_user(
+        self, token_hash: str
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        now = self.now()
+        with self._session_factory() as db_sess:
+            sess = db_sess.get(UserSession, token_hash)
+            if sess is None or sess.revoked_at is not None or sess.expires_at <= now:
+                return None
+            user = db_sess.get(User, sess.user_id)
+            if user is None or user.status != "active":
+                return None
+            if now - int(sess.last_seen_at) >= 30:
+                sess.last_seen_at = now
+                if sess.device_id:
+                    ud = db_sess.get(UserDevice, (user.id, sess.device_id))
+                    if ud is not None:
+                        ud.last_active_at = now
+                db_sess.commit()
+            return _session_to_dict(sess), _user_to_dict(user)
+
+    def revoke_session(self, token_hash: str) -> bool:
+        now = self.now()
+        with self._session_factory() as db_sess:
+            res = db_sess.execute(
+                update(UserSession)
+                .where(and_(UserSession.token_hash == token_hash, UserSession.revoked_at.is_(None)))
+                .values(revoked_at=now)
+            )
+            db_sess.commit()
+            return res.rowcount > 0
+
+    def revoke_other_sessions(self, user_id: str, keep_token_hash: str) -> int:
+        now = self.now()
+        with self._session_factory() as db_sess:
+            res = db_sess.execute(
+                update(UserSession)
+                .where(
+                    and_(
+                        UserSession.user_id == user_id,
+                        UserSession.token_hash != keep_token_hash,
+                        UserSession.revoked_at.is_(None),
+                    )
+                )
+                .values(revoked_at=now)
+            )
+            db_sess.execute(delete(ConnectTicket).where(ConnectTicket.user_id == user_id))
+            db_sess.commit()
+            return int(res.rowcount or 0)
+
+    def backfill_session_device_id(
         self,
-        *,
         token_hash: str,
-        username: str,
         device_id: str,
-        device_uuid: str,
-        device_info_json: str,
-        ttl_seconds: int,
-    ) -> None:
-        now = self.now()
-        expires_at = now + ttl_seconds
-        with self._lock, self._conn:
-            self._conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
-            self._conn.execute(
-                """
-                INSERT INTO sessions (
-                    token_hash, username, device_id, device_uuid,
-                    device_info_json, created_at, last_seen_at, expires_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    token_hash,
-                    username,
-                    device_id,
-                    device_uuid,
-                    device_info_json,
-                    now,
-                    now,
-                    expires_at,
-                ),
-            )
-
-    def get_valid_session(self, token_hash: str) -> dict[str, Any] | None:
-        now = self.now()
-        with self._lock:
-            row = self._conn.execute(
-                """
-                SELECT token_hash, username, device_id, device_uuid,
-                       created_at, last_seen_at, expires_at
-                FROM sessions
-                WHERE token_hash = ?
-                """,
-                (token_hash,),
-            ).fetchone()
-            if row is None:
-                return None
-            if int(row["expires_at"]) <= now:
-                with self._conn:
-                    self._conn.execute(
-                        "DELETE FROM sessions WHERE token_hash = ?", (token_hash,)
-                    )
-                return None
-            if now - int(row["last_seen_at"]) >= 30:
-                with self._conn:
-                    self._conn.execute(
-                        "UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?",
-                        (now, token_hash),
-                    )
-            return dict(row)
-
-    def delete_session(self, token_hash: str) -> bool:
-        with self._lock, self._conn:
-            cur = self._conn.execute(
-                "DELETE FROM sessions WHERE token_hash = ?", (token_hash,)
-            )
-            return cur.rowcount > 0
-
-    def backfill_session_device_id(self, token_hash: str, device_id: str) -> None:
+        *,
+        device_uuid: str = "",
+    ) -> bool:
         if not device_id:
-            return
-        with self._lock, self._conn:
-            self._conn.execute(
-                "UPDATE sessions SET device_id = ? WHERE token_hash = ? AND device_id = ''",
-                (device_id, token_hash),
+            return False
+        now = self.now()
+        with self._session_factory() as db_sess:
+            sess = db_sess.get(UserSession, token_hash)
+            if sess is None or sess.revoked_at is not None or sess.device_id != "":
+                return False
+            effective_uuid = (device_uuid or sess.device_uuid or "").strip()
+            if not self._verify_or_anchor_device_uuid(
+                db_sess,
+                device_id=device_id,
+                device_uuid=effective_uuid,
+                now=now,
+                create_anchor=True,
+            ):
+                return False
+            sess.device_id = device_id
+            if not sess.device_uuid:
+                sess.device_uuid = effective_uuid
+            db_sess.commit()
+            return True
+
+    def has_active_session_for_device(self, user_id: str, device_id: str) -> bool:
+        now = self.now()
+        with self._session_factory() as db_sess:
+            row = db_sess.scalar(
+                select(UserSession.token_hash)
+                .where(
+                    and_(
+                        UserSession.user_id == user_id,
+                        UserSession.device_id == device_id,
+                        UserSession.revoked_at.is_(None),
+                        UserSession.expires_at > now,
+                    )
+                )
+                .limit(1)
+            )
+            return row is not None
+
+    # ------------------------------------------------------------------
+    # Multi-Tenant User Devices
+    # ------------------------------------------------------------------
+    def count_user_devices(self, user_id: str) -> int:
+        with self._session_factory() as db_sess:
+            return int(
+                db_sess.scalar(
+                    select(func.count()).select_from(UserDevice).where(UserDevice.user_id == user_id)
+                )
+                or 0
             )
 
-    def has_active_session_for_device(self, username: str, device_id: str) -> bool:
+    def get_user_devices_map(self, user_id: str) -> dict[str, dict[str, Any]]:
+        with self._session_factory() as db_sess:
+            rows = db_sess.scalars(
+                select(UserDevice).where(UserDevice.user_id == user_id)
+            ).all()
+            return {
+                r.device_id: {
+                    "user_id": r.user_id,
+                    "device_id": r.device_id,
+                    "alias": r.alias,
+                    "bound_at": int(r.bound_at),
+                    "last_active_at": int(r.last_active_at),
+                }
+                for r in rows
+            }
+
+    def bind_user_device(
+        self,
+        user_id: str,
+        device_id: str,
+        *,
+        device_uuid: str = "",
+        alias: str = "",
+    ) -> tuple[int, int]:
+        """Bind `device_id` to `user_id` respecting `user.max_devices` & hardware UUID ownership."""
         now = self.now()
-        with self._lock:
-            row = self._conn.execute(
-                """
-                SELECT 1 FROM sessions
-                WHERE username = ? AND device_id = ? AND expires_at > ?
-                LIMIT 1
-                """,
-                (username, device_id, now),
-            ).fetchone()
-            return row is not None
+        with self._session_factory() as db_sess:
+            user = db_sess.get(User, user_id)
+            if user is None or user.status != "active":
+                raise AccountDisabledError("User not active")
+
+            if not self._verify_or_anchor_device_uuid(
+                db_sess,
+                device_id=device_id,
+                device_uuid=device_uuid,
+                now=now,
+                create_anchor=True,
+            ):
+                raise DeviceOwnershipMismatchError("Device ownership mismatch")
+
+            existing = db_sess.get(UserDevice, (user_id, device_id))
+            bound_count = int(
+                db_sess.scalar(
+                    select(func.count()).select_from(UserDevice).where(UserDevice.user_id == user_id)
+                )
+                or 0
+            )
+            if existing is not None:
+                if alias:
+                    existing.alias = alias
+                existing.last_active_at = now
+                db_sess.commit()
+                return bound_count, int(user.max_devices)
+
+            if bound_count >= user.max_devices:
+                raise DeviceQuotaExceededError("Device quota exceeded")
+
+            db_sess.add(
+                UserDevice(
+                    user_id=user_id,
+                    device_id=device_id,
+                    alias=alias,
+                    bound_at=now,
+                    last_active_at=now,
+                )
+            )
+            db_sess.commit()
+            return bound_count + 1, int(user.max_devices)
+
+    def unbind_and_kick_device(self, user_id: str, device_id: str) -> tuple[bool, int]:
+        """Atomically revoke all sessions and delete user_devices binding for `(user_id, device_id)`."""
+        now = self.now()
+        with self._session_factory() as db_sess:
+            ud = db_sess.get(UserDevice, (user_id, device_id))
+            revoked = db_sess.execute(
+                update(UserSession)
+                .where(
+                    and_(
+                        UserSession.user_id == user_id,
+                        UserSession.device_id == device_id,
+                        UserSession.revoked_at.is_(None),
+                    )
+                )
+                .values(revoked_at=now)
+            )
+            revoked_count = int(revoked.rowcount or 0)
+            if ud is None and revoked_count == 0:
+                return False, 0
+
+            if ud is not None:
+                db_sess.delete(ud)
+
+            db_sess.execute(
+                delete(ConnectTicket).where(
+                    and_(
+                        ConnectTicket.user_id == user_id,
+                        or_(
+                            ConnectTicket.source_id == device_id,
+                            ConnectTicket.target_id == device_id,
+                        ),
+                    )
+                )
+            )
+            db_sess.commit()
+            return True, revoked_count
+
+    def list_account_devices_view(
+        self,
+        user_id: str,
+        *,
+        current_device_id: str,
+        heartbeat_ttl_seconds: int,
+    ) -> tuple[list[dict[str, Any]], int, int]:
+        """Return `(devices_list, bound_count, server_time)` for `GET /api/vr/me/devices`."""
+        now = self.now()
+        with self._session_factory() as db_sess:
+            bound_rows = db_sess.scalars(
+                select(UserDevice).where(UserDevice.user_id == user_id)
+            ).all()
+            bound_map = {r.device_id: r for r in bound_rows}
+
+            active_sessions = db_sess.scalars(
+                select(UserSession).where(
+                    and_(
+                        UserSession.user_id == user_id,
+                        UserSession.revoked_at.is_(None),
+                        UserSession.expires_at > now,
+                    )
+                )
+            ).all()
+
+            session_by_dev: dict[str, UserSession] = {}
+            for s in active_sessions:
+                if not s.device_id:
+                    continue
+                prev = session_by_dev.get(s.device_id)
+                if prev is None or s.last_seen_at > prev.last_seen_at:
+                    session_by_dev[s.device_id] = s
+
+            all_dev_ids = set(bound_map.keys()) | set(session_by_dev.keys())
+            telemetry_map: dict[str, Device] = {}
+            if all_dev_ids:
+                devs = db_sess.scalars(select(Device).where(Device.id.in_(all_dev_ids))).all()
+                telemetry_map = {d.id: d for d in devs}
+
+            items: list[dict[str, Any]] = []
+            for dev_id in all_dev_ids:
+                ud = bound_map.get(dev_id)
+                sess = session_by_dev.get(dev_id)
+                dev = telemetry_map.get(dev_id)
+                last_hb = int(dev.last_heartbeat_at) if dev is not None else 0
+                online = last_hb > 0 and (now - last_hb) <= heartbeat_ttl_seconds
+                last_seen = max(
+                    last_hb,
+                    int(sess.last_seen_at) if sess is not None else 0,
+                    int(ud.last_active_at) if ud is not None else 0,
+                )
+                os_str = (
+                    dev.os
+                    if dev is not None and dev.os
+                    else (sess.os if sess is not None else "")
+                )
+                platform = (
+                    dev.platform
+                    if dev is not None and dev.platform
+                    else normalize_platform(os_str)
+                )
+                hostname = (
+                    dev.hostname
+                    if dev is not None and dev.hostname
+                    else (sess.device_name if sess is not None else "")
+                )
+                items.append(
+                    {
+                        "device_id": dev_id,
+                        "alias": ud.alias if ud is not None else "",
+                        "hostname": hostname,
+                        "os": os_str,
+                        "platform": platform,
+                        "online": online,
+                        "is_current": bool(current_device_id and dev_id == current_device_id),
+                        "has_active_session": sess is not None,
+                        "bound": ud is not None,
+                        "last_seen_at": last_seen,
+                        "bound_at": int(ud.bound_at) if ud is not None else 0,
+                    }
+                )
+
+            items.sort(
+                key=lambda d: (
+                    not d["is_current"],
+                    not d["online"],
+                    -d["last_seen_at"],
+                    d["device_id"],
+                )
+            )
+            return items, len(bound_map), now
 
     # ------------------------------------------------------------------
     # Same-Account One-Time Connect Tickets
@@ -261,119 +986,105 @@ class Database:
         self,
         *,
         ticket_hash: str,
-        username: str,
+        user_id: str,
         source_id: str,
         target_id: str,
         ttl_seconds: int,
     ) -> None:
         now = self.now()
         expires_at = now + ttl_seconds
-        with self._lock, self._conn:
-            self._conn.execute(
-                "DELETE FROM connect_tickets WHERE expires_at <= ?",
-                (now,),
+        with self._session_factory() as db_sess:
+            db_sess.execute(delete(ConnectTicket).where(ConnectTicket.expires_at <= now))
+            existing_hashes = list(
+                db_sess.scalars(
+                    select(ConnectTicket.ticket_hash)
+                    .where(ConnectTicket.user_id == user_id)
+                    .order_by(ConnectTicket.created_at.asc())
+                ).all()
             )
-            rows = self._conn.execute(
-                """
-                SELECT ticket_hash FROM connect_tickets
-                WHERE username = ?
-                ORDER BY created_at ASC
-                """,
-                (username,),
-            ).fetchall()
-            excess = len(rows) - MAX_CONNECT_TICKETS_PER_USER + 1
+            excess = len(existing_hashes) - MAX_CONNECT_TICKETS_PER_USER + 1
             if excess > 0:
-                self._conn.executemany(
-                    "DELETE FROM connect_tickets WHERE ticket_hash = ?",
-                    [(r["ticket_hash"],) for r in rows[:excess]],
+                db_sess.execute(
+                    delete(ConnectTicket).where(
+                        ConnectTicket.ticket_hash.in_(existing_hashes[:excess])
+                    )
                 )
-            self._conn.execute(
-                """
-                INSERT INTO connect_tickets (
-                    ticket_hash, username, source_id, target_id, created_at, expires_at
-                ) VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (ticket_hash, username, source_id, target_id, now, expires_at),
+            db_sess.add(
+                ConnectTicket(
+                    ticket_hash=ticket_hash,
+                    user_id=user_id,
+                    source_id=source_id,
+                    target_id=target_id,
+                    created_at=now,
+                    expires_at=expires_at,
+                )
             )
+            db_sess.commit()
 
     def consume_connect_ticket(
         self,
         *,
         ticket_hash: str,
-        username: str,
+        user_id: str,
         source_id: str,
         target_id: str,
     ) -> bool:
         now = self.now()
-        with self._lock, self._conn:
-            self._conn.execute(
-                "DELETE FROM connect_tickets WHERE expires_at <= ?",
-                (now,),
+        with self._session_factory() as db_sess:
+            db_sess.execute(delete(ConnectTicket).where(ConnectTicket.expires_at <= now))
+            res = db_sess.execute(
+                delete(ConnectTicket).where(
+                    and_(
+                        ConnectTicket.ticket_hash == ticket_hash,
+                        ConnectTicket.user_id == user_id,
+                        ConnectTicket.source_id == source_id,
+                        ConnectTicket.target_id == target_id,
+                        ConnectTicket.expires_at > now,
+                    )
+                )
             )
-            row = self._conn.execute(
-                """
-                SELECT username, source_id, target_id, expires_at
-                FROM connect_tickets
-                WHERE ticket_hash = ?
-                """,
-                (ticket_hash,),
-            ).fetchone()
-            if row is None:
-                return False
-            if (
-                int(row["expires_at"]) <= now
-                or row["username"] != username
-                or row["source_id"] != source_id
-                or row["target_id"] != target_id
-            ):
-                return False
-            cur = self._conn.execute(
-                "DELETE FROM connect_tickets WHERE ticket_hash = ?",
-                (ticket_hash,),
-            )
-            return cur.rowcount == 1
+            db_sess.commit()
+            return res.rowcount == 1
 
     # ------------------------------------------------------------------
-    # Address Book
+    # Multi-Tenant Address Book
     # ------------------------------------------------------------------
-    def get_address_book(self, username: str) -> dict[str, Any]:
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT data_json FROM address_book WHERE username = ?", (username,)
-            ).fetchone()
+    def get_address_book(self, user_id: str) -> dict[str, Any]:
+        with self._session_factory() as db_sess:
+            row = db_sess.get(AddressBook, user_id)
             if row is None:
-                return {
-                    "tags": [],
-                    "peers": [],
-                    "tag_colors": "{}",
-                }
-            parsed = json.loads(row["data_json"])
+                return {"tags": [], "peers": [], "tag_colors": "{}"}
+            parsed = json.loads(row.data_json)
             return {
                 "tags": list(parsed.get("tags", [])),
                 "peers": [dict(p) for p in parsed.get("peers", []) if isinstance(p, dict)],
                 "tag_colors": parsed.get("tag_colors", "{}"),
             }
 
-    def save_address_book(self, username: str, data_json: str) -> None:
+    def save_address_book(self, user_id: str, data_json: str) -> None:
         now = self.now()
-        with self._lock, self._conn:
-            self._conn.execute(
-                """
-                INSERT INTO address_book (username, data_json, updated_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(username) DO UPDATE SET
-                    data_json = excluded.data_json,
-                    updated_at = excluded.updated_at
-                """,
-                (username, data_json, now),
+        with self._session_factory() as db_sess:
+            stmt = self._upsert_stmt(AddressBook).values(
+                user_id=user_id,
+                data_json=data_json,
+                updated_at=now,
             )
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["user_id"],
+                set_={"data_json": data_json, "updated_at": now},
+            )
+            db_sess.execute(stmt)
+            db_sess.commit()
 
-    def _address_book_peer_ids_locked(self) -> set[str]:
-        peer_ids: set[str] = set()
-        rows = self._conn.execute("SELECT data_json FROM address_book").fetchall()
-        for row in rows:
+    # ------------------------------------------------------------------
+    # Global Device Telemetry Cache (NEVER exposed unscoped)
+    # ------------------------------------------------------------------
+    def _pinned_device_ids(self, db_sess: Session) -> set[str]:
+        pinned: set[str] = set(db_sess.scalars(select(UserDevice.device_id)).all())
+        ab_rows = db_sess.scalars(select(AddressBook.data_json)).all()
+        for data_json in ab_rows:
             try:
-                parsed = json.loads(row["data_json"])
+                parsed = json.loads(data_json)
             except (TypeError, ValueError):
                 continue
             peers = parsed.get("peers")
@@ -382,56 +1093,35 @@ class Database:
                     if isinstance(peer, dict):
                         pid = peer.get("id")
                         if isinstance(pid, str) and pid:
-                            peer_ids.add(pid)
-        return peer_ids
+                            pinned.add(pid)
+        return pinned
 
-    # ------------------------------------------------------------------
-    # Devices (sysinfo + heartbeat)
-    # ------------------------------------------------------------------
-    def _ensure_device_slot_locked(self, device_id: str, now: int) -> None:
-        existing = self._conn.execute(
-            "SELECT 1 FROM devices WHERE id = ?", (device_id,)
-        ).fetchone()
-        if existing is not None:
+    def _ensure_device_slot(self, db_sess: Session, device_id: str, now: int) -> None:
+        if db_sess.get(Device, device_id) is not None:
             return
-
-        ab_peer_ids = self._address_book_peer_ids_locked()
-        if device_id in ab_peer_ids:
-            return
-
-        count_row = self._conn.execute("SELECT COUNT(*) AS c FROM devices").fetchone()
-        current_count = int(count_row["c"]) if count_row is not None else 0
+        current_count = int(db_sess.scalar(select(func.count()).select_from(Device)) or 0)
         if current_count < self._max_devices:
             return
 
+        pinned = self._pinned_device_ids(db_sess)
+        if device_id in pinned:
+            return
+
         stale_cutoff = now - STALE_DEVICE_EVICTION_SECONDS
-        candidates = self._conn.execute(
-            """
-            SELECT id FROM devices
-            WHERE last_heartbeat_at < ? AND updated_at < ?
-            ORDER BY last_heartbeat_at ASC, updated_at ASC
-            """,
-            (stale_cutoff, stale_cutoff),
-        ).fetchall()
-
+        candidates = list(
+            db_sess.scalars(
+                select(Device.id)
+                .where(and_(Device.last_heartbeat_at < stale_cutoff, Device.updated_at < stale_cutoff))
+                .order_by(Device.last_heartbeat_at.asc(), Device.updated_at.asc())
+            ).all()
+        )
         to_evict = current_count - self._max_devices + 1
-        evicted_ids: list[str] = []
-        for cand in candidates:
-            cid = str(cand["id"])
-            if cid in ab_peer_ids:
-                continue
-            evicted_ids.append(cid)
-            if len(evicted_ids) >= to_evict:
-                break
+        evicted = [cid for cid in candidates if cid not in pinned][:to_evict]
+        if evicted:
+            db_sess.execute(delete(Device).where(Device.id.in_(evicted)))
 
-        if evicted_ids:
-            self._conn.executemany(
-                "DELETE FROM devices WHERE id = ?",
-                [(cid,) for cid in evicted_ids],
-            )
-
-        recheck = self._conn.execute("SELECT COUNT(*) AS c FROM devices").fetchone()
-        if int(recheck["c"]) >= self._max_devices:
+        recheck = int(db_sess.scalar(select(func.count()).select_from(Device)) or 0)
+        if recheck >= self._max_devices:
             raise DeviceLimitExceededError("Maximum device capacity reached")
 
     def upsert_sysinfo(
@@ -449,45 +1139,56 @@ class Database:
     ) -> None:
         now = self.now()
         platform = normalize_platform(os_name)
-        with self._lock, self._conn:
-            self._ensure_device_slot_locked(device_id, now)
-            self._conn.execute(
-                """
-                INSERT INTO devices (
-                    id, uuid, version, hostname, username, cpu, memory, os, platform,
-                    last_ip, active_conns_json, sysinfo_reported, sysinfo_updated_at,
-                    last_heartbeat_at, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 1, ?, 0, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    uuid = excluded.uuid,
-                    version = excluded.version,
-                    hostname = excluded.hostname,
-                    username = excluded.username,
-                    cpu = excluded.cpu,
-                    memory = excluded.memory,
-                    os = excluded.os,
-                    platform = excluded.platform,
-                    last_ip = excluded.last_ip,
-                    sysinfo_reported = 1,
-                    sysinfo_updated_at = excluded.sysinfo_updated_at,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    device_id,
-                    device_uuid,
-                    version,
-                    hostname,
-                    username,
-                    cpu,
-                    memory,
-                    os_name,
-                    platform,
-                    last_ip,
-                    now,
-                    now,
-                    now,
-                ),
+        with self._session_factory() as db_sess:
+            existing_dev = db_sess.get(Device, device_id)
+            if (
+                existing_dev is not None
+                and existing_dev.uuid
+                and not hmac.compare_digest(existing_dev.uuid, device_uuid)
+            ):
+                raise DeviceOwnershipMismatchError("Device UUID mismatch")
+            self._ensure_device_slot(db_sess, device_id, now)
+            stmt = self._upsert_stmt(Device).values(
+                id=device_id,
+                uuid=device_uuid,
+                version=version,
+                hostname=hostname,
+                os_username=username,
+                cpu=cpu,
+                memory=memory,
+                os=os_name,
+                platform=platform,
+                last_ip=last_ip,
+                active_conns_json="[]",
+                sysinfo_reported=1,
+                sysinfo_updated_at=now,
+                last_heartbeat_at=0,
+                created_at=now,
+                updated_at=now,
             )
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["id"],
+                set_={
+                    "uuid": device_uuid,
+                    "version": version,
+                    "hostname": hostname,
+                    "os_username": username,
+                    "cpu": cpu,
+                    "memory": memory,
+                    "os": os_name,
+                    "platform": platform,
+                    "last_ip": last_ip,
+                    "sysinfo_reported": 1,
+                    "sysinfo_updated_at": now,
+                    "updated_at": now,
+                },
+                where=or_(Device.uuid == "", Device.uuid == device_uuid),
+            )
+            res = db_sess.execute(stmt)
+            if res.rowcount == 0:
+                db_sess.rollback()
+                raise DeviceOwnershipMismatchError("Device UUID mismatch")
+            db_sess.commit()
 
     def upsert_heartbeat(
         self,
@@ -497,56 +1198,411 @@ class Database:
         active_conns: list[int],
         last_ip: str,
     ) -> bool:
-        """Record a heartbeat and return whether sysinfo has already been reported."""
         now = self.now()
         conns_json = json.dumps(active_conns, separators=(",", ":"))
-        with self._lock, self._conn:
-            self._ensure_device_slot_locked(device_id, now)
-            self._conn.execute(
-                """
-                INSERT INTO devices (
-                    id, uuid, last_ip, active_conns_json,
-                    sysinfo_reported, sysinfo_updated_at,
-                    last_heartbeat_at, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    uuid = excluded.uuid,
-                    last_ip = excluded.last_ip,
-                    active_conns_json = excluded.active_conns_json,
-                    last_heartbeat_at = excluded.last_heartbeat_at,
-                    updated_at = excluded.updated_at
-                """,
-                (device_id, device_uuid, last_ip, conns_json, now, now, now),
+        with self._session_factory() as db_sess:
+            existing_dev = db_sess.get(Device, device_id)
+            if (
+                existing_dev is not None
+                and existing_dev.uuid
+                and not hmac.compare_digest(existing_dev.uuid, device_uuid)
+            ):
+                raise DeviceOwnershipMismatchError("Device UUID mismatch")
+            self._ensure_device_slot(db_sess, device_id, now)
+            stmt = self._upsert_stmt(Device).values(
+                id=device_id,
+                uuid=device_uuid,
+                version="",
+                hostname="",
+                os_username="",
+                cpu="",
+                memory="",
+                os="",
+                platform="",
+                last_ip=last_ip,
+                active_conns_json=conns_json,
+                sysinfo_reported=0,
+                sysinfo_updated_at=0,
+                last_heartbeat_at=now,
+                created_at=now,
+                updated_at=now,
             )
-            row = self._conn.execute(
-                "SELECT sysinfo_reported FROM devices WHERE id = ?", (device_id,)
-            ).fetchone()
-            return bool(row is not None and int(row["sysinfo_reported"]) == 1)
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["id"],
+                set_={
+                    "uuid": device_uuid,
+                    "last_ip": last_ip,
+                    "active_conns_json": conns_json,
+                    "last_heartbeat_at": now,
+                    "updated_at": now,
+                },
+                where=or_(Device.uuid == "", Device.uuid == device_uuid),
+            )
+            res = db_sess.execute(stmt)
+            if res.rowcount == 0:
+                db_sess.rollback()
+                raise DeviceOwnershipMismatchError("Device UUID mismatch")
+            reported = db_sess.scalar(select(Device.sysinfo_reported).where(Device.id == device_id))
+            db_sess.commit()
+            return bool(reported == 1)
 
-    def list_devices(self) -> list[dict[str, Any]]:
-        with self._lock:
-            rows = self._conn.execute(
-                """
-                SELECT id, uuid, version, hostname, username, cpu, memory, os,
-                       platform, last_ip, active_conns_json, sysinfo_reported,
-                       sysinfo_updated_at, last_heartbeat_at, created_at, updated_at
-                FROM devices
-                ORDER BY last_heartbeat_at DESC, id ASC
-                """
-            ).fetchall()
-            return [self._decode_device_row(r) for r in rows]
+    def get_devices_map_for_ids(self, device_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
+        ids = {d for d in device_ids if d}
+        if not ids:
+            return {}
+        with self._session_factory() as db_sess:
+            rows = db_sess.scalars(select(Device).where(Device.id.in_(ids))).all()
+            return {r.id: _device_to_dict(r) for r in rows}
 
-    def get_devices_map(self) -> dict[str, dict[str, Any]]:
-        return {dev["id"]: dev for dev in self.list_devices()}
+    # ------------------------------------------------------------------
+    # SMS Audit Logs & Anti-Abuse Counters
+    # ------------------------------------------------------------------
+    def reserve_sms_send_audit(
+        self,
+        *,
+        phone_hmac: str,
+        scene: str,
+        client_ip: str,
+        device_uuid: str = "",
+        out_id: str = "",
+    ) -> int:
+        now = self.now()
+        with self._session_factory() as db_sess:
+            row = SmsAuditLog(
+                phone_hmac=phone_hmac,
+                scene=scene,
+                action="send",
+                client_ip=client_ip,
+                device_uuid=device_uuid,
+                out_id=out_id,
+                provider_code="PENDING",
+                created_at=now,
+            )
+            db_sess.add(row)
+            db_sess.commit()
+            return int(row.id)
 
-    @staticmethod
-    def _decode_device_row(row: sqlite3.Row) -> dict[str, Any]:
-        item = dict(row)
-        try:
-            conns = json.loads(item.get("active_conns_json") or "[]")
-            if not isinstance(conns, list):
-                conns = []
-        except (TypeError, ValueError):
-            conns = []
-        item["active_conns"] = [int(c) for c in conns if isinstance(c, int)]
-        return item
+    def finalize_sms_send_audit(
+        self,
+        audit_id: int,
+        *,
+        out_id: str,
+        provider_code: str,
+    ) -> None:
+        with self._session_factory() as db_sess:
+            db_sess.execute(
+                update(SmsAuditLog)
+                .where(SmsAuditLog.id == audit_id)
+                .values(out_id=out_id, provider_code=provider_code[:64])
+            )
+            db_sess.commit()
+
+    def fail_sms_send_audit(
+        self,
+        audit_id: int,
+        *,
+        provider_code: str,
+    ) -> None:
+        with self._session_factory() as db_sess:
+            db_sess.execute(
+                update(SmsAuditLog)
+                .where(SmsAuditLog.id == audit_id)
+                .values(action="send_failed", provider_code=provider_code[:64])
+            )
+            db_sess.commit()
+
+    def record_sms_audit(
+        self,
+        *,
+        phone_hmac: str,
+        scene: str,
+        action: str,
+        client_ip: str,
+        device_uuid: str = "",
+        out_id: str = "",
+        provider_code: str = "",
+    ) -> None:
+        now = self.now()
+        with self._session_factory() as db_sess:
+            db_sess.add(
+                SmsAuditLog(
+                    phone_hmac=phone_hmac,
+                    scene=scene,
+                    action=action,
+                    client_ip=client_ip,
+                    device_uuid=device_uuid,
+                    out_id=out_id,
+                    provider_code=provider_code,
+                    created_at=now,
+                )
+            )
+            db_sess.commit()
+
+    def get_sms_send_stats(
+        self,
+        *,
+        phone_hmac: str,
+        client_ip: str,
+        device_uuid: str,
+        now: int,
+    ) -> dict[str, Any]:
+        day_start = now - (now % 86400)
+        hour_start = now - 3600
+        ten_min_start = now - 600
+        min_start = now - 60
+
+        with self._session_factory() as db_sess:
+            last_phone_send = db_sess.scalar(
+                select(func.max(SmsAuditLog.created_at)).where(
+                    and_(SmsAuditLog.phone_hmac == phone_hmac, SmsAuditLog.action == "send")
+                )
+            )
+            phone_hourly_ts = list(
+                db_sess.scalars(
+                    select(SmsAuditLog.created_at)
+                    .where(
+                        and_(
+                            SmsAuditLog.phone_hmac == phone_hmac,
+                            SmsAuditLog.action == "send",
+                            SmsAuditLog.created_at > hour_start,
+                        )
+                    )
+                    .order_by(SmsAuditLog.created_at.asc())
+                ).all()
+            )
+            phone_daily_count = int(
+                db_sess.scalar(
+                    select(func.count())
+                    .select_from(SmsAuditLog)
+                    .where(
+                        and_(
+                            SmsAuditLog.phone_hmac == phone_hmac,
+                            SmsAuditLog.action == "send",
+                            SmsAuditLog.created_at >= day_start,
+                        )
+                    )
+                )
+                or 0
+            )
+            ip_min_ts = list(
+                db_sess.scalars(
+                    select(SmsAuditLog.created_at)
+                    .where(
+                        and_(
+                            SmsAuditLog.client_ip == client_ip,
+                            SmsAuditLog.action == "send",
+                            SmsAuditLog.created_at > min_start,
+                        )
+                    )
+                    .order_by(SmsAuditLog.created_at.asc())
+                ).all()
+            )
+            ip_10m_count = int(
+                db_sess.scalar(
+                    select(func.count())
+                    .select_from(SmsAuditLog)
+                    .where(
+                        and_(
+                            SmsAuditLog.client_ip == client_ip,
+                            SmsAuditLog.action == "send",
+                            SmsAuditLog.created_at > ten_min_start,
+                        )
+                    )
+                )
+                or 0
+            )
+            ip_daily_count = int(
+                db_sess.scalar(
+                    select(func.count())
+                    .select_from(SmsAuditLog)
+                    .where(
+                        and_(
+                            SmsAuditLog.client_ip == client_ip,
+                            SmsAuditLog.action == "send",
+                            SmsAuditLog.created_at >= day_start,
+                        )
+                    )
+                )
+                or 0
+            )
+            device_daily_count = 0
+            if device_uuid:
+                device_daily_count = int(
+                    db_sess.scalar(
+                        select(func.count())
+                        .select_from(SmsAuditLog)
+                        .where(
+                            and_(
+                                SmsAuditLog.device_uuid == device_uuid,
+                                SmsAuditLog.action == "send",
+                                SmsAuditLog.created_at >= day_start,
+                            )
+                        )
+                    )
+                    or 0
+                )
+            global_daily_count = int(
+                db_sess.scalar(
+                    select(func.count())
+                    .select_from(SmsAuditLog)
+                    .where(
+                        and_(
+                            SmsAuditLog.action == "send",
+                            SmsAuditLog.created_at >= day_start,
+                        )
+                    )
+                )
+                or 0
+            )
+
+        return {
+            "day_start": day_start,
+            "last_phone_send_at": int(last_phone_send) if last_phone_send is not None else None,
+            "phone_hourly_timestamps": [int(t) for t in phone_hourly_ts],
+            "phone_daily_count": phone_daily_count,
+            "ip_minute_timestamps": [int(t) for t in ip_min_ts],
+            "ip_10m_count": ip_10m_count,
+            "ip_daily_count": ip_daily_count,
+            "device_daily_count": device_daily_count,
+            "global_daily_count": global_daily_count,
+        }
+
+    def get_recent_send_out_id(
+        self,
+        *,
+        phone_hmac: str,
+        scene: str,
+        now: int,
+        valid_seconds: int = 300,
+    ) -> str | None:
+        cutoff = now - valid_seconds
+        with self._session_factory() as db_sess:
+            row = db_sess.scalar(
+                select(SmsAuditLog.out_id)
+                .where(
+                    and_(
+                        SmsAuditLog.phone_hmac == phone_hmac,
+                        SmsAuditLog.scene == scene,
+                        SmsAuditLog.action == "send",
+                        SmsAuditLog.provider_code != "PENDING",
+                        SmsAuditLog.created_at >= cutoff,
+                    )
+                )
+                .order_by(SmsAuditLog.created_at.desc(), SmsAuditLog.id.desc())
+                .limit(1)
+            )
+            if not row:
+                return None
+            consumed = db_sess.scalar(
+                select(SmsAuditLog.id)
+                .where(
+                    and_(
+                        SmsAuditLog.phone_hmac == phone_hmac,
+                        SmsAuditLog.scene == scene,
+                        SmsAuditLog.action == "verify_ok",
+                        SmsAuditLog.created_at >= cutoff,
+                        SmsAuditLog.out_id == row,
+                    )
+                )
+                .limit(1)
+            )
+            return None if consumed is not None else str(row)
+
+    def get_otp_fail_timestamps(
+        self,
+        *,
+        phone_hmac: str,
+        scene: str,
+        now: int,
+        window_seconds: int = 900,
+    ) -> list[int]:
+        window_start = now - window_seconds
+        with self._session_factory() as db_sess:
+            last_ok = db_sess.scalar(
+                select(func.max(SmsAuditLog.created_at)).where(
+                    and_(
+                        SmsAuditLog.phone_hmac == phone_hmac,
+                        SmsAuditLog.scene == scene,
+                        SmsAuditLog.action == "verify_ok",
+                        SmsAuditLog.created_at >= window_start,
+                    )
+                )
+            )
+            effective_start = max(window_start, int(last_ok)) if last_ok is not None else window_start
+            rows = db_sess.scalars(
+                select(SmsAuditLog.created_at)
+                .where(
+                    and_(
+                        SmsAuditLog.phone_hmac == phone_hmac,
+                        SmsAuditLog.scene == scene,
+                        SmsAuditLog.action == "verify_fail",
+                        SmsAuditLog.created_at > effective_start,
+                    )
+                )
+                .order_by(SmsAuditLog.created_at.asc())
+            ).all()
+            return [int(t) for t in rows]
+
+    # ------------------------------------------------------------------
+    # Invite Codes
+    # ------------------------------------------------------------------
+    def is_invite_valid(self, code: str) -> bool:
+        if not code:
+            return False
+        now = self.now()
+        with self._session_factory() as db_sess:
+            row = db_sess.scalar(
+                select(InviteCode.code).where(
+                    and_(
+                        InviteCode.code == code,
+                        InviteCode.used_count < InviteCode.max_uses,
+                        or_(
+                            InviteCode.expires_at.is_(None),
+                            InviteCode.expires_at > now,
+                        ),
+                    )
+                )
+            )
+            return row is not None
+
+    def create_invite_code(
+        self,
+        *,
+        code: str,
+        max_uses: int = 1,
+        note: str = "",
+        created_by: str | None = None,
+        expires_at: int | None = None,
+    ) -> dict[str, Any]:
+        now = self.now()
+        with self._session_factory() as db_sess:
+            inv = InviteCode(
+                code=code,
+                max_uses=max_uses,
+                used_count=0,
+                note=note,
+                created_by=created_by,
+                expires_at=expires_at,
+                created_at=now,
+            )
+            db_sess.add(inv)
+            db_sess.commit()
+            return _invite_to_dict(inv)
+
+    def list_invite_codes(self) -> list[dict[str, Any]]:
+        with self._session_factory() as db_sess:
+            rows = db_sess.scalars(
+                select(InviteCode).order_by(InviteCode.created_at.desc(), InviteCode.code.asc())
+            ).all()
+            return [_invite_to_dict(r) for r in rows]
+
+    def revoke_invite_code(self, code: str) -> bool:
+        now = self.now()
+        with self._session_factory() as db_sess:
+            inv = db_sess.get(InviteCode, code)
+            if inv is None:
+                return False
+            inv.expires_at = now
+            inv.max_uses = inv.used_count
+            db_sess.commit()
+            return True

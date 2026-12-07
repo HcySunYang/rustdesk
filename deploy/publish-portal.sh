@@ -314,8 +314,8 @@ PY
 
 refresh_cdn_short_cache_urls() {
     local refresh_paths
-    refresh_paths="$(printf 'https://%s/\nhttps://%s/index.html\nhttps://%s/releases/latest.json' \
-        "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}")"
+    refresh_paths="$(printf 'https://%s/\nhttps://%s/index.html\nhttps://%s/releases/latest.json\nhttps://%s/legal/terms.html\nhttps://%s/legal/privacy.html' \
+        "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}")"
 
     local refresh_json task_id
     refresh_json="$(aliyun --profile "${RAM_PROFILE}" cdn RefreshObjectCaches \
@@ -327,7 +327,7 @@ data = json.load(sys.stdin)
 print(data.get("RefreshTaskId", ""))
 ')"
     [[ -n "${task_id}" ]] || vr_log_fail "CDN 刷新提交失败，未获取到 RefreshTaskId！"
-    vr_log_ok "已提交 CDN 精确刷新（3 个短缓存 URL，TaskId=${task_id}），开始轮询至 Complete..."
+    vr_log_ok "已提交 CDN 精确刷新（5 个短缓存 URL，TaskId=${task_id}），开始轮询至 Complete..."
 
     local task_json status
     for _ in $(seq 1 60); do
@@ -405,6 +405,10 @@ verify_local_portal_and_dmg() {
         || vr_log_fail "缺少根目录图标: ${PORTAL_DIST}/favicon.svg"
     [[ -s "${PORTAL_DIST}/apple-touch-icon.png" ]] \
         || vr_log_fail "缺少 Apple Touch 图标: ${PORTAL_DIST}/apple-touch-icon.png"
+    [[ -s "${PORTAL_DIST}/legal/terms.html" ]] \
+        || vr_log_fail "缺少法律协议页面: ${PORTAL_DIST}/legal/terms.html"
+    [[ -s "${PORTAL_DIST}/legal/privacy.html" ]] \
+        || vr_log_fail "缺少隐私政策页面: ${PORTAL_DIST}/legal/privacy.html"
 
     local css_count=0 js_count=0 webp_count=0
     local asset_file asset_name asset_size
@@ -428,9 +432,13 @@ verify_local_portal_and_dmg() {
     [[ "${js_count}" -ge 1 ]] || vr_log_fail "portal/dist/assets/ 缺少带 content-hash 的 .js 文件！"
     [[ "${webp_count}" -ge 3 ]] || vr_log_fail "portal/dist/assets/ 至少须包含 3 张 .webp 截图，当前检测到 ${webp_count} 张！"
 
-    # 扫描 index.html 与 assets/*.js：0 处 GitHub / RustDesk / fonts.googleapis
+    # 扫描 index.html、legal/*.html 与 assets/*.js：0 处 GitHub / RustDesk / fonts.googleapis
     local forbidden_hits=""
-    local scan_targets=("${PORTAL_DIST}/index.html")
+    local scan_targets=(
+        "${PORTAL_DIST}/index.html"
+        "${PORTAL_DIST}/legal/terms.html"
+        "${PORTAL_DIST}/legal/privacy.html"
+    )
     local js_file
     while IFS= read -r js_file; do
         scan_targets+=("${js_file}")
@@ -594,12 +602,16 @@ run_publish_dry_run() {
     vr_log_info "     - favicon.svg ($(mime_for_file "${PORTAL_DIST}/favicon.svg"))"
     vr_log_info "     - apple-touch-icon.png ($(mime_for_file "${PORTAL_DIST}/apple-touch-icon.png"))"
     vr_log_info "  5) 生成临时 releases/latest.json（v${VERIFIED_VERSION} / ${VERIFIED_SIZE_LABEL}）并按顺序上传短缓存入口（Cache-Control: ${CACHE_SHORT}）："
+    vr_log_info "     - legal/terms.html (text/html; charset=utf-8)"
+    vr_log_info "     - legal/privacy.html (text/html; charset=utf-8)"
     vr_log_info "     - releases/latest.json (application/json; charset=utf-8)"
     vr_log_info "     - index.html (text/html; charset=utf-8)"
-    vr_log_info "  6) 仅精确刷新 3 个 CDN 短缓存 URL 并轮询至 Complete："
+    vr_log_info "  6) 仅精确刷新 5 个 CDN 短缓存 URL 并轮询至 Complete："
     vr_log_info "     - https://<VR_PORTAL_CDN_DOMAIN>/"
     vr_log_info "     - https://<VR_PORTAL_CDN_DOMAIN>/index.html"
     vr_log_info "     - https://<VR_PORTAL_CDN_DOMAIN>/releases/latest.json"
+    vr_log_info "     - https://<VR_PORTAL_CDN_DOMAIN>/legal/terms.html"
+    vr_log_info "     - https://<VR_PORTAL_CDN_DOMAIN>/legal/privacy.html"
     vr_log_info "  7) 后置校验: 私有 OSS 直连 HTTP 403 + 共存业务与 vr /health 均为 HTTP 200"
 
     if [[ "${FALLBACK_VERSION_MATCH}" == "false" ]]; then
@@ -667,13 +679,15 @@ run_publish_apply() {
         "${VERIFIED_SHA256}" \
         "${MIN_MACOS}"
 
-    vr_log_info "4/5 切换短缓存入口（releases/latest.json -> index.html）..."
+    vr_log_info "4/5 切换短缓存入口（legal/*.html -> releases/latest.json -> index.html）..."
+    oss_upload_file "${PORTAL_DIST}/legal/terms.html" "legal/terms.html" "${CACHE_SHORT}"
+    oss_upload_file "${PORTAL_DIST}/legal/privacy.html" "legal/privacy.html" "${CACHE_SHORT}"
     oss_upload_file "${latest_json_path}" "releases/latest.json" "${CACHE_SHORT}"
     oss_upload_file "${PORTAL_DIST}/index.html" "index.html" "${CACHE_SHORT}"
-    vr_log_ok "4/5 已原子切换 releases/latest.json 与 index.html（max-age=60, must-revalidate）。"
+    vr_log_ok "4/5 已原子切换 legal/*.html、releases/latest.json 与 index.html（max-age=60, must-revalidate）。"
 
-    # 6. 精确刷新 3 个短缓存 CDN URL
-    vr_log_info "5/5 精确刷新 3 个短缓存 CDN URL..."
+    # 6. 精确刷新 5 个短缓存 CDN URL
+    vr_log_info "5/5 精确刷新 5 个短缓存 CDN URL..."
     refresh_cdn_short_cache_urls
 
     # 7. 后置校验

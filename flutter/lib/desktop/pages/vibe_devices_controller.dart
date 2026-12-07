@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
+import 'package:flutter_hbb/common/vibe_auth_service.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
@@ -113,25 +114,25 @@ class VibeDeviceItem {
     return parts.join(' · ');
   }
 
-  /// Human-readable relative heartbeat time computed from `server_time`.
+  /// Human-readable relative activity time computed from `server_time`.
   String heartbeatLabel(int serverTimeSeconds) {
     if (lastHeartbeatAt <= 0 || serverTimeSeconds <= 0) {
       return '';
     }
     final delta = serverTimeSeconds - lastHeartbeatAt;
     if (delta <= 60) {
-      return '最近心跳：刚刚';
+      return '刚刚活跃';
     }
     if (delta < 3600) {
       final mins = (delta / 60).floor();
-      return '最近心跳：$mins 分钟前';
+      return '$mins 分钟前活跃';
     }
     if (delta < 86400) {
       final hours = (delta / 3600).floor();
-      return '最近心跳：$hours 小时前';
+      return '$hours 小时前活跃';
     }
     final days = (delta / 86400).floor();
-    return '最近心跳：$days 天前';
+    return '$days 天前活跃';
   }
 
   /// Best-effort Apple form factor derived strictly from real device strings.
@@ -552,6 +553,7 @@ class VibeDevicesController extends ChangeNotifier {
     required List<Peer> Function() getAbPeers,
     required List<Peer> Function() getFavPeers,
     required List<Peer> Function() getRecentPeers,
+    VoidCallback? onUnauthorized,
     this.refreshInterval = const Duration(seconds: 12),
   })  : _fetchVrDevices = fetchVrDevices,
         _queryHbbsOnlines = queryHbbsOnlines,
@@ -562,13 +564,14 @@ class VibeDevicesController extends ChangeNotifier {
         _getMyId = getMyId,
         _getAbPeers = getAbPeers,
         _getFavPeers = getFavPeers,
-        _getRecentPeers = getRecentPeers;
+        _getRecentPeers = getRecentPeers,
+        _onUnauthorized = onUnauthorized;
 
   static bool _alwaysHasToken() => true;
 
   /// Creates a production controller wired to RustDesk's existing `gFFI`,
   /// `bind`, and `http_service`.
-  factory VibeDevicesController.live() {
+  factory VibeDevicesController.live({VoidCallback? onUnauthorized}) {
     return VibeDevicesController(
       fetchVrDevices: _fetchLiveVrDevices,
       queryHbbsOnlines: (ids) => bind.queryOnlines(ids: ids),
@@ -587,6 +590,7 @@ class VibeDevicesController extends ChangeNotifier {
       getAbPeers: () => List<Peer>.from(gFFI.abModel.currentAbPeers),
       getFavPeers: () => List<Peer>.from(gFFI.favoritePeersModel.peers),
       getRecentPeers: () => List<Peer>.from(gFFI.recentPeersModel.peers),
+      onUnauthorized: onUnauthorized,
     );
   }
 
@@ -603,6 +607,7 @@ class VibeDevicesController extends ChangeNotifier {
   final List<Peer> Function() _getAbPeers;
   final List<Peer> Function() _getFavPeers;
   final List<Peer> Function() _getRecentPeers;
+  final VoidCallback? _onUnauthorized;
   final Duration refreshInterval;
 
   List<VibeDeviceItem> _devices = const [];
@@ -640,11 +645,8 @@ class VibeDevicesController extends ChangeNotifier {
     if (bind.mainGetLocalOption(key: 'access_token').trim().isEmpty) {
       return null;
     }
-    final apiServer = (await bind.mainGetApiServer()).trim();
-    if (apiServer.isEmpty) return null;
-    final base = apiServer.endsWith('/')
-        ? apiServer.substring(0, apiServer.length - 1)
-        : apiServer;
+    final base = await VibeAuthService.resolveLiveApiBaseUrl();
+    if (base.isEmpty) return null;
     final uri = Uri.tryParse('$base/api/vr/devices');
     if (uri == null) return null;
     try {
@@ -762,6 +764,7 @@ class VibeDevicesController extends ChangeNotifier {
             _vrApiDevices = const [];
             _serverTime = 0;
             _vrApiActive = false;
+            _onUnauthorized?.call();
           }
         }
       } else {

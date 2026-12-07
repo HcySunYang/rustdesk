@@ -1,0 +1,2035 @@
+import 'dart:async';
+import 'dart:io' show Platform;
+import 'dart:math' as math;
+import 'dart:ui';
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/vibe_auth_service.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+enum _AuthModalStep {
+  phoneEntry,
+  inviteGate,
+  otpVerify,
+  onboarding,
+}
+
+/// Presents the Liquid Glass SMS login & onboarding modal (`U01` / `U02` / `U03`).
+///
+/// Returns `true` when the user completes authentication, or `false` / `null`
+/// if dismissed.
+Future<bool?> showVibeAuthModal(
+  BuildContext context, {
+  VibeAuthService? authService,
+  String? defaultDeviceName,
+  Future<void> Function(Uri uri)? urlLauncher,
+  ValueChanged<String>? onNotice,
+}) {
+  final service = authService ?? VibeAuthService.instance;
+  final isDark = Theme.of(context).brightness == Brightness.dark;
+  return showGeneralDialog<bool>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: '关闭登录弹窗',
+    barrierColor: Colors.black.withAlpha(isDark ? 145 : 75),
+    transitionDuration: const Duration(milliseconds: 180),
+    pageBuilder: (ctx, animation, secondaryAnimation) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: VibeAuthModal(
+            authService: service,
+            defaultDeviceName: defaultDeviceName,
+            urlLauncher: urlLauncher,
+            onNotice: onNotice,
+          ),
+        ),
+      );
+    },
+    transitionBuilder: (ctx, animation, secondaryAnimation, child) {
+      final curved =
+          CurvedAnimation(parent: animation, curve: Curves.easeOutCubic);
+      return FadeTransition(
+        opacity: curved,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.96, end: 1.0).animate(curved),
+          child: child,
+        ),
+      );
+    },
+  );
+}
+
+class VibeAuthModal extends StatefulWidget {
+  const VibeAuthModal({
+    super.key,
+    required this.authService,
+    this.defaultDeviceName,
+    this.urlLauncher,
+    this.onNotice,
+  });
+
+  final VibeAuthService authService;
+  final String? defaultDeviceName;
+  final Future<void> Function(Uri uri)? urlLauncher;
+  final ValueChanged<String>? onNotice;
+
+  @override
+  State<VibeAuthModal> createState() => _VibeAuthModalState();
+}
+
+class _VibeAuthModalState extends State<VibeAuthModal> {
+  final TextEditingController _phoneController = TextEditingController();
+  final TextEditingController _inlineCodeController = TextEditingController();
+  final TextEditingController _inviteController = TextEditingController();
+  final TextEditingController _nicknameController = TextEditingController();
+  final TextEditingController _deviceNameController = TextEditingController();
+
+  final FocusNode _phoneFocus = FocusNode();
+  final FocusNode _inlineCodeFocus = FocusNode();
+  final FocusNode _inviteFocus = FocusNode();
+
+  final GlobalKey<VibeOtpInputRowState> _otpKey =
+      GlobalKey<VibeOtpInputRowState>();
+
+  late final TapGestureRecognizer _termsTap;
+  late final TapGestureRecognizer _privacyTap;
+
+  _AuthModalStep _step = _AuthModalStep.phoneEntry;
+  VibeAuthConfig _config = const VibeAuthConfig();
+  bool _agreed = false;
+  bool _busy = false;
+  String? _errorText;
+  String _otpValue = '';
+  String _maskedPhone = '';
+  String? _verifiedInviteCode;
+
+  static const int _maxButtonCooldownSeconds = 120;
+
+  VibeCaptchaChallenge? _pendingCaptcha;
+  int _captchaAttempt = 0;
+  int _cooldownSeconds = 0;
+  String _cooldownPhone = '';
+  String? _pendingQuotaNotice;
+  Timer? _cooldownTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _config = widget.authService.authConfig ?? const VibeAuthConfig();
+    _termsTap = TapGestureRecognizer()..onTap = () => _openLegalUrl(_config.termsUrl);
+    _privacyTap = TapGestureRecognizer()
+      ..onTap = () => _openLegalUrl(_config.privacyUrl);
+    _phoneController.addListener(_onInputEdited);
+    _inlineCodeController.addListener(_onInputEdited);
+    _inviteController.addListener(_onInputEdited);
+    _nicknameController.addListener(_onNicknameEdited);
+    _phoneFocus.addListener(_onFocusChanged);
+    _inlineCodeFocus.addListener(_onFocusChanged);
+    _inviteFocus.addListener(_onFocusChanged);
+    _loadConfig();
+  }
+
+  @override
+  void dispose() {
+    _cooldownTimer?.cancel();
+    _termsTap.dispose();
+    _privacyTap.dispose();
+    _phoneController.dispose();
+    _inlineCodeController.dispose();
+    _inviteController.dispose();
+    _nicknameController.dispose();
+    _deviceNameController.dispose();
+    _phoneFocus.removeListener(_onFocusChanged);
+    _inlineCodeFocus.removeListener(_onFocusChanged);
+    _inviteFocus.removeListener(_onFocusChanged);
+    _phoneFocus.dispose();
+    _inlineCodeFocus.dispose();
+    _inviteFocus.dispose();
+    super.dispose();
+  }
+
+  void _onFocusChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  void _onInputEdited() {
+    if (!mounted) return;
+    final currentPhone = normalizeChinaPhone(_phoneController.text);
+    final phoneChanged =
+        _cooldownPhone.isNotEmpty && currentPhone != _cooldownPhone;
+    final inviteStale = _verifiedInviteCode != null &&
+        _maskedPhone.isNotEmpty &&
+        currentPhone.length == 11 &&
+        maskChinaPhone(currentPhone) != _maskedPhone;
+    if (phoneChanged || inviteStale || _errorText != null) {
+      if (phoneChanged) {
+        _cooldownTimer?.cancel();
+      }
+      setState(() {
+        if (phoneChanged) {
+          _cooldownSeconds = 0;
+          _cooldownPhone = '';
+          _verifiedInviteCode = null;
+        } else if (inviteStale) {
+          _verifiedInviteCode = null;
+        }
+        _errorText = null;
+      });
+    }
+  }
+
+  void _onNicknameEdited() {
+    if (mounted && _step == _AuthModalStep.onboarding) {
+      setState(() {});
+    }
+  }
+
+  Future<void> _loadConfig() async {
+    final loaded = await widget.authService.loadAuthConfig(force: true);
+    if (!mounted) return;
+    setState(() {
+      _config = loaded;
+    });
+  }
+
+  Future<void> _openLegalUrl(String rawUrl) async {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return;
+    if (widget.urlLauncher != null) {
+      await widget.urlLauncher!(uri);
+    } else {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
+  }
+
+  void _emitNotice(String message) {
+    if (widget.onNotice != null) {
+      widget.onNotice!(message);
+    } else {
+      showToast(message);
+    }
+  }
+
+  void _startCooldown(int seconds, {required String phone}) {
+    _cooldownTimer?.cancel();
+    final safe = seconds > 0 ? seconds : _config.cooldownSeconds;
+    setState(() {
+      _cooldownSeconds = safe;
+      _cooldownPhone = phone;
+    });
+    _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_cooldownSeconds <= 1) {
+        timer.cancel();
+        setState(() {
+          _cooldownSeconds = 0;
+          _cooldownPhone = '';
+        });
+      } else {
+        setState(() => _cooldownSeconds -= 1);
+      }
+    });
+  }
+
+  bool _validatePhoneAndAgreement() {
+    final phone = normalizeChinaPhone(_phoneController.text);
+    if (!isValidChinaPhone(phone)) {
+      setState(() => _errorText = '请输入正确的 11 位中国大陆手机号');
+      return false;
+    }
+    if (!_agreed) {
+      setState(() => _errorText = '请先阅读并同意《用户协议》和《隐私政策》');
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> _requestSms({
+    String? inviteCode,
+    VibeCaptchaSubmission? captcha,
+  }) async {
+    if (_busy) return;
+    if (!_validatePhoneAndAgreement()) return;
+
+    final phone = normalizeChinaPhone(_phoneController.text);
+    final effectiveInvite = inviteCode ?? _verifiedInviteCode;
+
+    setState(() {
+      _busy = true;
+      _errorText = null;
+    });
+
+    try {
+      final res = await widget.authService.sendSms(
+        phone: phone,
+        scene: 'login',
+        inviteCode: effectiveInvite,
+        captcha: captcha,
+      );
+      if (!mounted) return;
+      _startCooldown(res.cooldownSeconds, phone: phone);
+      setState(() {
+        _maskedPhone =
+            res.maskedPhone.isNotEmpty ? res.maskedPhone : maskChinaPhone(phone);
+        _verifiedInviteCode = effectiveInvite;
+        _pendingCaptcha = null;
+        _otpValue = '';
+        _errorText = null;
+        _step = _AuthModalStep.otpVerify;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _otpKey.currentState?.clear();
+        _otpKey.currentState?.focusFirst();
+      });
+    } on VibeAuthException catch (e) {
+      if (!mounted) return;
+      if (e.isInviteRequired) {
+        setState(() {
+          _maskedPhone = maskChinaPhone(phone);
+          _pendingCaptcha = null;
+          _errorText = null;
+          _step = _AuthModalStep.inviteGate;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _inviteFocus.requestFocus();
+        });
+        return;
+      }
+      if (e.errorCode == 'INVALID_INVITE') {
+        setState(() {
+          _maskedPhone = maskChinaPhone(phone);
+          _verifiedInviteCode = null;
+          _pendingCaptcha = null;
+          _step = _AuthModalStep.inviteGate;
+          _errorText = e.friendlyMessage;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _inviteFocus.requestFocus();
+        });
+        return;
+      }
+      if (e.isCaptchaRequired) {
+        await _fetchCaptchaChallenge(
+          errorMessage: captcha != null ? '未对齐目标框或拖动过快，请重新拖动' : null,
+        );
+        return;
+      }
+      if (e.retryAfter != null &&
+          e.retryAfter! > 0 &&
+          e.retryAfter! <= _maxButtonCooldownSeconds) {
+        _startCooldown(e.retryAfter!, phone: phone);
+      }
+      setState(() {
+        if (captcha != null) {
+          _pendingCaptcha = null;
+        }
+        _errorText = e.friendlyMessage;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        if (captcha != null) {
+          _pendingCaptcha = null;
+        }
+        _errorText = '操作未能完成，请稍后重试';
+      });
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _fetchCaptchaChallenge({String? errorMessage}) async {
+    try {
+      final challenge = await widget.authService.createCaptcha();
+      if (!mounted) return;
+      setState(() {
+        _pendingCaptcha = challenge;
+        _captchaAttempt += 1;
+        _errorText = errorMessage;
+      });
+    } on VibeAuthException catch (e) {
+      if (!mounted) return;
+      setState(() => _errorText = e.friendlyMessage);
+    }
+  }
+
+  Future<void> _handleInviteSubmit() async {
+    final code = normalizeInviteCode(_inviteController.text);
+    if (code.length < 6) {
+      setState(() => _errorText = '请输入完整的内测邀请码');
+      return;
+    }
+    await _requestSms(inviteCode: code);
+  }
+
+  Future<void> _handlePhoneEntryPrimaryCta() async {
+    if (_busy) return;
+    if (!_validatePhoneAndAgreement()) return;
+    final inlineCode = _inlineCodeController.text.replaceAll(RegExp(r'[^0-9]'), '');
+    if (inlineCode.length == _config.codeLength) {
+      await _submitLogin(inlineCode);
+    } else {
+      await _requestSms();
+    }
+  }
+
+  Future<void> _submitLogin(String code) async {
+    if (_busy) return;
+    final cleanCode = code.replaceAll(RegExp(r'[^0-9]'), '');
+    if (cleanCode.length != _config.codeLength) {
+      setState(() => _errorText = '请输入 ${_config.codeLength} 位短信验证码');
+      return;
+    }
+
+    final phone = normalizeChinaPhone(_phoneController.text);
+    setState(() {
+      _busy = true;
+      _errorText = null;
+    });
+
+    try {
+      final result = await widget.authService.loginWithSms(
+        phone: phone,
+        code: cleanCode,
+        inviteCode: _verifiedInviteCode,
+      );
+      if (!mounted) return;
+      final quotaNotice = result.deviceQuotaExceeded
+          ? '已达设备绑定上限（${result.user.boundDevicesCount}/${result.user.maxDevices}），请先在账号设置中移除旧设备'
+          : null;
+      if (result.isNewUser || !result.user.onboardingDone) {
+        _nicknameController.text = result.user.displayName.isNotEmpty
+            ? result.user.displayName
+            : result.user.effectiveDisplayName;
+        _deviceNameController.text = _resolveDefaultDeviceName();
+        _pendingQuotaNotice = quotaNotice;
+        setState(() {
+          _errorText = null;
+          _pendingCaptcha = null;
+          _step = _AuthModalStep.onboarding;
+        });
+      } else {
+        if (quotaNotice != null) {
+          _emitNotice(quotaNotice);
+        }
+        Navigator.of(context).pop(true);
+      }
+    } on VibeAuthException catch (e) {
+      if (!mounted) return;
+      if (e.isInviteRequired) {
+        setState(() {
+          _maskedPhone = maskChinaPhone(phone);
+          _step = _AuthModalStep.inviteGate;
+          _errorText = null;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _inviteFocus.requestFocus();
+        });
+        return;
+      }
+      if (e.errorCode == 'INVALID_INVITE') {
+        setState(() {
+          _maskedPhone = maskChinaPhone(phone);
+          _verifiedInviteCode = null;
+          _pendingCaptcha = null;
+          _step = _AuthModalStep.inviteGate;
+          _errorText = e.friendlyMessage;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _inviteFocus.requestFocus();
+        });
+        return;
+      }
+      setState(() {
+        _errorText = e.friendlyMessage;
+      });
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  String _resolveDefaultDeviceName() {
+    final override = widget.defaultDeviceName?.trim();
+    if (override != null && override.isNotEmpty) return override;
+    try {
+      final host = Platform.localHostname.trim();
+      if (host.isNotEmpty) {
+        return host.endsWith('.local')
+            ? host.substring(0, host.length - 6)
+            : host;
+      }
+    } catch (_) {}
+    return '我的 Mac';
+  }
+
+  Future<void> _submitOnboarding() async {
+    if (_busy) return;
+    final nickname = _nicknameController.text.trim();
+    final deviceAlias = _deviceNameController.text.trim();
+    if (nickname.length < 2 || nickname.length > 24) {
+      setState(() => _errorText = '昵称长度需在 2 到 24 个字符之间');
+      return;
+    }
+
+    setState(() {
+      _busy = true;
+      _errorText = null;
+    });
+
+    try {
+      await widget.authService.updateProfile(
+        displayName: nickname,
+        onboardingDone: true,
+        deviceAlias: deviceAlias.isNotEmpty ? deviceAlias : null,
+      );
+      if (!mounted) return;
+      if (_pendingQuotaNotice != null) {
+        _emitNotice(_pendingQuotaNotice!);
+        _pendingQuotaNotice = null;
+      }
+      Navigator.of(context).pop(true);
+    } on VibeAuthException catch (e) {
+      if (!mounted) return;
+      setState(() => _errorText = e.friendlyMessage);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _flushPendingQuotaNotice() {
+    if (_pendingQuotaNotice != null) {
+      _emitNotice(_pendingQuotaNotice!);
+      _pendingQuotaNotice = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    final surfaceColor = glass.isDark
+        ? const Color.fromRGBO(30, 40, 64, 0.88)
+        : const Color.fromRGBO(255, 255, 255, 0.90);
+
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop && _step == _AuthModalStep.onboarding) {
+          _flushPendingQuotaNotice();
+        }
+      },
+      child: Material(
+        type: MaterialType.transparency,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(
+            maxWidth: 436,
+            minWidth: 320,
+            maxHeight: 680,
+          ),
+          child: SizedBox(
+            width: 436,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(28),
+                border: Border.all(color: glass.glassBorderOuter, width: 1),
+                boxShadow: [
+                  BoxShadow(
+                    color: glass.isDark
+                        ? const Color.fromRGBO(2, 6, 23, 0.56)
+                        : const Color.fromRGBO(15, 23, 42, 0.14),
+                    blurRadius: 36,
+                    offset: const Offset(0, 18),
+                  ),
+                ],
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(27.5),
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: surfaceColor,
+                      borderRadius: BorderRadius.circular(27.5),
+                      border:
+                          Border.all(color: glass.glassBorderInner, width: 1),
+                    ),
+                    child: Stack(
+                      children: [
+                        SingleChildScrollView(
+                          padding: const EdgeInsets.fromLTRB(36, 36, 36, 28),
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 180),
+                            switchInCurve: Curves.easeOutCubic,
+                            switchOutCurve: Curves.easeInCubic,
+                            child: _buildActiveStep(context, glass),
+                          ),
+                        ),
+                        Positioned(
+                          top: 16,
+                          right: 16,
+                          child: _ModalCloseButton(
+                            key: const ValueKey('vibe-auth-close-button'),
+                            onTap: () {
+                              if (_step == _AuthModalStep.onboarding) {
+                                _flushPendingQuotaNotice();
+                                Navigator.of(context).pop(true);
+                              } else {
+                                Navigator.of(context).pop(false);
+                              }
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildActiveStep(BuildContext context, VibeGlassTheme glass) {
+    switch (_step) {
+      case _AuthModalStep.phoneEntry:
+        return _buildPhoneEntryStep(glass);
+      case _AuthModalStep.inviteGate:
+        return _buildInviteGateStep(glass);
+      case _AuthModalStep.otpVerify:
+        return _buildOtpVerifyStep(glass);
+      case _AuthModalStep.onboarding:
+        return _buildOnboardingStep(glass);
+    }
+  }
+
+  Widget _buildLogoTile(VibeGlassTheme glass) {
+    return Container(
+      width: 54,
+      height: 54,
+      decoration: BoxDecoration(
+        color: glass.isDark
+            ? const Color.fromRGBO(255, 255, 255, 0.08)
+            : Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: glass.glassBorderOuter, width: 1),
+        boxShadow: [
+          BoxShadow(
+            color: glass.glassShadow,
+            blurRadius: 14,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      alignment: Alignment.center,
+      child: const VibeBotBadge(size: 34),
+    );
+  }
+
+  Widget _buildPhoneEntryStep(VibeGlassTheme glass) {
+    final slotBg = _slotBackground(glass);
+    final phoneDigits = normalizeChinaPhone(_phoneController.text);
+    final canSend = !_busy && _cooldownSeconds == 0 && isValidChinaPhone(phoneDigits);
+
+    return Column(
+      key: const ValueKey('vibe-auth-step-phone'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Center(child: _buildLogoTile(glass)),
+        const SizedBox(height: 16),
+        Text(
+          '登录 VibeRemote',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 22,
+            fontWeight: FontWeight.w700,
+            letterSpacing: -0.3,
+            color: glass.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          '连接并同步你的每一台 Mac',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 13,
+            color: glass.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 24),
+
+        // +86 phone input
+        Container(
+          height: 48,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: slotBg,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: _phoneFocus.hasFocus
+                  ? glass.brandOrbitStart
+                  : glass.glassBorderOuter,
+              width: _phoneFocus.hasFocus ? 1.5 : 1,
+            ),
+          ),
+          child: Row(
+            children: [
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: glass.brandSoft,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  '+86',
+                  style: glass.monoStyle(
+                    fontSize: 13,
+                    color: glass.brandOrbitStart,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Container(width: 1, height: 20, color: glass.divider),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextField(
+                  key: const ValueKey('vibe-auth-phone-input'),
+                  controller: _phoneController,
+                  focusNode: _phoneFocus,
+                  keyboardType: TextInputType.phone,
+                  inputFormatters: const [ChinaPhoneInputFormatter()],
+                  style: glass.monoStyle(
+                    fontSize: 15,
+                    color: glass.textPrimary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    border: InputBorder.none,
+                    hintText: '输入 11 位手机号',
+                    hintStyle: TextStyle(
+                      fontSize: 14,
+                      color: glass.textMuted,
+                    ),
+                  ),
+                  onChanged: (_) => setState(() {}),
+                  onSubmitted: (_) => _requestSms(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // Inline SMS code row + Get Code pill button
+        Container(
+          height: 48,
+          padding: const EdgeInsets.only(left: 14, right: 6),
+          decoration: BoxDecoration(
+            color: slotBg,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: _inlineCodeFocus.hasFocus
+                  ? glass.brandOrbitStart
+                  : glass.glassBorderOuter,
+              width: _inlineCodeFocus.hasFocus ? 1.5 : 1,
+            ),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const ValueKey('vibe-auth-inline-code-input'),
+                  controller: _inlineCodeController,
+                  focusNode: _inlineCodeFocus,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(_config.codeLength),
+                  ],
+                  style: glass.monoStyle(
+                    fontSize: 15,
+                    color: glass.textPrimary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  decoration: InputDecoration(
+                    isDense: true,
+                    border: InputBorder.none,
+                    hintText: '输入短信验证码',
+                    hintStyle: TextStyle(
+                      fontSize: 14,
+                      color: glass.textMuted,
+                    ),
+                  ),
+                  onChanged: (_) => setState(() {}),
+                  onSubmitted: (_) => _handlePhoneEntryPrimaryCta(),
+                ),
+              ),
+              const SizedBox(width: 8),
+              SizedBox(
+                height: 36,
+                child: TextButton(
+                  key: const ValueKey('vibe-auth-send-code-btn'),
+                  onPressed: _busy || _cooldownSeconds > 0
+                      ? null
+                      : () => _requestSms(),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    backgroundColor: canSend
+                        ? glass.brandSoft
+                        : glass.divider,
+                    foregroundColor:
+                        canSend ? glass.brandOrbitStart : glass.textMuted,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  child: Text(
+                    _cooldownSeconds > 0 ? '${_cooldownSeconds}s' : '获取验证码',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // Agreement row
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            InkWell(
+              key: const ValueKey('vibe-auth-agree-checkbox'),
+              borderRadius: BorderRadius.circular(6),
+              onTap: () => setState(() {
+                _agreed = !_agreed;
+                if (_agreed && _errorText != null) _errorText = null;
+              }),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 120),
+                width: 18,
+                height: 18,
+                decoration: BoxDecoration(
+                  color: _agreed ? glass.brandOrbitStart : Colors.transparent,
+                  borderRadius: BorderRadius.circular(5),
+                  border: Border.all(
+                    color: _agreed ? glass.brandOrbitStart : glass.textMuted,
+                    width: 1.5,
+                  ),
+                ),
+                alignment: Alignment.center,
+                child: _agreed
+                    ? Icon(
+                        Icons.check_rounded,
+                        size: 13,
+                        color: glass.isDark
+                            ? const Color(0xFF0F172A)
+                            : Colors.white,
+                      )
+                    : null,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text.rich(
+                TextSpan(
+                  style: TextStyle(fontSize: 12, color: glass.textSecondary),
+                  children: [
+                    const TextSpan(text: '我已阅读并同意'),
+                    TextSpan(
+                      text: '《用户协议》',
+                      style: TextStyle(
+                        color: glass.brandOrbitStart,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      recognizer: _termsTap,
+                    ),
+                    const TextSpan(text: '和'),
+                    TextSpan(
+                      text: '《隐私政策》',
+                      style: TextStyle(
+                        color: glass.brandOrbitStart,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      recognizer: _privacyTap,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+
+        if (_errorText != null) ...[
+          const SizedBox(height: 12),
+          _InlineErrorBanner(message: _errorText!),
+        ],
+
+        if (_pendingCaptcha != null) ...[
+          const SizedBox(height: 12),
+          VibeSliderCaptchaCard(
+            key: ValueKey(
+                'vibe-phone-captcha-${_pendingCaptcha!.challengeId}-$_captchaAttempt'),
+            challenge: _pendingCaptcha!,
+            busy: _busy,
+            onCompleted: (ratio, durationMs) {
+              _requestSms(
+                captcha: VibeCaptchaSubmission(
+                  challengeId: _pendingCaptcha!.challengeId,
+                  ratio: ratio,
+                  durationMs: durationMs,
+                ),
+              );
+            },
+          ),
+        ],
+
+        const SizedBox(height: 18),
+        _AuthPrimaryButton(
+          key: const ValueKey('vibe-auth-primary-cta'),
+          label: '登录 / 注册',
+          loading: _busy,
+          onPressed: _busy ? null : _handlePhoneEntryPrimaryCta,
+        ),
+        const SizedBox(height: 16),
+
+        // Dynamic mode hint from /api/vr/auth/config
+        Text(
+          _config.footerHintText,
+          key: const ValueKey('vibe-auth-footer-hint'),
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 12,
+            color: glass.textMuted,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Center(
+          child: TextButton(
+            key: const ValueKey('vibe-auth-skip-button'),
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text(
+              '暂不登录',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+                color: glass.textSecondary,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildInviteGateStep(VibeGlassTheme glass) {
+    final slotBg = _slotBackground(glass);
+    final displayPhone = _maskedPhone.isNotEmpty
+        ? _maskedPhone
+        : maskChinaPhone(_phoneController.text);
+
+    return Column(
+      key: const ValueKey('vibe-auth-step-invite'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Center(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: glass.amberSoft,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: glass.amber.withAlpha(80)),
+            ),
+            child: Text(
+              '内测邀请',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: glass.amber,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Center(child: _buildLogoTile(glass)),
+        const SizedBox(height: 14),
+        Text(
+          '输入内测邀请码',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 22,
+            fontWeight: FontWeight.w700,
+            color: glass.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          '当前仅对受邀用户开放注册',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 13, color: glass.textSecondary),
+        ),
+        const SizedBox(height: 16),
+
+        Center(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: glass.brandSoft,
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              '注册手机号：+86 $displayPhone',
+              style: glass.monoStyle(
+                fontSize: 12,
+                color: glass.brandOrbitStart,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 18),
+
+        Container(
+          height: 50,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          decoration: BoxDecoration(
+            color: slotBg,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: _errorText != null
+                  ? glass.coral
+                  : (_inviteFocus.hasFocus
+                      ? glass.brandOrbitStart
+                      : glass.glassBorderOuter),
+              width: 1.4,
+            ),
+          ),
+          child: TextField(
+            key: const ValueKey('vibe-auth-invite-input'),
+            controller: _inviteController,
+            focusNode: _inviteFocus,
+            textAlign: TextAlign.center,
+            inputFormatters: const [InviteCodeInputFormatter()],
+            style: glass
+                .monoStyle(
+                  fontSize: 18,
+                  color: glass.textPrimary,
+                  fontWeight: FontWeight.w700,
+                )
+                .copyWith(letterSpacing: 2.2),
+            decoration: InputDecoration(
+              isDense: true,
+              border: InputBorder.none,
+              hintText: 'VR26 - K8M9',
+              hintStyle: glass
+                  .monoStyle(fontSize: 16, color: glass.textMuted)
+                  .copyWith(letterSpacing: 2.0),
+            ),
+            onSubmitted: (_) => _handleInviteSubmit(),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          '填写邀请码后将向该手机号发送验证码',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 12, color: glass.textMuted),
+        ),
+
+        if (_errorText != null) ...[
+          const SizedBox(height: 12),
+          _InlineErrorBanner(message: _errorText!),
+        ],
+
+        if (_pendingCaptcha != null) ...[
+          const SizedBox(height: 12),
+          VibeSliderCaptchaCard(
+            key: ValueKey(
+                'vibe-invite-captcha-${_pendingCaptcha!.challengeId}-$_captchaAttempt'),
+            challenge: _pendingCaptcha!,
+            busy: _busy,
+            onCompleted: (ratio, durationMs) {
+              _requestSms(
+                inviteCode: normalizeInviteCode(_inviteController.text),
+                captcha: VibeCaptchaSubmission(
+                  challengeId: _pendingCaptcha!.challengeId,
+                  ratio: ratio,
+                  durationMs: durationMs,
+                ),
+              );
+            },
+          ),
+        ],
+
+        const SizedBox(height: 20),
+        _AuthPrimaryButton(
+          key: const ValueKey('vibe-auth-invite-submit'),
+          label: '验证邀请码并获取短信',
+          loading: _busy,
+          onPressed: _busy ? null : _handleInviteSubmit,
+        ),
+        const SizedBox(height: 12),
+        Center(
+          child: TextButton(
+            key: const ValueKey('vibe-auth-invite-back'),
+            onPressed: _busy
+                ? null
+                : () => setState(() {
+                      _step = _AuthModalStep.phoneEntry;
+                      _errorText = null;
+                      _pendingCaptcha = null;
+                    }),
+            child: Text(
+              '返回修改手机号',
+              style: TextStyle(fontSize: 12.5, color: glass.textSecondary),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildOtpVerifyStep(VibeGlassTheme glass) {
+    final displayPhone = _maskedPhone.isNotEmpty
+        ? _maskedPhone
+        : maskChinaPhone(_phoneController.text);
+
+    return Column(
+      key: const ValueKey('vibe-auth-step-otp'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Center(child: _buildLogoTile(glass)),
+        const SizedBox(height: 16),
+        Text(
+          '输入短信验证码',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 22,
+            fontWeight: FontWeight.w700,
+            color: glass.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          '已发送至 +86 $displayPhone',
+          textAlign: TextAlign.center,
+          style: glass.monoStyle(fontSize: 13, color: glass.textSecondary),
+        ),
+        const SizedBox(height: 24),
+
+        VibeOtpInputRow(
+          key: _otpKey,
+          length: _config.codeLength,
+          hasError: _errorText != null,
+          enabled: !_busy,
+          onChanged: (value) {
+            setState(() {
+              _otpValue = value;
+              if (_errorText != null) _errorText = null;
+            });
+          },
+          onCompleted: (value) {
+            _otpValue = value;
+            _submitLogin(value);
+          },
+        ),
+        const SizedBox(height: 14),
+
+        // Countdown pill / Resend
+        Center(
+          child: _cooldownSeconds > 0
+              ? Container(
+                  key: const ValueKey('vibe-auth-resend-button'),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: glass.divider,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    '${_cooldownSeconds}s 后重新获取',
+                    style: glass.monoStyle(
+                      fontSize: 12,
+                      color: glass.textMuted,
+                    ),
+                  ),
+                )
+              : TextButton(
+                  key: const ValueKey('vibe-auth-resend-button'),
+                  onPressed: _busy ? null : () => _requestSms(),
+                  style: TextButton.styleFrom(
+                    backgroundColor: glass.brandSoft,
+                    foregroundColor: glass.brandOrbitStart,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                  child: const Text(
+                    '重新获取验证码',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                  ),
+                ),
+        ),
+
+        if (_errorText != null) ...[
+          const SizedBox(height: 12),
+          _InlineErrorBanner(message: _errorText!),
+        ],
+
+        if (_pendingCaptcha != null) ...[
+          const SizedBox(height: 12),
+          VibeSliderCaptchaCard(
+            key: ValueKey(
+                'vibe-otp-captcha-${_pendingCaptcha!.challengeId}-$_captchaAttempt'),
+            challenge: _pendingCaptcha!,
+            busy: _busy,
+            onCompleted: (ratio, durationMs) {
+              _requestSms(
+                captcha: VibeCaptchaSubmission(
+                  challengeId: _pendingCaptcha!.challengeId,
+                  ratio: ratio,
+                  durationMs: durationMs,
+                ),
+              );
+            },
+          ),
+        ],
+
+        const SizedBox(height: 20),
+        _AuthPrimaryButton(
+          key: const ValueKey('vibe-auth-otp-submit'),
+          label: '验证并登录',
+          loading: _busy,
+          onPressed: _busy ? null : () => _submitLogin(_otpValue),
+        ),
+        const SizedBox(height: 10),
+        Center(
+          child: TextButton(
+            key: const ValueKey('vibe-auth-change-phone'),
+            onPressed: _busy
+                ? null
+                : () => setState(() {
+                      _step = _AuthModalStep.phoneEntry;
+                      _errorText = null;
+                      _pendingCaptcha = null;
+                    }),
+            child: Text(
+              '修改手机号',
+              style: TextStyle(fontSize: 12.5, color: glass.textSecondary),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildOnboardingStep(VibeGlassTheme glass) {
+    final slotBg = _slotBackground(glass);
+    final initials = computeAvatarInitials(_nicknameController.text);
+
+    return Column(
+      key: const ValueKey('vibe-auth-step-onboarding'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Center(
+          child: Container(
+            width: 60,
+            height: 60,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: glass.orbitGradient,
+              boxShadow: [
+                BoxShadow(
+                  color: glass.brandOrbitStart.withAlpha(80),
+                  blurRadius: 16,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              initials,
+              style: TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w700,
+                color: glass.isDark ? const Color(0xFF0F172A) : Colors.white,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Text(
+          '欢迎使用 VibeRemote',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 22,
+            fontWeight: FontWeight.w700,
+            color: glass.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          '给账号和这台 Mac 起个好记的名字',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 13, color: glass.textSecondary),
+        ),
+        const SizedBox(height: 22),
+
+        Text(
+          '你的昵称',
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            color: glass.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Container(
+          height: 46,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: slotBg,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: glass.glassBorderOuter),
+          ),
+          child: TextField(
+            key: const ValueKey('vibe-onboarding-nickname'),
+            controller: _nicknameController,
+            maxLength: 24,
+            style: TextStyle(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w600,
+              color: glass.textPrimary,
+            ),
+            decoration: InputDecoration(
+              counterText: '',
+              isDense: true,
+              border: InputBorder.none,
+              hintText: '输入你的昵称',
+              hintStyle: TextStyle(fontSize: 13.5, color: glass.textMuted),
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        Text(
+          '这台 Mac 的名称',
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            color: glass.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Container(
+          height: 46,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: slotBg,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: glass.glassBorderOuter),
+          ),
+          child: TextField(
+            key: const ValueKey('vibe-onboarding-device-name'),
+            controller: _deviceNameController,
+            maxLength: 32,
+            style: TextStyle(
+              fontSize: 14.5,
+              fontWeight: FontWeight.w600,
+              color: glass.textPrimary,
+            ),
+            decoration: InputDecoration(
+              counterText: '',
+              isDense: true,
+              border: InputBorder.none,
+              hintText: '如：公司 MacBook Pro',
+              hintStyle: TextStyle(fontSize: 13.5, color: glass.textMuted),
+            ),
+            onSubmitted: (_) => _submitOnboarding(),
+          ),
+        ),
+
+        if (_errorText != null) ...[
+          const SizedBox(height: 12),
+          _InlineErrorBanner(message: _errorText!),
+        ],
+
+        const SizedBox(height: 22),
+        _AuthPrimaryButton(
+          key: const ValueKey('vibe-onboarding-submit'),
+          label: '开始使用',
+          loading: _busy,
+          onPressed: _busy ? null : _submitOnboarding,
+        ),
+      ],
+    );
+  }
+
+  Color _slotBackground(VibeGlassTheme glass) {
+    return glass.isDark
+        ? const Color.fromRGBO(14, 19, 32, 0.58)
+        : const Color.fromRGBO(243, 246, 252, 0.85);
+  }
+}
+
+/// 6-box OTP entry row supporting single-digit auto-advance, backspace
+/// navigation, and full 6-digit clipboard paste auto-fill & auto-submit.
+class VibeOtpInputRow extends StatefulWidget {
+  const VibeOtpInputRow({
+    super.key,
+    this.length = 6,
+    this.hasError = false,
+    this.enabled = true,
+    required this.onChanged,
+    required this.onCompleted,
+  });
+
+  final int length;
+  final bool hasError;
+  final bool enabled;
+  final ValueChanged<String> onChanged;
+  final ValueChanged<String> onCompleted;
+
+  @override
+  State<VibeOtpInputRow> createState() => VibeOtpInputRowState();
+}
+
+class VibeOtpInputRowState extends State<VibeOtpInputRow> {
+  late final List<TextEditingController> _controllers;
+  late final List<FocusNode> _focusNodes;
+  late final List<String> _prevValues;
+  bool _updating = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controllers = List.generate(widget.length, (_) => TextEditingController());
+    _prevValues = List<String>.filled(widget.length, '');
+    _focusNodes = List.generate(widget.length, (i) {
+      final node = FocusNode(
+        onKeyEvent: (node, event) => _handleKeyEvent(i, event),
+      );
+      node.addListener(() {
+        if (node.hasFocus) {
+          final controller = _controllers[i];
+          if (controller.text.isNotEmpty) {
+            controller.selection = TextSelection(
+              baseOffset: 0,
+              extentOffset: controller.text.length,
+            );
+          }
+        }
+        if (mounted) setState(() {});
+      });
+      return node;
+    });
+  }
+
+  @override
+  void dispose() {
+    for (final c in _controllers) {
+      c.dispose();
+    }
+    for (final f in _focusNodes) {
+      f.dispose();
+    }
+    super.dispose();
+  }
+
+  void focusFirst() {
+    if (_focusNodes.isNotEmpty) {
+      _focusNodes.first.requestFocus();
+    }
+  }
+
+  void clear() {
+    _updating = true;
+    for (var i = 0; i < _controllers.length; i++) {
+      _controllers[i].clear();
+      _prevValues[i] = '';
+    }
+    _updating = false;
+    if (!mounted) return;
+    widget.onChanged('');
+    focusFirst();
+  }
+
+  String get _combined => _controllers.map((c) => c.text).join();
+
+  KeyEventResult _handleKeyEvent(int index, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event.logicalKey == LogicalKeyboardKey.backspace) {
+      if (_controllers[index].text.isEmpty && index > 0) {
+        _updating = true;
+        _controllers[index - 1].clear();
+        _prevValues[index - 1] = '';
+        _updating = false;
+        _focusNodes[index - 1].requestFocus();
+        widget.onChanged(_combined);
+        return KeyEventResult.handled;
+      }
+    } else if (event.logicalKey == LogicalKeyboardKey.arrowLeft && index > 0) {
+      _focusNodes[index - 1].requestFocus();
+      return KeyEventResult.handled;
+    } else if (event.logicalKey == LogicalKeyboardKey.arrowRight &&
+        index < widget.length - 1) {
+      _focusNodes[index + 1].requestFocus();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  void _onBoxChanged(int index, String raw) {
+    if (_updating) return;
+    final digits = raw.replaceAll(RegExp(r'\D'), '');
+    final prev = _prevValues[index];
+    var shouldComplete = false;
+
+    _updating = true;
+    try {
+      if (digits.length >= widget.length) {
+        // Case B: Full paste of 6 digits into an empty OR already-filled box.
+        var pasted = digits;
+        if (prev.isNotEmpty && pasted.length == widget.length + 1) {
+          if (pasted.startsWith(prev)) {
+            pasted = pasted.substring(1);
+          } else if (pasted.endsWith(prev)) {
+            pasted = pasted.substring(0, pasted.length - 1);
+          }
+        }
+        final take = pasted.substring(0, widget.length);
+        for (var i = 0; i < widget.length; i++) {
+          _controllers[i].text = take[i];
+          _controllers[i].selection = const TextSelection.collapsed(offset: 1);
+          _prevValues[i] = take[i];
+        }
+        _focusNodes[widget.length - 1].requestFocus();
+        shouldComplete = true;
+      } else if (digits.length == 2 && prev.isNotEmpty) {
+        // Case A: Single-box edit on an already-filled box.
+        final nextDigit = digits[0] == prev
+            ? digits[1]
+            : (digits[1] == prev ? digits[0] : digits[digits.length - 1]);
+        _controllers[index].text = nextDigit;
+        _controllers[index].selection =
+            const TextSelection.collapsed(offset: 1);
+        _prevValues[index] = nextDigit;
+        if (index < widget.length - 1) {
+          _focusNodes[index + 1].requestFocus();
+        }
+        shouldComplete = _combined.length == widget.length;
+      } else if (digits.length >= 2) {
+        // Case C: Short multi-digit paste starting at index up to last box.
+        var lastFilled = index;
+        for (var i = 0; i < digits.length && index + i < widget.length; i++) {
+          _controllers[index + i].text = digits[i];
+          _controllers[index + i].selection =
+              const TextSelection.collapsed(offset: 1);
+          _prevValues[index + i] = digits[i];
+          lastFilled = index + i;
+        }
+        final nextFocus = math.min(lastFilled + 1, widget.length - 1);
+        _focusNodes[nextFocus].requestFocus();
+        shouldComplete = _combined.length == widget.length;
+      } else if (digits.isEmpty) {
+        // Case D (empty): clear current box and keep focus here so user can
+        // immediately type a replacement digit; a second Backspace on the empty
+        // box steps back via _handleKeyEvent.
+        _controllers[index].clear();
+        _prevValues[index] = '';
+      } else {
+        // Case D (single digit): write box & advance.
+        final ignoredNonDigit = raw != digits && digits == prev;
+        _controllers[index].text = digits;
+        _controllers[index].selection =
+            const TextSelection.collapsed(offset: 1);
+        _prevValues[index] = digits;
+        if (!ignoredNonDigit) {
+          if (index < widget.length - 1) {
+            _focusNodes[index + 1].requestFocus();
+          }
+          shouldComplete = _combined.length == widget.length;
+        }
+      }
+    } finally {
+      _updating = false;
+    }
+
+    final code = _combined;
+    widget.onChanged(code);
+    if (shouldComplete && code.length == widget.length) {
+      widget.onCompleted(code);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    final slotBg = glass.isDark
+        ? const Color.fromRGBO(14, 19, 32, 0.62)
+        : const Color.fromRGBO(243, 246, 252, 0.90);
+
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: List.generate(widget.length, (i) {
+        final focused = _focusNodes[i].hasFocus;
+        final filled = _controllers[i].text.isNotEmpty;
+        final borderColor = widget.hasError
+            ? glass.coral
+            : (focused
+                ? glass.brandOrbitStart
+                : (filled
+                    ? glass.brandOrbitStart.withAlpha(110)
+                    : glass.glassBorderOuter));
+        return Expanded(
+          child: Padding(
+            padding: EdgeInsets.only(
+              left: i == 0 ? 0 : 5,
+              right: i == widget.length - 1 ? 0 : 5,
+            ),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              height: 54,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: slotBg,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: borderColor,
+                  width: focused || widget.hasError ? 1.7 : 1.1,
+                ),
+                boxShadow: focused
+                    ? [
+                        BoxShadow(
+                          color: glass.brandOrbitStart.withAlpha(45),
+                          blurRadius: 10,
+                        ),
+                      ]
+                    : null,
+              ),
+              child: TextField(
+                key: ValueKey('vibe-otp-box-$i'),
+                controller: _controllers[i],
+                focusNode: _focusNodes[i],
+                enabled: widget.enabled,
+                textAlign: TextAlign.center,
+                keyboardType: TextInputType.number,
+                style: glass.monoStyle(
+                  fontSize: 22,
+                  color: glass.textPrimary,
+                  fontWeight: FontWeight.w700,
+                ),
+                decoration: const InputDecoration(
+                  counterText: '',
+                  isDense: true,
+                  contentPadding: EdgeInsets.zero,
+                  border: InputBorder.none,
+                ),
+                onChanged: (v) => _onBoxChanged(i, v),
+              ),
+            ),
+          ),
+        );
+      }),
+    );
+  }
+}
+
+/// Friendly inline slider verification card shown when backend requests
+/// `428 CAPTCHA_REQUIRED` (`U02 · 03`).
+class VibeSliderCaptchaCard extends StatefulWidget {
+  const VibeSliderCaptchaCard({
+    super.key,
+    required this.challenge,
+    required this.onCompleted,
+    this.busy = false,
+  });
+
+  final VibeCaptchaChallenge challenge;
+  final void Function(double ratio, int durationMs) onCompleted;
+  final bool busy;
+
+  @override
+  State<VibeSliderCaptchaCard> createState() => _VibeSliderCaptchaCardState();
+}
+
+class _VibeSliderCaptchaCardState extends State<VibeSliderCaptchaCard> {
+  static const double _thumbWidth = 46;
+  static const double _trackHeight = 44;
+
+  double _dragX = 0;
+  double _dragOriginGlobalX = 0;
+  double _dragOriginX = 0;
+  DateTime? _dragStart;
+  bool _submitted = false;
+
+  @override
+  void didUpdateWidget(covariant VibeSliderCaptchaCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.challenge, widget.challenge) ||
+        oldWidget.challenge.challengeId != widget.challenge.challengeId ||
+        (oldWidget.busy && !widget.busy)) {
+      _dragX = 0;
+      _dragOriginGlobalX = 0;
+      _dragOriginX = 0;
+      _dragStart = null;
+      _submitted = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    return Container(
+      key: const ValueKey('vibe-captcha-card'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: glass.isDark
+            ? const Color.fromRGBO(14, 19, 32, 0.56)
+            : const Color.fromRGBO(243, 246, 252, 0.92),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: glass.glassBorderOuter),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.verified_user_outlined,
+                  size: 16, color: glass.brandOrbitStart),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '需要重新发送？先完成简单验证',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: glass.textPrimary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final trackWidth = math.max(constraints.maxWidth, _thumbWidth + 1);
+              final maxDrag = math.max(1.0, trackWidth - _thumbWidth);
+              final clampedX = _dragX.clamp(0.0, maxDrag);
+              final targetX =
+                  (widget.challenge.targetRatio * maxDrag).clamp(0.0, maxDrag);
+              final currentRatio = (clampedX / maxDrag).clamp(0.0, 1.0);
+              final isAligned = _dragX > 0 &&
+                  (currentRatio - widget.challenge.targetRatio).abs() <= 0.05;
+
+              return Container(
+                height: _trackHeight,
+                decoration: BoxDecoration(
+                  color: glass.isDark
+                      ? const Color.fromRGBO(255, 255, 255, 0.06)
+                      : Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: glass.glassBorderOuter),
+                ),
+                child: Stack(
+                  alignment: Alignment.centerLeft,
+                  children: [
+                    // Dragged progress fill
+                    Container(
+                      width: clampedX + _thumbWidth / 2,
+                      height: _trackHeight,
+                      decoration: BoxDecoration(
+                        color: isAligned ? glass.mintSoft : glass.brandSoft,
+                        borderRadius: BorderRadius.circular(11),
+                      ),
+                    ),
+                    // High-contrast target slot cue at targetRatio
+                    Positioned(
+                      left: targetX,
+                      top: 3,
+                      bottom: 3,
+                      child: Container(
+                        key: const ValueKey('vibe-captcha-target-slot'),
+                        width: _thumbWidth,
+                        decoration: BoxDecoration(
+                          color: isAligned
+                              ? glass.mintSoft
+                              : glass.brandOrbitStart
+                                  .withAlpha(glass.isDark ? 45 : 28),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: isAligned
+                                ? glass.mint
+                                : glass.brandOrbitStart.withAlpha(190),
+                            width: isAligned ? 1.8 : 1.5,
+                          ),
+                        ),
+                        child: Center(
+                          child: Icon(
+                            isAligned
+                                ? Icons.check_rounded
+                                : Icons.my_location_rounded,
+                            size: 14,
+                            color: isAligned
+                                ? glass.mint
+                                : glass.brandOrbitStart.withAlpha(190),
+                          ),
+                        ),
+                      ),
+                    ),
+                    // Hint label
+                    Center(
+                      child: Text(
+                        _submitted
+                            ? '验证中...'
+                            : (isAligned ? '松开完成验证' : '拖动滑块对齐目标框'),
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          color: isAligned ? glass.mint : glass.textMuted,
+                        ),
+                      ),
+                    ),
+                    // Draggable gradient thumb
+                    Positioned(
+                      left: clampedX,
+                      top: 2,
+                      bottom: 2,
+                      child: GestureDetector(
+                        key: const ValueKey('vibe-captcha-slider-thumb'),
+                        dragStartBehavior: DragStartBehavior.down,
+                        onHorizontalDragDown: widget.busy || _submitted
+                            ? null
+                            : (details) {
+                                _dragStart = DateTime.now();
+                                _dragOriginGlobalX = details.globalPosition.dx;
+                                _dragOriginX = _dragX;
+                              },
+                        onHorizontalDragStart: widget.busy || _submitted
+                            ? null
+                            : (_) {
+                                _dragStart ??= DateTime.now();
+                              },
+                        onHorizontalDragUpdate: widget.busy || _submitted
+                            ? null
+                            : (details) {
+                                setState(() {
+                                  _dragX = (_dragOriginX +
+                                          (details.globalPosition.dx -
+                                              _dragOriginGlobalX))
+                                      .clamp(0.0, maxDrag);
+                                });
+                              },
+                        onHorizontalDragEnd: widget.busy || _submitted
+                            ? null
+                            : (_) {
+                                final ratio =
+                                    (_dragX / maxDrag).clamp(0.0, 1.0);
+                                final start = _dragStart ?? DateTime.now();
+                                final durationMs = math.max(
+                                  1,
+                                  DateTime.now().difference(start).inMilliseconds,
+                                );
+                                if (ratio < 0.15) {
+                                  setState(() => _dragX = 0);
+                                  return;
+                                }
+                                setState(() => _submitted = true);
+                                widget.onCompleted(ratio, durationMs);
+                              },
+                        child: MouseRegion(
+                          cursor: SystemMouseCursors.grab,
+                          child: Container(
+                            width: _thumbWidth,
+                            decoration: BoxDecoration(
+                              gradient: glass.orbitGradient,
+                              borderRadius: BorderRadius.circular(10),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: glass.brandOrbitStart.withAlpha(75),
+                                  blurRadius: 8,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                            alignment: Alignment.center,
+                            child: Icon(
+                              Icons.arrow_forward_rounded,
+                              size: 18,
+                              color: glass.isDark
+                                  ? const Color(0xFF0F172A)
+                                  : Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AuthPrimaryButton extends StatelessWidget {
+  const _AuthPrimaryButton({
+    super.key,
+    required this.label,
+    required this.onPressed,
+    this.loading = false,
+  });
+
+  final String label;
+  final VoidCallback? onPressed;
+  final bool loading;
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    final enabled = onPressed != null && !loading;
+    final inkColor = glass.isDark ? const Color(0xFF0F172A) : Colors.white;
+
+    return MouseRegion(
+      cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      child: GestureDetector(
+        onTap: enabled ? onPressed : null,
+        child: AnimatedOpacity(
+          duration: const Duration(milliseconds: 120),
+          opacity: enabled ? 1.0 : 0.65,
+          child: Container(
+            height: 48,
+            decoration: BoxDecoration(
+              gradient: glass.orbitGradient,
+              borderRadius: BorderRadius.circular(14),
+              boxShadow: [
+                BoxShadow(
+                  color: glass.brandOrbitStart.withAlpha(glass.isDark ? 70 : 65),
+                  blurRadius: 16,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            alignment: Alignment.center,
+            child: loading
+                ? SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.2,
+                      color: inkColor,
+                    ),
+                  )
+                : Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: inkColor,
+                    ),
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _InlineErrorBanner extends StatelessWidget {
+  const _InlineErrorBanner({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: glass.coralSoft,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: glass.coral.withAlpha(85)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Icon(Icons.error_outline_rounded, size: 16, color: glass.coral),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w500,
+                color: glass.coral,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ModalCloseButton extends StatelessWidget {
+  const _ModalCloseButton({super.key, required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          width: 28,
+          height: 28,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: glass.isDark
+                ? const Color.fromRGBO(255, 255, 255, 0.08)
+                : const Color.fromRGBO(15, 23, 42, 0.06),
+          ),
+          alignment: Alignment.center,
+          child: Icon(
+            Icons.close_rounded,
+            size: 16,
+            color: glass.textSecondary,
+          ),
+        ),
+      ),
+    );
+  }
+}

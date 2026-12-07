@@ -91,7 +91,7 @@ void main() {
       expect(corp.displayTitle, '公司 MacBook Pro');
       expect(corp.hardwareBadge, 'Apple M3 Max');
       expect(corp.tags, ['office', 'primary']);
-      expect(corp.heartbeatLabel(parsed.serverTime), '最近心跳：刚刚');
+      expect(corp.heartbeatLabel(parsed.serverTime), '刚刚活跃');
       expect(corp.presenceSource, VibePresenceSource.vrApi);
 
       final home = parsed.devices[1];
@@ -100,7 +100,7 @@ void main() {
       expect(home.online, isFalse);
       expect(home.displayTitle, 'home-studio.local');
       expect(home.hardwareBadge, 'Apple M2 Ultra');
-      expect(home.heartbeatLabel(parsed.serverTime), '最近心跳：18 分钟前');
+      expect(home.heartbeatLabel(parsed.serverTime), '18 分钟前活跃');
     });
 
     test('never fabricates latency, resolution, or fps before connecting', () {

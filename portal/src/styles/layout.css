@@ -1143,6 +1143,29 @@ html.is-mobile-ua .btn-copy-link {
   color: var(--text-secondary);
 }
 
+.site-footer__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.site-footer__link {
+  font-size: 13px;
+  color: var(--text-secondary);
+  text-decoration: none;
+  transition: color 0.16s ease;
+}
+
+.site-footer__link:hover {
+  color: var(--brand-primary);
+}
+
+.site-footer__sep {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
 /* ==========================================================================
    Responsive (Tablet ≤ 900px, Mobile ≤ 768px & 390px)
    ========================================================================== */

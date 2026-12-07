@@ -1,14 +1,13 @@
 FROM python:3.12-slim-bookworm
 
 LABEL org.opencontainers.image.title="vr/api" \
-      org.opencontainers.image.description="VibeRemote isolated personal address book & heartbeat API"
+      org.opencontainers.image.description="VibeRemote multi-user SMS auth, address book & heartbeat API"
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     VR_API_HOST=0.0.0.0 \
-    VR_API_PORT=8000 \
-    VR_DB_PATH=/data/vr.db
+    VR_API_PORT=8000
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl \
@@ -26,6 +25,9 @@ ARG PIP_INDEX_URL=https://pypi.org/simple
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -i "${PIP_INDEX_URL}" -r /app/requirements.txt
 
+COPY alembic.ini /app/alembic.ini
+COPY alembic /app/alembic
+COPY scripts /app/scripts
 COPY app /app/app
 COPY docker-entrypoint.sh /app/docker-entrypoint.sh
 RUN chmod 755 /app/docker-entrypoint.sh

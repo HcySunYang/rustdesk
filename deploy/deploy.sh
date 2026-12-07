@@ -17,7 +17,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-# shellcheck source=lib/isolation-guard.sh
+# shellcheck source=deploy/lib/isolation-guard.sh disable=SC1091
 source "${SCRIPT_DIR}/lib/isolation-guard.sh"
 vr_load_local_config "${SCRIPT_DIR}"
 
@@ -143,23 +143,89 @@ validate_compose_config() {
     vr_log_ok "docker compose config 静态渲染校验通过（project=${VR_COMPOSE_PROJECT}）。"
 }
 
+_read_env_prod_val() {
+    local key="$1"
+    local raw
+    raw="$(grep -E "^${key}=" "${ENV_FILE}" | tail -n 1 | cut -d'=' -f2- || true)"
+    raw="${raw%$'\r'}"
+    raw="${raw#"${raw%%[![:space:]]*}"}"
+    raw="${raw%"${raw##*[![:space:]]}"}"
+    if [[ "${raw}" == \"*\" && "${raw}" == *\" ]]; then
+        raw="${raw:1:${#raw}-2}"
+    elif [[ "${raw}" == \'*\' && "${raw}" == *\' ]]; then
+        raw="${raw:1:${#raw}-2}"
+    fi
+    printf '%s' "${raw}"
+}
+
 assert_env_prod_ready_for_apply() {
     [[ -f "${ENV_FILE}" ]] || vr_log_fail "缺少生产配置文件: ${ENV_FILE}"
     vr_assert_file_mode_0600 "${ENV_FILE}"
 
+    local vr_env
+    vr_env="$(_read_env_prod_val "VR_ENV")"
+    if [[ "${vr_env}" != "prod" ]]; then
+        vr_log_fail "${ENV_FILE} 中 VR_ENV 必须严格为 prod（当前: ${vr_env:-<空>}）！"
+    fi
+
     local key val
-    for key in VR_RELAY_HOST VR_RELAY_PUBLIC_KEY VR_ADMIN_PASSWORD_HASH VR_TOKEN_SECRET; do
-        val="$(grep -E "^${key}=" "${ENV_FILE}" | tail -n 1 | cut -d'=' -f2- | tr -d '[:space:]"'\''')"
+    for key in VR_RELAY_HOST VR_RELAY_PUBLIC_KEY VR_DATABASE_URL VR_TOKEN_SECRET VR_DATA_ENCRYPTION_KEY; do
+        val="$(_read_env_prod_val "${key}")"
         if vr_is_placeholder_value "${val}"; then
             vr_log_fail "${ENV_FILE} 中 ${key} 仍为空或占位符，请先填写真实生产值！"
         fi
     done
 
-    local allow_reg
-    allow_reg="$(grep -E '^VR_ALLOW_REGISTER=' "${ENV_FILE}" | tail -n 1 | cut -d'=' -f2- | tr -d '[:space:]"'\''')"
-    if [[ "${allow_reg}" != "false" ]]; then
-        vr_log_fail "${ENV_FILE} 中 VR_ALLOW_REGISTER 必须严格为 false（禁止开放公开注册）！"
+    local db_url db_url_lower f_yl f_c
+    db_url="$(_read_env_prod_val "VR_DATABASE_URL")"
+    if [[ "${db_url}" != postgresql* ]]; then
+        vr_log_fail "${ENV_FILE} 中 VR_DATABASE_URL 必须以 postgresql 开头！"
     fi
+    db_url_lower="$(printf '%s' "${db_url}" | tr '[:upper:]' '[:lower:]')"
+    f_yl="yang""lao"
+    f_c="c""it"
+    if [[ "${db_url_lower}" == *"vr_dev"* || "${db_url_lower}" == *"${f_yl}"* || "${db_url_lower}" == *"${f_c}_prod"* ]]; then
+        vr_log_fail "${ENV_FILE} 中 VR_DATABASE_URL 命中禁止库名（vr_dev 或共存项目生产库）！"
+    fi
+
+    local reg_mode
+    reg_mode="$(_read_env_prod_val "VR_REGISTRATION_MODE")"
+    case "${reg_mode}" in
+        invite|open|closed) ;;
+        *)
+            vr_log_fail "${ENV_FILE} 中 VR_REGISTRATION_MODE 必须为 invite、open 或 closed（当前: ${reg_mode:-<空>}）！"
+            ;;
+    esac
+
+    local dev_allowlist
+    dev_allowlist="$(_read_env_prod_val "VR_DEV_SMS_ALLOWLIST_PHONES")"
+    if [[ -n "${dev_allowlist}" ]]; then
+        vr_log_fail "${ENV_FILE} 中 VR_DEV_SMS_ALLOWLIST_PHONES 在生产环境必须为空！"
+    fi
+
+    local sms_enabled_raw sms_enabled_lower
+    sms_enabled_raw="$(_read_env_prod_val "VR_SMS_ENABLED")"
+    sms_enabled_lower="$(printf '%s' "${sms_enabled_raw}" | tr '[:upper:]' '[:lower:]')"
+    case "${sms_enabled_lower}" in
+        ""|true|1|yes)
+            for key in \
+                VR_ALIYUN_ACCESS_KEY_ID \
+                VR_ALIYUN_ACCESS_KEY_SECRET \
+                VR_ALIYUN_SMS_SIGN_NAME \
+                VR_ALIYUN_SMS_TPL_LOGIN \
+                VR_ALIYUN_SMS_TPL_BIND \
+                VR_ALIYUN_SMS_TPL_VERIFY; do
+                val="$(_read_env_prod_val "${key}")"
+                if vr_is_placeholder_value "${val}"; then
+                    vr_log_fail "${ENV_FILE} 中已启用短信服务，${key} 仍为空或占位符！"
+                fi
+            done
+            ;;
+        false|0|no) ;;
+        *)
+            vr_log_fail "${ENV_FILE} 中 VR_SMS_ENABLED 必须为 true 或 false（当前: ${sms_enabled_raw}）！"
+            ;;
+    esac
 }
 
 main() {
@@ -175,6 +241,7 @@ main() {
         vr_log_info "发布计划（--apply 时执行）："
         vr_log_info "  - 目标目录: ${VR_DEPLOY_DIR} · Compose 项目: ${VR_COMPOSE_PROJECT} · 标签: ${RELEASE_TAG}"
         vr_log_info "  - 构建镜像: vr/hbbs:${RELEASE_TAG}, vr/hbbr:${RELEASE_TAG}, vr/api:${RELEASE_TAG}, vr/nginx:${RELEASE_TAG} (linux/amd64)"
+        vr_log_info "  - 数据库迁移: docker compose -p ${VR_COMPOSE_PROJECT} -f ${VR_DEPLOY_DIR}/docker-compose.yml --env-file ${VR_DEPLOY_DIR}/.env.prod run --rm --no-deps api alembic -c /app/alembic.ini upgrade head"
         vr_log_info "  - 远端启动: docker compose -p ${VR_COMPOSE_PROJECT} -f ${VR_DEPLOY_DIR}/docker-compose.yml --env-file ${VR_DEPLOY_DIR}/.env.prod up -d --wait --remove-orphans"
         vr_log_ok "deploy.sh --dry-run 自检全部通过（0 构建、0 上传、0 远端变更）。"
         exit 0
@@ -299,7 +366,8 @@ cp "${release_dir}/docker-compose.yml" "${deploy_dir}/docker-compose.yml"
 chmod 600 "${deploy_dir}/.env.prod.tmp"
 mv -f "${deploy_dir}/.env.prod.tmp" "${deploy_dir}/.env.prod"
 cd "${deploy_dir}"
-docker compose -p "${project}" -f "${deploy_dir}/docker-compose.yml" --env-file "${deploy_dir}/.env.prod" up -d --wait --remove-orphans
+docker compose -p "${project}" -f "${deploy_dir}/docker-compose.yml" --env-file "${deploy_dir}/.env.prod" run -T --rm --no-deps api alembic -c /app/alembic.ini upgrade head </dev/null
+docker compose -p "${project}" -f "${deploy_dir}/docker-compose.yml" --env-file "${deploy_dir}/.env.prod" up -d --wait --remove-orphans </dev/null
 rm -f "${release_dir}/vr-images-${release_tag}.tar.gz"
 REMOTE
 

@@ -1,4 +1,4 @@
-"""Cryptographic password verification, token hashing, IP trust & brute-force limiting."""
+"""Cryptographic primitives, phone privacy, slider captcha, rebind tickets & IP trust."""
 
 from __future__ import annotations
 
@@ -7,12 +7,16 @@ import binascii
 import hashlib
 import hmac
 import ipaddress
+import re
 import secrets
 import threading
 import time
-from collections import deque
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Callable, Sequence
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 MIN_PBKDF2_ITERATIONS = 100_000
 DEFAULT_PBKDF2_ITERATIONS = 600_000
@@ -22,11 +26,336 @@ DEFAULT_SCRYPT_N = 16_384
 DEFAULT_SCRYPT_R = 8
 DEFAULT_SCRYPT_P = 1
 MIN_SALT_BYTES = 8
-MAX_TRACKED_RATE_LIMIT_IPS = 4096
+
+CN_MOBILE_RE = re.compile(r"^1[3-9]\d{9}$")
+INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+INVITE_CODE_RE = re.compile(r"^[A-Z0-9]{6,32}$")
+
+CAPTCHA_MAX_ENTRIES = 4096
+CAPTCHA_TTL_SECONDS = 120
+CAPTCHA_TOLERANCE = 0.05
+CAPTCHA_MIN_DURATION_MS = 180
+
+REBIND_MAX_ENTRIES = 4096
+REBIND_TTL_SECONDS = 300
 
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
 
+# ----------------------------------------------------------------------
+# Mainland China Phone Normalization, Masking, HMAC & AES-256-GCM
+# ----------------------------------------------------------------------
+def normalize_cn_phone(raw: str) -> str:
+    """Normalize a mainland China mobile number to strict 11 digits (`^1[3-9]\\d{9}$`)."""
+    if not isinstance(raw, str):
+        raise ValueError("Phone number must be a string")
+    cleaned = re.sub(r"[\s\-()]+", "", raw.strip())
+    if cleaned.startswith("+86"):
+        cleaned = cleaned[3:]
+    elif cleaned.startswith("0086"):
+        cleaned = cleaned[4:]
+    elif len(cleaned) == 13 and cleaned.startswith("86"):
+        cleaned = cleaned[2:]
+    if not CN_MOBILE_RE.fullmatch(cleaned):
+        raise ValueError("Invalid mainland China mobile number")
+    return cleaned
+
+
+def mask_phone(digits: str) -> str:
+    """Mask an 11-digit mobile number as `138****8000`."""
+    normalized = normalize_cn_phone(digits)
+    return f"{normalized[:3]}****{normalized[-4:]}"
+
+
+def compute_phone_hmac(digits: str, token_secret: str) -> str:
+    """Deterministic HMAC-SHA256 over E.164 `+86<11digits>` for indexing & deduplication."""
+    normalized = normalize_cn_phone(digits)
+    e164 = f"+86{normalized}"
+    return hmac.new(
+        token_secret.encode("utf-8"),
+        e164.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def decode_aes_key(key_b64: str) -> bytes:
+    """Decode and strictly validate a 32-byte Base64 AES-256 key."""
+    stripped = key_b64.strip()
+    if not stripped:
+        raise ValueError("AES encryption key must not be empty")
+    try:
+        key_bytes = base64.b64decode(stripped.encode("ascii"), validate=True)
+    except (binascii.Error, UnicodeEncodeError, ValueError) as exc:
+        raise ValueError("AES encryption key must be valid Base64") from exc
+    if len(key_bytes) != 32:
+        raise ValueError("AES-256 encryption key must decode to exactly 32 bytes")
+    return key_bytes
+
+
+def encrypt_phone(e164: str, key_bytes: bytes) -> str:
+    """Encrypt an E.164 phone number with AES-256-GCM (12-byte random nonce + ciphertext, Base64)."""
+    if len(key_bytes) != 32:
+        raise ValueError("AES-256 key must be 32 bytes")
+    nonce = secrets.token_bytes(12)
+    aesgcm = AESGCM(key_bytes)
+    ciphertext = aesgcm.encrypt(nonce, e164.encode("utf-8"), None)
+    return base64.b64encode(nonce + ciphertext).decode("ascii")
+
+
+def decrypt_phone(encoded: str, key_bytes: bytes) -> str:
+    """Decrypt an AES-256-GCM Base64 phone payload back to E.164 string."""
+    if len(key_bytes) != 32:
+        raise ValueError("AES-256 key must be 32 bytes")
+    try:
+        raw = base64.b64decode(encoded.encode("ascii"), validate=True)
+    except (binascii.Error, UnicodeEncodeError, ValueError) as exc:
+        raise ValueError("Malformed encrypted phone payload") from exc
+    if len(raw) < 12 + 16 + 1:
+        raise ValueError("Encrypted phone payload too short")
+    nonce = raw[:12]
+    ciphertext = raw[12:]
+    aesgcm = AESGCM(key_bytes)
+    try:
+        plaintext = aesgcm.decrypt(nonce, ciphertext, None)
+    except InvalidTag as exc:
+        raise ValueError("Failed to authenticate encrypted phone payload") from exc
+    return plaintext.decode("utf-8")
+
+
+# ----------------------------------------------------------------------
+# Invite Code Normalization & Generation
+# ----------------------------------------------------------------------
+def normalize_invite_code(raw: str) -> str:
+    """Strip whitespace/hyphens and uppercase an invite code."""
+    if not isinstance(raw, str):
+        return ""
+    return re.sub(r"[\s\-]+", "", raw.strip()).upper()
+
+
+def generate_invite_code(length: int = 8) -> str:
+    """Generate a high-entropy invite code excluding visually ambiguous 0/O/1/I."""
+    return "".join(secrets.choice(INVITE_ALPHABET) for _ in range(length))
+
+
+def format_invite_code(code: str) -> str:
+    """Display-format an 8-char invite code as `XXXX-XXXX`."""
+    norm = normalize_invite_code(code)
+    if len(norm) == 8:
+        return f"{norm[:4]}-{norm[4:]}"
+    return norm
+
+
+# ----------------------------------------------------------------------
+# Tokens & IP Trust
+# ----------------------------------------------------------------------
+def generate_access_token() -> str:
+    return secrets.token_urlsafe(48)
+
+
+def hash_token(token: str, secret: str) -> str:
+    return hmac.new(
+        secret.encode("utf-8"),
+        token.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def resolve_client_ip(
+    direct_host: str | None,
+    x_real_ip: str | None,
+    trusted_proxy_cidrs: Sequence[IPNetwork],
+) -> str:
+    if not direct_host:
+        return "unknown"
+
+    try:
+        direct_ip = ipaddress.ip_address(direct_host.strip())
+    except ValueError:
+        return direct_host.strip() or "unknown"
+
+    if trusted_proxy_cidrs and any(direct_ip in net for net in trusted_proxy_cidrs):
+        if x_real_ip:
+            candidate = x_real_ip.strip()
+            try:
+                return str(ipaddress.ip_address(candidate))
+            except ValueError:
+                pass
+
+    return str(direct_ip)
+
+
+# ----------------------------------------------------------------------
+# Bounded In-Memory Slider Captcha Store (HMAC-signed + One-Time Use)
+# ----------------------------------------------------------------------
+@dataclass(frozen=True)
+class SliderChallenge:
+    challenge_id: str
+    target_ratio: float
+    expires_in: int
+
+
+@dataclass(frozen=True)
+class _StoredChallenge:
+    target_ratio: float
+    expires_at: float
+
+
+class SliderCaptchaStore:
+    """Thread-safe bounded TTL store for one-time HMAC-signed slider challenges."""
+
+    def __init__(
+        self,
+        secret: str,
+        *,
+        max_entries: int = CAPTCHA_MAX_ENTRIES,
+        ttl_seconds: int = CAPTCHA_TTL_SECONDS,
+        time_fn: Callable[[], float] | None = None,
+    ) -> None:
+        self._secret = secret.encode("utf-8")
+        self._max_entries = max_entries
+        self._ttl_seconds = ttl_seconds
+        self._time_fn = time.time if time_fn is None else time_fn
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[str, _StoredChallenge] = OrderedDict()
+
+    def _sign_id(self, nonce: str, target_bp: int, expires_at_int: int) -> str:
+        msg = f"{nonce}:{target_bp}:{expires_at_int}".encode("ascii")
+        sig = hmac.new(self._secret, msg, hashlib.sha256).hexdigest()[:16]
+        return f"cap_{nonce}_{sig}"
+
+    def _prune_locked(self, now: float) -> None:
+        expired = [k for k, v in self._entries.items() if v.expires_at <= now]
+        for key in expired:
+            del self._entries[key]
+        while len(self._entries) >= self._max_entries:
+            self._entries.popitem(last=False)
+
+    def create_challenge(self) -> SliderChallenge:
+        now = float(self._time_fn())
+        # Target ratio strictly inside [0.20, 0.85] with 2 decimal places
+        target_bp = 20 + secrets.randbelow(66)  # 20..85
+        target_ratio = round(target_bp / 100.0, 2)
+        expires_at = now + float(self._ttl_seconds)
+        nonce = secrets.token_hex(8)
+        challenge_id = self._sign_id(nonce, target_bp, int(expires_at))
+        with self._lock:
+            self._prune_locked(now)
+            self._entries[challenge_id] = _StoredChallenge(
+                target_ratio=target_ratio,
+                expires_at=expires_at,
+            )
+        return SliderChallenge(
+            challenge_id=challenge_id,
+            target_ratio=target_ratio,
+            expires_in=self._ttl_seconds,
+        )
+
+    def verify_and_consume(
+        self,
+        *,
+        challenge_id: str,
+        ratio: float,
+        duration_ms: int,
+    ) -> bool:
+        if not isinstance(challenge_id, str) or not challenge_id.startswith("cap_"):
+            return False
+        if not isinstance(ratio, (int, float)) or isinstance(ratio, bool):
+            return False
+        if not isinstance(duration_ms, int) or isinstance(duration_ms, bool):
+            return False
+        now = float(self._time_fn())
+        with self._lock:
+            entry = self._entries.pop(challenge_id, None)
+        if entry is None:
+            return False
+        if entry.expires_at <= now:
+            return False
+        if duration_ms < CAPTCHA_MIN_DURATION_MS:
+            return False
+        return abs(float(ratio) - entry.target_ratio) <= CAPTCHA_TOLERANCE
+
+
+# ----------------------------------------------------------------------
+# Bounded In-Memory One-Time Phone Rebind Ticket Store (5-min TTL)
+# ----------------------------------------------------------------------
+@dataclass(frozen=True)
+class _StoredRebindTicket:
+    user_id: str
+    expires_at: float
+
+
+class RebindTicketStore:
+    """Thread-safe bounded TTL store for one-time phone rebind tickets."""
+
+    def __init__(
+        self,
+        secret: str,
+        *,
+        max_entries: int = REBIND_MAX_ENTRIES,
+        ttl_seconds: int = REBIND_TTL_SECONDS,
+        time_fn: Callable[[], float] | None = None,
+    ) -> None:
+        self._secret = secret
+        self._max_entries = max_entries
+        self._ttl_seconds = ttl_seconds
+        self._time_fn = time.time if time_fn is None else time_fn
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[str, _StoredRebindTicket] = OrderedDict()
+
+    def _prune_locked(self, now: float) -> None:
+        expired = [k for k, v in self._entries.items() if v.expires_at <= now]
+        for key in expired:
+            del self._entries[key]
+        while len(self._entries) >= self._max_entries:
+            self._entries.popitem(last=False)
+
+    def issue(self, user_id: str) -> tuple[str, int]:
+        now = float(self._time_fn())
+        ticket = f"rbt_{secrets.token_urlsafe(32)}"
+        ticket_hash = hash_token(ticket, self._secret)
+        with self._lock:
+            self._prune_locked(now)
+            self._entries[ticket_hash] = _StoredRebindTicket(
+                user_id=user_id,
+                expires_at=now + float(self._ttl_seconds),
+            )
+        return ticket, self._ttl_seconds
+
+    def is_valid(self, ticket: str, user_id: str) -> bool:
+        if not isinstance(ticket, str) or not ticket.startswith("rbt_"):
+            return False
+        now = float(self._time_fn())
+        ticket_hash = hash_token(ticket, self._secret)
+        with self._lock:
+            entry = self._entries.get(ticket_hash)
+            if entry is None:
+                return False
+            if entry.expires_at <= now:
+                self._entries.pop(ticket_hash, None)
+                return False
+            return hmac.compare_digest(entry.user_id, user_id)
+
+    def consume(self, ticket: str, user_id: str) -> bool:
+        if not isinstance(ticket, str) or not ticket.startswith("rbt_"):
+            return False
+        now = float(self._time_fn())
+        ticket_hash = hash_token(ticket, self._secret)
+        with self._lock:
+            entry = self._entries.get(ticket_hash)
+            if entry is None:
+                return False
+            if entry.expires_at <= now:
+                self._entries.pop(ticket_hash, None)
+                return False
+            if not hmac.compare_digest(entry.user_id, user_id):
+                return False
+            self._entries.pop(ticket_hash, None)
+            return True
+
+
+# ----------------------------------------------------------------------
+# Legacy Password Hashing Helpers (retained for app/hash_password.py utility)
+# ----------------------------------------------------------------------
 @dataclass(frozen=True)
 class ParsedPbkdf2Hash:
     iterations: int
@@ -105,10 +434,6 @@ def parse_password_hash(password_hash: str) -> ParsedPasswordHash:
     raise ValueError("unsupported password hash scheme (expected pbkdf2_sha256 or scrypt)")
 
 
-def validate_password_hash_format(password_hash: str) -> ParsedPasswordHash:
-    return parse_password_hash(password_hash)
-
-
 def hash_password_pbkdf2(
     password: str,
     *,
@@ -182,115 +507,3 @@ def verify_password(password: str, stored_hash: str) -> bool:
         dklen=len(parsed.digest),
     )
     return hmac.compare_digest(derived, parsed.digest)
-
-
-def verify_admin_credentials(
-    provided_username: str,
-    provided_password: str,
-    expected_username: str,
-    expected_password_hash: str,
-) -> bool:
-    """Constant-time credential check that always executes the KDF to avoid username timing leaks."""
-    username_matches = hmac.compare_digest(
-        provided_username.encode("utf-8"),
-        expected_username.encode("utf-8"),
-    )
-    password_matches = verify_password(provided_password, expected_password_hash)
-    return username_matches and password_matches
-
-
-def generate_access_token() -> str:
-    return secrets.token_urlsafe(48)
-
-
-def hash_token(token: str, secret: str) -> str:
-    return hmac.new(
-        secret.encode("utf-8"),
-        token.encode("utf-8"),
-        hashlib.sha256,
-    ).hexdigest()
-
-
-def resolve_client_ip(
-    direct_host: str | None,
-    x_real_ip: str | None,
-    trusted_proxy_cidrs: Sequence[IPNetwork],
-) -> str:
-    if not direct_host:
-        return "unknown"
-
-    try:
-        direct_ip = ipaddress.ip_address(direct_host.strip())
-    except ValueError:
-        return direct_host.strip() or "unknown"
-
-    if trusted_proxy_cidrs and any(direct_ip in net for net in trusted_proxy_cidrs):
-        if x_real_ip:
-            candidate = x_real_ip.strip()
-            try:
-                return str(ipaddress.ip_address(candidate))
-            except ValueError:
-                pass
-
-    return str(direct_ip)
-
-
-class LoginRateLimiter:
-    """Thread-safe sliding-window rate limiter keyed by resolved client IP."""
-
-    def __init__(
-        self,
-        *,
-        max_failures: int = 10,
-        window_seconds: int = 300,
-        monotonic_fn: Callable[[], float] | None = None,
-    ) -> None:
-        self._max_failures = max_failures
-        self._window_seconds = float(window_seconds)
-        self._monotonic = time.monotonic if monotonic_fn is None else monotonic_fn
-        self._lock = threading.Lock()
-        self._attempts: dict[str, deque[float]] = {}
-
-    def _prune_ip_locked(self, ip: str, now: float) -> deque[float] | None:
-        bucket = self._attempts.get(ip)
-        if bucket is None:
-            return None
-        cutoff = now - self._window_seconds
-        while bucket and bucket[0] <= cutoff:
-            bucket.popleft()
-        if not bucket:
-            del self._attempts[ip]
-            return None
-        return bucket
-
-    def _evict_if_full_locked(self, now: float) -> None:
-        if len(self._attempts) < MAX_TRACKED_RATE_LIMIT_IPS:
-            return
-        cutoff = now - self._window_seconds
-        expired = [k for k, q in self._attempts.items() if not q or q[-1] <= cutoff]
-        for key in expired:
-            del self._attempts[key]
-        if len(self._attempts) >= MAX_TRACKED_RATE_LIMIT_IPS:
-            oldest_key = min(self._attempts, key=lambda k: self._attempts[k][-1])
-            del self._attempts[oldest_key]
-
-    def is_limited(self, ip: str) -> bool:
-        now = self._monotonic()
-        with self._lock:
-            bucket = self._prune_ip_locked(ip, now)
-            return bucket is not None and len(bucket) >= self._max_failures
-
-    def record_failure(self, ip: str) -> int:
-        now = self._monotonic()
-        with self._lock:
-            bucket = self._prune_ip_locked(ip, now)
-            if bucket is None:
-                self._evict_if_full_locked(now)
-                bucket = deque()
-                self._attempts[ip] = bucket
-            bucket.append(now)
-            return len(bucket)
-
-    def reset(self, ip: str) -> None:
-        with self._lock:
-            self._attempts.pop(ip, None)

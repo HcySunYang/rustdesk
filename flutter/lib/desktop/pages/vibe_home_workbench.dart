@@ -5,13 +5,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
+import 'package:flutter_hbb/common/vibe_auth_service.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
-import 'package:flutter_hbb/common/widgets/login.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_devices_controller.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_account_center_modal.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_auth_modal.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_local_settings_panel.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -100,6 +102,7 @@ class VibeHomeWorkbench extends StatefulWidget {
 
 class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     with WidgetsBindingObserver {
+  final VibeAuthService _authService = VibeAuthService.instance;
   late final VibeDevicesController _devicesController;
   late final RxBool _svcStopped;
 
@@ -129,10 +132,15 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     _lastSvcStatus = stateGlobal.svcStatus.value;
     _permissions = _probePermissions();
 
-    _devicesController = VibeDevicesController.live();
+    _devicesController = VibeDevicesController.live(
+      onUnauthorized: _handleAuthExpired,
+    );
     _devicesController.addListener(_onDevicesChanged);
     _devicesController.attachLiveRuntime();
     _devicesController.refresh();
+
+    _authService.addListener(_onAuthChanged);
+    _refreshAuthState();
 
     gFFI.serverModel.addListener(_onServerModelChanged);
 
@@ -172,9 +180,29 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     _svcStatusWorker?.dispose();
     _userNameWorker?.dispose();
     gFFI.serverModel.removeListener(_onServerModelChanged);
+    _authService.removeListener(_onAuthChanged);
     _devicesController.removeListener(_onDevicesChanged);
     _devicesController.dispose();
     super.dispose();
+  }
+
+  void _onAuthChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _refreshAuthState() async {
+    final me = await _authService.refreshProfile(quiet: true);
+    if (mounted && me != null && _authService.isAdmin) {
+      try {
+        await _authService.fetchInvites();
+      } catch (_) {}
+    }
+  }
+
+  void _handleAuthExpired() {
+    if (!mounted) return;
+    _authService.handleSessionExpired();
+    showToast('登录状态已失效，请重新登录');
   }
 
   @override
@@ -369,14 +397,55 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
   }
 
   Future<void> _handleLogin() async {
-    final res = await loginDialog();
-    if (res == true && mounted) {
+    final res = await showVibeAuthModal(
+      context,
+      authService: _authService,
+    );
+    if ((res == true || _authService.isLoggedIn) && mounted) {
       await _devicesController.refresh();
+      if (_authService.isAdmin) {
+        try {
+          await _authService.fetchInvites();
+        } catch (_) {}
+      }
     }
   }
 
+  Future<void> _handleOpenAccountCenter({
+    bool initialCreateInvite = false,
+  }) async {
+    if (!_authService.isLoggedIn && !gFFI.userModel.isLogin) {
+      await _handleLogin();
+      return;
+    }
+    if (_authService.currentUser == null) {
+      await _authService.refreshProfile(quiet: true);
+      if (!mounted) return;
+      if (_authService.currentUser == null) {
+        if (!gFFI.userModel.isLogin) {
+          await _handleLogin();
+        } else {
+          showToast('暂时无法获取账号信息，请稍后重试');
+        }
+        return;
+      }
+    }
+    await showVibeAccountCenterModal(
+      context,
+      authService: _authService,
+      initialCreateInvite: initialCreateInvite,
+      onDevicesMutated: () => _devicesController.refresh(),
+      onSignedOut: () => _devicesController.refresh(),
+    );
+  }
+
+  Future<void> _handleCopyInvite(VibeInviteItem item) async {
+    await Clipboard.setData(ClipboardData(text: item.formattedCode));
+    showToast('已复制邀请码 ${item.formattedCode}');
+  }
+
   Future<void> _handleLogout() async {
-    await gFFI.userModel.logOut();
+    await _authService.logout();
     if (mounted) {
       await _devicesController.refresh();
     }
@@ -398,6 +467,11 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
   @override
   Widget build(BuildContext context) {
     final currentThemeMode = MyTheme.getThemeModePreference();
+    final authUser = _authService.currentUser;
+    final loggedIn = _authService.isLoggedIn || gFFI.userModel.isLogin;
+    final displayName = authUser?.effectiveDisplayName ??
+        gFFI.userModel.displayNameOrUserName;
+    final maskedPhone = authUser?.maskedPhone ?? '';
     return VibeHomeWorkbenchView(
       devices: _devicesController.devices,
       serverTime: _devicesController.serverTime,
@@ -408,8 +482,11 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       svcStatus: stateGlobal.svcStatus.value,
       svcStopped: _svcStopped.value,
       wssEnabled: _devicesController.wssEnabled,
-      isLoggedIn: gFFI.userModel.isLogin,
-      userName: gFFI.userModel.displayNameOrUserName,
+      isLoggedIn: loggedIn,
+      userName: displayName,
+      maskedPhone: maskedPhone,
+      isAdmin: _authService.isAdmin,
+      adminInvites: _authService.invites,
       apiServerConfigured: _apiServerConfigured,
       hasWhitelist: _hasWhitelist,
       hasPermanentPassword: _hasPermanentPassword,
@@ -437,6 +514,10 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       onCopyMyId: _handleCopyMyId,
       onLogin: _handleLogin,
       onLogout: _handleLogout,
+      onOpenAccountCenter: () => _handleOpenAccountCenter(),
+      onQuickCreateInvite: () =>
+          _handleOpenAccountCenter(initialCreateInvite: true),
+      onCopyInvite: _handleCopyInvite,
       onRequestPermission: _requestPermission,
       onCycleThemeMode: _handleCycleThemeMode,
       onStartWindowDrag: () => startDragging(true),
@@ -487,6 +568,9 @@ class VibeHomeWorkbenchView extends StatefulWidget {
     required this.wssEnabled,
     required this.isLoggedIn,
     required this.userName,
+    this.maskedPhone = '',
+    this.isAdmin = false,
+    this.adminInvites = const [],
     required this.apiServerConfigured,
     required this.hasWhitelist,
     required this.hasPermanentPassword,
@@ -500,6 +584,9 @@ class VibeHomeWorkbenchView extends StatefulWidget {
     required this.onCopyMyId,
     required this.onLogin,
     required this.onLogout,
+    this.onOpenAccountCenter,
+    this.onQuickCreateInvite,
+    this.onCopyInvite,
     required this.onRequestPermission,
     required this.onCycleThemeMode,
     required this.settingsBuilder,
@@ -522,6 +609,9 @@ class VibeHomeWorkbenchView extends StatefulWidget {
   final bool wssEnabled;
   final bool isLoggedIn;
   final String userName;
+  final String maskedPhone;
+  final bool isAdmin;
+  final List<VibeInviteItem> adminInvites;
   final bool apiServerConfigured;
   final bool hasWhitelist;
   final bool hasPermanentPassword;
@@ -536,6 +626,9 @@ class VibeHomeWorkbenchView extends StatefulWidget {
   final VoidCallback onCopyMyId;
   final VoidCallback onLogin;
   final VoidCallback onLogout;
+  final VoidCallback? onOpenAccountCenter;
+  final VoidCallback? onQuickCreateInvite;
+  final ValueChanged<VibeInviteItem>? onCopyInvite;
   final ValueChanged<VibePermissionKind> onRequestPermission;
   final VoidCallback onCycleThemeMode;
   final WidgetBuilder settingsBuilder;
@@ -754,31 +847,12 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                   const SizedBox(width: 7),
                   Text(
                     statusText,
-                    style: glass.monoStyle(
-                      fontSize: 11.5,
+                    style: TextStyle(
+                      fontSize: 12,
                       color: statusDotColor,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
-                  if (widget.wssEnabled) ...[
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 5, vertical: 1),
-                      decoration: BoxDecoration(
-                        color: statusDotColor.withAlpha(32),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Text(
-                        'WSS',
-                        style: glass.monoStyle(
-                          fontSize: 10,
-                          color: statusDotColor,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
                 ],
               ),
             ),
@@ -859,11 +933,11 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
     }
     switch (widget.svcStatus) {
       case SvcStatus.ready:
-        return (glass.mint, glass.mintSoft, '私有网关 · 已就绪');
+        return (glass.mint, glass.mintSoft, '服务正常');
       case SvcStatus.connecting:
         return (glass.amber, glass.amberSoft, '连接中...');
       case SvcStatus.notReady:
-        return (glass.coral, glass.coralSoft, '私有网关 · 未就绪');
+        return (glass.coral, glass.coralSoft, '连接异常');
     }
   }
 
@@ -940,7 +1014,11 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                       onTap: () => widget.onSelectNav(VibeHomeNavTab.settings),
                     ),
                     const SizedBox(height: 16),
-                    _buildTrustIdentityCard(context, glass),
+                    _buildAccountIdentityCard(context, glass),
+                    if (widget.isLoggedIn && widget.isAdmin) ...[
+                      const SizedBox(height: 12),
+                      _buildAdminInviteQuickCard(context, glass),
+                    ],
                     const Spacer(),
                     const SizedBox(height: 14),
                     _buildPermissionsCard(context, glass),
@@ -954,64 +1032,159 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
     );
   }
 
-  Widget _buildTrustIdentityCard(BuildContext context, VibeGlassTheme glass) {
+  Widget _buildAccountIdentityCard(BuildContext context, VibeGlassTheme glass) {
     final formattedId =
         widget.myId.trim().isEmpty ? '正在分配...' : formatID(widget.myId.trim());
-    final trustTitle = widget.hasWhitelist ? '受信任设备白名单' : '个人私有设备舱';
-    final trustSubtitle = widget.hasPermanentPassword
-        ? '固定密码 · E2EE 加密'
-        : '端到端 E2EE 加密';
+    final displayName = widget.userName.trim().isNotEmpty
+        ? widget.userName.trim()
+        : 'VibeRemote 用户';
+    final initials = computeAvatarInitials(displayName);
 
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: glass.isDark
             ? const Color.fromRGBO(255, 255, 255, 0.04)
-            : const Color.fromRGBO(255, 255, 255, 0.56),
+            : const Color.fromRGBO(255, 255, 255, 0.62),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: glass.glassBorderOuter, width: 1),
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              VibeBotBadge(
-                size: 34,
-                mood: widget.hasWhitelist
-                    ? VibeBotMood.shield
-                    : VibeBotMood.idle,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+          if (widget.isLoggedIn)
+            InkWell(
+              key: const ValueKey('vibe-sidebar-account-card'),
+              borderRadius: BorderRadius.circular(12),
+              onTap: widget.onOpenAccountCenter,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
                   children: [
-                    Text(
-                      trustTitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: glass.textPrimary,
+                    Container(
+                      width: 38,
+                      height: 38,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: glass.orbitGradient,
+                      ),
+                      alignment: Alignment.center,
+                      child: Text(
+                        initials,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: glass.isDark
+                              ? const Color(0xFF0F172A)
+                              : Colors.white,
+                        ),
                       ),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      trustSubtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: glass.textSecondary,
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            displayName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                              color: glass.textPrimary,
+                            ),
+                          ),
+                          if (widget.maskedPhone.trim().isNotEmpty) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              widget.maskedPhone.trim(),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: glass.monoStyle(
+                                fontSize: 11.5,
+                                color: glass.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
+                    ),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      size: 18,
+                      color: glass.textMuted,
                     ),
                   ],
                 ),
               ),
-            ],
-          ),
+            )
+          else
+            Column(
+              key: const ValueKey('vibe-sidebar-logged-out-card'),
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const VibeBotBadge(size: 34),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '登录账号',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: glass.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '同步你的全部 Mac',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: glass.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    key: const ValueKey('vibe-sidebar-login-btn'),
+                    onTap: widget.onLogin,
+                    child: Container(
+                      height: 34,
+                      decoration: BoxDecoration(
+                        gradient: glass.orbitGradient,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      alignment: Alignment.center,
+                      child: Text(
+                        '手机号登录',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: glass.isDark
+                              ? const Color(0xFF0F172A)
+                              : Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           const SizedBox(height: 10),
           // Local ID copy chip
           InkWell(
@@ -1045,73 +1218,142 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                       ),
                     ),
                   ),
-                  Icon(
-                    Icons.copy_rounded,
-                    size: 13.5,
-                    color: glass.textMuted,
+                  Text(
+                    '复制',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: glass.brandOrbitStart,
+                    ),
                   ),
                 ],
               ),
             ),
           ),
-          const SizedBox(height: 9),
-          // Account status or sign-in button
-          if (widget.isLoggedIn)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: glass.amberSoft,
-                borderRadius: BorderRadius.circular(10),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAdminInviteQuickCard(
+      BuildContext context, VibeGlassTheme glass) {
+    final visibleInvites = widget.adminInvites.take(3).toList(growable: false);
+    return Container(
+      key: const ValueKey('vibe-sidebar-admin-invites-card'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: glass.amberSoft,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: glass.amber.withAlpha(80), width: 1),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Text(
+                '我的邀请码',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: glass.textPrimary,
+                ),
               ),
-              child: Row(
-                children: [
-                  Icon(Icons.verified_user_outlined,
-                      size: 14, color: glass.amber),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      '已登录 ${widget.userName}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        color: glass.amber,
-                      ),
-                    ),
+              const Spacer(),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: glass.amber.withAlpha(35),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  '仅你可见',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: glass.amber,
                   ),
-                  InkWell(
-                    onTap: widget.onLogout,
-                    child: Tooltip(
-                      message: '退出设备簿账号',
-                      child: Icon(
-                        Icons.logout_rounded,
-                        size: 14,
-                        color: glass.amber,
-                      ),
-                    ),
-                  ),
-                ],
+                ),
               ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (visibleInvites.isEmpty)
+            Text(
+              '暂无邀请码',
+              style: TextStyle(fontSize: 11.5, color: glass.textSecondary),
             )
           else
-            SizedBox(
-              width: double.infinity,
-              child: VibeGlassCapsule(
-                label: '登录私服设备簿',
-                icon: Icons.login_rounded,
-                iconColor: glass.brandOrbitStart,
-                textColor: glass.brandOrbitStart,
-                backgroundColor: glass.brandSoft,
-                borderColor:
-                    glass.brandOrbitStart.withAlpha(glass.isDark ? 90 : 55),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                onPressed: widget.onLogin,
+            Column(
+              children: [
+                for (var i = 0; i < visibleInvites.length; i++) ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          visibleInvites[i].formattedCode,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: glass.monoStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: visibleInvites[i].isActive
+                                ? glass.textPrimary
+                                : glass.textMuted,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '${visibleInvites[i].usedCount}/${visibleInvites[i].maxUses}',
+                        style: glass.monoStyle(
+                          fontSize: 11,
+                          color: glass.textMuted,
+                        ),
+                      ),
+                      if (visibleInvites[i].isActive) ...[
+                        const SizedBox(width: 6),
+                        InkWell(
+                          onTap: () =>
+                              widget.onCopyInvite?.call(visibleInvites[i]),
+                          child: Icon(
+                            Icons.copy_rounded,
+                            size: 13.5,
+                            color: glass.amber,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  if (i < visibleInvites.length - 1) const SizedBox(height: 5),
+                ],
+              ],
+            ),
+          const SizedBox(height: 9),
+          InkWell(
+            key: const ValueKey('vibe-sidebar-create-invite-btn'),
+            borderRadius: BorderRadius.circular(9),
+            onTap: widget.onQuickCreateInvite ?? widget.onOpenAccountCenter,
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              decoration: BoxDecoration(
+                color: glass.isDark
+                    ? const Color.fromRGBO(251, 191, 36, 0.14)
+                    : Colors.white.withAlpha(210),
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: glass.amber.withAlpha(90)),
+              ),
+              alignment: Alignment.center,
+              child: Text(
+                '+ 生成新邀请码',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: glass.amber,
+                ),
               ),
             ),
+          ),
         ],
       ),
     );
@@ -1226,7 +1468,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    '点击一键进入高清桌面 · 仅限个人受信任 Apple 设备',
+                    '点击一键进入高清桌面 · 同步管理你的每一台 Mac',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -1273,7 +1515,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    '登录私有设备簿后可自动同步设备列表与 WSS 实时在线态',
+                    '登录账号后可自动同步你的全部 Mac 与在线状态',
                     style: TextStyle(
                       fontSize: 12.5,
                       color: glass.textSecondary,
@@ -1282,7 +1524,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                 ),
                 const SizedBox(width: 10),
                 VibeGlassCapsule(
-                  label: '立即登录',
+                  label: '手机号登录',
                   textColor: glass.brandOrbitStart,
                   backgroundColor: glass.brandSoft,
                   borderColor:
@@ -1418,7 +1660,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
               ),
               const SizedBox(height: 6),
               Text(
-                '登录私有设备簿同步你的公司 Mac / 家里 Mac，或直接输入设备 ID 发起首次连接。',
+                '登录账号同步你的公司 Mac 与家里 Mac，或直接输入设备 ID 发起连接。',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 13,
@@ -1434,7 +1676,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                 children: [
                   if (!widget.isLoggedIn)
                     VibeOrbitButton(
-                      label: '登录私服设备簿',
+                      label: '手机号登录',
                       icon: Icons.login_rounded,
                       onPressed: widget.onLogin,
                     ),
@@ -1460,18 +1702,18 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
         children: [
           Expanded(
             child: Text(
-              '私有网关：${widget.gatewayHost} · TLS + E2EE',
+              'VibeRemote · 全程安全加密连接',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: glass.monoStyle(
-                fontSize: 11,
+              style: TextStyle(
+                fontSize: 11.5,
                 color: glass.textSecondary,
               ),
             ),
           ),
           const SizedBox(width: 12),
           Text(
-            'VibeRemote macOS · Apple Native',
+            'VibeRemote for macOS',
             style: glass.monoStyle(
               fontSize: 11,
               color: glass.textMuted,
