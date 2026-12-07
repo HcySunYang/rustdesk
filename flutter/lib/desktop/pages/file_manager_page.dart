@@ -14,6 +14,7 @@ import 'package:flutter_breadcrumb/flutter_breadcrumb.dart';
 import 'package:flutter_hbb/desktop/widgets/list_search_action_listener.dart';
 import 'package:flutter_hbb/desktop/widgets/menu_button.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_file_transfer_view.dart';
 import 'package:flutter_hbb/models/file_model.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:get/get.dart';
@@ -167,20 +168,28 @@ class _FileManagerPageState extends State<FileManagerPage>
       OverlayEntry(builder: (_) {
         return willPopScope(Scaffold(
           backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-          body: Row(
-            children: [
-              if (!isWeb)
-                Flexible(
-                    flex: 3,
-                    child: dropArea(FileManagerView(
-                        model.localController, _ffi, _mouseFocusScope))),
-              Flexible(
-                  flex: 3,
-                  child: dropArea(FileManagerView(
-                      model.remoteController, _ffi, _mouseFocusScope))),
-              Flexible(flex: 2, child: statusList())
-            ],
-          ),
+          body: isMacOS && !isWeb
+              ? VibeFileTransferView(
+                  peerId: widget.id,
+                  ffi: _ffi,
+                  model: model,
+                  mouseFocusScope: _mouseFocusScope,
+                  onDropFiles: handleDragDone,
+                )
+              : Row(
+                  children: [
+                    if (!isWeb)
+                      Flexible(
+                          flex: 3,
+                          child: dropArea(FileManagerView(
+                              model.localController, _ffi, _mouseFocusScope))),
+                    Flexible(
+                        flex: 3,
+                        child: dropArea(FileManagerView(
+                            model.remoteController, _ffi, _mouseFocusScope))),
+                    Flexible(flex: 2, child: statusList())
+                  ],
+                ),
         ));
       })
     ]);
@@ -1826,7 +1835,6 @@ class _FileManagerViewState extends State<FileManagerView> {
 /// returned ordered from its anchor to the moved end, so the first and last
 /// items of [selected] stand for those two ends on the next press without
 /// separate state.
-@visibleForTesting
 List<Entry> navigateSelection(
     List<Entry> entries, List<Entry> selected, int delta, bool extend) {
   if (entries.isEmpty) return [];
@@ -1845,7 +1853,6 @@ List<Entry> navigateSelection(
 /// Rows a PageUp/PageDown press moves from [lead] while rows [first]..[last]
 /// are fully visible: to that edge first, then a page further, as list views
 /// do.
-@visibleForTesting
 int pageDelta(int lead, int first, int last, bool down) {
   final page = max(1, last - first);
   if (down) return lead < last ? last - lead : page;

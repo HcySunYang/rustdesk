@@ -3,7 +3,7 @@
 > **目标 Figma 文件**：[VibeRemote (Figma)](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=0-1)（`fileKey: WGLm5izQ0rOEUII8ELFRd2`）
 > **品牌 Logo 与门户规范**：[portal-ui-spec.md](./portal-ui-spec.md)（`V-Prism` 正式图标规范与门户官网设计）
 > **功能真相源**：[PRD.md](../PRD.md)（Phase 1A / 1B / 1.5 macOS 全部功能）
-> **状态**：`已完成 Figma 写入与视觉走查 · V1.1（品牌 Logo 已升级为 V-Prism）`
+> **状态**：`已完成 Figma 写入与视觉走查 · V1.2（新增 M06 / M06-Dark 双向文件传输液态玻璃重设计）`
 
 ---
 
@@ -68,6 +68,8 @@
 | **`M03`** | **星核悬浮球展开 · 液态玻璃「控制中心」** | `1440 × 900` | 对应 PRD `F1.3` + `F1.5` + `F1.6` + `F1.7`：悬浮球展开为右侧悬浮液态玻璃面板，5 大清爽分区：<br>1. **窗口**：全屏 / 适应 / 巡航小窗（`⌥G`）<br>2. **画面与码率**：3 档胶囊（默认「代码清晰 4:4:4」/ 均衡流畅 / 极速省流）+ HiDPI 匹配本机开关 + `1–100 Mbps` 发光滑块 + 本次流量 `128 MB` 与预估每小时流量条<br>3. **外设与快捷键**：`系统快捷键透传` 开关（含 `Ctrl+方向键` 支持标）+ 逃逸热键提示 + 自定义热键入口<br>4. **工位安全护盾**：`隐私黑屏` + `被控端静音` 联动开关 + `断开自动锁屏`（开启时亮起柔和珊瑚红护盾徽章）<br>5. **开发快捷工具**：一键端口转发 / 双向文件传输 / 辅助终端 / 网络 HUD 开关。 |
 | **`M04`** | **置顶巡航小窗模式（Always-on-Top PiP）** | `1440 × 900` | 对应 PRD `F1.5`：展示本地 Mac 桌面正在看飞书/文档，右下角悬浮一个圆润液态玻璃置顶小窗（`460 × 288 px`），实时盯着远程公司 Mac 上 AI Agent 正在跑构建与生成代码；小窗顶部细条带状态点、切屏箭头、一键放大还原（`⌥G`）与隐私护盾标。 |
 | **`M05`** | **开发提效弹层集合（端口转发 / 热键 / 本机设置）** | `1440 × 900` | 对应 PRD `F1.5` + `F1.6` + `F1.7`：三枚并排展示的液态磨玻璃弹层卡：<br>① **一键端口转发卡**：预设 `3000 (Next.js)` / `5173 (Vite)` / `8080` 拨片开关 + 一键「在本地浏览器打开」；<br>② **自定义功能热键卡**：录入切屏、显隐悬浮球、小窗、文件传输快捷键，直观展示键帽；<br>③ **本机被控与隐私防窥设置卡**：允许被控、防睡眠保活（含合盖欺骗器温馨提示）、阿里云主/备中继路由测速切换、权限一键前往系统设置。 |
+| **`M06`** | **双向文件传输（极光磨玻璃 · Light · 传输进行态）** | `1440 × 880` | 替代旧版 RustDesk 3 栏挤压布局（右侧大块空灰框），重构为 **上下分区 + 对称 50/50 双栏液态玻璃**：<br>① **顶栏会话页签**：`V-Prism` + 友好设备名多标签（替代裸 ID/IP）+ 实时链路胶囊（`LAN P2P · 2ms` / `WSS-HK · 38ms`）+ 一键「进入桌面」；<br>② **对称双栏文件浏览器**：左本机（`[本机]` + 发光 `发送 N 项 →`）与右远端（`← 接收` + 翠绿 `[远端]`），合并原两行工具栏为单行 Finder 导航与面包屑胶囊（内置快速搜索触发器）、复选框与语义彩色文件图标；<br>③ **底部全宽传输队列卡**：支持 `传输中（进度条+速率+剩余时间）`、`已发送`、`已暂停（断点续传）` 状态、`[本机]/[远端]` 路径徽章与批量操作（全部恢复 / 清除已完成 / 全部取消 / 折叠）。 |
+| **`M06-Dark`** | **双向文件传输（深空磨玻璃 · Dark · 空队列与搜索态）** | `1440 × 880` | 深空磨玻璃暗色模式配套，并补充 3 个核心交互态：<br>① **内联快速筛选搜索态**（左栏 `🔍 vibe · 3 个匹配`）；<br>② **远端拉取选中态**（右栏发光 `← 接收 2 项` 渐变 CTA）；<br>③ **紧凑空队列/拖拽就绪托盘**（无任务时自动收窄为 `120px` 虚线液态玻璃拖入条，释放双栏纵向浏览空间至 11+ 行）。 |
 
 ---
 
@@ -79,13 +81,16 @@
 |-------------|------|-----------------|----------|
 | **Section 01 · Design System & Mascot Kit** | `3000 × 1120` | `4:196` | [打开 Section 01](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=4-196) |
 | **`D01` · Design Tokens & Mascot Kit** | `1440 × 980` | `4:391` | [打开 D01](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=4-391) |
-| **Section 02 · macOS Core Screens (M01–M05)** | `3120 × 3060` | `5:190` | [打开 Section 02](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=5-190) |
+| **`FT-Kit` · File Transfer Icons & Row Components** | `1400 × 320` | `21:666` | [打开 File Transfer Kit](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=21-666) |
+| **Section 02 · macOS Core Screens (M01–M06)** | `3120 × 3980` | `5:190` | [打开 Section 02](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=5-190) |
 | **`M01` · 星港工作台（我的设备首页 · Light）** | `1120 × 720` | `5:192` | [打开 M01](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=5-192) |
 | **`M01-Dark` · 星港工作台（深空玻璃暗色版）** | `1120 × 720` | `5:475` | [打开 M01-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=5-475) |
 | **`M02` · 远控主视口（多屏页签 + 网络 HUD + 悬浮球）** | `1440 × 900` | `6:459` | [打开 M02](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=6-459) |
 | **`M03` · 星核悬浮球展开（液态玻璃控制中心）** | `1440 × 900` | `6:717` | [打开 M03](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=6-717) |
 | **`M04` · 置顶巡航小窗模式（Always-on-Top PiP）** | `1440 × 900` | `7:565` | [打开 M04](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=7-565) |
 | **`M05` · 开发提效弹层集合（端口转发 / 热键 / 本机设置）** | `1440 × 900` | `7:710` | [打开 M05](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=7-710) |
+| **`M06` · 双向文件传输（极光磨玻璃 · Light · 传输进行态）** | `1440 × 880` | `22:690` | [打开 M06](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=22-690) |
+| **`M06-Dark` · 双向文件传输（深空磨玻璃 · Dark · 空队列与搜索态）** | `1440 × 880` | `23:897` | [打开 M06-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=23-897) |
 
 ---
 

@@ -651,7 +651,11 @@ class FileController {
     final transferJobs = <(Entry, int)>[];
     final transferJobIds = <int>[];
     for (var from in items.items) {
-      final jobID = jobController.addTransferJob(from, isRemoteToLocal);
+      final jobID = jobController.addTransferJob(
+        from,
+        isRemoteToLocal,
+        toPath: toPath,
+      );
       // Keep this check before PathUtil.join: Rust does not receive the selected
       // root separately, and Web transfers bypass Rust validation.
       if (isRemoteToLocal &&
@@ -1119,12 +1123,13 @@ class JobController {
   }
 
   // return jobID
-  int addTransferJob(Entry from, bool isRemoteToLocal) {
+  int addTransferJob(Entry from, bool isRemoteToLocal, {String toPath = ''}) {
     final jobID = JobController.jobID.next();
     jobTable.add(JobProgress()
       ..type = JobType.transfer
       ..fileName = path.basename(from.path)
       ..jobName = from.path
+      ..to = toPath
       ..totalSize = from.size
       ..state = JobState.inProgress
       ..id = jobID

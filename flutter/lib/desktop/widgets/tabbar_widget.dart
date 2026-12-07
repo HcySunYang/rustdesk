@@ -253,6 +253,7 @@ class DesktopTab extends StatefulWidget {
   final Color? selectedTabBackgroundColor;
   final Color? unSelectedTabBackgroundColor;
   final Color? selectedBorderColor;
+  final WidgetBuilder? customBarBuilder;
 
   final DesktopTabController controller;
 
@@ -278,6 +279,7 @@ class DesktopTab extends StatefulWidget {
     this.selectedTabBackgroundColor,
     this.unSelectedTabBackgroundColor,
     this.selectedBorderColor,
+    this.customBarBuilder,
   }) : super(key: key);
 
   static RxString tablabelGetter(String peerId) {
@@ -541,6 +543,9 @@ class _DesktopTabState extends State<DesktopTab>
             stateGlobal.vibePipMode.isFalse &&
             !hideForMacStarportHome &&
             !(kUseCompatibleUiMode && isHideSingleItem())) {
+          if (widget.customBarBuilder != null) {
+            return widget.customBarBuilder!(context);
+          }
           final showBottomDivider = _showTabBarBottomDivider(tabType);
           return SizedBox(
             height: _kTabBarHeight,
