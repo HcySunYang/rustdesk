@@ -783,6 +783,114 @@ void main() {
       expect(recordingEvents, [true, false]);
     });
 
+    testWidgets('orb stays visible and clickable inside connected overlay stack and handles micro-jitter mouse clicks', (tester) async {
+      tester.view.physicalSize = const Size(800, 600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final fakeFfi = _FakeFFI();
+      var expanded = false;
+      var canvasTaps = 0;
+
+      await tester.pumpWidget(
+        _wrapApp(
+          child: SizedBox(
+            width: 800,
+            height: 600,
+            child: Stack(
+              children: [
+                GestureDetector(
+                  key: const Key('mock_remote_canvas'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => canvasTaps++,
+                  child: const SizedBox.expand(),
+                ),
+                Positioned.fill(
+                  child: Stack(
+                    children: [
+                      const Offstage(),
+                      Positioned.fill(
+                        child: StatefulBuilder(
+                          builder: (_, setState) => VibeControlCenterView(
+                            orbState: const VibeOrbState(
+                              edge: VibeOrbEdge.right,
+                              yFraction: 0.5,
+                            ),
+                            hotkeyConfig: VibeHotkeyConfig.defaults,
+                            expanded: expanded,
+                            isFullscreen: false,
+                            isOriginalViewStyle: false,
+                            passThroughEnabled: true,
+                            privacyModeEnabled: false,
+                            muteEnabled: false,
+                            lockAfterSessionEndEnabled: false,
+                            hudEnabled: false,
+                            idleDockDuration: const Duration(hours: 1),
+                            qualityPanelBuilder: (_) => VibeQualityPanel(
+                              qualityMonitorModel: fakeFfi.qualityMonitorModel,
+                              initialPreset: VibeQualityPreset.balanced,
+                              initialMaxBitrateMbps: 12,
+                              compact: true,
+                              showHudToggle: false,
+                              onSelectPreset: (_, __) {},
+                              onCommitMaxBitrateMbps: (_) {},
+                              onToggleHud: (_) {},
+                            ),
+                            onExpandedChanged: (v) => setState(() => expanded = v),
+                            onOrbStateChanged: (_) {},
+                            onToggleFullscreen: () {},
+                            onToggleViewStyle: () {},
+                            onEnterPip: () {},
+                            onTogglePassThrough: (_) {},
+                            onOpenHotkeyEditor: () {},
+                            onTogglePrivacyMode: (_) {},
+                            onToggleMute: (_) {},
+                            onToggleLockAfterSessionEnd: (_) {},
+                            onOpenPortForward: () {},
+                            onOpenFileTransfer: () {},
+                            onOpenTerminal: () {},
+                            onToggleHud: (_) {},
+                          ),
+                        ),
+                      ),
+                      const Offstage(),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      // Orb must be placed within the real 800x600 viewport (not 1280x720 fallback).
+      final orbRect = tester.getRect(find.byKey(VibeControlCenterView.orbKey));
+      expect(orbRect.right, lessThanOrEqualTo(800.0));
+      expect(orbRect.bottom, lessThanOrEqualTo(600.0));
+
+      // Tapping canvas outside orb still passes through to the remote canvas.
+      await tester.tapAt(const Offset(100, 100));
+      await tester.pump();
+      expect(canvasTaps, 1);
+      expect(expanded, isFalse);
+
+      // Micro-jitter mouse click (3px drift) must still expand the Control Center.
+      await tester.drag(
+        find.byKey(VibeControlCenterView.orbKey),
+        const Offset(2, 2),
+      );
+      await tester.pumpAndSettle();
+      expect(expanded, isTrue);
+      expect(find.byKey(VibeControlCenterView.panelKey), findsOneWidget);
+
+      // Clean tap collapses it again.
+      await tester.tap(find.byKey(VibeControlCenterView.orbKey));
+      await tester.pumpAndSettle();
+      expect(expanded, isFalse);
+      expect(find.byKey(VibeControlCenterView.panelKey), findsNothing);
+    });
+
     test('shouldYieldToRust prevents double-triggering on Input source 1 and non-view-only Input source 2', () {
       // Input inactive (PiP / Control Center / outside canvas): Flutter handles
       expect(

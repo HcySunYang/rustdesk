@@ -4,11 +4,22 @@ import 'package:flutter_hbb/models/platform_model.dart';
 
 const int kVibeMinBitrateMbps = 1;
 const int kVibeMaxBitrateMbps = 100;
-const int kVibeDefaultBitrateMbps = 30;
+const int kVibeDefaultBitrateMbps = 12;
 const int kVibeDefaultFps = 60;
 
 /// Three VibeRemote video quality presets aligned with Rust Core QoS defaults.
 enum VibeQualityPreset {
+  balanced(
+    key: 'balanced',
+    title: '均衡流畅',
+    shortTitle: '均衡流畅',
+    subtitle: 'VideoToolbox 硬编 H.265 · 60fps',
+    imageQuality: kRemoteImageQualityBalanced,
+    codecPreference: 'auto',
+    i444: false,
+    customFps: 60,
+    defaultBitrateMbps: 12,
+  ),
   codeClarity(
     key: 'code_clarity',
     title: '代码清晰 4:4:4',
@@ -19,17 +30,6 @@ enum VibeQualityPreset {
     i444: true,
     customFps: 60,
     defaultBitrateMbps: 30,
-  ),
-  balanced(
-    key: 'balanced',
-    title: '均衡流畅',
-    shortTitle: '均衡流畅',
-    subtitle: 'VideoToolbox 硬编 4:2:0 · 60fps',
-    imageQuality: kRemoteImageQualityBalanced,
-    codecPreference: 'auto',
-    i444: false,
-    customFps: 60,
-    defaultBitrateMbps: 20,
   ),
   lowBandwidth(
     key: 'low_bandwidth',
@@ -80,13 +80,8 @@ enum VibeQualityPreset {
   }
 
   /// Resolves the active preset from persisted `vibe-quality-preset`, falling
-  /// back to legacy RustDesk options and defaulting to [codeClarity].
-  ///
-  /// Mirrors Rust Core (`src/client.rs` & `libs/scrap/src/common/codec.rs`):
-  /// `PeerConfig::default()` seeds `image_quality="balanced"`,
-  /// `codec-preference="auto"`, and `i444=""` for untouched peers, which Core
-  /// treats as the Apple [codeClarity] default unless `vibe-quality-preset`
-  /// or an explicit non-auto codec / quality override was saved.
+  /// back to legacy RustDesk options and defaulting to [balanced] (VideoToolbox
+  /// H.265 hardware encode/decode).
   static VibeQualityPreset resolve({
     String? savedPreset,
     String? imageQuality,
@@ -99,7 +94,6 @@ enum VibeQualityPreset {
     final iq = (imageQuality ?? '').trim().toLowerCase();
     final codec = (codecPreference ?? '').trim().toLowerCase();
     final i444Enabled = (i444 ?? '').trim().toUpperCase() == 'Y';
-    final hasExplicitCodec = codec.isNotEmpty && codec != 'auto';
 
     if (iq == kRemoteImageQualityLow) {
       return VibeQualityPreset.lowBandwidth;
@@ -107,19 +101,10 @@ enum VibeQualityPreset {
     if (i444Enabled) {
       return VibeQualityPreset.codeClarity;
     }
-    if (iq == kRemoteImageQualityBalanced && hasExplicitCodec) {
-      return VibeQualityPreset.balanced;
-    }
     if (iq == kRemoteImageQualityBest && codec == 'vp9') {
       return VibeQualityPreset.codeClarity;
     }
-    if (iq == kRemoteImageQualityBest &&
-        hasExplicitCodec &&
-        codec != 'vp9' &&
-        codec != 'av1') {
-      return VibeQualityPreset.balanced;
-    }
-    return VibeQualityPreset.codeClarity;
+    return VibeQualityPreset.balanced;
   }
 }
 
@@ -139,7 +124,7 @@ int? parseExplicitBitrateMbps(String? raw) {
 /// Resolves the slider bitrate value, falling back to [fallbackPreset]'s default.
 int parseVibeBitrateMbps(
   String? raw, {
-  VibeQualityPreset fallbackPreset = VibeQualityPreset.codeClarity,
+  VibeQualityPreset fallbackPreset = VibeQualityPreset.balanced,
 }) {
   return parseExplicitBitrateMbps(raw) ?? fallbackPreset.defaultBitrateMbps;
 }

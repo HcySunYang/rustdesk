@@ -89,7 +89,7 @@ void main() {
       expect(VibeQualityPreset.balanced.codecPreference, 'auto');
       expect(VibeQualityPreset.balanced.i444, isFalse);
       expect(VibeQualityPreset.balanced.customFps, 60);
-      expect(VibeQualityPreset.balanced.defaultBitrateMbps, 20);
+      expect(VibeQualityPreset.balanced.defaultBitrateMbps, 12);
 
       expect(VibeQualityPreset.lowBandwidth.key, 'low_bandwidth');
       expect(VibeQualityPreset.lowBandwidth.imageQuality, 'low');
@@ -99,7 +99,7 @@ void main() {
       expect(VibeQualityPreset.lowBandwidth.defaultBitrateMbps, 6);
     });
 
-    test('resolves saved preset, falls back to legacy options and defaults to codeClarity', () {
+    test('resolves saved preset, falls back to legacy options and defaults to balanced', () {
       expect(
         VibeQualityPreset.resolve(savedPreset: 'balanced', imageQuality: 'low'),
         VibeQualityPreset.balanced,
@@ -110,7 +110,7 @@ void main() {
       );
       expect(
         VibeQualityPreset.resolve(savedPreset: '', imageQuality: '', i444: ''),
-        VibeQualityPreset.codeClarity,
+        VibeQualityPreset.balanced,
       );
       expect(
         VibeQualityPreset.resolve(
@@ -122,7 +122,7 @@ void main() {
         VibeQualityPreset.lowBandwidth,
       );
       // Untouched PeerConfig::default() seed (balanced/auto/empty) mirrors
-      // Rust Core and resolves to the Apple default `codeClarity`.
+      // Rust Core and resolves to the Apple default `balanced` (VideoToolbox H.265).
       expect(
         VibeQualityPreset.resolve(
           savedPreset: '',
@@ -130,7 +130,7 @@ void main() {
           codecPreference: 'auto',
           i444: '',
         ),
-        VibeQualityPreset.codeClarity,
+        VibeQualityPreset.balanced,
       );
       expect(
         VibeQualityPreset.resolve(
@@ -177,11 +177,11 @@ void main() {
         bridge: bridge,
         preset: VibeQualityPreset.balanced,
       );
-      expect(appliedBalanced, 20);
+      expect(appliedBalanced, 12);
       expect(bridge.peerOptions[kOptionVibeQualityPreset], 'balanced');
       expect(bridge.peerOptions[kOptionCodecPreference], 'auto');
       expect(bridge.peerOptions[kOptionI444], '');
-      expect(bridge.peerOptions[kOptionMaxBitrateMbps], '20');
+      expect(bridge.peerOptions[kOptionMaxBitrateMbps], '12');
       expect(bridge.imageQuality, 'balanced');
       expect(bridge.customFps, 60);
 
@@ -593,19 +593,19 @@ void main() {
       );
       expect(find.text('≤ 2.7 GB/h（满载）'), findsOneWidget);
 
-      // Switch to balanced preset -> callback (balanced, 20).
+      // Switch to balanced preset -> callback (balanced, 12).
       await tester.tap(
         find.byKey(VibeQualityPanel.presetKey(VibeQualityPreset.balanced)),
       );
       await tester.pumpAndSettle();
-      expect(presetCalls.last, (VibeQualityPreset.balanced, 20));
+      expect(presetCalls.last, (VibeQualityPreset.balanced, 12));
       expect(
         tester
             .widget<Text>(find.byKey(VibeQualityPanel.bitrateValueKey))
             .data,
-        '20 Mbps',
+        '12 Mbps',
       );
-      expect(find.text('≤ 9.0 GB/h（满载）'), findsOneWidget);
+      expect(find.text('≤ 5.4 GB/h（满载）'), findsOneWidget);
 
       // Drag bitrate slider toward maximum and release -> commits clamped Mbps.
       final sliderFinder = find.byKey(VibeQualityPanel.sliderKey);

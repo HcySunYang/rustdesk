@@ -888,7 +888,7 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
           key: VibeControlCenterView.orbKey,
           behavior: HitTestBehavior.opaque,
           onTap: () {
-            if (_dragDistance > 4.0) return;
+            if (_dragDistance > 6.0) return;
             _cancelIdleDock(undock: true);
             widget.onExpandedChanged(!widget.expanded);
           },
@@ -920,15 +920,20 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
               _dragPosition = null;
               _dragDistance = 0.0;
             });
-            if (finalPos != null && moved > 4.0) {
+            if (finalPos != null && moved > 6.0) {
               final snapped = VibeOrbState.snapFromDragOffset(
                 finalPos,
                 viewport,
                 hidden: widget.orbState.hidden,
               );
               widget.onOrbStateChanged(snapped);
+              _scheduleIdleDock();
+            } else {
+              // Desktop mouse pan slop is ~1px, so a slightly jittery click can
+              // win the pan arena instead of firing `onTap`. Treat micro-pan as tap.
+              _cancelIdleDock(undock: true);
+              widget.onExpandedChanged(!widget.expanded);
             }
-            _scheduleIdleDock();
           },
           onPanCancel: () {
             setState(() {

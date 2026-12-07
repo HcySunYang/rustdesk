@@ -1265,76 +1265,80 @@ class _RemotePageState extends State<RemotePage>
                       },
                       inputModel: _ffi.inputModel,
                       child: getBodyForDesktop(context)))),
-          Stack(
-            children: [
-              _ffi.ffiModel.pi.isSet.isTrue &&
-                      _ffi.ffiModel.waitForFirstImage.isTrue
-                  ? emptyOverlay()
-                  : () {
-                      if (!_ffi.ffiModel.isPeerAndroid) {
-                        return Offstage();
-                      } else {
-                        return Obx(() => Offstage(
-                              offstage: _ffi.dialogManager
-                                  .mobileActionsOverlayVisible.isFalse,
-                              child: Overlay(initialEntries: [
-                                makeMobileActionsOverlayEntry(
-                                  () => _ffi.dialogManager
-                                      .setMobileActionsOverlayVisible(false),
-                                  ffi: _ffi,
-                                )
-                              ]),
-                            ));
+          Positioned.fill(
+            child: Stack(
+              children: [
+                _ffi.ffiModel.pi.isSet.isTrue &&
+                        _ffi.ffiModel.waitForFirstImage.isTrue
+                    ? emptyOverlay()
+                    : () {
+                        if (!_ffi.ffiModel.isPeerAndroid) {
+                          return Offstage();
+                        } else {
+                          return Obx(() => Offstage(
+                                offstage: _ffi.dialogManager
+                                    .mobileActionsOverlayVisible.isFalse,
+                                child: Overlay(initialEntries: [
+                                  makeMobileActionsOverlayEntry(
+                                    () => _ffi.dialogManager
+                                        .setMobileActionsOverlayVisible(false),
+                                    ffi: _ffi,
+                                  )
+                                ]),
+                              ));
+                        }
+                      }(),
+                // Use Overlay to enable rebuild every time on menu button click.
+                // Hide toolbar when relative mouse mode is active to prevent
+                // cursor from escaping to toolbar area.
+                if (!_useVibeMacOSChrome)
+                  Obx(() => _ffi.inputModel.relativeMouseMode.value
+                      ? const Offstage()
+                      : _ffi.ffiModel.pi.isSet.isTrue
+                          ? Overlay(initialEntries: [
+                              OverlayEntry(builder: remoteToolbar)
+                            ])
+                          : remoteToolbar(context)),
+                if (_useVibeMacOSChrome)
+                  Positioned.fill(
+                    child: Obx(() {
+                      final hotkeyConfig = _vibeHotkeyConfig.value;
+                      if (stateGlobal.vibePipMode.isTrue) {
+                        return VibePipCanvasOverlay(
+                          restoreHotkeyHint:
+                              hotkeyConfig.togglePip.formatMacKeycaps(),
+                          onRestoreWindow: () =>
+                              unawaited(_vibePipController.exit()),
+                        );
                       }
-                    }(),
-              // Use Overlay to enable rebuild every time on menu button click.
-              // Hide toolbar when relative mouse mode is active to prevent
-              // cursor from escaping to toolbar area.
-              if (!_useVibeMacOSChrome)
-                Obx(() => _ffi.inputModel.relativeMouseMode.value
-                    ? const Offstage()
-                    : _ffi.ffiModel.pi.isSet.isTrue
-                        ? Overlay(initialEntries: [
-                            OverlayEntry(builder: remoteToolbar)
-                          ])
-                        : remoteToolbar(context)),
-              if (_useVibeMacOSChrome)
-                Obx(() {
-                  final hotkeyConfig = _vibeHotkeyConfig.value;
-                  if (stateGlobal.vibePipMode.isTrue) {
-                    return VibePipCanvasOverlay(
-                      restoreHotkeyHint:
-                          hotkeyConfig.togglePip.formatMacKeycaps(),
-                      onRestoreWindow: () => unawaited(_vibePipController.exit()),
-                    );
-                  }
-                  if (_ffi.inputModel.relativeMouseMode.value ||
-                      _ffi.ffiModel.pi.isSet.isFalse) {
-                    return const Offstage();
-                  }
-                  return Positioned.fill(
-                    child: VibeFloatingControlCenter(
-                      id: widget.id,
-                      ffi: _ffi,
-                      orbState: _vibeOrbState.value,
-                      hotkeyConfig: hotkeyConfig,
-                      expanded: _vibeControlCenterExpanded.value,
-                      onExpandedChanged: _setVibeControlCenterExpanded,
-                      onOrbStateChanged: _updateVibeOrbState,
-                      onHotkeyConfigChanged: _updateVibeHotkeyConfig,
-                      onTogglePip: () => unawaited(_toggleVibePipMode()),
-                      onHotkeyRecordingChanged: _setVibeHotkeyRecording,
-                      onEnsureGrabInputSource: _ensureMacOSGrabInputSource,
-                      onOpenPortForward: () =>
-                          unawaited(_openVibePortForwardPopover()),
-                      activePortForwardCount: _vibeActivePortForwardCount.value,
-                      forceRelay: widget.forceRelay,
-                      loginMethod: widget.loginMethod,
-                    ),
-                  );
-                }),
-              _ffi.ffiModel.pi.isSet.isFalse ? emptyOverlay() : Offstage(),
-            ],
+                      if (_ffi.inputModel.relativeMouseMode.value ||
+                          _ffi.ffiModel.pi.isSet.isFalse) {
+                        return const SizedBox.shrink();
+                      }
+                      return VibeFloatingControlCenter(
+                        id: widget.id,
+                        ffi: _ffi,
+                        orbState: _vibeOrbState.value,
+                        hotkeyConfig: hotkeyConfig,
+                        expanded: _vibeControlCenterExpanded.value,
+                        onExpandedChanged: _setVibeControlCenterExpanded,
+                        onOrbStateChanged: _updateVibeOrbState,
+                        onHotkeyConfigChanged: _updateVibeHotkeyConfig,
+                        onTogglePip: () => unawaited(_toggleVibePipMode()),
+                        onHotkeyRecordingChanged: _setVibeHotkeyRecording,
+                        onEnsureGrabInputSource: _ensureMacOSGrabInputSource,
+                        onOpenPortForward: () =>
+                            unawaited(_openVibePortForwardPopover()),
+                        activePortForwardCount:
+                            _vibeActivePortForwardCount.value,
+                        forceRelay: widget.forceRelay,
+                        loginMethod: widget.loginMethod,
+                      );
+                    }),
+                  ),
+                _ffi.ffiModel.pi.isSet.isFalse ? emptyOverlay() : Offstage(),
+              ],
+            ),
           ),
         ],
       );

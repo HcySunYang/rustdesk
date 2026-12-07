@@ -835,17 +835,6 @@ impl Decoder {
             .map(String::as_str)
             .unwrap_or("");
         let i444_str = options.get("i444").map(String::as_str).unwrap_or("");
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        {
-            // PeerConfig::default() seeds codec-preference="auto" and i444="" from UserDefaultConfig.
-            let has_preset = options
-                .get(base::config::keys::OPTION_VIBE_QUALITY_PRESET)
-                .is_some_and(|v| !v.is_empty());
-            let has_explicit_codec = !codec_str.is_empty() && codec_str != "auto";
-            if !has_preset && !has_explicit_codec && i444_str.is_empty() {
-                return (PreferCodec::VP9, Chroma::I444);
-            }
-        }
         let codec = match codec_str {
             "vp8" => PreferCodec::VP8,
             "vp9" => PreferCodec::VP9,
@@ -1001,6 +990,40 @@ pub fn base_bitrate(width: u32, height: u32) -> u32 {
     }
 }
 
+fn clamp_codec_threads_for_platform(
+    mut res: usize,
+    max: usize,
+    avail_mem_gb: u64,
+    total_mem_gb: u64,
+    limit: usize,
+    is_macos: bool,
+) -> usize {
+    let effective_mem_gb = if is_macos && avail_mem_gb == 0 {
+        total_mem_gb
+    } else {
+        avail_mem_gb
+    };
+    res = std::cmp::min(res, max / 2);
+    res = std::cmp::min(res, effective_mem_gb as usize / 2);
+    if is_macos {
+        // On macOS unified memory + high developer loadavg, avoid collapsing
+        // software decoding/encoding (e.g. 5K VP9 I444) to a single thread.
+        let floor = std::cmp::min(max / 2, 4).max(1);
+        res = std::cmp::max(res, floor);
+    }
+    //  Use common thread count
+    res = match res {
+        _ if res >= 64 => 64,
+        _ if res >= 32 => 32,
+        _ if res >= 16 => 16,
+        _ if res >= 8 => 8,
+        _ if res >= 4 => 4,
+        _ if res >= 2 => 2,
+        _ => 1,
+    };
+    std::cmp::min(res, limit)
+}
+
 pub fn codec_thread_num(limit: usize) -> usize {
     let max: usize = num_cpus::get();
     let mut res;
@@ -1008,6 +1031,7 @@ pub fn codec_thread_num(limit: usize) -> usize {
     let mut s = System::new();
     s.refresh_memory();
     let memory = s.available_memory() / 1024 / 1024 / 1024;
+    let total_memory = s.total_memory() / 1024 / 1024 / 1024;
     #[cfg(windows)]
     {
         res = 0;
@@ -1027,18 +1051,6 @@ pub fn codec_thread_num(limit: usize) -> usize {
         info = format!("cpu loadavg: {}", avg.one);
         res = (((max as f64) - avg.one) * 0.5).round() as usize;
     }
-    res = std::cmp::min(res, max / 2);
-    res = std::cmp::min(res, memory as usize / 2);
-    //  Use common thread count
-    res = match res {
-        _ if res >= 64 => 64,
-        _ if res >= 32 => 32,
-        _ if res >= 16 => 16,
-        _ if res >= 8 => 8,
-        _ if res >= 4 => 4,
-        _ if res >= 2 => 2,
-        _ => 1,
-    };
     // https://aomedia.googlesource.com/aom/+/refs/heads/main/av1/av1_cx_iface.c#677
     // https://aomedia.googlesource.com/aom/+/refs/heads/main/aom_util/aom_thread.h#26
     // https://chromium.googlesource.com/webm/libvpx/+/refs/heads/main/vp8/vp8_cx_iface.c#148
@@ -1048,7 +1060,14 @@ pub fn codec_thread_num(limit: usize) -> usize {
     // libaom: MAX_NUM_THREADS = 64
     // libvpx: MAX_NUM_THREADS = 64
     // ffmpeg: MAX_AUTO_THREADS = 16
-    res = std::cmp::min(res, limit);
+    res = clamp_codec_threads_for_platform(
+        res,
+        max,
+        memory,
+        total_memory,
+        limit,
+        cfg!(target_os = "macos"),
+    );
     // avoid frequent log
     let log = match THREAD_LOG_TIME.lock().unwrap().clone() {
         Some(instant) => instant.elapsed().as_secs() > 1,
@@ -1213,40 +1232,26 @@ mod tests {
     fn decoder_preference_from_options_defaults_and_overrides() {
         let empty = HashMap::new();
         let peer_default = PeerConfig::default().options;
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        {
-            assert_eq!(
-                Decoder::preference_from_options(&empty),
-                (PreferCodec::VP9, Chroma::I444)
-            );
-            assert_eq!(
-                Decoder::preference_from_options(&peer_default),
-                (PreferCodec::VP9, Chroma::I444)
-            );
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-        {
-            assert_eq!(
-                Decoder::preference_from_options(&empty),
-                (PreferCodec::Auto, Chroma::I420)
-            );
-            assert_eq!(
-                Decoder::preference_from_options(&peer_default),
-                (PreferCodec::Auto, Chroma::I420)
-            );
-        }
+        assert_eq!(
+            Decoder::preference_from_options(&empty),
+            (PreferCodec::Auto, Chroma::I420)
+        );
+        assert_eq!(
+            Decoder::preference_from_options(&peer_default),
+            (PreferCodec::Auto, Chroma::I420)
+        );
 
-        let balanced = HashMap::from([
+        let code_clarity = HashMap::from([
             (
                 base::config::keys::OPTION_VIBE_QUALITY_PRESET.to_owned(),
-                "balanced".to_owned(),
+                "code_clarity".to_owned(),
             ),
-            ("codec-preference".to_owned(), "auto".to_owned()),
-            ("i444".to_owned(), "N".to_owned()),
+            ("codec-preference".to_owned(), "vp9".to_owned()),
+            ("i444".to_owned(), "Y".to_owned()),
         ]);
         assert_eq!(
-            Decoder::preference_from_options(&balanced),
-            (PreferCodec::Auto, Chroma::I420)
+            Decoder::preference_from_options(&code_clarity),
+            (PreferCodec::VP9, Chroma::I444)
         );
 
         let explicit_h265 = HashMap::from([("codec-preference".to_owned(), "h265".to_owned())]);
@@ -1259,6 +1264,31 @@ mod tests {
         assert_eq!(
             Decoder::preference_from_options(&explicit_i444_off),
             (PreferCodec::Auto, Chroma::I420)
+        );
+    }
+
+    #[test]
+    fn macos_codec_threads_do_not_collapse_to_one_under_high_load_or_zero_avail_mem() {
+        assert_eq!(
+            clamp_codec_threads_for_platform(0, 12, 0, 48, 16, true),
+            4
+        );
+        assert_eq!(
+            clamp_codec_threads_for_platform(6, 12, 0, 48, 16, true),
+            4
+        );
+        assert_eq!(
+            clamp_codec_threads_for_platform(8, 16, 0, 48, 16, true),
+            8
+        );
+        assert_eq!(
+            clamp_codec_threads_for_platform(0, 12, 0, 48, 2, true),
+            2
+        );
+        // Non-macOS keeps upstream behavior.
+        assert_eq!(
+            clamp_codec_threads_for_platform(0, 12, 0, 48, 16, false),
+            1
         );
     }
 }

@@ -2836,7 +2836,7 @@ pub const MAX_MAX_BITRATE_MBPS: u32 = 100;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 const APPLE_DEFAULT_FPS: i32 = 60;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-const APPLE_DEFAULT_MAX_BITRATE_KBPS: u32 = 30_000;
+const APPLE_DEFAULT_MAX_BITRATE_KBPS: u32 = 12_000;
 
 /// Parse `max-bitrate-mbps` peer option.
 /// - `""` or `"0"` => `Some(None)` (clear / no custom cap)
@@ -3413,7 +3413,7 @@ impl LoginConfigHandler {
         let allow_more = !crate::using_public_server() || self.direct == Some(true);
         let q = self.image_quality.clone();
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        let use_apple_code_clarity_default = (q.is_empty() || (ignore_default && q == "balanced"))
+        let use_apple_balanced_default = (q.is_empty() || (ignore_default && q == "balanced"))
             && self
                 .options
                 .get(keys::OPTION_VIBE_QUALITY_PRESET)
@@ -3424,7 +3424,7 @@ impl LoginConfigHandler {
                 .map_or(true, |v| v.is_empty() || v == "auto")
             && self.options.get("i444").map_or(true, String::is_empty);
         #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-        let use_apple_code_clarity_default = false;
+        let use_apple_balanced_default = false;
 
         if let Some(q) = self.get_image_quality_enum(&q, ignore_default) {
             msg.image_quality = q.into();
@@ -3440,8 +3440,6 @@ impl LoginConfigHandler {
                 quality
             };
             msg.custom_image_quality = quality << 8;
-        } else if use_apple_code_clarity_default {
-            msg.image_quality = ImageQuality::Best.into();
         }
 
         let configured_fps = self
@@ -3450,7 +3448,7 @@ impl LoginConfigHandler {
             .and_then(|s| s.parse::<i32>().ok())
             .filter(|&fps| fps > 0);
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        let desired_fps = if use_apple_code_clarity_default
+        let desired_fps = if use_apple_balanced_default
             && matches!(configured_fps, None | Some(30))
         {
             Some(APPLE_DEFAULT_FPS)
@@ -3474,7 +3472,7 @@ impl LoginConfigHandler {
                 .map(|mbps| mbps * 1000),
             None => {
                 #[cfg(any(target_os = "macos", target_os = "ios"))]
-                if use_apple_code_clarity_default {
+                if use_apple_balanced_default {
                     Some(APPLE_DEFAULT_MAX_BITRATE_KBPS)
                 } else {
                     None
@@ -5988,36 +5986,37 @@ mod auto_login_tests {
 
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
-            // Fresh peer with PeerConfig::default() gets Apple code_clarity defaults on login.
+            // Fresh peer with PeerConfig::default() gets Apple balanced VideoToolbox defaults.
             let mut lc = LoginConfigHandler::default();
             lc.id = "123456789".to_owned();
             lc.direct = Some(true);
             let opt = lc.get_option_message(true).unwrap();
-            assert_eq!(opt.image_quality.enum_value(), Ok(ImageQuality::Best));
+            assert_eq!(opt.image_quality.enum_value(), Ok(ImageQuality::NotSet));
             assert_eq!(opt.custom_fps, 60);
-            assert_eq!(opt.max_bitrate_kbps, Some(30_000));
+            assert_eq!(opt.max_bitrate_kbps, Some(12_000));
             assert_eq!(*lc.custom_fps.lock().unwrap(), Some(60));
 
-            // Explicit balanced preset does not get overridden to Best/30Mbps.
-            let mut lc_balanced = LoginConfigHandler::default();
-            lc_balanced.id = "123456789".to_owned();
-            lc_balanced.direct = Some(true);
-            lc_balanced.config.options.insert(
+            // Explicit code_clarity preset carries Best / 30Mbps when selected.
+            let mut lc_clarity = LoginConfigHandler::default();
+            lc_clarity.id = "123456789".to_owned();
+            lc_clarity.direct = Some(true);
+            lc_clarity.config.image_quality = "best".to_owned();
+            lc_clarity.config.options.insert(
                 keys::OPTION_VIBE_QUALITY_PRESET.to_owned(),
-                "balanced".to_owned(),
+                "code_clarity".to_owned(),
             );
-            lc_balanced
+            lc_clarity
                 .config
                 .options
                 .insert("custom-fps".to_owned(), "60".to_owned());
-            lc_balanced
+            lc_clarity
                 .config
                 .options
-                .insert(keys::OPTION_MAX_BITRATE_MBPS.to_owned(), "20".to_owned());
-            let opt = lc_balanced.get_option_message(true).unwrap();
-            assert_eq!(opt.image_quality.enum_value(), Ok(ImageQuality::NotSet));
+                .insert(keys::OPTION_MAX_BITRATE_MBPS.to_owned(), "30".to_owned());
+            let opt = lc_clarity.get_option_message(true).unwrap();
+            assert_eq!(opt.image_quality.enum_value(), Ok(ImageQuality::Best));
             assert_eq!(opt.custom_fps, 60);
-            assert_eq!(opt.max_bitrate_kbps, Some(20_000));
+            assert_eq!(opt.max_bitrate_kbps, Some(30_000));
         }
     }
 }
