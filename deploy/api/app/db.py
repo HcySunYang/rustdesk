@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 STALE_DEVICE_EVICTION_SECONDS = 30 * 86400
+MAX_CONNECT_TICKETS_PER_USER = 64
 
 DEFAULT_ADDRESS_BOOK: dict[str, Any] = {
     "tags": [],
@@ -18,7 +19,7 @@ DEFAULT_ADDRESS_BOOK: dict[str, Any] = {
     "tag_colors": "{}",
 }
 
-REQUIRED_TABLES = frozenset({"sessions", "address_book", "devices"})
+REQUIRED_TABLES = frozenset({"sessions", "address_book", "devices", "connect_tickets"})
 
 
 class DeviceLimitExceededError(Exception):
@@ -126,6 +127,17 @@ class Database:
                     );
                     CREATE INDEX IF NOT EXISTS idx_devices_last_heartbeat_at
                         ON devices(last_heartbeat_at);
+
+                    CREATE TABLE IF NOT EXISTS connect_tickets (
+                        ticket_hash TEXT PRIMARY KEY,
+                        username TEXT NOT NULL,
+                        source_id TEXT NOT NULL,
+                        target_id TEXT NOT NULL,
+                        created_at INTEGER NOT NULL,
+                        expires_at INTEGER NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_connect_tickets_expires_at
+                        ON connect_tickets(expires_at);
                     """
                 )
 
@@ -219,6 +231,107 @@ class Database:
                 "DELETE FROM sessions WHERE token_hash = ?", (token_hash,)
             )
             return cur.rowcount > 0
+
+    def backfill_session_device_id(self, token_hash: str, device_id: str) -> None:
+        if not device_id:
+            return
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE sessions SET device_id = ? WHERE token_hash = ? AND device_id = ''",
+                (device_id, token_hash),
+            )
+
+    def has_active_session_for_device(self, username: str, device_id: str) -> bool:
+        now = self.now()
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT 1 FROM sessions
+                WHERE username = ? AND device_id = ? AND expires_at > ?
+                LIMIT 1
+                """,
+                (username, device_id, now),
+            ).fetchone()
+            return row is not None
+
+    # ------------------------------------------------------------------
+    # Same-Account One-Time Connect Tickets
+    # ------------------------------------------------------------------
+    def create_connect_ticket(
+        self,
+        *,
+        ticket_hash: str,
+        username: str,
+        source_id: str,
+        target_id: str,
+        ttl_seconds: int,
+    ) -> None:
+        now = self.now()
+        expires_at = now + ttl_seconds
+        with self._lock, self._conn:
+            self._conn.execute(
+                "DELETE FROM connect_tickets WHERE expires_at <= ?",
+                (now,),
+            )
+            rows = self._conn.execute(
+                """
+                SELECT ticket_hash FROM connect_tickets
+                WHERE username = ?
+                ORDER BY created_at ASC
+                """,
+                (username,),
+            ).fetchall()
+            excess = len(rows) - MAX_CONNECT_TICKETS_PER_USER + 1
+            if excess > 0:
+                self._conn.executemany(
+                    "DELETE FROM connect_tickets WHERE ticket_hash = ?",
+                    [(r["ticket_hash"],) for r in rows[:excess]],
+                )
+            self._conn.execute(
+                """
+                INSERT INTO connect_tickets (
+                    ticket_hash, username, source_id, target_id, created_at, expires_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (ticket_hash, username, source_id, target_id, now, expires_at),
+            )
+
+    def consume_connect_ticket(
+        self,
+        *,
+        ticket_hash: str,
+        username: str,
+        source_id: str,
+        target_id: str,
+    ) -> bool:
+        now = self.now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                "DELETE FROM connect_tickets WHERE expires_at <= ?",
+                (now,),
+            )
+            row = self._conn.execute(
+                """
+                SELECT username, source_id, target_id, expires_at
+                FROM connect_tickets
+                WHERE ticket_hash = ?
+                """,
+                (ticket_hash,),
+            ).fetchone()
+            if row is None:
+                return False
+            if (
+                int(row["expires_at"]) <= now
+                or row["username"] != username
+                or row["source_id"] != source_id
+                or row["target_id"] != target_id
+            ):
+                return False
+            cur = self._conn.execute(
+                "DELETE FROM connect_tickets WHERE ticket_hash = ?",
+                (ticket_hash,),
+            )
+            return cur.rowcount == 1
 
     # ------------------------------------------------------------------
     # Address Book

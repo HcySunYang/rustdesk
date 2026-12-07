@@ -30,6 +30,9 @@ MAX_AB_TAGS = 512
 MAX_AB_PEERS = 1024
 MAX_ONLINE_QUERY_IDS = 512
 MAX_CONNS_ITEMS = 64
+CONNECT_TICKET_TTL_SECONDS = 45
+CONNECT_TICKET_MIN_LEN = 16
+CONNECT_TICKET_MAX_LEN = 128
 
 logger = logging.getLogger("vr.api")
 
@@ -360,6 +363,15 @@ def create_app(
         auth = authenticate(request)
         if auth is None:
             return unauthorized_response()
+        token_hash, session = auth
+        if not session.get("device_id"):
+            try:
+                payload = await _parse_json_object(request, allow_empty=True)
+            except _RequestBodyError:
+                payload = {}
+            raw_id = payload.get("id")
+            if isinstance(raw_id, str) and DEVICE_ID_RE.fullmatch(raw_id):
+                db.backfill_session_device_id(token_hash, raw_id)
         return JSONResponse(status_code=200, content=_build_user_payload(cfg.admin_username))
 
     @app.post("/api/logout")
@@ -670,6 +682,125 @@ def create_app(
                 "ttl_seconds": cfg.heartbeat_ttl_seconds,
                 "server_time": now,
             },
+        )
+
+    # ------------------------------------------------------------------
+    # 7. Same-Account One-Time Connect Ticket (UU-style passwordless connect)
+    # ------------------------------------------------------------------
+    @app.post("/api/vr/connect-ticket")
+    async def vr_connect_ticket(request: Request) -> JSONResponse:
+        auth = authenticate(request)
+        if auth is None:
+            return unauthorized_response()
+        _token_hash, session = auth
+
+        payload = await _parse_json_object(request)
+        raw_source = payload.get("source_id")
+        raw_target = payload.get("target_id")
+        if (
+            not isinstance(raw_source, str)
+            or not DEVICE_ID_RE.fullmatch(raw_source)
+            or not isinstance(raw_target, str)
+            or not DEVICE_ID_RE.fullmatch(raw_target)
+        ):
+            return JSONResponse(status_code=400, content={"error": "Invalid device id"})
+        if raw_source == raw_target:
+            return JSONResponse(
+                status_code=400,
+                content={"error": "source_id and target_id must differ"},
+            )
+
+        session_device_id = str(session.get("device_id") or "")
+        if session_device_id != raw_source:
+            return JSONResponse(status_code=403, content={"error": "Source device mismatch"})
+
+        username = str(session["username"])
+        if not db.has_active_session_for_device(username, raw_target):
+            return JSONResponse(
+                status_code=404,
+                content={"error": "Target device is not logged in under the same account"},
+            )
+
+        ticket = generate_access_token()
+        ticket_hash = hash_token(ticket, cfg.token_secret)
+        db.create_connect_ticket(
+            ticket_hash=ticket_hash,
+            username=username,
+            source_id=raw_source,
+            target_id=raw_target,
+            ttl_seconds=CONNECT_TICKET_TTL_SECONDS,
+        )
+        logger.info(
+            "Issued same-account connect ticket source_id=%s target_id=%s",
+            raw_source,
+            raw_target,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={
+                "ticket": ticket,
+                "expires_in": CONNECT_TICKET_TTL_SECONDS,
+            },
+        )
+
+    @app.post("/api/vr/verify-ticket")
+    async def vr_verify_ticket(request: Request) -> JSONResponse:
+        auth = authenticate(request)
+        if auth is None:
+            return unauthorized_response()
+        _token_hash, session = auth
+
+        payload = await _parse_json_object(request)
+        raw_ticket = payload.get("ticket")
+        raw_source = payload.get("source_id")
+        raw_target = payload.get("target_id")
+        if (
+            not isinstance(raw_ticket, str)
+            or not (CONNECT_TICKET_MIN_LEN <= len(raw_ticket) <= CONNECT_TICKET_MAX_LEN)
+            or not isinstance(raw_source, str)
+            or not DEVICE_ID_RE.fullmatch(raw_source)
+            or not isinstance(raw_target, str)
+            or not DEVICE_ID_RE.fullmatch(raw_target)
+        ):
+            return JSONResponse(
+                status_code=400,
+                content={"ok": False, "error": "Invalid ticket verification payload"},
+            )
+
+        session_device_id = str(session.get("device_id") or "")
+        if session_device_id != raw_target:
+            return JSONResponse(
+                status_code=403,
+                content={"ok": False, "error": "Target device mismatch"},
+            )
+
+        username = str(session["username"])
+        ticket_hash = hash_token(raw_ticket, cfg.token_secret)
+        valid = db.consume_connect_ticket(
+            ticket_hash=ticket_hash,
+            username=username,
+            source_id=raw_source,
+            target_id=raw_target,
+        )
+        if not valid:
+            logger.warning(
+                "Rejected connect ticket source_id=%s target_id=%s",
+                raw_source,
+                raw_target,
+            )
+            return JSONResponse(
+                status_code=403,
+                content={"ok": False, "error": "Invalid or expired connect ticket"},
+            )
+
+        logger.info(
+            "Verified same-account connect ticket source_id=%s target_id=%s",
+            raw_source,
+            raw_target,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={"ok": True, "username": username},
         )
 
     return app

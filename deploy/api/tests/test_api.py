@@ -787,3 +787,186 @@ def test_login_kdf_offloads_off_event_loop_and_serializes_concurrent_bursts(
 
     asyncio.run(scenario())
 
+
+# ----------------------------------------------------------------------
+# 10. Same-Account One-Time Connect Tickets (/api/vr/connect-ticket & verify)
+# ----------------------------------------------------------------------
+def test_same_account_connect_ticket_lifecycle_and_security(tmp_path: Path) -> None:
+    clock = MutableClock(1_700_000_000.0)
+    settings = make_settings(tmp_path / "vr.db")
+    app = create_app(settings, time_fn=clock)
+
+    with TestClient(app) as client:
+        # Unauthenticated callers get 401
+        assert (
+            client.post(
+                "/api/vr/connect-ticket",
+                json={"source_id": "100000001", "target_id": "200000002"},
+            ).status_code
+            == 401
+        )
+        assert (
+            client.post(
+                "/api/vr/verify-ticket",
+                json={"ticket": "x" * 32, "source_id": "100000001", "target_id": "200000002"},
+            ).status_code
+            == 401
+        )
+
+        # Log in source Mac
+        src_login = client.post(
+            "/api/login",
+            json={
+                "username": "owner",
+                "password": TEST_PASSWORD,
+                "id": "100000001",
+                "uuid": "c3JjLXV1aWQ=",
+            },
+        )
+        assert src_login.status_code == 200
+        src_headers = {"Authorization": f"Bearer {src_login.json()['access_token']}"}
+
+        # Target Mac NOT logged in yet -> 404 (no ticket issued)
+        not_logged = client.post(
+            "/api/vr/connect-ticket",
+            json={"source_id": "100000001", "target_id": "200000002"},
+            headers=src_headers,
+        )
+        assert not_logged.status_code == 404
+
+        # Unbound session (empty device_id) MUST fail-closed on both ticket endpoints (403)
+        unbound_login = client.post(
+            "/api/login",
+            json={"username": "owner", "password": TEST_PASSWORD},
+        )
+        assert unbound_login.status_code == 200
+        unbound_headers = {"Authorization": f"Bearer {unbound_login.json()['access_token']}"}
+        assert (
+            client.post(
+                "/api/vr/connect-ticket",
+                json={"source_id": "100000001", "target_id": "200000002"},
+                headers=unbound_headers,
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/vr/verify-ticket",
+                json={"ticket": "x" * 32, "source_id": "100000001", "target_id": "200000002"},
+                headers=unbound_headers,
+            ).status_code
+            == 403
+        )
+
+        # Log in target Mac initially without device_id, then backfill via /api/currentUser
+        dst_login = client.post(
+            "/api/login",
+            json={"username": "owner", "password": TEST_PASSWORD},
+        )
+        assert dst_login.status_code == 200
+        dst_headers = {"Authorization": f"Bearer {dst_login.json()['access_token']}"}
+        assert (
+            client.post(
+                "/api/currentUser",
+                json={"id": "200000002", "uuid": "ZHN0LXV1aWQ="},
+                headers=dst_headers,
+            ).status_code
+            == 200
+        )
+
+        # Spoofing source_id with another device's token -> 403
+        spoofed_src = client.post(
+            "/api/vr/connect-ticket",
+            json={"source_id": "999888777", "target_id": "200000002"},
+            headers=src_headers,
+        )
+        assert spoofed_src.status_code == 403
+
+        # Same source and target -> 400
+        same_dev = client.post(
+            "/api/vr/connect-ticket",
+            json={"source_id": "100000001", "target_id": "100000001"},
+            headers=src_headers,
+        )
+        assert same_dev.status_code == 400
+
+        # Valid same-account ticket issuance
+        issued = client.post(
+            "/api/vr/connect-ticket",
+            json={"source_id": "100000001", "target_id": "200000002"},
+            headers=src_headers,
+        )
+        assert issued.status_code == 200
+        ticket = issued.json()["ticket"]
+        assert len(ticket) >= 32
+        assert issued.json()["expires_in"] == 45
+
+        # Unbound session cannot verify another device's ticket -> 403
+        assert (
+            client.post(
+                "/api/vr/verify-ticket",
+                json={"ticket": ticket, "source_id": "100000001", "target_id": "200000002"},
+                headers=unbound_headers,
+            ).status_code
+            == 403
+        )
+
+        # Wrong verifier device token (source tries to verify its own ticket) -> 403
+        wrong_verifier = client.post(
+            "/api/vr/verify-ticket",
+            json={"ticket": ticket, "source_id": "100000001", "target_id": "200000002"},
+            headers=src_headers,
+        )
+        assert wrong_verifier.status_code == 403
+
+        # Wrong source_id during verification -> 403 (and ticket remains unconsumed for legit pair)
+        wrong_src = client.post(
+            "/api/vr/verify-ticket",
+            json={"ticket": ticket, "source_id": "111222333", "target_id": "200000002"},
+            headers=dst_headers,
+        )
+        assert wrong_src.status_code == 403
+
+        # Legit target device verifies ticket -> 200 ok=True
+        verified = client.post(
+            "/api/vr/verify-ticket",
+            json={"ticket": ticket, "source_id": "100000001", "target_id": "200000002"},
+            headers=dst_headers,
+        )
+        assert verified.status_code == 200
+        assert verified.json() == {"ok": True, "username": "owner"}
+
+        # Replay of the exact same ticket -> 403 (one-time use)
+        replay = client.post(
+            "/api/vr/verify-ticket",
+            json={"ticket": ticket, "source_id": "100000001", "target_id": "200000002"},
+            headers=dst_headers,
+        )
+        assert replay.status_code == 403
+
+        # Expiry test (> 45s TTL)
+        issued2 = client.post(
+            "/api/vr/connect-ticket",
+            json={"source_id": "100000001", "target_id": "200000002"},
+            headers=src_headers,
+        )
+        assert issued2.status_code == 200
+        ticket2 = issued2.json()["ticket"]
+        clock.advance(46)
+        expired = client.post(
+            "/api/vr/verify-ticket",
+            json={"ticket": ticket2, "source_id": "100000001", "target_id": "200000002"},
+            headers=dst_headers,
+        )
+        assert expired.status_code == 403
+
+        # Target logs out -> cannot issue new tickets anymore (404)
+        assert client.post("/api/logout", headers=dst_headers).status_code == 200
+        after_logout = client.post(
+            "/api/vr/connect-ticket",
+            json={"source_id": "100000001", "target_id": "200000002"},
+            headers=src_headers,
+        )
+        assert after_logout.status_code == 404
+
+

@@ -2780,6 +2780,7 @@ impl VideoHandler {
 enum PasswordSource {
     PersonalAb(Vec<u8>),
     SharedAb(String),
+    VrTicket,
     Undefined,
 }
 
@@ -4611,8 +4612,20 @@ pub fn handle_login_error(
         interface.msgbox("input-password", "Password Required", "", "");
         true
     } else if err == LOGIN_MSG_PASSWORD_WRONG {
-        lc.write().unwrap().password = Default::default();
-        interface.msgbox("re-input-password", err, "Do you want to enter again?", "");
+        let was_vr_ticket = {
+            let mut guard = lc.write().unwrap();
+            guard.password = Default::default();
+            let is_ticket = guard.password_source == PasswordSource::VrTicket;
+            if is_ticket {
+                guard.password_source = PasswordSource::Undefined;
+            }
+            is_ticket
+        };
+        if was_vr_ticket {
+            interface.msgbox("input-password", "Password Required", "", "");
+        } else {
+            interface.msgbox("re-input-password", err, "Do you want to enter again?", "");
+        }
         true
     } else if err == LOGIN_MSG_2FA_WRONG || err == REQUIRE_2FA {
         let enabled = lc.read().unwrap().get_option("trust-this-device") == "Y";
@@ -4851,11 +4864,33 @@ pub async fn handle_hash(
     }
 
     let password = if password.is_empty() {
-        // login without password, the remote side can click accept
-        if !request_approval {
-            interface.msgbox("input-password", "Password Required", "", "");
+        let vr_ticket = if !request_approval && peer.is_secured() {
+            let same_server_target_id = {
+                let guard = lc.read().unwrap();
+                if guard.other_server.is_none() {
+                    Some(guard.id.clone())
+                } else {
+                    None
+                }
+            };
+            match same_server_target_id {
+                Some(target_id) => crate::vibe_auth::try_fetch_connect_ticket(&target_id).await,
+                None => None,
+            }
+        } else {
+            None
+        };
+        if let Some(ticket_bytes) = vr_ticket {
+            // Keep `lc.password` empty so one-time tickets are never cached or persisted.
+            lc.write().unwrap().password_source = PasswordSource::VrTicket;
+            ticket_bytes
+        } else {
+            // login without password, the remote side can click accept
+            if !request_approval {
+                interface.msgbox("input-password", "Password Required", "", "");
+            }
+            Vec::new()
         }
-        Vec::new()
     } else {
         let mut hasher = Sha256::new();
         hasher.update(&password);

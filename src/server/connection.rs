@@ -362,6 +362,7 @@ enum ConnAuditPrimaryAuth {
     TemporaryPassword = 2,
     PermanentPassword = 3,
     SwitchSides = 4,
+    SameAccountTicket = 5,
 }
 
 impl ConnAuditPrimaryAuth {
@@ -3175,6 +3176,37 @@ impl Connection {
             let allow_logon_screen_password =
                 crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
                     && is_logon();
+
+            if !(password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password) {
+                if let Some(vr_ticket) = crate::vibe_auth::decode_connect_ticket(&lr.password) {
+                    let (failure, res) = self.check_failure(0).await;
+                    if !res {
+                        return true;
+                    }
+                    let verified = self.stream.is_secured()
+                        && !crate::common::is_direct_ip_access(&lr.username)
+                        && crate::vibe_auth::verify_connect_ticket(
+                            &vr_ticket,
+                            &lr.my_id,
+                            &Config::get_id(),
+                        )
+                        .await;
+                    if !verified {
+                        self.update_failure_with_scope(failure, false, 0, FailureScope::Default);
+                        self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_WRONG)
+                            .await;
+                        self.try_start_cm(lr.my_id, lr.my_name, false);
+                    } else {
+                        self.update_failure_with_scope(failure, true, 0, FailureScope::Default);
+                        self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::SameAccountTicket);
+                        if !self.send_logon_response_and_keep_alive().await {
+                            return false;
+                        }
+                        self.try_start_cm(lr.my_id, lr.my_name, self.authorized);
+                    }
+                    return true;
+                }
+            }
 
             if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
                 || password::approve_mode() == ApproveMode::Both && !password::has_valid_password()
