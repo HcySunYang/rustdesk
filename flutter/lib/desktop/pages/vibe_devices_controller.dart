@@ -339,7 +339,11 @@ class VibeDevicesMerger {
 
     final merged = <VibeDeviceItem>[];
     for (final acc in builders.values) {
-      final isSelf = normalizedMyId.isNotEmpty && acc.id == normalizedMyId;
+      // Never list the local machine itself as a connectable remote device
+      // (its own ID & status are already shown in the left sidebar).
+      if (normalizedMyId.isNotEmpty && acc.id == normalizedMyId) {
+        continue;
+      }
       final (online, presenceSource) = _resolvePresence(
         acc: acc,
         wssEnabled: wssEnabled,
@@ -362,7 +366,7 @@ class VibeDevicesMerger {
         inAddressBook: acc.inAddressBook,
         isFavorite: acc.isFavorite,
         isRecent: acc.isRecent,
-        isSelf: isSelf,
+        isSelf: false,
         online: online,
         lastHeartbeatAt: acc.lastHeartbeatAt,
         activeConns: List<String>.unmodifiable(acc.activeConns),

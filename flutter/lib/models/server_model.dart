@@ -25,6 +25,26 @@ const kUseTemporaryPassword = "use-temporary-password";
 const kUsePermanentPassword = "use-permanent-password";
 const kUseBothPasswords = "use-both-passwords";
 
+/// Determines whether the desktop Connection Manager (`--cm`) window should be
+/// shown for the current connected/pending client list.
+///
+/// On VibeRemote macOS, already-authorized sessions (same-account ticket or
+/// permanent password) stay completely hidden while keeping `--cm` IPC alive for
+/// file transfer and clean session lifecycle; the window only surfaces when an
+/// unauthorized peer explicitly requires manual Accept/Dismiss.
+bool shouldShowCmWindowForClients({
+  required bool isMacOSHost,
+  required bool hideCm,
+  required Iterable<bool> clientAuthorizedStates,
+}) {
+  if (clientAuthorizedStates.isEmpty) return false;
+  if (hideCm) return false;
+  if (isMacOSHost) {
+    return clientAuthorizedStates.any((authorized) => !authorized);
+  }
+  return true;
+}
+
 class ServerModel with ChangeNotifier {
   bool _isStart = false; // Android MainService status
   bool _mediaOk = false;
@@ -128,6 +148,12 @@ class ServerModel with ChangeNotifier {
 
   List<Client> get clients => _clients;
 
+  bool get _shouldShowCmWindow => shouldShowCmWindowForClients(
+        isMacOSHost: isMacOS,
+        hideCm: hideCm,
+        clientAuthorizedStates: _clients.map((c) => c.authorized),
+      );
+
   final controller = ScrollController();
 
   WeakReference<FFI> parent;
@@ -172,7 +198,11 @@ class ServerModel with ChangeNotifier {
             }
           } else {
             _zeroClientLengthCounter = 0;
-            if (!hideCm) showCmWindow();
+            if (_shouldShowCmWindow) {
+              showCmWindow();
+            } else {
+              hideCmWindow();
+            }
           }
         }
       }
@@ -520,9 +550,9 @@ class ServerModel with ChangeNotifier {
       }
     }
     if (desktopType == DesktopType.cm) {
-      if (_clients.isEmpty) {
+      if (!_shouldShowCmWindow) {
         hideCmWindow();
-      } else if (!hideCm) {
+      } else {
         showCmWindow();
       }
     }
@@ -566,8 +596,12 @@ class ServerModel with ChangeNotifier {
         _clients.removeAt(index_disconnected);
         tabController.remove(index_disconnected);
       }
-      if (desktopType == DesktopType.cm && !hideCm) {
-        showCmWindow();
+      if (desktopType == DesktopType.cm) {
+        if (_shouldShowCmWindow) {
+          showCmWindow();
+        } else {
+          hideCmWindow();
+        }
       }
       scrollToBottom();
       notifyListeners();
@@ -586,12 +620,12 @@ class ServerModel with ChangeNotifier {
         onTap: () {},
         page: desktop.buildConnectionCard(client)));
     Future.delayed(Duration.zero, () async {
-      if (!hideCm) windowOnTop(null);
+      if (_shouldShowCmWindow) windowOnTop(null);
     });
     // Only do the hidden task when on Desktop.
     if (client.authorized && isDesktop) {
       cmHiddenTimer = Timer(const Duration(seconds: 3), () {
-        if (!hideCm) windowManager.minimize();
+        if (_shouldShowCmWindow) windowManager.minimize();
         cmHiddenTimer = null;
       });
     }
@@ -692,6 +726,9 @@ class ServerModel with ChangeNotifier {
       }
       parent.target?.invokeMethod("cancel_notification", client.id);
       client.authorized = true;
+      if (desktopType == DesktopType.cm && !_shouldShowCmWindow) {
+        hideCmWindow();
+      }
       notifyListeners();
     } else {
       bind.cmLoginRes(connId: client.id, res: res);
@@ -699,6 +736,9 @@ class ServerModel with ChangeNotifier {
       final index = _clients.indexOf(client);
       tabController.remove(index);
       _clients.remove(client);
+      if (desktopType == DesktopType.cm && !_shouldShowCmWindow) {
+        hideCmWindow();
+      }
       if (isAndroid) androidUpdatekeepScreenOn();
     }
   }
@@ -720,7 +760,7 @@ class ServerModel with ChangeNotifier {
         parent.target?.dialogManager.dismissByTag(getLoginDialogTag(id));
         parent.target?.invokeMethod("cancel_notification", id);
       }
-      if (desktopType == DesktopType.cm && _clients.isEmpty) {
+      if (desktopType == DesktopType.cm && !_shouldShowCmWindow) {
         hideCmWindow();
       }
       if (isAndroid) androidUpdatekeepScreenOn();

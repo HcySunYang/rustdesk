@@ -12,6 +12,8 @@ import 'package:flutter_hbb/desktop/widgets/vibe_display_tab_bar.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_pip_overlay.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_quality_panel.dart';
 import 'package:flutter_hbb/models/model.dart';
+import 'package:flutter_hbb/models/server_model.dart'
+    show shouldShowCmWindowForClients;
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
@@ -1282,6 +1284,58 @@ void main() {
       expect(option2bool(kOptionEnablePrivacyModeAutoMute, ''), isTrue);
       expect(option2bool(kOptionEnablePrivacyModeAutoMute, 'Y'), isTrue);
       expect(option2bool(kOptionEnablePrivacyModeAutoMute, 'N'), isFalse);
+    });
+
+    test('macOS Connection Manager window stays hidden for authorized sessions and shows only for manual approval', () {
+      expect(
+        shouldShowCmWindowForClients(
+          isMacOSHost: true,
+          hideCm: false,
+          clientAuthorizedStates: const [],
+        ),
+        isFalse,
+      );
+      expect(
+        shouldShowCmWindowForClients(
+          isMacOSHost: true,
+          hideCm: false,
+          clientAuthorizedStates: const [true],
+        ),
+        isFalse,
+      );
+      expect(
+        shouldShowCmWindowForClients(
+          isMacOSHost: true,
+          hideCm: false,
+          clientAuthorizedStates: const [true, true],
+        ),
+        isFalse,
+      );
+      expect(
+        shouldShowCmWindowForClients(
+          isMacOSHost: true,
+          hideCm: false,
+          clientAuthorizedStates: const [true, false],
+        ),
+        isTrue,
+      );
+      expect(
+        shouldShowCmWindowForClients(
+          isMacOSHost: true,
+          hideCm: true,
+          clientAuthorizedStates: const [false],
+        ),
+        isFalse,
+      );
+      // Non-macOS keeps upstream visibility behavior.
+      expect(
+        shouldShowCmWindowForClients(
+          isMacOSHost: false,
+          hideCm: false,
+          clientAuthorizedStates: const [true],
+        ),
+        isTrue,
+      );
     });
   });
 }

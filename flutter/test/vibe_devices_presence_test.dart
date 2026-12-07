@@ -195,8 +195,8 @@ void main() {
         hbbsOfflineIds: const {},
       );
 
-      expect(merged, hasLength(3));
-      // Remote address-book device comes first; self comes last.
+      expect(merged, hasLength(2));
+      // Self device (999888777) is excluded; remote address-book device comes first.
       expect(merged[0].id, '111222333');
       expect(merged[0].displayTitle, '公司 MacBook Pro');
       expect(merged[0].isFavorite, isTrue);
@@ -207,9 +207,7 @@ void main() {
       expect(merged[1].id, '777666555');
       expect(merged[1].isRecent, isTrue);
       expect(merged[1].isSelf, isFalse);
-
-      expect(merged[2].id, '999888777');
-      expect(merged[2].isSelf, isTrue);
+      expect(merged.any((d) => d.id == '999888777'), isFalse);
     });
 
     test(

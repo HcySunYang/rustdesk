@@ -291,7 +291,7 @@ void runConnectionManagerScreen() async {
   );
   final hide = await bind.cmGetConfig(name: "hide_cm") == 'true';
   gFFI.serverModel.hideCm = hide;
-  if (hide) {
+  if (hide || isMacOS) {
     await hideCmWindow(isStartup: true);
   } else {
     await showCmWindow(isStartup: true);
@@ -319,10 +319,14 @@ showCmWindow({bool isStartup = false}) async {
         kConnectionManagerWindowSizeClosedChat, Alignment.topRight);
     _isCmReadyToShow = true;
   } else if (_isCmReadyToShow) {
-    if (await windowManager.getOpacity() != 1) {
+    final visible = await windowManager.isVisible();
+    if (!visible || await windowManager.getOpacity() != 1) {
+      await windowManager.show();
       await windowManager.setOpacity(1);
       await windowManager.focus();
-      await windowManager.minimize(); //needed
+      if (!isMacOS) {
+        await windowManager.minimize(); //needed
+      }
       await windowManager.setSizeAlignment(
           kConnectionManagerWindowSizeClosedChat, Alignment.topRight);
       windowOnTop(null);
@@ -337,14 +341,19 @@ hideCmWindow({bool isStartup = false}) async {
     windowManager.setOpacity(0);
     await windowManager.waitUntilReadyToShow(windowOptions, null);
     bind.mainHideDock();
-    await windowManager.minimize();
+    if (!isMacOS) {
+      await windowManager.minimize();
+    }
     await windowManager.hide();
     _isCmReadyToShow = true;
   } else if (_isCmReadyToShow) {
-    if (await windowManager.getOpacity() != 0) {
+    if (await windowManager.isVisible() ||
+        await windowManager.getOpacity() != 0) {
       await windowManager.setOpacity(0);
       bind.mainHideDock();
-      await windowManager.minimize();
+      if (!isMacOS) {
+        await windowManager.minimize();
+      }
       await windowManager.hide();
     }
   }

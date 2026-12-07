@@ -585,8 +585,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
     super.dispose();
   }
 
-  List<VibeDeviceItem> get _shortcutTargets =>
-      widget.devices.where((d) => !d.isSelf).toList(growable: false);
+  List<VibeDeviceItem> get _shortcutTargets => _remoteDevices;
 
   bool _handleShortcutKey(KeyEvent event) {
     if (!mounted || widget.activeNav != VibeHomeNavTab.devices) return false;
@@ -639,10 +638,20 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
     widget.onConnect(id, action);
   }
 
+  List<VibeDeviceItem> get _remoteDevices {
+    final normalizedMyId = trimID(widget.myId);
+    return widget.devices
+        .where((d) =>
+            !d.isSelf &&
+            (normalizedMyId.isEmpty || trimID(d.id) != normalizedMyId))
+        .toList(growable: false);
+  }
+
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
-    final onlineCount = widget.devices.where((d) => d.online).length;
+    final remoteDevices = _remoteDevices;
+    final onlineCount = remoteDevices.where((d) => d.online).length;
 
     return VibeAuroraBackdrop(
       child: Material(
@@ -1202,10 +1211,11 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
   }
 
   Widget _buildDevicesPane(BuildContext context, VibeGlassTheme glass) {
+    final remoteDevices = _remoteDevices;
     final shortcutMap = <String, int>{};
     var nextShortcut = 1;
-    for (final dev in widget.devices) {
-      if (!dev.isSelf && nextShortcut <= 9) {
+    for (final dev in remoteDevices) {
+      if (nextShortcut <= 9) {
         shortcutMap[dev.id] = nextShortcut++;
       }
     }
@@ -1307,14 +1317,14 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
 
         // Device card stream or empty state
         Expanded(
-          child: widget.devices.isEmpty
+          child: remoteDevices.isEmpty
               ? _buildEmptyState(context, glass)
               : ListView.separated(
-                  itemCount: widget.devices.length,
+                  itemCount: remoteDevices.length,
                   padding: const EdgeInsets.only(bottom: 12),
                   separatorBuilder: (_, __) => const SizedBox(height: 14),
                   itemBuilder: (ctx, index) {
-                    final device = widget.devices[index];
+                    final device = remoteDevices[index];
                     return _VibeDeviceCard(
                       device: device,
                       serverTime: widget.serverTime,

@@ -130,6 +130,8 @@ void main() {
           online: false,
           cpu: 'Apple M2 Ultra',
         ),
+        // Self device must never appear as a connectable card or inflate online count.
+        _sampleDevice(id: '999888777', alias: '本机测试 Mac', online: true),
       ];
 
       await pumpWorkbench(
@@ -145,6 +147,7 @@ void main() {
       );
 
       expect(find.text('公司 MacBook Pro'), findsOneWidget);
+      expect(find.text('本机测试 Mac'), findsNothing);
       expect(find.text('Apple M3 Max'), findsOneWidget);
       expect(find.text('macOS 15.3 · 64 GB · ID 111 222 333'), findsOneWidget);
       expect(find.text('在线'), findsOneWidget);
