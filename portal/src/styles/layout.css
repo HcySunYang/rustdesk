@@ -472,7 +472,7 @@ html.is-mobile-ua .btn-copy-link {
 .exp-steps {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 
 .exp-step {
@@ -480,10 +480,10 @@ html.is-mobile-ua .btn-copy-link {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  min-height: 152px;
+  min-height: 112px;
   width: 100%;
-  padding: 26px 26px 26px 28px;
-  border-radius: 20px;
+  padding: 20px 24px 20px 26px;
+  border-radius: 18px;
   border: 1px solid transparent;
   background: transparent;
   text-align: left;
@@ -499,8 +499,8 @@ html.is-mobile-ua .btn-copy-link {
   content: "";
   position: absolute;
   left: 10px;
-  top: 28px;
-  bottom: 28px;
+  top: 22px;
+  bottom: 22px;
   width: 3px;
   border-radius: var(--radius-pill);
   background: var(--brand-primary);

@@ -426,7 +426,7 @@ verify_local_portal_and_dmg() {
 
     [[ "${css_count}" -ge 1 ]] || vr_log_fail "portal/dist/assets/ 缺少带 content-hash 的 .css 文件！"
     [[ "${js_count}" -ge 1 ]] || vr_log_fail "portal/dist/assets/ 缺少带 content-hash 的 .js 文件！"
-    [[ "${webp_count}" -eq 3 ]] || vr_log_fail "portal/dist/assets/ 必须包含 3 张 .webp 真机截图，当前检测到 ${webp_count} 张！"
+    [[ "${webp_count}" -ge 3 ]] || vr_log_fail "portal/dist/assets/ 至少须包含 3 张 .webp 截图，当前检测到 ${webp_count} 张！"
 
     # 扫描 index.html 与 assets/*.js：0 处 GitHub / RustDesk / fonts.googleapis
     local forbidden_hits=""
@@ -440,7 +440,7 @@ verify_local_portal_and_dmg() {
     if [[ -n "${forbidden_hits}" ]]; then
         vr_log_fail "门户产物触发内容红线（检测到 GitHub / RustDesk / fonts.googleapis 外链或词条）：\n${forbidden_hits}"
     fi
-    vr_log_ok "portal/dist 校验通过（index.html · ${css_count} CSS · ${js_count} JS · 3 WebP · 0 违规词条）。"
+    vr_log_ok "portal/dist 校验通过（index.html · ${css_count} CSS · ${js_count} JS · ${webp_count} WebP · 0 违规词条）。"
 
     # 2. 校验 DMG 与 .sha256 存在及不可变文件名规范
     local dmg_rel="${DMG_PATH_ARG:-${VR_PORTAL_DMG_PATH:-deploy/out/VibeRemote-1.5.3-arm64.dmg}}"

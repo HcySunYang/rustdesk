@@ -53,9 +53,9 @@
    - 大标题：`远控 Mac，像坐在它面前`；副标题：`专注办公 · 纯净无广`；
    - 主下载按钮：`下载 macOS 版 (.dmg) · 34 MB`（`v1.5.3 · Apple Silicon · macOS 12.3+ · Apple 官方公证`）；
    - **3 张真实产品层叠卡组**：左后（未连接「我的设备」首页）/ 中央前景（已连接经典炫彩棱镜 Mac 桌面 + 多屏页签 + 控制中心）/ 右后（置顶巡航小窗），下方配极简 3 胶囊切换条（`我的设备` · `远控桌面` · `置顶小窗`）。
-3. **第 2 屏 · 核心体验（`666px` · 自然滚动驻留）**：
-   - 左侧 3 组极简用户收益（每组 4 字标题 + 1 句白话）：**字字清晰** / **多屏自在** / **工位安心**；
-   - 右侧纯净实景对比视口（通过纯 CSS `position: sticky` 随滚屏自然切换，页面零提示废话）。
+3. **第 2 屏 · 核心体验（自然滚动驻留 · 5 大场景）**：
+   - 左侧 5 组极简用户收益（每组 4 字标题 + 1 句白话）：**字字清晰** / **多屏自在** / **文件快传** / **辅助终端** / **工位安心**；
+   - 右侧纯净实景对比与 Figma 导出高保真产品舞台（`exp-file-transfer.webp`、`exp-terminal.webp` 等，通过纯 CSS `position: sticky` 随滚屏自然切换，页面零提示废话）。
 4. **第 3 屏 · 产品聚焦边界（`428px`）**：
    - 标题：`只做办公，不做游戏`；
    - 等高双卡明确取舍：**为 Mac 办公而生**（清晰文档 · 多屏协同 · 快捷键透传 · 隐私防窥 · 文件快传） vs **不做游戏串流**（放弃 144Hz 游戏与手柄，换来更稳的办公连接与 34 MB 轻量无广）。
@@ -87,4 +87,6 @@
 | ├─ **只做办公，不做游戏** | `1440 × 428` | `21:286` | [直达产品边界](https://www.figma.com/design/YTHCJF5Xkb5eRVrMRsLoBE/VibeRemote-Portal?node-id=21-286) |
 | └─ **安全与 macOS DMG 下载收口** | `1440 × 625` | `21:301` | [直达下载区](https://www.figma.com/design/YTHCJF5Xkb5eRVrMRsLoBE/VibeRemote-Portal?node-id=21-301) |
 | **Section 03 · 纯 CSS Hover 动效规范 · 深色版 & 移动端** | `1560 × 1209` | `22:54` | [打开 Section 03](https://www.figma.com/design/YTHCJF5Xkb5eRVrMRsLoBE/VibeRemote-Portal?node-id=22-54) |
-| **Section 04 · Portal Hero 高保真真机截屏素材（16:10 导出源）** | `3600 × 820` | `34:123` | [打开 Section 04](https://www.figma.com/design/YTHCJF5Xkb5eRVrMRsLoBE/VibeRemote-Portal?node-id=34-123) |
+| **Section 04 · Portal 高保真真机截屏素材（16:10 导出源 · Shot 1–5）** | `5960 × 820` | `34:123` | [打开 Section 04](https://www.figma.com/design/YTHCJF5Xkb5eRVrMRsLoBE/VibeRemote-Portal?node-id=34-123) |
+| ├─ **Shot 4 · 双向文件传输（`exp-file-transfer.webp`）** | `1120 × 700` | `41:172` | [直达 Shot 4](https://www.figma.com/design/YTHCJF5Xkb5eRVrMRsLoBE/VibeRemote-Portal?node-id=41-172) |
+| └─ **Shot 5 · 远程辅助终端（`exp-terminal.webp`）** | `1120 × 700` | `41:421` | [直达 Shot 5](https://www.figma.com/design/YTHCJF5Xkb5eRVrMRsLoBE/VibeRemote-Portal?node-id=41-421) |
