@@ -26,7 +26,7 @@
 | `docs/viberemote/infra/` | 阿里云三项目并存零侵入隔离规范与部署留证台账 |
 | `.github/agents/` | 定制研发团队（`VibeRemote CTO` / `Architect` / `Senior Core Engineer` / `Senior Client Engineer`） |
 | `.github/instructions/` | 按路径自动生效的编码、安全与完成标准 SSOT |
-| `.github/skills/` | 代码审查、阿里云零侵入部署、Apple 签名与 TestFlight 发布手册 |
+| `.github/skills/` | 代码审查（`code-review`）与统一发布部署（`release`）手册 |
 
 > **研发进度与下一任务**不在本文件维护，唯一真相源见 [`docs/viberemote/roadmap.md`](../docs/viberemote/roadmap.md)。
 
@@ -51,5 +51,4 @@
 | Flutter Apple SSOT | [`.github/instructions/flutter-apple.instructions.md`](./instructions/flutter-apple.instructions.md) | `flutter/**` 自动生效 |
 | 完成标准 (DoD) | [`.github/instructions/definition-of-done.instructions.md`](./instructions/definition-of-done.instructions.md) | 全队收尾与评审统一门禁 |
 | 代码审查 Skill | [`.github/skills/code-review/SKILL.md`](./skills/code-review/SKILL.md) | 第一性原理 × VibeRemote 6 大红线 × 1+1 反内卷过滤门 |
-| 阿里云部署 Skill | [`.github/skills/deploy/SKILL.md`](./skills/deploy/SKILL.md) | `--dry-run` 前置预检、`vr` 部署、双探针守护与回滚 |
-| Apple 发布 Skill | [`.github/skills/apple-release/SKILL.md`](./skills/apple-release/SKILL.md) | macOS Developer ID 签名公证 DMG + iOS TestFlight 上传 |
+| 统一发布 Skill | [`.github/skills/release/SKILL.md`](./skills/release/SKILL.md) | 自动识别范围并编排 ECS 服务端、macOS DMG 公证、官网 OSS/CDN、iOS TestFlight 与回滚 |

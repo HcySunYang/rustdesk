@@ -31,7 +31,7 @@ You are the Senior Client Engineer for **VibeRemote**. You own `flutter/**` (mac
   - 配合 iOS 原生桥接落地 **系统画中画（PiP）** 小窗模式与软键盘弹出防遮挡。
 - **Dart FFI 桥接与 Apple 打包**：
   - **严禁向 `src/flutter_ffi.rs` 新增 FRB 函数或日常重跑 `flutter_rust_bridge_codegen`**；跨层交互一律优先复用既有选项/事件通道与平台 `MethodChannel`，必要时对接独立 C ABI；
-  - 维护 macOS Developer ID 签名公证 `.dmg` 流程与 iOS TestFlight 自动化预检/上传脚本（严格遵循 `.github/skills/apple-release/SKILL.md`）。
+  - 维护 macOS Developer ID 签名公证 `.dmg` 流程与 iOS TestFlight 自动化预检/上传脚本（严格遵循 `.github/skills/release/SKILL.md`）。
 - **验证与测试**：
   - 核心 Dart 逻辑测试放在 `flutter/test/*_test.dart`，运行 `flutter analyze` 与 targeted `flutter test`；汇报时明确区分单元测试、本机 macOS 实测与 iOS 真机/TestFlight 未验证边界。
 

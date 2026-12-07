@@ -58,7 +58,7 @@
 ### Step 02 · `deploy/` 零侵入编排脚本、WSS 网关与安全模板
 - **对应 Roadmap**：`0.2` ｜ **负责角色**：`VibeRemote Senior Core Engineer` + **`VibeRemote Architect`（必审）**
 - **前置依赖**：Step 01
-- **参考文档**：`docs/viberemote/infra/aliyun-resource-spec.md`、`.github/skills/deploy/SKILL.md`、`.github/instructions/security.instructions.md`
+- **参考文档**：`docs/viberemote/infra/aliyun-resource-spec.md`、`.github/skills/release/SKILL.md`、`.github/instructions/security.instructions.md`
 - **目标与已确认方向**：
   1. 严格在 `vr` 隔离命名空间下编排 `deploy/docker-compose.yml`（`/opt/vr`、网桥 `172.32.0.0/16`、端口 `9443` + `21115–21117`、四容器总内存硬上限 ≤ 576 MB、日志轮转、`hbbs`/`hbbr` 强制公钥验签 `-k _`）。
   2. 配置 `deploy/nginx/` 监听 TLS `9443` 承载 `/ws/id`、`/ws/relay`、`/api/*` 与 `/health`（`/ready` 固定返回 `404`；WebSocket 代理配置长超时、关闭缓冲，并显式覆写 `X-Real-IP` 为真实来源 IP）。
@@ -86,7 +86,7 @@
 ### Step 04 · 首次阿里云隔离上线与双项目零影响验收
 - **对应 Roadmap**：`0.4` ｜ **负责角色**：`VibeRemote CTO` + `VibeRemote Senior Core Engineer` ｜ **🛑 人工授权闸门**：必须经用户明确批准方可执行 `--apply`
 - **前置依赖**：Step 02、Step 03
-- **参考文档**：`.github/skills/deploy/SKILL.md`
+- **参考文档**：`.github/skills/release/SKILL.md`
 - **目标与已确认方向**：
   1. 用户在本机填充被 `.gitignore` 忽略的 `deploy/config.local.env` 与 `deploy/.env.prod`（`0600` 权限）。
   2. 先跑 `--dry-run` 预检，经用户明确批准后再执行 `--apply` 完成 DNS、安全组增量放行、DNS-01 ECC 证书签发（不占 80 端口）与 `vr` 四容器启动。
@@ -133,7 +133,7 @@
 ### Step 07 · macOS Apple Developer ID 签名、公证与 `.dmg` 流水线
 - **对应 Roadmap**：`1.3` ｜ **负责角色**：`VibeRemote Senior Client Engineer`
 - **前置依赖**：Step 05
-- **参考文件**：`.github/skills/apple-release/SKILL.md`、`.github/scripts/sign-macos-app.sh`、`flutter/macos/Runner.xcodeproj/`、`flutter/macos/Runner/`
+- **参考文件**：`.github/skills/release/SKILL.md`、`.github/scripts/sign-macos-app.sh`、`flutter/macos/Runner.xcodeproj/`、`flutter/macos/Runner/`
 - **目标与已确认方向**：
   1. 彻底清理 macOS Xcode 工程在 **Project 级与 Target 级** 硬编码的上游签名标识、Team ID 与 Bundle ID，统一改为通过 `.xcconfig` + gitignored `LocalSigning.xcconfig`（已加入 `.gitignore`）注入专属 Bundle ID 与应用品牌名（并同步清理残留 URL Scheme、与 Step 06 的 Rust `APP_NAME` 及打包脚本中的 `.app` 路径保持一致）。
   2. 复用上游由内而外逐层签名范式（先签内嵌动态库、Framework 与 `service`，再签主 `.app`，不使用已弃用的 `--deep` 签名），保持非沙盒 + Hardened Runtime + 严格 ATS。
@@ -258,7 +258,7 @@
 ### Step 15 · iOS 交叉编译链、TestFlight 流水线与极简设备首页
 - **对应 Roadmap**：`2.1` + `2.2` ｜ **负责角色**：`VibeRemote Senior Client Engineer` + `VibeRemote Senior Core Engineer` ｜ **🛑 人工授权闸门**：TestFlight 上传需用户明确批准
 - **前置依赖**：Step 06、Step 08
-- **参考文件**：`.github/skills/apple-release/SKILL.md`、`flutter/ios_arm64.sh`、`flutter/ios/Runner.xcodeproj/`、`flutter/ios/Runner/`
+- **参考文件**：`.github/skills/release/SKILL.md`、`flutter/ios_arm64.sh`、`flutter/ios/Runner.xcodeproj/`、`flutter/ios/Runner/`
 - **目标与已确认方向**：
   1. 清理 iOS Xcode 工程 Project/Target 两层硬编码的签名项与上游品牌名/URL Scheme，统一由 `.xcconfig` + gitignored `LocalSigning.xcconfig` 注入；清理多余 entitlements（推送/Wi-Fi 信息），严禁放宽 ATS。
   2. 跑通 Rust iOS `arm64` 静态库与 `flutter build ipa`（与 Step 05 统一 Flutter SDK 版本；裁剪老旧 iOS 插件时同步清理 Xcode 链接参数）。
