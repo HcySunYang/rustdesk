@@ -91,6 +91,8 @@ function initHeroDeck(): void {
 }
 
 function initExperienceStage(): void {
+  const runway = document.querySelector<HTMLElement>('[data-exp-runway]');
+  const sticky = document.querySelector<HTMLElement>('.exp-sticky');
   const stage = document.querySelector<HTMLElement>('.exp-stage');
   const steps = Array.from(
     document.querySelectorAll<HTMLButtonElement>('[data-exp-step]'),
@@ -98,70 +100,131 @@ function initExperienceStage(): void {
   const panels = Array.from(
     document.querySelectorAll<HTMLElement>('[data-panel]'),
   );
-  if (!stage || steps.length === 0 || panels.length === 0) return;
+  if (!runway || !sticky || !stage || steps.length === 0 || panels.length === 0) {
+    return;
+  }
 
-  let manualLockUntil = 0;
+  const total = Math.min(steps.length, panels.length);
+  const desktopQuery = window.matchMedia('(min-width: 901px)');
+  let activeIndex = -1;
+  let rafId = 0;
+  let clickTargetY: number | null = null;
+  let clickLockUntil = 0;
 
-  const setActive = (index: number): void => {
-    if (!Number.isInteger(index) || index < 0 || index >= panels.length) return;
-    stage.dataset.active = String(index);
+  const clearClickLock = (): void => {
+    clickTargetY = null;
+    clickLockUntil = 0;
+  };
 
-    steps.forEach((step) => {
-      const active = Number(step.dataset.expStep) === index;
-      step.classList.toggle('is-active', active);
-      step.setAttribute('aria-pressed', String(active));
-    });
+  const getNavHeight = (): number => {
+    const nav = document.querySelector<HTMLElement>('.site-nav');
+    return nav ? nav.getBoundingClientRect().height : 72;
+  };
 
-    panels.forEach((panel) => {
-      const active = Number(panel.dataset.panel) === index;
-      panel.classList.toggle('is-active', active);
-      panel.setAttribute('aria-hidden', String(!active));
-    });
+  const setActive = (index: number, localProgress = 1): void => {
+    const clamped = Math.max(0, Math.min(total - 1, index));
+    const clampedProgress = Math.max(0, Math.min(1, localProgress));
+
+    if (clamped !== activeIndex) {
+      activeIndex = clamped;
+      stage.dataset.active = String(clamped);
+
+      steps.forEach((step) => {
+        const idx = Number(step.dataset.expStep);
+        const active = idx === clamped;
+        step.classList.toggle('is-active', active);
+        step.setAttribute('aria-pressed', String(active));
+        if (!active) {
+          step.style.setProperty('--step-progress', idx < clamped ? '1' : '0');
+        }
+      });
+
+      panels.forEach((panel) => {
+        const active = Number(panel.dataset.panel) === clamped;
+        panel.classList.toggle('is-active', active);
+        panel.setAttribute('aria-hidden', String(!active));
+      });
+    }
+
+    const activeStep = steps[clamped];
+    if (activeStep) {
+      activeStep.style.setProperty('--step-progress', clampedProgress.toFixed(4));
+    }
+  };
+
+  const syncFromScroll = (): void => {
+    rafId = 0;
+    if (!desktopQuery.matches) return;
+
+    if (clickTargetY !== null) {
+      const arrived = Math.abs(window.scrollY - clickTargetY) <= 8;
+      if (!arrived && performance.now() < clickLockUntil) {
+        return;
+      }
+      clearClickLock();
+    }
+
+    const navH = getNavHeight();
+    const rect = runway.getBoundingClientRect();
+    const stickyH = sticky.getBoundingClientRect().height;
+    const maxTravel = Math.max(1, rect.height - stickyH);
+    const scrolled = Math.max(0, Math.min(maxTravel, navH - rect.top));
+    const progress = scrolled / maxTravel;
+
+    const scaled = progress * total;
+    const idx = Math.min(total - 1, Math.floor(scaled));
+    const localProgress = idx === total - 1 && progress >= 1 ? 1 : scaled - idx;
+    setActive(idx, localProgress);
+  };
+
+  const scheduleSync = (): void => {
+    if (rafId !== 0) return;
+    rafId = window.requestAnimationFrame(syncFromScroll);
   };
 
   steps.forEach((step) => {
     step.addEventListener('click', () => {
-      manualLockUntil = Date.now() + 900;
-      setActive(Number(step.dataset.expStep));
+      const idx = Number(step.dataset.expStep);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= total) return;
+
+      if (!desktopQuery.matches) {
+        setActive(idx, 1);
+        return;
+      }
+
+      const navH = getNavHeight();
+      const rect = runway.getBoundingClientRect();
+      const runwayDocTop = window.scrollY + rect.top;
+      const stickyH = sticky.getBoundingClientRect().height;
+      const maxTravel = Math.max(1, rect.height - stickyH);
+      const targetProgress = (idx + 0.5) / total;
+      const targetY = Math.round(runwayDocTop - navH + targetProgress * maxTravel);
+
+      setActive(idx, 0.5);
+      const reduceMotion = window.matchMedia(
+        '(prefers-reduced-motion: reduce)',
+      ).matches;
+      if (!reduceMotion) {
+        clickTargetY = targetY;
+        clickLockUntil = performance.now() + 750;
+      }
+      window.scrollTo({
+        top: targetY,
+        behavior: reduceMotion ? 'auto' : 'smooth',
+      });
     });
   });
 
-  if (typeof IntersectionObserver === 'undefined') return;
+  window.addEventListener('wheel', clearClickLock, { passive: true });
+  window.addEventListener('touchstart', clearClickLock, { passive: true });
+  window.addEventListener('scroll', scheduleSync, { passive: true });
+  window.addEventListener('resize', scheduleSync, { passive: true });
 
-  const desktopQuery = window.matchMedia('(min-width: 901px)');
-  const visibility = new Map<number, number>();
-
-  const observer = new IntersectionObserver(
-    (entries) => {
-      if (!desktopQuery.matches || Date.now() < manualLockUntil) return;
-
-      entries.forEach((entry) => {
-        const el = entry.target as HTMLElement;
-        const idx = Number(el.dataset.expStep);
-        if (!Number.isInteger(idx)) return;
-        visibility.set(idx, entry.isIntersecting ? entry.intersectionRatio : 0);
-      });
-
-      let bestIdx = -1;
-      let bestRatio = 0;
-      visibility.forEach((ratio, idx) => {
-        if (ratio > bestRatio) {
-          bestRatio = ratio;
-          bestIdx = idx;
-        }
-      });
-
-      if (bestIdx >= 0) {
-        setActive(bestIdx);
-      }
-    },
-    {
-      rootMargin: '-28% 0px -42% 0px',
-      threshold: [0.15, 0.45, 0.75],
-    },
-  );
-
-  steps.forEach((step) => observer.observe(step));
+  if (desktopQuery.matches) {
+    syncFromScroll();
+  } else {
+    setActive(0, 1);
+  }
 }
 
 function isPlainShortString(value: unknown, maxLength: number): value is string {
