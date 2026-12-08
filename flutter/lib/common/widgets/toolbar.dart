@@ -18,11 +18,11 @@ import 'package:url_launcher/url_launcher.dart';
 
 bool isEditOsPassword = false;
 const String kPeerOptionAllowWaylandKeyboard = 'allow-wayland-keyboard';
-const String kWaylandKeyboardIssueUrl =
-    'https://github.com/rustdesk/rustdesk/issues/14586';
+const String kWaylandKeyboardIssueUrl = '';
 final Set<String> _waylandKeyboardPromptSuppressedConnectionIds = <String>{};
 
-Future<bool> openWaylandKeyboardIssueUrl() {
+Future<bool> openWaylandKeyboardIssueUrl() async {
+  if (kWaylandKeyboardIssueUrl.isEmpty) return false;
   return launchUrl(
     Uri.parse(kWaylandKeyboardIssueUrl),
     mode: LaunchMode.externalApplication,

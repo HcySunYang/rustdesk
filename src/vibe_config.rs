@@ -75,6 +75,8 @@ fn normalize_rendezvous_host(raw: &str) -> Option<String> {
     (!normalized.is_empty()).then_some(normalized)
 }
 
+const DEFAULT_VIBE_ORG: &str = "com.viberemote";
+const LEGACY_MACOS_ORG: &str = "com.carriez";
 const DEFAULT_WS_PORT: u16 = 9443;
 const DEFAULT_RELAY_FALLBACK_DELAY: &str = "1";
 const DEFAULT_APPROVE_MODE: &str = "both";
@@ -143,6 +145,7 @@ impl VibeBuildConfig<'_> {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ResolvedVibeDefaults {
     app_name: Option<String>,
+    org: Option<String>,
     default_settings: Vec<(&'static str, String)>,
     default_local_settings: Vec<(&'static str, String)>,
     default_display_settings: Vec<(&'static str, String)>,
@@ -155,6 +158,7 @@ struct ResolvedVibeDefaults {
 impl ResolvedVibeDefaults {
     fn is_noop(&self) -> bool {
         self.app_name.is_none()
+            && self.org.is_none()
             && self.default_settings.is_empty()
             && self.default_local_settings.is_empty()
             && self.default_display_settings.is_empty()
@@ -201,13 +205,25 @@ fn apply_config(cfg: &VibeBuildConfig<'_>) {
     if resolved.is_noop() {
         return;
     }
+    #[cfg(target_os = "macos")]
+    let org_slot = Some(&*config::ORG);
+    #[cfg(not(target_os = "macos"))]
+    let org_slot: Option<&RwLock<String>> = None;
+
     apply_resolved_to(
         &resolved,
         &config::APP_NAME,
+        org_slot,
         &config::DEFAULT_SETTINGS,
         &config::DEFAULT_LOCAL_SETTINGS,
         &config::DEFAULT_DISPLAY_SETTINGS,
     );
+    #[cfg(target_os = "macos")]
+    if let (Some(ref app_name), Some(ref new_org)) = (&resolved.app_name, &resolved.org) {
+        if app_name != "RustDesk" && new_org != LEGACY_MACOS_ORG {
+            migrate_legacy_macos_prefs_if_needed(app_name, LEGACY_MACOS_ORG, new_org);
+        }
+    }
     if !resolved.default_settings.is_empty()
         || !resolved.default_local_settings.is_empty()
         || !resolved.default_display_settings.is_empty()
@@ -234,12 +250,16 @@ fn apply_config(cfg: &VibeBuildConfig<'_>) {
 fn apply_resolved_to(
     resolved: &ResolvedVibeDefaults,
     app_name_slot: &RwLock<String>,
+    org_slot: Option<&RwLock<String>>,
     default_settings: &RwLock<HashMap<String, String>>,
     default_local_settings: &RwLock<HashMap<String, String>>,
     default_display_settings: &RwLock<HashMap<String, String>>,
 ) {
     if let Some(ref name) = resolved.app_name {
         *app_name_slot.write().unwrap_or_else(|e| e.into_inner()) = name.clone();
+    }
+    if let (Some(slot), Some(ref org)) = (org_slot, &resolved.org) {
+        *slot.write().unwrap_or_else(|e| e.into_inner()) = org.clone();
     }
     if !resolved.default_settings.is_empty() {
         let mut settings = default_settings.write().unwrap_or_else(|e| e.into_inner());
@@ -285,6 +305,9 @@ fn resolve_build_defaults(cfg: &VibeBuildConfig<'_>) -> ResolvedVibeDefaults {
         || api_server.is_some()
         || rs_pub_key.is_some();
     out.private_server_active = private_server_active;
+    if private_server_active || out.app_name.as_deref().map_or(false, |n| n != "RustDesk") {
+        out.org = Some(DEFAULT_VIBE_ORG.to_owned());
+    }
 
     if let Some(ref server) = rendezvous_server {
         out.default_settings
@@ -656,6 +679,84 @@ fn parse_verification_method(raw: Option<&str>) -> Option<String> {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn migrate_legacy_macos_prefs_if_needed(app_name: &str, legacy_org: &str, new_org: &str) {
+    // Derive Preferences root via `Config::path("")` so root LaunchDaemons running
+    // without `$HOME` still resolve `/var/root/Library/Preferences` via `directories_next`.
+    let config_dir = config::Config::path("");
+    let prefs_root = config_dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(|home| std::path::PathBuf::from(home).join("Library/Preferences"))
+        });
+    let Some(prefs_root) = prefs_root else {
+        return;
+    };
+    if let Err(err) = migrate_legacy_macos_prefs_in_dir(&prefs_root, app_name, legacy_org, new_org)
+    {
+        log::warn!(
+            "Failed to migrate legacy macOS preferences ({} -> {}): {}",
+            legacy_org,
+            new_org,
+            err
+        );
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn migrate_legacy_macos_prefs_in_dir(
+    prefs_root: &std::path::Path,
+    app_name: &str,
+    legacy_org: &str,
+    new_org: &str,
+) -> std::io::Result<bool> {
+    if app_name.is_empty() || legacy_org == new_org {
+        return Ok(false);
+    }
+    let legacy_dir = prefs_root.join(format!("{legacy_org}.{app_name}"));
+    if !legacy_dir.is_dir() {
+        return Ok(false);
+    }
+    let new_dir = prefs_root.join(format!("{new_org}.{app_name}"));
+    let has_new_config = new_dir.join(format!("{app_name}.toml")).exists()
+        || new_dir.join(format!("{app_name}2.toml")).exists();
+    if has_new_config {
+        return Ok(false);
+    }
+    copy_dir_non_destructive(&legacy_dir, &new_dir)?;
+    log::info!(
+        "Migrated macOS preferences from {}.{} to {}.{}",
+        legacy_org,
+        app_name,
+        new_org,
+        app_name
+    );
+    Ok(true)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn copy_dir_non_destructive(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    use std::fs;
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        let target = dst.join(entry.file_name());
+        if file_type.is_dir() {
+            copy_dir_non_destructive(&entry.path(), &target)?;
+        } else if file_type.is_file() && !target.exists() {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -693,18 +794,21 @@ mod tests {
         assert!(resolved.is_noop());
 
         let app_name = RwLock::new("RustDesk".to_owned());
+        let org = RwLock::new(LEGACY_MACOS_ORG.to_owned());
         let defaults = RwLock::new(HashMap::new());
         let local_defaults = RwLock::new(HashMap::new());
         let display_defaults = RwLock::new(HashMap::new());
         apply_resolved_to(
             &resolved,
             &app_name,
+            Some(&org),
             &defaults,
             &local_defaults,
             &display_defaults,
         );
 
         assert_eq!(*app_name.read().unwrap(), "RustDesk");
+        assert_eq!(*org.read().unwrap(), LEGACY_MACOS_ORG);
         assert!(defaults.read().unwrap().is_empty());
         assert!(local_defaults.read().unwrap().is_empty());
         assert!(display_defaults.read().unwrap().is_empty());
@@ -971,6 +1075,54 @@ mod tests {
         ));
         assert!(!should_omit_rendezvous_token_for(None, "vr.example.com"));
         assert!(!should_omit_rendezvous_token_for(Some("vr.example.com"), ""));
+    }
+
+    #[test]
+    fn macos_legacy_prefs_migration_copies_once_and_preserves_existing() {
+        let root = std::env::temp_dir().join(format!(
+            "viberemote-prefs-migration-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let legacy = root.join("com.carriez.VibeRemote");
+        let new_dir = root.join("com.viberemote.VibeRemote");
+        fs::create_dir_all(legacy.join("peers")).unwrap();
+        fs::write(legacy.join("VibeRemote.toml"), "id = '123456'\n").unwrap();
+        fs::write(legacy.join("VibeRemote2.toml"), "key = 'abc'\n").unwrap();
+        fs::write(legacy.join("peers/111.toml"), "alias = 'MacBook'\n").unwrap();
+
+        let migrated = migrate_legacy_macos_prefs_in_dir(
+            &root,
+            "VibeRemote",
+            LEGACY_MACOS_ORG,
+            DEFAULT_VIBE_ORG,
+        )
+        .unwrap();
+        assert!(migrated);
+        assert_eq!(
+            fs::read_to_string(new_dir.join("VibeRemote.toml")).unwrap(),
+            "id = '123456'\n"
+        );
+        assert_eq!(
+            fs::read_to_string(new_dir.join("peers/111.toml")).unwrap(),
+            "alias = 'MacBook'\n"
+        );
+
+        // Second run is a no-op and never overwrites updated config in new_dir.
+        fs::write(new_dir.join("VibeRemote.toml"), "id = '999999'\n").unwrap();
+        let second = migrate_legacy_macos_prefs_in_dir(
+            &root,
+            "VibeRemote",
+            LEGACY_MACOS_ORG,
+            DEFAULT_VIBE_ORG,
+        )
+        .unwrap();
+        assert!(!second);
+        assert_eq!(
+            fs::read_to_string(new_dir.join("VibeRemote.toml")).unwrap(),
+            "id = '999999'\n"
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     // Runs against real hbb_common globals in an isolated child test process so it cannot

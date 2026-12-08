@@ -1,6 +1,6 @@
 [package]
 name = "rustdesk"
-version = "1.5.11"
+version = "1.5.12"
 authors = ["rustdesk <info@rustdesk.com>"]
 edition = "2021"
 build= "build.rs"
@@ -9,7 +9,7 @@ default-run = "rustdesk"
 rust-version = "1.75"
 
 [lib]
-name = "librustdesk"
+name = "viberemote_core"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [[bin]]

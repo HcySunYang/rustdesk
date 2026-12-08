@@ -346,9 +346,10 @@ class ScamWarningDialogState extends State<ScamWarningDialog> {
                 ),
                 SizedBox(height: 20),
                 Center(
-                  child: Image.asset(
-                    'assets/scam.png',
-                    width: 180,
+                  child: Icon(
+                    Icons.warning_amber_rounded,
+                    color: Colors.white,
+                    size: 96,
                   ),
                 ),
                 SizedBox(height: 18),

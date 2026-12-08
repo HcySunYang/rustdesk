@@ -13,6 +13,7 @@ import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_subwindow_titlebar.dart';
 import 'package:flutter_hbb/desktop/widgets/material_mod_popup_menu.dart'
     as mod_menu;
 import 'package:flutter_hbb/desktop/widgets/popup_menu.dart';
@@ -137,6 +138,31 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       body: DesktopTab(
         controller: tabController,
         onWindowCloseButton: handleWindowCloseButton,
+        customBarBuilder: isMacOS
+            ? (_) => VibeRemoteWindowTitleBar(
+                  tabController: tabController,
+                  onAddConnection: () => rustDeskWinManager.call(
+                    WindowType.Main,
+                    kWindowMainWindowOnTop,
+                    '',
+                  ),
+                  trailing: _RelativeMouseModeHint(
+                    tabController: tabController,
+                  ),
+                  onTabSecondaryTap: (key, position) {
+                    final remotePage = tabController.state.value.tabs
+                        .firstWhereOrNull((tab) => tab.key == key)
+                        ?.page;
+                    if (remotePage is RemotePage &&
+                        remotePage.ffi.ffiModel.pi.isSet.isTrue) {
+                      showVibeTabContextMenu(
+                        (cancelFunc) => _tabMenuBuilder(key, cancelFunc),
+                        position,
+                      );
+                    }
+                  },
+                )
+            : null,
         tail: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -255,20 +281,22 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
     final perms = ffi.ffiModel.permissions;
     final sessionId = ffi.sessionId;
     final toolbarState = remotePage.toolbarState;
-    menu.addAll([
-      MenuEntryButton<String>(
-        childBuilder: (TextStyle? style) => Obx(() => Text(
-              translate(
-                  toolbarState.hide.isTrue ? 'Show Toolbar' : 'Hide Toolbar'),
-              style: style,
-            )),
-        proc: () {
-          toolbarState.switchHide(sessionId);
-          cancelFunc();
-        },
-        padding: padding,
-      ),
-    ]);
+    if (!isMacOS) {
+      menu.addAll([
+        MenuEntryButton<String>(
+          childBuilder: (TextStyle? style) => Obx(() => Text(
+                translate(
+                    toolbarState.hide.isTrue ? 'Show Toolbar' : 'Hide Toolbar'),
+                style: style,
+              )),
+          proc: () {
+            toolbarState.switchHide(sessionId);
+            cancelFunc();
+          },
+          padding: padding,
+        ),
+      ]);
+    }
 
     if (tabController.state.value.tabs.length > 1) {
       final splitAction = MenuEntryButton<String>(
@@ -285,7 +313,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         },
         padding: padding,
       );
-      menu.insert(1, splitAction);
+      menu.add(splitAction);
     }
 
     if (perms['restart'] != false &&

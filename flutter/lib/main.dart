@@ -104,7 +104,7 @@ Future<void> main(List<String> args) async {
     desktopType = DesktopType.cm;
     await windowManager.ensureInitialized();
     runConnectionManagerScreen();
-  } else if (args.contains('--install')) {
+  } else if (args.contains('--install') && !isMacOS) {
     runInstallPage();
   } else {
     desktopType = DesktopType.main;

@@ -5,10 +5,12 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_subwindow_titlebar.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/terminal_copy_shortcut.dart';
@@ -736,13 +738,33 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
   @override
   Widget build(BuildContext context) {
     final child = Scaffold(
-        backgroundColor: Theme.of(context).cardColor,
+        backgroundColor: isMacOS
+            ? VibeGlassTheme.of(context).windowBg
+            : Theme.of(context).cardColor,
         body: DesktopTab(
           controller: tabController,
           onWindowCloseButton: handleWindowCloseButton,
           tail: _buildAddButton(),
           selectedBorderColor: MyTheme.accent,
           labelGetter: DesktopTab.tablabelGetter,
+          customBarBuilder: isMacOS
+              ? (_) => VibeSubWindowTitleBar(
+                    title: '远程终端',
+                    tabController: tabController,
+                    addTooltip: '新建终端标签',
+                    labelBuilder: (tab) => tab.label,
+                    onAddTab: _addNewTerminalForCurrentPeer,
+                    onTabSecondaryTap: (key, position) {
+                      final parsed = _parseTabKey(key);
+                      if (parsed == null) return;
+                      final (peerId, _) = parsed;
+                      showVibeTabContextMenu(
+                        (cancelFunc) => _tabMenuBuilder(peerId, cancelFunc),
+                        position,
+                      );
+                    },
+                  )
+              : null,
           tabMenuBuilder: (key) {
             final parsed = _parseTabKey(key);
             if (parsed == null) return Container();

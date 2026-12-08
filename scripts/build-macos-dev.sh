@@ -649,7 +649,7 @@ RELEASE_DIR_CREATED=0
 cleanup_debug_stage() {
   if [[ -n "$RESTORE_STAGE_DIR" && -d "$RESTORE_STAGE_DIR" ]]; then
     local f
-    for f in liblibrustdesk.dylib librustdesk.dylib; do
+    for f in libviberemote_core.dylib; do
       if [[ -f "${RESTORE_STAGE_DIR}/${f}" ]]; then
         mv -f "${RESTORE_STAGE_DIR}/${f}" "${RELEASE_DIR}/${f}"
       else
@@ -679,16 +679,11 @@ if [[ "$SKIP_CARGO" -eq 0 ]]; then
   else
     cargo build --locked --features "${FEATURES}"
   fi
-
-  cp -f "${TARGET_DIR}/liblibrustdesk.dylib" "${TARGET_DIR}/librustdesk.dylib"
 else
   echo "==> Skipping cargo build (--skip-cargo)"
-  if [[ ! -f "${TARGET_DIR}/liblibrustdesk.dylib" ]]; then
-    echo "ERROR: ${TARGET_DIR}/liblibrustdesk.dylib not found; re-run without --skip-cargo." >&2
+  if [[ ! -f "${TARGET_DIR}/libviberemote_core.dylib" ]]; then
+    echo "ERROR: ${TARGET_DIR}/libviberemote_core.dylib not found; re-run without --skip-cargo." >&2
     exit 1
-  fi
-  if [[ ! -f "${TARGET_DIR}/librustdesk.dylib" || "${TARGET_DIR}/liblibrustdesk.dylib" -nt "${TARGET_DIR}/librustdesk.dylib" ]]; then
-    cp -f "${TARGET_DIR}/liblibrustdesk.dylib" "${TARGET_DIR}/librustdesk.dylib"
   fi
 fi
 
@@ -708,10 +703,10 @@ if [[ "$SKIP_FLUTTER" -eq 0 ]]; then
   fi
 
   if [[ "$BUILD_MODE" == "debug" ]]; then
-    # Runner.xcodeproj hardcodes ../../target/release/liblibrustdesk.dylib in PBXFileReference
+    # Runner.xcodeproj hardcodes ../../target/release/libviberemote_core.dylib in PBXFileReference
     # for both Frameworks and Embed Libraries across all configurations (Debug/Profile/Release).
-    # Temporarily stage target/debug/liblibrustdesk.dylib only for the Xcode build and always
-    # restore any pre-existing target/release dylibs (preserving mtime) afterward so Cargo/build.py
+    # Temporarily stage target/debug/libviberemote_core.dylib only for the Xcode build and always
+    # restore any pre-existing target/release dylib (preserving mtime) afterward so Cargo/build.py
     # release caches are never poisoned.
     mkdir -p "${REPO_ROOT}/target"
     RESTORE_STAGE_DIR="$(mktemp -d "${REPO_ROOT}/target/.debug-stage-backup.XXXXXX")"
@@ -719,13 +714,12 @@ if [[ "$SKIP_FLUTTER" -eq 0 ]]; then
       mkdir -p "${RELEASE_DIR}"
       RELEASE_DIR_CREATED=1
     fi
-    for f in liblibrustdesk.dylib librustdesk.dylib; do
+    for f in libviberemote_core.dylib; do
       if [[ -f "${RELEASE_DIR}/${f}" ]]; then
         mv -f "${RELEASE_DIR}/${f}" "${RESTORE_STAGE_DIR}/${f}"
       fi
     done
-    cp -f "${TARGET_DIR}/liblibrustdesk.dylib" "${RELEASE_DIR}/liblibrustdesk.dylib"
-    cp -f "${TARGET_DIR}/liblibrustdesk.dylib" "${RELEASE_DIR}/librustdesk.dylib"
+    cp -f "${TARGET_DIR}/libviberemote_core.dylib" "${RELEASE_DIR}/libviberemote_core.dylib"
     echo "==> Temporarily staged debug dylib for Xcode Embed Libraries (will restore target/release afterward)"
   fi
 

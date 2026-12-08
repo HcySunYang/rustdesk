@@ -313,6 +313,7 @@ pub fn is_installed_daemon(prompt: bool) -> bool {
                 let installed = std::path::Path::new(&agent_plist_file).exists();
                 log::info!("Agent file {} installed: {}", agent_plist_file, installed);
                 if installed {
+                    remove_legacy_agent_if_needed();
                     log::info!("launch server");
                     std::process::Command::new("launchctl")
                         .args(&["load", "-w", &agent_plist_file])
@@ -403,8 +404,19 @@ fn update_daemon_agent(agent_plist_file: String, update_source: UpdateSource) ->
     func()
 }
 
+fn remove_legacy_agent_if_needed() {
+    let legacy_full_name = format!("com.carriez.{}", crate::get_app_name());
+    if crate::get_full_name() != legacy_full_name {
+        std::process::Command::new("launchctl")
+            .args(&["remove", &format!("{legacy_full_name}_server")])
+            .status()
+            .ok();
+    }
+}
+
 fn correct_app_name(s: &str) -> String {
     let mut s = s.to_owned();
+    s = s.replace("com.carriez.RustDesk", &crate::get_full_name());
     if let Some(bundleid) = get_bundle_id() {
         s = s.replace("com.carriez.rustdesk", &bundleid);
     }
@@ -436,14 +448,9 @@ fn write_plist_atomically(path: &str, body: &str) -> ResultType<()> {
 }
 
 pub fn write_plists() -> ResultType<()> {
-    let daemon_plist_path = format!(
-        "/Library/LaunchDaemons/com.carriez.{}_service.plist",
-        crate::get_app_name()
-    );
-    let agent_plist_path = format!(
-        "/Library/LaunchAgents/com.carriez.{}_server.plist",
-        crate::get_app_name()
-    );
+    let full_name = crate::get_full_name();
+    let daemon_plist_path = format!("/Library/LaunchDaemons/{}_service.plist", full_name);
+    let agent_plist_path = format!("/Library/LaunchAgents/{}_server.plist", full_name);
     let Some(daemon_plist) = PRIVILEGES_SCRIPTS_DIR.get_file("daemon.plist") else {
         bail!("daemon.plist not found in embedded resources");
     };
@@ -462,9 +469,24 @@ pub fn write_plists() -> ResultType<()> {
     Ok(())
 }
 
+fn has_legacy_installed_daemon() -> bool {
+    let legacy_full_name = format!("com.carriez.{}", crate::get_app_name());
+    if crate::get_full_name() == legacy_full_name {
+        return false;
+    }
+    std::path::Path::new(&format!(
+        "/Library/LaunchDaemons/{legacy_full_name}_service.plist"
+    ))
+    .exists()
+        || std::path::Path::new(&format!(
+            "/Library/LaunchAgents/{legacy_full_name}_server.plist"
+        ))
+        .exists()
+}
+
 pub fn uninstall_service(show_new_window: bool, sync: bool) -> bool {
     // to-do: do together with win/linux about refactory start/stop service
-    if !is_installed_daemon(false) {
+    if !is_installed_daemon(false) && !has_legacy_installed_daemon() {
         return false;
     }
 
@@ -484,14 +506,17 @@ pub fn uninstall_service(show_new_window: bool, sync: bool) -> bool {
             Err(e) => {
                 log::error!("run osascript failed: {}", e);
             }
-            _ => {
+            Ok(status) => {
                 let agent = format!("{}_server.plist", crate::get_full_name());
                 let agent_plist_file = format!("/Library/LaunchAgents/{}", agent);
-                let uninstalled = !std::path::Path::new(&agent_plist_file).exists();
+                let uninstalled = status.success()
+                    && !std::path::Path::new(&agent_plist_file).exists()
+                    && !has_legacy_installed_daemon();
                 log::info!(
-                    "Agent file {} uninstalled: {}",
+                    "Agent file {} uninstalled: {} (status={})",
                     agent_plist_file,
-                    uninstalled
+                    uninstalled,
+                    status
                 );
                 if uninstalled {
                     if !show_new_window {
@@ -504,6 +529,7 @@ pub fn uninstall_service(show_new_window: bool, sync: bool) -> bool {
                         .args(&["remove", &format!("{}_server", crate::get_full_name())])
                         .status()
                         .ok();
+                    remove_legacy_agent_if_needed();
                     if show_new_window {
                         std::process::Command::new("open")
                             .arg("-n")
@@ -1267,8 +1293,9 @@ pub fn update_from_dmg_as_root(dmg_path: &str, expected_version: &str) -> Result
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&tmp_dir, std::fs::Permissions::from_mode(0o700))?;
     }
-    let agent_plist = format!("/Library/LaunchAgents/com.carriez.{}_server.plist", app_name);
-    let daemon_plist = format!("/Library/LaunchDaemons/com.carriez.{}_service.plist", app_name);
+    let full_name = crate::get_full_name();
+    let agent_plist = format!("/Library/LaunchAgents/{}_server.plist", full_name);
+    let daemon_plist = format!("/Library/LaunchDaemons/{}_service.plist", full_name);
 
     log::info!("[root-update] Starting silent root update from {}", dmg_path);
     // Check sessions before extracting to avoid unnecessary work
@@ -1400,8 +1427,8 @@ pub fn update_from_dmg_as_root(dmg_path: &str, expected_version: &str) -> Result
     // Write a shell script that runs detached after this function returns.
     // We cannot directly replace /Applications/RustDesk.app while it is running,
     // so we spawn a script that waits, kills processes, copies, and restarts.
-    let daemon_label = format!("com.carriez.{}_service", app_name);
-    let agent_label = format!("com.carriez.{}_server", app_name);
+    let daemon_label = format!("{}_service", full_name);
+    let agent_label = format!("{}_server", full_name);
     let script_path = format!("{}/rustdesk_update.sh", tmp_dir);
     let script = format!(
         r#"#!/bin/sh

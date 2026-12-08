@@ -1034,7 +1034,6 @@ build_release_app() {
   fi
   echo "==> Building Rust core (release, VR_APP_NAME=${VR_APP_NAME}, features=${features})..."
   cargo build --locked --release --features "${features}"
-  cp -f "${REPO_ROOT}/target/release/liblibrustdesk.dylib" "${REPO_ROOT}/target/release/librustdesk.dylib"
 
   echo "==> Building Flutter macOS Release app (arm64, Hardened Runtime=YES)..."
   (

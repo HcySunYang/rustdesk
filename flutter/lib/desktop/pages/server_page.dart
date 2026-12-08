@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_cm_view.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/cm_file_model.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
@@ -154,7 +155,9 @@ class ConnectionManagerState extends State<ConnectionManager>
     if (state == AppLifecycleState.resumed) {
       if (!allowRemoteCMModification()) {
         shouldBeBlocked(_controlPageBlock, null);
-        shouldBeBlocked(_sidePageBlock, null);
+        if (!isMacOS) {
+          shouldBeBlocked(_sidePageBlock, null);
+        }
       }
     }
   }
@@ -175,6 +178,12 @@ class ConnectionManagerState extends State<ConnectionManager>
   @override
   Widget build(BuildContext context) {
     final serverModel = Provider.of<ServerModel>(context);
+    if (isMacOS) {
+      return VibeCmWindowBody(
+        onCloseWindow: handleWindowCloseButton,
+        panelBlock: _controlPageBlock,
+      );
+    }
     pointerHandler(PointerEvent e) {
       if (serverModel.cmHiddenTimer != null) {
         serverModel.cmHiddenTimer!.cancel();

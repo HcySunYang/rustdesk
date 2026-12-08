@@ -21,6 +21,8 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
 import '../../common.dart';
+import '../../common/vibe_glass/vibe_glass_theme.dart';
+import '../../common/vibe_glass/vibe_glass_widgets.dart';
 import '../../common/widgets/keyboard_shortcuts/page_body.dart';
 
 class DesktopKeyboardShortcutsPage extends StatefulWidget {
@@ -37,6 +39,74 @@ class _DesktopKeyboardShortcutsPageState
 
   @override
   Widget build(BuildContext context) {
+    if (isMacOS) {
+      final glass = VibeGlassTheme.of(context);
+      return Scaffold(
+        backgroundColor: glass.windowBg,
+        body: VibeAuroraBackdrop(
+          child: Column(
+            children: [
+              Container(
+                height: 52,
+                padding: const EdgeInsets.only(left: 78, right: 16),
+                decoration: BoxDecoration(
+                  color: glass.isDark
+                      ? const Color.fromRGBO(22, 31, 51, 0.82)
+                      : const Color.fromRGBO(255, 255, 255, 0.78),
+                  border: Border(
+                    bottom: BorderSide(color: glass.divider, width: 1),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    VibeGlassCapsule(
+                      label: '返回',
+                      icon: Icons.arrow_back_rounded,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 11, vertical: 6),
+                      fontSize: 12,
+                      onPressed: () => Navigator.of(context).maybePop(),
+                    ),
+                    const SizedBox(width: 12),
+                    Text(
+                      translate('Keyboard shortcuts'),
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: glass.textPrimary,
+                      ),
+                    ),
+                    const Spacer(),
+                    VibeGlassCapsule(
+                      label: translate('Reset to defaults'),
+                      icon: Icons.restore_rounded,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 11, vertical: 6),
+                      fontSize: 12,
+                      onPressed: () =>
+                          _bodyKey.currentState?.resetToDefaultsWithConfirm(),
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: VibeGlassCard(
+                    borderRadius: glass.panelRadius,
+                    child: KeyboardShortcutsPageBody(
+                      key: _bodyKey,
+                      compact: true,
+                      showMasterToggles: false,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     final foregroundColor =
         AppBarTheme.of(context).titleTextStyle?.color ?? Colors.white;
     return Scaffold(
