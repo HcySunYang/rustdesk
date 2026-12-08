@@ -15,6 +15,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../common.dart';
+import '../../vibe_l10n/vibe_l10n.dart';
 import 'shortcut_utils.dart';
 
 /// Result of the recording dialog.
@@ -358,7 +359,7 @@ class _RecordingDialogState extends State<_RecordingDialog> {
           const SizedBox(width: 6),
           Flexible(
             child: Text(
-              '与 "$otherLabel" 冲突，请先在控制中心修改或清空',
+              context.vibeL10n.shortcutsReservedConflictHint(otherLabel),
               style: TextStyle(color: Colors.orange.shade700),
             ),
           ),

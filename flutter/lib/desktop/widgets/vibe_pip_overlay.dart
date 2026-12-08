@@ -3,6 +3,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/vibe_display_utils.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_quality.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart'
     show allowDisplaySwitchInPrivacyMode;
@@ -183,7 +184,7 @@ class VibePipHeaderBar extends StatelessWidget {
                       if (privacyModeActive) ...[
                         const SizedBox(width: 6),
                         Tooltip(
-                          message: '隐私黑屏护盾已启用',
+                          message: context.vibeL10n.pipPrivacyShieldTooltip,
                           child: Container(
                             key: privacyShieldKey,
                             padding: const EdgeInsets.symmetric(
@@ -281,6 +282,7 @@ class _DisplayStepper extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
     final bg = glass.isDark
         ? const Color.fromRGBO(255, 255, 255, 0.06)
         : const Color.fromRGBO(15, 23, 42, 0.05);
@@ -302,14 +304,14 @@ class _DisplayStepper extends StatelessWidget {
           _StepperArrow(
             key: VibePipHeaderBar.prevDisplayKey,
             icon: Icons.chevron_left_rounded,
-            tooltip: '上一屏幕',
+            tooltip: l10n.pipPrevDisplayTooltip,
             enabled: enabled,
             onTap: onPrev,
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 2),
             child: Text(
-              '屏$currentNumber/$totalCount',
+              l10n.pipDisplayBadge(currentNumber, totalCount),
               key: VibePipHeaderBar.displayBadgeKey,
               style: glass.monoStyle(
                 fontSize: 10,
@@ -321,7 +323,7 @@ class _DisplayStepper extends StatelessWidget {
           _StepperArrow(
             key: VibePipHeaderBar.nextDisplayKey,
             icon: Icons.chevron_right_rounded,
-            tooltip: '下一屏幕',
+            tooltip: l10n.pipNextDisplayTooltip,
             enabled: enabled,
             onTap: onNext,
           ),
@@ -349,7 +351,7 @@ class _StepperArrow extends StatelessWidget {
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
     return Tooltip(
-      message: enabled ? tooltip : '隐私屏模式下暂不可切屏',
+      message: enabled ? tooltip : context.vibeL10n.pipPrivacySwitchDisabled,
       child: MouseRegion(
         cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
         child: GestureDetector(
@@ -434,11 +436,12 @@ class _PipRestoreButtonState extends State<_PipRestoreButton> {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
     final bg = _hovered ? glass.brandOrbitStart : glass.brandSoft;
     final fg = _hovered ? Colors.white : glass.brandOrbitStart;
 
     return Tooltip(
-      message: '还原大窗 (${widget.hotkeyHint})',
+      message: l10n.pipRestoreTooltip(widget.hotkeyHint),
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         onEnter: (_) => setState(() => _hovered = true),
@@ -469,7 +472,9 @@ class _PipRestoreButtonState extends State<_PipRestoreButton> {
                 ),
                 const SizedBox(width: 4),
                 Text(
-                  '还原',
+                  l10n.pipRestoreButton,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 10.5,
                     fontWeight: FontWeight.w600,
@@ -542,7 +547,7 @@ class _VibePipCanvasOverlayState extends State<VibePipCanvasOverlay> {
                 opacity: _hovered ? 1.0 : 0.0,
                 duration: const Duration(milliseconds: 140),
                 child: Container(
-                  margin: const EdgeInsets.only(bottom: 10),
+                  margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
                   padding:
                       const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
@@ -554,7 +559,10 @@ class _VibePipCanvasOverlayState extends State<VibePipCanvasOverlay> {
                     ),
                   ),
                   child: Text(
-                    '双击画面或按 ${widget.restoreHotkeyHint} 还原大窗',
+                    context.vibeL10n
+                        .pipCanvasRestoreHint(widget.restoreHotkeyHint),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       fontSize: 10.5,
                       fontWeight: FontWeight.w500,

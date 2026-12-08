@@ -1,0 +1,263 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+final RegExp _cjkPattern = RegExp(r'[\u4e00-\u9fff]');
+final RegExp _identCharPattern = RegExp(r'[A-Za-z0-9_$]');
+
+/// Strips `//` line comments and `/* ... */` block comments while preserving
+/// string literals (including Dart raw strings `r'...'` / `r"..."`) and line
+/// numbers so hardcoded CJK UI literals are caught accurately without false
+/// positives on doc comments.
+List<(int, String)> _findNonCommentCjkLines(String source) {
+  final out = StringBuffer();
+  final n = source.length;
+  var i = 0;
+  var inSingle = false;
+  var inDouble = false;
+  var inTripleSingle = false;
+  var inTripleDouble = false;
+  var isRaw = false;
+  var inLineComment = false;
+  var inBlockComment = false;
+
+  while (i < n) {
+    final ch = source[i];
+    final next = i + 1 < n ? source[i + 1] : '';
+    final triple = i + 3 <= n ? source.substring(i, i + 3) : '';
+
+    if (inLineComment) {
+      if (ch == '\n') {
+        inLineComment = false;
+        out.write('\n');
+      }
+      i++;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch == '*' && next == '/') {
+        inBlockComment = false;
+        i += 2;
+      } else {
+        if (ch == '\n') out.write('\n');
+        i++;
+      }
+      continue;
+    }
+    if (inTripleSingle) {
+      if (!isRaw && ch == r'\' && i + 1 < n) {
+        out.write(ch);
+        out.write(next);
+        i += 2;
+      } else if (triple == "'''") {
+        out.write("'''");
+        inTripleSingle = false;
+        isRaw = false;
+        i += 3;
+      } else {
+        out.write(ch);
+        i++;
+      }
+      continue;
+    }
+    if (inTripleDouble) {
+      if (!isRaw && ch == r'\' && i + 1 < n) {
+        out.write(ch);
+        out.write(next);
+        i += 2;
+      } else if (triple == '"""') {
+        out.write('"""');
+        inTripleDouble = false;
+        isRaw = false;
+        i += 3;
+      } else {
+        out.write(ch);
+        i++;
+      }
+      continue;
+    }
+    if (inSingle) {
+      out.write(ch);
+      if (!isRaw && ch == r'\' && i + 1 < n) {
+        out.write(next);
+        i += 2;
+      } else {
+        if (ch == "'") {
+          inSingle = false;
+          isRaw = false;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (inDouble) {
+      out.write(ch);
+      if (!isRaw && ch == r'\' && i + 1 < n) {
+        out.write(next);
+        i += 2;
+      } else {
+        if (ch == '"') {
+          inDouble = false;
+          isRaw = false;
+        }
+        i++;
+      }
+      continue;
+    }
+
+    if (ch == '/' && next == '/') {
+      inLineComment = true;
+      i += 2;
+      continue;
+    }
+    if (ch == '/' && next == '*') {
+      inBlockComment = true;
+      i += 2;
+      continue;
+    }
+    // Detect Dart raw string prefix `r` not preceded by an identifier char.
+    if (ch == 'r' &&
+        (next == "'" || next == '"') &&
+        (i == 0 || !_identCharPattern.hasMatch(source[i - 1]))) {
+      final rawTriple = i + 4 <= n ? source.substring(i + 1, i + 4) : '';
+      out.write('r');
+      isRaw = true;
+      if (rawTriple == "'''") {
+        inTripleSingle = true;
+        out.write("'''");
+        i += 4;
+      } else if (rawTriple == '"""') {
+        inTripleDouble = true;
+        out.write('"""');
+        i += 4;
+      } else if (next == "'") {
+        inSingle = true;
+        out.write("'");
+        i += 2;
+      } else {
+        inDouble = true;
+        out.write('"');
+        i += 2;
+      }
+      continue;
+    }
+    if (triple == "'''") {
+      inTripleSingle = true;
+      out.write("'''");
+      i += 3;
+      continue;
+    }
+    if (triple == '"""') {
+      inTripleDouble = true;
+      out.write('"""');
+      i += 3;
+      continue;
+    }
+    if (ch == "'") {
+      inSingle = true;
+    } else if (ch == '"') {
+      inDouble = true;
+    }
+    out.write(ch);
+    i++;
+  }
+
+  final hits = <(int, String)>[];
+  final lines = out.toString().split('\n');
+  for (var idx = 0; idx < lines.length; idx++) {
+    final line = lines[idx];
+    if (_cjkPattern.hasMatch(line)) {
+      hits.add((idx + 1, line.trim()));
+    }
+  }
+  return hits;
+}
+
+Directory _resolveLibDir() {
+  final direct = Directory('lib');
+  if (direct.existsSync()) return direct;
+  final nested = Directory('flutter/lib');
+  if (nested.existsSync()) return nested;
+  throw StateError('Could not locate flutter/lib directory from ${Directory.current.path}');
+}
+
+void main() {
+  group('VibeL10n static anti-regression guard', () {
+    test('lexer handles Dart raw strings ending in backslash without quote flip', () {
+      const sample = '''
+const keys = [r'\\', r"\\"];
+// 紧随原始字符串后的中文注释必须被忽略
+const leaked = '未翻译字面量';
+''';
+      final hits = _findNonCommentCjkLines(sample);
+      expect(hits.length, 1);
+      expect(hits.single.$1, 3);
+      expect(hits.single.$2, contains('未翻译字面量'));
+    });
+
+    test('no hardcoded CJK literals remain in flutter/lib outside common/vibe_l10n/', () {
+      final libDir = _resolveLibDir();
+      final violations = <String>[];
+
+      final dartFiles = libDir
+          .listSync(recursive: true, followLinks: false)
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.dart'))
+          .toList()
+        ..sort((a, b) => a.path.compareTo(b.path));
+
+      for (final file in dartFiles) {
+        final normalizedPath = file.path.replaceAll('\\', '/');
+        if (normalizedPath.contains('/common/vibe_l10n/')) {
+          continue;
+        }
+        final source = file.readAsStringSync();
+        final hits = _findNonCommentCjkLines(source);
+        for (final (lineNo, snippet) in hits) {
+          violations.add('$normalizedPath:$lineNo -> $snippet');
+        }
+      }
+
+      expect(
+        violations,
+        isEmpty,
+        reason:
+            'Found hardcoded CJK string literal(s) outside lib/common/vibe_l10n/:\n'
+            '${violations.join('\n')}',
+      );
+    });
+
+    test('English string tables contain zero stray CJK characters (except 简体中文 endonym)', () {
+      final libDir = _resolveLibDir();
+      const allowedEndonymLine = "String get settingsLangZhCn => '简体中文';";
+      const tablePaths = [
+        'common/vibe_l10n/vibe_strings_workbench.dart',
+        'common/vibe_l10n/vibe_strings_remote.dart',
+      ];
+
+      final violations = <String>[];
+      for (final rel in tablePaths) {
+        final file = File('${libDir.path}/$rel');
+        expect(file.existsSync(), isTrue, reason: 'Missing $rel');
+        final content = file.readAsStringSync();
+        final enStart = content.indexOf('StringsEn implements');
+        expect(enStart, greaterThan(-1), reason: 'Missing En mixin in $rel');
+
+        final enSlice = content.substring(enStart);
+        final hits = _findNonCommentCjkLines(enSlice);
+        for (final (lineNo, snippet) in hits) {
+          if (snippet == allowedEndonymLine) continue;
+          violations.add('$rel (En +$lineNo) -> $snippet');
+        }
+      }
+
+      expect(
+        violations,
+        isEmpty,
+        reason:
+            'Found stray CJK characters in English VibeStrings mixins:\n'
+            '${violations.join('\n')}',
+      );
+    });
+  });
+}

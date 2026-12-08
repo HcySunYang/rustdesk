@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_port_forward_controller.dart';
 import 'package:flutter_hbb/consts.dart' show kOptionEnablePortForwardMux;
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
@@ -67,7 +68,7 @@ class _PortForwardPageState extends State<PortForwardPage>
   final TextEditingController remoteHostController = TextEditingController();
   final TextEditingController remotePortController = TextEditingController();
   RxList<_PortForward> pfs = RxList.empty(growable: true);
-  final RxnString _vibeError = RxnString();
+  final Rxn<VibePortForwardError> _vibeError = Rxn<VibePortForwardError>();
   final RxBool _vibeBusy = false.obs;
   late FFI _ffi;
 
@@ -163,20 +164,24 @@ class _PortForwardPageState extends State<PortForwardPage>
                     ),
                   )
                   .toList(growable: false);
+              final l10n = context.vibeL10n;
               return VibePortForwardCardView(
                 entries: entries,
                 isTunnelRunning: true,
                 isBusy: _vibeBusy.value,
                 muxEnabled: muxEnabled,
-                lastError: _vibeError.value,
-                statusRightTag: '独立窗口 · 实时监听',
+                lastErrorState: _vibeError.value,
+                statusRightTag: l10n.pfStatusStandaloneTag,
                 onTogglePreset: (port, enabled) async {
                   if (_vibeBusy.value) return;
                   if (enabled) {
                     if (entries.any(
                       (e) => e.localPort == port && !e.matchesPreset(port),
                     )) {
-                      _vibeError.value = '本地端口 :$port 已被自定义转发规则占用';
+                      _vibeError.value = VibePortForwardError(
+                        VibePortForwardErrorKind.localPortOccupiedByCustom,
+                        port: port,
+                      );
                       return;
                     }
                     if (entries.any((e) => e.matchesPreset(port))) {
@@ -201,7 +206,11 @@ class _PortForwardPageState extends State<PortForwardPage>
                     }
                     refreshTunnelConfig();
                   } catch (e) {
-                    _vibeError.value = '端口 :$port 操作失败：$e';
+                    _vibeError.value = VibePortForwardError(
+                      VibePortForwardErrorKind.togglePortFailed,
+                      port: port,
+                      detail: '$e',
+                    );
                   } finally {
                     _vibeBusy.value = false;
                   }
@@ -210,12 +219,15 @@ class _PortForwardPageState extends State<PortForwardPage>
                   if (_vibeBusy.value) return false;
                   final parsed = parseVibeCustomPortInput(rawInput);
                   if (!parsed.isOk) {
-                    _vibeError.value = parsed.error;
+                    _vibeError.value = parsed.errorState;
                     return false;
                   }
                   final entry = parsed.entry!;
                   if (pfs.any((e) => e.localPort == entry.localPort)) {
-                    _vibeError.value = '本地端口 :${entry.localPort} 已存在转发规则';
+                    _vibeError.value = VibePortForwardError(
+                      VibePortForwardErrorKind.duplicateLocalPort,
+                      port: entry.localPort,
+                    );
                     return false;
                   }
                   _vibeBusy.value = true;
@@ -230,7 +242,11 @@ class _PortForwardPageState extends State<PortForwardPage>
                     refreshTunnelConfig();
                     return true;
                   } catch (e) {
-                    _vibeError.value = '添加端口 :${entry.localPort} 失败：$e';
+                    _vibeError.value = VibePortForwardError(
+                      VibePortForwardErrorKind.addPortSimpleFailed,
+                      port: entry.localPort,
+                      detail: '$e',
+                    );
                     return false;
                   } finally {
                     _vibeBusy.value = false;
@@ -247,7 +263,11 @@ class _PortForwardPageState extends State<PortForwardPage>
                     );
                     refreshTunnelConfig();
                   } catch (e) {
-                    _vibeError.value = '移除端口 :$localPort 失败：$e';
+                    _vibeError.value = VibePortForwardError(
+                      VibePortForwardErrorKind.removePortSimpleFailed,
+                      port: localPort,
+                      detail: '$e',
+                    );
                   } finally {
                     _vibeBusy.value = false;
                   }
@@ -260,10 +280,17 @@ class _PortForwardPageState extends State<PortForwardPage>
                       mode: LaunchMode.externalApplication,
                     );
                     if (!ok) {
-                      _vibeError.value = '无法打开本地浏览器：$uri';
+                      _vibeError.value = VibePortForwardError(
+                        VibePortForwardErrorKind.openBrowserFailed,
+                        uri: '$uri',
+                      );
                     }
                   } catch (e) {
-                    _vibeError.value = '无法打开本地浏览器：$uri ($e)';
+                    _vibeError.value = VibePortForwardError(
+                      VibePortForwardErrorKind.openBrowserFailedDetail,
+                      uri: '$uri',
+                      detail: '$e',
+                    );
                   }
                 },
                 onDismissError: () => _vibeError.value = null,

@@ -3,6 +3,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/vibe_control_center_state.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_update_controller.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
@@ -131,7 +132,7 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
   bool _keepAwakeWhenIdle = false;
   bool _hasPermanentPassword = false;
   ThemeMode _themeMode = ThemeMode.system;
-  String _languageCode = defaultOptionLang;
+  String _languageCode = vibeFollowSystemLangCode;
   String _appVersion = '';
   String _idServerSummary = '';
   String _relayServerSummary = '';
@@ -152,7 +153,7 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
     var keepAwake = false;
     var hasPermanentPassword = false;
     var themeMode = ThemeMode.system;
-    var languageCode = defaultOptionLang;
+    var languageCode = vibeFollowSystemLangCode;
     var appVersion = '';
     var idServer = '';
     var relayServer = '';
@@ -181,12 +182,8 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
       themeMode = MyTheme.getThemeModePreference();
     } catch (_) {}
     try {
-      final rawLang = bind.mainGetLocalOption(key: kCommConfKeyLang).trim();
-      if (rawLang == 'zh-cn' || rawLang == 'en') {
-        languageCode = rawLang;
-      } else {
-        languageCode = defaultOptionLang;
-      }
+      final rawLang = bind.mainGetLocalOption(key: kCommConfKeyLang);
+      languageCode = normalizeVibeSettingsLangValue(rawLang);
     } catch (_) {}
     try {
       appVersion = (await bind.mainGetVersion()).trim();
@@ -293,13 +290,7 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
   Future<void> _handleChangeLanguage(String lang) async {
     setState(() => _languageCode = lang);
     try {
-      await bind.mainSetLocalOption(key: kCommConfKeyLang, value: lang);
-      if (isWeb) {
-        reloadCurrentWindow();
-      } else {
-        reloadAllWindows();
-        bind.mainChangeLanguage(lang: lang);
-      }
+      await applyVibeLanguageChange(lang);
     } catch (e) {
       debugPrint('Failed to change language: $e');
     }
@@ -473,23 +464,27 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
     return VibePermissionKind.screenRecording;
   }
 
-  (Color, Color, String) _resolveSvcBadge(VibeGlassTheme glass) {
+  (Color, Color, String) _resolveSvcBadge(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+  ) {
     if (!widget.snapshot.allowIncoming) {
-      return (glass.coral, glass.coralSoft, '被控已关闭');
+      return (glass.coral, glass.coralSoft, l10n.workbenchSvcIncomingOff);
     }
     switch (widget.snapshot.svcStatus) {
       case SvcStatus.ready:
-        return (glass.mint, glass.mintSoft, '已就绪');
+        return (glass.mint, glass.mintSoft, l10n.settingsSvcReady);
       case SvcStatus.connecting:
-        return (glass.amber, glass.amberSoft, '连接中');
+        return (glass.amber, glass.amberSoft, l10n.settingsSvcConnecting);
       case SvcStatus.notReady:
-        return (glass.coral, glass.coralSoft, '未就绪');
+        return (glass.coral, glass.coralSoft, l10n.settingsSvcNotReady);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
     final snap = widget.snapshot;
 
     return SingleChildScrollView(
@@ -501,21 +496,21 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _buildHeader(glass),
+              _buildHeader(glass, l10n),
               const SizedBox(height: 16),
-              _buildToggleCard(glass, snap),
+              _buildToggleCard(glass, l10n, snap),
               const SizedBox(height: 12),
-              _buildClamshellTip(glass),
+              _buildClamshellTip(glass, l10n),
               const SizedBox(height: 12),
-              _buildPreferencesCard(glass, snap),
+              _buildPreferencesCard(glass, l10n, snap),
               const SizedBox(height: 12),
-              _buildGatewayCard(glass, snap),
+              _buildGatewayCard(glass, l10n, snap),
               const SizedBox(height: 12),
-              _buildHotkeysShortcutCard(glass),
+              _buildHotkeysShortcutCard(glass, l10n),
               const SizedBox(height: 12),
-              _buildPermissionQuickJump(glass),
+              _buildPermissionQuickJump(glass, l10n),
               const SizedBox(height: 12),
-              _buildAboutContactCard(glass),
+              _buildAboutContactCard(glass, l10n),
             ],
           ),
         ),
@@ -523,7 +518,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
     );
   }
 
-  Widget _buildHeader(VibeGlassTheme glass) {
+  Widget _buildHeader(VibeGlassTheme glass, VibeStrings l10n) {
     return Row(
       children: [
         const VibeBotBadge(size: 40, mood: VibeBotMood.shield),
@@ -533,7 +528,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '本机被控与隐私防窥',
+                l10n.settingsTitle,
                 style: TextStyle(
                   fontSize: 18,
                   fontWeight: FontWeight.w700,
@@ -543,7 +538,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               ),
               const SizedBox(height: 2),
               Text(
-                '工位防窥、安全凭据、外观偏好与私有中继路由',
+                l10n.settingsSubtitle,
                 style: TextStyle(
                   fontSize: 12,
                   color: glass.textSecondary,
@@ -558,6 +553,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
 
   Widget _buildPreferencesCard(
     VibeGlassTheme glass,
+    VibeStrings l10n,
     VibeLocalSettingsSnapshot snap,
   ) {
     final pwdColor = snap.hasPermanentPassword ? glass.mint : glass.textMuted;
@@ -590,12 +586,16 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
                   children: [
                     Row(
                       children: [
-                        Text(
-                          '固定访问密码',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: glass.textPrimary,
+                        Flexible(
+                          child: Text(
+                            l10n.settingsPermanentPasswordTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: glass.textPrimary,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 8),
@@ -610,7 +610,9 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
                                 BorderRadius.circular(glass.pillRadius),
                           ),
                           child: Text(
-                            snap.hasPermanentPassword ? '已设置' : '未设置',
+                            snap.hasPermanentPassword
+                                ? l10n.settingsPermanentPasswordSet
+                                : l10n.settingsPermanentPasswordUnset,
                             style: TextStyle(
                               fontSize: 10.5,
                               fontWeight: FontWeight.w700,
@@ -622,7 +624,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '同账号设备已免密直连；此处可配置临时跨账号接入密码',
+                      l10n.settingsPermanentPasswordSubtitle,
                       style: TextStyle(
                         fontSize: 11.5,
                         color: glass.textSecondary,
@@ -634,7 +636,9 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               const SizedBox(width: 10),
               VibeGlassCapsule(
                 key: VibeLocalSettingsView.editPasswordButtonKey,
-                label: snap.hasPermanentPassword ? '修改密码' : '设置密码',
+                label: snap.hasPermanentPassword
+                    ? l10n.settingsPermanentPasswordEdit
+                    : l10n.settingsPermanentPasswordCreate,
                 icon: Icons.edit_outlined,
                 padding:
                     const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
@@ -655,7 +659,9 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               const SizedBox(width: 9),
               Expanded(
                 child: Text(
-                  '外观主题',
+                  l10n.settingsAppearanceTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
@@ -663,12 +669,13 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
                   ),
                 ),
               ),
+              const SizedBox(width: 8),
               _VibeSegmentedPills<ThemeMode>(
                 value: snap.themeMode,
-                options: const [
-                  (ThemeMode.light, '浅色'),
-                  (ThemeMode.dark, '深色'),
-                  (ThemeMode.system, '跟随系统'),
+                options: [
+                  (ThemeMode.light, l10n.settingsAppearanceLight),
+                  (ThemeMode.dark, l10n.settingsAppearanceDark),
+                  (ThemeMode.system, l10n.settingsAppearanceSystem),
                 ],
                 onChanged: widget.onChangeThemeMode,
               ),
@@ -686,7 +693,9 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               const SizedBox(width: 9),
               Expanded(
                 child: Text(
-                  '界面语言',
+                  l10n.settingsLanguageTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
@@ -694,12 +703,16 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
                   ),
                 ),
               ),
+              const SizedBox(width: 8),
               _VibeSegmentedPills<String>(
-                value: snap.languageCode,
-                options: const [
-                  ('', '跟随系统'),
-                  ('zh-cn', '简体中文'),
-                  ('en', 'English'),
+                value: normalizeVibeSettingsLangValue(snap.languageCode),
+                options: [
+                  (
+                    vibeFollowSystemLangCode,
+                    l10n.settingsLangFollowSystem,
+                  ),
+                  ('zh-cn', l10n.settingsLangZhCn),
+                  ('en', l10n.settingsLangEn),
                 ],
                 onChanged: widget.onChangeLanguage,
               ),
@@ -707,7 +720,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
           ),
           Divider(height: 20, color: glass.divider),
           // 4. Version / About + In-app update status
-          _buildVersionUpdateRow(glass, snap),
+          _buildVersionUpdateRow(glass, l10n, snap),
         ],
       ),
     );
@@ -715,6 +728,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
 
   Widget _buildVersionUpdateRow(
     VibeGlassTheme glass,
+    VibeStrings l10n,
     VibeLocalSettingsSnapshot snap,
   ) {
     final update = widget.updateState;
@@ -755,14 +769,20 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               ),
             ),
           ),
-        const Spacer(),
-        _buildVersionUpdateTrailing(glass, update),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: _buildVersionUpdateTrailing(glass, l10n, update),
+          ),
+        ),
       ],
     );
   }
 
   Widget _buildVersionUpdateTrailing(
     VibeGlassTheme glass,
+    VibeStrings l10n,
     VibeUpdateState? update,
   ) {
     final phase = update?.effectivePhase ?? VibeUpdatePhase.idle;
@@ -785,7 +805,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
             ),
             const SizedBox(width: 7),
             Text(
-              '检查中…',
+              l10n.settingsUpdateChecking,
               style: TextStyle(
                 fontSize: 11.5,
                 fontWeight: FontWeight.w500,
@@ -804,19 +824,23 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               color: glass.mint,
             ),
             const SizedBox(width: 5),
-            Text(
-              '已是最新版本',
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-                color: glass.mint,
+            Flexible(
+              child: Text(
+                l10n.settingsUpdateUpToDate,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: glass.mint,
+                ),
               ),
             ),
             if (widget.onCheckForUpdates != null) ...[
               const SizedBox(width: 10),
               VibeGlassCapsule(
                 key: VibeLocalSettingsView.checkUpdateButtonKey,
-                label: '重新检查',
+                label: l10n.settingsUpdateCheckAgain,
                 padding:
                     const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
                 fontSize: 11.5,
@@ -829,8 +853,9 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
       case VibeUpdatePhase.readyToInstall:
       case VibeUpdatePhase.installing:
         final latestVer = update?.formattedLatestVersion ?? '';
-        final statusLabel =
-            latestVer.isNotEmpty ? '新版本 $latestVer 可用' : '发现新版本可用';
+        final statusLabel = latestVer.isNotEmpty
+            ? l10n.settingsUpdateVersionAvailable(latestVer)
+            : l10n.settingsUpdateNewAvailable;
         return Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -849,19 +874,23 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               ),
             ),
             const SizedBox(width: 6),
-            Text(
-              statusLabel,
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-                color: glass.brandOrbitStart,
+            Flexible(
+              child: Text(
+                statusLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: glass.brandOrbitStart,
+                ),
               ),
             ),
             if (openHandler != null) ...[
               const SizedBox(width: 10),
               VibeOrbitButton(
                 key: VibeLocalSettingsView.openUpdateButtonKey,
-                label: '立即更新',
+                label: l10n.settingsUpdateNow,
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                 onPressed: openHandler,
@@ -872,7 +901,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
       case VibeUpdatePhase.downloading:
       case VibeUpdatePhase.verifying:
         final progressText = phase == VibeUpdatePhase.verifying
-            ? '验证中…'
+            ? l10n.updateVerifyingShort
             : '${update?.progressPercent ?? 0}%';
         return Row(
           mainAxisSize: MainAxisSize.min,
@@ -900,7 +929,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               const SizedBox(width: 10),
               VibeGlassCapsule(
                 key: VibeLocalSettingsView.openUpdateButtonKey,
-                label: '查看进度',
+                label: l10n.settingsUpdateViewProgress,
                 padding:
                     const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
                 fontSize: 11.5,
@@ -918,18 +947,22 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
         return Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(
-              'macOS Apple Silicon · 专注办公',
-              style: TextStyle(
-                fontSize: 11.5,
-                color: glass.textMuted,
+            Flexible(
+              child: Text(
+                l10n.settingsAboutSubtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: glass.textMuted,
+                ),
               ),
             ),
             if (widget.onCheckForUpdates != null) ...[
               const SizedBox(width: 10),
               VibeGlassCapsule(
                 key: VibeLocalSettingsView.checkUpdateButtonKey,
-                label: '检查更新',
+                label: l10n.settingsUpdateCheck,
                 padding:
                     const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
                 fontSize: 11.5,
@@ -941,7 +974,11 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
     }
   }
 
-  Widget _buildToggleCard(VibeGlassTheme glass, VibeLocalSettingsSnapshot snap) {
+  Widget _buildToggleCard(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeLocalSettingsSnapshot snap,
+  ) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
@@ -955,8 +992,8 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
         children: [
           _SettingSwitchRow(
             switchKey: VibeLocalSettingsView.allowIncomingSwitchKey,
-            title: '允许本设备被控',
-            subtitle: '仅受信任个人设备免确认接入',
+            title: l10n.workbenchAllowIncoming,
+            subtitle: l10n.settingsAllowIncomingSubtitle,
             value: snap.allowIncoming,
             activeColor: glass.mint,
             onChanged: widget.onToggleAllowIncoming,
@@ -964,8 +1001,8 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
           Divider(height: 14, color: glass.divider),
           _SettingSwitchRow(
             switchKey: VibeLocalSettingsView.privacyAutoMuteSwitchKey,
-            title: '开启隐私黑屏时自动静音本机扬声器',
-            subtitle: '防工位浏览器音频或系统提示音外放',
+            title: l10n.settingsPrivacyAutoMuteTitle,
+            subtitle: l10n.settingsPrivacyAutoMuteSubtitle,
             value: snap.privacyAutoMute,
             activeColor: glass.coral,
             onChanged: widget.onTogglePrivacyAutoMute,
@@ -973,8 +1010,8 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
           Divider(height: 14, color: glass.divider),
           _SettingSwitchRow(
             switchKey: VibeLocalSettingsView.defaultPrivacyModeSwitchKey,
-            title: '默认连入自动开启隐私黑屏',
-            subtitle: '新建远控连入时自动请求隐藏远程物理屏',
+            title: l10n.settingsDefaultPrivacyTitle,
+            subtitle: l10n.settingsDefaultPrivacySubtitle,
             value: snap.defaultPrivacyMode,
             activeColor: glass.coral,
             onChanged: widget.onToggleDefaultPrivacyMode,
@@ -982,8 +1019,8 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
           Divider(height: 14, color: glass.divider),
           _SettingSwitchRow(
             switchKey: VibeLocalSettingsView.defaultLockAfterEndSwitchKey,
-            title: '默认断开会话自动锁屏',
-            subtitle: '严格先复位 Gamma 再触发锁屏',
+            title: l10n.settingsDefaultLockTitle,
+            subtitle: l10n.settingsDefaultLockSubtitle,
             value: snap.defaultLockAfterSessionEnd,
             activeColor: glass.brandOrbitStart,
             onChanged: widget.onToggleDefaultLockAfterEnd,
@@ -991,8 +1028,8 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
           Divider(height: 14, color: glass.divider),
           _SettingSwitchRow(
             switchKey: VibeLocalSettingsView.keepAwakeWhenIdleSwitchKey,
-            title: '防系统休眠保活 (Caffeinate)',
-            subtitle: '0 连接待机防系统休眠，允许熄屏省电',
+            title: l10n.settingsKeepAwakeTitle,
+            subtitle: l10n.settingsKeepAwakeSubtitle,
             value: snap.keepAwakeWhenIdle,
             activeColor: glass.amber,
             onChanged: widget.onToggleKeepAwakeWhenIdle,
@@ -1002,7 +1039,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
     );
   }
 
-  Widget _buildClamshellTip(VibeGlassTheme glass) {
+  Widget _buildClamshellTip(VibeGlassTheme glass, VibeStrings l10n) {
     return Container(
       key: VibeLocalSettingsView.clamshellTipKey,
       padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
@@ -1025,7 +1062,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
           const SizedBox(width: 9),
           Expanded(
             child: Text(
-              '合盖建议：搭配 Type-C 虚拟显示器欺骗器，或待 Phase 1.5 通过顶栏 + 创建软件虚拟屏',
+              l10n.settingsClamshellTip,
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w500,
@@ -1041,9 +1078,10 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
 
   Widget _buildGatewayCard(
     VibeGlassTheme glass,
+    VibeStrings l10n,
     VibeLocalSettingsSnapshot snap,
   ) {
-    final (badgeColor, badgeSoft, badgeText) = _resolveSvcBadge(glass);
+    final (badgeColor, badgeSoft, badgeText) = _resolveSvcBadge(glass, l10n);
 
     return Container(
       padding: const EdgeInsets.all(14),
@@ -1071,12 +1109,16 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
                   children: [
                     Row(
                       children: [
-                        Text(
-                          '私有中继网关',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: glass.textPrimary,
+                        Flexible(
+                          child: Text(
+                            l10n.settingsGatewayTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: glass.textPrimary,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 8),
@@ -1124,7 +1166,9 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      snap.gatewayHost,
+                      snap.gatewayHost.isEmpty
+                          ? l10n.gatewayNotConfigured
+                          : snap.gatewayHost,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: glass.monoStyle(
@@ -1135,9 +1179,12 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
                   ],
                 ),
               ),
+              const SizedBox(width: 8),
               VibeGlassCapsule(
                 key: VibeLocalSettingsView.gatewayExpandButtonKey,
-                label: _gatewayExpanded ? '收起网络详情' : '展开网络详情',
+                label: _gatewayExpanded
+                    ? l10n.settingsGatewayCollapse
+                    : l10n.settingsGatewayExpand,
                 icon: _gatewayExpanded
                     ? Icons.expand_less_rounded
                     : Icons.expand_more_rounded,
@@ -1168,23 +1215,25 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   _GatewayMetaLine(
-                    label: '信令服务器 (ID)',
+                    label: l10n.settingsGatewayIdServer,
                     value: snap.idServerSummary.isEmpty
-                        ? snap.gatewayHost
+                        ? (snap.gatewayHost.isEmpty
+                            ? l10n.gatewayNotConfigured
+                            : snap.gatewayHost)
                         : snap.idServerSummary,
                   ),
                   const SizedBox(height: 5),
                   _GatewayMetaLine(
-                    label: '中继服务器 (Relay)',
+                    label: l10n.settingsGatewayRelayServer,
                     value: snap.relayServerSummary.isEmpty
-                        ? '跟随信令默认节点'
+                        ? l10n.settingsGatewayRelayDefault
                         : snap.relayServerSummary,
                   ),
                   const SizedBox(height: 5),
                   _GatewayMetaLine(
-                    label: '设备簿 API',
+                    label: l10n.settingsGatewayApiServer,
                     value: snap.apiServerSummary.isEmpty
-                        ? '未配置'
+                        ? l10n.settingsGatewayUnconfigured
                         : snap.apiServerSummary,
                   ),
                 ],
@@ -1196,7 +1245,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
     );
   }
 
-  Widget _buildHotkeysShortcutCard(VibeGlassTheme glass) {
+  Widget _buildHotkeysShortcutCard(VibeGlassTheme glass, VibeStrings l10n) {
     final summary =
         '${widget.hotkeyConfig.toggleOrb.formatMacKeycaps(separator: '')} · ${widget.hotkeyConfig.togglePip.formatMacKeycaps(separator: '')}';
     return InkWell(
@@ -1225,7 +1274,9 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '自定义功能热键',
+                    l10n.settingsHotkeysTitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
@@ -1234,7 +1285,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
                   ),
                   const SizedBox(height: 1),
                   Text(
-                    '切屏、悬浮球、巡航小窗、逃逸键、文件传输与网络 HUD',
+                    l10n.settingsHotkeysSubtitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -1259,12 +1310,15 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
     );
   }
 
-  Widget _buildPermissionQuickJump(VibeGlassTheme glass) {
+  Widget _buildPermissionQuickJump(VibeGlassTheme glass, VibeStrings l10n) {
     final perms = widget.permissions;
     final allReady = perms.allReady;
     final accent = allReady ? glass.mint : glass.coral;
-    final summary =
-        '录屏 ${perms.screenRecording ? "✓" : "✗"} · 辅助功能 ${perms.accessibility ? "✓" : "✗"} · 输入监控 ${perms.inputMonitoring ? "✓" : "✗"}';
+    final summary = l10n.settingsPermissionsSummary(
+      screenRecording: perms.screenRecording,
+      accessibility: perms.accessibility,
+      inputMonitoring: perms.inputMonitoring,
+    );
 
     return Container(
       key: VibeLocalSettingsView.permissionJumpStripKey,
@@ -1287,6 +1341,8 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
           Expanded(
             child: Text(
               summary,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
               style: glass.monoStyle(
                 fontSize: 12,
                 color: accent,
@@ -1297,7 +1353,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
           const SizedBox(width: 8),
           VibeGlassCapsule(
             key: VibeLocalSettingsView.openSystemSettingsButtonKey,
-            label: '系统设置 ↗',
+            label: l10n.settingsOpenSystemSettings,
             padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
             fontSize: 11.5,
             fontWeight: FontWeight.w600,
@@ -1311,7 +1367,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
     );
   }
 
-  Widget _buildAboutContactCard(VibeGlassTheme glass) {
+  Widget _buildAboutContactCard(VibeGlassTheme glass, VibeStrings l10n) {
     return Container(
       key: VibeLocalSettingsView.contactCardKey,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
@@ -1331,7 +1387,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '联系我们与支持',
+                  l10n.settingsContactCardTitle,
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w700,
@@ -1340,7 +1396,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '商务合作、产品反馈或获取内测邀请码，欢迎添加作者微信交流',
+                  l10n.settingsContactCardSubtitle,
                   style: TextStyle(
                     fontSize: 11.5,
                     color: glass.textSecondary,
@@ -1352,7 +1408,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
           const SizedBox(width: 12),
           VibeGlassCapsule(
             key: VibeLocalSettingsView.contactButtonKey,
-            label: '联系我们',
+            label: l10n.workbenchContactTitle,
             icon: Icons.chat_bubble_outline_rounded,
             padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
             fontSize: 12,

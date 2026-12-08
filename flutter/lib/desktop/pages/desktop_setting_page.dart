@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -921,10 +922,7 @@ class _GeneralState extends State<_General> {
         values: values,
         initialKey: currentKey,
         onChanged: (key) async {
-          await bind.mainSetLocalOption(key: kCommConfKeyLang, value: key);
-          if (isWeb) reloadCurrentWindow();
-          if (!isWeb) reloadAllWindows();
-          if (!isWeb) bind.mainChangeLanguage(lang: key);
+          await applyVibeLanguageChange(key);
         },
         enabled: !isOptFixed,
       ).marginOnly(left: _kContentHMargin);
@@ -1474,7 +1472,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
       if (isMacOS)
         _OptionCheckBox(
           context,
-          '允许待机时保持系统唤醒（0 连接防系统休眠，允许熄屏省电）',
+          context.vibeL10n.remoteSettingKeepAwakeIdle,
           kOptionAllowKeepAwakeWhenIdle,
           reverse: false,
           enabled: enabled,
@@ -1482,7 +1480,7 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
       if (isMacOS)
         _OptionCheckBox(
           context,
-          '开启隐私黑屏时自动静音本机扬声器',
+          context.vibeL10n.remoteSettingPrivacyAutoMute,
           kOptionEnablePrivacyModeAutoMute,
           reverse: false,
           enabled: enabled,

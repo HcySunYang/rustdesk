@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -54,32 +55,34 @@ enum VibeUpdatePhase {
   }
 }
 
-/// Maps backend error codes to friendly, jargon-free Chinese copy.
+/// Maps backend error codes to friendly, jargon-free localized copy.
 String mapVibeUpdateErrorMessage({
   required String errorCode,
   String minMacOS = '',
+  VibeStrings? l10n,
 }) {
+  final s = l10n ?? VibeL10n.current;
   final normalizedMinMacOS =
-      minMacOS.trim().isEmpty ? '更高版本 macOS' : minMacOS.trim();
+      minMacOS.trim().isEmpty ? s.updateErrHigherMacOS : minMacOS.trim();
   switch (errorCode.trim().toUpperCase()) {
     case 'NETWORK_ERROR':
-      return '暂时无法连接更新服务，请检查网络后重试';
+      return s.updateErrNetwork;
     case 'UNSUPPORTED_MACOS':
-      return '新版本需要 $normalizedMinMacOS 及以上系统，当前系统暂不支持自动升级';
+      return s.updateErrUnsupportedMacOS(normalizedMinMacOS);
     case 'INVALID_INSTALL_LOCATION':
-      return '请先将 VibeRemote 拖入「应用程序」文件夹后再使用自动更新';
+      return s.updateErrInvalidInstallLocation;
     case 'DEBUG_BUILD_UNSUPPORTED':
-      return '当前为开发调试版本，暂不支持应用内覆盖更新';
+      return s.updateErrDebugBuildUnsupported;
     case 'INTEGRITY_CHECK_FAILED':
-      return '安装包安全校验未通过，为保护设备安全已取消更新，请重试或前往官网下载';
+      return s.updateErrIntegrityFailed;
     case 'PERMISSION_DENIED':
-      return '已取消系统授权，你可以重新点击安装或前往官网下载';
+      return s.updateErrPermissionDenied;
     case 'INSTALL_FAILED':
-      return '更新安装未能完成，已自动恢复原版本，请重试或前往官网下载';
+      return s.updateErrInstallFailed;
     case 'ACTIVE_CONNECTIONS':
-      return '当前有远程连接进行中，安装更新将短暂断开，并在数秒后自动重启恢复';
+      return s.updateErrActiveConnections;
     default:
-      return '暂时无法完成自动更新，请稍后重试或前往官网手动下载';
+      return s.updateErrGeneric;
   }
 }
 
@@ -122,6 +125,7 @@ class VibeUpdateState {
     this.publishedAt = '',
     this.minMacOS = '',
     this.releaseNotes = const [],
+    this.releaseNotesEn = const [],
     this.downloadedBytes = 0,
     this.speedBytesPerSec = 0,
     this.activeConnectionCount = 0,
@@ -141,6 +145,7 @@ class VibeUpdateState {
   final String publishedAt;
   final String minMacOS;
   final List<String> releaseNotes;
+  final List<String> releaseNotesEn;
   final int downloadedBytes;
   final int speedBytesPerSec;
   final int activeConnectionCount;
@@ -198,6 +203,7 @@ class VibeUpdateState {
       publishedAt: _parseString(json['publishedAt']),
       minMacOS: _parseString(json['minMacOS']),
       releaseNotes: _parseReleaseNotes(json['releaseNotes']),
+      releaseNotesEn: _parseReleaseNotes(json['releaseNotesEn']),
       downloadedBytes: _parseInt(json['downloadedBytes']),
       speedBytesPerSec: _parseInt(json['speedBytesPerSec']),
       activeConnectionCount: _parseInt(json['activeConnectionCount']),
@@ -299,7 +305,7 @@ class VibeUpdateState {
     return '';
   }
 
-  String get formattedDownloadStats {
+  String formattedDownloadStatsFor([VibeStrings? l10n]) {
     final speed = formatVibeSpeed(speedBytesPerSec);
     if (sizeBytes > 0) {
       final base =
@@ -310,17 +316,35 @@ class VibeUpdateState {
       final base = '${formatVibeBytesMb(downloadedBytes)} MB';
       return speed.isNotEmpty ? '$base · $speed' : base;
     }
-    return '正在连接更新服务器…';
+    return (l10n ?? VibeL10n.current).updateConnectingServer;
   }
 
-  List<String> get effectiveReleaseNotes => releaseNotes.isNotEmpty
-      ? releaseNotes
-      : const ['包含稳定性改进与体验优化'];
+  String get formattedDownloadStats => formattedDownloadStatsFor();
 
-  String get friendlyErrorMessage => mapVibeUpdateErrorMessage(
+  List<String> effectiveReleaseNotesFor({
+    VibeStrings? l10n,
+    VibeLocale? locale,
+  }) {
+    final activeLocale = locale ?? VibeL10n.locale;
+    if (activeLocale == VibeLocale.en && releaseNotesEn.isNotEmpty) {
+      return releaseNotesEn;
+    }
+    if (releaseNotes.isNotEmpty) {
+      return releaseNotes;
+    }
+    return [(l10n ?? VibeL10n.current).updateDefaultReleaseNote];
+  }
+
+  List<String> get effectiveReleaseNotes => effectiveReleaseNotesFor();
+
+  String friendlyErrorMessageFor([VibeStrings? l10n]) =>
+      mapVibeUpdateErrorMessage(
         errorCode: errorCode,
         minMacOS: minMacOS,
+        l10n: l10n,
       );
+
+  String get friendlyErrorMessage => friendlyErrorMessageFor();
 
   VibeUpdateState copyWith({
     VibeUpdatePhase? phase,
@@ -334,6 +358,7 @@ class VibeUpdateState {
     String? publishedAt,
     String? minMacOS,
     List<String>? releaseNotes,
+    List<String>? releaseNotesEn,
     int? downloadedBytes,
     int? speedBytesPerSec,
     int? activeConnectionCount,
@@ -353,6 +378,7 @@ class VibeUpdateState {
       publishedAt: publishedAt ?? this.publishedAt,
       minMacOS: minMacOS ?? this.minMacOS,
       releaseNotes: releaseNotes ?? this.releaseNotes,
+      releaseNotesEn: releaseNotesEn ?? this.releaseNotesEn,
       downloadedBytes: downloadedBytes ?? this.downloadedBytes,
       speedBytesPerSec: speedBytesPerSec ?? this.speedBytesPerSec,
       activeConnectionCount:
@@ -537,15 +563,21 @@ class VibeUpdateController extends ChangeNotifier {
       _dismissedBannerVersion != _state.latestVersion &&
       _state.effectivePhase != VibeUpdatePhase.installing;
 
-  String get formattedProgress {
+  String formattedProgressFor([VibeStrings? l10n]) {
+    final s = l10n ?? VibeL10n.current;
     if (_state.effectivePhase == VibeUpdatePhase.verifying) {
-      return '验证中…';
+      return s.updateVerifyingShort;
     }
     if (_state.downloadProgress != null) {
       return '${_state.progressPercent}%';
     }
-    return '下载中…';
+    return s.updateDownloadingShort;
   }
+
+  String get formattedProgress => formattedProgressFor();
+
+  String friendlyErrorMessageFor([VibeStrings? l10n]) =>
+      _state.friendlyErrorMessageFor(l10n);
 
   String get friendlyErrorMessage => _state.friendlyErrorMessage;
 

@@ -1121,19 +1121,19 @@ sign_app_inside_out() {
 
   local dv_out
   dv_out="$(codesign -dvv "$bundle" 2>&1)"
-  if ! printf '%s\n' "$dv_out" | grep -q 'Authority=Developer ID Application:'; then
+  if ! grep -q 'Authority=Developer ID Application:' <<<"$dv_out"; then
     echo "ERROR: Signed app Authority does not include 'Developer ID Application:'" >&2
     exit 1
   fi
-  if ! printf '%s\n' "$dv_out" | grep -Fq "TeamIdentifier=${EFFECTIVE_TEAM_ID}"; then
+  if ! grep -Fq "TeamIdentifier=${EFFECTIVE_TEAM_ID}" <<<"$dv_out"; then
     echo "ERROR: Signed app TeamIdentifier does not match configured Apple Team ID" >&2
     exit 1
   fi
-  if ! printf '%s\n' "$dv_out" | grep -Fq "Identifier=${EFFECTIVE_BUNDLE_ID}"; then
+  if ! grep -Fq "Identifier=${EFFECTIVE_BUNDLE_ID}" <<<"$dv_out"; then
     echo "ERROR: Signed app Identifier does not match configured PRODUCT_BUNDLE_IDENTIFIER" >&2
     exit 1
   fi
-  if ! printf '%s\n' "$dv_out" | grep -Eq '^CodeDirectory .*flags=.*\(runtime\)'; then
+  if ! grep -Eq '^CodeDirectory .*flags=.*\(runtime\)' <<<"$dv_out"; then
     echo "ERROR: Signed app is missing Hardened Runtime flag" >&2
     exit 1
   fi

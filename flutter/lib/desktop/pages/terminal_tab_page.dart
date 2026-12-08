@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -748,10 +749,12 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
           selectedBorderColor: MyTheme.accent,
           labelGetter: DesktopTab.tablabelGetter,
           customBarBuilder: isMacOS
-              ? (_) => VibeSubWindowTitleBar(
-                    title: '远程终端',
+              ? (ctx) {
+                  final l10n = ctx.vibeL10n;
+                  return VibeSubWindowTitleBar(
+                    title: l10n.termWindowTitle,
                     tabController: tabController,
-                    addTooltip: '新建终端标签',
+                    addTooltip: l10n.termNewTabTooltip,
                     labelBuilder: (tab) => tab.label,
                     onAddTab: _addNewTerminalForCurrentPeer,
                     onTabSecondaryTap: (key, position) {
@@ -763,7 +766,8 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
                         position,
                       );
                     },
-                  )
+                  );
+                }
               : null,
           tabMenuBuilder: (key) {
             final parsed = _parseTabKey(key);

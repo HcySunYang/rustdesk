@@ -1,4 +1,5 @@
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
@@ -11,9 +12,6 @@ const int kVibeDefaultFps = 60;
 enum VibeQualityPreset {
   balanced(
     key: 'balanced',
-    title: '均衡流畅',
-    shortTitle: '均衡流畅',
-    subtitle: 'VideoToolbox 硬编 H.265 · 60fps',
     imageQuality: kRemoteImageQualityBalanced,
     codecPreference: 'auto',
     i444: false,
@@ -22,9 +20,6 @@ enum VibeQualityPreset {
   ),
   codeClarity(
     key: 'code_clarity',
-    title: '代码清晰 4:4:4',
-    shortTitle: '代码清晰',
-    subtitle: 'VP9 真彩 + 静态高清补帧 · 60fps',
     imageQuality: kRemoteImageQualityBest,
     codecPreference: 'vp9',
     i444: true,
@@ -33,9 +28,6 @@ enum VibeQualityPreset {
   ),
   lowBandwidth(
     key: 'low_bandwidth',
-    title: '极速省流',
-    shortTitle: '极速省流',
-    subtitle: 'VideoToolbox 低码率 4:2:0 · 30fps',
     imageQuality: kRemoteImageQualityLow,
     codecPreference: 'auto',
     i444: false,
@@ -45,9 +37,6 @@ enum VibeQualityPreset {
 
   const VibeQualityPreset({
     required this.key,
-    required this.title,
-    required this.shortTitle,
-    required this.subtitle,
     required this.imageQuality,
     required this.codecPreference,
     required this.i444,
@@ -56,14 +45,42 @@ enum VibeQualityPreset {
   });
 
   final String key;
-  final String title;
-  final String shortTitle;
-  final String subtitle;
   final String imageQuality;
   final String codecPreference;
   final bool i444;
   final int customFps;
   final int defaultBitrateMbps;
+
+  String localizedTitle([VibeStrings? l10n]) {
+    final s = l10n ?? VibeL10n.current;
+    return switch (this) {
+      VibeQualityPreset.balanced => s.qualityPresetBalancedTitle,
+      VibeQualityPreset.codeClarity => s.qualityPresetCodeTitle,
+      VibeQualityPreset.lowBandwidth => s.qualityPresetLowTitle,
+    };
+  }
+
+  String localizedShortTitle([VibeStrings? l10n]) {
+    final s = l10n ?? VibeL10n.current;
+    return switch (this) {
+      VibeQualityPreset.balanced => s.qualityPresetBalancedShort,
+      VibeQualityPreset.codeClarity => s.qualityPresetCodeShort,
+      VibeQualityPreset.lowBandwidth => s.qualityPresetLowShort,
+    };
+  }
+
+  String localizedSubtitle([VibeStrings? l10n]) {
+    final s = l10n ?? VibeL10n.current;
+    return switch (this) {
+      VibeQualityPreset.balanced => s.qualityPresetBalancedSubtitle,
+      VibeQualityPreset.codeClarity => s.qualityPresetCodeSubtitle,
+      VibeQualityPreset.lowBandwidth => s.qualityPresetLowSubtitle,
+    };
+  }
+
+  String get title => localizedTitle();
+  String get shortTitle => localizedShortTitle();
+  String get subtitle => localizedSubtitle();
 
   static VibeQualityPreset? tryParse(String? raw) {
     final normalized = raw?.trim().toLowerCase();
@@ -173,16 +190,17 @@ int estimateMaxHourlyBytes(int maxBitrateMbps) {
   return maxBitrateMbps * 450000000;
 }
 
-/// Formats worst-case full-load hourly traffic (e.g. `≤ 13.5 GB/h（满载）`).
-String formatHourlyTrafficEstimate(int maxBitrateMbps) {
+/// Formats worst-case full-load hourly traffic (e.g. `≤ 13.5 GB/h (max)`).
+String formatHourlyTrafficEstimate(int maxBitrateMbps, [VibeStrings? l10n]) {
+  final s = l10n ?? VibeL10n.current;
   final bytes = estimateMaxHourlyBytes(maxBitrateMbps);
-  if (bytes <= 0) return '不限（满载）';
+  if (bytes <= 0) return s.qualityHourlyUnlimited;
   const double siMb = 1000000.0;
   const double siGb = 1000000000.0;
   if (bytes < siGb) {
-    return '≤ ${(bytes / siMb).round()} MB/h（满载）';
+    return s.qualityHourlyMb((bytes / siMb).round());
   }
-  return '≤ ${(bytes / siGb).toStringAsFixed(1)} GB/h（满载）';
+  return s.qualityHourlyGb((bytes / siGb).toStringAsFixed(1));
 }
 
 final RegExp _legacySpeedPattern = RegExp(

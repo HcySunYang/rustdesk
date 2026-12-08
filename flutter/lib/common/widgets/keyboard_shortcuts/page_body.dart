@@ -31,6 +31,7 @@ import '../../../consts.dart';
 import '../../../models/platform_model.dart';
 import '../../../models/shortcut_model.dart';
 import '../../vibe_control_center_state.dart';
+import '../../vibe_l10n/vibe_l10n.dart';
 import 'display.dart';
 import 'recording_dialog.dart';
 import 'shortcut_actions.dart';
@@ -146,7 +147,8 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
   }
 
   String _labelFor(String actionId) {
-    final reservedLabel = VibeHotkeyConfig.reservedActionLabels[actionId];
+    final reservedLabel =
+        VibeHotkeyConfig.reservedHotkeyLabel(actionId, context.vibeL10n);
     if (reservedLabel != null) return reservedLabel;
     // Intentionally walks the unfiltered list (via the recursive helper, so
     // both direct entries and subgroup entries are covered) — a stale
@@ -175,7 +177,7 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
     final json = _readJson();
     final bindings = shortcutBindingMapsFrom(json['bindings']);
     final reservedIds = isMacOS
-        ? VibeHotkeyConfig.reservedActionLabels.keys.toSet()
+        ? VibeHotkeyConfig.reservedActionIds
         : const <String>{};
     final existingBindings = isMacOS
         ? <Map<String, dynamic>>[
@@ -254,7 +256,7 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: Text(
-              '悬浮球、巡航小窗、本地逃逸、切屏、文件传输与网络 HUD 热键由控制中心「自定义功能热键」统一管理。',
+              context.vibeL10n.shortcutsManagedByControlCenterHint,
               style: TextStyle(
                 color: theme.colorScheme.primary,
                 fontSize: 12.5,

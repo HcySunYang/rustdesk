@@ -18,6 +18,7 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:window_size/window_size.dart' as window_size;
 
 import '../../common.dart';
+import '../../common/vibe_l10n/vibe_l10n.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../common/shared_state.dart';
@@ -1784,7 +1785,7 @@ class _DisplayMenuState extends State<_DisplayMenu> {
                 ),
               ),
             ],
-            child: const Text('画面与码率'),
+            child: Text(context.vibeL10n.qualityTitle),
           ),
           const Divider(),
         ],

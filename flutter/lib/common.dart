@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/desktop/widgets/refresh_wrapper.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/main.dart';
@@ -2849,7 +2850,11 @@ class WakelockManager {
 /// [Note]
 /// Must have [RefreshWrapper] on the top of widget tree.
 void reloadCurrentWindow() {
+  final resolved = VibeL10n.refreshFromConfig();
   if (Get.context != null) {
+    if (Get.locale != resolved.flutterLocale) {
+      Get.updateLocale(resolved.flutterLocale);
+    }
     // reload self window
     RefreshWrapper.of(Get.context!)?.rebuild();
   } else {

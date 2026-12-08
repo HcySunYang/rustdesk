@@ -8,6 +8,7 @@ import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/vibe_auth_service.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_update_controller.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
@@ -137,7 +138,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
 
   VibeHomeNavTab _activeNav = VibeHomeNavTab.devices;
   VibePermissionSnapshot _permissions = const VibePermissionSnapshot.none();
-  String _gatewayHost = '未配置私有网关';
+  String _gatewayHost = '';
   bool _apiServerConfigured = false;
   bool _hasWhitelist = false;
   bool _hasPermanentPassword = false;
@@ -245,7 +246,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
   Future<void> _handleManualCheckUpdate() async {
     if (!mounted) return;
     if (!_updateController.isSupported) {
-      showToast('当前构建未配置更新服务');
+      showToast(context.vibeL10n.workbenchToastUpdaterUnconfigured);
       return;
     }
     final phase = _updateController.state.effectivePhase;
@@ -283,7 +284,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
   void _handleAuthExpired() {
     if (!mounted) return;
     _authService.handleSessionExpired();
-    showToast('登录状态已失效，请重新登录');
+    showToast(context.vibeL10n.workbenchToastSessionExpired);
   }
 
   @override
@@ -428,7 +429,9 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
         final rendezvous =
             await bind.mainGetOption(key: 'custom-rendezvous-server');
         final apiServer = await bind.mainGetApiServer();
-        nextGateway = sanitizeGatewayHost(rendezvous, apiServer);
+        nextGateway = (rendezvous.trim().isEmpty && apiServer.trim().isEmpty)
+            ? ''
+            : sanitizeGatewayHost(rendezvous, apiServer);
         nextApiConfigured = apiServer.trim().isNotEmpty;
         nextWhitelist = idWhitelistNotEmpty() || whitelistNotEmpty();
       } catch (_) {}
@@ -507,7 +510,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
         if (!gFFI.userModel.isLogin) {
           await _handleLogin();
         } else {
-          showToast('暂时无法获取账号信息，请稍后重试');
+          showToast(context.vibeL10n.workbenchToastAccountLoadFailed);
         }
         return;
       }
@@ -523,7 +526,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
 
   Future<void> _handleCopyInvite(VibeInviteItem item) async {
     await Clipboard.setData(ClipboardData(text: item.formattedCode));
-    showToast('已复制邀请码 ${item.formattedCode}');
+    showToast(VibeL10n.current.workbenchToastInviteCopied(item.formattedCode));
   }
 
   Future<void> _handleLogout() async {
@@ -548,6 +551,9 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.vibeL10n;
+    final resolvedGatewayHost =
+        _gatewayHost.isEmpty ? l10n.gatewayNotConfigured : _gatewayHost;
     final currentThemeMode = MyTheme.getThemeModePreference();
     final authUser = _authService.currentUser;
     final loggedIn = _authService.isLoggedIn || gFFI.userModel.isLogin;
@@ -560,7 +566,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       isLoading: !_devicesController.hasLoadedOnce,
       isRefreshing: _devicesController.isRefreshing,
       myId: gFFI.serverModel.serverId.text,
-      gatewayHost: _gatewayHost,
+      gatewayHost: resolvedGatewayHost,
       svcStatus: stateGlobal.svcStatus.value,
       svcStopped: _svcStopped.value,
       wssEnabled: _devicesController.wssEnabled,
@@ -622,7 +628,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       localSettingsBuilder: (ctx) => VibeLocalSettingsPanel(
         permissions: _permissions,
         svcStopped: _svcStopped.value,
-        gatewayHost: _gatewayHost,
+        gatewayHost: resolvedGatewayHost,
         wssEnabled: _devicesController.wssEnabled,
         svcStatus: stateGlobal.svcStatus.value,
         onToggleService: _handleToggleService,
@@ -639,7 +645,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       settingsBuilder: (ctx) => VibeLocalSettingsPanel(
         permissions: _permissions,
         svcStopped: _svcStopped.value,
-        gatewayHost: _gatewayHost,
+        gatewayHost: resolvedGatewayHost,
         wssEnabled: _devicesController.wssEnabled,
         svcStatus: stateGlobal.svcStatus.value,
         onToggleService: _handleToggleService,
@@ -881,8 +887,9 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
   }
 
   Widget _buildTitleBar(BuildContext context, VibeGlassTheme glass) {
+    final l10n = context.vibeL10n;
     final (statusDotColor, statusBgColor, statusText) =
-        _resolveGatewayStatus(glass);
+        _resolveGatewayStatus(glass, l10n);
 
     return Container(
       height: 52,
@@ -917,7 +924,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
               borderRadius: BorderRadius.circular(glass.pillRadius),
             ),
             child: Text(
-              '星港舱',
+              l10n.workbenchBadgeStarport,
               style: TextStyle(
                 fontSize: 11,
                 fontWeight: FontWeight.w600,
@@ -977,7 +984,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
           ),
           const SizedBox(width: 10),
 
-          // "允许本设备被控" toggle pill
+          // Allow incoming remote control toggle pill
           Container(
             padding: const EdgeInsets.only(left: 11, right: 5, top: 2, bottom: 2),
             decoration: BoxDecoration(
@@ -989,7 +996,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  '允许本设备被控',
+                  l10n.workbenchAllowIncoming,
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w500,
@@ -1020,7 +1027,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
           // Theme mode switcher
           _TitleBarIconButton(
             key: const ValueKey('vibe-theme-toggle-button'),
-            tooltip: _themeTooltip(widget.themeMode),
+            tooltip: _themeTooltip(widget.themeMode, l10n),
             icon: _themeIcon(widget.themeMode),
             onPressed: widget.onCycleThemeMode,
           ),
@@ -1029,7 +1036,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
           // Settings button
           _TitleBarIconButton(
             key: const ValueKey('vibe-settings-gear-button'),
-            tooltip: '本机设置',
+            tooltip: l10n.workbenchNavSettings,
             icon: Icons.settings_outlined,
             active: widget.activeNav == VibeHomeNavTab.settings,
             onPressed: () {
@@ -1045,17 +1052,20 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
     );
   }
 
-  (Color, Color, String) _resolveGatewayStatus(VibeGlassTheme glass) {
+  (Color, Color, String) _resolveGatewayStatus(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+  ) {
     if (widget.svcStopped) {
-      return (glass.coral, glass.coralSoft, '被控已关闭');
+      return (glass.coral, glass.coralSoft, l10n.workbenchSvcIncomingOff);
     }
     switch (widget.svcStatus) {
       case SvcStatus.ready:
-        return (glass.mint, glass.mintSoft, '服务正常');
+        return (glass.mint, glass.mintSoft, l10n.workbenchSvcReady);
       case SvcStatus.connecting:
-        return (glass.amber, glass.amberSoft, '连接中...');
+        return (glass.amber, glass.amberSoft, l10n.workbenchSvcConnecting);
       case SvcStatus.notReady:
-        return (glass.coral, glass.coralSoft, '连接异常');
+        return (glass.coral, glass.coralSoft, l10n.workbenchSvcError);
     }
   }
 
@@ -1070,19 +1080,20 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
     }
   }
 
-  String _themeTooltip(ThemeMode mode) {
+  String _themeTooltip(ThemeMode mode, VibeStrings l10n) {
     switch (mode) {
       case ThemeMode.light:
-        return '外观：浅色极光玻璃（点击切换）';
+        return l10n.workbenchThemeLightTooltip;
       case ThemeMode.dark:
-        return '外观：深空液态玻璃（点击切换）';
+        return l10n.workbenchThemeDarkTooltip;
       case ThemeMode.system:
-        return '外观：跟随系统（点击切换）';
+        return l10n.workbenchThemeSystemTooltip;
     }
   }
 
   Widget _buildSidebar(
       BuildContext context, VibeGlassTheme glass, int onlineCount) {
+    final l10n = context.vibeL10n;
     return VibeGlassCard(
       borderRadius: glass.panelRadius,
       padding: const EdgeInsets.all(14),
@@ -1098,7 +1109,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                     _SidebarNavItem(
                       key: const ValueKey('vibe-nav-devices'),
                       icon: Icons.laptop_mac_rounded,
-                      label: '我的设备',
+                      label: l10n.workbenchNavDevices,
                       selected: widget.activeNav == VibeHomeNavTab.devices,
                       trailing: Container(
                         padding: const EdgeInsets.symmetric(
@@ -1111,7 +1122,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                               BorderRadius.circular(glass.pillRadius),
                         ),
                         child: Text(
-                          '$onlineCount 在线',
+                          l10n.workbenchOnlineCount(onlineCount),
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
@@ -1127,7 +1138,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                     _SidebarNavItem(
                       key: const ValueKey('vibe-nav-settings'),
                       icon: Icons.settings_outlined,
-                      label: '本机设置',
+                      label: l10n.workbenchNavSettings,
                       selected: widget.activeNav == VibeHomeNavTab.settings,
                       trailing: widget.showSettingsUpdateDot
                           ? Container(
@@ -1174,6 +1185,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
     BuildContext context,
     VibeGlassTheme glass,
   ) {
+    final l10n = context.vibeL10n;
     return InkWell(
       key: const ValueKey('vibe-sidebar-contact-entry'),
       borderRadius: BorderRadius.circular(14),
@@ -1207,7 +1219,9 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    '联系我们',
+                    l10n.workbenchContactTitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w700,
@@ -1216,7 +1230,9 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                   ),
                   const SizedBox(height: 1),
                   Text(
-                    '邀请码 · 合作交流',
+                    l10n.workbenchContactSubtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 10.5,
                       color: glass.textSecondary,
@@ -1237,11 +1253,13 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
   }
 
   Widget _buildAccountIdentityCard(BuildContext context, VibeGlassTheme glass) {
-    final formattedId =
-        widget.myId.trim().isEmpty ? '正在分配...' : formatID(widget.myId.trim());
+    final l10n = context.vibeL10n;
+    final formattedId = widget.myId.trim().isEmpty
+        ? l10n.workbenchIdAssigning
+        : formatID(widget.myId.trim());
     final displayName = widget.userName.trim().isNotEmpty
         ? widget.userName.trim()
-        : 'VibeRemote 用户';
+        : l10n.workbenchDefaultUserName;
     final initials = computeAvatarInitials(displayName);
 
     return Container(
@@ -1337,7 +1355,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            '登录账号',
+                            l10n.workbenchLoginCardTitle,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -1348,7 +1366,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            '同步你的全部 Mac',
+                            l10n.workbenchLoginCardSubtitle,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -1369,13 +1387,16 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                     onTap: widget.onLogin,
                     child: Container(
                       height: 34,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
                       decoration: BoxDecoration(
                         gradient: glass.orbitGradient,
                         borderRadius: BorderRadius.circular(10),
                       ),
                       alignment: Alignment.center,
                       child: Text(
-                        '手机号登录',
+                        l10n.workbenchPhoneLoginButton,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w700,
@@ -1406,7 +1427,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
               child: Row(
                 children: [
                   Text(
-                    '本机 ID',
+                    l10n.workbenchLocalIdLabel,
                     style: TextStyle(fontSize: 11, color: glass.textMuted),
                   ),
                   const SizedBox(width: 8),
@@ -1422,8 +1443,9 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                       ),
                     ),
                   ),
+                  const SizedBox(width: 4),
                   Text(
-                    '复制',
+                    l10n.commonCopy,
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
@@ -1441,6 +1463,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
 
   Widget _buildAdminInviteQuickCard(
       BuildContext context, VibeGlassTheme glass) {
+    final l10n = context.vibeL10n;
     final visibleInvites = widget.adminInvites.take(3).toList(growable: false);
     return Container(
       key: const ValueKey('vibe-sidebar-admin-invites-card'),
@@ -1455,15 +1478,19 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
         children: [
           Row(
             children: [
-              Text(
-                '我的邀请码',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  color: glass.textPrimary,
+              Expanded(
+                child: Text(
+                  l10n.workbenchAdminInvitesTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: glass.textPrimary,
+                  ),
                 ),
               ),
-              const Spacer(),
+              const SizedBox(width: 6),
               Container(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
@@ -1472,7 +1499,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(
-                  '仅你可见',
+                  l10n.workbenchAdminOnlyBadge,
                   style: TextStyle(
                     fontSize: 10.5,
                     fontWeight: FontWeight.w700,
@@ -1485,7 +1512,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
           const SizedBox(height: 8),
           if (visibleInvites.isEmpty)
             Text(
-              '暂无邀请码',
+              l10n.workbenchAdminNoInvites,
               style: TextStyle(fontSize: 11.5, color: glass.textSecondary),
             )
           else
@@ -1539,7 +1566,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
             borderRadius: BorderRadius.circular(9),
             onTap: widget.onQuickCreateInvite ?? widget.onOpenAccountCenter,
             child: Container(
-              padding: const EdgeInsets.symmetric(vertical: 6),
+              padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
               decoration: BoxDecoration(
                 color: glass.isDark
                     ? const Color.fromRGBO(251, 191, 36, 0.14)
@@ -1549,7 +1576,9 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
               ),
               alignment: Alignment.center,
               child: Text(
-                '+ 生成新邀请码',
+                l10n.workbenchAdminCreateInvite,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 11.5,
                   fontWeight: FontWeight.w700,
@@ -1564,6 +1593,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
   }
 
   Widget _buildPermissionsCard(BuildContext context, VibeGlassTheme glass) {
+    final l10n = context.vibeL10n;
     final perms = widget.permissions;
     final readyCount = perms.readyCount;
     final statusColor = perms.allReady ? glass.mint : glass.coral;
@@ -1583,17 +1613,21 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
         children: [
           Row(
             children: [
-              Text(
-                '本机权限自检',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  color: glass.textPrimary,
+              Expanded(
+                child: Text(
+                  l10n.workbenchPermissionsTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: glass.textPrimary,
+                  ),
                 ),
               ),
-              const Spacer(),
+              const SizedBox(width: 6),
               Text(
-                '$readyCount/3 就绪',
+                l10n.workbenchPermissionsSummary(readyCount),
                 key: const ValueKey('vibe-permissions-summary'),
                 style: glass.monoStyle(
                   fontSize: 11.5,
@@ -1606,7 +1640,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
           const SizedBox(height: 9),
           _PermissionRow(
             key: const ValueKey('vibe-perm-screen-recording'),
-            label: '屏幕录制与录音',
+            label: l10n.workbenchPermScreenRecording,
             granted: perms.screenRecording,
             onRequest: () =>
                 widget.onRequestPermission(VibePermissionKind.screenRecording),
@@ -1614,7 +1648,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
           const SizedBox(height: 6),
           _PermissionRow(
             key: const ValueKey('vibe-perm-accessibility'),
-            label: '辅助功能',
+            label: l10n.workbenchPermAccessibility,
             granted: perms.accessibility,
             onRequest: () =>
                 widget.onRequestPermission(VibePermissionKind.accessibility),
@@ -1622,14 +1656,16 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
           const SizedBox(height: 6),
           _PermissionRow(
             key: const ValueKey('vibe-perm-input-monitoring'),
-            label: '输入监控',
+            label: l10n.workbenchPermInputMonitoring,
             granted: perms.inputMonitoring,
             onRequest: () =>
                 widget.onRequestPermission(VibePermissionKind.inputMonitoring),
           ),
           const SizedBox(height: 8),
           Text(
-            perms.allReady ? '签名公证后升级不掉权限' : '点击缺失项前往系统设置授权',
+            perms.allReady
+                ? l10n.workbenchPermFooterReady
+                : l10n.workbenchPermFooterMissing,
             style: TextStyle(
               fontSize: 10.5,
               color: glass.textMuted,
@@ -1641,6 +1677,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
   }
 
   Widget _buildDevicesPane(BuildContext context, VibeGlassTheme glass) {
+    final l10n = context.vibeL10n;
     final remoteDevices = _remoteDevices;
     final shortcutMap = <String, int>{};
     var nextShortcut = 1;
@@ -1662,7 +1699,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '我的设备',
+                    l10n.workbenchNavDevices,
                     style: TextStyle(
                       fontSize: 24,
                       fontWeight: FontWeight.w700,
@@ -1672,7 +1709,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    '点击一键进入高清桌面 · 同步管理你的每一台 Mac',
+                    l10n.workbenchDevicesSubtitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -1686,14 +1723,18 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
             const SizedBox(width: 12),
             VibeGlassCapsule(
               key: const ValueKey('vibe-quick-connect-toggle'),
-              label: _showQuickConnect ? '收起直连' : '快速连接',
+              label: _showQuickConnect
+                  ? l10n.workbenchQuickConnectClose
+                  : l10n.workbenchQuickConnectOpen,
               icon: _showQuickConnect ? Icons.close_rounded : Icons.add_rounded,
               onPressed: _toggleQuickConnect,
             ),
             const SizedBox(width: 8),
             VibeGlassCapsule(
               key: const ValueKey('vibe-refresh-devices-button'),
-              label: widget.isRefreshing ? '刷新中...' : '刷新状态',
+              label: widget.isRefreshing
+                  ? l10n.workbenchRefreshingDevices
+                  : l10n.workbenchRefreshDevices,
               icon: Icons.refresh_rounded,
               onPressed: widget.isRefreshing ? null : widget.onRefreshDevices,
             ),
@@ -1719,7 +1760,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    '登录账号后可自动同步你的全部 Mac 与在线状态',
+                    l10n.workbenchSignInSyncPrompt,
                     style: TextStyle(
                       fontSize: 12.5,
                       color: glass.textSecondary,
@@ -1728,7 +1769,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                 ),
                 const SizedBox(width: 10),
                 VibeGlassCapsule(
-                  label: '手机号登录',
+                  label: l10n.workbenchPhoneLoginButton,
                   textColor: glass.brandOrbitStart,
                   backgroundColor: glass.brandSoft,
                   borderColor:
@@ -1783,6 +1824,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
   }
 
   Widget _buildQuickConnectBar(BuildContext context, VibeGlassTheme glass) {
+    final l10n = context.vibeL10n;
     return VibeGlassCard(
       key: const ValueKey('vibe-quick-connect-bar'),
       borderRadius: 16,
@@ -1808,7 +1850,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                 isDense: true,
                 filled: false,
                 border: InputBorder.none,
-                hintText: '输入目标 Mac 设备 ID（如 123 456 789）直连',
+                hintText: l10n.workbenchQuickConnectHint,
                 hintStyle: TextStyle(fontSize: 12.5, color: glass.textMuted),
               ),
               onSubmitted: (_) =>
@@ -1817,14 +1859,14 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
           ),
           const SizedBox(width: 8),
           VibeOrbitButton(
-            label: '进入桌面',
+            label: l10n.workbenchActionDesktop,
             icon: Icons.play_arrow_rounded,
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             onPressed: () => _submitQuickConnect(VibeConnectAction.desktop),
           ),
           const SizedBox(width: 6),
           VibeGlassCapsule(
-            label: '文件',
+            label: l10n.workbenchActionFileShort,
             icon: Icons.folder_outlined,
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             fontSize: 12,
@@ -1833,7 +1875,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
           ),
           const SizedBox(width: 6),
           VibeGlassCapsule(
-            label: '终端',
+            label: l10n.workbenchActionTerminalShort,
             icon: Icons.terminal_rounded,
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             fontSize: 12,
@@ -1841,7 +1883,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
           ),
           const SizedBox(width: 6),
           VibeGlassCapsule(
-            label: '端口',
+            label: l10n.workbenchActionPortShort,
             icon: Icons.swap_horiz_rounded,
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             fontSize: 12,
@@ -1854,6 +1896,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
   }
 
   Widget _buildEmptyState(BuildContext context, VibeGlassTheme glass) {
+    final l10n = context.vibeL10n;
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 460),
@@ -1865,7 +1908,9 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
               const VibeBotBadge(size: 56),
               const SizedBox(height: 14),
               Text(
-                widget.isLoading ? '正在同步星港设备...' : '还没有已发现的 Apple 设备',
+                widget.isLoading
+                    ? l10n.workbenchEmptyLoading
+                    : l10n.workbenchEmptyTitle,
                 style: TextStyle(
                   fontSize: 17,
                   fontWeight: FontWeight.w700,
@@ -1874,7 +1919,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
               ),
               const SizedBox(height: 6),
               Text(
-                '登录账号同步你的公司 Mac 与家里 Mac，或直接输入设备 ID 发起连接。',
+                l10n.workbenchEmptyDesc,
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 13,
@@ -1890,12 +1935,12 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                 children: [
                   if (!widget.isLoggedIn)
                     VibeOrbitButton(
-                      label: '手机号登录',
+                      label: l10n.workbenchPhoneLoginButton,
                       icon: Icons.login_rounded,
                       onPressed: widget.onLogin,
                     ),
                   VibeGlassCapsule(
-                    label: '输入设备 ID 直连',
+                    label: l10n.workbenchEmptyDirectConnect,
                     icon: Icons.bolt_rounded,
                     onPressed: _showQuickConnect ? null : _toggleQuickConnect,
                   ),
@@ -1909,6 +1954,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
   }
 
   Widget _buildFooterStrip(BuildContext context, VibeGlassTheme glass) {
+    final l10n = context.vibeL10n;
     return VibeGlassCard(
       borderRadius: 14,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
@@ -1916,7 +1962,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
         children: [
           Expanded(
             child: Text(
-              'VibeRemote · 全程安全加密连接',
+              l10n.workbenchFooterEncrypted,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -1939,6 +1985,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
   }
 
   Widget _buildSettingsPane(BuildContext context, VibeGlassTheme glass) {
+    final l10n = context.vibeL10n;
     final contentBuilder = widget.localSettingsBuilder ?? widget.settingsBuilder;
 
     return VibeGlassCard(
@@ -1957,7 +2004,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
               children: [
                 VibeGlassCapsule(
                   key: const ValueKey('vibe-back-to-devices'),
-                  label: '返回我的设备',
+                  label: l10n.workbenchBackToDevices,
                   icon: Icons.arrow_back_rounded,
                   padding:
                       const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
@@ -1965,12 +2012,16 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                   onPressed: () => widget.onSelectNav(VibeHomeNavTab.devices),
                 ),
                 const SizedBox(width: 12),
-                Text(
-                  '本机设置',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: glass.textPrimary,
+                Expanded(
+                  child: Text(
+                    l10n.workbenchNavSettings,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: glass.textPrimary,
+                    ),
                   ),
                 ),
               ],
@@ -2117,6 +2168,8 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
               Expanded(
                 child: Text(
                   widget.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight:
@@ -2127,7 +2180,10 @@ class _SidebarNavItemState extends State<_SidebarNavItem> {
                   ),
                 ),
               ),
-              if (widget.trailing != null) widget.trailing!,
+              if (widget.trailing != null) ...[
+                const SizedBox(width: 6),
+                widget.trailing!,
+              ],
             ],
           ),
         ),
@@ -2205,7 +2261,7 @@ class _PermissionRowState extends State<_PermissionRow> {
             )
           else
             Text(
-              '去授权',
+              context.vibeL10n.workbenchPermAuthorize,
               style: TextStyle(
                 fontSize: 11.5,
                 fontWeight: FontWeight.w600,
@@ -2246,10 +2302,11 @@ class _VibeDeviceCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
     final hardwareBadge = device.hardwareBadge;
-    final heartbeat = device.heartbeatLabel(serverTime);
-    final secondaryStatusLine = _buildSecondaryStatusLine(heartbeat);
-    final rightCaption = _buildRightCaption();
+    final heartbeat = device.heartbeatLabel(serverTime, l10n);
+    final secondaryStatusLine = _buildSecondaryStatusLine(heartbeat, l10n);
+    final rightCaption = _buildRightCaption(l10n);
 
     return VibeGlassCard(
       key: ValueKey('vibe-device-card-${device.id}'),
@@ -2292,7 +2349,7 @@ class _VibeDeviceCard extends StatelessWidget {
                           ),
                         if (device.isSelf)
                           _MetaPill(
-                            text: '本机',
+                            text: l10n.workbenchDeviceSelfBadge,
                             textColor: glass.amber,
                             backgroundColor: glass.amberSoft,
                           ),
@@ -2357,7 +2414,9 @@ class _VibeDeviceCard extends StatelessWidget {
                         ),
                         const SizedBox(width: 6),
                         Text(
-                          device.online ? '在线' : '离线',
+                          device.online
+                              ? l10n.deviceStatusOnline
+                              : l10n.deviceStatusOffline,
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -2395,26 +2454,26 @@ class _VibeDeviceCard extends StatelessWidget {
                   children: [
                     VibeOrbitButton(
                       key: ValueKey('vibe-action-desktop-${device.id}'),
-                      label: '进入桌面',
+                      label: l10n.workbenchActionDesktop,
                       icon: Icons.play_arrow_rounded,
                       onPressed: () => onConnect(VibeConnectAction.desktop),
                     ),
                     VibeGlassCapsule(
                       key: ValueKey('vibe-action-file-${device.id}'),
-                      label: '文件传输',
+                      label: l10n.workbenchActionFileTransfer,
                       icon: Icons.folder_outlined,
                       onPressed: () =>
                           onConnect(VibeConnectAction.fileTransfer),
                     ),
                     VibeGlassCapsule(
                       key: ValueKey('vibe-action-terminal-${device.id}'),
-                      label: '辅助终端',
+                      label: l10n.workbenchActionTerminal,
                       icon: Icons.terminal_rounded,
                       onPressed: () => onConnect(VibeConnectAction.terminal),
                     ),
                     VibeGlassCapsule(
                       key: ValueKey('vibe-action-port-${device.id}'),
-                      label: '端口转发',
+                      label: l10n.workbenchActionPortForward,
                       icon: Icons.swap_horiz_rounded,
                       onPressed: () =>
                           onConnect(VibeConnectAction.portForward),
@@ -2424,7 +2483,7 @@ class _VibeDeviceCard extends StatelessWidget {
               ),
               if (shortcutIndex != null) ...[
                 const SizedBox(width: 10),
-                VibeKeycap(text: '⌘ $shortcutIndex 秒连'),
+                VibeKeycap(text: l10n.workbenchShortcutKeycap(shortcutIndex!)),
               ],
             ],
           ),
@@ -2433,38 +2492,38 @@ class _VibeDeviceCard extends StatelessWidget {
     );
   }
 
-  String _buildSecondaryStatusLine(String heartbeat) {
+  String _buildSecondaryStatusLine(String heartbeat, VibeStrings l10n) {
     final parts = <String>[];
     if (heartbeat.isNotEmpty) {
       parts.add(heartbeat);
     } else if (device.inAddressBook) {
-      parts.add('来自个人设备簿');
+      parts.add(l10n.workbenchDeviceFromAddressBook);
     } else if (device.isFavorite) {
-      parts.add('来自收藏设备');
+      parts.add(l10n.workbenchDeviceFromFavorites);
     } else if (device.isRecent) {
-      parts.add('来自最近连接');
+      parts.add(l10n.workbenchDeviceFromRecent);
     }
     if (device.username.trim().isNotEmpty) {
-      parts.add('用户 ${device.username.trim()}');
+      parts.add(l10n.workbenchDeviceUserLabel(device.username.trim()));
     }
     if (device.version.trim().isNotEmpty) {
       parts.add('v${device.version.trim()}');
     }
-    return parts.isEmpty ? '已就绪 · 点击下方快捷入口发起连接' : parts.join(' · ');
+    return parts.isEmpty ? l10n.workbenchDeviceReadyHint : parts.join(' · ');
   }
 
-  String _buildRightCaption() {
+  String _buildRightCaption(VibeStrings l10n) {
     if (device.activeConnCount > 0) {
-      return '活跃连接 ${device.activeConnCount}';
+      return l10n.workbenchDeviceActiveConns(device.activeConnCount);
     }
     if (device.inAddressBook) {
-      return '已入簿';
+      return l10n.workbenchDeviceTagAddressBook;
     }
     if (device.isFavorite) {
-      return '已收藏';
+      return l10n.workbenchDeviceTagFavorite;
     }
     if (device.isRecent) {
-      return '最近连接';
+      return l10n.workbenchDeviceTagRecent;
     }
     return '';
   }

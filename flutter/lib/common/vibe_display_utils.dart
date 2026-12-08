@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:ui' show Offset, Size;
 
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/models/model.dart';
 
 /// Fixed height of the macOS top Liquid Glass multi-display tab bar.
@@ -86,10 +87,15 @@ int resolvePrimaryDisplayIndex(List<Display> displays) {
   return 0;
 }
 
-/// Formats a concise display tab title (e.g. `屏幕 1 · 主` or `屏幕 2`).
-String formatDisplayTabLabel(int index, {required bool isPrimary}) {
+/// Formats a concise display tab title (e.g. `Display 1 · Main` / `屏幕 1 · 主`).
+String formatDisplayTabLabel(
+  int index, {
+  required bool isPrimary,
+  VibeStrings? l10n,
+}) {
   final number = index + 1;
-  return isPrimary ? '屏幕 $number · 主' : '屏幕 $number';
+  return (l10n ?? VibeL10n.current)
+      .displayTabLabel(number, isPrimary: isPrimary);
 }
 
 /// Returns the logical resolution of a remote [display] (`width / scale`).

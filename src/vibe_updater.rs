@@ -31,6 +31,25 @@ pub(crate) const ERROR_PERMISSION_DENIED: &str = "PERMISSION_DENIED";
 pub(crate) const ERROR_INSTALL_FAILED: &str = "INSTALL_FAILED";
 pub(crate) const ERROR_ACTIVE_CONNECTIONS: &str = "ACTIVE_CONNECTIONS";
 
+#[cfg(target_os = "macos")]
+const FALLBACK_MSG_NETWORK: &str =
+    "Unable to reach the update server. Check your network and try again.";
+#[cfg(target_os = "macos")]
+const FALLBACK_MSG_INSTALL_FAILED: &str =
+    "Update installation failed and the previous version was restored. Retry or download from the website.";
+#[cfg(target_os = "macos")]
+const FALLBACK_MSG_INTEGRITY_FAILED: &str =
+    "Package integrity verification failed. Update canceled for safety. Retry or download from the website.";
+#[cfg(target_os = "macos")]
+const FALLBACK_MSG_INVALID_INSTALL_LOCATION: &str =
+    "Move VibeRemote to your Applications folder before using in-app updates.";
+#[cfg(target_os = "macos")]
+const FALLBACK_MSG_DEBUG_BUILD: &str =
+    "In-app updates are disabled for development debug builds.";
+#[cfg(target_os = "macos")]
+const FALLBACK_MSG_PERMISSION_DENIED: &str =
+    "System authorization was canceled. Try installing again or download from the website.";
+
 const MIN_DMG_SIZE_BYTES: u64 = 1024 * 1024; // 1 MiB
 const MAX_DMG_SIZE_BYTES: u64 = 512 * 1024 * 1024; // 512 MiB
 const MAX_RELEASE_NOTES_COUNT: usize = 8;
@@ -82,6 +101,7 @@ pub(crate) struct UpdateStateSnapshot {
     #[serde(rename = "minMacOS")]
     pub min_macos: String,
     pub release_notes: Vec<String>,
+    pub release_notes_en: Vec<String>,
     pub downloaded_bytes: u64,
     pub speed_bytes_per_sec: u64,
     pub active_connection_count: usize,
@@ -105,6 +125,7 @@ impl UpdateStateSnapshot {
             published_at: String::new(),
             min_macos: String::new(),
             release_notes: Vec::new(),
+            release_notes_en: Vec::new(),
             downloaded_bytes: 0,
             speed_bytes_per_sec: 0,
             active_connection_count: 0,
@@ -122,6 +143,7 @@ impl UpdateStateSnapshot {
         self.published_at = manifest.published_at.clone();
         self.min_macos = manifest.min_macos.clone();
         self.release_notes = manifest.release_notes.clone();
+        self.release_notes_en = manifest.release_notes_en.clone();
     }
 
     fn clear_error(&mut self) {
@@ -159,6 +181,8 @@ pub(crate) struct ReleaseManifest {
     pub published_at: String,
     #[serde(default)]
     pub release_notes: Vec<String>,
+    #[serde(default)]
+    pub release_notes_en: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -299,7 +323,7 @@ impl UpdaterState {
         self.snapshot.set_error(
             ERROR_UNSUPPORTED_MACOS,
             format!(
-                "新版本需要 {} 及以上系统，当前系统暂不支持自动升级",
+                "This update requires {} or later and cannot be installed on this macOS version.",
                 manifest.min_macos
             ),
         );
@@ -374,7 +398,7 @@ impl UpdaterState {
         self.snapshot.active_connection_count = count;
         self.snapshot.error_code = ERROR_ACTIVE_CONNECTIONS.to_owned();
         self.snapshot.error_message = format!(
-            "当前有 {} 个远程连接进行中，安装将短暂断开并在数秒后自动重启恢复",
+            "{} active remote session(s) will briefly disconnect and reconnect after restart.",
             count
         );
     }
@@ -531,6 +555,19 @@ pub(crate) fn validate_manifest(mut manifest: ReleaseManifest) -> Result<Release
     manifest.published_at = manifest.published_at.trim().to_owned();
     manifest.release_notes = manifest
         .release_notes
+        .into_iter()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.chars().take(MAX_RELEASE_NOTE_CHARS).collect::<String>())
+            }
+        })
+        .take(MAX_RELEASE_NOTES_COUNT)
+        .collect();
+    manifest.release_notes_en = manifest
+        .release_notes_en
         .into_iter()
         .filter_map(|line| {
             let trimmed = line.trim();
@@ -963,7 +1000,7 @@ mod macos_runtime {
             let mut state = UPDATER.lock().unwrap_or_else(|e| e.into_inner());
             state.finish_check_cancelled_or_error(
                 ERROR_NETWORK,
-                "暂时无法连接更新服务，请检查网络后重试",
+                FALLBACK_MSG_NETWORK,
             );
             emit_state_event(state.snapshot.to_json());
         }
@@ -1024,7 +1061,7 @@ mod macos_runtime {
                 let mut state = UPDATER.lock().unwrap_or_else(|e| e.into_inner());
                 if state.finish_check_cancelled_or_error(
                     ERROR_NETWORK,
-                    "暂时无法连接更新服务，请检查网络后重试",
+                    FALLBACK_MSG_NETWORK,
                 ) {
                     emit_state_event(state.snapshot.to_json());
                 }
@@ -1126,7 +1163,7 @@ mod macos_runtime {
             state.download_in_flight = false;
             state.snapshot.set_error(
                 ERROR_NETWORK,
-                "暂时无法连接更新服务，请检查网络后重试",
+                FALLBACK_MSG_NETWORK,
             );
             emit_state_event(state.snapshot.to_json());
         }
@@ -1233,7 +1270,7 @@ mod macos_runtime {
                 state.download_in_flight = false;
                 state.snapshot.set_error(
                     ERROR_INSTALL_FAILED,
-                    "更新安装未能完成，已自动恢复原版本，请重试或前往官网下载",
+                    FALLBACK_MSG_INSTALL_FAILED,
                 );
                 emit_state_event(state.snapshot.to_json());
                 return;
@@ -1267,7 +1304,7 @@ mod macos_runtime {
                     state.download_in_flight = false;
                     state.snapshot.set_error(
                         ERROR_NETWORK,
-                        "暂时无法连接更新服务，请检查网络后重试",
+                        FALLBACK_MSG_NETWORK,
                     );
                     emit_state_event(state.snapshot.to_json());
                     return;
@@ -1329,7 +1366,7 @@ mod macos_runtime {
                 state.download_in_flight = false;
                 state.snapshot.set_error(
                     ERROR_INSTALL_FAILED,
-                    "更新安装未能完成，已自动恢复原版本，请重试或前往官网下载",
+                    FALLBACK_MSG_INSTALL_FAILED,
                 );
                 emit_state_event(state.snapshot.to_json());
                 return None;
@@ -1343,7 +1380,7 @@ mod macos_runtime {
                 state.download_in_flight = false;
                 state.snapshot.set_error(
                     ERROR_NETWORK,
-                    "暂时无法连接更新服务，请检查网络后重试",
+                    FALLBACK_MSG_NETWORK,
                 );
                 emit_state_event(state.snapshot.to_json());
                 return None;
@@ -1363,7 +1400,7 @@ mod macos_runtime {
                 state.download_in_flight = false;
                 state.snapshot.set_error(
                     ERROR_NETWORK,
-                    "暂时无法连接更新服务，请检查网络后重试",
+                    FALLBACK_MSG_NETWORK,
                 );
                 emit_state_event(state.snapshot.to_json());
                 return None;
@@ -1410,7 +1447,7 @@ mod macos_runtime {
                     state.download_in_flight = false;
                     state.snapshot.set_error(
                         ERROR_NETWORK,
-                        "暂时无法连接更新服务，请检查网络后重试",
+                        FALLBACK_MSG_NETWORK,
                     );
                 }
                 emit_state_event(state.snapshot.to_json());
@@ -1427,7 +1464,7 @@ mod macos_runtime {
             state.download_in_flight = false;
             state.snapshot.set_error(
                 ERROR_NETWORK,
-                "暂时无法连接更新服务，请检查网络后重试",
+                FALLBACK_MSG_NETWORK,
             );
             emit_state_event(state.snapshot.to_json());
             return None;
@@ -1444,7 +1481,7 @@ mod macos_runtime {
                 state.download_in_flight = false;
                 state.snapshot.set_error(
                     ERROR_INTEGRITY_CHECK_FAILED,
-                    "安装包安全校验未通过，为保护设备安全已取消更新，请重试或前往官网下载",
+                    FALLBACK_MSG_INTEGRITY_FAILED,
                 );
                 emit_state_event(state.snapshot.to_json());
                 return None;
@@ -1483,7 +1520,7 @@ mod macos_runtime {
                     state.download_in_flight = false;
                     state.snapshot.set_error(
                         ERROR_INSTALL_FAILED,
-                        "更新安装未能完成，已自动恢复原版本，请重试或前往官网下载",
+                        FALLBACK_MSG_INSTALL_FAILED,
                     );
                     emit_state_event(state.snapshot.to_json());
                     return None;
@@ -1496,7 +1533,7 @@ mod macos_runtime {
                     state.download_in_flight = false;
                     state.snapshot.set_error(
                         ERROR_INSTALL_FAILED,
-                        "更新安装未能完成，已自动恢复原版本，请重试或前往官网下载",
+                        FALLBACK_MSG_INSTALL_FAILED,
                     );
                     emit_state_event(state.snapshot.to_json());
                     return None;
@@ -1522,7 +1559,7 @@ mod macos_runtime {
                 state.download_in_flight = false;
                 state.snapshot.set_error(
                     ERROR_INTEGRITY_CHECK_FAILED,
-                    "安装包安全校验未通过，为保护设备安全已取消更新，请重试或前往官网下载",
+                    FALLBACK_MSG_INTEGRITY_FAILED,
                 );
                 emit_state_event(state.snapshot.to_json());
                 None
@@ -1538,7 +1575,7 @@ mod macos_runtime {
                     state.download_in_flight = false;
                     state.snapshot.set_error(
                         ERROR_NETWORK,
-                        "暂时无法连接更新服务，请检查网络后重试",
+                        FALLBACK_MSG_NETWORK,
                     );
                 }
                 emit_state_event(state.snapshot.to_json());
@@ -1585,7 +1622,7 @@ mod macos_runtime {
             state.install_in_flight = false;
             state.snapshot.set_error(
                 ERROR_INSTALL_FAILED,
-                "更新安装未能完成，已自动恢复原版本，请重试或前往官网下载",
+                FALLBACK_MSG_INSTALL_FAILED,
             );
             emit_state_event(state.snapshot.to_json());
         }
@@ -1603,7 +1640,7 @@ mod macos_runtime {
                 state.snapshot.set_error(
                     ERROR_UNSUPPORTED_MACOS,
                     format!(
-                        "新版本需要 {} 及以上系统，当前系统暂不支持自动升级",
+                        "This update requires {} or later and cannot be installed on this macOS version.",
                         manifest.min_macos
                     ),
                 );
@@ -1650,30 +1687,30 @@ mod macos_runtime {
                 let (code, message, detail) = match err {
                     VibeInstallError::InvalidInstallLocation(detail) => (
                         ERROR_INVALID_INSTALL_LOCATION,
-                        "请先将 VibeRemote 拖入「应用程序」文件夹后再使用自动更新",
+                        FALLBACK_MSG_INVALID_INSTALL_LOCATION,
                         detail,
                     ),
                     VibeInstallError::DebugBuildUnsupported(detail) => (
                         ERROR_DEBUG_BUILD_UNSUPPORTED,
-                        "当前为开发调试版本，暂不支持应用内覆盖更新",
+                        FALLBACK_MSG_DEBUG_BUILD,
                         detail,
                     ),
                     VibeInstallError::IntegrityCheckFailed(detail) => {
                         let _ = fs::remove_file(&dmg_path);
                         (
                             ERROR_INTEGRITY_CHECK_FAILED,
-                            "安装包安全校验未通过，为保护设备安全已取消更新，请重试或前往官网下载",
+                            FALLBACK_MSG_INTEGRITY_FAILED,
                             detail,
                         )
                     }
                     VibeInstallError::PermissionDenied(detail) => (
                         ERROR_PERMISSION_DENIED,
-                        "已取消系统授权，你可以重新点击安装或前往官网下载",
+                        FALLBACK_MSG_PERMISSION_DENIED,
                         detail,
                     ),
                     VibeInstallError::InstallFailed(detail) => (
                         ERROR_INSTALL_FAILED,
-                        "更新安装未能完成，已自动恢复原版本，请重试或前往官网下载",
+                        FALLBACK_MSG_INSTALL_FAILED,
                         detail,
                     ),
                 };
@@ -1748,7 +1785,8 @@ mod tests {
             sha256: "a".repeat(64),
             min_macos: "macOS 12.3+".to_owned(),
             published_at: "2026-12-08T12:00:00Z".to_owned(),
-            release_notes: vec!["新增应用内自动更新".to_owned()],
+            release_notes: vec!["Added in-app automatic updates".to_owned()],
+            release_notes_en: vec!["Added in-app automatic updates".to_owned()],
         }
     }
 

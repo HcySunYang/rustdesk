@@ -43,6 +43,16 @@ class RdPlatformChannel {
     return _hostMethodChannel.invokeMethod("terminate");
   }
 
+  /// Synchronize macOS top menu bar titles (`NSApp.mainMenu`) with the active
+  /// VibeRemote language (`"zh-cn"` or `"en"`).
+  Future<void> updateMenuBarLanguage(String locale) async {
+    if (!isMacOS || isWeb) return;
+    await _hostMethodChannel.invokeMethod(
+      "updateMenuBarLanguage",
+      {"locale": locale},
+    );
+  }
+
   /// Enter macOS always-on-top Picture-in-Picture cruise window mode.
   Future<bool> enterVibePipMode({
     double width = 460.0,

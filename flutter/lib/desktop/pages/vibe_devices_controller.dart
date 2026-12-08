@@ -6,6 +6,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/vibe_auth_service.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -115,24 +116,25 @@ class VibeDeviceItem {
   }
 
   /// Human-readable relative activity time computed from `server_time`.
-  String heartbeatLabel(int serverTimeSeconds) {
+  String heartbeatLabel(int serverTimeSeconds, [VibeStrings? l10n]) {
     if (lastHeartbeatAt <= 0 || serverTimeSeconds <= 0) {
       return '';
     }
+    final s = l10n ?? VibeL10n.current;
     final delta = serverTimeSeconds - lastHeartbeatAt;
     if (delta <= 60) {
-      return '刚刚活跃';
+      return s.deviceActiveJustNow;
     }
     if (delta < 3600) {
       final mins = (delta / 60).floor();
-      return '$mins 分钟前活跃';
+      return s.deviceActiveMinutesAgo(mins);
     }
     if (delta < 86400) {
       final hours = (delta / 3600).floor();
-      return '$hours 小时前活跃';
+      return s.deviceActiveHoursAgo(hours);
     }
     final days = (delta / 86400).floor();
-    return '$days 天前活跃';
+    return s.deviceActiveDaysAgo(days);
   }
 
   /// Best-effort Apple form factor derived strictly from real device strings.
@@ -507,7 +509,11 @@ class _DeviceAccumulator {
 /// Sanitizes dynamically configured rendezvous/API server strings into a
 /// clean `host` or `host:port` display string (stripping schemes, userinfo,
 /// and paths). Never hardcodes real domains or IPs.
-String sanitizeGatewayHost(String rawRendezvous, String rawApiServer) {
+String sanitizeGatewayHost(
+  String rawRendezvous,
+  String rawApiServer, {
+  VibeStrings? l10n,
+}) {
   String extractHostPort(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return '';
@@ -527,7 +533,7 @@ String sanitizeGatewayHost(String rawRendezvous, String rawApiServer) {
   if (fromRendezvous.isNotEmpty) return fromRendezvous;
   final fromApi = extractHostPort(rawApiServer);
   if (fromApi.isNotEmpty) return fromApi;
-  return '未配置私有网关';
+  return (l10n ?? VibeL10n.current).gatewayNotConfigured;
 }
 
 /// Raised by a `vr/api` fetcher when the server rejects the bearer token

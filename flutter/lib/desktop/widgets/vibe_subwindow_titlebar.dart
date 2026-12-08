@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_file_transfer_view.dart';
@@ -20,7 +21,7 @@ class VibeSubWindowTitleBar extends StatelessWidget {
     required this.title,
     required this.tabController,
     required this.onAddTab,
-    this.addTooltip = '新建会话',
+    this.addTooltip,
     this.labelBuilder,
     this.onTabSecondaryTap,
   });
@@ -28,13 +29,15 @@ class VibeSubWindowTitleBar extends StatelessWidget {
   final String title;
   final DesktopTabController tabController;
   final VoidCallback onAddTab;
-  final String addTooltip;
+  final String? addTooltip;
   final String Function(TabInfo tab)? labelBuilder;
   final void Function(String key, Offset globalPosition)? onTabSecondaryTap;
 
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
+    final resolvedAddTooltip =
+        addTooltip ?? context.vibeL10n.subwindowNewSession;
     return Obx(() {
       final state = tabController.state.value;
       final tabs = state.tabs;
@@ -110,7 +113,7 @@ class VibeSubWindowTitleBar extends StatelessWidget {
                               const SizedBox(width: 6),
                             ],
                             _VibeSmallCircleButton(
-                              tooltip: addTooltip,
+                              tooltip: resolvedAddTooltip,
                               icon: Icons.add_rounded,
                               size: 26,
                               onPressed: onAddTab,
@@ -216,7 +219,8 @@ class VibeRemoteWindowTitleBar extends StatelessWidget {
                               const SizedBox(width: 5),
                             ],
                             _VibeSmallCircleButton(
-                              tooltip: '连接其他设备',
+                              tooltip:
+                                  context.vibeL10n.remoteConnectOtherDevice,
                               icon: Icons.add_rounded,
                               size: 20,
                               onPressed: onAddConnection,

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/vibe_auth_service.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_auth_modal.dart';
 
 enum _AccountSubView {
@@ -23,10 +24,11 @@ Future<void> showVibeAccountCenterModal(
   VoidCallback? onSignedOut,
 }) {
   final isDark = Theme.of(context).brightness == Brightness.dark;
+  final l10n = context.vibeL10n;
   return showGeneralDialog<void>(
     context: context,
     barrierDismissible: true,
-    barrierLabel: '关闭账号设置',
+    barrierLabel: l10n.accountBarrierLabel,
     barrierColor: Colors.black.withAlpha(isDark ? 145 : 75),
     transitionDuration: const Duration(milliseconds: 180),
     pageBuilder: (ctx, animation, secondaryAnimation) {
@@ -79,8 +81,8 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
 
   bool _loadingDevices = true;
   bool _busy = false;
-  String? _bannerError;
-  String? _bannerSuccess;
+  String Function(VibeStrings l10n)? _bannerErrorBuilder;
+  String Function(VibeStrings l10n)? _bannerSuccessBuilder;
 
   List<VibeAccountDevice> _devices = const [];
   int _maxDevices = 5;
@@ -196,17 +198,20 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
         }
         return;
       }
-      setState(() => _bannerError = e.friendlyMessage);
+      setState(() => _bannerErrorBuilder = (s) => e.localizedMessage(s));
     } finally {
       if (mounted) setState(() => _loadingDevices = false);
     }
   }
 
-  void _setFeedback({String? success, String? error}) {
+  void _setFeedback({
+    String Function(VibeStrings l10n)? success,
+    String Function(VibeStrings l10n)? error,
+  }) {
     if (!mounted) return;
     setState(() {
-      _bannerSuccess = success;
-      _bannerError = error;
+      _bannerSuccessBuilder = success;
+      _bannerErrorBuilder = error;
     });
   }
 
@@ -264,24 +269,24 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
   Future<void> _saveNickname() async {
     final trimmed = _nicknameController.text.trim();
     if (trimmed.length < 2 || trimmed.length > 24) {
-      _setFeedback(error: '昵称长度需在 2 到 24 个字符之间');
+      _setFeedback(error: (s) => s.authErrNicknameLength);
       return;
     }
     setState(() {
       _busy = true;
-      _bannerError = null;
-      _bannerSuccess = null;
+      _bannerErrorBuilder = null;
+      _bannerSuccessBuilder = null;
     });
     try {
       await widget.authService.updateProfile(displayName: trimmed);
       if (!mounted) return;
       setState(() {
         _editingNickname = false;
-        _bannerSuccess = '昵称已更新';
+        _bannerSuccessBuilder = (s) => s.accountNicknameUpdated;
       });
     } on VibeAuthException catch (e) {
       if (!mounted) return;
-      _setFeedback(error: e.friendlyMessage);
+      _setFeedback(error: (s) => e.localizedMessage(s));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -291,36 +296,39 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     if (_busy) return;
     setState(() {
       _busy = true;
-      _bannerError = null;
-      _bannerSuccess = null;
+      _bannerErrorBuilder = null;
+      _bannerSuccessBuilder = null;
     });
     try {
       await widget.authService.updateProfile(allowPasswordless: enabled);
       if (!mounted) return;
       _setFeedback(
-        success: enabled ? '已开启免密直连自己的电脑' : '已关闭免密直连，连接时需验证密码',
+        success: (s) => enabled
+            ? s.accountPasswordlessEnabled
+            : s.accountPasswordlessDisabled,
       );
     } on VibeAuthException catch (e) {
       if (!mounted) return;
-      _setFeedback(error: e.friendlyMessage);
+      _setFeedback(error: (s) => e.localizedMessage(s));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _confirmAndRemoveDevice(VibeAccountDevice device) async {
+    final l10n = context.vibeL10n;
     final confirmed = await _showConfirmDialog(
-      title: '移除设备',
-      message: '移除「${device.displayTitle}」后，该设备将退出登录且无法免密连接，是否继续？',
-      confirmLabel: '确认移除',
+      title: l10n.accountRemoveDeviceTitle,
+      message: l10n.accountRemoveDeviceConfirmMsg(device.displayTitle),
+      confirmLabel: l10n.accountRemoveDeviceConfirmBtn,
       destructive: true,
     );
     if (confirmed != true || !mounted) return;
 
     setState(() {
       _busy = true;
-      _bannerError = null;
-      _bannerSuccess = null;
+      _bannerErrorBuilder = null;
+      _bannerSuccessBuilder = null;
     });
     try {
       await widget.authService.removeDevice(device.deviceId);
@@ -328,10 +336,12 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
       await _loadDevices();
       if (!mounted) return;
       widget.onDevicesMutated?.call();
-      _setFeedback(success: '已移除「${device.displayTitle}」');
+      _setFeedback(
+        success: (s) => s.accountDeviceRemoved(device.displayTitle),
+      );
     } on VibeAuthException catch (e) {
       if (!mounted) return;
-      _setFeedback(error: e.friendlyMessage);
+      _setFeedback(error: (s) => e.localizedMessage(s));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -341,8 +351,8 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     if (_busy) return;
     setState(() {
       _busy = true;
-      _bannerError = null;
-      _bannerSuccess = null;
+      _bannerErrorBuilder = null;
+      _bannerSuccessBuilder = null;
     });
     try {
       await widget.authService.bindCurrentDevice();
@@ -350,28 +360,29 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
       await _loadDevices();
       if (!mounted) return;
       widget.onDevicesMutated?.call();
-      _setFeedback(success: '已将当前设备加入账号');
+      _setFeedback(success: (s) => s.accountCurrentDeviceBound);
     } on VibeAuthException catch (e) {
       if (!mounted) return;
-      _setFeedback(error: e.friendlyMessage);
+      _setFeedback(error: (s) => e.localizedMessage(s));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _confirmAndRevokeOthers() async {
+    final l10n = context.vibeL10n;
     final confirmed = await _showConfirmDialog(
-      title: '退出其他设备',
-      message: '除当前这台 Mac 外，其他已登录设备将立即退出登录，是否继续？',
-      confirmLabel: '退出其他设备',
+      title: l10n.accountRevokeOthersTitle,
+      message: l10n.accountRevokeOthersConfirmMsg,
+      confirmLabel: l10n.accountRevokeOthersTitle,
       destructive: true,
     );
     if (confirmed != true || !mounted) return;
 
     setState(() {
       _busy = true;
-      _bannerError = null;
-      _bannerSuccess = null;
+      _bannerErrorBuilder = null;
+      _bannerSuccessBuilder = null;
     });
     try {
       await widget.authService.revokeOtherSessions();
@@ -379,10 +390,10 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
       await _loadDevices();
       if (!mounted) return;
       widget.onDevicesMutated?.call();
-      _setFeedback(success: '已退出其他设备的登录状态');
+      _setFeedback(success: (s) => s.accountRevokeOthersSuccess);
     } on VibeAuthException catch (e) {
       if (!mounted) return;
-      _setFeedback(error: e.friendlyMessage);
+      _setFeedback(error: (s) => e.localizedMessage(s));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -392,8 +403,8 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     if (_busy) return;
     setState(() {
       _busy = true;
-      _bannerError = null;
-      _bannerSuccess = null;
+      _bannerErrorBuilder = null;
+      _bannerSuccessBuilder = null;
     });
     try {
       final created = await widget.authService.createInvite(
@@ -405,11 +416,12 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
       _inviteNoteController.clear();
       setState(() {
         _showCreateInvite = false;
-        _bannerSuccess = '已生成新邀请码 ${created.formattedCode}';
+        _bannerSuccessBuilder =
+            (s) => s.accountInviteCreated(created.formattedCode);
       });
     } on VibeAuthException catch (e) {
       if (!mounted) return;
-      _setFeedback(error: e.friendlyMessage);
+      _setFeedback(error: (s) => e.localizedMessage(s));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -419,16 +431,16 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     if (_busy) return;
     setState(() {
       _busy = true;
-      _bannerError = null;
-      _bannerSuccess = null;
+      _bannerErrorBuilder = null;
+      _bannerSuccessBuilder = null;
     });
     try {
       await widget.authService.revokeInvite(item.code);
       if (!mounted) return;
-      _setFeedback(success: '邀请码 ${item.formattedCode} 已作废');
+      _setFeedback(success: (s) => s.accountInviteRevoked(item.formattedCode));
     } on VibeAuthException catch (e) {
       if (!mounted) return;
-      _setFeedback(error: e.friendlyMessage);
+      _setFeedback(error: (s) => e.localizedMessage(s));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -437,13 +449,15 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
   Future<void> _copyInvite(VibeInviteItem item) async {
     await Clipboard.setData(ClipboardData(text: item.formattedCode));
     if (!mounted) return;
-    _setFeedback(success: '已复制邀请码 ${item.formattedCode}');
+    _setFeedback(
+      success: (s) => s.workbenchToastInviteCopied(item.formattedCode),
+    );
   }
 
   Future<void> _sendAccountSms({
     required String phone,
     required String scene,
-    required String successMessage,
+    required String Function(VibeStrings l10n) successMessageBuilder,
     VibeCaptchaSubmission? captcha,
   }) async {
     if (_busy || _submittingCaptcha) return;
@@ -453,8 +467,8 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
       if (captcha != null) {
         _submittingCaptcha = true;
       }
-      _bannerError = null;
-      _bannerSuccess = null;
+      _bannerErrorBuilder = null;
+      _bannerSuccessBuilder = null;
     });
     try {
       final res = await widget.authService.sendSms(
@@ -466,8 +480,8 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
       _startCooldownForScene(scene, res.cooldownSeconds);
       setState(() {
         _clearPendingCaptcha();
-        _bannerSuccess = successMessage;
-        _bannerError = null;
+        _bannerSuccessBuilder = successMessageBuilder;
+        _bannerErrorBuilder = null;
       });
     } on VibeAuthException catch (e) {
       if (!mounted) return;
@@ -479,20 +493,20 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
             _pendingCaptcha = challenge;
             _captchaScene = scene;
             _captchaAttempt += 1;
-            _bannerError =
-                captcha != null ? '未对齐目标框或拖动过快，请重新拖动' : null;
+            _bannerErrorBuilder =
+                captcha != null ? (s) => s.authErrCaptchaFailed : null;
           });
         } on VibeAuthException catch (ce) {
           if (!mounted) return;
           setState(() {
             _clearPendingCaptcha();
-            _bannerError = ce.friendlyMessage;
+            _bannerErrorBuilder = (s) => ce.localizedMessage(s);
           });
         } catch (_) {
           if (!mounted) return;
           setState(() {
             _clearPendingCaptcha();
-            _bannerError = '操作未能完成，请稍后重试';
+            _bannerErrorBuilder = (s) => s.authErrGeneric;
           });
         }
         return;
@@ -507,7 +521,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
         if (captcha != null) {
           _clearPendingCaptcha();
         }
-        _bannerError = e.friendlyMessage;
+        _bannerErrorBuilder = (s) => e.localizedMessage(s);
       });
     } catch (_) {
       if (!mounted) return;
@@ -515,7 +529,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
         if (captcha != null) {
           _clearPendingCaptcha();
         }
-        _bannerError = '操作未能完成，请稍后重试';
+        _bannerErrorBuilder = (s) => s.authErrGeneric;
       });
     } finally {
       if (mounted) {
@@ -532,7 +546,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     await _sendAccountSms(
       phone: '',
       scene: 'bind_old',
-      successMessage: '验证码已发送至原绑定手机号',
+      successMessageBuilder: (s) => s.accountOldSmsSent,
       captcha: captcha,
     );
   }
@@ -540,13 +554,13 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
   Future<void> _verifyRebindOldCode() async {
     final code = _rebindOldCodeController.text.replaceAll(RegExp(r'[^0-9]'), '');
     if (code.length != 6) {
-      _setFeedback(error: '请输入 6 位短信验证码');
+      _setFeedback(error: (s) => s.authErrCodeLength(6));
       return;
     }
     setState(() {
       _busy = true;
-      _bannerError = null;
-      _bannerSuccess = null;
+      _bannerErrorBuilder = null;
+      _bannerSuccessBuilder = null;
     });
     try {
       final ticket = await widget.authService.verifyOldPhone(code);
@@ -556,11 +570,11 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
         _rebindStep = 2;
         _oldCodeCooldown = 0;
         _clearPendingCaptcha();
-        _bannerSuccess = '原手机号验证通过，请绑定新手机号';
+        _bannerSuccessBuilder = (s) => s.accountOldPhoneVerified;
       });
     } on VibeAuthException catch (e) {
       if (!mounted) return;
-      _setFeedback(error: e.friendlyMessage);
+      _setFeedback(error: (s) => e.localizedMessage(s));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -569,13 +583,13 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
   Future<void> _sendNewPhoneSms({VibeCaptchaSubmission? captcha}) async {
     final phone = normalizeChinaPhone(_rebindNewPhoneController.text);
     if (!isValidChinaPhone(phone)) {
-      _setFeedback(error: '请输入正确的 11 位中国大陆手机号');
+      _setFeedback(error: (s) => s.authErrInvalidPhone);
       return;
     }
     await _sendAccountSms(
       phone: phone,
       scene: 'bind_new',
-      successMessage: '验证码已发送至新手机号',
+      successMessageBuilder: (s) => s.accountNewSmsSent,
       captcha: captcha,
     );
   }
@@ -584,17 +598,17 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     final phone = normalizeChinaPhone(_rebindNewPhoneController.text);
     final code = _rebindNewCodeController.text.replaceAll(RegExp(r'[^0-9]'), '');
     if (!isValidChinaPhone(phone)) {
-      _setFeedback(error: '请输入正确的 11 位中国大陆手机号');
+      _setFeedback(error: (s) => s.authErrInvalidPhone);
       return;
     }
     if (code.length != 6) {
-      _setFeedback(error: '请输入 6 位短信验证码');
+      _setFeedback(error: (s) => s.authErrCodeLength(6));
       return;
     }
     setState(() {
       _busy = true;
-      _bannerError = null;
-      _bannerSuccess = null;
+      _bannerErrorBuilder = null;
+      _bannerSuccessBuilder = null;
     });
     try {
       await widget.authService.changePhone(
@@ -607,11 +621,11 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
       _resetRebindState();
       setState(() {
         _subView = _AccountSubView.main;
-        _bannerSuccess = '手机号已更换成功';
+        _bannerSuccessBuilder = (s) => s.accountPhoneChanged;
       });
     } on VibeAuthException catch (e) {
       if (!mounted) return;
-      _setFeedback(error: e.friendlyMessage);
+      _setFeedback(error: (s) => e.localizedMessage(s));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -634,7 +648,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     await _sendAccountSms(
       phone: '',
       scene: 'delete_account',
-      successMessage: '注销验证码已发送至当前绑定手机号',
+      successMessageBuilder: (s) => s.accountDeleteSmsSent,
       captcha: captcha,
     );
   }
@@ -642,17 +656,17 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
   Future<void> _confirmDeleteAccount() async {
     final code = _deleteCodeController.text.replaceAll(RegExp(r'[^0-9]'), '');
     if (code.length != 6) {
-      _setFeedback(error: '请输入 6 位短信验证码');
+      _setFeedback(error: (s) => s.authErrCodeLength(6));
       return;
     }
     if (!_deleteConfirmed) {
-      _setFeedback(error: '请先勾选确认注销条款');
+      _setFeedback(error: (s) => s.accountDeleteConfirmRequired);
       return;
     }
     setState(() {
       _busy = true;
-      _bannerError = null;
-      _bannerSuccess = null;
+      _bannerErrorBuilder = null;
+      _bannerSuccessBuilder = null;
     });
     try {
       await widget.authService.deleteAccount(code: code);
@@ -664,7 +678,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
       }
     } on VibeAuthException catch (e) {
       if (!mounted) return;
-      _setFeedback(error: e.friendlyMessage);
+      _setFeedback(error: (s) => e.localizedMessage(s));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -713,7 +727,10 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: Text('取消', style: TextStyle(color: glass.textSecondary)),
+            child: Text(
+              ctx.vibeL10n.commonCancel,
+              style: TextStyle(color: glass.textSecondary),
+            ),
           ),
           TextButton(
             key: const ValueKey('vibe-confirm-dialog-ok'),
@@ -735,10 +752,13 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
     final user = widget.authService.currentUser;
     if (user == null) {
       return const SizedBox.shrink();
     }
+    final bannerError = _bannerErrorBuilder?.call(l10n);
+    final bannerSuccess = _bannerSuccessBuilder?.call(l10n);
 
     final surfaceColor = glass.isDark
         ? const Color.fromRGBO(28, 36, 56, 0.90)
@@ -782,7 +802,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      _buildHeader(glass, user),
+                      _buildHeader(glass, l10n, user),
                       Divider(height: 1, color: glass.divider),
                       Flexible(
                         child: SingleChildScrollView(
@@ -790,32 +810,32 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              if (_bannerError != null) ...[
+                              if (bannerError != null) ...[
                                 _FeedbackBanner(
-                                  message: _bannerError!,
+                                  message: bannerError,
                                   isError: true,
                                 ),
                                 const SizedBox(height: 14),
-                              ] else if (_bannerSuccess != null) ...[
+                              ] else if (bannerSuccess != null) ...[
                                 _FeedbackBanner(
-                                  message: _bannerSuccess!,
+                                  message: bannerSuccess,
                                   isError: false,
                                 ),
                                 const SizedBox(height: 14),
                               ],
                               if (_subView == _AccountSubView.main)
-                                _buildMainContent(glass, user)
+                                _buildMainContent(glass, l10n, user)
                               else if (_subView == _AccountSubView.rebindPhone)
-                                _buildRebindPhoneView(glass, user)
+                                _buildRebindPhoneView(glass, l10n, user)
                               else
-                                _buildDeleteAccountView(glass, user),
+                                _buildDeleteAccountView(glass, l10n, user),
                             ],
                           ),
                         ),
                       ),
                       if (_subView == _AccountSubView.main) ...[
                         Divider(height: 1, color: glass.divider),
-                        _buildFooter(glass),
+                        _buildFooter(glass, l10n),
                       ],
                     ],
                   ),
@@ -828,7 +848,11 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     );
   }
 
-  Widget _buildHeader(VibeGlassTheme glass, VibeUserProfile user) {
+  Widget _buildHeader(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeUserProfile user,
+  ) {
     final initials = computeAvatarInitials(user.effectiveDisplayName);
     return Padding(
       padding: const EdgeInsets.fromLTRB(26, 22, 20, 18),
@@ -899,7 +923,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                       const SizedBox(width: 8),
                       VibeGlassCapsule(
                         key: const ValueKey('vibe-account-nickname-save'),
-                        label: '保存',
+                        label: l10n.commonSave,
                         textColor: glass.brandOrbitStart,
                         backgroundColor: glass.brandSoft,
                         borderColor: glass.brandOrbitStart.withAlpha(80),
@@ -911,7 +935,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                       ),
                       const SizedBox(width: 6),
                       VibeGlassCapsule(
-                        label: '取消',
+                        label: l10n.commonCancel,
                         padding: const EdgeInsets.symmetric(
                             horizontal: 10, vertical: 7),
                         fontSize: 12,
@@ -939,7 +963,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                       const SizedBox(width: 10),
                       VibeGlassCapsule(
                         key: const ValueKey('vibe-account-edit-nickname-btn'),
-                        label: '改昵称',
+                        label: l10n.accountEditNicknameBtn,
                         padding: const EdgeInsets.symmetric(
                             horizontal: 10, vertical: 4),
                         fontSize: 11.5,
@@ -949,8 +973,8 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                           _nicknameController.text = user.effectiveDisplayName;
                           setState(() {
                             _editingNickname = true;
-                            _bannerError = null;
-                            _bannerSuccess = null;
+                            _bannerErrorBuilder = null;
+                            _bannerSuccessBuilder = null;
                           });
                         },
                       ),
@@ -996,7 +1020,11 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     );
   }
 
-  Widget _buildMainContent(VibeGlassTheme glass, VibeUserProfile user) {
+  Widget _buildMainContent(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeUserProfile user,
+  ) {
     final hasCurrentBound = _devices.any((d) => d.isCurrent && d.bound);
 
     return Column(
@@ -1005,15 +1033,19 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
         // Logged-in devices header
         Row(
           children: [
-            Text(
-              '已登录设备 ($_boundCount / $_maxDevices)',
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w700,
-                color: glass.textPrimary,
+            Expanded(
+              child: Text(
+                l10n.accountDevicesHeader(_boundCount, _maxDevices),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: glass.textPrimary,
+                ),
               ),
             ),
-            const Spacer(),
+            const SizedBox(width: 8),
             TextButton(
               key: const ValueKey('vibe-account-revoke-others-btn'),
               onPressed: _busy ? null : _confirmAndRevokeOthers,
@@ -1021,9 +1053,12 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                 foregroundColor: glass.coral,
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               ),
-              child: const Text(
-                '退出其他设备',
-                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+              child: Text(
+                l10n.accountRevokeOthersTitle,
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
           ],
@@ -1045,14 +1080,14 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    '当前设备尚未加入绑定列表，请移除旧设备后重新绑定',
+                    l10n.accountCurrentUnboundNotice,
                     style: TextStyle(fontSize: 12.5, color: glass.textPrimary),
                   ),
                 ),
                 const SizedBox(width: 8),
                 VibeGlassCapsule(
                   key: const ValueKey('vibe-account-bind-current-btn'),
-                  label: '绑定当前设备',
+                  label: l10n.accountBindCurrentBtn,
                   textColor: glass.amber,
                   backgroundColor: Colors.transparent,
                   borderColor: glass.amber.withAlpha(110),
@@ -1082,7 +1117,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
               border: Border.all(color: glass.divider),
             ),
             child: Text(
-              '暂无已绑定的设备',
+              l10n.accountNoDevices,
               style: TextStyle(fontSize: 13, color: glass.textMuted),
             ),
           )
@@ -1090,7 +1125,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
           Column(
             children: [
               for (var i = 0; i < _devices.length; i++) ...[
-                _buildDeviceRow(glass, _devices[i]),
+                _buildDeviceRow(glass, l10n, _devices[i]),
                 if (i < _devices.length - 1) const SizedBox(height: 8),
               ],
             ],
@@ -1102,8 +1137,8 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
         LayoutBuilder(
           builder: (context, constraints) {
             final sideBySide = constraints.maxWidth >= 520;
-            final passwordlessTile = _buildPasswordlessTile(glass, user);
-            final rebindTile = _buildRebindPhoneTile(glass, user);
+            final passwordlessTile = _buildPasswordlessTile(glass, l10n, user);
+            final rebindTile = _buildRebindPhoneTile(glass, l10n, user);
             if (sideBySide) {
               return Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1128,14 +1163,20 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
         // Admin-only Invites section (strictly hidden for regular users)
         if (user.hasAdminRole) ...[
           const SizedBox(height: 20),
-          _buildAdminInvitesSection(glass),
+          _buildAdminInvitesSection(glass, l10n),
         ],
       ],
     );
   }
 
-  Widget _buildDeviceRow(VibeGlassTheme glass, VibeAccountDevice dev) {
-    final badgeText = dev.isCurrent ? '当前设备' : (dev.online ? '在线' : '离线');
+  Widget _buildDeviceRow(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeAccountDevice dev,
+  ) {
+    final badgeText = dev.isCurrent
+        ? l10n.accountCurrentDeviceBadge
+        : (dev.online ? l10n.deviceStatusOnline : l10n.deviceStatusOffline);
     final badgeFg = dev.isCurrent
         ? glass.brandOrbitStart
         : (dev.online ? glass.mint : glass.textMuted);
@@ -1201,7 +1242,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                 ),
                 const SizedBox(height: 3),
                 Text(
-                  '${dev.platformLabel} · ${dev.activityLabel(_serverTime)}',
+                  '${dev.platformLabel} · ${dev.activityLabel(_serverTime, l10n)}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 12, color: glass.textSecondary),
@@ -1213,7 +1254,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
             const SizedBox(width: 10),
             VibeGlassCapsule(
               key: ValueKey('vibe-account-remove-device-${dev.deviceId}'),
-              label: '移除',
+              label: l10n.accountRemoveBtn,
               textColor: glass.coral,
               backgroundColor: glass.coralSoft,
               borderColor: glass.coral.withAlpha(80),
@@ -1228,7 +1269,11 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     );
   }
 
-  Widget _buildPasswordlessTile(VibeGlassTheme glass, VibeUserProfile user) {
+  Widget _buildPasswordlessTile(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeUserProfile user,
+  ) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       decoration: BoxDecoration(
@@ -1243,7 +1288,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '连接自己的电脑免输密码',
+                  l10n.accountPasswordlessTitle,
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w600,
@@ -1252,7 +1297,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                 ),
                 const SizedBox(height: 3),
                 Text(
-                  '登录同一账号的 Mac 点一下直接连',
+                  l10n.accountPasswordlessSubtitle,
                   style: TextStyle(fontSize: 11.5, color: glass.textSecondary),
                 ),
               ],
@@ -1271,7 +1316,11 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     );
   }
 
-  Widget _buildRebindPhoneTile(VibeGlassTheme glass, VibeUserProfile user) {
+  Widget _buildRebindPhoneTile(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeUserProfile user,
+  ) {
     return InkWell(
       key: const ValueKey('vibe-account-rebind-phone-tile'),
       borderRadius: BorderRadius.circular(16),
@@ -1281,8 +1330,8 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
               _resetRebindState();
               setState(() {
                 _subView = _AccountSubView.rebindPhone;
-                _bannerError = null;
-                _bannerSuccess = null;
+                _bannerErrorBuilder = null;
+                _bannerSuccessBuilder = null;
               });
             },
       child: Container(
@@ -1299,7 +1348,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '更换手机号',
+                    l10n.accountRebindPhoneTitle,
                     style: TextStyle(
                       fontSize: 13.5,
                       fontWeight: FontWeight.w600,
@@ -1308,7 +1357,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    '当前绑定 ${user.maskedPhone}',
+                    l10n.accountRebindPhoneCurrent(user.maskedPhone),
                     style: glass.monoStyle(
                       fontSize: 11.5,
                       color: glass.textSecondary,
@@ -1328,7 +1377,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     );
   }
 
-  Widget _buildAdminInvitesSection(VibeGlassTheme glass) {
+  Widget _buildAdminInvitesSection(VibeGlassTheme glass, VibeStrings l10n) {
     final invites = widget.authService.invites;
     return Container(
       key: const ValueKey('vibe-account-admin-invites'),
@@ -1343,35 +1392,47 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
         children: [
           Row(
             children: [
-              Text(
-                '我的邀请码',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w700,
-                  color: glass.textPrimary,
+              Expanded(
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        l10n.workbenchAdminInvitesTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: glass.textPrimary,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 2.5),
+                      decoration: BoxDecoration(
+                        color: glass.amber.withAlpha(35),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        l10n.workbenchAdminOnlyBadge,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: glass.amber,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
               const SizedBox(width: 8),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
-                decoration: BoxDecoration(
-                  color: glass.amber.withAlpha(35),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  '仅你可见',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: glass.amber,
-                  ),
-                ),
-              ),
-              const Spacer(),
               VibeGlassCapsule(
                 key: const ValueKey('vibe-admin-create-invite-toggle'),
-                label: _showCreateInvite ? '收起' : '+ 生成新邀请码',
+                label: _showCreateInvite
+                    ? l10n.accountInviteCollapse
+                    : l10n.workbenchAdminCreateInvite,
                 textColor: glass.amber,
                 backgroundColor: glass.isDark
                     ? const Color.fromRGBO(251, 191, 36, 0.12)
@@ -1405,23 +1466,27 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                     runSpacing: 8,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      Text('可用次数',
-                          style: TextStyle(
-                              fontSize: 12, color: glass.textSecondary)),
+                      Text(
+                        l10n.accountInviteMaxUsesLabel,
+                        style: TextStyle(
+                            fontSize: 12, color: glass.textSecondary),
+                      ),
                       for (final count in const [1, 5, 10])
                         ChoiceChip(
-                          label: Text('$count 次'),
+                          label: Text(l10n.accountInviteUsesChip(count)),
                           selected: _inviteMaxUses == count,
                           onSelected: (_) =>
                               setState(() => _inviteMaxUses = count),
                         ),
                       const SizedBox(width: 8),
-                      Text('有效期',
-                          style: TextStyle(
-                              fontSize: 12, color: glass.textSecondary)),
+                      Text(
+                        l10n.accountInviteExpiryLabel,
+                        style: TextStyle(
+                            fontSize: 12, color: glass.textSecondary),
+                      ),
                       for (final days in const [7, 30, 90])
                         ChoiceChip(
-                          label: Text('$days 天'),
+                          label: Text(l10n.accountInviteDaysChip(days)),
                           selected: _inviteExpiresDays == days,
                           onSelected: (_) =>
                               setState(() => _inviteExpiresDays = days),
@@ -1449,7 +1514,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                             decoration: InputDecoration(
                               isDense: true,
                               border: InputBorder.none,
-                              hintText: '备注（如：给朋友试用）',
+                              hintText: l10n.accountInviteNoteHint,
                               hintStyle: TextStyle(
                                   fontSize: 12.5, color: glass.textMuted),
                             ),
@@ -1459,7 +1524,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                       const SizedBox(width: 10),
                       VibeOrbitButton(
                         key: const ValueKey('vibe-admin-create-invite-submit'),
-                        label: '立即生成',
+                        label: l10n.accountInviteGenerateBtn,
                         padding: const EdgeInsets.symmetric(
                             horizontal: 14, vertical: 9),
                         onPressed: _busy ? null : _handleCreateInvite,
@@ -1473,14 +1538,14 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
           const SizedBox(height: 12),
           if (invites.isEmpty)
             Text(
-              '还没有生成邀请码，点击右上角即可创建',
+              l10n.accountInviteEmptyHint,
               style: TextStyle(fontSize: 12.5, color: glass.textSecondary),
             )
           else
             Column(
               children: [
                 for (var i = 0; i < invites.length; i++) ...[
-                  _buildInviteRow(glass, invites[i]),
+                  _buildInviteRow(glass, l10n, invites[i]),
                   if (i < invites.length - 1) const SizedBox(height: 8),
                 ],
               ],
@@ -1490,10 +1555,16 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     );
   }
 
-  Widget _buildInviteRow(VibeGlassTheme glass, VibeInviteItem inv) {
+  Widget _buildInviteRow(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeInviteItem inv,
+  ) {
     final inactiveLabel = inv.revoked
-        ? '已作废'
-        : (inv.isExhausted ? '已用完' : (inv.isExpired ? '已过期' : ''));
+        ? l10n.accountInviteRevokedBadge
+        : (inv.isExhausted
+            ? l10n.accountInviteExhaustedBadge
+            : (inv.isExpired ? l10n.accountInviteExpiredBadge : ''));
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
       decoration: BoxDecoration(
@@ -1518,7 +1589,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
             child: Text(
               [
                 if (inv.note.trim().isNotEmpty) inv.note.trim(),
-                '${inv.usedCount}/${inv.maxUses} 已用',
+                l10n.accountInviteUsedCount(inv.usedCount, inv.maxUses),
               ].join(' · '),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -1528,7 +1599,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
           if (inv.isActive) ...[
             VibeGlassCapsule(
               key: ValueKey('vibe-invite-copy-${inv.code}'),
-              label: '复制',
+              label: l10n.commonCopy,
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               fontSize: 11.5,
               fontWeight: FontWeight.w600,
@@ -1545,7 +1616,10 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                 minimumSize: Size.zero,
                 tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
-              child: const Text('作废', style: TextStyle(fontSize: 12)),
+              child: Text(
+                l10n.accountInviteRevokeBtn,
+                style: const TextStyle(fontSize: 12),
+              ),
             ),
           ] else
             Container(
@@ -1594,7 +1668,11 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     );
   }
 
-  Widget _buildRebindPhoneView(VibeGlassTheme glass, VibeUserProfile user) {
+  Widget _buildRebindPhoneView(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeUserProfile user,
+  ) {
     return Column(
       key: const ValueKey('vibe-rebind-phone-view'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1602,7 +1680,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
         Row(
           children: [
             VibeGlassCapsule(
-              label: '返回账号设置',
+              label: l10n.accountBackToSettings,
               icon: Icons.arrow_back_rounded,
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               fontSize: 12,
@@ -1610,18 +1688,24 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                 _resetRebindState();
                 setState(() {
                   _subView = _AccountSubView.main;
-                  _bannerError = null;
-                  _bannerSuccess = null;
+                  _bannerErrorBuilder = null;
+                  _bannerSuccessBuilder = null;
                 });
               },
             ),
             const SizedBox(width: 12),
-            Text(
-              _rebindStep == 1 ? '更换手机号 · 第 1 步：验证原手机' : '更换手机号 · 第 2 步：绑定新手机',
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
-                color: glass.textPrimary,
+            Expanded(
+              child: Text(
+                _rebindStep == 1
+                    ? l10n.accountRebindStep1Title
+                    : l10n.accountRebindStep2Title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: glass.textPrimary,
+                ),
               ),
             ),
           ],
@@ -1629,7 +1713,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
         const SizedBox(height: 18),
         if (_rebindStep == 1) ...[
           Text(
-            '先验证当前绑定手机号 +86 ${user.maskedPhone}',
+            l10n.accountRebindStep1Desc(user.maskedPhone),
             style: TextStyle(fontSize: 13, color: glass.textSecondary),
           ),
           const SizedBox(height: 12),
@@ -1640,7 +1724,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                   glass,
                   key: const ValueKey('vibe-rebind-old-code'),
                   controller: _rebindOldCodeController,
-                  hintText: '输入 6 位短信验证码',
+                  hintText: l10n.accountCode6Hint,
                   digitsOnly: true,
                   maxLength: 6,
                 ),
@@ -1648,7 +1732,9 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
               const SizedBox(width: 10),
               VibeGlassCapsule(
                 key: const ValueKey('vibe-rebind-send-old-btn'),
-                label: _oldCodeCooldown > 0 ? '${_oldCodeCooldown}s' : '获取验证码',
+                label: _oldCodeCooldown > 0
+                    ? '${_oldCodeCooldown}s'
+                    : l10n.authGetCodeButton,
                 textColor: glass.brandOrbitStart,
                 backgroundColor: glass.brandSoft,
                 borderColor: glass.brandOrbitStart.withAlpha(80),
@@ -1666,13 +1752,13 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
             alignment: Alignment.centerRight,
             child: VibeOrbitButton(
               key: const ValueKey('vibe-rebind-verify-old-btn'),
-              label: '下一步',
+              label: l10n.accountNextStepBtn,
               onPressed: _busy ? null : _verifyRebindOldCode,
             ),
           ),
         ] else ...[
           Text(
-            '请输入需要绑定的新手机号并完成短信验证',
+            l10n.accountRebindStep2Desc,
             style: TextStyle(fontSize: 13, color: glass.textSecondary),
           ),
           const SizedBox(height: 12),
@@ -1680,7 +1766,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
             glass,
             key: const ValueKey('vibe-rebind-new-phone'),
             controller: _rebindNewPhoneController,
-            hintText: '输入 11 位新手机号',
+            hintText: l10n.accountNewPhoneHint,
             formatters: const [ChinaPhoneInputFormatter()],
           ),
           const SizedBox(height: 10),
@@ -1691,7 +1777,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                   glass,
                   key: const ValueKey('vibe-rebind-new-code'),
                   controller: _rebindNewCodeController,
-                  hintText: '输入 6 位新手机验证码',
+                  hintText: l10n.accountNewCodeHint,
                   digitsOnly: true,
                   maxLength: 6,
                 ),
@@ -1699,7 +1785,9 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
               const SizedBox(width: 10),
               VibeGlassCapsule(
                 key: const ValueKey('vibe-rebind-send-new-btn'),
-                label: _newCodeCooldown > 0 ? '${_newCodeCooldown}s' : '获取验证码',
+                label: _newCodeCooldown > 0
+                    ? '${_newCodeCooldown}s'
+                    : l10n.authGetCodeButton,
                 textColor: glass.brandOrbitStart,
                 backgroundColor: glass.brandSoft,
                 borderColor: glass.brandOrbitStart.withAlpha(80),
@@ -1720,9 +1808,11 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                 onChanged: (v) =>
                     setState(() => _rebindRevokeOthers = v == true),
               ),
-              Text(
-                '换绑后同时退出其他设备',
-                style: TextStyle(fontSize: 12.5, color: glass.textSecondary),
+              Expanded(
+                child: Text(
+                  l10n.accountRebindRevokeOthers,
+                  style: TextStyle(fontSize: 12.5, color: glass.textSecondary),
+                ),
               ),
             ],
           ),
@@ -1731,7 +1821,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
             alignment: Alignment.centerRight,
             child: VibeOrbitButton(
               key: const ValueKey('vibe-rebind-confirm-btn'),
-              label: '确认更换手机号',
+              label: l10n.accountRebindConfirmBtn,
               onPressed: _busy ? null : _confirmRebindNewPhone,
             ),
           ),
@@ -1740,7 +1830,11 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     );
   }
 
-  Widget _buildDeleteAccountView(VibeGlassTheme glass, VibeUserProfile user) {
+  Widget _buildDeleteAccountView(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeUserProfile user,
+  ) {
     final canSubmit = !_busy &&
         _deleteConfirmed &&
         _deleteCodeController.text.replaceAll(RegExp(r'[^0-9]'), '').length == 6;
@@ -1752,7 +1846,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
         Row(
           children: [
             VibeGlassCapsule(
-              label: '返回账号设置',
+              label: l10n.accountBackToSettings,
               icon: Icons.arrow_back_rounded,
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               fontSize: 12,
@@ -1763,18 +1857,22 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                 _clearPendingCaptcha();
                 setState(() {
                   _subView = _AccountSubView.main;
-                  _bannerError = null;
-                  _bannerSuccess = null;
+                  _bannerErrorBuilder = null;
+                  _bannerSuccessBuilder = null;
                 });
               },
             ),
             const SizedBox(width: 12),
-            Text(
-              '注销账号',
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
-                color: glass.coral,
+            Expanded(
+              child: Text(
+                l10n.accountDeleteTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: glass.coral,
+                ),
               ),
             ),
           ],
@@ -1788,13 +1886,13 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
             border: Border.all(color: glass.coral.withAlpha(85)),
           ),
           child: Text(
-            '注销账号后，将立即退出所有设备登录状态并永久清除已绑定的设备列表与个人设置，此操作不可恢复。',
+            l10n.accountDeleteWarning,
             style: TextStyle(fontSize: 13, height: 1.45, color: glass.coral),
           ),
         ),
         const SizedBox(height: 16),
         Text(
-          '向当前绑定手机号 +86 ${user.maskedPhone} 发送注销验证码',
+          l10n.accountDeleteSendHint(user.maskedPhone),
           style: TextStyle(fontSize: 13, color: glass.textSecondary),
         ),
         const SizedBox(height: 10),
@@ -1805,7 +1903,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                 glass,
                 key: const ValueKey('vibe-delete-code-input'),
                 controller: _deleteCodeController,
-                hintText: '输入 6 位短信验证码',
+                hintText: l10n.accountCode6Hint,
                 digitsOnly: true,
                 maxLength: 6,
                 onChanged: (_) => setState(() {}),
@@ -1816,7 +1914,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
               key: const ValueKey('vibe-delete-send-sms-btn'),
               label: _deleteCodeCooldown > 0
                   ? '${_deleteCodeCooldown}s'
-                  : '获取验证码',
+                  : l10n.authGetCodeButton,
               textColor: glass.coral,
               backgroundColor: glass.coralSoft,
               borderColor: glass.coral.withAlpha(85),
@@ -1839,7 +1937,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
             ),
             Expanded(
               child: Text(
-                '我已知晓后果，确认永久注销当前账号',
+                l10n.accountDeleteConfirmCheck,
                 style: TextStyle(fontSize: 12.5, color: glass.textPrimary),
               ),
             ),
@@ -1860,9 +1958,12 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                 borderRadius: BorderRadius.circular(12),
               ),
             ),
-            child: const Text(
-              '确认注销账号',
-              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+            child: Text(
+              l10n.accountDeleteConfirmBtn,
+              style: const TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
         ),
@@ -1870,7 +1971,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     );
   }
 
-  Widget _buildFooter(VibeGlassTheme glass) {
+  Widget _buildFooter(VibeGlassTheme glass, VibeStrings l10n) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(26, 14, 26, 16),
       child: Row(
@@ -1885,20 +1986,23 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                     _clearPendingCaptcha();
                     setState(() {
                       _subView = _AccountSubView.deleteAccount;
-                      _bannerError = null;
-                      _bannerSuccess = null;
+                      _bannerErrorBuilder = null;
+                      _bannerSuccessBuilder = null;
                     });
                   },
             style: TextButton.styleFrom(
               foregroundColor: glass.textMuted,
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
             ),
-            child: const Text('注销账号', style: TextStyle(fontSize: 12.5)),
+            child: Text(
+              l10n.accountDeleteTitle,
+              style: const TextStyle(fontSize: 12.5),
+            ),
           ),
           const Spacer(),
           VibeGlassCapsule(
             key: const ValueKey('vibe-account-logout-btn'),
-            label: '退出登录',
+            label: l10n.accountSignOutBtn,
             icon: Icons.logout_rounded,
             iconColor: glass.coral,
             textColor: glass.coral,

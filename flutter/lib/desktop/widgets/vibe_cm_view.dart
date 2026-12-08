@@ -5,6 +5,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/server_page.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -65,16 +66,16 @@ class _VibeCmWindowBodyState extends State<VibeCmWindowBody> {
     super.dispose();
   }
 
-  String _sessionKindLabel(Client client) {
+  String _sessionKindLabel(Client client, VibeStrings l10n) {
     if (client.portForward.isNotEmpty) {
-      return '端口转发 · ${client.portForward}';
+      return l10n.cmKindPortForwardDetail(client.portForward);
     }
     return switch (client.type_()) {
-      ClientType.file => '文件传输',
-      ClientType.terminal => '远程终端',
-      ClientType.portForward => '端口转发',
-      ClientType.camera => '远程会话',
-      ClientType.remote => '远程桌面',
+      ClientType.file => l10n.cmKindFile,
+      ClientType.terminal => l10n.cmKindTerminal,
+      ClientType.portForward => l10n.cmKindPortForward,
+      ClientType.camera => l10n.cmKindCamera,
+      ClientType.remote => l10n.cmKindRemote,
     };
   }
 
@@ -208,7 +209,7 @@ class _VibeCmWindowBodyState extends State<VibeCmWindowBody> {
             ),
           ],
           Tooltip(
-            message: '关闭',
+            message: context.vibeL10n.remoteClose,
             child: InkWell(
               borderRadius: BorderRadius.circular(8),
               onTap: () => widget.onCloseWindow(),
@@ -229,20 +230,24 @@ class _VibeCmWindowBodyState extends State<VibeCmWindowBody> {
 
   Widget _buildWaitingState(VibeGlassTheme glass) {
     return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const VibeBotBadge(size: 36),
-          const SizedBox(height: 10),
-          Text(
-            '等待远程会话接入…',
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: glass.textSecondary,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const VibeBotBadge(size: 36),
+            const SizedBox(height: 10),
+            Text(
+              context.vibeL10n.cmWaiting,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: glass.textSecondary,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -255,6 +260,7 @@ class _VibeCmWindowBodyState extends State<VibeCmWindowBody> {
     required bool canModifyPermission,
     required bool privacySupported,
   }) {
+    final l10n = context.vibeL10n;
     final elapsed = _elapsedSecondsByClient[client.id] ?? 0;
     final showPermissions = !client.disconnected &&
         client.type_() == ClientType.remote;
@@ -265,10 +271,12 @@ class _VibeCmWindowBodyState extends State<VibeCmWindowBody> {
             ? glass.mint
             : glass.amber;
     final statusLabel = client.disconnected
-        ? '已断开连接'
+        ? l10n.cmStatusDisconnected
         : client.authorized
-            ? '已连接 · ${formatDurationToTime(Duration(seconds: elapsed))}'
-            : '正在请求控制本机…';
+            ? l10n.cmStatusConnected(
+                formatDurationToTime(Duration(seconds: elapsed)),
+              )
+            : l10n.cmStatusRequesting;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
@@ -325,7 +333,7 @@ class _VibeCmWindowBodyState extends State<VibeCmWindowBody> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '$formattedId · ${_sessionKindLabel(client)}',
+                        '$formattedId · ${_sessionKindLabel(client, l10n)}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: glass.monoStyle(
@@ -379,7 +387,7 @@ class _VibeCmWindowBodyState extends State<VibeCmWindowBody> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      '会话权限',
+                      l10n.cmPermissionsTitle,
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
@@ -388,87 +396,89 @@ class _VibeCmWindowBodyState extends State<VibeCmWindowBody> {
                     ),
                     const SizedBox(height: 8),
                     Expanded(
-                      child: Wrap(
-                        spacing: 7,
-                        runSpacing: 7,
-                        children: [
-                          _CmPermChip(
-                            icon: Icons.keyboard_rounded,
-                            label: '键鼠',
-                            enabled: client.keyboard,
-                            canModify: canModifyPermission,
-                            onToggle: (v) {
-                              checkClickTime(client.id, () {
-                                bind.cmSwitchPermission(
-                                    connId: client.id,
-                                    name: 'keyboard',
-                                    enabled: v);
-                                setState(() => client.keyboard = v);
-                              });
-                            },
-                          ),
-                          _CmPermChip(
-                            icon: Icons.content_paste_rounded,
-                            label: '剪贴板',
-                            enabled: client.clipboard,
-                            canModify: canModifyPermission,
-                            onToggle: (v) {
-                              checkClickTime(client.id, () {
-                                bind.cmSwitchPermission(
-                                    connId: client.id,
-                                    name: 'clipboard',
-                                    enabled: v);
-                                setState(() => client.clipboard = v);
-                              });
-                            },
-                          ),
-                          _CmPermChip(
-                            icon: Icons.volume_up_rounded,
-                            label: '音频',
-                            enabled: client.audio,
-                            canModify: canModifyPermission,
-                            onToggle: (v) {
-                              checkClickTime(client.id, () {
-                                bind.cmSwitchPermission(
-                                    connId: client.id,
-                                    name: 'audio',
-                                    enabled: v);
-                                setState(() => client.audio = v);
-                              });
-                            },
-                          ),
-                          _CmPermChip(
-                            icon: Icons.folder_copy_rounded,
-                            label: '文件',
-                            enabled: client.file,
-                            canModify: canModifyPermission,
-                            onToggle: (v) {
-                              checkClickTime(client.id, () {
-                                bind.cmSwitchPermission(
-                                    connId: client.id,
-                                    name: 'file',
-                                    enabled: v);
-                                setState(() => client.file = v);
-                              });
-                            },
-                          ),
-                          if (privacySupported)
+                      child: SingleChildScrollView(
+                        child: Wrap(
+                          spacing: 7,
+                          runSpacing: 7,
+                          children: [
                             _CmPermChip(
-                              icon: Icons.visibility_off_rounded,
-                              label: '隐私屏',
-                              enabled: client.privacyMode,
+                              icon: Icons.keyboard_rounded,
+                              label: l10n.cmPermInput,
+                              enabled: client.keyboard,
                               canModify: canModifyPermission,
                               onToggle: (v) {
                                 checkClickTime(client.id, () {
                                   bind.cmSwitchPermission(
                                       connId: client.id,
-                                      name: 'privacy_mode',
+                                      name: 'keyboard',
                                       enabled: v);
-                                  setState(() => client.privacyMode = v);
+                                  setState(() => client.keyboard = v);
                                 });
                               },
                             ),
-                        ],
+                            _CmPermChip(
+                              icon: Icons.content_paste_rounded,
+                              label: l10n.cmPermClipboard,
+                              enabled: client.clipboard,
+                              canModify: canModifyPermission,
+                              onToggle: (v) {
+                                checkClickTime(client.id, () {
+                                  bind.cmSwitchPermission(
+                                      connId: client.id,
+                                      name: 'clipboard',
+                                      enabled: v);
+                                  setState(() => client.clipboard = v);
+                                });
+                              },
+                            ),
+                            _CmPermChip(
+                              icon: Icons.volume_up_rounded,
+                              label: l10n.cmPermAudio,
+                              enabled: client.audio,
+                              canModify: canModifyPermission,
+                              onToggle: (v) {
+                                checkClickTime(client.id, () {
+                                  bind.cmSwitchPermission(
+                                      connId: client.id,
+                                      name: 'audio',
+                                      enabled: v);
+                                  setState(() => client.audio = v);
+                                });
+                              },
+                            ),
+                            _CmPermChip(
+                              icon: Icons.folder_copy_rounded,
+                              label: l10n.cmPermFiles,
+                              enabled: client.file,
+                              canModify: canModifyPermission,
+                              onToggle: (v) {
+                                checkClickTime(client.id, () {
+                                  bind.cmSwitchPermission(
+                                      connId: client.id,
+                                      name: 'file',
+                                      enabled: v);
+                                  setState(() => client.file = v);
+                                });
+                              },
+                            ),
+                            if (privacySupported)
+                              _CmPermChip(
+                                icon: Icons.visibility_off_rounded,
+                                label: l10n.cmPermPrivacy,
+                                enabled: client.privacyMode,
+                                canModify: canModifyPermission,
+                                onToggle: (v) {
+                                  checkClickTime(client.id, () {
+                                    bind.cmSwitchPermission(
+                                        connId: client.id,
+                                        name: 'privacy_mode',
+                                        enabled: v);
+                                    setState(() => client.privacyMode = v);
+                                  });
+                                },
+                              ),
+                          ],
+                        ),
                       ),
                     ),
                   ],
@@ -490,10 +500,11 @@ class _VibeCmWindowBodyState extends State<VibeCmWindowBody> {
     ServerModel serverModel,
     Client client,
   ) {
+    final l10n = context.vibeL10n;
     if (client.authorized) {
       if (client.disconnected) {
         return VibeOrbitButton(
-          label: '关闭窗口',
+          label: l10n.cmCloseWindow,
           icon: Icons.close_rounded,
           onPressed: () => checkClickTime(
             client.id,
@@ -525,12 +536,16 @@ class _VibeCmWindowBodyState extends State<VibeCmWindowBody> {
                 children: [
                   Icon(Icons.link_off_rounded, size: 15, color: glass.coral),
                   const SizedBox(width: 6),
-                  Text(
-                    '断开远程连接',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      color: glass.coral,
+                  Flexible(
+                    child: Text(
+                      l10n.cmDisconnect,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: glass.coral,
+                      ),
                     ),
                   ),
                 ],
@@ -547,7 +562,7 @@ class _VibeCmWindowBodyState extends State<VibeCmWindowBody> {
         if (showAccept) ...[
           Expanded(
             child: VibeOrbitButton(
-              label: '允许接入',
+              label: l10n.cmAccept,
               icon: Icons.check_rounded,
               onPressed: () => checkClickTime(client.id, () {
                 serverModel.sendLoginResponse(client, true);
@@ -558,7 +573,7 @@ class _VibeCmWindowBodyState extends State<VibeCmWindowBody> {
         ],
         Expanded(
           child: VibeGlassCapsule(
-            label: '拒绝',
+            label: l10n.cmDecline,
             icon: Icons.close_rounded,
             onPressed: () => checkClickTime(
               client.id,

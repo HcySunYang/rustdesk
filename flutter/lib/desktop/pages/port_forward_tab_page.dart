@@ -4,6 +4,7 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/desktop/pages/port_forward_page.dart';
@@ -116,16 +117,19 @@ class _PortForwardTabPageState extends State<PortForwardTabPage> {
         selectedBorderColor: MyTheme.accent,
         labelGetter: DesktopTab.tablabelGetter,
         customBarBuilder: isMacOS
-            ? (_) => VibeSubWindowTitleBar(
-                  title: '端口转发',
+            ? (ctx) {
+                final l10n = ctx.vibeL10n;
+                return VibeSubWindowTitleBar(
+                  title: l10n.pfWindowTitle,
                   tabController: tabController,
-                  addTooltip: '连接其他设备',
+                  addTooltip: l10n.remoteConnectOtherDevice,
                   onAddTab: () => rustDeskWinManager.call(
                     WindowType.Main,
                     kWindowMainWindowOnTop,
                     '',
                   ),
-                )
+                );
+              }
             : null,
       ),
     );

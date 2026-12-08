@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_quality.dart';
 import 'package:flutter_hbb/models/model.dart';
 
@@ -149,6 +150,7 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
     final sectionGap = widget.compact ? 10.0 : 12.0;
 
     return ListenableBuilder(
@@ -156,7 +158,7 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
       builder: (context, _) {
         final data = widget.qualityMonitorModel.data;
         final hudEnabled = widget.qualityMonitorModel.show;
-        final activeStreamText = _formatActiveStream(data);
+        final activeStreamText = _formatActiveStream(data, l10n);
         final isI444Active = data.chroma == '4:4:4';
 
         return Material(
@@ -172,12 +174,14 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _buildHeader(glass, activeStreamText, isI444Active),
+                _buildHeader(glass, l10n, activeStreamText, isI444Active),
                 SizedBox(height: sectionGap),
                 _buildPresetRow(glass),
                 const SizedBox(height: 6),
                 Text(
-                  _selectedPreset.subtitle,
+                  _selectedPreset.localizedSubtitle(l10n),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 11,
                     color: glass.textSecondary,
@@ -185,12 +189,12 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
                   ),
                 ),
                 SizedBox(height: sectionGap),
-                _buildBitrateSliderSection(glass),
+                _buildBitrateSliderSection(glass, l10n),
                 SizedBox(height: sectionGap),
-                _buildTrafficCard(glass, data),
+                _buildTrafficCard(glass, l10n, data),
                 if (widget.showHudToggle) ...[
                   SizedBox(height: sectionGap),
-                  _buildHudToggleRow(glass, hudEnabled),
+                  _buildHudToggleRow(glass, l10n, hudEnabled),
                 ],
               ],
             ),
@@ -202,6 +206,7 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
 
   Widget _buildHeader(
     VibeGlassTheme glass,
+    VibeStrings l10n,
     String activeStreamText,
     bool isI444Active,
   ) {
@@ -213,33 +218,41 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
           color: glass.brandOrbitStart,
         ),
         const SizedBox(width: 6),
-        Text(
-          '画面与码率',
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
-            color: glass.textPrimary,
-          ),
-        ),
-        const Spacer(),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-          decoration: BoxDecoration(
-            color: isI444Active ? glass.amberSoft : glass.brandSoft,
-            borderRadius: BorderRadius.circular(glass.pillRadius),
-            border: Border.all(
-              color: (isI444Active ? glass.amber : glass.brandOrbitStart)
-                  .withAlpha(glass.isDark ? 90 : 65),
-              width: 0.8,
+        Expanded(
+          child: Text(
+            l10n.qualityTitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: glass.textPrimary,
             ),
           ),
-          child: Text(
-            activeStreamText,
-            key: VibeQualityPanel.activeCodecKey,
-            style: glass.monoStyle(
-              fontSize: 10.5,
-              color: isI444Active ? glass.amber : glass.textSecondary,
-              fontWeight: FontWeight.w600,
+        ),
+        const SizedBox(width: 6),
+        Flexible(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+            decoration: BoxDecoration(
+              color: isI444Active ? glass.amberSoft : glass.brandSoft,
+              borderRadius: BorderRadius.circular(glass.pillRadius),
+              border: Border.all(
+                color: (isI444Active ? glass.amber : glass.brandOrbitStart)
+                    .withAlpha(glass.isDark ? 90 : 65),
+                width: 0.8,
+              ),
+            ),
+            child: Text(
+              activeStreamText,
+              key: VibeQualityPanel.activeCodecKey,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: glass.monoStyle(
+                fontSize: 10.5,
+                color: isI444Active ? glass.amber : glass.textSecondary,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         ),
@@ -265,22 +278,26 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
     );
   }
 
-  Widget _buildBitrateSliderSection(VibeGlassTheme glass) {
+  Widget _buildBitrateSliderSection(VibeGlassTheme glass, VibeStrings l10n) {
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
           children: [
-            Text(
-              '自定义码率上限',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-                color: glass.textPrimary,
+            Expanded(
+              child: Text(
+                l10n.qualityBitrateCeiling,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: glass.textPrimary,
+                ),
               ),
             ),
-            const Spacer(),
+            const SizedBox(width: 8),
             Text(
               '$_sliderMbps Mbps',
               key: VibeQualityPanel.bitrateValueKey,
@@ -334,11 +351,15 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
     );
   }
 
-  Widget _buildTrafficCard(VibeGlassTheme glass, QualityMonitorData data) {
+  Widget _buildTrafficCard(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    QualityMonitorData data,
+  ) {
     final totalText = formatTrafficBytes(data.totalBytes);
     final detailText =
         '↓ ${formatTrafficBytes(data.rxBytesTotal)}  ↑ ${formatTrafficBytes(data.txBytesTotal)}';
-    final estimateText = formatHourlyTrafficEstimate(_sliderMbps);
+    final estimateText = formatHourlyTrafficEstimate(_sliderMbps, l10n);
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -355,14 +376,18 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
         children: [
           Row(
             children: [
-              Text(
-                '本次会话流量',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: glass.textSecondary,
+              Expanded(
+                child: Text(
+                  l10n.qualitySessionTraffic,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: glass.textSecondary,
+                  ),
                 ),
               ),
-              const Spacer(),
+              const SizedBox(width: 8),
               Text(
                 totalText,
                 key: VibeQualityPanel.totalTrafficKey,
@@ -392,14 +417,18 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
           ),
           Row(
             children: [
-              Text(
-                '预估上限',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: glass.textSecondary,
+              Expanded(
+                child: Text(
+                  l10n.qualityEstMax,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: glass.textSecondary,
+                  ),
                 ),
               ),
-              const Spacer(),
+              const SizedBox(width: 8),
               Text(
                 estimateText,
                 key: VibeQualityPanel.hourlyEstimateKey,
@@ -413,7 +442,7 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
           ),
           const SizedBox(height: 3),
           Text(
-            '静态读代码时自动停编，实际远低于上限',
+            l10n.qualityStaticEncodingHint,
             style: TextStyle(
               fontSize: 10.5,
               color: glass.textMuted,
@@ -425,7 +454,11 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
     );
   }
 
-  Widget _buildHudToggleRow(VibeGlassTheme glass, bool hudEnabled) {
+  Widget _buildHudToggleRow(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    bool hudEnabled,
+  ) {
     return Row(
       children: [
         Icon(
@@ -436,7 +469,9 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
         const SizedBox(width: 6),
         Expanded(
           child: Text(
-            '常驻网络 HUD',
+            l10n.qualityNetworkHud,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w500,
@@ -464,15 +499,15 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
     );
   }
 
-  static String _formatActiveStream(QualityMonitorData data) {
+  static String _formatActiveStream(QualityMonitorData data, VibeStrings l10n) {
     final codec = data.codecFormat?.trim() ?? '';
     final chroma = data.chroma?.trim() ?? '';
     final hasCodec = codec.isNotEmpty && codec != '-';
     final hasChroma = chroma.isNotEmpty && chroma != '-';
-    if (hasCodec && hasChroma) return '当前：$codec · $chroma';
-    if (hasCodec) return '当前：$codec';
-    if (hasChroma) return '当前：$chroma';
-    return '当前：等待画面帧';
+    if (hasCodec && hasChroma) return l10n.qualityCurrentBoth(codec, chroma);
+    if (hasCodec) return l10n.qualityCurrentSingle(codec);
+    if (hasChroma) return l10n.qualityCurrentSingle(chroma);
+    return l10n.qualityCurrentWaiting;
   }
 }
 
@@ -491,6 +526,7 @@ class _PresetPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
     final bg = selected
         ? glass.brandSoft
         : (glass.isDark
@@ -517,7 +553,7 @@ class _PresetPill extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                preset.shortTitle,
+                preset.localizedShortTitle(l10n),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(

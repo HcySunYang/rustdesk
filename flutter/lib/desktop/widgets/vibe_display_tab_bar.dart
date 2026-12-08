@@ -5,6 +5,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/vibe_display_utils.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/display.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart'
     show allowDisplaySwitchInPrivacyMode;
@@ -117,7 +118,7 @@ class VibeRemoteDisplayTabBar extends StatelessWidget {
   }
 
   void _handleVirtualDisplayPressed() {
-    showToast('macOS 虚拟扩展屏将在 Phase 1.5 接入 CGVirtualDisplay 后支持');
+    showToast(VibeL10n.current.displayVirtualComingSoonToast);
   }
 
   @override
@@ -256,17 +257,17 @@ class VibeDisplayTabBar extends StatelessWidget {
       _activeDisplay != null &&
       (isVirtualDisplayResolution || resolutions.length > 1);
 
-  String? get _shortcutHintSuffix {
+  String? _shortcutHintSuffix(VibeStrings l10n) {
     final prev = switchPrevShortcutHint?.trim() ?? '';
     final next = switchNextShortcutHint?.trim() ?? '';
     if (prev.isNotEmpty && next.isNotEmpty) {
-      return '切屏快捷键：$prev / $next';
+      return l10n.displaySwitchShortcutBoth(prev, next);
     }
     if (next.isNotEmpty) {
-      return '切屏快捷键：$next';
+      return l10n.displaySwitchShortcutSingle(next);
     }
     if (prev.isNotEmpty) {
-      return '切屏快捷键：$prev';
+      return l10n.displaySwitchShortcutSingle(prev);
     }
     return null;
   }
@@ -274,7 +275,9 @@ class VibeDisplayTabBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
     final primaryIndex = resolvePrimaryDisplayIndex(displays);
+    final shortcutHint = _shortcutHintSuffix(l10n);
     final canDetachTab =
         canDetachDisplay && canSwitchDisplay && displays.length > 1;
     final showAllPill = displays.length > 1 && canDetachDisplay;
@@ -323,7 +326,7 @@ class VibeDisplayTabBar extends StatelessWidget {
                             selected: currentDisplay == i,
                             canSwitch: canSwitchDisplay,
                             canDetach: canDetachTab,
-                            shortcutHint: _shortcutHintSuffix,
+                            shortcutHint: shortcutHint,
                             onTap: canSwitchDisplay
                                 ? () => onSwitchDisplay?.call(i)
                                 : null,
@@ -502,6 +505,7 @@ class _DisplayTabPillState extends State<_DisplayTabPill> {
     final label = formatDisplayTabLabel(
       widget.index,
       isPrimary: widget.isPrimary,
+      l10n: context.vibeL10n,
     );
 
     if (_dragOverlayEntry == null) {
@@ -524,15 +528,15 @@ class _DisplayTabPillState extends State<_DisplayTabPill> {
     assert(readyToDetach == shouldDetachDisplayOnDrag(delta));
   }
 
-  String _buildTooltip(String label, String resLabel) {
+  String _buildTooltip(VibeStrings l10n, String label, String resLabel) {
     final lines = <String>[
       resLabel.isNotEmpty ? '$label ($resLabel)' : label,
     ];
     if (!widget.canSwitch) {
-      lines.add('当前隐私屏模式下暂不可切换显示器');
+      lines.add(l10n.displayPrivacySwitchDisabled);
     } else {
       if (widget.canDetach) {
-        lines.add('点击切换 · 点 ↗ 或向下拖出独立窗口');
+        lines.add(l10n.displayClickOrDragDetach);
       }
       if (widget.shortcutHint != null && widget.shortcutHint!.isNotEmpty) {
         lines.add(widget.shortcutHint!);
@@ -544,9 +548,11 @@ class _DisplayTabPillState extends State<_DisplayTabPill> {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
     final label = formatDisplayTabLabel(
       widget.index,
       isPrimary: widget.isPrimary,
+      l10n: l10n,
     );
     final logicalRes = logicalResolutionOfDisplay(widget.display);
     final resLabel = formatResolutionLabel(logicalRes.width, logicalRes.height);
@@ -653,7 +659,7 @@ class _DisplayTabPillState extends State<_DisplayTabPill> {
           if (showDetach) ...[
             const SizedBox(width: 4),
             Tooltip(
-              message: '拖出为独立窗口',
+              message: l10n.displayDetachTooltip,
               waitDuration: const Duration(milliseconds: 350),
               child: MouseRegion(
                 cursor: SystemMouseCursors.click,
@@ -691,7 +697,7 @@ class _DisplayTabPillState extends State<_DisplayTabPill> {
     );
 
     return Tooltip(
-      message: _buildTooltip(label, resLabel),
+      message: _buildTooltip(l10n, label, resLabel),
       waitDuration: const Duration(milliseconds: 550),
       child: MouseRegion(
         cursor: widget.canSwitch
@@ -778,8 +784,8 @@ class _DetachDragPreviewOverlay extends StatelessWidget {
                 const SizedBox(width: 6),
                 Text(
                   readyToDetach
-                      ? '松开以在独立窗口打开 · $label'
-                      : '向下拖出独立窗口 · $label',
+                      ? context.vibeL10n.displayDragReleaseDetach(label)
+                      : context.vibeL10n.displayDragDownDetach(label),
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight: FontWeight.w600,
@@ -838,7 +844,7 @@ class _AllDisplaysPillState extends State<_AllDisplaysPill> {
         : (glass.isDark ? glass.glassBorderInner : glass.glassBorderOuter);
 
     return Tooltip(
-      message: '合并显示全部 ${widget.displayCount} 块屏幕',
+      message: context.vibeL10n.displayAllTooltip(widget.displayCount),
       waitDuration: const Duration(milliseconds: 450),
       child: MouseRegion(
         cursor: widget.canSwitch
@@ -873,7 +879,7 @@ class _AllDisplaysPillState extends State<_AllDisplaysPill> {
                 ),
                 const SizedBox(width: 4),
                 Text(
-                  '全部',
+                  context.vibeL10n.displayAllLabel,
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight:
@@ -918,7 +924,7 @@ class _AddVirtualDisplayPillState extends State<_AddVirtualDisplayPill> {
             : const Color.fromRGBO(255, 255, 255, 0.64));
 
     return Tooltip(
-      message: '新建虚拟扩展屏（Phase 1.5 敬请期待）',
+      message: context.vibeL10n.displayAddVirtualTooltip,
       waitDuration: const Duration(milliseconds: 350),
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
@@ -1027,8 +1033,9 @@ class _HiDpiResolutionCapsuleState extends State<_HiDpiResolutionCapsule> {
             ? const Color.fromRGBO(22, 30, 48, 0.82)
             : const Color.fromRGBO(255, 255, 255, 0.84));
 
+    final l10n = context.vibeL10n;
     return Tooltip(
-      message: '分辨率与 HiDPI 匹配（断开自动恢复原分辨率）',
+      message: l10n.displayHiDpiTooltip,
       waitDuration: const Duration(milliseconds: 450),
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
@@ -1054,6 +1061,7 @@ class _HiDpiResolutionCapsuleState extends State<_HiDpiResolutionCapsule> {
             widget.onChangeResolution?.call(action.width, action.height);
           },
           itemBuilder: (ctx) {
+            final menuL10n = ctx.vibeL10n;
             final items = <PopupMenuEntry<_HiDpiMenuAction>>[];
             if (bestFit != null) {
               final targetLabel =
@@ -1084,8 +1092,8 @@ class _HiDpiResolutionCapsuleState extends State<_HiDpiResolutionCapsule> {
                       Flexible(
                         child: Text(
                           alreadyMatched
-                              ? '已匹配本机 HiDPI ($targetLabel)'
-                              : '匹配本机 HiDPI ($targetLabel)',
+                              ? menuL10n.displayHiDpiMatched(targetLabel)
+                              : menuL10n.displayHiDpiMatch(targetLabel),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -1125,7 +1133,7 @@ class _HiDpiResolutionCapsuleState extends State<_HiDpiResolutionCapsule> {
                       const SizedBox(width: 8),
                       Flexible(
                         child: Text(
-                          '恢复原始分辨率 ($origLabel)',
+                          menuL10n.displayHiDpiRestore(origLabel),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -1222,7 +1230,9 @@ class _HiDpiResolutionCapsuleState extends State<_HiDpiResolutionCapsule> {
                   const SizedBox(width: 5),
                 ],
                 Text(
-                  currentLabel.isNotEmpty ? currentLabel : '分辨率',
+                  currentLabel.isNotEmpty
+                      ? currentLabel
+                      : l10n.displayResolutionFallback,
                   style: glass.monoStyle(
                     fontSize: 11,
                     color: glass.textPrimary,
@@ -1281,8 +1291,9 @@ class _EscapedInputPillState extends State<_EscapedInputPill> {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
     return Tooltip(
-      message: '远程键盘抓取已临时释放，点击此徽章或画面即可恢复',
+      message: l10n.displayEscapedInputTooltip,
       waitDuration: const Duration(milliseconds: 350),
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
@@ -1316,7 +1327,7 @@ class _EscapedInputPillState extends State<_EscapedInputPill> {
                 ),
                 const SizedBox(width: 5),
                 Text(
-                  '键盘已释放 · 点击恢复',
+                  l10n.displayEscapedInputPill,
                   style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
@@ -1358,7 +1369,7 @@ class _RecallOrbButtonState extends State<_RecallOrbButton> {
         : '⌃ ⌥ G';
 
     return Tooltip(
-      message: '唤回星核悬浮球 ($hint)',
+      message: context.vibeL10n.displayRecallOrbTooltip(hint),
       waitDuration: const Duration(milliseconds: 350),
       child: MouseRegion(
         cursor: SystemMouseCursors.click,

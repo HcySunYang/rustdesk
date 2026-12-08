@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_port_forward_controller.dart';
 
 /// Opens the embedded Figma M05 Card 1 Port Forwarding Liquid Glass popover.
@@ -35,7 +36,7 @@ Future<void> showVibePortForwardPopover({
               isTunnelRunning: controller.isTunnelRunning,
               isBusy: controller.isBusy,
               muxEnabled: controller.muxEnabled,
-              lastError: controller.lastError,
+              lastErrorState: controller.lastErrorState,
               onTogglePreset: (port, enabled) {
                 controller.togglePreset(port, enabled);
               },
@@ -83,11 +84,12 @@ class VibePortForwardCardView extends StatefulWidget {
     this.isBusy = false,
     this.muxEnabled = false,
     this.lastError,
+    this.lastErrorState,
     this.onActivateSaved,
     this.onDismissError,
     this.onOpenStandaloneWindow,
     this.onClose,
-    this.statusRightTag = '独立隧道 · 主桌面隔离',
+    this.statusRightTag,
   });
 
   final List<VibePortForwardEntry> entries;
@@ -95,6 +97,7 @@ class VibePortForwardCardView extends StatefulWidget {
   final bool isBusy;
   final bool muxEnabled;
   final String? lastError;
+  final VibePortForwardError? lastErrorState;
   final void Function(int port, bool enabled) onTogglePreset;
   final Future<bool> Function(String rawInput) onAddCustomMapping;
   final ValueChanged<int> onRemovePort;
@@ -103,7 +106,7 @@ class VibePortForwardCardView extends StatefulWidget {
   final VoidCallback? onDismissError;
   final VoidCallback? onOpenStandaloneWindow;
   final VoidCallback? onClose;
-  final String statusRightTag;
+  final String? statusRightTag;
 
   static const Key cardKey = Key('vibe_pf_card');
   static const Key activeBannerKey = Key('vibe_pf_active_banner');
@@ -129,7 +132,7 @@ class VibePortForwardCardView extends StatefulWidget {
 
 class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
   final TextEditingController _customController = TextEditingController();
-  String? _inlineValidationError;
+  VibePortForwardError? _inlineValidationError;
 
   @override
   void dispose() {
@@ -141,7 +144,7 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
     final raw = _customController.text.trim();
     final parsed = parseVibeCustomPortInput(raw);
     if (!parsed.isOk) {
-      setState(() => _inlineValidationError = parsed.error);
+      setState(() => _inlineValidationError = parsed.errorState);
       return;
     }
     setState(() => _inlineValidationError = null);
@@ -154,9 +157,13 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
     final activeCount = widget.isTunnelRunning ? widget.entries.length : 0;
     final customEntries =
         widget.entries.where((e) => !e.isPreset).toList(growable: false);
+    final resolvedError =
+        widget.lastErrorState?.localize(l10n) ?? widget.lastError;
+    final inlineValidationText = _inlineValidationError?.localize(l10n);
 
     return VibeGlassCard(
       key: VibePortForwardCardView.cardKey,
@@ -169,13 +176,12 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _buildHeader(glass),
+            _buildHeader(glass, l10n),
             const SizedBox(height: 12),
-            _buildStatusBanner(glass, activeCount),
-            if (widget.lastError != null &&
-                widget.lastError!.trim().isNotEmpty) ...[
+            _buildStatusBanner(glass, l10n, activeCount),
+            if (resolvedError != null && resolvedError.trim().isNotEmpty) ...[
               const SizedBox(height: 10),
-              _buildErrorBanner(glass, widget.lastError!),
+              _buildErrorBanner(glass, resolvedError),
             ],
             const SizedBox(height: 12),
             Flexible(
@@ -186,14 +192,18 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     for (var i = 0; i < kVibePortForwardPresets.length; i++) ...[
-                      _buildPresetCard(glass, kVibePortForwardPresets[i]),
+                      _buildPresetCard(
+                        glass,
+                        l10n,
+                        kVibePortForwardPresets[i],
+                      ),
                       if (i < kVibePortForwardPresets.length - 1)
                         const SizedBox(height: 9),
                     ],
                     if (customEntries.isNotEmpty) ...[
                       const SizedBox(height: 12),
                       Text(
-                        '自定义转发规则',
+                        l10n.pfCustomRulesHeader,
                         style: TextStyle(
                           fontSize: 11.5,
                           fontWeight: FontWeight.w600,
@@ -202,7 +212,7 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
                       ),
                       const SizedBox(height: 8),
                       for (var i = 0; i < customEntries.length; i++) ...[
-                        _buildCustomEntryCard(glass, customEntries[i]),
+                        _buildCustomEntryCard(glass, l10n, customEntries[i]),
                         if (i < customEntries.length - 1)
                           const SizedBox(height: 8),
                       ],
@@ -212,11 +222,11 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
               ),
             ),
             const SizedBox(height: 12),
-            _buildCustomInputRow(glass),
-            if (_inlineValidationError != null) ...[
+            _buildCustomInputRow(glass, l10n),
+            if (inlineValidationText != null) ...[
               const SizedBox(height: 6),
               Text(
-                _inlineValidationError!,
+                inlineValidationText,
                 key: VibePortForwardCardView.customValidationErrorKey,
                 style: TextStyle(
                   fontSize: 11.5,
@@ -227,7 +237,7 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
             ],
             const SizedBox(height: 10),
             Text(
-              '仅映射远程 localhost 至本机 127.0.0.1；隧道异常或关闭与当前远控桌面会话隔离。',
+              l10n.pfFooterNote,
               style: TextStyle(
                 fontSize: 11,
                 color: glass.textMuted,
@@ -240,7 +250,7 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
     );
   }
 
-  Widget _buildHeader(VibeGlassTheme glass) {
+  Widget _buildHeader(VibeGlassTheme glass, VibeStrings l10n) {
     return Row(
       children: [
         Container(
@@ -269,7 +279,9 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                '一键端口转发',
+                l10n.pfPopoverTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 15.5,
                   fontWeight: FontWeight.w700,
@@ -278,7 +290,7 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
               ),
               const SizedBox(height: 2),
               Text(
-                '将远程 Mac localhost 实时映射至本机浏览',
+                l10n.pfPopoverSubtitle,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -291,7 +303,7 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
         ),
         if (widget.onOpenStandaloneWindow != null) ...[
           Tooltip(
-            message: '在独立窗口打开端口转发',
+            message: l10n.pfOpenStandaloneTooltip,
             child: _IconBadgeButton(
               key: VibePortForwardCardView.standaloneWindowButtonKey,
               icon: Icons.open_in_new_rounded,
@@ -302,7 +314,7 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
         ],
         if (widget.onClose != null)
           Tooltip(
-            message: '关闭',
+            message: l10n.remoteClose,
             child: _IconBadgeButton(
               key: VibePortForwardCardView.closeButtonKey,
               icon: Icons.close_rounded,
@@ -313,7 +325,11 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
     );
   }
 
-  Widget _buildStatusBanner(VibeGlassTheme glass, int activeCount) {
+  Widget _buildStatusBanner(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    int activeCount,
+  ) {
     final hasSavedPending =
         !widget.isTunnelRunning && widget.entries.isNotEmpty;
     final dotColor = activeCount > 0
@@ -327,10 +343,11 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
                 ? const Color.fromRGBO(255, 255, 255, 0.05)
                 : const Color.fromRGBO(15, 23, 42, 0.04)));
     final statusText = activeCount > 0
-        ? '当前活跃转发：$activeCount 个开发服务'
+        ? l10n.pfBannerActive(activeCount)
         : (hasSavedPending
-            ? '已保存 ${widget.entries.length} 条规则 · 开关任意端口即启用'
-            : '当前无活跃端口转发 · 开关任意端口即启用');
+            ? l10n.pfBannerSaved(widget.entries.length)
+            : l10n.pfBannerEmpty);
+    final rightTag = widget.statusRightTag ?? l10n.pfStatusIsolatedTag;
 
     return Container(
       key: VibePortForwardCardView.activeBannerKey,
@@ -376,7 +393,7 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
             const SizedBox(width: 6),
             VibeGlassCapsule(
               key: VibePortForwardCardView.activateSavedButtonKey,
-              label: '一键激活',
+              label: l10n.pfActivateSaved,
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
               fontSize: 10.5,
               fontWeight: FontWeight.w600,
@@ -387,14 +404,17 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
             ),
           ] else ...[
             const SizedBox(width: 6),
-            Text(
-              widget.muxEnabled
-                  ? '${widget.statusRightTag} · Mux'
-                  : widget.statusRightTag,
-              style: glass.monoStyle(
-                fontSize: 10,
-                color: glass.textMuted,
-                fontWeight: FontWeight.w600,
+            Flexible(
+              flex: 0,
+              child: Text(
+                widget.muxEnabled ? '$rightTag · Mux' : rightTag,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: glass.monoStyle(
+                  fontSize: 10,
+                  color: glass.textMuted,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
           ],
@@ -454,6 +474,7 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
 
   Widget _buildPresetCard(
     VibeGlassTheme glass,
+    VibeStrings l10n,
     VibePortForwardPreset preset,
   ) {
     final saved = widget.entries.any((e) => e.matchesPreset(preset.port));
@@ -557,7 +578,7 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
                 const SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    '隧道活跃 · 独立通道转发',
+                    l10n.pfTunnelActiveHint,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -567,9 +588,10 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
                     ),
                   ),
                 ),
+                const SizedBox(width: 6),
                 VibeOrbitButton(
                   key: VibePortForwardCardView.presetOpenBrowserKey(preset.port),
-                  label: '本地浏览器打开 ↗',
+                  label: l10n.pfOpenLocalBrowser,
                   padding:
                       const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
                   borderRadius: 9,
@@ -584,7 +606,7 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
                     borderRadius: BorderRadius.circular(glass.pillRadius),
                   ),
                   child: Text(
-                    saved ? '已保存 · 待启动' : '未启用',
+                    saved ? l10n.pfSavedPending : l10n.pfDisabled,
                     style: TextStyle(
                       fontSize: 10.5,
                       fontWeight: FontWeight.w600,
@@ -607,6 +629,7 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
 
   Widget _buildCustomEntryCard(
     VibeGlassTheme glass,
+    VibeStrings l10n,
     VibePortForwardEntry entry,
   ) {
     final active = widget.isTunnelRunning;
@@ -655,7 +678,7 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
             const SizedBox(width: 8),
             VibeGlassCapsule(
               key: VibePortForwardCardView.customOpenBrowserKey(entry.localPort),
-              label: '浏览器打开 ↗',
+              label: l10n.pfOpenBrowserShort,
               padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
               fontSize: 11,
               fontWeight: FontWeight.w600,
@@ -667,7 +690,7 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
           ],
           const SizedBox(width: 6),
           Tooltip(
-            message: '移除该转发端口',
+            message: l10n.pfRemovePortTooltip,
             child: _IconBadgeButton(
               key: VibePortForwardCardView.customRemoveButtonKey(
                 entry.localPort,
@@ -683,7 +706,7 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
     );
   }
 
-  Widget _buildCustomInputRow(VibeGlassTheme glass) {
+  Widget _buildCustomInputRow(VibeGlassTheme glass, VibeStrings l10n) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
       decoration: BoxDecoration(
@@ -708,7 +731,7 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
                 isDense: true,
                 filled: false,
                 border: InputBorder.none,
-                hintText: '输入自定义端口号（如 4000 或 3001:3000）...',
+                hintText: l10n.pfCustomInputHint,
                 hintStyle: TextStyle(fontSize: 12, color: glass.textMuted),
               ),
               onChanged: (_) {
@@ -722,7 +745,7 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
           const SizedBox(width: 8),
           VibeGlassCapsule(
             key: VibePortForwardCardView.customAddButtonKey,
-            label: '+ 添加',
+            label: l10n.pfCustomAddButton,
             padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
             fontSize: 12,
             fontWeight: FontWeight.w600,

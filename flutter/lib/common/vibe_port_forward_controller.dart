@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_hbb/common.dart' show mainGetLocalBoolOptionSync;
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/consts.dart' show kOptionEnablePortForwardMux;
 import 'package:flutter_hbb/generated_bridge.dart'
     show EventToUI, EventToUI_Event;
@@ -109,20 +110,122 @@ class VibePortForwardEntry {
       'VibePortForwardEntry($localPort -> $normalizedRemoteHost:$remotePort)';
 }
 
+/// Structured error codes for port forwarding validation and tunnel operations.
+enum VibePortForwardErrorKind {
+  emptyInput,
+  invalidPortRange,
+  invalidPairFormat,
+  invalidTriplePortRange,
+  invalidRemoteHost,
+  invalidFormat,
+  tunnelStreamError,
+  tunnelStartFailed,
+  passwordRequired,
+  localPortOccupiedByCustom,
+  enablePortFailed,
+  disablePortFailed,
+  togglePortFailed,
+  duplicateLocalPort,
+  addPortFailed,
+  addPortSimpleFailed,
+  removePortFailed,
+  removePortSimpleFailed,
+  invalidPortNumber,
+  openBrowserFailed,
+  openBrowserFailedDetail,
+  raw,
+}
+
+/// Immutable, dynamically localizable port-forwarding error (RC-4).
+@immutable
+class VibePortForwardError {
+  const VibePortForwardError(
+    this.kind, {
+    this.port,
+    this.uri,
+    this.detail,
+  });
+
+  final VibePortForwardErrorKind kind;
+  final int? port;
+  final String? uri;
+  final String? detail;
+
+  String localize([VibeStrings? l10n]) {
+    final s = l10n ?? VibeL10n.current;
+    return switch (kind) {
+      VibePortForwardErrorKind.emptyInput => s.pfErrEmptyInput,
+      VibePortForwardErrorKind.invalidPortRange => s.pfErrInvalidPortRange,
+      VibePortForwardErrorKind.invalidPairFormat => s.pfErrInvalidPairFormat,
+      VibePortForwardErrorKind.invalidTriplePortRange =>
+        s.pfErrInvalidTriplePortRange,
+      VibePortForwardErrorKind.invalidRemoteHost => s.pfErrInvalidRemoteHost,
+      VibePortForwardErrorKind.invalidFormat => s.pfErrInvalidFormat,
+      VibePortForwardErrorKind.tunnelStreamError =>
+        s.pfErrTunnelStream(detail ?? ''),
+      VibePortForwardErrorKind.tunnelStartFailed =>
+        s.pfErrTunnelStartFailed(detail ?? ''),
+      VibePortForwardErrorKind.passwordRequired => s.pfErrPasswordRequired,
+      VibePortForwardErrorKind.localPortOccupiedByCustom =>
+        s.pfErrLocalPortOccupiedByCustom(port ?? 0),
+      VibePortForwardErrorKind.enablePortFailed =>
+        s.pfErrEnablePortFailed(port ?? 0, detail ?? ''),
+      VibePortForwardErrorKind.disablePortFailed =>
+        s.pfErrDisablePortFailed(port ?? 0, detail ?? ''),
+      VibePortForwardErrorKind.togglePortFailed =>
+        s.pfErrTogglePortFailed(port ?? 0, detail ?? ''),
+      VibePortForwardErrorKind.duplicateLocalPort =>
+        s.pfErrDuplicateLocalPort(port ?? 0),
+      VibePortForwardErrorKind.addPortFailed =>
+        s.pfErrAddPortFailed(port ?? 0, detail ?? ''),
+      VibePortForwardErrorKind.addPortSimpleFailed =>
+        s.pfErrAddPortSimpleFailed(port ?? 0, detail ?? ''),
+      VibePortForwardErrorKind.removePortFailed =>
+        s.pfErrRemovePortFailed(port ?? 0, detail ?? ''),
+      VibePortForwardErrorKind.removePortSimpleFailed =>
+        s.pfErrRemovePortSimpleFailed(port ?? 0, detail ?? ''),
+      VibePortForwardErrorKind.invalidPortNumber =>
+        s.pfErrInvalidPortNumber(port ?? 0),
+      VibePortForwardErrorKind.openBrowserFailed =>
+        s.pfErrOpenBrowserFailed(uri ?? ''),
+      VibePortForwardErrorKind.openBrowserFailedDetail =>
+        s.pfErrOpenBrowserFailedDetail(uri ?? '', detail ?? ''),
+      VibePortForwardErrorKind.raw => detail ?? '',
+    };
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is VibePortForwardError &&
+          other.kind == kind &&
+          other.port == port &&
+          other.uri == uri &&
+          other.detail == detail);
+
+  @override
+  int get hashCode => Object.hash(kind, port, uri, detail);
+}
+
 /// Structured result of [parseVibeCustomPortInput].
 @immutable
 class VibeCustomPortParseResult {
-  const VibeCustomPortParseResult._({this.entry, this.error});
+  const VibeCustomPortParseResult._({this.entry, this.errorState});
 
   const VibeCustomPortParseResult.ok(VibePortForwardEntry entry)
       : this._(entry: entry);
 
-  const VibeCustomPortParseResult.err(String error) : this._(error: error);
+  const VibeCustomPortParseResult.err(VibePortForwardError errorState)
+      : this._(errorState: errorState);
 
   final VibePortForwardEntry? entry;
-  final String? error;
+  final VibePortForwardError? errorState;
 
-  bool get isOk => entry != null && error == null;
+  String? get error => errorState?.localize(VibeL10n.current);
+
+  String? localizedError([VibeStrings? l10n]) => errorState?.localize(l10n);
+
+  bool get isOk => entry != null && errorState == null;
 }
 
 int? _parseStrictPort(String raw) {
@@ -145,14 +248,16 @@ VibeCustomPortParseResult parseVibeCustomPortInput(String raw) {
   final trimmed = raw.trim();
   if (trimmed.isEmpty) {
     return const VibeCustomPortParseResult.err(
-      '请输入端口号（如 4000 或 3001:3000）',
+      VibePortForwardError(VibePortForwardErrorKind.emptyInput),
     );
   }
   final parts = trimmed.split(':');
   if (parts.length == 1) {
     final port = _parseStrictPort(parts[0]);
     if (port == null) {
-      return const VibeCustomPortParseResult.err('端口号必须是 1–65535 的整数');
+      return const VibeCustomPortParseResult.err(
+        VibePortForwardError(VibePortForwardErrorKind.invalidPortRange),
+      );
     }
     return VibeCustomPortParseResult.ok(
       VibePortForwardEntry(
@@ -167,7 +272,7 @@ VibeCustomPortParseResult parseVibeCustomPortInput(String raw) {
     final remote = _parseStrictPort(parts[1]);
     if (local == null || remote == null) {
       return const VibeCustomPortParseResult.err(
-        '端口格式无效，请使用 本地端口:远程端口（范围 1–65535）',
+        VibePortForwardError(VibePortForwardErrorKind.invalidPairFormat),
       );
     }
     return VibeCustomPortParseResult.ok(
@@ -184,11 +289,13 @@ VibeCustomPortParseResult parseVibeCustomPortInput(String raw) {
     final remote = _parseStrictPort(parts[2]);
     if (local == null || remote == null) {
       return const VibeCustomPortParseResult.err(
-        '端口格式无效，端口必须在 1–65535 之间',
+        VibePortForwardError(VibePortForwardErrorKind.invalidTriplePortRange),
       );
     }
     if (host.isEmpty || host.contains(RegExp(r'\s'))) {
-      return const VibeCustomPortParseResult.err('远程主机名无效');
+      return const VibeCustomPortParseResult.err(
+        VibePortForwardError(VibePortForwardErrorKind.invalidRemoteHost),
+      );
     }
     return VibeCustomPortParseResult.ok(
       VibePortForwardEntry(
@@ -199,7 +306,7 @@ VibeCustomPortParseResult parseVibeCustomPortInput(String raw) {
     );
   }
   return const VibeCustomPortParseResult.err(
-    '格式无效，请输入 端口、本地:远程 或 本地:主机:远程',
+    VibePortForwardError(VibePortForwardErrorKind.invalidFormat),
   );
 }
 
@@ -508,7 +615,7 @@ class VibePortForwardTunnelController extends ChangeNotifier {
   List<VibePortForwardEntry> _entries = const [];
   bool _isTunnelRunning = false;
   bool _isBusy = false;
-  String? _lastError;
+  VibePortForwardError? _lastErrorState;
   bool _muxEnabled = false;
   bool _disposed = false;
 
@@ -528,7 +635,12 @@ class VibePortForwardTunnelController extends ChangeNotifier {
 
   bool get isBusy => _isBusy;
 
-  String? get lastError => _lastError;
+  VibePortForwardError? get lastErrorState => _lastErrorState;
+
+  String? get lastError => _lastErrorState?.localize(VibeL10n.current);
+
+  String? localizedLastError([VibeStrings? l10n]) =>
+      _lastErrorState?.localize(l10n);
 
   bool get muxEnabled => _muxEnabled;
 
@@ -606,7 +718,10 @@ class VibePortForwardTunnelController extends ChangeNotifier {
         (event) => _handleIsolatedEvent(sid, event),
         onError: (Object err) {
           if (_disposed || _tunnelSessionId != sid) return;
-          _lastError = '独立端口隧道异常：$err';
+          _lastErrorState = VibePortForwardError(
+            VibePortForwardErrorKind.tunnelStreamError,
+            detail: '$err',
+          );
           _resetTunnelStateOnly();
           _safeNotify();
         },
@@ -625,7 +740,10 @@ class VibePortForwardTunnelController extends ChangeNotifier {
       if (_disposed) return false;
       _tunnelSessionId = null;
       _isTunnelRunning = false;
-      _lastError = '启动独立端口隧道失败：$e';
+      _lastErrorState = VibePortForwardError(
+        VibePortForwardErrorKind.tunnelStartFailed,
+        detail: '$e',
+      );
       _safeNotify();
       return false;
     }
@@ -654,8 +772,9 @@ class VibePortForwardTunnelController extends ChangeNotifier {
       case VibePortForwardStreamEventType.msgbox:
         final type = event.msgType.trim().toLowerCase();
         if (type == 'input-password' || type == 're-input-password') {
-          _lastError =
-              '独立端口隧道需要设备密码验证，请使用独立端口窗口或确认本机信任设备';
+          _lastErrorState = const VibePortForwardError(
+            VibePortForwardErrorKind.passwordRequired,
+          );
           _stopTunnelLocally(sid);
           _safeNotify();
           return;
@@ -664,7 +783,10 @@ class VibePortForwardTunnelController extends ChangeNotifier {
             ? event.text.trim()
             : event.title.trim();
         if (msg.isNotEmpty) {
-          _lastError = msg;
+          _lastErrorState = VibePortForwardError(
+            VibePortForwardErrorKind.raw,
+            detail: msg,
+          );
           _safeNotify();
         }
         return;
@@ -682,7 +804,7 @@ class VibePortForwardTunnelController extends ChangeNotifier {
   Future<bool> activateSaved() async {
     if (_disposed || _isBusy) return false;
     _isBusy = true;
-    _lastError = null;
+    _lastErrorState = null;
     _safeNotify();
     try {
       return await ensureTunnelStarted();
@@ -696,7 +818,7 @@ class VibePortForwardTunnelController extends ChangeNotifier {
   Future<bool> togglePreset(int port, bool enabled) async {
     if (_disposed || _isBusy) return false;
     _isBusy = true;
-    _lastError = null;
+    _lastErrorState = null;
     _safeNotify();
     try {
       if (enabled) {
@@ -705,7 +827,10 @@ class VibePortForwardTunnelController extends ChangeNotifier {
         if (currentEntries.any(
           (e) => e.localPort == port && !e.matchesPreset(port),
         )) {
-          _lastError = '本地端口 :$port 已被自定义转发规则占用';
+          _lastErrorState = VibePortForwardError(
+            VibePortForwardErrorKind.localPortOccupiedByCustom,
+            port: port,
+          );
           return false;
         }
         if (!_isTunnelRunning || _tunnelSessionId == null) {
@@ -749,7 +874,13 @@ class VibePortForwardTunnelController extends ChangeNotifier {
       }
     } catch (e) {
       if (!_disposed) {
-        _lastError = enabled ? '开启端口 :$port 转发失败：$e' : '关闭端口 :$port 转发失败：$e';
+        _lastErrorState = VibePortForwardError(
+          enabled
+              ? VibePortForwardErrorKind.enablePortFailed
+              : VibePortForwardErrorKind.disablePortFailed,
+          port: port,
+          detail: '$e',
+        );
       }
       return false;
     } finally {
@@ -763,14 +894,14 @@ class VibePortForwardTunnelController extends ChangeNotifier {
     if (_disposed || _isBusy) return false;
     final parsed = parseVibeCustomPortInput(rawInput);
     if (!parsed.isOk) {
-      _lastError = parsed.error;
+      _lastErrorState = parsed.errorState;
       _safeNotify();
       return false;
     }
     final entry = parsed.entry!;
 
     _isBusy = true;
-    _lastError = null;
+    _lastErrorState = null;
     _safeNotify();
     try {
       // Refresh saved list before duplicate check so we stay consistent with
@@ -778,7 +909,10 @@ class VibePortForwardTunnelController extends ChangeNotifier {
       final currentEntries = _adapter.loadSavedEntries(peerId);
       _entries = List<VibePortForwardEntry>.unmodifiable(currentEntries);
       if (currentEntries.any((e) => e.localPort == entry.localPort)) {
-        _lastError = '本地端口 :${entry.localPort} 已存在转发规则';
+        _lastErrorState = VibePortForwardError(
+          VibePortForwardErrorKind.duplicateLocalPort,
+          port: entry.localPort,
+        );
         return false;
       }
       if (!_isTunnelRunning || _tunnelSessionId == null) {
@@ -798,7 +932,11 @@ class VibePortForwardTunnelController extends ChangeNotifier {
       return true;
     } catch (e) {
       if (!_disposed) {
-        _lastError = '添加端口 :${entry.localPort} 转发失败：$e';
+        _lastErrorState = VibePortForwardError(
+          VibePortForwardErrorKind.addPortFailed,
+          port: entry.localPort,
+          detail: '$e',
+        );
       }
       return false;
     } finally {
@@ -811,7 +949,7 @@ class VibePortForwardTunnelController extends ChangeNotifier {
   Future<bool> removePort(int localPort) async {
     if (_disposed || _isBusy) return false;
     _isBusy = true;
-    _lastError = null;
+    _lastErrorState = null;
     _safeNotify();
     try {
       if (_isTunnelRunning && _tunnelSessionId != null) {
@@ -830,7 +968,11 @@ class VibePortForwardTunnelController extends ChangeNotifier {
       );
       return true;
     } catch (e) {
-      _lastError = '移除端口 :$localPort 转发失败：$e';
+      _lastErrorState = VibePortForwardError(
+        VibePortForwardErrorKind.removePortFailed,
+        port: localPort,
+        detail: '$e',
+      );
       return false;
     } finally {
       _isBusy = false;
@@ -839,15 +981,18 @@ class VibePortForwardTunnelController extends ChangeNotifier {
   }
 
   void clearError() {
-    if (_disposed || _lastError == null) return;
-    _lastError = null;
+    if (_disposed || _lastErrorState == null) return;
+    _lastErrorState = null;
     _safeNotify();
   }
 
   Future<bool> openInBrowser(int localPort) async {
     if (_disposed) return false;
     if (localPort < 1 || localPort > 65535) {
-      _lastError = '端口无效：$localPort';
+      _lastErrorState = VibePortForwardError(
+        VibePortForwardErrorKind.invalidPortNumber,
+        port: localPort,
+      );
       _safeNotify();
       return false;
     }
@@ -855,12 +1000,19 @@ class VibePortForwardTunnelController extends ChangeNotifier {
     try {
       final ok = await _urlLauncher(uri);
       if (!ok) {
-        _lastError = '无法打开本地浏览器：$uri';
+        _lastErrorState = VibePortForwardError(
+          VibePortForwardErrorKind.openBrowserFailed,
+          uri: '$uri',
+        );
         _safeNotify();
       }
       return ok;
     } catch (e) {
-      _lastError = '无法打开本地浏览器：$uri ($e)';
+      _lastErrorState = VibePortForwardError(
+        VibePortForwardErrorKind.openBrowserFailedDetail,
+        uri: '$uri',
+        detail: '$e',
+      );
       _safeNotify();
       return false;
     }

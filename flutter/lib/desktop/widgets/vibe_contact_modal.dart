@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -32,10 +33,11 @@ Future<void> showVibeContactModal(
   ValueChanged<String>? onNotice,
 }) {
   final isDark = Theme.of(context).brightness == Brightness.dark;
+  final l10n = context.vibeL10n;
   return showGeneralDialog<void>(
     context: context,
     barrierDismissible: true,
-    barrierLabel: '关闭联系我们弹窗',
+    barrierLabel: l10n.contactBarrierLabel,
     barrierColor: Colors.black.withAlpha(isDark ? 145 : 75),
     transitionDuration: const Duration(milliseconds: 180),
     pageBuilder: (ctx, animation, secondaryAnimation) {
@@ -88,10 +90,14 @@ class VibeContactModal extends StatefulWidget {
   State<VibeContactModal> createState() => _VibeContactModalState();
 }
 
+enum _ContactFeedbackKind {
+  saved,
+  saveFailed,
+}
+
 class _VibeContactModalState extends State<VibeContactModal> {
   bool _saving = false;
-  String? _inlineFeedback;
-  bool _inlineFeedbackIsError = false;
+  _ContactFeedbackKind? _inlineFeedbackKind;
 
   bool get _isInvite => widget.contextMode == VibeContactContext.invite;
 
@@ -112,7 +118,7 @@ class _VibeContactModalState extends State<VibeContactModal> {
     String? targetPath;
     try {
       targetPath = await FilePicker.platform.saveFile(
-        dialogTitle: '保存微信二维码图片',
+        dialogTitle: VibeL10n.current.contactSaveQrDialogTitle,
         fileName: suggestedFileName,
         type: FileType.custom,
         allowedExtensions: const ['jpg', 'jpeg'],
@@ -141,8 +147,7 @@ class _VibeContactModalState extends State<VibeContactModal> {
     if (_saving) return;
     setState(() {
       _saving = true;
-      _inlineFeedback = null;
-      _inlineFeedbackIsError = false;
+      _inlineFeedbackKind = null;
     });
     try {
       final data = await rootBundle.load(kVibeContactQrAssetPath);
@@ -154,20 +159,18 @@ class _VibeContactModalState extends State<VibeContactModal> {
       final savedPath = await saver(bytes, kVibeContactQrDefaultFileName);
       if (!mounted) return;
       if (savedPath != null && savedPath.isNotEmpty) {
-        const msg = '二维码已保存，打开微信「扫一扫」即可添加';
+        final msg = context.vibeL10n.contactQrSavedNotice;
         setState(() {
-          _inlineFeedback = msg;
-          _inlineFeedbackIsError = false;
+          _inlineFeedbackKind = _ContactFeedbackKind.saved;
         });
         _notify(msg);
       }
     } catch (e) {
       debugPrint('Failed to save contact QR image: $e');
       if (!mounted) return;
-      const errMsg = '保存失败，请稍后重试或直接用手机微信扫码';
+      final errMsg = context.vibeL10n.contactQrSaveFailedNotice;
       setState(() {
-        _inlineFeedback = errMsg;
-        _inlineFeedbackIsError = true;
+        _inlineFeedbackKind = _ContactFeedbackKind.saveFailed;
       });
       _notify(errMsg);
     } finally {
@@ -180,6 +183,14 @@ class _VibeContactModalState extends State<VibeContactModal> {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
+    final inlineFeedback = switch (_inlineFeedbackKind) {
+      _ContactFeedbackKind.saved => l10n.contactQrSavedNotice,
+      _ContactFeedbackKind.saveFailed => l10n.contactQrSaveFailedNotice,
+      null => null,
+    };
+    final inlineFeedbackIsError =
+        _inlineFeedbackKind == _ContactFeedbackKind.saveFailed;
     final surfaceColor = glass.isDark
         ? const Color.fromRGBO(22, 30, 48, 0.94)
         : const Color.fromRGBO(255, 255, 255, 0.94);
@@ -282,7 +293,9 @@ class _VibeContactModalState extends State<VibeContactModal> {
 
                         // Heading & subtitle
                         Text(
-                          _isInvite ? '获取内测邀请码' : '联系我们',
+                          _isInvite
+                              ? l10n.contactInviteTitle
+                              : l10n.workbenchContactTitle,
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: 21,
@@ -294,8 +307,8 @@ class _VibeContactModalState extends State<VibeContactModal> {
                         const SizedBox(height: 5),
                         Text(
                           _isInvite
-                              ? '微信扫码添加作者，备注「邀请码」即可领取体验资格'
-                              : '欢迎商务合作、产品交流，或扫码获取内测邀请码',
+                              ? l10n.contactInviteSubtitle
+                              : l10n.contactGeneralSubtitle,
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: 12.5,
@@ -311,13 +324,13 @@ class _VibeContactModalState extends State<VibeContactModal> {
                           runSpacing: 6,
                           children: [
                             _PurposeChip(
-                              label: '申请内测邀请码',
+                              label: l10n.contactChipInvite,
                               dotColor: glass.brandOrbitStart,
                               textColor: glass.brandOrbitStart,
                               backgroundColor: glass.brandSoft,
                             ),
                             _PurposeChip(
-                              label: '商务合作 · 反馈交流',
+                              label: l10n.contactChipBusiness,
                               dotColor: glass.mint,
                               textColor: glass.mint,
                               backgroundColor: glass.mintSoft,
@@ -354,10 +367,10 @@ class _VibeContactModalState extends State<VibeContactModal> {
                                   kVibeContactQrAssetPath,
                                   key: VibeContactModal.qrImageKey,
                                   fit: BoxFit.contain,
-                                  semanticLabel: 'VibeRemote 作者微信二维码',
+                                  semanticLabel: l10n.contactQrSemanticLabel,
                                   errorBuilder: (ctx, err, stack) => Center(
                                     child: Text(
-                                      '二维码加载失败',
+                                      l10n.contactQrLoadFailed,
                                       style: TextStyle(
                                         fontSize: 12,
                                         color: glass.textMuted,
@@ -383,7 +396,7 @@ class _VibeContactModalState extends State<VibeContactModal> {
                             const SizedBox(width: 6),
                             Flexible(
                               child: Text(
-                                '打开微信「扫一扫」，备注「邀请码」或「合作」',
+                                l10n.contactScanHint,
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
                                   fontSize: 12,
@@ -394,16 +407,16 @@ class _VibeContactModalState extends State<VibeContactModal> {
                           ],
                         ),
 
-                        if (_inlineFeedback != null) ...[
+                        if (inlineFeedback != null) ...[
                           const SizedBox(height: 8),
                           Text(
-                            _inlineFeedback!,
+                            inlineFeedback,
                             key: VibeContactModal.inlineFeedbackKey,
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: 11.5,
                               fontWeight: FontWeight.w600,
-                              color: _inlineFeedbackIsError
+                              color: inlineFeedbackIsError
                                   ? glass.coral
                                   : glass.mint,
                             ),
@@ -451,7 +464,11 @@ class _VibeContactModalState extends State<VibeContactModal> {
                                           color: glass.brandOrbitStart,
                                         ),
                                   label: Text(
-                                    _saving ? '正在保存...' : '保存二维码图片',
+                                    _saving
+                                        ? l10n.contactSavingQrButton
+                                        : l10n.contactSaveQrButton,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
                                       fontSize: 13,
                                       fontWeight: FontWeight.w600,
@@ -483,7 +500,11 @@ class _VibeContactModalState extends State<VibeContactModal> {
                                     ),
                                   ),
                                   child: Text(
-                                    _isInvite ? '返回填写邀请码' : '我知道了',
+                                    _isInvite
+                                        ? l10n.contactBackToInviteButton
+                                        : l10n.contactGotItButton,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
                                       fontSize: 13,
                                       fontWeight: FontWeight.w700,

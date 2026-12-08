@@ -10,6 +10,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/vibe_auth_service.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_contact_modal.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -33,10 +34,11 @@ Future<bool?> showVibeAuthModal(
 }) {
   final service = authService ?? VibeAuthService.instance;
   final isDark = Theme.of(context).brightness == Brightness.dark;
+  final l10n = context.vibeL10n;
   return showGeneralDialog<bool>(
     context: context,
     barrierDismissible: true,
-    barrierLabel: '关闭登录弹窗',
+    barrierLabel: l10n.authBarrierLabel,
     barrierColor: Colors.black.withAlpha(isDark ? 145 : 75),
     transitionDuration: const Duration(milliseconds: 180),
     pageBuilder: (ctx, animation, secondaryAnimation) {
@@ -107,7 +109,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
   VibeAuthConfig _config = const VibeAuthConfig();
   bool _agreed = false;
   bool _busy = false;
-  String? _errorText;
+  String Function(VibeStrings l10n)? _errorBuilder;
   String _otpValue = '';
   String _maskedPhone = '';
   String? _verifiedInviteCode;
@@ -118,7 +120,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
   int _captchaAttempt = 0;
   int _cooldownSeconds = 0;
   String _cooldownPhone = '';
-  String? _pendingQuotaNotice;
+  String Function(VibeStrings l10n)? _pendingQuotaNoticeBuilder;
   Timer? _cooldownTimer;
 
   @override
@@ -172,7 +174,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         _maskedPhone.isNotEmpty &&
         currentPhone.length == 11 &&
         maskChinaPhone(currentPhone) != _maskedPhone;
-    if (phoneChanged || inviteStale || _errorText != null) {
+    if (phoneChanged || inviteStale || _errorBuilder != null) {
       if (phoneChanged) {
         _cooldownTimer?.cancel();
       }
@@ -184,7 +186,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         } else if (inviteStale) {
           _verifiedInviteCode = null;
         }
-        _errorText = null;
+        _errorBuilder = null;
       });
     }
   }
@@ -262,11 +264,11 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
   bool _validatePhoneAndAgreement() {
     final phone = normalizeChinaPhone(_phoneController.text);
     if (!isValidChinaPhone(phone)) {
-      setState(() => _errorText = '请输入正确的 11 位中国大陆手机号');
+      setState(() => _errorBuilder = (s) => s.authErrInvalidPhone);
       return false;
     }
     if (!_agreed) {
-      setState(() => _errorText = '请先阅读并同意《用户协议》和《隐私政策》');
+      setState(() => _errorBuilder = (s) => s.authErrAgreeTerms);
       return false;
     }
     return true;
@@ -284,7 +286,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
 
     setState(() {
       _busy = true;
-      _errorText = null;
+      _errorBuilder = null;
     });
 
     try {
@@ -302,7 +304,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         _verifiedInviteCode = effectiveInvite;
         _pendingCaptcha = null;
         _otpValue = '';
-        _errorText = null;
+        _errorBuilder = null;
         _step = _AuthModalStep.otpVerify;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -316,7 +318,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         setState(() {
           _maskedPhone = maskChinaPhone(phone);
           _pendingCaptcha = null;
-          _errorText = null;
+          _errorBuilder = null;
           _step = _AuthModalStep.inviteGate;
         });
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -330,7 +332,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
           _verifiedInviteCode = null;
           _pendingCaptcha = null;
           _step = _AuthModalStep.inviteGate;
-          _errorText = e.friendlyMessage;
+          _errorBuilder = (s) => e.localizedMessage(s);
         });
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _inviteFocus.requestFocus();
@@ -339,7 +341,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
       }
       if (e.isCaptchaRequired) {
         await _fetchCaptchaChallenge(
-          errorMessage: captcha != null ? '未对齐目标框或拖动过快，请重新拖动' : null,
+          errorBuilder: captcha != null ? (s) => s.authErrCaptchaFailed : null,
         );
         return;
       }
@@ -352,7 +354,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         if (captcha != null) {
           _pendingCaptcha = null;
         }
-        _errorText = e.friendlyMessage;
+        _errorBuilder = (s) => e.localizedMessage(s);
       });
     } catch (_) {
       if (!mounted) return;
@@ -360,32 +362,34 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         if (captcha != null) {
           _pendingCaptcha = null;
         }
-        _errorText = '操作未能完成，请稍后重试';
+        _errorBuilder = (s) => s.authErrGeneric;
       });
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  Future<void> _fetchCaptchaChallenge({String? errorMessage}) async {
+  Future<void> _fetchCaptchaChallenge({
+    String Function(VibeStrings l10n)? errorBuilder,
+  }) async {
     try {
       final challenge = await widget.authService.createCaptcha();
       if (!mounted) return;
       setState(() {
         _pendingCaptcha = challenge;
         _captchaAttempt += 1;
-        _errorText = errorMessage;
+        _errorBuilder = errorBuilder;
       });
     } on VibeAuthException catch (e) {
       if (!mounted) return;
-      setState(() => _errorText = e.friendlyMessage);
+      setState(() => _errorBuilder = (s) => e.localizedMessage(s));
     }
   }
 
   Future<void> _handleInviteSubmit() async {
     final code = normalizeInviteCode(_inviteController.text);
     if (code.length < 6) {
-      setState(() => _errorText = '请输入完整的内测邀请码');
+      setState(() => _errorBuilder = (s) => s.authErrInviteIncomplete);
       return;
     }
     await _requestSms(inviteCode: code);
@@ -406,14 +410,15 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
     if (_busy) return;
     final cleanCode = code.replaceAll(RegExp(r'[^0-9]'), '');
     if (cleanCode.length != _config.codeLength) {
-      setState(() => _errorText = '请输入 ${_config.codeLength} 位短信验证码');
+      final len = _config.codeLength;
+      setState(() => _errorBuilder = (s) => s.authErrCodeLength(len));
       return;
     }
 
     final phone = normalizeChinaPhone(_phoneController.text);
     setState(() {
       _busy = true;
-      _errorText = null;
+      _errorBuilder = null;
     });
 
     try {
@@ -423,23 +428,27 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         inviteCode: _verifiedInviteCode,
       );
       if (!mounted) return;
-      final quotaNotice = result.deviceQuotaExceeded
-          ? '已达设备绑定上限（${result.user.boundDevicesCount}/${result.user.maxDevices}），请先在账号设置中移除旧设备'
-          : null;
+      final String Function(VibeStrings)? quotaNoticeBuilder =
+          result.deviceQuotaExceeded
+              ? (s) => s.authQuotaExceededNotice(
+                    result.user.boundDevicesCount,
+                    result.user.maxDevices,
+                  )
+              : null;
       if (result.isNewUser || !result.user.onboardingDone) {
         _nicknameController.text = result.user.displayName.isNotEmpty
             ? result.user.displayName
             : result.user.effectiveDisplayName;
-        _deviceNameController.text = _resolveDefaultDeviceName();
-        _pendingQuotaNotice = quotaNotice;
+        _deviceNameController.text = _resolveDefaultDeviceName(context.vibeL10n);
+        _pendingQuotaNoticeBuilder = quotaNoticeBuilder;
         setState(() {
-          _errorText = null;
+          _errorBuilder = null;
           _pendingCaptcha = null;
           _step = _AuthModalStep.onboarding;
         });
       } else {
-        if (quotaNotice != null) {
-          _emitNotice(quotaNotice);
+        if (quotaNoticeBuilder != null) {
+          _emitNotice(quotaNoticeBuilder(context.vibeL10n));
         }
         Navigator.of(context).pop(true);
       }
@@ -449,7 +458,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         setState(() {
           _maskedPhone = maskChinaPhone(phone);
           _step = _AuthModalStep.inviteGate;
-          _errorText = null;
+          _errorBuilder = null;
         });
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _inviteFocus.requestFocus();
@@ -462,7 +471,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
           _verifiedInviteCode = null;
           _pendingCaptcha = null;
           _step = _AuthModalStep.inviteGate;
-          _errorText = e.friendlyMessage;
+          _errorBuilder = (s) => e.localizedMessage(s);
         });
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _inviteFocus.requestFocus();
@@ -470,14 +479,14 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         return;
       }
       setState(() {
-        _errorText = e.friendlyMessage;
+        _errorBuilder = (s) => e.localizedMessage(s);
       });
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
-  String _resolveDefaultDeviceName() {
+  String _resolveDefaultDeviceName(VibeStrings l10n) {
     final override = widget.defaultDeviceName?.trim();
     if (override != null && override.isNotEmpty) return override;
     try {
@@ -488,7 +497,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
             : host;
       }
     } catch (_) {}
-    return '我的 Mac';
+    return l10n.authDefaultDeviceName;
   }
 
   Future<void> _submitOnboarding() async {
@@ -496,13 +505,13 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
     final nickname = _nicknameController.text.trim();
     final deviceAlias = _deviceNameController.text.trim();
     if (nickname.length < 2 || nickname.length > 24) {
-      setState(() => _errorText = '昵称长度需在 2 到 24 个字符之间');
+      setState(() => _errorBuilder = (s) => s.authErrNicknameLength);
       return;
     }
 
     setState(() {
       _busy = true;
-      _errorText = null;
+      _errorBuilder = null;
     });
 
     try {
@@ -512,23 +521,21 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         deviceAlias: deviceAlias.isNotEmpty ? deviceAlias : null,
       );
       if (!mounted) return;
-      if (_pendingQuotaNotice != null) {
-        _emitNotice(_pendingQuotaNotice!);
-        _pendingQuotaNotice = null;
-      }
+      _flushPendingQuotaNotice();
       Navigator.of(context).pop(true);
     } on VibeAuthException catch (e) {
       if (!mounted) return;
-      setState(() => _errorText = e.friendlyMessage);
+      setState(() => _errorBuilder = (s) => e.localizedMessage(s));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
   }
 
   void _flushPendingQuotaNotice() {
-    if (_pendingQuotaNotice != null) {
-      _emitNotice(_pendingQuotaNotice!);
-      _pendingQuotaNotice = null;
+    if (_pendingQuotaNoticeBuilder != null) {
+      final builder = _pendingQuotaNoticeBuilder!;
+      _pendingQuotaNoticeBuilder = null;
+      _emitNotice(builder(mounted ? context.vibeL10n : VibeL10n.current));
     }
   }
 
@@ -619,15 +626,16 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
   }
 
   Widget _buildActiveStep(BuildContext context, VibeGlassTheme glass) {
+    final l10n = context.vibeL10n;
     switch (_step) {
       case _AuthModalStep.phoneEntry:
-        return _buildPhoneEntryStep(glass);
+        return _buildPhoneEntryStep(glass, l10n);
       case _AuthModalStep.inviteGate:
-        return _buildInviteGateStep(glass);
+        return _buildInviteGateStep(glass, l10n);
       case _AuthModalStep.otpVerify:
-        return _buildOtpVerifyStep(glass);
+        return _buildOtpVerifyStep(glass, l10n);
       case _AuthModalStep.onboarding:
-        return _buildOnboardingStep(glass);
+        return _buildOnboardingStep(glass, l10n);
     }
   }
 
@@ -654,10 +662,11 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
     );
   }
 
-  Widget _buildPhoneEntryStep(VibeGlassTheme glass) {
+  Widget _buildPhoneEntryStep(VibeGlassTheme glass, VibeStrings l10n) {
     final slotBg = _slotBackground(glass);
     final phoneDigits = normalizeChinaPhone(_phoneController.text);
     final canSend = !_busy && _cooldownSeconds == 0 && isValidChinaPhone(phoneDigits);
+    final errorText = _errorBuilder?.call(l10n);
 
     return Column(
       key: const ValueKey('vibe-auth-step-phone'),
@@ -667,7 +676,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         Center(child: _buildLogoTile(glass)),
         const SizedBox(height: 16),
         Text(
-          '登录 VibeRemote',
+          l10n.authSignInTitle,
           textAlign: TextAlign.center,
           style: TextStyle(
             fontSize: 22,
@@ -678,7 +687,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         ),
         const SizedBox(height: 6),
         Text(
-          '连接并同步你的每一台 Mac',
+          l10n.authSignInSubtitle,
           textAlign: TextAlign.center,
           style: TextStyle(
             fontSize: 13,
@@ -737,7 +746,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
                   decoration: InputDecoration(
                     isDense: true,
                     border: InputBorder.none,
-                    hintText: '输入 11 位手机号',
+                    hintText: l10n.authPhoneHint,
                     hintStyle: TextStyle(
                       fontSize: 14,
                       color: glass.textMuted,
@@ -786,7 +795,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
                   decoration: InputDecoration(
                     isDense: true,
                     border: InputBorder.none,
-                    hintText: '输入短信验证码',
+                    hintText: l10n.authSmsCodeHint,
                     hintStyle: TextStyle(
                       fontSize: 14,
                       color: glass.textMuted,
@@ -816,7 +825,9 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
                     ),
                   ),
                   child: Text(
-                    _cooldownSeconds > 0 ? '${_cooldownSeconds}s' : '获取验证码',
+                    _cooldownSeconds > 0
+                        ? '${_cooldownSeconds}s'
+                        : l10n.authGetCodeButton,
                     style: const TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w600,
@@ -838,7 +849,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
               borderRadius: BorderRadius.circular(6),
               onTap: () => setState(() {
                 _agreed = !_agreed;
-                if (_agreed && _errorText != null) _errorText = null;
+                if (_agreed && _errorBuilder != null) _errorBuilder = null;
               }),
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 120),
@@ -870,18 +881,18 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
                 TextSpan(
                   style: TextStyle(fontSize: 12, color: glass.textSecondary),
                   children: [
-                    const TextSpan(text: '我已阅读并同意'),
+                    TextSpan(text: l10n.authAgreePrefix),
                     TextSpan(
-                      text: '《用户协议》',
+                      text: l10n.authAgreeTerms,
                       style: TextStyle(
                         color: glass.brandOrbitStart,
                         fontWeight: FontWeight.w600,
                       ),
                       recognizer: _termsTap,
                     ),
-                    const TextSpan(text: '和'),
+                    TextSpan(text: l10n.authAgreeAnd),
                     TextSpan(
-                      text: '《隐私政策》',
+                      text: l10n.authAgreePrivacy,
                       style: TextStyle(
                         color: glass.brandOrbitStart,
                         fontWeight: FontWeight.w600,
@@ -895,9 +906,9 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
           ],
         ),
 
-        if (_errorText != null) ...[
+        if (errorText != null) ...[
           const SizedBox(height: 12),
-          _InlineErrorBanner(message: _errorText!),
+          _InlineErrorBanner(message: errorText),
         ],
 
         if (_pendingCaptcha != null) ...[
@@ -922,7 +933,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         const SizedBox(height: 18),
         _AuthPrimaryButton(
           key: const ValueKey('vibe-auth-primary-cta'),
-          label: '登录 / 注册',
+          label: l10n.authPrimaryCta,
           loading: _busy,
           onPressed: _busy ? null : _handlePhoneEntryPrimaryCta,
         ),
@@ -936,7 +947,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
           runSpacing: 4,
           children: [
             Text(
-              _config.footerHintText,
+              _config.registrationModeHint(l10n),
               key: const ValueKey('vibe-auth-footer-hint'),
               textAlign: TextAlign.center,
               style: TextStyle(
@@ -955,7 +966,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
                     vertical: 2,
                   ),
                   child: Text(
-                    '联系获取 →',
+                    l10n.authContactForInviteLink,
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
@@ -972,7 +983,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
             key: const ValueKey('vibe-auth-skip-button'),
             onPressed: () => Navigator.of(context).pop(false),
             child: Text(
-              '暂不登录',
+              l10n.authSkipSignIn,
               style: TextStyle(
                 fontSize: 12.5,
                 fontWeight: FontWeight.w500,
@@ -985,11 +996,12 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
     );
   }
 
-  Widget _buildInviteGateStep(VibeGlassTheme glass) {
+  Widget _buildInviteGateStep(VibeGlassTheme glass, VibeStrings l10n) {
     final slotBg = _slotBackground(glass);
     final displayPhone = _maskedPhone.isNotEmpty
         ? _maskedPhone
         : maskChinaPhone(_phoneController.text);
+    final errorText = _errorBuilder?.call(l10n);
 
     return Column(
       key: const ValueKey('vibe-auth-step-invite'),
@@ -1005,7 +1017,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
               border: Border.all(color: glass.amber.withAlpha(80)),
             ),
             child: Text(
-              '内测邀请',
+              l10n.authInviteBadge,
               style: TextStyle(
                 fontSize: 11.5,
                 fontWeight: FontWeight.w700,
@@ -1018,7 +1030,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         Center(child: _buildLogoTile(glass)),
         const SizedBox(height: 14),
         Text(
-          '输入内测邀请码',
+          l10n.authInviteTitle,
           textAlign: TextAlign.center,
           style: TextStyle(
             fontSize: 22,
@@ -1028,7 +1040,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         ),
         const SizedBox(height: 6),
         Text(
-          '当前仅对受邀用户开放注册',
+          l10n.authInviteSubtitle,
           textAlign: TextAlign.center,
           style: TextStyle(fontSize: 13, color: glass.textSecondary),
         ),
@@ -1042,7 +1054,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
               borderRadius: BorderRadius.circular(999),
             ),
             child: Text(
-              '注册手机号：+86 $displayPhone',
+              l10n.authInvitePhoneLabel(displayPhone),
               style: glass.monoStyle(
                 fontSize: 12,
                 color: glass.brandOrbitStart,
@@ -1061,7 +1073,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
             color: slotBg,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
-              color: _errorText != null
+              color: errorText != null
                   ? glass.coral
                   : (_inviteFocus.hasFocus
                       ? glass.brandOrbitStart
@@ -1095,14 +1107,14 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         ),
         const SizedBox(height: 10),
         Text(
-          '填写邀请码后将向该手机号发送验证码',
+          l10n.authInviteHelper,
           textAlign: TextAlign.center,
           style: TextStyle(fontSize: 12, color: glass.textMuted),
         ),
 
-        if (_errorText != null) ...[
+        if (errorText != null) ...[
           const SizedBox(height: 12),
-          _InlineErrorBanner(message: _errorText!),
+          _InlineErrorBanner(message: errorText),
         ],
 
         if (_pendingCaptcha != null) ...[
@@ -1128,7 +1140,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         const SizedBox(height: 20),
         _AuthPrimaryButton(
           key: const ValueKey('vibe-auth-invite-submit'),
-          label: '验证邀请码并获取短信',
+          label: l10n.authInviteSubmit,
           loading: _busy,
           onPressed: _busy ? null : _handleInviteSubmit,
         ),
@@ -1155,17 +1167,21 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
                   color: glass.mint,
                 ),
                 const SizedBox(width: 7),
-                Text(
-                  '还没有邀请码？',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    color: glass.textPrimary,
+                Expanded(
+                  child: Text(
+                    l10n.authInviteNoCodeQuestion,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: glass.textPrimary,
+                    ),
                   ),
                 ),
-                const Spacer(),
+                const SizedBox(width: 8),
                 Text(
-                  '扫码联系作者获取 →',
+                  l10n.authInviteScanAuthor,
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w700,
@@ -1184,11 +1200,11 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
                 ? null
                 : () => setState(() {
                       _step = _AuthModalStep.phoneEntry;
-                      _errorText = null;
+                      _errorBuilder = null;
                       _pendingCaptcha = null;
                     }),
             child: Text(
-              '返回修改手机号',
+              l10n.authInviteBackToPhone,
               style: TextStyle(fontSize: 12.5, color: glass.textSecondary),
             ),
           ),
@@ -1197,10 +1213,11 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
     );
   }
 
-  Widget _buildOtpVerifyStep(VibeGlassTheme glass) {
+  Widget _buildOtpVerifyStep(VibeGlassTheme glass, VibeStrings l10n) {
     final displayPhone = _maskedPhone.isNotEmpty
         ? _maskedPhone
         : maskChinaPhone(_phoneController.text);
+    final errorText = _errorBuilder?.call(l10n);
 
     return Column(
       key: const ValueKey('vibe-auth-step-otp'),
@@ -1210,7 +1227,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         Center(child: _buildLogoTile(glass)),
         const SizedBox(height: 16),
         Text(
-          '输入短信验证码',
+          l10n.authOtpTitle,
           textAlign: TextAlign.center,
           style: TextStyle(
             fontSize: 22,
@@ -1220,7 +1237,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         ),
         const SizedBox(height: 6),
         Text(
-          '已发送至 +86 $displayPhone',
+          l10n.authOtpSentTo(displayPhone),
           textAlign: TextAlign.center,
           style: glass.monoStyle(fontSize: 13, color: glass.textSecondary),
         ),
@@ -1229,12 +1246,12 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         VibeOtpInputRow(
           key: _otpKey,
           length: _config.codeLength,
-          hasError: _errorText != null,
+          hasError: errorText != null,
           enabled: !_busy,
           onChanged: (value) {
             setState(() {
               _otpValue = value;
-              if (_errorText != null) _errorText = null;
+              if (_errorBuilder != null) _errorBuilder = null;
             });
           },
           onCompleted: (value) {
@@ -1256,7 +1273,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
                     borderRadius: BorderRadius.circular(999),
                   ),
                   child: Text(
-                    '${_cooldownSeconds}s 后重新获取',
+                    l10n.authOtpResendCountdown(_cooldownSeconds),
                     style: glass.monoStyle(
                       fontSize: 12,
                       color: glass.textMuted,
@@ -1275,16 +1292,19 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
                       borderRadius: BorderRadius.circular(999),
                     ),
                   ),
-                  child: const Text(
-                    '重新获取验证码',
-                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                  child: Text(
+                    l10n.authOtpResendButton,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
         ),
 
-        if (_errorText != null) ...[
+        if (errorText != null) ...[
           const SizedBox(height: 12),
-          _InlineErrorBanner(message: _errorText!),
+          _InlineErrorBanner(message: errorText),
         ],
 
         if (_pendingCaptcha != null) ...[
@@ -1309,7 +1329,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         const SizedBox(height: 20),
         _AuthPrimaryButton(
           key: const ValueKey('vibe-auth-otp-submit'),
-          label: '验证并登录',
+          label: l10n.authOtpSubmit,
           loading: _busy,
           onPressed: _busy ? null : () => _submitLogin(_otpValue),
         ),
@@ -1321,11 +1341,11 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
                 ? null
                 : () => setState(() {
                       _step = _AuthModalStep.phoneEntry;
-                      _errorText = null;
+                      _errorBuilder = null;
                       _pendingCaptcha = null;
                     }),
             child: Text(
-              '修改手机号',
+              l10n.authChangePhoneButton,
               style: TextStyle(fontSize: 12.5, color: glass.textSecondary),
             ),
           ),
@@ -1334,9 +1354,10 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
     );
   }
 
-  Widget _buildOnboardingStep(VibeGlassTheme glass) {
+  Widget _buildOnboardingStep(VibeGlassTheme glass, VibeStrings l10n) {
     final slotBg = _slotBackground(glass);
     final initials = computeAvatarInitials(_nicknameController.text);
+    final errorText = _errorBuilder?.call(l10n);
 
     return Column(
       key: const ValueKey('vibe-auth-step-onboarding'),
@@ -1371,7 +1392,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         ),
         const SizedBox(height: 16),
         Text(
-          '欢迎使用 VibeRemote',
+          l10n.authOnboardingTitle,
           textAlign: TextAlign.center,
           style: TextStyle(
             fontSize: 22,
@@ -1381,14 +1402,14 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         ),
         const SizedBox(height: 6),
         Text(
-          '给账号和这台 Mac 起个好记的名字',
+          l10n.authOnboardingSubtitle,
           textAlign: TextAlign.center,
           style: TextStyle(fontSize: 13, color: glass.textSecondary),
         ),
         const SizedBox(height: 22),
 
         Text(
-          '你的昵称',
+          l10n.authOnboardingNicknameLabel,
           style: TextStyle(
             fontSize: 12.5,
             fontWeight: FontWeight.w600,
@@ -1418,7 +1439,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
               counterText: '',
               isDense: true,
               border: InputBorder.none,
-              hintText: '输入你的昵称',
+              hintText: l10n.authOnboardingNicknameHint,
               hintStyle: TextStyle(fontSize: 13.5, color: glass.textMuted),
             ),
           ),
@@ -1426,7 +1447,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         const SizedBox(height: 14),
 
         Text(
-          '这台 Mac 的名称',
+          l10n.authOnboardingDeviceLabel,
           style: TextStyle(
             fontSize: 12.5,
             fontWeight: FontWeight.w600,
@@ -1456,22 +1477,22 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
               counterText: '',
               isDense: true,
               border: InputBorder.none,
-              hintText: '如：公司 MacBook Pro',
+              hintText: l10n.authOnboardingDeviceHint,
               hintStyle: TextStyle(fontSize: 13.5, color: glass.textMuted),
             ),
             onSubmitted: (_) => _submitOnboarding(),
           ),
         ),
 
-        if (_errorText != null) ...[
+        if (errorText != null) ...[
           const SizedBox(height: 12),
-          _InlineErrorBanner(message: _errorText!),
+          _InlineErrorBanner(message: errorText),
         ],
 
         const SizedBox(height: 22),
         _AuthPrimaryButton(
           key: const ValueKey('vibe-onboarding-submit'),
-          label: '开始使用',
+          label: l10n.authOnboardingSubmit,
           loading: _busy,
           onPressed: _busy ? null : _submitOnboarding,
         ),
@@ -1794,6 +1815,7 @@ class _VibeSliderCaptchaCardState extends State<VibeSliderCaptchaCard> {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
     return Container(
       key: const ValueKey('vibe-captcha-card'),
       padding: const EdgeInsets.all(14),
@@ -1814,7 +1836,7 @@ class _VibeSliderCaptchaCardState extends State<VibeSliderCaptchaCard> {
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  '需要重新发送？先完成简单验证',
+                  l10n.authErrCaptchaRequired,
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w600,
@@ -1893,14 +1915,21 @@ class _VibeSliderCaptchaCardState extends State<VibeSliderCaptchaCard> {
                     ),
                     // Hint label
                     Center(
-                      child: Text(
-                        _submitted
-                            ? '验证中...'
-                            : (isAligned ? '松开完成验证' : '拖动滑块对齐目标框'),
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w500,
-                          color: isAligned ? glass.mint : glass.textMuted,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 52),
+                        child: Text(
+                          _submitted
+                              ? l10n.authCaptchaVerifying
+                              : (isAligned
+                                  ? l10n.authCaptchaRelease
+                                  : l10n.authCaptchaDragHint),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            color: isAligned ? glass.mint : glass.textMuted,
+                          ),
                         ),
                       ),
                     ),
@@ -2039,6 +2068,8 @@ class _AuthPrimaryButton extends StatelessWidget {
                   )
                 : Text(
                     label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w700,

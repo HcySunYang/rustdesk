@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/user_model.dart';
 import 'package:flutter_hbb/utils/http_service.dart' as http;
@@ -188,17 +189,20 @@ class VibeAuthConfig {
   final String termsUrl;
   final String privacyUrl;
 
-  String get footerHintText {
+  String registrationModeHint([VibeStrings? l10n]) {
+    final s = l10n ?? VibeL10n.current;
     switch (registrationMode) {
       case 'open':
-        return '未注册的手机号验证后将自动创建账号';
+        return s.authRegistrationOpenHint;
       case 'closed':
-        return '当前暂未开放新用户注册';
+        return s.authRegistrationClosedHint;
       case 'invite':
       default:
-        return '受邀内测中 · 新用户注册需填写邀请码';
+        return s.authRegistrationInviteHint;
     }
   }
+
+  String get footerHintText => registrationModeHint();
 
   factory VibeAuthConfig.fromJson(Map<String, dynamic> json) {
     final mode = (json['registration_mode'] ?? 'invite').toString().trim();
@@ -415,7 +419,7 @@ class VibeLoginResult {
       throw const VibeAuthException(
         statusCode: 500,
         errorCode: 'INVALID_RESPONSE',
-        message: '登录响应格式异常',
+        message: 'Invalid login response format',
       );
     }
     return VibeLoginResult(
@@ -519,15 +523,14 @@ class VibeAccountDevice {
   }
 
   /// Natural consumer-facing activity label (never exposes engineering terms).
-  String activityLabel(int serverTime) {
-    if (online) return '在线';
-    final ts = lastHeartbeatAt > 0 ? lastHeartbeatAt : lastSeenAt;
-    if (ts <= 0 || serverTime <= 0) return '离线';
-    final delta = serverTime - ts;
-    if (delta <= 60) return '刚刚活跃';
-    if (delta < 3600) return '${(delta / 60).floor()} 分钟前活跃';
-    if (delta < 86400) return '${(delta / 3600).floor()} 小时前活跃';
-    return '${(delta / 86400).floor()} 天前活跃';
+  String activityLabel(int serverTime, [VibeStrings? l10n]) {
+    return formatRelativeActiveTime(
+      online: online,
+      lastHeartbeatAt: lastHeartbeatAt,
+      lastSeenAt: lastSeenAt,
+      serverTime: serverTime,
+      l10n: l10n,
+    );
   }
 
   factory VibeAccountDevice.fromJson(Map<String, dynamic> json) {
@@ -628,6 +631,25 @@ class VibeInviteItem {
   }
 }
 
+/// Formats a device's online / relative activity time dynamically via [VibeL10n].
+String formatRelativeActiveTime({
+  required bool online,
+  required int lastHeartbeatAt,
+  int lastSeenAt = 0,
+  required int serverTime,
+  VibeStrings? l10n,
+}) {
+  final s = l10n ?? VibeL10n.current;
+  if (online) return s.deviceStatusOnline;
+  final ts = lastHeartbeatAt > 0 ? lastHeartbeatAt : lastSeenAt;
+  if (ts <= 0 || serverTime <= 0) return s.deviceStatusOffline;
+  final delta = serverTime - ts;
+  if (delta <= 60) return s.deviceActiveJustNow;
+  if (delta < 3600) return s.deviceActiveMinutesAgo((delta / 60).floor());
+  if (delta < 86400) return s.deviceActiveHoursAgo((delta / 3600).floor());
+  return s.deviceActiveDaysAgo((delta / 86400).floor());
+}
+
 class VibeAuthException implements Exception {
   const VibeAuthException({
     required this.statusCode,
@@ -647,80 +669,86 @@ class VibeAuthException implements Exception {
       statusCode == 428 || errorCode == 'CAPTCHA_REQUIRED';
   bool get isRateLimited => statusCode == 429 || errorCode == 'RATE_LIMITED';
 
-  /// Consumer-friendly Chinese error copy with zero technical jargon.
-  String get friendlyMessage {
+  /// Dynamically localized consumer-friendly error copy mapped strictly from
+  /// [errorCode], [statusCode], and [retryAfter] (never leaks raw backend text).
+  String localizedMessage([VibeStrings? l10n]) {
+    final s = l10n ?? VibeL10n.current;
     switch (errorCode) {
       case 'INVALID_PHONE':
-        return '请输入正确的 11 位中国大陆手机号';
+        return s.authErrInvalidPhone;
       case 'INVITE_REQUIRED':
-        return '当前仅对受邀用户开放注册，请填写邀请码';
+        return s.authErrInviteRequired;
       case 'INVALID_INVITE':
-        return '邀请码无效或已用完，请核对后重试';
+        return s.authErrInvalidInvite;
       case 'REGISTRATION_CLOSED':
-        return '当前暂未开放新用户注册';
+        return s.authRegistrationClosedHint;
       case 'ACCOUNT_DISABLED':
-        return '该账号暂不可用，请稍后再试';
+        return s.authErrAccountDisabled;
       case 'CAPTCHA_REQUIRED':
-        return '需要重新发送？先完成简单验证';
+        return s.authErrCaptchaRequired;
       case 'RATE_LIMITED':
         if (retryAfter != null && retryAfter! > 0 && retryAfter! <= 120) {
-          return '操作过于频繁，请 ${retryAfter}s 后再试';
+          return s.authErrRateLimitedRetry(retryAfter!);
         }
-        return '发送过于频繁，请稍后再试';
+        return s.authErrRateLimitedSend;
       case 'SMS_PHONE_HOURLY_LIMIT':
-        return '当前手机号获取验证码过于频繁，请稍后再试';
+        return s.authErrSmsPhoneHourlyLimit;
       case 'SMS_PHONE_DAILY_LIMIT':
       case 'SMS_IP_DAILY_LIMIT':
       case 'SMS_DEVICE_DAILY_LIMIT':
-        return '今日获取验证码次数已达上限，请明日再试';
+        return s.authErrSmsDailyLimit;
       case 'SMS_BUDGET_EXCEEDED':
-        return '短信服务暂时繁忙，请稍后再试';
+        return s.authErrSmsBudgetExceeded;
       case 'INVALID_OTP':
-        return '验证码不正确或已过期，请检查短信内容后重新输入';
+        return s.authErrInvalidOtp;
       case 'INVALID_CODE':
       case 'CODE_INVALID':
       case 'WRONG_CODE':
       case 'VERIFY_FAILED':
-        return '验证码不正确，请检查短信内容后重新输入';
+        return s.authErrInvalidCode;
       case 'CODE_EXPIRED':
-        return '验证码已过期，请重新获取';
+        return s.authErrCodeExpired;
       case 'OTP_LOCKED':
       case 'CODE_LOCKED':
       case 'TOO_MANY_ATTEMPTS':
-        return '验证码错误次数过多，请 15 分钟后再试';
+        return s.authErrOtpLocked;
       case 'INVALID_REBIND_TICKET':
-        return '原手机号验证已过期，请返回重新验证';
+        return s.authErrInvalidRebindTicket;
       case 'PHONE_ALREADY_BOUND':
       case 'PHONE_EXISTS':
       case 'CONFLICT':
-        return '该手机号已绑定其他账号';
+        return s.authErrPhoneAlreadyBound;
       case 'DEVICE_QUOTA_EXCEEDED':
-        return '已达设备绑定上限，请先移除不常用的设备';
+        return s.authErrDeviceQuotaExceeded;
       case 'UNAUTHORIZED':
-        return '登录状态已失效，请重新登录';
+        return s.workbenchToastSessionExpired;
       case 'NETWORK_ERROR':
-        return '网络连接异常，请检查网络后重试';
+        return s.authErrNetwork;
       default:
         if (statusCode == 429) {
           if (retryAfter != null && retryAfter! > 0 && retryAfter! <= 120) {
-            return '操作过于频繁，请 ${retryAfter}s 后再试';
+            return s.authErrRateLimitedRetry(retryAfter!);
           }
-          return '操作过于频繁，请稍后再试';
+          return s.authErrRateLimitedGeneric;
         }
         if (statusCode == 503) {
-          return '服务暂时繁忙，请稍后再试';
+          return s.authErrServiceBusy;
         }
         if (statusCode == 409) {
-          return '该手机号已绑定其他账号';
+          return s.authErrPhoneAlreadyBound;
         }
         if (statusCode == 400 || statusCode == 401) {
-          if (message.contains('验证码')) {
-            return '验证码不正确，请检查短信内容后重新输入';
+          final lowerMsg = message.toLowerCase();
+          if (lowerMsg.contains('otp') || lowerMsg.contains('verification code')) {
+            return s.authErrInvalidCode;
           }
         }
-        return '操作未能完成，请稍后重试';
+        return s.authErrGeneric;
     }
   }
+
+  /// Consumer-friendly localized error copy using the active [VibeL10n.current].
+  String get friendlyMessage => localizedMessage();
 
   @override
   String toString() =>
@@ -843,7 +871,7 @@ class LiveVibeAuthClient implements VibeAuthClient {
       throw const VibeAuthException(
         statusCode: 0,
         errorCode: 'NETWORK_ERROR',
-        message: '未配置服务地址',
+        message: 'API server address not configured',
       );
     }
     return Uri.parse('$base$path');
@@ -903,7 +931,7 @@ class LiveVibeAuthClient implements VibeAuthClient {
       throw const VibeAuthException(
         statusCode: 0,
         errorCode: 'NETWORK_ERROR',
-        message: '网络连接异常',
+        message: 'Network error',
       );
     }
   }
@@ -1115,7 +1143,7 @@ class LiveVibeAuthClient implements VibeAuthClient {
     throw const VibeAuthException(
       statusCode: 500,
       errorCode: 'INVALID_RESPONSE',
-      message: '换绑响应格式异常',
+      message: 'Invalid phone change response format',
     );
   }
 
@@ -1666,7 +1694,7 @@ class VibeAuthService extends ChangeNotifier {
       throw const VibeAuthException(
         statusCode: 403,
         errorCode: 'FORBIDDEN',
-        message: '无操作权限',
+        message: 'Forbidden',
       );
     }
     try {

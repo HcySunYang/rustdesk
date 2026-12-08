@@ -108,6 +108,9 @@ class MainFlutterWindow: NSWindow {
         // register self method handler
         let registrar = flutterViewController.registrar(forPlugin: "VibeRemotePlugin")
         setMethodHandler(registrar: registrar, isMainWindow: true)
+        DispatchQueue.main.async { [weak self] in
+            self?.updateMenuBarLanguage(locale: Locale.preferredLanguages.first ?? "en")
+        }
 
         RegisterGeneratedPlugins(registry: flutterViewController)
 
@@ -416,6 +419,112 @@ class MainFlutterWindow: NSWindow {
         }
     }
 
+    private func updateMenuBarLanguage(locale: String) {
+        assert(Thread.isMainThread, "updateMenuBarLanguage must run on the main thread")
+        guard let mainMenu = NSApp.mainMenu else { return }
+        let isZh = locale.lowercased().hasPrefix("zh")
+
+        let actionTitles: [String: (zh: String, en: String)] = [
+            "orderFrontStandardAboutPanel:": ("关于 VibeRemote", "About VibeRemote"),
+            "checkForUpdates:": ("检查更新…", "Check for Updates…"),
+            "hide:": ("隐藏 VibeRemote", "Hide VibeRemote"),
+            "hideOtherApplications:": ("隐藏其他", "Hide Others"),
+            "unhideAllApplications:": ("全部显示", "Show All"),
+            "terminate:": ("退出 VibeRemote", "Quit VibeRemote"),
+            "undo:": ("撤销", "Undo"),
+            "redo:": ("重做", "Redo"),
+            "cut:": ("剪切", "Cut"),
+            "copy:": ("拷贝", "Copy"),
+            "paste:": ("粘贴", "Paste"),
+            "pasteAsPlainText:": ("粘贴并匹配样式", "Paste and Match Style"),
+            "delete:": ("删除", "Delete"),
+            "selectAll:": ("全选", "Select All"),
+            "centerSelectionInVisibleArea:": ("跳到所选内容", "Jump to Selection"),
+            "showGuessPanel:": ("显示拼写和语法", "Show Spelling and Grammar"),
+            "checkSpelling:": ("立即检查文稿", "Check Document Now"),
+            "toggleContinuousSpellChecking:": ("键入时检查拼写", "Check Spelling While Typing"),
+            "toggleGrammarChecking:": ("检查拼写和语法", "Check Grammar With Spelling"),
+            "toggleAutomaticSpellingCorrection:": ("自动纠正拼写", "Correct Spelling Automatically"),
+            "orderFrontSubstitutionsPanel:": ("显示替换", "Show Substitutions"),
+            "toggleSmartInsertDelete:": ("智能拷贝/粘贴", "Smart Copy/Paste"),
+            "toggleAutomaticQuoteSubstitution:": ("智能引号", "Smart Quotes"),
+            "toggleAutomaticDashSubstitution:": ("智能破折号", "Smart Dashes"),
+            "toggleAutomaticLinkDetection:": ("智能链接", "Smart Links"),
+            "toggleAutomaticDataDetection:": ("数据检测器", "Data Detectors"),
+            "toggleAutomaticTextReplacement:": ("文本替换", "Text Replacement"),
+            "uppercaseWord:": ("变为大写", "Make Upper Case"),
+            "lowercaseWord:": ("变为小写", "Make Lower Case"),
+            "capitalizeWord:": ("首字母大写", "Capitalize"),
+            "startSpeaking:": ("开始朗读", "Start Speaking"),
+            "stopSpeaking:": ("停止朗读", "Stop Speaking"),
+            "toggleFullScreen:": ("进入全屏幕", "Enter Full Screen"),
+            "performMiniaturize:": ("最小化", "Minimize"),
+            "performZoom:": ("缩放", "Zoom"),
+            "arrangeInFront:": ("前置全部窗口", "Bring All to Front"),
+        ]
+
+        let findTagTitles: [Int: (zh: String, en: String)] = [
+            1: ("查找…", "Find…"),
+            12: ("查找和替换…", "Find and Replace…"),
+            2: ("查找下一个", "Find Next"),
+            3: ("查找上一个", "Find Previous"),
+            7: ("查找所选内容", "Use Selection for Find"),
+        ]
+
+        let submenuFirstActionTitles: [String: (zh: String, en: String)] = [
+            "performFindPanelAction:": ("查找", "Find"),
+            "showGuessPanel:": ("拼写和语法", "Spelling and Grammar"),
+            "orderFrontSubstitutionsPanel:": ("替换", "Substitutions"),
+            "uppercaseWord:": ("转换", "Transformations"),
+            "startSpeaking:": ("语音", "Speech"),
+        ]
+
+        func applyMenu(_ menu: NSMenu) {
+            for item in menu.items {
+                if let action = item.action {
+                    let sel = NSStringFromSelector(action)
+                    if sel == "performFindPanelAction:",
+                       let pair = findTagTitles[item.tag] {
+                        item.title = isZh ? pair.zh : pair.en
+                    } else if let pair = actionTitles[sel] {
+                        item.title = isZh ? pair.zh : pair.en
+                    }
+                } else if item.keyEquivalent == "," {
+                    item.title = isZh ? "设置…" : "Settings…"
+                }
+                if let submenu = item.submenu {
+                    if submenu == NSApp.servicesMenu {
+                        item.title = isZh ? "服务" : "Services"
+                        submenu.title = item.title
+                    } else {
+                        if let firstAction = submenu.items.first(where: { $0.action != nil })?.action,
+                           let pair = submenuFirstActionTitles[NSStringFromSelector(firstAction)] {
+                            item.title = isZh ? pair.zh : pair.en
+                            submenu.title = item.title
+                        }
+                        applyMenu(submenu)
+                    }
+                }
+            }
+        }
+
+        // Top-level menu bar items by stable XIB order: App, Edit, View, Window, Help.
+        let topBarPairs: [(Int, String, String)] = [
+            (1, "编辑", "Edit"),
+            (2, "显示", "View"),
+            (3, "窗口", "Window"),
+            (4, "帮助", "Help"),
+        ]
+        for (idx, zhTitle, enTitle) in topBarPairs {
+            if idx < mainMenu.numberOfItems, let topItem = mainMenu.item(at: idx) {
+                let title = isZh ? zhTitle : enTitle
+                topItem.title = title
+                topItem.submenu?.title = title
+            }
+        }
+        applyMenu(mainMenu)
+    }
+
     public func setMethodHandler(registrar: FlutterPluginRegistrar, isMainWindow: Bool = false) {
         let channel = FlutterMethodChannel(name: "viberemote/host", binaryMessenger: registrar.messenger)
         if isMainWindow {
@@ -579,6 +688,13 @@ class MainFlutterWindow: NSWindow {
                             Double(frame.size.width),
                             Double(frame.size.height),
                         ])
+                    }
+
+                case "updateMenuBarLanguage":
+                    let locale = (call.arguments as? [String: Any])?["locale"] as? String ?? "en"
+                    self.runOnMainThread {
+                        self.updateMenuBarLanguage(locale: locale)
+                        result(true)
                     }
 
                 default:

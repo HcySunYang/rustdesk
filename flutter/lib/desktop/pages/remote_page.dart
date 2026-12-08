@@ -21,6 +21,7 @@ import '../../models/shortcut_model.dart';
 import '../../common/shared_state.dart';
 import '../../common/vibe_control_center_state.dart';
 import '../../common/vibe_display_utils.dart';
+import '../../common/vibe_l10n/vibe_l10n.dart';
 import '../../common/vibe_port_forward_controller.dart';
 import '../../utils/image.dart';
 import '../widgets/remote_toolbar.dart';
@@ -503,7 +504,7 @@ class _RemotePageState extends State<RemotePage>
     if (stateGlobal.fullscreen.isTrue) {
       stateGlobal.setFullscreen(false);
     }
-    showToast('已释放远程键盘抓取，点击画面恢复输入');
+    showToast(VibeL10n.current.remoteEscapeGrabToast);
   }
 
   void _resumeVibeEscapedInput() {

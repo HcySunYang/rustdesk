@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
@@ -605,6 +606,53 @@ class VibeHotkeyBinding {
   String toString() => 'VibeHotkeyBinding(${formatMacKeycaps()})';
 }
 
+/// Structured validation error kinds for [VibeHotkeyConfig] (RC-4).
+enum VibeHotkeyValidationErrorKind {
+  missingModifier,
+  unsupportedKey,
+  duplicate,
+}
+
+/// Immutable, dynamically localizable hotkey validation error.
+@immutable
+class VibeHotkeyValidationError {
+  const VibeHotkeyValidationError({
+    required this.kind,
+    required this.action,
+    this.conflictAction,
+  });
+
+  final VibeHotkeyValidationErrorKind kind;
+  final VibeHotkeyAction action;
+  final VibeHotkeyAction? conflictAction;
+
+  String localize([VibeStrings? l10n]) {
+    final s = l10n ?? VibeL10n.current;
+    final label = VibeHotkeyConfig.actionShortLabel(action, s);
+    return switch (kind) {
+      VibeHotkeyValidationErrorKind.missingModifier =>
+        s.hotkeyErrMissingModifier(label),
+      VibeHotkeyValidationErrorKind.unsupportedKey =>
+        s.hotkeyErrUnsupportedKey(label),
+      VibeHotkeyValidationErrorKind.duplicate => s.hotkeyErrDuplicate(
+          label,
+          VibeHotkeyConfig.actionShortLabel(conflictAction ?? action, s),
+        ),
+    };
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is VibeHotkeyValidationError &&
+          other.kind == kind &&
+          other.action == action &&
+          other.conflictAction == conflictAction);
+
+  @override
+  int get hashCode => Object.hash(kind, action, conflictAction);
+}
+
 @immutable
 class VibeHotkeyConfig {
   const VibeHotkeyConfig({
@@ -638,15 +686,58 @@ class VibeHotkeyConfig {
       '__vibe_reserved_open_file_transfer';
   static const String kReservedToggleHudId = '__vibe_reserved_toggle_hud';
 
-  static const Map<String, String> reservedActionLabels = {
-    kReservedToggleOrbId: '控制中心 · 显隐悬浮球',
-    kReservedTogglePipId: '控制中心 · 巡航小窗',
-    kReservedEscapeGrabId: '控制中心 · 本地逃逸安全阀',
-    kReservedSwitchDisplayPrevId: '控制中心 · 切换上一屏',
-    kReservedSwitchDisplayNextId: '控制中心 · 切换下一屏',
-    kReservedOpenFileTransferId: '控制中心 · 打开双向文件传输',
-    kReservedToggleHudId: '控制中心 · 开关常驻网络 HUD',
+  static const Set<String> reservedActionIds = {
+    kReservedToggleOrbId,
+    kReservedTogglePipId,
+    kReservedEscapeGrabId,
+    kReservedSwitchDisplayPrevId,
+    kReservedSwitchDisplayNextId,
+    kReservedOpenFileTransferId,
+    kReservedToggleHudId,
   };
+
+  /// Resolves the localized label for a reserved Control Center action ID.
+  static String? reservedHotkeyLabel(String id, [VibeStrings? l10n]) {
+    final s = l10n ?? VibeL10n.current;
+    return switch (id) {
+      kReservedToggleOrbId => s.hotkeyReservedToggleOrb,
+      kReservedTogglePipId => s.hotkeyReservedTogglePip,
+      kReservedEscapeGrabId => s.hotkeyReservedEscapeGrab,
+      kReservedSwitchDisplayPrevId => s.hotkeyReservedSwitchPrev,
+      kReservedSwitchDisplayNextId => s.hotkeyReservedSwitchNext,
+      kReservedOpenFileTransferId => s.hotkeyReservedFileTransfer,
+      kReservedToggleHudId => s.hotkeyReservedToggleHud,
+      _ => null,
+    };
+  }
+
+  /// Dynamic localized map of reserved action IDs for backward compatibility.
+  static Map<String, String> get reservedActionLabels {
+    final s = VibeL10n.current;
+    return {
+      kReservedToggleOrbId: s.hotkeyReservedToggleOrb,
+      kReservedTogglePipId: s.hotkeyReservedTogglePip,
+      kReservedEscapeGrabId: s.hotkeyReservedEscapeGrab,
+      kReservedSwitchDisplayPrevId: s.hotkeyReservedSwitchPrev,
+      kReservedSwitchDisplayNextId: s.hotkeyReservedSwitchNext,
+      kReservedOpenFileTransferId: s.hotkeyReservedFileTransfer,
+      kReservedToggleHudId: s.hotkeyReservedToggleHud,
+    };
+  }
+
+  /// Resolves the localized short label for a [VibeHotkeyAction].
+  static String actionShortLabel(VibeHotkeyAction action, [VibeStrings? l10n]) {
+    final s = l10n ?? VibeL10n.current;
+    return switch (action) {
+      VibeHotkeyAction.toggleOrb => s.hotkeyShortToggleOrb,
+      VibeHotkeyAction.togglePip => s.hotkeyShortTogglePip,
+      VibeHotkeyAction.escapeGrab => s.hotkeyShortEscapeGrab,
+      VibeHotkeyAction.switchDisplayPrev => s.hotkeyShortSwitchPrev,
+      VibeHotkeyAction.switchDisplayNext => s.hotkeyShortSwitchNext,
+      VibeHotkeyAction.openFileTransfer => s.hotkeyShortFileTransfer,
+      VibeHotkeyAction.toggleHud => s.hotkeyShortToggleHud,
+    };
+  }
 
   final VibeHotkeyBinding toggleOrb;
   final VibeHotkeyBinding togglePip;
@@ -709,36 +800,53 @@ class VibeHotkeyConfig {
     return result;
   }
 
-  /// Validates the config and returns a user-facing Chinese error message on
-  /// conflict, unsupported key, or invalid modifier-less binding, or `null`
-  /// when valid.
-  String? validate() {
-    final entries = <(String, VibeHotkeyBinding)>[
-      ('显隐悬浮球', toggleOrb),
-      ('巡航小窗', togglePip),
-      ('本地逃逸安全阀', escapeGrab),
-      if (switchDisplayPrev != null) ('切换上一屏', switchDisplayPrev!),
-      if (switchDisplayNext != null) ('切换下一屏', switchDisplayNext!),
-      if (openFileTransfer != null) ('打开双向文件传输', openFileTransfer!),
-      if (toggleHud != null) ('开关常驻网络 HUD', toggleHud!),
+  /// Validates the config and returns a structured [VibeHotkeyValidationError]
+  /// so callers can dynamically localize on language changes.
+  VibeHotkeyValidationError? validateStructured() {
+    final entries = <(VibeHotkeyAction, VibeHotkeyBinding)>[
+      (VibeHotkeyAction.toggleOrb, toggleOrb),
+      (VibeHotkeyAction.togglePip, togglePip),
+      (VibeHotkeyAction.escapeGrab, escapeGrab),
+      if (switchDisplayPrev != null)
+        (VibeHotkeyAction.switchDisplayPrev, switchDisplayPrev!),
+      if (switchDisplayNext != null)
+        (VibeHotkeyAction.switchDisplayNext, switchDisplayNext!),
+      if (openFileTransfer != null)
+        (VibeHotkeyAction.openFileTransfer, openFileTransfer!),
+      if (toggleHud != null) (VibeHotkeyAction.toggleHud, toggleHud!),
     ];
-    for (final (label, binding) in entries) {
+    for (final (action, binding) in entries) {
       if (!binding.hasPrimaryModifier) {
-        return '「$label」热键必须包含 ⌃ / ⌥ / ⌘ 修饰键';
+        return VibeHotkeyValidationError(
+          kind: VibeHotkeyValidationErrorKind.missingModifier,
+          action: action,
+        );
       }
       if (!binding.isValid) {
-        return '「$label」暂不支持该按键，请使用字母、主键盘数字、方向键、常用符号或 F1–F12';
+        return VibeHotkeyValidationError(
+          kind: VibeHotkeyValidationErrorKind.unsupportedKey,
+          action: action,
+        );
       }
     }
     for (var i = 0; i < entries.length; i++) {
       for (var j = i + 1; j < entries.length; j++) {
         if (entries[i].$2 == entries[j].$2) {
-          return '「${entries[i].$1}」与「${entries[j].$1}」热键不能相同';
+          return VibeHotkeyValidationError(
+            kind: VibeHotkeyValidationErrorKind.duplicate,
+            action: entries[i].$1,
+            conflictAction: entries[j].$1,
+          );
         }
       }
     }
     return null;
   }
+
+  /// Validates the config and returns a localized user-facing error message on
+  /// conflict, unsupported key, or invalid modifier-less binding, or `null`
+  /// when valid.
+  String? validate([VibeStrings? l10n]) => validateStructured()?.localize(l10n);
 
   /// Matches [event] against configured bindings (returns `null` if unmatched).
   VibeHotkeyAction? matchEvent(

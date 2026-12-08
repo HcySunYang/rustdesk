@@ -1,0 +1,1626 @@
+/// Remote Session, Control Center, Display/HiDPI, Quality/HUD, PiP,
+/// Port Forward, File Transfer, Connection Manager & Subwindow strings.
+///
+/// Both [VibeRemoteStringsZhCn] and [VibeRemoteStringsEn] must implement
+/// every member so missing translations fail at compile time.
+abstract interface class VibeRemoteStrings {
+  // Common / Shared Remote
+  String get commonBack;
+  String get remoteClose;
+  String get remoteConnectOtherDevice;
+  String get subwindowNewSession;
+  String get remoteEscapeGrabToast;
+  String get remoteSettingKeepAwakeIdle;
+  String get remoteSettingPrivacyAutoMute;
+  String get shortcutsManagedByControlCenterHint;
+  String shortcutsReservedConflictHint(String otherLabel);
+
+  // Display Tab Bar & HiDPI
+  String displayTabLabel(int number, {required bool isPrimary});
+  String get displayVirtualComingSoonToast;
+  String displaySwitchShortcutBoth(String prev, String next);
+  String displaySwitchShortcutSingle(String key);
+  String get displayPrivacySwitchDisabled;
+  String get displayClickOrDragDetach;
+  String get displayDetachTooltip;
+  String displayDragReleaseDetach(String label);
+  String displayDragDownDetach(String label);
+  String displayAllTooltip(int count);
+  String get displayAllLabel;
+  String get displayAddVirtualTooltip;
+  String get displayHiDpiTooltip;
+  String displayHiDpiMatched(String targetLabel);
+  String displayHiDpiMatch(String targetLabel);
+  String displayHiDpiRestore(String origLabel);
+  String get displayResolutionFallback;
+  String get displayEscapedInputTooltip;
+  String get displayEscapedInputPill;
+  String displayRecallOrbTooltip(String hint);
+
+  // Quality & Bitrate
+  String get qualityTitle;
+  String get qualityPresetBalancedTitle;
+  String get qualityPresetBalancedShort;
+  String get qualityPresetBalancedSubtitle;
+  String get qualityPresetCodeTitle;
+  String get qualityPresetCodeShort;
+  String get qualityPresetCodeSubtitle;
+  String get qualityPresetLowTitle;
+  String get qualityPresetLowShort;
+  String get qualityPresetLowSubtitle;
+  String get qualityHourlyUnlimited;
+  String qualityHourlyMb(int mb);
+  String qualityHourlyGb(String gb);
+  String get qualityBitrateCeiling;
+  String get qualitySessionTraffic;
+  String get qualityEstMax;
+  String get qualityStaticEncodingHint;
+  String get qualityNetworkHud;
+  String qualityCurrentBoth(String codec, String chroma);
+  String qualityCurrentSingle(String value);
+  String get qualityCurrentWaiting;
+
+  // Control Center & Hotkeys
+  String get hotkeyReservedToggleOrb;
+  String get hotkeyReservedTogglePip;
+  String get hotkeyReservedEscapeGrab;
+  String get hotkeyReservedSwitchPrev;
+  String get hotkeyReservedSwitchNext;
+  String get hotkeyReservedFileTransfer;
+  String get hotkeyReservedToggleHud;
+  String get hotkeyShortToggleOrb;
+  String get hotkeyShortTogglePip;
+  String get hotkeyShortEscapeGrab;
+  String get hotkeyShortSwitchPrev;
+  String get hotkeyShortSwitchNext;
+  String get hotkeyShortFileTransfer;
+  String get hotkeyShortToggleHud;
+  String hotkeyErrMissingModifier(String label);
+  String hotkeyErrUnsupportedKey(String label);
+  String hotkeyErrDuplicate(String labelA, String labelB);
+  String get hotkeyRecordErrMissingModifier;
+  String get hotkeyRecordErrUnsupportedKey;
+
+  String get ccCollapseTooltip;
+  String ccOrbTooltip(String keycaps);
+  String get ccTitle;
+  String ccHideOrbTooltip(String keycaps);
+  String get ccGroupWindow;
+  String get ccExitFullscreen;
+  String get ccFullscreen;
+  String get ccViewOriginal;
+  String get ccViewFit;
+  String get ccMiniWindow;
+  String get ccHiDpiTitle;
+  String ccHiDpiCurrent(String res);
+  String get ccHiDpiRestore;
+  String get ccHiDpiMatched;
+  String get ccHiDpiMatch;
+  String get ccGroupPeripherals;
+  String get ccPassthroughTitle;
+  String get ccEscapeHotkeyLabel;
+  String get ccInputMonitoringHint;
+  String get ccFlutterInputSourceHint;
+  String get ccSwitchNow;
+  String get ccClipboardTitle;
+  String get ccClipboardSubtitle;
+  String get ccFileCopyPasteTitle;
+  String get ccFileCopyPasteSubtitle;
+  String get ccCustomHotkeys;
+  String get ccGroupSecurity;
+  String get ccPrivacyActiveBadge;
+  String get ccPrivacyTitle;
+  String get ccPrivacySubtitleAvailable;
+  String get ccPrivacySubtitleUnavailable;
+  String get ccMuteRemoteTitle;
+  String get ccMuteRemoteOn;
+  String get ccMuteRemoteOff;
+  String get ccLockAfterEndTitle;
+  String get ccLockAfterEndSubtitle;
+  String get ccGroupDevTools;
+  String get ccPortForward;
+  String ccPortForwardCount(int count);
+  String get ccFileTransfer;
+  String get ccTerminal;
+  String get ccHudSubtitle;
+  String get ccHotkeyEditorSubtitle;
+  String get ccHotkeyOrbTitle;
+  String get ccHotkeyOrbSubtitle;
+  String get ccHotkeyPipTitle;
+  String get ccHotkeyPipSubtitle;
+  String get ccHotkeyEscapeTitle;
+  String get ccHotkeyEscapeSubtitle;
+  String get ccHotkeyFileTransferTitle;
+  String get ccHotkeyFileTransferSubtitle;
+  String get ccHotkeyHudTitle;
+  String get ccHotkeyHudSubtitle;
+  String get ccHotkeyResetDefaults;
+  String get ccHotkeyMoreShortcuts;
+  String get ccHotkeySaveApply;
+  String get ccHotkeySwitchDisplaysTitle;
+  String get ccHotkeySwitchDisplaysSubtitle;
+  String get ccHotkeyRecordingPrompt;
+  String get ccHotkeyUnset;
+  String get ccHotkeyClearTooltip;
+  String get ccHotkeyPassthroughOn;
+  String get ccHotkeyPassthroughOff;
+
+  // PiP Overlay
+  String get pipPrivacyShieldTooltip;
+  String get pipPrevDisplayTooltip;
+  String get pipNextDisplayTooltip;
+  String pipDisplayBadge(int current, int total);
+  String get pipPrivacySwitchDisabled;
+  String pipRestoreTooltip(String hint);
+  String get pipRestoreButton;
+  String pipCanvasRestoreHint(String hint);
+
+  // Port Forwarding
+  String get pfWindowTitle;
+  String get pfStatusIsolatedTag;
+  String get pfStatusStandaloneTag;
+  String get pfCustomRulesHeader;
+  String get pfFooterNote;
+  String get pfPopoverTitle;
+  String get pfPopoverSubtitle;
+  String get pfOpenStandaloneTooltip;
+  String pfBannerActive(int count);
+  String pfBannerSaved(int count);
+  String get pfBannerEmpty;
+  String get pfActivateSaved;
+  String get pfTunnelActiveHint;
+  String get pfOpenLocalBrowser;
+  String get pfSavedPending;
+  String get pfDisabled;
+  String get pfOpenBrowserShort;
+  String get pfRemovePortTooltip;
+  String get pfCustomInputHint;
+  String get pfCustomAddButton;
+  String get pfErrEmptyInput;
+  String get pfErrInvalidPortRange;
+  String get pfErrInvalidPairFormat;
+  String get pfErrInvalidTriplePortRange;
+  String get pfErrInvalidRemoteHost;
+  String get pfErrInvalidFormat;
+  String pfErrTunnelStream(String detail);
+  String pfErrTunnelStartFailed(String detail);
+  String get pfErrPasswordRequired;
+  String pfErrLocalPortOccupiedByCustom(int port);
+  String pfErrEnablePortFailed(int port, String detail);
+  String pfErrDisablePortFailed(int port, String detail);
+  String pfErrTogglePortFailed(int port, String detail);
+  String pfErrDuplicateLocalPort(int port);
+  String pfErrAddPortFailed(int port, String detail);
+  String pfErrAddPortSimpleFailed(int port, String detail);
+  String pfErrRemovePortFailed(int port, String detail);
+  String pfErrRemovePortSimpleFailed(int port, String detail);
+  String pfErrInvalidPortNumber(int port);
+  String pfErrOpenBrowserFailed(String uri);
+  String pfErrOpenBrowserFailedDetail(String uri, String detail);
+
+  // Terminal
+  String get termWindowTitle;
+  String get termNewTabTooltip;
+
+  // File Transfer
+  String get ftWindowTitle;
+  String get ftKindDiskImage;
+  String get ftKindInstaller;
+  String get ftKindArchive;
+  String get ftKindPng;
+  String get ftKindJpeg;
+  String get ftKindWebp;
+  String get ftKindSvg;
+  String get ftKindGif;
+  String get ftKindHeic;
+  String get ftKindText;
+  String get ftKindPdf;
+  String get ftKindLog;
+  String get ftKindConfig;
+  String get ftKindDrive;
+  String get ftKindFolder;
+  String get ftKindFile;
+  String ftEtaSeconds(int secs);
+  String ftEtaMinutesSeconds(int mins, int secs);
+  String ftEtaMinutes(int mins);
+  String ftEtaHoursMinutes(int hours, int mins);
+  String ftSelectedWithSize(int count, String size);
+  String ftSelectedCount(int count);
+  String get ftLocalMacFallback;
+  String get ftSessionReady;
+  String get ftRouteP2pE2ee;
+  String get ftRouteP2p;
+  String get ftRouteRelayE2ee;
+  String get ftRouteRelay;
+  String get ftRouteConnecting;
+  String get ftOpenDesktop;
+  String get ftDropToSendHint;
+  String get ftSend;
+  String ftSendCount(int count);
+  String get ftReceive;
+  String ftReceiveCount(int count);
+  String get ftFilterTooltip;
+  String get ftFilterHint;
+  String ftFilterMatchCount(int count);
+  String get ftColName;
+  String get ftColModified;
+  String get ftColKind;
+  String get ftColSize;
+  String get ftEmptyNoMatch;
+  String get ftEmptyDir;
+  String get ftContextSendToRemote;
+  String get ftContextReceiveToLocal;
+  String ftFooterFiltered(String dir, int filtered, int total);
+  String ftFooterSelected(int total, String summary);
+  String ftFooterLocalIdle(int total);
+  String ftFooterRemoteIdle(int total);
+  String get ftExitSearch;
+  String get ftDeleteSelected;
+  String get ftSelectAll;
+  String ftQueueFinished(int count);
+  String ftQueuePaused(int count);
+  String get ftQueueTitle;
+  String ftQueueActiveWithSpeed(int count, String speed);
+  String ftQueueActive(int count);
+  String get ftQueueIdle;
+  String get ftQueueReadyHint;
+  String get ftQueueResumeAll;
+  String get ftQueueClearCompleted;
+  String get ftQueueCancelAll;
+  String get ftQueueExpandTooltip;
+  String get ftQueueCollapseTooltip;
+  String get ftQueueEmptyTitle;
+  String get ftQueueEmptyHint;
+  String get ftQueueColName;
+  String get ftQueueColStatus;
+  String get ftQueueColSource;
+  String get ftQueueColTarget;
+  String get ftQueueColActions;
+  String get ftJobResumeTooltip;
+  String get ftJobRemoveTooltip;
+  String get ftJobCancelTooltip;
+  String ftJobTransferring(String pct);
+  String get ftJobCanceled;
+  String get ftJobSkipped;
+  String get ftJobReceived;
+  String get ftJobSent;
+  String get ftJobCompleted;
+  String ftJobPausedPct(String pct);
+  String get ftJobPaused;
+  String get ftJobPausedHint;
+  String get ftJobFailed;
+  String get ftJobPending;
+  String get ftSideLocal;
+  String get ftSideRemote;
+
+  // Connection Manager (--cm)
+  String cmKindPortForwardDetail(String detail);
+  String get cmKindFile;
+  String get cmKindTerminal;
+  String get cmKindPortForward;
+  String get cmKindCamera;
+  String get cmKindRemote;
+  String get cmWaiting;
+  String get cmStatusDisconnected;
+  String cmStatusConnected(String duration);
+  String get cmStatusRequesting;
+  String get cmPermissionsTitle;
+  String get cmPermInput;
+  String get cmPermClipboard;
+  String get cmPermAudio;
+  String get cmPermFiles;
+  String get cmPermPrivacy;
+  String get cmCloseWindow;
+  String get cmDisconnect;
+  String get cmAccept;
+  String get cmDecline;
+}
+
+mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
+  // Common / Shared Remote
+  @override
+  String get commonBack => '返回';
+  @override
+  String get remoteClose => '关闭';
+  @override
+  String get remoteConnectOtherDevice => '连接其他设备';
+  @override
+  String get subwindowNewSession => '新建会话';
+  @override
+  String get remoteEscapeGrabToast => '已释放远程键盘抓取，点击画面恢复输入';
+  @override
+  String get remoteSettingKeepAwakeIdle =>
+      '允许待机时保持系统唤醒（0 连接防系统休眠，允许熄屏省电）';
+  @override
+  String get remoteSettingPrivacyAutoMute => '开启隐私黑屏时自动静音本机扬声器';
+  @override
+  String get shortcutsManagedByControlCenterHint =>
+      '悬浮球、巡航小窗、本地逃逸、切屏、文件传输与网络 HUD 热键由控制中心「自定义功能热键」统一管理。';
+  @override
+  String shortcutsReservedConflictHint(String otherLabel) =>
+      '与 "$otherLabel" 冲突，请先在控制中心修改或清空';
+
+  // Display Tab Bar & HiDPI
+  @override
+  String displayTabLabel(int number, {required bool isPrimary}) =>
+      isPrimary ? '屏幕 $number · 主' : '屏幕 $number';
+  @override
+  String get displayVirtualComingSoonToast =>
+      'macOS 虚拟扩展屏将在 Phase 1.5 接入 CGVirtualDisplay 后支持';
+  @override
+  String displaySwitchShortcutBoth(String prev, String next) =>
+      '切屏快捷键：$prev / $next';
+  @override
+  String displaySwitchShortcutSingle(String key) => '切屏快捷键：$key';
+  @override
+  String get displayPrivacySwitchDisabled => '当前隐私屏模式下暂不可切换显示器';
+  @override
+  String get displayClickOrDragDetach => '点击切换 · 点 ↗ 或向下拖出独立窗口';
+  @override
+  String get displayDetachTooltip => '拖出为独立窗口';
+  @override
+  String displayDragReleaseDetach(String label) => '松开以在独立窗口打开 · $label';
+  @override
+  String displayDragDownDetach(String label) => '向下拖出独立窗口 · $label';
+  @override
+  String displayAllTooltip(int count) => '合并显示全部 $count 块屏幕';
+  @override
+  String get displayAllLabel => '全部';
+  @override
+  String get displayAddVirtualTooltip => '新建虚拟扩展屏（Phase 1.5 敬请期待）';
+  @override
+  String get displayHiDpiTooltip => '分辨率与 HiDPI 匹配（断开自动恢复原分辨率）';
+  @override
+  String displayHiDpiMatched(String targetLabel) => '已匹配本机 HiDPI ($targetLabel)';
+  @override
+  String displayHiDpiMatch(String targetLabel) => '匹配本机 HiDPI ($targetLabel)';
+  @override
+  String displayHiDpiRestore(String origLabel) => '恢复原始分辨率 ($origLabel)';
+  @override
+  String get displayResolutionFallback => '分辨率';
+  @override
+  String get displayEscapedInputTooltip => '远程键盘抓取已临时释放，点击此徽章或画面即可恢复';
+  @override
+  String get displayEscapedInputPill => '键盘已释放 · 点击恢复';
+  @override
+  String displayRecallOrbTooltip(String hint) => '唤回星核悬浮球 ($hint)';
+
+  // Quality & Bitrate
+  @override
+  String get qualityTitle => '画面与码率';
+  @override
+  String get qualityPresetBalancedTitle => '均衡流畅';
+  @override
+  String get qualityPresetBalancedShort => '均衡流畅';
+  @override
+  String get qualityPresetBalancedSubtitle => 'VideoToolbox 硬编 H.265 · 60fps';
+  @override
+  String get qualityPresetCodeTitle => '代码清晰 4:4:4';
+  @override
+  String get qualityPresetCodeShort => '代码清晰';
+  @override
+  String get qualityPresetCodeSubtitle => 'VP9 真彩 + 静态高清补帧 · 60fps';
+  @override
+  String get qualityPresetLowTitle => '极速省流';
+  @override
+  String get qualityPresetLowShort => '极速省流';
+  @override
+  String get qualityPresetLowSubtitle => 'VideoToolbox 低码率 4:2:0 · 30fps';
+  @override
+  String get qualityHourlyUnlimited => '不限（满载）';
+  @override
+  String qualityHourlyMb(int mb) => '≤ $mb MB/h（满载）';
+  @override
+  String qualityHourlyGb(String gb) => '≤ $gb GB/h（满载）';
+  @override
+  String get qualityBitrateCeiling => '自定义码率上限';
+  @override
+  String get qualitySessionTraffic => '本次会话流量';
+  @override
+  String get qualityEstMax => '预估上限';
+  @override
+  String get qualityStaticEncodingHint => '静态读代码时自动停编，实际远低于上限';
+  @override
+  String get qualityNetworkHud => '常驻网络 HUD';
+  @override
+  String qualityCurrentBoth(String codec, String chroma) =>
+      '当前：$codec · $chroma';
+  @override
+  String qualityCurrentSingle(String value) => '当前：$value';
+  @override
+  String get qualityCurrentWaiting => '当前：等待画面帧';
+
+  // Control Center & Hotkeys
+  @override
+  String get hotkeyReservedToggleOrb => '控制中心 · 显隐悬浮球';
+  @override
+  String get hotkeyReservedTogglePip => '控制中心 · 巡航小窗';
+  @override
+  String get hotkeyReservedEscapeGrab => '控制中心 · 本地逃逸安全阀';
+  @override
+  String get hotkeyReservedSwitchPrev => '控制中心 · 切换上一屏';
+  @override
+  String get hotkeyReservedSwitchNext => '控制中心 · 切换下一屏';
+  @override
+  String get hotkeyReservedFileTransfer => '控制中心 · 打开双向文件传输';
+  @override
+  String get hotkeyReservedToggleHud => '控制中心 · 开关常驻网络 HUD';
+  @override
+  String get hotkeyShortToggleOrb => '显隐悬浮球';
+  @override
+  String get hotkeyShortTogglePip => '巡航小窗';
+  @override
+  String get hotkeyShortEscapeGrab => '本地逃逸安全阀';
+  @override
+  String get hotkeyShortSwitchPrev => '切换上一屏';
+  @override
+  String get hotkeyShortSwitchNext => '切换下一屏';
+  @override
+  String get hotkeyShortFileTransfer => '打开双向文件传输';
+  @override
+  String get hotkeyShortToggleHud => '开关常驻网络 HUD';
+  @override
+  String hotkeyErrMissingModifier(String label) =>
+      '「$label」热键必须包含 ⌃ / ⌥ / ⌘ 修饰键';
+  @override
+  String hotkeyErrUnsupportedKey(String label) =>
+      '「$label」暂不支持该按键，请使用字母、主键盘数字、方向键、常用符号或 F1–F12';
+  @override
+  String hotkeyErrDuplicate(String labelA, String labelB) =>
+      '「$labelA」与「$labelB」热键不能相同';
+  @override
+  String get hotkeyRecordErrMissingModifier => '请至少按下 ⌃ / ⌥ / ⌘ 修饰键组合';
+  @override
+  String get hotkeyRecordErrUnsupportedKey =>
+      '暂不支持该按键，请使用字母、主键盘数字、方向键、常用符号或 F1–F12';
+
+  @override
+  String get ccCollapseTooltip => '收起控制中心';
+  @override
+  String ccOrbTooltip(String keycaps) => '星核控制中心（拖拽贴边 · $keycaps 显隐）';
+  @override
+  String get ccTitle => '控制中心';
+  @override
+  String ccHideOrbTooltip(String keycaps) =>
+      '隐藏悬浮球（按 $keycaps 或点顶栏星核图标唤回）';
+  @override
+  String get ccGroupWindow => '窗口';
+  @override
+  String get ccExitFullscreen => '退出全屏';
+  @override
+  String get ccFullscreen => '全屏';
+  @override
+  String get ccViewOriginal => '原始 1:1';
+  @override
+  String get ccViewFit => '适应';
+  @override
+  String get ccMiniWindow => '巡航小窗';
+  @override
+  String get ccHiDpiTitle => 'HiDPI 匹配本机';
+  @override
+  String ccHiDpiCurrent(String res) => '当前 $res';
+  @override
+  String get ccHiDpiRestore => '恢复原始';
+  @override
+  String get ccHiDpiMatched => '已匹配';
+  @override
+  String get ccHiDpiMatch => '匹配本机';
+  @override
+  String get ccGroupPeripherals => '外设与快捷键';
+  @override
+  String get ccPassthroughTitle => '系统快捷键透传';
+  @override
+  String get ccEscapeHotkeyLabel => '逃逸热键';
+  @override
+  String get ccInputMonitoringHint =>
+      '需在系统设置授予「输入监控」权限以透传 Cmd+Tab / Ctrl+方向键';
+  @override
+  String get ccFlutterInputSourceHint =>
+      '当前为 Flutter 输入源，切回系统抓键（Input source 1）后系统键透传方可生效';
+  @override
+  String get ccSwitchNow => '立即切换';
+  @override
+  String get ccClipboardTitle => '双向剪贴板';
+  @override
+  String get ccClipboardSubtitle => '同步文本与 PNG 截图';
+  @override
+  String get ccFileCopyPasteTitle => '文件复制粘贴';
+  @override
+  String get ccFileCopyPasteSubtitle => 'Finder ⌘C / ⌘V 跨机传文件';
+  @override
+  String get ccCustomHotkeys => '自定义功能热键';
+  @override
+  String get ccGroupSecurity => '工位安全护盾';
+  @override
+  String get ccPrivacyActiveBadge => '防窥护盾已启用';
+  @override
+  String get ccPrivacyTitle => '隐私黑屏';
+  @override
+  String get ccPrivacySubtitleAvailable => '隐藏远程物理屏并自动静音工位扬声器';
+  @override
+  String get ccPrivacySubtitleUnavailable => '当前会话不支持或无权限';
+  @override
+  String get ccMuteRemoteTitle => '静音远程音频流';
+  @override
+  String get ccMuteRemoteOn => '已停收远程音频流（不改变工位扬声器）';
+  @override
+  String get ccMuteRemoteOff => '正在接收远程音频流';
+  @override
+  String get ccLockAfterEndTitle => '断开自动锁屏';
+  @override
+  String get ccLockAfterEndSubtitle => '结束会话后自动锁定远程 Mac';
+  @override
+  String get ccGroupDevTools => '开发快捷工具';
+  @override
+  String get ccPortForward => '端口转发';
+  @override
+  String ccPortForwardCount(int count) => '端口转发 · $count';
+  @override
+  String get ccFileTransfer => '文件传输';
+  @override
+  String get ccTerminal => '辅助终端';
+  @override
+  String get ccHudSubtitle => '顶栏实时展示 P2P/WSS、FPS、延迟与丢包';
+  @override
+  String get ccHotkeyEditorSubtitle => '避开 Cursor / VS Code 常用组合键冲突';
+  @override
+  String get ccHotkeyOrbTitle => '显隐星核悬浮球';
+  @override
+  String get ccHotkeyOrbSubtitle => '收起或唤出控制中心';
+  @override
+  String get ccHotkeyPipTitle => '切换置顶巡航小窗';
+  @override
+  String get ccHotkeyPipSubtitle => 'PiP 小窗与全尺寸互切';
+  @override
+  String get ccHotkeyEscapeTitle => '全屏本地逃逸键';
+  @override
+  String get ccHotkeyEscapeSubtitle => '点击键帽录入新组合（防困全屏）';
+  @override
+  String get ccHotkeyFileTransferTitle => '打开双向文件传输';
+  @override
+  String get ccHotkeyFileTransferSubtitle => '直达批量/断点续传窗口';
+  @override
+  String get ccHotkeyHudTitle => '开关常驻网络 HUD';
+  @override
+  String get ccHotkeyHudSubtitle => '显示/隐藏延时与码率浮窗';
+  @override
+  String get ccHotkeyResetDefaults => '恢复默认';
+  @override
+  String get ccHotkeyMoreShortcuts => '更多快捷键';
+  @override
+  String get ccHotkeySaveApply => '保存并立即生效';
+  @override
+  String get ccHotkeySwitchDisplaysTitle => '切换多屏页签';
+  @override
+  String get ccHotkeySwitchDisplaysSubtitle => '上一屏 / 下一屏快速切换';
+  @override
+  String get ccHotkeyRecordingPrompt => '请按下组合键...';
+  @override
+  String get ccHotkeyUnset => '未设置';
+  @override
+  String get ccHotkeyClearTooltip => '清空热键';
+  @override
+  String get ccHotkeyPassthroughOn => '系统级快捷键透传（已通过 CGEventTap 打通）';
+  @override
+  String get ccHotkeyPassthroughOff => '系统级快捷键透传（当前已关闭）';
+
+  // PiP Overlay
+  @override
+  String get pipPrivacyShieldTooltip => '隐私黑屏护盾已启用';
+  @override
+  String get pipPrevDisplayTooltip => '上一屏幕';
+  @override
+  String get pipNextDisplayTooltip => '下一屏幕';
+  @override
+  String pipDisplayBadge(int current, int total) => '屏$current/$total';
+  @override
+  String get pipPrivacySwitchDisabled => '隐私屏模式下暂不可切屏';
+  @override
+  String pipRestoreTooltip(String hint) => '还原大窗 ($hint)';
+  @override
+  String get pipRestoreButton => '还原';
+  @override
+  String pipCanvasRestoreHint(String hint) => '双击画面或按 $hint 还原大窗';
+
+  // Port Forwarding
+  @override
+  String get pfWindowTitle => '端口转发';
+  @override
+  String get pfStatusIsolatedTag => '独立隧道 · 主桌面隔离';
+  @override
+  String get pfStatusStandaloneTag => '独立窗口 · 实时监听';
+  @override
+  String get pfCustomRulesHeader => '自定义转发规则';
+  @override
+  String get pfFooterNote =>
+      '仅映射远程 localhost 至本机 127.0.0.1；隧道异常或关闭与当前远控桌面会话隔离。';
+  @override
+  String get pfPopoverTitle => '一键端口转发';
+  @override
+  String get pfPopoverSubtitle => '将远程 Mac localhost 实时映射至本机浏览';
+  @override
+  String get pfOpenStandaloneTooltip => '在独立窗口打开端口转发';
+  @override
+  String pfBannerActive(int count) => '当前活跃转发：$count 个开发服务';
+  @override
+  String pfBannerSaved(int count) => '已保存 $count 条规则 · 开关任意端口即启用';
+  @override
+  String get pfBannerEmpty => '当前无活跃端口转发 · 开关任意端口即启用';
+  @override
+  String get pfActivateSaved => '一键激活';
+  @override
+  String get pfTunnelActiveHint => '隧道活跃 · 独立通道转发';
+  @override
+  String get pfOpenLocalBrowser => '本地浏览器打开 ↗';
+  @override
+  String get pfSavedPending => '已保存 · 待启动';
+  @override
+  String get pfDisabled => '未启用';
+  @override
+  String get pfOpenBrowserShort => '浏览器打开 ↗';
+  @override
+  String get pfRemovePortTooltip => '移除该转发端口';
+  @override
+  String get pfCustomInputHint => '输入自定义端口号（如 4000 或 3001:3000）...';
+  @override
+  String get pfCustomAddButton => '+ 添加';
+  @override
+  String get pfErrEmptyInput => '请输入端口号（如 4000 或 3001:3000）';
+  @override
+  String get pfErrInvalidPortRange => '端口号必须是 1–65535 的整数';
+  @override
+  String get pfErrInvalidPairFormat => '端口格式无效，请使用 本地端口:远程端口（范围 1–65535）';
+  @override
+  String get pfErrInvalidTriplePortRange => '端口格式无效，端口必须在 1–65535 之间';
+  @override
+  String get pfErrInvalidRemoteHost => '远程主机名无效';
+  @override
+  String get pfErrInvalidFormat => '格式无效，请输入 端口、本地:远程 或 本地:主机:远程';
+  @override
+  String pfErrTunnelStream(String detail) => '独立端口隧道异常：$detail';
+  @override
+  String pfErrTunnelStartFailed(String detail) => '启动独立端口隧道失败：$detail';
+  @override
+  String get pfErrPasswordRequired =>
+      '独立端口隧道需要设备密码验证，请使用独立端口窗口或确认本机信任设备';
+  @override
+  String pfErrLocalPortOccupiedByCustom(int port) =>
+      '本地端口 :$port 已被自定义转发规则占用';
+  @override
+  String pfErrEnablePortFailed(int port, String detail) =>
+      '开启端口 :$port 转发失败：$detail';
+  @override
+  String pfErrDisablePortFailed(int port, String detail) =>
+      '关闭端口 :$port 转发失败：$detail';
+  @override
+  String pfErrTogglePortFailed(int port, String detail) =>
+      '端口 :$port 操作失败：$detail';
+  @override
+  String pfErrDuplicateLocalPort(int port) => '本地端口 :$port 已存在转发规则';
+  @override
+  String pfErrAddPortFailed(int port, String detail) =>
+      '添加端口 :$port 转发失败：$detail';
+  @override
+  String pfErrAddPortSimpleFailed(int port, String detail) =>
+      '添加端口 :$port 失败：$detail';
+  @override
+  String pfErrRemovePortFailed(int port, String detail) =>
+      '移除端口 :$port 转发失败：$detail';
+  @override
+  String pfErrRemovePortSimpleFailed(int port, String detail) =>
+      '移除端口 :$port 失败：$detail';
+  @override
+  String pfErrInvalidPortNumber(int port) => '端口无效：$port';
+  @override
+  String pfErrOpenBrowserFailed(String uri) => '无法打开本地浏览器：$uri';
+  @override
+  String pfErrOpenBrowserFailedDetail(String uri, String detail) =>
+      '无法打开本地浏览器：$uri ($detail)';
+
+  // Terminal
+  @override
+  String get termWindowTitle => '远程终端';
+  @override
+  String get termNewTabTooltip => '新建终端标签';
+
+  // File Transfer
+  @override
+  String get ftWindowTitle => '文件传输';
+  @override
+  String get ftKindDiskImage => '磁盘映像';
+  @override
+  String get ftKindInstaller => '安装包';
+  @override
+  String get ftKindArchive => '归档';
+  @override
+  String get ftKindPng => 'PNG 图像';
+  @override
+  String get ftKindJpeg => 'JPEG 图像';
+  @override
+  String get ftKindWebp => 'WebP 图像';
+  @override
+  String get ftKindSvg => 'SVG 矢量';
+  @override
+  String get ftKindGif => 'GIF 图像';
+  @override
+  String get ftKindHeic => 'HEIC 图像';
+  @override
+  String get ftKindText => '文本文档';
+  @override
+  String get ftKindPdf => 'PDF 文档';
+  @override
+  String get ftKindLog => '日志';
+  @override
+  String get ftKindConfig => '配置';
+  @override
+  String get ftKindDrive => '磁盘';
+  @override
+  String get ftKindFolder => '文件夹';
+  @override
+  String get ftKindFile => '文件';
+  @override
+  String ftEtaSeconds(int secs) => '剩余 ${secs}s';
+  @override
+  String ftEtaMinutesSeconds(int mins, int secs) => '剩余 ${mins}m ${secs}s';
+  @override
+  String ftEtaMinutes(int mins) => '剩余 ${mins}m';
+  @override
+  String ftEtaHoursMinutes(int hours, int mins) => '剩余 ${hours}h ${mins}m';
+  @override
+  String ftSelectedWithSize(int count, String size) => '已选 $count 项 ($size)';
+  @override
+  String ftSelectedCount(int count) => '已选 $count 项';
+  @override
+  String get ftLocalMacFallback => '本机 Mac';
+  @override
+  String get ftSessionReady => '会话就绪';
+  @override
+  String get ftRouteP2pE2ee => '直连 P2P · E2EE';
+  @override
+  String get ftRouteP2p => '直连 P2P';
+  @override
+  String get ftRouteRelayE2ee => '中继通道 · E2EE';
+  @override
+  String get ftRouteRelay => '中继通道';
+  @override
+  String get ftRouteConnecting => '加密通道建立中';
+  @override
+  String get ftOpenDesktop => '进入桌面';
+  @override
+  String get ftDropToSendHint => '松开以发送到远端当前目录';
+  @override
+  String get ftSend => '发送';
+  @override
+  String ftSendCount(int count) => '发送 $count 项';
+  @override
+  String get ftReceive => '接收';
+  @override
+  String ftReceiveCount(int count) => '接收 $count 项';
+  @override
+  String get ftFilterTooltip => '筛选当前目录 (⌘F)';
+  @override
+  String get ftFilterHint => '筛选当前目录文件...';
+  @override
+  String ftFilterMatchCount(int count) => '$count 个匹配';
+  @override
+  String get ftColName => '名称';
+  @override
+  String get ftColModified => '修改日期';
+  @override
+  String get ftColKind => '类型';
+  @override
+  String get ftColSize => '大小';
+  @override
+  String get ftEmptyNoMatch => '没有匹配的文件';
+  @override
+  String get ftEmptyDir => '当前目录为空';
+  @override
+  String get ftContextSendToRemote => '发送到远端';
+  @override
+  String get ftContextReceiveToLocal => '接收到本机';
+  @override
+  String ftFooterFiltered(String dir, int filtered, int total) =>
+      '筛选自 $dir · 显示 $filtered / $total 项';
+  @override
+  String ftFooterSelected(int total, String summary) => '共 $total 项 · $summary';
+  @override
+  String ftFooterLocalIdle(int total) => '共 $total 项 · 双击进入目录';
+  @override
+  String ftFooterRemoteIdle(int total) => '共 $total 项 · 支持从 Finder 直接拖入发送';
+  @override
+  String get ftExitSearch => 'ESC 退出搜索';
+  @override
+  String get ftDeleteSelected => '删除所选';
+  @override
+  String get ftSelectAll => '⌘A 全选';
+  @override
+  String ftQueueFinished(int count) => '已完成 $count';
+  @override
+  String ftQueuePaused(int count) => '已暂停 $count';
+  @override
+  String get ftQueueTitle => '传输队列';
+  @override
+  String ftQueueActiveWithSpeed(int count, String speed) =>
+      '$count 项进行中 · $speed/s';
+  @override
+  String ftQueueActive(int count) => '$count 项进行中';
+  @override
+  String get ftQueueIdle => '空闲就绪';
+  @override
+  String get ftQueueReadyHint => '端到端加密通道已建立 · 随时可拖入文件';
+  @override
+  String get ftQueueResumeAll => '全部恢复';
+  @override
+  String get ftQueueClearCompleted => '清除已完成';
+  @override
+  String get ftQueueCancelAll => '全部取消';
+  @override
+  String get ftQueueExpandTooltip => '展开传输队列';
+  @override
+  String get ftQueueCollapseTooltip => '收起传输队列';
+  @override
+  String get ftQueueEmptyTitle => '暂无进行中的传输';
+  @override
+  String get ftQueueEmptyHint =>
+      '· 选中文件点击「发送 / 接收」，或直接从 Finder 拖拽文件到远端面板即可开始高速传输';
+  @override
+  String get ftQueueColName => '文件名称';
+  @override
+  String get ftQueueColStatus => '状态与进度';
+  @override
+  String get ftQueueColSource => '来源路径';
+  @override
+  String get ftQueueColTarget => '目标路径';
+  @override
+  String get ftQueueColActions => '操作';
+  @override
+  String get ftJobResumeTooltip => '恢复传输';
+  @override
+  String get ftJobRemoveTooltip => '移除记录';
+  @override
+  String get ftJobCancelTooltip => '取消传输';
+  @override
+  String ftJobTransferring(String pct) => '传输中 · $pct';
+  @override
+  String get ftJobCanceled => '已取消';
+  @override
+  String get ftJobSkipped => '已跳过';
+  @override
+  String get ftJobReceived => '已接收';
+  @override
+  String get ftJobSent => '已发送';
+  @override
+  String get ftJobCompleted => '已完成';
+  @override
+  String ftJobPausedPct(String pct) => '已暂停 · $pct';
+  @override
+  String get ftJobPaused => '已暂停';
+  @override
+  String get ftJobPausedHint => '点击右侧恢复断点续传';
+  @override
+  String get ftJobFailed => '失败';
+  @override
+  String get ftJobPending => '等待中';
+  @override
+  String get ftSideLocal => '本机';
+  @override
+  String get ftSideRemote => '远端';
+
+  // Connection Manager (--cm)
+  @override
+  String cmKindPortForwardDetail(String detail) => '端口转发 · $detail';
+  @override
+  String get cmKindFile => '文件传输';
+  @override
+  String get cmKindTerminal => '远程终端';
+  @override
+  String get cmKindPortForward => '端口转发';
+  @override
+  String get cmKindCamera => '远程会话';
+  @override
+  String get cmKindRemote => '远程桌面';
+  @override
+  String get cmWaiting => '等待远程会话接入…';
+  @override
+  String get cmStatusDisconnected => '已断开连接';
+  @override
+  String cmStatusConnected(String duration) => '已连接 · $duration';
+  @override
+  String get cmStatusRequesting => '正在请求控制本机…';
+  @override
+  String get cmPermissionsTitle => '会话权限';
+  @override
+  String get cmPermInput => '键鼠';
+  @override
+  String get cmPermClipboard => '剪贴板';
+  @override
+  String get cmPermAudio => '音频';
+  @override
+  String get cmPermFiles => '文件';
+  @override
+  String get cmPermPrivacy => '隐私屏';
+  @override
+  String get cmCloseWindow => '关闭窗口';
+  @override
+  String get cmDisconnect => '断开远程连接';
+  @override
+  String get cmAccept => '允许接入';
+  @override
+  String get cmDecline => '拒绝';
+}
+
+mixin VibeRemoteStringsEn implements VibeRemoteStrings {
+  // Common / Shared Remote
+  @override
+  String get commonBack => 'Back';
+  @override
+  String get remoteClose => 'Close';
+  @override
+  String get remoteConnectOtherDevice => 'Connect to Another Device';
+  @override
+  String get subwindowNewSession => 'New Session';
+  @override
+  String get remoteEscapeGrabToast =>
+      'Keyboard grab released — click the canvas to resume';
+  @override
+  String get remoteSettingKeepAwakeIdle =>
+      'Keep Mac awake while idle (prevent sleep with 0 sessions; display may still dim)';
+  @override
+  String get remoteSettingPrivacyAutoMute =>
+      'Auto-mute speakers in Privacy Screen';
+  @override
+  String get shortcutsManagedByControlCenterHint =>
+      'Floating Orb, Mini Window, Release Keyboard Grab, Display Switch, File Transfer, and Network HUD hotkeys are managed in Control Center › Custom Hotkeys.';
+  @override
+  String shortcutsReservedConflictHint(String otherLabel) =>
+      'Conflicts with "$otherLabel". Change or clear it in Control Center first.';
+
+  // Display Tab Bar & HiDPI
+  @override
+  String displayTabLabel(int number, {required bool isPrimary}) =>
+      isPrimary ? 'Display $number · Main' : 'Display $number';
+  @override
+  String get displayVirtualComingSoonToast =>
+      'macOS virtual displays will arrive in Phase 1.5 via CGVirtualDisplay';
+  @override
+  String displaySwitchShortcutBoth(String prev, String next) =>
+      'Switch display: $prev / $next';
+  @override
+  String displaySwitchShortcutSingle(String key) => 'Switch display: $key';
+  @override
+  String get displayPrivacySwitchDisabled =>
+      'Display switching is unavailable while Privacy Screen is active';
+  @override
+  String get displayClickOrDragDetach =>
+      'Click to switch · Click ↗ or drag down to detach';
+  @override
+  String get displayDetachTooltip => 'Detach into standalone window';
+  @override
+  String displayDragReleaseDetach(String label) =>
+      'Release to open in new window · $label';
+  @override
+  String displayDragDownDetach(String label) => 'Drag down to detach · $label';
+  @override
+  String displayAllTooltip(int count) => 'Show all $count displays combined';
+  @override
+  String get displayAllLabel => 'All';
+  @override
+  String get displayAddVirtualTooltip =>
+      'Add virtual display (Coming in Phase 1.5)';
+  @override
+  String get displayHiDpiTooltip =>
+      'Resolution & HiDPI match (restores original on disconnect)';
+  @override
+  String displayHiDpiMatched(String targetLabel) =>
+      'Matched HiDPI ($targetLabel)';
+  @override
+  String displayHiDpiMatch(String targetLabel) => 'Match HiDPI ($targetLabel)';
+  @override
+  String displayHiDpiRestore(String origLabel) =>
+      'Reset Resolution ($origLabel)';
+  @override
+  String get displayResolutionFallback => 'Display';
+  @override
+  String get displayEscapedInputTooltip =>
+      'Remote keyboard grab paused — click here or the canvas to resume';
+  @override
+  String get displayEscapedInputPill => 'Input Released · Resume';
+  @override
+  String displayRecallOrbTooltip(String hint) => 'Show Floating Orb ($hint)';
+
+  // Quality & Bitrate
+  @override
+  String get qualityTitle => 'Quality & Bitrate';
+  @override
+  String get qualityPresetBalancedTitle => 'Balanced';
+  @override
+  String get qualityPresetBalancedShort => 'Balanced';
+  @override
+  String get qualityPresetBalancedSubtitle =>
+      'VideoToolbox H.265 hardware · 60fps';
+  @override
+  String get qualityPresetCodeTitle => 'Crisp Code 4:4:4';
+  @override
+  String get qualityPresetCodeShort => 'Crisp Code';
+  @override
+  String get qualityPresetCodeSubtitle =>
+      'VP9 4:4:4 true color + crisp static frames · 60fps';
+  @override
+  String get qualityPresetLowTitle => 'Data Saver';
+  @override
+  String get qualityPresetLowShort => 'Data Saver';
+  @override
+  String get qualityPresetLowSubtitle => 'VideoToolbox low-bitrate 4:2:0 · 30fps';
+  @override
+  String get qualityHourlyUnlimited => 'Unlimited (max)';
+  @override
+  String qualityHourlyMb(int mb) => '≤ $mb MB/h (max)';
+  @override
+  String qualityHourlyGb(String gb) => '≤ $gb GB/h (max)';
+  @override
+  String get qualityBitrateCeiling => 'Bitrate Limit';
+  @override
+  String get qualitySessionTraffic => 'Session Traffic';
+  @override
+  String get qualityEstMax => 'Est. Max';
+  @override
+  String get qualityStaticEncodingHint =>
+      'Encoding pauses on static screens; actual usage is much lower';
+  @override
+  String get qualityNetworkHud => 'Network HUD';
+  @override
+  String qualityCurrentBoth(String codec, String chroma) =>
+      'Live: $codec · $chroma';
+  @override
+  String qualityCurrentSingle(String value) => 'Live: $value';
+  @override
+  String get qualityCurrentWaiting => 'Live: Waiting';
+
+  // Control Center & Hotkeys
+  @override
+  String get hotkeyReservedToggleOrb => 'Control Center · Toggle Floating Orb';
+  @override
+  String get hotkeyReservedTogglePip => 'Control Center · Mini Window';
+  @override
+  String get hotkeyReservedEscapeGrab =>
+      'Control Center · Release Keyboard Grab';
+  @override
+  String get hotkeyReservedSwitchPrev => 'Control Center · Previous Display';
+  @override
+  String get hotkeyReservedSwitchNext => 'Control Center · Next Display';
+  @override
+  String get hotkeyReservedFileTransfer => 'Control Center · File Transfer';
+  @override
+  String get hotkeyReservedToggleHud => 'Control Center · Network HUD';
+  @override
+  String get hotkeyShortToggleOrb => 'Toggle Floating Orb';
+  @override
+  String get hotkeyShortTogglePip => 'Mini Window';
+  @override
+  String get hotkeyShortEscapeGrab => 'Release Keyboard Grab';
+  @override
+  String get hotkeyShortSwitchPrev => 'Previous Display';
+  @override
+  String get hotkeyShortSwitchNext => 'Next Display';
+  @override
+  String get hotkeyShortFileTransfer => 'File Transfer';
+  @override
+  String get hotkeyShortToggleHud => 'Network HUD';
+  @override
+  String hotkeyErrMissingModifier(String label) =>
+      '"$label" must include a ⌃ / ⌥ / ⌘ modifier key';
+  @override
+  String hotkeyErrUnsupportedKey(String label) =>
+      '"$label" key is unsupported. Use letters, digits, arrows, common symbols, or F1–F12.';
+  @override
+  String hotkeyErrDuplicate(String labelA, String labelB) =>
+      '"$labelA" and "$labelB" cannot use the same hotkey';
+  @override
+  String get hotkeyRecordErrMissingModifier =>
+      'Include at least one ⌃ / ⌥ / ⌘ modifier key';
+  @override
+  String get hotkeyRecordErrUnsupportedKey =>
+      'Unsupported key. Use letters, digits, arrows, common symbols, or F1–F12.';
+
+  @override
+  String get ccCollapseTooltip => 'Collapse Control Center';
+  @override
+  String ccOrbTooltip(String keycaps) =>
+      'Control Center (drag to dock · $keycaps to toggle)';
+  @override
+  String get ccTitle => 'Control Center';
+  @override
+  String ccHideOrbTooltip(String keycaps) =>
+      'Hide Floating Orb (press $keycaps or click the top bar icon to restore)';
+  @override
+  String get ccGroupWindow => 'Window';
+  @override
+  String get ccExitFullscreen => 'Exit Full';
+  @override
+  String get ccFullscreen => 'Full Screen';
+  @override
+  String get ccViewOriginal => 'Original 1:1';
+  @override
+  String get ccViewFit => 'Fit';
+  @override
+  String get ccMiniWindow => 'Mini Window';
+  @override
+  String get ccHiDpiTitle => 'Match HiDPI';
+  @override
+  String ccHiDpiCurrent(String res) => 'Now $res';
+  @override
+  String get ccHiDpiRestore => 'Reset';
+  @override
+  String get ccHiDpiMatched => 'Matched';
+  @override
+  String get ccHiDpiMatch => 'Match';
+  @override
+  String get ccGroupPeripherals => 'Peripherals & Shortcuts';
+  @override
+  String get ccPassthroughTitle => 'System Shortcut Passthrough';
+  @override
+  String get ccEscapeHotkeyLabel => 'Release Key';
+  @override
+  String get ccInputMonitoringHint =>
+      'Grant Input Monitoring in System Settings to forward Cmd+Tab and Ctrl+Arrows';
+  @override
+  String get ccFlutterInputSourceHint =>
+      'Using Flutter input source. Switch to Input source 1 to enable shortcut passthrough.';
+  @override
+  String get ccSwitchNow => 'Switch';
+  @override
+  String get ccClipboardTitle => 'Shared Clipboard';
+  @override
+  String get ccClipboardSubtitle => 'Sync text and PNG screenshots';
+  @override
+  String get ccFileCopyPasteTitle => 'File Copy & Paste';
+  @override
+  String get ccFileCopyPasteSubtitle => 'Copy & paste files via Finder ⌘C / ⌘V';
+  @override
+  String get ccCustomHotkeys => 'Custom Hotkeys';
+  @override
+  String get ccGroupSecurity => 'Security & Audio';
+  @override
+  String get ccPrivacyActiveBadge => 'Privacy On';
+  @override
+  String get ccPrivacyTitle => 'Privacy Screen';
+  @override
+  String get ccPrivacySubtitleAvailable =>
+      'Blank remote screen & auto-mute host speakers';
+  @override
+  String get ccPrivacySubtitleUnavailable =>
+      'Not supported or unauthorized in this session';
+  @override
+  String get ccMuteRemoteTitle => 'Mute Remote Audio';
+  @override
+  String get ccMuteRemoteOn => 'Remote audio muted (host speakers unchanged)';
+  @override
+  String get ccMuteRemoteOff => 'Receiving remote audio stream';
+  @override
+  String get ccLockAfterEndTitle => 'Lock screen on disconnect';
+  @override
+  String get ccLockAfterEndSubtitle =>
+      'Automatically lock remote Mac when session ends';
+  @override
+  String get ccGroupDevTools => 'Developer Tools';
+  @override
+  String get ccPortForward => 'Ports';
+  @override
+  String ccPortForwardCount(int count) => 'Ports · $count';
+  @override
+  String get ccFileTransfer => 'File Transfer';
+  @override
+  String get ccTerminal => 'Terminal';
+  @override
+  String get ccHudSubtitle => 'Live P2P/WSS, FPS, RTT, and packet loss in top bar';
+  @override
+  String get ccHotkeyEditorSubtitle =>
+      'Avoids common Cursor & VS Code shortcut conflicts';
+  @override
+  String get ccHotkeyOrbTitle => 'Toggle Floating Orb';
+  @override
+  String get ccHotkeyOrbSubtitle => 'Show or hide the Control Center orb';
+  @override
+  String get ccHotkeyPipTitle => 'Toggle Mini Window';
+  @override
+  String get ccHotkeyPipSubtitle => 'Switch between Mini Window and full size';
+  @override
+  String get ccHotkeyEscapeTitle => 'Release Keyboard Grab';
+  @override
+  String get ccHotkeyEscapeSubtitle =>
+      'Click keycap to record (exit full-screen grab)';
+  @override
+  String get ccHotkeyFileTransferTitle => 'Open File Transfer';
+  @override
+  String get ccHotkeyFileTransferSubtitle =>
+      'Jump directly to dual-pane File Transfer';
+  @override
+  String get ccHotkeyHudTitle => 'Toggle Network HUD';
+  @override
+  String get ccHotkeyHudSubtitle => 'Show or hide live latency & bitrate HUD';
+  @override
+  String get ccHotkeyResetDefaults => 'Reset Defaults';
+  @override
+  String get ccHotkeyMoreShortcuts => 'More Shortcuts';
+  @override
+  String get ccHotkeySaveApply => 'Save & Apply';
+  @override
+  String get ccHotkeySwitchDisplaysTitle => 'Switch Displays';
+  @override
+  String get ccHotkeySwitchDisplaysSubtitle =>
+      'Cycle previous / next display tab';
+  @override
+  String get ccHotkeyRecordingPrompt => 'Press keys…';
+  @override
+  String get ccHotkeyUnset => 'Not Set';
+  @override
+  String get ccHotkeyClearTooltip => 'Clear hotkey';
+  @override
+  String get ccHotkeyPassthroughOn =>
+      'System Shortcut Passthrough (active via CGEventTap)';
+  @override
+  String get ccHotkeyPassthroughOff =>
+      'System Shortcut Passthrough (currently off)';
+
+  // PiP Overlay
+  @override
+  String get pipPrivacyShieldTooltip => 'Privacy Screen active';
+  @override
+  String get pipPrevDisplayTooltip => 'Previous display';
+  @override
+  String get pipNextDisplayTooltip => 'Next display';
+  @override
+  String pipDisplayBadge(int current, int total) => 'D$current/$total';
+  @override
+  String get pipPrivacySwitchDisabled =>
+      'Display switching unavailable in Privacy Screen';
+  @override
+  String pipRestoreTooltip(String hint) => 'Restore window ($hint)';
+  @override
+  String get pipRestoreButton => 'Restore';
+  @override
+  String pipCanvasRestoreHint(String hint) =>
+      'Double-click or press $hint to restore';
+
+  // Port Forwarding
+  @override
+  String get pfWindowTitle => 'Port Forwarding';
+  @override
+  String get pfStatusIsolatedTag => 'Isolated Tunnel';
+  @override
+  String get pfStatusStandaloneTag => 'Standalone · Live';
+  @override
+  String get pfCustomRulesHeader => 'Custom Forwarding Rules';
+  @override
+  String get pfFooterNote =>
+      'Maps remote localhost to 127.0.0.1 only. Tunnel errors are isolated from your desktop session.';
+  @override
+  String get pfPopoverTitle => 'Port Forwarding';
+  @override
+  String get pfPopoverSubtitle => 'Forward remote Mac localhost ports to this Mac';
+  @override
+  String get pfOpenStandaloneTooltip => 'Open in standalone window';
+  @override
+  String pfBannerActive(int count) => count == 1
+      ? 'Active: 1 forwarded service'
+      : 'Active: $count forwarded services';
+  @override
+  String pfBannerSaved(int count) => count == 1
+      ? '1 saved rule · Toggle any port to start'
+      : '$count saved rules · Toggle any port to start';
+  @override
+  String get pfBannerEmpty => 'No active forwards · Toggle any port to start';
+  @override
+  String get pfActivateSaved => 'Activate';
+  @override
+  String get pfTunnelActiveHint => 'Tunnel active · Isolated channel';
+  @override
+  String get pfOpenLocalBrowser => 'Open in Browser ↗';
+  @override
+  String get pfSavedPending => 'Saved · Idle';
+  @override
+  String get pfDisabled => 'Off';
+  @override
+  String get pfOpenBrowserShort => 'Open ↗';
+  @override
+  String get pfRemovePortTooltip => 'Remove forwarded port';
+  @override
+  String get pfCustomInputHint => 'Enter port (e.g. 4000 or 3001:3000)…';
+  @override
+  String get pfCustomAddButton => '+ Add';
+  @override
+  String get pfErrEmptyInput => 'Enter a port (e.g. 4000 or 3001:3000)';
+  @override
+  String get pfErrInvalidPortRange =>
+      'Port must be an integer between 1 and 65535';
+  @override
+  String get pfErrInvalidPairFormat =>
+      'Invalid format. Use local:remote (1–65535)';
+  @override
+  String get pfErrInvalidTriplePortRange =>
+      'Invalid port range. Ports must be between 1 and 65535';
+  @override
+  String get pfErrInvalidRemoteHost => 'Invalid remote hostname';
+  @override
+  String get pfErrInvalidFormat =>
+      'Invalid format. Use port, local:remote, or local:host:remote';
+  @override
+  String pfErrTunnelStream(String detail) => 'Port tunnel error: $detail';
+  @override
+  String pfErrTunnelStartFailed(String detail) =>
+      'Failed to start port tunnel: $detail';
+  @override
+  String get pfErrPasswordRequired =>
+      'Device password required for isolated tunnel. Open the standalone Ports window or trust this Mac.';
+  @override
+  String pfErrLocalPortOccupiedByCustom(int port) =>
+      'Local port :$port is already used by a custom rule';
+  @override
+  String pfErrEnablePortFailed(int port, String detail) =>
+      'Failed to forward port :$port: $detail';
+  @override
+  String pfErrDisablePortFailed(int port, String detail) =>
+      'Failed to stop forwarding port :$port: $detail';
+  @override
+  String pfErrTogglePortFailed(int port, String detail) =>
+      'Port :$port operation failed: $detail';
+  @override
+  String pfErrDuplicateLocalPort(int port) =>
+      'A rule for local port :$port already exists';
+  @override
+  String pfErrAddPortFailed(int port, String detail) =>
+      'Failed to add port :$port: $detail';
+  @override
+  String pfErrAddPortSimpleFailed(int port, String detail) =>
+      'Failed to add port :$port: $detail';
+  @override
+  String pfErrRemovePortFailed(int port, String detail) =>
+      'Failed to remove port :$port: $detail';
+  @override
+  String pfErrRemovePortSimpleFailed(int port, String detail) =>
+      'Failed to remove port :$port: $detail';
+  @override
+  String pfErrInvalidPortNumber(int port) => 'Invalid port: $port';
+  @override
+  String pfErrOpenBrowserFailed(String uri) => 'Could not open browser: $uri';
+  @override
+  String pfErrOpenBrowserFailedDetail(String uri, String detail) =>
+      'Could not open browser: $uri ($detail)';
+
+  // Terminal
+  @override
+  String get termWindowTitle => 'Terminal';
+  @override
+  String get termNewTabTooltip => 'New Terminal Tab';
+
+  // File Transfer
+  @override
+  String get ftWindowTitle => 'File Transfer';
+  @override
+  String get ftKindDiskImage => 'Disk Image';
+  @override
+  String get ftKindInstaller => 'Installer';
+  @override
+  String get ftKindArchive => 'Archive';
+  @override
+  String get ftKindPng => 'PNG';
+  @override
+  String get ftKindJpeg => 'JPEG';
+  @override
+  String get ftKindWebp => 'WebP';
+  @override
+  String get ftKindSvg => 'SVG';
+  @override
+  String get ftKindGif => 'GIF';
+  @override
+  String get ftKindHeic => 'HEIC';
+  @override
+  String get ftKindText => 'Text';
+  @override
+  String get ftKindPdf => 'PDF';
+  @override
+  String get ftKindLog => 'Log';
+  @override
+  String get ftKindConfig => 'Config';
+  @override
+  String get ftKindDrive => 'Disk';
+  @override
+  String get ftKindFolder => 'Folder';
+  @override
+  String get ftKindFile => 'File';
+  @override
+  String ftEtaSeconds(int secs) => '${secs}s left';
+  @override
+  String ftEtaMinutesSeconds(int mins, int secs) => '${mins}m ${secs}s left';
+  @override
+  String ftEtaMinutes(int mins) => '${mins}m left';
+  @override
+  String ftEtaHoursMinutes(int hours, int mins) => '${hours}h ${mins}m left';
+  @override
+  String ftSelectedWithSize(int count, String size) => '$count selected ($size)';
+  @override
+  String ftSelectedCount(int count) => '$count selected';
+  @override
+  String get ftLocalMacFallback => 'This Mac';
+  @override
+  String get ftSessionReady => 'Ready';
+  @override
+  String get ftRouteP2pE2ee => 'Direct P2P · E2EE';
+  @override
+  String get ftRouteP2p => 'Direct P2P';
+  @override
+  String get ftRouteRelayE2ee => 'Relay · E2EE';
+  @override
+  String get ftRouteRelay => 'Relay';
+  @override
+  String get ftRouteConnecting => 'Securing Channel…';
+  @override
+  String get ftOpenDesktop => 'Open Desktop';
+  @override
+  String get ftDropToSendHint => 'Drop to send to remote folder';
+  @override
+  String get ftSend => 'Send';
+  @override
+  String ftSendCount(int count) => 'Send $count';
+  @override
+  String get ftReceive => 'Receive';
+  @override
+  String ftReceiveCount(int count) => 'Receive $count';
+  @override
+  String get ftFilterTooltip => 'Filter folder (⌘F)';
+  @override
+  String get ftFilterHint => 'Filter files in this folder…';
+  @override
+  String ftFilterMatchCount(int count) =>
+      count == 1 ? '1 match' : '$count matches';
+  @override
+  String get ftColName => 'Name';
+  @override
+  String get ftColModified => 'Modified';
+  @override
+  String get ftColKind => 'Kind';
+  @override
+  String get ftColSize => 'Size';
+  @override
+  String get ftEmptyNoMatch => 'No matching files';
+  @override
+  String get ftEmptyDir => 'This folder is empty';
+  @override
+  String get ftContextSendToRemote => 'Send to Remote';
+  @override
+  String get ftContextReceiveToLocal => 'Receive to Local';
+  @override
+  String ftFooterFiltered(String dir, int filtered, int total) =>
+      'Filtered in $dir · $filtered of $total';
+  @override
+  String ftFooterSelected(int total, String summary) =>
+      total == 1 ? '1 item · $summary' : '$total items · $summary';
+  @override
+  String ftFooterLocalIdle(int total) => total == 1
+      ? '1 item · Double-click to open'
+      : '$total items · Double-click to open';
+  @override
+  String ftFooterRemoteIdle(int total) => total == 1
+      ? '1 item · Drop files from Finder to send'
+      : '$total items · Drop files from Finder to send';
+  @override
+  String get ftExitSearch => 'ESC Exit';
+  @override
+  String get ftDeleteSelected => 'Delete';
+  @override
+  String get ftSelectAll => '⌘A Select All';
+  @override
+  String ftQueueFinished(int count) => '$count Done';
+  @override
+  String ftQueuePaused(int count) => '$count Paused';
+  @override
+  String get ftQueueTitle => 'Transfer Queue';
+  @override
+  String ftQueueActiveWithSpeed(int count, String speed) =>
+      '$count active · $speed/s';
+  @override
+  String ftQueueActive(int count) => '$count active';
+  @override
+  String get ftQueueIdle => 'Idle';
+  @override
+  String get ftQueueReadyHint => 'End-to-end encrypted · Ready for drag & drop';
+  @override
+  String get ftQueueResumeAll => 'Resume All';
+  @override
+  String get ftQueueClearCompleted => 'Clear Done';
+  @override
+  String get ftQueueCancelAll => 'Cancel All';
+  @override
+  String get ftQueueExpandTooltip => 'Expand queue';
+  @override
+  String get ftQueueCollapseTooltip => 'Collapse queue';
+  @override
+  String get ftQueueEmptyTitle => 'No active transfers';
+  @override
+  String get ftQueueEmptyHint =>
+      '· Select files and click Send / Receive, or drag from Finder into the remote pane';
+  @override
+  String get ftQueueColName => 'File Name';
+  @override
+  String get ftQueueColStatus => 'Status & Progress';
+  @override
+  String get ftQueueColSource => 'Source';
+  @override
+  String get ftQueueColTarget => 'Destination';
+  @override
+  String get ftQueueColActions => 'Actions';
+  @override
+  String get ftJobResumeTooltip => 'Resume transfer';
+  @override
+  String get ftJobRemoveTooltip => 'Remove record';
+  @override
+  String get ftJobCancelTooltip => 'Cancel transfer';
+  @override
+  String ftJobTransferring(String pct) => 'Transferring · $pct';
+  @override
+  String get ftJobCanceled => 'Canceled';
+  @override
+  String get ftJobSkipped => 'Skipped';
+  @override
+  String get ftJobReceived => 'Received';
+  @override
+  String get ftJobSent => 'Sent';
+  @override
+  String get ftJobCompleted => 'Done';
+  @override
+  String ftJobPausedPct(String pct) => 'Paused · $pct';
+  @override
+  String get ftJobPaused => 'Paused';
+  @override
+  String get ftJobPausedHint => 'Click resume on the right to continue';
+  @override
+  String get ftJobFailed => 'Failed';
+  @override
+  String get ftJobPending => 'Pending';
+  @override
+  String get ftSideLocal => 'Local';
+  @override
+  String get ftSideRemote => 'Remote';
+
+  // Connection Manager (--cm)
+  @override
+  String cmKindPortForwardDetail(String detail) => 'Port Forwarding · $detail';
+  @override
+  String get cmKindFile => 'File Transfer';
+  @override
+  String get cmKindTerminal => 'Terminal';
+  @override
+  String get cmKindPortForward => 'Port Forwarding';
+  @override
+  String get cmKindCamera => 'Remote Session';
+  @override
+  String get cmKindRemote => 'Remote Desktop';
+  @override
+  String get cmWaiting => 'Waiting for incoming session…';
+  @override
+  String get cmStatusDisconnected => 'Disconnected';
+  @override
+  String cmStatusConnected(String duration) => 'Connected · $duration';
+  @override
+  String get cmStatusRequesting => 'Requesting control of this Mac…';
+  @override
+  String get cmPermissionsTitle => 'Session Permissions';
+  @override
+  String get cmPermInput => 'Input';
+  @override
+  String get cmPermClipboard => 'Clipboard';
+  @override
+  String get cmPermAudio => 'Audio';
+  @override
+  String get cmPermFiles => 'Files';
+  @override
+  String get cmPermPrivacy => 'Privacy';
+  @override
+  String get cmCloseWindow => 'Close Window';
+  @override
+  String get cmDisconnect => 'Disconnect';
+  @override
+  String get cmAccept => 'Accept';
+  @override
+  String get cmDecline => 'Decline';
+}

@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/file_manager_page.dart';
 import 'package:flutter_hbb/desktop/widgets/list_search_action_listener.dart';
@@ -102,22 +103,7 @@ const Set<String> _kShellExts = {
   '.command',
 };
 
-const Map<String, String> _kExtLabels = {
-  '.dmg': '磁盘映像',
-  '.pkg': '安装包',
-  '.zip': '归档',
-  '.tar': '归档',
-  '.gz': '归档',
-  '.tgz': '归档',
-  '.7z': '归档',
-  '.rar': '归档',
-  '.png': 'PNG 图像',
-  '.jpg': 'JPEG 图像',
-  '.jpeg': 'JPEG 图像',
-  '.webp': 'WebP 图像',
-  '.svg': 'SVG 矢量',
-  '.gif': 'GIF 图像',
-  '.heic': 'HEIC 图像',
+const Map<String, String> _kStaticExtLabels = {
   '.rs': 'Rust',
   '.dart': 'Dart',
   '.py': 'Python',
@@ -133,16 +119,31 @@ const Map<String, String> _kExtLabels = {
   '.yaml': 'YAML',
   '.yml': 'YAML',
   '.md': 'Markdown',
-  '.txt': '文本文档',
-  '.pdf': 'PDF 文档',
   '.sh': 'Shell',
   '.zsh': 'Shell',
   '.bash': 'Shell',
   '.command': 'Shell',
-  '.log': '日志',
   '.csv': 'CSV',
-  '.env': '配置',
 };
+
+String? _localizedExtLabel(String ext, VibeStrings l10n) {
+  return switch (ext) {
+    '.dmg' => l10n.ftKindDiskImage,
+    '.pkg' => l10n.ftKindInstaller,
+    '.zip' || '.tar' || '.gz' || '.tgz' || '.7z' || '.rar' => l10n.ftKindArchive,
+    '.png' => l10n.ftKindPng,
+    '.jpg' || '.jpeg' => l10n.ftKindJpeg,
+    '.webp' => l10n.ftKindWebp,
+    '.svg' => l10n.ftKindSvg,
+    '.gif' => l10n.ftKindGif,
+    '.heic' => l10n.ftKindHeic,
+    '.txt' => l10n.ftKindText,
+    '.pdf' => l10n.ftKindPdf,
+    '.log' => l10n.ftKindLog,
+    '.env' => l10n.ftKindConfig,
+    _ => _kStaticExtLabels[ext],
+  };
+}
 
 /// Classifies an [Entry] into a semantic macOS visual badge category.
 VibeFileKind classifyVibeFileKind(Entry entry) {
@@ -165,22 +166,24 @@ VibeFileKind classifyVibeFileName(String name) {
   return VibeFileKind.doc;
 }
 
-/// Returns a concise, human-friendly kind label for the "类型" column.
-String vibeFileKindLabel(Entry entry) {
-  if (entry.isDrive) return '磁盘';
-  if (entry.isDirectory) return '文件夹';
+/// Returns a concise, human-friendly kind label for the Kind column.
+String vibeFileKindLabel(Entry entry, [VibeStrings? l10n]) {
+  final s = l10n ?? VibeL10n.current;
+  if (entry.isDrive) return s.ftKindDrive;
+  if (entry.isDirectory) return s.ftKindFolder;
   final lower = entry.name.toLowerCase();
   if (lower.endsWith('.tar.gz') || lower.endsWith('.tar.bz2')) {
-    return '归档';
+    return s.ftKindArchive;
   }
   final ext = p.extension(lower);
-  if (_kExtLabels.containsKey(ext)) {
-    return _kExtLabels[ext]!;
+  final mapped = _localizedExtLabel(ext, s);
+  if (mapped != null) {
+    return mapped;
   }
   if (ext.length > 1 && ext.length <= 6) {
     return ext.substring(1).toUpperCase();
   }
-  return '文件';
+  return s.ftKindFile;
 }
 
 /// Formats file modification timestamps into clean tabular `YYYY-MM-DD HH:mm`.
@@ -226,43 +229,52 @@ String formatTransferEta({
   required int finishedBytes,
   required int totalBytes,
   required double speedBytesPerSec,
+  VibeStrings? l10n,
 }) {
   if (totalBytes <= 0 || speedBytesPerSec <= 1.0) return '';
   final remaining = totalBytes - finishedBytes;
   if (remaining <= 0) return '';
+  final s = l10n ?? VibeL10n.current;
   final secs = (remaining / speedBytesPerSec).ceil();
-  if (secs < 60) return '剩余 ${secs}s';
+  if (secs < 60) return s.ftEtaSeconds(secs);
   final mins = secs ~/ 60;
   final remSecs = secs % 60;
   if (mins < 60) {
-    return remSecs > 0 ? '剩余 ${mins}m ${remSecs}s' : '剩余 ${mins}m';
+    return remSecs > 0
+        ? s.ftEtaMinutesSeconds(mins, remSecs)
+        : s.ftEtaMinutes(mins);
   }
   final hours = mins ~/ 60;
   final remMins = mins % 60;
-  return '剩余 ${hours}h ${remMins}m';
+  return s.ftEtaHoursMinutes(hours, remMins);
 }
 
 /// Builds a concise footer summary for selected entries (count + total bytes).
-String formatSelectionSummary(List<Entry> selected) {
+String formatSelectionSummary(List<Entry> selected, [VibeStrings? l10n]) {
   if (selected.isEmpty) return '';
+  final s = l10n ?? VibeL10n.current;
   final totalBytes = selected.fold<int>(
     0,
     (acc, e) => acc + (e.isFile ? max(0, e.size) : 0),
   );
   if (totalBytes > 0) {
-    return '已选 ${selected.length} 项 (${readableFileSize(totalBytes.toDouble())})';
+    return s.ftSelectedWithSize(
+      selected.length,
+      readableFileSize(totalBytes.toDouble()),
+    );
   }
-  return '已选 ${selected.length} 项';
+  return s.ftSelectedCount(selected.length);
 }
 
 /// Returns a clean local Mac hostname without `.local` suffix.
-String formatLocalMacName() {
+String formatLocalMacName([VibeStrings? l10n]) {
+  final fallback = (l10n ?? VibeL10n.current).ftLocalMacFallback;
   try {
     final host = Platform.localHostname.trim();
-    if (host.isEmpty) return '本机 Mac';
+    if (host.isEmpty) return fallback;
     return host.endsWith('.local') ? host.substring(0, host.length - 6) : host;
   } catch (_) {
-    return '本机 Mac';
+    return fallback;
   }
 }
 
@@ -332,7 +344,7 @@ class VibeFileTransferTitleBar extends StatelessWidget {
             const VibeBotBadge(size: 24),
             const SizedBox(width: 8),
             Text(
-              '文件传输',
+              context.vibeL10n.ftWindowTitle,
               style: TextStyle(
                 fontSize: 14,
                 fontWeight: FontWeight.w700,
@@ -360,7 +372,7 @@ class VibeFileTransferTitleBar extends StatelessWidget {
                       const SizedBox(width: 6),
                     ],
                     _VibeCircleIconButton(
-                      tooltip: '连接其他设备',
+                      tooltip: context.vibeL10n.remoteConnectOtherDevice,
                       icon: Icons.add_rounded,
                       onPressed: () => rustDeskWinManager.call(
                         WindowType.Main,
@@ -548,12 +560,13 @@ class _VibeRouteStatusPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
     if (!Get.isRegistered<FFI>(tag: 'ft_$peerId')) {
       return _buildChip(
         glass,
         dot: glass.textMuted,
         bg: glass.glassSurface,
-        text: '会话就绪',
+        text: l10n.ftSessionReady,
         textColor: glass.textSecondary,
       );
     }
@@ -568,17 +581,17 @@ class _VibeRouteStatusPill extends StatelessWidget {
         final Color bg;
         final Color fg;
         if (direct == true) {
-          label = secure == true ? '直连 P2P · E2EE' : '直连 P2P';
+          label = secure == true ? l10n.ftRouteP2pE2ee : l10n.ftRouteP2p;
           dot = glass.mint;
           bg = glass.mintSoft;
           fg = glass.isDark ? const Color(0xFF6EE7B7) : const Color(0xFF047857);
         } else if (direct == false) {
-          label = secure == true ? '中继通道 · E2EE' : '中继通道';
+          label = secure == true ? l10n.ftRouteRelayE2ee : l10n.ftRouteRelay;
           dot = glass.brandOrbitStart;
           bg = glass.brandSoft;
           fg = glass.isDark ? const Color(0xFFC7D2FE) : const Color(0xFF4338CA);
         } else {
-          label = '加密通道建立中';
+          label = l10n.ftRouteConnecting;
           dot = glass.amber;
           bg = glass.amberSoft;
           fg = glass.isDark ? const Color(0xFFFDE68A) : const Color(0xFFB45309);
@@ -686,7 +699,7 @@ class _VibeTitleBarJumpDesktopPillState
               ),
               const SizedBox(width: 6),
               Text(
-                '进入桌面',
+                context.vibeL10n.ftOpenDesktop,
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
@@ -725,7 +738,6 @@ class VibeFileTransferView extends StatefulWidget {
 }
 
 class _VibeFileTransferViewState extends State<VibeFileTransferView> {
-  final String _localDeviceName = formatLocalMacName();
   bool _localDropHover = false;
   bool _remoteDropHover = false;
 
@@ -801,7 +813,7 @@ class _VibeFileTransferViewState extends State<VibeFileTransferView> {
                           controller: widget.model.localController,
                           ffi: widget.ffi,
                           mouseFocusScope: widget.mouseFocusScope,
-                          deviceName: _localDeviceName,
+                          deviceName: formatLocalMacName(context.vibeL10n),
                           isDropHover: _localDropHover,
                         ),
                       ),
@@ -1310,12 +1322,16 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
                             color: glass.brandOrbitStart,
                           ),
                           const SizedBox(width: 8),
-                          Text(
-                            '松开以发送到远端当前目录',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                              color: glass.textPrimary,
+                          Flexible(
+                            child: Text(
+                              context.vibeL10n.ftDropToSendHint,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: glass.textPrimary,
+                              ),
                             ),
                           ),
                         ],
@@ -1373,11 +1389,12 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
     );
 
     final transferCta = Obx(() {
+      final l10n = context.vibeL10n;
       final count = selectedItems.items.length;
       final enabled = SelectedItems.valid(selectedItems.items);
       final label = isLocal
-          ? (count > 0 ? '发送 $count 项' : '发送')
-          : (count > 0 ? '接收 $count 项' : '接收');
+          ? (count > 0 ? l10n.ftSendCount(count) : l10n.ftSend)
+          : (count > 0 ? l10n.ftReceiveCount(count) : l10n.ftReceive);
       return _VibeDirectionalCta(
         label: label,
         isLocal: isLocal,
@@ -1571,7 +1588,7 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
             ),
             const SizedBox(width: 4),
             Tooltip(
-              message: '筛选当前目录 (⌘F)',
+              message: context.vibeL10n.ftFilterTooltip,
               child: InkWell(
                 borderRadius: BorderRadius.circular(6),
                 onTap: _enterSearchMode,
@@ -1681,6 +1698,7 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
   }
 
   Widget _buildInlineSearchCapsule(VibeGlassTheme glass) {
+    final l10n = context.vibeL10n;
     final matchCount = _filteredEntries().length;
     return Container(
       height: 32,
@@ -1707,7 +1725,7 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
                 fontWeight: FontWeight.w500,
               ),
               decoration: InputDecoration(
-                hintText: '筛选当前目录文件...',
+                hintText: l10n.ftFilterHint,
                 hintStyle: TextStyle(fontSize: 12, color: glass.textMuted),
                 border: InputBorder.none,
                 isDense: true,
@@ -1727,7 +1745,7 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
                 borderRadius: BorderRadius.circular(999),
               ),
               child: Text(
-                '$matchCount 个匹配',
+                l10n.ftFilterMatchCount(matchCount),
                 style: TextStyle(
                   fontSize: 10.5,
                   fontWeight: FontWeight.w600,
@@ -1918,23 +1936,32 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
             const SizedBox(width: 10),
             Expanded(
               flex: 42,
-              child: sortHeader(label: '名称', sortBy: SortBy.name),
+              child: sortHeader(
+                label: context.vibeL10n.ftColName,
+                sortBy: SortBy.name,
+              ),
             ),
             const SizedBox(width: 8),
             SizedBox(
               width: 122,
-              child: sortHeader(label: '修改日期', sortBy: SortBy.modified),
+              child: sortHeader(
+                label: context.vibeL10n.ftColModified,
+                sortBy: SortBy.modified,
+              ),
             ),
             const SizedBox(width: 8),
             SizedBox(
               width: 66,
-              child: sortHeader(label: '类型', sortBy: SortBy.type),
+              child: sortHeader(
+                label: context.vibeL10n.ftColKind,
+                sortBy: SortBy.type,
+              ),
             ),
             const SizedBox(width: 8),
             SizedBox(
               width: 74,
               child: sortHeader(
-                label: '大小',
+                label: context.vibeL10n.ftColSize,
                 sortBy: SortBy.size,
                 align: TextAlign.right,
               ),
@@ -1990,7 +2017,9 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  _searchText.value.isNotEmpty ? '没有匹配的文件' : '当前目录为空',
+                  _searchText.value.isNotEmpty
+                      ? context.vibeL10n.ftEmptyNoMatch
+                      : context.vibeL10n.ftEmptyDir,
                   style: TextStyle(fontSize: 13, color: glass.textMuted),
                 ),
               ],
@@ -2033,7 +2062,11 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
             }
             _sendSelected();
           },
-          child: Text(isLocal ? '发送到远端' : '接收到本机'),
+          child: Text(
+            isLocal
+                ? context.vibeL10n.ftContextSendToRemote
+                : context.vibeL10n.ftContextReceiveToLocal,
+          ),
         ),
       if (canRename)
         mod_menu.PopupMenuItem(
@@ -2063,6 +2096,7 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
 
   Widget _buildPaneFooter(VibeGlassTheme glass) {
     return Obx(() {
+      final l10n = context.vibeL10n;
       final total = controller.directory.value.entries.length;
       final filtered = _filteredEntries().length;
       final selected = selectedItems.items.toList(growable: false);
@@ -2074,12 +2108,16 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
           controller.directory.value.path,
           controller.options.value.home,
         );
-        leftText = '筛选自 $dirLabel · 显示 $filtered / $total 项';
+        leftText = l10n.ftFooterFiltered(dirLabel, filtered, total);
       } else if (selected.isNotEmpty) {
-        leftText = '共 $total 项 · ${formatSelectionSummary(selected)}';
+        leftText = l10n.ftFooterSelected(
+          total,
+          formatSelectionSummary(selected, l10n),
+        );
       } else {
-        leftText =
-            isLocal ? '共 $total 项 · 双击进入目录' : '共 $total 项 · 支持从 Finder 直接拖入发送';
+        leftText = isLocal
+            ? l10n.ftFooterLocalIdle(total)
+            : l10n.ftFooterRemoteIdle(total);
       }
 
       return Container(
@@ -2104,7 +2142,7 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
               InkWell(
                 onTap: _exitSearchMode,
                 child: Text(
-                  'ESC 退出搜索',
+                  l10n.ftExitSearch,
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight: FontWeight.w500,
@@ -2116,7 +2154,7 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
               InkWell(
                 onTap: _deleteSelected,
                 child: Text(
-                  '删除所选',
+                  l10n.ftDeleteSelected,
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight: FontWeight.w600,
@@ -2128,7 +2166,7 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
               InkWell(
                 onTap: () => selectedItems.selectAll(_filteredEntries()),
                 child: Text(
-                  '⌘A 全选',
+                  l10n.ftSelectAll,
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight: FontWeight.w500,
@@ -2179,7 +2217,7 @@ class _VibeFileRowState extends State<_VibeFileRow> {
     final glass = VibeGlassTheme.of(context);
     final entry = widget.entry;
     final kind = classifyVibeFileKind(entry);
-    final kindLabel = vibeFileKindLabel(entry);
+    final kindLabel = vibeFileKindLabel(entry, context.vibeL10n);
     final sizeText =
         entry.isFile ? readableFileSize(entry.size.toDouble()) : '--';
     final modifiedText = entry.isDrive || entry.modifiedTime == 0
@@ -2432,9 +2470,10 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
     required int finishedCount,
     required double totalSpeed,
   }) {
+    final l10n = context.vibeL10n;
     final summaryParts = <String>[];
-    if (finishedCount > 0) summaryParts.add('已完成 $finishedCount');
-    if (pausedCount > 0) summaryParts.add('已暂停 $pausedCount');
+    if (finishedCount > 0) summaryParts.add(l10n.ftQueueFinished(finishedCount));
+    if (pausedCount > 0) summaryParts.add(l10n.ftQueuePaused(pausedCount));
 
     return Container(
       height: 44,
@@ -2451,7 +2490,7 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
                 ),
                 const SizedBox(width: 8),
                 Text(
-                  '传输队列',
+                  l10n.ftQueueTitle,
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w700,
@@ -2489,8 +2528,11 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
                           Flexible(
                             child: Text(
                               totalSpeed > 0
-                                  ? '$activeCount 项进行中 · ${readableFileSize(totalSpeed)}/s'
-                                  : '$activeCount 项进行中',
+                                  ? l10n.ftQueueActiveWithSpeed(
+                                      activeCount,
+                                      readableFileSize(totalSpeed),
+                                    )
+                                  : l10n.ftQueueActive(activeCount),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: glass.monoStyle(
@@ -2519,7 +2561,7 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
                       borderRadius: BorderRadius.circular(glass.pillRadius),
                     ),
                     child: Text(
-                      '空闲就绪',
+                      l10n.ftQueueIdle,
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w500,
@@ -2545,7 +2587,7 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
           if (jobs.isEmpty)
             Flexible(
               child: Text(
-                '端到端加密通道已建立 · 随时可拖入文件',
+                l10n.ftQueueReadyHint,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.right,
@@ -2555,14 +2597,14 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
           else ...[
             if (pausedCount > 0 && widget.onResumeAll != null) ...[
               _VibeQueueActionPill(
-                label: '全部恢复',
+                label: l10n.ftQueueResumeAll,
                 onPressed: widget.onResumeAll!,
               ),
               const SizedBox(width: 6),
             ],
             if (finishedCount > 0 && widget.onClearCompleted != null) ...[
               _VibeQueueActionPill(
-                label: '清除已完成',
+                label: l10n.ftQueueClearCompleted,
                 onPressed: widget.onClearCompleted!,
               ),
               const SizedBox(width: 6),
@@ -2570,7 +2612,7 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
             if ((activeCount > 0 || pausedCount > 0) &&
                 widget.onCancelAll != null) ...[
               _VibeQueueActionPill(
-                label: '全部取消',
+                label: l10n.ftQueueCancelAll,
                 danger: true,
                 onPressed: widget.onCancelAll!,
               ),
@@ -2579,7 +2621,9 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
           ],
           const SizedBox(width: 4),
           Tooltip(
-            message: _collapsed ? '展开传输队列' : '收起传输队列',
+            message: _collapsed
+                ? l10n.ftQueueExpandTooltip
+                : l10n.ftQueueCollapseTooltip,
             child: InkWell(
               borderRadius: BorderRadius.circular(7),
               onTap: () => setState(() => _collapsed = !_collapsed),
@@ -2608,6 +2652,7 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
   }
 
   Widget _buildEmptyDropStrip(VibeGlassTheme glass) {
+    final l10n = context.vibeL10n;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       child: CustomPaint(
@@ -2616,6 +2661,7 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
           radius: 12,
         ),
         child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
             color: glass.brandSoft.withAlpha(glass.isDark ? 26 : 16),
             borderRadius: BorderRadius.circular(12),
@@ -2631,7 +2677,7 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
                 ),
                 const SizedBox(width: 8),
                 Text(
-                  '暂无进行中的传输',
+                  l10n.ftQueueEmptyTitle,
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w700,
@@ -2641,7 +2687,7 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
                 const SizedBox(width: 6),
                 Flexible(
                   child: Text(
-                    '· 选中文件点击「发送 / 接收」，或直接从 Finder 拖拽文件到远端面板即可开始高速传输',
+                    l10n.ftQueueEmptyHint,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 12, color: glass.textSecondary),
@@ -2656,6 +2702,7 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
   }
 
   Widget _buildQueueTableHeader(VibeGlassTheme glass) {
+    final l10n = context.vibeL10n;
     final style = TextStyle(
       fontSize: 11.5,
       fontWeight: FontWeight.w500,
@@ -2669,19 +2716,65 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
           : const Color.fromRGBO(15, 23, 42, 0.02),
       child: Row(
         children: [
-          Expanded(flex: 24, child: Text('文件名称', style: style)),
+          Expanded(
+            flex: 24,
+            child: Text(
+              l10n.ftQueueColName,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: style,
+            ),
+          ),
           const SizedBox(width: 12),
-          Expanded(flex: 26, child: Text('状态与进度', style: style)),
+          Expanded(
+            flex: 26,
+            child: Text(
+              l10n.ftQueueColStatus,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: style,
+            ),
+          ),
           const SizedBox(width: 12),
-          SizedBox(width: 108, child: Text('大小', style: style)),
+          SizedBox(
+            width: 108,
+            child: Text(
+              l10n.ftColSize,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: style,
+            ),
+          ),
           const SizedBox(width: 12),
-          Expanded(flex: 16, child: Text('来源路径', style: style)),
+          Expanded(
+            flex: 16,
+            child: Text(
+              l10n.ftQueueColSource,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: style,
+            ),
+          ),
           const SizedBox(width: 12),
-          Expanded(flex: 16, child: Text('目标路径', style: style)),
+          Expanded(
+            flex: 16,
+            child: Text(
+              l10n.ftQueueColTarget,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: style,
+            ),
+          ),
           const SizedBox(width: 12),
           SizedBox(
             width: 64,
-            child: Text('操作', style: style, textAlign: TextAlign.right),
+            child: Text(
+              l10n.ftQueueColActions,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: style,
+              textAlign: TextAlign.right,
+            ),
           ),
         ],
       ),
@@ -2804,7 +2897,7 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
                 if (job.state == JobState.paused &&
                     widget.onResumeJob != null) ...[
                   _VibeSmallRowIconBtn(
-                    tooltip: '恢复传输',
+                    tooltip: context.vibeL10n.ftJobResumeTooltip,
                     icon: Icons.refresh_rounded,
                     accent: true,
                     onPressed: () => widget.onResumeJob!(job),
@@ -2813,13 +2906,13 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
                 ],
                 if (job.state == JobState.done || job.state == JobState.error)
                   _VibeSmallRowIconBtn(
-                    tooltip: '移除记录',
+                    tooltip: context.vibeL10n.ftJobRemoveTooltip,
                     icon: Icons.delete_outline_rounded,
                     onPressed: () => widget.onRemoveJob?.call(job),
                   )
                 else
                   _VibeSmallRowIconBtn(
-                    tooltip: '取消传输',
+                    tooltip: context.vibeL10n.ftJobCancelTooltip,
                     icon: Icons.close_rounded,
                     onPressed: () => widget.onCancelJob?.call(job),
                   ),
@@ -2832,12 +2925,14 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
   }
 
   Widget _buildJobStatusCell(VibeGlassTheme glass, JobProgress job) {
+    final l10n = context.vibeL10n;
     if (job.state == JobState.inProgress && job.type == JobType.transfer) {
       final pct = job.percent.clamp(0.0, 1.0);
       final eta = formatTransferEta(
         finishedBytes: job.finishedSize,
         totalBytes: job.totalSize,
         speedBytesPerSec: job.speed,
+        l10n: l10n,
       );
       final speedPart = job.recvJobRes && job.speed > 0
           ? '${readableFileSize(job.speed)}/s'
@@ -2851,15 +2946,20 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                '传输中 · ${job.percentText}',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  color: glass.brandOrbitStart,
+              Flexible(
+                child: Text(
+                  l10n.ftJobTransferring(job.percentText),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: glass.brandOrbitStart,
+                  ),
                 ),
               ),
-              if (meta.isNotEmpty)
+              if (meta.isNotEmpty) ...[
+                const SizedBox(width: 6),
                 Flexible(
                   child: Text(
                     meta,
@@ -2871,6 +2971,7 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
                     ),
                   ),
                 ),
+              ],
             ],
           ),
           const SizedBox(height: 5),
@@ -2902,7 +3003,7 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
         return _statusPill(
           glass,
           icon: Icons.cancel_outlined,
-          label: '已取消',
+          label: l10n.ftJobCanceled,
           bg: glass.isDark
               ? const Color.fromRGBO(255, 255, 255, 0.08)
               : const Color.fromRGBO(15, 23, 42, 0.06),
@@ -2913,14 +3014,14 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
         return _statusPill(
           glass,
           icon: Icons.skip_next_rounded,
-          label: '已跳过',
+          label: l10n.ftJobSkipped,
           bg: glass.amberSoft,
           fg: glass.isDark ? const Color(0xFFFDE68A) : const Color(0xFFB45309),
         );
       }
       final doneLabel = job.type == JobType.transfer
-          ? (job.isRemoteToLocal ? '已接收' : '已发送')
-          : '已完成';
+          ? (job.isRemoteToLocal ? l10n.ftJobReceived : l10n.ftJobSent)
+          : l10n.ftJobCompleted;
       return _statusPill(
         glass,
         icon: Icons.check_circle_rounded,
@@ -2936,7 +3037,9 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
           _statusPill(
             glass,
             icon: Icons.pause_circle_filled_rounded,
-            label: job.totalSize > 0 ? '已暂停 · ${job.percentText}' : '已暂停',
+            label: job.totalSize > 0
+                ? l10n.ftJobPausedPct(job.percentText)
+                : l10n.ftJobPaused,
             bg: glass.amberSoft,
             fg: glass.isDark
                 ? const Color(0xFFFDE68A)
@@ -2945,7 +3048,7 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
           const SizedBox(width: 8),
           Flexible(
             child: Text(
-              '点击右侧恢复断点续传',
+              l10n.ftJobPausedHint,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 11, color: glass.textMuted),
@@ -2961,7 +3064,7 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
           _statusPill(
             glass,
             icon: Icons.error_rounded,
-            label: '失败',
+            label: l10n.ftJobFailed,
             bg: glass.coralSoft,
             fg: glass.isDark
                 ? const Color(0xFFFDA4AF)
@@ -2988,7 +3091,7 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
     return _statusPill(
       glass,
       icon: Icons.schedule_rounded,
-      label: '等待中',
+      label: l10n.ftJobPending,
       bg: glass.brandSoft,
       fg: glass.brandOrbitStart,
     );
@@ -3088,7 +3191,7 @@ class _VibeSideBadge extends StatelessWidget {
               ),
       ),
       child: Text(
-        isLocal ? '本机' : '远端',
+        isLocal ? context.vibeL10n.ftSideLocal : context.vibeL10n.ftSideRemote,
         style: TextStyle(
           fontSize: 10.5,
           fontWeight: FontWeight.w700,

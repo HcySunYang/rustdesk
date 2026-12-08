@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_update_controller.dart';
 
 /// Presents the Liquid Glass macOS in-app update dialog (`AU01` Light /
@@ -11,10 +12,11 @@ Future<void> showVibeUpdateDialog(
   required VibeUpdateController controller,
 }) {
   final isDark = Theme.of(context).brightness == Brightness.dark;
+  final l10n = context.vibeL10n;
   return showGeneralDialog<void>(
     context: context,
     barrierDismissible: true,
-    barrierLabel: '关闭更新弹窗',
+    barrierLabel: l10n.updateBarrierLabel,
     barrierColor: Colors.black.withAlpha(isDark ? 145 : 75),
     transitionDuration: const Duration(milliseconds: 180),
     pageBuilder: (ctx, animation, secondaryAnimation) {
@@ -294,6 +296,7 @@ class VibeUpdateDialog extends StatelessWidget {
     VibeGlassTheme glass,
     VibeUpdateState state,
   ) {
+    final l10n = context.vibeL10n;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -302,9 +305,9 @@ class VibeUpdateDialog extends StatelessWidget {
           context,
           glass,
           badge: const VibeBotBadge(size: 42),
-          title: '正在检查更新…',
+          title: l10n.updateCheckingTitle,
           subtitle: Text(
-            '正在连接更新服务获取最新版本信息',
+            l10n.updateCheckingSubtitle,
             style: TextStyle(fontSize: 12, color: glass.textSecondary),
           ),
           state: state,
@@ -334,8 +337,8 @@ class VibeUpdateDialog extends StatelessWidget {
               const SizedBox(height: 12),
               Text(
                 state.formattedCurrentVersion.isNotEmpty
-                    ? '当前版本 ${state.formattedCurrentVersion}'
-                    : '正在核对版本信息…',
+                    ? l10n.updateCurrentVersion(state.formattedCurrentVersion)
+                    : l10n.updateCheckingVersionFallback,
                 style: glass.monoStyle(
                   fontSize: 12,
                   color: glass.textSecondary,
@@ -350,7 +353,7 @@ class VibeUpdateDialog extends StatelessWidget {
           children: [
             VibeGlassCapsule(
               key: VibeUpdateDialog.laterButtonKey,
-              label: '取消',
+              label: l10n.commonCancel,
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
               fontSize: 12.5,
               onPressed: () => _close(context, state),
@@ -366,6 +369,7 @@ class VibeUpdateDialog extends StatelessWidget {
     VibeGlassTheme glass,
     VibeUpdateState state,
   ) {
+    final l10n = context.vibeL10n;
     final currentVer = state.formattedCurrentVersion;
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -381,7 +385,7 @@ class VibeUpdateDialog extends StatelessWidget {
             icon: Icons.check_circle_rounded,
             iconColor: glass.mint,
           ),
-          title: '已是最新版本',
+          title: l10n.updateUpToDateTitle,
           subtitle: currentVer.isNotEmpty
               ? Wrap(
                   spacing: 6,
@@ -414,7 +418,7 @@ class VibeUpdateDialog extends StatelessWidget {
             border: Border.all(color: glass.divider, width: 1),
           ),
           child: Text(
-            '当前运行的 VibeRemote 已是最新版本，你可以继续安心使用。',
+            l10n.updateUpToDateBody,
             style: TextStyle(
               fontSize: 12.5,
               height: 1.45,
@@ -428,7 +432,7 @@ class VibeUpdateDialog extends StatelessWidget {
           children: [
             VibeOrbitButton(
               key: VibeUpdateDialog.doneButtonKey,
-              label: '完成',
+              label: l10n.commonDone,
               padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
               onPressed: () => _close(context, state),
             ),
@@ -443,6 +447,8 @@ class VibeUpdateDialog extends StatelessWidget {
     VibeGlassTheme glass,
     VibeUpdateState state,
   ) {
+    final l10n = context.vibeL10n;
+    final locale = context.vibeLocale;
     final currentVer = state.formattedCurrentVersion;
     final latestVer = state.formattedLatestVersion;
     final versionRange = currentVer.isNotEmpty && latestVer.isNotEmpty
@@ -452,7 +458,7 @@ class VibeUpdateDialog extends StatelessWidget {
       if (state.effectiveSizeLabel.isNotEmpty) state.effectiveSizeLabel,
       if (state.formattedPublishedDate.isNotEmpty) state.formattedPublishedDate,
     ];
-    final notes = state.effectiveReleaseNotes;
+    final notes = state.effectiveReleaseNotesFor(l10n: l10n, locale: locale);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -462,7 +468,7 @@ class VibeUpdateDialog extends StatelessWidget {
           context,
           glass,
           badge: const VibeBotBadge(size: 42),
-          title: '发现新版本',
+          title: l10n.updateAvailableTitle,
           subtitle: Wrap(
             spacing: 8,
             runSpacing: 4,
@@ -496,7 +502,7 @@ class VibeUpdateDialog extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                '更新内容',
+                l10n.updateReleaseNotesTitle,
                 style: TextStyle(
                   fontSize: 11.5,
                   fontWeight: FontWeight.w700,
@@ -550,31 +556,39 @@ class VibeUpdateDialog extends StatelessWidget {
         const SizedBox(height: 18),
         Row(
           children: [
-            TextButton(
-              key: VibeUpdateDialog.skipVersionButtonKey,
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                foregroundColor: glass.textMuted,
-              ),
-              onPressed: () {
-                controller.skipCurrentVersion();
-                _close(context, state);
-              },
-              child: Text(
-                '跳过此版本',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                  color: glass.textMuted,
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  key: VibeUpdateDialog.skipVersionButtonKey,
+                  style: TextButton.styleFrom(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    foregroundColor: glass.textMuted,
+                  ),
+                  onPressed: () {
+                    controller.skipCurrentVersion();
+                    _close(context, state);
+                  },
+                  child: Text(
+                    l10n.updateSkipVersion,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: glass.textMuted,
+                    ),
+                  ),
                 ),
               ),
             ),
-            const Spacer(),
+            const SizedBox(width: 8),
             VibeGlassCapsule(
               key: VibeUpdateDialog.laterButtonKey,
-              label: '稍后再说',
+              label: l10n.updateLater,
               padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
               fontSize: 12.5,
               onPressed: () => _close(context, state),
@@ -582,7 +596,7 @@ class VibeUpdateDialog extends StatelessWidget {
             const SizedBox(width: 8),
             VibeOrbitButton(
               key: VibeUpdateDialog.downloadAndUpdateButtonKey,
-              label: '立即下载并更新',
+              label: l10n.updateDownloadAndUpdate,
               padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 9),
               onPressed: () =>
                   controller.startDownload(autoInstallOnReady: true),
@@ -599,6 +613,7 @@ class VibeUpdateDialog extends StatelessWidget {
     VibeUpdateState state,
     VibeUpdatePhase phase,
   ) {
+    final l10n = context.vibeL10n;
     final isVerifying = phase == VibeUpdatePhase.verifying;
     final progress = state.downloadProgress;
     final latestVer = state.formattedLatestVersion;
@@ -611,7 +626,9 @@ class VibeUpdateDialog extends StatelessWidget {
           context,
           glass,
           badge: const VibeBotBadge(size: 42),
-          title: isVerifying ? '正在验证安装包安全性…' : '正在下载新版本',
+          title: isVerifying
+              ? l10n.updateVerifyingTitle
+              : l10n.updateDownloadingTitle,
           subtitle: latestVer.isNotEmpty
               ? _buildVersionPill(glass, latestVer)
               : null,
@@ -623,8 +640,8 @@ class VibeUpdateDialog extends StatelessWidget {
             Expanded(
               child: Text(
                 isVerifying
-                    ? '下载完成，正在核验安装包完整性与签名…'
-                    : state.formattedDownloadStats,
+                    ? l10n.updateVerifyingDetail
+                    : state.formattedDownloadStatsFor(l10n),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: glass.monoStyle(
@@ -681,7 +698,7 @@ class VibeUpdateDialog extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '下载完成后将自动验证安装包完整性与开发者签名',
+                  l10n.updateVerifyNotice,
                   style: TextStyle(
                     fontSize: 11.5,
                     color: glass.textSecondary,
@@ -697,7 +714,7 @@ class VibeUpdateDialog extends StatelessWidget {
           children: [
             VibeGlassCapsule(
               key: VibeUpdateDialog.cancelDownloadButtonKey,
-              label: '取消下载',
+              label: l10n.updateCancelDownload,
               padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
               fontSize: 12.5,
               textColor: isVerifying ? glass.textMuted : glass.textSecondary,
@@ -706,7 +723,7 @@ class VibeUpdateDialog extends StatelessWidget {
             const Spacer(),
             VibeGlassCapsule(
               key: VibeUpdateDialog.backgroundDownloadButtonKey,
-              label: '后台下载',
+              label: l10n.updateBackgroundDownload,
               padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
               fontSize: 12.5,
               fontWeight: FontWeight.w600,
@@ -735,6 +752,7 @@ class VibeUpdateDialog extends StatelessWidget {
     VibeUpdateState state, {
     required bool installing,
   }) {
+    final l10n = context.vibeL10n;
     final currentVer = state.formattedCurrentVersion;
     final latestVer = state.formattedLatestVersion;
     final versionRange = currentVer.isNotEmpty && latestVer.isNotEmpty
@@ -756,7 +774,7 @@ class VibeUpdateDialog extends StatelessWidget {
             icon: Icons.check_circle_rounded,
             iconColor: glass.mint,
           ),
-          title: installing ? '正在安装更新…' : '新版本已准备就绪',
+          title: installing ? l10n.updateInstallingTitle : l10n.updateReadyTitle,
           subtitle: versionRange.isNotEmpty
               ? _buildVersionPill(
                   glass,
@@ -792,7 +810,7 @@ class VibeUpdateDialog extends StatelessWidget {
               const SizedBox(width: 9),
               Expanded(
                 child: Text(
-                  '安装包安全校验已通过，重启后立即生效。屏幕录制、辅助功能等系统权限与本机配置均会自动保留。',
+                  l10n.updateReadyBody,
                   style: TextStyle(
                     fontSize: 12.5,
                     height: 1.45,
@@ -827,7 +845,7 @@ class VibeUpdateDialog extends StatelessWidget {
                 const SizedBox(width: 9),
                 Expanded(
                   child: Text(
-                    '当前有 $activeCount 个远程连接进行中，安装更新将短暂断开，并在数秒后自动重启恢复。',
+                    l10n.updateActiveConnectionsNotice(activeCount),
                     style: TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w500,
@@ -846,7 +864,7 @@ class VibeUpdateDialog extends StatelessWidget {
           children: [
             VibeGlassCapsule(
               key: VibeUpdateDialog.installLaterButtonKey,
-              label: '稍后安装',
+              label: l10n.updateInstallLater,
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
               fontSize: 12.5,
               textColor: installing ? glass.textMuted : glass.textSecondary,
@@ -862,10 +880,10 @@ class VibeUpdateDialog extends StatelessWidget {
                   gradient: glass.orbitGradient,
                   borderRadius: BorderRadius.circular(glass.controlRadius),
                 ),
-                child: const Row(
+                child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    SizedBox(
+                    const SizedBox(
                       width: 14,
                       height: 14,
                       child: CircularProgressIndicator(
@@ -873,10 +891,10 @@ class VibeUpdateDialog extends StatelessWidget {
                         valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
                       ),
                     ),
-                    SizedBox(width: 8),
+                    const SizedBox(width: 8),
                     Text(
-                      '正在安装并重启…',
-                      style: TextStyle(
+                      l10n.updateInstallingRestartBtn,
+                      style: const TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
                         color: Colors.white,
@@ -888,7 +906,7 @@ class VibeUpdateDialog extends StatelessWidget {
             else
               VibeOrbitButton(
                 key: VibeUpdateDialog.installAndRestartButtonKey,
-                label: '立即安装并重启',
+                label: l10n.updateInstallAndRestartBtn,
                 padding:
                     const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
                 onPressed: () => controller.installUpdate(
@@ -906,6 +924,7 @@ class VibeUpdateDialog extends StatelessWidget {
     VibeGlassTheme glass,
     VibeUpdateState state,
   ) {
+    final l10n = context.vibeL10n;
     final currentVer = state.formattedCurrentVersion;
     final runningLabel = currentVer.isNotEmpty ? currentVer : 'VibeRemote';
 
@@ -923,7 +942,7 @@ class VibeUpdateDialog extends StatelessWidget {
             icon: Icons.error_outline_rounded,
             iconColor: glass.coral,
           ),
-          title: '未能完成自动更新',
+          title: l10n.updateErrorTitle,
           state: state,
         ),
         const SizedBox(height: 16),
@@ -935,7 +954,7 @@ class VibeUpdateDialog extends StatelessWidget {
             border: Border.all(color: glass.coral.withAlpha(90), width: 1),
           ),
           child: Text(
-            controller.friendlyErrorMessage,
+            state.friendlyErrorMessageFor(l10n),
             style: TextStyle(
               fontSize: 12.5,
               fontWeight: FontWeight.w500,
@@ -946,7 +965,7 @@ class VibeUpdateDialog extends StatelessWidget {
         ),
         const SizedBox(height: 10),
         Text(
-          '当前运行的 $runningLabel 未受任何影响，可继续正常使用。',
+          l10n.updateErrorUnaffected(runningLabel),
           style: TextStyle(
             fontSize: 12,
             height: 1.45,
@@ -957,19 +976,26 @@ class VibeUpdateDialog extends StatelessWidget {
         Row(
           children: [
             if (controller.canOpenPortal)
-              VibeGlassCapsule(
-                key: VibeUpdateDialog.openPortalButtonKey,
-                label: '前往官网手动下载',
-                icon: Icons.open_in_new_rounded,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
-                fontSize: 12.5,
-                onPressed: () => controller.openPortalDownloadPage(),
-              ),
-            const Spacer(),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: VibeGlassCapsule(
+                    key: VibeUpdateDialog.openPortalButtonKey,
+                    label: l10n.updateOpenPortalBtn,
+                    icon: Icons.open_in_new_rounded,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+                    fontSize: 12.5,
+                    onPressed: () => controller.openPortalDownloadPage(),
+                  ),
+                ),
+              )
+            else
+              const Spacer(),
+            const SizedBox(width: 8),
             VibeOrbitButton(
               key: VibeUpdateDialog.retryButtonKey,
-              label: '重试',
+              label: l10n.commonRetry,
               padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 9),
               onPressed: () => controller.retry(),
             ),
@@ -1050,6 +1076,7 @@ class VibeUpdateBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
     final phase = state.effectivePhase;
     final latestVer = state.formattedLatestVersion;
 
@@ -1059,25 +1086,25 @@ class VibeUpdateBanner extends StatelessWidget {
 
     switch (phase) {
       case VibeUpdatePhase.downloading:
-        headline = '正在下载新版本';
-        actionLabel = '查看进度';
+        headline = l10n.updateBannerDownloading;
+        actionLabel = l10n.settingsUpdateViewProgress;
         secondaryText = '${state.progressPercent}%';
         break;
       case VibeUpdatePhase.verifying:
-        headline = '正在验证新版本';
-        actionLabel = '查看进度';
+        headline = l10n.updateBannerVerifying;
+        actionLabel = l10n.settingsUpdateViewProgress;
         secondaryText = null;
         break;
       case VibeUpdatePhase.readyToInstall:
-        headline = '新版本已就绪';
-        actionLabel = '立即安装';
+        headline = l10n.updateBannerReady;
+        actionLabel = l10n.updateBannerInstallAction;
         secondaryText = state.effectiveSizeLabel.isNotEmpty
             ? state.effectiveSizeLabel
             : null;
         break;
       default:
-        headline = '发现新版本';
-        actionLabel = '查看更新';
+        headline = l10n.updateBannerAvailable;
+        actionLabel = l10n.updateBannerViewAction;
         secondaryText = state.effectiveSizeLabel.isNotEmpty
             ? state.effectiveSizeLabel
             : null;
@@ -1108,43 +1135,54 @@ class VibeUpdateBanner extends StatelessWidget {
         children: [
           const VibeBotBadge(size: 24),
           const SizedBox(width: 10),
-          Text(
-            headline,
-            style: TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w700,
-              color: glass.textPrimary,
+          Expanded(
+            child: Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    headline,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: glass.textPrimary,
+                    ),
+                  ),
+                ),
+                if (latestVer.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: glass.brandSoft,
+                      borderRadius: BorderRadius.circular(glass.pillRadius),
+                    ),
+                    child: Text(
+                      latestVer,
+                      style: glass.monoStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: glass.brandOrbitStart,
+                      ),
+                    ),
+                  ),
+                ],
+                if (secondaryText != null) ...[
+                  const SizedBox(width: 8),
+                  Text(
+                    '· $secondaryText',
+                    style: glass.monoStyle(
+                      fontSize: 11.5,
+                      color: glass.textMuted,
+                    ),
+                  ),
+                ],
+              ],
             ),
           ),
-          if (latestVer.isNotEmpty) ...[
-            const SizedBox(width: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-              decoration: BoxDecoration(
-                color: glass.brandSoft,
-                borderRadius: BorderRadius.circular(glass.pillRadius),
-              ),
-              child: Text(
-                latestVer,
-                style: glass.monoStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                  color: glass.brandOrbitStart,
-                ),
-              ),
-            ),
-          ],
-          if (secondaryText != null) ...[
-            const SizedBox(width: 8),
-            Text(
-              '· $secondaryText',
-              style: glass.monoStyle(
-                fontSize: 11.5,
-                color: glass.textMuted,
-              ),
-            ),
-          ],
-          const Spacer(),
+          const SizedBox(width: 8),
           VibeGlassCapsule(
             key: VibeUpdateBanner.actionButtonKey,
             label: actionLabel,

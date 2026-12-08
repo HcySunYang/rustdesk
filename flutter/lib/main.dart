@@ -6,6 +6,7 @@ import 'package:bot_toast/bot_toast.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'package:flutter_hbb/desktop/pages/install_page.dart';
@@ -128,6 +129,11 @@ Future<void> initEnv(String appType) async {
   _registerEventHandler();
   // Update the system theme.
   updateSystemWindowTheme();
+  // Initialize VibeRemote locale & sync macOS native menu bar.
+  final resolvedLocale = VibeL10n.refreshFromConfig();
+  if (isMacOS && desktopType == DesktopType.main) {
+    unawaited(syncMacOSMenuBarLanguage(resolvedLocale));
+  }
 }
 
 void runMainApp(bool startService) async {
@@ -366,30 +372,37 @@ void _runApp(
 ) {
   final botToastBuilder = BotToastInit();
   runApp(RefreshWrapper(
-    builder: (context) => GetMaterialApp(
-      navigatorKey: globalKey,
-      debugShowCheckedModeBanner: false,
-      title: title,
-      theme: MyTheme.lightTheme,
-      darkTheme: MyTheme.darkTheme,
-      themeMode: themeMode,
-      home: home,
-      localizationsDelegates: const [
-        GlobalMaterialLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-      ],
-      supportedLocales: supportedLocales,
-      navigatorObservers: [
-        // FirebaseAnalyticsObserver(analytics: analytics),
-        BotToastNavigatorObserver(),
-      ],
-      builder: (context, child) {
-        child = _keepScaleBuilder(context, child);
-        child = botToastBuilder(context, child);
-        return child;
-      },
-    ),
+    builder: (context) {
+      final activeLocale = VibeL10n.locale;
+      return VibeL10nScope(
+        locale: activeLocale,
+        child: GetMaterialApp(
+          navigatorKey: globalKey,
+          debugShowCheckedModeBanner: false,
+          title: title,
+          theme: MyTheme.lightTheme,
+          darkTheme: MyTheme.darkTheme,
+          themeMode: themeMode,
+          locale: activeLocale.flutterLocale,
+          home: home,
+          localizationsDelegates: const [
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          supportedLocales: supportedLocales,
+          navigatorObservers: [
+            // FirebaseAnalyticsObserver(analytics: analytics),
+            BotToastNavigatorObserver(),
+          ],
+          builder: (context, child) {
+            child = _keepScaleBuilder(context, child);
+            child = botToastBuilder(context, child);
+            return child;
+          },
+        ),
+      );
+    },
   ));
 }
 
@@ -471,6 +484,28 @@ class _AppState extends State<App> with WidgetsBindingObserver {
     _updateOrientation();
   }
 
+  @override
+  void didChangeLocales(List<Locale>? locales) {
+    super.didChangeLocales(locales);
+    try {
+      final saved = bind.mainGetLocalOption(key: kCommConfKeyLang);
+      if (!isFollowSystemLangCode(saved)) return;
+    } catch (_) {
+      return;
+    }
+    final prev = VibeL10n.locale;
+    final next = VibeL10n.refreshFromConfig();
+    if (next == prev) return;
+    if (isMacOS && desktopType == DesktopType.main) {
+      unawaited(syncMacOSMenuBarLanguage(next));
+    }
+    if (isWeb) {
+      reloadCurrentWindow();
+    } else {
+      reloadAllWindows();
+    }
+  }
+
   void _updateOrientation() {
     if (isDesktop) return;
 
@@ -491,62 +526,67 @@ class _AppState extends State<App> with WidgetsBindingObserver {
     // final analytics = FirebaseAnalytics.instance;
     final botToastBuilder = BotToastInit();
     return RefreshWrapper(builder: (context) {
-      return MultiProvider(
-        providers: [
-          // global configuration
-          // use session related FFI when in remote control or file transfer page
-          ChangeNotifierProvider.value(value: gFFI.ffiModel),
-          ChangeNotifierProvider.value(value: gFFI.imageModel),
-          ChangeNotifierProvider.value(value: gFFI.cursorModel),
-          ChangeNotifierProvider.value(value: gFFI.canvasModel),
-          ChangeNotifierProvider.value(value: gFFI.peerTabModel),
-        ],
-        child: GetMaterialApp(
-          navigatorKey: globalKey,
-          debugShowCheckedModeBanner: false,
-          title: isWeb
-              ? '${bind.mainGetAppNameSync()} Web Client V2 (Preview)'
-              : bind.mainGetAppNameSync(),
-          theme: MyTheme.lightTheme,
-          darkTheme: MyTheme.darkTheme,
-          themeMode: MyTheme.currentThemeMode(),
-          home: isDesktop
-              ? const DesktopTabPage()
-              : isWeb
-                  ? WebHomePage()
-                  : HomePage(),
-          localizationsDelegates: const [
-            GlobalMaterialLocalizations.delegate,
-            GlobalWidgetsLocalizations.delegate,
-            GlobalCupertinoLocalizations.delegate,
+      final activeLocale = VibeL10n.locale;
+      return VibeL10nScope(
+        locale: activeLocale,
+        child: MultiProvider(
+          providers: [
+            // global configuration
+            // use session related FFI when in remote control or file transfer page
+            ChangeNotifierProvider.value(value: gFFI.ffiModel),
+            ChangeNotifierProvider.value(value: gFFI.imageModel),
+            ChangeNotifierProvider.value(value: gFFI.cursorModel),
+            ChangeNotifierProvider.value(value: gFFI.canvasModel),
+            ChangeNotifierProvider.value(value: gFFI.peerTabModel),
           ],
-          supportedLocales: supportedLocales,
-          navigatorObservers: [
-            // FirebaseAnalyticsObserver(analytics: analytics),
-            BotToastNavigatorObserver(),
-          ],
-          builder: isAndroid
-              ? (context, child) => AccessibilityListener(
-                    child: MediaQuery(
-                      data: MediaQuery.of(context).copyWith(
-                        textScaler: TextScaler.linear(1.0),
+          child: GetMaterialApp(
+            navigatorKey: globalKey,
+            debugShowCheckedModeBanner: false,
+            title: isWeb
+                ? '${bind.mainGetAppNameSync()} Web Client V2 (Preview)'
+                : bind.mainGetAppNameSync(),
+            theme: MyTheme.lightTheme,
+            darkTheme: MyTheme.darkTheme,
+            themeMode: MyTheme.currentThemeMode(),
+            locale: activeLocale.flutterLocale,
+            home: isDesktop
+                ? const DesktopTabPage()
+                : isWeb
+                    ? WebHomePage()
+                    : HomePage(),
+            localizationsDelegates: const [
+              GlobalMaterialLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+            ],
+            supportedLocales: supportedLocales,
+            navigatorObservers: [
+              // FirebaseAnalyticsObserver(analytics: analytics),
+              BotToastNavigatorObserver(),
+            ],
+            builder: isAndroid
+                ? (context, child) => AccessibilityListener(
+                      child: MediaQuery(
+                        data: MediaQuery.of(context).copyWith(
+                          textScaler: TextScaler.linear(1.0),
+                        ),
+                        child: child ?? Container(),
                       ),
-                      child: child ?? Container(),
-                    ),
-                  )
-              : (context, child) {
-                  child = _keepScaleBuilder(context, child);
-                  child = botToastBuilder(context, child);
-                  if ((isDesktop && desktopType == DesktopType.main) ||
-                      isWebDesktop) {
-                    child = keyListenerBuilder(context, child);
-                  }
-                  if (isLinux) {
-                    return buildVirtualWindowFrame(context, child);
-                  } else {
-                    return workaroundWindowBorder(context, child);
-                  }
-                },
+                    )
+                : (context, child) {
+                    child = _keepScaleBuilder(context, child);
+                    child = botToastBuilder(context, child);
+                    if ((isDesktop && desktopType == DesktopType.main) ||
+                        isWebDesktop) {
+                      child = keyListenerBuilder(context, child);
+                    }
+                    if (isLinux) {
+                      return buildVirtualWindowFrame(context, child);
+                    } else {
+                      return workaroundWindowBorder(context, child);
+                    }
+                  },
+          ),
         ),
       );
     });

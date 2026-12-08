@@ -23,6 +23,7 @@ import 'package:get/get.dart';
 import '../../common.dart';
 import '../../common/vibe_glass/vibe_glass_theme.dart';
 import '../../common/vibe_glass/vibe_glass_widgets.dart';
+import '../../common/vibe_l10n/vibe_l10n.dart';
 import '../../common/widgets/keyboard_shortcuts/page_body.dart';
 
 class DesktopKeyboardShortcutsPage extends StatefulWidget {
@@ -60,7 +61,7 @@ class _DesktopKeyboardShortcutsPageState
                 child: Row(
                   children: [
                     VibeGlassCapsule(
-                      label: '返回',
+                      label: context.vibeL10n.commonBack,
                       icon: Icons.arrow_back_rounded,
                       padding: const EdgeInsets.symmetric(
                           horizontal: 11, vertical: 6),

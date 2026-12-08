@@ -8,6 +8,7 @@ import 'package:flutter_hbb/common/vibe_control_center_state.dart';
 import 'package:flutter_hbb/common/vibe_display_utils.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart'
     show allowDisplaySwitchInPrivacyMode, togglePrivacyModeTime;
 import 'package:flutter_hbb/consts.dart';
@@ -862,9 +863,10 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
     Size viewport,
     bool isDocked,
   ) {
+    final l10n = context.vibeL10n;
     final orbTooltip = widget.expanded
-        ? '收起控制中心'
-        : '星核控制中心（拖拽贴边 · ${widget.hotkeyConfig.toggleOrb.formatMacKeycaps()} 显隐）';
+        ? l10n.ccCollapseTooltip
+        : l10n.ccOrbTooltip(widget.hotkeyConfig.toggleOrb.formatMacKeycaps());
 
     return Tooltip(
       message: orbTooltip,
@@ -957,6 +959,7 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
   }
 
   Widget _buildPanel(BuildContext context, VibeGlassTheme glass) {
+    final l10n = context.vibeL10n;
     return RepaintBoundary(
       child: VibeGlassCard(
         key: VibeControlCenterView.panelKey,
@@ -969,7 +972,7 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _buildPanelHeader(glass),
+              _buildPanelHeader(glass, l10n),
               const SizedBox(height: 10),
               Flexible(
                 child: SingleChildScrollView(
@@ -978,15 +981,15 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      _buildWindowGroup(glass),
+                      _buildWindowGroup(glass, l10n),
                       const SizedBox(height: 12),
-                      _buildDisplayQualityGroup(context, glass),
+                      _buildDisplayQualityGroup(context, glass, l10n),
                       const SizedBox(height: 12),
-                      _buildPeripheralsGroup(glass),
+                      _buildPeripheralsGroup(glass, l10n),
                       const SizedBox(height: 12),
-                      _buildSecurityShieldGroup(glass),
+                      _buildSecurityShieldGroup(glass, l10n),
                       const SizedBox(height: 12),
-                      _buildDevToolsGroup(glass),
+                      _buildDevToolsGroup(glass, l10n),
                     ],
                   ),
                 ),
@@ -998,7 +1001,8 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
     );
   }
 
-  Widget _buildPanelHeader(VibeGlassTheme glass) {
+  Widget _buildPanelHeader(VibeGlassTheme glass, VibeStrings l10n) {
+    final keycaps = widget.hotkeyConfig.toggleOrb.formatMacKeycaps();
     return Row(
       children: [
         Container(
@@ -1015,20 +1019,23 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
           ),
         ),
         const SizedBox(width: 8),
-        Text(
-          '控制中心',
-          style: TextStyle(
-            fontSize: 14,
-            fontWeight: FontWeight.w700,
-            color: glass.textPrimary,
+        Flexible(
+          child: Text(
+            l10n.ccTitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              color: glass.textPrimary,
+            ),
           ),
         ),
         const SizedBox(width: 8),
-        _KeycapBadge(label: widget.hotkeyConfig.toggleOrb.formatMacKeycaps()),
+        _KeycapBadge(label: keycaps),
         const Spacer(),
         Tooltip(
-          message:
-              '隐藏悬浮球（按 ${widget.hotkeyConfig.toggleOrb.formatMacKeycaps()} 或点顶栏星核图标唤回）',
+          message: l10n.ccHideOrbTooltip(keycaps),
           child: _PanelHeaderIconButton(
             key: VibeControlCenterView.hideOrbButtonKey,
             icon: Icons.visibility_off_outlined,
@@ -1040,7 +1047,7 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
         ),
         const SizedBox(width: 4),
         Tooltip(
-          message: '收起控制中心',
+          message: l10n.ccCollapseTooltip,
           child: _PanelHeaderIconButton(
             key: VibeControlCenterView.closePanelButtonKey,
             icon: Icons.close_rounded,
@@ -1052,9 +1059,9 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
   }
 
   // Group 1: Window
-  Widget _buildWindowGroup(VibeGlassTheme glass) {
+  Widget _buildWindowGroup(VibeGlassTheme glass, VibeStrings l10n) {
     return _SectionContainer(
-      title: '窗口',
+      title: l10n.ccGroupWindow,
       icon: Icons.web_asset_rounded,
       child: Row(
         children: [
@@ -1064,7 +1071,9 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
               icon: widget.isFullscreen
                   ? Icons.fullscreen_exit_rounded
                   : Icons.fullscreen_rounded,
-              label: widget.isFullscreen ? '退出全屏' : '全屏',
+              label: widget.isFullscreen
+                  ? l10n.ccExitFullscreen
+                  : l10n.ccFullscreen,
               selected: widget.isFullscreen,
               onPressed: widget.onToggleFullscreen,
             ),
@@ -1076,7 +1085,9 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
               icon: widget.isOriginalViewStyle
                   ? Icons.crop_original_rounded
                   : Icons.fit_screen_rounded,
-              label: widget.isOriginalViewStyle ? '原始 1:1' : '适应',
+              label: widget.isOriginalViewStyle
+                  ? l10n.ccViewOriginal
+                  : l10n.ccViewFit,
               selected: !widget.isOriginalViewStyle,
               onPressed: widget.onToggleViewStyle,
             ),
@@ -1086,7 +1097,7 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
             child: _ModePillButton(
               key: VibeControlCenterView.pipButtonKey,
               icon: Icons.picture_in_picture_alt_rounded,
-              label: '巡航小窗',
+              label: l10n.ccMiniWindow,
               subLabel: widget.hotkeyConfig.togglePip.formatMacKeycaps(),
               selected: false,
               accentHighlight: true,
@@ -1099,7 +1110,11 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
   }
 
   // Group 2: Display & Bitrate + HiDPI
-  Widget _buildDisplayQualityGroup(BuildContext context, VibeGlassTheme glass) {
+  Widget _buildDisplayQualityGroup(
+    BuildContext context,
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+  ) {
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1107,13 +1122,17 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
         widget.qualityPanelBuilder(context),
         if (widget.activeDisplay != null) ...[
           const SizedBox(height: 8),
-          _buildHiDpiRow(glass, widget.activeDisplay!),
+          _buildHiDpiRow(glass, l10n, widget.activeDisplay!),
         ],
       ],
     );
   }
 
-  Widget _buildHiDpiRow(VibeGlassTheme glass, Display activeDisplay) {
+  Widget _buildHiDpiRow(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    Display activeDisplay,
+  ) {
     final logical = logicalResolutionOfDisplay(activeDisplay);
     final resLabel = formatResolutionLabel(logical.width, logical.height);
     final isHiDpi = isDisplayHiDpi(activeDisplay);
@@ -1163,7 +1182,7 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
                   children: [
                     Flexible(
                       child: Text(
-                        'HiDPI 匹配本机',
+                        l10n.ccHiDpiTitle,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -1196,7 +1215,7 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
                 ),
                 if (resLabel.isNotEmpty)
                   Text(
-                    '当前 $resLabel',
+                    l10n.ccHiDpiCurrent(resLabel),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: glass.monoStyle(
@@ -1210,7 +1229,7 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
           if (canRestoreOriginal && widget.onChangeResolution != null) ...[
             _CompactActionPill(
               key: VibeControlCenterView.hidpiRestoreButtonKey,
-              label: '恢复原始',
+              label: l10n.ccHiDpiRestore,
               tint: glass.amber,
               softBg: glass.amberSoft,
               onPressed: () => widget.onChangeResolution!(
@@ -1222,7 +1241,7 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
           ],
           _CompactActionPill(
             key: VibeControlCenterView.hidpiMatchButtonKey,
-            label: alreadyMatched ? '已匹配' : '匹配本机',
+            label: alreadyMatched ? l10n.ccHiDpiMatched : l10n.ccHiDpiMatch,
             tint: alreadyMatched ? glass.mint : glass.brandOrbitStart,
             softBg: alreadyMatched ? glass.mintSoft : glass.brandSoft,
             enabled: canMatchNow,
@@ -1236,7 +1255,7 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
   }
 
   // Group 3: Peripherals & Shortcuts
-  Widget _buildPeripheralsGroup(VibeGlassTheme glass) {
+  Widget _buildPeripheralsGroup(VibeGlassTheme glass, VibeStrings l10n) {
     final hotkeySummary =
         '${widget.hotkeyConfig.toggleOrb.formatMacKeycaps(separator: '')} · ${widget.hotkeyConfig.togglePip.formatMacKeycaps(separator: '')}';
     final fileCopyPasteEnabledInteractive = widget.clipboardSyncAvailable &&
@@ -1248,7 +1267,7 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
             : VibeInputMonitoringStatus.ready);
 
     return _SectionContainer(
-      title: '外设与快捷键',
+      title: l10n.ccGroupPeripherals,
       icon: Icons.keyboard_command_key_rounded,
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -1256,13 +1275,17 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
         children: [
           _SwitchRow(
             switchKey: VibeControlCenterView.passThroughSwitchKey,
-            title: '系统快捷键透传',
+            title: l10n.ccPassthroughTitle,
             badgeText: 'Cmd+Tab / Ctrl+←→',
             subtitleWidget: Row(
               children: [
-                Text(
-                  '逃逸热键',
-                  style: TextStyle(fontSize: 10.5, color: glass.textMuted),
+                Flexible(
+                  child: Text(
+                    l10n.ccEscapeHotkeyLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 10.5, color: glass.textMuted),
+                  ),
                 ),
                 const SizedBox(width: 5),
                 _KeycapBadge(
@@ -1303,7 +1326,7 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      '需在系统设置授予「输入监控」权限以透传 Cmd+Tab / Ctrl+方向键',
+                      l10n.ccInputMonitoringHint,
                       style: TextStyle(
                         fontSize: 10.5,
                         fontWeight: FontWeight.w600,
@@ -1342,7 +1365,7 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      '当前为 Flutter 输入源，切回系统抓键（Input source 1）后系统键透传方可生效',
+                      l10n.ccFlutterInputSourceHint,
                       style: TextStyle(
                         fontSize: 10.5,
                         fontWeight: FontWeight.w600,
@@ -1354,7 +1377,7 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
                   const SizedBox(width: 6),
                   _CompactActionPill(
                     key: VibeControlCenterView.switchGrabInputSourceButtonKey,
-                    label: '立即切换',
+                    label: l10n.ccSwitchNow,
                     tint: glass.brandOrbitStart,
                     softBg: glass.brandSoft,
                     onPressed: widget.onSwitchToGrabInputSource,
@@ -1366,8 +1389,8 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
           const SizedBox(height: 6),
           _SwitchRow(
             switchKey: VibeControlCenterView.clipboardSwitchKey,
-            title: '双向剪贴板',
-            subtitle: '同步文本与 PNG 截图',
+            title: l10n.ccClipboardTitle,
+            subtitle: l10n.ccClipboardSubtitle,
             value: widget.clipboardSyncEnabled,
             enabled: widget.clipboardSyncAvailable,
             activeColor: glass.mint,
@@ -1377,8 +1400,8 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
             const SizedBox(height: 4),
             _SwitchRow(
               switchKey: VibeControlCenterView.fileClipboardSwitchKey,
-              title: '文件复制粘贴',
-              subtitle: 'Finder ⌘C / ⌘V 跨机传文件',
+              title: l10n.ccFileCopyPasteTitle,
+              subtitle: l10n.ccFileCopyPasteSubtitle,
               value: widget.fileCopyPasteEnabled,
               enabled: fileCopyPasteEnabledInteractive,
               activeColor: glass.brandOrbitStart,
@@ -1403,15 +1426,19 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
                     color: glass.textSecondary,
                   ),
                   const SizedBox(width: 7),
-                  Text(
-                    '自定义功能热键',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                      color: glass.textPrimary,
+                  Expanded(
+                    child: Text(
+                      l10n.ccCustomHotkeys,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: glass.textPrimary,
+                      ),
                     ),
                   ),
-                  const Spacer(),
+                  const SizedBox(width: 6),
                   _KeycapBadge(label: hotkeySummary),
                   const SizedBox(width: 4),
                   Icon(
@@ -1429,9 +1456,9 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
   }
 
   // Group 4: Workstation Security Shield
-  Widget _buildSecurityShieldGroup(VibeGlassTheme glass) {
+  Widget _buildSecurityShieldGroup(VibeGlassTheme glass, VibeStrings l10n) {
     return _SectionContainer(
-      title: '工位安全护盾',
+      title: l10n.ccGroupSecurity,
       icon: Icons.shield_rounded,
       iconColor: widget.privacyModeEnabled ? glass.coral : null,
       trailing: widget.privacyModeEnabled
@@ -1447,7 +1474,7 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
                 ),
               ),
               child: Text(
-                '防窥护盾已启用',
+                l10n.ccPrivacyActiveBadge,
                 style: TextStyle(
                   fontSize: 10,
                   fontWeight: FontWeight.w700,
@@ -1461,10 +1488,10 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
         children: [
           _SwitchRow(
             switchKey: VibeControlCenterView.privacySwitchKey,
-            title: '隐私黑屏',
+            title: l10n.ccPrivacyTitle,
             subtitle: widget.privacyModeAvailable
-                ? '隐藏远程物理屏并自动静音工位扬声器'
-                : '当前会话不支持或无权限',
+                ? l10n.ccPrivacySubtitleAvailable
+                : l10n.ccPrivacySubtitleUnavailable,
             value: widget.privacyModeEnabled,
             enabled: widget.privacyModeAvailable,
             activeColor: glass.coral,
@@ -1473,10 +1500,10 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
           const SizedBox(height: 4),
           _SwitchRow(
             switchKey: VibeControlCenterView.muteSwitchKey,
-            title: '静音远程音频流',
+            title: l10n.ccMuteRemoteTitle,
             subtitle: widget.muteEnabled
-                ? '已停收远程音频流（不改变工位扬声器）'
-                : '正在接收远程音频流',
+                ? l10n.ccMuteRemoteOn
+                : l10n.ccMuteRemoteOff,
             value: widget.muteEnabled,
             enabled: widget.muteAvailable,
             activeColor: glass.brandOrbitStart,
@@ -1485,8 +1512,8 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
           const SizedBox(height: 4),
           _SwitchRow(
             switchKey: VibeControlCenterView.lockAfterEndSwitchKey,
-            title: '断开自动锁屏',
-            subtitle: '结束会话后自动锁定远程 Mac',
+            title: l10n.ccLockAfterEndTitle,
+            subtitle: l10n.ccLockAfterEndSubtitle,
             value: widget.lockAfterSessionEndEnabled,
             enabled: widget.lockAfterSessionEndAvailable,
             activeColor: glass.mint,
@@ -1498,12 +1525,12 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
   }
 
   // Group 5: Dev Quick Tools
-  Widget _buildDevToolsGroup(VibeGlassTheme glass) {
+  Widget _buildDevToolsGroup(VibeGlassTheme glass, VibeStrings l10n) {
     final portLabel = widget.activePortForwardCount > 0
-        ? '端口转发 · ${widget.activePortForwardCount}'
-        : '端口转发';
+        ? l10n.ccPortForwardCount(widget.activePortForwardCount)
+        : l10n.ccPortForward;
     return _SectionContainer(
-      title: '开发快捷工具',
+      title: l10n.ccGroupDevTools,
       icon: Icons.terminal_rounded,
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -1524,7 +1551,7 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
                 child: _DevToolPill(
                   key: VibeControlCenterView.fileTransferButtonKey,
                   icon: Icons.folder_copy_outlined,
-                  label: '文件传输',
+                  label: l10n.ccFileTransfer,
                   onPressed: widget.onOpenFileTransfer,
                 ),
               ),
@@ -1533,7 +1560,7 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
                 child: _DevToolPill(
                   key: VibeControlCenterView.terminalButtonKey,
                   icon: Icons.code_rounded,
-                  label: '辅助终端',
+                  label: l10n.ccTerminal,
                   onPressed: widget.onOpenTerminal,
                 ),
               ),
@@ -1545,8 +1572,8 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
           ),
           _SwitchRow(
             switchKey: VibeControlCenterView.hudSwitchKey,
-            title: '常驻网络 HUD',
-            subtitle: '顶栏实时展示 P2P/WSS、FPS、延迟与丢包',
+            title: l10n.qualityNetworkHud,
+            subtitle: l10n.ccHudSubtitle,
             value: widget.hudEnabled,
             activeColor: glass.mint,
             onChanged: widget.onToggleHud,
@@ -1751,11 +1778,32 @@ class VibeHotkeyEditorDialog extends StatefulWidget {
   State<VibeHotkeyEditorDialog> createState() => _VibeHotkeyEditorDialogState();
 }
 
+enum _HotkeyRecordError { missingModifier, unsupportedKey }
+
 class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
   late VibeHotkeyConfig _draft;
   VibeHotkeyAction? _recordingAction;
-  String? _errorText;
+  _HotkeyRecordError? _recordError;
+  VibeHotkeyValidationError? _validationError;
   bool _suppressNextDismiss = false;
+
+  void _clearErrors() {
+    _recordError = null;
+    _validationError = null;
+  }
+
+  String? _resolveErrorText(VibeStrings l10n) {
+    final rec = _recordError;
+    if (rec != null) {
+      return switch (rec) {
+        _HotkeyRecordError.missingModifier =>
+          l10n.hotkeyRecordErrMissingModifier,
+        _HotkeyRecordError.unsupportedKey => l10n.hotkeyRecordErrUnsupportedKey,
+      };
+    }
+    final err = _validationError ?? _draft.validateStructured();
+    return err?.localize(l10n);
+  }
 
   @override
   void initState() {
@@ -1793,7 +1841,7 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
       scheduleMicrotask(() => _suppressNextDismiss = false);
       setState(() {
         _recordingAction = null;
-        _errorText = null;
+        _clearErrors();
       });
       return true;
     }
@@ -1806,13 +1854,15 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
 
     if (!captured.hasPrimaryModifier) {
       setState(() {
-        _errorText = '请至少按下 ⌃ / ⌥ / ⌘ 修饰键组合';
+        _recordError = _HotkeyRecordError.missingModifier;
+        _validationError = null;
       });
       return true;
     }
     if (captured.rustKey == null || !captured.isValid) {
       setState(() {
-        _errorText = '暂不支持该按键，请使用字母、主键盘数字、方向键、常用符号或 F1–F12';
+        _recordError = _HotkeyRecordError.unsupportedKey;
+        _validationError = null;
       });
       return true;
     }
@@ -1841,14 +1891,15 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
         candidate = _draft.copyWith(toggleHud: captured);
         break;
     }
-    final err = candidate.validate();
+    final err = candidate.validateStructured();
     setState(() {
       if (err != null) {
-        _errorText = err;
+        _recordError = null;
+        _validationError = err;
       } else {
         _draft = candidate;
         _recordingAction = null;
-        _errorText = null;
+        _clearErrors();
       }
     });
     return true;
@@ -1856,7 +1907,7 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
 
   void _toggleRecording(VibeHotkeyAction action) {
     setState(() {
-      _errorText = null;
+      _clearErrors();
       _recordingAction = _recordingAction == action ? null : action;
     });
   }
@@ -1864,7 +1915,8 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
-    final validationError = _errorText ?? _draft.validate();
+    final l10n = context.vibeL10n;
+    final validationError = _resolveErrorText(l10n);
     final maxDialogHeight =
         (MediaQuery.sizeOf(context).height - 64).clamp(360.0, 700.0);
 
@@ -1880,7 +1932,7 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
                 if (_recordingAction != null) {
                   setState(() {
                     _recordingAction = null;
-                    _errorText = null;
+                    _clearErrors();
                   });
                 }
                 return null;
@@ -1932,7 +1984,9 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                '自定义功能热键',
+                                l10n.ccCustomHotkeys,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   fontSize: 15.5,
                                   fontWeight: FontWeight.w700,
@@ -1941,7 +1995,7 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                '避开 Cursor / VS Code 常用组合键冲突',
+                                l10n.ccHotkeyEditorSubtitle,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -1966,14 +2020,15 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            _buildDualDisplaySwitchRow(glass),
+                            _buildDualDisplaySwitchRow(glass, l10n),
                             const SizedBox(height: 8),
                             _buildBindingRow(
                               glass: glass,
+                              l10n: l10n,
                               buttonKey:
                                   VibeHotkeyEditorDialog.orbRecordButtonKey,
-                              title: '显隐星核悬浮球',
-                              subtitle: '收起或唤出控制中心',
+                              title: l10n.ccHotkeyOrbTitle,
+                              subtitle: l10n.ccHotkeyOrbSubtitle,
                               binding: _draft.toggleOrb,
                               recording: _recordingAction ==
                                   VibeHotkeyAction.toggleOrb,
@@ -1983,10 +2038,11 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
                             const SizedBox(height: 8),
                             _buildBindingRow(
                               glass: glass,
+                              l10n: l10n,
                               buttonKey:
                                   VibeHotkeyEditorDialog.pipRecordButtonKey,
-                              title: '切换置顶巡航小窗',
-                              subtitle: 'PiP 小窗与全尺寸互切',
+                              title: l10n.ccHotkeyPipTitle,
+                              subtitle: l10n.ccHotkeyPipSubtitle,
                               binding: _draft.togglePip,
                               recording: _recordingAction ==
                                   VibeHotkeyAction.togglePip,
@@ -1996,10 +2052,11 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
                             const SizedBox(height: 8),
                             _buildBindingRow(
                               glass: glass,
+                              l10n: l10n,
                               buttonKey:
                                   VibeHotkeyEditorDialog.escapeRecordButtonKey,
-                              title: '全屏本地逃逸键',
-                              subtitle: '点击键帽录入新组合（防困全屏）',
+                              title: l10n.ccHotkeyEscapeTitle,
+                              subtitle: l10n.ccHotkeyEscapeSubtitle,
                               binding: _draft.escapeGrab,
                               recording: _recordingAction ==
                                   VibeHotkeyAction.escapeGrab,
@@ -2009,10 +2066,11 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
                             const SizedBox(height: 8),
                             _buildBindingRow(
                               glass: glass,
+                              l10n: l10n,
                               buttonKey: VibeHotkeyEditorDialog
                                   .fileTransferRecordButtonKey,
-                              title: '打开双向文件传输',
-                              subtitle: '直达批量/断点续传窗口',
+                              title: l10n.ccHotkeyFileTransferTitle,
+                              subtitle: l10n.ccHotkeyFileTransferSubtitle,
                               binding: _draft.openFileTransfer,
                               recording: _recordingAction ==
                                   VibeHotkeyAction.openFileTransfer,
@@ -2030,17 +2088,18 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
                                       VibeHotkeyAction.openFileTransfer) {
                                     _recordingAction = null;
                                   }
-                                  _errorText = null;
+                                  _clearErrors();
                                 });
                               },
                             ),
                             const SizedBox(height: 8),
                             _buildBindingRow(
                               glass: glass,
+                              l10n: l10n,
                               buttonKey:
                                   VibeHotkeyEditorDialog.hudRecordButtonKey,
-                              title: '开关常驻网络 HUD',
-                              subtitle: '显示/隐藏延时与码率浮窗',
+                              title: l10n.ccHotkeyHudTitle,
+                              subtitle: l10n.ccHotkeyHudSubtitle,
                               binding: _draft.toggleHud,
                               recording: _recordingAction ==
                                   VibeHotkeyAction.toggleHud,
@@ -2057,12 +2116,12 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
                                       VibeHotkeyAction.toggleHud) {
                                     _recordingAction = null;
                                   }
-                                  _errorText = null;
+                                  _clearErrors();
                                 });
                               },
                             ),
                             const SizedBox(height: 10),
-                            _buildPassthroughInfoBox(glass),
+                            _buildPassthroughInfoBox(glass, l10n),
                           ],
                         ),
                       ),
@@ -2099,11 +2158,11 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
                             setState(() {
                               _draft = VibeHotkeyConfig.defaults;
                               _recordingAction = null;
-                              _errorText = null;
+                              _clearErrors();
                             });
                           },
                           child: Text(
-                            '恢复默认',
+                            l10n.ccHotkeyResetDefaults,
                             style: TextStyle(
                               fontSize: 12.5,
                               color: glass.textSecondary,
@@ -2115,7 +2174,7 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
                             key: VibeHotkeyEditorDialog.moreShortcutsButtonKey,
                             onPressed: widget.onOpenMoreShortcuts,
                             child: Text(
-                              '更多快捷键',
+                              l10n.ccHotkeyMoreShortcuts,
                               style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w500,
@@ -2126,12 +2185,12 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
                         const Spacer(),
                         VibeOrbitButton(
                           key: VibeHotkeyEditorDialog.saveButtonKey,
-                          label: '保存并立即生效',
+                          label: l10n.ccHotkeySaveApply,
                           padding: const EdgeInsets.symmetric(
                             horizontal: 16,
                             vertical: 8,
                           ),
-                          onPressed: _draft.validate() == null
+                          onPressed: _draft.validateStructured() == null
                               ? () => Navigator.of(context).pop(_draft)
                               : null,
                         ),
@@ -2147,7 +2206,7 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
     );
   }
 
-  Widget _buildDualDisplaySwitchRow(VibeGlassTheme glass) {
+  Widget _buildDualDisplaySwitchRow(VibeGlassTheme glass, VibeStrings l10n) {
     final prevRecording =
         _recordingAction == VibeHotkeyAction.switchDisplayPrev;
     final nextRecording =
@@ -2173,7 +2232,9 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  '切换多屏页签',
+                  l10n.ccHotkeySwitchDisplaysTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w600,
@@ -2182,7 +2243,9 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '上一屏 / 下一屏快速切换',
+                  l10n.ccHotkeySwitchDisplaysSubtitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 11, color: glass.textMuted),
                 ),
               ],
@@ -2191,6 +2254,7 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
           const SizedBox(width: 8),
           _buildKeycapRecorderSlot(
             glass: glass,
+            l10n: l10n,
             buttonKey: VibeHotkeyEditorDialog.prevDisplayRecordButtonKey,
             clearButtonKey: VibeHotkeyEditorDialog.clearPrevDisplayButtonKey,
             binding: _draft.switchDisplayPrev,
@@ -2202,13 +2266,14 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
                 if (_recordingAction == VibeHotkeyAction.switchDisplayPrev) {
                   _recordingAction = null;
                 }
-                _errorText = null;
+                _clearErrors();
               });
             },
           ),
           const SizedBox(width: 6),
           _buildKeycapRecorderSlot(
             glass: glass,
+            l10n: l10n,
             buttonKey: VibeHotkeyEditorDialog.nextDisplayRecordButtonKey,
             clearButtonKey: VibeHotkeyEditorDialog.clearNextDisplayButtonKey,
             binding: _draft.switchDisplayNext,
@@ -2220,7 +2285,7 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
                 if (_recordingAction == VibeHotkeyAction.switchDisplayNext) {
                   _recordingAction = null;
                 }
-                _errorText = null;
+                _clearErrors();
               });
             },
           ),
@@ -2231,6 +2296,7 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
 
   Widget _buildKeycapRecorderSlot({
     required VibeGlassTheme glass,
+    required VibeStrings l10n,
     required Key buttonKey,
     required VibeHotkeyBinding? binding,
     required bool recording,
@@ -2261,8 +2327,8 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
               ),
               child: Text(
                 recording
-                    ? '请按下组合键...'
-                    : (binding?.formatMacKeycaps() ?? '未设置'),
+                    ? l10n.ccHotkeyRecordingPrompt
+                    : (binding?.formatMacKeycaps() ?? l10n.ccHotkeyUnset),
                 style: glass.monoStyle(
                   fontSize: 11.5,
                   color: recording
@@ -2277,7 +2343,7 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
         if (onClear != null && hasBinding) ...[
           const SizedBox(width: 4),
           Tooltip(
-            message: '清空热键',
+            message: l10n.ccHotkeyClearTooltip,
             child: _PanelHeaderIconButton(
               key: clearButtonKey,
               icon: Icons.close_rounded,
@@ -2289,7 +2355,7 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
     );
   }
 
-  Widget _buildPassthroughInfoBox(VibeGlassTheme glass) {
+  Widget _buildPassthroughInfoBox(VibeGlassTheme glass, VibeStrings l10n) {
     final enabled = widget.passThroughEnabled;
     final accent = enabled ? glass.mint : glass.textMuted;
     final softBg = enabled
@@ -2322,8 +2388,8 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
               children: [
                 Text(
                   enabled
-                      ? '系统级快捷键透传（已通过 CGEventTap 打通）'
-                      : '系统级快捷键透传（当前已关闭）',
+                      ? l10n.ccHotkeyPassthroughOn
+                      : l10n.ccHotkeyPassthroughOff,
                   style: TextStyle(
                     fontSize: 11.5,
                     fontWeight: FontWeight.w600,
@@ -2348,6 +2414,7 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
 
   Widget _buildBindingRow({
     required VibeGlassTheme glass,
+    required VibeStrings l10n,
     required Key buttonKey,
     required String title,
     required String subtitle,
@@ -2377,6 +2444,8 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
               children: [
                 Text(
                   title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w600,
@@ -2386,6 +2455,8 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
                 const SizedBox(height: 2),
                 Text(
                   subtitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 11, color: glass.textMuted),
                 ),
               ],
@@ -2394,6 +2465,7 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
           const SizedBox(width: 10),
           _buildKeycapRecorderSlot(
             glass: glass,
+            l10n: l10n,
             buttonKey: buttonKey,
             clearButtonKey: clearButtonKey,
             binding: binding,
@@ -2448,16 +2520,22 @@ class _SectionContainer extends StatelessWidget {
                 color: iconColor ?? glass.brandOrbitStart,
               ),
               const SizedBox(width: 6),
-              Text(
-                title,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: glass.textPrimary,
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: glass.textPrimary,
+                  ),
                 ),
               ),
-              const Spacer(),
-              if (trailing != null) trailing!,
+              if (trailing != null) ...[
+                const SizedBox(width: 6),
+                trailing!,
+              ],
             ],
           ),
           const SizedBox(height: 8),
@@ -2555,6 +2633,8 @@ class _ModePillButtonState extends State<_ModePillButton> {
                 const SizedBox(height: 2),
                 Text(
                   widget.subLabel!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: glass.monoStyle(
                     fontSize: 9.5,
                     color: glass.textMuted,
@@ -2689,22 +2769,22 @@ class _SwitchRow extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Row(
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 2,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Flexible(
-                      child: Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                          color: glass.textPrimary,
-                        ),
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: glass.textPrimary,
                       ),
                     ),
-                    if (badgeText != null) ...[
-                      const SizedBox(width: 6),
+                    if (badgeText != null)
                       Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 5,
@@ -2723,7 +2803,6 @@ class _SwitchRow extends StatelessWidget {
                           ),
                         ),
                       ),
-                    ],
                   ],
                 ),
                 if (subtitleWidget != null) ...[
@@ -2804,6 +2883,8 @@ class _CompactActionPill extends StatelessWidget {
           ),
           child: Text(
             label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               fontSize: 10.5,
               fontWeight: FontWeight.w600,
