@@ -59,7 +59,7 @@ const UPDATE_DMG_FALLBACK: &str = "UPDATE_DMG_FALLBACK";
 // App-only update transaction used when launchd jobs are absent or intentionally stopped.
 // Keep its verification, staging, bundle rollback, and cleanup aligned with update.scpt.
 const PRIVILEGED_UPDATE_BODY: &str = r#"
-	on run {app_name, cur_pid, source_path, user_name, restore_owner, expected_sha256, expected_bundle_id}
+	on run {app_name, cur_pid, source_path, user_name, restore_owner, expected_sha256, expected_bundle_id, expected_team_id}
 	    set app_bundle to "/Applications/" & app_name & ".app"
 	    set app_bundle_q to quoted form of app_bundle
 	    set installed_info_q to quoted form of (app_bundle & "/Contents/Info.plist")
@@ -67,6 +67,7 @@ const PRIVILEGED_UPDATE_BODY: &str = r#"
 	    set user_name_q to quoted form of user_name
 	    set expected_sha256_q to quoted form of expected_sha256
 	    set expected_bundle_id_q to quoted form of expected_bundle_id
+	    set expected_team_id_q to quoted form of expected_team_id
 
 	    set detach_dmg to "/usr/bin/hdiutil detach \"$dmg_mount\" -force >/dev/null"
 	    set attach_dmg to "/usr/bin/hdiutil attach -readonly -nobrowse -mountpoint \"$dmg_mount\" \"$verified_dmg\" >/dev/null"
@@ -83,10 +84,10 @@ const PRIVILEGED_UPDATE_BODY: &str = r#"
 	    end if
 
 	    set check_source to "if [ -n " & expected_sha256_q & " ]; then test -f " & source_path_q & "; else test -d " & source_path_q & "; fi;"
-	    set kill_others to "pids=$(pgrep -x '" & app_name & "' | grep -vx " & cur_pid & " || true); if [ -n \"$pids\" ]; then echo \"$pids\" | xargs kill -9 || true; fi;"
+	    set kill_others to "pids=$(pgrep -x '" & app_name & "' | grep -vx " & cur_pid & " || true); if [ -n \"$pids\" ]; then echo \"$pids\" | xargs kill -TERM 2>/dev/null || true; i=0; while [ \"$i\" -lt 30 ]; do pids=$(pgrep -x '" & app_name & "' | grep -vx " & cur_pid & " || true); if [ -z \"$pids\" ]; then break; fi; /bin/sleep 0.1; i=$((i + 1)); done; if [ -n \"$pids\" ]; then echo \"$pids\" | xargs kill -9 2>/dev/null || true; fi; fi;"
 	    -- Rehash the root-owned copy in a clean environment before staging bytes.
 	    set prepare_verified to "verified_dir=$(/usr/bin/mktemp -d /tmp/.rustdeskupdate-verified.XXXXXX); /bin/chmod 0700 \"$verified_dir\"; verified_app=\"$verified_dir/" & app_name & ".app\"; dmg_attached=0; if [ -n " & expected_sha256_q & " ]; then verified_dmg=\"$verified_dir/update.dmg\"; /bin/cp " & source_path_q & " \"$verified_dmg\"; /usr/sbin/chown root:wheel \"$verified_dmg\"; /bin/chmod 0400 \"$verified_dmg\"; actual_sha256=$(/usr/bin/env -i /usr/bin/shasum -a 256 \"$verified_dmg\"); actual_sha256=${actual_sha256%% *}; if [ \"$actual_sha256\" != " & expected_sha256_q & " ]; then echo 'Update DMG SHA256 mismatch' >&2; exit 1; fi; dmg_mount=\"$verified_dir/mount\"; /bin/mkdir \"$dmg_mount\"; dmg_attached=1; " & attach_dmg & "; /usr/bin/ditto \"$dmg_mount/" & app_name & ".app\" \"$verified_app\"; " & detach_dmg & "; dmg_attached=0; /bin/rm -f \"$verified_dmg\"; else /usr/bin/ditto " & source_path_q & " \"$verified_app\"; fi; /usr/sbin/chown -R root:wheel \"$verified_app\"; /bin/chmod -R go-w \"$verified_app\";"
-	    set validate_verified_app to "candidate_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \"$verified_app/Contents/Info.plist\"); if [ -z " & expected_bundle_id_q & " ] || [ \"$candidate_bundle_id\" != " & expected_bundle_id_q & " ]; then echo 'Update app bundle identifier mismatch' >&2; exit 1; fi; if [ -e " & app_bundle_q & " ]; then installed_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' " & installed_info_q & "); if [ \"$installed_bundle_id\" != " & expected_bundle_id_q & " ]; then echo 'Installed app bundle identifier mismatch' >&2; exit 1; fi; fi;"
+	    set validate_verified_app to "expected_bundle_id_val=" & expected_bundle_id_q & "; candidate_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \"$verified_app/Contents/Info.plist\"); if [ -z \"$expected_bundle_id_val\" ] || [ \"$candidate_bundle_id\" != \"$expected_bundle_id_val\" ]; then echo 'Update app bundle identifier mismatch' >&2; exit 1; fi; if [ -e " & app_bundle_q & " ]; then installed_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' " & installed_info_q & "); if [ \"$installed_bundle_id\" != \"$expected_bundle_id_val\" ]; then echo 'Installed app bundle identifier mismatch' >&2; exit 1; fi; fi; expected_team_id_val=" & expected_team_id_q & "; if [ -n \"$expected_team_id_val\" ]; then case \"$expected_bundle_id_val\" in *[!A-Za-z0-9._-]*) echo 'Update app bundle identifier contains invalid characters' >&2; exit 1 ;; esac; case \"$expected_team_id_val\" in *[!A-Za-z0-9]*) echo 'Update app TeamIdentifier contains invalid characters' >&2; exit 1 ;; esac; codesign_req=\"=anchor apple generic and identifier \\\"$expected_bundle_id_val\\\" and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = \\\"$expected_team_id_val\\\"\"; /usr/bin/codesign --verify --deep --strict -R \"$codesign_req\" \"$verified_app\" || { echo 'Update app code signature invalid' >&2; exit 1; }; /usr/sbin/spctl --assess --type execute --context context:primary-signature \"$verified_app\" || { echo 'Update app Gatekeeper assessment failed' >&2; exit 1; }; candidate_team_id=$(/usr/bin/codesign -dv --verbose=4 \"$verified_app\" 2>&1 | /usr/bin/awk -F= '/^TeamIdentifier=/{print $2; exit}'); if [ -z \"$candidate_team_id\" ] || [ \"$candidate_team_id\" = \"not set\" ] || [ \"$candidate_team_id\" != \"$expected_team_id_val\" ]; then echo 'Update app TeamIdentifier mismatch' >&2; exit 1; fi; fi;"
 	    set prepare_swap_paths to "temp_bundle=" & app_bundle_q & ".new.$$; old_bundle=" & app_bundle_q & ".old.$$;"
 	    set cleanup_swap_paths to "rm -rf \"$temp_bundle\" \"$old_bundle\";"
 	    set stage_bundle to "ditto \"$verified_app\" \"$temp_bundle\";"
@@ -374,7 +375,8 @@ fn update_daemon_agent(agent_plist_file: String, update_source: UpdateSource) ->
             .arg(&get_active_username())
             .arg(&current_pid)
             .arg(update_source_path)
-            .arg(expected_sha256);
+            .arg(expected_sha256)
+            .arg("");
         match cmd.output() {
             Err(e) => {
                 log::error!("run osascript failed: {}", e);
@@ -1061,6 +1063,7 @@ fn update_me_from_source(update_source: UpdateSource) -> ResultType<()> {
             .arg(if is_installed_daemon { "0" } else { "1" })
             .arg(expected_sha256)
             .arg(expected_bundle_id)
+            .arg("")
             .output();
         match output {
             Ok(output) if !output.status.success() => {
@@ -2329,6 +2332,565 @@ pub(crate) fn get_bundle_id() -> Option<String> {
             .to_string_lossy()
             .to_string();
         Some(bundle_id_str)
+    }
+}
+
+#[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+#[derive(Debug)]
+pub(crate) enum VibeInstallError {
+    InvalidInstallLocation(String),
+    DebugBuildUnsupported(String),
+    IntegrityCheckFailed(String),
+    PermissionDenied(String),
+    InstallFailed(String),
+}
+
+pub(crate) fn current_app_bundle_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let bundle = exe.parent()?.parent()?.parent()?;
+    if bundle.extension().and_then(|e| e.to_str()) == Some("app")
+        && bundle.join("Contents/Info.plist").is_file()
+    {
+        Some(bundle.to_path_buf())
+    } else {
+        None
+    }
+}
+
+pub(crate) fn current_bundle_build_number() -> Option<u64> {
+    let bundle = current_app_bundle_path()?;
+    read_bundle_plist_value(&bundle, "CFBundleVersion")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+}
+
+#[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+pub(crate) fn current_macos_version() -> Option<String> {
+    let output = Command::new("/usr/bin/sw_vers")
+        .arg("-productVersion")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let ver = String::from_utf8(output.stdout).ok()?;
+    let trimmed = ver.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+#[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+pub(crate) fn read_bundle_team_identifier(bundle: &Path) -> ResultType<Option<String>> {
+    let output = Command::new("/usr/bin/codesign")
+        .args(["-dv", "--verbose=4"])
+        .arg(bundle)
+        .output()?;
+    let mut combined = String::from_utf8_lossy(&output.stderr).into_owned();
+    if !output.stdout.is_empty() {
+        combined.push('\n');
+        combined.push_str(&String::from_utf8_lossy(&output.stdout));
+    }
+    if !output.status.success() {
+        if combined.to_ascii_lowercase().contains("not signed") {
+            return Ok(None);
+        }
+        bail!(
+            "codesign inspection failed for {}: {}",
+            bundle.display(),
+            combined.trim()
+        );
+    }
+    Ok(crate::vibe_updater::parse_codesign_team_identifier(&combined))
+}
+
+#[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+fn verify_codesign_strict(bundle: &Path, bundle_id: &str, team_id: &str) -> ResultType<()> {
+    let requirement =
+        crate::vibe_updater::build_developer_id_codesign_requirement(bundle_id, team_id)
+            .ok_or_else(|| {
+                anyhow!("invalid bundle identifier or team identifier for codesign requirement")
+            })?;
+    let output = Command::new("/usr/bin/codesign")
+        .args(["--verify", "--deep", "--strict", "-R", &requirement])
+        .arg(bundle)
+        .output()?;
+    if !output.status.success() {
+        bail!(
+            "codesign strict requirement verification failed for {}: {}",
+            bundle.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+#[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+fn verify_spctl_notarized(bundle: &Path) -> ResultType<()> {
+    let output = Command::new("/usr/sbin/spctl")
+        .args([
+            "--assess",
+            "--type",
+            "execute",
+            "--context",
+            "context:primary-signature",
+        ])
+        .arg(bundle)
+        .output()?;
+    if !output.status.success() {
+        bail!(
+            "spctl Gatekeeper notarization assessment failed for {}: {}",
+            bundle.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+#[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+fn can_use_passwordless_swap(target_bundle: &Path) -> bool {
+    use std::{
+        ffi::CString,
+        os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    };
+
+    if is_installed_daemon(false) || has_legacy_installed_daemon() {
+        return false;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(target_bundle) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return false;
+    }
+    let Some(parent) = target_bundle.parent() else {
+        return false;
+    };
+    let euid = unsafe { hbb_common::libc::geteuid() };
+    if meta.uid() != euid {
+        return false;
+    }
+    let Ok(target_cstr) = CString::new(target_bundle.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let Ok(parent_cstr) = CString::new(parent.as_os_str().as_bytes()) else {
+        return false;
+    };
+    unsafe {
+        hbb_common::libc::access(target_cstr.as_ptr(), hbb_common::libc::W_OK) == 0
+            && hbb_common::libc::access(parent_cstr.as_ptr(), hbb_common::libc::W_OK) == 0
+    }
+}
+
+#[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+struct DirCleanupGuard(Option<PathBuf>);
+
+#[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+impl DirCleanupGuard {
+    fn new(path: PathBuf) -> Self {
+        Self(Some(path))
+    }
+
+    fn path(&self) -> Option<&Path> {
+        self.0.as_deref()
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for DirCleanupGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
+#[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+fn create_private_staging_dir() -> ResultType<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let output = Command::new("/usr/bin/mktemp")
+        .args(["-d", "/tmp/.viberemote-update-stage.XXXXXX"])
+        .output()?;
+    if !output.status.success() {
+        bail!(
+            "Failed to create private update staging dir: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let dir = String::from_utf8(output.stdout)?.trim().to_owned();
+    if dir.is_empty() {
+        bail!("mktemp returned empty update staging dir");
+    }
+    let path = PathBuf::from(dir);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))?;
+    Ok(path)
+}
+
+#[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+pub(crate) fn quit_gui_on_main_thread() {
+    dispatch::Queue::main().exec_async(quit_gui);
+}
+
+#[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+const VIBE_PASSWORDLESS_SWAP_SCRIPT: &str = r#"
+old_pid="$1"
+target_bundle="$2"
+staged_bundle="$3"
+backup_bundle="$4"
+staging_tmp_dir="$5"
+cached_dmg="$6"
+
+i=0
+while /bin/kill -0 "$old_pid" 2>/dev/null; do
+    if [ "$i" -ge 100 ]; then
+        /bin/kill -TERM "$old_pid" 2>/dev/null || true
+        j=0
+        while /bin/kill -0 "$old_pid" 2>/dev/null && [ "$j" -lt 30 ]; do
+            /bin/sleep 0.1
+            j=$((j + 1))
+        done
+        break
+    fi
+    /bin/sleep 0.1
+    i=$((i + 1))
+done
+
+/bin/rm -rf "$backup_bundle"
+if ! /bin/mv "$target_bundle" "$backup_bundle"; then
+    /bin/rm -rf "$staged_bundle" "$staging_tmp_dir"
+    exit 1
+fi
+if ! /bin/mv "$staged_bundle" "$target_bundle"; then
+    /bin/mv "$backup_bundle" "$target_bundle" 2>/dev/null || true
+    /bin/rm -rf "$staged_bundle" "$staging_tmp_dir"
+    exit 1
+fi
+
+/bin/rm -rf "$backup_bundle" "$staging_tmp_dir"
+if [ -n "$cached_dmg" ] && [ -f "$cached_dmg" ]; then
+    /bin/rm -f "$cached_dmg"
+fi
+
+if ! output=$(/usr/bin/open -n "$target_bundle" 2>&1); then
+    /usr/bin/logger -t "VibeRemoteUpdater" "Failed to relaunch updated app: $output"
+    exit 1
+fi
+"#;
+
+#[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+const VIBE_USER_RELAUNCH_SCRIPT: &str = r#"
+old_pid="$1"
+target_bundle="$2"
+i=0
+while /bin/kill -0 "$old_pid" 2>/dev/null && [ "$i" -lt 100 ]; do
+    /bin/sleep 0.1
+    i=$((i + 1))
+done
+if ! output=$(/usr/bin/open -n "$target_bundle" 2>&1); then
+    /usr/bin/logger -t "VibeRemoteUpdater" "Failed to relaunch updated app: $output"
+    exit 1
+fi
+"#;
+
+#[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+fn spawn_detached_user_relaunch(target_bundle: &Path) -> ResultType<()> {
+    let mut helper = Command::new("/bin/sh");
+    helper
+        .args(["-c", VIBE_USER_RELAUNCH_SCRIPT, "vibe-relaunch-helper"])
+        .arg(std::process::id().to_string())
+        .arg(target_bundle)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    unsafe {
+        helper.pre_exec(|| {
+            hbb_common::libc::setsid();
+            Ok(())
+        });
+    }
+    helper.spawn()?;
+    Ok(())
+}
+
+#[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+pub(crate) fn install_vibe_update_from_dmg<F>(
+    dmg_path: &Path,
+    expected_sha256: &str,
+    expected_size: u64,
+    before_quit: F,
+) -> Result<(), VibeInstallError>
+where
+    F: FnOnce(),
+{
+    let current_bundle = current_app_bundle_path().ok_or_else(|| {
+        VibeInstallError::InvalidInstallLocation(
+            "Current process is not running from a macOS .app bundle".to_owned(),
+        )
+    })?;
+    let home_dir = std::env::var_os("HOME").map(PathBuf::from);
+    crate::vibe_updater::validate_install_bundle_path(&current_bundle, home_dir.as_deref())
+        .map_err(VibeInstallError::InvalidInstallLocation)?;
+    let canonical_bundle = std::fs::canonicalize(&current_bundle).map_err(|err| {
+        VibeInstallError::InvalidInstallLocation(format!(
+            "Failed to canonicalize current bundle path: {err}"
+        ))
+    })?;
+    crate::vibe_updater::validate_install_bundle_path(&canonical_bundle, home_dir.as_deref())
+        .map_err(VibeInstallError::InvalidInstallLocation)?;
+
+    let bundle_file_name = canonical_bundle
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| {
+            VibeInstallError::InvalidInstallLocation("Invalid bundle filename".to_owned())
+        })?
+        .to_owned();
+
+    let current_bundle_id = read_bundle_plist_value(&canonical_bundle, "CFBundleIdentifier")
+        .ok()
+        .or_else(get_bundle_id)
+        .filter(|v| crate::vibe_updater::is_valid_bundle_identifier(v))
+        .ok_or_else(|| {
+            VibeInstallError::InstallFailed(
+                "Current app CFBundleIdentifier is missing or invalid".to_owned(),
+            )
+        })?;
+
+    let current_team_id = read_bundle_team_identifier(&canonical_bundle)
+        .map_err(|err| {
+            VibeInstallError::DebugBuildUnsupported(format!(
+                "Failed to read current app TeamIdentifier: {err}"
+            ))
+        })?
+        .filter(|v| crate::vibe_updater::is_valid_team_identifier(v))
+        .ok_or_else(|| {
+            VibeInstallError::DebugBuildUnsupported(
+                "Current app is not signed with an Apple Developer TeamIdentifier".to_owned(),
+            )
+        })?;
+
+    let dmg_path_str = dmg_path.to_str().ok_or_else(|| {
+        VibeInstallError::IntegrityCheckFailed("Invalid UTF-8 path for DMG".to_owned())
+    })?;
+    let verified_dmg = copy_and_verify_dmg_file(dmg_path_str, expected_sha256, Some(expected_size))
+        .map_err(|err| VibeInstallError::IntegrityCheckFailed(err.to_string()))?;
+
+    let staging_dir = create_private_staging_dir()
+        .map_err(|err| VibeInstallError::InstallFailed(err.to_string()))?;
+    let mut staging_guard = DirCleanupGuard::new(staging_dir.clone());
+    let candidate_app = staging_dir.join(&bundle_file_name);
+
+    {
+        let verified_path = verified_dmg_path(&verified_dmg)
+            .map_err(|err| VibeInstallError::IntegrityCheckFailed(err.to_string()))?;
+        let dmg_guard = attach_dmg(verified_path)
+            .map_err(|err| VibeInstallError::IntegrityCheckFailed(err.to_string()))?;
+        let mount_path = Path::new(dmg_guard.mount_point());
+        let src_app = {
+            let primary = mount_path.join(&bundle_file_name);
+            if primary.is_dir() {
+                primary
+            } else {
+                mount_path.join(format!("{}.app", crate::get_app_name()))
+            }
+        };
+        if !src_app.is_dir() {
+            return Err(VibeInstallError::IntegrityCheckFailed(format!(
+                "Update DMG does not contain expected app bundle ({})",
+                bundle_file_name
+            )));
+        }
+        let copy_status = Command::new("/usr/bin/ditto")
+            .arg(&src_app)
+            .arg(&candidate_app)
+            .status()
+            .map_err(|err| VibeInstallError::InstallFailed(format!("ditto failed: {err}")))?;
+        if !copy_status.success() {
+            return Err(VibeInstallError::IntegrityCheckFailed(format!(
+                "Failed to extract candidate app bundle: {copy_status}"
+            )));
+        }
+    }
+
+    validate_update_tree(&candidate_app, None)
+        .map_err(|err| VibeInstallError::IntegrityCheckFailed(err.to_string()))?;
+    verify_codesign_strict(&candidate_app, &current_bundle_id, &current_team_id)
+        .map_err(|err| VibeInstallError::IntegrityCheckFailed(err.to_string()))?;
+    verify_spctl_notarized(&candidate_app)
+        .map_err(|err| VibeInstallError::IntegrityCheckFailed(err.to_string()))?;
+    let candidate_bundle_id = read_bundle_plist_value(&candidate_app, "CFBundleIdentifier")
+        .map_err(|err| VibeInstallError::IntegrityCheckFailed(err.to_string()))?;
+    if candidate_bundle_id != current_bundle_id {
+        return Err(VibeInstallError::IntegrityCheckFailed(format!(
+            "Candidate bundle ID mismatch: expected {current_bundle_id}, got {candidate_bundle_id}"
+        )));
+    }
+    let candidate_team_id = read_bundle_team_identifier(&candidate_app)
+        .map_err(|err| VibeInstallError::IntegrityCheckFailed(err.to_string()))?
+        .ok_or_else(|| {
+            VibeInstallError::IntegrityCheckFailed(
+                "Candidate app has no valid Apple TeamIdentifier".to_owned(),
+            )
+        })?;
+    if candidate_team_id != current_team_id {
+        return Err(VibeInstallError::IntegrityCheckFailed(
+            "Candidate app TeamIdentifier does not match current app".to_owned(),
+        ));
+    }
+
+    if can_use_passwordless_swap(&canonical_bundle) {
+        let parent_dir = canonical_bundle.parent().ok_or_else(|| {
+            VibeInstallError::InvalidInstallLocation("Bundle has no parent directory".to_owned())
+        })?;
+        let pid = std::process::id();
+        let nonce = hbb_common::rand::random::<u32>();
+        let app_stem = canonical_bundle
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("VibeRemote");
+        let staged_bundle = parent_dir.join(format!(".{app_stem}.update.{pid}.{nonce}"));
+        let backup_bundle = parent_dir.join(format!(".{bundle_file_name}.old.{pid}.{nonce}"));
+        let mut staged_guard = DirCleanupGuard::new(staged_bundle.clone());
+
+        let stage_status = Command::new("/usr/bin/ditto")
+            .arg(&candidate_app)
+            .arg(&staged_bundle)
+            .status()
+            .map_err(|err| VibeInstallError::InstallFailed(format!("staging ditto failed: {err}")))?;
+        if !stage_status.success() {
+            return Err(VibeInstallError::InstallFailed(format!(
+                "Failed to stage candidate bundle beside target: {stage_status}"
+            )));
+        }
+        let _ = Command::new("/usr/bin/xattr")
+            .args(["-r", "-d", "com.apple.quarantine"])
+            .arg(&staged_bundle)
+            .status();
+
+        before_quit();
+
+        let mut helper = Command::new("/bin/sh");
+        helper
+            .args(["-c", VIBE_PASSWORDLESS_SWAP_SCRIPT, "vibe-update-helper"])
+            .arg(pid.to_string())
+            .arg(&canonical_bundle)
+            .arg(&staged_bundle)
+            .arg(&backup_bundle)
+            .arg(staging_guard.path().unwrap_or(staging_dir.as_path()))
+            .arg(dmg_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        unsafe {
+            helper.pre_exec(|| {
+                hbb_common::libc::setsid();
+                Ok(())
+            });
+        }
+        helper.spawn().map_err(|err| {
+            VibeInstallError::InstallFailed(format!(
+                "Failed to spawn passwordless update helper: {err}"
+            ))
+        })?;
+
+        staged_guard.disarm();
+        staging_guard.disarm();
+        drop(verified_dmg);
+        quit_gui_on_main_thread();
+        return Ok(());
+    }
+
+    // Path 2: Privileged transactional swap (daemon installed or target/parent not user-writable).
+    drop(staging_guard);
+    let app_name = crate::get_app_name();
+    validate_install_app_name(&app_name)
+        .map_err(|err| VibeInstallError::InvalidInstallLocation(err.to_string()))?;
+    let expected_system_bundle = PathBuf::from(format!("/Applications/{app_name}.app"));
+    if canonical_bundle != expected_system_bundle {
+        return Err(VibeInstallError::PermissionDenied(format!(
+            "Target bundle {} is not writable and outside /Applications/{app_name}.app",
+            canonical_bundle.display()
+        )));
+    }
+
+    verify_stored_dmg(&verified_dmg)
+        .map_err(|err| VibeInstallError::IntegrityCheckFailed(err.to_string()))?;
+    let verified_dmg_str = verified_dmg_path(&verified_dmg)
+        .map_err(|err| VibeInstallError::IntegrityCheckFailed(err.to_string()))?
+        .to_owned();
+    let expected_sha256_lower = expected_sha256.trim().to_ascii_lowercase();
+    let current_pid = std::process::id().to_string();
+    let active_user = get_active_username();
+    let is_daemon = is_installed_daemon(false);
+    let option_stop_service = "stop-service";
+    let is_service_stopped = hbb_common::config::option2bool(
+        option_stop_service,
+        &crate::ui_interface::get_option(option_stop_service),
+    );
+
+    let output = if is_daemon && !is_service_stopped {
+        let Some(update_script) = PRIVILEGES_SCRIPTS_DIR.get_file("update.scpt") else {
+            return Err(VibeInstallError::InstallFailed(
+                "Embedded update.scpt is missing".to_owned(),
+            ));
+        };
+        let Some(update_script_body) = update_script.contents_utf8().map(correct_app_name) else {
+            return Err(VibeInstallError::InstallFailed(
+                "Failed to read embedded update.scpt".to_owned(),
+            ));
+        };
+        Command::new("osascript")
+            .arg("-e")
+            .arg(update_script_body)
+            .arg(&active_user)
+            .arg(&current_pid)
+            .arg(&verified_dmg_str)
+            .arg(&expected_sha256_lower)
+            .arg(&current_team_id)
+            .output()
+    } else {
+        Command::new("osascript")
+            .arg("-e")
+            .arg(PRIVILEGED_UPDATE_BODY)
+            .arg(&app_name)
+            .arg(&current_pid)
+            .arg(&verified_dmg_str)
+            .arg(&active_user)
+            .arg(if is_daemon { "0" } else { "1" })
+            .arg(&expected_sha256_lower)
+            .arg(&current_bundle_id)
+            .arg(&current_team_id)
+            .output()
+    };
+
+    match output {
+        Err(err) => Err(VibeInstallError::InstallFailed(format!(
+            "Failed to launch osascript: {err}"
+        ))),
+        Ok(output) if !output.status.success() => {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            if crate::vibe_updater::is_applescript_user_canceled(&stderr) {
+                Err(VibeInstallError::PermissionDenied(stderr))
+            } else {
+                Err(VibeInstallError::InstallFailed(format!(
+                    "Privileged update failed ({}): {}",
+                    output.status, stderr
+                )))
+            }
+        }
+        Ok(output) => {
+            log_update_cleanup_warning(&output);
+            drop(verified_dmg);
+            let _ = std::fs::remove_file(dmg_path);
+            before_quit();
+            if let Err(err) = spawn_detached_user_relaunch(&canonical_bundle) {
+                log::warn!("Update committed, but detached GUI relaunch failed to spawn: {err}");
+            }
+            quit_gui_on_main_thread();
+            Ok(())
+        }
     }
 }
 

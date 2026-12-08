@@ -18,6 +18,15 @@ pub(crate) fn has_build_defaults() -> bool {
     HAS_BUILD_DEFAULTS.load(Ordering::Acquire)
 }
 
+#[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+pub(crate) fn portal_base_url() -> Option<String> {
+    parse_portal_url(option_env!("VR_PORTAL_URL"))
+}
+
+pub(crate) fn app_build_number() -> u64 {
+    parse_build_number(option_env!("VR_APP_BUILD_NUMBER"))
+}
+
 /// Omits `vr/api`'s Bearer `access_token` when dialing the built-in OSS `hbbs` server:
 /// classic open-source `hbbs` neither consumes `vr/api` tokens nor sends a server-initiated
 /// `KeyExchange` packet, so forwarding a non-empty token triggers `legacy_secure` -> `secure_tcp`
@@ -553,6 +562,40 @@ fn parse_api_server(raw: Option<&str>) -> Option<String> {
         return None;
     }
     Some(parsed.as_str().trim_end_matches('/').to_owned())
+}
+
+fn parse_portal_url(raw: Option<&str>) -> Option<String> {
+    let trimmed = non_empty_trimmed(raw)?;
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        log::warn!("Ignoring invalid VR_PORTAL_URL build config");
+        return None;
+    }
+    let Ok(parsed) = Url::parse(trimmed) else {
+        log::warn!("Ignoring invalid VR_PORTAL_URL build config");
+        return None;
+    };
+    let host_ok = match parsed.host() {
+        Some(url::Host::Domain(domain)) => is_valid_hostname(domain),
+        Some(url::Host::Ipv4(_)) | Some(url::Host::Ipv6(_)) => true,
+        None => false,
+    };
+    let clean_url = parsed.scheme() == "https"
+        && host_ok
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.query().is_none()
+        && parsed.fragment().is_none();
+    if !clean_url {
+        log::warn!("Ignoring invalid VR_PORTAL_URL build config");
+        return None;
+    }
+    Some(parsed.as_str().trim_end_matches('/').to_owned())
+}
+
+fn parse_build_number(raw: Option<&str>) -> u64 {
+    non_empty_trimmed(raw)
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0)
 }
 
 fn parse_rs_pub_key(raw: Option<&str>) -> Option<String> {
@@ -1282,5 +1325,51 @@ mod tests {
         valid_name_cfg.app_name = Some("VibeRemote");
         apply_config(&valid_name_cfg);
         assert_eq!(*config::APP_NAME.read().unwrap(), "VibeRemote");
+    }
+
+    #[test]
+    fn portal_url_accepts_clean_https_and_strips_trailing_slash() {
+        assert_eq!(
+            parse_portal_url(Some("https://viberemote.example.com")),
+            Some("https://viberemote.example.com".to_owned())
+        );
+        assert_eq!(
+            parse_portal_url(Some("  https://viberemote.example.com///  ")),
+            Some("https://viberemote.example.com".to_owned())
+        );
+        assert_eq!(
+            parse_portal_url(Some("https://viberemote.example.com:8443/")),
+            Some("https://viberemote.example.com:8443".to_owned())
+        );
+    }
+
+    #[test]
+    fn portal_url_rejects_empty_plaintext_creds_query_fragment_or_bad_host() {
+        for invalid in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("http://viberemote.example.com"),
+            Some("ftp://viberemote.example.com"),
+            Some("https://user:pass@viberemote.example.com"),
+            Some("https://user@viberemote.example.com"),
+            Some("https://viberemote.example.com?foo=bar"),
+            Some("https://viberemote.example.com#section"),
+            Some("https://bad host.example.com"),
+            Some("https://-bad.example.com"),
+            Some("viberemote.example.com"),
+        ] {
+            assert_eq!(parse_portal_url(invalid), None, "expected None for {invalid:?}");
+        }
+    }
+
+    #[test]
+    fn build_number_parses_digits_and_falls_back_to_zero() {
+        assert_eq!(parse_build_number(Some("81")), 81);
+        assert_eq!(parse_build_number(Some("  42  ")), 42);
+        assert_eq!(parse_build_number(None), 0);
+        assert_eq!(parse_build_number(Some("")), 0);
+        assert_eq!(parse_build_number(Some("abc")), 0);
+        assert!(app_build_number() > 0);
     }
 }

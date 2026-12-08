@@ -84,14 +84,21 @@ argument-hint: "留空自动判定，或指定目标（如 '发吧'、'仅发服
    ```bash
    (cd portal && npm run check)
    ```
-2. **原子上传私有 OSS 并精确刷新 CDN**：
+2. **汇总本次更新亮点并原子上传私有 OSS、精确刷新 CDN**：
+   - 将本次面向用户的精简中文亮点写入临时文件（每行 1 条，忽略空行与 `#` 注释行，最多 8 条、单条 ≤ 120 字），通过 `--notes-file`（或可重复 `--note`）注入 `releases/latest.json`（脚本会校验 `flutter/pubspec.yaml` 版本号与 `.dmg` 一致并解析 `+buildNumber`；若仅更新官网文案且复用旧版 `.dmg`，请显式传入 `--build-number <N>`）：
    ```bash
-   ./deploy/publish-portal.sh --apply --dmg deploy/out/VibeRemote-<ver>-arm64.dmg
+   ./deploy/publish-portal.sh --apply \
+     --dmg deploy/out/VibeRemote-<ver>-arm64.dmg \
+     --notes-file /tmp/viberemote-release-notes.txt
+   # 或直接传入单条/多条亮点：
+   # ./deploy/publish-portal.sh --apply --dmg deploy/out/VibeRemote-<ver>-arm64.dmg \
+   #   --note "新增应用内检查更新与一键自动升级重启" \
+   #   --note "优化多屏切换与高分屏画面清晰度"
    ```
-   脚本自动完成：ECS + Portal 双隔离断言 → `portal/dist` 资产体积与禁词检查 → `.dmg` SHA-256 / `spctl` / `stapler` 复检 → 发布前 `YangLao` / `SunnyNest(CIT)` / `vr` `/health=200` 探活 → 不可变资源（`.dmg` / `.sha256` / 哈希 `assets/*`）→ 短缓存入口（`releases/latest.json` → `index.html`）→ CDN 精确刷新 3 URL 至 `Complete` → 私有 OSS 直连 `403` 复验 → 发布后三业务 `/health=200` 探活。
+   脚本自动完成：ECS + Portal 双隔离断言 → `portal/dist` 资产体积与禁词检查 → `.dmg` SHA-256 / `spctl` / `stapler` 复检 → 发布前 `YangLao` / `SunnyNest(CIT)` / `vr` `/health=200` 探活 → 不可变资源（`.dmg` / `.sha256` / 哈希 `assets/*`）→ 短缓存入口（`releases/latest.json` 含 `buildNumber`/`releaseNotes` → `index.html`）→ CDN 精确刷新短缓存 URL 至 `Complete` → 私有 OSS 直连 `403` 复验 → 发布后三业务 `/health=200` 探活。
 3. **公网端到端冒烟（4 项必检）**：
    - `GET https://viberemote.<BASE_DOMAIN>/` → `HTTP 200`
-   - `GET https://viberemote.<BASE_DOMAIN>/releases/latest.json` → `version` 与 `filename` 匹配本次版本
+   - `GET https://viberemote.<BASE_DOMAIN>/releases/latest.json` → `version`、`buildNumber`、`filename` 与 `releaseNotes` 匹配本次版本
    - `GET .../releases/VibeRemote-<ver>-arm64.dmg`（带官网 `Referer` + `Range: bytes=0-1023`）→ `HTTP 206`
    - `GET .../releases/VibeRemote-<ver>-arm64.dmg`（无 `Referer`）→ `HTTP 403`（确认防盗链护栏有效）
 

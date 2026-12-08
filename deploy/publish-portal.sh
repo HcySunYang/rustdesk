@@ -45,6 +45,9 @@ DRY_RUN=true
 SKIP_COHOSTED_PROBE=false
 ROLLBACK_VERSION=""
 DMG_PATH_ARG=""
+BUILD_NUMBER_ARG=""
+NOTES_FILE_ARG=""
+declare -a NOTE_ARGS=()
 WORK_DIR=""
 
 # 本地校验产出的发布元数据
@@ -52,6 +55,9 @@ VERIFIED_DMG_FILE=""
 VERIFIED_SHA_FILE=""
 VERIFIED_DMG_NAME=""
 VERIFIED_VERSION=""
+VERIFIED_BUILD_NUMBER="0"
+BUILD_NUMBER_VERSION_MATCH=true
+VERIFIED_NOTES_JSON="[]"
 VERIFIED_SHA256=""
 VERIFIED_SIZE_BYTES=""
 VERIFIED_SIZE_LABEL=""
@@ -73,6 +79,9 @@ usage() {
   --apply                使用最小权限 RAM profile 执行原子上传与 CDN 精确刷新
   --rollback <version>   原子回滚至 OSS 已存在的不可变历史版本（如 1.5.3，严禁 latest）
   --dmg <path>           显式指定待发布 .dmg 路径（覆盖 VR_PORTAL_DMG_PATH）
+  --build-number <N>     可选：显式指定正整数 buildNumber（复用历史 .dmg 仅更新官网文案时覆盖 pubspec 校验）
+  --notes-file <path>    可选：从文本文件按行读取本次更新亮点写入 latest.json（忽略空行与 # 注释行，最多 8 条）
+  --note <text>          可选：传入单条更新亮点（可重复指定，与 --notes-file 合并，单条 ≤ 120 字符）
   --skip-cohosted-probe  仅限 --dry-run 离线自检时跳过公网共存业务与 vr /health 探活
   -h, --help             显示帮助信息
 
@@ -100,6 +109,35 @@ while [[ $# -gt 0 ]]; do
             [[ $# -ge 2 ]] || { echo "[FAIL] --dmg 需要指定 .dmg 文件路径" >&2; exit 2; }
             DMG_PATH_ARG="$2"
             shift 2
+            ;;
+        --build-number)
+            [[ $# -ge 2 ]] || { echo "[FAIL] --build-number 需要指定正整数构建号" >&2; exit 2; }
+            BUILD_NUMBER_ARG="$2"
+            shift 2
+            ;;
+        --build-number=*)
+            BUILD_NUMBER_ARG="${1#*=}"
+            [[ -n "${BUILD_NUMBER_ARG}" ]] || { echo "[FAIL] --build-number 需要指定非空正整数构建号" >&2; exit 2; }
+            shift
+            ;;
+        --notes-file)
+            [[ $# -ge 2 ]] || { echo "[FAIL] --notes-file 需要指定文件路径" >&2; exit 2; }
+            NOTES_FILE_ARG="$2"
+            shift 2
+            ;;
+        --notes-file=*)
+            NOTES_FILE_ARG="${1#*=}"
+            [[ -n "${NOTES_FILE_ARG}" ]] || { echo "[FAIL] --notes-file 需要指定非空文件路径" >&2; exit 2; }
+            shift
+            ;;
+        --note)
+            [[ $# -ge 2 ]] || { echo "[FAIL] --note 需要指定更新说明文案" >&2; exit 2; }
+            NOTE_ARGS+=("$2")
+            shift 2
+            ;;
+        --note=*)
+            NOTE_ARGS+=("${1#*=}")
+            shift
             ;;
         --skip-cohosted-probe)
             SKIP_COHOSTED_PROBE=true
@@ -284,6 +322,116 @@ oss_download_file() {
     fi
 }
 
+parse_pubspec_build_number() {
+    local expected_version="${1:-}"
+    local pubspec="${REPO_ROOT}/flutter/pubspec.yaml"
+
+    if [[ -n "${BUILD_NUMBER_ARG}" ]]; then
+        if [[ ! "${BUILD_NUMBER_ARG}" =~ ^[1-9][0-9]*$ ]]; then
+            vr_log_fail "--build-number 必须为正整数（如 81），实际输入: ${BUILD_NUMBER_ARG}"
+        fi
+        BUILD_NUMBER_VERSION_MATCH=true
+        VERIFIED_BUILD_NUMBER="${BUILD_NUMBER_ARG}"
+        vr_log_ok "已采用显式指定的 --build-number=${VERIFIED_BUILD_NUMBER}。"
+        return 0
+    fi
+
+    if [[ ! -f "${pubspec}" ]]; then
+        BUILD_NUMBER_VERSION_MATCH=false
+        VERIFIED_BUILD_NUMBER="0"
+        if [[ "${DRY_RUN}" == "true" ]]; then
+            vr_log_warn "未找到 ${pubspec}（dry-run 暂记 buildNumber=0）；执行 --apply 前请恢复文件或显式传入 --build-number <N>。"
+            return 0
+        fi
+        vr_log_fail "未找到 ${pubspec}，无法校验 buildNumber！请显式传入 --build-number <N>。"
+    fi
+
+    local parsed pubspec_ver pubspec_build
+    parsed="$(python3 - "${pubspec}" <<'PY'
+import re, sys
+
+pubspec_path = sys.argv[1]
+try:
+    with open(pubspec_path, "r", encoding="utf-8") as f:
+        for raw in f:
+            line = raw.strip()
+            if line.startswith("version:"):
+                val = line.split(":", 1)[1].split("#", 1)[0].strip()
+                m = re.match(r"^([0-9]+\.[0-9]+\.[0-9]+(?:[.-][A-Za-z0-9]+)?)(?:\+(\d+))?$", val)
+                if m:
+                    ver = m.group(1) or ""
+                    build = m.group(2) or ""
+                    print(f"{ver}\t{build}")
+                    sys.exit(0)
+                break
+except Exception:
+    pass
+print("\t")
+PY
+)"
+    IFS=$'\t' read -r pubspec_ver pubspec_build <<< "${parsed}"
+
+    if [[ -n "${expected_version}" && "${pubspec_ver}" != "${expected_version}" ]]; then
+        BUILD_NUMBER_VERSION_MATCH=false
+        VERIFIED_BUILD_NUMBER="0"
+        if [[ "${DRY_RUN}" == "true" ]]; then
+            vr_log_warn "flutter/pubspec.yaml 版本（${pubspec_ver:-missing}+${pubspec_build:-missing}）与待发布安装包版本（${expected_version}）不一致（dry-run 暂记 buildNumber=0）；执行 --apply 前须同步 flutter/pubspec.yaml 或显式传入 --build-number <N>！"
+            return 0
+        fi
+        vr_log_fail "flutter/pubspec.yaml 版本（${pubspec_ver:-missing}+${pubspec_build:-missing}）与待发布安装包版本（${expected_version}）不一致！请同步 flutter/pubspec.yaml 或显式传入 --build-number <N>。"
+    fi
+
+    if [[ ! "${pubspec_build}" =~ ^[1-9][0-9]*$ ]]; then
+        BUILD_NUMBER_VERSION_MATCH=false
+        VERIFIED_BUILD_NUMBER="0"
+        if [[ "${DRY_RUN}" == "true" ]]; then
+            vr_log_warn "flutter/pubspec.yaml 缺少合法正整数 +buildNumber（当前: ${pubspec_ver:-missing}+${pubspec_build:-missing}，dry-run 暂记 buildNumber=0）；执行 --apply 前须补齐或传入 --build-number <N>。"
+            return 0
+        fi
+        vr_log_fail "flutter/pubspec.yaml 缺少合法正整数 +buildNumber（当前: ${pubspec_ver:-missing}+${pubspec_build:-missing}），请补齐或显式传入 --build-number <N>。"
+    fi
+
+    BUILD_NUMBER_VERSION_MATCH=true
+    VERIFIED_BUILD_NUMBER="${pubspec_build}"
+}
+
+collect_release_notes_json() {
+    local resolved_notes_file=""
+    if [[ -n "${NOTES_FILE_ARG}" ]]; then
+        resolved_notes_file="$(vr_resolve_path "${REPO_ROOT}" "${NOTES_FILE_ARG}")"
+        [[ -f "${resolved_notes_file}" ]] \
+            || vr_log_fail "指定的 --notes-file 不存在或不是常规文件: ${NOTES_FILE_ARG}"
+    fi
+    python3 - "${resolved_notes_file}" "${NOTE_ARGS[@]+"${NOTE_ARGS[@]}"}" <<'PY'
+import json, sys
+
+notes_file = sys.argv[1]
+cli_notes = sys.argv[2:]
+notes = []
+
+def add_note(raw: str) -> None:
+    text = raw.strip()
+    if not text:
+        return
+    if len(notes) >= 8:
+        return
+    notes.append(text[:120])
+
+if notes_file:
+    with open(notes_file, "r", encoding="utf-8") as f:
+        for raw in f:
+            stripped = raw.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            add_note(stripped)
+
+for item in cli_notes:
+    add_note(item)
+
+print(json.dumps(notes, ensure_ascii=False))
+PY
+}
+
 generate_latest_json() {
     local out_path="$1"
     local version="$2"
@@ -292,13 +440,39 @@ generate_latest_json() {
     local size_label="$5"
     local sha256_hex="$6"
     local min_macos="$7"
+    local build_number="${8:-0}"
+    local release_notes_json="${9:-[]}"
 
-    python3 - "${out_path}" "${version}" "${filename}" "${size_bytes}" "${size_label}" "${sha256_hex}" "${min_macos}" <<'PY'
+    python3 - "${out_path}" "${version}" "${filename}" "${size_bytes}" "${size_label}" "${sha256_hex}" "${min_macos}" "${build_number}" "${release_notes_json}" <<'PY'
 import datetime, json, sys
 
-out_path, version, filename, size_bytes, size_label, sha256_hex, min_macos = sys.argv[1:8]
+(
+    out_path,
+    version,
+    filename,
+    size_bytes,
+    size_label,
+    sha256_hex,
+    min_macos,
+    build_number,
+    release_notes_json,
+) = sys.argv[1:10]
+
+raw_notes = json.loads(release_notes_json) if release_notes_json else []
+if not isinstance(raw_notes, list):
+    raise SystemExit("releaseNotes must be a JSON array")
+notes = []
+for item in raw_notes:
+    text = str(item).strip()
+    if not text:
+        continue
+    notes.append(text[:120])
+    if len(notes) >= 8:
+        break
+
 payload = {
     "version": version,
+    "buildNumber": int(build_number),
     "filename": filename,
     "url": f"/releases/{filename}",
     "sizeBytes": int(size_bytes),
@@ -306,6 +480,7 @@ payload = {
     "sha256": sha256_hex,
     "minMacOS": min_macos,
     "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "releaseNotes": notes,
 }
 with open(out_path, "w", encoding="utf-8") as f:
     json.dump(payload, f, ensure_ascii=False, indent=2)
@@ -558,6 +733,11 @@ PY
 
 run_publish_dry_run() {
     verify_local_portal_and_dmg
+    parse_pubspec_build_number "${VERIFIED_VERSION}"
+    VERIFIED_NOTES_JSON="$(collect_release_notes_json)"
+    local notes_count
+    notes_count="$(python3 -c 'import json, sys; print(len(json.loads(sys.argv[1])))' "${VERIFIED_NOTES_JSON}")"
+    vr_log_ok "发布元数据 V1.1 已就绪（buildNumber=${VERIFIED_BUILD_NUMBER}, releaseNotes=${notes_count} 条）。"
 
     if [[ "${SKIP_COHOSTED_PROBE}" == "false" ]]; then
         vr_probe_cohosted_health "DRY-RUN" "dry-run"
@@ -605,7 +785,7 @@ run_publish_dry_run() {
     vr_log_info "     - favicon.svg ($(mime_for_file "${PORTAL_DIST}/favicon.svg"))"
     vr_log_info "     - apple-touch-icon.png ($(mime_for_file "${PORTAL_DIST}/apple-touch-icon.png"))"
     vr_log_info "     - contact-wechat-qr.jpg ($(mime_for_file "${PORTAL_DIST}/contact-wechat-qr.jpg"))"
-    vr_log_info "  5) 生成临时 releases/latest.json（v${VERIFIED_VERSION} / ${VERIFIED_SIZE_LABEL}）并按顺序上传短缓存入口（Cache-Control: ${CACHE_SHORT}）："
+    vr_log_info "  5) 生成临时 releases/latest.json（v${VERIFIED_VERSION}+${VERIFIED_BUILD_NUMBER} / ${VERIFIED_SIZE_LABEL} / notes=${notes_count}）并按顺序上传短缓存入口（Cache-Control: ${CACHE_SHORT}）："
     vr_log_info "     - legal/terms.html (text/html; charset=utf-8)"
     vr_log_info "     - legal/privacy.html (text/html; charset=utf-8)"
     vr_log_info "     - releases/latest.json (application/json; charset=utf-8)"
@@ -621,6 +801,9 @@ run_publish_dry_run() {
 
     if [[ "${FALLBACK_VERSION_MATCH}" == "false" ]]; then
         vr_log_warn "注意：当前 index.html 内置 fallback 与目标 .dmg 版本不一致，--apply 时会被硬拦截。"
+    fi
+    if [[ "${BUILD_NUMBER_VERSION_MATCH}" == "false" ]]; then
+        vr_log_warn "注意：当前 flutter/pubspec.yaml 版本与目标 .dmg 不一致，--apply 时会被硬拦截（请同步 pubspec.yaml 或显式传入 --build-number <N>）。"
     fi
     vr_log_ok "publish-portal.sh --dry-run 预检通过（0 云端变更、0 本机写操作）。"
 }
@@ -643,6 +826,8 @@ run_publish_apply() {
         || vr_log_fail "未找到最小权限发布 profile: ${RAM_PROFILE}，请先执行 prepare-portal-cloud.sh --apply。"
 
     verify_local_portal_and_dmg
+    parse_pubspec_build_number "${VERIFIED_VERSION}"
+    VERIFIED_NOTES_JSON="$(collect_release_notes_json)"
 
     vr_log_info "=== VibeRemote 门户官网原子发布（--apply · profile=${RAM_PROFILE}）==="
 
@@ -683,7 +868,9 @@ run_publish_apply() {
         "${VERIFIED_SIZE_BYTES}" \
         "${VERIFIED_SIZE_LABEL}" \
         "${VERIFIED_SHA256}" \
-        "${MIN_MACOS}"
+        "${MIN_MACOS}" \
+        "${VERIFIED_BUILD_NUMBER}" \
+        "${VERIFIED_NOTES_JSON}"
 
     vr_log_info "4/5 切换短缓存入口（legal/*.html -> releases/latest.json -> index.html）..."
     oss_upload_file "${PORTAL_DIST}/legal/terms.html" "legal/terms.html" "${CACHE_SHORT}"
@@ -707,6 +894,7 @@ run_publish_apply() {
 
 run_rollback_dry_run() {
     validate_semver_version "${ROLLBACK_VERSION}" "--rollback 版本号"
+    VERIFIED_NOTES_JSON="$(collect_release_notes_json)"
 
     local target_dmg="VibeRemote-${ROLLBACK_VERSION}-arm64.dmg"
     local target_sha="${target_dmg}.sha256"
@@ -750,6 +938,7 @@ run_rollback_dry_run() {
 
 run_rollback_apply() {
     validate_semver_version "${ROLLBACK_VERSION}" "--rollback 版本号"
+    VERIFIED_NOTES_JSON="$(collect_release_notes_json)"
 
     vr_require_cmd aliyun
     vr_require_cmd python3
@@ -858,7 +1047,9 @@ PY
         "${target_size_bytes}" \
         "${target_size_label}" \
         "${target_sha256}" \
-        "${MIN_MACOS}"
+        "${MIN_MACOS}" \
+        "0" \
+        "${VERIFIED_NOTES_JSON}"
     vr_log_ok "3/5 已在临时目录生成回滚版 latest.json 与 index.html（零修改仓库文件）。"
 
     # 4. 上传两个短缓存入口文件

@@ -73,6 +73,8 @@ private final class VibePipWindowSnapshot: NSObject {
 }
 
 class MainFlutterWindow: NSWindow {
+    private(set) var mainHostChannel: FlutterMethodChannel?
+
     private static let vibePipSnapshots = NSMapTable<NSWindow, VibePipWindowSnapshot>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
         valueOptions: .strongMemory
@@ -105,7 +107,7 @@ class MainFlutterWindow: NSWindow {
         self.setFrame(windowFrame, display: true)
         // register self method handler
         let registrar = flutterViewController.registrar(forPlugin: "VibeRemotePlugin")
-        setMethodHandler(registrar: registrar)
+        setMethodHandler(registrar: registrar, isMainWindow: true)
 
         RegisterGeneratedPlugins(registry: flutterViewController)
 
@@ -403,8 +405,22 @@ class MainFlutterWindow: NSWindow {
         return true
     }
 
-    public func setMethodHandler(registrar: FlutterPluginRegistrar) {
+    public func triggerCheckForUpdates() {
+        runOnMainThread {
+            NSApp.activate(ignoringOtherApps: true)
+            if self.isMiniaturized {
+                self.deminiaturize(nil)
+            }
+            self.makeKeyAndOrderFront(nil)
+            self.mainHostChannel?.invokeMethod("vibeTriggerCheckUpdate", arguments: nil)
+        }
+    }
+
+    public func setMethodHandler(registrar: FlutterPluginRegistrar, isMainWindow: Bool = false) {
         let channel = FlutterMethodChannel(name: "viberemote/host", binaryMessenger: registrar.messenger)
+        if isMainWindow {
+            self.mainHostChannel = channel
+        }
         channel.setMethodCallHandler({
             (call, result) -> Void in
                 switch call.method {

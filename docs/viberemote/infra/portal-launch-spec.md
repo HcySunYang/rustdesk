@@ -126,6 +126,7 @@ oss://vr-portal-<suffix>/
   4. 调用阿里云 CDN 仅精确刷新 `https://viberemote.<BASE_DOMAIN>/`、`.../index.html` 与 `.../releases/latest.json`；
   5. 将脱敏发布记录追加至 [deployment-log.md](./deployment-log.md)。
 - **回滚**：修改 `index.html` / `latest.json` 指向已存在的上一版本号 `.dmg` 并刷新上述 3 个短缓存 URL，10 秒内回滚完成。
+- **应用内自动更新复用约定（`v1.2+`）**：`releases/latest.json` 同时作为 macOS 客户端应用内检查更新的单一真相源，向后兼容扩展 `buildNumber` 与可选 `releaseNotes` 字段；客户端下载 `/releases/*.dmg` 时显式携带官网 `Referer` 以兼容既有 CDN 严格防盗链策略，无需放宽云端规则（完整规格见 [auto-update-spec.md](../auto-update-spec.md)）。
 
 ---
 

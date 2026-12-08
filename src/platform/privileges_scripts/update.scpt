@@ -1,4 +1,4 @@
-on run {user, cur_pid, source_path, expected_sha256}
+on run {user, cur_pid, source_path, expected_sha256, expected_team_id}
 
   -- RustDesk identifiers in this script are templates. correct_app_name()
   -- rewrites them for the installed client before osascript executes it.
@@ -14,6 +14,7 @@ on run {user, cur_pid, source_path, expected_sha256}
 
   set source_path_q to quoted form of source_path
   set expected_sha256_q to quoted form of expected_sha256
+  set expected_team_id_q to quoted form of expected_team_id
   set daemon_plist_q to quoted form of daemon_plist
   set daemon_target_q to quoted form of ("system/" & daemon_label)
   set detach_dmg to "/usr/bin/hdiutil detach \"$dmg_mount\" -force >/dev/null"
@@ -33,11 +34,11 @@ on run {user, cur_pid, source_path, expected_sha256}
   set check_source to "if [ -n " & expected_sha256_q & " ]; then test -f " & source_path_q & "; else test -d " & source_path_q & "; fi;"
   -- Rehash the root-owned copy in a clean environment before staging bytes.
   set prepare_verified to "verified_dir=$(/usr/bin/mktemp -d /tmp/.rustdeskupdate-verified.XXXXXX); /bin/chmod 0700 \"$verified_dir\"; verified_app=\"$verified_dir/RustDesk.app\"; dmg_attached=0; if [ -n " & expected_sha256_q & " ]; then verified_dmg=\"$verified_dir/update.dmg\"; /bin/cp " & source_path_q & " \"$verified_dmg\"; /usr/sbin/chown root:wheel \"$verified_dmg\"; /bin/chmod 0400 \"$verified_dmg\"; actual_sha256=$(/usr/bin/env -i /usr/bin/shasum -a 256 \"$verified_dmg\"); actual_sha256=${actual_sha256%% *}; if [ \"$actual_sha256\" != " & expected_sha256_q & " ]; then echo 'Update DMG SHA256 mismatch' >&2; exit 1; fi; dmg_mount=\"$verified_dir/mount\"; /bin/mkdir \"$dmg_mount\"; dmg_attached=1; " & attach_dmg & "; /usr/bin/ditto \"$dmg_mount/RustDesk.app\" \"$verified_app\"; " & detach_dmg & "; dmg_attached=0; /bin/rm -f \"$verified_dmg\"; else /usr/bin/ditto " & source_path_q & " \"$verified_app\"; fi; /usr/sbin/chown -R root:wheel \"$verified_app\"; /bin/chmod -R go-w \"$verified_app\";"
-  set validate_verified_app to "installed_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' " & installed_info_q & "); candidate_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \"$verified_app/Contents/Info.plist\"); if [ -z \"$installed_bundle_id\" ] || [ -z \"$candidate_bundle_id\" ] || [ \"$installed_bundle_id\" != \"$candidate_bundle_id\" ]; then echo 'Update app bundle identifier mismatch' >&2; exit 1; fi;"
+  set validate_verified_app to "installed_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' " & installed_info_q & "); candidate_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \"$verified_app/Contents/Info.plist\"); if [ -z \"$installed_bundle_id\" ] || [ -z \"$candidate_bundle_id\" ] || [ \"$installed_bundle_id\" != \"$candidate_bundle_id\" ]; then echo 'Update app bundle identifier mismatch' >&2; exit 1; fi; expected_team_id_val=" & expected_team_id_q & "; if [ -n \"$expected_team_id_val\" ]; then case \"$installed_bundle_id\" in *[!A-Za-z0-9._-]*) echo 'Update app bundle identifier contains invalid characters' >&2; exit 1 ;; esac; case \"$expected_team_id_val\" in *[!A-Za-z0-9]*) echo 'Update app TeamIdentifier contains invalid characters' >&2; exit 1 ;; esac; codesign_req=\"=anchor apple generic and identifier \\\"$installed_bundle_id\\\" and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = \\\"$expected_team_id_val\\\"\"; /usr/bin/codesign --verify --deep --strict -R \"$codesign_req\" \"$verified_app\" || { echo 'Update app code signature invalid' >&2; exit 1; }; /usr/sbin/spctl --assess --type execute --context context:primary-signature \"$verified_app\" || { echo 'Update app Gatekeeper assessment failed' >&2; exit 1; }; candidate_team_id=$(/usr/bin/codesign -dv --verbose=4 \"$verified_app\" 2>&1 | /usr/bin/awk -F= '/^TeamIdentifier=/{print $2; exit}'); if [ -z \"$candidate_team_id\" ] || [ \"$candidate_team_id\" = \"not set\" ] || [ \"$candidate_team_id\" != \"$expected_team_id_val\" ]; then echo 'Update app TeamIdentifier mismatch' >&2; exit 1; fi; fi;"
   set resolve_uid to "uid=$(id -u " & quoted form of user & ");"
   set unload_agent to "if [ -n \"$uid\" ]; then launchctl bootout gui/$uid " & quoted form of agent_plist & " 2>/dev/null || launchctl bootout user/$uid " & quoted form of agent_plist & " 2>/dev/null || launchctl unload -w " & quoted form of agent_plist & " || true; else launchctl unload -w " & quoted form of agent_plist & " || true; fi;"
   set unload_service to "launchctl unload -w " & daemon_plist_q & " || true;"
-  set kill_others to "pids=$(pgrep -x 'RustDesk' | grep -vx " & cur_pid & " || true); if [ -n \"$pids\" ]; then echo \"$pids\" | xargs kill -9 || true; fi;"
+  set kill_others to "pids=$(pgrep -x 'RustDesk' | grep -vx " & cur_pid & " || true); if [ -n \"$pids\" ]; then echo \"$pids\" | xargs kill -TERM 2>/dev/null || true; i=0; while [ \"$i\" -lt 30 ]; do pids=$(pgrep -x 'RustDesk' | grep -vx " & cur_pid & " || true); if [ -z \"$pids\" ]; then break; fi; /bin/sleep 0.1; i=$((i + 1)); done; if [ -n \"$pids\" ]; then echo \"$pids\" | xargs kill -9 2>/dev/null || true; fi; fi;"
 
   -- Update transaction:
   -- source -> root-owned verified_app -> .new -> installed app

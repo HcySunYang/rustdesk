@@ -3,6 +3,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/vibe_control_center_state.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
+import 'package:flutter_hbb/common/vibe_update_controller.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_devices_controller.dart';
@@ -101,6 +102,9 @@ class VibeLocalSettingsPanel extends StatefulWidget {
     required this.onRequestPermission,
     this.onPasswordChanged,
     this.onOpenContact,
+    this.updateController,
+    this.onCheckForUpdates,
+    this.onOpenUpdateDialog,
   });
 
   final VibePermissionSnapshot permissions;
@@ -112,6 +116,9 @@ class VibeLocalSettingsPanel extends StatefulWidget {
   final ValueChanged<VibePermissionKind> onRequestPermission;
   final VoidCallback? onPasswordChanged;
   final VoidCallback? onOpenContact;
+  final VibeUpdateController? updateController;
+  final VoidCallback? onCheckForUpdates;
+  final VoidCallback? onOpenUpdateDialog;
 
   @override
   State<VibeLocalSettingsPanel> createState() => _VibeLocalSettingsPanelState();
@@ -307,53 +314,67 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
 
   @override
   Widget build(BuildContext context) {
-    return VibeLocalSettingsView(
-      snapshot: VibeLocalSettingsSnapshot(
-        allowIncoming: !widget.svcStopped,
-        privacyAutoMute: _privacyAutoMute,
-        defaultPrivacyMode: _defaultPrivacyMode,
-        defaultLockAfterSessionEnd: _defaultLockAfterSessionEnd,
-        keepAwakeWhenIdle: _keepAwakeWhenIdle,
-        gatewayHost: widget.gatewayHost,
-        wssEnabled: widget.wssEnabled,
-        svcStatus: widget.svcStatus,
-        idServerSummary: _idServerSummary,
-        relayServerSummary: _relayServerSummary,
-        apiServerSummary: _apiServerSummary,
-        hasPermanentPassword: _hasPermanentPassword,
-        themeMode: _themeMode,
-        languageCode: _languageCode,
-        appVersion: _appVersion,
-      ),
-      permissions: widget.permissions,
-      hotkeyConfig: _hotkeyConfig,
-      onToggleAllowIncoming: (v) => widget.onToggleService(v),
-      onTogglePrivacyAutoMute: (v) => _setBoolOption(
-        kOptionEnablePrivacyModeAutoMute,
-        v,
-        (next) => _privacyAutoMute = next,
-      ),
-      onToggleDefaultPrivacyMode: (v) => _setUserDefaultFlag(
-        kOptionPrivacyMode,
-        v,
-        (next) => _defaultPrivacyMode = next,
-      ),
-      onToggleDefaultLockAfterEnd: (v) => _setUserDefaultFlag(
-        kOptionLockAfterSessionEnd,
-        v,
-        (next) => _defaultLockAfterSessionEnd = next,
-      ),
-      onToggleKeepAwakeWhenIdle: (v) => _setBoolOption(
-        kOptionAllowKeepAwakeWhenIdle,
-        v,
-        (next) => _keepAwakeWhenIdle = next,
-      ),
-      onEditPermanentPassword: _handleEditPermanentPassword,
-      onChangeThemeMode: _handleChangeThemeMode,
-      onChangeLanguage: _handleChangeLanguage,
-      onOpenHotkeyEditor: _openHotkeyEditor,
-      onRequestPermission: widget.onRequestPermission,
-      onOpenContact: widget.onOpenContact,
+    final updateController = widget.updateController;
+    Widget buildView(VibeUpdateState? updateState) {
+      return VibeLocalSettingsView(
+        snapshot: VibeLocalSettingsSnapshot(
+          allowIncoming: !widget.svcStopped,
+          privacyAutoMute: _privacyAutoMute,
+          defaultPrivacyMode: _defaultPrivacyMode,
+          defaultLockAfterSessionEnd: _defaultLockAfterSessionEnd,
+          keepAwakeWhenIdle: _keepAwakeWhenIdle,
+          gatewayHost: widget.gatewayHost,
+          wssEnabled: widget.wssEnabled,
+          svcStatus: widget.svcStatus,
+          idServerSummary: _idServerSummary,
+          relayServerSummary: _relayServerSummary,
+          apiServerSummary: _apiServerSummary,
+          hasPermanentPassword: _hasPermanentPassword,
+          themeMode: _themeMode,
+          languageCode: _languageCode,
+          appVersion: _appVersion,
+        ),
+        permissions: widget.permissions,
+        hotkeyConfig: _hotkeyConfig,
+        onToggleAllowIncoming: (v) => widget.onToggleService(v),
+        onTogglePrivacyAutoMute: (v) => _setBoolOption(
+          kOptionEnablePrivacyModeAutoMute,
+          v,
+          (next) => _privacyAutoMute = next,
+        ),
+        onToggleDefaultPrivacyMode: (v) => _setUserDefaultFlag(
+          kOptionPrivacyMode,
+          v,
+          (next) => _defaultPrivacyMode = next,
+        ),
+        onToggleDefaultLockAfterEnd: (v) => _setUserDefaultFlag(
+          kOptionLockAfterSessionEnd,
+          v,
+          (next) => _defaultLockAfterSessionEnd = next,
+        ),
+        onToggleKeepAwakeWhenIdle: (v) => _setBoolOption(
+          kOptionAllowKeepAwakeWhenIdle,
+          v,
+          (next) => _keepAwakeWhenIdle = next,
+        ),
+        onEditPermanentPassword: _handleEditPermanentPassword,
+        onChangeThemeMode: _handleChangeThemeMode,
+        onChangeLanguage: _handleChangeLanguage,
+        onOpenHotkeyEditor: _openHotkeyEditor,
+        onRequestPermission: widget.onRequestPermission,
+        onOpenContact: widget.onOpenContact,
+        updateState: updateState,
+        onCheckForUpdates: widget.onCheckForUpdates,
+        onOpenUpdateDialog: widget.onOpenUpdateDialog,
+      );
+    }
+
+    if (updateController == null) {
+      return buildView(null);
+    }
+    return AnimatedBuilder(
+      animation: updateController,
+      builder: (context, _) => buildView(updateController.state),
     );
   }
 }
@@ -376,6 +397,9 @@ class VibeLocalSettingsView extends StatefulWidget {
     this.onChangeThemeMode,
     this.onChangeLanguage,
     this.onOpenContact,
+    this.updateState,
+    this.onCheckForUpdates,
+    this.onOpenUpdateDialog,
   });
 
   final VibeLocalSettingsSnapshot snapshot;
@@ -392,6 +416,9 @@ class VibeLocalSettingsView extends StatefulWidget {
   final ValueChanged<ThemeMode>? onChangeThemeMode;
   final ValueChanged<String>? onChangeLanguage;
   final VoidCallback? onOpenContact;
+  final VibeUpdateState? updateState;
+  final VoidCallback? onCheckForUpdates;
+  final VoidCallback? onOpenUpdateDialog;
 
   static const Key viewKey = Key('vibe_local_settings_view');
   static const Key allowIncomingSwitchKey =
@@ -421,6 +448,10 @@ class VibeLocalSettingsView extends StatefulWidget {
       Key('vibe_local_settings_open_system_settings');
   static const Key contactCardKey = Key('vibe_local_settings_contact_card');
   static const Key contactButtonKey = Key('vibe_local_settings_contact_button');
+  static const Key versionUpdateRowKey = Key('vibe_local_settings_version_row');
+  static const Key checkUpdateButtonKey =
+      Key('vibe_local_settings_check_update');
+  static const Key openUpdateButtonKey = Key('vibe_local_settings_open_update');
 
   @override
   State<VibeLocalSettingsView> createState() => _VibeLocalSettingsViewState();
@@ -675,54 +706,239 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
             ],
           ),
           Divider(height: 20, color: glass.divider),
-          // 4. Version / About
-          Row(
-            children: [
-              const VibeBotBadge(size: 19),
-              const SizedBox(width: 9),
-              Text(
-                'VibeRemote',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: glass.textPrimary,
-                ),
-              ),
-              const SizedBox(width: 8),
-              if (snap.appVersion.isNotEmpty)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: glass.brandSoft,
-                    borderRadius: BorderRadius.circular(glass.pillRadius),
-                  ),
-                  child: Text(
-                    snap.appVersion.startsWith('v')
-                        ? snap.appVersion
-                        : 'v${snap.appVersion}',
-                    style: glass.monoStyle(
-                      fontSize: 11,
-                      color: glass.brandOrbitStart,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              const Spacer(),
-              Text(
-                'macOS Apple Silicon · 专注办公',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: glass.textMuted,
-                ),
-              ),
-            ],
-          ),
+          // 4. Version / About + In-app update status
+          _buildVersionUpdateRow(glass, snap),
         ],
       ),
     );
+  }
+
+  Widget _buildVersionUpdateRow(
+    VibeGlassTheme glass,
+    VibeLocalSettingsSnapshot snap,
+  ) {
+    final update = widget.updateState;
+    final resolvedVersion = snap.appVersion.trim().isNotEmpty
+        ? formatVibeUpdateVersion(snap.appVersion)
+        : (update?.formattedCurrentVersion ?? '');
+
+    return Row(
+      key: VibeLocalSettingsView.versionUpdateRowKey,
+      children: [
+        const VibeBotBadge(size: 19),
+        const SizedBox(width: 9),
+        Text(
+          'VibeRemote',
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+            color: glass.textPrimary,
+          ),
+        ),
+        const SizedBox(width: 8),
+        if (resolvedVersion.isNotEmpty)
+          Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 8,
+              vertical: 2,
+            ),
+            decoration: BoxDecoration(
+              color: glass.brandSoft,
+              borderRadius: BorderRadius.circular(glass.pillRadius),
+            ),
+            child: Text(
+              resolvedVersion,
+              style: glass.monoStyle(
+                fontSize: 11,
+                color: glass.brandOrbitStart,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        const Spacer(),
+        _buildVersionUpdateTrailing(glass, update),
+      ],
+    );
+  }
+
+  Widget _buildVersionUpdateTrailing(
+    VibeGlassTheme glass,
+    VibeUpdateState? update,
+  ) {
+    final phase = update?.effectivePhase ?? VibeUpdatePhase.idle;
+    final openHandler = widget.onOpenUpdateDialog ?? widget.onCheckForUpdates;
+
+    switch (phase) {
+      case VibeUpdatePhase.checking:
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 13,
+              height: 13,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.8,
+                valueColor: AlwaysStoppedAnimation<Color>(
+                  glass.brandOrbitStart,
+                ),
+              ),
+            ),
+            const SizedBox(width: 7),
+            Text(
+              '检查中…',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+                color: glass.textSecondary,
+              ),
+            ),
+          ],
+        );
+      case VibeUpdatePhase.upToDate:
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.check_circle_rounded,
+              size: 14,
+              color: glass.mint,
+            ),
+            const SizedBox(width: 5),
+            Text(
+              '已是最新版本',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: glass.mint,
+              ),
+            ),
+            if (widget.onCheckForUpdates != null) ...[
+              const SizedBox(width: 10),
+              VibeGlassCapsule(
+                key: VibeLocalSettingsView.checkUpdateButtonKey,
+                label: '重新检查',
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                fontSize: 11.5,
+                onPressed: widget.onCheckForUpdates,
+              ),
+            ],
+          ],
+        );
+      case VibeUpdatePhase.available:
+      case VibeUpdatePhase.readyToInstall:
+      case VibeUpdatePhase.installing:
+        final latestVer = update?.formattedLatestVersion ?? '';
+        final statusLabel =
+            latestVer.isNotEmpty ? '新版本 $latestVer 可用' : '发现新版本可用';
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(
+                color: glass.brandOrbitStart,
+                shape: BoxShape.circle,
+                boxShadow: [
+                  BoxShadow(
+                    color: glass.brandOrbitStart.withAlpha(120),
+                    blurRadius: 6,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              statusLabel,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: glass.brandOrbitStart,
+              ),
+            ),
+            if (openHandler != null) ...[
+              const SizedBox(width: 10),
+              VibeOrbitButton(
+                key: VibeLocalSettingsView.openUpdateButtonKey,
+                label: '立即更新',
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                onPressed: openHandler,
+              ),
+            ],
+          ],
+        );
+      case VibeUpdatePhase.downloading:
+      case VibeUpdatePhase.verifying:
+        final progressText = phase == VibeUpdatePhase.verifying
+            ? '验证中…'
+            : '${update?.progressPercent ?? 0}%';
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 12,
+              height: 12,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.8,
+                valueColor: AlwaysStoppedAnimation<Color>(
+                  glass.brandOrbitStart,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              progressText,
+              style: glass.monoStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: glass.brandOrbitStart,
+              ),
+            ),
+            if (openHandler != null) ...[
+              const SizedBox(width: 10),
+              VibeGlassCapsule(
+                key: VibeLocalSettingsView.openUpdateButtonKey,
+                label: '查看进度',
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                fontSize: 11.5,
+                textColor: glass.brandOrbitStart,
+                backgroundColor: glass.brandSoft,
+                borderColor:
+                    glass.brandOrbitStart.withAlpha(glass.isDark ? 95 : 55),
+                onPressed: openHandler,
+              ),
+            ],
+          ],
+        );
+      case VibeUpdatePhase.idle:
+      case VibeUpdatePhase.error:
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              'macOS Apple Silicon · 专注办公',
+              style: TextStyle(
+                fontSize: 11.5,
+                color: glass.textMuted,
+              ),
+            ),
+            if (widget.onCheckForUpdates != null) ...[
+              const SizedBox(width: 10),
+              VibeGlassCapsule(
+                key: VibeLocalSettingsView.checkUpdateButtonKey,
+                label: '检查更新',
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                fontSize: 11.5,
+                onPressed: widget.onCheckForUpdates,
+              ),
+            ],
+          ],
+        );
+    }
   }
 
   Widget _buildToggleCard(VibeGlassTheme glass, VibeLocalSettingsSnapshot snap) {

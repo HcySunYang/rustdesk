@@ -2,7 +2,7 @@
   "name": "viberemote-portal",
   "private": true,
   "type": "module",
-  "version": "1.5.13",
+  "version": "1.5.14",
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",

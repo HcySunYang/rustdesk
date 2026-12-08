@@ -21,4 +21,12 @@ class AppDelegate: FlutterAppDelegate {
         launched = true;
         NSApplication.shared.activate(ignoringOtherApps: true);
     }
+
+    @IBAction func checkForUpdates(_ sender: Any?) {
+        if let mainWindow = mainFlutterWindow as? MainFlutterWindow {
+            mainWindow.triggerCheckForUpdates()
+        } else if let mainWindow = NSApp.windows.first(where: { $0 is MainFlutterWindow }) as? MainFlutterWindow {
+            mainWindow.triggerCheckForUpdates()
+        }
+    }
 }

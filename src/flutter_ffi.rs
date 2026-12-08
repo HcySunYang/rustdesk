@@ -2802,6 +2802,10 @@ pub fn main_get_common(key: String) -> String {
         return ui_interface::is_permanent_password_set().to_string();
     } else if key == "local-permanent-password-set" {
         return ui_interface::is_local_permanent_password_set().to_string();
+    } else if key == "vibe-update-state" {
+        return crate::vibe_updater::get_state_json();
+    } else if key == "vibe-portal-url" {
+        return crate::vibe_config::portal_base_url().unwrap_or_default();
     } else {
         if key.starts_with("download-data-") {
             let id = key.replace("download-data-", "");
@@ -3001,6 +3005,31 @@ pub fn main_set_common(_key: String, _value: String) {
         crate::hbbs_http::downloader::remove(&_value);
     } else if _key == "cancel-downloader" {
         crate::hbbs_http::downloader::cancel(&_value);
+    }
+
+    #[cfg(target_os = "macos")]
+    match _key.as_str() {
+        "vibe-update-check" => {
+            crate::vibe_updater::trigger_check(&_value);
+            return;
+        }
+        "vibe-update-download" => {
+            crate::vibe_updater::trigger_download();
+            return;
+        }
+        "vibe-update-cancel" => {
+            crate::vibe_updater::cancel_download();
+            return;
+        }
+        "vibe-update-install" => {
+            crate::vibe_updater::trigger_install(&_value);
+            return;
+        }
+        "vibe-update-skip" => {
+            crate::vibe_updater::set_skipped_version(&_value);
+            return;
+        }
+        _ => {}
     }
 
     #[cfg(target_os = "linux")]

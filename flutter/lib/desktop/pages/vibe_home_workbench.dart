@@ -8,6 +8,7 @@ import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/vibe_auth_service.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
+import 'package:flutter_hbb/common/vibe_update_controller.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_devices_controller.dart';
@@ -16,8 +17,10 @@ import 'package:flutter_hbb/desktop/widgets/vibe_account_center_modal.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_auth_modal.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_contact_modal.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_local_settings_panel.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_update_dialog.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
+import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -78,6 +81,18 @@ typedef VibePermissionProbe = VibePermissionSnapshot Function();
 typedef VibePermissionRequester = Future<void> Function(
     VibePermissionKind kind);
 
+/// Re-registers the main window with [rustDeskWinManager] when woken directly
+/// by native macOS AppKit (e.g. menu bar "Check for Updates…") so closing the
+/// last remote session window cannot terminate a visible main window.
+Future<void> ensureMainWindowRegisteredForNativeWake({
+  RustDeskMultiWindowManager? winManager,
+}) async {
+  final manager = winManager ?? rustDeskWinManager;
+  if (!manager.getActiveWindows().contains(kMainWindowId)) {
+    await manager.registerActiveWindow(kMainWindowId);
+  }
+}
+
 /// Live macOS Starport Workbench ("我的设备" + "本机设置" + 权限自检).
 ///
 /// Mounted inside `DesktopHomePage` on macOS while keeping all main-window
@@ -87,6 +102,8 @@ class VibeHomeWorkbench extends StatefulWidget {
     super.key,
     this.permissionProbe,
     this.permissionRequester,
+    this.updateController,
+    this.bindNativeMenuChannel = true,
   });
 
   /// Registered by the active macOS workbench so external callers of
@@ -96,6 +113,8 @@ class VibeHomeWorkbench extends StatefulWidget {
 
   final VibePermissionProbe? permissionProbe;
   final VibePermissionRequester? permissionRequester;
+  final VibeUpdateController? updateController;
+  final bool bindNativeMenuChannel;
 
   @override
   State<VibeHomeWorkbench> createState() => _VibeHomeWorkbenchState();
@@ -103,8 +122,12 @@ class VibeHomeWorkbench extends StatefulWidget {
 
 class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     with WidgetsBindingObserver {
+  static const MethodChannel _macHostChannel = MethodChannel('viberemote/host');
+
   final VibeAuthService _authService = VibeAuthService.instance;
   late final VibeDevicesController _devicesController;
+  late final VibeUpdateController _updateController;
+  late final bool _ownsUpdateController;
   late final RxBool _svcStopped;
 
   Timer? _statusTimer;
@@ -121,6 +144,8 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
   bool _pollingRuntime = false;
   bool _queryingPermanentPassword = false;
   bool _watchingInputMonitoring = false;
+  bool _updateDialogOpen = false;
+  bool _boundNativeMenuChannel = false;
   SvcStatus _lastSvcStatus = SvcStatus.connecting;
 
   @override
@@ -139,6 +164,16 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     _devicesController.addListener(_onDevicesChanged);
     _devicesController.attachLiveRuntime();
     _devicesController.refresh();
+
+    _ownsUpdateController = widget.updateController == null;
+    _updateController = widget.updateController ?? VibeUpdateController();
+    _updateController.addListener(_onUpdateChanged);
+    unawaited(_updateController.initialize());
+
+    if (isMacOS && !isWeb && widget.bindNativeMenuChannel) {
+      _macHostChannel.setMethodCallHandler(_handleMacHostMethodCall);
+      _boundNativeMenuChannel = true;
+    }
 
     _authService.addListener(_onAuthChanged);
     _refreshAuthState();
@@ -172,6 +207,10 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (_boundNativeMenuChannel) {
+      _macHostChannel.setMethodCallHandler(null);
+      _boundNativeMenuChannel = false;
+    }
     if (VibeHomeWorkbench.activeOpenSettingsHandler ==
         _handleExternalOpenSettings) {
       VibeHomeWorkbench.activeOpenSettingsHandler = null;
@@ -182,9 +221,50 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     _userNameWorker?.dispose();
     gFFI.serverModel.removeListener(_onServerModelChanged);
     _authService.removeListener(_onAuthChanged);
+    _updateController.removeListener(_onUpdateChanged);
+    if (_ownsUpdateController) {
+      _updateController.dispose();
+    }
     _devicesController.removeListener(_onDevicesChanged);
     _devicesController.dispose();
     super.dispose();
+  }
+
+  void _onUpdateChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<dynamic> _handleMacHostMethodCall(MethodCall call) async {
+    if (call.method == 'vibeTriggerCheckUpdate') {
+      await ensureMainWindowRegisteredForNativeWake();
+      unawaited(_handleManualCheckUpdate());
+    }
+    return null;
+  }
+
+  Future<void> _handleManualCheckUpdate() async {
+    if (!mounted) return;
+    if (!_updateController.isSupported) {
+      showToast('当前构建未配置更新服务');
+      return;
+    }
+    final phase = _updateController.state.effectivePhase;
+    final alreadyActive = _updateController.state.isTransferInFlight ||
+        phase == VibeUpdatePhase.readyToInstall;
+    if (!alreadyActive) {
+      unawaited(_updateController.checkForUpdates(manual: true));
+    }
+    await _handleOpenUpdateDialog();
+  }
+
+  Future<void> _handleOpenUpdateDialog() async {
+    if (!mounted || _updateDialogOpen || !_updateController.isSupported) return;
+    _updateDialogOpen = true;
+    try {
+      await showVibeUpdateDialog(context, controller: _updateController);
+    } finally {
+      _updateDialogOpen = false;
+    }
   }
 
   void _onAuthChanged() {
@@ -216,6 +296,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
           _permissions = refreshed;
         });
       }
+      unawaited(_updateController.onAppResumed());
     }
   }
 
@@ -522,6 +603,15 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       onOpenContact: () => showVibeContactModal(context),
       onRequestPermission: _requestPermission,
       onCycleThemeMode: _handleCycleThemeMode,
+      updateState:
+          _updateController.isSupported ? _updateController.state : null,
+      showSettingsUpdateDot: _updateController.showSidebarDot,
+      showUpdateBanner: _updateController.showTopBanner,
+      onOpenUpdateDialog:
+          _updateController.isSupported ? _handleOpenUpdateDialog : null,
+      onDismissUpdateBanner: _updateController.isSupported
+          ? _updateController.dismissBannerForSession
+          : null,
       onStartWindowDrag: () => startDragging(true),
       onEndWindowDrag: () {
         if (isMacOS) setMovable(true, false);
@@ -539,6 +629,12 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
         onRequestPermission: _requestPermission,
         onPasswordChanged: _refreshPermanentPasswordState,
         onOpenContact: () => showVibeContactModal(ctx),
+        updateController:
+            _updateController.isSupported ? _updateController : null,
+        onCheckForUpdates:
+            _updateController.isSupported ? _handleManualCheckUpdate : null,
+        onOpenUpdateDialog:
+            _updateController.isSupported ? _handleOpenUpdateDialog : null,
       ),
       settingsBuilder: (ctx) => VibeLocalSettingsPanel(
         permissions: _permissions,
@@ -550,6 +646,12 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
         onRequestPermission: _requestPermission,
         onPasswordChanged: _refreshPermanentPasswordState,
         onOpenContact: () => showVibeContactModal(ctx),
+        updateController:
+            _updateController.isSupported ? _updateController : null,
+        onCheckForUpdates:
+            _updateController.isSupported ? _handleManualCheckUpdate : null,
+        onOpenUpdateDialog:
+            _updateController.isSupported ? _handleOpenUpdateDialog : null,
       ),
     );
   }
@@ -601,6 +703,11 @@ class VibeHomeWorkbenchView extends StatefulWidget {
     this.onStartWindowDrag,
     this.onEndWindowDrag,
     this.onToggleMaximize,
+    this.updateState,
+    this.showSettingsUpdateDot = false,
+    this.showUpdateBanner = false,
+    this.onOpenUpdateDialog,
+    this.onDismissUpdateBanner,
   });
 
   final List<VibeDeviceItem> devices;
@@ -644,6 +751,11 @@ class VibeHomeWorkbenchView extends StatefulWidget {
   final VoidCallback? onStartWindowDrag;
   final VoidCallback? onEndWindowDrag;
   final VoidCallback? onToggleMaximize;
+  final VibeUpdateState? updateState;
+  final bool showSettingsUpdateDot;
+  final bool showUpdateBanner;
+  final VoidCallback? onOpenUpdateDialog;
+  final VoidCallback? onDismissUpdateBanner;
 
   @override
   State<VibeHomeWorkbenchView> createState() => _VibeHomeWorkbenchViewState();
@@ -1017,6 +1129,24 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                       icon: Icons.settings_outlined,
                       label: '本机设置',
                       selected: widget.activeNav == VibeHomeNavTab.settings,
+                      trailing: widget.showSettingsUpdateDot
+                          ? Container(
+                              key: const ValueKey(
+                                  'vibe-sidebar-settings-update-dot'),
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                color: glass.brandOrbitStart,
+                                shape: BoxShape.circle,
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: glass.brandOrbitStart.withAlpha(140),
+                                    blurRadius: 6,
+                                  ),
+                                ],
+                              ),
+                            )
+                          : null,
                       onTap: () => widget.onSelectNav(VibeHomeNavTab.settings),
                     ),
                     const SizedBox(height: 16),
@@ -1611,6 +1741,16 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                 ),
               ],
             ),
+          ),
+          const SizedBox(height: 14),
+        ],
+
+        // Optional dismissible in-app update banner
+        if (widget.showUpdateBanner && widget.updateState != null) ...[
+          VibeUpdateBanner(
+            state: widget.updateState!,
+            onViewUpdate: widget.onOpenUpdateDialog,
+            onDismiss: widget.onDismissUpdateBanner,
           ),
           const SizedBox(height: 14),
         ],

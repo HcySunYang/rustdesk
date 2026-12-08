@@ -212,7 +212,7 @@ trim_whitespace() {
 
 is_allowed_vibe_env_key() {
   case "$1" in
-    VR_APP_NAME|VR_RENDEZVOUS_SERVER|VR_RELAY_SERVER|VR_API_SERVER|\
+    VR_APP_NAME|VR_RENDEZVOUS_SERVER|VR_RELAY_SERVER|VR_API_SERVER|VR_PORTAL_URL|\
     VR_RS_PUB_KEY|VR_WS_PORT|VR_ALLOW_WEBSOCKET|VR_RELAY_FALLBACK_DELAY|\
     VR_ID_WHITELIST|VR_APPROVE_MODE|VR_VERIFICATION_METHOD|VR_ENABLE_TRUSTED_DEVICES)
       return 0
@@ -282,7 +282,7 @@ load_vibe_env_file() {
 has_any_vibe_env() {
   local k
   for k in \
-    VR_APP_NAME VR_RENDEZVOUS_SERVER VR_RELAY_SERVER VR_API_SERVER \
+    VR_APP_NAME VR_RENDEZVOUS_SERVER VR_RELAY_SERVER VR_API_SERVER VR_PORTAL_URL \
     VR_RS_PUB_KEY VR_WS_PORT VR_ALLOW_WEBSOCKET VR_RELAY_FALLBACK_DELAY \
     VR_ID_WHITELIST VR_APPROVE_MODE VR_VERIFICATION_METHOD VR_ENABLE_TRUSTED_DEVICES; do
     if [[ -n "${!k:-}" ]]; then
@@ -325,12 +325,18 @@ print_vibe_env_summary() {
     wl_state="<set (${wl_count} entries, redacted)>"
   fi
 
+  local portal_state="unset"
+  if [[ -n "${VR_PORTAL_URL:-}" ]]; then
+    portal_state="configured"
+  fi
+
   ok "VibeRemote build env active (source: ${src})"
-  printf '       app=%s | server=%s | relay=%s | api=%s\n' \
+  printf '       app=%s | server=%s | relay=%s | api=%s | portal_url=%s\n' \
     "${VR_APP_NAME:-<default: ${RESOLVED_PRODUCT_NAME}>}" \
     "${VR_RENDEZVOUS_SERVER:-<unset>}" \
     "${VR_RELAY_SERVER:-<unset>}" \
-    "${VR_API_SERVER:-<unset>}"
+    "${VR_API_SERVER:-<unset>}" \
+    "$portal_state"
   printf '       ws=%s (port=%s) | relay_delay=%s | approve=%s | verify=%s | trusted=%s\n' \
     "${VR_ALLOW_WEBSOCKET:-N}" \
     "${VR_WS_PORT:-<default: 9443>}" \

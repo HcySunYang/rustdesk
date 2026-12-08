@@ -98,6 +98,26 @@ fn install_android_deps() {
     println!("cargo:rustc-link-lib=OpenSLES");
 }
 
+fn read_pubspec_build_number() -> String {
+    let Ok(content) = std::fs::read_to_string("flutter/pubspec.yaml") else {
+        return String::new();
+    };
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("version:") {
+            let value = rest.split('#').next().unwrap_or("").trim();
+            if let Some((_, build)) = value.split_once('+') {
+                let build = build.trim();
+                if !build.is_empty() && build.bytes().all(|b| b.is_ascii_digit()) {
+                    return build.to_owned();
+                }
+            }
+            break;
+        }
+    }
+    String::new()
+}
+
 fn main() {
     hbb_common::gen_version();
     install_android_deps();
@@ -126,6 +146,7 @@ fn main() {
         "VR_RENDEZVOUS_SERVER",
         "VR_RELAY_SERVER",
         "VR_API_SERVER",
+        "VR_PORTAL_URL",
         "VR_RS_PUB_KEY",
         "VR_WS_PORT",
         "VR_ALLOW_WEBSOCKET",
@@ -137,5 +158,10 @@ fn main() {
     ] {
         println!("cargo:rerun-if-env-changed={}", var);
     }
+    println!("cargo:rerun-if-changed=flutter/pubspec.yaml");
+    println!(
+        "cargo:rustc-env=VR_APP_BUILD_NUMBER={}",
+        read_pubspec_build_number()
+    );
     println!("cargo:rerun-if-changed=build.rs");
 }
