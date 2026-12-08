@@ -196,6 +196,7 @@ mime_for_file() {
         *.webp)   printf 'image/webp' ;;
         *.svg)    printf 'image/svg+xml' ;;
         *.png)    printf 'image/png' ;;
+        *.jpg|*.jpeg) printf 'image/jpeg' ;;
         *.dmg)    printf 'application/x-apple-diskimage' ;;
         *.sha256) printf 'text/plain; charset=utf-8' ;;
         *)        printf 'application/octet-stream' ;;
@@ -314,8 +315,8 @@ PY
 
 refresh_cdn_short_cache_urls() {
     local refresh_paths
-    refresh_paths="$(printf 'https://%s/\nhttps://%s/index.html\nhttps://%s/releases/latest.json\nhttps://%s/legal/terms.html\nhttps://%s/legal/privacy.html' \
-        "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}")"
+    refresh_paths="$(printf 'https://%s/\nhttps://%s/index.html\nhttps://%s/releases/latest.json\nhttps://%s/legal/terms.html\nhttps://%s/legal/privacy.html\nhttps://%s/contact-wechat-qr.jpg' \
+        "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}")"
 
     local refresh_json task_id
     refresh_json="$(aliyun --profile "${RAM_PROFILE}" cdn RefreshObjectCaches \
@@ -327,7 +328,7 @@ data = json.load(sys.stdin)
 print(data.get("RefreshTaskId", ""))
 ')"
     [[ -n "${task_id}" ]] || vr_log_fail "CDN 刷新提交失败，未获取到 RefreshTaskId！"
-    vr_log_ok "已提交 CDN 精确刷新（5 个短缓存 URL，TaskId=${task_id}），开始轮询至 Complete..."
+    vr_log_ok "已提交 CDN 精确刷新（6 个短缓存 URL，TaskId=${task_id}），开始轮询至 Complete..."
 
     local task_json status
     for _ in $(seq 1 60); do
@@ -405,6 +406,8 @@ verify_local_portal_and_dmg() {
         || vr_log_fail "缺少根目录图标: ${PORTAL_DIST}/favicon.svg"
     [[ -s "${PORTAL_DIST}/apple-touch-icon.png" ]] \
         || vr_log_fail "缺少 Apple Touch 图标: ${PORTAL_DIST}/apple-touch-icon.png"
+    [[ -s "${PORTAL_DIST}/contact-wechat-qr.jpg" ]] \
+        || vr_log_fail "缺少联系我们二维码: ${PORTAL_DIST}/contact-wechat-qr.jpg"
     [[ -s "${PORTAL_DIST}/legal/terms.html" ]] \
         || vr_log_fail "缺少法律协议页面: ${PORTAL_DIST}/legal/terms.html"
     [[ -s "${PORTAL_DIST}/legal/privacy.html" ]] \
@@ -598,20 +601,22 @@ run_publish_dry_run() {
         asset_name="$(basename "${asset_file}")"
         vr_log_info "     - assets/${asset_name} ($(mime_for_file "${asset_file}"))"
     done < <(find "${PORTAL_DIST}/assets" -maxdepth 1 -type f | sort)
-    vr_log_info "  4) 上传根目录图标（Cache-Control: ${CACHE_ICON}）："
+    vr_log_info "  4) 上传根目录静态资源（Cache-Control: ${CACHE_ICON}）："
     vr_log_info "     - favicon.svg ($(mime_for_file "${PORTAL_DIST}/favicon.svg"))"
     vr_log_info "     - apple-touch-icon.png ($(mime_for_file "${PORTAL_DIST}/apple-touch-icon.png"))"
+    vr_log_info "     - contact-wechat-qr.jpg ($(mime_for_file "${PORTAL_DIST}/contact-wechat-qr.jpg"))"
     vr_log_info "  5) 生成临时 releases/latest.json（v${VERIFIED_VERSION} / ${VERIFIED_SIZE_LABEL}）并按顺序上传短缓存入口（Cache-Control: ${CACHE_SHORT}）："
     vr_log_info "     - legal/terms.html (text/html; charset=utf-8)"
     vr_log_info "     - legal/privacy.html (text/html; charset=utf-8)"
     vr_log_info "     - releases/latest.json (application/json; charset=utf-8)"
     vr_log_info "     - index.html (text/html; charset=utf-8)"
-    vr_log_info "  6) 仅精确刷新 5 个 CDN 短缓存 URL 并轮询至 Complete："
+    vr_log_info "  6) 仅精确刷新 6 个 CDN 短缓存 URL 并轮询至 Complete："
     vr_log_info "     - https://<VR_PORTAL_CDN_DOMAIN>/"
     vr_log_info "     - https://<VR_PORTAL_CDN_DOMAIN>/index.html"
     vr_log_info "     - https://<VR_PORTAL_CDN_DOMAIN>/releases/latest.json"
     vr_log_info "     - https://<VR_PORTAL_CDN_DOMAIN>/legal/terms.html"
     vr_log_info "     - https://<VR_PORTAL_CDN_DOMAIN>/legal/privacy.html"
+    vr_log_info "     - https://<VR_PORTAL_CDN_DOMAIN>/contact-wechat-qr.jpg"
     vr_log_info "  7) 后置校验: 私有 OSS 直连 HTTP 403 + 共存业务与 vr /health 均为 HTTP 200"
 
     if [[ "${FALLBACK_VERSION_MATCH}" == "false" ]]; then
@@ -661,11 +666,12 @@ run_publish_apply() {
     done < <(find "${PORTAL_DIST}/assets" -maxdepth 1 -type f | sort)
     vr_log_ok "2/5 已上传 ${uploaded_assets} 个前端哈希资产（immutable）。"
 
-    # 4. 上传根目录图标
-    vr_log_info "3/5 上传根目录图标（favicon.svg / apple-touch-icon.png）..."
+    # 4. 上传根目录静态资源（图标 + 联系我们二维码）
+    vr_log_info "3/5 上传根目录静态资源（favicon.svg / apple-touch-icon.png / contact-wechat-qr.jpg）..."
     oss_upload_file "${PORTAL_DIST}/favicon.svg" "favicon.svg" "${CACHE_ICON}"
     oss_upload_file "${PORTAL_DIST}/apple-touch-icon.png" "apple-touch-icon.png" "${CACHE_ICON}"
-    vr_log_ok "3/5 已上传根目录图标（max-age=86400）。"
+    oss_upload_file "${PORTAL_DIST}/contact-wechat-qr.jpg" "contact-wechat-qr.jpg" "${CACHE_ICON}"
+    vr_log_ok "3/5 已上传根目录静态资源（max-age=86400）。"
 
     # 5. 生成临时 latest.json 并最后切换入口（先 latest.json，后 index.html）
     WORK_DIR="$(mktemp -d)"
@@ -686,8 +692,8 @@ run_publish_apply() {
     oss_upload_file "${PORTAL_DIST}/index.html" "index.html" "${CACHE_SHORT}"
     vr_log_ok "4/5 已原子切换 legal/*.html、releases/latest.json 与 index.html（max-age=60, must-revalidate）。"
 
-    # 6. 精确刷新 5 个短缓存 CDN URL
-    vr_log_info "5/5 精确刷新 5 个短缓存 CDN URL..."
+    # 6. 精确刷新 6 个短缓存 CDN URL
+    vr_log_info "5/5 精确刷新 6 个短缓存 CDN URL..."
     refresh_cdn_short_cache_urls
 
     # 7. 后置校验

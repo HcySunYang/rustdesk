@@ -79,31 +79,47 @@
           <a href="#experience" class="site-nav__link">体验</a>
           <a href="#focus" class="site-nav__link">专注办公</a>
           <a href="#security" class="site-nav__link">安全</a>
+          <button
+            type="button"
+            class="site-nav__link site-nav__link--contact"
+            data-contact-open
+          >
+            联系我们
+          </button>
         </nav>
 
-        <a
-          href="/releases/VibeRemote-1.5.12-arm64.dmg"
-          download
-          data-download-link
-          class="nav-cta"
-          aria-label="下载 macOS 版"
-        >
-          <svg
-            class="icon-apple"
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="currentColor"
-            aria-hidden="true"
-            focusable="false"
+        <div class="site-nav__actions">
+          <button
+            type="button"
+            class="nav-contact-mobile"
+            data-contact-open
           >
-            <path
-              d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.78-.96 2.84 1.04.08 2.08-.52 2.72-1.3"
-            />
-          </svg>
-          <span class="nav-cta__full">下载 macOS 版</span>
-          <span class="nav-cta__short" aria-hidden="true">下载</span>
-        </a>
+            联系我们
+          </button>
+          <a
+            href="/releases/VibeRemote-1.5.13-arm64.dmg"
+            download
+            data-download-link
+            class="nav-cta"
+            aria-label="下载 macOS 版"
+          >
+            <svg
+              class="icon-apple"
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              aria-hidden="true"
+              focusable="false"
+            >
+              <path
+                d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.78-.96 2.84 1.04.08 2.08-.52 2.72-1.3"
+              />
+            </svg>
+            <span class="nav-cta__full">下载 macOS 版</span>
+            <span class="nav-cta__short" aria-hidden="true">下载</span>
+          </a>
+        </div>
       </div>
     </header>
 
@@ -119,7 +135,7 @@
             <div class="hero__actions">
               <a
                 class="btn-primary"
-                href="/releases/VibeRemote-1.5.12-arm64.dmg"
+                href="/releases/VibeRemote-1.5.13-arm64.dmg"
                 download
                 data-download-link
               >
@@ -191,8 +207,15 @@
             ></p>
 
             <p class="hero-meta">
-              <span data-release-version>v1.5.12</span> · Apple Silicon ·
-              <span data-release-macos>macOS 12.3+</span> · Apple 官方公证
+              <span data-release-version>v1.5.13</span> · Apple Silicon ·
+              <span data-release-macos>macOS 12.3+</span> · Apple 官方公证 ·
+              <button
+                type="button"
+                class="inline-contact-link"
+                data-contact-open
+              >
+                内测需邀请码，联系获取 →
+              </button>
             </p>
           </div>
 
@@ -751,7 +774,7 @@
             <div class="download-banner__actions">
               <a
                 class="btn-primary btn-primary--banner"
-                href="/releases/VibeRemote-1.5.12-arm64.dmg"
+                href="/releases/VibeRemote-1.5.13-arm64.dmg"
                 download
                 data-download-link
               >
@@ -823,10 +846,107 @@
             ></p>
 
             <p class="download-banner__meta">
-              <span class="mono-inline" data-release-filename>VibeRemote-1.5.12-arm64.dmg</span>
+              <span class="mono-inline" data-release-filename>VibeRemote-1.5.13-arm64.dmg</span>
               · <span data-release-macos>macOS 12.3+</span> · Apple Silicon (M1–M4)
+              · <a href="#contact" class="banner-contact-link">内测需邀请码，下方扫码获取 ↓</a>
             </p>
           </div>
+
+          <section id="contact" class="contact-card" aria-labelledby="contact-title">
+            <div class="contact-card__copy">
+              <div class="contact-pill">
+                <svg
+                  class="icon-wechat"
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-hidden="true"
+                  focusable="false"
+                >
+                  <path
+                    d="M9.5 4C5.36 4 2 6.86 2 10.4c0 1.98 1.07 3.75 2.74 4.92L4 18l2.9-1.45c.82.22 1.7.35 2.6.35.33 0 .66-.02.98-.05-.21-.56-.33-1.16-.33-1.78 0-3.03 2.84-5.48 6.35-5.48.24 0 .48.01.71.04C16.67 6.39 13.42 4 9.5 4z"
+                    fill="#07C160"
+                  />
+                  <path
+                    d="M16.5 11.2c-2.93 0-5.3 2.02-5.3 4.5 0 2.49 2.37 4.5 5.3 4.5.64 0 1.25-.1 1.82-.28L20.5 21l-.54-1.94c1.14-.83 1.84-2.04 1.84-3.36 0-2.48-2.37-4.5-5.3-4.5z"
+                    fill="#07C160"
+                  />
+                </svg>
+                <span>内测邀请 · 商务合作</span>
+              </div>
+
+              <h2 id="contact-title" class="contact-card__title">联系我们</h2>
+              <p class="contact-card__desc">
+                想抢先体验 VibeRemote 获取内测邀请码，或洽谈商务合作与产品建议？扫码添加作者微信，直接一对一沟通。
+              </p>
+
+              <div class="contact-scenarios">
+                <div class="contact-scenario">
+                  <div class="contact-scenario__head">
+                    <span class="contact-dot contact-dot--brand" aria-hidden="true"></span>
+                    <strong>获取内测邀请码</strong>
+                  </div>
+                  <p>备注「邀请码」优先通过，下载后即可激活使用</p>
+                </div>
+
+                <div class="contact-scenario">
+                  <div class="contact-scenario__head">
+                    <span class="contact-dot contact-dot--mint" aria-hidden="true"></span>
+                    <strong>商务合作与交流</strong>
+                  </div>
+                  <p>合作洽谈、团队定制需求、使用体验反馈</p>
+                </div>
+              </div>
+
+              <div class="contact-card__footnote">
+                <span class="contact-tag-mint">微信扫码直连作者</span>
+                <span class="contact-card__hours">工作日与晚间均会及时回复</span>
+              </div>
+            </div>
+
+            <div class="contact-card__qr-col">
+              <div class="contact-qr-frame">
+                <img
+                  src="/contact-wechat-qr.jpg"
+                  width="888"
+                  height="1131"
+                  loading="lazy"
+                  decoding="async"
+                  alt="VibeRemote 作者微信二维码（HcySunYang），扫码添加好友获取邀请码或洽谈合作"
+                />
+              </div>
+              <p class="contact-qr-caption">
+                打开微信「扫一扫」· 备注「邀请码」或「合作」
+              </p>
+              <p class="contact-qr-mobile-hint">
+                手机浏览可长按上方二维码或点击保存，再打开微信「扫一扫」从相册识别
+              </p>
+              <a
+                href="/contact-wechat-qr.jpg"
+                download="VibeRemote-WeChat-QR.jpg"
+                class="btn-save-qr btn-save-qr--mobile-card"
+              >
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                  focusable="false"
+                >
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" x2="12" y1="15" y2="3" />
+                </svg>
+                <span>保存微信二维码图片</span>
+              </a>
+            </div>
+          </section>
         </div>
       </section>
     </main>
@@ -879,10 +999,174 @@
           <span class="site-footer__sep" aria-hidden="true">·</span>
           <a href="/legal/privacy.html" class="site-footer__link">隐私政策</a>
           <span class="site-footer__sep" aria-hidden="true">·</span>
+          <button
+            type="button"
+            class="site-footer__link site-footer__link--btn"
+            data-contact-open
+          >
+            联系我们
+          </button>
+          <span class="site-footer__sep" aria-hidden="true">·</span>
           <span class="site-footer__copy">© 2026 VibeRemote</span>
         </div>
       </div>
     </footer>
+
+    <div
+      id="contact-modal"
+      class="contact-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="contact-modal-title"
+      hidden
+    >
+      <div class="contact-modal__backdrop" data-contact-close></div>
+      <div class="contact-modal__panel" role="document">
+        <div class="contact-modal__top">
+          <span class="contact-modal__spacer" aria-hidden="true"></span>
+          <svg
+            width="42"
+            height="42"
+            viewBox="0 0 128 128"
+            fill="none"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <defs>
+              <linearGradient
+                id="vprism-modal"
+                x1="12"
+                y1="12"
+                x2="116"
+                y2="116"
+                gradientUnits="userSpaceOnUse"
+              >
+                <stop offset="0" stop-color="#312E81" />
+                <stop offset="0.5" stop-color="#4F46E5" />
+                <stop offset="1" stop-color="#38BDF8" />
+              </linearGradient>
+            </defs>
+            <path
+              d="M64 8C89 8 103 8 111.5 16.5C120 25 120 39 120 64C120 89 120 103 111.5 111.5C103 120 89 120 64 120C39 120 25 120 16.5 111.5C8 103 8 89 8 64C8 39 8 25 16.5 16.5C25 8 39 8 64 8Z"
+              fill="url(#vprism-modal)"
+            />
+            <path
+              d="M33 41H48L71 89H56L33 41Z"
+              fill="#FFFFFF"
+              fill-opacity="0.68"
+            />
+            <path
+              d="M80 41H95L71 89H56L80 41Z"
+              fill="#FFFFFF"
+              fill-opacity="0.94"
+            />
+            <circle cx="94.5" cy="34.5" r="3" fill="#34D399" />
+          </svg>
+          <button
+            type="button"
+            class="contact-modal__close"
+            data-contact-close
+            aria-label="关闭联系我们弹窗"
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              aria-hidden="true"
+              focusable="false"
+            >
+              <path d="M18 6 6 18" />
+              <path d="m6 6 12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <h2 id="contact-modal-title" class="contact-modal__title">联系我们</h2>
+        <p class="contact-modal__sub">
+          获取内测邀请码 · 商务合作 · 产品建议
+        </p>
+
+        <div class="contact-modal__chips">
+          <span class="contact-chip contact-chip--brand">
+            <span class="contact-dot contact-dot--brand" aria-hidden="true"></span>
+            申请内测邀请码
+          </span>
+          <span class="contact-chip contact-chip--mint">
+            <span class="contact-dot contact-dot--mint" aria-hidden="true"></span>
+            商务合作交流
+          </span>
+        </div>
+
+        <div class="contact-qr-frame contact-qr-frame--modal">
+          <img
+            src="/contact-wechat-qr.jpg"
+            width="888"
+            height="1131"
+            loading="lazy"
+            decoding="async"
+            alt="VibeRemote 作者微信二维码（HcySunYang），扫码添加好友获取邀请码或洽谈合作"
+          />
+        </div>
+
+        <p class="contact-modal__hint">
+          <svg
+            width="15"
+            height="15"
+            viewBox="0 0 24 24"
+            fill="none"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <path
+              d="M9.5 4C5.36 4 2 6.86 2 10.4c0 1.98 1.07 3.75 2.74 4.92L4 18l2.9-1.45c.82.22 1.7.35 2.6.35.33 0 .66-.02.98-.05-.21-.56-.33-1.16-.33-1.78 0-3.03 2.84-5.48 6.35-5.48.24 0 .48.01.71.04C16.67 6.39 13.42 4 9.5 4z"
+              fill="#07C160"
+            />
+            <path
+              d="M16.5 11.2c-2.93 0-5.3 2.02-5.3 4.5 0 2.49 2.37 4.5 5.3 4.5.64 0 1.25-.1 1.82-.28L20.5 21l-.54-1.94c1.14-.83 1.84-2.04 1.84-3.36 0-2.48-2.37-4.5-5.3-4.5z"
+              fill="#07C160"
+            />
+          </svg>
+          <span>打开微信「扫一扫」，备注「邀请码」或「合作」</span>
+        </p>
+
+        <div class="contact-modal__actions">
+          <a
+            href="/contact-wechat-qr.jpg"
+            download="VibeRemote-WeChat-QR.jpg"
+            class="btn-save-qr"
+          >
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              focusable="false"
+            >
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" x2="12" y1="15" y2="3" />
+            </svg>
+            <span>保存二维码图片</span>
+          </a>
+          <button
+            type="button"
+            class="btn-modal-close"
+            data-contact-close
+          >
+            关闭
+          </button>
+        </div>
+      </div>
+    </div>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

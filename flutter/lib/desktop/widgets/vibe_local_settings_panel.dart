@@ -7,6 +7,7 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_devices_controller.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_home_workbench.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_contact_modal.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_control_center.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -99,6 +100,7 @@ class VibeLocalSettingsPanel extends StatefulWidget {
     required this.onToggleService,
     required this.onRequestPermission,
     this.onPasswordChanged,
+    this.onOpenContact,
   });
 
   final VibePermissionSnapshot permissions;
@@ -109,6 +111,7 @@ class VibeLocalSettingsPanel extends StatefulWidget {
   final Future<void> Function(bool allowIncoming) onToggleService;
   final ValueChanged<VibePermissionKind> onRequestPermission;
   final VoidCallback? onPasswordChanged;
+  final VoidCallback? onOpenContact;
 
   @override
   State<VibeLocalSettingsPanel> createState() => _VibeLocalSettingsPanelState();
@@ -350,6 +353,7 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
       onChangeLanguage: _handleChangeLanguage,
       onOpenHotkeyEditor: _openHotkeyEditor,
       onRequestPermission: widget.onRequestPermission,
+      onOpenContact: widget.onOpenContact,
     );
   }
 }
@@ -371,6 +375,7 @@ class VibeLocalSettingsView extends StatefulWidget {
     this.onEditPermanentPassword,
     this.onChangeThemeMode,
     this.onChangeLanguage,
+    this.onOpenContact,
   });
 
   final VibeLocalSettingsSnapshot snapshot;
@@ -386,6 +391,7 @@ class VibeLocalSettingsView extends StatefulWidget {
   final VoidCallback? onEditPermanentPassword;
   final ValueChanged<ThemeMode>? onChangeThemeMode;
   final ValueChanged<String>? onChangeLanguage;
+  final VoidCallback? onOpenContact;
 
   static const Key viewKey = Key('vibe_local_settings_view');
   static const Key allowIncomingSwitchKey =
@@ -413,6 +419,8 @@ class VibeLocalSettingsView extends StatefulWidget {
       Key('vibe_local_settings_permission_strip');
   static const Key openSystemSettingsButtonKey =
       Key('vibe_local_settings_open_system_settings');
+  static const Key contactCardKey = Key('vibe_local_settings_contact_card');
+  static const Key contactButtonKey = Key('vibe_local_settings_contact_button');
 
   @override
   State<VibeLocalSettingsView> createState() => _VibeLocalSettingsViewState();
@@ -475,6 +483,8 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               _buildHotkeysShortcutCard(glass),
               const SizedBox(height: 12),
               _buildPermissionQuickJump(glass),
+              const SizedBox(height: 12),
+              _buildAboutContactCard(glass),
             ],
           ),
         ),
@@ -1079,6 +1089,68 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
             backgroundColor: glass.glassElevated,
             borderColor: accent.withAlpha(105),
             onPressed: () => widget.onRequestPermission(_nextPermissionTarget()),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAboutContactCard(VibeGlassTheme glass) {
+    return Container(
+      key: VibeLocalSettingsView.contactCardKey,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      decoration: BoxDecoration(
+        color: glass.isDark
+            ? const Color.fromRGBO(255, 255, 255, 0.05)
+            : const Color.fromRGBO(255, 255, 255, 0.78),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: glass.glassBorderOuter, width: 1),
+      ),
+      child: Row(
+        children: [
+          const VibeBotBadge(size: 34),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '联系我们与支持',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: glass.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '商务合作、产品反馈或获取内测邀请码，欢迎添加作者微信交流',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: glass.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          VibeGlassCapsule(
+            key: VibeLocalSettingsView.contactButtonKey,
+            label: '联系我们',
+            icon: Icons.chat_bubble_outline_rounded,
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            textColor: glass.brandOrbitStart,
+            backgroundColor: glass.brandSoft,
+            borderColor: glass.brandOrbitStart.withAlpha(85),
+            onPressed: () {
+              if (widget.onOpenContact != null) {
+                widget.onOpenContact!();
+              } else {
+                showVibeContactModal(context);
+              }
+            },
           ),
         ],
       ),

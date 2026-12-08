@@ -10,6 +10,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/vibe_auth_service.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_contact_modal.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 enum _AuthModalStep {
@@ -72,12 +73,14 @@ class VibeAuthModal extends StatefulWidget {
     this.defaultDeviceName,
     this.urlLauncher,
     this.onNotice,
+    this.onOpenContactForInvite,
   });
 
   final VibeAuthService authService;
   final String? defaultDeviceName;
   final Future<void> Function(Uri uri)? urlLauncher;
   final ValueChanged<String>? onNotice;
+  final VoidCallback? onOpenContactForInvite;
 
   @override
   State<VibeAuthModal> createState() => _VibeAuthModalState();
@@ -218,6 +221,18 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
     } else {
       showToast(message);
     }
+  }
+
+  void _openContactForInvite() {
+    if (widget.onOpenContactForInvite != null) {
+      widget.onOpenContactForInvite!();
+      return;
+    }
+    showVibeContactModal(
+      context,
+      contextMode: VibeContactContext.invite,
+      onNotice: widget.onNotice,
+    );
   }
 
   void _startCooldown(int seconds, {required String phone}) {
@@ -913,15 +928,43 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         ),
         const SizedBox(height: 16),
 
-        // Dynamic mode hint from /api/vr/auth/config
-        Text(
-          _config.footerHintText,
-          key: const ValueKey('vibe-auth-footer-hint'),
-          textAlign: TextAlign.center,
-          style: TextStyle(
-            fontSize: 12,
-            color: glass.textMuted,
-          ),
+        // Dynamic mode hint from /api/vr/auth/config + invite acquisition bridge
+        Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 6,
+          runSpacing: 4,
+          children: [
+            Text(
+              _config.footerHintText,
+              key: const ValueKey('vibe-auth-footer-hint'),
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 12,
+                color: glass.textMuted,
+              ),
+            ),
+            if (_config.registrationMode == 'invite')
+              InkWell(
+                key: const ValueKey('vibe-auth-phone-get-invite-link'),
+                borderRadius: BorderRadius.circular(6),
+                onTap: _openContactForInvite,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 2,
+                  ),
+                  child: Text(
+                    '联系获取 →',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: glass.brandOrbitStart,
+                    ),
+                  ),
+                ),
+              ),
+          ],
         ),
         const SizedBox(height: 10),
         Center(
@@ -1090,6 +1133,50 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
           onPressed: _busy ? null : _handleInviteSubmit,
         ),
         const SizedBox(height: 12),
+        InkWell(
+          key: const ValueKey('vibe-auth-invite-get-code-btn'),
+          borderRadius: BorderRadius.circular(12),
+          onTap: _openContactForInvite,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: glass.mintSoft,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: glass.mint.withAlpha(glass.isDark ? 95 : 85),
+                width: 1,
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.qr_code_2_rounded,
+                  size: 16,
+                  color: glass.mint,
+                ),
+                const SizedBox(width: 7),
+                Text(
+                  '还没有邀请码？',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: glass.textPrimary,
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  '扫码联系作者获取 →',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: glass.mint,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
         Center(
           child: TextButton(
             key: const ValueKey('vibe-auth-invite-back'),

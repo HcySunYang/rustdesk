@@ -87,9 +87,11 @@ deploy/*.sha256
 *.xcarchive
 *.notary.zip
 
-# VibeRemote static portal
+# VibeRemote static portal & contact QR assets
 portal/dist/
 portal/node_modules/
 !portal/public/favicon.svg
 !portal/public/apple-touch-icon.png
+!portal/public/contact-wechat-qr.jpg
+!flutter/assets/wechat_contact_qr.jpg
 

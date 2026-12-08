@@ -14,6 +14,7 @@ import 'package:flutter_hbb/desktop/pages/vibe_devices_controller.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_account_center_modal.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_auth_modal.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_contact_modal.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_local_settings_panel.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -518,6 +519,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       onQuickCreateInvite: () =>
           _handleOpenAccountCenter(initialCreateInvite: true),
       onCopyInvite: _handleCopyInvite,
+      onOpenContact: () => showVibeContactModal(context),
       onRequestPermission: _requestPermission,
       onCycleThemeMode: _handleCycleThemeMode,
       onStartWindowDrag: () => startDragging(true),
@@ -536,6 +538,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
         onToggleService: _handleToggleService,
         onRequestPermission: _requestPermission,
         onPasswordChanged: _refreshPermanentPasswordState,
+        onOpenContact: () => showVibeContactModal(ctx),
       ),
       settingsBuilder: (ctx) => VibeLocalSettingsPanel(
         permissions: _permissions,
@@ -546,6 +549,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
         onToggleService: _handleToggleService,
         onRequestPermission: _requestPermission,
         onPasswordChanged: _refreshPermanentPasswordState,
+        onOpenContact: () => showVibeContactModal(ctx),
       ),
     );
   }
@@ -587,6 +591,7 @@ class VibeHomeWorkbenchView extends StatefulWidget {
     this.onOpenAccountCenter,
     this.onQuickCreateInvite,
     this.onCopyInvite,
+    this.onOpenContact,
     required this.onRequestPermission,
     required this.onCycleThemeMode,
     required this.settingsBuilder,
@@ -629,6 +634,7 @@ class VibeHomeWorkbenchView extends StatefulWidget {
   final VoidCallback? onOpenAccountCenter;
   final VoidCallback? onQuickCreateInvite;
   final ValueChanged<VibeInviteItem>? onCopyInvite;
+  final VoidCallback? onOpenContact;
   final ValueChanged<VibePermissionKind> onRequestPermission;
   final VoidCallback onCycleThemeMode;
   final WidgetBuilder settingsBuilder;
@@ -1022,12 +1028,80 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                     const Spacer(),
                     const SizedBox(height: 14),
                     _buildPermissionsCard(context, glass),
+                    const SizedBox(height: 10),
+                    _buildSidebarContactEntry(context, glass),
                   ],
                 ),
               ),
             ),
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildSidebarContactEntry(
+    BuildContext context,
+    VibeGlassTheme glass,
+  ) {
+    return InkWell(
+      key: const ValueKey('vibe-sidebar-contact-entry'),
+      borderRadius: BorderRadius.circular(14),
+      onTap: () {
+        if (widget.onOpenContact != null) {
+          widget.onOpenContact!();
+        } else {
+          showVibeContactModal(context);
+        }
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: glass.isDark
+              ? const Color.fromRGBO(255, 255, 255, 0.04)
+              : const Color.fromRGBO(255, 255, 255, 0.66),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: glass.glassBorderOuter, width: 1),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              Icons.chat_bubble_outline_rounded,
+              size: 16,
+              color: glass.brandOrbitStart,
+            ),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '联系我们',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: glass.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 1),
+                  Text(
+                    '邀请码 · 合作交流',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      color: glass.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Icon(
+              Icons.chevron_right_rounded,
+              size: 16,
+              color: glass.textMuted,
+            ),
+          ],
+        ),
       ),
     );
   }

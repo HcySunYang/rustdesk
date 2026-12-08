@@ -336,7 +336,54 @@ function initMobileCopyLink(): void {
   });
 }
 
+function initContactModal(): void {
+  const modal = document.getElementById('contact-modal');
+  if (!modal) return;
+
+  const openTriggers = Array.from(
+    document.querySelectorAll<HTMLElement>('[data-contact-open]'),
+  );
+  const closeTriggers = Array.from(
+    modal.querySelectorAll<HTMLElement>('[data-contact-close]'),
+  );
+  const closeButton = modal.querySelector<HTMLButtonElement>('.contact-modal__close');
+  let lastTrigger: HTMLElement | null = null;
+
+  const closeModal = (): void => {
+    if (modal.hidden) return;
+    modal.hidden = true;
+    document.body.style.overflow = '';
+    if (lastTrigger && typeof lastTrigger.focus === 'function') {
+      lastTrigger.focus();
+    }
+    lastTrigger = null;
+  };
+
+  const openModal = (trigger: HTMLElement): void => {
+    lastTrigger = trigger;
+    modal.hidden = false;
+    document.body.style.overflow = 'hidden';
+    closeButton?.focus();
+  };
+
+  openTriggers.forEach((trigger) => {
+    trigger.addEventListener('click', () => openModal(trigger));
+  });
+
+  closeTriggers.forEach((el) => {
+    el.addEventListener('click', closeModal);
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !modal.hidden) {
+      event.preventDefault();
+      closeModal();
+    }
+  });
+}
+
 initHeroDeck();
 initExperienceStage();
 initMobileCopyLink();
+initContactModal();
 void hydrateLatestRelease();
