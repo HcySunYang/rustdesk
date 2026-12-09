@@ -330,6 +330,22 @@ abstract interface class VibeRemoteStrings {
   String get dialogWaitAcceptTitle;
   String get dialogRelayHintTitle;
   String get dialogAuditNoteTitle;
+
+  // File Dialogs, Context Menus & Terminal Notice (L3)
+  String get ftDialogRemoveSubtitle;
+  String get ftDialogOverwriteTitle;
+  String get ftDialogRenameOriginalPrefix;
+  String get ftDialogCreateAction;
+  String get ftDialogConfirmDeleteAction;
+  String get ftMenuSortPrefix;
+  String get ftMenuRefresh;
+  String get ftMenuDeleteSelected;
+  String get termClipboardNoticeTitle;
+  String get termClipboardSingleShotTitle;
+  String get termClipboardAllow;
+  String get termClipboardDecline;
+  String get termClipboardCopyOnce;
+  String get termClipboardDismiss;
 }
 
 mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
@@ -991,6 +1007,36 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   String get dialogRelayHintTitle => '直连超时 · 建议走中继';
   @override
   String get dialogAuditNoteTitle => '会话结束审计备注';
+
+  // File Dialogs, Context Menus & Terminal Notice (L3)
+  @override
+  String get ftDialogRemoveSubtitle => '不可撤销';
+  @override
+  String get ftDialogOverwriteTitle => '覆盖已存在文件？';
+  @override
+  String get ftDialogRenameOriginalPrefix => '原名：';
+  @override
+  String get ftDialogCreateAction => '创建';
+  @override
+  String get ftDialogConfirmDeleteAction => '确认删除';
+  @override
+  String get ftMenuSortPrefix => '排序';
+  @override
+  String get ftMenuRefresh => '刷新当前目录';
+  @override
+  String get ftMenuDeleteSelected => '删除所选';
+  @override
+  String get termClipboardNoticeTitle => '终端应用请求写入本机剪贴板';
+  @override
+  String get termClipboardSingleShotTitle => '终端请求复制文本至剪贴板';
+  @override
+  String get termClipboardAllow => '允许';
+  @override
+  String get termClipboardDecline => '拒绝';
+  @override
+  String get termClipboardCopyOnce => '本次复制';
+  @override
+  String get termClipboardDismiss => '忽略';
 }
 
 mixin VibeRemoteStringsEn implements VibeRemoteStrings {
@@ -1695,4 +1741,36 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String get dialogRelayHintTitle => 'Direct connection slow · Relay available';
   @override
   String get dialogAuditNoteTitle => 'Session End Audit Note';
+
+  // File Dialogs, Context Menus & Terminal Notice (L3)
+  @override
+  String get ftDialogRemoveSubtitle => 'Irreversible action';
+  @override
+  String get ftDialogOverwriteTitle => 'Overwrite existing file?';
+  @override
+  String get ftDialogRenameOriginalPrefix => 'Original: ';
+  @override
+  String get ftDialogCreateAction => 'Create';
+  @override
+  String get ftDialogConfirmDeleteAction => 'Delete';
+  @override
+  String get ftMenuSortPrefix => 'Sort';
+  @override
+  String get ftMenuRefresh => 'Refresh Folder';
+  @override
+  String get ftMenuDeleteSelected => 'Delete Selected';
+  @override
+  String get termClipboardNoticeTitle =>
+      'Terminal app wants to copy to clipboard';
+  @override
+  String get termClipboardSingleShotTitle =>
+      'Terminal wants to copy text to clipboard';
+  @override
+  String get termClipboardAllow => 'Allow';
+  @override
+  String get termClipboardDecline => 'Decline';
+  @override
+  String get termClipboardCopyOnce => 'Copy Once';
+  @override
+  String get termClipboardDismiss => 'Dismiss';
 }

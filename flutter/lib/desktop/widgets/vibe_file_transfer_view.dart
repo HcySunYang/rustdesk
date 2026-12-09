@@ -7,15 +7,14 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_form_dialogs.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_menu.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/file_manager_page.dart';
 import 'package:flutter_hbb/desktop/widgets/list_search_action_listener.dart';
-import 'package:flutter_hbb/desktop/widgets/material_mod_popup_menu.dart'
-    as mod_menu;
-import 'package:flutter_hbb/desktop/widgets/popup_menu.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/file_model.dart';
 import 'package:flutter_hbb/models/model.dart';
@@ -1075,67 +1074,39 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
   }
 
   void _showCreateFolderDialog() {
-    final nameController = TextEditingController();
-    String? errorText;
+    final currentDir = abbreviateHomePath(
+      controller.directory.value.path,
+      controller.options.value.home,
+    );
     widget.ffi.dialogManager.show((setDialogState, close, context) {
-      nameController.addListener(() {
-        if (errorText != null) {
-          setDialogState(() => errorText = null);
-        }
-      });
-      void submit() {
-        final raw = nameController.text.trim();
-        if (raw.isEmpty) return;
-        if (!PathUtil.validName(raw, controller.options.value.isWindows)) {
-          setDialogState(() => errorText = translate('Invalid folder name'));
-          return;
-        }
-        controller.createDir(PathUtil.join(
-          controller.directory.value.path,
-          raw,
-          controller.options.value.isWindows,
-        ));
-        close();
-      }
-
+      final l10n = context.vibeL10n;
       void cancel() => close(false);
-      return CustomAlertDialog(
-        title: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(Icons.create_new_folder_rounded,
-                color: Color(0xFF6366F1)),
-            const SizedBox(width: 8),
-            Text(translate('Create Folder')),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextFormField(
-              decoration: InputDecoration(
-                labelText: translate('Please enter the folder name'),
-                errorText: errorText,
-              ),
-              controller: nameController,
-              autofocus: true,
-            ),
-          ],
-        ),
-        actions: [
-          dialogButton(
-            'Cancel',
-            icon: const Icon(Icons.close_rounded),
-            onPressed: cancel,
-            isOutline: true,
-          ),
-          dialogButton(
-            'Ok',
-            icon: const Icon(Icons.done_rounded),
-            onPressed: submit,
-          ),
-        ],
-        onSubmit: submit,
+      return VibeGlassFileNameDialog(
+        icon: Icons.create_new_folder_rounded,
+        title: translate('Create Folder'),
+        subtitle: currentDir,
+        hintText: translate('Please enter the folder name'),
+        helperText: l10n.dialogEnterSubmitHint,
+        cancelLabel: translate('Cancel'),
+        confirmLabel: l10n.ftDialogCreateAction,
+        validator: (value) {
+          final raw = value.trim();
+          if (raw.isEmpty) return '';
+          if (!PathUtil.validName(raw, controller.options.value.isWindows)) {
+            return translate('Invalid folder name');
+          }
+          return null;
+        },
+        onConfirmed: (value) async {
+          final raw = value.trim();
+          if (raw.isEmpty) return;
+          controller.createDir(PathUtil.join(
+            controller.directory.value.path,
+            raw,
+            controller.options.value.isWindows,
+          ));
+          close();
+        },
         onCancel: cancel,
       );
     });
@@ -1781,77 +1752,95 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
     );
   }
 
-  Widget _buildMoreMenuButton(VibeGlassTheme glass) {
-    var menuPos = RelativeRect.fill;
-    final items = <MenuEntryBase<String>>[
-      MenuEntrySwitch<String>(
-        switchType: SwitchType.scheckbox,
-        text: translate('Show Hidden Files'),
-        getter: () async => controller.options.value.showHidden,
-        setter: (_) async => controller.toggleShowHidden(),
-        padding: kDesktopMenuPadding,
-        dismissOnClicked: true,
-      ),
-      MenuEntryButton(
-        childBuilder: (style) => Text(translate('Select All'), style: style),
-        proc: () => selectedItems.selectAll(_filteredEntries()),
-        padding: kDesktopMenuPadding,
-        dismissOnClicked: true,
-      ),
-      MenuEntryButton(
-        childBuilder: (style) => Text(translate('Unselect All'), style: style),
-        proc: () => selectedItems.clear(),
-        padding: kDesktopMenuPadding,
-        dismissOnClicked: true,
-      ),
-      MenuEntryDivider(),
-      MenuEntryButton(
-        childBuilder: (style) => Text(
-          translate('Delete'),
-          style: style?.copyWith(color: glass.coral) ??
-              TextStyle(color: glass.coral),
-        ),
-        proc: () {
-          if (SelectedItems.valid(selectedItems.items)) {
-            _deleteSelected();
-          }
-        },
-        padding: kDesktopMenuPadding,
-        dismissOnClicked: true,
-      ),
-    ];
+  SortBy _nextSortBy(SortBy current) {
+    return switch (current) {
+      SortBy.name => SortBy.modified,
+      SortBy.modified => SortBy.size,
+      SortBy.size => SortBy.name,
+      SortBy.type => SortBy.name,
+    };
+  }
 
-    return Listener(
-      onPointerDown: (e) {
-        menuPos = RelativeRect.fromLTRB(
-          e.position.dx,
-          e.position.dy,
-          e.position.dx,
-          e.position.dy,
-        );
-      },
-      child: _VibeToolbarIconBtn(
+  String _sortByLabel(SortBy sortBy, VibeStrings l10n) {
+    return switch (sortBy) {
+      SortBy.name => l10n.ftColName,
+      SortBy.modified => l10n.ftColModified,
+      SortBy.size => l10n.ftColSize,
+      SortBy.type => l10n.ftColKind,
+    };
+  }
+
+  Widget _buildMoreMenuButton(VibeGlassTheme glass) {
+    return Builder(
+      builder: (btnCtx) => _VibeToolbarIconBtn(
         tooltip: translate('More'),
         icon: Icons.more_horiz_rounded,
         iconSize: 16,
         onPressed: () {
-          mod_menu.showMenu(
+          final box = btnCtx.findRenderObject() as RenderBox?;
+          final anchor = box != null
+              ? box.localToGlobal(Offset(box.size.width, box.size.height + 6))
+              : Offset.zero;
+          final l10n = context.vibeL10n;
+          final activeSort = controller.sortBy.value;
+          final nextSort = _nextSortBy(activeSort);
+          final arrow = controller.sortAscending ? '↑' : '↓';
+          final sortLabel =
+              '${l10n.ftMenuSortPrefix} · ${_sortByLabel(activeSort, l10n)} $arrow';
+          final nextSortHint = '→ ${_sortByLabel(nextSort, l10n)}';
+          final hasValidSelection = SelectedItems.valid(selectedItems.items);
+          showVibeGlassContextMenu(
             context: context,
-            position: menuPos,
-            elevation: 8,
-            items: items
-                .map(
-                  (e) => e.build(
-                    context,
-                    MenuConfig(
-                      commonColor: CustomPopupMenuTheme.commonColor,
-                      height: CustomPopupMenuTheme.height,
-                      dividerHeight: CustomPopupMenuTheme.dividerHeight,
-                    ),
-                  ),
-                )
-                .expand((i) => i)
-                .toList(),
+            globalPosition: anchor,
+            alignRight: true,
+            minWidth: 236,
+            entries: [
+              VibeGlassMenuToggleItem(
+                label: translate('Show Hidden Files'),
+                icon: Icons.visibility_outlined,
+                value: controller.options.value.showHidden,
+                style: VibeGlassMenuToggleStyle.checkmark,
+                onChanged: (_) => controller.toggleShowHidden(),
+              ),
+              VibeGlassMenuItem(
+                label: sortLabel,
+                icon: Icons.swap_vert_rounded,
+                trailingLabel: nextSortHint,
+                onTap: () => controller.changeSortStyle(
+                  nextSort,
+                  isLocal: isLocal,
+                  ascending: controller.sortAscending,
+                ),
+              ),
+              VibeGlassMenuItem(
+                label: l10n.ftMenuRefresh,
+                icon: Icons.refresh_rounded,
+                onTap: () => controller.refresh(),
+              ),
+              VibeGlassMenuItem(
+                label: translate('Select All'),
+                icon: Icons.check_box_outlined,
+                shortcut: '⌘ A',
+                onTap: () => selectedItems.selectAll(_filteredEntries()),
+              ),
+              VibeGlassMenuItem(
+                label: translate('Unselect All'),
+                icon: Icons.check_box_outline_blank_rounded,
+                onTap: () => selectedItems.clear(),
+              ),
+              const VibeGlassMenuDivider(),
+              VibeGlassMenuItem(
+                label: l10n.ftMenuDeleteSelected,
+                icon: Icons.delete_outline_rounded,
+                danger: true,
+                enabled: hasValidSelection,
+                onTap: () {
+                  if (SelectedItems.valid(selectedItems.items)) {
+                    _deleteSelected();
+                  }
+                },
+              ),
+            ],
           );
         },
       ),
@@ -2048,13 +2037,19 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
     );
   }
 
-  void _showRowContextMenu(Entry entry, RelativeRect pos) {
+  void _showRowContextMenu(Entry entry, Offset globalPos) {
     final canRename =
         !entry.isDrive && versionCmp(widget.ffi.ffiModel.pi.version, '1.3.0') >= 0;
-    final items = <mod_menu.PopupMenuEntry<dynamic>>[
+    final entries = <VibeGlassMenuEntry>[
       if (!entry.isDrive)
-        mod_menu.PopupMenuItem(
-          height: CustomPopupMenuTheme.height,
+        VibeGlassMenuItem(
+          label: isLocal
+              ? context.vibeL10n.ftContextSendToRemote
+              : context.vibeL10n.ftContextReceiveToLocal,
+          icon: isLocal
+              ? Icons.arrow_forward_rounded
+              : Icons.arrow_back_rounded,
+          accent: true,
           onTap: () {
             if (!selectedItems.items.contains(entry)) {
               selectedItems.clear();
@@ -2062,21 +2057,19 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
             }
             _sendSelected();
           },
-          child: Text(
-            isLocal
-                ? context.vibeL10n.ftContextSendToRemote
-                : context.vibeL10n.ftContextReceiveToLocal,
-          ),
         ),
       if (canRename)
-        mod_menu.PopupMenuItem(
-          height: CustomPopupMenuTheme.height,
+        VibeGlassMenuItem(
+          label: translate('Rename'),
+          icon: Icons.drive_file_rename_outline_rounded,
           onTap: () => controller.renameAction(entry, isLocal),
-          child: Text(translate('Rename')),
         ),
-      if (!entry.isDrive)
-        mod_menu.PopupMenuItem(
-          height: CustomPopupMenuTheme.height,
+      if (!entry.isDrive) ...[
+        const VibeGlassMenuDivider(),
+        VibeGlassMenuItem(
+          label: translate('Delete'),
+          icon: Icons.delete_outline_rounded,
+          danger: true,
           onTap: () {
             if (!selectedItems.items.contains(entry)) {
               selectedItems.clear();
@@ -2084,14 +2077,17 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
             }
             _deleteSelected();
           },
-          child: Text(translate('Delete')),
         ),
+      ],
     ];
-    if (items.isEmpty) return;
+    if (entries.isEmpty) return;
     _rightClickEntry.value = entry;
-    mod_menu
-        .showMenu(context: context, position: pos, items: items)
-        .whenComplete(() => _rightClickEntry.value = null);
+    showVibeGlassContextMenu(
+      context: context,
+      globalPosition: globalPos,
+      minWidth: 224,
+      entries: entries,
+    ).whenComplete(() => _rightClickEntry.value = null);
   }
 
   Widget _buildPaneFooter(VibeGlassTheme glass) {
@@ -2202,7 +2198,7 @@ class _VibeFileRow extends StatefulWidget {
   final Rx<Entry?> rightClickEntry;
   final VoidCallback onTap;
   final VoidCallback onToggleCheckbox;
-  final void Function(RelativeRect pos) onContextMenu;
+  final void Function(Offset globalPos) onContextMenu;
 
   @override
   State<_VibeFileRow> createState() => _VibeFileRowState();
@@ -2210,7 +2206,7 @@ class _VibeFileRow extends StatefulWidget {
 
 class _VibeFileRowState extends State<_VibeFileRow> {
   bool _hovered = false;
-  RelativeRect _secondaryPos = RelativeRect.fill;
+  Offset _secondaryPos = Offset.zero;
 
   @override
   Widget build(BuildContext context) {
@@ -2256,12 +2252,7 @@ class _VibeFileRowState extends State<_VibeFileRow> {
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
           onSecondaryTapDown: (d) {
-            _secondaryPos = RelativeRect.fromLTRB(
-              d.globalPosition.dx,
-              d.globalPosition.dy,
-              d.globalPosition.dx,
-              d.globalPosition.dy,
-            );
+            _secondaryPos = d.globalPosition;
           },
           onSecondaryTap: () => widget.onContextMenu(_secondaryPos),
           child: Container(

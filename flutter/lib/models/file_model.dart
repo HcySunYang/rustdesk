@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_form_dialogs.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/utils/download_paths.dart';
 import 'package:flutter_hbb/utils/event_loop.dart';
@@ -222,6 +224,28 @@ class FileModel {
         (setState, Function(bool? v) close, context) {
       cancel() => close(false);
       submit() => close(true);
+      if (isMacOS && !isWeb) {
+        final l10n = context.vibeL10n;
+        return VibeGlassFileOverwriteDialog(
+          title: l10n.ftDialogOverwriteTitle,
+          subtitle: translate("This file exists, skip or overwrite this file?"),
+          filePath: content,
+          isIdentical: isIdentical,
+          identicalTip: translate("identical_file_tip"),
+          showCheckbox: showCheckbox,
+          checkboxLabel: translate("Do this for all conflicts"),
+          checkboxValue: fileConfirmCheckboxRemember,
+          onCheckboxChanged: (v) {
+            setState(() => fileConfirmCheckboxRemember = v);
+          },
+          cancelLabel: translate("Cancel"),
+          skipLabel: translate("Skip"),
+          overwriteLabel: title,
+          onCancel: cancel,
+          onSkip: () => close(null),
+          onOverwrite: submit,
+        );
+      }
       return CustomAlertDialog(
         title: Row(
           children: [
@@ -889,6 +913,25 @@ class FileController {
         (setState, Function(bool v) close, context) {
       cancel() => close(false);
       submit() => close(true);
+      if (isMacOS && !isWeb) {
+        final l10n = context.vibeL10n;
+        return VibeGlassFileRemoveDialog(
+          title: title,
+          subtitle: l10n.ftDialogRemoveSubtitle,
+          content: content,
+          irreversibleWarning: translate("This is irreversible!"),
+          showCheckbox: showCheckbox,
+          checkboxLabel: translate("Do this for all conflicts"),
+          checkboxValue: _removeCheckboxRemember,
+          onCheckboxChanged: (v) {
+            setState(() => _removeCheckboxRemember = v);
+          },
+          cancelLabel: translate("Cancel"),
+          confirmLabel: l10n.ftDialogConfirmDeleteAction,
+          onCancel: cancel,
+          onConfirm: submit,
+        );
+      }
       return CustomAlertDialog(
         title: Row(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -978,6 +1021,53 @@ class FileController {
   }
 
   Future<void> renameAction(Entry item, bool isLocal) async {
+    if (isMacOS && !isWeb) {
+      dialogManager?.show((setState, close, context) {
+        final l10n = context.vibeL10n;
+        return VibeGlassFileNameDialog(
+          icon: Icons.drive_file_rename_outline_rounded,
+          title: translate('Rename'),
+          subtitle: '${l10n.ftDialogRenameOriginalPrefix}${item.name}',
+          initialText: item.name,
+          selectBasename: true,
+          isDirectory: item.isDirectory,
+          hintText: translate('Rename'),
+          helperText: l10n.dialogEnterSubmitHint,
+          cancelLabel: translate('Cancel'),
+          confirmLabel: translate('Save'),
+          validator: (newName) {
+            if (newName.isEmpty || newName == item.name) {
+              return null;
+            }
+            if (directory.value.entries.any((e) => e.name == newName)) {
+              return translate("Already exists");
+            }
+            if (!PathUtil.validName(newName, options.value.isWindows)) {
+              return item.isDirectory
+                  ? translate("Invalid folder name")
+                  : translate("Invalid file name");
+            }
+            return null;
+          },
+          onConfirmed: (newName) async {
+            if (newName.isEmpty || newName == item.name) {
+              close();
+              return;
+            }
+            await bind.sessionRenameFile(
+              sessionId: sessionId,
+              actId: JobController.jobID.next(),
+              path: item.path,
+              newName: newName,
+              isRemote: !isLocal,
+            );
+            close();
+          },
+          onCancel: close,
+        );
+      });
+      return;
+    }
     final textEditingController = TextEditingController(text: item.name);
     String? errorText;
     dialogManager?.show((setState, close, context) {

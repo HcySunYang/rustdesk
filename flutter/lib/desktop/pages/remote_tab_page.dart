@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/vibe_control_center_state.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_menu.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -139,7 +140,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         controller: tabController,
         onWindowCloseButton: handleWindowCloseButton,
         customBarBuilder: isMacOS
-            ? (_) => VibeRemoteWindowTitleBar(
+            ? (barCtx) => VibeRemoteWindowTitleBar(
                   tabController: tabController,
                   onAddConnection: () => rustDeskWinManager.call(
                     WindowType.Main,
@@ -155,9 +156,11 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
                         ?.page;
                     if (remotePage is RemotePage &&
                         remotePage.ffi.ffiModel.pi.isSet.isTrue) {
-                      showVibeTabContextMenu(
-                        (cancelFunc) => _tabMenuBuilder(key, cancelFunc),
-                        position,
+                      showVibeGlassContextMenu(
+                        context: barCtx,
+                        globalPosition: position,
+                        minWidth: 236,
+                        entries: _buildVibeTabMenuEntries(key),
                       );
                     }
                   },
@@ -269,8 +272,102 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
             ));
   }
 
+  List<VibeGlassMenuEntry> _buildVibeTabMenuEntries(String key) {
+    final tab = tabController.state.value.tabs
+        .firstWhereOrNull((t) => t.key == key);
+    if (tab == null || tab.page is! RemotePage) return const [];
+    final remotePage = tab.page as RemotePage;
+    final ffi = remotePage.ffi;
+    final pi = ffi.ffiModel.pi;
+    final perms = ffi.ffiModel.permissions;
+    final sessionId = ffi.sessionId;
+    final entries = <VibeGlassMenuEntry>[];
+
+    if (tabController.state.value.tabs.length > 1) {
+      entries.add(VibeGlassMenuItem(
+        label: translate('Move tab to new window'),
+        icon: Icons.open_in_new_rounded,
+        onTap: () async {
+          await DesktopMultiWindow.invokeMethod(
+            kMainWindowId,
+            kWindowEventMoveTabToNewWindow,
+            '${windowId()},$key,$sessionId,RemoteDesktop',
+          );
+        },
+      ));
+    }
+
+    if (perms['restart'] != false &&
+        (pi.platform == kPeerPlatformLinux ||
+            pi.platform == kPeerPlatformWindows ||
+            pi.platform == kPeerPlatformMacOS)) {
+      entries.add(VibeGlassMenuItem(
+        label: translate('Restart remote device'),
+        icon: Icons.restart_alt_rounded,
+        onTap: () => showRestartRemoteDevice(
+          pi,
+          peerId ?? '',
+          sessionId,
+          ffi.dialogManager,
+        ),
+      ));
+    }
+
+    if (perms['keyboard'] != false && !ffi.ffiModel.viewOnly) {
+      entries.add(VibeGlassMenuItem(
+        label: translate('Insert Lock'),
+        icon: Icons.lock_outline_rounded,
+        onTap: () => bind.sessionLockScreen(sessionId: sessionId),
+      ));
+
+      if (pi.platform == kPeerPlatformLinux || pi.sasEnabled) {
+        entries.add(VibeGlassMenuItem(
+          label: translate('Insert Ctrl + Alt + Del'),
+          icon: Icons.keyboard_command_key_rounded,
+          onTap: () => bind.sessionCtrlAltDel(sessionId: sessionId),
+        ));
+      }
+    }
+
+    if (entries.isNotEmpty) {
+      entries.add(const VibeGlassMenuDivider());
+    }
+
+    entries.addAll([
+      VibeGlassMenuItem(
+        label: translate('Copy Fingerprint'),
+        icon: Icons.fingerprint_rounded,
+        trailingLabel: 'SHA-256',
+        onTap: () => onCopyFingerprint(FingerprintState.find(key).value),
+      ),
+      VibeGlassMenuItem(
+        label: translate('Close'),
+        icon: Icons.close_rounded,
+        danger: true,
+        onTap: () async {
+          if (await desktopTryShowTabAuditDialogCloseCancelled(
+            id: key,
+            tabController: tabController,
+          )) {
+            return;
+          }
+          tabController.closeBy(key);
+        },
+      ),
+    ]);
+
+    return entries;
+  }
+
   // Note: Some dup code to ../widgets/remote_toolbar
   Widget _tabMenuBuilder(String key, CancelFunc cancelFunc) {
+    if (isMacOS) {
+      return VibeGlassMenuPanel(
+        entries: _buildVibeTabMenuEntries(key),
+        onDismiss: cancelFunc,
+        minWidth: 236,
+      );
+    }
     final List<MenuEntryBase<String>> menu = [];
     const EdgeInsets padding = EdgeInsets.only(left: 8.0, right: 5.0);
     final remotePage = tabController.state.value.tabs

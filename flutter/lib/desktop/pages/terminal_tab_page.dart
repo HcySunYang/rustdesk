@@ -5,6 +5,7 @@ import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_menu.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
@@ -30,6 +31,37 @@ typedef _TerminalClipboardSource = ({
   int terminalId,
   String tabKey,
 });
+
+/// Top inset (`60px` = `48px` [VibeSubWindowTitleBar] + `12px` gap) so the
+/// floating macOS OSC52 clipboard notice clears the window titlebar and tabs.
+const double kVibeTerminalClipboardNoticeTopClearance =
+    kVibeSubWindowTitleBarHeight + 12.0;
+
+/// Builds the macOS floating OSC52 clipboard notice wrapper positioned `12px`
+/// below [VibeSubWindowTitleBar] without stretching vertically over the canvas.
+Widget buildVibeTerminalClipboardNoticeOverlay({
+  required String message,
+  required bool persistAllowed,
+  required bool canClaimAction,
+  required VoidCallback onPositive,
+  required VoidCallback onNegative,
+}) {
+  return Padding(
+    padding: const EdgeInsets.fromLTRB(
+      16,
+      kVibeTerminalClipboardNoticeTopClearance,
+      16,
+      0,
+    ),
+    child: VibeGlassTerminalClipboardNotice(
+      message: message,
+      persistAllowed: persistAllowed,
+      canClaimAction: canClaimAction,
+      onPositive: onPositive,
+      onNegative: onNegative,
+    ),
+  );
+}
 
 class TerminalTabPage extends StatefulWidget {
   final Map<String, dynamic> params;
@@ -158,30 +190,45 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
     TerminalClipboardNoticeRequest<_TerminalClipboardSource> request,
   ) {
     _terminalClipboardNoticeCancel = BotToast.showCustomNotification(
+      align: isMacOS && !isWeb
+          ? Alignment.topCenter
+          : BotToast.defaultOption.customNotification.align,
       duration: null,
       enableSlideOff: false,
       onlyOne: true,
       onClose: _handleTerminalClipboardNoticeClosed,
       toastBuilder: (_) => AnimatedBuilder(
         animation: _terminalClipboardNotice,
-        builder: (_, __) => MaterialBanner(
-          leading: const Icon(Icons.content_copy_outlined),
-          content: Text(translate(kTerminalClipboardNoticeMessageKey)),
-          actions: [
-            TextButton(
-              onPressed: _terminalClipboardNotice.canClaimAction
-                  ? _handleTerminalClipboardNegativeAction
-                  : null,
-              child: Text(translate(request.negativeActionKey)),
-            ),
-            TextButton(
-              onPressed: _terminalClipboardNotice.canClaimAction
-                  ? _handleTerminalClipboardPositiveAction
-                  : null,
-              child: Text(translate(request.actionKey)),
-            ),
-          ],
-        ),
+        builder: (_, __) {
+          if (isMacOS && !isWeb) {
+            final currentReq = _terminalClipboardNotice.current ?? request;
+            return buildVibeTerminalClipboardNoticeOverlay(
+              message: translate(kTerminalClipboardNoticeMessageKey),
+              persistAllowed: currentReq.persistAllowed,
+              canClaimAction: _terminalClipboardNotice.canClaimAction,
+              onPositive: _handleTerminalClipboardPositiveAction,
+              onNegative: _handleTerminalClipboardNegativeAction,
+            );
+          }
+          return MaterialBanner(
+            leading: const Icon(Icons.content_copy_outlined),
+            content: Text(translate(kTerminalClipboardNoticeMessageKey)),
+            actions: [
+              TextButton(
+                onPressed: _terminalClipboardNotice.canClaimAction
+                    ? _handleTerminalClipboardNegativeAction
+                    : null,
+                child: Text(translate(request.negativeActionKey)),
+              ),
+              TextButton(
+                onPressed: _terminalClipboardNotice.canClaimAction
+                    ? _handleTerminalClipboardPositiveAction
+                    : null,
+                child: Text(translate(request.actionKey)),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -444,7 +491,53 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
     return (peerId, terminalId);
   }
 
+  List<VibeGlassMenuEntry> _buildVibeTabMenuEntries(String peerId) {
+    final tag = 'terminal_$peerId';
+    final hasFfi = Get.isRegistered<FFI>(tag: tag);
+    final persistent = hasFfi
+        ? bind.sessionGetToggleOptionSync(
+            sessionId: Get.find<FFI>(tag: tag).sessionId,
+            arg: kOptionTerminalPersistent,
+          )
+        : false;
+    return [
+      VibeGlassMenuItem(
+        label: translate('New tab'),
+        icon: Icons.add_rounded,
+        shortcut: '⌘ T',
+        onTap: () {
+          _addNewTerminal(peerId);
+          BotToast.cleanAll();
+        },
+      ),
+      const VibeGlassMenuDivider(),
+      VibeGlassMenuToggleItem(
+        label: translate('Keep terminal sessions on disconnect'),
+        icon: Icons.terminal_rounded,
+        value: persistent,
+        enabled: hasFfi,
+        style: VibeGlassMenuToggleStyle.switchPill,
+        dismissOnTap: false,
+        onChanged: (_) async {
+          if (!Get.isRegistered<FFI>(tag: tag)) return;
+          final ffi = Get.find<FFI>(tag: tag);
+          await bind.sessionToggleOption(
+            sessionId: ffi.sessionId,
+            value: kOptionTerminalPersistent,
+          );
+        },
+      ),
+    ];
+  }
+
   Widget _tabMenuBuilder(String peerId, CancelFunc cancelFunc) {
+    if (isMacOS) {
+      return VibeGlassMenuPanel(
+        entries: _buildVibeTabMenuEntries(peerId),
+        onDismiss: cancelFunc,
+        minWidth: 256,
+      );
+    }
     final List<MenuEntryBase<String>> menu = [];
     const EdgeInsets padding = EdgeInsets.only(left: 8.0, right: 5.0);
 
@@ -761,9 +854,11 @@ class _TerminalTabPageState extends State<TerminalTabPage> {
                       final parsed = _parseTabKey(key);
                       if (parsed == null) return;
                       final (peerId, _) = parsed;
-                      showVibeTabContextMenu(
-                        (cancelFunc) => _tabMenuBuilder(peerId, cancelFunc),
-                        position,
+                      showVibeGlassContextMenu(
+                        context: ctx,
+                        globalPosition: position,
+                        minWidth: 256,
+                        entries: _buildVibeTabMenuEntries(peerId),
                       );
                     },
                   );

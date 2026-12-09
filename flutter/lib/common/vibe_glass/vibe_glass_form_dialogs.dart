@@ -1056,3 +1056,557 @@ class VibeGlassKeycapWell extends StatelessWidget {
     );
   }
 }
+
+/// Computes the initial basename selection range for renaming a file or folder.
+///
+/// For non-directory files with an extension (e.g. `docker-compose.yml`), selects
+/// only the basename before the final dot so users do not accidentally clobber
+/// the extension. Dotfiles (e.g. `.env`) and directories select the full name.
+TextSelection computeVibeRenameSelection(
+  String name, {
+  required bool isDirectory,
+}) {
+  if (name.isEmpty) {
+    return const TextSelection.collapsed(offset: 0);
+  }
+  if (!isDirectory) {
+    final lastDot = name.lastIndexOf('.');
+    if (lastDot > 0) {
+      return TextSelection(baseOffset: 0, extentOffset: lastDot);
+    }
+  }
+  return TextSelection(baseOffset: 0, extentOffset: name.length);
+}
+
+/// File/folder name input modal (`L03` Panel 01 · Cards `1A` & `1B`) used for
+/// Create Folder and Rename actions with inline coral error validation.
+class VibeGlassFileNameDialog extends StatefulWidget {
+  const VibeGlassFileNameDialog({
+    super.key,
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    this.initialText = '',
+    this.selectBasename = false,
+    this.isDirectory = false,
+    required this.hintText,
+    this.helperText,
+    required this.cancelLabel,
+    required this.confirmLabel,
+    required this.validator,
+    required this.onConfirmed,
+    required this.onCancel,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final String initialText;
+  final bool selectBasename;
+  final bool isDirectory;
+  final String hintText;
+  final String? helperText;
+  final String cancelLabel;
+  final String confirmLabel;
+  final String? Function(String value) validator;
+  final Future<void> Function(String value) onConfirmed;
+  final VoidCallback onCancel;
+
+  @override
+  State<VibeGlassFileNameDialog> createState() =>
+      _VibeGlassFileNameDialogState();
+}
+
+class _VibeGlassFileNameDialogState extends State<VibeGlassFileNameDialog> {
+  late final TextEditingController _controller;
+  late final FocusNode _focusNode;
+  String? _errorText;
+  bool _submitting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialText);
+    if (widget.selectBasename && widget.initialText.isNotEmpty) {
+      _controller.selection = computeVibeRenameSelection(
+        widget.initialText,
+        isDirectory: widget.isDirectory,
+      );
+    }
+    _focusNode = FocusNode(debugLabel: 'VibeGlassFileNameInput');
+    _controller.addListener(_onTextChanged);
+  }
+
+  @override
+  void dispose() {
+    _controller.removeListener(_onTextChanged);
+    _controller.dispose();
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  void _onTextChanged() {
+    if (_errorText != null && mounted) {
+      setState(() => _errorText = null);
+    }
+  }
+
+  Future<void> _submit() async {
+    if (_submitting) return;
+    final raw = _controller.text;
+    final error = widget.validator(raw);
+    if (error != null) {
+      if (mounted) {
+        setState(() => _errorText = error);
+      }
+      return;
+    }
+    _submitting = true;
+    try {
+      await widget.onConfirmed(raw);
+    } finally {
+      _submitting = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    final hasError = _errorText != null && _errorText!.isNotEmpty;
+    final inputFill = glass.isDark
+        ? const Color.fromRGBO(15, 23, 42, 0.62)
+        : const Color.fromRGBO(255, 255, 255, 0.92);
+    final defaultBorder = glass.isDark
+        ? const Color.fromRGBO(255, 255, 255, 0.16)
+        : const Color.fromRGBO(15, 23, 42, 0.12);
+
+    OutlineInputBorder makeBorder(Color color, {double width = 1.0}) {
+      return OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: BorderSide(color: color, width: width),
+      );
+    }
+
+    return VibeGlassDialogShell(
+      contentBoxConstraints: const BoxConstraints(maxWidth: 380),
+      onCancel: widget.onCancel,
+      onSubmit: _submit,
+      title: VibeGlassDialogHeader(
+        icon: widget.icon,
+        title: widget.title,
+        subtitle: widget.subtitle,
+        tone: VibeGlassBadgeTone.indigo,
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TextField(
+            controller: _controller,
+            focusNode: _focusNode,
+            autofocus: true,
+            style: glass.monoStyle(
+              fontSize: 12.5,
+              color: glass.textPrimary,
+              fontWeight: FontWeight.w500,
+            ),
+            decoration: InputDecoration(
+              hintText: widget.hintText,
+              filled: true,
+              fillColor: inputFill,
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 11,
+                vertical: 10,
+              ),
+              suffixIcon: hasError
+                  ? Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: Icon(
+                        Icons.error_outline_rounded,
+                        size: 16,
+                        color: glass.coral,
+                      ),
+                    )
+                  : null,
+              suffixIconConstraints: const BoxConstraints(
+                minWidth: 28,
+                minHeight: 28,
+              ),
+              border: makeBorder(hasError ? glass.coral : defaultBorder,
+                  width: hasError ? 1.5 : 1.0),
+              enabledBorder: makeBorder(hasError ? glass.coral : defaultBorder,
+                  width: hasError ? 1.5 : 1.0),
+              focusedBorder: makeBorder(
+                hasError ? glass.coral : glass.brandOrbitStart,
+                width: 1.5,
+              ),
+            ),
+          ),
+          if (hasError) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: glass.coralSoft,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                _errorText!,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w500,
+                  color: glass.coral,
+                  height: 1.35,
+                ),
+              ),
+            ),
+          ],
+          if (widget.helperText != null && widget.helperText!.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              widget.helperText!,
+              style: TextStyle(
+                fontSize: 11,
+                color: glass.textMuted,
+                height: 1.35,
+              ),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        VibeGlassDialogButton(
+          label: widget.cancelLabel,
+          variant: VibeGlassButtonVariant.secondary,
+          onPressed: widget.onCancel,
+        ),
+        VibeGlassDialogButton(
+          label: widget.confirmLabel,
+          variant: VibeGlassButtonVariant.primary,
+          onPressed: _submit,
+        ),
+      ],
+    );
+  }
+}
+
+/// Irreversible file/directory deletion confirmation modal (`L03` Panel 01 · Card `1C`).
+class VibeGlassFileRemoveDialog extends StatelessWidget {
+  const VibeGlassFileRemoveDialog({
+    super.key,
+    required this.title,
+    required this.subtitle,
+    required this.content,
+    required this.irreversibleWarning,
+    required this.showCheckbox,
+    required this.checkboxLabel,
+    required this.checkboxValue,
+    required this.onCheckboxChanged,
+    required this.cancelLabel,
+    required this.confirmLabel,
+    required this.onCancel,
+    required this.onConfirm,
+  });
+
+  final String title;
+  final String subtitle;
+  final String content;
+  final String irreversibleWarning;
+  final bool showCheckbox;
+  final String checkboxLabel;
+  final bool checkboxValue;
+  final ValueChanged<bool> onCheckboxChanged;
+  final String cancelLabel;
+  final String confirmLabel;
+  final VoidCallback onCancel;
+  final VoidCallback onConfirm;
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    final trimmed = content.trim();
+    final splitIdx = trimmed.indexOf('\n\n');
+    final String? promptLine =
+        splitIdx > 0 ? trimmed.substring(0, splitIdx).trim() : null;
+    final String targetPath =
+        splitIdx > 0 ? trimmed.substring(splitIdx + 2).trim() : trimmed;
+    final monoPillBg = glass.isDark
+        ? const Color.fromRGBO(11, 18, 34, 0.62)
+        : const Color.fromRGBO(241, 245, 249, 0.85);
+
+    return VibeGlassDialogShell(
+      contentBoxConstraints: const BoxConstraints(maxWidth: 400),
+      onCancel: onCancel,
+      onSubmit: onConfirm,
+      title: VibeGlassDialogHeader(
+        icon: Icons.delete_outline_rounded,
+        title: title,
+        subtitle: subtitle,
+        tone: VibeGlassBadgeTone.coral,
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (promptLine != null && promptLine.isNotEmpty) ...[
+            Text(
+              promptLine,
+              style: TextStyle(
+                fontSize: 12,
+                color: glass.textSecondary,
+                height: 1.4,
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
+          if (targetPath.isNotEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: monoPillBg,
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1),
+                    child: Icon(
+                      Icons.folder_outlined,
+                      size: 14,
+                      color: glass.brandOrbitStart,
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      targetPath,
+                      maxLines: 3,
+                      overflow: TextOverflow.ellipsis,
+                      style: glass.monoStyle(
+                        fontSize: 11.5,
+                        color: glass.textPrimary,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: glass.coralSoft,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(
+                color: glass.coral.withAlpha(glass.isDark ? 68 : 60),
+                width: 1,
+              ),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Icon(Icons.warning_amber_rounded, size: 15, color: glass.coral),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    irreversibleWarning,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: glass.coral,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (showCheckbox) ...[
+            const SizedBox(height: 10),
+            VibeGlassCheckboxRow(
+              label: checkboxLabel,
+              value: checkboxValue,
+              onChanged: onCheckboxChanged,
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        VibeGlassDialogButton(
+          label: cancelLabel,
+          variant: VibeGlassButtonVariant.secondary,
+          onPressed: onCancel,
+        ),
+        VibeGlassDialogButton(
+          label: confirmLabel,
+          variant: VibeGlassButtonVariant.danger,
+          onPressed: onConfirm,
+        ),
+      ],
+    );
+  }
+}
+
+/// File transfer conflict overwrite modal (`L03` Panel 01 · Card `1D`) with
+/// three-tier action hierarchy (`Cancel` ghost · `Skip` secondary · `Overwrite` primary).
+class VibeGlassFileOverwriteDialog extends StatelessWidget {
+  const VibeGlassFileOverwriteDialog({
+    super.key,
+    required this.title,
+    required this.subtitle,
+    required this.filePath,
+    required this.isIdentical,
+    required this.identicalTip,
+    required this.showCheckbox,
+    required this.checkboxLabel,
+    required this.checkboxValue,
+    required this.onCheckboxChanged,
+    required this.cancelLabel,
+    required this.skipLabel,
+    required this.overwriteLabel,
+    required this.onCancel,
+    required this.onSkip,
+    required this.onOverwrite,
+  });
+
+  final String title;
+  final String subtitle;
+  final String filePath;
+  final bool isIdentical;
+  final String identicalTip;
+  final bool showCheckbox;
+  final String checkboxLabel;
+  final bool checkboxValue;
+  final ValueChanged<bool> onCheckboxChanged;
+  final String cancelLabel;
+  final String skipLabel;
+  final String overwriteLabel;
+  final VoidCallback onCancel;
+  final VoidCallback onSkip;
+  final VoidCallback onOverwrite;
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    final monoPillBg = glass.isDark
+        ? const Color.fromRGBO(11, 18, 34, 0.62)
+        : const Color.fromRGBO(241, 245, 249, 0.85);
+
+    return VibeGlassDialogShell(
+      contentBoxConstraints: const BoxConstraints(maxWidth: 400),
+      onCancel: onCancel,
+      onSubmit: onOverwrite,
+      title: VibeGlassDialogHeader(
+        icon: Icons.warning_amber_rounded,
+        title: title,
+        subtitle: subtitle,
+        tone: VibeGlassBadgeTone.amber,
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: monoPillBg,
+              borderRadius: BorderRadius.circular(9),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 1),
+                  child: Icon(
+                    Icons.description_outlined,
+                    size: 14,
+                    color: glass.amber,
+                  ),
+                ),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    filePath,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: glass.monoStyle(
+                      fontSize: 11.5,
+                      color: glass.textPrimary,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (isIdentical) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: glass.amberSoft,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(
+                  color: glass.amber.withAlpha(glass.isDark ? 68 : 60),
+                  width: 1,
+                ),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Icon(Icons.info_outline_rounded, size: 15, color: glass.amber),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      identicalTip,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                        color: glass.amber,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (showCheckbox) ...[
+            const SizedBox(height: 10),
+            VibeGlassCheckboxRow(
+              label: checkboxLabel,
+              value: checkboxValue,
+              onChanged: onCheckboxChanged,
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        VibeGlassDialogButton(
+          label: cancelLabel,
+          variant: VibeGlassButtonVariant.ghost,
+          onPressed: onCancel,
+        ),
+        VibeGlassDialogButton(
+          label: skipLabel,
+          variant: VibeGlassButtonVariant.secondary,
+          onPressed: onSkip,
+        ),
+        VibeGlassDialogButton(
+          label: overwriteLabel,
+          variant: VibeGlassButtonVariant.primary,
+          onPressed: onOverwrite,
+        ),
+      ],
+    );
+  }
+}
+

@@ -13,6 +13,10 @@ import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:get/get.dart';
 
+/// Fixed height (`48px`) of [VibeSubWindowTitleBar] used by macOS Port Forward
+/// and Terminal companion sub-windows.
+const double kVibeSubWindowTitleBarHeight = 48.0;
+
 /// Shared macOS Liquid Glass titlebar (`48px`) for companion sub-windows
 /// (Port Forward & Terminal), matching `VibeFileTransferTitleBar`.
 class VibeSubWindowTitleBar extends StatelessWidget {
@@ -45,7 +49,7 @@ class VibeSubWindowTitleBar extends StatelessWidget {
           tabs.isEmpty ? -1 : state.selected.clamp(0, tabs.length - 1);
 
       return Container(
-        height: 48,
+        height: kVibeSubWindowTitleBarHeight,
         decoration: BoxDecoration(
           color: glass.isDark
               ? const Color.fromRGBO(22, 31, 51, 0.82)
