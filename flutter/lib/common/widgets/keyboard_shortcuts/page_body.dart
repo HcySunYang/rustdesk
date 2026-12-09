@@ -31,6 +31,8 @@ import '../../../consts.dart';
 import '../../../models/platform_model.dart';
 import '../../../models/shortcut_model.dart';
 import '../../vibe_control_center_state.dart';
+import '../../vibe_glass/vibe_glass_dialogs.dart';
+import '../../vibe_glass/vibe_glass_form_dialogs.dart';
 import '../../vibe_l10n/vibe_l10n.dart';
 import 'display.dart';
 import 'recording_dialog.dart';
@@ -207,18 +209,42 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
 
   /// Public — invoked from the platform AppBar action.
   Future<void> resetToDefaultsWithConfirm() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(translate('Reset to defaults')),
-        content: Text(translate('shortcut-reset-confirm-tip')),
-        actions: [
-          dialogButton('Cancel',
-              onPressed: () => Navigator.of(ctx).pop(false), isOutline: true),
-          dialogButton('OK', onPressed: () => Navigator.of(ctx).pop(true)),
-        ],
-      ),
-    );
+    final confirmed = isMacOS
+        ? await showGeneralDialog<bool>(
+            context: context,
+            barrierDismissible: true,
+            barrierLabel: translate('Reset to defaults'),
+            barrierColor: Colors.black.withAlpha(
+              Theme.of(context).brightness == Brightness.dark ? 145 : 75,
+            ),
+            transitionDuration: const Duration(milliseconds: 140),
+            pageBuilder: (ctx, animation, secondaryAnimation) =>
+                VibeGlassConfirmDialog(
+              title: translate('Reset to defaults'),
+              message: translate('shortcut-reset-confirm-tip'),
+              icon: Icons.restart_alt_rounded,
+              tone: VibeGlassBadgeTone.amber,
+              cancelLabel: translate('Cancel'),
+              confirmLabel: translate('OK'),
+              confirmVariant: VibeGlassButtonVariant.danger,
+              onCancel: () => Navigator.of(ctx).pop(false),
+              onConfirm: () => Navigator.of(ctx).pop(true),
+            ),
+          )
+        : await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: Text(translate('Reset to defaults')),
+              content: Text(translate('shortcut-reset-confirm-tip')),
+              actions: [
+                dialogButton('Cancel',
+                    onPressed: () => Navigator.of(ctx).pop(false),
+                    isOutline: true),
+                dialogButton('OK',
+                    onPressed: () => Navigator.of(ctx).pop(true)),
+              ],
+            ),
+          );
     if (confirmed == true) {
       await _resetToDefaults();
     }

@@ -12,6 +12,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_hbb/common/vibe_display_utils.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_form_dialogs.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_quality.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -1175,6 +1177,22 @@ class FfiModel with ChangeNotifier {
       onClose() {
         closeConnection();
         close();
+      }
+
+      if (isMacOS) {
+        final resolvedTitle =
+            title.trim().isNotEmpty ? translate(title) : context.vibeL10n.dialogRelayHintTitle;
+        return VibeGlassRelayHintDialog(
+          title: resolvedTitle,
+          message: text2,
+          closeLabel: translate('Close'),
+          retryLabel: translate('Retry'),
+          relayLabel: translate('Connect via relay'),
+          showRelayAction: type == 'relay-hint' || type == 'relay-hint2',
+          onClose: onClose,
+          onRetry: () => reconnect(dialogManager, sessionId, false),
+          onConnectViaRelay: () => reconnect(dialogManager, sessionId, true),
+        );
       }
 
       final style =

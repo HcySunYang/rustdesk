@@ -8,6 +8,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart' hide TabBarTheme;
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/vibe_control_center_state.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_form_dialogs.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
 import 'package:flutter_hbb/desktop/pages/view_camera_page.dart';
@@ -909,6 +911,23 @@ Future<bool> closeConfirmDialog() async {
       bind.mainSetLocalOption(
           key: kOptionEnableConfirmClosingTabs, value: value);
       close(true);
+    }
+
+    if (isMacOS) {
+      return VibeGlassConfirmDialog(
+        title: translate("Warning"),
+        message: translate("Disconnect all devices?"),
+        icon: Icons.warning_amber_rounded,
+        tone: VibeGlassBadgeTone.amber,
+        checkboxLabel: translate("Confirm before closing multiple tabs"),
+        checkboxValue: confirm,
+        onCheckboxChanged: (v) => setState(() => confirm = v),
+        cancelLabel: translate("Cancel"),
+        confirmLabel: translate("OK"),
+        confirmVariant: VibeGlassButtonVariant.danger,
+        onCancel: close,
+        onConfirm: submit,
+      );
     }
 
     return CustomAlertDialog(

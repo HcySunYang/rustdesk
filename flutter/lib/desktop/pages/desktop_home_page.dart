@@ -6,6 +6,9 @@ import 'package:auto_size_text/auto_size_text.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_form_dialogs.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/widgets/animated_rotation_widget.dart';
 import 'package:flutter_hbb/common/widgets/custom_password.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -937,6 +940,8 @@ void setPasswordDialog({VoidCallback? notEmptyCallback}) async {
       (await bind.mainGetCommon(key: "permanent-password-set")) == "true";
   final presetPassword = permanentPasswordSet && !localPasswordSet;
   var canSubmit = false;
+  var showPwd0 = false;
+  var showPwd1 = false;
   final RxString rxPass = "".obs;
   final rules = [
     DigitValidationRule(),
@@ -994,6 +999,141 @@ void setPasswordDialog({VoidCallback? notEmptyCallback}) async {
         notEmptyCallback?.call();
       }
       close();
+    }
+
+    if (isMacOS) {
+      final glass = VibeGlassTheme.of(context);
+      return VibeGlassDialogShell(
+        contentBoxConstraints:
+            const BoxConstraints(minWidth: 380, maxWidth: 420),
+        title: VibeGlassDialogHeader(
+          icon: Icons.lock_rounded,
+          title: translate("Set Password"),
+          tone: VibeGlassBadgeTone.indigo,
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              obscureText: !showPwd0,
+              controller: p0,
+              autofocus: true,
+              maxLength: maxLength,
+              style: TextStyle(fontSize: 13, color: glass.textPrimary),
+              decoration: InputDecoration(
+                labelText: translate('Password'),
+                counterText: '',
+                errorText: errMsg0.isNotEmpty ? errMsg0 : null,
+                suffixIcon: ExcludeFocusTraversal(
+                  child: IconButton(
+                    splashRadius: 16,
+                    icon: Icon(
+                      showPwd0
+                          ? Icons.visibility_rounded
+                          : Icons.visibility_off_rounded,
+                      size: 18,
+                      color: glass.textMuted,
+                    ),
+                    onPressed: () => setState(() => showPwd0 = !showPwd0),
+                  ),
+                ),
+              ),
+              onChanged: (value) {
+                rxPass.value = value.trim();
+                setState(() {
+                  errMsg0 = '';
+                  updateCanSubmit();
+                });
+              },
+            ),
+            const SizedBox(height: 10),
+            Obx(() => VibeGlassPasswordStrengthBar(password: rxPass.value)),
+            const SizedBox(height: 10),
+            Obx(() => VibeGlassPasswordRulePills(
+                  items: rules
+                      .map((r) => (
+                            label: r.name,
+                            met: r.validate(rxPass.value.trim()),
+                          ))
+                      .toList(),
+                )),
+            const SizedBox(height: 12),
+            TextField(
+              obscureText: !showPwd1,
+              controller: p1,
+              maxLength: maxLength,
+              style: TextStyle(fontSize: 13, color: glass.textPrimary),
+              decoration: InputDecoration(
+                labelText: translate('Confirmation'),
+                counterText: '',
+                errorText: errMsg1.isNotEmpty ? errMsg1 : null,
+                suffixIcon: ExcludeFocusTraversal(
+                  child: IconButton(
+                    splashRadius: 16,
+                    icon: Icon(
+                      showPwd1
+                          ? Icons.visibility_rounded
+                          : Icons.visibility_off_rounded,
+                      size: 18,
+                      color: glass.textMuted,
+                    ),
+                    onPressed: () => setState(() => showPwd1 = !showPwd1),
+                  ),
+                ),
+              ),
+              onChanged: (value) {
+                setState(() {
+                  errMsg1 = '';
+                  updateCanSubmit();
+                });
+              },
+            ),
+            if (statusTip.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              VibeGlassSemanticPill(
+                label: statusTip,
+                icon: Icons.info_outline_rounded,
+                tone: VibeGlassBadgeTone.amber,
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          VibeGlassDialogButton(
+            label: translate("Cancel"),
+            variant: VibeGlassButtonVariant.secondary,
+            onPressed: close,
+          ),
+          if (localPasswordSet)
+            VibeGlassDialogButton(
+              label: translate("Remove"),
+              variant: VibeGlassButtonVariant.dangerSoft,
+              onPressed: () async {
+                setState(() {
+                  errMsg0 = "";
+                  errMsg1 = "";
+                });
+                final ok = await bind.mainSetPermanentPasswordWithResult(
+                    password: "");
+                if (!ok) {
+                  setState(() {
+                    errMsg0 = '${translate('Prompt')}: ${translate("Failed")}';
+                  });
+                  return;
+                }
+                close();
+              },
+            ),
+          VibeGlassDialogButton(
+            label: translate("OK"),
+            variant: VibeGlassButtonVariant.primary,
+            onPressed: canSubmit ? submit : null,
+          ),
+        ],
+        onSubmit: canSubmit ? submit : null,
+        onCancel: close,
+      );
     }
 
     return CustomAlertDialog(

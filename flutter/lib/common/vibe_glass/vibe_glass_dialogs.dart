@@ -628,7 +628,12 @@ class _VibeGlassDialogShellState extends State<VibeGlassDialogShell> {
       }
       return KeyEventResult.handled;
     }
-    if (!_tabTapped &&
+    final primaryContext = FocusManager.instance.primaryFocus?.context;
+    final focusedInTextField = primaryContext != null &&
+        (primaryContext.widget is EditableText ||
+            primaryContext.findAncestorWidgetOfExactType<EditableText>() !=
+                null);
+    if ((!_tabTapped || focusedInTextField) &&
         widget.onSubmit != null &&
         (key == LogicalKeyboardKey.enter ||
             key == LogicalKeyboardKey.numpadEnter)) {

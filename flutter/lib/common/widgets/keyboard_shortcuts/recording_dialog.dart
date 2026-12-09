@@ -15,6 +15,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../common.dart';
+import '../../vibe_glass/vibe_glass_dialogs.dart';
+import '../../vibe_glass/vibe_glass_form_dialogs.dart';
+import '../../vibe_glass/vibe_glass_theme.dart';
 import '../../vibe_l10n/vibe_l10n.dart';
 import 'shortcut_utils.dart';
 
@@ -47,6 +50,23 @@ Future<RecordingResult?> showRecordingDialog({
   required String Function(String) actionLabelLookup,
   Set<String> nonReplaceableConflictIds = const {},
 }) {
+  if (isMacOS) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return showGeneralDialog<RecordingResult>(
+      context: context,
+      barrierDismissible: false,
+      barrierLabel: translate('Set shortcut'),
+      barrierColor: Colors.black.withAlpha(isDark ? 145 : 75),
+      transitionDuration: const Duration(milliseconds: 140),
+      pageBuilder: (ctx, animation, secondaryAnimation) => _RecordingDialog(
+        actionId: actionId,
+        actionLabel: actionLabel,
+        existingBindings: existingBindings,
+        actionLabelLookup: actionLabelLookup,
+        nonReplaceableConflictIds: nonReplaceableConflictIds,
+      ),
+    );
+  }
   return showDialog<RecordingResult>(
     context: context,
     barrierDismissible: false,
@@ -303,6 +323,133 @@ class _RecordingDialogState extends State<_RecordingDialog> {
     return key.toUpperCase();
   }
 
+  List<String> _keycapParts() {
+    final parts = <String>[];
+    for (final m in ['primary', 'ctrl', 'alt', 'shift']) {
+      if (!_mods.contains(m)) continue;
+      switch (m) {
+        case 'primary':
+          parts.add(_isMac ? '⌘' : 'Ctrl');
+          break;
+        case 'ctrl':
+          parts.add(_isMac ? '⌃' : 'Ctrl');
+          break;
+        case 'alt':
+          parts.add(_isMac ? '⌥' : 'Alt');
+          break;
+        case 'shift':
+          parts.add(_isMac ? '⇧' : 'Shift');
+          break;
+      }
+    }
+    if (_key != null) {
+      parts.add(_keyDisplay(_key!));
+    }
+    return parts;
+  }
+
+  Widget _buildMacOSDialog(
+    BuildContext context, {
+    required bool hasKey,
+    required String? conflictId,
+    required bool hasConflict,
+    required bool isBlockedConflict,
+    required bool canSave,
+    required String saveLabel,
+  }) {
+    final glass = VibeGlassTheme.of(context);
+    final Widget statusBadge;
+    if (_unsupportedKey != null) {
+      statusBadge = VibeGlassSemanticPill(
+        label: translate('shortcut-key-not-supported')
+            .replaceAll('{}', _unsupportedKey!),
+        icon: Icons.close_rounded,
+        tone: VibeGlassBadgeTone.coral,
+      );
+    } else if (!hasKey) {
+      statusBadge = VibeGlassSemanticPill(
+        label: translate('shortcut-recording-press-keys-tip'),
+        icon: Icons.keyboard_alt_outlined,
+      );
+    } else if (!_hasRequiredPrefix) {
+      statusBadge = VibeGlassSemanticPill(
+        label: translate('shortcut-must-include-modifiers')
+            .replaceAll('{}', _formatPrefix()),
+        icon: Icons.close_rounded,
+        tone: VibeGlassBadgeTone.coral,
+      );
+    } else if (isBlockedConflict) {
+      final otherLabel = widget.actionLabelLookup(conflictId!);
+      statusBadge = VibeGlassSemanticPill(
+        label: context.vibeL10n.shortcutsReservedConflictHint(otherLabel),
+        icon: Icons.block_rounded,
+        tone: VibeGlassBadgeTone.coral,
+      );
+    } else if (hasConflict) {
+      final otherLabel = widget.actionLabelLookup(conflictId!);
+      statusBadge = VibeGlassSemanticPill(
+        label: '${translate('shortcut-already-bound-to')} "$otherLabel"',
+        icon: Icons.warning_amber_rounded,
+        tone: VibeGlassBadgeTone.amber,
+      );
+    } else {
+      statusBadge = VibeGlassSemanticPill(
+        label: translate('Valid'),
+        icon: Icons.check_rounded,
+        tone: VibeGlassBadgeTone.mint,
+      );
+    }
+
+    return VibeGlassDialogShell(
+      contentBoxConstraints: const BoxConstraints(minWidth: 380, maxWidth: 420),
+      onCancel: () => Navigator.of(context).pop(),
+      title: VibeGlassDialogHeader(
+        icon: Icons.keyboard_rounded,
+        title: '${translate('Set shortcut')}: ${widget.actionLabel}',
+        tone: VibeGlassBadgeTone.indigo,
+      ),
+      content: Focus(
+        focusNode: _focusNode,
+        autofocus: true,
+        onKeyEvent: _onKeyEvent,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              translate('shortcut-recording-instruction'),
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.45,
+                color: glass.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 12),
+            VibeGlassKeycapWell(
+              keycaps: _keycapParts(),
+              placeholder: translate('shortcut-recording-press-keys-tip'),
+              highlighted: hasKey,
+            ),
+            const SizedBox(height: 12),
+            statusBadge,
+          ],
+        ),
+      ),
+      actions: [
+        VibeGlassDialogButton(
+          label: translate('Cancel'),
+          variant: VibeGlassButtonVariant.secondary,
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        VibeGlassDialogButton(
+          label: translate(saveLabel),
+          variant: VibeGlassButtonVariant.primary,
+          onPressed: canSave ? _onSave : null,
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final hasKey = _key != null;
@@ -311,6 +458,19 @@ class _RecordingDialogState extends State<_RecordingDialog> {
     final isBlockedConflict =
         hasConflict && widget.nonReplaceableConflictIds.contains(conflictId);
     final canSave = hasKey && _hasRequiredPrefix && !isBlockedConflict;
+    final saveLabel = (hasConflict && !isBlockedConflict) ? 'Replace' : 'Save';
+
+    if (isMacOS) {
+      return _buildMacOSDialog(
+        context,
+        hasKey: hasKey,
+        conflictId: conflictId,
+        hasConflict: hasConflict,
+        isBlockedConflict: isBlockedConflict,
+        canSave: canSave,
+        saveLabel: saveLabel,
+      );
+    }
 
     Widget statusLine;
     if (_unsupportedKey != null) {
@@ -389,8 +549,6 @@ class _RecordingDialogState extends State<_RecordingDialog> {
         ],
       );
     }
-
-    final saveLabel = (hasConflict && !isBlockedConflict) ? 'Replace' : 'Save';
 
     return AlertDialog(
       title: Text(

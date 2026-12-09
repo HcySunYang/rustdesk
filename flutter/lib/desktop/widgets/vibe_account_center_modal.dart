@@ -4,6 +4,8 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/vibe_auth_service.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_form_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
@@ -706,45 +708,31 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     required String confirmLabel,
     bool destructive = false,
   }) {
-    final glass = VibeGlassTheme.of(context);
-    return showDialog<bool>(
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return showGeneralDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: glass.isDark ? const Color(0xFF1E2840) : Colors.white,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: Text(
-          title,
-          style: TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.w700,
-            color: glass.textPrimary,
-          ),
-        ),
-        content: Text(
-          message,
-          style: TextStyle(fontSize: 13.5, color: glass.textSecondary),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: Text(
-              ctx.vibeL10n.commonCancel,
-              style: TextStyle(color: glass.textSecondary),
-            ),
-          ),
-          TextButton(
-            key: const ValueKey('vibe-confirm-dialog-ok'),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            style: TextButton.styleFrom(
-              foregroundColor:
-                  destructive ? glass.coral : glass.brandOrbitStart,
-            ),
-            child: Text(
-              confirmLabel,
-              style: const TextStyle(fontWeight: FontWeight.w700),
-            ),
-          ),
-        ],
+      barrierDismissible: true,
+      barrierLabel: title,
+      barrierColor: Colors.black.withAlpha(isDark ? 145 : 75),
+      transitionDuration: const Duration(milliseconds: 140),
+      pageBuilder: (ctx, animation, secondaryAnimation) =>
+          VibeGlassConfirmDialog(
+        title: title,
+        message: message,
+        icon: destructive
+            ? Icons.warning_amber_rounded
+            : Icons.help_outline_rounded,
+        tone: destructive
+            ? VibeGlassBadgeTone.coral
+            : VibeGlassBadgeTone.indigo,
+        cancelLabel: ctx.vibeL10n.commonCancel,
+        confirmLabel: confirmLabel,
+        confirmVariant: destructive
+            ? VibeGlassButtonVariant.danger
+            : VibeGlassButtonVariant.primary,
+        confirmKey: const ValueKey('vibe-confirm-dialog-ok'),
+        onCancel: () => Navigator.of(ctx).pop(false),
+        onConfirm: () => Navigator.of(ctx).pop(true),
       ),
     );
   }

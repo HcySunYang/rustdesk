@@ -320,6 +320,16 @@ abstract interface class VibeRemoteStrings {
   String get dialogStepWaitingFrame;
   String get dialogConnectedTitle;
   String get dialogLoadingFallback;
+
+  // Auth, Password & Confirmation Dialogs (L2)
+  String get dialogPwdStrengthWeak;
+  String get dialogPwdStrengthMedium;
+  String get dialogPwdStrengthStrong;
+  String get dialogEnterSubmitHint;
+  String get dialogChannelKeptHint;
+  String get dialogWaitAcceptTitle;
+  String get dialogRelayHintTitle;
+  String get dialogAuditNoteTitle;
 }
 
 mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
@@ -963,6 +973,24 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   String get dialogConnectedTitle => '已连接';
   @override
   String get dialogLoadingFallback => '正在处理…';
+
+  // Auth, Password & Confirmation Dialogs (L2)
+  @override
+  String get dialogPwdStrengthWeak => '弱';
+  @override
+  String get dialogPwdStrengthMedium => '中';
+  @override
+  String get dialogPwdStrengthStrong => '强';
+  @override
+  String get dialogEnterSubmitHint => '支持 Enter 快速提交 · Esc 取消';
+  @override
+  String get dialogChannelKeptHint => '通道已保持 · 按 Enter 重新输入密码';
+  @override
+  String get dialogWaitAcceptTitle => '等待对方接受';
+  @override
+  String get dialogRelayHintTitle => '直连超时 · 建议走中继';
+  @override
+  String get dialogAuditNoteTitle => '会话结束审计备注';
 }
 
 mixin VibeRemoteStringsEn implements VibeRemoteStrings {
@@ -1649,4 +1677,22 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String get dialogConnectedTitle => 'Connected';
   @override
   String get dialogLoadingFallback => 'Working…';
+
+  // Auth, Password & Confirmation Dialogs (L2)
+  @override
+  String get dialogPwdStrengthWeak => 'Weak';
+  @override
+  String get dialogPwdStrengthMedium => 'Medium';
+  @override
+  String get dialogPwdStrengthStrong => 'Strong';
+  @override
+  String get dialogEnterSubmitHint => 'Press Enter to submit · Esc to cancel';
+  @override
+  String get dialogChannelKeptHint => 'Channel kept · Press Enter to retry';
+  @override
+  String get dialogWaitAcceptTitle => 'Waiting for acceptance';
+  @override
+  String get dialogRelayHintTitle => 'Direct connection slow · Relay available';
+  @override
+  String get dialogAuditNoteTitle => 'Session End Audit Note';
 }

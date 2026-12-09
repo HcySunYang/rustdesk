@@ -387,7 +387,7 @@
 
 | 任务 ID | Figma 先行画板 | 负责 Agent | 前置依赖 | Architect 评审 | 人工闸门 |
 |---|---|---|---|---|---|
-| `L1` | `L01` / `L01-Dark`（全局弹层、连接过渡态与 Toast） | Client Engineer | `I4`, `U4` | — | ✅ 确认 `L01` Figma 稿后再进 Stage B |
+| `L1` (`DONE`) | `L01` / `L01-Dark`（全局弹层、连接过渡态与 Toast） | Client Engineer | `I4`, `U4` | — | ✅ 已完成（Figma 定稿 + Stage B 验收通过） |
 | `L2` | `L02` / `L02-Dark`（鉴权、固定密码与确认弹窗） | Client Engineer | `L1` | — | ✅ 确认 `L02` Figma 稿后再进 Stage B |
 | `L3` | `L03` / `L03-Dark`（文件弹窗、上下文菜单与终端通知条） | Client Engineer | `L1` | — | ✅ 确认 `L03` Figma 稿后再进 Stage B |
 | `L4` | `L04` / `L04-Dark`（远控轻聊天浮窗与总览 + 防回退门禁） | Client Engineer | `L2`, `L3` | ✅ 必审（Zero Legacy UI 终审） | ✅ 确认 `L04` Figma 稿后再进 Stage B |

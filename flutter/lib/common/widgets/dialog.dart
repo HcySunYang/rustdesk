@@ -5,6 +5,10 @@ import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_form_dialogs.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
@@ -526,6 +530,57 @@ class DialogTextField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (isMacOS) {
+      final glass = VibeGlassTheme.of(context);
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              style: TextStyle(fontSize: 13, color: glass.textPrimary),
+              decoration: InputDecoration(
+                labelText: title,
+                hintText: hintText,
+                prefixIcon: prefixIcon != null
+                    ? IconTheme(
+                        data: IconThemeData(size: 18, color: glass.textMuted),
+                        child: prefixIcon!,
+                      )
+                    : null,
+                suffixIcon: suffixIcon,
+                helperText: helperText,
+                helperMaxLines: 8,
+                counterText: '',
+              ),
+              controller: controller,
+              focusNode: focusNode,
+              autofocus: true,
+              obscureText: obscureText,
+              keyboardType: keyboardType,
+              inputFormatters: inputFormatters,
+              selectAllOnFocus: isDesktop ? false : null,
+              maxLength: maxLength,
+            ),
+            if (errorText != null && errorText!.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 5, left: 4),
+                child: SelectableText(
+                  errorText!,
+                  style: TextStyle(
+                    color: glass.coral,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
+                  ),
+                  textAlign: TextAlign.left,
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
     return Row(
       children: [
         Expanded(
@@ -871,23 +926,34 @@ class _PasswordWidgetState extends State<PasswordWidget> {
 
   @override
   Widget build(BuildContext context) {
+    final eyeColor = isMacOS
+        ? VibeGlassTheme.of(context).textMuted
+        : MyTheme.lightTheme.primaryColor;
+    final toggleButton = IconButton(
+      splashRadius: isMacOS ? 16 : null,
+      icon: Icon(
+          // Based on passwordVisible state choose the icon
+          _passwordVisible
+              ? (isMacOS ? Icons.visibility_rounded : Icons.visibility)
+              : (isMacOS
+                  ? Icons.visibility_off_rounded
+                  : Icons.visibility_off),
+          size: isMacOS ? 18 : null,
+          color: eyeColor),
+      onPressed: () {
+        // Update the state i.e. toggle the state of passwordVisible variable
+        setState(() {
+          _passwordVisible = !_passwordVisible;
+        });
+      },
+    );
     return DialogTextField(
       title: translate(widget.title ?? DialogTextField.kPasswordTitle),
       hintText: translate(widget.hintText ?? 'Enter your password'),
       controller: widget.controller,
       prefixIcon: DialogTextField.kPasswordIcon,
-      suffixIcon: IconButton(
-        icon: Icon(
-            // Based on passwordVisible state choose the icon
-            _passwordVisible ? Icons.visibility : Icons.visibility_off,
-            color: MyTheme.lightTheme.primaryColor),
-        onPressed: () {
-          // Update the state i.e. toggle the state of passwordVisible variable
-          setState(() {
-            _passwordVisible = !_passwordVisible;
-          });
-        },
-      ),
+      suffixIcon:
+          isMacOS ? ExcludeFocusTraversal(child: toggleButton) : toggleButton,
       obscureText: !_passwordVisible,
       errorText: widget.errorText,
       focusNode: _focusNode,
@@ -907,6 +973,43 @@ void wrongPasswordDialog(SessionID sessionId,
 
     submit() {
       enterPasswordDialog(sessionId, dialogManager);
+    }
+
+    if (isMacOS) {
+      return VibeGlassDialogShell(
+        contentBoxConstraints: const BoxConstraints(maxWidth: 380),
+        title: VibeGlassDialogHeader(
+          icon: Icons.gpp_maybe_rounded,
+          title: translate(title),
+          tone: VibeGlassBadgeTone.coral,
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            VibeGlassErrorBanner(message: translate(text)),
+            const SizedBox(height: 10),
+            VibeGlassSemanticPill(
+              label: context.vibeL10n.dialogChannelKeptHint,
+              tone: VibeGlassBadgeTone.indigo,
+            ),
+          ],
+        ),
+        onSubmit: submit,
+        onCancel: cancel,
+        actions: [
+          VibeGlassDialogButton(
+            label: translate('Cancel'),
+            variant: VibeGlassButtonVariant.secondary,
+            onPressed: cancel,
+          ),
+          VibeGlassDialogButton(
+            label: translate('Retry'),
+            variant: VibeGlassButtonVariant.primary,
+            onPressed: submit,
+          ),
+        ],
+      );
     }
 
     return CustomAlertDialog(
@@ -1114,6 +1217,94 @@ _connectDialog(
             },
           ),
         ],
+      );
+    }
+
+    if (isMacOS) {
+      final glass = VibeGlassTheme.of(context);
+      final isOsLoginOnly =
+          osUsernameController != null && passwordController == null;
+      return VibeGlassDialogShell(
+        contentBoxConstraints:
+            const BoxConstraints(minWidth: 360, maxWidth: 410),
+        title: VibeGlassDialogHeader(
+          icon: isOsLoginOnly ? Icons.terminal_rounded : Icons.key_rounded,
+          title: translate('Password Required'),
+          tone: VibeGlassBadgeTone.indigo,
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (osUsernameController != null &&
+                osPasswordController != null) ...[
+              if (osAccountDescTip != null) ...[
+                Text(
+                  translate(osAccountDescTip),
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    height: 1.45,
+                    color: glass.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
+              Obx(() => DialogTextField(
+                    title: translate(DialogTextField.kUsernameTitle),
+                    controller: osUsernameController,
+                    prefixIcon: DialogTextField.kUsernameIcon,
+                    errorText:
+                        errUsername.value.isNotEmpty ? errUsername.value : null,
+                  )),
+              PasswordWidget(
+                controller: osPasswordController,
+                autoFocus: false,
+              ),
+            ],
+            if (osUsernameController != null && passwordController != null)
+              const SizedBox(height: 10),
+            if (passwordController != null) ...[
+              Text(
+                translate('verify_rustdesk_password_tip'),
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.45,
+                  color: glass.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 6),
+              PasswordWidget(
+                controller: passwordController,
+                autoFocus: osUsernameController == null,
+              ),
+              const SizedBox(height: 4),
+              VibeGlassCheckboxRow(
+                label: translate('Remember password'),
+                value: rememberPassword,
+                onChanged: (v) => setState(() => rememberPassword = v),
+              ),
+            ],
+            const SizedBox(height: 6),
+            Text(
+              context.vibeL10n.dialogEnterSubmitHint,
+              style: TextStyle(fontSize: 11, color: glass.textMuted),
+            ),
+          ],
+        ),
+        actions: [
+          VibeGlassDialogButton(
+            label: translate('Cancel'),
+            variant: VibeGlassButtonVariant.secondary,
+            onPressed: cancel,
+          ),
+          VibeGlassDialogButton(
+            label: translate('OK'),
+            variant: VibeGlassButtonVariant.primary,
+            onPressed: submit,
+          ),
+        ],
+        onSubmit: submit,
+        onCancel: cancel,
       );
     }
 
@@ -1402,6 +1593,18 @@ void showWaitAcceptDialog(SessionID sessionId, String type, String title,
       closeConnection();
     }
 
+    if (isMacOS) {
+      final resolvedTitle = title.trim().isNotEmpty && title != 'Prompt'
+          ? translate(title)
+          : context.vibeL10n.dialogWaitAcceptTitle;
+      return VibeGlassWaitAcceptDialog(
+        title: resolvedTitle,
+        message: translate(text),
+        cancelLabel: translate('Cancel'),
+        onCancel: onCancel,
+      );
+    }
+
     return CustomAlertDialog(
       title: null,
       content: msgboxContent(type, title, text),
@@ -1415,32 +1618,47 @@ void showWaitAcceptDialog(SessionID sessionId, String type, String title,
 
 void showRestartRemoteDevice(PeerInfo pi, String id, SessionID sessionId,
     OverlayDialogManager dialogManager) async {
-  final res = await dialogManager
-      .show<bool>((setState, close, context) => CustomAlertDialog(
-            title: Row(children: [
-              Icon(Icons.warning_rounded, color: Colors.redAccent, size: 28),
-              Flexible(
-                  child: Text(translate("Restart remote device"))
-                      .paddingOnly(left: 10)),
-            ]),
-            content: Text(
-                "${translate('Are you sure you want to restart')} \n${pi.username}@${pi.hostname}($id) ?"),
-            actions: [
-              dialogButton(
-                "Cancel",
-                icon: Icon(Icons.close_rounded),
-                onPressed: close,
-                isOutline: true,
-              ),
-              dialogButton(
-                "OK",
-                icon: Icon(Icons.done_rounded),
-                onPressed: () => close(true),
-              ),
-            ],
-            onCancel: close,
-            onSubmit: () => close(true),
-          ));
+  final res = await dialogManager.show<bool>((setState, close, context) {
+    if (isMacOS) {
+      return VibeGlassConfirmDialog(
+        title: translate("Restart remote device"),
+        message: "${translate('Are you sure you want to restart')} ?",
+        targetBadge: "${pi.username}@${pi.hostname} ($id)",
+        icon: Icons.power_settings_new_rounded,
+        tone: VibeGlassBadgeTone.coral,
+        cancelLabel: translate("Cancel"),
+        confirmLabel: translate("OK"),
+        confirmVariant: VibeGlassButtonVariant.danger,
+        onCancel: close,
+        onConfirm: () => close(true),
+      );
+    }
+    return CustomAlertDialog(
+      title: Row(children: [
+        Icon(Icons.warning_rounded, color: Colors.redAccent, size: 28),
+        Flexible(
+            child: Text(translate("Restart remote device"))
+                .paddingOnly(left: 10)),
+      ]),
+      content: Text(
+          "${translate('Are you sure you want to restart')} \n${pi.username}@${pi.hostname}($id) ?"),
+      actions: [
+        dialogButton(
+          "Cancel",
+          icon: Icon(Icons.close_rounded),
+          onPressed: close,
+          isOutline: true,
+        ),
+        dialogButton(
+          "OK",
+          icon: Icon(Icons.done_rounded),
+          onPressed: () => close(true),
+        ),
+      ],
+      onCancel: close,
+      onSubmit: () => close(true),
+    );
+  });
   if (res == true) bind.sessionRestartRemoteDevice(sessionId: sessionId);
 }
 
@@ -1579,6 +1797,35 @@ showAuditDialog(FFI ffi) async {
       var text = controller.text;
       bind.sessionSendNote(sessionId: ffi.sessionId, note: text);
       close();
+    }
+
+    if (isMacOS) {
+      return VibeGlassDialogShell(
+        contentBoxConstraints:
+            const BoxConstraints(minWidth: 340, maxWidth: 400),
+        title: VibeGlassDialogHeader(
+          icon: Icons.description_outlined,
+          title: translate('Note'),
+          tone: VibeGlassBadgeTone.indigo,
+        ),
+        content: VibeGlassAuditNoteField(
+          controller: controller,
+          hintText: translate('input note here'),
+        ),
+        actions: [
+          VibeGlassDialogButton(
+            label: translate('Cancel'),
+            variant: VibeGlassButtonVariant.secondary,
+            onPressed: close,
+          ),
+          VibeGlassDialogButton(
+            label: translate('OK'),
+            variant: VibeGlassButtonVariant.primary,
+            onPressed: submit,
+          ),
+        ],
+        onCancel: close,
+      );
     }
 
     return CustomAlertDialog(
@@ -1759,6 +2006,107 @@ Future<bool?> _showConnEndAuditDialogCloseCanceled({
     } else {
       content =
           SelectionArea(child: msgboxContent(type, title ?? '', text ?? ''));
+    }
+
+    if (isMacOS) {
+      final glass = VibeGlassTheme.of(context);
+      final macActions = <Widget>[
+        if (closedByControlling)
+          VibeGlassDialogButton(
+            label: translate('Cancel'),
+            variant: VibeGlassButtonVariant.secondary,
+            onPressed: isInProgress ? null : cancel,
+          ),
+        if (type == 'relay-hint' || type == 'relay-hint2')
+          VibeGlassDialogButton(
+            label: translate('Retry'),
+            variant: VibeGlassButtonVariant.secondary,
+            onPressed: isInProgress
+                ? null
+                : () async {
+                    await set();
+                    close(true);
+                    ffi.ffiModel
+                        .reconnect(ffi.dialogManager, ffi.sessionId, false);
+                  },
+          ),
+        if (type == 'relay-hint2')
+          VibeGlassDialogButton(
+            label: translate('Connect via relay'),
+            variant: VibeGlassButtonVariant.secondary,
+            onPressed: isInProgress
+                ? null
+                : () async {
+                    await set();
+                    close(true);
+                    ffi.ffiModel
+                        .reconnect(ffi.dialogManager, ffi.sessionId, true);
+                  },
+          ),
+        VibeGlassDialogButton(
+          label: translate('OK'),
+          variant: VibeGlassButtonVariant.primary,
+          onPressed: isInProgress ? null : submit,
+        ),
+      ];
+
+      final resolvedTitle = closedByControlling
+          ? context.vibeL10n.dialogAuditNoteTitle
+          : ((title != null && title.trim().isNotEmpty)
+              ? translate(title)
+              : context.vibeL10n.dialogAuditNoteTitle);
+      final resolvedBody = closedByControlling
+          ? translate('Are you sure to close the connection?')
+          : translate(text ?? '');
+
+      return VibeGlassDialogShell(
+        contentBoxConstraints:
+            const BoxConstraints(minWidth: 360, maxWidth: 410),
+        title: VibeGlassDialogHeader(
+          icon: Icons.description_outlined,
+          title: resolvedTitle,
+          tone: closedByControlling
+              ? VibeGlassBadgeTone.indigo
+              : VibeGlassBadgeTone.amber,
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (resolvedBody.trim().isNotEmpty) ...[
+              SelectionArea(
+                child: Text(
+                  resolvedBody,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    height: 1.45,
+                    color: glass.textSecondary,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+            VibeGlassAuditNoteField(
+              controller: controller,
+              hintText: translate('input note here'),
+            ),
+            if (!isOptFixed) ...[
+              const SizedBox(height: 8),
+              VibeGlassCheckboxRow(
+                label: translate('note-at-conn-end-tip'),
+                value: askForNote,
+                onChanged: (value) => setState(() => askForNote = value),
+              ),
+            ],
+            if (isInProgress) ...[
+              const SizedBox(height: 8),
+              const VibeOrbitLinearProgress(height: 3.5),
+            ],
+          ],
+        ),
+        actions: macActions,
+        onCancel: cancel,
+      );
     }
 
     return CustomAlertDialog(
@@ -2364,6 +2712,7 @@ void enter2FaDialog(
   final controller = TextEditingController();
   final RxBool submitReady = false.obs;
   final RxBool trustThisDevice = false.obs;
+  final RxString err2Fa = ''.obs;
 
   dialogManager.dismissAll();
   dialogManager.show((setState, close, context) {
@@ -2398,6 +2747,64 @@ void enter2FaDialog(
             trustThisDevice.value = value;
           },
         ));
+
+    if (isMacOS) {
+      return VibeGlassDialogShell(
+        contentBoxConstraints:
+            const BoxConstraints(minWidth: 360, maxWidth: 400),
+        title: VibeGlassDialogHeader(
+          icon: Icons.verified_user_rounded,
+          title: translate('enter-2fa-title'),
+          subtitle: translate('Verification code'),
+          tone: VibeGlassBadgeTone.indigo,
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Obx(() => VibeGlassOtpCodeInput(
+                  controller: controller,
+                  errorText: err2Fa.value.isNotEmpty ? err2Fa.value : null,
+                  onChanged: (value) {
+                    final digitsOnly = value.trim();
+                    final allDigits = digitsOnly.codeUnits
+                        .every((e) => e >= 48 && e <= 57);
+                    submitReady.value = digitsOnly.length == 6 && allDigits;
+                    if (!allDigits || digitsOnly.length > 6) {
+                      err2Fa.value = translate('2FA code must be 6 digits.');
+                    } else if (err2Fa.value.isNotEmpty) {
+                      err2Fa.value = '';
+                    }
+                  },
+                )),
+            if (bind.sessionGetEnableTrustedDevices(sessionId: sessionId)) ...[
+              const SizedBox(height: 10),
+              Obx(() => VibeGlassCheckboxRow(
+                    label: translate("Trust this device"),
+                    value: trustThisDevice.value,
+                    onChanged: (value) => trustThisDevice.value = value,
+                  )),
+            ],
+          ],
+        ),
+        actions: [
+          VibeGlassDialogButton(
+            label: translate('Cancel'),
+            variant: VibeGlassButtonVariant.secondary,
+            onPressed: cancel,
+          ),
+          Obx(() => VibeGlassDialogButton(
+                label: translate('OK'),
+                variant: VibeGlassButtonVariant.primary,
+                onPressed: submitReady.isTrue ? submit : null,
+              )),
+        ],
+        onSubmit: () {
+          if (submitReady.isTrue) submit();
+        },
+        onCancel: cancel,
+      );
+    }
 
     return CustomAlertDialog(
         title: Text(translate('enter-2fa-title')),
