@@ -3,12 +3,14 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:back_button_interceptor/back_button_interceptor.dart';
+import 'package:bot_toast/bot_toast.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/desktop/widgets/refresh_wrapper.dart';
@@ -371,7 +373,8 @@ class MyTheme {
     }),
   );
 
-  static ThemeData lightTheme = ThemeData(
+  static ThemeData lightTheme = _finalizeMacOSTheme(
+    ThemeData(
     // https://stackoverflow.com/questions/77537315/after-upgrading-to-flutter-3-16-the-app-bar-background-color-button-size-and
     useMaterial3: false,
     brightness: Brightness.light,
@@ -471,8 +474,11 @@ class MyTheme {
       TabbarTheme.light,
       VibeGlassTheme.light,
     ],
+  ),
+    VibeGlassTheme.light,
   );
-  static ThemeData darkTheme = ThemeData(
+  static ThemeData darkTheme = _finalizeMacOSTheme(
+    ThemeData(
     useMaterial3: false,
     brightness: Brightness.dark,
     hoverColor: Color.fromARGB(255, 45, 46, 53),
@@ -580,7 +586,14 @@ class MyTheme {
       TabbarTheme.dark,
       VibeGlassTheme.dark,
     ],
+  ),
+    VibeGlassTheme.dark,
   );
+
+  static ThemeData _finalizeMacOSTheme(ThemeData base, VibeGlassTheme glass) {
+    if (!isMacOS) return base;
+    return applyVibeGlassMacOSTheme(base, glass);
+  }
 
   static ThemeMode getThemeModePreference() {
     return themeModeFromString(bind.mainGetLocalOption(key: kCommConfKeyTheme));
@@ -757,7 +770,7 @@ Future<void> windowOnTop(int? id) async {
   }
 }
 
-typedef DialogBuilder = CustomAlertDialog Function(
+typedef DialogBuilder = Widget Function(
     StateSetter setState, void Function([dynamic]) close, BuildContext context);
 
 class Dialog<T> {
@@ -911,6 +924,15 @@ class OverlayDialogManager {
         }
       }
 
+      if (isMacOS) {
+        return VibeGlassLoadingCard(
+          title: translate(text),
+          showCancel: showCancel,
+          cancelLabel: translate('Cancel'),
+          onCancel: showCancel ? cancel : null,
+        );
+      }
+
       return CustomAlertDialog(
         content: Container(
             constraints: const BoxConstraints(maxWidth: 240),
@@ -1028,9 +1050,20 @@ makeMobileActionsOverlayEntry(VoidCallback? onHide, {FFI? ffi}) {
 
 void showToast(String text,
     {Duration timeout = const Duration(seconds: 3),
-    Alignment alignment = const Alignment(0.0, 0.8)}) {
+    Alignment alignment = const Alignment(0.0, 0.8),
+    VibeToastTone tone = VibeToastTone.neutral}) {
   final overlayState = globalKey.currentState?.overlay;
   if (overlayState == null) return;
+  if (isMacOS) {
+    showVibeGlassOverlayToast(
+      overlayState,
+      text,
+      tone: tone,
+      timeout: timeout,
+      alignment: alignment,
+    );
+    return;
+  }
   final entry = OverlayEntry(builder: (context) {
     return IgnorePointer(
         child: Align(
@@ -1058,6 +1091,33 @@ void showToast(String text,
   Future.delayed(timeout, () {
     entry.remove();
   });
+}
+
+void showSemanticBotToast(
+  String text, {
+  VibeToastTone tone = VibeToastTone.neutral,
+  Color? legacyContentColor,
+  Duration duration = const Duration(seconds: 3),
+  bool clickClose = true,
+  bool onlyOne = true,
+}) {
+  if (isMacOS) {
+    showVibeGlassBotToast(
+      text,
+      tone: tone,
+      duration: duration,
+      clickClose: clickClose,
+      onlyOne: onlyOne,
+    );
+    return;
+  }
+  BotToast.showText(
+    contentColor: legacyContentColor ?? Colors.black54,
+    text: text,
+    duration: duration,
+    clickClose: clickClose,
+    onlyOne: onlyOne,
+  );
 }
 
 // TODO
@@ -1088,6 +1148,17 @@ class CustomAlertDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (isMacOS) {
+      return VibeGlassDialogShell(
+        title: title,
+        content: content,
+        actions: actions,
+        contentBoxConstraints: contentBoxConstraints,
+        onSubmit: onSubmit,
+        onCancel: onCancel,
+      );
+    }
+
     // request focus
     FocusScopeNode scopeNode = FocusScopeNode();
     Future.delayed(Duration.zero, () {
@@ -1150,6 +1221,9 @@ class CustomAlertDialog extends StatelessWidget {
 }
 
 Widget createDialogContent(String text) {
+  if (isMacOS) {
+    return VibeSelectableLinkText(text: text);
+  }
   final RegExp linkRegExp = RegExp(r'(https?://[^\s]+)');
   bool hasLink = linkRegExp.hasMatch(text);
 
@@ -1267,6 +1341,9 @@ void msgBox(SessionID sessionId, String type, String title, String text,
     }
   }
 
+  final hasReconnect = reconnect != null &&
+      title == "Connection Error" &&
+      reconnectTimeout != null;
   if (type != "connecting" && type != "success" && !type.contains("nook")) {
     hasOk = true;
     late final Widget btn;
@@ -1278,7 +1355,11 @@ void msgBox(SessionID sessionId, String type, String title, String text,
         submitOnTimeout: true,
       );
     } else {
-      btn = dialogButton('OK', onPressed: submit);
+      btn = dialogButton(
+        'OK',
+        onPressed: submit,
+        isOutline: isMacOS && hasReconnect,
+      );
     }
     buttons.insert(0, btn);
   }
@@ -1292,18 +1373,21 @@ void msgBox(SessionID sessionId, String type, String title, String text,
   if (type.contains("hasclose")) {
     buttons.insert(
         0,
-        dialogButton('Close', onPressed: () {
-          dialogManager.dismissAll();
-        }));
+        dialogButton(
+          'Close',
+          isOutline: isMacOS,
+          onPressed: () {
+            dialogManager.dismissAll();
+          },
+        ));
   }
-  if (reconnect != null &&
-      title == "Connection Error" &&
-      reconnectTimeout != null) {
+  if (hasReconnect) {
     // `enabled` is used to disable the dialog button once the button is clicked.
     final enabled = true.obs;
     final button = Obx(() => _CountDownButton(
           text: 'Reconnect',
           second: reconnectTimeout,
+          isPrimary: isMacOS,
           onPressed: enabled.isTrue
               ? () {
                   // Disable the button
@@ -1312,10 +1396,17 @@ void msgBox(SessionID sessionId, String type, String title, String text,
                 }
               : null,
         ));
-    buttons.insert(0, button);
+    if (isMacOS) {
+      buttons.add(button);
+    } else {
+      buttons.insert(0, button);
+    }
   }
   if (link.isNotEmpty) {
-    buttons.insert(0, dialogButton('JumpLink', onPressed: jumplink));
+    buttons.insert(
+      0,
+      dialogButton('JumpLink', onPressed: jumplink, isOutline: isMacOS),
+    );
   }
   dialogManager.show(
     (setState, close, context) => CustomAlertDialog(
@@ -1389,6 +1480,14 @@ Widget msgboxContent(String type, String title, String text) {
     return text;
   }
 
+  if (isMacOS) {
+    return VibeGlassMsgBoxContent(
+      type: type,
+      title: translate(title),
+      text: translateText(text),
+    );
+  }
+
   return Row(
     children: [
       msgboxIcon(type),
@@ -1414,7 +1513,7 @@ void msgBoxCommon(OverlayDialogManager dialogManager, String title,
   dialogManager.show((setState, close, context) => CustomAlertDialog(
         title: Text(
           translate(title),
-          style: TextStyle(fontSize: 21),
+          style: isMacOS ? null : const TextStyle(fontSize: 21),
         ),
         content: content,
         actions: buttons,
@@ -3041,6 +3140,17 @@ Widget dialogButton(String text,
     Widget? icon,
     TextStyle? style,
     ButtonStyle? buttonStyle}) {
+  if (isMacOS && buttonStyle == null) {
+    return VibeGlassDialogButton(
+      label: translate(text),
+      onPressed: onPressed,
+      variant: isOutline
+          ? VibeGlassButtonVariant.secondary
+          : VibeGlassButtonVariant.primary,
+      icon: icon,
+      textStyle: style,
+    );
+  }
   if (isDesktop || isWebDesktop) {
     if (isOutline) {
       return icon == null
@@ -3558,11 +3668,13 @@ class _CountDownButton extends StatefulWidget {
     required this.second,
     required this.onPressed,
     this.submitOnTimeout = false,
+    this.isPrimary = false,
   }) : super(key: key);
   final String text;
   final VoidCallback? onPressed;
   final int second;
   final bool submitOnTimeout;
+  final bool isPrimary;
 
   @override
   State<_CountDownButton> createState() => _CountDownButtonState();
@@ -3605,7 +3717,7 @@ class _CountDownButtonState extends State<_CountDownButton> {
     return dialogButton(
       '${translate(widget.text)} (${_countdownSeconds}s)',
       onPressed: widget.onPressed,
-      isOutline: true,
+      isOutline: !widget.isPrimary,
     );
   }
 }

@@ -314,6 +314,12 @@ abstract interface class VibeRemoteStrings {
   String get cmDisconnect;
   String get cmAccept;
   String get cmDecline;
+
+  // Global Dialogs & Connection States (L1)
+  String get dialogStepChannelReady;
+  String get dialogStepWaitingFrame;
+  String get dialogConnectedTitle;
+  String get dialogLoadingFallback;
 }
 
 mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
@@ -947,6 +953,16 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   String get cmAccept => '允许接入';
   @override
   String get cmDecline => '拒绝';
+
+  // Global Dialogs & Connection States (L1)
+  @override
+  String get dialogStepChannelReady => '① 已建立通道';
+  @override
+  String get dialogStepWaitingFrame => '② 等待首帧';
+  @override
+  String get dialogConnectedTitle => '已连接';
+  @override
+  String get dialogLoadingFallback => '正在处理…';
 }
 
 mixin VibeRemoteStringsEn implements VibeRemoteStrings {
@@ -1623,4 +1639,14 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String get cmAccept => 'Accept';
   @override
   String get cmDecline => 'Decline';
+
+  // Global Dialogs & Connection States (L1)
+  @override
+  String get dialogStepChannelReady => '1. Channel Ready';
+  @override
+  String get dialogStepWaitingFrame => '2. Waiting Frame';
+  @override
+  String get dialogConnectedTitle => 'Connected';
+  @override
+  String get dialogLoadingFallback => 'Working…';
 }

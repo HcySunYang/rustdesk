@@ -2,7 +2,7 @@
 
 > **文档定位**：本手册用于为 AI Agent **引领方向、锁定架构边界与验收目标**（Step 01 → Step 20）。
 > **编写原则**：只写经代码实证确认的**正确方向、关键边界、红线约束与行为级验收标准**，**不列伪代码、不写死行号或实现级函数签名**——每个 Step 开工前，由执行该步的 Agent 现场阅读对应真实源码，再落地具体实现。
-> **关联真相源**：[roadmap.md](./roadmap.md)（任务状态 SSOT）· [PRD.md](./PRD.md) · [aliyun-resource-spec.md](./infra/aliyun-resource-spec.md) · [portal-launch-spec.md](./infra/portal-launch-spec.md) · [macos-ui-spec.md](./design/macos-ui-spec.md) · [portal-ui-spec.md](./design/portal-ui-spec.md) · [AGENTS.md](../../AGENTS.md)
+> **关联真相源**：[roadmap.md](./roadmap.md)（任务状态 SSOT）· [PRD.md](./PRD.md) · [aliyun-resource-spec.md](./infra/aliyun-resource-spec.md) · [portal-launch-spec.md](./infra/portal-launch-spec.md) · [macos-ui-spec.md](./design/macos-ui-spec.md) · [legacy-ui-cleanup-spec.md](./design/legacy-ui-cleanup-spec.md) · [portal-ui-spec.md](./design/portal-ui-spec.md) · [AGENTS.md](../../AGENTS.md)
 
 ---
 
@@ -380,3 +380,14 @@
 | Step P5 | `1.10c` | Core Engineer | — | ✅ 阿里云 OSS/CDN/用量封顶置备授权 |
 | Step P6 | `1.10c` | Core Engineer | ✅ 必审（隔离/安全） | — |
 | Step P7 | `1.10c` | CTO + Core | — | ✅ 批准 `publish-portal.sh --apply` 上线 |
+
+### 延伸模块 · Phase 1G macOS 全产品旧 UI 彻底清扫（Zero Legacy UI · `L1`–`L4` · Figma 先行）
+
+> 彻底消除 macOS 客户端 7 个窗口中全部剩余可触达的上游 RustDesk 旧样式（Loading、等待首帧、`msgBox`、Toast、`MyTheme` 亮蓝、鉴权/密码/确认弹窗、文件传输弹窗、4 处右键菜单、终端 `MaterialBanner`、远控聊天浮窗）。**每个任务严格执行「Stage A：Figma 先行出图（`WGLm5izQ0rOEUII8ELFRd2` Section 03）并经确认 → Stage B：Flutter 工程实现与双语/回归验证」**，完整规格与新会话领任务口令见 [legacy-ui-cleanup-spec.md](./design/legacy-ui-cleanup-spec.md)。
+
+| 任务 ID | Figma 先行画板 | 负责 Agent | 前置依赖 | Architect 评审 | 人工闸门 |
+|---|---|---|---|---|---|
+| `L1` | `L01` / `L01-Dark`（全局弹层、连接过渡态与 Toast） | Client Engineer | `I4`, `U4` | — | ✅ 确认 `L01` Figma 稿后再进 Stage B |
+| `L2` | `L02` / `L02-Dark`（鉴权、固定密码与确认弹窗） | Client Engineer | `L1` | — | ✅ 确认 `L02` Figma 稿后再进 Stage B |
+| `L3` | `L03` / `L03-Dark`（文件弹窗、上下文菜单与终端通知条） | Client Engineer | `L1` | — | ✅ 确认 `L03` Figma 稿后再进 Stage B |
+| `L4` | `L04` / `L04-Dark`（远控轻聊天浮窗与总览 + 防回退门禁） | Client Engineer | `L2`, `L3` | ✅ 必审（Zero Legacy UI 终审） | ✅ 确认 `L04` Figma 稿后再进 Stage B |

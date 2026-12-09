@@ -2,8 +2,9 @@
 
 > **目标 Figma 文件**：[VibeRemote (Figma)](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=0-1)（`fileKey: WGLm5izQ0rOEUII8ELFRd2`）
 > **品牌 Logo 与门户规范**：[portal-ui-spec.md](./portal-ui-spec.md)（`V-Prism` 正式图标规范与门户官网设计）
+> **全站旧 UI 清扫规格（`Phase 1G`）**：[legacy-ui-cleanup-spec.md](./legacy-ui-cleanup-spec.md)（全产品残余弹窗、连接态、Toast、右键菜单、终端通知条与轻聊天浮窗的 Figma 先行设计规范 `L01`–`L04`）
 > **功能真相源**：[PRD.md](../PRD.md)（Phase 1A / 1B / 1.5 macOS 全部功能）
-> **状态**：`已完成 Figma 写入与视觉走查 · V1.2（新增 M06 / M06-Dark 双向文件传输液态玻璃重设计）`
+> **状态**：`V1.3（M01–M06 已落地并走查；新增 Section 03 · L01–L04 全站旧 UI 清扫画板规划，随 Phase 1G 逐任务 Figma 先行写入）`
 
 ---
 
@@ -71,6 +72,17 @@
 | **`M06`** | **双向文件传输（极光磨玻璃 · Light · 传输进行态）** | `1440 × 880` | 替代旧版 RustDesk 3 栏挤压布局（右侧大块空灰框），重构为 **上下分区 + 对称 50/50 双栏液态玻璃**：<br>① **顶栏会话页签**：`V-Prism` + 友好设备名多标签（替代裸 ID/IP）+ 实时链路胶囊（`LAN P2P · 2ms` / `WSS-HK · 38ms`）+ 一键「进入桌面」；<br>② **对称双栏文件浏览器**：左本机（`[本机]` + 发光 `发送 N 项 →`）与右远端（`← 接收` + 翠绿 `[远端]`），合并原两行工具栏为单行 Finder 导航与面包屑胶囊（内置快速搜索触发器）、复选框与语义彩色文件图标；<br>③ **底部全宽传输队列卡**：支持 `传输中（进度条+速率+剩余时间）`、`已发送`、`已暂停（断点续传）` 状态、`[本机]/[远端]` 路径徽章与批量操作（全部恢复 / 清除已完成 / 全部取消 / 折叠）。 |
 | **`M06-Dark`** | **双向文件传输（深空磨玻璃 · Dark · 空队列与搜索态）** | `1440 × 880` | 深空磨玻璃暗色模式配套，并补充 3 个核心交互态：<br>① **内联快速筛选搜索态**（左栏 `🔍 vibe · 3 个匹配`）；<br>② **远端拉取选中态**（右栏发光 `← 接收 2 项` 渐变 CTA）；<br>③ **紧凑空队列/拖拽就绪托盘**（无任务时自动收窄为 `120px` 虚线液态玻璃拖入条，释放双栏纵向浏览空间至 11+ 行）。 |
 
+### Section 03 · `VibeGlass` 全站弹层、连接态、菜单与反馈系统（`L01`–`L04` · `Phase 1G`）
+
+> 对应规格：[legacy-ui-cleanup-spec.md](./legacy-ui-cleanup-spec.md)（严格遵循「**每个任务 Figma 先行 → 视觉确认 → Flutter 实现**」流程，统一写入本 Figma 文件 `WGLm5izQ0rOEUII8ELFRd2` 并复用 `VibeGlass` Light/Dark 双模式变量集合）。
+
+| 画板 ID | 画板名称 | 尺寸 | 覆盖清扫范围 | 对应任务 |
+|---------|----------|------|--------------|----------|
+| **`L01` / `L01-Dark`** | **全局弹层、连接过渡态与 Toast 套件** | `1440 × 960` × 2 | 连接中 Loading（远控/文件/终端/重连）、已连接等待首帧过渡卡、4 态语义 `msgBox`（含倒计时重连）、`VibeGlassDialog` 按钮与外壳、4 态轻量 Toast 与 `MyTheme` macOS 基础控件色板 | `L1` |
+| **`L02` / `L02-Dark`** | **鉴权、固定密码与确认弹窗套件** | `1440 × 1040` × 2 | 连接密码/错密码/2FA/管理员账密、固定密码与强度规则、等待接受与中继提示、多标签关闭/重启远端/账号中心二次确认、快捷键录键与重置默认弹窗 | `L2` |
+| **`L03` / `L03-Dark`** | **文件操作弹层、液态玻璃上下文菜单与终端通知条** | `1440 × 960` × 2 | 新建文件夹/重命名/不可逆删除/冲突覆盖 4 弹窗、4 处统一 `VibeGlass` 右键与「更多」菜单（远控 Tab、终端 Tab、文件更多、文件行右键）、终端 OSC52 剪贴板授权浮层通知条 | `L3` |
+| **`L04` / `L04-Dark`** | **远控轻聊天浮窗与 Zero Legacy UI 验收总览** | `1440 × 900` × 2 | 远控收到对端聊天消息的轻量化 `VibeGlass` 浮窗（及收口方案定案）+ 全产品 7 窗口无旧 UI 视觉走查对照 | `L4` |
+
 ---
 
 ## 4. Figma 节点索引（已写入 `WGLm5izQ0rOEUII8ELFRd2`）
@@ -91,6 +103,9 @@
 | **`M05` · 开发提效弹层集合（端口转发 / 热键 / 本机设置）** | `1440 × 900` | `7:710` | [打开 M05](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=7-710) |
 | **`M06` · 双向文件传输（极光磨玻璃 · Light · 传输进行态）** | `1440 × 880` | `22:690` | [打开 M06](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=22-690) |
 | **`M06-Dark` · 双向文件传输（深空磨玻璃 · Dark · 空队列与搜索态）** | `1440 × 880` | `23:897` | [打开 M06-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=23-897) |
+| **Section 03 · 全站弹层、连接态、菜单与反馈系统（`L01`–`L04`）** | `3120 × 1120` | `54:1085` | [打开 Section 03](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=54-1085) |
+| **`L01` · 全局弹层、连接过渡态与 Toast 套件（Light）** | `1440 × 960` | `54:1087` | [打开 L01](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=54-1087) |
+| **`L01-Dark` · 全局弹层、连接过渡态与 Toast 套件（Dark）** | `1440 × 960` | `54:1407` | [打开 L01-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=54-1407) |
 
 ---
 

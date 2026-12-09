@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_hbb/common/vibe_display_utils.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_quality.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -1040,13 +1041,29 @@ class FfiModel with ChangeNotifier {
     final durMsc = evt['dur_msec'] ?? 2000;
     final duration = Duration(milliseconds: durMsc);
     if ((text).isEmpty) {
-      BotToast.showLoading(
-        duration: duration,
-        clickClose: true,
-        allowClick: true,
-      );
+      if (isMacOS) {
+        showVibeGlassMiniLoadingToast(
+          duration: duration,
+          clickClose: true,
+          allowClick: true,
+        );
+      } else {
+        BotToast.showLoading(
+          duration: duration,
+          clickClose: true,
+          allowClick: true,
+        );
+      }
     } else {
-      if (type.contains('error')) {
+      if (isMacOS) {
+        showVibeGlassBotToast(
+          translate(text),
+          tone: resolveVibeToastTone(type.toString()),
+          duration: duration,
+          clickClose: true,
+          onlyOne: true,
+        );
+      } else if (type.contains('error')) {
         BotToast.showText(
           contentColor: Colors.red,
           text: translate(text),
@@ -1193,13 +1210,19 @@ class FfiModel with ChangeNotifier {
 
     if (waitForFirstImage.isFalse) return;
     dialogManager.show(
-      (setState, close, context) => CustomAlertDialog(
-          title: null,
-          content: SelectionArea(child: msgboxContent(type, title, text)),
-          actions: [
-            dialogButton("Cancel", onPressed: onClose, isOutline: true)
-          ],
-          onCancel: onClose),
+      (setState, close, context) => isMacOS
+          ? VibeGlassWaitingFrameCard(
+              message: translate(text),
+              cancelLabel: translate('Cancel'),
+              onCancel: onClose,
+            )
+          : CustomAlertDialog(
+              title: null,
+              content: SelectionArea(child: msgboxContent(type, title, text)),
+              actions: [
+                dialogButton("Cancel", onPressed: onClose, isOutline: true)
+              ],
+              onCancel: onClose),
       tag: '$sessionId-waiting-for-image',
     );
     waitForImageDialogShow.value = true;

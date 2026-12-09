@@ -3,13 +3,13 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/hbbs/hbbs.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:get/get.dart';
-import 'package:bot_toast/bot_toast.dart';
 
 import '../utils/http_service.dart' as http;
 import '../common.dart';
@@ -483,9 +483,11 @@ class AbModel {
           }
         }
         if (hasSynced) {
-          BotToast.showText(
-              contentColor: Colors.lightBlue,
-              text: translate('synced_peer_readded_tip'));
+          showSemanticBotToast(
+            translate('synced_peer_readded_tip'),
+            tone: VibeToastTone.neutral,
+            legacyContentColor: Colors.lightBlue,
+          );
           _syncAllFromRecent = true;
         }
       });
@@ -776,8 +778,11 @@ class AbModel {
   bool isCurrentAbFull(bool warn) {
     final res = current.isFull();
     if (res && warn) {
-      BotToast.showText(
-          contentColor: Colors.red, text: translate('exceed_max_devices'));
+      showSemanticBotToast(
+        translate('exceed_max_devices'),
+        tone: VibeToastTone.error,
+        legacyContentColor: Colors.red,
+      );
     }
     return res;
   }
@@ -1087,7 +1092,11 @@ class LegacyAb extends BaseAb {
     }
 
     if (!ret && toastIfFail) {
-      BotToast.showText(contentColor: Colors.red, text: pushError.value);
+      showSemanticBotToast(
+        pushError.value,
+        tone: VibeToastTone.error,
+        legacyContentColor: Colors.red,
+      );
     }
     if (ret && toastIfSucc) {
       showToast(translate('Successful'));
@@ -1252,8 +1261,11 @@ class LegacyAb extends BaseAb {
   @override
   Future<bool> renameTag(String oldTag, String newTag) async {
     if (tags.contains(newTag)) {
-      BotToast.showText(
-          contentColor: Colors.red, text: 'Tag $newTag already exists');
+      showSemanticBotToast(
+        'Tag $newTag already exists',
+        tone: VibeToastTone.error,
+        legacyContentColor: Colors.red,
+      );
       return false;
     }
     tags.value = tags.map((e) {
@@ -1591,7 +1603,11 @@ class Ab extends BaseAb {
             await http.put(Uri.parse(api), headers: headers, body: body);
         final errMsg = _jsonDecodeActionResp(resp);
         if (errMsg.isNotEmpty) {
-          BotToast.showText(contentColor: Colors.red, text: errMsg);
+          showSemanticBotToast(
+            errMsg,
+            tone: VibeToastTone.error,
+            legacyContentColor: Colors.red,
+          );
           ret = false;
           break;
         }
@@ -1614,7 +1630,11 @@ class Ab extends BaseAb {
       final resp = await http.put(Uri.parse(api), headers: headers, body: body);
       final errMsg = _jsonDecodeActionResp(resp);
       if (errMsg.isNotEmpty) {
-        BotToast.showText(contentColor: Colors.red, text: errMsg);
+        showSemanticBotToast(
+          errMsg,
+          tone: VibeToastTone.error,
+          legacyContentColor: Colors.red,
+        );
         return false;
       }
       return true;
@@ -1635,7 +1655,11 @@ class Ab extends BaseAb {
       final resp = await http.put(Uri.parse(api), headers: headers, body: body);
       final errMsg = _jsonDecodeActionResp(resp);
       if (errMsg.isNotEmpty) {
-        BotToast.showText(contentColor: Colors.red, text: errMsg);
+        showSemanticBotToast(
+          errMsg,
+          tone: VibeToastTone.error,
+          legacyContentColor: Colors.red,
+        );
         return false;
       }
       return true;
@@ -1655,7 +1679,11 @@ class Ab extends BaseAb {
       final resp = await http.put(Uri.parse(api), headers: headers, body: body);
       final errMsg = _jsonDecodeActionResp(resp);
       if (errMsg.isNotEmpty) {
-        BotToast.showText(contentColor: Colors.red, text: errMsg);
+        showSemanticBotToast(
+          errMsg,
+          tone: VibeToastTone.error,
+          legacyContentColor: Colors.red,
+        );
         return false;
       }
       return true;
@@ -1760,7 +1788,11 @@ class Ab extends BaseAb {
           await http.delete(Uri.parse(api), headers: headers, body: body);
       final errMsg = _jsonDecodeActionResp(resp);
       if (errMsg.isNotEmpty) {
-        BotToast.showText(contentColor: Colors.red, text: errMsg);
+        showSemanticBotToast(
+          errMsg,
+          tone: VibeToastTone.error,
+          legacyContentColor: Colors.red,
+        );
         return false;
       }
       return true;
@@ -1790,7 +1822,11 @@ class Ab extends BaseAb {
             await http.post(Uri.parse(api), headers: headers, body: body);
         final errMsg = _jsonDecodeActionResp(resp);
         if (errMsg.isNotEmpty) {
-          BotToast.showText(contentColor: Colors.red, text: errMsg);
+          showSemanticBotToast(
+            errMsg,
+            tone: VibeToastTone.error,
+            legacyContentColor: Colors.red,
+          );
           return false;
         }
       }
@@ -1804,8 +1840,11 @@ class Ab extends BaseAb {
   @override
   Future<bool> renameTag(String oldTag, String newTag) async {
     if (tags.contains(newTag)) {
-      BotToast.showText(
-          contentColor: Colors.red, text: 'Tag $newTag already exists');
+      showSemanticBotToast(
+        'Tag $newTag already exists',
+        tone: VibeToastTone.error,
+        legacyContentColor: Colors.red,
+      );
       return false;
     }
     try {
@@ -1820,7 +1859,11 @@ class Ab extends BaseAb {
       final resp = await http.put(Uri.parse(api), headers: headers, body: body);
       final errMsg = _jsonDecodeActionResp(resp);
       if (errMsg.isNotEmpty) {
-        BotToast.showText(contentColor: Colors.red, text: errMsg);
+        showSemanticBotToast(
+          errMsg,
+          tone: VibeToastTone.error,
+          legacyContentColor: Colors.red,
+        );
         return false;
       }
       return true;
@@ -1844,7 +1887,11 @@ class Ab extends BaseAb {
       final resp = await http.put(Uri.parse(api), headers: headers, body: body);
       final errMsg = _jsonDecodeActionResp(resp);
       if (errMsg.isNotEmpty) {
-        BotToast.showText(contentColor: Colors.red, text: errMsg);
+        showSemanticBotToast(
+          errMsg,
+          tone: VibeToastTone.error,
+          legacyContentColor: Colors.red,
+        );
         return false;
       }
       return true;
@@ -1865,7 +1912,11 @@ class Ab extends BaseAb {
           await http.delete(Uri.parse(api), headers: headers, body: body);
       final errMsg = _jsonDecodeActionResp(resp);
       if (errMsg.isNotEmpty) {
-        BotToast.showText(contentColor: Colors.red, text: errMsg);
+        showSemanticBotToast(
+          errMsg,
+          tone: VibeToastTone.error,
+          legacyContentColor: Colors.red,
+        );
         return false;
       }
       return true;
