@@ -251,7 +251,8 @@ void main() {
       expect(formatSpeedMbps(null, null), '-');
     });
 
-    test('resolveTransportLabel classifies WSS, P2P, Relay, WebRTC TURN & unknown', () {
+    test('resolveTransportLabel classifies WSS, refined P2P channels, Relay & unknown', () {
+      // WSS takes precedence when streamType is WebSocket/WS.
       expect(
         resolveTransportLabel(direct: false, streamType: 'WS'),
         'WSS',
@@ -261,25 +262,124 @@ void main() {
         'WSS',
       );
       expect(
+        resolveTransportLabel(direct: true, streamType: 'WSS'),
+        'WSS',
+      );
+
+      // Refined direct P2P sub-channel tags (Phase P1).
+      expect(
+        resolveTransportLabel(direct: true, streamType: 'P2P/LAN'),
+        'P2P · LAN',
+      );
+      expect(
+        resolveTransportLabel(direct: true, streamType: '  lan  '),
+        'P2P · LAN',
+      );
+      expect(
+        resolveTransportLabel(direct: true, streamType: 'P2P/IPv6'),
+        'P2P · IPv6',
+      );
+      expect(
+        resolveTransportLabel(direct: true, streamType: 'ipv6'),
+        'P2P · IPv6',
+      );
+      expect(
+        resolveTransportLabel(direct: true, streamType: 'WebRTC/IPv6'),
+        'P2P · IPv6',
+      );
+      expect(
+        resolveTransportLabel(direct: true, streamType: 'P2P/UPnP'),
+        'P2P · UPnP',
+      );
+      expect(
+        resolveTransportLabel(direct: true, streamType: 'upnp'),
+        'P2P · UPnP',
+      );
+      expect(
+        resolveTransportLabel(direct: true, streamType: 'P2P/WebRTC'),
+        'P2P · WebRTC',
+      );
+      expect(
+        resolveTransportLabel(direct: true, streamType: 'WebRTC'),
+        'P2P · WebRTC',
+      );
+      expect(
+        resolveTransportLabel(direct: true, streamType: 'P2P/UDP'),
+        'P2P · UDP',
+      );
+      expect(
+        resolveTransportLabel(direct: true, streamType: 'UDP'),
+        'P2P · UDP',
+      );
+      // Fallback direct transports (TCP / empty / unknown).
+      expect(
         resolveTransportLabel(direct: true, streamType: 'TCP'),
         'P2P',
       );
       expect(
-        resolveTransportLabel(direct: true, streamType: 'WebRTC'),
+        resolveTransportLabel(direct: true, streamType: ''),
         'P2P',
       );
+
+      // Relayed transports must NEVER be mislabeled as P2P (including TURN WebRTC & P2P/LAN).
       expect(
         resolveTransportLabel(direct: false, streamType: 'WebRTC'),
+        'Relay',
+      );
+      expect(
+        resolveTransportLabel(direct: false, streamType: 'P2P/WebRTC'),
+        'Relay',
+      );
+      expect(
+        resolveTransportLabel(direct: false, streamType: 'P2P/LAN'),
+        'Relay',
+      );
+      expect(
+        resolveTransportLabel(direct: false, streamType: 'P2P/IPv6'),
+        'Relay',
+      );
+      expect(
+        resolveTransportLabel(direct: false, streamType: 'P2P/UPnP'),
+        'Relay',
+      );
+      expect(
+        resolveTransportLabel(direct: false, streamType: 'P2P/UDP'),
         'Relay',
       );
       expect(
         resolveTransportLabel(direct: false, streamType: 'TCP'),
         'Relay',
       );
+
+      // Unknown directness without WebSocket resolves to '-'.
       expect(
         resolveTransportLabel(direct: null, streamType: ''),
         '-',
       );
+      expect(
+        resolveTransportLabel(direct: null, streamType: 'WebRTC'),
+        '-',
+      );
+      expect(
+        resolveTransportLabel(direct: null, streamType: 'P2P/LAN'),
+        '-',
+      );
+    });
+
+    test('isP2pTransportLabel matches P2P and P2P · <channel> badges only', () {
+      expect(isP2pTransportLabel('P2P'), isTrue);
+      expect(isP2pTransportLabel('P2P · LAN'), isTrue);
+      expect(isP2pTransportLabel('P2P · IPv6'), isTrue);
+      expect(isP2pTransportLabel('P2P · UPnP'), isTrue);
+      expect(isP2pTransportLabel('P2P · WebRTC'), isTrue);
+      expect(isP2pTransportLabel('P2P · UDP'), isTrue);
+
+      expect(isP2pTransportLabel('Relay'), isFalse);
+      expect(isP2pTransportLabel('WSS'), isFalse);
+      expect(isP2pTransportLabel('-'), isFalse);
+      expect(isP2pTransportLabel(''), isFalse);
+      expect(isP2pTransportLabel('P2P/LAN'), isFalse);
+      expect(isP2pTransportLabel('P2P·LAN'), isFalse);
     });
 
     test('metric severity classifiers follow exact PRD thresholds', () {
@@ -522,6 +622,89 @@ void main() {
 
         expect(find.text('H265 4:2:0'), findsOneWidget);
         expect(tester.takeException(), isNull);
+      }
+    });
+
+    testWidgets(
+        'renders refined P2P channel badges & Relay with expected dot/text colors in Light and Dark themes without overflow',
+        (tester) async {
+      final cases = <(bool direct, String streamType, String expectedLabel)>[
+        (true, 'P2P/LAN', 'P2P · LAN'),
+        (true, 'P2P/IPv6', 'P2P · IPv6'),
+        (true, 'P2P/UPnP', 'P2P · UPnP'),
+        (true, 'WebRTC', 'P2P · WebRTC'),
+        (true, 'P2P/UDP', 'P2P · UDP'),
+        (false, 'WebRTC', 'Relay'),
+      ];
+
+      for (final theme in [MyTheme.lightTheme, MyTheme.darkTheme]) {
+        final glass = theme.extension<VibeGlassTheme>()!;
+        final ffi = _FakeFFI();
+        final model = ffi.qualityMonitorModel;
+        model.setShow(true);
+        model.updateQualityStatus({
+          'fps': '{"0": 60}',
+          'delay': '24',
+          'codec_format': 'VP9',
+          'chroma': '4:4:4',
+          'speed_bps': '2250000',
+          'rx_bytes_total': '67108864',
+          'tx_bytes_total': '2097152',
+          'frame_delay_ms': '8',
+          'packet_loss_pct': '0.1',
+        });
+
+        tester.view.physicalSize = const Size(420, 320);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: theme,
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topRight,
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 360),
+                    child: VibeNetworkHud(qualityMonitorModel: model),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        for (final (direct, streamType, expectedLabel) in cases) {
+          ffi.ffiModel.setConnectionType('peer-1', true, direct, streamType);
+          model.notifyTransportChanged();
+          await tester.pump();
+
+          final transportText = tester.widget<Text>(
+            find.byKey(VibeNetworkHud.transportKey),
+          );
+          expect(transportText.data, expectedLabel);
+          expect(transportText.style?.fontWeight, FontWeight.w700);
+
+          final dotContainer = tester.widget<Container>(
+            find.byKey(VibeNetworkHud.statusDotKey),
+          );
+          final dotDecoration = dotContainer.decoration as BoxDecoration;
+
+          if (isP2pTransportLabel(expectedLabel)) {
+            expect(dotDecoration.color, glass.mint);
+            expect(transportText.style?.color, glass.textPrimary);
+          } else {
+            expect(dotDecoration.color, glass.amber);
+            expect(transportText.style?.color, glass.amber);
+          }
+          expect(tester.takeException(), isNull);
+        }
       }
     });
   });

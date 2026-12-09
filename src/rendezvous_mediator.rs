@@ -308,6 +308,7 @@ impl RendezvousMediator {
         SHOULD_EXIT.store(true, Ordering::SeqCst);
         MANUAL_RESTARTED.store(true, Ordering::SeqCst);
         MANUAL_RESTART_NOTIFY.notify_waiters();
+        crate::vibe_p2p::notify_service_state_changed();
         log::info!("server restart");
     }
 
@@ -331,6 +332,10 @@ impl RendezvousMediator {
         let server_cloned = server.clone();
         tokio::spawn(async move {
             direct_server(server_cloned).await;
+        });
+        let server_p2p = server.clone();
+        tokio::spawn(async move {
+            crate::vibe_p2p::start_controlled_signaling(server_p2p).await;
         });
         #[cfg(target_os = "android")]
         let start_lan_listening = true;

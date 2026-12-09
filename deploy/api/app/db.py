@@ -1021,6 +1021,28 @@ class Database:
             )
             db_sess.commit()
 
+    def has_valid_connect_ticket(
+        self,
+        *,
+        ticket_hash: str,
+        source_id: str,
+        target_id: str,
+    ) -> bool:
+        """Read-only non-destructive check for an unexpired connect ticket."""
+        now = self.now()
+        with self._session_factory() as db_sess:
+            row = db_sess.scalar(
+                select(ConnectTicket.ticket_hash).where(
+                    and_(
+                        ConnectTicket.ticket_hash == ticket_hash,
+                        ConnectTicket.source_id == source_id,
+                        ConnectTicket.target_id == target_id,
+                        ConnectTicket.expires_at > now,
+                    )
+                )
+            )
+            return row is not None
+
     def consume_connect_ticket(
         self,
         *,

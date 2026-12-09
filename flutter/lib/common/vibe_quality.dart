@@ -252,7 +252,7 @@ String formatSpeedMbps(int? speedBps, [String? fallbackSpeedStr]) {
   return '${mbps.toStringAsFixed(1)} Mbps';
 }
 
-/// Resolves concise HUD transport label (`WSS` / `P2P` / `Relay` / `-`).
+/// Resolves concise HUD transport label (`WSS` / `P2P · <channel>` / `P2P` / `Relay` / `-`).
 String resolveTransportLabel({
   required bool? direct,
   required String streamType,
@@ -261,10 +261,34 @@ String resolveTransportLabel({
   if (normalized.contains('ws') || normalized.contains('websocket')) {
     return 'WSS';
   }
-  if (direct == true) return 'P2P';
   if (direct == false) return 'Relay';
+  if (direct == true) {
+    if (normalized == 'p2p/lan' || normalized == 'lan') {
+      return 'P2P · LAN';
+    }
+    if (normalized == 'p2p/ipv6' ||
+        normalized == 'ipv6' ||
+        normalized == 'webrtc/ipv6') {
+      return 'P2P · IPv6';
+    }
+    if (normalized == 'p2p/upnp' || normalized == 'upnp') {
+      return 'P2P · UPnP';
+    }
+    if (normalized == 'p2p/webrtc' || normalized == 'webrtc') {
+      return 'P2P · WebRTC';
+    }
+    if (normalized == 'p2p/udp' || normalized == 'udp') {
+      return 'P2P · UDP';
+    }
+    return 'P2P';
+  }
   return '-';
 }
+
+/// Returns `true` when [label] represents a direct P2P transport badge
+/// (`P2P` or `P2P · <channel>`).
+bool isP2pTransportLabel(String label) =>
+    label == 'P2P' || label.startsWith('P2P · ');
 
 /// Visual severity level for HUD network metrics.
 enum VibeMetricSeverity { normal, warn, critical }

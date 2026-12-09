@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.config import Settings, load_settings
 from app.release_cache import ReleaseCache, ReleaseFetcher
+from app.signal import SignalHub, register_signal_routes
 from app.db import (
     AccountDisabledError,
     Database,
@@ -294,6 +295,7 @@ def create_app(
     *,
     sms_provider: SmsProvider | None = None,
     release_fetcher: ReleaseFetcher | None = None,
+    signal_hub: SignalHub | None = None,
     time_fn: Callable[[], float] | None = None,
     auto_create_tables: bool | None = None,
 ) -> FastAPI:
@@ -328,6 +330,7 @@ def create_app(
         poll_interval_seconds=cfg.release_poll_interval_seconds,
         fetcher=release_fetcher,
     )
+    hub = SignalHub(time_fn=time_fn) if signal_hub is None else signal_hub
     phone_locks = _KeyedAsyncLockPool()
     quota_lock = asyncio.Lock()
     admin_phone_hmacs = frozenset(
@@ -348,6 +351,7 @@ def create_app(
         try:
             yield
         finally:
+            await hub.close_all()
             await release_cache.stop()
             db.close()
 
@@ -364,6 +368,7 @@ def create_app(
     app.state.captcha_store = captcha_store
     app.state.rebind_store = rebind_store
     app.state.release_cache = release_cache
+    app.state.signal_hub = hub
 
     @app.middleware("http")
     async def security_headers_middleware(request: Request, call_next):
@@ -553,7 +558,13 @@ def create_app(
     @app.get("/ready")
     def ready() -> JSONResponse:
         if db.check_ready():
-            return JSONResponse(status_code=200, content={"status": "ready"})
+            return JSONResponse(
+                status_code=200,
+                content={
+                    "status": "ready",
+                    "active_signal_connections": hub.active_count,
+                },
+            )
         return JSONResponse(status_code=503, content={"status": "not_ready"})
 
     # ------------------------------------------------------------------
@@ -1194,8 +1205,8 @@ def create_app(
         )
 
     @app.delete("/api/vr/me/devices/{device_id}")
-    def vr_me_devices_delete(request: Request, device_id: str) -> JSONResponse:
-        auth = authenticate(request)
+    async def vr_me_devices_delete(request: Request, device_id: str) -> JSONResponse:
+        auth = await authenticate_async(request)
         if auth is None:
             return unauthorized_response()
         _tok, session, user = auth
@@ -1209,10 +1220,13 @@ def create_app(
                 "CANNOT_REMOVE_CURRENT_DEVICE",
             )
 
-        existed, revoked_sessions = db.unbind_and_kick_device(user["id"], device_id)
+        existed, revoked_sessions = await asyncio.to_thread(
+            db.unbind_and_kick_device, user["id"], device_id
+        )
         if not existed:
             return _error_response(404, "设备不存在或不属于当前账号", "DEVICE_NOT_FOUND")
 
+        await hub.disconnect_device(user["id"], device_id)
         logger.info(
             "User uid=%s removed device_id=%s revoked_sessions=%d",
             user["id"],
@@ -1229,12 +1243,15 @@ def create_app(
         )
 
     @app.post("/api/vr/me/sessions/revoke-others")
-    def vr_me_revoke_others(request: Request) -> JSONResponse:
-        auth = authenticate(request)
+    async def vr_me_revoke_others(request: Request) -> JSONResponse:
+        auth = await authenticate_async(request)
         if auth is None:
             return unauthorized_response()
         token_hash, _session, user = auth
-        revoked_count = db.revoke_other_sessions(user["id"], token_hash)
+        revoked_count = await asyncio.to_thread(
+            db.revoke_other_sessions, user["id"], token_hash
+        )
+        await hub.disconnect_user(user["id"], keep_token_hash=token_hash)
         logger.info("User uid=%s revoked %d other sessions", user["id"], revoked_count)
         return JSONResponse(
             status_code=200,
@@ -1348,6 +1365,8 @@ def create_app(
                     "PHONE_ALREADY_REGISTERED",
                 )
 
+        if revoke_others:
+            await hub.disconnect_user(user["id"], keep_token_hash=token_hash)
         bound_count = await asyncio.to_thread(db.count_user_devices, updated_user["id"])
         logger.info("User uid=%s rebound phone to %s", updated_user["id"], new_masked)
         return JSONResponse(
@@ -1392,6 +1411,7 @@ def create_app(
 
             await asyncio.to_thread(db.delete_user_account, user["id"])
 
+        await hub.disconnect_user(user["id"])
         logger.info("User uid=%s completed self-service account deletion", user["id"])
         return JSONResponse(status_code=200, content={"ok": True})
 
@@ -1543,12 +1563,13 @@ def create_app(
         return JSONResponse(status_code=200, content=build_user_payload(user, bound_count))
 
     @app.post("/api/logout")
-    def logout(request: Request) -> JSONResponse:
-        auth = authenticate(request)
+    async def logout(request: Request) -> JSONResponse:
+        auth = await authenticate_async(request)
         if auth is None:
             return unauthorized_response()
         token_hash, _session, _user = auth
-        db.revoke_session(token_hash)
+        await asyncio.to_thread(db.revoke_session, token_hash)
+        await hub.disconnect_session(token_hash)
         return JSONResponse(status_code=200, content={})
 
     @app.post("/api/ab/personal")
@@ -2064,5 +2085,7 @@ def create_app(
             status_code=200,
             content={"ok": True, "username": user["username"], "uid": user["id"]},
         )
+
+    register_signal_routes(app, cfg=cfg, db=db, hub=hub)
 
     return app

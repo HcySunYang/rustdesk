@@ -47,6 +47,8 @@ UVICORN_CMD=(
     --workers 1
     --log-level "${LOG_LEVEL_LOWER}"
     --no-server-header
+    --ws-max-size 20480
+    --ws-max-queue 16
 )
 
 # PostgreSQL mode: no local /data write dependency; drop directly to non-root 10001:10001.

@@ -91,6 +91,7 @@ const DEFAULT_RELAY_FALLBACK_DELAY: &str = "1";
 const DEFAULT_APPROVE_MODE: &str = "both";
 const DEFAULT_VERIFICATION_METHOD: &str = "use-both-passwords";
 const DEFAULT_ENABLE_TRUSTED_DEVICES: &str = "Y";
+const DEFAULT_VIBE_ICE_SERVERS: &str = "stun:stun.cloudflare.com:3478,stun:stun.miwifi.com:3478,stun:stun.qq.com:3478,stun:stun.nextcloud.com:443,stun:stun.antisip.com:3478";
 const MAX_APP_NAME_CHARS: usize = 64;
 const MIN_RELAY_FALLBACK_DELAY_SECS: f64 = 0.1;
 const MAX_RELAY_FALLBACK_DELAY_SECS: f64 = 30.0;
@@ -109,6 +110,7 @@ pub(crate) struct VibeBuildConfig<'a> {
     pub approve_mode: Option<&'a str>,
     pub verification_method: Option<&'a str>,
     pub enable_trusted_devices: Option<&'a str>,
+    pub p2p_signal_enabled: Option<&'a str>,
 }
 
 impl VibeBuildConfig<'static> {
@@ -126,6 +128,7 @@ impl VibeBuildConfig<'static> {
             approve_mode: option_env!("VR_APPROVE_MODE"),
             verification_method: option_env!("VR_VERIFICATION_METHOD"),
             enable_trusted_devices: option_env!("VR_ENABLE_TRUSTED_DEVICES"),
+            p2p_signal_enabled: option_env!("VR_P2P_SIGNAL_ENABLED"),
         }
     }
 }
@@ -145,6 +148,7 @@ impl VibeBuildConfig<'_> {
             self.approve_mode,
             self.verification_method,
             self.enable_trusted_devices,
+            self.p2p_signal_enabled,
         ]
         .into_iter()
         .all(|v| v.map_or(true, |s| s.trim().is_empty()))
@@ -430,6 +434,16 @@ fn resolve_build_defaults(cfg: &VibeBuildConfig<'_>) -> ResolvedVibeDefaults {
     }
 
     if private_server_active {
+        out.default_settings.push((
+            keys::OPTION_ICE_SERVERS,
+            DEFAULT_VIBE_ICE_SERVERS.to_owned(),
+        ));
+        let p2p_flag = match parse_bool_flag(cfg.p2p_signal_enabled, "VR_P2P_SIGNAL_ENABLED") {
+            ParsedBool::False => "N",
+            ParsedBool::True | ParsedBool::Unset | ParsedBool::Invalid => "Y",
+        };
+        out.default_local_settings
+            .push((keys::OPTION_ENABLE_VIBE_P2P, p2p_flag.to_owned()));
         out.default_local_settings
             .push((keys::OPTION_DISABLE_GROUP_PANEL, "Y".to_owned()));
         // common::get_local_option() defaults UDP punch to "N" for non-rustdesk.com rendezvous
@@ -927,6 +941,14 @@ mod tests {
             Some("1")
         );
         assert_eq!(
+            ds.get(keys::OPTION_ICE_SERVERS).map(String::as_str),
+            Some(DEFAULT_VIBE_ICE_SERVERS)
+        );
+        assert_eq!(
+            dls.get(keys::OPTION_ENABLE_VIBE_P2P).map(String::as_str),
+            Some("Y")
+        );
+        assert_eq!(
             dls.get(keys::OPTION_DISABLE_GROUP_PANEL).map(String::as_str),
             Some("Y")
         );
@@ -942,6 +964,37 @@ mod tests {
         assert_eq!(
             dds.get(keys::OPTION_SCROLL_STYLE).map(String::as_str),
             Some("scrollbar")
+        );
+    }
+
+    #[test]
+    fn p2p_signal_enabled_defaults_and_override() {
+        let mut cfg = base_private_cfg();
+        cfg.p2p_signal_enabled = Some("false");
+        let resolved = resolve_build_defaults(&cfg);
+        let ds = to_map(&resolved.default_settings);
+        let dls = to_map(&resolved.default_local_settings);
+        assert_eq!(
+            ds.get(keys::OPTION_ICE_SERVERS).map(String::as_str),
+            Some(DEFAULT_VIBE_ICE_SERVERS)
+        );
+        assert_eq!(
+            dls.get(keys::OPTION_ENABLE_VIBE_P2P).map(String::as_str),
+            Some("N")
+        );
+
+        cfg.p2p_signal_enabled = Some("true");
+        let dls = to_map(&resolve_build_defaults(&cfg).default_local_settings);
+        assert_eq!(
+            dls.get(keys::OPTION_ENABLE_VIBE_P2P).map(String::as_str),
+            Some("Y")
+        );
+
+        cfg.p2p_signal_enabled = Some("invalid");
+        let dls = to_map(&resolve_build_defaults(&cfg).default_local_settings);
+        assert_eq!(
+            dls.get(keys::OPTION_ENABLE_VIBE_P2P).map(String::as_str),
+            Some("Y")
         );
     }
 

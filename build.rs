@@ -155,6 +155,7 @@ fn main() {
         "VR_APPROVE_MODE",
         "VR_VERIFICATION_METHOD",
         "VR_ENABLE_TRUSTED_DEVICES",
+        "VR_P2P_SIGNAL_ENABLED",
     ] {
         println!("cargo:rerun-if-env-changed={}", var);
     }

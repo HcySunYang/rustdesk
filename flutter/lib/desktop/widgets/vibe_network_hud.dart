@@ -16,6 +16,7 @@ class VibeNetworkHud extends StatelessWidget {
   final QualityMonitorModel qualityMonitorModel;
 
   static const Key pillKey = Key('vibe_hud_pill');
+  static const Key statusDotKey = Key('vibe_hud_status_dot');
   static const Key transportKey = Key('vibe_hud_transport');
   static const Key fpsKey = Key('vibe_hud_fps');
   static const Key speedKey = Key('vibe_hud_speed');
@@ -124,6 +125,7 @@ class VibeNetworkHud extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   Container(
+                    key: statusDotKey,
                     width: 7,
                     height: 7,
                     decoration: BoxDecoration(
@@ -143,11 +145,7 @@ class VibeNetworkHud extends StatelessWidget {
                     key: transportKey,
                     style: glass.monoStyle(
                       fontSize: 11,
-                      color: transport == 'Relay'
-                          ? glass.amber
-                          : (transport == '-'
-                              ? glass.textMuted
-                              : glass.textPrimary),
+                      color: _transportTextColor(glass, transport),
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -278,6 +276,16 @@ class VibeNetworkHud extends StatelessWidget {
     return VibeMetricSeverity.normal;
   }
 
+  static Color _transportTextColor(
+    VibeGlassTheme glass,
+    String transport,
+  ) {
+    if (isP2pTransportLabel(transport)) return glass.textPrimary;
+    if (transport == 'Relay') return glass.amber;
+    if (transport == '-') return glass.textMuted;
+    return glass.textPrimary;
+  }
+
   static Color _statusDotColor(
     VibeGlassTheme glass,
     String transport,
@@ -285,6 +293,7 @@ class VibeNetworkHud extends StatelessWidget {
   ) {
     if (severity == VibeMetricSeverity.critical) return glass.coral;
     if (severity == VibeMetricSeverity.warn) return glass.amber;
+    if (isP2pTransportLabel(transport)) return glass.mint;
     if (transport == 'Relay') return glass.amber;
     if (transport == '-') return glass.textMuted;
     return glass.mint;

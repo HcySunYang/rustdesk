@@ -340,6 +340,105 @@ async fn race_transports_prefer_webrtc<'a, T: 'a>(
     }
 }
 
+/// Race the opportunistic `vibe_p2p` Stage 1 accelerator against the authoritative `hbbs`/`hbbr`
+/// legacy legs. Unlike `race_transports_prefer_webrtc`, `hbbs` owns terminal addressing errors
+/// (`Remote desktop is offline`, `ID does not exist`, `Key mismatch`), so when all legacy legs
+/// fail without a held relay we return that authoritative error immediately instead of waiting
+/// for `vibe_p2p` or surfacing internal signaling errors (preserving UI i18n and offline retry).
+async fn race_vibe_p2p_with_legacy<'a, T: 'a>(
+    p2p_fut: BoxFuture<'a, ResultType<T>>,
+    legacy_others: Vec<BoxFuture<'a, ResultType<T>>>,
+    window_ms: u64,
+    is_p2p: impl Fn(&T) -> bool,
+) -> ResultType<T> {
+    let mut p2p_fut = Some(p2p_fut);
+    let mut others_fut = Some(select_ok(legacy_others));
+    let mut held: Option<T> = None;
+    let window = tokio::time::sleep(Duration::from_millis(window_ms));
+    tokio::pin!(window);
+    let mut window_started = false;
+    loop {
+        tokio::select! {
+            res = async {
+                match p2p_fut.as_mut() {
+                    Some(fut) => fut.await,
+                    None => std::future::pending().await,
+                }
+            }, if p2p_fut.is_some() => {
+                p2p_fut = None;
+                match res {
+                    Ok(conn) if is_p2p(&conn) || others_fut.is_none() => return Ok(conn),
+                    Ok(conn) => {
+                        if held.is_none() {
+                            held = Some(conn);
+                            window.as_mut().reset(
+                                Instant::now() + Duration::from_millis(window_ms),
+                            );
+                            window_started = true;
+                        }
+                    }
+                    Err(e) => {
+                        log::debug!("vibe_p2p Stage 1 fell back to legacy path: {}", e);
+                        if others_fut.is_none() {
+                            if let Some(conn) = held.take() {
+                                return Ok(conn);
+                            }
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+            res = async {
+                match others_fut.as_mut() {
+                    Some(fut) => fut.await,
+                    None => std::future::pending().await,
+                }
+            }, if others_fut.is_some() => {
+                others_fut = None;
+                match res {
+                    Ok((conn, unfinished)) => {
+                        if is_p2p(&conn) {
+                            return Ok(conn);
+                        }
+                        if p2p_fut.is_none() && unfinished.is_empty() {
+                            return Ok(conn);
+                        }
+                        if held.is_none() {
+                            held = Some(conn);
+                            window.as_mut().reset(
+                                Instant::now() + Duration::from_millis(window_ms),
+                            );
+                            window_started = true;
+                        }
+                        if !unfinished.is_empty() {
+                            others_fut = Some(select_ok(unfinished));
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(conn) = held.take() {
+                            // Keep waiting for p2p_fut only if it is still racing inside the window.
+                            if p2p_fut.is_none() {
+                                return Ok(conn);
+                            }
+                            held = Some(conn);
+                        } else {
+                            // Authoritative hbbs failure (offline / ID not exist / key mismatch):
+                            // drop opportunistic p2p immediately and return the exact hbbs error.
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+            _ = &mut window, if window_started => {
+                if let Some(conn) = held.take() {
+                    return Ok(conn);
+                }
+                window_started = false;
+            }
+        }
+    }
+}
+
 // A peer decides how many ICE candidates it sends, and the rendezvous route that carries them is
 // reachable without a prior punch, so these sites would otherwise let someone else set how much
 // this machine writes to its log file. One line a minute each, carrying the suppressed count.
@@ -523,10 +622,13 @@ impl Client {
         } else {
             None
         };
+        let vibe_p2p_enabled = other_server.is_empty()
+            && crate::vibe_p2p::is_enabled_for_client(interface.is_policy_relay());
         // WebRTC uses its own ICE sockets and does not depend on the legacy UDP punch socket.
-        // When this request carries an offer, `_start_inner` keeps its rendezvous socket solely
-        // for trickle signaling; a separate offer-less request owns any TCP punch attempt.
-        let webrtc_offerer = if Self::should_create_webrtc_offerer(&interface) {
+        // When `vibe_p2p` is enabled, WebRTC Trickle ICE runs over `/api/vr/signal` instead of
+        // `hbbs`, so omit the legacy `webrtc_offerer` here to avoid stalling 18s in
+        // `secure_tcp_required` against OSS `hbbs` (which does not send `KeyExchange`).
+        let webrtc_offerer = if !vibe_p2p_enabled && Self::should_create_webrtc_offerer(&interface) {
             // ICE policy follows relay-by-POLICY, not force_relay: under WebSocket the
             // latter is set for the classic paths, but ICE opens its own sockets and may
             // still go direct - that is the only P2P path ws deployments have.
@@ -541,6 +643,12 @@ impl Client {
             None
         };
         let has_webrtc_offerer = webrtc_offerer.is_some();
+        let (pk_tx, pk_rx) = if vibe_p2p_enabled {
+            let (tx, rx) = tokio::sync::watch::channel::<Option<Vec<u8>>>(None);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
         let fut = Self::_start_inner(
             peer.to_owned(),
             key.to_owned(),
@@ -554,14 +662,72 @@ impl Client {
             rendezvous_server.clone(),
             servers.clone(),
             contained,
+            pk_tx.clone(),
         );
+        let single_legacy_only = interface.is_force_relay()
+            || (udp.0.is_none() && !has_webrtc_offerer)
+            || !tcp_punch_allowed();
+        if let Some(pk_rx) = pk_rx {
+            let mut legacy_others = vec![fut.boxed()];
+            if !single_legacy_only {
+                legacy_others.push(
+                    Self::_start_inner(
+                        peer.to_owned(),
+                        key.to_owned(),
+                        token.to_owned(),
+                        conn_type,
+                        interface,
+                        (None, None),
+                        None,
+                        None,
+                        None,
+                        rendezvous_server.clone(),
+                        servers,
+                        contained,
+                        pk_tx,
+                    )
+                    .boxed(),
+                );
+            }
+            let p2p_peer = peer.to_owned();
+            let p2p_key = key.to_owned();
+            let p2p_rs = rendezvous_server;
+            let vibe_p2p_fut = async move {
+                let mut res =
+                    crate::vibe_p2p::connect_p2p_stage1(&p2p_peer, &p2p_key, pk_rx).await?;
+                let mut webrtc_guard = match &res.stream {
+                    Stream::WebRTC(ws) => Some(OffererGuard::new(ws.clone())),
+                    _ => None,
+                };
+                let pk = Self::secure_connection(
+                    &p2p_peer,
+                    res.signed_id_pk,
+                    &p2p_key,
+                    &mut res.stream,
+                )
+                .await?;
+                if let Some(guard) = webrtc_guard.take() {
+                    let _ = guard.into_inner();
+                }
+                Ok((
+                    (res.stream, true, pk, res.kcp, res.stream_type),
+                    (0, p2p_rs),
+                    true,
+                ))
+            }
+            .boxed();
+            return race_vibe_p2p_with_legacy(
+                vibe_p2p_fut,
+                legacy_others,
+                crate::vibe_p2p::stage1_grace_window_ms(),
+                |result| result.0 .1,
+            )
+            .await;
+        }
         // The fallback request exists only to carry a TCP punch, so it is pointless once TCP
         // punch is off — it would reach `connect()` with nothing to try and just open a second
         // relay.
-        if interface.is_force_relay()
-            || (udp.0.is_none() && !has_webrtc_offerer)
-            || !tcp_punch_allowed()
-        {
+        if single_legacy_only {
             return fut.await;
         }
         let preferred_fut = fut.boxed();
@@ -582,6 +748,7 @@ impl Client {
             rendezvous_server,
             servers,
             contained,
+            None,
         )
         .boxed();
         if has_webrtc_offerer {
@@ -808,6 +975,7 @@ impl Client {
         mut rendezvous_server: String,
         servers: Vec<String>,
         contained: bool,
+        pk_sink: Option<tokio::sync::watch::Sender<Option<Vec<u8>>>>,
     ) -> ResultType<(
         (
             Stream,
@@ -1026,6 +1194,11 @@ impl Client {
                             peer_nat_type = ph.nat_type();
                             is_local = ph.is_local();
                             signed_id_pk = ph.pk.into();
+                            if let Some(tx) = pk_sink.as_ref() {
+                                if !signed_id_pk.is_empty() {
+                                    let _ = tx.send(Some(signed_id_pk.clone()));
+                                }
+                            }
                             relay_server = ph.relay_server;
                             peer_addr = AddrMangle::decode(&ph.socket_addr);
                             feedback = ph.feedback;
@@ -1075,6 +1248,11 @@ impl Client {
                             }
                         }
                         signed_id_pk = rr.pk().into();
+                        if let Some(tx) = pk_sink.as_ref() {
+                            if !signed_id_pk.is_empty() {
+                                let _ = tx.send(Some(signed_id_pk.clone()));
+                            }
+                        }
                         let mut webrtc_bridge_stop = None;
                         let mut webrtc_for_connect = None;
                         if !rr.webrtc_sdp_answer.is_empty() {
@@ -5896,6 +6074,49 @@ mod webrtc_race_tests {
         .unwrap();
         assert_eq!(got, "ipv6");
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn vibe_p2p_race_preserves_hbbs_offline_error_immediately() {
+        let start = Instant::now();
+        let err = super::race_vibe_p2p_with_legacy(
+            err_after(5_000, "signal answer timeout"),
+            vec![err_after(20, "Remote desktop is offline")],
+            1_800,
+            |t: &&str| *t == "p2p",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.to_string(), "Remote desktop is offline");
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn vibe_p2p_race_prefers_p2p_over_held_relay_within_window() {
+        let got = super::race_vibe_p2p_with_legacy(
+            ok_after(80, "p2p"),
+            vec![ok_after(10, "relay")],
+            500,
+            |t| *t == "p2p",
+        )
+        .await
+        .unwrap();
+        assert_eq!(got, "p2p");
+    }
+
+    #[tokio::test]
+    async fn vibe_p2p_race_commits_held_relay_when_p2p_fails() {
+        let start = Instant::now();
+        let got = super::race_vibe_p2p_with_legacy(
+            err_after(40, "signal rejected (peer_offline)"),
+            vec![ok_after(10, "relay")],
+            1_800,
+            |t| *t == "p2p",
+        )
+        .await
+        .unwrap();
+        assert_eq!(got, "relay");
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 
     // Both legs get the same rendezvous refusal; the UI needs the text verbatim, e.g. the
