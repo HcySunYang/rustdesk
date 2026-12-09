@@ -3,7 +3,7 @@
 > **唯一真相源**：任务顺序、前置依赖、负责角色、状态与完成摘要仅在本文件维护。
 > **状态图例**：`[ ]` 待开始 · `[~]` 进行中 · `[x]` 已完成 · `[!]` 阻塞
 > **当前聚焦范围（`2026-12-05` 用户决策）**：当前仅聚焦 **macOS 端**（Phase 0 + Phase 1A + Phase 1B 全部代码与首版 Developer ID 签名公证 `.dmg` 已交付，进入双 Mac 真机实测打磨）；**iOS / iPadOS（Phase 2A / 2B，`2.1`–`2.6b`）暂缓**，待后续按需重启。
-> **参考规格**：[PRD.md](./PRD.md) · [user-system-spec.md](./user-system-spec.md) · [auto-update-spec.md](./auto-update-spec.md) · [i18n-spec.md](./i18n-spec.md) · [legacy-ui-cleanup-spec.md](./design/legacy-ui-cleanup-spec.md) · [aliyun-resource-spec.md](./infra/aliyun-resource-spec.md) · [portal-launch-spec.md](./infra/portal-launch-spec.md) · [macos-ui-spec.md](./design/macos-ui-spec.md) · [portal-ui-spec.md](./design/portal-ui-spec.md) · [**AI Agent 20 步执行手册 (execution-plan.md)**](./execution-plan.md)
+> **参考规格**：[PRD.md](./PRD.md) · [p2p-traversal-spec.md](./p2p-traversal-spec.md) · [user-system-spec.md](./user-system-spec.md) · [auto-update-spec.md](./auto-update-spec.md) · [i18n-spec.md](./i18n-spec.md) · [legacy-ui-cleanup-spec.md](./design/legacy-ui-cleanup-spec.md) · [aliyun-resource-spec.md](./infra/aliyun-resource-spec.md) · [portal-launch-spec.md](./infra/portal-launch-spec.md) · [macos-ui-spec.md](./design/macos-ui-spec.md) · [portal-ui-spec.md](./design/portal-ui-spec.md) · [**AI Agent 20 步执行手册 (execution-plan.md)**](./execution-plan.md)
 
 ---
 
