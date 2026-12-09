@@ -36,6 +36,12 @@ class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
         }
     }
 
+    @IBAction func openPreferences(_ sender: Any?) {
+        if let mainWindow = resolveMainFlutterWindow() {
+            mainWindow.triggerOpenPreferences()
+        }
+    }
+
     private func resolveMainFlutterWindow() -> MainFlutterWindow? {
         if let mainWindow = mainFlutterWindow as? MainFlutterWindow {
             return mainWindow

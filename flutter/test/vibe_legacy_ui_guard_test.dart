@@ -1,0 +1,359 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+final RegExp _identCharPattern = RegExp(r'[A-Za-z0-9_$]');
+
+class _ForbiddenLegacyRule {
+  const _ForbiddenLegacyRule(this.id, this.pattern, this.guidance);
+
+  final String id;
+  final RegExp pattern;
+  final String guidance;
+}
+
+final List<_ForbiddenLegacyRule> _legacyUiRules = [
+  _ForbiddenLegacyRule(
+    'AlertDialog',
+    RegExp(r'\bAlertDialog\b'),
+    'Use VibeGlassDialogShell / VibeGlassConfirmDialog instead of bare AlertDialog.',
+  ),
+  _ForbiddenLegacyRule(
+    'MaterialBanner',
+    RegExp(r'\bMaterialBanner\b'),
+    'Use VibeGlass floating notice banners instead of Material 2 MaterialBanner.',
+  ),
+  _ForbiddenLegacyRule(
+    'mod_menu',
+    RegExp(r'\bmod_menu\b|material_mod_popup_menu\.dart'),
+    'Use showVibeGlassContextMenu from vibe_glass_menu.dart instead of mod_menu.',
+  ),
+  _ForbiddenLegacyRule(
+    'MyTheme.accent',
+    RegExp(r'\bMyTheme\.accent\b'),
+    'Use VibeGlassTheme.of(context).brandOrbitStart / orbitGradient instead of MyTheme.accent.',
+  ),
+  _ForbiddenLegacyRule(
+    'legacy-blue-0071FF',
+    RegExp(r'0[xX][fF]{2}0071[fF]{2}|#0071[fF]{2}'),
+    'Replace hardcoded legacy #0071FF blue with VibeGlassTheme tokens.',
+  ),
+  _ForbiddenLegacyRule(
+    'CustomAlertDialog',
+    RegExp(r'\bCustomAlertDialog\b'),
+    'Use VibeGlassDialogShell from vibe_glass_dialogs.dart instead of CustomAlertDialog.',
+  ),
+];
+
+/// Files rendered directly over 60fps remote video canvases must never mount
+/// per-frame `BackdropFilter` layers (see `legacy-ui-cleanup-spec.md` §1.2).
+const Set<String> _zeroBackdropFilterFiles = {
+  'lib/common/vibe_glass/vibe_glass_dialogs.dart',
+  'lib/common/vibe_glass/vibe_glass_form_dialogs.dart',
+  'lib/common/vibe_glass/vibe_glass_menu.dart',
+  'lib/common/vibe_glass/vibe_glass_chat_overlay.dart',
+  'lib/desktop/widgets/vibe_network_hud.dart',
+  'lib/desktop/widgets/vibe_display_tab_bar.dart',
+  'lib/desktop/widgets/vibe_pip_overlay.dart',
+  'lib/desktop/widgets/vibe_update_dialog.dart',
+};
+
+/// Minimal explicit allowlist (`relativePath -> Set<ruleId>`).
+/// Currently empty — macOS `vibe_*` and `vibe_glass` modules have zero legacy
+/// UI violations. Any future exception MUST list exact file + rule + reason.
+const Map<String, Set<String>> _allowedLegacyUiViolations = {};
+
+/// Strips `//` line comments and `/* ... */` block comments while preserving
+/// string literals (including Dart raw strings) and exact line numbers.
+String _stripDartCommentsPreserveLines(String source) {
+  final out = StringBuffer();
+  final n = source.length;
+  var i = 0;
+  var inSingle = false;
+  var inDouble = false;
+  var inTripleSingle = false;
+  var inTripleDouble = false;
+  var isRaw = false;
+  var inLineComment = false;
+  var inBlockComment = false;
+
+  while (i < n) {
+    final ch = source[i];
+    final next = i + 1 < n ? source[i + 1] : '';
+    final triple = i + 3 <= n ? source.substring(i, i + 3) : '';
+
+    if (inLineComment) {
+      if (ch == '\n') {
+        inLineComment = false;
+        out.write('\n');
+      }
+      i++;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch == '*' && next == '/') {
+        inBlockComment = false;
+        i += 2;
+      } else {
+        if (ch == '\n') out.write('\n');
+        i++;
+      }
+      continue;
+    }
+    if (inTripleSingle) {
+      if (!isRaw && ch == r'\' && i + 1 < n) {
+        out.write(ch);
+        out.write(next);
+        i += 2;
+      } else if (triple == "'''") {
+        out.write("'''");
+        inTripleSingle = false;
+        isRaw = false;
+        i += 3;
+      } else {
+        out.write(ch);
+        i++;
+      }
+      continue;
+    }
+    if (inTripleDouble) {
+      if (!isRaw && ch == r'\' && i + 1 < n) {
+        out.write(ch);
+        out.write(next);
+        i += 2;
+      } else if (triple == '"""') {
+        out.write('"""');
+        inTripleDouble = false;
+        isRaw = false;
+        i += 3;
+      } else {
+        out.write(ch);
+        i++;
+      }
+      continue;
+    }
+    if (inSingle) {
+      out.write(ch);
+      if (!isRaw && ch == r'\' && i + 1 < n) {
+        out.write(next);
+        i += 2;
+      } else {
+        if (ch == "'") {
+          inSingle = false;
+          isRaw = false;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (inDouble) {
+      out.write(ch);
+      if (!isRaw && ch == r'\' && i + 1 < n) {
+        out.write(next);
+        i += 2;
+      } else {
+        if (ch == '"') {
+          inDouble = false;
+          isRaw = false;
+        }
+        i++;
+      }
+      continue;
+    }
+
+    if (ch == '/' && next == '/') {
+      inLineComment = true;
+      i += 2;
+      continue;
+    }
+    if (ch == '/' && next == '*') {
+      inBlockComment = true;
+      i += 2;
+      continue;
+    }
+    if (ch == 'r' &&
+        (next == "'" || next == '"') &&
+        (i == 0 || !_identCharPattern.hasMatch(source[i - 1]))) {
+      final rawTriple = i + 4 <= n ? source.substring(i + 1, i + 4) : '';
+      out.write('r');
+      isRaw = true;
+      if (rawTriple == "'''") {
+        inTripleSingle = true;
+        out.write("'''");
+        i += 4;
+      } else if (rawTriple == '"""') {
+        inTripleDouble = true;
+        out.write('"""');
+        i += 4;
+      } else if (next == "'") {
+        inSingle = true;
+        out.write("'");
+        i += 2;
+      } else {
+        inDouble = true;
+        out.write('"');
+        i += 2;
+      }
+      continue;
+    }
+    if (triple == "'''") {
+      inTripleSingle = true;
+      out.write("'''");
+      i += 3;
+      continue;
+    }
+    if (triple == '"""') {
+      inTripleDouble = true;
+      out.write('"""');
+      i += 3;
+      continue;
+    }
+    if (ch == "'") {
+      inSingle = true;
+    } else if (ch == '"') {
+      inDouble = true;
+    }
+
+    out.write(ch);
+    i++;
+  }
+  return out.toString();
+}
+
+List<String> _scanLegacyUiViolations(
+  String relPath,
+  String source,
+  List<_ForbiddenLegacyRule> rules,
+) {
+  final stripped = _stripDartCommentsPreserveLines(source);
+  final lines = stripped.split('\n');
+  final allowedRules = _allowedLegacyUiViolations[relPath] ?? const <String>{};
+  final violations = <String>[];
+
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i];
+    if (line.trim().isEmpty) continue;
+    for (final rule in rules) {
+      if (allowedRules.contains(rule.id)) continue;
+      if (rule.pattern.hasMatch(line)) {
+        violations.add(
+          '$relPath:${i + 1} [${rule.id}]: ${line.trim()} (${rule.guidance})',
+        );
+      }
+    }
+  }
+  return violations;
+}
+
+Directory _resolveFlutterRoot() {
+  final cwd = Directory.current;
+  if (Directory('${cwd.path}/lib/common/vibe_glass').existsSync()) {
+    return cwd;
+  }
+  final nested = Directory('${cwd.path}/flutter');
+  if (Directory('${nested.path}/lib/common/vibe_glass').existsSync()) {
+    return nested;
+  }
+  throw StateError(
+    'Unable to locate flutter/ root from ${cwd.path}',
+  );
+}
+
+List<File> _collectTargetVibeFiles(Directory flutterRoot) {
+  final files = <File>[];
+  final desktopDir = Directory('${flutterRoot.path}/lib/desktop');
+  if (desktopDir.existsSync()) {
+    for (final entity in desktopDir.listSync(recursive: true)) {
+      if (entity is! File) continue;
+      final normalized = entity.path.replaceAll('\\', '/');
+      final fileName = normalized.split('/').last;
+      if (fileName.startsWith('vibe_') && fileName.endsWith('.dart')) {
+        files.add(entity);
+      }
+    }
+  }
+  final glassDir = Directory('${flutterRoot.path}/lib/common/vibe_glass');
+  if (glassDir.existsSync()) {
+    for (final entity in glassDir.listSync(recursive: true)) {
+      if (entity is File && entity.path.endsWith('.dart')) {
+        files.add(entity);
+      }
+    }
+  }
+  files.sort((a, b) => a.path.compareTo(b.path));
+  return files;
+}
+
+void main() {
+  test('comment stripper ignores doc comments but catches code violations', () {
+    const sample = '''
+/// Doc mentioning AlertDialog, MaterialBanner, mod_menu, MyTheme.accent, 0xFF0071FF, CustomAlertDialog
+/* Block comment mentioning AlertDialog and Color(0xFF0071FF) */
+Widget ok() => const SizedBox();
+Widget bad1() => AlertDialog(title: const Text('x'));
+const bad2 = Color(0xFF0071FF);
+const bad3 = MyTheme.accent;
+''';
+    final hits = _scanLegacyUiViolations(
+      'lib/desktop/widgets/vibe_sample.dart',
+      sample,
+      _legacyUiRules,
+    );
+    expect(hits, hasLength(3));
+    expect(hits[0], contains('[AlertDialog]'));
+    expect(hits[1], contains('[legacy-blue-0071FF]'));
+    expect(hits[2], contains('[MyTheme.accent]'));
+  });
+
+  test(
+      'vibe_* desktop and vibe_glass files contain zero legacy Material 2 / RustDesk UI patterns',
+      () {
+    final flutterRoot = _resolveFlutterRoot();
+    final rootPrefix = '${flutterRoot.path.replaceAll('\\', '/')}/';
+    final targets = _collectTargetVibeFiles(flutterRoot);
+    expect(targets.length, greaterThanOrEqualTo(15));
+
+    final violations = <String>[];
+    for (final file in targets) {
+      final normalized = file.path.replaceAll('\\', '/');
+      final relPath = normalized.startsWith(rootPrefix)
+          ? normalized.substring(rootPrefix.length)
+          : normalized;
+      final source = file.readAsStringSync();
+      violations.addAll(_scanLegacyUiViolations(relPath, source, _legacyUiRules));
+    }
+
+    expect(
+      violations,
+      isEmpty,
+      reason: 'Zero Legacy UI regression guard failed:\n${violations.join('\n')}',
+    );
+  });
+
+  test('remote-video overlay modules contain zero per-frame BackdropFilter',
+      () {
+    final flutterRoot = _resolveFlutterRoot();
+    final backdropRule = [
+      _ForbiddenLegacyRule(
+        'BackdropFilter',
+        RegExp(r'\bBackdropFilter\b'),
+        'Avoid per-frame BackdropFilter over 60fps remote video canvases.',
+      ),
+    ];
+
+    final violations = <String>[];
+    for (final relPath in _zeroBackdropFilterFiles) {
+      final file = File('${flutterRoot.path}/$relPath');
+      expect(file.existsSync(), isTrue, reason: 'Missing expected file $relPath');
+      violations.addAll(
+        _scanLegacyUiViolations(relPath, file.readAsStringSync(), backdropRule),
+      );
+    }
+
+    expect(
+      violations,
+      isEmpty,
+      reason: 'BackdropFilter guard failed:\n${violations.join('\n')}',
+    );
+  });
+}

@@ -129,11 +129,27 @@ class ChatModel with ChangeNotifier {
     sessionId = parent.target!.sessionId;
     inputNode = FocusNode(
       onKey: (_, event) {
-        bool isShiftPressed = event.isKeyPressed(LogicalKeyboardKey.shiftLeft);
-        bool isEnterPressed = event.isKeyPressed(LogicalKeyboardKey.enter);
+        bool isShiftPressed = event.isKeyPressed(LogicalKeyboardKey.shiftLeft) ||
+            (isMacOS &&
+                HardwareKeyboard.instance
+                    .isLogicalKeyPressed(LogicalKeyboardKey.shiftRight));
+        bool isEnterPressed = event.isKeyPressed(LogicalKeyboardKey.enter) ||
+            (isMacOS &&
+                HardwareKeyboard.instance
+                    .isLogicalKeyPressed(LogicalKeyboardKey.numpadEnter));
+
+        if (isMacOS &&
+            isEnterPressed &&
+            textController.value.composing.isValid &&
+            !textController.value.composing.isCollapsed) {
+          return KeyEventResult.ignored;
+        }
 
         // don't send empty messages
-        if (isEnterPressed && isEnterPressed && textController.text.isEmpty) {
+        if (isEnterPressed &&
+            (isMacOS
+                ? textController.text.trim().isEmpty
+                : textController.text.isEmpty)) {
           return KeyEventResult.handled;
         }
 
@@ -237,8 +253,8 @@ class ChatModel with ChangeNotifier {
           },
           child: DraggableChatWindow(
               position: chatInitPos ?? chatWindowPosition,
-              width: 250,
-              height: 350,
+              width: isMacOS && !isWeb ? 320 : 250,
+              height: isMacOS && !isWeb ? 336 : 350,
               chatModel: this));
     });
     overlayState.insert(overlay);
@@ -248,6 +264,14 @@ class ChatModel with ChangeNotifier {
       _updateChatInputControl();
     }
     requestChatInputFocus();
+  }
+
+  /// Releases input focus and remote-canvas middle block without dismissing
+  /// the floating chat overlay (used by macOS `Esc` and collapsed pill state).
+  void releaseChatOverlayFocus() {
+    inputNode.unfocus();
+    isWindowFocus.value = false;
+    _blockableOverlayState.setMiddleBlocked(false);
   }
 
   hideChatWindowOverlay() {

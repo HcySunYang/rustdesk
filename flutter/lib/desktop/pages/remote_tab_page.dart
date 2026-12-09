@@ -7,7 +7,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/vibe_control_center_state.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_menu.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -135,7 +137,9 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
   @override
   Widget build(BuildContext context) {
     final child = Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.background,
+      backgroundColor: isMacOS
+          ? VibeGlassTheme.of(context).windowBg
+          : Theme.of(context).colorScheme.background,
       body: DesktopTab(
         controller: tabController,
         onWindowCloseButton: handleWindowCloseButton,
@@ -254,7 +258,9 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
             Obx(() => Container(
                   decoration: BoxDecoration(
                     border: Border.all(
-                        color: MyTheme.color(context).border!,
+                        color: isMacOS
+                            ? vibeSubWindowBorderColor(context)
+                            : MyTheme.color(context).border!,
                         width: stateGlobal.windowBorderWidth.value),
                   ),
                   child: child,

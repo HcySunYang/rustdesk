@@ -257,6 +257,12 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
   }
 
   Future<void> _dispatchMacHostMethod(String method) async {
+    if (method == 'vibeOpenSettings') {
+      await ensureMainWindowRegisteredForNativeWake();
+      if (!mounted) return;
+      _handleExternalOpenSettings(SettingsTabKey.general);
+      return;
+    }
     if (method != 'vibeTriggerCheckUpdate' &&
         method != 'vibeOpenUpdateDialog') {
       return;

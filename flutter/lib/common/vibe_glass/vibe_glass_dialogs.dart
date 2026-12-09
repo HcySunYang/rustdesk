@@ -65,6 +65,13 @@ VibeToastTone resolveVibeToastTone(String type) {
   return VibeToastTone.neutral;
 }
 
+/// Returns the unified 1px refractive outer border color for macOS subwindows
+/// (`L04` Card 1C), replacing legacy opaque `#CCCCCC` / `#555555` borders.
+Color vibeSubWindowBorderColor(BuildContext context) {
+  final glass = VibeGlassTheme.of(context);
+  return glass.isDark ? glass.glassBorderInner : glass.glassBorderOuter;
+}
+
 /// Applies the unified macOS `VibeGlass` Material base theme (`L01` Panel 06),
 /// replacing legacy `#0071FF` / `Colors.blue` defaults across checkboxes,
 /// radios, switches, inputs, buttons, progress indicators, and menus.

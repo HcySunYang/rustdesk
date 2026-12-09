@@ -103,13 +103,15 @@
 | **`M05` · 开发提效弹层集合（端口转发 / 热键 / 本机设置）** | `1440 × 900` | `7:710` | [打开 M05](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=7-710) |
 | **`M06` · 双向文件传输（极光磨玻璃 · Light · 传输进行态）** | `1440 × 880` | `22:690` | [打开 M06](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=22-690) |
 | **`M06-Dark` · 双向文件传输（深空磨玻璃 · Dark · 空队列与搜索态）** | `1440 × 880` | `23:897` | [打开 M06-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=23-897) |
-| **Section 03 · 全站弹层、连接态、菜单与反馈系统（`L01`–`L04`）** | `3120 × 3320` | `54:1085` | [打开 Section 03](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=54-1085) |
+| **Section 03 · 全站弹层、连接态、菜单与反馈系统（`L01`–`L04`）** | `3120 × 4320` | `54:1085` | [打开 Section 03](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=54-1085) |
 | **`L01` · 全局弹层、连接过渡态与 Toast 套件（Light）** | `1440 × 960` | `54:1087` | [打开 L01](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=54-1087) |
 | **`L01-Dark` · 全局弹层、连接过渡态与 Toast 套件（Dark）** | `1440 × 960` | `54:1407` | [打开 L01-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=54-1407) |
 | **`L02` · 鉴权、固定密码与确认弹窗套件（Light）** | `1440 × 1040` | `62:1085` | [打开 L02](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=62-1085) |
 | **`L02-Dark` · 鉴权、固定密码与确认弹窗套件（Dark）** | `1440 × 1040` | `62:1525` | [打开 L02-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=62-1525) |
 | **`L03` · 文件操作弹层、液态玻璃上下文菜单与终端通知条（Light）** | `1440 × 960` | `66:1093` | [打开 L03](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=66-1093) |
 | **`L03-Dark` · 文件操作弹层、液态玻璃上下文菜单与终端通知条（Dark）** | `1440 × 960` | `66:1528` | [打开 L03-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=66-1528) |
+| **`L04` · 远控轻聊天浮窗与 Zero Legacy UI 验收总览（Light）** | `1440 × 900` | `72:1103` | [打开 L04](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=72-1103) |
+| **`L04-Dark` · 远控轻聊天浮窗与 Zero Legacy UI 验收总览（Dark）** | `1440 × 900` | `72:1468` | [打开 L04-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=72-1468) |
 
 ---
 

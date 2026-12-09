@@ -138,6 +138,7 @@ class _RemotePageState extends State<RemotePage>
   final _uniqueKey = UniqueKey();
 
   var _blockableOverlayState = BlockableOverlayState();
+  StreamSubscription<bool>? _macOSMiddleBlockedSubscription;
 
   final FocusNode _rawKeyFocusNode = FocusNode(debugLabel: "rawkeyFocusNode");
 
@@ -261,6 +262,7 @@ class _RemotePageState extends State<RemotePage>
     // }
 
     _blockableOverlayState.applyFfi(_ffi);
+    _bindMacOSMiddleBlockedListener();
     // Call onSelected in post frame callback, since we cannot guarantee that the callback will not call setState.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       widget.tabController?.onSelected?.call(widget.id);
@@ -761,6 +763,25 @@ class _RemotePageState extends State<RemotePage>
     _syncMacOSKeyboardGrab(forceSyncNative: true);
   }
 
+  void _bindMacOSMiddleBlockedListener() {
+    if (!isMacOS) return;
+    _macOSMiddleBlockedSubscription?.cancel();
+    _macOSMiddleBlockedSubscription =
+        _blockableOverlayState.middleBlocked.listen((blocked) {
+      if (!mounted || blocked) return;
+      if (!_macOSInputSuppressed &&
+          !_macOSInputPauseGate.isPaused &&
+          _isMacOSKeyboardContextActive &&
+          _cursorOverImage.value) {
+        _macOSLocalFocusLost = false;
+        _syncMacOSKeyboardGrab(
+          reassert: true,
+          allowInactiveLifecycle: true,
+        );
+      }
+    });
+  }
+
   // 1. Sync the keyboard grab state with the current context.
   // 2. Call enterOrLeave() to update the input state in the FFI layer.
   // 3. Request or unfocus the raw key focus node based on the current context.
@@ -1131,6 +1152,8 @@ class _RemotePageState extends State<RemotePage>
     _vibePipModeWorker = null;
     _vibePipController.removeListener(_onVibePipControllerChanged);
     if (isMacOS) {
+      _macOSMiddleBlockedSubscription?.cancel();
+      _macOSMiddleBlockedSubscription = null;
       _cancelMacOSFullScreenRecovery();
       if (_vibeHardwareKeyRegistered) {
         HardwareKeyboard.instance.removeHandler(_handleVibeHardwareKeyEvent);
@@ -1400,6 +1423,7 @@ class _RemotePageState extends State<RemotePage>
             // Recreate the block state to refresh the state.
             _blockableOverlayState = BlockableOverlayState();
             _blockableOverlayState.applyFfi(_ffi);
+            _bindMacOSMiddleBlockedListener();
           }
           // Block the whole `bodyWidget()` when dialog shows.
           return BlockableOverlay(

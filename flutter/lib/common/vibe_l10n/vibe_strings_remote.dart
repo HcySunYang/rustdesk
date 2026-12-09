@@ -346,6 +346,19 @@ abstract interface class VibeRemoteStrings {
   String get termClipboardDecline;
   String get termClipboardCopyOnce;
   String get termClipboardDismiss;
+
+  // Remote Light Chat Popover (L4)
+  String get chatDefaultTitle;
+  String get chatHeaderSubtitle;
+  String get chatCollapseTooltip;
+  String get chatExpandTooltip;
+  String get chatCloseTooltip;
+  String get chatInputHint;
+  String get chatSendTooltip;
+  String get chatEmptyHint;
+  String get chatDeliveredLabel;
+  String chatUnreadBadge(int count);
+  String get chatCollapsedHint;
 }
 
 mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
@@ -1037,6 +1050,30 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   String get termClipboardCopyOnce => '本次复制';
   @override
   String get termClipboardDismiss => '忽略';
+
+  // Remote Light Chat Popover (L4)
+  @override
+  String get chatDefaultTitle => '远控消息';
+  @override
+  String get chatHeaderSubtitle => '对端消息 · 可拖拽/折叠';
+  @override
+  String get chatCollapseTooltip => '收起为胶囊';
+  @override
+  String get chatExpandTooltip => '展开聊天窗';
+  @override
+  String get chatCloseTooltip => '关闭聊天窗';
+  @override
+  String get chatInputHint => '输入消息，Enter 发送…';
+  @override
+  String get chatSendTooltip => '发送消息';
+  @override
+  String get chatEmptyHint => '收到对端消息时会在此展示，按 Esc 归还远控焦点';
+  @override
+  String get chatDeliveredLabel => '已送达';
+  @override
+  String chatUnreadBadge(int count) => '$count 条未读';
+  @override
+  String get chatCollapsedHint => '点击展开';
 }
 
 mixin VibeRemoteStringsEn implements VibeRemoteStrings {
@@ -1773,4 +1810,29 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String get termClipboardCopyOnce => 'Copy Once';
   @override
   String get termClipboardDismiss => 'Dismiss';
+
+  // Remote Light Chat Popover (L4)
+  @override
+  String get chatDefaultTitle => 'Remote Chat';
+  @override
+  String get chatHeaderSubtitle => 'Peer chat · Drag or collapse';
+  @override
+  String get chatCollapseTooltip => 'Collapse to pill';
+  @override
+  String get chatExpandTooltip => 'Expand chat';
+  @override
+  String get chatCloseTooltip => 'Close chat';
+  @override
+  String get chatInputHint => 'Message… Enter to send';
+  @override
+  String get chatSendTooltip => 'Send message';
+  @override
+  String get chatEmptyHint =>
+      'Peer messages appear here. Press Esc to return remote focus.';
+  @override
+  String get chatDeliveredLabel => 'Sent';
+  @override
+  String chatUnreadBadge(int count) => '$count unread';
+  @override
+  String get chatCollapsedHint => 'Click to expand';
 }

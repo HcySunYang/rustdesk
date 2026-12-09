@@ -6,6 +6,8 @@ import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
 import '../../mobile/pages/home_page.dart';
+import '../vibe_glass/vibe_glass_chat_overlay.dart';
+import '../vibe_glass/vibe_glass_theme.dart';
 
 enum ChatPageType {
   mobileMain,
@@ -93,6 +95,15 @@ class ChatPage extends StatelessWidget implements PageShape {
                                 (e) => e.id == chatModel.currentKey.connId)
                             ?.disconnected ==
                         true;
+            if (isMacOS && !isWeb) {
+              return ColoredBox(
+                color: VibeGlassTheme.of(context).windowBg,
+                child: VibeGlassChatBody(
+                  chatModel: chatModel,
+                  readOnly: readOnly,
+                ),
+              );
+            }
             return Stack(
               children: [
                 LayoutBuilder(builder: (context, constraints) {

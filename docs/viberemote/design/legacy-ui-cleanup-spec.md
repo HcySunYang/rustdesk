@@ -3,7 +3,7 @@
 > **文档定位**：本规格沉淀 `2026-12-09` 全产品代码级旧 UI 彻查结果，并将剩余全部可触达的上游 RustDesk 旧样式编排为 **4 个独立可领、严格「Figma 先行 → 研发落地」的任务（`L1`–`L4`）**，供新会话 AI Agent 逐项认领执行。
 > **关联真相源**：[roadmap.md](../roadmap.md)（`Phase 1G` SSOT）· [macos-ui-spec.md](./macos-ui-spec.md)（`VibeGlass` 令牌与主画板）· [i18n-spec.md](../i18n-spec.md)（双语与零硬编码中文门禁）· [PRD.md](../PRD.md) · [AGENTS.md](../../../AGENTS.md)
 > **目标 Figma 文件**：[VibeRemote (Figma)](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=0-1)（`fileKey: WGLm5izQ0rOEUII8ELFRd2`，统一复用 `VibeGlass Primitives` / `VibeGlass Semantic` Light & Dark 双模式变量集合，新增 **Section 03 · `VibeGlass` 全站弹层、连接态、菜单与反馈系统**）
-> **状态**：`进行中（L1–L3 DONE；L4 待开始 · 每个任务严格先出 Figma 设计稿，再进研发实现）`
+> **状态**：`DONE（L1–L4 全部完成并通过 VibeRemote Architect 1+1 终审 APPROVE · macOS 端正式达成 Zero Legacy UI）`
 
 ---
 
@@ -188,9 +188,9 @@
 
 ---
 
-### 任务 `L4` · 远控聊天浮窗收口、细节补齐与零旧 UI 回归门禁
+### 任务 `L4` · 远控聊天浮窗收口、细节补齐与零旧 UI 回归门禁 · `DONE`
 
-- **对应 Roadmap**：`L4` ｜ **负责角色**：`VibeRemote Senior Client Engineer` + **`VibeRemote Architect`（终审）**
+- **对应 Roadmap**：`L4` ｜ **状态**：`DONE`（Stage A Figma、Stage B 工程实现、Release 实包验收与 Architect 1+1 终审已全部完成） ｜ **负责角色**：`VibeRemote Senior Client Engineer` + **`VibeRemote Architect`（终审）**
 - **前置依赖**：`L2`, `L3`
 - **核心目标**：完成最后一处可触达残余（远控收到对端聊天消息的浮窗）与原生菜单/子窗边框细节收口，并建立自动化静态防回退测试 + Release 实包验收，宣告 macOS 端正式达成 **Zero Legacy UI**。
 
@@ -210,11 +210,11 @@
   - 统一复核 5 个子窗口（`remote_tab_page`、`file_manager_tab_page`、`port_forward_tab_page`、`terminal_tab_page`、`server_page`）外框 `MyTheme.color(context).border` 与主题背景色衔接，确保暗色/浅色模式无生硬灰边。
   - **落地静态防回退门禁** `flutter/test/vibe_legacy_ui_guard_test.dart`：扫描 `flutter/lib/desktop/**/vibe_*.dart` 与 `flutter/lib/common/vibe_glass/**/*.dart`，禁止新代码回引入裸 `AlertDialog`、`MaterialBanner`、旧 `mod_menu.showMenu`、`MyTheme.accent` / `Color(0xFF0071FF)` 硬编码亮蓝或 `CustomAlertDialog`（维护精确最小白名单，如有例外必须显式注释原因）。
 - **验收标准（DoD）**：
-  - [ ] Figma `L04` / `L04-Dark` 已落盘、通过 `get_screenshot` 自检并回填 `node-id`；
-  - [ ] `flutter analyze --no-pub` 0 新增 issues；
-  - [ ] `flutter test --no-pub`（含 `vibe_legacy_ui_guard_test.dart` 与 `vibe_l10n_guard_test.dart`）全绿；
-  - [ ] 运行 `./scripts/build-macos-dev.sh --release --test` 验证 Release `VibeRemote.app` 编译、签名、Rust 与 Flutter 测试全绿；
-  - [ ] 通过 **`VibeRemote Architect` 1+1 独立评审 `APPROVE`（0 P0）**，并更新 `docs/viberemote/roadmap.md` 状态。
+  - [x] Figma `L04` / `L04-Dark` 已落盘、通过 `get_screenshot` 自检并回填 `node-id`（Section 03 扩展至 `3120 × 4320` · Light `72:1103` · Dark `72:1468`，按方案 A 落地轻量化 `VibeGlass` 聊天浮窗）；
+  - [x] `flutter analyze --no-pub` 0 新增 issues；
+  - [x] `flutter test --no-pub`（`+410 ~2`，含 `vibe_legacy_ui_guard_test.dart`、`vibe_glass_chat_overlay_test.dart` 与 `vibe_l10n_guard_test.dart`）全绿；
+  - [x] 运行 `./scripts/build-macos-dev.sh --release --test` 与终修重编验证 Release `VibeRemote.app`（`74.7MB`、`codesign --verify --deep --strict` OK、Rust `--lib` `342/342` + `clipboard` `22/22` 与全量 Flutter 测试全绿）；
+  - [x] 通过 **`VibeRemote Architect` 1+1 独立评审 `APPROVE`（0 P0 / 0 P1 / 0 P2，已闭合 `P1-1` 与 `P2-1`）**，并更新 `docs/viberemote/roadmap.md` 状态。
 
 ---
 
@@ -249,11 +249,11 @@
 
 | 任务 ID | 画板 ID | 画板名称 | 建议尺寸 | 状态 | Figma `node-id` |
 |---|---|---|---|---|---|
-| `L1` | **Section 03** | `VibeGlass` 全站弹层、连接态、菜单与反馈系统 | `3120 × 3320`（随 `L04` 向下扩展） | `[x]` 已创建 | [`54:1085`](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=54-1085) |
+| `L1` | **Section 03** | `VibeGlass` 全站弹层、连接态、菜单与反馈系统 | `3120 × 4320`（`L01`–`L04` 全部就位） | `[x]` 已创建 | [`54:1085`](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=54-1085) |
 | `L1` | **`L01` / `L01-Dark`** | 全局弹层、连接过渡态与 Toast 套件（Light & Dark） | `1440 × 960` × 2 | `[x]` 已定稿并落地 | [`54:1087` (Light)](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=54-1087) · [`54:1407` (Dark)](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=54-1407) |
 | `L2` | **`L02` / `L02-Dark`** | 鉴权、固定密码与确认弹窗套件（Light & Dark） | `1440 × 1040` × 2 | `[x]` 已定稿并落地 | [`62:1085` (Light)](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=62-1085) · [`62:1525` (Dark)](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=62-1525) |
 | `L3` | **`L03` / `L03-Dark`** | 文件操作弹层、液态玻璃上下文菜单与终端通知条（Light & Dark） | `1440 × 960` × 2 | `[x]` 已定稿并落地 | [`66:1093` (Light)](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=66-1093) · [`66:1528` (Dark)](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=66-1528) |
-| `L4` | **`L04` / `L04-Dark`** | 远控轻聊天浮窗与 Zero Legacy UI 验收总览（Light & Dark） | `1440 × 900` × 2 | `[ ]` 待设计 | _待 `L4` Stage A 回填_ |
+| `L4` | **`L04` / `L04-Dark`** | 远控轻聊天浮窗与 Zero Legacy UI 验收总览（Light & Dark） | `1440 × 900` × 2 | `[x]` 已定稿并落地 | [`72:1103` (Light)](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=72-1103) · [`72:1468` (Dark)](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=72-1468) |
 
 ---
 

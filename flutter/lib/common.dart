@@ -592,7 +592,20 @@ class MyTheme {
 
   static ThemeData _finalizeMacOSTheme(ThemeData base, VibeGlassTheme glass) {
     if (!isMacOS) return base;
-    return applyVibeGlassMacOSTheme(base, glass);
+    final themed = applyVibeGlassMacOSTheme(base, glass);
+    final existingColorExt = themed.extension<ColorThemeExtension>();
+    if (existingColorExt == null) return themed;
+    final refinedColorExt = existingColorExt.copyWith(
+      border: glass.isDark ? glass.glassBorderInner : glass.glassBorderOuter,
+      border2: glass.isDark
+          ? const Color.fromRGBO(255, 255, 255, 0.22)
+          : const Color.fromRGBO(15, 23, 42, 0.14),
+      divider: glass.divider,
+    );
+    final updatedExtensions = Map<Object, ThemeExtension<dynamic>>.from(
+      themed.extensions,
+    )..[ColorThemeExtension] = refinedColorExt;
+    return themed.copyWith(extensions: updatedExtensions.values);
   }
 
   static ThemeMode getThemeModePreference() {

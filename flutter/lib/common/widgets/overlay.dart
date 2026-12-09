@@ -11,6 +11,7 @@ import '../../desktop/widgets/tabbar_widget.dart';
 import '../../desktop/widgets/vibe_network_hud.dart';
 import '../../models/chat_model.dart';
 import '../../models/model.dart';
+import '../vibe_glass/vibe_glass_chat_overlay.dart';
 import 'chat_page.dart';
 
 class DraggableChatWindow extends StatelessWidget {
@@ -29,6 +30,19 @@ class DraggableChatWindow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (isMacOS && !isWeb) {
+      final saved = draggablePositions.chatWindow.isInvalid()
+          ? null
+          : draggablePositions.chatWindow.pos as Offset;
+      return VibeGlassDraggableChatOverlay(
+        chatModel: chatModel,
+        initialPosition: saved,
+        onPositionChanged: (offset) {
+          draggablePositions.chatWindow.update(offset);
+          chatModel.setChatWindowPosition(offset);
+        },
+      );
+    }
     if (draggablePositions.chatWindow.isInvalid()) {
       draggablePositions.chatWindow.update(position);
     }

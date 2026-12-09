@@ -418,6 +418,10 @@ class MainFlutterWindow: NSWindow {
         dispatchHostMethod("vibeOpenUpdateDialog")
     }
 
+    public func triggerOpenPreferences() {
+        dispatchHostMethod("vibeOpenSettings")
+    }
+
     private func dispatchHostMethod(_ method: String) {
         runOnMainThread { [weak self] in
             guard let self = self else { return }
@@ -508,6 +512,7 @@ class MainFlutterWindow: NSWindow {
         let actionTitles: [String: (zh: String, en: String)] = [
             "orderFrontStandardAboutPanel:": ("关于 VibeRemote", "About VibeRemote"),
             "checkForUpdates:": ("检查更新…", "Check for Updates…"),
+            "openPreferences:": ("设置…", "Settings…"),
             "hide:": ("隐藏 VibeRemote", "Hide VibeRemote"),
             "hideOtherApplications:": ("隐藏其他", "Hide Others"),
             "unhideAllApplications:": ("全部显示", "Show All"),

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -133,7 +134,10 @@ class _FileManagerTabPageState extends State<FileManagerTabPage> {
             context,
             Container(
               decoration: BoxDecoration(
-                  border: Border.all(color: MyTheme.color(context).border!)),
+                  border: Border.all(
+                      color: isMacOS
+                          ? vibeSubWindowBorderColor(context)
+                          : MyTheme.color(context).border!)),
               child: child,
             ));
     return isMacOS || kUseCompatibleUiMode
