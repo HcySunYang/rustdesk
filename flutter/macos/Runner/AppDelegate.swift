@@ -1,8 +1,9 @@
 import Cocoa
 import FlutterMacOS
+import UserNotifications
 
 @main
-class AppDelegate: FlutterAppDelegate {
+class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
     var launched = false;
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
       dummy_method_to_enforce_bundling()
@@ -19,14 +20,48 @@ class AppDelegate: FlutterAppDelegate {
     
     override func applicationDidFinishLaunching(_ aNotification: Notification) {
         launched = true;
+        let isConnectionManagerProcess =
+            ProcessInfo.processInfo.arguments.dropFirst().contains("--cm")
+        if !isConnectionManagerProcess,
+           Bundle.main.bundleURL.pathExtension == "app",
+           let bundleId = Bundle.main.bundleIdentifier, !bundleId.isEmpty {
+            UNUserNotificationCenter.current().delegate = self
+        }
         NSApplication.shared.activate(ignoringOtherApps: true);
     }
 
     @IBAction func checkForUpdates(_ sender: Any?) {
+        if let mainWindow = resolveMainFlutterWindow() {
+            mainWindow.triggerCheckForUpdates()
+        }
+    }
+
+    private func resolveMainFlutterWindow() -> MainFlutterWindow? {
         if let mainWindow = mainFlutterWindow as? MainFlutterWindow {
-            mainWindow.triggerCheckForUpdates()
-        } else if let mainWindow = NSApp.windows.first(where: { $0 is MainFlutterWindow }) as? MainFlutterWindow {
-            mainWindow.triggerCheckForUpdates()
+            return mainWindow
+        }
+        return NSApp.windows.first(where: { $0 is MainFlutterWindow }) as? MainFlutterWindow
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
+    }
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        DispatchQueue.main.async { [weak self] in
+            if response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+               response.notification.request.identifier.hasPrefix("vibe-update-") {
+                self?.resolveMainFlutterWindow()?.triggerOpenUpdateDialog()
+            }
+            completionHandler()
         }
     }
 }

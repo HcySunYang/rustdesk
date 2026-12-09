@@ -1,6 +1,6 @@
-# VibeRemote · macOS 应用内检查更新与一键自动更新产品及技术规格书（Production Spec · V1.0）
+# VibeRemote · macOS 应用内检查更新与一键自动更新产品及技术规格书（Production Spec · V1.1）
 
-> **文档状态**：`已定稿（用户确认采纳方案 B · Figma 视觉已定稿 · 评审就绪）`  
+> **文档状态**：`V1.1 已定稿（新增标题栏常驻更新入口、vr/api 准实时捎带推送与 macOS 原生通知触达）`  
 > **适用版本**：VibeRemote macOS v1.2+（起始升级目标自 `v1.5.14+` 起；后续 iOS / iPadOS Phase 2 复用同源元数据引导至 TestFlight）  
 > **Figma 视觉设计（已完成 Light & Dark 视觉走查）**：[VibeRemote · Auto Update（页面 `45:1085`）](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=45-1085)  
 > **关联基线**：[PRD.md](./PRD.md) · [roadmap.md](./roadmap.md) · [portal-launch-spec.md](./infra/portal-launch-spec.md) · [aliyun-resource-spec.md](./infra/aliyun-resource-spec.md) · [macos-ui-spec.md](./design/macos-ui-spec.md)
@@ -273,16 +273,36 @@
 | **页面总览** | `Auto Update · 应用内更新` | — | `45:1085` | [打开完整页面](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=45-1085) — 含局部 `V-Prism` / 线性图标组件托盘、Canvas Header 与 `AU01`/`AU02` 全套设计 |
 | **`AU01`** | 应用内更新弹窗核心四态（Light） | `1920 × 522` | `45:1127` | [打开 AU01](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=45-1127) — 居中单栏液态玻璃弹窗 `VibeUpdateDialog`（宽 `428px`）核心四态：`01 发现新版本`、`02 下载与校验`、`03 就绪待重启（含活跃远控提示）`、`04 异常兜底` |
 | **`AU02`** | 工作台三大更新触点 & 深空模式校验 | `1920 × 622` | `46:1111` | [打开 AU02](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=46-1111) — 触点 01 星港工作台侧栏微光红点与顶部轻量更新条、触点 02 本机设置版本行三态、触点 03 macOS 原生菜单栏「检查更新…」，以及右侧 [Deep Orbit Dark 深空模式校验 (`46:1232`)](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=46-1232) |
+| **`AU03`** | V1.1 标题栏常驻更新入口五态 & macOS 推送通知 | `1920 × 695` | `52:1147` | [打开 AU03](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=52-1147) — `52px` 顶栏实景（紧邻主题切换/设置按钮）、标题栏更新入口五态矩阵（`idle`/`checking`/`available ↑ v1.5.15`/`downloading 52%`/`readyToInstall 重启更新`）、Deep Orbit Dark 校验及 macOS 原生 `UNUserNotificationCenter` Light/Dark 通知卡片 |
 
-### 8.1 自动检查节奏与入口
-1. **静默后台检查**：
-   - 应用启动后延迟 **5 秒**静默检查一次（不阻塞首屏启动与设备列表加载）；
-   - 运行期间每 **6 小时**自动静默复查一次（应用从休眠唤醒且距上次检查 ≥ 6 小时亦触发一次）；
-   - 静默检查失败**完全不弹窗打扰**，仅记录本地日志。
-2. **三大手动入口**：
-   - **本机设置版本行**：升级 [vibe_local_settings_panel.dart](../../flutter/lib/desktop/widgets/vibe_local_settings_panel.dart) 底部的 `VibeRemote v1.5.13` 卡片行，右侧增加「检查更新」胶囊按钮（以及状态文案：`检查中…` / `已是最新版本` / `发现新版本 v1.5.14` / `下载中 52%`）；
-   - **侧栏微光提示 + 轻量更新条**：发现未跳过的新版本时，左侧栏「本机设置」图标旁亮起柔和品牌微光圆点；工作台内展示单行可关闭液态玻璃提示条（`发现新版本 v1.5.14 · 35 MB` + 「查看更新」+ 关闭）；
-   - **macOS 原生顶部菜单栏**：在 [MainMenu.xib](../../flutter/macos/Runner/Base.lproj/MainMenu.xib) / `AppDelegate.swift` 的 `VibeRemote` 应用菜单下新增「检查更新…」，通过既有 `MethodChannel` 唤醒主窗并触发手动检查。
+### 8.1 自动检查节奏、准实时推送与入口（V1.1 升级）
+1. **双通道感知机制（准实时捎带推送 + ETag 条件轮询兜底）**：
+   - **主通道 · 准实时捎带推送（已登录态，≤ 12~60 秒送达，0 新连接 / 0 新 QPS）**：
+     - `vr/api` 增加可选配置 `VR_PORTAL_URL`（未配置时静默禁用）与 `VR_RELEASE_POLL_INTERVAL_SECONDS`（默认 `60`，范围 `30..=3600`），后台单协程维护 `< 1 KB` 内存版本缓存，每 60 秒以 `If-None-Match` (`ETag`) 单次同步官网 `releases/latest.json`（零 DB 改动、零 Nginx 改动、100% 遵守阿里云双项目隔离红线，且 `--rollback` 自动同步）；同时提供管理员鉴权端点 `POST /api/vr/admin/release-refresh` 支持发版后即时刷新缓存。
+     - 复用客户端主进程每 **12 秒**拉取一次的 `GET /api/vr/devices`（窗口关闭隐藏至托盘时仍存活，且无视 `LaunchDaemon` 进程隔离），在响应体中向后兼容地捎带可选字段：
+       ```json
+       "latest_release": { "version": "1.5.15", "build_number": 83 }
+       ```
+     - 客户端 `VibeDevicesController` 解析 `latest_release` 并通知 `VibeUpdateController.onServerReleaseHint(...)`；一旦判定远程 `(version, build_number)` 严格大于当前运行版本且尚未为该版本拉取过，立即触发 `checkForUpdates(manual: false)` 拉取完整官网 `latest.json` 并完整走完原有 5 道安全防线（`vr/api` 仅作为触发信号 hint，绝不绕过 HTTPS 同源 / `SHA-256` / `codesign` / `TeamIdentifier` 校验）。
+   - **兜底通道 · 轻量条件轮询（未登录态 / 无 `vr/api` 时自动生效）**：
+     - 应用启动后延迟 **5 秒**静默检查一次；
+     - 运行期间周期从 `6 小时` 缩短至 **30 分钟**（`kVibeUpdateCheckInterval = Duration(minutes: 30)`）；
+     - 应用从后台/休眠切回前台时，距上次检查 **≥ 10 分钟**（`kVibeUpdateResumeDebounce = Duration(minutes: 10)`）即静默复查一次；
+     - Rust 侧 [src/vibe_updater.rs](../../src/vibe_updater.rs) 为 `GET /releases/latest.json` 增加 `If-None-Match` (`ETag`) 缓存协商，命中 `304 Not Modified` 直接复用已校验的内存元数据（零冗余流量与解析），静默失败完全不弹窗打扰。
+2. **分级无打扰触达（前台胶囊 + 后台 macOS 原生通知）**：
+   - **防打扰铁律**：每版（`version+build`）仅主动推送一次，持久化记录于本地 `vibe-last-notified-version`；尊重「跳过此版本」；活跃远控连接中绝不强弹模态遮罩框。
+   - **窗口在前台时**：标题栏右上角更新按钮实时切换为品牌微光胶囊 `↑ vX.Y.Z` + 首页展示可关闭 `VibeUpdateBanner`。
+   - **窗口在后台 / 最小化 / 隐藏至菜单栏时**：通过既有 `viberemote/host` `MethodChannel` 调用 `vibeShowUpdateNotification`，由原生 `UNUserNotificationCenter` 推送一条系统通知（标题 `VibeRemote vX.Y.Z 已发布` + 正文为首条 `releaseNotes`），点击通知直接唤醒主窗并打开 `VibeUpdateDialog`（触发 `vibeOpenUpdateDialog`）；无签名调试包或系统拒绝通知权限时静默降级为纯 UI 胶囊。
+3. **四大统一入口（共享唯一状态源）**：
+   - **工作台右上角常驻更新入口（V1.1 新增主触点）**：位于顶栏 `52px` 标题栏右侧，紧邻「Light/Dark 主题切换」与「设置齿轮」按钮左侧，任意页面 1-click 直达，并随更新阶段自适应五态：
+     - `idle` / `upToDate` / `error`：`30×30` 标准图标按钮（Tooltip 展示「检查更新 · 当前 vX.Y.Z」）；
+     - `checking`：`30×30` 按钮内嵌品牌色微型加载圈；
+     - `available`（未跳过）：舒展为品牌微光胶囊 `↑ vX.Y.Z`；
+     - `downloading` / `verifying`：紧凑进度胶囊（如 `52%` / 校验中）；
+     - `readyToInstall`：薄荷绿微光胶囊「重启更新」；
+   - **首页轻量更新条 & 侧栏微光红点**：发现未跳过新版时在「我的设备」页顶部展示单行可关闭更新条，左侧栏「本机设置」旁亮起品牌微光圆点；
+   - **本机设置版本行**：[vibe_local_settings_panel.dart](../../flutter/lib/desktop/widgets/vibe_local_settings_panel.dart) 底部版本卡片行保留 5 态展示与手动检查入口；
+   - **macOS 原生顶部菜单栏**：`VibeRemote → 检查更新…` 通过既有 `MethodChannel` 唤醒主窗并触发手动检查。
 
 ### 8.2 更新弹窗（`VibeUpdateDialog`）全状态设计
 复用 `VibeGlass` Light/Dark 双主题令牌（与 `VibeAuthModal` / `VibeContactModal` 保持一致的圆角、边框与对比度，零每帧 `BackdropFilter` 性能开销）：
@@ -321,6 +341,7 @@ Apple 审核与系统沙盒机制禁止 iOS 应用内自替换二进制。未来
 | **`U1`** | `VR_PORTAL_URL` 构建期注入（[vibe_config.rs](../../src/vibe_config.rs)、[build.rs](../../build.rs)、[vibe-build.env.example](../../deploy/vibe-build.env.example)、[build-macos-dev.sh](../../scripts/build-macos-dev.sh)）+ [publish-portal.sh](../../deploy/publish-portal.sh) 扩展 `latest.json`（`buildNumber`/`releaseNotes`）+ 更新 [release SKILL](../../.github/skills/release/SKILL.md) | Senior Core Engineer | `cargo test --lib`（含 `VR_PORTAL_URL` 合法/非法/未配置单测）、`bash -n`、`shellcheck`、`publish-portal.sh --dry-run`、公开仓库 0 泄密检查 |
 | **`U2`** | 新增 `src/vibe_updater.rs`（拉取 `latest.json`、SemVer/`buildNumber` 防降级、同源限制 + 官网 Referer 流式下载、进度节流与取消、`SHA-256` + `codesign --verify --deep --strict` + `TeamIdentifier` 硬核验）+ [src/platform/macos.rs](../../src/platform/macos.rs) & [update.scpt](../../src/platform/privileges_scripts/update.scpt) 双路径事务安装与自动重启 + [src/flutter_ffi.rs](../../src/flutter_ffi.rs) `main_set_common`/`main_get_common` 接入（0 新增 FRB） | Senior Core Engineer | `cargo test --lib`（版本比较、同源/重定向校验、下载限额/SHA-256 失败清理、路径拦截、TeamID 解析单测）、`cargo check --bin service`、**Architect** 安全与隔离独立评审 `APPROVE` |
 | **`U3`** | 新增 `VibeUpdateController`、`VibeUpdateDialog`、工作台侧栏红点/提示条、[vibe_local_settings_panel.dart](../../flutter/lib/desktop/widgets/vibe_local_settings_panel.dart) 版本行「检查更新」、macOS 原生菜单栏「检查更新…」接入（经既有 `MethodChannel`）+ 跳过版本持久化 + 活跃会话二次确认 | Senior Client Engineer | `flutter analyze --no-pub`（0 新增 issues）、`flutter test --no-pub`（覆盖全状态机、错误文案无黑话、跳过版本、降级官网按钮）、双真机 Mac 实测 `v1.5.x → v1.5.(x+1)` 免密更新 & LaunchDaemon 更新 + 重启后 3 项 TCC 权限不掉 |
+| **`U4`** | **V1.1 标题栏常驻更新入口、准实时捎带推送与 macOS 原生通知**：① Figma 新增 `AU03`（标题栏五态 + macOS 通知 Light/Dark）；② `deploy/api/` 新增 `ReleaseCache`（60s ETag 同步官网 `latest.json`）+ `GET /api/vr/devices` 捎带 `latest_release` + `POST /api/vr/admin/release-refresh`；③ `src/vibe_updater.rs` 增加 `If-None-Match` (`ETag/304`) 协商；④ `MainFlutterWindow.swift` / `AppDelegate.swift` 接入 `UNUserNotificationCenter` 后台通知与点击直达弹窗；⑤ `VibeHomeWorkbench` 标题栏新增五态更新按钮/胶囊、`VibeDevicesController` 消费 `latest_release`、`VibeUpdateController` 缩周期（`30min` / 唤醒 `10min`）与每版单次通知去重 | CTO + Core + Client | `pytest`（`deploy/api/tests/test_api.py`）、`cargo test --locked --lib vibe_updater`、`flutter analyze --no-pub`、`flutter test --no-pub`（含 `vibe_l10n_guard_test.dart` 零中文残留门禁）、macOS Release Swift 编译实包核验、公开 Fork 0 泄密与双项目零侵入核验 |
 
 ---
 

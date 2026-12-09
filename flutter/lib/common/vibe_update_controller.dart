@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -15,9 +16,54 @@ const String kVibeUpdateInstallKey = 'vibe-update-install';
 const String kVibeUpdateSkipKey = 'vibe-update-skip';
 const String kVibeUpdateStateKey = 'vibe-update-state';
 const String kVibePortalUrlKey = 'vibe-portal-url';
+const String kVibeUpdateLastNotifiedOptionKey = 'vibe-last-notified-version';
 
 const Duration kVibeUpdateInitialDelay = Duration(seconds: 5);
-const Duration kVibeUpdateCheckInterval = Duration(hours: 6);
+const Duration kVibeUpdateCheckInterval = Duration(minutes: 30);
+const Duration kVibeUpdateResumeDebounce = Duration(minutes: 10);
+const Duration kVibeUpdateHintCheckGap = Duration(seconds: 12);
+const Duration kVibeUpdateHintRetryCooldown = Duration(seconds: 65);
+
+(int, int, int)? parseVibeSemver(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  final clean = (trimmed.startsWith('v') || trimmed.startsWith('V'))
+      ? trimmed.substring(1)
+      : trimmed;
+  final parts = clean.split('.');
+  if (parts.length != 3) return null;
+  final major = int.tryParse(parts[0]);
+  final minor = int.tryParse(parts[1]);
+  final patch = int.tryParse(parts[2]);
+  if (major == null || minor == null || patch == null) return null;
+  if (major < 0 || minor < 0 || patch < 0) return null;
+  return (major, minor, patch);
+}
+
+/// Anti-downgrade SemVer + buildNumber comparison matching `src/vibe_updater.rs`.
+bool isVibeVersionNewer({
+  required String currentVersion,
+  required int currentBuild,
+  required String remoteVersion,
+  required int remoteBuild,
+}) {
+  final cur = parseVibeSemver(currentVersion);
+  final rem = parseVibeSemver(remoteVersion);
+  if (cur == null || rem == null) return false;
+  if (rem.$1 != cur.$1) return rem.$1 > cur.$1;
+  if (rem.$2 != cur.$2) return rem.$2 > cur.$2;
+  if (rem.$3 != cur.$3) return rem.$3 > cur.$3;
+  return remoteBuild > currentBuild;
+}
+
+String buildVibeReleaseKey(String version, int buildNumber) {
+  final trimmed = version.trim();
+  if (trimmed.isEmpty) return '';
+  final clean = (trimmed.startsWith('v') || trimmed.startsWith('V'))
+      ? trimmed.substring(1)
+      : trimmed;
+  return buildNumber > 0 ? '$clean+$buildNumber' : clean;
+}
 
 enum VibeUpdatePhase {
   idle,
@@ -391,13 +437,18 @@ class VibeUpdateState {
 }
 
 /// Injectable bridge adapter isolating native Rust FFI / event handlers / URL
-/// launching so `VibeUpdateController` runs deterministically in VM tests.
+/// launching / macOS notifications so `VibeUpdateController` runs
+/// deterministically in VM tests.
 abstract class VibeUpdateBridge {
   bool get isPlatformSupported;
 
   Future<String> getCommon(String key);
 
   Future<void> setCommon(String key, String value);
+
+  String getLocalOption(String key);
+
+  Future<void> setLocalOption(String key, String value);
 
   Future<String> getAppVersion();
 
@@ -406,13 +457,23 @@ abstract class VibeUpdateBridge {
   void unregisterStateListener();
 
   Future<bool> launchExternalUrl(Uri uri);
+
+  Future<bool> showUpdateNotification({
+    required String version,
+    required String title,
+    required String body,
+    bool onlyWhenBackground = true,
+  });
 }
 
 /// Production bridge backed by existing `bind.mainGetCommon` /
-/// `bind.mainSetCommon` / `platformFFI.registerEventHandler`.
+/// `bind.mainSetCommon` / `platformFFI.registerEventHandler` and the macOS
+/// `viberemote/host` `MethodChannel`.
 class RustVibeUpdateBridge implements VibeUpdateBridge {
   RustVibeUpdateBridge({String listenerKey = 'vibe_update_controller'})
       : _listenerKey = listenerKey;
+
+  static const MethodChannel _macHostChannel = MethodChannel('viberemote/host');
 
   final String _listenerKey;
 
@@ -436,6 +497,26 @@ class RustVibeUpdateBridge implements VibeUpdateBridge {
       await bind.mainSetCommon(key: key, value: value);
     } catch (e) {
       debugPrint('VibeUpdateBridge.setCommon($key) failed: $e');
+    }
+  }
+
+  @override
+  String getLocalOption(String key) {
+    if (!isPlatformSupported) return '';
+    try {
+      return bind.mainGetLocalOption(key: key).trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  @override
+  Future<void> setLocalOption(String key, String value) async {
+    if (!isPlatformSupported) return;
+    try {
+      await bind.mainSetLocalOption(key: key, value: value);
+    } catch (e) {
+      debugPrint('VibeUpdateBridge.setLocalOption($key) failed: $e');
     }
   }
 
@@ -481,6 +562,31 @@ class RustVibeUpdateBridge implements VibeUpdateBridge {
       return false;
     }
   }
+
+  @override
+  Future<bool> showUpdateNotification({
+    required String version,
+    required String title,
+    required String body,
+    bool onlyWhenBackground = true,
+  }) async {
+    if (!isPlatformSupported) return false;
+    try {
+      final delivered = await _macHostChannel.invokeMethod<bool>(
+        'vibeShowUpdateNotification',
+        {
+          'version': version,
+          'title': title,
+          'body': body,
+          'onlyWhenBackground': onlyWhenBackground,
+        },
+      );
+      return delivered ?? false;
+    } catch (e) {
+      debugPrint('VibeUpdateBridge.showUpdateNotification failed: $e');
+      return false;
+    }
+  }
 }
 
 /// Manages macOS in-app update checks, background scheduling, download/install
@@ -491,12 +597,14 @@ class VibeUpdateController extends ChangeNotifier {
     DateTime Function()? clock,
     Duration initialDelay = kVibeUpdateInitialDelay,
     Duration checkInterval = kVibeUpdateCheckInterval,
+    Duration resumeDebounce = kVibeUpdateResumeDebounce,
     VibeUpdateState? initialState,
     String? initialPortalUrl,
   })  : _bridge = bridge ?? RustVibeUpdateBridge(),
         _clock = clock ?? DateTime.now,
         _initialDelay = initialDelay,
         _checkInterval = checkInterval,
+        _resumeDebounce = resumeDebounce,
         _state = initialState ?? const VibeUpdateState(),
         _portalUrl = (initialPortalUrl ?? '').trim();
 
@@ -504,16 +612,20 @@ class VibeUpdateController extends ChangeNotifier {
   final DateTime Function() _clock;
   final Duration _initialDelay;
   final Duration _checkInterval;
+  final Duration _resumeDebounce;
 
   VibeUpdateState _state;
   String _portalUrl;
   String _appVersion = '';
-  bool _initialized = false;
+  Future<void>? _initFuture;
   bool _disposed = false;
   bool _listenerRegistered = false;
   bool _autoInstallOnReady = false;
   String? _autoInstallDispatchedForVersion;
   String? _dismissedBannerVersion;
+  String _lastNotifiedReleaseKey = '';
+  String _lastHintedReleaseKey = '';
+  DateTime? _lastHintAttemptAt;
   DateTime? _lastCheckAt;
 
   Timer? _initialCheckTimer;
@@ -581,9 +693,13 @@ class VibeUpdateController extends ChangeNotifier {
 
   String get friendlyErrorMessage => _state.friendlyErrorMessage;
 
-  Future<void> initialize() async {
-    if (_initialized || _disposed) return;
-    _initialized = true;
+  Future<void> initialize() {
+    if (_disposed) return Future.value();
+    return _initFuture ??= _runInitialize();
+  }
+
+  Future<void> _runInitialize() async {
+    if (_disposed) return;
 
     if (!_bridge.isPlatformSupported) {
       return;
@@ -610,6 +726,9 @@ class VibeUpdateController extends ChangeNotifier {
 
     _bridge.registerStateListener(handleStateEvent);
     _listenerRegistered = true;
+
+    _lastNotifiedReleaseKey =
+        _bridge.getLocalOption(kVibeUpdateLastNotifiedOptionKey).trim();
 
     final rawSnapshot = await _bridge.getCommon(kVibeUpdateStateKey);
     if (_disposed) return;
@@ -645,10 +764,80 @@ class VibeUpdateController extends ChangeNotifier {
   Future<void> onAppResumed() async {
     if (_disposed || !isSupported || _state.isTransferInFlight) return;
     final last = _lastCheckAt;
-    if (last != null && _clock().difference(last) < _checkInterval) {
+    if (last != null && _clock().difference(last) < _resumeDebounce) {
       return;
     }
     await checkForUpdates(manual: false);
+  }
+
+  /// Processes a lightweight piggybacked release hint from `GET /api/vr/devices`.
+  ///
+  /// When the server hints a strictly newer `(version, buildNumber)` than the
+  /// running client and we have not already checked/loaded that release, this
+  /// immediately triggers a full signed manifest verification via Rust.
+  void onServerReleaseHint({
+    required String version,
+    required int buildNumber,
+  }) {
+    if (_disposed || !isSupported || _state.isTransferInFlight) return;
+    final cleanVersion = version.trim();
+    if (cleanVersion.isEmpty) return;
+
+    final currentVersion = _state.currentVersion.trim().isNotEmpty
+        ? _state.currentVersion.trim()
+        : _appVersion.trim();
+    if (currentVersion.isEmpty || parseVibeSemver(cleanVersion) == null) return;
+
+    final alreadyEvaluated = hasUpdateAvailable ||
+        (_state.effectivePhase == VibeUpdatePhase.error &&
+            _state.errorCode.trim().toUpperCase() == 'UNSUPPORTED_MACOS');
+    final isNewer = isVibeVersionNewer(
+      currentVersion: currentVersion,
+      currentBuild: _state.currentBuild,
+      remoteVersion: cleanVersion,
+      remoteBuild: buildNumber,
+    );
+    if (!isNewer && !alreadyEvaluated) {
+      return;
+    }
+
+    final releaseKey = buildVibeReleaseKey(cleanVersion, buildNumber);
+    if (releaseKey.isEmpty) {
+      return;
+    }
+
+    // Short-circuit permanently once the hinted release is already loaded or
+    // evaluated as incompatible with the current macOS version.
+    if (_state.latestVersion.trim().isNotEmpty &&
+        buildVibeReleaseKey(_state.latestVersion, _state.latestBuild) ==
+            releaseKey &&
+        alreadyEvaluated) {
+      return;
+    }
+
+    // Defer without locking `_lastHintedReleaseKey` while a check is already
+    // running or within Rust's 10s CHECK_DEDUP_WINDOW so the next 12s poll
+    // retries cleanly instead of silently dropping the hint.
+    final now = _clock();
+    if (_state.effectivePhase == VibeUpdatePhase.checking) {
+      return;
+    }
+    if (_lastCheckAt != null &&
+        now.difference(_lastCheckAt!) < kVibeUpdateHintCheckGap) {
+      return;
+    }
+
+    // Rate-limit retries for the same release key across the 60s CDN TTL
+    // window so stale edge caches or transient network errors self-heal.
+    if (releaseKey == _lastHintedReleaseKey &&
+        _lastHintAttemptAt != null &&
+        now.difference(_lastHintAttemptAt!) < kVibeUpdateHintRetryCooldown) {
+      return;
+    }
+
+    _lastHintedReleaseKey = releaseKey;
+    _lastHintAttemptAt = now;
+    unawaited(checkForUpdates(manual: false));
   }
 
   Future<void> checkForUpdates({required bool manual}) async {
@@ -779,7 +968,42 @@ class VibeUpdateController extends ChangeNotifier {
       _autoInstallOnReady = false;
     }
 
+    _maybeDispatchUpdateNotification(next);
+
     notifyListeners();
+  }
+
+  void _maybeDispatchUpdateNotification(VibeUpdateState next) {
+    if (!isSupported || next.manual || next.isVersionSkipped) return;
+    final phase = next.effectivePhase;
+    if (phase != VibeUpdatePhase.available &&
+        phase != VibeUpdatePhase.readyToInstall) {
+      return;
+    }
+    final releaseKey = buildVibeReleaseKey(next.latestVersion, next.latestBuild);
+    if (releaseKey.isEmpty || releaseKey == _lastNotifiedReleaseKey) {
+      return;
+    }
+
+    _lastNotifiedReleaseKey = releaseKey;
+    unawaited(
+      _bridge.setLocalOption(kVibeUpdateLastNotifiedOptionKey, releaseKey),
+    );
+
+    final l10n = VibeL10n.current;
+    final notes = next.effectiveReleaseNotesFor(l10n: l10n);
+    final body = notes.isNotEmpty
+        ? notes.first
+        : l10n.updateNotificationFallbackBody;
+    final title = l10n.updateNotificationTitle(next.formattedLatestVersion);
+    unawaited(
+      _bridge.showUpdateNotification(
+        version: releaseKey,
+        title: title,
+        body: body,
+        onlyWhenBackground: true,
+      ),
+    );
   }
 
   @override

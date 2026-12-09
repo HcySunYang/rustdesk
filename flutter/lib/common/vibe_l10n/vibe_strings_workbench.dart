@@ -345,6 +345,14 @@ abstract interface class VibeWorkbenchStrings {
   String get updateBannerAvailable;
   String get updateBannerInstallAction;
   String get updateBannerViewAction;
+  String workbenchUpdateCheckTooltip(String currentVersion);
+  String get workbenchUpdateCheckingTooltip;
+  String workbenchUpdateAvailableTooltip(String version);
+  String workbenchUpdateDownloadingTooltip(String progress);
+  String get workbenchUpdateReadyPill;
+  String get workbenchUpdateReadyTooltip;
+  String updateNotificationTitle(String version);
+  String get updateNotificationFallbackBody;
 }
 
 mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
@@ -1029,6 +1037,25 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   String get updateBannerInstallAction => '立即安装';
   @override
   String get updateBannerViewAction => '查看更新';
+  @override
+  String workbenchUpdateCheckTooltip(String currentVersion) =>
+      currentVersion.isNotEmpty ? '检查更新 · 当前 $currentVersion' : '检查更新';
+  @override
+  String get workbenchUpdateCheckingTooltip => '正在检查更新…';
+  @override
+  String workbenchUpdateAvailableTooltip(String version) =>
+      '发现新版本 $version，点击查看';
+  @override
+  String workbenchUpdateDownloadingTooltip(String progress) =>
+      '正在下载更新 ($progress)';
+  @override
+  String get workbenchUpdateReadyPill => '重启更新';
+  @override
+  String get workbenchUpdateReadyTooltip => '新版本已就绪，点击安装并重启';
+  @override
+  String updateNotificationTitle(String version) => 'VibeRemote $version 已发布';
+  @override
+  String get updateNotificationFallbackBody => '发现新版本，点击查看更新详情并一键升级';
 }
 
 mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
@@ -1795,4 +1822,28 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
   String get updateBannerInstallAction => 'Install Now';
   @override
   String get updateBannerViewAction => 'View Update';
+  @override
+  String workbenchUpdateCheckTooltip(String currentVersion) =>
+      currentVersion.isNotEmpty
+          ? 'Check for Updates · Current $currentVersion'
+          : 'Check for Updates';
+  @override
+  String get workbenchUpdateCheckingTooltip => 'Checking for Updates…';
+  @override
+  String workbenchUpdateAvailableTooltip(String version) =>
+      'Update $version available — click to view';
+  @override
+  String workbenchUpdateDownloadingTooltip(String progress) =>
+      'Downloading update ($progress)';
+  @override
+  String get workbenchUpdateReadyPill => 'Restart';
+  @override
+  String get workbenchUpdateReadyTooltip =>
+      'Update ready — click to install and restart';
+  @override
+  String updateNotificationTitle(String version) =>
+      'VibeRemote $version Available';
+  @override
+  String get updateNotificationFallbackBody =>
+      'A new version is ready. Click to view release notes and update.';
 }

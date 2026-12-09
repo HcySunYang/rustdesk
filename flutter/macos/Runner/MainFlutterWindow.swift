@@ -1,6 +1,7 @@
 import Cocoa
 import AVFoundation
 import FlutterMacOS
+import UserNotifications
 import desktop_multi_window
 // import bitsdojo_window_macos
 
@@ -74,6 +75,7 @@ private final class VibePipWindowSnapshot: NSObject {
 
 class MainFlutterWindow: NSWindow {
     private(set) var mainHostChannel: FlutterMethodChannel?
+    private var pendingHostMethod: String?
 
     private static let vibePipSnapshots = NSMapTable<NSWindow, VibePipWindowSnapshot>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
@@ -409,13 +411,92 @@ class MainFlutterWindow: NSWindow {
     }
 
     public func triggerCheckForUpdates() {
-        runOnMainThread {
+        dispatchHostMethod("vibeTriggerCheckUpdate")
+    }
+
+    public func triggerOpenUpdateDialog() {
+        dispatchHostMethod("vibeOpenUpdateDialog")
+    }
+
+    private func dispatchHostMethod(_ method: String) {
+        runOnMainThread { [weak self] in
+            guard let self = self else { return }
             NSApp.activate(ignoringOtherApps: true)
             if self.isMiniaturized {
                 self.deminiaturize(nil)
             }
             self.makeKeyAndOrderFront(nil)
-            self.mainHostChannel?.invokeMethod("vibeTriggerCheckUpdate", arguments: nil)
+            guard let channel = self.mainHostChannel else {
+                self.pendingHostMethod = method
+                return
+            }
+            channel.invokeMethod(method, arguments: nil) { [weak self] result in
+                if let obj = result as? NSObject, obj === FlutterMethodNotImplemented {
+                    self?.pendingHostMethod = method
+                }
+            }
+        }
+    }
+
+    private func showUpdateNotification(
+        version: String,
+        title: String,
+        body: String,
+        onlyWhenBackground: Bool,
+        completion: @escaping (Bool) -> Void
+    ) {
+        runOnMainThread {
+            if onlyWhenBackground && NSApp.isActive && self.isVisible && !self.isMiniaturized {
+                completion(false)
+                return
+            }
+            guard Bundle.main.bundleURL.pathExtension == "app",
+                  let bundleId = Bundle.main.bundleIdentifier, !bundleId.isEmpty else {
+                completion(false)
+                return
+            }
+            let safeVersion = version.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !safeVersion.isEmpty, !title.isEmpty else {
+                completion(false)
+                return
+            }
+            let center = UNUserNotificationCenter.current()
+            let deliver: () -> Void = {
+                let content = UNMutableNotificationContent()
+                content.title = title
+                content.body = body
+                content.sound = .default
+                let request = UNNotificationRequest(
+                    identifier: "vibe-update-\(safeVersion)",
+                    content: content,
+                    trigger: nil
+                )
+                center.add(request) { error in
+                    DispatchQueue.main.async {
+                        completion(error == nil)
+                    }
+                }
+            }
+            center.getNotificationSettings { settings in
+                switch settings.authorizationStatus {
+                case .authorized, .provisional:
+                    deliver()
+                case .notDetermined:
+                    center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+                        if granted {
+                            deliver()
+                        } else {
+                            DispatchQueue.main.async {
+                                completion(false)
+                            }
+                        }
+                    }
+                default:
+                    DispatchQueue.main.async {
+                        completion(false)
+                    }
+                }
+            }
         }
     }
 
@@ -695,6 +776,28 @@ class MainFlutterWindow: NSWindow {
                     self.runOnMainThread {
                         self.updateMenuBarLanguage(locale: locale)
                         result(true)
+                    }
+
+                case "vibeConsumePendingHostMethod":
+                    self.runOnMainThread {
+                        let method = self.pendingHostMethod
+                        self.pendingHostMethod = nil
+                        result(method)
+                    }
+
+                case "vibeShowUpdateNotification":
+                    let args = call.arguments as? [String: Any]
+                    let version = args?["version"] as? String ?? ""
+                    let title = args?["title"] as? String ?? ""
+                    let body = args?["body"] as? String ?? ""
+                    let onlyWhenBackground = args?["onlyWhenBackground"] as? Bool ?? true
+                    self.showUpdateNotification(
+                        version: version,
+                        title: title,
+                        body: body,
+                        onlyWhenBackground: onlyWhenBackground
+                    ) { delivered in
+                        result(delivered)
                     }
 
                 default:

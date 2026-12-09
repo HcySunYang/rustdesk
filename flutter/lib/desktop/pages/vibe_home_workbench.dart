@@ -159,21 +159,26 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     _lastSvcStatus = stateGlobal.svcStatus.value;
     _permissions = _probePermissions();
 
-    _devicesController = VibeDevicesController.live(
-      onUnauthorized: _handleAuthExpired,
-    );
-    _devicesController.addListener(_onDevicesChanged);
-    _devicesController.attachLiveRuntime();
-    _devicesController.refresh();
-
     _ownsUpdateController = widget.updateController == null;
     _updateController = widget.updateController ?? VibeUpdateController();
     _updateController.addListener(_onUpdateChanged);
     unawaited(_updateController.initialize());
 
+    _devicesController = VibeDevicesController.live(
+      onUnauthorized: _handleAuthExpired,
+      onReleaseHint: (hint) => _updateController.onServerReleaseHint(
+        version: hint.version,
+        buildNumber: hint.buildNumber,
+      ),
+    );
+    _devicesController.addListener(_onDevicesChanged);
+    _devicesController.attachLiveRuntime();
+    _devicesController.refresh();
+
     if (isMacOS && !isWeb && widget.bindNativeMenuChannel) {
       _macHostChannel.setMethodCallHandler(_handleMacHostMethodCall);
       _boundNativeMenuChannel = true;
+      unawaited(_drainPendingMacHostMethod());
     }
 
     _authService.addListener(_onAuthChanged);
@@ -235,12 +240,41 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     if (mounted) setState(() {});
   }
 
+  Future<void> _drainPendingMacHostMethod() async {
+    await _updateController.initialize();
+    if (!mounted) return;
+    try {
+      final pending = await _macHostChannel
+          .invokeMethod<String>('vibeConsumePendingHostMethod');
+      if (!mounted || pending == null || pending.isEmpty) return;
+      await _dispatchMacHostMethod(pending);
+    } catch (_) {}
+  }
+
   Future<dynamic> _handleMacHostMethodCall(MethodCall call) async {
-    if (call.method == 'vibeTriggerCheckUpdate') {
-      await ensureMainWindowRegisteredForNativeWake();
-      unawaited(_handleManualCheckUpdate());
-    }
+    await _dispatchMacHostMethod(call.method);
     return null;
+  }
+
+  Future<void> _dispatchMacHostMethod(String method) async {
+    if (method != 'vibeTriggerCheckUpdate' &&
+        method != 'vibeOpenUpdateDialog') {
+      return;
+    }
+    await _updateController.initialize();
+    if (!mounted) return;
+    await ensureMainWindowRegisteredForNativeWake();
+    if (!mounted) return;
+    if (method == 'vibeTriggerCheckUpdate') {
+      unawaited(_handleManualCheckUpdate());
+    } else if (method == 'vibeOpenUpdateDialog') {
+      final phase = _updateController.state.effectivePhase;
+      if (phase == VibeUpdatePhase.idle || phase == VibeUpdatePhase.error) {
+        unawaited(_handleManualCheckUpdate());
+      } else {
+        unawaited(_handleOpenUpdateDialog());
+      }
+    }
   }
 
   Future<void> _handleManualCheckUpdate() async {
@@ -613,6 +647,8 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
           _updateController.isSupported ? _updateController.state : null,
       showSettingsUpdateDot: _updateController.showSidebarDot,
       showUpdateBanner: _updateController.showTopBanner,
+      onCheckForUpdates:
+          _updateController.isSupported ? _handleManualCheckUpdate : null,
       onOpenUpdateDialog:
           _updateController.isSupported ? _handleOpenUpdateDialog : null,
       onDismissUpdateBanner: _updateController.isSupported
@@ -712,6 +748,7 @@ class VibeHomeWorkbenchView extends StatefulWidget {
     this.updateState,
     this.showSettingsUpdateDot = false,
     this.showUpdateBanner = false,
+    this.onCheckForUpdates,
     this.onOpenUpdateDialog,
     this.onDismissUpdateBanner,
   });
@@ -760,6 +797,7 @@ class VibeHomeWorkbenchView extends StatefulWidget {
   final VibeUpdateState? updateState;
   final bool showSettingsUpdateDot;
   final bool showUpdateBanner;
+  final VoidCallback? onCheckForUpdates;
   final VoidCallback? onOpenUpdateDialog;
   final VoidCallback? onDismissUpdateBanner;
 
@@ -891,64 +929,16 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
     final (statusDotColor, statusBgColor, statusText) =
         _resolveGatewayStatus(glass, l10n);
 
-    return Container(
-      height: 52,
-      padding: const EdgeInsets.only(left: 78, right: 16),
-      decoration: BoxDecoration(
-        color: glass.isDark
-            ? const Color.fromRGBO(16, 22, 36, 0.56)
-            : const Color.fromRGBO(255, 255, 255, 0.52),
-        border: Border(
-          bottom: BorderSide(color: glass.divider, width: 1),
-        ),
-      ),
-      child: Row(
-        children: [
-          // Left brand cluster
-          const VibeBotBadge(size: 26),
-          const SizedBox(width: 9),
-          Text(
-            'VibeRemote',
-            style: TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w700,
-              letterSpacing: -0.2,
-              color: glass.textPrimary,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-            decoration: BoxDecoration(
-              color: glass.brandSoft,
-              borderRadius: BorderRadius.circular(glass.pillRadius),
-            ),
-            child: Text(
-              l10n.workbenchBadgeStarport,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color: glass.brandOrbitStart,
-              ),
-            ),
-          ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final showStarportBadge = constraints.maxWidth >= 880;
+        final compactUpdateControl = constraints.maxWidth < 860;
 
-          // Draggable macOS titlebar spacer
-          Expanded(
-            child: GestureDetector(
-              behavior: HitTestBehavior.translucent,
-              onPanStart: (_) => widget.onStartWindowDrag?.call(),
-              onPanEnd: (_) => widget.onEndWindowDrag?.call(),
-              onPanCancel: () => widget.onEndWindowDrag?.call(),
-              onDoubleTap: () => widget.onToggleMaximize?.call(),
-              child: const SizedBox.expand(),
-            ),
-          ),
-
-          // Gateway health capsule
-          Flexible(
-            flex: 0,
-            child: Container(
+        final statusPills = Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // Gateway health capsule
+            Container(
               padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
               decoration: BoxDecoration(
                 color: statusBgColor,
@@ -981,74 +971,172 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                 ],
               ),
             ),
-          ),
-          const SizedBox(width: 10),
+            const SizedBox(width: 10),
 
-          // Allow incoming remote control toggle pill
-          Container(
-            padding: const EdgeInsets.only(left: 11, right: 5, top: 2, bottom: 2),
-            decoration: BoxDecoration(
-              color: glass.glassElevated,
-              borderRadius: BorderRadius.circular(glass.pillRadius),
-              border: Border.all(color: glass.glassBorderOuter, width: 1),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  l10n.workbenchAllowIncoming,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    color: glass.textPrimary,
+            // Allow incoming remote control toggle pill
+            Container(
+              padding:
+                  const EdgeInsets.only(left: 11, right: 6, top: 2, bottom: 2),
+              decoration: BoxDecoration(
+                color: glass.glassElevated,
+                borderRadius: BorderRadius.circular(glass.pillRadius),
+                border: Border.all(color: glass.glassBorderOuter, width: 1),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    l10n.workbenchAllowIncoming,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: glass.textPrimary,
+                    ),
                   ),
+                  const SizedBox(width: 6),
+                  SizedBox(
+                    width: 44,
+                    height: 26,
+                    child: FittedBox(
+                      fit: BoxFit.contain,
+                      child: Switch(
+                        key: const ValueKey('vibe-allow-incoming-switch'),
+                        value: !widget.svcStopped,
+                        activeThumbColor: Colors.white,
+                        activeTrackColor: glass.mint,
+                        inactiveThumbColor: Colors.white,
+                        inactiveTrackColor: glass.textMuted.withAlpha(110),
+                        onChanged: widget.onToggleService,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        );
+
+        return Container(
+          height: 52,
+          padding: const EdgeInsets.only(left: 78, right: 16),
+          decoration: BoxDecoration(
+            color: glass.isDark
+                ? const Color.fromRGBO(16, 22, 36, 0.56)
+                : const Color.fromRGBO(255, 255, 255, 0.52),
+            border: Border(
+              bottom: BorderSide(color: glass.divider, width: 1),
+            ),
+          ),
+          child: Row(
+            children: [
+              // Left brand cluster
+              const VibeBotBadge(size: 26),
+              const SizedBox(width: 9),
+              Text(
+                'VibeRemote',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.2,
+                  color: glass.textPrimary,
                 ),
-                const SizedBox(width: 4),
-                SizedBox(
-                  height: 26,
-                  child: Transform.scale(
-                    scale: 0.78,
-                    child: Switch(
-                      key: const ValueKey('vibe-allow-incoming-switch'),
-                      value: !widget.svcStopped,
-                      activeThumbColor: Colors.white,
-                      activeTrackColor: glass.mint,
-                      inactiveThumbColor: Colors.white,
-                      inactiveTrackColor: glass.textMuted.withAlpha(110),
-                      onChanged: widget.onToggleService,
+              ),
+              if (showStarportBadge) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: glass.brandSoft,
+                    borderRadius: BorderRadius.circular(glass.pillRadius),
+                  ),
+                  child: Text(
+                    l10n.workbenchBadgeStarport,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: glass.brandOrbitStart,
                     ),
                   ),
                 ),
               ],
-            ),
-          ),
-          const SizedBox(width: 8),
 
-          // Theme mode switcher
-          _TitleBarIconButton(
-            key: const ValueKey('vibe-theme-toggle-button'),
-            tooltip: _themeTooltip(widget.themeMode, l10n),
-            icon: _themeIcon(widget.themeMode),
-            onPressed: widget.onCycleThemeMode,
-          ),
-          const SizedBox(width: 6),
+              // Draggable macOS titlebar spacer + status pills (guarantees
+              // usable drag area & zero overflow even at 800px narrow width)
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (ctx, middleBox) {
+                    const double minDragWidth = 16;
+                    final maxPillsWidth =
+                        (middleBox.maxWidth - minDragWidth).clamp(0.0, double.infinity);
+                    return Row(
+                      children: [
+                        Expanded(
+                          key: const ValueKey('vibe-titlebar-drag-spacer'),
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.translucent,
+                            onPanStart: (_) => widget.onStartWindowDrag?.call(),
+                            onPanEnd: (_) => widget.onEndWindowDrag?.call(),
+                            onPanCancel: () => widget.onEndWindowDrag?.call(),
+                            onDoubleTap: () => widget.onToggleMaximize?.call(),
+                            child: const SizedBox.expand(),
+                          ),
+                        ),
+                        ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: maxPillsWidth),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerRight,
+                            child: statusPills,
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
 
-          // Settings button
-          _TitleBarIconButton(
-            key: const ValueKey('vibe-settings-gear-button'),
-            tooltip: l10n.workbenchNavSettings,
-            icon: Icons.settings_outlined,
-            active: widget.activeNav == VibeHomeNavTab.settings,
-            onPressed: () {
-              widget.onSelectNav(
-                widget.activeNav == VibeHomeNavTab.settings
-                    ? VibeHomeNavTab.devices
-                    : VibeHomeNavTab.settings,
-              );
-            },
+              // Persistent titlebar update entry & adaptive status pill
+              if (widget.updateState != null &&
+                  (widget.onCheckForUpdates != null ||
+                      widget.onOpenUpdateDialog != null)) ...[
+                _TitleBarUpdateControl(
+                  state: widget.updateState!,
+                  compact: compactUpdateControl,
+                  onCheckForUpdates: widget.onCheckForUpdates,
+                  onOpenUpdateDialog: widget.onOpenUpdateDialog,
+                ),
+                const SizedBox(width: 6),
+              ],
+
+              // Theme mode switcher
+              _TitleBarIconButton(
+                key: const ValueKey('vibe-theme-toggle-button'),
+                tooltip: _themeTooltip(widget.themeMode, l10n),
+                icon: _themeIcon(widget.themeMode),
+                onPressed: widget.onCycleThemeMode,
+              ),
+              const SizedBox(width: 6),
+
+              // Settings button
+              _TitleBarIconButton(
+                key: const ValueKey('vibe-settings-gear-button'),
+                tooltip: l10n.workbenchNavSettings,
+                icon: Icons.settings_outlined,
+                active: widget.activeNav == VibeHomeNavTab.settings,
+                onPressed: () {
+                  widget.onSelectNav(
+                    widget.activeNav == VibeHomeNavTab.settings
+                        ? VibeHomeNavTab.devices
+                        : VibeHomeNavTab.settings,
+                  );
+                },
+              ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -2038,6 +2126,347 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _TitleBarUpdateControl extends StatefulWidget {
+  const _TitleBarUpdateControl({
+    required this.state,
+    this.compact = false,
+    this.onCheckForUpdates,
+    this.onOpenUpdateDialog,
+  });
+
+  final VibeUpdateState state;
+  final bool compact;
+  final VoidCallback? onCheckForUpdates;
+  final VoidCallback? onOpenUpdateDialog;
+
+  @override
+  State<_TitleBarUpdateControl> createState() => _TitleBarUpdateControlState();
+}
+
+class _TitleBarUpdateControlState extends State<_TitleBarUpdateControl> {
+  bool _hovered = false;
+
+  Widget _buildCompactStatusButton({
+    required Key boxKey,
+    required String tooltip,
+    required Color backgroundColor,
+    required Color borderColor,
+    required Widget child,
+    Color? badgeDotColor,
+    VoidCallback? onTap,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          key: const ValueKey('vibe-titlebar-update-button'),
+          onTap: onTap,
+          child: AnimatedContainer(
+            key: boxKey,
+            duration: const Duration(milliseconds: 120),
+            width: 30,
+            height: 30,
+            decoration: BoxDecoration(
+              color: backgroundColor,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: borderColor, width: 1),
+            ),
+            child: Stack(
+              clipBehavior: Clip.none,
+              alignment: Alignment.center,
+              children: [
+                child,
+                if (badgeDotColor != null)
+                  Positioned(
+                    top: 4,
+                    right: 4,
+                    child: Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: badgeDotColor,
+                        shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(
+                            color: badgeDotColor.withAlpha(140),
+                            blurRadius: 4,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
+    final state = widget.state;
+    final phase = state.effectivePhase;
+    final openHandler = widget.onOpenUpdateDialog ?? widget.onCheckForUpdates;
+    final checkHandler = widget.onCheckForUpdates ?? widget.onOpenUpdateDialog;
+
+    if (phase == VibeUpdatePhase.checking) {
+      return _buildCompactStatusButton(
+        boxKey: const ValueKey('vibe-titlebar-update-checking-box'),
+        tooltip: l10n.workbenchUpdateCheckingTooltip,
+        backgroundColor: glass.brandSoft,
+        borderColor: glass.brandOrbitStart.withAlpha(_hovered ? 140 : 95),
+        onTap: openHandler,
+        child: SizedBox(
+          width: 14,
+          height: 14,
+          child: CircularProgressIndicator(
+            strokeWidth: 1.9,
+            valueColor: AlwaysStoppedAnimation<Color>(glass.brandOrbitStart),
+          ),
+        ),
+      );
+    }
+
+    if ((phase == VibeUpdatePhase.available && !state.isVersionSkipped) &&
+        state.latestVersion.isNotEmpty) {
+      final versionLabel = state.formattedLatestVersion;
+      if (widget.compact) {
+        return _buildCompactStatusButton(
+          boxKey: const ValueKey('vibe-titlebar-update-available-compact'),
+          tooltip: l10n.workbenchUpdateAvailableTooltip(versionLabel),
+          backgroundColor: glass.brandSoft,
+          borderColor: glass.brandOrbitStart.withAlpha(
+            _hovered ? 165 : (glass.isDark ? 120 : 95),
+          ),
+          badgeDotColor: glass.brandOrbitStart,
+          onTap: openHandler,
+          child: Icon(
+            Icons.arrow_circle_up_outlined,
+            size: 16,
+            color: glass.brandOrbitStart,
+          ),
+        );
+      }
+      return Tooltip(
+        message: l10n.workbenchUpdateAvailableTooltip(versionLabel),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: GestureDetector(
+            key: const ValueKey('vibe-titlebar-update-button'),
+            onTap: openHandler,
+            child: AnimatedContainer(
+              key: const ValueKey('vibe-titlebar-update-available-pill'),
+              duration: const Duration(milliseconds: 130),
+              height: 30,
+              padding: const EdgeInsets.only(left: 9, right: 10),
+              decoration: BoxDecoration(
+                color: glass.brandSoft,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(
+                  color: glass.brandOrbitStart.withAlpha(
+                    _hovered ? 165 : (glass.isDark ? 120 : 95),
+                  ),
+                  width: 1,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      color: glass.brandOrbitStart,
+                      shape: BoxShape.circle,
+                      boxShadow: [
+                        BoxShadow(
+                          color: glass.brandOrbitStart.withAlpha(130),
+                          blurRadius: 5,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Icon(
+                    Icons.arrow_upward_rounded,
+                    size: 13,
+                    color: glass.brandOrbitStart,
+                  ),
+                  const SizedBox(width: 3),
+                  Text(
+                    versionLabel,
+                    style: glass.monoStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: glass.brandOrbitStart,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (phase == VibeUpdatePhase.downloading ||
+        phase == VibeUpdatePhase.verifying) {
+      final progressLabel = phase == VibeUpdatePhase.verifying
+          ? l10n.updateVerifyingShort
+          : '${state.progressPercent}%';
+      if (widget.compact) {
+        return _buildCompactStatusButton(
+          boxKey: const ValueKey('vibe-titlebar-update-downloading-compact'),
+          tooltip: l10n.workbenchUpdateDownloadingTooltip(progressLabel),
+          backgroundColor: glass.brandSoft,
+          borderColor: glass.brandOrbitStart.withAlpha(_hovered ? 150 : 100),
+          onTap: openHandler,
+          child: SizedBox(
+            width: 14,
+            height: 14,
+            child: CircularProgressIndicator(
+              strokeWidth: 1.9,
+              valueColor: AlwaysStoppedAnimation<Color>(glass.brandOrbitStart),
+            ),
+          ),
+        );
+      }
+      return Tooltip(
+        message: l10n.workbenchUpdateDownloadingTooltip(progressLabel),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: GestureDetector(
+            key: const ValueKey('vibe-titlebar-update-button'),
+            onTap: openHandler,
+            child: AnimatedContainer(
+              key: const ValueKey('vibe-titlebar-update-downloading-pill'),
+              duration: const Duration(milliseconds: 130),
+              height: 30,
+              padding: const EdgeInsets.only(left: 9, right: 10),
+              decoration: BoxDecoration(
+                color: glass.brandSoft,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(
+                  color: glass.brandOrbitStart.withAlpha(_hovered ? 150 : 100),
+                  width: 1,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.8,
+                      valueColor:
+                          AlwaysStoppedAnimation<Color>(glass.brandOrbitStart),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    progressLabel,
+                    style: glass.monoStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: glass.brandOrbitStart,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (phase == VibeUpdatePhase.readyToInstall ||
+        phase == VibeUpdatePhase.installing) {
+      if (widget.compact) {
+        return _buildCompactStatusButton(
+          boxKey: const ValueKey('vibe-titlebar-update-ready-compact'),
+          tooltip: l10n.workbenchUpdateReadyTooltip,
+          backgroundColor: glass.mintSoft,
+          borderColor: glass.mint.withAlpha(
+            _hovered ? 165 : (glass.isDark ? 120 : 95),
+          ),
+          badgeDotColor: glass.mint,
+          onTap: openHandler,
+          child: Icon(
+            Icons.restart_alt_rounded,
+            size: 16,
+            color: glass.mint,
+          ),
+        );
+      }
+      return Tooltip(
+        message: l10n.workbenchUpdateReadyTooltip,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: GestureDetector(
+            key: const ValueKey('vibe-titlebar-update-button'),
+            onTap: openHandler,
+            child: AnimatedContainer(
+              key: const ValueKey('vibe-titlebar-update-ready-pill'),
+              duration: const Duration(milliseconds: 130),
+              height: 30,
+              padding: const EdgeInsets.only(left: 9, right: 10),
+              decoration: BoxDecoration(
+                color: glass.mintSoft,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(
+                  color: glass.mint.withAlpha(
+                    _hovered ? 165 : (glass.isDark ? 120 : 95),
+                  ),
+                  width: 1,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.restart_alt_rounded,
+                    size: 14,
+                    color: glass.mint,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    l10n.workbenchUpdateReadyPill,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: glass.mint,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return _TitleBarIconButton(
+      key: const ValueKey('vibe-titlebar-update-button'),
+      tooltip: l10n.workbenchUpdateCheckTooltip(state.formattedCurrentVersion),
+      icon: Icons.arrow_circle_up_outlined,
+      onPressed: checkHandler ?? () {},
     );
   }
 }

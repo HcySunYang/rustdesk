@@ -210,6 +210,8 @@ struct SkipRequest {
 struct UpdaterState {
     snapshot: UpdateStateSnapshot,
     latest_manifest: Option<ReleaseManifest>,
+    manifest_etag: Option<String>,
+    manifest_etag_value: Option<ReleaseManifest>,
     #[cfg(target_os = "macos")]
     cached_dmg_path: Option<std::path::PathBuf>,
     check_in_flight: bool,
@@ -230,6 +232,8 @@ impl UpdaterState {
                 skipped_version,
             ),
             latest_manifest: None,
+            manifest_etag: None,
+            manifest_etag_value: None,
             #[cfg(target_os = "macos")]
             cached_dmg_path: None,
             check_in_flight: false,
@@ -239,6 +243,28 @@ impl UpdaterState {
             cancel_download: Arc::new(AtomicBool::new(false)),
             #[cfg(target_os = "macos")]
             cancel_notify: Arc::new(hbb_common::tokio::sync::Notify::new()),
+        }
+    }
+
+    fn cached_manifest_etag(&self) -> Option<(String, ReleaseManifest)> {
+        match (&self.manifest_etag, &self.manifest_etag_value) {
+            (Some(etag), Some(manifest)) if !etag.is_empty() => {
+                Some((etag.clone(), manifest.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    fn update_manifest_etag(&mut self, etag: Option<String>, manifest: ReleaseManifest) {
+        match etag.map(|e| e.trim().to_owned()).filter(|e| !e.is_empty() && e.len() <= 256) {
+            Some(clean_etag) => {
+                self.manifest_etag = Some(clean_etag);
+                self.manifest_etag_value = Some(manifest);
+            }
+            None => {
+                self.manifest_etag = None;
+                self.manifest_etag_value = None;
+            }
         }
     }
 
@@ -798,9 +824,9 @@ mod macos_runtime {
     use super::*;
     use hbb_common::tokio::{self, sync::Notify};
     use reqwest::{
-        header::{HeaderMap, HeaderValue, ACCEPT, REFERER, USER_AGENT},
+        header::{HeaderMap, HeaderValue, ACCEPT, ETAG, IF_NONE_MATCH, REFERER, USER_AGENT},
         redirect::Policy,
-        Client, Response,
+        Client, Response, StatusCode,
     };
     use std::{
         fs::{self, File, OpenOptions},
@@ -1006,7 +1032,20 @@ mod macos_runtime {
         }
     }
 
-    async fn fetch_manifest_async(portal_base: &str) -> Result<ReleaseManifest, String> {
+    enum ManifestFetchOutcome {
+        Modified {
+            manifest: ReleaseManifest,
+            etag: Option<String>,
+        },
+        NotModified {
+            etag: Option<String>,
+        },
+    }
+
+    async fn fetch_manifest_async(
+        portal_base: &str,
+        cached_etag: Option<&str>,
+    ) -> Result<ManifestFetchOutcome, String> {
         let base_url = Url::parse(portal_base).map_err(|_| "Invalid portal URL".to_owned())?;
         let manifest_url = format!("{}/releases/latest.json", portal_base);
         let client = build_strict_client(
@@ -1021,6 +1060,11 @@ mod macos_runtime {
             headers.insert(USER_AGENT, ua);
         }
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
+        if let Some(etag) = cached_etag.map(str::trim).filter(|e| !e.is_empty()) {
+            if let Ok(val) = HeaderValue::from_str(etag) {
+                headers.insert(IF_NONE_MATCH, val);
+            }
+        }
 
         let mut response = client
             .get(&manifest_url)
@@ -1028,6 +1072,18 @@ mod macos_runtime {
             .send()
             .await
             .map_err(|err| format!("Manifest request failed: {err}"))?;
+        let response_etag = response
+            .headers()
+            .get(ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+
+        if response.status() == StatusCode::NOT_MODIFIED {
+            return Ok(ManifestFetchOutcome::NotModified {
+                etag: response_etag,
+            });
+        }
         if !response.status().is_success() {
             return Err(format!("Manifest request returned HTTP {}", response.status()));
         }
@@ -1044,18 +1100,47 @@ mod macos_runtime {
         }
         let raw: ReleaseManifest = serde_json::from_slice(&body)
             .map_err(|err| format!("Manifest JSON parse error: {err}"))?;
-        validate_manifest(raw)
+        let manifest = validate_manifest(raw)?;
+        Ok(ManifestFetchOutcome::Modified {
+            manifest,
+            etag: response_etag,
+        })
     }
 
     fn run_check_worker(portal_base: String) {
+        let cached_entry = {
+            let state = UPDATER.lock().unwrap_or_else(|e| e.into_inner());
+            state.cached_manifest_etag()
+        };
+        let cached_etag_ref = cached_entry.as_ref().map(|(e, _)| e.as_str());
+
         let fetch_result = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|err| format!("Failed to build check runtime: {err}"))
-            .and_then(|rt| rt.block_on(fetch_manifest_async(&portal_base)));
+            .and_then(|rt| rt.block_on(fetch_manifest_async(&portal_base, cached_etag_ref)));
 
         let manifest = match fetch_result {
-            Ok(m) => m,
+            Ok(ManifestFetchOutcome::Modified { manifest, etag }) => {
+                let mut state = UPDATER.lock().unwrap_or_else(|e| e.into_inner());
+                state.update_manifest_etag(etag, manifest.clone());
+                manifest
+            }
+            Ok(ManifestFetchOutcome::NotModified { etag }) => match cached_entry {
+                Some((prev_etag, cached_manifest)) => {
+                    let mut state = UPDATER.lock().unwrap_or_else(|e| e.into_inner());
+                    state.update_manifest_etag(etag.or(Some(prev_etag)), cached_manifest.clone());
+                    cached_manifest
+                }
+                None => {
+                    log::warn!("Received HTTP 304 without cached manifest");
+                    let mut state = UPDATER.lock().unwrap_or_else(|e| e.into_inner());
+                    if state.finish_check_cancelled_or_error(ERROR_NETWORK, FALLBACK_MSG_NETWORK) {
+                        emit_state_event(state.snapshot.to_json());
+                    }
+                    return;
+                }
+            },
             Err(err) => {
                 log::warn!("VibeRemote update check failed: {err}");
                 let mut state = UPDATER.lock().unwrap_or_else(|e| e.into_inner());
@@ -2194,5 +2279,31 @@ TeamIdentifier=A1B2C3D4E5
                 Some(Path::new("/tmp/cached.dmg"))
             );
         }
+    }
+
+    #[test]
+    fn manifest_etag_cache_roundtrip_and_invalidation() {
+        let manifest = sample_manifest();
+        let mut state = UpdaterState::new("1.5.13".to_owned(), 81, String::new());
+        assert!(state.cached_manifest_etag().is_none());
+
+        state.update_manifest_etag(Some("  \"etag-v14\"  ".to_owned()), manifest.clone());
+        let (etag, cached) = state
+            .cached_manifest_etag()
+            .expect("valid etag and manifest should be cached");
+        assert_eq!(etag, "\"etag-v14\"");
+        assert_eq!(cached.version, manifest.version);
+
+        // Blank or oversized ETag clears cache safely
+        state.update_manifest_etag(Some("   ".to_owned()), manifest.clone());
+        assert!(state.cached_manifest_etag().is_none());
+
+        state.update_manifest_etag(Some("a".repeat(300)), manifest.clone());
+        assert!(state.cached_manifest_etag().is_none());
+
+        state.update_manifest_etag(Some("\"etag-v15\"".to_owned()), manifest.clone());
+        assert!(state.cached_manifest_etag().is_some());
+        state.update_manifest_etag(None, manifest);
+        assert!(state.cached_manifest_etag().is_none());
     }
 }

@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from sqlalchemy.exc import IntegrityError
 
 from app.config import Settings, load_settings
+from app.release_cache import ReleaseCache, ReleaseFetcher
 from app.db import (
     AccountDisabledError,
     Database,
@@ -292,6 +293,7 @@ def create_app(
     settings: Settings | None = None,
     *,
     sms_provider: SmsProvider | None = None,
+    release_fetcher: ReleaseFetcher | None = None,
     time_fn: Callable[[], float] | None = None,
     auto_create_tables: bool | None = None,
 ) -> FastAPI:
@@ -321,6 +323,11 @@ def create_app(
 
     captcha_store = SliderCaptchaStore(cfg.token_secret, time_fn=time_fn)
     rebind_store = RebindTicketStore(cfg.token_secret, time_fn=time_fn)
+    release_cache = ReleaseCache(
+        cfg.portal_url,
+        poll_interval_seconds=cfg.release_poll_interval_seconds,
+        fetcher=release_fetcher,
+    )
     phone_locks = _KeyedAsyncLockPool()
     quota_lock = asyncio.Lock()
     admin_phone_hmacs = frozenset(
@@ -330,15 +337,18 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         logger.info(
-            "vr/api started (env=%s, registration_mode=%s, sms_enabled=%s, heartbeat_ttl=%ds)",
+            "vr/api started (env=%s, registration_mode=%s, sms_enabled=%s, heartbeat_ttl=%ds, release_cache=%s)",
             cfg.env,
             cfg.registration_mode,
             cfg.sms_enabled,
             cfg.heartbeat_ttl_seconds,
+            release_cache.enabled,
         )
+        release_cache.start()
         try:
             yield
         finally:
+            await release_cache.stop()
             db.close()
 
     app = FastAPI(
@@ -353,6 +363,7 @@ def create_app(
     app.state.sms_provider = provider
     app.state.captcha_store = captcha_store
     app.state.rebind_store = rebind_store
+    app.state.release_cache = release_cache
 
     @app.middleware("http")
     async def security_headers_middleware(request: Request, call_next):
@@ -1488,6 +1499,22 @@ def create_app(
             return _error_response(404, "Invite code not found", "INVITE_NOT_FOUND")
         return JSONResponse(status_code=200, content={"ok": True, "code": norm})
 
+    @app.post("/api/vr/admin/release-refresh")
+    async def vr_admin_release_refresh(request: Request) -> JSONResponse:
+        _admin, err = await require_admin_async(request)
+        if err is not None:
+            return err
+        if not release_cache.enabled:
+            return JSONResponse(
+                status_code=200,
+                content={"ok": True, "enabled": False, "latest_release": None},
+            )
+        latest = await release_cache.refresh_once()
+        return JSONResponse(
+            status_code=200,
+            content={"ok": True, "enabled": True, "latest_release": latest},
+        )
+
     # ------------------------------------------------------------------
     # 6. Multi-Tenant Upgraded Legacy Endpoints (Spec §8.2)
     # ------------------------------------------------------------------
@@ -1818,13 +1845,17 @@ def create_app(
         result.sort(
             key=lambda d: (not d["bound"], not d["in_address_book"], not d["online"], d["id"])
         )
+        response_payload: dict[str, Any] = {
+            "devices": result,
+            "ttl_seconds": cfg.heartbeat_ttl_seconds,
+            "server_time": now,
+        }
+        latest_release = release_cache.snapshot()
+        if latest_release is not None:
+            response_payload["latest_release"] = latest_release
         return JSONResponse(
             status_code=200,
-            content={
-                "devices": result,
-                "ttl_seconds": cfg.heartbeat_ttl_seconds,
-                "server_time": now,
-            },
+            content=response_payload,
         )
 
     @app.post("/api/vr/devices/online")

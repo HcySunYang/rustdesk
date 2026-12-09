@@ -2196,4 +2196,119 @@ def test_aliyun_pnvs_verify_handles_isv_validate_fail_as_invalid_otp(
     assert res.provider_code == "isv.ValidateFail"
 
 
+# ======================================================================
+# 12. Release Cache & Piggyback Update Push (Auto Update V1.1 / U4)
+# ======================================================================
+def test_portal_url_config_validation() -> None:
+    # Empty is allowed (disables release cache)
+    cfg = load_settings(make_env(VR_PORTAL_URL=""))
+    assert cfg.portal_url == ""
+
+    # Prod enforces https and strips trailing slash
+    cfg_ok = load_settings(make_env(VR_PORTAL_URL="https://viberemote.example.com/"))
+    assert cfg_ok.portal_url == "https://viberemote.example.com"
+
+    with pytest.raises(ConfigError, match="VR_PORTAL_URL"):
+        load_settings(make_env(VR_ENV="prod", VR_PORTAL_URL="http://viberemote.example.com"))
+
+    with pytest.raises(ConfigError, match="VR_PORTAL_URL"):
+        load_settings(
+            make_env(VR_ENV="prod", VR_PORTAL_URL="https://user:pass@viberemote.example.com")
+        )
+
+    with pytest.raises(ConfigError, match="VR_PORTAL_URL"):
+        load_settings(
+            make_env(VR_ENV="prod", VR_PORTAL_URL="https://viberemote.example.com?foo=bar")
+        )
+
+
+def test_release_cache_etag_304_rollback_and_devices_piggyback() -> None:
+    from app.release_cache import FetchResult
+
+    calls: list[tuple[str, str | None]] = []
+    state = {
+        "status": 200,
+        "etag": '"etag-v15"',
+        "body": json.dumps({"version": "1.5.15", "buildNumber": 83}).encode("utf-8"),
+    }
+
+    def fake_fetcher(url: str, etag: str | None) -> FetchResult:
+        calls.append((url, etag))
+        if etag is not None and etag == state["etag"]:
+            return FetchResult(status=304, etag=etag, body=b"")
+        return FetchResult(status=state["status"], etag=state["etag"], body=state["body"])
+
+    clk = MutableClock()
+    stub = StubSmsProvider(time_fn=clk)
+    cfg = load_settings(
+        make_env(
+            VR_REGISTRATION_MODE="open",
+            VR_PORTAL_URL="https://viberemote.example.com",
+            VR_RELEASE_POLL_INTERVAL_SECONDS="3600",
+        )
+    )
+    app = create_app(cfg, sms_provider=stub, release_fetcher=fake_fetcher, time_fn=clk)
+
+    with TestClient(app) as client:
+        admin = sms_login_flow(client, stub, ADMIN_PHONE, device_id="950000001")
+        user = sms_login_flow(client, stub, USER_A_PHONE, device_id="950000002")
+        admin_tok = admin["access_token"]
+        user_tok = user["access_token"]
+
+        # Force initial sync and verify /api/vr/devices piggybacks latest_release
+        r_ref1 = client.post("/api/vr/admin/release-refresh", headers=auth_headers(admin_tok))
+        assert r_ref1.status_code == 200
+        assert r_ref1.json() == {
+            "ok": True,
+            "enabled": True,
+            "latest_release": {"version": "1.5.15", "build_number": 83},
+        }
+
+        devs_body = client.get("/api/vr/devices", headers=auth_headers(user_tok)).json()
+        assert devs_body["latest_release"] == {"version": "1.5.15", "build_number": 83}
+
+        # Non-admin cannot call admin refresh endpoint
+        assert (
+            client.post("/api/vr/admin/release-refresh", headers=auth_headers(user_tok)).status_code
+            == 403
+        )
+
+        # Second refresh sends If-None-Match and keeps cached hint on 304
+        r_ref2 = client.post("/api/vr/admin/release-refresh", headers=auth_headers(admin_tok))
+        assert r_ref2.status_code == 200
+        assert r_ref2.json()["latest_release"] == {"version": "1.5.15", "build_number": 83}
+        assert calls[-1][1] == '"etag-v15"'
+
+        # Invalid JSON / bad semver does NOT clobber last valid hint
+        state["etag"] = '"etag-bad"'
+        state["body"] = json.dumps({"version": "latest", "buildNumber": 99}).encode("utf-8")
+        r_ref3 = client.post("/api/vr/admin/release-refresh", headers=auth_headers(admin_tok))
+        assert r_ref3.status_code == 200
+        assert r_ref3.json()["latest_release"] == {"version": "1.5.15", "build_number": 83}
+
+        # Valid new release / rollback updates hint cleanly
+        state["etag"] = '"etag-v16"'
+        state["body"] = json.dumps({"version": "1.5.16", "buildNumber": 84}).encode("utf-8")
+        r_ref4 = client.post("/api/vr/admin/release-refresh", headers=auth_headers(admin_tok))
+        assert r_ref4.status_code == 200
+        assert r_ref4.json()["latest_release"] == {"version": "1.5.16", "build_number": 84}
+
+        devs_body2 = client.get("/api/vr/devices", headers=auth_headers(user_tok)).json()
+        assert devs_body2["latest_release"] == {"version": "1.5.16", "build_number": 84}
+
+
+def test_devices_omits_latest_release_when_portal_url_unconfigured() -> None:
+    app, stub, _ = build_test_app(VR_REGISTRATION_MODE="open", VR_PORTAL_URL="")
+    with TestClient(app) as client:
+        admin = sms_login_flow(client, stub, ADMIN_PHONE, device_id="960000001")
+        tok = admin["access_token"]
+        devs_body = client.get("/api/vr/devices", headers=auth_headers(tok)).json()
+        assert "latest_release" not in devs_body
+
+        r_ref = client.post("/api/vr/admin/release-refresh", headers=auth_headers(tok))
+        assert r_ref.status_code == 200
+        assert r_ref.json() == {"ok": True, "enabled": False, "latest_release": None}
+
+
+
 

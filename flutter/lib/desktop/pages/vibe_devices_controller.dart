@@ -212,17 +212,53 @@ class VibeDeviceItem {
   }
 }
 
+/// Lightweight release hint piggybacked onto `GET <apiServer>/api/vr/devices`.
+@immutable
+class VibeReleaseHint {
+  const VibeReleaseHint({
+    required this.version,
+    required this.buildNumber,
+  });
+
+  final String version;
+  final int buildNumber;
+
+  static VibeReleaseHint? tryParseJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final version = (raw['version'] ?? '').toString().trim();
+    if (version.isEmpty) return null;
+    final rawBuild = raw['build_number'] ?? raw['buildNumber'] ?? 0;
+    final buildNumber = rawBuild is num
+        ? rawBuild.toInt()
+        : int.tryParse(rawBuild.toString()) ?? 0;
+    if (buildNumber < 0) return null;
+    return VibeReleaseHint(version: version, buildNumber: buildNumber);
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return other is VibeReleaseHint &&
+        other.version == version &&
+        other.buildNumber == buildNumber;
+  }
+
+  @override
+  int get hashCode => Object.hash(version, buildNumber);
+}
+
 /// Parsed response for `GET <apiServer>/api/vr/devices`.
 class VrDevicesResponse {
   const VrDevicesResponse({
     required this.devices,
     required this.ttlSeconds,
     required this.serverTime,
+    this.latestRelease,
   });
 
   final List<VibeDeviceItem> devices;
   final int ttlSeconds;
   final int serverTime;
+  final VibeReleaseHint? latestRelease;
 
   static VrDevicesResponse? tryParseJson(String body) {
     if (body.trim().isEmpty) return null;
@@ -251,11 +287,14 @@ class VrDevicesResponse {
       final serverTime = rawServerTime is num
           ? rawServerTime.toInt()
           : int.tryParse(rawServerTime?.toString() ?? '') ?? 0;
+      final latestRelease =
+          VibeReleaseHint.tryParseJson(decoded['latest_release']);
 
       return VrDevicesResponse(
         devices: devices,
         ttlSeconds: ttlSeconds,
         serverTime: serverTime,
+        latestRelease: latestRelease,
       );
     } catch (_) {
       return null;
@@ -560,6 +599,7 @@ class VibeDevicesController extends ChangeNotifier {
     required List<Peer> Function() getFavPeers,
     required List<Peer> Function() getRecentPeers,
     VoidCallback? onUnauthorized,
+    ValueChanged<VibeReleaseHint>? onReleaseHint,
     this.refreshInterval = const Duration(seconds: 12),
   })  : _fetchVrDevices = fetchVrDevices,
         _queryHbbsOnlines = queryHbbsOnlines,
@@ -571,13 +611,17 @@ class VibeDevicesController extends ChangeNotifier {
         _getAbPeers = getAbPeers,
         _getFavPeers = getFavPeers,
         _getRecentPeers = getRecentPeers,
-        _onUnauthorized = onUnauthorized;
+        _onUnauthorized = onUnauthorized,
+        _onReleaseHint = onReleaseHint;
 
   static bool _alwaysHasToken() => true;
 
   /// Creates a production controller wired to RustDesk's existing `gFFI`,
   /// `bind`, and `http_service`.
-  factory VibeDevicesController.live({VoidCallback? onUnauthorized}) {
+  factory VibeDevicesController.live({
+    VoidCallback? onUnauthorized,
+    ValueChanged<VibeReleaseHint>? onReleaseHint,
+  }) {
     return VibeDevicesController(
       fetchVrDevices: _fetchLiveVrDevices,
       queryHbbsOnlines: (ids) => bind.queryOnlines(ids: ids),
@@ -597,6 +641,7 @@ class VibeDevicesController extends ChangeNotifier {
       getFavPeers: () => List<Peer>.from(gFFI.favoritePeersModel.peers),
       getRecentPeers: () => List<Peer>.from(gFFI.recentPeersModel.peers),
       onUnauthorized: onUnauthorized,
+      onReleaseHint: onReleaseHint,
     );
   }
 
@@ -614,10 +659,12 @@ class VibeDevicesController extends ChangeNotifier {
   final List<Peer> Function() _getFavPeers;
   final List<Peer> Function() _getRecentPeers;
   final VoidCallback? _onUnauthorized;
+  final ValueChanged<VibeReleaseHint>? _onReleaseHint;
   final Duration refreshInterval;
 
   List<VibeDeviceItem> _devices = const [];
   List<VibeDeviceItem> _vrApiDevices = const [];
+  VibeReleaseHint? _latestReleaseHint;
   final Set<String> _hbbsOnlineIds = <String>{};
   final Set<String> _hbbsOfflineIds = <String>{};
 
@@ -634,6 +681,7 @@ class VibeDevicesController extends ChangeNotifier {
   Worker? _userWorker;
 
   List<VibeDeviceItem> get devices => _devices;
+  VibeReleaseHint? get latestReleaseHint => _latestReleaseHint;
   int get serverTime => _serverTime;
   bool get wssEnabled => _wssEnabled;
   bool get vrApiActive => _vrApiActive;
@@ -764,6 +812,11 @@ class VibeDevicesController extends ChangeNotifier {
               _vrApiDevices = vrResp.devices;
               _serverTime = vrResp.serverTime;
               _vrApiActive = true;
+              final hint = vrResp.latestRelease;
+              if (hint != null) {
+                _latestReleaseHint = hint;
+                _onReleaseHint?.call(hint);
+              }
             }
           } on VrDevicesUnauthorizedException {
             if (_disposed) return;

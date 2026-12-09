@@ -118,6 +118,28 @@ def _parse_optional_url(raw: str, key: str) -> str:
     return stripped
 
 
+def _parse_optional_portal_url(raw: str, vr_env: str) -> str:
+    stripped = raw.strip()
+    if not stripped:
+        return ""
+    if _is_placeholder(stripped):
+        raise ConfigError("VR_PORTAL_URL must not contain placeholder values")
+    from urllib.parse import urlparse
+
+    parsed = urlparse(stripped)
+    scheme = parsed.scheme.lower()
+    if vr_env == "prod":
+        if scheme != "https":
+            raise ConfigError("VR_PORTAL_URL must use https:// when VR_ENV=prod")
+    elif scheme not in {"https", "http"}:
+        raise ConfigError("VR_PORTAL_URL must start with https:// or http://")
+    if not parsed.hostname or parsed.username is not None or parsed.password is not None:
+        raise ConfigError("VR_PORTAL_URL must have a valid host and no embedded credentials")
+    if parsed.query or parsed.fragment:
+        raise ConfigError("VR_PORTAL_URL must not contain query parameters or fragments")
+    return stripped.rstrip("/")
+
+
 def _validate_database_url(vr_env: str, raw_url: str) -> str:
     if _is_placeholder(raw_url):
         raise ConfigError("VR_DATABASE_URL is required and must not be a placeholder")
@@ -195,6 +217,8 @@ class Settings:
     max_devices: int
     allowed_device_ids: frozenset[str]
     log_level: str
+    portal_url: str = ""
+    release_poll_interval_seconds: int = 60
 
 
 def load_settings(env: Mapping[str, str] | None = None) -> Settings:
@@ -323,6 +347,14 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
 
     terms_url = _parse_optional_url(source.get("VR_TERMS_URL", ""), "VR_TERMS_URL")
     privacy_url = _parse_optional_url(source.get("VR_PRIVACY_URL", ""), "VR_PRIVACY_URL")
+    portal_url = _parse_optional_portal_url(source.get("VR_PORTAL_URL", ""), vr_env)
+    release_poll_interval_seconds = _parse_int(
+        source,
+        "VR_RELEASE_POLL_INTERVAL_SECONDS",
+        60,
+        min_value=30,
+        max_value=3600,
+    )
 
     trusted_proxy_cidrs = _parse_cidrs(source.get("VR_TRUSTED_PROXY_CIDRS", "172.32.0.0/16"))
     heartbeat_ttl_seconds = _parse_int(
@@ -367,6 +399,8 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         sms_daily_global_cap=sms_daily_global_cap,
         terms_url=terms_url,
         privacy_url=privacy_url,
+        portal_url=portal_url,
+        release_poll_interval_seconds=release_poll_interval_seconds,
         trusted_proxy_cidrs=trusted_proxy_cidrs,
         heartbeat_ttl_seconds=heartbeat_ttl_seconds,
         max_devices=max_devices,

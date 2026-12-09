@@ -32,7 +32,22 @@ class _StubUpdateBridge implements VibeUpdateBridge {
   Future<String> getCommon(String key) async => '';
 
   @override
+  String getLocalOption(String key) => '';
+
+  @override
+  Future<void> setLocalOption(String key, String value) async {}
+
+  @override
   Future<bool> launchExternalUrl(Uri uri) async => true;
+
+  @override
+  Future<bool> showUpdateNotification({
+    required String version,
+    required String title,
+    required String body,
+    bool onlyWhenBackground = true,
+  }) async =>
+      false;
 
   @override
   void registerStateListener(void Function(Map<String, dynamic> evt) onEvent) {
@@ -566,6 +581,109 @@ void main() {
 
       expect(find.text('Custom Hotkeys'), findsOneWidget);
       expectNoUnexpectedCjkText(tester);
+    });
+
+    testWidgets(
+        'VibeHomeWorkbenchView English titlebar never overflows at 800x600 or 720x600 across update pills',
+        (tester) async {
+      VibeL10n.setTestLocale(VibeLocale.en);
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final states = <VibeUpdateState>[
+        const VibeUpdateState(
+          phase: VibeUpdatePhase.available,
+          currentVersion: '1.5.14',
+          latestVersion: '1.10.15',
+          sizeLabel: '35 MB',
+        ),
+        const VibeUpdateState(
+          phase: VibeUpdatePhase.verifying,
+          currentVersion: '1.5.14',
+          latestVersion: '1.10.15',
+        ),
+        const VibeUpdateState(
+          phase: VibeUpdatePhase.readyToInstall,
+          currentVersion: '1.5.14',
+          latestVersion: '1.10.15',
+        ),
+      ];
+
+      for (final viewport in const [Size(800, 600), Size(720, 600)]) {
+        tester.view.physicalSize = viewport;
+        tester.view.devicePixelRatio = 1.0;
+
+        for (final updateState in states) {
+          await tester.pumpWidget(
+            VibeL10nScope(
+              locale: VibeLocale.en,
+              child: MaterialApp(
+                theme: MyTheme.lightTheme,
+                locale: VibeLocale.en.flutterLocale,
+                home: VibeHomeWorkbenchView(
+                  devices: const [],
+                  serverTime: 1700000100,
+                  isLoading: false,
+                  isRefreshing: false,
+                  myId: '999888777',
+                  gatewayHost: 'vr.example.test:9443',
+                  svcStatus: SvcStatus.ready,
+                  svcStopped: false,
+                  wssEnabled: true,
+                  isLoggedIn: true,
+                  userName: 'tester',
+                  apiServerConfigured: true,
+                  hasWhitelist: true,
+                  hasPermanentPassword: true,
+                  permissions: const VibePermissionSnapshot(
+                    screenRecording: true,
+                    accessibility: true,
+                    inputMonitoring: true,
+                  ),
+                  activeNav: VibeHomeNavTab.devices,
+                  themeMode: ThemeMode.light,
+                  onSelectNav: (_) {},
+                  onToggleService: (_) {},
+                  onRefreshDevices: () {},
+                  onConnect: (_, __) {},
+                  onCopyMyId: () {},
+                  onLogin: () {},
+                  onLogout: () {},
+                  onRequestPermission: (_) {},
+                  onCycleThemeMode: () {},
+                  settingsBuilder: (_) => const SizedBox.shrink(),
+                  updateState: updateState,
+                  onCheckForUpdates: () {},
+                  onOpenUpdateDialog: () {},
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          expect(tester.takeException(), isNull);
+          expect(
+            find.byKey(const ValueKey('vibe-titlebar-update-button')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('vibe-settings-gear-button')),
+            findsOneWidget,
+          );
+          // Draggable spacer stays usable (> 0px) and settings button fits inside window
+          final dragSpacerRect = tester.getRect(
+            find.byKey(const ValueKey('vibe-titlebar-drag-spacer')),
+          );
+          expect(dragSpacerRect.width, greaterThan(0));
+          final settingsRect = tester.getRect(
+            find.byKey(const ValueKey('vibe-settings-gear-button')),
+          );
+          expect(settingsRect.right, lessThanOrEqualTo(viewport.width));
+          expectNoUnexpectedCjkText(tester);
+        }
+      }
     });
   });
 }
