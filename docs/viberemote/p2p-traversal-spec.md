@@ -1,6 +1,6 @@
-# VibeRemote · 全场景 P2P 打洞优先与自适应传输架构规格书（Production Spec · V1.0）
+# VibeRemote · 全场景 P2P 打洞优先与自适应传输架构规格书（Production Spec · V1.1）
 
-> **文档状态**：`V1.0 初稿定稿（待评审确认后按 Phase P1 → P3 推进研发）`  
+> **文档状态**：`V1.1（Phase P1 已上线 v1.5.18，根据 2026-12-10 微软中国实测修正现网画像并锁定 Phase P2 破局需求）`  
 > **适用范围**：VibeRemote macOS（Phase P1–P3 优先落地）及后续 iOS / iPadOS（共享 Rust 核心 `src/vibe_p2p/`）  
 > **关联基线**：[PRD.md](./PRD.md) · [roadmap.md](./roadmap.md) · [user-system-spec.md](./user-system-spec.md) · [aliyun-resource-spec.md](./infra/aliyun-resource-spec.md) · [step01-audit-and-network.md](./infra/step01-audit-and-network.md)
 
@@ -10,20 +10,20 @@
 
 ### 1.1 现网问题实证（微软中国 ↔ 北京家庭宽带）
 
-在 `2026-12-09` 双 Mac 实测中，当前架构暴露出 4 个结构性短板，导致跨企业网 / 跨国场景几乎 **100% 退化至低速中继**：
+在 `2026-12-09` 双 Mac 基线排查与 `2026-12-10` Phase P1（`v1.5.18`）真机实测中，跨企业网 / 跨国场景暴露出 **5 个核心现网实证**（全部经脱敏抓包与路由表复核）：
 
 1. **TCP NAT 与 UDP NAT 强耦合误杀**：
-   - RustDesk 基线 `test_nat_type_()`（[common.rs](../../src/common.rs)）仅测试 **TCP NAT**（`:21116/tcp` vs `:21115/tcp`）。
-   - 微软中国公司网实测表现为 **TCP `SYMMETRIC`（对称 NAT）+ UDP `Cone / EIM`（锥型 NAT）**——典型企业网关特征。
-   - 然而 [rendezvous_mediator.rs](../../src/rendezvous_mediator.rs) 在 `ph.nat_type == SYMMETRIC` 时直接判定 `relay_v4 = true`，**一刀切关闭传统 UDP 打洞**，412 ms 内直接退回 Relay。
+   - RustDesk 基线 `test_nat_type_()`（[common.rs](../../src/common.rs)）仅测试 **TCP NAT**（`:21116/tcp` vs `:21115/tcp`），并在 `ph.nat_type == SYMMETRIC` 时于 [rendezvous_mediator.rs](../../src/rendezvous_mediator.rs) 直接一刀切关闭传统 UDP 打洞，412 ms 内直接退回 Relay。
 2. **开源 `hbbs 1.1.16` 现代打洞信令缺失**：
-   - 实测现有开源 `hbbs` 不响应 `TestNatRequest (UDP)`（`port=0`），不支持 `KeyExchange` 加密握手，也无法转发 WebRTC SDP 与 Trickle `IceCandidate`。
-   - 导致客户端二进制中**已经内置编译**的 `WebRTCStream`（`libs/hbb_common/src/webrtc.rs`）与 `KcpStream`（`kcp-sys`）在自建私服上全部闲置。
-3. **缺少非对称 / 对称 NAT 攻坚与后台升级机制**：
-   - 一旦首连 1–2.5s 窗口内 P2P 未完成，整场长达数小时的工作会话永久锁定在 Relay 上，不再尝试升级。
-   - 面对「单侧对称 NAT（如 4G/5G 热点、部分运营商家宽 CGNAT ↔ 企业网/家宽 Cone NAT）」，缺乏端口预测（Port Prediction）与 Tailscale 级生日攻击（Birthday Attack）打洞。
-4. **国内与跨境 STUN 可达性失衡**：
-   - 上游 `DEFAULT_ICE_SERVERS` 包含中国大陆不可达的 `stun.l.google.com:19302`，缺少国内低延迟 STUN 冗余，拖慢大陆侧候选地址收集。
+   - 开源 `hbbs` 不响应 `TestNatRequest (UDP)`（`port=0`），不支持 `KeyExchange` 加密握手，也无法转发 WebRTC SDP 与 Trickle `IceCandidate`。（已在 Phase P1 通过 `vr/api` `/api/vr/signal` WSS 根治）
+3. **企业 ZTNA / Fake-IP（`6.6.0.0/16 -> utun`）劫持域名型 STUN（`2026-12-10` `v1.5.18` 实测新发现 · 致命根因）**：
+   - 微软中国公司网 Mac 上全部域名型 STUN（`stun.cloudflare.com`、`stun.miwifi.com`、`stun.qq.com`、`stun.nextcloud.com`、`stun.antisip.com`）均被系统 DNS 解析为 **`6.6.0.0/16` Fake-IP**，经路由表 `6.6/16 -> utun` 导进虚拟代理网卡导致 **UDP STUN 全部超时**（且可能诱导 `nat_probe` 读出代理虚构的假 `EIM` 状态），致使 WebRTC ICE 根本无法收集物理网卡 `en0` 的真实公网 `srflx` 候选；
+   - 实测绕开 `6.6.x.x` Fake-IP、直接向**纯数字公网 STUN IP** 发包时，数据包按默认路由直出物理口 `en0`，**58 ms 即获真实公网响应**。
+4. **微软中国公司网 `en0` 物理出口实为随机对称 NAT（`EDM_RAND`）+ 多出口 IP 池（`2026-12-10` 实测修正）**：
+   - 绕开 `6.6.x.x` 后，同一本地 UDP Socket 并发探测 3 个不同公网 STUN IP，返回的外网映射呈现完全随机的外部端口（`6643` / `47997` / `41186`）且出口公网 IP 在同一企业出口池（`<CORP_EGRESS_IP_A>` / `<CORP_EGRESS_IP_B>`）间存在切换；
+   - **架构结论**：微软中国公司网物理口 UDP 畅通（58–185 ms），但属于 **Hard Side（`EDM_RAND`）**而非早期经虚拟路由误判的 `Cone/EIM`。纯 `L3 WebRTC ICE` 在物理上无法打穿「公司 `EDM_RAND` ↔ 家宽 `Cone/EIM`（无 UPnP/公网 IPv6）」，**必须由 Phase P2 的 Fake-IP STUN 绕过 + `L5` 生日攻击 + Stage 2 后台无感热切**联合攻克。
+5. **缺少后台无感升级与单侧对称攻坚**：
+   - `v1.5.18` 实测中 `/api/vr/signal` 双向信令与 `offer -> answer`（267 ms）已完全跑通，但因 `WebRTC` 在 `connecting` 状态撑满 `1.8s` Stage 1 偏好窗口被中止，直接永久锁定 `Relay`（181 ms）。需要 Stage 2 后台非阻塞完成 `L3/L4/L5` 握手与质量门禁后再无感热切。
 
 ### 1.2 第一性原理产品目标（P2P-First Manifesto）
 
@@ -71,9 +71,9 @@
 | **L0 · LAN / 虚拟组网** | 🟢 **L0 直连** (`<2 ms`) | 🟢 L1 | 🟢 L2 | 🟢 L3 | 🟢 L4 | 🟢 L5 |
 | **L1 · 公网 IPv6** | 🟢 L1 | 🟢 **L1 IPv6 UDP 直连** (`99%+`) | 🟢 L2 | 🟢 L3 | 🟢 L4 | 🟢 L5 |
 | **L2 · UPnP/PCP/NAT-PMP** | 🟢 L2 | 🟢 L2 | 🟢 **L2 单向直达** (`99%+`) | 🟢 **L2 单向直达** | 🟢 **L2 单向直达** | 🟢 **L2 单向直达** *(可破单侧 Hard NAT!)* |
-| **L3 · UDP Cone (EIM)** *(微软中国实测)* | 🟢 L3 | 🟢 L3 | 🟢 L2 | 🟢 **L3 WebRTC ICE** (`98%+`) | 🟢 **L4 端口预测** (`~85%`) | 🟢 **L5 生日攻击** (`98.3%`) |
+| **L3 · UDP Cone (EIM)** *(多数北京家宽)* | 🟢 L3 | 🟢 L3 | 🟢 L2 | 🟢 **L3 WebRTC ICE** (`98%+`) | 🟢 **L4 端口预测** (`~85%`) | 🟢 **L5 生日攻击** (`98.3%`) |
 | **L4 · UDP Symmetric (顺序 Δ)** | 🟢 L4 | 🟢 L4 | 🟢 L2 | 🟢 L4 (`~85%`) | 🟡 双向小窗口预测 (`~40%`) → 兜底 L6 | 🔴 物理不可达 → **L6 Relay** |
-| **L5 · UDP Symmetric (随机 Hard)** | 🟢 L5 | 🟢 L5 | 🟢 L2 *(家宽路由器开 UPnP 可破!)* | 🟢 L5 (`98.3%`) | 🔴 → **L6 Relay** | 🔴 物理不可达 → **L6 Relay** |
+| **L5 · UDP Symmetric (随机 Hard)** *(微软中国 `en0` 实测)* | 🟢 L5 | 🟢 L5 | 🟢 L2 *(家宽路由器开 UPnP 可破!)* | 🟢 **L5 (`98.3%`)** *(Phase P2 破局核心)* | 🔴 → **L6 Relay** | 🔴 物理不可达 → **L6 Relay** |
 
 ### 2.3 生日攻击（Birthday Paradox）精确数学模型（L5）
 
@@ -417,14 +417,18 @@ $$\text{BDP} = \frac{30 \times 10^6 \text{ bps} \times 0.10 \text{ s}}{8} = 375\
   - `cargo test --lib` 全绿（含 NAT 分类、信令协议、STUN 解析、越权拒绝单测）；
   - **真机实测**：微软中国 Mac ↔ 北京家里 Mac（家宽为 Cone / 开启 UPnP / 有 IPv6 任一条件）**首次连接即直出 `P2P` 绿标，4:4:4 30 Mbps 滚屏流畅，阿里云杭州 ECS 中继流量 = `0 B`**。
 
-### Phase P2 · 硬核单侧对称 NAT 攻坚 + 后台无感升级 + KCP 高吞吐调优
+### Phase P2 · Fake-IP STUN 绕过 + 硬核单侧对称 NAT 攻坚 + 后台无感升级 + KCP 高吞吐调优
 - **范围**：
-  1. 落地 `punch.rs` 中 **`L4` 端口预测** 与 **`L5` 生日攻击**（`N=256 × M=1024`，HMAC 校验，瞬时 FD 回收，`KcpStream` + NaCl E2EE 移交）；
-  2. 落地 `upgrade.rs`（Stage 2 后台升级 + 3 包质量门禁 + `SwappableTransport` Make-Before-Break 无感热切 + macOS 网络变更自动重探）；
-  3. 落地第 6.2 节 KCP 1200B MTU / 512 窗口 / BDP 调优与 15s NAT Keepalive。
+  1. **企业 ZTNA Fake-IP STUN 绕过（`2026-12-10` 微软中国实测前置必改）**：
+     - `nat_probe.rs` 过滤解析落入 `6.6.0.0/16` / `198.18.0.0/15` 等 Fake-IP 段的 STUN 结果，优先使用内置纯数字公网 STUN IP（或 DoH 兜底解析）直走物理口 `en0`，同时在 `vibe_config.rs` 的 `OPTION_ICE_SERVERS` 中补充直连数字公网 STUN 节点，确保 `nat_probe` 与 WebRTC ICE 均不被企业 ZTNA `utun` 劫持；
+     - 在 `LocalNatProfile` 中记录所有观测到的外网出口 IP 集合（`external_ipv4s`），以适配企业多出口 NAT 池（`<CORP_EGRESS_IP_A>` / `<CORP_EGRESS_IP_B>`）场景下的 `L5` 生日攻击喷射目标校验。
+  2. 落地 `punch.rs` 中 **`L4` 端口预测** 与 **`L5` 生日攻击**（`N=256 × M=1024`，HMAC 校验，瞬时 FD 回收，`KcpStream` + NaCl E2EE 移交；当 Hard 侧检测到多出口 IP 时，验证对同一目标公网 IP 的 256 路出站是否绑定至同一或极少出口 IP，并按需把主要出口 IP 纳入 `punch_plan`）；
+  3. 落地 `upgrade.rs`（Stage 2 后台升级 + 3 包质量门禁 + `SwappableTransport` Make-Before-Break 无感热切 + macOS 网络变更自动重探）；
+  4. 落地第 6.2 节 KCP 1200B MTU / 512 窗口 / BDP 调优与 15s NAT Keepalive。
 - **验收标准**：
+  - `nat_probe` 单测验证 Fake-IP（`6.6.0.0/16`、`198.18.0.0/15`）DNS 劫持过滤与纯数字 STUN IP 直出回退；
   - 搭建本地双 NAT 仿真单测（Mock `EIM ↔ EDM_SEQ` 与 `EIM ↔ EDM_RAND`）：端口预测成功率 `≥ 90%`，生日攻击在 `R=64511` 仿真下成功率 `≥ 95%` 且结束后泄漏 Socket = `0`；
-  - **真机实测**：手机 5G 热点（常见 Symmetric NAT）↔ 微软中国/家庭宽带（UDP Cone）实测触发 `L4/L5` 打通 `P2P · UDP`；模拟 Stage 1 先走 `Relay` 后由 Stage 2 后台无感热切至 `P2P`，窗口不闪断、权限/HiDPI 不丢失；
+  - **真机实测**：微软中国公司网 Mac（实测 `EDM_RAND` + `6.6.0.0/16` Fake-IP）↔ 北京家宽 Mac（`EIM` Cone）或手机 5G 热点，实测由 Stage 1 先秒开 `Relay` 后经 Stage 2 触发 `L4/L5` 后台无感热切至 **`P2P · UDP`**，窗口不闪断、权限/HiDPI 不丢失，阿里云中继流量降为 `0 B`；
   - 吞吐实测：跨境 P2P 通道下 KCP/WebRTC 持续推流稳定突破 `20–30 Mbps`。
 
 ### Phase P3 · 诊断可观测性、防限速闭环与可选高带宽中继扩展
