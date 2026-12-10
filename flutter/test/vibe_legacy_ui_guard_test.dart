@@ -53,6 +53,7 @@ const Set<String> _zeroBackdropFilterFiles = {
   'lib/common/vibe_glass/vibe_glass_menu.dart',
   'lib/common/vibe_glass/vibe_glass_chat_overlay.dart',
   'lib/desktop/widgets/vibe_network_hud.dart',
+  'lib/desktop/widgets/vibe_p2p_diagnostics_card.dart',
   'lib/desktop/widgets/vibe_display_tab_bar.dart',
   'lib/desktop/widgets/vibe_pip_overlay.dart',
   'lib/desktop/widgets/vibe_update_dialog.dart',

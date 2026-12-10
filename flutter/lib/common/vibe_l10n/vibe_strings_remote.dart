@@ -52,7 +52,108 @@ abstract interface class VibeRemoteStrings {
   String qualityHourlyMb(int mb);
   String qualityHourlyGb(String gb);
   String get hudRelayUpgrading;
+  String get hudRelayBackup;
+  String get hudClickForDiagnosticsTooltip;
   String hudP2pUpgradedToast(String transport);
+
+  // P2P Diagnostics & QoS Protection (Phase P3)
+  String get p2pQosAlertTitle;
+  String get p2pQosAlertSwitchRelay;
+  String get p2pQosAlertSwitchBackupRelay;
+  String get p2pQosAlertDetails;
+  String get p2pQosAlertDismissTooltip;
+  String get p2pQosAutoSwitchedBackupToast;
+  String get p2pQosReasonHighLoss;
+  String get p2pQosReasonLowBitrateHighDelay;
+  String get p2pQosReasonGeneric;
+  String get p2pDiagTitle;
+  String get p2pDiagCloseTooltip;
+  String get p2pDiagTopologySection;
+  String get p2pDiagLocalNode;
+  String get p2pDiagRemoteNode;
+  String get p2pDiagAttemptsSection;
+  String get p2pDiagAttemptsEmpty;
+  String get p2pDiagTelemetrySection;
+  String get p2pDiagActionsSection;
+  String get p2pDiagRetryButton;
+  String get p2pDiagRetryingButton;
+  String p2pDiagRetryCooldown(int seconds);
+  String get p2pDiagRetryTriggeredToast;
+  String get p2pDiagTempForceRelayTitle;
+  String get p2pDiagTempForceRelaySubtitle;
+  String get p2pDiagPolicyRelayLockedSubtitle;
+  String get p2pDiagTempForceRelayEnabledToast;
+  String get p2pDiagTempForceRelayDisabledToast;
+  String get p2pDiagCopyReportButton;
+  String get p2pDiagReportCopiedButton;
+  String get p2pDiagReportCopiedToast;
+  String get p2pDiagUnreachableTitle;
+  String p2pDiagEgressMasked(String masked);
+  String get p2pDiagMetricSpeed;
+  String get p2pDiagMetricRtt;
+  String get p2pDiagMetricFrameDelay;
+  String get p2pDiagMetricLoss;
+  String get p2pDiagMetricTraffic;
+  String get p2pDiagMetricCodec;
+  String get p2pStageStage1;
+  String get p2pStageStage2;
+  String get p2pStageSteady;
+  String get p2pStageForceRelay;
+  String get p2pStageIdle;
+  String get p2pNatEim;
+  String p2pNatEdmSeq(int? stride);
+  String get p2pNatEdmRand;
+  String get p2pNatUdpBlocked;
+  String get p2pNatUnknown;
+  String get p2pAttemptSucceeded;
+  String get p2pAttemptFailed;
+  String get p2pAttemptSkipped;
+  String get p2pAttemptTimeout;
+  String get p2pAttemptCooldown;
+  String get p2pAttemptRejectedGate;
+  String get p2pAttemptInProgress;
+  String get p2pReasonOk;
+  String get p2pReasonNoLanMatch;
+  String get p2pReasonIpv6NotReady;
+  String get p2pReasonNoUpnp;
+  String get p2pReasonIceTimeout;
+  String get p2pReasonPunchTimeout;
+  String get p2pReasonSignalOffline;
+  String get p2pReasonSignalTimeout;
+  String get p2pReasonSignalRejected;
+  String get p2pReasonIceRelayedRejected;
+  String get p2pReasonStunProbeFailed;
+  String get p2pReasonRemoteNoBirthday;
+  String get p2pReasonE2eeHandshakeFailed;
+  String get p2pReasonHotSwapAckTimeout;
+  String get p2pReasonQualityGateRejected;
+  String get p2pReasonBirthdayCooldown;
+  String get p2pReasonGateRttHigh;
+  String get p2pReasonGateLoss;
+  String get p2pReasonDualEdmRand;
+  String get p2pReasonUdpBlocked;
+  String get p2pReasonRemoteNoHotSwap;
+  String get p2pReasonForceRelayEnabled;
+  String get p2pReasonBackupRelay;
+  String get p2pReasonBackupRelayFailed;
+  String get p2pReasonDefaultRelay;
+  String p2pReasonUnknown(String code);
+  String get p2pReportHeader;
+  String get p2pReportFieldPeer;
+  String get p2pReportFieldTransport;
+  String get p2pReportFieldStage;
+  String get p2pReportFieldRelayMode;
+  String get p2pReportFieldLocalNat;
+  String get p2pReportFieldRemoteNat;
+  String get p2pReportFieldCapabilities;
+  String get p2pReportFieldTelemetry;
+  String get p2pReportFieldQos;
+  String get p2pReportFieldAttempts;
+  String get p2pReportQosHealthy;
+  String p2pReportQosDegraded(String reason);
+  String get p2pRelayModeBackup;
+  String get p2pRelayModeDefault;
+  String get p2pRelayModeNone;
   String get qualityBitrateCeiling;
   String get qualitySessionTraffic;
   String get qualityEstMax;
@@ -462,7 +563,208 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get hudRelayUpgrading => 'Relay · 升级中';
   @override
+  String get hudRelayBackup => 'Relay · 备选';
+  @override
+  String get hudClickForDiagnosticsTooltip => '点击查看链路与打洞诊断';
+  @override
   String hudP2pUpgradedToast(String transport) => '已无感切换至直连 ($transport)';
+
+  // P2P Diagnostics & QoS Protection (Phase P3)
+  @override
+  String get p2pQosAlertTitle => '当前直连 UDP 线路波动较大，可一键切换中继';
+  @override
+  String get p2pQosAlertSwitchRelay => '切换中继';
+  @override
+  String get p2pQosAlertSwitchBackupRelay => '切换备选中继';
+  @override
+  String get p2pQosAlertDetails => '详情';
+  @override
+  String get p2pQosAlertDismissTooltip => '忽略本次提示';
+  @override
+  String get p2pQosAutoSwitchedBackupToast => '检测到直连 UDP 线路波动，已自动切换至备选中继';
+  @override
+  String get p2pQosReasonHighLoss => '持续高丢包 (>8%)';
+  @override
+  String get p2pQosReasonLowBitrateHighDelay => '低吞吐且帧延迟偏高';
+  @override
+  String get p2pQosReasonGeneric => 'UDP 链路波动';
+  @override
+  String get p2pDiagTitle => '链路与打洞诊断';
+  @override
+  String get p2pDiagCloseTooltip => '关闭 (Esc)';
+  @override
+  String get p2pDiagTopologySection => '当前通道拓扑';
+  @override
+  String get p2pDiagLocalNode => '本机';
+  @override
+  String get p2pDiagRemoteNode => '远端';
+  @override
+  String get p2pDiagAttemptsSection => '打洞尝试轨迹';
+  @override
+  String get p2pDiagAttemptsEmpty => '暂无打洞尝试记录，正在等待网络画像同步';
+  @override
+  String get p2pDiagTelemetrySection => '实时传输遥测';
+  @override
+  String get p2pDiagActionsSection => '快捷操作';
+  @override
+  String get p2pDiagRetryButton => '重新尝试 P2P 直连';
+  @override
+  String get p2pDiagRetryingButton => '正在探测直连…';
+  @override
+  String p2pDiagRetryCooldown(int seconds) => '请 ${seconds}s 后重试';
+  @override
+  String get p2pDiagRetryTriggeredToast => '已触发后台 P2P 直连重探';
+  @override
+  String get p2pDiagTempForceRelayTitle => '临时强制中继';
+  @override
+  String get p2pDiagTempForceRelaySubtitle => '仅对当前会话生效，规避运营商 UDP 限速';
+  @override
+  String get p2pDiagPolicyRelayLockedSubtitle => '已由策略永久锁定中继模式';
+  @override
+  String get p2pDiagTempForceRelayEnabledToast => '已开启临时强制中继';
+  @override
+  String get p2pDiagTempForceRelayDisabledToast => '已恢复自动 P2P 后台升级';
+  @override
+  String get p2pDiagCopyReportButton => '复制脱敏诊断报告';
+  @override
+  String get p2pDiagReportCopiedButton => '已复制脱敏报告';
+  @override
+  String get p2pDiagReportCopiedToast => '脱敏诊断报告已复制到剪贴板';
+  @override
+  String get p2pDiagUnreachableTitle => '当前网络环境物理不可直连 · 已启用中继保底';
+  @override
+  String p2pDiagEgressMasked(String masked) => '出口 $masked';
+  @override
+  String get p2pDiagMetricSpeed => '实时码率';
+  @override
+  String get p2pDiagMetricRtt => '往返延迟';
+  @override
+  String get p2pDiagMetricFrameDelay => '帧延迟';
+  @override
+  String get p2pDiagMetricLoss => '丢包率';
+  @override
+  String get p2pDiagMetricTraffic => '累计流量';
+  @override
+  String get p2pDiagMetricCodec => '编码 / 采样';
+  @override
+  String get p2pStageStage1 => 'Stage 1 快速竞速';
+  @override
+  String get p2pStageStage2 => 'Stage 2 后台升级';
+  @override
+  String get p2pStageSteady => '稳态传输';
+  @override
+  String get p2pStageForceRelay => '临时强制中继';
+  @override
+  String get p2pStageIdle => '空闲';
+  @override
+  String get p2pNatEim => 'UDP Cone (EIM)';
+  @override
+  String p2pNatEdmSeq(int? stride) =>
+      stride != null ? '顺序对称 (Δ$stride)' : '顺序对称 NAT';
+  @override
+  String get p2pNatEdmRand => '随机对称 NAT';
+  @override
+  String get p2pNatUdpBlocked => 'UDP 受限';
+  @override
+  String get p2pNatUnknown => '待探测';
+  @override
+  String get p2pAttemptSucceeded => '成功';
+  @override
+  String get p2pAttemptFailed => '失败';
+  @override
+  String get p2pAttemptSkipped => '跳过';
+  @override
+  String get p2pAttemptTimeout => '超时';
+  @override
+  String get p2pAttemptCooldown => '冷却中';
+  @override
+  String get p2pAttemptRejectedGate => '质量未达标';
+  @override
+  String get p2pAttemptInProgress => '探测中';
+  @override
+  String get p2pReasonOk => '直连建立成功';
+  @override
+  String get p2pReasonNoLanMatch => '不在同一局域网/虚拟网段';
+  @override
+  String get p2pReasonIpv6NotReady => '本机或远端缺少公网 IPv6';
+  @override
+  String get p2pReasonNoUpnp => '未检测到可用 UPnP/NAT-PMP 映射';
+  @override
+  String get p2pReasonIceTimeout => 'WebRTC ICE 协商超时';
+  @override
+  String get p2pReasonPunchTimeout => 'UDP 打洞握手超时';
+  @override
+  String get p2pReasonSignalOffline => '对端信令未在线';
+  @override
+  String get p2pReasonSignalTimeout => '信令应答超时';
+  @override
+  String get p2pReasonSignalRejected => '对端拒绝了本次打洞信令';
+  @override
+  String get p2pReasonIceRelayedRejected => 'ICE 仅协商出中继路径，已过滤';
+  @override
+  String get p2pReasonStunProbeFailed => 'STUN 出口探测失败';
+  @override
+  String get p2pReasonRemoteNoBirthday => '对端暂不支持生日攻击打洞';
+  @override
+  String get p2pReasonE2eeHandshakeFailed => '直连端到端加密验签失败';
+  @override
+  String get p2pReasonHotSwapAckTimeout => '无感热切确认超时，已保活原中继';
+  @override
+  String get p2pReasonQualityGateRejected => 'P2P 探测未通过质量门禁';
+  @override
+  String get p2pReasonBirthdayCooldown => '生日攻击处于冷却期';
+  @override
+  String get p2pReasonGateRttHigh => 'P2P 延迟高于中继门禁';
+  @override
+  String get p2pReasonGateLoss => 'P2P 探测存在丢包';
+  @override
+  String get p2pReasonDualEdmRand => '双端随机对称 NAT 且无公网 IPv6/UPnP';
+  @override
+  String get p2pReasonUdpBlocked => '当前网络阻断出站 UDP';
+  @override
+  String get p2pReasonRemoteNoHotSwap => '对端版本暂不支持后台热切';
+  @override
+  String get p2pReasonForceRelayEnabled => '已启用强制中继模式';
+  @override
+  String get p2pReasonBackupRelay => '已使用高带宽备选中继';
+  @override
+  String get p2pReasonBackupRelayFailed => '备选中继不可达，已回退默认中继';
+  @override
+  String get p2pReasonDefaultRelay => '已使用默认中继保底';
+  @override
+  String p2pReasonUnknown(String code) => '状态码: $code';
+  @override
+  String get p2pReportHeader => 'VibeRemote P2P 链路诊断报告（已脱敏）';
+  @override
+  String get p2pReportFieldPeer => '对端设备';
+  @override
+  String get p2pReportFieldTransport => '当前通道';
+  @override
+  String get p2pReportFieldStage => '连接阶段';
+  @override
+  String get p2pReportFieldRelayMode => '中继模式';
+  @override
+  String get p2pReportFieldLocalNat => '本机 NAT';
+  @override
+  String get p2pReportFieldRemoteNat => '远端 NAT';
+  @override
+  String get p2pReportFieldCapabilities => '远端能力';
+  @override
+  String get p2pReportFieldTelemetry => '实时遥测';
+  @override
+  String get p2pReportFieldQos => 'QoS 状态';
+  @override
+  String get p2pReportFieldAttempts => '打洞轨迹';
+  @override
+  String get p2pReportQosHealthy => '正常';
+  @override
+  String p2pReportQosDegraded(String reason) => '线路劣化 ($reason)';
+  @override
+  String get p2pRelayModeBackup => '备选中继';
+  @override
+  String get p2pRelayModeDefault => '默认中继';
+  @override
+  String get p2pRelayModeNone => '无中继 (直连)';
   @override
   String get qualityBitrateCeiling => '自定义码率上限';
   @override
@@ -1193,8 +1495,228 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   @override
   String get hudRelayUpgrading => 'Relay · Upgrading';
   @override
+  String get hudRelayBackup => 'Relay · Backup';
+  @override
+  String get hudClickForDiagnosticsTooltip =>
+      'Click for link & P2P diagnostics';
+  @override
   String hudP2pUpgradedToast(String transport) =>
       'Switched to direct ($transport)';
+
+  // P2P Diagnostics & QoS Protection (Phase P3)
+  @override
+  String get p2pQosAlertTitle =>
+      'Direct UDP path is unstable — switch to Relay';
+  @override
+  String get p2pQosAlertSwitchRelay => 'Switch to Relay';
+  @override
+  String get p2pQosAlertSwitchBackupRelay => 'Switch to Backup Relay';
+  @override
+  String get p2pQosAlertDetails => 'Details';
+  @override
+  String get p2pQosAlertDismissTooltip => 'Dismiss alert';
+  @override
+  String get p2pQosAutoSwitchedBackupToast =>
+      'Direct UDP degraded — automatically switched to Backup Relay';
+  @override
+  String get p2pQosReasonHighLoss => 'Sustained high packet loss (>8%)';
+  @override
+  String get p2pQosReasonLowBitrateHighDelay =>
+      'Low bitrate with high frame delay';
+  @override
+  String get p2pQosReasonGeneric => 'UDP path degradation';
+  @override
+  String get p2pDiagTitle => 'Link & P2P Diagnostics';
+  @override
+  String get p2pDiagCloseTooltip => 'Close (Esc)';
+  @override
+  String get p2pDiagTopologySection => 'Active Path Topology';
+  @override
+  String get p2pDiagLocalNode => 'Local';
+  @override
+  String get p2pDiagRemoteNode => 'Remote';
+  @override
+  String get p2pDiagAttemptsSection => 'Punch Attempt Trajectory';
+  @override
+  String get p2pDiagAttemptsEmpty =>
+      'No punch attempts recorded yet; waiting for network profile';
+  @override
+  String get p2pDiagTelemetrySection => 'Live Transport Telemetry';
+  @override
+  String get p2pDiagActionsSection => 'Quick Actions';
+  @override
+  String get p2pDiagRetryButton => 'Retry Direct P2P';
+  @override
+  String get p2pDiagRetryingButton => 'Probing P2P...';
+  @override
+  String p2pDiagRetryCooldown(int seconds) => 'Retry in ${seconds}s';
+  @override
+  String get p2pDiagRetryTriggeredToast => 'Background P2P retry triggered';
+  @override
+  String get p2pDiagTempForceRelayTitle => 'Temporary Force Relay';
+  @override
+  String get p2pDiagTempForceRelaySubtitle =>
+      'Session-only override to bypass UDP throttling';
+  @override
+  String get p2pDiagPolicyRelayLockedSubtitle =>
+      'Permanently enforced by relay policy';
+  @override
+  String get p2pDiagTempForceRelayEnabledToast =>
+      'Temporary force relay enabled';
+  @override
+  String get p2pDiagTempForceRelayDisabledToast =>
+      'Automatic P2P upgrade resumed';
+  @override
+  String get p2pDiagCopyReportButton => 'Copy Sanitized Report';
+  @override
+  String get p2pDiagReportCopiedButton => 'Sanitized Report Copied';
+  @override
+  String get p2pDiagReportCopiedToast =>
+      'Sanitized diagnostics report copied to clipboard';
+  @override
+  String get p2pDiagUnreachableTitle =>
+      'Direct P2P unreachable on current network · Relay active';
+  @override
+  String p2pDiagEgressMasked(String masked) => 'Egress $masked';
+  @override
+  String get p2pDiagMetricSpeed => 'Bitrate';
+  @override
+  String get p2pDiagMetricRtt => 'RTT';
+  @override
+  String get p2pDiagMetricFrameDelay => 'Frame Delay';
+  @override
+  String get p2pDiagMetricLoss => 'Packet Loss';
+  @override
+  String get p2pDiagMetricTraffic => 'Traffic';
+  @override
+  String get p2pDiagMetricCodec => 'Codec';
+  @override
+  String get p2pStageStage1 => 'Stage 1 Fast Race';
+  @override
+  String get p2pStageStage2 => 'Stage 2 Background Upgrade';
+  @override
+  String get p2pStageSteady => 'Steady';
+  @override
+  String get p2pStageForceRelay => 'Temp Force Relay';
+  @override
+  String get p2pStageIdle => 'Idle';
+  @override
+  String get p2pNatEim => 'UDP Cone (EIM)';
+  @override
+  String p2pNatEdmSeq(int? stride) =>
+      stride != null ? 'Sequential Sym (Δ$stride)' : 'Sequential Symmetric';
+  @override
+  String get p2pNatEdmRand => 'Random Symmetric';
+  @override
+  String get p2pNatUdpBlocked => 'UDP Blocked';
+  @override
+  String get p2pNatUnknown => 'Unknown';
+  @override
+  String get p2pAttemptSucceeded => 'Succeeded';
+  @override
+  String get p2pAttemptFailed => 'Failed';
+  @override
+  String get p2pAttemptSkipped => 'Skipped';
+  @override
+  String get p2pAttemptTimeout => 'Timeout';
+  @override
+  String get p2pAttemptCooldown => 'Cooldown';
+  @override
+  String get p2pAttemptRejectedGate => 'Gate Rejected';
+  @override
+  String get p2pAttemptInProgress => 'Probing';
+  @override
+  String get p2pReasonOk => 'Direct path established';
+  @override
+  String get p2pReasonNoLanMatch => 'No matching LAN/overlay subnet';
+  @override
+  String get p2pReasonIpv6NotReady =>
+      'Public IPv6 not ready on one or both peers';
+  @override
+  String get p2pReasonNoUpnp => 'No usable UPnP/NAT-PMP mapping';
+  @override
+  String get p2pReasonIceTimeout => 'WebRTC ICE negotiation timed out';
+  @override
+  String get p2pReasonPunchTimeout => 'UDP punch handshake timed out';
+  @override
+  String get p2pReasonSignalOffline => 'Peer signaling offline';
+  @override
+  String get p2pReasonSignalTimeout => 'Signaling answer timed out';
+  @override
+  String get p2pReasonSignalRejected => 'Peer rejected traversal signal';
+  @override
+  String get p2pReasonIceRelayedRejected =>
+      'ICE negotiated relayed pair; skipped';
+  @override
+  String get p2pReasonStunProbeFailed => 'STUN egress probe failed';
+  @override
+  String get p2pReasonRemoteNoBirthday =>
+      'Remote peer does not support birthday punch';
+  @override
+  String get p2pReasonE2eeHandshakeFailed => 'Direct E2EE handshake failed';
+  @override
+  String get p2pReasonHotSwapAckTimeout =>
+      'Hot-swap ACK timed out; kept active relay';
+  @override
+  String get p2pReasonQualityGateRejected => 'P2P failed quality gate';
+  @override
+  String get p2pReasonBirthdayCooldown => 'Birthday punch in cooldown';
+  @override
+  String get p2pReasonGateRttHigh => 'P2P RTT exceeded quality gate';
+  @override
+  String get p2pReasonGateLoss => 'Packet loss detected in quality gate';
+  @override
+  String get p2pReasonDualEdmRand =>
+      'Both peers random symmetric NAT without IPv6/UPnP';
+  @override
+  String get p2pReasonUdpBlocked => 'Outbound UDP blocked by network';
+  @override
+  String get p2pReasonRemoteNoHotSwap =>
+      'Remote peer does not support hot-swap';
+  @override
+  String get p2pReasonForceRelayEnabled => 'Force relay mode active';
+  @override
+  String get p2pReasonBackupRelay => 'Using high-bandwidth backup relay';
+  @override
+  String get p2pReasonBackupRelayFailed =>
+      'Backup relay unreachable; fell back to default';
+  @override
+  String get p2pReasonDefaultRelay => 'Using default relay fallback';
+  @override
+  String p2pReasonUnknown(String code) => 'Code: $code';
+  @override
+  String get p2pReportHeader =>
+      'VibeRemote P2P Diagnostics Report (Sanitized)';
+  @override
+  String get p2pReportFieldPeer => 'Peer';
+  @override
+  String get p2pReportFieldTransport => 'Active Transport';
+  @override
+  String get p2pReportFieldStage => 'Stage';
+  @override
+  String get p2pReportFieldRelayMode => 'Relay Mode';
+  @override
+  String get p2pReportFieldLocalNat => 'Local NAT';
+  @override
+  String get p2pReportFieldRemoteNat => 'Remote NAT';
+  @override
+  String get p2pReportFieldCapabilities => 'Remote Capabilities';
+  @override
+  String get p2pReportFieldTelemetry => 'Live Telemetry';
+  @override
+  String get p2pReportFieldQos => 'QoS Status';
+  @override
+  String get p2pReportFieldAttempts => 'Attempt Trajectory';
+  @override
+  String get p2pReportQosHealthy => 'Healthy';
+  @override
+  String p2pReportQosDegraded(String reason) => 'Degraded ($reason)';
+  @override
+  String get p2pRelayModeBackup => 'Backup Relay';
+  @override
+  String get p2pRelayModeDefault => 'Default Relay';
+  @override
+  String get p2pRelayModeNone => 'None (Direct)';
   @override
   String get qualityBitrateCeiling => 'Bitrate Limit';
   @override

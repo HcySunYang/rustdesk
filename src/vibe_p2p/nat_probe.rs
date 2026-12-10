@@ -103,6 +103,7 @@ pub struct LocalNatProfile {
     pub external_ipv4s: Vec<Ipv4Addr>,
     pub ipv6_addrs: Vec<Ipv6Addr>,
     pub lan_ipv4s: Vec<Ipv4Addr>,
+    pub upnp_available: bool,
     pub probed_at: Instant,
 }
 
@@ -114,6 +115,7 @@ impl Default for LocalNatProfile {
             external_ipv4s: Vec::new(),
             ipv6_addrs: Vec::new(),
             lan_ipv4s: Vec::new(),
+            upnp_available: false,
             probed_at: Instant::now(),
         }
     }
@@ -940,22 +942,26 @@ impl NatProfileCache {
         }
         let started_gen = self.generation.load(Ordering::Acquire);
 
-        let ((udp_nat, external_ipv4s), ipv6_addrs, lan_ipv4s) = tokio::join!(
+        let ((udp_nat, external_ipv4s), ipv6_addrs, lan_ipv4s, gateway_ext_ipv4) = tokio::join!(
             probe_udp_nat_single_socket(),
             discover_public_ipv6(),
             async {
                 tokio::task::spawn_blocking(collect_lan_ipv4s)
                     .await
                     .unwrap_or_default()
-            }
+            },
+            super::upnp::probe_gateway_external_ipv4(),
         );
         let external_ipv4 = external_ipv4s.first().copied();
+        let upnp_available = gateway_ext_ipv4
+            .is_some_and(|ext_ip| super::upnp::verify_mapping_not_cgnat(ext_ip, external_ipv4));
         let profile = LocalNatProfile {
             udp_nat,
             external_ipv4,
             external_ipv4s,
             ipv6_addrs,
             lan_ipv4s,
+            upnp_available,
             probed_at: Instant::now(),
         };
         self.store_if_current(started_gen, profile)
@@ -1178,6 +1184,7 @@ mod tests {
             external_ipv4s: Vec::new(),
             ipv6_addrs: Vec::new(),
             lan_ipv4s: Vec::new(),
+            upnp_available: false,
             probed_at: Instant::now() - Duration::from_secs(20),
         };
         assert_eq!(cache.effective_ttl(&offline), Duration::from_secs(15));
@@ -1191,6 +1198,7 @@ mod tests {
             external_ipv4s: vec![Ipv4Addr::new(198, 51, 100, 9)],
             ipv6_addrs: vec!["2409:8a00:1234::1".parse().unwrap()],
             lan_ipv4s: Vec::new(),
+            upnp_available: true,
             probed_at: Instant::now() - Duration::from_secs(310),
         };
         assert_eq!(cache.effective_ttl(&valid_stale), Duration::from_secs(300));
@@ -1201,6 +1209,7 @@ mod tests {
             .expect("stale profile must remain readable for zero-block offer handling");
         assert_eq!(stale.udp_nat, UdpNatType::Eim);
         assert_eq!(stale.ipv6_addrs, valid_stale.ipv6_addrs);
+        assert!(stale.upnp_available);
     }
 
     #[test]
@@ -1212,6 +1221,7 @@ mod tests {
             external_ipv4s: vec![Ipv4Addr::new(198, 51, 100, 9)],
             ipv6_addrs: Vec::new(),
             lan_ipv4s: vec![Ipv4Addr::new(192, 168, 1, 10)],
+            upnp_available: false,
             probed_at: Instant::now(),
         };
         let gen0 = cache.generation();
@@ -1233,6 +1243,7 @@ mod tests {
             external_ipv4s: Vec::new(),
             ipv6_addrs: Vec::new(),
             lan_ipv4s: Vec::new(),
+            upnp_available: false,
             probed_at: Instant::now(),
         };
         let _ = cache.store_if_current(gen0, transitional_unknown);
@@ -1251,6 +1262,7 @@ mod tests {
             external_ipv4s: vec![Ipv4Addr::new(198, 51, 100, 44)],
             ipv6_addrs: Vec::new(),
             lan_ipv4s: vec![Ipv4Addr::new(10, 0, 0, 5)],
+            upnp_available: false,
             probed_at: Instant::now(),
         };
         cache.store_if_current(gen1, settled_rand);

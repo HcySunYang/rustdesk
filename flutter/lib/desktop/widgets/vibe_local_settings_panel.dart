@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/vibe_control_center_state.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
+import 'package:flutter_hbb/common/vibe_p2p_diagnostics.dart';
 import 'package:flutter_hbb/common/vibe_update_controller.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
@@ -30,6 +32,8 @@ class VibeLocalSettingsSnapshot {
     this.idServerSummary = '',
     this.relayServerSummary = '',
     this.apiServerSummary = '',
+    this.backupRelayServer = '',
+    this.autoRelayOnQos = false,
     this.hasPermanentPassword = false,
     this.themeMode = ThemeMode.system,
     this.languageCode = '',
@@ -47,6 +51,8 @@ class VibeLocalSettingsSnapshot {
   final String idServerSummary;
   final String relayServerSummary;
   final String apiServerSummary;
+  final String backupRelayServer;
+  final bool autoRelayOnQos;
   final bool hasPermanentPassword;
   final ThemeMode themeMode;
   final String languageCode;
@@ -64,6 +70,8 @@ class VibeLocalSettingsSnapshot {
     String? idServerSummary,
     String? relayServerSummary,
     String? apiServerSummary,
+    String? backupRelayServer,
+    bool? autoRelayOnQos,
     bool? hasPermanentPassword,
     ThemeMode? themeMode,
     String? languageCode,
@@ -82,6 +90,8 @@ class VibeLocalSettingsSnapshot {
       idServerSummary: idServerSummary ?? this.idServerSummary,
       relayServerSummary: relayServerSummary ?? this.relayServerSummary,
       apiServerSummary: apiServerSummary ?? this.apiServerSummary,
+      backupRelayServer: backupRelayServer ?? this.backupRelayServer,
+      autoRelayOnQos: autoRelayOnQos ?? this.autoRelayOnQos,
       hasPermanentPassword: hasPermanentPassword ?? this.hasPermanentPassword,
       themeMode: themeMode ?? this.themeMode,
       languageCode: languageCode ?? this.languageCode,
@@ -137,6 +147,8 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
   String _idServerSummary = '';
   String _relayServerSummary = '';
   String _apiServerSummary = '';
+  String _backupRelayServer = '';
+  bool _autoRelayOnQos = false;
   VibeHotkeyConfig _hotkeyConfig = VibeHotkeyConfig.defaults;
   bool _passThroughEnabled = true;
 
@@ -158,6 +170,8 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
     var idServer = '';
     var relayServer = '';
     var apiServer = '';
+    var backupRelayServer = '';
+    var autoRelayOnQos = false;
 
     try {
       privacyAutoMute =
@@ -197,6 +211,15 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
           rawRelay.trim().isEmpty ? '' : sanitizeGatewayHost(rawRelay, '');
       apiServer = rawApi.trim().isEmpty ? '' : sanitizeGatewayHost('', rawApi);
     } catch (_) {}
+    try {
+      backupRelayServer =
+          (await bind.mainGetOption(key: kOptionVibeBackupRelayServer)).trim();
+    } catch (_) {}
+    try {
+      autoRelayOnQos =
+          bind.mainGetLocalOption(key: kOptionVibeAutoRelayOnQos).trim().toUpperCase() ==
+              'Y';
+    } catch (_) {}
 
     final hotkeys = VibeHotkeyConfig.load();
     final passThrough = VibeSystemShortcutPassthrough.load();
@@ -214,6 +237,8 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
       _idServerSummary = idServer;
       _relayServerSummary = relayServer;
       _apiServerSummary = apiServer;
+      _backupRelayServer = backupRelayServer;
+      _autoRelayOnQos = autoRelayOnQos;
       _hotkeyConfig = hotkeys;
       _passThroughEnabled = passThrough;
     });
@@ -303,6 +328,48 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
     });
   }
 
+  Future<void> _handleSaveBackupRelay(String address) async {
+    final trimmed = address.trim();
+    if (validateVibeBackupRelayAddress(trimmed) != null) return;
+    final prev = _backupRelayServer;
+    setState(() => _backupRelayServer = trimmed);
+    try {
+      await bind.mainSetOption(
+        key: kOptionVibeBackupRelayServer,
+        value: trimmed,
+      );
+      if (mounted) {
+        showToast(
+          trimmed.isEmpty
+              ? VibeL10n.current.settingsBackupRelayClearedToast
+              : VibeL10n.current.settingsBackupRelaySavedToast,
+          tone: VibeToastTone.success,
+        );
+      }
+    } catch (e) {
+      debugPrint('Failed to persist $kOptionVibeBackupRelayServer: $e');
+      if (mounted) {
+        setState(() => _backupRelayServer = prev);
+      }
+    }
+  }
+
+  Future<void> _handleToggleAutoRelayOnQos(bool enabled) async {
+    final prev = _autoRelayOnQos;
+    setState(() => _autoRelayOnQos = enabled);
+    try {
+      await bind.mainSetLocalOption(
+        key: kOptionVibeAutoRelayOnQos,
+        value: enabled ? 'Y' : '',
+      );
+    } catch (e) {
+      debugPrint('Failed to persist $kOptionVibeAutoRelayOnQos: $e');
+      if (mounted) {
+        setState(() => _autoRelayOnQos = prev);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final updateController = widget.updateController;
@@ -320,6 +387,8 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
           idServerSummary: _idServerSummary,
           relayServerSummary: _relayServerSummary,
           apiServerSummary: _apiServerSummary,
+          backupRelayServer: _backupRelayServer,
+          autoRelayOnQos: _autoRelayOnQos,
           hasPermanentPassword: _hasPermanentPassword,
           themeMode: _themeMode,
           languageCode: _languageCode,
@@ -351,6 +420,8 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
         onEditPermanentPassword: _handleEditPermanentPassword,
         onChangeThemeMode: _handleChangeThemeMode,
         onChangeLanguage: _handleChangeLanguage,
+        onSaveBackupRelay: _handleSaveBackupRelay,
+        onToggleAutoRelayOnQos: _handleToggleAutoRelayOnQos,
         onOpenHotkeyEditor: _openHotkeyEditor,
         onRequestPermission: widget.onRequestPermission,
         onOpenContact: widget.onOpenContact,
@@ -387,6 +458,8 @@ class VibeLocalSettingsView extends StatefulWidget {
     this.onEditPermanentPassword,
     this.onChangeThemeMode,
     this.onChangeLanguage,
+    this.onSaveBackupRelay,
+    this.onToggleAutoRelayOnQos,
     this.onOpenContact,
     this.updateState,
     this.onCheckForUpdates,
@@ -406,6 +479,8 @@ class VibeLocalSettingsView extends StatefulWidget {
   final VoidCallback? onEditPermanentPassword;
   final ValueChanged<ThemeMode>? onChangeThemeMode;
   final ValueChanged<String>? onChangeLanguage;
+  final Future<void> Function(String address)? onSaveBackupRelay;
+  final ValueChanged<bool>? onToggleAutoRelayOnQos;
   final VoidCallback? onOpenContact;
   final VibeUpdateState? updateState;
   final VoidCallback? onCheckForUpdates;
@@ -427,6 +502,18 @@ class VibeLocalSettingsView extends StatefulWidget {
       Key('vibe_local_settings_gateway_expand');
   static const Key gatewayDetailsKey =
       Key('vibe_local_settings_gateway_details');
+  static const Key backupRelaySectionKey =
+      Key('vibe_local_settings_backup_relay_section');
+  static const Key backupRelayInputKey =
+      Key('vibe_local_settings_backup_relay_input');
+  static const Key backupRelaySaveButtonKey =
+      Key('vibe_local_settings_backup_relay_save');
+  static const Key backupRelayClearButtonKey =
+      Key('vibe_local_settings_backup_relay_clear');
+  static const Key backupRelayErrorKey =
+      Key('vibe_local_settings_backup_relay_error');
+  static const Key autoRelayOnQosSwitchKey =
+      Key('vibe_local_settings_auto_relay_qos');
   static const Key openHotkeysButtonKey =
       Key('vibe_local_settings_open_hotkeys');
   static const Key editPasswordButtonKey =
@@ -450,6 +537,47 @@ class VibeLocalSettingsView extends StatefulWidget {
 
 class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
   bool _gatewayExpanded = false;
+  late final TextEditingController _backupRelayController;
+  VibeBackupRelayValidationError? _backupRelayError;
+
+  @override
+  void initState() {
+    super.initState();
+    _backupRelayController =
+        TextEditingController(text: widget.snapshot.backupRelayServer);
+  }
+
+  @override
+  void didUpdateWidget(covariant VibeLocalSettingsView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.snapshot.backupRelayServer !=
+            widget.snapshot.backupRelayServer &&
+        _backupRelayController.text.trim() !=
+            widget.snapshot.backupRelayServer.trim()) {
+      _backupRelayController.text = widget.snapshot.backupRelayServer;
+      _backupRelayError = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _backupRelayController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submitBackupRelay() async {
+    final trimmed = _backupRelayController.text.trim();
+    final err = validateVibeBackupRelayAddress(trimmed);
+    setState(() => _backupRelayError = err);
+    if (err != null) return;
+    await widget.onSaveBackupRelay?.call(trimmed);
+  }
+
+  Future<void> _clearBackupRelay() async {
+    _backupRelayController.clear();
+    setState(() => _backupRelayError = null);
+    await widget.onSaveBackupRelay?.call('');
+  }
 
   VibePermissionKind _nextPermissionTarget() {
     if (!widget.permissions.screenRecording) {
@@ -1235,6 +1363,143 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
                     value: snap.apiServerSummary.isEmpty
                         ? l10n.settingsGatewayUnconfigured
                         : snap.apiServerSummary,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 11),
+            Container(
+              key: VibeLocalSettingsView.backupRelaySectionKey,
+              padding: const EdgeInsets.all(11),
+              decoration: BoxDecoration(
+                color: glass.isDark
+                    ? const Color.fromRGBO(14, 19, 32, 0.5)
+                    : const Color.fromRGBO(243, 246, 252, 0.85),
+                borderRadius: BorderRadius.circular(11),
+                border: Border.all(color: glass.divider),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    l10n.settingsBackupRelayTitle,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: glass.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    l10n.settingsBackupRelaySubtitle,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: glass.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          key: VibeLocalSettingsView.backupRelayInputKey,
+                          controller: _backupRelayController,
+                          style: glass.monoStyle(
+                            fontSize: 12,
+                            color: glass.textPrimary,
+                          ),
+                          decoration: InputDecoration(
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            hintText: l10n.settingsBackupRelayHint,
+                            hintStyle: glass.monoStyle(
+                              fontSize: 11.5,
+                              color: glass.textMuted,
+                            ),
+                            filled: true,
+                            fillColor: glass.isDark
+                                ? const Color.fromRGBO(255, 255, 255, 0.05)
+                                : Colors.white,
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(9),
+                              borderSide: BorderSide(color: glass.divider),
+                            ),
+                            enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(9),
+                              borderSide: BorderSide(
+                                color: _backupRelayError != null
+                                    ? glass.coral
+                                    : glass.divider,
+                              ),
+                            ),
+                            focusedBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(9),
+                              borderSide: BorderSide(
+                                color: _backupRelayError != null
+                                    ? glass.coral
+                                    : glass.brandOrbitStart,
+                              ),
+                            ),
+                          ),
+                          onChanged: (_) {
+                            if (_backupRelayError != null) {
+                              setState(() => _backupRelayError = null);
+                            }
+                          },
+                          onSubmitted: (_) => _submitBackupRelay(),
+                        ),
+                      ),
+                      const SizedBox(width: 7),
+                      VibeGlassCapsule(
+                        key: VibeLocalSettingsView.backupRelaySaveButtonKey,
+                        label: l10n.commonSave,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 11,
+                          vertical: 7,
+                        ),
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        textColor: glass.brandOrbitStart,
+                        backgroundColor: glass.brandSoft,
+                        borderColor: glass.brandOrbitStart.withAlpha(85),
+                        onPressed: _submitBackupRelay,
+                      ),
+                      const SizedBox(width: 6),
+                      VibeGlassCapsule(
+                        key: VibeLocalSettingsView.backupRelayClearButtonKey,
+                        label: l10n.settingsBackupRelayClear,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 7,
+                        ),
+                        fontSize: 11.5,
+                        onPressed: _clearBackupRelay,
+                      ),
+                    ],
+                  ),
+                  if (_backupRelayError != null) ...[
+                    const SizedBox(height: 5),
+                    Text(
+                      localizeVibeBackupRelayError(_backupRelayError!, l10n),
+                      key: VibeLocalSettingsView.backupRelayErrorKey,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: glass.coral,
+                      ),
+                    ),
+                  ],
+                  Divider(height: 18, color: glass.divider),
+                  _SettingSwitchRow(
+                    switchKey: VibeLocalSettingsView.autoRelayOnQosSwitchKey,
+                    title: l10n.settingsAutoRelayOnQosTitle,
+                    subtitle: l10n.settingsAutoRelayOnQosSubtitle,
+                    value: snap.autoRelayOnQos,
+                    activeColor: glass.brandOrbitStart,
+                    onChanged: (v) => widget.onToggleAutoRelayOnQos?.call(v),
                   ),
                 ],
               ),

@@ -317,6 +317,44 @@ impl<T: InvokeUiSession> Remote<T> {
                 let mut webrtc_suspect_since: Option<Instant> = None;
                 let mut last_rx_progress = peer.rx_progress();
                 let mut peer_gone = false;
+                let diag_peer_id = self.handler.get_id();
+                let mut qos_monitor = crate::vibe_p2p::qos::UdpQosMonitor::new();
+
+                if conn_type == ConnType::DEFAULT_CONN {
+                    let initial_relay_mode = if direct {
+                        "none".to_owned()
+                    } else {
+                        let last = crate::vibe_p2p::diag::get_last_relay_mode(&diag_peer_id);
+                        if last == "backup" {
+                            "backup".to_owned()
+                        } else {
+                            "default".to_owned()
+                        }
+                    };
+                    let initial_stage = if crate::vibe_p2p::diag::is_temp_force_relay(&diag_peer_id)
+                    {
+                        "force_relay"
+                    } else if direct {
+                        "steady"
+                    } else if is_secured
+                        && crate::vibe_p2p::is_enabled_for_client(self.handler.is_policy_relay())
+                    {
+                        "stage2"
+                    } else {
+                        "steady"
+                    };
+                    crate::vibe_p2p::diag::update_transport(
+                        &diag_peer_id,
+                        initial_stage,
+                        stream_type,
+                        &initial_relay_mode,
+                        self.handler.is_policy_relay(),
+                    );
+                    self.handler.update_quality_status(QualityStatus {
+                        active_relay_mode: Some(initial_relay_mode),
+                        ..Default::default()
+                    });
+                }
 
                 let (mut upgrade_rx, mut upgrader_guard) = if conn_type == ConnType::DEFAULT_CONN
                     && !direct
@@ -371,6 +409,23 @@ impl<T: InvokeUiSession> Remote<T> {
                                     last_rx_progress = peer.rx_progress();
                                     last_recv_time = Instant::now();
                                     direct = true;
+                                    self.relay_rtt_ms.store(0, Ordering::Relaxed);
+                                    qos_monitor.reset();
+                                    crate::vibe_p2p::diag::update_transport(
+                                        &diag_peer_id,
+                                        "steady",
+                                        upgraded.stream_type,
+                                        "none",
+                                        self.handler.is_policy_relay(),
+                                    );
+                                    crate::vibe_p2p::diag::update_qos(
+                                        &diag_peer_id,
+                                        false,
+                                        None,
+                                        None,
+                                        None,
+                                        None,
+                                    );
                                     self.handler.update_direct(Some(true));
                                     self.handler.update_quality_status(QualityStatus {
                                         p2p_upgrade_state: Some("upgraded".to_owned()),
@@ -378,6 +433,8 @@ impl<T: InvokeUiSession> Remote<T> {
                                         transport_stream_type: Some(
                                             upgraded.stream_type.to_owned(),
                                         ),
+                                        active_relay_mode: Some("none".to_owned()),
+                                        qos_degraded: Some(false),
                                         ..Default::default()
                                     });
                                     upgrade_rx = None;
@@ -524,6 +581,41 @@ impl<T: InvokeUiSession> Remote<T> {
                             } else {
                                 Some(self.video_format.clone())
                             };
+                            let packet_loss_pct =
+                                kcp.as_ref().and_then(|k| k.take_interval_loss_pct());
+                            let (qos_degraded, qos_degraded_reason) =
+                                if conn_type == ConnType::DEFAULT_CONN {
+                                    let active_fps = fps.values().copied().max().unwrap_or(0);
+                                    let rtt_val = self.relay_rtt_ms.load(Ordering::Relaxed);
+                                    let rtt_ms = (rtt_val > 0).then_some(rtt_val);
+                                    let is_direct_udp_p2p =
+                                        direct && (kcp.is_some() || peer.is_webrtc());
+                                    let eval = qos_monitor.push_sample(
+                                        crate::vibe_p2p::qos::QosSample {
+                                            is_direct_udp_p2p,
+                                            rtt_ms,
+                                            packet_loss_pct,
+                                            speed_bps,
+                                            frame_delay_ms,
+                                            active_fps,
+                                        },
+                                    );
+                                    crate::vibe_p2p::diag::update_qos(
+                                        &diag_peer_id,
+                                        eval.degraded,
+                                        eval.reason,
+                                        eval.window_rtt_p95_ms,
+                                        eval.window_loss_pct,
+                                        eval.window_bitrate_kbps,
+                                    );
+                                    if eval.changed || eval.degraded {
+                                        (Some(eval.degraded), eval.reason.map(str::to_owned))
+                                    } else {
+                                        (None, None)
+                                    }
+                                } else {
+                                    (None, None)
+                                };
                             self.handler.update_quality_status(QualityStatus {
                                 speed: Some(speed),
                                 fps,
@@ -533,7 +625,9 @@ impl<T: InvokeUiSession> Remote<T> {
                                 rx_bytes_total: Some(rx_bytes_total),
                                 tx_bytes_total: Some(tx_bytes_total),
                                 frame_delay_ms,
-                                packet_loss_pct: None,
+                                packet_loss_pct,
+                                qos_degraded,
+                                qos_degraded_reason,
                                 ..Default::default()
                             });
                         }

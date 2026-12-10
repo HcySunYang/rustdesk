@@ -1,5 +1,7 @@
+pub mod diag;
 pub mod nat_probe;
 pub mod punch;
+pub mod qos;
 pub mod signaling;
 pub mod upgrade;
 pub mod upnp;
@@ -70,6 +72,14 @@ pub fn is_enabled_for_client(is_policy_relay: bool) -> bool {
     !LocalConfig::get_option("access_token").trim().is_empty()
 }
 
+/// Peer-scoped check for Stage 1 `vibe_p2p` racing: also respects in-memory temporary force-relay.
+pub fn is_enabled_for_client_peer(peer_id: &str, is_policy_relay: bool) -> bool {
+    if diag::is_temp_force_relay(peer_id) {
+        return false;
+    }
+    is_enabled_for_client(is_policy_relay)
+}
+
 /// Adaptive Stage 1 preference window: holds an early Relay result for `1800ms` when UDP P2P is
 /// viable, or drops to `200ms` when UDP is blocked or dual random-symmetric without IPv6/UPnP.
 pub fn compute_stage1_grace_ms(
@@ -99,7 +109,7 @@ pub fn stage1_grace_window_ms() -> u64 {
         cached.udp_nat,
         None,
         !cached.ipv6_addrs.is_empty(),
-        false,
+        cached.upnp_available,
     )
 }
 
@@ -112,6 +122,7 @@ pub async fn connect_p2p_stage1(
     peer_id: &str,
     key: &str,
     pk_rx: watch::Receiver<Option<Vec<u8>>>,
+    record_diag: bool,
 ) -> ResultType<VibeP2pResult> {
     let Some(ws_url) = resolve_signal_ws_url() else {
         bail!("vibe_p2p requires https:// api_server");
@@ -136,6 +147,7 @@ pub async fn connect_p2p_stage1(
         &my_id,
         &GLOBAL_NAT_CACHE,
         pk_rx,
+        record_diag,
     )
     .await
 }

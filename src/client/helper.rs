@@ -19,6 +19,9 @@ pub struct QualityStatus {
     pub p2p_upgrade_state: Option<String>,
     pub transport_direct: Option<bool>,
     pub transport_stream_type: Option<String>,
+    pub qos_degraded: Option<bool>,
+    pub qos_degraded_reason: Option<String>,
+    pub active_relay_mode: Option<String>,
 }
 
 #[inline]

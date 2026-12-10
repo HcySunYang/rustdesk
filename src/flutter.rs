@@ -770,6 +770,20 @@ impl InvokeUiSession for FlutterHandler {
                     "stream_type",
                     &status.transport_stream_type.map_or(NULL, |it| it),
                 ),
+                (
+                    "qos_degraded",
+                    &status
+                        .qos_degraded
+                        .map_or(NULL, |it| it.to_string()),
+                ),
+                (
+                    "qos_degraded_reason",
+                    &status.qos_degraded_reason.map_or(NULL, |it| it),
+                ),
+                (
+                    "active_relay_mode",
+                    &status.active_relay_mode.map_or(NULL, |it| it),
+                ),
             ],
             &[],
         );
@@ -2144,6 +2158,15 @@ pub mod sessions {
     }
 
     #[inline]
+    pub fn has_any_session_for_peer(peer_id: &str) -> bool {
+        SESSIONS
+            .read()
+            .unwrap()
+            .keys()
+            .any(|(id, _)| id == peer_id)
+    }
+
+    #[inline]
     pub fn get_session_by_peer_id(peer_id: String, conn_type: ConnType) -> Option<FlutterSession> {
         SESSIONS.read().unwrap().get(&(peer_id, conn_type)).cloned()
     }
@@ -2207,6 +2230,8 @@ pub mod sessions {
                 session.close_event_stream(session_id);
             }
             session.close();
+            let peer_id = session.lc.read().unwrap().get_id().to_owned();
+            crate::vibe_p2p::diag::clear_temp_force_relay(&peer_id);
         }
         sessions.len()
     }

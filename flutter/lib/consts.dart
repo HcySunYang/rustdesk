@@ -204,6 +204,8 @@ const String kOptionAllowWebSocket = "allow-websocket";
 const String kOptionAllowInsecureTLSFallback = "allow-insecure-tls-fallback";
 const String kOptionDisableUdp = "disable-udp";
 const String kOptionEnableFlutterHttpOnRust = "enable-flutter-http-on-rust";
+const String kOptionVibeBackupRelayServer = "vibe-backup-relay-server";
+const String kOptionVibeAutoRelayOnQos = "vibe-auto-relay-on-qos";
 
 // builtin options
 const String kOptionHideServerSetting = "hide-server-settings";

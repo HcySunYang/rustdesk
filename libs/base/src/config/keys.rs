@@ -149,6 +149,8 @@ pub const OPTION_ENABLE_IPV6_PUNCH: &str = "enable-ipv6-punch";
 pub const OPTION_ENABLE_PORT_FORWARD_MUX: &str = "enable-port-forward-mux";
 pub const OPTION_ENABLE_WEBRTC: &str = "enable-webrtc";
 pub const OPTION_ENABLE_VIBE_P2P: &str = "enable-vibe-p2p";
+pub const OPTION_VIBE_BACKUP_RELAY_SERVER: &str = "vibe-backup-relay-server";
+pub const OPTION_VIBE_AUTO_RELAY_ON_QOS: &str = "vibe-auto-relay-on-qos";
 pub const OPTION_RELAY_FALLBACK_DELAY: &str = "relay-fallback-delay";
 pub const OPTION_ALLOW_KCP_CC: &str = "allow-kcp-congestion-control";
 pub const OPTION_HIDE_USERNAME_ON_CARD: &str = "hide-username-on-card";
@@ -290,6 +292,7 @@ pub const KEYS_LOCAL_SETTINGS: &[&str] = &[
     OPTION_ENABLE_PORT_FORWARD_MUX,
     OPTION_ENABLE_WEBRTC,
     OPTION_ENABLE_VIBE_P2P,
+    OPTION_VIBE_AUTO_RELAY_ON_QOS,
     OPTION_RELAY_FALLBACK_DELAY,
     OPTION_TOUCH_MODE,
     OPTION_SHOW_VIRTUAL_MOUSE,
@@ -355,6 +358,7 @@ pub const KEYS_SETTINGS: &[&str] = &[
     OPTION_ENABLE_TRUSTED_DEVICES,
     OPTION_TRUSTED_DEVICE_EXPIRATION,
     OPTION_RELAY_SERVER,
+    OPTION_VIBE_BACKUP_RELAY_SERVER,
     OPTION_ICE_SERVERS,
     OPTION_DISABLE_UDP,
     OPTION_ALLOW_INSECURE_TLS_FALLBACK,

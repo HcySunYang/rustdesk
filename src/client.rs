@@ -504,7 +504,10 @@ impl Client {
                 if x.2 {
                     let direct_failures = interface.get_lch().read().unwrap().direct_failures;
                     let direct = x.0 .1;
-                    if !interface.is_force_relay() && (direct_failures == 0) != direct {
+                    if !interface.is_force_relay()
+                        && !crate::vibe_p2p::diag::is_temp_force_relay(peer)
+                        && (direct_failures == 0) != direct
+                    {
                         let n = if direct { 0 } else { 1 };
                         log::info!("direct_failures updated to {}", n);
                         interface.get_lch().write().unwrap().set_direct_failure(n);
@@ -589,9 +592,16 @@ impl Client {
             }
         };
 
+        if conn_type == ConnType::DEFAULT_CONN {
+            crate::vibe_p2p::diag::reset_peer_diag(peer);
+        }
+        let temp_force_relay = crate::vibe_p2p::diag::is_temp_force_relay(peer);
+        let effective_force_relay = interface.is_force_relay() || temp_force_relay;
+        let effective_policy_relay = interface.is_policy_relay() || temp_force_relay;
+
         // Same relay gate as the v6 socket below: under any forced relay the v6 punch cannot
         // be used, so probing v6 reachability is wasted work on every such connection.
-        if crate::get_ipv6_punch_enabled() && !interface.is_force_relay() {
+        if crate::get_ipv6_punch_enabled() && !effective_force_relay {
             crate::test_ipv6().await;
         }
 
@@ -599,7 +609,7 @@ impl Client {
         let udp =
         // no need to care about multiple rendezvous servers case, since it is acutally not used any more.
         // Shared state for UDP NAT test result
-        if crate::get_udp_punch_enabled() && !interface.is_force_relay() {
+        if crate::get_udp_punch_enabled() && !effective_force_relay {
             if let Ok((socket, addr)) = new_direct_udp_for_unverified(&rendezvous_server).await {
                 let udp_port = Arc::new(Mutex::new(0));
                 let up_cloned = udp_port.clone();
@@ -617,22 +627,24 @@ impl Client {
         };
         // Under force-relay a direct IPv6 path is not allowed, so don't bind the v6 socket;
         // the controlled side likewise skips v6 when relaying.
-        let ipv6 = if crate::get_ipv6_punch_enabled() && !interface.is_force_relay() {
+        let ipv6 = if crate::get_ipv6_punch_enabled() && !effective_force_relay {
             crate::get_ipv6_socket().await
         } else {
             None
         };
         let vibe_p2p_enabled = other_server.is_empty()
-            && crate::vibe_p2p::is_enabled_for_client(interface.is_policy_relay());
+            && crate::vibe_p2p::is_enabled_for_client_peer(peer, effective_policy_relay);
         // WebRTC uses its own ICE sockets and does not depend on the legacy UDP punch socket.
         // When `vibe_p2p` is enabled, WebRTC Trickle ICE runs over `/api/vr/signal` instead of
         // `hbbs`, so omit the legacy `webrtc_offerer` here to avoid stalling 18s in
         // `secure_tcp_required` against OSS `hbbs` (which does not send `KeyExchange`).
-        let webrtc_offerer = if !vibe_p2p_enabled && Self::should_create_webrtc_offerer(&interface) {
+        let webrtc_offerer = if !vibe_p2p_enabled
+            && Self::should_create_webrtc_offerer_with_policy(effective_policy_relay)
+        {
             // ICE policy follows relay-by-POLICY, not force_relay: under WebSocket the
             // latter is set for the classic paths, but ICE opens its own sockets and may
             // still go direct - that is the only P2P path ws deployments have.
-            match WebRTCStream::new("", interface.is_policy_relay(), CONNECT_TIMEOUT).await {
+            match WebRTCStream::new("", effective_policy_relay, CONNECT_TIMEOUT).await {
                 Ok(stream) => Some(stream),
                 Err(err) => {
                     log::warn!("webrtc offerer setup failed: {}", err);
@@ -664,7 +676,7 @@ impl Client {
             contained,
             pk_tx.clone(),
         );
-        let single_legacy_only = interface.is_force_relay()
+        let single_legacy_only = effective_force_relay
             || (udp.0.is_none() && !has_webrtc_offerer)
             || !tcp_punch_allowed();
         if let Some(pk_rx) = pk_rx {
@@ -692,9 +704,15 @@ impl Client {
             let p2p_peer = peer.to_owned();
             let p2p_key = key.to_owned();
             let p2p_rs = rendezvous_server;
+            let p2p_record_diag = conn_type == ConnType::DEFAULT_CONN;
             let vibe_p2p_fut = async move {
-                let mut res =
-                    crate::vibe_p2p::connect_p2p_stage1(&p2p_peer, &p2p_key, pk_rx).await?;
+                let mut res = crate::vibe_p2p::connect_p2p_stage1(
+                    &p2p_peer,
+                    &p2p_key,
+                    pk_rx,
+                    p2p_record_diag,
+                )
+                .await?;
                 let mut webrtc_guard = match &res.stream {
                     Stream::WebRTC(ws) => Some(OffererGuard::new(ws.clone())),
                     _ => None,
@@ -777,14 +795,14 @@ impl Client {
     /// the proxy and with the real IP. Relay-by-policy without TURN rules it out too, since
     /// Relay-only ICE can then gather nothing. WebSocket does not: it tunnels only the signaling
     /// and relay legs, so the offer keeps full ICE and direct is exactly what it is there for.
-    fn should_create_webrtc_offerer(interface: &impl Interface) -> bool {
+    fn should_create_webrtc_offerer_with_policy(is_policy_relay: bool) -> bool {
         if !crate::get_webrtc_enabled() {
             return false;
         }
         if Config::is_proxy() {
             return false;
         }
-        if interface.is_policy_relay() && !WebRTCStream::has_turn_server() {
+        if is_policy_relay && !WebRTCStream::has_turn_server() {
             return false;
         }
         true
@@ -1021,7 +1039,10 @@ impl Client {
         let mut is_local = false;
         let mut feedback = 0;
         use hbb_common::protobuf::Enum;
-        let nat_type = if interface.is_force_relay() {
+        let temp_force_relay = crate::vibe_p2p::diag::is_temp_force_relay(&peer);
+        let effective_force_relay = interface.is_force_relay() || temp_force_relay;
+        let effective_policy_relay = interface.is_policy_relay() || temp_force_relay;
+        let nat_type = if effective_force_relay {
             NatType::SYMMETRIC
         } else {
             NatType::from_i32(my_nat_type).unwrap_or(NatType::UNKNOWN_NAT)
@@ -1129,7 +1150,7 @@ impl Client {
             conn_type: conn_type.into(),
             version: crate::VERSION.to_owned(),
             udp_port: udp_nat_port as _,
-            force_relay: interface.is_force_relay(),
+            force_relay: effective_force_relay,
             socket_addr_v6: ipv6.1.unwrap_or_default(),
             switch_code,
             // The offer's envelope itself declares its ICE policy (`ice_policy: "all"` under
@@ -1240,7 +1261,7 @@ impl Client {
                                         async move {
                                             let (conn, kcp, typ) =
                                                 udp_nat_connect(s, "IPv6", CONNECT_TIMEOUT).await?;
-                                            Ok((conn, kcp, typ, true))
+                                            Ok((conn, kcp, typ, true, None))
                                         }
                                         .boxed(),
                                     );
@@ -1305,23 +1326,162 @@ impl Client {
                         // coordinates a FRESH uuid via the rendezvous server, so it works even if
                         // the raced create_relay already consumed the original uuid pairing.
                         let relay_server_rr = rr.relay_server.clone();
-                        let fut = Self::create_relay(
-                            &peer,
-                            rr.uuid,
-                            rr.relay_server,
-                            &key,
-                            conn_type,
-                            my_addr.is_ipv4(),
-                        );
+                        let peer_for_relay = peer.clone();
+                        let rendezvous_for_relay = rendezvous_server.clone();
+                        let key_for_relay = key.clone();
+                        let token_for_relay = token.clone();
+                        let switch_code_for_relay = interface.get_switch_code();
+                        let signed_id_pk_for_relay = signed_id_pk.clone();
+                        let secure_for_relay = !signed_id_pk.is_empty();
+                        let my_addr_is_v4 = my_addr.is_ipv4();
+                        let rr_uuid = rr.uuid;
+                        let rr_relay_server = rr.relay_server;
+                        let record_diag = conn_type == ConnType::DEFAULT_CONN;
                         connect_futures.push(
                             async move {
-                                let conn = fut.await?;
-                                Ok((
-                                    conn,
-                                    None,
-                                    if use_ws() { "WebSocket" } else { "Relay" },
-                                    false,
-                                ))
+                                let relay_typ = if use_ws() { "WebSocket" } else { "Relay" };
+                                let backup_opt =
+                                    crate::vibe_p2p::diag::configured_backup_relay_server();
+                                let distinct_backup = backup_opt.as_ref().filter(|b| {
+                                    !crate::vibe_p2p::diag::relay_endpoints_equal(
+                                        b,
+                                        &rr_relay_server,
+                                    )
+                                });
+                                if let Some(backup) = distinct_backup {
+                                    let started = Instant::now();
+                                    match Self::try_backup_relay_and_secure(
+                                        &peer_for_relay,
+                                        backup.clone(),
+                                        &rendezvous_for_relay,
+                                        signed_id_pk_for_relay.clone(),
+                                        &key_for_relay,
+                                        &token_for_relay,
+                                        conn_type,
+                                        &switch_code_for_relay,
+                                        Self::BACKUP_RELAY_PROBE_TIMEOUT_MS,
+                                    )
+                                    .await
+                                    {
+                                        Ok((conn, pk)) => {
+                                            if record_diag {
+                                                crate::vibe_p2p::diag::set_last_relay_mode(
+                                                    &peer_for_relay,
+                                                    "backup",
+                                                );
+                                                crate::vibe_p2p::diag::record_attempt(
+                                                    &peer_for_relay,
+                                                    "stage1",
+                                                    "L6",
+                                                    "succeeded",
+                                                    started.elapsed().as_millis() as u64,
+                                                    "backup_relay",
+                                                );
+                                            }
+                                            return Ok((conn, None, relay_typ, false, Some(pk)));
+                                        }
+                                        Err(err) => {
+                                            log::debug!(
+                                                "vibe_p2p backup relay failed on RelayResponse path, falling back to primary relay: {}",
+                                                err
+                                            );
+                                            if record_diag {
+                                                crate::vibe_p2p::diag::record_attempt(
+                                                    &peer_for_relay,
+                                                    "stage1",
+                                                    "L6",
+                                                    "failed",
+                                                    started.elapsed().as_millis() as u64,
+                                                    "backup_relay_failed",
+                                                );
+                                            }
+                                        }
+                                    }
+
+                                    // Fallback to primary relay: prefer the original rr_uuid first
+                                    // and verify its identity handshake; if rr_uuid expired during
+                                    // the bounded backup probe, transparently coordinate a fresh
+                                    // primary relay via `request_relay`.
+                                    let primary_first: ResultType<(Stream, Option<Vec<u8>>)> =
+                                        async {
+                                            let mut conn = Self::create_relay(
+                                                &peer_for_relay,
+                                                rr_uuid,
+                                                rr_relay_server.clone(),
+                                                &key_for_relay,
+                                                conn_type,
+                                                my_addr_is_v4,
+                                            )
+                                            .await?;
+                                            let pk = Self::secure_connection(
+                                                &peer_for_relay,
+                                                signed_id_pk_for_relay.clone(),
+                                                &key_for_relay,
+                                                &mut conn,
+                                            )
+                                            .await?;
+                                            Ok((conn, pk))
+                                        }
+                                        .await;
+                                    let (conn, pk) = match primary_first {
+                                        Ok(pair) => pair,
+                                        Err(err) => {
+                                            log::debug!(
+                                                "primary relay rr_uuid reuse failed after backup probe ({}), requesting fresh primary relay",
+                                                err
+                                            );
+                                            let mut conn = Self::request_relay(
+                                                &peer_for_relay,
+                                                rr_relay_server.clone(),
+                                                &rendezvous_for_relay,
+                                                secure_for_relay,
+                                                &key_for_relay,
+                                                &token_for_relay,
+                                                conn_type,
+                                                &switch_code_for_relay,
+                                            )
+                                            .await?;
+                                            let pk = Self::secure_connection(
+                                                &peer_for_relay,
+                                                signed_id_pk_for_relay,
+                                                &key_for_relay,
+                                                &mut conn,
+                                            )
+                                            .await?;
+                                            (conn, pk)
+                                        }
+                                    };
+                                    if record_diag {
+                                        crate::vibe_p2p::diag::set_last_relay_mode(
+                                            &peer_for_relay,
+                                            "default",
+                                        );
+                                    }
+                                    return Ok((conn, None, relay_typ, false, Some(pk)));
+                                }
+
+                                let conn = Self::create_relay(
+                                    &peer_for_relay,
+                                    rr_uuid,
+                                    rr_relay_server.clone(),
+                                    &key_for_relay,
+                                    conn_type,
+                                    my_addr_is_v4,
+                                )
+                                .await?;
+                                if record_diag {
+                                    let is_backup = backup_opt.is_some_and(|b| {
+                                        crate::vibe_p2p::diag::relay_endpoints_equal(
+                                            &b,
+                                            &rr_relay_server,
+                                        )
+                                    });
+                                    crate::vibe_p2p::diag::set_last_relay_mode(
+                                        &peer_for_relay,
+                                        if is_backup { "backup" } else { "default" },
+                                    );
+                                }
+                                Ok((conn, None, relay_typ, false, None))
                             }
                             .boxed(),
                         );
@@ -1341,10 +1501,10 @@ impl Client {
                                 // cancels a genuine direct attempt still in flight — the same
                                 // inversion the preference window exists to prevent, one level up.
                                 let relayed = raced.is_relayed().await.unwrap_or(true);
-                                Ok((Stream::WebRTC(raced), None, "WebRTC", !relayed))
+                                Ok((Stream::WebRTC(raced), None, "WebRTC", !relayed, None))
                             }
                             .boxed();
-                            if interface.is_policy_relay() {
+                            if effective_policy_relay {
                                 // Relay-only WebRTC can use only TURN, so it has no P2P advantage
                                 // over the RustDesk relay. Take the first successful relay instead
                                 // of delaying an already-ready result for the preference window.
@@ -1373,63 +1533,61 @@ impl Client {
                         }
                         // The ? / secure_connection failures below return early; webrtc_guard stays
                         // in scope and closes the offerer on any such exit (loss, error, cancellation).
-                        let (mut conn, kcp, mut typ, mut direct) = race_result?;
+                        let (mut conn, kcp, mut typ, mut direct, pre_secured_pk) = race_result?;
                         feedback = rr.feedback;
                         log::info!("{:?} used to establish {typ} connection", start.elapsed());
-                        let pk = match Self::secure_connection(
-                            &peer,
-                            signed_id_pk.clone(),
-                            &key,
-                            &mut conn,
-                        )
-                        .await
-                        {
-                            Ok(pk) => pk,
-                            Err(e) if typ == "WebRTC" => {
-                                // WebRTC won the race but identity/DTLS binding failed. Fall back
-                                // to a freshly-coordinated relay (request_relay negotiates a new
-                                // uuid, immune to the raced create_relay having consumed the
-                                // original pairing) so a bad WebRTC handshake does not kill the
-                                // whole session when relay is available.
-                                log::warn!(
-                                    "WebRTC secure handshake failed ({}), falling back to relay",
-                                    e
-                                );
-                                drop(webrtc_guard.take());
-                                let mut relay_conn = Self::request_relay(
-                                    &peer,
-                                    relay_server_rr,
-                                    &rendezvous_server,
-                                    !signed_id_pk.is_empty(),
-                                    &key,
-                                    &token,
-                                    conn_type,
-                                    &interface.get_switch_code(),
-                                )
-                                .await
-                                .map_err(|relay_e| {
-                                    anyhow!(
-                                        "WebRTC secure failed ({}); relay fallback also failed: {}",
-                                        e,
-                                        relay_e
-                                    )
-                                })?;
-                                let pk = Self::secure_connection(
-                                    &peer,
-                                    signed_id_pk,
-                                    &key,
-                                    &mut relay_conn,
-                                )
-                                .await?;
-                                conn = relay_conn;
-                                typ = if use_ws() { "WebSocket" } else { "Relay" };
-                                // The transport is now a relay: the WebRTC win it replaced must
-                                // not carry its direct flag into the return, or the relay is
-                                // reported P2P and the outer race treats it as one.
-                                direct = false;
-                                pk
+                        let pk = if let Some(pk) = pre_secured_pk {
+                            pk
+                        } else {
+                            match Self::secure_connection(
+                                &peer,
+                                signed_id_pk.clone(),
+                                &key,
+                                &mut conn,
+                            )
+                            .await
+                            {
+                                Ok(pk) => pk,
+                                Err(e) if typ == "WebRTC" => {
+                                    // WebRTC won the race but identity/DTLS binding failed. Fall back
+                                    // to a freshly-coordinated relay (request_relay negotiates a new
+                                    // uuid, immune to the raced create_relay having consumed the
+                                    // original pairing) so a bad WebRTC handshake does not kill the
+                                    // whole session when relay is available.
+                                    log::warn!(
+                                        "WebRTC secure handshake failed ({}), falling back to relay",
+                                        e
+                                    );
+                                    drop(webrtc_guard.take());
+                                    let (relay_conn, pk) =
+                                        Self::request_relay_and_secure_with_backup(
+                                            &peer,
+                                            relay_server_rr,
+                                            &rendezvous_server,
+                                            signed_id_pk,
+                                            &key,
+                                            &token,
+                                            conn_type,
+                                            &interface.get_switch_code(),
+                                        )
+                                        .await
+                                        .map_err(|relay_e| {
+                                            anyhow!(
+                                                "WebRTC secure failed ({}); relay fallback also failed: {}",
+                                                e,
+                                                relay_e
+                                            )
+                                        })?;
+                                    conn = relay_conn;
+                                    typ = if use_ws() { "WebSocket" } else { "Relay" };
+                                    // The transport is now a relay: the WebRTC win it replaced must
+                                    // not carry its direct flag into the return, or the relay is
+                                    // reported P2P and the outer race treats it as one.
+                                    direct = false;
+                                    pk
+                                }
+                                Err(e) => return Err(e),
                             }
-                            Err(e) => return Err(e),
                         };
                         // `direct` came from the winning future, which resolved it while the pc was
                         // definitely alive — the race needed it to pick a winner at all.
@@ -1728,27 +1886,36 @@ impl Client {
         // policy the pc was built with Relay-only ICE (TURN configured), which already honors
         // the relay requirement, and under ws-forced relay a direct full-ICE connection is the
         // preferred outcome, not a violation.
-        if (interface.is_force_relay() && typ != "WebRTC") || conn.is_err() {
+        let effective_force_relay =
+            interface.is_force_relay() || crate::vibe_p2p::diag::is_temp_force_relay(peer_id);
+        let mut pre_secured_pk: Option<Option<Vec<u8>>> = None;
+        if (effective_force_relay && typ != "WebRTC") || conn.is_err() {
             if !relay_server.is_empty() {
                 let switch_code = interface.get_switch_code();
-                conn = Self::request_relay(
+                match Self::request_relay_and_secure_with_backup(
                     peer_id,
                     relay_server.to_owned(),
                     rendezvous_server,
-                    !signed_id_pk.is_empty(),
+                    signed_id_pk.clone(),
                     key,
                     token,
                     conn_type,
                     &switch_code,
                 )
-                .await;
-                if let Err(e) = conn {
-                    // this direct is mainly used by on_establish_connection_error, so we update it here before bail
-                    interface.update_direct(Some(false));
-                    bail!("Failed to connect via relay server: {}", e);
+                .await
+                {
+                    Ok((relay_conn, pk)) => {
+                        conn = Ok(relay_conn);
+                        pre_secured_pk = Some(pk);
+                        typ = "Relay";
+                        direct = false;
+                    }
+                    Err(e) => {
+                        // this direct is mainly used by on_establish_connection_error, so we update it here before bail
+                        interface.update_direct(Some(false));
+                        bail!("Failed to connect via relay server: {}", e);
+                    }
                 }
-                typ = "Relay";
-                direct = false;
             } else {
                 bail!("Failed to make direct connection to remote desktop");
             }
@@ -1759,59 +1926,53 @@ impl Client {
             start.elapsed(),
             punch_type
         );
-        let res = Self::secure_connection(peer_id, signed_id_pk.clone(), key, &mut conn).await;
-        let pk: Option<Vec<u8>> = match res {
-            Ok(pk) => pk,
-            Err(e) if typ == "WebRTC" && !relay_server.is_empty() => {
-                // WebRTC won the race but identity/DTLS binding failed; fall back to a freshly
-                // coordinated relay instead of failing the whole attempt. The guard is dropped
-                // first so the bad pc is closed promptly.
-                log::warn!("WebRTC secure handshake failed ({}), falling back to relay", e);
-                drop(webrtc_guard.take());
-                match Self::request_relay(
-                    peer_id,
-                    relay_server.to_owned(),
-                    rendezvous_server,
-                    !signed_id_pk.is_empty(),
-                    key,
-                    token,
-                    conn_type,
-                    &interface.get_switch_code(),
-                )
-                .await
-                {
-                    Ok(mut relay_conn) => {
-                        match Self::secure_connection(peer_id, signed_id_pk, key, &mut relay_conn)
-                            .await
-                        {
-                            Ok(pk) => {
-                                conn = relay_conn;
-                                typ = "Relay";
-                                direct = false;
-                                pk
-                            }
-                            Err(e) => {
-                                interface.update_direct(Some(false));
-                                bail!(e);
-                            }
+        let pk: Option<Vec<u8>> = if let Some(pk) = pre_secured_pk {
+            pk
+        } else {
+            let res = Self::secure_connection(peer_id, signed_id_pk.clone(), key, &mut conn).await;
+            match res {
+                Ok(pk) => pk,
+                Err(e) if typ == "WebRTC" && !relay_server.is_empty() => {
+                    // WebRTC won the race but identity/DTLS binding failed; fall back to a freshly
+                    // coordinated relay instead of failing the whole attempt. The guard is dropped
+                    // first so the bad pc is closed promptly.
+                    log::warn!("WebRTC secure handshake failed ({}), falling back to relay", e);
+                    drop(webrtc_guard.take());
+                    match Self::request_relay_and_secure_with_backup(
+                        peer_id,
+                        relay_server.to_owned(),
+                        rendezvous_server,
+                        signed_id_pk,
+                        key,
+                        token,
+                        conn_type,
+                        &interface.get_switch_code(),
+                    )
+                    .await
+                    {
+                        Ok((relay_conn, pk)) => {
+                            conn = relay_conn;
+                            typ = "Relay";
+                            direct = false;
+                            pk
+                        }
+                        Err(relay_e) => {
+                            interface.update_direct(Some(false));
+                            bail!(
+                                "WebRTC secure failed ({}); relay fallback also failed: {}",
+                                e,
+                                relay_e
+                            );
                         }
                     }
-                    Err(relay_e) => {
-                        interface.update_direct(Some(direct));
-                        bail!(
-                            "WebRTC secure failed ({}); relay fallback also failed: {}",
-                            e,
-                            relay_e
-                        );
-                    }
                 }
-            }
-            Err(e) => {
-                // this direct is mainly used by on_establish_connection_error, so we update it here before bail
-                interface.update_direct(Some(direct));
-                // webrtc_guard is still armed here, so a WebRTC winner whose secure handshake
-                // failed is closed by the guard's drop as we bail (no explicit close needed).
-                bail!(e);
+                Err(e) => {
+                    // this direct is mainly used by on_establish_connection_error, so we update it here before bail
+                    interface.update_direct(Some(direct));
+                    // webrtc_guard is still armed here, so a WebRTC winner whose secure handshake
+                    // failed is closed by the guard's drop as we bail (no explicit close needed).
+                    bail!(e);
+                }
             }
         };
         if typ == "WebRTC" {
@@ -1965,6 +2126,217 @@ impl Client {
         Ok(option_pk)
     }
 
+    /// Total bounded budget (3.5s, single attempt) for probing an optional backup relay so a
+    /// down or unconfigured peer-side backup node never stalls fallback to the primary relay.
+    const BACKUP_RELAY_PROBE_TIMEOUT_MS: u64 = 3_500;
+
+    async fn request_relay_once_bounded(
+        peer: &str,
+        relay_server: String,
+        rendezvous_server: &str,
+        secure: bool,
+        key: &str,
+        token: &str,
+        conn_type: ConnType,
+        switch_code: &str,
+        timeout_ms: u64,
+    ) -> ResultType<Stream> {
+        let fut = async {
+            let mut socket = connect_tcp(rendezvous_server, timeout_ms)
+                .await
+                .with_context(|| "Failed to connect to rendezvous server")?;
+            if !key.is_empty() && (!token.is_empty() || !switch_code.is_empty()) {
+                secure_tcp(&mut socket, key).await?;
+            }
+            let ipv4 = socket.local_addr().is_ipv4();
+            let uuid = Uuid::new_v4().to_string();
+            let mut msg_out = RendezvousMessage::new();
+            msg_out.set_request_relay(RequestRelay {
+                id: peer.to_owned(),
+                token: token.to_owned(),
+                uuid: uuid.clone(),
+                relay_server: relay_server.clone(),
+                secure,
+                switch_code: switch_code.to_owned(),
+                ..Default::default()
+            });
+            socket.send(&msg_out).await?;
+            let Some(msg_in) =
+                crate::get_next_nonkeyexchange_msg(&mut socket, Some(timeout_ms)).await
+            else {
+                bail!("Backup relay request timed out");
+            };
+            match msg_in.union {
+                Some(rendezvous_message::Union::RelayResponse(rs)) => {
+                    if !rs.refuse_reason.is_empty() {
+                        bail!(rs.refuse_reason);
+                    }
+                }
+                _ => bail!("Unexpected response to backup relay request"),
+            }
+            Self::create_relay_with_timeout(
+                peer,
+                uuid,
+                relay_server,
+                key,
+                conn_type,
+                ipv4,
+                timeout_ms,
+            )
+            .await
+        };
+        tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), fut)
+            .await
+            .map_err(|_| anyhow!("Backup relay probe timed out"))?
+    }
+
+    /// Atomically verifies an optional backup relay end-to-end (rendezvous coordination, TCP
+    /// connect + `RequestRelay`, AND `Self::secure_connection` peer identity verification) within
+    /// a single bounded timeout budget. Because `hbbr` sends no application ACK and the controlled
+    /// peer replies `RelayResponse` before dialing `hbbr`, only a verified `secure_connection`
+    /// proves both peers actually met on the backup relay.
+    async fn try_backup_relay_and_secure(
+        peer: &str,
+        backup_relay: String,
+        rendezvous_server: &str,
+        signed_id_pk: Vec<u8>,
+        key: &str,
+        token: &str,
+        conn_type: ConnType,
+        switch_code: &str,
+        timeout_ms: u64,
+    ) -> ResultType<(Stream, Option<Vec<u8>>)> {
+        let secure = !signed_id_pk.is_empty();
+        let fut = async {
+            let mut conn = Self::request_relay_once_bounded(
+                peer,
+                backup_relay,
+                rendezvous_server,
+                secure,
+                key,
+                token,
+                conn_type,
+                switch_code,
+                timeout_ms,
+            )
+            .await?;
+            let pk = Self::secure_connection(peer, signed_id_pk, key, &mut conn).await?;
+            Ok((conn, pk))
+        };
+        tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), fut)
+            .await
+            .map_err(|_| anyhow!("Backup relay probe + secure handshake timed out"))?
+    }
+
+    /// Tries the user-configured backup relay server first (atomic rendezvous + relay +
+    /// `secure_connection` within `BACKUP_RELAY_PROBE_TIMEOUT_MS`), falling back transparently
+    /// to the primary relay + `secure_connection` on any failure or timeout.
+    async fn request_relay_and_secure_with_backup(
+        peer: &str,
+        relay_server: String,
+        rendezvous_server: &str,
+        signed_id_pk: Vec<u8>,
+        key: &str,
+        token: &str,
+        conn_type: ConnType,
+        switch_code: &str,
+    ) -> ResultType<(Stream, Option<Vec<u8>>)> {
+        let backup = crate::vibe_p2p::diag::configured_backup_relay_server();
+        Self::request_relay_and_secure_with_backup_using(
+            peer,
+            relay_server,
+            backup,
+            rendezvous_server,
+            signed_id_pk,
+            key,
+            token,
+            conn_type,
+            switch_code,
+            Self::BACKUP_RELAY_PROBE_TIMEOUT_MS,
+        )
+        .await
+    }
+
+    async fn request_relay_and_secure_with_backup_using(
+        peer: &str,
+        relay_server: String,
+        backup_relay: Option<String>,
+        rendezvous_server: &str,
+        signed_id_pk: Vec<u8>,
+        key: &str,
+        token: &str,
+        conn_type: ConnType,
+        switch_code: &str,
+        backup_timeout_ms: u64,
+    ) -> ResultType<(Stream, Option<Vec<u8>>)> {
+        let record_diag = conn_type == ConnType::DEFAULT_CONN;
+        if let Some(backup) = backup_relay {
+            if !crate::vibe_p2p::diag::relay_endpoints_equal(&backup, &relay_server) {
+                let started = Instant::now();
+                match Self::try_backup_relay_and_secure(
+                    peer,
+                    backup,
+                    rendezvous_server,
+                    signed_id_pk.clone(),
+                    key,
+                    token,
+                    conn_type,
+                    switch_code,
+                    backup_timeout_ms,
+                )
+                .await
+                {
+                    Ok((conn, pk)) => {
+                        if record_diag {
+                            crate::vibe_p2p::diag::set_last_relay_mode(peer, "backup");
+                            crate::vibe_p2p::diag::record_attempt(
+                                peer,
+                                "stage1",
+                                "L6",
+                                "succeeded",
+                                started.elapsed().as_millis() as u64,
+                                "backup_relay",
+                            );
+                        }
+                        return Ok((conn, pk));
+                    }
+                    Err(err) => {
+                        log::debug!(
+                            "vibe_p2p backup relay failed, falling back to primary relay: {}",
+                            err
+                        );
+                        if record_diag {
+                            crate::vibe_p2p::diag::record_attempt(
+                                peer,
+                                "stage1",
+                                "L6",
+                                "failed",
+                                started.elapsed().as_millis() as u64,
+                                "backup_relay_failed",
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let mut conn = Self::request_relay(
+            peer,
+            relay_server,
+            rendezvous_server,
+            !signed_id_pk.is_empty(),
+            key,
+            token,
+            conn_type,
+            switch_code,
+        )
+        .await?;
+        let pk = Self::secure_connection(peer, signed_id_pk, key, &mut conn).await?;
+        if record_diag {
+            crate::vibe_p2p::diag::set_last_relay_mode(peer, "default");
+        }
+        Ok((conn, pk))
+    }
+
     /// Request a relay connection to the server.
     async fn request_relay(
         peer: &str,
@@ -2039,13 +2411,34 @@ impl Client {
         conn_type: ConnType,
         ipv4: bool,
     ) -> ResultType<Stream> {
+        Self::create_relay_with_timeout(
+            peer,
+            uuid,
+            relay_server,
+            key,
+            conn_type,
+            ipv4,
+            CONNECT_TIMEOUT,
+        )
+        .await
+    }
+
+    async fn create_relay_with_timeout(
+        peer: &str,
+        uuid: String,
+        relay_server: String,
+        key: &str,
+        conn_type: ConnType,
+        ipv4: bool,
+        timeout_ms: u64,
+    ) -> ResultType<Stream> {
         crate::common::check_relay_uuid(&uuid)?;
         // The proxy's address family does not constrain the relay target.
         let relay_server = check_port(relay_server, RELAY_PORT);
         let use_ws_proxy = Config::is_proxy() && is_ws_endpoint(&check_ws(&relay_server));
         let mut conn = connect_tcp(
             ipv4_to_ipv6(relay_server, ipv4 || use_ws_proxy),
-            CONNECT_TIMEOUT,
+            timeout_ms,
         )
         .await
         .with_context(|| "Failed to connect to relay server")?;
@@ -6377,6 +6770,213 @@ mod kx_tests {
         let (seen, decrypted) = handshake(0, Some(0)).await;
         assert_eq!(seen.picked, 0);
         assert!(seen.decrypted && decrypted);
+    }
+
+    #[tokio::test]
+    async fn backup_relay_probe_is_strictly_bounded_when_peer_ignores_request() {
+        let listener = hbb_common::tcp::new_listener("127.0.0.1:0", false)
+            .await
+            .unwrap();
+        let rendezvous = listener.local_addr().unwrap().to_string();
+        // Accept TCP and hold open silently (simulates controlled peer silently rejecting an
+        // unconfigured backup relay without replying).
+        let _server_task = tokio::spawn(async move {
+            if let Ok((_stream, _)) = listener.accept().await {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            }
+        });
+
+        let started = std::time::Instant::now();
+        let res = Client::request_relay_once_bounded(
+            PEER_ID,
+            "203.0.113.55:21117".to_owned(),
+            &rendezvous,
+            false,
+            "",
+            "",
+            ConnType::DEFAULT_CONN,
+            "",
+            180,
+        )
+        .await;
+        assert!(res.is_err());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "backup relay probe should time out promptly, took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[derive(Clone, Copy)]
+    enum BackupFailureMode {
+        ImmediateEof,
+        SilentHang,
+    }
+
+    async fn assert_backup_relay_failure_falls_back_to_primary(
+        peer_id: &'static str,
+        mode: BackupFailureMode,
+    ) {
+        crate::vibe_p2p::diag::reset_peer_diag(peer_id);
+        let (rs_pk, rs_sk) = sign::gen_keypair();
+        let (sign_pk, sign_sk) = sign::gen_keypair();
+        let id_pk = |pk: &[u8], kx_version| {
+            IdPk {
+                id: peer_id.to_owned(),
+                pk: pk.to_vec().into(),
+                kx_version,
+                ..Default::default()
+            }
+            .write_to_bytes()
+            .unwrap()
+        };
+        let signed_id_pk = sign::sign(&id_pk(&sign_pk.0, 0), &rs_sk);
+
+        // 1. Mock rendezvous: accepts RequestRelay for both backup and primary and replies OK
+        //    (simulating controlled peer replying RelayResponse before dialing hbbr).
+        let rs_listener = hbb_common::tcp::new_listener("127.0.0.1:0", false)
+            .await
+            .unwrap();
+        let rs_addr = rs_listener.local_addr().unwrap().to_string();
+        let rs_task = tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((stream, addr)) = rs_listener.accept().await else {
+                    break;
+                };
+                let mut s = FramedStream::from(stream, addr);
+                let _ = s.next().await;
+                let mut resp = RendezvousMessage::new();
+                resp.set_relay_response(RelayResponse::new());
+                let _ = s.send(&resp).await;
+            }
+        });
+
+        // 2. Mock faulty backup hbbr: accepts TCP + reads RequestRelay, then either drops (EOF)
+        //    or hangs silently without ever forwarding SignedId.
+        let backup_listener = hbb_common::tcp::new_listener("127.0.0.1:0", false)
+            .await
+            .unwrap();
+        let backup_addr = backup_listener.local_addr().unwrap().to_string();
+        let backup_task = tokio::spawn(async move {
+            if let Ok((stream, addr)) = backup_listener.accept().await {
+                let mut s = FramedStream::from(stream, addr);
+                let _ = s.next().await; // consume RequestRelay
+                match mode {
+                    BackupFailureMode::ImmediateEof => drop(s),
+                    BackupFailureMode::SilentHang => {
+                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                        drop(s);
+                    }
+                }
+            }
+        });
+
+        // 3. Mock healthy primary relay + controlled peer: consumes RequestRelay, then completes
+        //    full SignedId -> PublicKey -> encrypted application message exchange.
+        let primary_listener = hbb_common::tcp::new_listener("127.0.0.1:0", false)
+            .await
+            .unwrap();
+        let primary_addr = primary_listener.local_addr().unwrap().to_string();
+        let (peer_done_tx, peer_done_rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let (stream, addr) = primary_listener.accept().await.unwrap();
+            let mut s = FramedStream::from(stream, addr);
+            let _ = s.next().await.unwrap().unwrap(); // consume RequestRelay
+            let (our_pk_b, our_sk_b) = box_::gen_keypair();
+            let mut msg = Message::new();
+            msg.set_signed_id(SignedId {
+                id: sign::sign(&id_pk(&our_pk_b.0, KX_VERSION_LATEST), &sign_sk).into(),
+                ..Default::default()
+            });
+            s.send(&msg).await.unwrap();
+            let bytes = s.next().await.unwrap().unwrap();
+            let Some(message::Union::PublicKey(pk)) =
+                Message::parse_from_bytes(&bytes).unwrap().union
+            else {
+                panic!("expected controller PublicKey on primary relay");
+            };
+            let key =
+                Encrypt::decode(&pk.symmetric_value, &pk.asymmetric_value, &our_sk_b).unwrap();
+            let t = KxTranscript {
+                initiator_pk: &pk.asymmetric_value,
+                responder_pk: &our_pk_b.0,
+                advertised: KX_VERSION_LATEST,
+                picked: pk.kx_version,
+            };
+            s.set_key_split(key, false, &t).unwrap();
+            s.send(&test_delay(2)).await.unwrap();
+            let decrypted = matches!(s.next().await, Some(Ok(b)) if delay_in(&b) == Some(1));
+            let _ = peer_done_tx.send(decrypted);
+        });
+
+        let started = std::time::Instant::now();
+        let (mut conn, pk) = Client::request_relay_and_secure_with_backup_using(
+            peer_id,
+            primary_addr,
+            Some(backup_addr),
+            &rs_addr,
+            signed_id_pk,
+            &crate::encode64(rs_pk.0),
+            "",
+            ConnType::DEFAULT_CONN,
+            "",
+            250,
+        )
+        .await
+        .expect("faulty backup relay must transparently fall back to healthy primary relay");
+
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "backup fallback took too long: {:?}",
+            started.elapsed()
+        );
+        assert!(pk.is_some() && conn.is_secured());
+
+        // Verify encrypted application traffic flows both ways on the primary relay.
+        conn.send(&test_delay(1)).await.unwrap();
+        let got_from_peer = matches!(conn.next().await, Some(Ok(b)) if delay_in(&b) == Some(2));
+        assert!(got_from_peer);
+        assert!(peer_done_rx.await.unwrap());
+
+        // Diagnostics must record backup_relay_failed (NEVER false backup_relay success) and default mode.
+        let snap = crate::vibe_p2p::diag::get_diagnostic_snapshot(peer_id);
+        assert_eq!(snap.active_relay_mode, "default");
+        assert!(
+            snap.attempts
+                .iter()
+                .any(|a| a.layer == "L6" && a.status == "failed" && a.reason_code == "backup_relay_failed"),
+            "expected L6 failed backup_relay_failed in attempts: {:?}",
+            snap.attempts
+        );
+        assert!(
+            !snap
+                .attempts
+                .iter()
+                .any(|a| a.layer == "L6" && a.status == "succeeded" && a.reason_code == "backup_relay"),
+            "must never record false L6 backup_relay success: {:?}",
+            snap.attempts
+        );
+
+        rs_task.abort();
+        backup_task.abort();
+    }
+
+    #[tokio::test]
+    async fn backup_relay_eof_falls_back_to_primary_and_secures() {
+        assert_backup_relay_failure_falls_back_to_primary(
+            "900100401",
+            BackupFailureMode::ImmediateEof,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn backup_relay_silent_hang_after_connect_falls_back_to_primary() {
+        assert_backup_relay_failure_falls_back_to_primary(
+            "900100402",
+            BackupFailureMode::SilentHang,
+        )
+        .await;
     }
 
     #[tokio::test]

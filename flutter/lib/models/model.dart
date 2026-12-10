@@ -3972,6 +3972,9 @@ class QualityMonitorData {
   int txBytesTotal = 0;
   int? frameDelayMs;
   double? packetLossPct;
+  bool qosDegraded = false;
+  String? qosDegradedReason;
+  String activeRelayMode = '';
 
   int get totalBytes => rxBytesTotal + txBytesTotal;
 
@@ -3988,6 +3991,9 @@ class QualityMonitorData {
     txBytesTotal = 0;
     frameDelayMs = null;
     packetLossPct = null;
+    qosDegraded = false;
+    qosDegradedReason = null;
+    activeRelayMode = '';
   }
 }
 
@@ -4003,8 +4009,15 @@ class QualityMonitorModel with ChangeNotifier {
   /// a direct P2P transport.
   void Function(String transportLabel)? onP2pUpgraded;
 
+  /// Optional callback fired ONLY on `false -> true` transition of UDP QoS
+  /// degradation while on direct P2P.
+  void Function(String? reason)? onQosDegraded;
+
   bool get show => _show;
   bool get isP2pUpgrading => _p2pUpgrading;
+  bool get qosDegraded => _data.qosDegraded;
+  String? get qosDegradedReason => _data.qosDegradedReason;
+  String get activeRelayMode => _data.activeRelayMode;
   QualityMonitorData get data => _data;
 
   /// Concise transport path (`WSS` / `P2P` / `Relay` / `-`) derived from
@@ -4019,7 +4032,7 @@ class QualityMonitorModel with ChangeNotifier {
   }
 
   /// HUD transport label reflecting Stage 2 P2P upgrading state when active
-  /// on `Relay` or `WSS`.
+  /// on `Relay` or `WSS`, or backup relay mode when active.
   String hudTransportLabel([VibeStrings? l10n]) {
     final ffiModel = parent.target?.ffiModel;
     if (ffiModel == null) return '-';
@@ -4027,6 +4040,7 @@ class QualityMonitorModel with ChangeNotifier {
       direct: ffiModel.direct,
       streamType: ffiModel.cachedPeerData.streamType,
       isP2pUpgrading: _p2pUpgrading,
+      activeRelayMode: _data.activeRelayMode,
       l10n: l10n,
     );
   }
@@ -4051,6 +4065,10 @@ class QualityMonitorModel with ChangeNotifier {
   }
 
   void notifyTransportChanged() {
+    if (parent.target?.ffiModel.direct == false) {
+      _data.qosDegraded = false;
+      _data.qosDegradedReason = null;
+    }
     notifyListeners();
   }
 
@@ -4187,6 +4205,36 @@ class QualityMonitorModel with ChangeNotifier {
           }
         }
       }
+      final wasQosDegraded = _data.qosDegraded;
+
+      if (evt.containsKey('active_relay_mode')) {
+        final rawMode =
+            (evt['active_relay_mode'] ?? '').toString().trim().toLowerCase();
+        if (rawMode.isNotEmpty) {
+          _data.activeRelayMode = rawMode;
+        }
+      }
+
+      if (evt.containsKey('qos_degraded_reason')) {
+        final rawReason = (evt['qos_degraded_reason'] ?? '').toString().trim();
+        if (rawReason.isNotEmpty) {
+          _data.qosDegradedReason = rawReason;
+        }
+      }
+
+      if (evt.containsKey('qos_degraded')) {
+        final rawDegraded = evt['qos_degraded'];
+        final normalized = rawDegraded is bool
+            ? (rawDegraded ? 'true' : 'false')
+            : (rawDegraded ?? '').toString().trim().toLowerCase();
+        if (normalized == 'true') {
+          _data.qosDegraded = true;
+        } else if (normalized == 'false') {
+          _data.qosDegraded = false;
+          _data.qosDegradedReason = null;
+        }
+      }
+
       final upgradeState = evt.containsKey('p2p_upgrade_state')
           ? (evt['p2p_upgrade_state'] ?? '').toString().trim().toLowerCase()
           : '';
@@ -4225,6 +4273,10 @@ class QualityMonitorModel with ChangeNotifier {
             streamType,
           );
           _p2pUpgrading = false;
+          if (!nextDirect) {
+            _data.qosDegraded = false;
+            _data.qosDegradedReason = null;
+          }
           if (nextDirect && (!wasDirect || upgradeState == 'upgraded')) {
             final upgradedLabel = resolveTransportLabel(
               direct: true,
@@ -4234,6 +4286,16 @@ class QualityMonitorModel with ChangeNotifier {
           }
         }
       }
+
+      if (parent.target?.ffiModel.direct == false) {
+        _data.qosDegraded = false;
+        _data.qosDegradedReason = null;
+      }
+
+      if (!wasQosDegraded && _data.qosDegraded) {
+        onQosDegraded?.call(_data.qosDegradedReason);
+      }
+
       notifyListeners();
     } catch (e) {
       //

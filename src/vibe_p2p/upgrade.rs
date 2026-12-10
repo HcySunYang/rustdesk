@@ -426,6 +426,37 @@ pub async fn run_controller_switch_handshake(
     bind_key: &[u8; 32],
     ack_timeout: Duration,
 ) -> ResultType<()> {
+    run_controller_switch_handshake_checked(
+        stream,
+        controller_id,
+        session_id,
+        epoch,
+        bind_key,
+        ack_timeout,
+        || false,
+    )
+    .await
+}
+
+/// Same 3-way Make-Before-Break handshake as `run_controller_switch_handshake`, but checks
+/// `should_abort_before_commit` right before sending `VRP2_SWITCH_STREAM` AND right before
+/// sending the irreversible `VRP2_SWITCH_COMMIT`. If aborted before `COMMIT`, the controlled
+/// side never touches the live Relay stream.
+pub async fn run_controller_switch_handshake_checked<F>(
+    stream: &mut Stream,
+    controller_id: &str,
+    session_id: u64,
+    epoch: u32,
+    bind_key: &[u8; 32],
+    ack_timeout: Duration,
+    should_abort_before_commit: F,
+) -> ResultType<()>
+where
+    F: Fn() -> bool,
+{
+    if should_abort_before_commit() {
+        bail!("hot-swap aborted before VRP2_SWITCH_STREAM (temp force relay)");
+    }
     let mut nonce = [0u8; VRP2_SWITCH_NONCE_LEN];
     rand::thread_rng().fill_bytes(&mut nonce);
     let req = encode_switch_stream_frame(controller_id, session_id, epoch, &nonce, bind_key)?;
@@ -437,6 +468,10 @@ pub async fn run_controller_switch_handshake(
     let bytes = res?;
     if !verify_switch_ack_frame(&bytes, session_id, epoch, &nonce, bind_key) {
         bail!("VRP2_SWITCH_ACK verification failed");
+    }
+
+    if should_abort_before_commit() {
+        bail!("hot-swap aborted before VRP2_SWITCH_COMMIT (temp force relay)");
     }
 
     let commit = encode_switch_commit_frame(session_id, epoch, &nonce, bind_key);
@@ -1048,6 +1083,13 @@ pub fn spawn_p2p_upgrader(
     let (event_tx, event_rx) = mpsc::channel::<UpgradeEvent>(8);
 
     let handle = tokio::spawn(async move {
+        let mut net_rx = subscribe_network_changes();
+        let mut retry_rx = super::diag::subscribe_manual_retry();
+        let mut temp_relay_rx = super::diag::subscribe_temp_force_relay();
+        let _ = net_rx.borrow_and_update();
+        let _ = retry_rx.borrow_and_update();
+        let _ = temp_relay_rx.borrow_and_update();
+
         // Wait until Stage 1 LoginRequest + PeerInfo completes (so session_id & Hash are live).
         let ctx = loop {
             if let Some(ctx) = ready_rx.borrow().clone() {
@@ -1058,7 +1100,31 @@ pub fn spawn_p2p_upgrader(
             }
         };
 
-        time::sleep(STAGE2_SETTLE_DELAY).await;
+        if !super::diag::is_temp_force_relay(&peer_id) {
+            let settle_deadline = time::Instant::now() + STAGE2_SETTLE_DELAY;
+            loop {
+                tokio::select! {
+                    _ = time::sleep_until(settle_deadline) => break,
+                    changed = temp_relay_rx.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        let _ = temp_relay_rx.borrow_and_update();
+                        if super::diag::is_temp_force_relay(&peer_id) {
+                            break;
+                        }
+                    }
+                    changed = retry_rx.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        if retry_rx.borrow_and_update().0 == peer_id {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
 
         let my_id = Config::get_id();
         if my_id.is_empty() || peer_id.is_empty() || peer_id == my_id {
@@ -1068,9 +1134,25 @@ pub fn spawn_p2p_upgrader(
             compute_hot_swap_bind_key(&my_id, &peer_id, ctx.session_id, &ctx.salt, &ctx.challenge);
         let mut epoch: u32 = 1;
         let mut backoff_idx: usize = 0;
-        let mut net_rx = subscribe_network_changes();
 
         loop {
+            if super::diag::is_temp_force_relay(&peer_id) {
+                let _ = event_tx.send(UpgradeEvent::State("idle")).await;
+                super::diag::set_stage(&peer_id, "force_relay");
+                loop {
+                    if temp_relay_rx.changed().await.is_err() {
+                        return;
+                    }
+                    let _ = temp_relay_rx.borrow_and_update();
+                    if !super::diag::is_temp_force_relay(&peer_id) {
+                        backoff_idx = 0;
+                        super::diag::set_stage(&peer_id, "stage2");
+                        break;
+                    }
+                }
+                continue;
+            }
+
             let Some(ws_url) = super::resolve_signal_ws_url() else {
                 return;
             };
@@ -1079,31 +1161,89 @@ pub fn spawn_p2p_upgrader(
                 return;
             }
 
+            super::diag::set_stage(&peer_id, "stage2");
             let _ = event_tx.send(UpgradeEvent::State("upgrading")).await;
 
-            let remote_profile =
-                match query_remote_nat_profile(&peer_id, &ws_url, &access_token, &my_id).await {
-                    Ok(p) => p,
-                    Err(err) => {
-                        log::debug!("vibe_p2p Stage 2 nat_profile query failed: {err}");
-                        let _ = event_tx.send(UpgradeEvent::State("idle")).await;
-                        if !wait_for_retry_or_network_change(&mut net_rx, &mut backoff_idx, false)
-                            .await
-                        {
-                            return;
-                        }
-                        continue;
+            let profile_started = Instant::now();
+            let Some(profile_res) = run_cancellable_by_temp_force_relay(
+                &peer_id,
+                &mut temp_relay_rx,
+                query_remote_nat_profile(&peer_id, &ws_url, &access_token, &my_id),
+            )
+            .await
+            else {
+                let _ = event_tx.send(UpgradeEvent::State("idle")).await;
+                continue;
+            };
+            let remote_profile = match profile_res {
+                Ok(p) => p,
+                Err(err) => {
+                    log::debug!("vibe_p2p Stage 2 nat_profile query failed: {err}");
+                    super::diag::record_attempt(
+                        &peer_id,
+                        "stage2",
+                        "L3",
+                        "failed",
+                        profile_started.elapsed().as_millis() as u64,
+                        "signal_offline",
+                    );
+                    let _ = event_tx.send(UpgradeEvent::State("idle")).await;
+                    if !wait_for_stage2_trigger(
+                        &peer_id,
+                        &mut net_rx,
+                        &mut retry_rx,
+                        &mut temp_relay_rx,
+                        &mut backoff_idx,
+                        false,
+                    )
+                    .await
+                    {
+                        return;
                     }
-                };
+                    continue;
+                }
+            };
+
+            super::diag::update_remote_profile(
+                &peer_id,
+                Some(&remote_profile.udp_nat),
+                remote_profile.port_stride,
+                Some(remote_profile.ipv6_ready),
+                Some(remote_profile.upnp_mapped.is_some()),
+                remote_profile.capabilities.clone(),
+            );
 
             // Backward compatibility: older hosts without `hot_swap_v1` stay cleanly on Relay.
             if !remote_profile.capabilities.iter().any(|c| c == "hot_swap_v1") {
                 log::info!("vibe_p2p Stage 2 skipped: remote host lacks hot_swap_v1 capability");
+                super::diag::update_reachability(&peer_id, true, Some("remote_no_hot_swap"));
+                super::diag::set_stage(&peer_id, "steady");
                 let _ = event_tx.send(UpgradeEvent::State("idle")).await;
-                return;
+                if !wait_for_stage2_trigger(
+                    &peer_id,
+                    &mut net_rx,
+                    &mut retry_rx,
+                    &mut temp_relay_rx,
+                    &mut backoff_idx,
+                    true,
+                )
+                .await
+                {
+                    return;
+                }
+                continue;
             }
 
-            let local_profile = super::global_nat_cache().get_or_probe().await;
+            let Some(local_profile) = run_cancellable_by_temp_force_relay(
+                &peer_id,
+                &mut temp_relay_rx,
+                super::global_nat_cache().get_or_probe(),
+            )
+            .await
+            else {
+                let _ = event_tx.send(UpgradeEvent::State("idle")).await;
+                continue;
+            };
             let remote_nat =
                 UdpNatType::from_wire(&remote_profile.udp_nat, remote_profile.port_stride);
             let has_ipv6 = !local_profile.ipv6_addrs.is_empty() && remote_profile.ipv6_ready;
@@ -1116,6 +1256,18 @@ pub fn spawn_p2p_upgrader(
                 has_upnp,
                 has_lan,
             );
+            if unreachable {
+                let reason = if local_profile.udp_nat == UdpNatType::UdpBlocked
+                    || remote_nat == UdpNatType::UdpBlocked
+                {
+                    "udp_blocked"
+                } else {
+                    "dual_edm_rand_no_ipv6_upnp"
+                };
+                super::diag::update_reachability(&peer_id, true, Some(reason));
+            } else {
+                super::diag::update_reachability(&peer_id, false, None);
+            }
             log::info!(
                 "vibe_p2p Stage 2 plan: local_nat={} remote_nat={} ipv6={} upnp={} lan={} unreachable={}",
                 local_profile.udp_nat.as_wire_str(),
@@ -1127,6 +1279,7 @@ pub fn spawn_p2p_upgrader(
             );
 
             let mut candidate_transport = None;
+            let mut candidate_layer = "L3";
 
             let symmetric_strategy = select_symmetric_strategy(local_profile.udp_nat, remote_nat);
             if !unreachable {
@@ -1144,17 +1297,33 @@ pub fn spawn_p2p_upgrader(
                     } else {
                         STAGE2_L0_L3_TIMEOUT
                     };
-                    match race_l0_to_l3_upgrade(
+                    let Some(l0_l3_res) = run_cancellable_by_temp_force_relay(
                         &peer_id,
-                        &ws_url,
-                        &access_token,
-                        &my_id,
-                        super::global_nat_cache(),
-                        l0_l3_timeout,
+                        &mut temp_relay_rx,
+                        race_l0_to_l3_upgrade(
+                            &peer_id,
+                            &ws_url,
+                            &access_token,
+                            &my_id,
+                            super::global_nat_cache(),
+                            l0_l3_timeout,
+                        ),
                     )
                     .await
-                    {
-                        Ok(t) => candidate_transport = Some(t),
+                    else {
+                        let _ = event_tx.send(UpgradeEvent::State("idle")).await;
+                        continue;
+                    };
+                    match l0_l3_res {
+                        Ok(t) => {
+                            candidate_layer = match t.stream_type {
+                                "P2P/LAN" => "L0",
+                                "P2P/IPv6" => "L1",
+                                "P2P/UPnP" => "L2",
+                                _ => "L3",
+                            };
+                            candidate_transport = Some(t);
+                        }
                         Err(err) => {
                             log::debug!("vibe_p2p Stage 2 L0-L3 did not succeed: {err}");
                         }
@@ -1163,21 +1332,29 @@ pub fn spawn_p2p_upgrader(
 
                 // Step 2: L4 Port Prediction -> L5 Birthday Attack on unilateral symmetric NAT.
                 if candidate_transport.is_none() {
-                    if let Some(strategy) = symmetric_strategy
-                    {
+                    if let Some(strategy) = symmetric_strategy {
                         let birthday_fallback = match strategy {
                             SymmetricStrategy::PortPrediction { easy_is_local, .. } => {
-                                match run_symmetric_punch_upgrade(
+                                let Some(l4_res) = run_cancellable_by_temp_force_relay(
                                     &peer_id,
-                                    &ws_url,
-                                    &access_token,
-                                    &my_id,
-                                    &local_profile,
-                                    strategy,
+                                    &mut temp_relay_rx,
+                                    run_symmetric_punch_upgrade(
+                                        &peer_id,
+                                        &ws_url,
+                                        &access_token,
+                                        &my_id,
+                                        &local_profile,
+                                        strategy,
+                                    ),
                                 )
                                 .await
-                                {
+                                else {
+                                    let _ = event_tx.send(UpgradeEvent::State("idle")).await;
+                                    continue;
+                                };
+                                match l4_res {
                                     Ok(t) => {
+                                        candidate_layer = "L4";
                                         candidate_transport = Some(t);
                                         None
                                     }
@@ -1188,17 +1365,28 @@ pub fn spawn_p2p_upgrader(
                                 }
                             }
                             SymmetricStrategy::BidirectionalPortPrediction { .. } => {
-                                match run_symmetric_punch_upgrade(
+                                let Some(l4_res) = run_cancellable_by_temp_force_relay(
                                     &peer_id,
-                                    &ws_url,
-                                    &access_token,
-                                    &my_id,
-                                    &local_profile,
-                                    strategy,
+                                    &mut temp_relay_rx,
+                                    run_symmetric_punch_upgrade(
+                                        &peer_id,
+                                        &ws_url,
+                                        &access_token,
+                                        &my_id,
+                                        &local_profile,
+                                        strategy,
+                                    ),
                                 )
                                 .await
-                                {
-                                    Ok(t) => candidate_transport = Some(t),
+                                else {
+                                    let _ = event_tx.send(UpgradeEvent::State("idle")).await;
+                                    continue;
+                                };
+                                match l4_res {
+                                    Ok(t) => {
+                                        candidate_layer = "L4";
+                                        candidate_transport = Some(t);
+                                    }
                                     Err(err) => {
                                         log::debug!("vibe_p2p Stage 2 L4 bi_port_pred failed: {err}");
                                     }
@@ -1216,20 +1404,47 @@ pub fn spawn_p2p_upgrader(
                                     .capabilities
                                     .iter()
                                     .any(|c| c == "birthday_v1");
-                                if remote_supports_birthday
-                                    && global_birthday_cooldown().try_acquire(&peer_id)
-                                {
-                                    match run_symmetric_punch_upgrade(
+                                if !remote_supports_birthday {
+                                    super::diag::record_attempt(
                                         &peer_id,
-                                        &ws_url,
-                                        &access_token,
-                                        &my_id,
-                                        &local_profile,
-                                        b_strat,
+                                        "stage2",
+                                        "L5",
+                                        "skipped",
+                                        0,
+                                        "remote_no_birthday",
+                                    );
+                                } else if !global_birthday_cooldown().try_acquire(&peer_id) {
+                                    super::diag::record_attempt(
+                                        &peer_id,
+                                        "stage2",
+                                        "L5",
+                                        "cooldown",
+                                        0,
+                                        "birthday_cooldown",
+                                    );
+                                } else {
+                                    let Some(l5_res) = run_cancellable_by_temp_force_relay(
+                                        &peer_id,
+                                        &mut temp_relay_rx,
+                                        run_symmetric_punch_upgrade(
+                                            &peer_id,
+                                            &ws_url,
+                                            &access_token,
+                                            &my_id,
+                                            &local_profile,
+                                            b_strat,
+                                        ),
                                     )
                                     .await
-                                    {
-                                        Ok(t) => candidate_transport = Some(t),
+                                    else {
+                                        let _ = event_tx.send(UpgradeEvent::State("idle")).await;
+                                        continue;
+                                    };
+                                    match l5_res {
+                                        Ok(t) => {
+                                            candidate_layer = "L5";
+                                            candidate_transport = Some(t);
+                                        }
                                         Err(err) => {
                                             log::debug!(
                                                 "vibe_p2p Stage 2 L5 birthday punch failed: {err}"
@@ -1243,6 +1458,12 @@ pub fn spawn_p2p_upgrader(
                 }
             }
 
+            if super::diag::is_temp_force_relay(&peer_id) {
+                drop(candidate_transport);
+                let _ = event_tx.send(UpgradeEvent::State("idle")).await;
+                continue;
+            }
+
             if let Some(mut transport) = candidate_transport {
                 let mut webrtc_guard = match &transport.stream {
                     Stream::WebRTC(ws) => Some(WebRtcGuard::new(ws.clone())),
@@ -1251,28 +1472,82 @@ pub fn spawn_p2p_upgrader(
                 let current_epoch = epoch;
                 epoch = epoch.saturating_add(1);
                 let live_relay_rtt = relay_rtt_ms.load(Ordering::Relaxed);
+                let swap_started = Instant::now();
 
-                let swap_result: ResultType<u32> = async {
-                    secure_connection_with_expected_pk(
+                // E2EE handshake + 3-packet quality gate are fully cancellable by temp_force_relay.
+                let pre_commit_fut = async {
+                    if let Err(err) = secure_connection_with_expected_pk(
                         &peer_id,
                         &expected_peer_pk,
                         &mut transport.stream,
                     )
-                    .await?;
-                    let p2p_rtt =
-                        run_controller_quality_gate(&mut transport.stream, live_relay_rtt).await?;
-                    run_controller_switch_handshake(
+                    .await
+                    {
+                        return Err(("failed", "e2ee_handshake_failed", err.to_string()));
+                    }
+                    let p2p_rtt = match run_controller_quality_gate(
                         &mut transport.stream,
-                        &my_id,
-                        ctx.session_id,
-                        current_epoch,
-                        &bind_key,
-                        SWITCH_ACK_TIMEOUT,
+                        live_relay_rtt,
                     )
-                    .await?;
+                    .await
+                    {
+                        Ok(rtt) => rtt,
+                        Err(err) => {
+                            return Err((
+                                "rejected_gate",
+                                "quality_gate_rejected",
+                                err.to_string(),
+                            ));
+                        }
+                    };
                     Ok(p2p_rtt)
+                };
+
+                let Some(pre_commit_res) = run_cancellable_by_temp_force_relay(
+                    &peer_id,
+                    &mut temp_relay_rx,
+                    pre_commit_fut,
+                )
+                .await
+                else {
+                    drop(webrtc_guard);
+                    drop(transport);
+                    let _ = event_tx.send(UpgradeEvent::State("idle")).await;
+                    continue;
+                };
+
+                let swap_result: Result<u32, (&'static str, &'static str, String)> =
+                    match pre_commit_res {
+                        Ok(p2p_rtt) => {
+                            // Final check right before sending VRP2_SWITCH_STREAM and again right
+                            // before sending VRP2_SWITCH_COMMIT so an in-flight toggle never commits
+                            // a hot-swap against user intent.
+                            match run_controller_switch_handshake_checked(
+                                &mut transport.stream,
+                                &my_id,
+                                ctx.session_id,
+                                current_epoch,
+                                &bind_key,
+                                SWITCH_ACK_TIMEOUT,
+                                || super::diag::is_temp_force_relay(&peer_id),
+                            )
+                            .await
+                            {
+                                Ok(()) => Ok(p2p_rtt),
+                                Err(err) => {
+                                    Err(("failed", "hot_swap_ack_timeout", err.to_string()))
+                                }
+                            }
+                        }
+                        Err(e) => Err(e),
+                    };
+
+                if super::diag::is_temp_force_relay(&peer_id) && swap_result.is_err() {
+                    drop(webrtc_guard);
+                    drop(transport);
+                    let _ = event_tx.send(UpgradeEvent::State("idle")).await;
+                    continue;
                 }
-                .await;
 
                 match swap_result {
                     Ok(p2p_rtt) => {
@@ -1286,6 +1561,7 @@ pub fn spawn_p2p_upgrader(
                             live_relay_rtt,
                             current_epoch
                         );
+                        super::diag::set_stage(&peer_id, "steady");
                         let _ = event_tx
                             .send(UpgradeEvent::Swapped(UpgradedTransport {
                                 stream: transport.stream,
@@ -1295,15 +1571,35 @@ pub fn spawn_p2p_upgrader(
                             .await;
                         return;
                     }
-                    Err(err) => {
-                        log::info!("vibe_p2p Stage 2 hot-swap aborted (keeping Relay): {err}");
+                    Err((status, reason_code, err_msg)) => {
+                        super::diag::record_attempt(
+                            &peer_id,
+                            "stage2",
+                            candidate_layer,
+                            status,
+                            swap_started.elapsed().as_millis() as u64,
+                            reason_code,
+                        );
+                        log::info!(
+                            "vibe_p2p Stage 2 hot-swap aborted (keeping Relay): {err_msg}"
+                        );
                         // `webrtc_guard` & `transport` drop cleanly here; old Relay is untouched.
                     }
                 }
             }
 
             let _ = event_tx.send(UpgradeEvent::State("idle")).await;
-            if !wait_for_retry_or_network_change(&mut net_rx, &mut backoff_idx, unreachable).await {
+            super::diag::set_stage(&peer_id, if unreachable { "steady" } else { "stage2" });
+            if !wait_for_stage2_trigger(
+                &peer_id,
+                &mut net_rx,
+                &mut retry_rx,
+                &mut temp_relay_rx,
+                &mut backoff_idx,
+                unreachable,
+            )
+            .await
+            {
                 return;
             }
         }
@@ -1317,13 +1613,52 @@ pub fn spawn_p2p_upgrader(
     )
 }
 
-async fn wait_for_retry_or_network_change(
+async fn wait_until_temp_force_relay_enabled(
+    peer_id: &str,
+    temp_relay_rx: &mut watch::Receiver<u64>,
+) {
+    loop {
+        if super::diag::is_temp_force_relay(peer_id) {
+            return;
+        }
+        if temp_relay_rx.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+        let _ = temp_relay_rx.borrow_and_update();
+    }
+}
+
+async fn run_cancellable_by_temp_force_relay<F, T>(
+    peer_id: &str,
+    temp_relay_rx: &mut watch::Receiver<u64>,
+    fut: F,
+) -> Option<T>
+where
+    F: std::future::Future<Output = T>,
+{
+    if super::diag::is_temp_force_relay(peer_id) {
+        return None;
+    }
+    tokio::select! {
+        biased;
+        _ = wait_until_temp_force_relay_enabled(peer_id, temp_relay_rx) => None,
+        out = fut => Some(out),
+    }
+}
+
+async fn wait_for_stage2_trigger(
+    peer_id: &str,
     net_rx: &mut watch::Receiver<u64>,
+    retry_rx: &mut watch::Receiver<(String, u64)>,
+    temp_relay_rx: &mut watch::Receiver<u64>,
     backoff_idx: &mut usize,
     physically_unreachable: bool,
 ) -> bool {
-    wait_for_retry_or_network_change_with_debounce(
+    wait_for_stage2_trigger_with_debounce(
+        peer_id,
         net_rx,
+        retry_rx,
+        temp_relay_rx,
         backoff_idx,
         physically_unreachable,
         NETWORK_CHANGE_DEBOUNCE,
@@ -1331,6 +1666,69 @@ async fn wait_for_retry_or_network_change(
     .await
 }
 
+async fn wait_for_stage2_trigger_with_debounce(
+    peer_id: &str,
+    net_rx: &mut watch::Receiver<u64>,
+    retry_rx: &mut watch::Receiver<(String, u64)>,
+    temp_relay_rx: &mut watch::Receiver<u64>,
+    backoff_idx: &mut usize,
+    physically_unreachable: bool,
+    debounce: Duration,
+) -> bool {
+    let deadline = if physically_unreachable {
+        None
+    } else {
+        let wait_secs = STEADY_BACKOFF_SECS[(*backoff_idx).min(STEADY_BACKOFF_SECS.len() - 1)];
+        *backoff_idx = (*backoff_idx + 1).min(STEADY_BACKOFF_SECS.len() - 1);
+        Some(time::Instant::now() + Duration::from_secs(wait_secs))
+    };
+
+    loop {
+        let sleep_fut = async {
+            match deadline {
+                Some(dl) => time::sleep_until(dl).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+
+        tokio::select! {
+            changed = net_rx.changed() => {
+                if changed.is_err() {
+                    return false;
+                }
+                time::sleep(debounce).await;
+                let _ = net_rx.borrow_and_update();
+                *backoff_idx = 0;
+                return true;
+            }
+            changed = retry_rx.changed() => {
+                if changed.is_err() {
+                    return false;
+                }
+                let target_peer = retry_rx.borrow_and_update().0.clone();
+                if target_peer == peer_id {
+                    *backoff_idx = 0;
+                    return true;
+                }
+            }
+            changed = temp_relay_rx.changed() => {
+                if changed.is_err() {
+                    return false;
+                }
+                let _ = temp_relay_rx.borrow_and_update();
+                if !super::diag::is_temp_force_relay(peer_id) {
+                    *backoff_idx = 0;
+                }
+                return true;
+            }
+            _ = sleep_fut => {
+                return true;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 async fn wait_for_retry_or_network_change_with_debounce(
     net_rx: &mut watch::Receiver<u64>,
     backoff_idx: &mut usize,
@@ -1891,6 +2289,7 @@ mod tests {
             external_ipv4s: ext,
             ipv6_addrs: Vec::new(),
             lan_ipv4s: lan,
+            upnp_available: false,
             probed_at: Instant::now(),
         };
         let mk_remote = |lan: Vec<&str>, ext: Vec<&str>| NatProfilePayload {
@@ -1938,5 +2337,151 @@ mod tests {
             vec!["5.6.7.8"],
         );
         assert!(has_plausible_lan_or_overlay_path(&ts_a, &ts_b));
+    }
+
+    #[tokio::test]
+    async fn stage2_trigger_wakes_on_matching_manual_retry_even_when_unreachable() {
+        let (_net_tx, mut net_rx) = watch::channel(0u64);
+        let (retry_tx, mut retry_rx) = watch::channel((String::new(), 0u64));
+        let (_temp_tx, mut temp_rx) = watch::channel(0u64);
+        let mut backoff_idx = 2usize;
+
+        let waiter = tokio::spawn(async move {
+            let woke = wait_for_stage2_trigger_with_debounce(
+                "900200301",
+                &mut net_rx,
+                &mut retry_rx,
+                &mut temp_rx,
+                &mut backoff_idx,
+                true,
+                Duration::from_millis(20),
+            )
+            .await;
+            (woke, backoff_idx)
+        });
+
+        // Retry for a DIFFERENT peer must NOT wake this waiter.
+        retry_tx.send(("999999999".to_owned(), 1)).unwrap();
+        time::sleep(Duration::from_millis(25)).await;
+        assert!(!waiter.is_finished());
+
+        // Retry for THIS peer wakes immediately and resets backoff_idx to 0.
+        retry_tx.send(("900200301".to_owned(), 2)).unwrap();
+        let (woke, next_backoff) = waiter.await.unwrap();
+        assert!(woke);
+        assert_eq!(next_backoff, 0);
+    }
+
+    #[tokio::test]
+    async fn stage2_trigger_wakes_immediately_on_temp_force_relay_toggle() {
+        let (_net_tx, mut net_rx) = watch::channel(0u64);
+        let (_retry_tx, mut retry_rx) = watch::channel((String::new(), 0u64));
+        let (temp_tx, mut temp_rx) = watch::channel(0u64);
+        let mut backoff_idx = 2usize;
+
+        let waiter = tokio::spawn(async move {
+            let woke = wait_for_stage2_trigger_with_debounce(
+                "900200302",
+                &mut net_rx,
+                &mut retry_rx,
+                &mut temp_rx,
+                &mut backoff_idx,
+                true,
+                Duration::from_millis(20),
+            )
+            .await;
+            (woke, backoff_idx)
+        });
+
+        temp_tx.send(1).unwrap();
+        let (woke, next_backoff) = waiter.await.unwrap();
+        assert!(woke);
+        assert_eq!(next_backoff, 0);
+    }
+
+    #[tokio::test]
+    async fn temp_force_relay_cancels_in_flight_stage2_probe_immediately_and_blocks_commit() {
+        let peer = "900200303";
+        super::super::diag::clear_temp_force_relay(peer);
+        let mut temp_rx = super::super::diag::subscribe_temp_force_relay();
+        let _ = temp_rx.borrow_and_update();
+
+        // 1. In-flight slow Stage 2 probe/gate future is cancelled immediately when
+        // temp_force_relay turns on (never waits for the 5s timeout).
+        let started = Instant::now();
+        let task = tokio::spawn(async move {
+            run_cancellable_by_temp_force_relay(peer, &mut temp_rx, async {
+                time::sleep(Duration::from_secs(5)).await;
+                42u32
+            })
+            .await
+        });
+
+        time::sleep(Duration::from_millis(30)).await;
+        super::super::diag::set_temp_force_relay(peer, true);
+
+        let res = task.await.unwrap();
+        assert_eq!(res, None, "in-flight Stage 2 future must be aborted immediately");
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "cancellation took too long: {:?}",
+            started.elapsed()
+        );
+
+        // 2. Even if temp_force_relay flips during ACK wait, run_controller_switch_handshake_checked
+        // aborts BEFORE sending VRP2_SWITCH_COMMIT so controlled side keeps Relay untouched.
+        let (mut ctrl_stream, mut peer_stream) = loopback_stream_pair().await;
+        let bind_key = compute_hot_swap_bind_key("111", peer, 777, "salt", "chal");
+        let abort_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let abort_flag_ctrl = abort_flag.clone();
+        let abort_flag_peer = abort_flag.clone();
+
+        let peer_task = tokio::spawn(async move {
+            let frame = run_controlled_probe_and_read_switch(
+                &mut peer_stream,
+                Duration::from_secs(2),
+            )
+            .await
+            .unwrap();
+            // Flip temp_force_relay right before sending ACK so controller sees it before COMMIT.
+            abort_flag_peer.store(true, Ordering::SeqCst);
+            send_switch_ack(
+                &mut peer_stream,
+                frame.session_id,
+                frame.epoch,
+                &frame.nonce,
+                &bind_key,
+            )
+            .await
+            .unwrap();
+            // Controlled side must NOT receive VRP2_SWITCH_COMMIT.
+            wait_for_switch_commit(
+                &mut peer_stream,
+                frame.session_id,
+                frame.epoch,
+                &frame.nonce,
+                &bind_key,
+                Duration::from_millis(250),
+            )
+            .await
+        });
+
+        let ctrl_res = run_controller_switch_handshake_checked(
+            &mut ctrl_stream,
+            "111",
+            777,
+            1,
+            &bind_key,
+            Duration::from_secs(1),
+            move || abort_flag_ctrl.load(Ordering::SeqCst),
+        )
+        .await;
+        assert!(ctrl_res.is_err(), "controller must abort before COMMIT");
+        assert!(
+            peer_task.await.unwrap().is_err(),
+            "controlled peer must not receive COMMIT when aborted"
+        );
+
+        super::super::diag::clear_temp_force_relay(peer);
     }
 }

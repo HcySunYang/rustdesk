@@ -532,6 +532,45 @@ async fn send_natpmp_map(
     parse_natpmp_map_response(&buf[..n])
 }
 
+const UPNP_READONLY_PROBE_TIMEOUT: Duration = Duration::from_millis(1000);
+
+/// Read-only gateway external IPv4 discovery (`NAT-PMP -> UPnP-IGD GetExternalIPAddress`)
+/// without creating any router port mapping. Used by `NatProfileCache` so the GUI process
+/// accurately reflects local router UPnP/NAT-PMP capability even when macOS `--server` runs
+/// in a separate LaunchAgent process or when incoming connections are disabled.
+pub async fn probe_gateway_external_ipv4() -> Option<Ipv4Addr> {
+    let (gateway_ip, _local_ip) = resolve_gateway_and_local_ipv4().await?;
+    if let Some(ext_ip) = send_natpmp_external_addr(gateway_ip).await {
+        return Some(ext_ip);
+    }
+    match time::timeout(
+        UPNP_READONLY_PROBE_TIMEOUT,
+        probe_upnp_igd_external_ip(gateway_ip),
+    )
+    .await
+    {
+        Ok(ip) => ip,
+        Err(_) => None,
+    }
+}
+
+async fn probe_upnp_igd_external_ip(gateway_ip: Ipv4Addr) -> Option<Ipv4Addr> {
+    let parsed_loc = discover_upnp_location(gateway_ip).await?;
+    let client = build_upnp_http_client(UPNP_READONLY_PROBE_TIMEOUT)?;
+    let resp = client.get(parsed_loc.clone()).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body_bytes = resp.bytes().await.ok()?;
+    if body_bytes.len() > UPNP_MAX_BODY_BYTES {
+        return None;
+    }
+    let xml = std::str::from_utf8(&body_bytes).ok()?;
+    let (service_type, raw_control_url) = extract_upnp_wan_control(xml)?;
+    let control_url = resolve_safe_upnp_control_url(&parsed_loc, &raw_control_url)?.to_string();
+    upnp_get_external_ip(&client, &control_url, &service_type).await
+}
+
 /// Attempts `PCP -> NAT-PMP -> UPnP-IGD` port mapping and cross-verifies against STUN to reject CGNAT.
 /// If CGNAT is detected, the mapping is immediately released via `PortMappingGuard::drop`.
 pub async fn try_map_udp_port(

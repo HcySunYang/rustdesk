@@ -1388,10 +1388,26 @@ impl RendezvousMediator {
     }
 
     fn check_relay_request(&self, rr: &RequestRelay, now: Instant) -> ResultType<()> {
+        let backup = crate::vibe_p2p::diag::configured_backup_relay_server();
+        self.check_relay_request_with_backup(rr, now, backup.as_deref())
+    }
+
+    fn check_relay_request_with_backup(
+        &self,
+        rr: &RequestRelay,
+        now: Instant,
+        backup_relay: Option<&str>,
+    ) -> ResultType<()> {
         crate::common::check_relay_uuid(&rr.uuid)?;
+        let req_relay = check_port(&rr.relay_server, config::RELAY_PORT);
+        let matches_backup = backup_relay
+            .and_then(crate::vibe_p2p::diag::normalize_backup_relay_addr)
+            .is_some_and(|backup| {
+                crate::vibe_p2p::diag::relay_endpoints_equal(&backup, &rr.relay_server)
+            });
         if !is_reported_relay(&rr.relay_server, now)
-            && check_port(&rr.relay_server, config::RELAY_PORT)
-                != check_port(self.get_relay_server(String::new()), config::RELAY_PORT)
+            && req_relay != check_port(self.get_relay_server(String::new()), config::RELAY_PORT)
+            && !matches_backup
         {
             bail!(
                 "relay server {:?} was not offered by this peer",
@@ -1936,6 +1952,81 @@ mod tests {
             now + super::REPORTED_RELAY_TTL / 2,
         );
         assert!(mediator.check_relay_request(&reported, expired).is_ok());
+    }
+
+    #[test]
+    fn relay_request_allows_configured_backup_relay_server() {
+        let host: std::net::SocketAddr = "127.0.0.1:21116".parse().unwrap();
+        let mediator = RendezvousMediator {
+            addr: host.into_target_addr().unwrap(),
+            host: host.to_string(),
+            host_prefix: String::new(),
+            keep_alive: 0,
+        };
+        let now = Instant::now();
+        let uuid = "e4c181d0-41c7-4ae6-8ef0-36581b6b2b12";
+        let backup_req_with_port = super::RequestRelay {
+            relay_server: "backup-relay.example:21117".to_owned(),
+            uuid: uuid.to_owned(),
+            ..Default::default()
+        };
+        let backup_req_default_port = super::RequestRelay {
+            relay_server: "backup-relay.example".to_owned(),
+            uuid: uuid.to_owned(),
+            ..Default::default()
+        };
+        let unknown_req = super::RequestRelay {
+            relay_server: "untrusted-relay.example:21117".to_owned(),
+            uuid: uuid.to_owned(),
+            ..Default::default()
+        };
+
+        assert!(mediator
+            .check_relay_request_with_backup(&backup_req_with_port, now, None)
+            .is_err());
+        assert!(mediator
+            .check_relay_request_with_backup(
+                &backup_req_with_port,
+                now,
+                Some("backup-relay.example")
+            )
+            .is_ok());
+        assert!(mediator
+            .check_relay_request_with_backup(
+                &backup_req_default_port,
+                now,
+                Some("backup-relay.example:21117")
+            )
+            .is_ok());
+        assert!(mediator
+            .check_relay_request_with_backup(&unknown_req, now, Some("backup-relay.example"))
+            .is_err());
+
+        // Bracketed IPv6 without explicit port and mixed-case domain/IPv6 match bidirectionally.
+        let ipv6_req_with_port = super::RequestRelay {
+            relay_server: "[2001:DB8::1]:21117".to_owned(),
+            uuid: uuid.to_owned(),
+            ..Default::default()
+        };
+        let ipv6_req_no_port = super::RequestRelay {
+            relay_server: "[2001:db8::1]".to_owned(),
+            uuid: uuid.to_owned(),
+            ..Default::default()
+        };
+        assert!(mediator
+            .check_relay_request_with_backup(&ipv6_req_with_port, now, Some("[2001:db8::1]"))
+            .is_ok());
+        assert!(mediator
+            .check_relay_request_with_backup(&ipv6_req_no_port, now, Some("[2001:DB8::1]:21117"))
+            .is_ok());
+        let mixed_case_req = super::RequestRelay {
+            relay_server: "Backup-Relay.Example:21117".to_owned(),
+            uuid: uuid.to_owned(),
+            ..Default::default()
+        };
+        assert!(mediator
+            .check_relay_request_with_backup(&mixed_case_req, now, Some("backup-relay.example"))
+            .is_ok());
     }
 
     #[test]

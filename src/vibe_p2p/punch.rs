@@ -489,6 +489,21 @@ impl Drop for WebRtcGuard {
     }
 }
 
+pub(crate) fn record_remote_nat_profile_from_payload(
+    peer_id: &str,
+    profile: &NatProfilePayload,
+) {
+    let remote_nat = (!profile.udp_nat.is_empty()).then_some(profile.udp_nat.as_str());
+    super::diag::update_remote_profile(
+        peer_id,
+        remote_nat,
+        profile.port_stride,
+        Some(profile.ipv6_ready),
+        Some(profile.upnp_mapped.is_some()),
+        profile.capabilities.clone(),
+    );
+}
+
 pub(crate) fn build_nat_profile_payload(
     profile: &LocalNatProfile,
     lan_candidates: &[SocketAddr],
@@ -1196,6 +1211,7 @@ impl ControlledResponder {
                 if !active.guard.matches_network(gw_local, cached_ext_ip) {
                     log::info!("vibe_p2p upnp: releasing stale/expired mapping after network change");
                     slot.take();
+                    super::diag::set_local_upnp_ready(false);
                     true
                 } else {
                     false
@@ -1244,6 +1260,7 @@ impl ControlledResponder {
                 if !active.guard.matches_network(gw_local, profile.external_ipv4) {
                     log::info!("vibe_p2p upnp: releasing mapping after STUN public IP change");
                     slot.take();
+                    super::diag::set_local_upnp_ready(false);
                     true
                 } else {
                     false
@@ -1270,6 +1287,7 @@ impl ControlledResponder {
                         guard,
                         local_port: probe_port,
                     });
+                    super::diag::set_local_upnp_ready(true);
                 }
             }
         }
@@ -2202,7 +2220,14 @@ async fn race_l0_to_l3_inner(
     nat_cache: &NatProfileCache,
     upgrade_mode: bool,
     webrtc_timeout_ms: u64,
+    record_diag: bool,
 ) -> ResultType<P2pTransportWinner> {
+    let stage_label = if upgrade_mode { "stage2" } else { "stage1" };
+    // Non-default companion sessions (file transfer, terminal, port forward) pass `record_diag =
+    // false` so empty `diag_peer` makes every `diag::*` call a guaranteed no-op without touching
+    // the active desktop session's diagnostics.
+    let diag_peer_id: &str = if record_diag { peer_id } else { "" };
+    let signal_started = Instant::now();
     let trace_id = Uuid::new_v4().to_string();
     let mut punch_secret = [0u8; PUNCH_SECRET_LEN];
     rand::thread_rng().fill_bytes(&mut punch_secret);
@@ -2216,7 +2241,20 @@ async fn race_l0_to_l3_inner(
     let local_ice_rx = webrtc.take_local_ice_rx();
     let webrtc_guard = WebRtcGuard::new(webrtc);
 
-    let mut session = SignalSession::connect(ws_url, access_token, my_device_id).await?;
+    let mut session = match SignalSession::connect(ws_url, access_token, my_device_id).await {
+        Ok(s) => s,
+        Err(err) => {
+            super::diag::record_attempt(
+                diag_peer_id,
+                stage_label,
+                "L3",
+                "failed",
+                signal_started.elapsed().as_millis() as u64,
+                "signal_offline",
+            );
+            return Err(err);
+        }
+    };
     let out_tx = session.sender();
 
     let offer_payload = OfferPayload {
@@ -2233,7 +2271,17 @@ async fn race_l0_to_l3_inner(
         peer_id,
         serde_json::to_value(offer_payload)?,
     );
-    session.send(offer_env).await?;
+    if let Err(err) = session.send(offer_env).await {
+        super::diag::record_attempt(
+            diag_peer_id,
+            stage_label,
+            "L3",
+            "failed",
+            signal_started.elapsed().as_millis() as u64,
+            "signal_offline",
+        );
+        return Err(err);
+    }
 
     // Forward controller's trickled ICE candidates while this attempt is alive.
     let ice_forward_task = local_ice_rx.map(|mut rx| {
@@ -2271,12 +2319,39 @@ async fn race_l0_to_l3_inner(
     let answer: AnswerPayload = loop {
         let rem = answer_deadline.saturating_duration_since(time::Instant::now());
         if rem.is_zero() {
+            super::diag::record_attempt(
+                diag_peer_id,
+                stage_label,
+                "L3",
+                "timeout",
+                signal_started.elapsed().as_millis() as u64,
+                "signal_timeout",
+            );
             bail!("signal answer timeout");
         }
-        let maybe_env = time::timeout(rem, session.recv())
-            .await
-            .map_err(|_| anyhow!("signal answer timeout"))?;
+        let maybe_env = match time::timeout(rem, session.recv()).await {
+            Ok(v) => v,
+            Err(_) => {
+                super::diag::record_attempt(
+                    diag_peer_id,
+                    stage_label,
+                    "L3",
+                    "timeout",
+                    signal_started.elapsed().as_millis() as u64,
+                    "signal_timeout",
+                );
+                bail!("signal answer timeout");
+            }
+        };
         let Some(env) = maybe_env else {
+            super::diag::record_attempt(
+                diag_peer_id,
+                stage_label,
+                "L3",
+                "failed",
+                signal_started.elapsed().as_millis() as u64,
+                "signal_offline",
+            );
             bail!("signal session closed before answer");
         };
         if env.trace_id != trace_id {
@@ -2289,6 +2364,19 @@ async fn race_l0_to_l3_inner(
                     .get("reason")
                     .and_then(|v| v.as_str())
                     .unwrap_or("rejected");
+                let reason_code = if reason.contains("offline") || reason.contains("not_connected") {
+                    "signal_offline"
+                } else {
+                    "signal_rejected"
+                };
+                super::diag::record_attempt(
+                    diag_peer_id,
+                    stage_label,
+                    "L3",
+                    "failed",
+                    signal_started.elapsed().as_millis() as u64,
+                    reason_code,
+                );
                 bail!("signal rejected ({reason})");
             }
             "ice" => {
@@ -2308,6 +2396,8 @@ async fn race_l0_to_l3_inner(
             _ => {}
         }
     };
+
+    record_remote_nat_profile_from_payload(diag_peer_id, &answer.nat_profile);
 
     // Apply SDP answer and buffered ICE candidates to our guarded WebRTC offerer.
     let webrtc_ready = if let Some(webrtc) = webrtc_guard.stream() {
@@ -2360,9 +2450,38 @@ async fn race_l0_to_l3_inner(
         .collect();
     let has_lan_candidates = !lan_addrs.is_empty();
     if has_lan_candidates {
+        let diag_peer = diag_peer_id.to_owned();
+        let secret_lan = secret_vec.clone();
+        let tid_lan = trace_id.clone();
         race_futs.push(
-            race_udp_candidates(lan_addrs, secret_vec.clone(), trace_id.clone(), "P2P/LAN").boxed(),
+            async move {
+                let t0 = Instant::now();
+                let res = race_udp_candidates(lan_addrs, secret_lan, tid_lan, "P2P/LAN").await;
+                let elapsed = t0.elapsed().as_millis() as u64;
+                match &res {
+                    Ok(_) => super::diag::record_attempt(
+                        &diag_peer,
+                        stage_label,
+                        "L0",
+                        "succeeded",
+                        elapsed,
+                        "ok",
+                    ),
+                    Err(_) => super::diag::record_attempt(
+                        &diag_peer,
+                        stage_label,
+                        "L0",
+                        "timeout",
+                        elapsed,
+                        "punch_timeout",
+                    ),
+                }
+                res
+            }
+            .boxed(),
         );
+    } else {
+        super::diag::record_attempt(diag_peer_id, stage_label, "L0", "skipped", 0, "no_lan_match");
     }
 
     // L1 Public IPv6 (tiny 60ms stagger when L0 LAN candidates exist so same-LAN wins cleanly)
@@ -2378,14 +2497,45 @@ async fn race_l0_to_l3_inner(
     if !v6_addrs.is_empty() {
         let secret_v6 = secret_vec.clone();
         let tid_v6 = trace_id.clone();
+        let diag_peer = diag_peer_id.to_owned();
         race_futs.push(
             async move {
                 if has_lan_candidates {
                     time::sleep(Duration::from_millis(60)).await;
                 }
-                race_udp_candidates(v6_addrs, secret_v6, tid_v6, "P2P/IPv6").await
+                let t0 = Instant::now();
+                let res = race_udp_candidates(v6_addrs, secret_v6, tid_v6, "P2P/IPv6").await;
+                let elapsed = t0.elapsed().as_millis() as u64;
+                match &res {
+                    Ok(_) => super::diag::record_attempt(
+                        &diag_peer,
+                        stage_label,
+                        "L1",
+                        "succeeded",
+                        elapsed,
+                        "ok",
+                    ),
+                    Err(_) => super::diag::record_attempt(
+                        &diag_peer,
+                        stage_label,
+                        "L1",
+                        "timeout",
+                        elapsed,
+                        "punch_timeout",
+                    ),
+                }
+                res
             }
             .boxed(),
+        );
+    } else {
+        super::diag::record_attempt(
+            diag_peer_id,
+            stage_label,
+            "L1",
+            "skipped",
+            0,
+            "ipv6_not_ready",
         );
     }
 
@@ -2400,28 +2550,73 @@ async fn race_l0_to_l3_inner(
         })
     {
         let tid_upnp = trace_id.clone();
+        let diag_peer = diag_peer_id.to_owned();
         race_futs.push(
             async move {
                 if has_lan_candidates {
                     time::sleep(Duration::from_millis(60)).await;
                 }
-                race_udp_candidates(vec![upnp_addr], secret_vec, tid_upnp, "P2P/UPnP").await
+                let t0 = Instant::now();
+                let res = race_udp_candidates(vec![upnp_addr], secret_vec, tid_upnp, "P2P/UPnP")
+                    .await;
+                let elapsed = t0.elapsed().as_millis() as u64;
+                match &res {
+                    Ok(_) => super::diag::record_attempt(
+                        &diag_peer,
+                        stage_label,
+                        "L2",
+                        "succeeded",
+                        elapsed,
+                        "ok",
+                    ),
+                    Err(_) => super::diag::record_attempt(
+                        &diag_peer,
+                        stage_label,
+                        "L2",
+                        "timeout",
+                        elapsed,
+                        "punch_timeout",
+                    ),
+                }
+                res
             }
             .boxed(),
         );
+    } else {
+        super::diag::record_attempt(diag_peer_id, stage_label, "L2", "skipped", 0, "no_upnp");
     }
 
     // L3 WebRTC Direct ICE (strictly fail-closed on relayed/unknown candidate pair!)
     if webrtc_ready {
+        let diag_peer = diag_peer_id.to_owned();
         race_futs.push(
             async move {
+                let t0 = Instant::now();
                 let guard = webrtc_guard;
                 let mut stream = guard
                     .stream()
                     .cloned()
                     .ok_or_else(|| anyhow!("missing webrtc offerer"))?;
-                stream.wait_connected(webrtc_timeout_ms).await?;
+                if let Err(err) = stream.wait_connected(webrtc_timeout_ms).await {
+                    super::diag::record_attempt(
+                        &diag_peer,
+                        stage_label,
+                        "L3",
+                        "timeout",
+                        t0.elapsed().as_millis() as u64,
+                        "ice_timeout",
+                    );
+                    return Err(err);
+                }
                 if stream.is_relayed().await.unwrap_or(true) {
+                    super::diag::record_attempt(
+                        &diag_peer,
+                        stage_label,
+                        "L3",
+                        "failed",
+                        t0.elapsed().as_millis() as u64,
+                        "ice_relayed_rejected",
+                    );
                     bail!("WebRTC did not confirm direct ICE pair; rejecting in P2P leg");
                 }
                 let is_v6 = stream.is_remote_ipv6().await.unwrap_or(false);
@@ -2430,6 +2625,14 @@ async fn race_l0_to_l3_inner(
                     .into_inner()
                     .ok_or_else(|| anyhow!("webrtc stream already taken"))?;
                 let stream_type = if is_v6 { "P2P/IPv6" } else { "P2P/WebRTC" };
+                super::diag::record_attempt(
+                    &diag_peer,
+                    stage_label,
+                    "L3",
+                    "succeeded",
+                    t0.elapsed().as_millis() as u64,
+                    "ok",
+                );
                 Ok(P2pTransportWinner {
                     stream: Stream::WebRTC(adopted),
                     kcp: None,
@@ -2463,6 +2666,7 @@ pub async fn race_l0_to_l3(
     my_device_id: &str,
     nat_cache: &NatProfileCache,
     mut pk_rx: watch::Receiver<Option<Vec<u8>>>,
+    record_diag: bool,
 ) -> ResultType<VibeP2pResult> {
     let started = Instant::now();
     let winner = race_l0_to_l3_inner(
@@ -2473,6 +2677,7 @@ pub async fn race_l0_to_l3(
         nat_cache,
         false,
         STAGE1_WEBRTC_TIMEOUT_MS,
+        record_diag,
     )
     .await?;
 
@@ -2532,6 +2737,7 @@ pub(crate) async fn race_l0_to_l3_upgrade(
             nat_cache,
             true,
             timeout_ms,
+            true,
         ),
     )
     .await
@@ -2579,6 +2785,51 @@ async fn wait_for_punch_sync(
 
 /// Controlling-side Stage 2 `L4` (Port Prediction) / `L5` (Birthday Attack) executor.
 pub(crate) async fn run_symmetric_punch_upgrade(
+    peer_id: &str,
+    ws_url: &str,
+    access_token: &str,
+    my_device_id: &str,
+    local_profile: &LocalNatProfile,
+    strategy: SymmetricStrategy,
+) -> ResultType<Stage2Transport> {
+    let started = Instant::now();
+    let layer = match strategy {
+        SymmetricStrategy::Birthday { .. } => "L5",
+        SymmetricStrategy::PortPrediction { .. }
+        | SymmetricStrategy::BidirectionalPortPrediction { .. } => "L4",
+    };
+    let res = run_symmetric_punch_upgrade_inner(
+        peer_id,
+        ws_url,
+        access_token,
+        my_device_id,
+        local_profile,
+        strategy,
+    )
+    .await;
+    let elapsed = started.elapsed().as_millis() as u64;
+    match &res {
+        Ok(_) => {
+            super::diag::record_attempt(peer_id, "stage2", layer, "succeeded", elapsed, "ok");
+        }
+        Err(err) => {
+            let msg = err.to_string();
+            let (status, reason_code) = if msg.contains("punch_sync") {
+                ("timeout", "signal_offline")
+            } else if msg.contains("STUN probe") || msg.contains("egress IP") {
+                ("failed", "stun_probe_failed")
+            } else if msg.contains("signal") || msg.contains("WebSocket") {
+                ("failed", "signal_offline")
+            } else {
+                ("timeout", "punch_timeout")
+            };
+            super::diag::record_attempt(peer_id, "stage2", layer, status, elapsed, reason_code);
+        }
+    }
+    res
+}
+
+async fn run_symmetric_punch_upgrade_inner(
     peer_id: &str,
     ws_url: &str,
     access_token: &str,
@@ -3341,6 +3592,36 @@ mod tests {
         assert!(
             successes * 100 >= trials * 95,
             "EIM <-> EDM_RAND birthday success rate below 95%: {successes}/{trials}"
+        );
+    }
+
+    #[test]
+    fn stage1_answer_nat_profile_populates_remote_diagnostics_without_stage2() {
+        let peer = "900100301";
+        super::super::diag::reset_peer_diag(peer);
+        let payload = NatProfilePayload {
+            udp_nat: "edm_seq".to_owned(),
+            port_stride: Some(2),
+            ipv6_ready: true,
+            upnp_mapped: Some(UpnpMappedPayload {
+                ip: "203.0.113.10".to_owned(),
+                port: 51234,
+            }),
+            lan_candidates: vec!["192.168.1.20:51234".to_owned()],
+            external_ipv4s: vec!["203.0.113.10".to_owned()],
+            capabilities: vec!["webrtc_ice_v1".to_owned(), "hot_swap_v1".to_owned()],
+        };
+
+        record_remote_nat_profile_from_payload(peer, &payload);
+
+        let snap = super::super::diag::get_diagnostic_snapshot(peer);
+        assert_eq!(snap.remote_nat.as_deref(), Some("edm_seq"));
+        assert_eq!(snap.remote_stride, Some(2));
+        assert_eq!(snap.remote_ipv6_ready, Some(true));
+        assert_eq!(snap.remote_upnp_ready, Some(true));
+        assert_eq!(
+            snap.remote_capabilities,
+            vec!["webrtc_ice_v1".to_owned(), "hot_swap_v1".to_owned()]
         );
     }
 

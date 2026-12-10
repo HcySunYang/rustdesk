@@ -12,12 +12,17 @@ class VibeNetworkHud extends StatelessWidget {
   const VibeNetworkHud({
     super.key,
     required this.qualityMonitorModel,
+    this.onTap,
+    this.diagnosticsOpen = false,
   });
 
   final QualityMonitorModel qualityMonitorModel;
+  final VoidCallback? onTap;
+  final bool diagnosticsOpen;
 
   static const Key pillKey = Key('vibe_hud_pill');
   static const Key statusDotKey = Key('vibe_hud_status_dot');
+  static const Key qosWarningIconKey = Key('vibe_hud_qos_warning');
   static const Key transportKey = Key('vibe_hud_transport');
   static const Key fpsKey = Key('vibe_hud_fps');
   static const Key speedKey = Key('vibe_hud_speed');
@@ -47,6 +52,7 @@ class VibeNetworkHud extends StatelessWidget {
     final transport = qualityMonitorModel.hudTransportLabel(l10n);
     final isUpgrading = qualityMonitorModel.isP2pUpgrading &&
         isRelayUpgradingLabel(transport, l10n);
+    final qosDegraded = data.qosDegraded;
 
     final rttMs = data.delayMs ??
         (data.delay != null ? int.tryParse(data.delay!.trim()) : null);
@@ -54,11 +60,13 @@ class VibeNetworkHud extends StatelessWidget {
     final frmSeverity = classifyFrameDelaySeverity(data.frameDelayMs);
     final lossSeverity = classifyPacketLossSeverity(data.packetLossPct);
 
-    final overallSeverity = _worstSeverity(
-      rttSeverity,
-      frmSeverity,
-      lossSeverity,
-    );
+    final overallSeverity = qosDegraded
+        ? VibeMetricSeverity.critical
+        : _worstSeverity(
+            rttSeverity,
+            frmSeverity,
+            lossSeverity,
+          );
     final dotColor = _statusDotColor(
       glass,
       transport,
@@ -86,6 +94,16 @@ class VibeNetworkHud extends StatelessWidget {
     final surfaceColor = glass.isDark
         ? const Color.fromRGBO(18, 25, 42, 0.84)
         : const Color.fromRGBO(255, 255, 255, 0.88);
+    final outerBorderColor = qosDegraded
+        ? glass.coral.withAlpha(glass.isDark ? 190 : 170)
+        : (diagnosticsOpen
+            ? glass.brandOrbitStart.withAlpha(glass.isDark ? 185 : 155)
+            : glass.glassBorderOuter);
+    final innerBorderColor = qosDegraded
+        ? glass.coral.withAlpha(glass.isDark ? 95 : 85)
+        : (diagnosticsOpen
+            ? glass.brandOrbitStart.withAlpha(glass.isDark ? 110 : 85)
+            : glass.glassBorderInner);
 
     final sep = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -99,165 +117,198 @@ class VibeNetworkHud extends StatelessWidget {
       ),
     );
 
+    Widget pill = Container(
+      key: pillKey,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(glass.pillRadius),
+        border: Border.all(
+          color: outerBorderColor,
+          width: (diagnosticsOpen || qosDegraded) ? 1.2 : 1.0,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: qosDegraded
+                ? glass.coral.withAlpha(glass.isDark ? 60 : 42)
+                : (diagnosticsOpen
+                    ? glass.brandOrbitStart.withAlpha(glass.isDark ? 65 : 42)
+                    : glass.glassShadow),
+            blurRadius: (diagnosticsOpen || qosDegraded) ? 16 : 14,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+        decoration: BoxDecoration(
+          color: surfaceColor,
+          borderRadius: BorderRadius.circular(glass.pillRadius),
+          border: Border.all(color: innerBorderColor, width: 0.9),
+        ),
+        child: DefaultTextStyle(
+          style: glass.monoStyle(
+            fontSize: 11,
+            color: glass.textPrimary,
+            fontWeight: FontWeight.w500,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              _VibeStatusDot(
+                dotKey: statusDotKey,
+                color: dotColor,
+                pulsing: isUpgrading,
+                pulseGlowColor: glass.brandOrbitStart,
+              ),
+              if (qosDegraded) ...[
+                const SizedBox(width: 4),
+                Icon(
+                  Icons.warning_amber_rounded,
+                  key: qosWarningIconKey,
+                  size: 12.5,
+                  color: glass.coral,
+                ),
+              ],
+              const SizedBox(width: 6),
+              Text(
+                transport,
+                key: transportKey,
+                style: glass.monoStyle(
+                  fontSize: 11,
+                  color: _transportTextColor(
+                    glass,
+                    transport,
+                    isUpgrading: isUpgrading,
+                  ),
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              sep,
+              Text(
+                fpsLabel,
+                key: fpsKey,
+                style: glass.monoStyle(
+                  fontSize: 11,
+                  color: glass.textPrimary,
+                ),
+              ),
+              sep,
+              Text(
+                speedLabel,
+                key: speedKey,
+                style: glass.monoStyle(
+                  fontSize: 11,
+                  color: glass.textPrimary,
+                ),
+              ),
+              sep,
+              Text(
+                rttLabel,
+                key: rttKey,
+                style: glass.monoStyle(
+                  fontSize: 11,
+                  color: _severityColor(glass, rttSeverity),
+                  fontWeight: rttSeverity == VibeMetricSeverity.normal
+                      ? FontWeight.w500
+                      : FontWeight.w700,
+                ),
+              ),
+              sep,
+              Text(
+                frmLabel,
+                key: frameDelayKey,
+                style: glass.monoStyle(
+                  fontSize: 11,
+                  color: _severityColor(
+                    glass,
+                    frmSeverity,
+                    normalColor: glass.textSecondary,
+                  ),
+                  fontWeight: frmSeverity == VibeMetricSeverity.normal
+                      ? FontWeight.w500
+                      : FontWeight.w700,
+                ),
+              ),
+              sep,
+              Text(
+                lossLabel,
+                key: packetLossKey,
+                style: glass.monoStyle(
+                  fontSize: 11,
+                  color: _severityColor(
+                    glass,
+                    lossSeverity,
+                    normalColor: data.packetLossPct == null
+                        ? glass.textMuted
+                        : glass.textSecondary,
+                  ),
+                  fontWeight: lossSeverity == VibeMetricSeverity.normal
+                      ? FontWeight.w500
+                      : FontWeight.w700,
+                ),
+              ),
+              sep,
+              Text(
+                trafficLabel,
+                key: trafficKey,
+                style: glass.monoStyle(
+                  fontSize: 11,
+                  color: glass.textSecondary,
+                ),
+              ),
+              if (codecBadge != null) ...[
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 1.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isI444 ? glass.amberSoft : glass.brandSoft,
+                    borderRadius: BorderRadius.circular(glass.pillRadius),
+                    border: Border.all(
+                      color: (isI444 ? glass.amber : glass.brandOrbitStart)
+                          .withAlpha(glass.isDark ? 95 : 70),
+                      width: 0.8,
+                    ),
+                  ),
+                  child: Text(
+                    codecBadge,
+                    key: codecKey,
+                    style: glass.monoStyle(
+                      fontSize: 10,
+                      color: isI444 ? glass.amber : glass.textSecondary,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (onTap != null) {
+      pill = Tooltip(
+        message: l10n.hudClickForDiagnosticsTooltip,
+        waitDuration: const Duration(milliseconds: 450),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            onTap: onTap,
+            behavior: HitTestBehavior.opaque,
+            child: pill,
+          ),
+        ),
+      );
+    }
+
     return RepaintBoundary(
       child: FittedBox(
         fit: BoxFit.scaleDown,
         alignment: Alignment.centerRight,
-        child: Container(
-          key: pillKey,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(glass.pillRadius),
-            border: Border.all(color: glass.glassBorderOuter, width: 1),
-            boxShadow: [
-              BoxShadow(
-                color: glass.glassShadow,
-                blurRadius: 14,
-                offset: const Offset(0, 4),
-              ),
-            ],
-          ),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-            decoration: BoxDecoration(
-              color: surfaceColor,
-              borderRadius: BorderRadius.circular(glass.pillRadius),
-              border: Border.all(color: glass.glassBorderInner, width: 0.9),
-            ),
-            child: DefaultTextStyle(
-              style: glass.monoStyle(
-                fontSize: 11,
-                color: glass.textPrimary,
-                fontWeight: FontWeight.w500,
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  _VibeStatusDot(
-                    dotKey: statusDotKey,
-                    color: dotColor,
-                    pulsing: isUpgrading,
-                    pulseGlowColor: glass.brandOrbitStart,
-                  ),
-                  const SizedBox(width: 6),
-                  Text(
-                    transport,
-                    key: transportKey,
-                    style: glass.monoStyle(
-                      fontSize: 11,
-                      color: _transportTextColor(
-                        glass,
-                        transport,
-                        isUpgrading: isUpgrading,
-                      ),
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  sep,
-                  Text(
-                    fpsLabel,
-                    key: fpsKey,
-                    style: glass.monoStyle(
-                      fontSize: 11,
-                      color: glass.textPrimary,
-                    ),
-                  ),
-                  sep,
-                  Text(
-                    speedLabel,
-                    key: speedKey,
-                    style: glass.monoStyle(
-                      fontSize: 11,
-                      color: glass.textPrimary,
-                    ),
-                  ),
-                  sep,
-                  Text(
-                    rttLabel,
-                    key: rttKey,
-                    style: glass.monoStyle(
-                      fontSize: 11,
-                      color: _severityColor(glass, rttSeverity),
-                      fontWeight: rttSeverity == VibeMetricSeverity.normal
-                          ? FontWeight.w500
-                          : FontWeight.w700,
-                    ),
-                  ),
-                  sep,
-                  Text(
-                    frmLabel,
-                    key: frameDelayKey,
-                    style: glass.monoStyle(
-                      fontSize: 11,
-                      color: _severityColor(
-                        glass,
-                        frmSeverity,
-                        normalColor: glass.textSecondary,
-                      ),
-                      fontWeight: frmSeverity == VibeMetricSeverity.normal
-                          ? FontWeight.w500
-                          : FontWeight.w700,
-                    ),
-                  ),
-                  sep,
-                  Text(
-                    lossLabel,
-                    key: packetLossKey,
-                    style: glass.monoStyle(
-                      fontSize: 11,
-                      color: _severityColor(
-                        glass,
-                        lossSeverity,
-                        normalColor: data.packetLossPct == null
-                            ? glass.textMuted
-                            : glass.textSecondary,
-                      ),
-                      fontWeight: lossSeverity == VibeMetricSeverity.normal
-                          ? FontWeight.w500
-                          : FontWeight.w700,
-                    ),
-                  ),
-                  sep,
-                  Text(
-                    trafficLabel,
-                    key: trafficKey,
-                    style: glass.monoStyle(
-                      fontSize: 11,
-                      color: glass.textSecondary,
-                    ),
-                  ),
-                  if (codecBadge != null) ...[
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 1.5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: isI444 ? glass.amberSoft : glass.brandSoft,
-                        borderRadius: BorderRadius.circular(glass.pillRadius),
-                        border: Border.all(
-                          color: (isI444 ? glass.amber : glass.brandOrbitStart)
-                              .withAlpha(glass.isDark ? 95 : 70),
-                          width: 0.8,
-                        ),
-                      ),
-                      child: Text(
-                        codecBadge,
-                        key: codecKey,
-                        style: glass.monoStyle(
-                          fontSize: 10,
-                          color: isI444 ? glass.amber : glass.textSecondary,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ),
+        child: pill,
       ),
     );
   }
@@ -287,7 +338,9 @@ class VibeNetworkHud extends StatelessWidget {
   }) {
     if (isUpgrading) return glass.amber;
     if (isP2pTransportLabel(transport)) return glass.textPrimary;
-    if (transport == 'Relay') return glass.amber;
+    if (transport == 'Relay' || transport.startsWith('Relay · ')) {
+      return glass.amber;
+    }
     if (transport == '-') return glass.textMuted;
     return glass.textPrimary;
   }
@@ -302,7 +355,9 @@ class VibeNetworkHud extends StatelessWidget {
     if (severity == VibeMetricSeverity.warn) return glass.amber;
     if (isUpgrading) return glass.amber;
     if (isP2pTransportLabel(transport)) return glass.mint;
-    if (transport == 'Relay') return glass.amber;
+    if (transport == 'Relay' || transport.startsWith('Relay · ')) {
+      return glass.amber;
+    }
     if (transport == '-') return glass.textMuted;
     return glass.mint;
   }

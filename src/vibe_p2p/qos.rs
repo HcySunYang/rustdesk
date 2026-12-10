@@ -1,0 +1,446 @@
+use std::collections::VecDeque;
+
+pub const QOS_WINDOW_SECS: usize = 5;
+pub const QOS_DEGRADED_CONSECUTIVE_SECS: u32 = 15;
+pub const QOS_RECOVER_CONSECUTIVE_SECS: u32 = 10;
+pub const QOS_HIGH_LOSS_PCT: f32 = 8.0;
+pub const QOS_LOW_BITRATE_KBPS: u32 = 1_500;
+pub const QOS_HIGH_FRAME_DELAY_MS: u32 = 200;
+/// Minimum relative RTT inflation over the session's self-calibrated baseline RTT
+/// (`robust_rtt > max(baseline * 2, baseline + 150ms)`).
+pub const QOS_RTT_INFLATION_DELTA_MS: u32 = 150;
+/// Hard absolute RTT ceiling for sessions that begin already severely congested.
+pub const QOS_EXTREME_RTT_MS: u32 = 450;
+pub const QOS_ACTIVE_FPS_MIN: i32 = 3;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct QosSample {
+    pub is_direct_udp_p2p: bool,
+    pub rtt_ms: Option<u32>,
+    pub packet_loss_pct: Option<f32>,
+    pub speed_bps: u64,
+    pub frame_delay_ms: Option<u32>,
+    pub active_fps: i32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct QosEvaluation {
+    pub degraded: bool,
+    pub changed: bool,
+    pub reason: Option<&'static str>,
+    pub window_rtt_p95_ms: Option<u32>,
+    pub window_loss_pct: Option<f32>,
+    pub window_bitrate_kbps: Option<u32>,
+}
+
+#[derive(Debug, Default)]
+pub struct UdpQosMonitor {
+    window: VecDeque<QosSample>,
+    baseline_rtt_ms: Option<u32>,
+    consecutive_degraded: u32,
+    consecutive_healthy: u32,
+    degraded: bool,
+    last_reason: Option<&'static str>,
+}
+
+impl UdpQosMonitor {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        self.window.clear();
+        self.baseline_rtt_ms = None;
+        self.consecutive_degraded = 0;
+        self.consecutive_healthy = 0;
+        self.degraded = false;
+        self.last_reason = None;
+    }
+
+    fn is_rtt_inflated(&self, robust_rtt_ms: u32) -> bool {
+        if robust_rtt_ms > QOS_EXTREME_RTT_MS {
+            return true;
+        }
+        let Some(base) = self.baseline_rtt_ms else {
+            return false;
+        };
+        let relative_limit = base
+            .saturating_mul(2)
+            .max(base.saturating_add(QOS_RTT_INFLATION_DELTA_MS));
+        robust_rtt_ms > relative_limit
+    }
+
+    pub fn push_sample(&mut self, sample: QosSample) -> QosEvaluation {
+        if !sample.is_direct_udp_p2p {
+            let was_degraded = self.degraded;
+            self.reset();
+            return QosEvaluation {
+                degraded: false,
+                changed: was_degraded,
+                reason: None,
+                window_rtt_p95_ms: None,
+                window_loss_pct: None,
+                window_bitrate_kbps: None,
+            };
+        }
+
+        if let Some(rtt) = sample.rtt_ms.filter(|&r| r > 0) {
+            self.baseline_rtt_ms = Some(match self.baseline_rtt_ms {
+                Some(prev) => prev.min(rtt),
+                None => rtt,
+            });
+        }
+
+        if self.window.len() >= QOS_WINDOW_SECS {
+            self.window.pop_front();
+        }
+        self.window.push_back(sample);
+
+        let mut rtts: Vec<u32> = self
+            .window
+            .iter()
+            .filter_map(|s| s.rtt_ms.filter(|&r| r > 0))
+            .collect();
+        rtts.sort_unstable();
+        // Trim a single transient outlier when >= 4 samples exist so one jitter spike never pins
+        // the 5-second window; report the true high-percentile trend.
+        let window_rtt_p95_ms = if rtts.is_empty() {
+            None
+        } else if rtts.len() >= 4 {
+            Some(rtts[rtts.len() - 2])
+        } else {
+            Some(rtts[rtts.len() - 1])
+        };
+
+        let mut loss_sum = 0.0f32;
+        let mut loss_cnt = 0u32;
+        for s in &self.window {
+            if let Some(loss) = s.packet_loss_pct {
+                if loss.is_finite() {
+                    loss_sum += loss;
+                    loss_cnt += 1;
+                }
+            }
+        }
+        let window_loss_pct = if loss_cnt > 0 {
+            Some(loss_sum / loss_cnt as f32)
+        } else {
+            None
+        };
+
+        let win_len = self.window.len() as u64;
+        let bitrate_sum_kbps: u64 = self
+            .window
+            .iter()
+            .map(|s| s.speed_bps.saturating_mul(8) / 1000)
+            .sum();
+        let avg_bitrate_kbps = (bitrate_sum_kbps / win_len).min(u32::MAX as u64) as u32;
+
+        let max_frame_delay_ms = self
+            .window
+            .iter()
+            .filter_map(|s| s.frame_delay_ms)
+            .max()
+            .unwrap_or(0);
+
+        let fps_sum: i64 = self.window.iter().map(|s| s.active_fps.max(0) as i64).sum();
+        let avg_fps = (fps_sum / self.window.len() as i64) as i32;
+
+        let tick_reason = if self.window.len() >= QOS_WINDOW_SECS {
+            if window_loss_pct.is_some_and(|l| l > QOS_HIGH_LOSS_PCT) {
+                Some("high_loss")
+            } else if avg_fps >= QOS_ACTIVE_FPS_MIN
+                && avg_bitrate_kbps < QOS_LOW_BITRATE_KBPS
+                && (max_frame_delay_ms > QOS_HIGH_FRAME_DELAY_MS
+                    || window_rtt_p95_ms.is_some_and(|r| self.is_rtt_inflated(r)))
+            {
+                Some("low_bitrate_high_delay")
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let mut changed = false;
+        if let Some(reason) = tick_reason {
+            self.consecutive_degraded = self.consecutive_degraded.saturating_add(1);
+            self.consecutive_healthy = 0;
+            self.last_reason = Some(reason);
+            if !self.degraded && self.consecutive_degraded >= QOS_DEGRADED_CONSECUTIVE_SECS {
+                self.degraded = true;
+                changed = true;
+            }
+        } else {
+            self.consecutive_degraded = 0;
+            if self.degraded {
+                self.consecutive_healthy = self.consecutive_healthy.saturating_add(1);
+                if self.consecutive_healthy >= QOS_RECOVER_CONSECUTIVE_SECS {
+                    self.degraded = false;
+                    self.consecutive_healthy = 0;
+                    self.last_reason = None;
+                    changed = true;
+                }
+            }
+        }
+
+        QosEvaluation {
+            degraded: self.degraded,
+            changed,
+            reason: if self.degraded { self.last_reason } else { None },
+            window_rtt_p95_ms,
+            window_loss_pct,
+            window_bitrate_kbps: Some(avg_bitrate_kbps),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn healthy_sample() -> QosSample {
+        QosSample {
+            is_direct_udp_p2p: true,
+            rtt_ms: Some(75),
+            packet_loss_pct: Some(0.5),
+            speed_bps: 1_500_000, // 12 Mbps
+            frame_delay_ms: Some(12),
+            active_fps: 30,
+        }
+    }
+
+    #[test]
+    fn high_loss_triggers_after_15_consecutive_windowed_ticks_and_recovers_after_10() {
+        let mut mon = UdpQosMonitor::new();
+        let bad = QosSample {
+            is_direct_udp_p2p: true,
+            rtt_ms: Some(90),
+            packet_loss_pct: Some(10.5),
+            speed_bps: 1_000_000,
+            frame_delay_ms: Some(25),
+            active_fps: 20,
+        };
+
+        // First 4 ticks fill the 5s window; ticks 5..=18 are 14 degraded ticks (not yet alerted).
+        for _ in 0..(QOS_WINDOW_SECS as u32 - 1 + QOS_DEGRADED_CONSECUTIVE_SECS - 1) {
+            let ev = mon.push_sample(bad);
+            assert!(!ev.degraded);
+            assert!(!ev.changed);
+        }
+
+        // 15th consecutive degraded tick triggers alert.
+        let trigger = mon.push_sample(bad);
+        assert!(trigger.degraded);
+        assert!(trigger.changed);
+        assert_eq!(trigger.reason, Some("high_loss"));
+
+        // 16th stays degraded with changed=false.
+        let steady_bad = mon.push_sample(bad);
+        assert!(steady_bad.degraded);
+        assert!(!steady_bad.changed);
+
+        // Push healthy samples: first 2 ticks still have window avg loss > 8% (3*10.5 + 2*0.5)/5 = 6.5 <= 8%
+        // Actually after 1 healthy tick: (4*10.5 + 0.5)/5 = 8.5% -> still degraded!
+        // After 2nd healthy tick: (3*10.5 + 1.0)/5 = 6.5% -> 1st healthy tick.
+        let mut recovered = false;
+        let mut healthy_evals_until_recover = 0;
+        for _ in 0..20 {
+            let ev = mon.push_sample(healthy_sample());
+            healthy_evals_until_recover += 1;
+            if ev.changed {
+                assert!(!ev.degraded);
+                assert_eq!(ev.reason, None);
+                recovered = true;
+                break;
+            }
+        }
+        assert!(recovered);
+        // 1 tick to bring 5s window avg below 8% + 10 consecutive healthy ticks = 11 ticks.
+        assert_eq!(healthy_evals_until_recover, 11);
+    }
+
+    #[test]
+    fn static_code_reading_does_not_false_positive() {
+        let mut mon = UdpQosMonitor::new();
+        // Low bitrate + high delay, but static screen (active_fps = 1 < 3).
+        let static_screen = QosSample {
+            is_direct_udp_p2p: true,
+            rtt_ms: Some(320),
+            packet_loss_pct: None,
+            speed_bps: 20_000, // 160 kbps
+            frame_delay_ms: Some(250),
+            active_fps: 1,
+        };
+        for _ in 0..40 {
+            let ev = mon.push_sample(static_screen);
+            assert!(!ev.degraded);
+            assert!(!ev.changed);
+        }
+    }
+
+    #[test]
+    fn healthy_cross_border_224ms_typing_never_false_positives() {
+        let mut mon = UdpQosMonitor::new();
+        // Real-world CN <-> US cross-border P2P baseline (~224 ms) with occasional 260-280 ms
+        // jitter while typing in an IDE (12 fps, low-entropy 350 kbps, 0% loss, 5 ms decode).
+        for tick in 0..60 {
+            let rtt = match tick % 5 {
+                0 => 224,
+                1 => 228,
+                2 => 262,
+                3 => 235,
+                _ => 275,
+            };
+            let ev = mon.push_sample(QosSample {
+                is_direct_udp_p2p: true,
+                rtt_ms: Some(rtt),
+                packet_loss_pct: Some(0.0),
+                speed_bps: 43_750, // 350 kbps
+                frame_delay_ms: Some(5),
+                active_fps: 12,
+            });
+            assert!(
+                !ev.degraded,
+                "healthy 224ms cross-border typing must not false-positive at tick {tick}"
+            );
+            assert!(!ev.changed);
+        }
+    }
+
+    #[test]
+    fn cross_border_baseline_inflation_with_low_bitrate_triggers_alert() {
+        let mut mon = UdpQosMonitor::new();
+        // Establish 220 ms healthy cross-border baseline first.
+        for _ in 0..5 {
+            let ev = mon.push_sample(QosSample {
+                is_direct_udp_p2p: true,
+                rtt_ms: Some(220),
+                packet_loss_pct: Some(0.0),
+                speed_bps: 2_000_000,
+                frame_delay_ms: Some(6),
+                active_fps: 30,
+            });
+            assert!(!ev.degraded);
+        }
+
+        // Cross-border UDP throttling: RTT inflates to 500 ms (> max(440, 370) & > 450 ms)
+        // while active video bitrate collapses to 600 kbps.
+        let throttled = QosSample {
+            is_direct_udp_p2p: true,
+            rtt_ms: Some(500),
+            packet_loss_pct: Some(1.5),
+            speed_bps: 75_000, // 600 kbps < 1500 kbps
+            frame_delay_ms: Some(10),
+            active_fps: 12,
+        };
+        let mut triggered = false;
+        for _ in 0..25 {
+            let ev = mon.push_sample(throttled);
+            if ev.changed && ev.degraded {
+                assert_eq!(ev.reason, Some("low_bitrate_high_delay"));
+                assert_eq!(ev.window_rtt_p95_ms, Some(500));
+                assert_eq!(ev.window_bitrate_kbps, Some(600));
+                triggered = true;
+                break;
+            }
+        }
+        assert!(triggered, "real cross-border RTT inflation + throttling must trigger");
+    }
+
+    #[test]
+    fn domestic_low_baseline_relative_inflation_triggers_when_active() {
+        let mut mon = UdpQosMonitor::new();
+        // Calibrate 35 ms domestic baseline -> relative limit = max(70, 185) = 185 ms.
+        for _ in 0..5 {
+            assert!(!mon
+                .push_sample(QosSample {
+                    is_direct_udp_p2p: true,
+                    rtt_ms: Some(35),
+                    packet_loss_pct: Some(0.0),
+                    speed_bps: 2_000_000,
+                    frame_delay_ms: Some(5),
+                    active_fps: 30,
+                })
+                .degraded);
+        }
+
+        // Throttled domestic UDP: RTT spikes to 230 ms (> 185 ms) and bitrate drops to 800 kbps.
+        let throttled = QosSample {
+            is_direct_udp_p2p: true,
+            rtt_ms: Some(230),
+            packet_loss_pct: None,
+            speed_bps: 100_000, // 800 kbps < 1500 kbps
+            frame_delay_ms: Some(20),
+            active_fps: 15,
+        };
+        let mut triggered = false;
+        for _ in 0..25 {
+            let ev = mon.push_sample(throttled);
+            if ev.changed && ev.degraded {
+                assert_eq!(ev.reason, Some("low_bitrate_high_delay"));
+                assert_eq!(ev.window_rtt_p95_ms, Some(230));
+                assert_eq!(ev.window_bitrate_kbps, Some(800));
+                triggered = true;
+                break;
+            }
+        }
+        assert!(triggered);
+    }
+
+    #[test]
+    fn non_direct_transport_resets_and_clears_degraded() {
+        let mut mon = UdpQosMonitor::new();
+        let bad = QosSample {
+            is_direct_udp_p2p: true,
+            rtt_ms: Some(300),
+            packet_loss_pct: Some(15.0),
+            speed_bps: 50_000,
+            frame_delay_ms: Some(250),
+            active_fps: 20,
+        };
+        for _ in 0..(QOS_WINDOW_SECS as u32 + QOS_DEGRADED_CONSECUTIVE_SECS) {
+            mon.push_sample(bad);
+        }
+        let cleared = mon.push_sample(QosSample {
+            is_direct_udp_p2p: false,
+            ..Default::default()
+        });
+        assert!(!cleared.degraded);
+        assert!(cleared.changed);
+        assert_eq!(cleared.reason, None);
+
+        // Subsequent non-direct tick reports changed=false.
+        let steady_relay = mon.push_sample(QosSample {
+            is_direct_udp_p2p: false,
+            ..Default::default()
+        });
+        assert!(!steady_relay.degraded);
+        assert!(!steady_relay.changed);
+    }
+
+    #[test]
+    fn robust_window_rtt_trims_single_jitter_outlier() {
+        let mut mon = UdpQosMonitor::new();
+        for rtt in [50u32, 60, 70, 80, 260] {
+            mon.push_sample(QosSample {
+                is_direct_udp_p2p: true,
+                rtt_ms: Some(rtt),
+                packet_loss_pct: None,
+                speed_bps: 2_000_000,
+                frame_delay_ms: Some(10),
+                active_fps: 30,
+            });
+        }
+        let ev = mon.push_sample(QosSample {
+            is_direct_udp_p2p: true,
+            rtt_ms: Some(55),
+            packet_loss_pct: None,
+            speed_bps: 2_000_000,
+            frame_delay_ms: Some(10),
+            active_fps: 30,
+        });
+        // Window is [60, 70, 80, 260, 55] -> sorted [55, 60, 70, 80, 260]; trimmed 2nd-highest = 80.
+        assert_eq!(ev.window_rtt_p95_ms, Some(80));
+    }
+}

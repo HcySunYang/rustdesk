@@ -29,6 +29,8 @@ class VibeRemoteDisplayTabBar extends StatelessWidget {
     this.switchNextShortcutHintOverride,
     this.inputEscaped = false,
     this.onResumeEscapedInput,
+    this.onHudTap,
+    this.diagnosticsOpen = false,
   });
 
   final String id;
@@ -40,6 +42,8 @@ class VibeRemoteDisplayTabBar extends StatelessWidget {
   final String? switchNextShortcutHintOverride;
   final bool inputEscaped;
   final VoidCallback? onResumeEscapedInput;
+  final VoidCallback? onHudTap;
+  final bool diagnosticsOpen;
 
   Resolution? _resolveLocalLogical(BuildContext context) {
     final flutterView = View.maybeOf(context);
@@ -170,6 +174,8 @@ class VibeRemoteDisplayTabBar extends StatelessWidget {
         onRecallOrb: onRecallOrb,
         inputEscaped: inputEscaped,
         onResumeEscapedInput: onResumeEscapedInput,
+        onHudTap: onHudTap,
+        diagnosticsOpen: diagnosticsOpen,
       );
     });
   }
@@ -205,6 +211,8 @@ class VibeDisplayTabBar extends StatelessWidget {
     this.onRecallOrb,
     this.inputEscaped = false,
     this.onResumeEscapedInput,
+    this.onHudTap,
+    this.diagnosticsOpen = false,
   });
 
   final List<Display> displays;
@@ -229,6 +237,8 @@ class VibeDisplayTabBar extends StatelessWidget {
   final VoidCallback? onRecallOrb;
   final bool inputEscaped;
   final VoidCallback? onResumeEscapedInput;
+  final VoidCallback? onHudTap;
+  final bool diagnosticsOpen;
 
   static const Key barKey = Key('vibe_display_tab_bar');
   static const Key allDisplaysTabKey = Key('vibe_display_tab_all');
@@ -383,6 +393,8 @@ class VibeDisplayTabBar extends StatelessWidget {
                     constraints: BoxConstraints(maxWidth: hudMaxWidth),
                     child: VibeNetworkHud(
                       qualityMonitorModel: qualityMonitorModel!,
+                      onTap: onHudTap,
+                      diagnosticsOpen: diagnosticsOpen,
                     ),
                   ),
                 ],

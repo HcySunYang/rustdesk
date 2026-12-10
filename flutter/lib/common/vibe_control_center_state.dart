@@ -50,6 +50,7 @@ const String kVibePauseReasonPipMode = 'pip_mode';
 const String kVibePauseReasonHotkeyEditor = 'hotkey_editor';
 const String kVibePauseReasonEscape = 'escape_grab';
 const String kVibePauseReasonPortForward = 'port_forward_popover';
+const String kVibePauseReasonDiagnostics = 'p2p_diagnostics';
 
 // ---------------------------------------------------------------------------
 // 0. Mac-to-Mac System Shortcut Passthrough Preference

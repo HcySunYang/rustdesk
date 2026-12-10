@@ -133,6 +133,20 @@ abstract interface class VibeWorkbenchStrings {
   String get settingsGatewayRelayDefault;
   String get settingsGatewayApiServer;
   String get settingsGatewayUnconfigured;
+  String get settingsBackupRelayTitle;
+  String get settingsBackupRelaySubtitle;
+  String get settingsBackupRelayHint;
+  String get settingsBackupRelayClear;
+  String get settingsBackupRelaySavedToast;
+  String get settingsBackupRelayClearedToast;
+  String get settingsAutoRelayOnQosTitle;
+  String get settingsAutoRelayOnQosSubtitle;
+  String get settingsBackupRelayErrScheme;
+  String get settingsBackupRelayErrWhitespace;
+  String get settingsBackupRelayErrInvalidChars;
+  String get settingsBackupRelayErrTooLong;
+  String get settingsBackupRelayErrInvalidPort;
+  String get settingsBackupRelayErrInvalidHost;
   String get settingsHotkeysTitle;
   String get settingsHotkeysSubtitle;
   String settingsPermissionsSummary({
@@ -612,6 +626,36 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   String get settingsGatewayApiServer => '设备簿 API';
   @override
   String get settingsGatewayUnconfigured => '未配置';
+  @override
+  String get settingsBackupRelayTitle => '备选高带宽中继（可选）';
+  @override
+  String get settingsBackupRelaySubtitle =>
+      '留空使用默认中继；支持 host 或 host:port（如东京/香港自建节点）';
+  @override
+  String get settingsBackupRelayHint => 'relay-tokyo.example.com:21117';
+  @override
+  String get settingsBackupRelayClear => '清除';
+  @override
+  String get settingsBackupRelaySavedToast => '备选中继配置已保存';
+  @override
+  String get settingsBackupRelayClearedToast => '已恢复默认中继';
+  @override
+  String get settingsAutoRelayOnQosTitle => '直连 UDP 劣化时自动切换中继';
+  @override
+  String get settingsAutoRelayOnQosSubtitle =>
+      '已配置备选中继且直连 UDP 持续丢包或高延迟时自动切至中继';
+  @override
+  String get settingsBackupRelayErrScheme => '请勿包含协议前缀（如 http:// 或 https://）';
+  @override
+  String get settingsBackupRelayErrWhitespace => '地址中不能包含空格';
+  @override
+  String get settingsBackupRelayErrInvalidChars => '包含非法字符（不允许 / ? # @）';
+  @override
+  String get settingsBackupRelayErrTooLong => '地址长度不能超过 253 个字符';
+  @override
+  String get settingsBackupRelayErrInvalidPort => '端口号必须为 1–65535 之间的整数';
+  @override
+  String get settingsBackupRelayErrInvalidHost => '请输入有效的域名、IPv4 或 [IPv6] 地址';
   @override
   String get settingsHotkeysTitle => '自定义功能热键';
   @override
@@ -1335,6 +1379,44 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
   String get settingsGatewayApiServer => 'Directory API';
   @override
   String get settingsGatewayUnconfigured => 'Not configured';
+  @override
+  String get settingsBackupRelayTitle => 'Backup High-Bandwidth Relay (Optional)';
+  @override
+  String get settingsBackupRelaySubtitle =>
+      'Leave empty for default relay; supports host or host:port';
+  @override
+  String get settingsBackupRelayHint => 'relay-tokyo.example.com:21117';
+  @override
+  String get settingsBackupRelayClear => 'Clear';
+  @override
+  String get settingsBackupRelaySavedToast => 'Backup relay saved';
+  @override
+  String get settingsBackupRelayClearedToast =>
+      'Backup relay cleared; using default';
+  @override
+  String get settingsAutoRelayOnQosTitle =>
+      'Auto-switch to Relay on UDP degradation';
+  @override
+  String get settingsAutoRelayOnQosSubtitle =>
+      'Automatically switch to backup relay when direct UDP sustains heavy loss or high delay';
+  @override
+  String get settingsBackupRelayErrScheme =>
+      'Do not include a protocol scheme (e.g. http://)';
+  @override
+  String get settingsBackupRelayErrWhitespace =>
+      'Address must not contain spaces';
+  @override
+  String get settingsBackupRelayErrInvalidChars =>
+      'Contains invalid characters (/ ? # @ not allowed)';
+  @override
+  String get settingsBackupRelayErrTooLong =>
+      'Address must be 253 characters or fewer';
+  @override
+  String get settingsBackupRelayErrInvalidPort =>
+      'Port must be an integer between 1 and 65535';
+  @override
+  String get settingsBackupRelayErrInvalidHost =>
+      'Enter a valid hostname, IPv4, or [IPv6] address';
   @override
   String get settingsHotkeysTitle => 'Custom Hotkeys';
   @override

@@ -308,6 +308,7 @@ pub fn will_session_close_close_session(session_id: SessionID) -> SyncReturn<boo
 
 pub fn session_close(session_id: SessionID) {
     if let Some(session) = sessions::remove_session_by_session_id(&session_id) {
+        let peer_id = session.lc.read().unwrap().get_id().to_owned();
         crate::keyboard::shortcuts::clear_session_state(&session_id);
         // `release_remote_keys` is not required for mobile platforms in common cases.
         // But we still call it to make the code more stable.
@@ -315,6 +316,9 @@ pub fn session_close(session_id: SessionID) {
         crate::keyboard::release_remote_keys("map");
         session.close_event_stream(session_id);
         session.close();
+        if !sessions::has_any_session_for_peer(&peer_id) {
+            crate::vibe_p2p::diag::clear_temp_force_relay(&peer_id);
+        }
     }
 }
 
@@ -2806,6 +2810,8 @@ pub fn main_get_common(key: String) -> String {
         return crate::vibe_updater::get_state_json();
     } else if key == "vibe-portal-url" {
         return crate::vibe_config::portal_base_url().unwrap_or_default();
+    } else if let Some(peer_id) = key.strip_prefix("vibe-p2p-diag:") {
+        return crate::vibe_p2p::diag::get_diagnostic_snapshot_json(peer_id);
     } else {
         if key.starts_with("download-data-") {
             let id = key.replace("download-data-", "");
@@ -3005,6 +3011,25 @@ pub fn main_set_common(_key: String, _value: String) {
         crate::hbbs_http::downloader::remove(&_value);
     } else if _key == "cancel-downloader" {
         crate::hbbs_http::downloader::cancel(&_value);
+    } else if _key == "vibe-p2p-retry" {
+        let _ = crate::vibe_p2p::diag::request_manual_retry(_value.trim());
+        return;
+    } else if _key == "vibe-p2p-temp-force-relay" {
+        if let Some((peer_id, flag)) = _value.rsplit_once(':') {
+            let peer_id = peer_id.trim();
+            if !peer_id.is_empty() {
+                match flag.trim() {
+                    "1" | "true" | "Y" => {
+                        crate::vibe_p2p::diag::set_temp_force_relay(peer_id, true);
+                    }
+                    "0" | "false" | "N" => {
+                        crate::vibe_p2p::diag::set_temp_force_relay(peer_id, false);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        return;
     }
 
     #[cfg(target_os = "macos")]

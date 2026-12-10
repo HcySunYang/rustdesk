@@ -21,12 +21,15 @@ import '../../models/shortcut_model.dart';
 import '../../common/shared_state.dart';
 import '../../common/vibe_control_center_state.dart';
 import '../../common/vibe_display_utils.dart';
+import '../../common/vibe_glass/vibe_glass_dialogs.dart';
 import '../../common/vibe_l10n/vibe_l10n.dart';
+import '../../common/vibe_p2p_diagnostics.dart';
 import '../../common/vibe_port_forward_controller.dart';
 import '../../utils/image.dart';
 import '../widgets/remote_toolbar.dart';
 import '../widgets/vibe_control_center.dart';
 import '../widgets/vibe_display_tab_bar.dart';
+import '../widgets/vibe_p2p_diagnostics_card.dart';
 import '../widgets/vibe_pip_overlay.dart';
 import '../widgets/vibe_port_forward_popover.dart';
 import '../widgets/kb_layout_type_chooser.dart';
@@ -125,6 +128,17 @@ class _RemotePageState extends State<RemotePage>
   final Rx<VibeOrbState> _vibeOrbState = const VibeOrbState().obs;
   final Rx<VibeHotkeyConfig> _vibeHotkeyConfig = VibeHotkeyConfig.defaults.obs;
   final RxBool _vibeControlCenterExpanded = false.obs;
+  final RxBool _vibeDiagnosticsOpen = false.obs;
+  final Rx<VibeP2pDiagnosticsSnapshot> _vibeDiagnosticsSnapshot =
+      VibeP2pDiagnosticsSnapshot.empty.obs;
+  final RxBool _vibeDiagnosticsRetrying = false.obs;
+  final RxBool _vibeQosBannerVisible = false.obs;
+  final RxBool _vibeQosBannerDismissed = false.obs;
+  final RxBool _vibeBackupRelayConfigured = false.obs;
+  Timer? _vibeDiagnosticsTimer;
+  bool _vibeAutoFallbackTriggeredForEpisode = false;
+  final VibeP2pDiagnosticsBridge _vibeDiagnosticsBridge =
+      const BindVibeP2pDiagnosticsBridge();
   final RxBool _vibeInputEscaped = false.obs;
   final RxInt _vibeActivePortForwardCount = 0.obs;
   VibePortForwardTunnelController? _vibePortForwardController;
@@ -240,6 +254,10 @@ class _RemotePageState extends State<RemotePage>
 
     _ffi.ffiModel.updateEventListener(sessionId, widget.id);
     _ffi.qualityMonitorModel.checkShowQualityMonitor(sessionId);
+    if (_useVibeMacOSChrome) {
+      _ffi.qualityMonitorModel.onQosDegraded = _onVibeQosDegraded;
+      _ffi.qualityMonitorModel.addListener(_onVibeQualityMonitorChanged);
+    }
     _ffi.dialogManager.loadMobileActionsOverlayVisible();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       // Session option should be set after models.dart/FFI.start
@@ -533,6 +551,9 @@ class _RemotePageState extends State<RemotePage>
         _vibeControlCenterExpanded.value = false;
         _macOSInputPauseGate.resume(kVibePauseReasonControlCenter);
       }
+      if (_vibeDiagnosticsOpen.value) {
+        _setVibeDiagnosticsOpen(false);
+      }
       _setMacOSInputPaused(kVibePauseReasonPipMode, true);
     } else {
       _setMacOSInputPaused(kVibePauseReasonPipMode, false);
@@ -573,6 +594,9 @@ class _RemotePageState extends State<RemotePage>
   void _setVibeControlCenterExpanded(bool expanded) {
     if (expanded) {
       _refreshVibeHotkeyConfig();
+      if (_vibeDiagnosticsOpen.value) {
+        _setVibeDiagnosticsOpen(false);
+      }
     }
     if (_vibeControlCenterExpanded.value == expanded) return;
     _vibeControlCenterExpanded.value = expanded;
@@ -582,6 +606,143 @@ class _RemotePageState extends State<RemotePage>
       unawaited(VibeOrbState.save(nextOrb));
     }
     _setMacOSInputPaused(kVibePauseReasonControlCenter, expanded);
+  }
+
+  void _setVibeDiagnosticsOpen(bool open) {
+    if (open && _vibeControlCenterExpanded.value) {
+      _setVibeControlCenterExpanded(false);
+    }
+    if (_vibeDiagnosticsOpen.value == open) return;
+    _vibeDiagnosticsOpen.value = open;
+    _setMacOSInputPaused(kVibePauseReasonDiagnostics, open);
+    _vibeDiagnosticsTimer?.cancel();
+    _vibeDiagnosticsTimer = null;
+    if (open) {
+      unawaited(_refreshVibeDiagnosticsSnapshot());
+      _vibeDiagnosticsTimer = Timer.periodic(
+        const Duration(seconds: 2),
+        (_) => unawaited(_refreshVibeDiagnosticsSnapshot()),
+      );
+    }
+  }
+
+  Future<void> _refreshVibeDiagnosticsSnapshot() async {
+    if (!mounted) return;
+    try {
+      final raw = await _vibeDiagnosticsBridge.fetchSnapshotJson(widget.id);
+      if (!mounted) return;
+      final parsed = VibeP2pDiagnosticsSnapshot.tryParseJson(raw);
+      if (parsed != null) {
+        _vibeDiagnosticsSnapshot.value = parsed;
+        _vibeBackupRelayConfigured.value = parsed.backupRelayConfigured;
+      }
+    } catch (e) {
+      debugPrint('Failed to fetch P2P diagnostics snapshot: $e');
+    }
+  }
+
+  Future<void> _handleVibeManualRetryP2p() async {
+    if (!mounted || _vibeDiagnosticsRetrying.value) return;
+    _vibeDiagnosticsRetrying.value = true;
+    try {
+      await _vibeDiagnosticsBridge.triggerManualRetry(widget.id);
+      if (mounted) {
+        showToast(VibeL10n.current.p2pDiagRetryTriggeredToast);
+      }
+      await _refreshVibeDiagnosticsSnapshot();
+    } catch (e) {
+      debugPrint('Failed to trigger manual P2P retry: $e');
+    } finally {
+      if (mounted) {
+        _vibeDiagnosticsRetrying.value = false;
+      }
+    }
+  }
+
+  Future<void> _handleVibeToggleTempForceRelay(bool enabled) async {
+    if (!mounted) return;
+    try {
+      await applyVibeTempForceRelayToggle(
+        bridge: _vibeDiagnosticsBridge,
+        peerId: widget.id,
+        sessionId: _ffi.sessionId,
+        enabled: enabled,
+        currentlyDirect: _ffi.ffiModel.direct,
+      );
+      if (!mounted) return;
+      _vibeDiagnosticsSnapshot.value = _vibeDiagnosticsSnapshot.value.copyWith(
+        tempForceRelay: enabled,
+      );
+      if (enabled) {
+        _vibeQosBannerVisible.value = false;
+      }
+      showToast(
+        enabled
+            ? VibeL10n.current.p2pDiagTempForceRelayEnabledToast
+            : VibeL10n.current.p2pDiagTempForceRelayDisabledToast,
+      );
+      await _refreshVibeDiagnosticsSnapshot();
+    } catch (e) {
+      debugPrint('Failed to toggle temporary force relay: $e');
+    }
+  }
+
+  Future<void> _switchToRelayFromQos({bool automatic = false}) async {
+    if (!mounted) return;
+    try {
+      await applyVibeTempForceRelayToggle(
+        bridge: _vibeDiagnosticsBridge,
+        peerId: widget.id,
+        sessionId: _ffi.sessionId,
+        enabled: true,
+        currentlyDirect: _ffi.ffiModel.direct,
+      );
+      if (!mounted) return;
+      _vibeQosBannerVisible.value = false;
+      _vibeDiagnosticsSnapshot.value = _vibeDiagnosticsSnapshot.value.copyWith(
+        tempForceRelay: true,
+      );
+      showToast(
+        automatic
+            ? VibeL10n.current.p2pQosAutoSwitchedBackupToast
+            : VibeL10n.current.p2pDiagTempForceRelayEnabledToast,
+        tone: automatic ? VibeToastTone.warning : VibeToastTone.neutral,
+      );
+      await _refreshVibeDiagnosticsSnapshot();
+    } catch (e) {
+      debugPrint('Failed to switch to relay from QoS alert: $e');
+    }
+  }
+
+  void _onVibeQualityMonitorChanged() {
+    if (!mounted) return;
+    if (!_ffi.qualityMonitorModel.qosDegraded) {
+      _vibeQosBannerVisible.value = false;
+      _vibeQosBannerDismissed.value = false;
+      _vibeAutoFallbackTriggeredForEpisode = false;
+    }
+  }
+
+  void _onVibeQosDegraded(String? reason) {
+    if (!mounted || !_useVibeMacOSChrome) return;
+    _vibeQosBannerDismissed.value = false;
+    _vibeQosBannerVisible.value = true;
+    unawaited(_handleVibeQosDegradedProtection());
+  }
+
+  Future<void> _handleVibeQosDegradedProtection() async {
+    final backupConfigured =
+        await _vibeDiagnosticsBridge.hasBackupRelayConfigured();
+    if (!mounted) return;
+    _vibeBackupRelayConfigured.value = backupConfigured;
+    final autoRelay = _vibeDiagnosticsBridge.isAutoRelayOnQosEnabled();
+    if (backupConfigured &&
+        autoRelay &&
+        !_vibeAutoFallbackTriggeredForEpisode &&
+        _ffi.ffiModel.direct == true) {
+      _vibeAutoFallbackTriggeredForEpisode = true;
+      await _switchToRelayFromQos(automatic: true);
+    }
   }
 
   void _updateVibeOrbState(VibeOrbState next) {
@@ -649,6 +810,12 @@ class _RemotePageState extends State<RemotePage>
     if (_isWindowBlur && !_vibePipController.isActive) return false;
     if (event is! KeyDownEvent) return false;
 
+    if (_vibeDiagnosticsOpen.value &&
+        event.logicalKey == LogicalKeyboardKey.escape) {
+      _setVibeDiagnosticsOpen(false);
+      return true;
+    }
+
     final primaryWidget = FocusManager.instance.primaryFocus?.context?.widget;
     if (primaryWidget is EditableText) return false;
 
@@ -691,6 +858,9 @@ class _RemotePageState extends State<RemotePage>
     if (!_isSelectedTab) {
       if (_vibeControlCenterExpanded.value) {
         _setVibeControlCenterExpanded(false);
+      }
+      if (_vibeDiagnosticsOpen.value) {
+        _setVibeDiagnosticsOpen(false);
       }
       _cancelMacOSFullScreenRecovery();
       _syncMacOSKeyboardGrab();
@@ -1142,6 +1312,10 @@ class _RemotePageState extends State<RemotePage>
     final closeSession = closeSessionOnDispose.remove(widget.id) ?? true;
 
     // https://github.com/flutter/flutter/issues/64935
+    _vibeDiagnosticsTimer?.cancel();
+    _vibeDiagnosticsTimer = null;
+    _ffi.qualityMonitorModel.onQosDegraded = null;
+    _ffi.qualityMonitorModel.removeListener(_onVibeQualityMonitorChanged);
     final pfController = _vibePortForwardController;
     _vibePortForwardController = null;
     if (pfController != null) {
@@ -1360,6 +1534,87 @@ class _RemotePageState extends State<RemotePage>
                       );
                     }),
                   ),
+                if (_useVibeMacOSChrome)
+                  Positioned.fill(
+                    child: Obx(() {
+                      if (stateGlobal.vibePipMode.isTrue) {
+                        return const SizedBox.shrink();
+                      }
+                      final showBanner = _vibeQosBannerVisible.value &&
+                          !_vibeQosBannerDismissed.value &&
+                          !_vibeDiagnosticsOpen.value;
+                      final showDiag = _vibeDiagnosticsOpen.value;
+                      if (!showBanner && !showDiag) {
+                        return const SizedBox.shrink();
+                      }
+                      return Stack(
+                        children: [
+                          if (showBanner)
+                            Positioned(
+                              top: 10,
+                              left: 16,
+                              right: 16,
+                              child: Center(
+                                child: VibeUdpQosAlertBanner(
+                                  backupRelayConfigured:
+                                      _vibeBackupRelayConfigured.value,
+                                  reason:
+                                      _ffi.qualityMonitorModel.qosDegradedReason,
+                                  onSwitchToRelay: () =>
+                                      unawaited(_switchToRelayFromQos()),
+                                  onOpenDetails: () =>
+                                      _setVibeDiagnosticsOpen(true),
+                                  onDismiss: () {
+                                    _vibeQosBannerDismissed.value = true;
+                                  },
+                                ),
+                              ),
+                            ),
+                          if (showDiag) ...[
+                            Positioned.fill(
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.translucent,
+                                onTap: () => _setVibeDiagnosticsOpen(false),
+                                child: const SizedBox.expand(),
+                              ),
+                            ),
+                            Positioned(
+                              top: 10,
+                              right: 12,
+                              bottom: 10,
+                              left: 12,
+                              child: Align(
+                                alignment: Alignment.topRight,
+                                child: VibeP2pDiagnosticsCard(
+                                  snapshot: _vibeDiagnosticsSnapshot.value,
+                                  qualityMonitorModel: _ffi.qualityMonitorModel,
+                                  currentlyDirect: _ffi.ffiModel.direct,
+                                  isRetrying: _vibeDiagnosticsRetrying.value,
+                                  onClose: () => _setVibeDiagnosticsOpen(false),
+                                  onManualRetry: _handleVibeManualRetryP2p,
+                                  onToggleTempForceRelay:
+                                      _handleVibeToggleTempForceRelay,
+                                  onQuickSwitchRelay: _switchToRelayFromQos,
+                                  onCopyReport: (report) async {
+                                    await Clipboard.setData(
+                                      ClipboardData(text: report),
+                                    );
+                                    if (mounted) {
+                                      showToast(
+                                        VibeL10n.current
+                                            .p2pDiagReportCopiedToast,
+                                        tone: VibeToastTone.success,
+                                      );
+                                    }
+                                  },
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      );
+                    }),
+                  ),
                 _ffi.ffiModel.pi.isSet.isFalse ? emptyOverlay() : Offstage(),
               ],
             ),
@@ -1398,6 +1653,9 @@ class _RemotePageState extends State<RemotePage>
                     hotkeyConfig.switchDisplayNext?.formatMacKeycaps() ?? '',
                 inputEscaped: _vibeInputEscaped.value,
                 onResumeEscapedInput: _resumeVibeEscapedInput,
+                onHudTap: () =>
+                    _setVibeDiagnosticsOpen(!_vibeDiagnosticsOpen.value),
+                diagnosticsOpen: _vibeDiagnosticsOpen.value,
               );
             }
             return const SizedBox.shrink();

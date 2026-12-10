@@ -292,16 +292,22 @@ bool isP2pTransportLabel(String label) =>
 
 /// Resolves the HUD transport label, displaying the localized Stage 2
 /// upgrading indicator when [isP2pUpgrading] is active on a `Relay` or `WSS`
-/// session.
+/// session, or the localized backup relay badge when [activeRelayMode] is
+/// `'backup'`.
 String resolveHudTransportLabel({
   required bool? direct,
   required String streamType,
   bool isP2pUpgrading = false,
+  String activeRelayMode = '',
   VibeStrings? l10n,
 }) {
   final base = resolveTransportLabel(direct: direct, streamType: streamType);
   if (isP2pUpgrading && (base == 'Relay' || base == 'WSS')) {
     return (l10n ?? VibeL10n.current).hudRelayUpgrading;
+  }
+  if ((base == 'Relay' || base == 'WSS') &&
+      activeRelayMode.trim().toLowerCase() == 'backup') {
+    return (l10n ?? VibeL10n.current).hudRelayBackup;
   }
   return base;
 }
