@@ -14,6 +14,7 @@ import '../../common/widgets/remote_input.dart';
 import '../../common.dart';
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/toolbar.dart';
+import '../../models/desktop_render_texture.dart';
 import '../../models/model.dart';
 import '../../models/input_model.dart';
 import '../../models/platform_model.dart';
@@ -2203,11 +2204,24 @@ class _ImagePaintState extends State<ImagePaint> {
           width: displays[i].width * sizeScale,
           height: displays[i].height * sizeScale,
           child: _trackCursorDisplay(
-            Obx(() => Texture(
-                  textureId: textureId.value,
-                  filterQuality:
-                      isViewOriginal ? FilterQuality.none : FilterQuality.low,
-                )),
+            Obx(() {
+              final id = textureId.value;
+              if (isMacOS && id < 0) {
+                return const SizedBox.shrink();
+              }
+              final filterQuality = isMacOS
+                  ? resolveVibeTextureFilterQuality(
+                      isViewOriginal: isViewOriginal,
+                      scale: sizeScale,
+                      devicePixelRatio: c.devicePixelRatio,
+                      isPipMode: stateGlobal.vibePipMode.value,
+                    )
+                  : (isViewOriginal ? FilterQuality.none : FilterQuality.low);
+              return Texture(
+                textureId: id,
+                filterQuality: filterQuality,
+              );
+            }),
             displays[i],
           ),
         ));

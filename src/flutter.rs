@@ -307,11 +307,42 @@ struct DisplaySessionInfo {
     notify_render_type: Option<RenderType>,
 }
 
+#[cfg(target_os = "macos")]
+#[inline]
+fn macos_rgba_buffer_valid(w: usize, h: usize, align: usize, raw_len: usize) -> bool {
+    if w == 0 || h == 0 || align == 0 || !align.is_power_of_two() {
+        return false;
+    }
+    let Some(row_bytes) = w.checked_mul(4) else {
+        return false;
+    };
+    let Some(aligned_row) = row_bytes
+        .checked_add(align - 1)
+        .map(|v| v & !(align - 1))
+    else {
+        return false;
+    };
+    let Some(expected_len) = aligned_row.checked_mul(h) else {
+        return false;
+    };
+    // macOS `TextRgba` allocates CVPixelBuffer with 64-byte row alignment and
+    // copies `len` bytes verbatim, so `raw_len` must never exceed that backing store.
+    let Some(cv_row) = row_bytes.checked_add(63).map(|v| v & !63) else {
+        return false;
+    };
+    let Some(cv_capacity) = cv_row.checked_mul(h) else {
+        return false;
+    };
+    raw_len == expected_len && raw_len <= cv_capacity
+}
+
 // Video Texture Renderer in Flutter
 #[derive(Clone)]
 struct VideoRenderer {
     is_support_multi_ui_session: bool,
     map_display_sessions: Arc<RwLock<HashMap<usize, DisplaySessionInfo>>>,
+    #[cfg(target_os = "macos")]
+    dropped_displays: Arc<RwLock<HashSet<usize>>>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     on_rgba_func: Option<Symbol<'static, FlutterRgbaRendererPluginOnRgba>>,
     #[cfg(feature = "vram")]
@@ -364,6 +395,8 @@ impl Default for VideoRenderer {
         Self {
             map_display_sessions: Default::default(),
             is_support_multi_ui_session: false,
+            #[cfg(target_os = "macos")]
+            dropped_displays: Default::default(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             on_rgba_func,
             #[cfg(feature = "vram")]
@@ -374,53 +407,83 @@ impl Default for VideoRenderer {
 
 impl VideoRenderer {
     #[inline]
-    fn set_size(&mut self, display: usize, width: usize, height: usize) {
-        let mut sessions_lock = self.map_display_sessions.write().unwrap();
-        if let Some(info) = sessions_lock.get_mut(&display) {
-            info.size = (width, height);
-            info.notify_render_type = None;
-        } else {
-            sessions_lock.insert(
-                display,
-                DisplaySessionInfo {
-                    texture_rgba_ptr: usize::default(),
-                    size: (width, height),
-                    #[cfg(feature = "vram")]
-                    gpu_output_ptr: usize::default(),
-                    notify_render_type: None,
-                },
-            );
+    fn set_size(&mut self, display: usize, width: usize, height: usize) -> bool {
+        let has_ptr;
+        {
+            let mut sessions_lock = self.map_display_sessions.write().unwrap();
+            if let Some(info) = sessions_lock.get_mut(&display) {
+                info.size = (width, height);
+                info.notify_render_type = None;
+                has_ptr = info.texture_rgba_ptr != usize::default();
+            } else {
+                sessions_lock.insert(
+                    display,
+                    DisplaySessionInfo {
+                        texture_rgba_ptr: usize::default(),
+                        size: (width, height),
+                        #[cfg(feature = "vram")]
+                        gpu_output_ptr: usize::default(),
+                        notify_render_type: None,
+                    },
+                );
+                has_ptr = false;
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            return has_ptr && self.dropped_displays.write().unwrap().remove(&display);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = has_ptr;
+            false
         }
     }
 
-    fn register_pixelbuffer_texture(&self, display: usize, ptr: usize) {
+    #[cfg(target_os = "macos")]
+    #[inline]
+    fn sync_known_size(&self, display: usize, width: usize, height: usize) {
+        if width == 0 || height == 0 {
+            return;
+        }
         let mut sessions_lock = self.map_display_sessions.write().unwrap();
-        if ptr == 0 {
-            if let Some(info) = sessions_lock.get_mut(&display) {
-                if info.texture_rgba_ptr != usize::default() {
-                    info.texture_rgba_ptr = usize::default();
+        if let Some(info) = sessions_lock.get_mut(&display) {
+            info.size = (width, height);
+        }
+    }
+
+    fn register_pixelbuffer_texture(&self, display: usize, ptr: usize) -> bool {
+        let was_unregistered;
+        {
+            let mut sessions_lock = self.map_display_sessions.write().unwrap();
+            if ptr == 0 {
+                if let Some(info) = sessions_lock.get_mut(&display) {
+                    if info.texture_rgba_ptr != usize::default() {
+                        info.texture_rgba_ptr = usize::default();
+                    }
+                    #[cfg(feature = "vram")]
+                    if info.gpu_output_ptr != usize::default() {
+                        return false;
+                    }
                 }
-                #[cfg(feature = "vram")]
-                if info.gpu_output_ptr != usize::default() {
-                    return;
-                }
-            }
-            sessions_lock.remove(&display);
-        } else {
-            if let Some(info) = sessions_lock.get_mut(&display) {
-                if info.texture_rgba_ptr != usize::default()
-                    && info.texture_rgba_ptr != ptr as TextureRgbaPtr
-                {
-                    log::warn!(
-                        "texture_rgba_ptr is not null and not equal to ptr, replace {} to {}",
-                        info.texture_rgba_ptr,
-                        ptr
-                    );
-                }
-                info.texture_rgba_ptr = ptr as _;
-                info.notify_render_type = None;
+                sessions_lock.remove(&display);
+                was_unregistered = false;
             } else {
-                if ptr != 0 {
+                if let Some(info) = sessions_lock.get_mut(&display) {
+                    was_unregistered = info.texture_rgba_ptr == usize::default();
+                    if info.texture_rgba_ptr != usize::default()
+                        && info.texture_rgba_ptr != ptr as TextureRgbaPtr
+                    {
+                        log::warn!(
+                            "texture_rgba_ptr is not null and not equal to ptr, replace {} to {}",
+                            info.texture_rgba_ptr,
+                            ptr
+                        );
+                    }
+                    info.texture_rgba_ptr = ptr as _;
+                    info.notify_render_type = None;
+                } else {
+                    was_unregistered = true;
                     sessions_lock.insert(
                         display,
                         DisplaySessionInfo {
@@ -433,6 +496,22 @@ impl VideoRenderer {
                     );
                 }
             }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if ptr == 0 {
+                self.dropped_displays.write().unwrap().remove(&display);
+                false
+            } else if was_unregistered {
+                self.dropped_displays.write().unwrap().remove(&display)
+            } else {
+                false
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = was_unregistered;
+            false
         }
     }
 
@@ -478,6 +557,20 @@ impl VideoRenderer {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn on_rgba(&self, display: usize, rgba: &scrap::ImageRgb) -> bool {
+        #[cfg(target_os = "macos")]
+        if !macos_rgba_buffer_valid(rgba.w, rgba.h, rgba.align(), rgba.raw.len()) {
+            hbb_common::throttled_log!(
+                std::time::Duration::from_secs(2),
+                warn,
+                "invalid rgba buffer for texture render: w={}, h={}, align={}, len={}",
+                rgba.w,
+                rgba.h,
+                rgba.align(),
+                rgba.raw.len()
+            );
+            return false;
+        }
+
         let mut write_lock = self.map_display_sessions.write().unwrap();
         let opt_info = if !self.is_support_multi_ui_session {
             write_lock.values_mut().next()
@@ -485,24 +578,56 @@ impl VideoRenderer {
             write_lock.get_mut(&display)
         };
         let Some(info) = opt_info else {
+            drop(write_lock);
+            #[cfg(target_os = "macos")]
+            self.dropped_displays.write().unwrap().insert(display);
             return false;
         };
         if info.texture_rgba_ptr == usize::default() {
+            drop(write_lock);
+            #[cfg(target_os = "macos")]
+            self.dropped_displays.write().unwrap().insert(display);
             return false;
         }
 
         if info.size.0 != rgba.w || info.size.1 != rgba.h {
-            log::error!(
-                "width/height mismatch: ({},{}) != ({},{})",
-                info.size.0,
-                info.size.1,
-                rgba.w,
-                rgba.h
-            );
-            // Peer info's handling is async and may be late than video frame's handling
-            // Allow peer info not set, but not allow wrong width/height for correct local cursor position
-            if info.size != (0, 0) {
-                return false;
+            #[cfg(target_os = "macos")]
+            {
+                hbb_common::throttled_log!(
+                    std::time::Duration::from_secs(2),
+                    warn,
+                    "width/height mismatch: ({},{}) != ({},{})",
+                    info.size.0,
+                    info.size.1,
+                    rgba.w,
+                    rgba.h
+                );
+                if self.is_support_multi_ui_session {
+                    // Multi-UI sessions isolate each display by index, and macOS TextRgba
+                    // creates a fresh CVPixelBuffer for every frame's (w, h). Accept the
+                    // frame immediately so resolution/HiDPI transitions never drop a sole
+                    // keyframe while Dart asynchronously updates `session_set_size`.
+                    info.size = (rgba.w, rgba.h);
+                } else if info.size != (0, 0) {
+                    drop(write_lock);
+                    self.dropped_displays.write().unwrap().insert(display);
+                    return false;
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                log::error!(
+                    "width/height mismatch: ({},{}) != ({},{})",
+                    info.size.0,
+                    info.size.1,
+                    rgba.w,
+                    rgba.h
+                );
+                // Peer info's handling is async and may be late than video frame's handling
+                // Allow peer info not set, but not allow wrong width/height for correct local cursor position
+                if info.size != (0, 0) {
+                    return false;
+                }
             }
         }
         if let Some(func) = &self.on_rgba_func {
@@ -517,12 +642,16 @@ impl VideoRenderer {
                 )
             };
         }
-        if info.notify_render_type != Some(RenderType::PixelBuffer) {
+        let notify = if info.notify_render_type != Some(RenderType::PixelBuffer) {
             info.notify_render_type = Some(RenderType::PixelBuffer);
             true
         } else {
             false
-        }
+        };
+        drop(write_lock);
+        #[cfg(target_os = "macos")]
+        self.dropped_displays.write().unwrap().remove(&display);
+        notify
     }
 
     #[cfg(feature = "vram")]
@@ -970,6 +1099,13 @@ impl InvokeUiSession for FlutterHandler {
             .values_mut()
             .for_each(|h| {
                 h.renderer.is_support_multi_ui_session = is_support_multi_ui_session;
+                #[cfg(target_os = "macos")]
+                for (idx, d) in pi.displays.iter().enumerate() {
+                    if d.width > 0 && d.height > 0 {
+                        h.renderer
+                            .sync_known_size(idx, d.width as usize, d.height as usize);
+                    }
+                }
             });
         self.push_event(
             "peer_info",
@@ -991,6 +1127,17 @@ impl InvokeUiSession for FlutterHandler {
 
     fn set_displays(&self, displays: &Vec<DisplayInfo>) {
         self.peer_info.write().unwrap().displays = displays.clone();
+        #[cfg(target_os = "macos")]
+        {
+            for h in self.session_handlers.read().unwrap().values() {
+                for (idx, d) in displays.iter().enumerate() {
+                    if d.width > 0 && d.height > 0 {
+                        h.renderer
+                            .sync_known_size(idx, d.width as usize, d.height as usize);
+                    }
+                }
+            }
+        }
         self.push_event(
             "sync_peer_info",
             &[("displays", &Self::make_displays_msg(displays))],
@@ -1079,6 +1226,16 @@ impl InvokeUiSession for FlutterHandler {
     }
 
     fn switch_display(&self, display: &SwitchDisplay) {
+        #[cfg(target_os = "macos")]
+        if display.display >= 0 && display.width > 0 && display.height > 0 {
+            for h in self.session_handlers.read().unwrap().values() {
+                h.renderer.sync_known_size(
+                    display.display as usize,
+                    display.width as usize,
+                    display.height as usize,
+                );
+            }
+        }
         let resolutions = serialize_resolutions(&display.resolutions.resolutions);
         self.push_event(
             "switch_display",
@@ -1804,7 +1961,10 @@ pub fn session_next_rgba(session_id: SessionID, display: usize) {
 
 #[inline]
 pub fn session_set_size(session_id: SessionID, display: usize, width: usize, height: usize) {
+    let mut refresh_session: Option<FlutterSession> = None;
     for s in sessions::get_sessions() {
+        let mut found = false;
+        let mut should_refresh = false;
         if let Some(h) = s
             .ui_handler
             .session_handlers
@@ -1812,20 +1972,32 @@ pub fn session_set_size(session_id: SessionID, display: usize, width: usize, hei
             .unwrap()
             .get_mut(&session_id)
         {
+            found = true;
             // If the session is the first connection, displays is not set yet.
             // `displays`` is set while switching displays or adding a new session.
             if !h.displays.contains(&display) {
                 h.displays.push(display);
             }
-            h.renderer.set_size(display, width, height);
+            should_refresh = h.renderer.set_size(display, width, height);
+        }
+        if found {
+            if should_refresh {
+                refresh_session = Some(s);
+            }
             break;
         }
+    }
+    if let Some(s) = refresh_session {
+        s.refresh_video(display as i32);
     }
 }
 
 #[inline]
 pub fn session_register_pixelbuffer_texture(session_id: SessionID, display: usize, ptr: usize) {
+    let mut refresh_session: Option<FlutterSession> = None;
     for s in sessions::get_sessions() {
+        let mut found = false;
+        let mut should_refresh = false;
         if let Some(h) = s
             .ui_handler
             .session_handlers
@@ -1833,9 +2005,18 @@ pub fn session_register_pixelbuffer_texture(session_id: SessionID, display: usiz
             .unwrap()
             .get(&session_id)
         {
-            h.renderer.register_pixelbuffer_texture(display, ptr);
+            found = true;
+            should_refresh = h.renderer.register_pixelbuffer_texture(display, ptr);
+        }
+        if found {
+            if should_refresh {
+                refresh_session = Some(s);
+            }
             break;
         }
+    }
+    if let Some(s) = refresh_session {
+        s.refresh_video(display as i32);
     }
 }
 
@@ -2487,5 +2668,126 @@ pub(super) mod async_tasks {
             super::APP_TYPE_MAIN,
             serde_json::ser::to_string(&data).unwrap_or("".to_owned()),
         );
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod s1_video_renderer_tests {
+    use super::{macos_rgba_buffer_valid, RenderType, VideoRenderer};
+    use scrap::{ImageFormat, ImageRgb};
+
+    fn make_rgba(w: usize, h: usize, align: usize) -> ImageRgb {
+        let row = (w * 4 + align - 1) & !(align - 1);
+        ImageRgb {
+            raw: vec![0u8; row * h],
+            w,
+            h,
+            fmt: ImageFormat::ARGB,
+            align,
+        }
+    }
+
+    fn make_renderer(is_support_multi_ui_session: bool) -> VideoRenderer {
+        VideoRenderer {
+            is_support_multi_ui_session,
+            map_display_sessions: Default::default(),
+            dropped_displays: Default::default(),
+            on_rgba_func: None,
+            #[cfg(feature = "vram")]
+            on_texture_func: None,
+        }
+    }
+
+    #[test]
+    fn macos_rgba_buffer_valid_enforces_dimensions_alignment_and_cvpixelbuffer_bounds() {
+        // 5K Retina with 64-byte row alignment
+        assert!(macos_rgba_buffer_valid(5120, 2880, 64, 5120 * 4 * 2880));
+        // Non-multiple-of-16 width (1366 * 4 = 5464 -> aligned to 64 = 5504)
+        assert!(macos_rgba_buffer_valid(1366, 768, 64, 5504 * 768));
+        // Tightly packed fallback buffer never exceeds 64B-aligned CVPixelBuffer capacity
+        assert!(macos_rgba_buffer_valid(1366, 768, 1, 1366 * 4 * 768));
+        // Reject zero dims, non-power-of-two align, truncated or oversized buffers
+        assert!(!macos_rgba_buffer_valid(0, 768, 64, 0));
+        assert!(!macos_rgba_buffer_valid(1366, 0, 64, 0));
+        assert!(!macos_rgba_buffer_valid(1366, 768, 0, 5504 * 768));
+        assert!(!macos_rgba_buffer_valid(1366, 768, 48, 5504 * 768));
+        assert!(!macos_rgba_buffer_valid(1366, 768, 64, 5504 * 768 + 64));
+        assert!(!macos_rgba_buffer_valid(1366, 768, 64, 1366 * 4 * 768));
+    }
+
+    #[test]
+    fn frame_before_texture_registration_requests_keyframe_refresh_once_registered() {
+        let renderer = make_renderer(true);
+        let frame = make_rgba(128, 64, 64);
+
+        // Cold start: frame arrives before Flutter finishes async register_pixelbuffer_texture
+        assert!(!renderer.on_rgba(0, &frame));
+        assert!(renderer.register_pixelbuffer_texture(0, 0x1000));
+        // Re-registering does not spuriously request another refresh
+        assert!(!renderer.register_pixelbuffer_texture(0, 0x1000));
+
+        // Display 1 registered before any frame arrives needs no refresh
+        assert!(!renderer.register_pixelbuffer_texture(1, 0x2000));
+        assert!(renderer.on_rgba(1, &frame));
+    }
+
+    #[test]
+    fn multi_ui_resolution_change_before_set_size_renders_and_updates_size() {
+        let mut renderer = make_renderer(true);
+        assert!(!renderer.register_pixelbuffer_texture(0, 0x1000));
+        assert!(!renderer.set_size(0, 5120, 2880));
+
+        // Initial 5K frame renders and emits PixelBuffer render-type notification once
+        let frame_5k = make_rgba(5120, 2880, 64);
+        assert!(renderer.on_rgba(0, &frame_5k));
+        assert!(!renderer.on_rgba(0, &frame_5k));
+
+        // Remote switches HiDPI resolution to 3840x2160 before Dart calls session_set_size
+        let frame_4k = make_rgba(3840, 2160, 64);
+        assert!(!renderer.on_rgba(0, &frame_4k));
+        let sessions = renderer.map_display_sessions.read().unwrap();
+        let info = sessions.get(&0).unwrap();
+        assert_eq!(info.size, (3840, 2160));
+        assert_eq!(info.notify_render_type, Some(RenderType::PixelBuffer));
+    }
+
+    #[test]
+    fn legacy_single_ui_size_mismatch_drops_and_recovers_on_set_size() {
+        let mut renderer = make_renderer(false);
+        assert!(!renderer.register_pixelbuffer_texture(0, 0x1000));
+        assert!(!renderer.set_size(0, 1920, 1080));
+
+        let mismatched = make_rgba(1280, 720, 64);
+        assert!(!renderer.on_rgba(0, &mismatched));
+        // Once Dart updates set_size, renderer signals refresh_video to recover dropped keyframe
+        assert!(renderer.set_size(0, 1280, 720));
+        assert!(renderer.on_rgba(0, &mismatched));
+    }
+
+    #[test]
+    fn sync_known_size_updates_existing_display_without_creating_orphans() {
+        let renderer = make_renderer(true);
+        assert!(!renderer.register_pixelbuffer_texture(0, 0x1000));
+        let frame = make_rgba(1280, 720, 64);
+        assert!(renderer.on_rgba(0, &frame));
+
+        renderer.sync_known_size(0, 2560, 1440);
+        renderer.sync_known_size(1, 1920, 1080);
+
+        let sessions = renderer.map_display_sessions.read().unwrap();
+        let d0 = sessions.get(&0).unwrap();
+        assert_eq!(d0.size, (2560, 1440));
+        assert_eq!(d0.notify_render_type, Some(RenderType::PixelBuffer));
+        assert!(!sessions.contains_key(&1));
+    }
+
+    #[test]
+    fn unregister_clears_dropped_state_and_removes_display() {
+        let renderer = make_renderer(true);
+        let frame = make_rgba(640, 360, 64);
+        assert!(!renderer.on_rgba(2, &frame));
+        assert!(!renderer.register_pixelbuffer_texture(2, 0));
+        assert!(!renderer.register_pixelbuffer_texture(2, 0x3000));
+        assert!(renderer.map_display_sessions.read().unwrap().contains_key(&2));
     }
 }

@@ -1,8 +1,8 @@
 # VibeRemote · 全场景 P2P 打洞优先与自适应传输架构规格书（Production Spec · V1.1）
 
-> **文档状态**：`V1.1（Phase P1 已上线 v1.5.18，根据 2026-12-10 微软中国实测修正现网画像并锁定 Phase P2 破局需求）`  
-> **适用范围**：VibeRemote macOS（Phase P1–P3 优先落地）及后续 iOS / iPadOS（共享 Rust 核心 `src/vibe_p2p/`）  
-> **关联基线**：[PRD.md](./PRD.md) · [roadmap.md](./roadmap.md) · [user-system-spec.md](./user-system-spec.md) · [aliyun-resource-spec.md](./infra/aliyun-resource-spec.md) · [step01-audit-and-network.md](./infra/step01-audit-and-network.md)
+> **文档状态**：`V1.2（Phase P1–P3 全部落地并实机验通 L5 跨国直连；2026-12-10 补录 P3 后对标 UU 远程实测瓶颈，衔接低延迟专项 low-latency-spec.md）`  
+> **适用范围**：VibeRemote macOS（Phase P1–P3 已交付）及后续 iOS / iPadOS（共享 Rust 核心 `src/vibe_p2p/`）  
+> **关联基线**：[PRD.md](./PRD.md) · [roadmap.md](./roadmap.md) · [low-latency-spec.md](./low-latency-spec.md) · [low-latency-outline.md](./low-latency-outline.md) · [user-system-spec.md](./user-system-spec.md) · [aliyun-resource-spec.md](./infra/aliyun-resource-spec.md) · [step01-audit-and-network.md](./infra/step01-audit-and-network.md)
 
 ---
 
@@ -439,3 +439,12 @@ $$\text{BDP} = \frac{30 \times 10^6 \text{ bps} \times 0.10 \text{ s}}{8} = 375\
 - **验收标准**：
   - `flutter analyze` 0 errors/warnings + 新增 Widget/Unit 测试全绿；
   - 人工在双 Mac + 5G 热点场景下走查 Light/Dark 双主题诊断卡片、脱敏复制内容（确认 0 真实完整 IP/Token/密钥泄露）与手动切换响应。
+
+### Phase P1–P3 后真机跨国实测结论与低延迟演进衔接（`2026-12-10` · V1.2 新增）
+- **打洞能力验收通过**：在微软中国公司网 Mac（`EDM_RAND` + 多出口池）↔ 国内家庭宽带 5K Retina Mac（`EIM` Cone）晚高峰真机联调中，Stage 2 成功在 `2697 ms` 命中 **`L5` 生日攻击** 并完成 Make-Before-Break 无感热切至 `P2P/UDP`（RTT 由杭州中继 `876 ms` 降至 `160–165 ms`，中继流量归零）。
+- **暴露出的下一阶段延迟与流畅度瓶颈**（与同机运行的 UU 远程对照实测）：
+  1. **单流可靠有序 KCP 无 FEC**：晚高峰公网跨境直连存在 `3.1%–5.2%` 丢包，单流 KCP 触发频繁 1×RTT 重传与视频/输入队头阻塞；
+  2. **公网 P2P vs 优质海外专线中继权衡**：本机直出东京 `56 ms`、连日本边界节点仅 `86–88 ms` 且 `0%` 丢包（本机 IPv6 绕微软新加坡去国内 `279 ms`，双端均未启用 IPv6）；在跨国公网丢包严重时，纯 P2P 未必优于优质海外中继，且当前 `8%` 丢包告警阈值对 `3–5%` 持续劣化存在盲区；
+  3. **macOS 本地渲染与 5K 采集管线开销**：macOS 单屏默认 `use_texture_render = false` 导致 5K 画面每帧 59 MB CPU 软拷与 `decodeImageFromPixels` 排队丢帧，同时被控端 5K 全物理像素采集放大了 CPU 拷贝与单帧 UDP 分片数。
+- **后续专项承接**：上述传输抗丢包、智能选路与 macOS 渲染/采集低延迟演进统一收口至独立规格与执行大纲 **[low-latency-spec.md](./low-latency-spec.md)** · **[low-latency-outline.md](./low-latency-outline.md)**（Roadmap **Phase 1I：`S1`–`S5`**），保持本 Spec 聚焦 P2P 穿透底座边界清晰。
+

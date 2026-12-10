@@ -186,6 +186,12 @@ pub fn get_option<T: AsRef<str>>(key: T) -> String {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+#[inline]
+fn macos_use_texture_render_from_option(opt: &str) -> bool {
+    opt != "N"
+}
+
 #[inline]
 pub fn use_texture_render() -> bool {
     #[cfg(target_os = "android")]
@@ -195,7 +201,9 @@ pub fn use_texture_render() -> bool {
 
     #[cfg(target_os = "macos")]
     return cfg!(feature = "flutter")
-        && LocalConfig::get_option(keys::OPTION_TEXTURE_RENDER) == "Y";
+        && macos_use_texture_render_from_option(&LocalConfig::get_option(
+            keys::OPTION_TEXTURE_RENDER,
+        ));
 
     #[cfg(target_os = "linux")]
     return cfg!(feature = "flutter")
@@ -1773,7 +1781,16 @@ pub fn is_remote_modify_enabled_by_control_permissions() -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_windows_service_video_save_directory;
+    use super::{
+        macos_use_texture_render_from_option, validate_windows_service_video_save_directory,
+    };
+
+    #[test]
+    fn macos_texture_render_defaults_on_and_allows_explicit_opt_out() {
+        assert!(macos_use_texture_render_from_option(""));
+        assert!(macos_use_texture_render_from_option("Y"));
+        assert!(!macos_use_texture_render_from_option("N"));
+    }
 
     #[test]
     fn validate_service_video_save_directory() {

@@ -730,7 +730,10 @@ class FfiModel with ChangeNotifier {
 
   _handleUseTextureRender(
       Map<String, dynamic> evt, SessionID sessionId, String peerId) {
-    parent.target?.imageModel.setUseTextureRender(evt['v'] == 'Y');
+    final useTexture = isMacOS
+        ? (isDesktop && bind.mainGetUseTextureRender())
+        : evt['v'] == 'Y';
+    parent.target?.imageModel.setUseTextureRender(useTexture);
     waitForFirstImage.value = true;
     isRefreshing = true;
     showConnectedWaitingForImage(parent.target!.dialogManager, sessionId,
