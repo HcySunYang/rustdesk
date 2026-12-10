@@ -125,6 +125,68 @@ enum VibeQualityPreset {
   }
 }
 
+/// Capture scaling policy for macOS Retina remote hosts.
+enum VibeRetinaCaptureMode {
+  auto(key: 'auto'),
+  logical1x(key: '1x'),
+  nativeRetina(key: 'retina');
+
+  const VibeRetinaCaptureMode({required this.key});
+
+  final String key;
+
+  String localizedShortTitle([VibeStrings? l10n]) {
+    final s = l10n ?? VibeL10n.current;
+    return switch (this) {
+      VibeRetinaCaptureMode.auto => s.qualityRetinaModeAutoShort,
+      VibeRetinaCaptureMode.logical1x => s.qualityRetinaMode1xShort,
+      VibeRetinaCaptureMode.nativeRetina => s.qualityRetinaModeRetinaShort,
+    };
+  }
+
+  String localizedHint([VibeStrings? l10n]) {
+    final s = l10n ?? VibeL10n.current;
+    return switch (this) {
+      VibeRetinaCaptureMode.auto => s.qualityRetinaModeAutoHint,
+      VibeRetinaCaptureMode.logical1x => s.qualityRetinaMode1xHint,
+      VibeRetinaCaptureMode.nativeRetina => s.qualityRetinaModeRetinaHint,
+    };
+  }
+
+  String get shortTitle => localizedShortTitle();
+  String get hint => localizedHint();
+
+  static VibeRetinaCaptureMode? tryParse(String? raw) {
+    final normalized = raw?.trim().toLowerCase();
+    switch (normalized) {
+      case 'auto':
+        return VibeRetinaCaptureMode.auto;
+      case '1x':
+        return VibeRetinaCaptureMode.logical1x;
+      case 'retina':
+        return VibeRetinaCaptureMode.nativeRetina;
+      default:
+        return null;
+    }
+  }
+
+  /// Resolves persisted `vibe-retina-capture-mode`, safely falling back to
+  /// [auto] for empty or unknown values.
+  static VibeRetinaCaptureMode resolve(String? raw) {
+    return tryParse(raw) ?? VibeRetinaCaptureMode.auto;
+  }
+}
+
+/// Returns `true` only when the remote peer is macOS and reports a hardware
+/// Retina display via `PeerInfo.platform_additions['has_retina_display']`.
+bool isRemoteMacOsRetinaSupported({
+  required bool isPeerMacOS,
+  required Map<String, dynamic> platformAdditions,
+}) {
+  return isPeerMacOS &&
+      platformAdditions[kPlatformAdditionsHasRetinaDisplay] == true;
+}
+
 /// Clamps [mbps] into the supported `1..100` Mbps ceiling range.
 int clampVibeBitrateMbps(int mbps) =>
     mbps.clamp(kVibeMinBitrateMbps, kVibeMaxBitrateMbps);
@@ -398,13 +460,16 @@ class VibeQualitySettings {
   const VibeQualitySettings({
     required this.preset,
     required this.maxBitrateMbps,
+    this.retinaCaptureMode = VibeRetinaCaptureMode.auto,
   });
 
   final VibeQualityPreset preset;
   final int maxBitrateMbps;
+  final VibeRetinaCaptureMode retinaCaptureMode;
 }
 
-/// Loads persisted preset and bitrate ceiling for the active session.
+/// Loads persisted preset, bitrate ceiling, and Retina capture scaling mode for
+/// the active session.
 Future<VibeQualitySettings> loadVibeQualitySettings({
   required VibeQualitySessionBridge bridge,
 }) async {
@@ -413,6 +478,8 @@ Future<VibeQualitySettings> loadVibeQualitySettings({
   final codecPreference = await bridge.getPeerOption(kOptionCodecPreference);
   final i444 = await bridge.getPeerOption(kOptionI444);
   final rawBitrate = await bridge.getPeerOption(kOptionMaxBitrateMbps);
+  final rawRetinaMode =
+      await bridge.getPeerOption(kOptionVibeRetinaCaptureMode);
 
   final preset = VibeQualityPreset.resolve(
     savedPreset: savedPreset,
@@ -424,9 +491,11 @@ Future<VibeQualitySettings> loadVibeQualitySettings({
     rawBitrate,
     fallbackPreset: preset,
   );
+  final retinaCaptureMode = VibeRetinaCaptureMode.resolve(rawRetinaMode);
   return VibeQualitySettings(
     preset: preset,
     maxBitrateMbps: maxBitrateMbps,
+    retinaCaptureMode: retinaCaptureMode,
   );
 }
 
@@ -460,4 +529,14 @@ Future<int> applyVibeMaxBitrateMbps({
   final clamped = clampVibeBitrateMbps(maxBitrateMbps);
   await bridge.setPeerOption(kOptionMaxBitrateMbps, '$clamped');
   return clamped;
+}
+
+/// Persists the macOS Retina capture scaling mode for the active session via
+/// existing peer-option FFI (zero new FRB signatures).
+Future<VibeRetinaCaptureMode> applyVibeRetinaCaptureMode({
+  required VibeQualitySessionBridge bridge,
+  required VibeRetinaCaptureMode mode,
+}) async {
+  await bridge.setPeerOption(kOptionVibeRetinaCaptureMode, mode.key);
+  return mode;
 }

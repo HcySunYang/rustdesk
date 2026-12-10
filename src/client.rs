@@ -3428,6 +3428,20 @@ pub fn parse_max_bitrate_mbps(raw: &str) -> Option<Option<u32>> {
     }
 }
 
+/// Parse `vibe-retina-capture-mode` peer option.
+/// - `""` or `"auto"` => `Some(("auto", 0))`
+/// - `"1x"` => `Some(("1x", 1))`
+/// - `"retina"` => `Some(("retina", 2))`
+/// - invalid string => `None`
+pub fn parse_retina_capture_mode(raw: &str) -> Option<(&'static str, u32)> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "auto" => Some(("auto", 0)),
+        "1x" => Some(("1x", 1)),
+        "retina" => Some(("retina", 2)),
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 pub struct LoginConfigHandler {
     id: String,
@@ -4062,6 +4076,11 @@ impl LoginConfigHandler {
         };
         if let Some(kbps) = max_bitrate_kbps {
             msg.max_bitrate_kbps = Some(kbps);
+        }
+        if let Some(raw) = self.options.get(keys::OPTION_VIBE_RETINA_CAPTURE_MODE) {
+            if let Some((_, code)) = parse_retina_capture_mode(raw) {
+                msg.capture_scale_mode = Some(code);
+            }
         }
         let view_only = self.get_toggle_option("view-only");
         if view_only {
@@ -6579,6 +6598,44 @@ mod auto_login_tests {
         assert_eq!(parse_max_bitrate_mbps("999"), Some(Some(100)));
         assert_eq!(parse_max_bitrate_mbps("abc"), None);
         assert_eq!(parse_max_bitrate_mbps("-5"), None);
+    }
+
+    #[test]
+    fn parse_retina_capture_mode_validates_and_normalizes() {
+        assert_eq!(parse_retina_capture_mode(""), Some(("auto", 0)));
+        assert_eq!(parse_retina_capture_mode("auto"), Some(("auto", 0)));
+        assert_eq!(parse_retina_capture_mode(" AUTO "), Some(("auto", 0)));
+        assert_eq!(parse_retina_capture_mode("1x"), Some(("1x", 1)));
+        assert_eq!(parse_retina_capture_mode(" 1X "), Some(("1x", 1)));
+        assert_eq!(parse_retina_capture_mode("retina"), Some(("retina", 2)));
+        assert_eq!(parse_retina_capture_mode("Retina"), Some(("retina", 2)));
+        assert_eq!(parse_retina_capture_mode("2x"), None);
+        assert_eq!(parse_retina_capture_mode("invalid"), None);
+    }
+
+    #[test]
+    fn get_option_message_carries_capture_scale_mode_only_when_configured() {
+        let mut lc = LoginConfigHandler::default();
+        lc.id = "123456789".to_owned();
+        lc.direct = Some(true);
+        let opt = lc.get_option_message(false).unwrap();
+        assert_eq!(opt.capture_scale_mode, None);
+
+        for (raw, expected) in [("auto", 0u32), ("1x", 1), ("retina", 2)] {
+            lc.config.options.insert(
+                keys::OPTION_VIBE_RETINA_CAPTURE_MODE.to_owned(),
+                raw.to_owned(),
+            );
+            let opt = lc.get_option_message(false).unwrap();
+            assert_eq!(opt.capture_scale_mode, Some(expected));
+        }
+
+        lc.config.options.insert(
+            keys::OPTION_VIBE_RETINA_CAPTURE_MODE.to_owned(),
+            "bogus".to_owned(),
+        );
+        let opt = lc.get_option_message(false).unwrap();
+        assert_eq!(opt.capture_scale_mode, None);
     }
 
     #[test]

@@ -48,6 +48,13 @@ abstract interface class VibeRemoteStrings {
   String get qualityPresetLowTitle;
   String get qualityPresetLowShort;
   String get qualityPresetLowSubtitle;
+  String get qualityRetinaCaptureTitle;
+  String get qualityRetinaModeAutoShort;
+  String get qualityRetinaMode1xShort;
+  String get qualityRetinaModeRetinaShort;
+  String get qualityRetinaModeAutoHint;
+  String get qualityRetinaMode1xHint;
+  String get qualityRetinaModeRetinaHint;
   String get qualityHourlyUnlimited;
   String qualityHourlyMb(int mb);
   String qualityHourlyGb(String gb);
@@ -554,6 +561,21 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   String get qualityPresetLowShort => '极速省流';
   @override
   String get qualityPresetLowSubtitle => 'VideoToolbox 低码率 4:2:0 · 30fps';
+  @override
+  String get qualityRetinaCaptureTitle => '清晰度缩放';
+  @override
+  String get qualityRetinaModeAutoShort => '自动';
+  @override
+  String get qualityRetinaMode1xShort => '标准 1x';
+  @override
+  String get qualityRetinaModeRetinaShort => '原生 Retina';
+  @override
+  String get qualityRetinaModeAutoHint =>
+      '5K/6K 均衡流畅自动 1x 提速，代码清晰保留原生';
+  @override
+  String get qualityRetinaMode1xHint => '始终按 1x 逻辑分辨率采集，像素降为 1/4 更低延迟';
+  @override
+  String get qualityRetinaModeRetinaHint => '保留 2x 原生像素采集，锐利最高但高分屏编码开销更高';
   @override
   String get qualityHourlyUnlimited => '不限（满载）';
   @override
@@ -1486,6 +1508,23 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String get qualityPresetLowShort => 'Data Saver';
   @override
   String get qualityPresetLowSubtitle => 'VideoToolbox low-bitrate 4:2:0 · 30fps';
+  @override
+  String get qualityRetinaCaptureTitle => 'Resolution Scaling';
+  @override
+  String get qualityRetinaModeAutoShort => 'Auto';
+  @override
+  String get qualityRetinaMode1xShort => 'Standard 1x';
+  @override
+  String get qualityRetinaModeRetinaShort => 'Native Retina';
+  @override
+  String get qualityRetinaModeAutoHint =>
+      'Auto 1x on 5K/6K for Balanced/Low; native for Crisp Code';
+  @override
+  String get qualityRetinaMode1xHint =>
+      'Always capture at 1x logical resolution for lowest latency';
+  @override
+  String get qualityRetinaModeRetinaHint =>
+      'Keep 2x native pixels for sharpest text at higher encode cost';
   @override
   String get qualityHourlyUnlimited => 'Unlimited (max)';
   @override

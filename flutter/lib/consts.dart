@@ -27,6 +27,8 @@ const String kPlatformAdditionsRustDeskVirtualDisplays =
 const String kPlatformAdditionsAmyuniVirtualDisplays =
     "amyuni_virtual_displays";
 const String kPlatformAdditionsHasFileClipboard = "has_file_clipboard";
+const String kPlatformAdditionsHasRetinaDisplay = "has_retina_display";
+const String kPlatformAdditionsDisplayHiDpiFlags = "display_hidpi_flags";
 const String kPlatformAdditionsSupportedPrivacyModeImpl =
     "supported_privacy_mode_impl";
 
@@ -158,6 +160,7 @@ const String kOptionSwapLeftRightMouse = "swap-left-right-mouse";
 const String kOptionCodecPreference = "codec-preference";
 const String kOptionVibeQualityPreset = "vibe-quality-preset";
 const String kOptionMaxBitrateMbps = "max-bitrate-mbps";
+const String kOptionVibeRetinaCaptureMode = 'vibe-retina-capture-mode';
 const String kOptionRemoteMenubarDragLeft = "remote-menubar-drag-left";
 const String kOptionRemoteMenubarDragRight = "remote-menubar-drag-right";
 const String kOptionRemoteMenubarEdge = "remote-menubar-edge";

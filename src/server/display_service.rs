@@ -8,7 +8,10 @@ use crate::virtual_display_manager;
 use hbb_common::get_version_number;
 use hbb_common::protobuf::MessageField;
 use scrap::Display;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Condvar,
+};
 
 // https://github.com/rustdesk/rustdesk/discussions/6042, avoiding dbus call
 
@@ -31,6 +34,14 @@ lazy_static::lazy_static! {
     static ref IS_CAPTURER_MAGNIFIER_SUPPORTED: bool = is_capturer_mag_supported();
     static ref CHANGED_RESOLUTIONS: Arc<RwLock<HashMap<String, ChangedResolution>>> = Default::default();
     static ref SYNC_DISPLAYS: Arc<Mutex<SyncDisplaysInfo>> = Default::default();
+    static ref DISPLAYS_CHANGED_NOTIFY: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
+}
+
+pub fn notify_displays_changed() {
+    let (lock, cvar) = &*DISPLAYS_CHANGED_NOTIFY;
+    let mut seq = lock.lock().unwrap();
+    *seq = seq.wrapping_add(1);
+    cvar.notify_all();
 }
 
 #[cfg(target_os = "linux")]
@@ -505,10 +516,13 @@ static TEMP_IGNORE_DISPLAYS_CHANGED: AtomicBool = AtomicBool::new(false);
 #[derive(Default)]
 struct SyncDisplaysInfo {
     displays: Vec<DisplayInfo>,
+    #[cfg(target_os = "macos")]
+    display_hidpi_flags: Vec<bool>,
     is_synced: bool,
 }
 
 impl SyncDisplaysInfo {
+    #[cfg(not(target_os = "macos"))]
     fn check_changed(&mut self, displays: &[DisplayInfo]) {
         if self.displays.as_slice() == displays {
             return;
@@ -520,12 +534,37 @@ impl SyncDisplaysInfo {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn check_changed(&mut self, displays: &[DisplayInfo], display_hidpi_flags: &[bool]) {
+        if self.displays.as_slice() == displays
+            && self.display_hidpi_flags.as_slice() == display_hidpi_flags
+        {
+            return;
+        }
+
+        self.displays = displays.to_vec();
+        self.display_hidpi_flags = display_hidpi_flags.to_vec();
+        if !TEMP_IGNORE_DISPLAYS_CHANGED.load(Ordering::Relaxed) {
+            self.is_synced = false;
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
     fn get_update_sync_displays(&mut self) -> Option<Vec<DisplayInfo>> {
         if self.is_synced {
             return None;
         }
         self.is_synced = true;
         Some(self.displays.clone())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn get_update_sync_displays(&mut self) -> Option<(Vec<DisplayInfo>, Vec<bool>)> {
+        if self.is_synced {
+            return None;
+        }
+        self.is_synced = true;
+        Some((self.displays.clone(), self.display_hidpi_flags.clone()))
     }
 }
 
@@ -814,7 +853,25 @@ pub fn new() -> GenericService {
     svc.sp
 }
 
-fn displays_to_msg(displays: Vec<DisplayInfo>) -> Message {
+#[cfg(target_os = "macos")]
+fn build_macos_platform_additions_json(display_hidpi_flags: &[bool]) -> String {
+    let has_retina_display = display_hidpi_flags.iter().any(|&v| v);
+    let mut m = serde_json::Map::new();
+    m.insert(
+        "has_retina_display".into(),
+        serde_json::json!(has_retina_display),
+    );
+    m.insert(
+        "display_hidpi_flags".into(),
+        serde_json::json!(display_hidpi_flags),
+    );
+    serde_json::to_string(&m).unwrap_or_default()
+}
+
+fn displays_to_msg(
+    displays: Vec<DisplayInfo>,
+    #[cfg(target_os = "macos")] display_hidpi_flags: Vec<bool>,
+) -> Message {
     let mut pi = PeerInfo {
         ..Default::default()
     };
@@ -824,6 +881,11 @@ fn displays_to_msg(displays: Vec<DisplayInfo>) -> Message {
     if crate::platform::is_installed() {
         let m = crate::virtual_display_manager::get_platform_additions();
         pi.platform_additions = serde_json::to_string(&m).unwrap_or_default();
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        pi.platform_additions = build_macos_platform_additions_json(&display_hidpi_flags);
     }
 
     // current_display should not be used in server.
@@ -882,12 +944,22 @@ pub fn check_displays_changed() -> ResultType<()> {
 }
 
 fn get_displays_msg() -> Option<Message> {
-    let displays = SYNC_DISPLAYS.lock().unwrap().get_update_sync_displays()?;
-    Some(displays_to_msg(displays))
+    #[cfg(target_os = "macos")]
+    {
+        let (displays, hidpi_flags) = SYNC_DISPLAYS.lock().unwrap().get_update_sync_displays()?;
+        Some(displays_to_msg(displays, hidpi_flags))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let displays = SYNC_DISPLAYS.lock().unwrap().get_update_sync_displays()?;
+        Some(displays_to_msg(displays))
+    }
 }
 
 fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
+    let (notify_lock, notify_cvar) = &*DISPLAYS_CHANGED_NOTIFY;
     while sp.ok() {
+        let notify_seq = *notify_lock.lock().unwrap();
         sp.snapshot(|sps| {
             if !TEMP_IGNORE_DISPLAYS_CHANGED.load(Ordering::Relaxed) {
                 if sps.has_subscribes() {
@@ -911,7 +983,10 @@ fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
             refresh_wayland_uinput_rect_if_changed();
         }
 
-        std::thread::sleep(Duration::from_millis(300));
+        let guard = notify_lock.lock().unwrap();
+        if *guard == notify_seq {
+            let _ = notify_cvar.wait_timeout(guard, Duration::from_millis(300));
+        }
     }
 
     Ok(())
@@ -1065,6 +1140,15 @@ pub(super) fn update_sync_displays(all: &Vec<Display>) -> Vec<DisplayInfo> {
             }
         })
         .collect::<Vec<DisplayInfo>>();
+    #[cfg(target_os = "macos")]
+    {
+        let hidpi_flags: Vec<bool> = all.iter().map(|d| d.backing_scale() > 1.0).collect();
+        SYNC_DISPLAYS
+            .lock()
+            .unwrap()
+            .check_changed(&displays, &hidpi_flags);
+    }
+    #[cfg(not(target_os = "macos"))]
     SYNC_DISPLAYS.lock().unwrap().check_changed(&displays);
     displays
 }
@@ -1281,6 +1365,85 @@ mod login_msg_tests {
         .await;
         assert_eq!(res, 7);
         assert!(sent.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn notify_displays_changed_wakes_waiter_immediately() {
+        let (lock, cvar) = &*super::DISPLAYS_CHANGED_NOTIFY;
+        let seq = *lock.lock().unwrap();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            super::notify_displays_changed();
+        });
+        let started = std::time::Instant::now();
+        let mut guard = lock.lock().unwrap();
+        while *guard == seq {
+            let (g, timeout) = cvar
+                .wait_timeout(guard, std::time::Duration::from_millis(300))
+                .unwrap();
+            guard = g;
+            if timeout.timed_out() {
+                break;
+            }
+        }
+        assert_ne!(*guard, seq, "condvar must be notified before 300ms timeout");
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(200),
+            "wake should be immediate, took {:?}",
+            started.elapsed()
+        );
+        drop(guard);
+        handle.join().unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_sync_displays_tracks_physical_hidpi_flags_independently_of_capture_scale() {
+        let mut sync = super::SyncDisplaysInfo::default();
+        let displays = vec![
+            super::DisplayInfo {
+                x: 0,
+                y: 0,
+                width: 2560,
+                height: 1440,
+                scale: 1.0,
+                ..Default::default()
+            },
+            super::DisplayInfo {
+                x: 2560,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                scale: 1.0,
+                ..Default::default()
+            },
+        ];
+
+        // Initial 5K Retina (captured at 1x) + external LoDPI monitor.
+        sync.check_changed(&displays, &[true, false]);
+        let (out_displays, out_flags) = sync
+            .get_update_sync_displays()
+            .expect("first snapshot should mark unsynced");
+        assert_eq!(out_displays.len(), 2);
+        assert_eq!(out_flags, vec![true, false]);
+        assert!(sync.get_update_sync_displays().is_none());
+
+        // Same DisplayInfo (1x capture) when secondary upgrades to HiDPI must still trigger sync.
+        sync.check_changed(&displays, &[true, true]);
+        let (_, updated_flags) = sync
+            .get_update_sync_displays()
+            .expect("physical HiDPI flag change must mark unsynced");
+        assert_eq!(updated_flags, vec![true, true]);
+
+        // Verify platform_additions payload carries both has_retina_display and display_hidpi_flags.
+        let msg = super::displays_to_msg(displays, vec![true, false]);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&msg.peer_info().platform_additions).unwrap();
+        assert_eq!(parsed["has_retina_display"], serde_json::json!(true));
+        assert_eq!(
+            parsed["display_hidpi_flags"],
+            serde_json::json!([true, false])
+        );
     }
 }
 

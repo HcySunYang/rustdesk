@@ -701,6 +701,7 @@ message OptionMessage {
   BoolOption terminal_persistent = 18;
   BoolOption show_my_cursor = 19;
   optional uint32 max_bitrate_kbps = 20;
+  optional uint32 capture_scale_mode = 21;
 }
 
 message TestDelay {

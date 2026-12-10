@@ -26,7 +26,7 @@
 | 任务 ID | 任务名称 | 优先级 | 前置依赖 | 负责角色 | Architect 必审 | 状态 |
 |---|---|---|---|---|---|---|
 | **`S1`** | macOS 硬件纹理直渲默认启用与渲染管线加固 | **P0** | 无（基于 `P3`） | Senior Client Engineer + Core Engineer | 否（按需） | `[x]` |
-| **`S2`** | 5K/6K 高分屏智能采集缩放与被控端低拷贝优化 | **P0** | `S1` | Senior Core Engineer + Client Engineer | 否（按需） | `[ ]` |
+| **`S2`** | 5K/6K 高分屏智能采集缩放与被控端低拷贝优化 | **P0** | `S1` | Senior Core Engineer + Client Engineer | 否（按需） | `[x]` |
 | **`S3`** | KCP-UDP 自适应 FEC 抗丢包与独立高优输入通道 | **P1** | `P2`, `P3` | Senior Core Engineer（Client 轻量联动） | **是（必审）** | `[ ]` |
 | **`S4`** | 质量感知智能选路（P2P vs 备选中继）与多网卡卫生 | **P1** | `S3` | Senior Core Engineer + Client Engineer | **是（必审）** | `[ ]` |
 | **`S5`** | macOS 零拷贝硬件管线（VideoToolbox ↔ Metal 直渲） | **P2（门控）** | `S1`, `S2` + 实测门控 | Senior Core Engineer + Client Engineer | **是（必审）** | `[ ]` |
@@ -82,9 +82,9 @@
   4. **Flutter 控制中心轻量选项（双语 + 零 `BackdropFilter`）**：
      - 仅在远端为 macOS Retina 时于画质面板提供简洁清晰度缩放选项（`自动 / 标准 1x / 原生 Retina`，双语走 `VibeL10n`）。
 - **验收标准（DoD）**：
-  - [ ] Rust 单测覆盖 Retina 5K→2K 缩放决策、`DisplayInfo` 逻辑坐标不变量（单屏与双屏 `origin`）、静止帧去重保活与 `VideoQoS` 稳态高基线 RTT 不误降码；`cargo test --offline --lib`、`cargo test --offline -p scrap`、`cargo check --offline --bin service` 全绿；
-  - [ ] `flutter analyze --no-pub` 与 `flutter test --no-pub`（含 `vibe_l10n_guard_test.dart`、`vibe_legacy_ui_guard_test.dart`）全绿；
-  - [ ] **双 Mac 真机实测清单**：5K 被控端在 1x 逻辑模式下点击菜单栏/代码字符/双屏边界坐标 0 偏移，单帧体积与丢包卡顿频率显著下降，切回原生 Retina 与断连均正常无残影。
+  - [x] Rust 单测覆盖 Retina 5K→2K 缩放决策、`DisplayInfo` 逻辑坐标不变量（单屏与双屏 `origin`）、物理 HiDPI 标志同步、静止帧去重保活与 `VideoQoS` 稳态高基线 RTT 不误降码；`cargo test --offline -p base`（22 passed）、`cargo test --offline -p scrap --lib`（13 passed）、`cargo test --offline --lib`（396 passed）、`cargo check --offline --bin service` 全绿；
+  - [x] `flutter analyze --no-pub`（修改/新增 Vibe 文件 0 issues）与 `flutter test --no-pub`（`+447 ~2`，含 `vibe_l10n_guard_test.dart`、`vibe_legacy_ui_guard_test.dart` 与 `P2-1` 回归测试）全绿，且 `./scripts/build-macos-dev.sh --release --test` 产出 `VibeRemote.app`（`75.6 MB`，Release Rust `429 passed` + `clipboard` `22 passed`）；
+  - [ ] **双 Mac 真机实测清单（记录为未验证边界供用户实测）**：5K 被控端在 1x 逻辑模式下点击菜单栏/代码字符/双屏边界坐标 0 偏移，单帧体积与丢包卡顿频率显著下降，切回原生 Retina 与断连均正常无残影。
 
 ---
 

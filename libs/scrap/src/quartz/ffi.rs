@@ -256,3 +256,32 @@ extern "C" {
     pub fn CFRetain(cf: *const c_void);
     pub fn CFRelease(cf: *const c_void);
 }
+
+// Host-provided Objective-C++ bridges live in `src/platform/macos*.mm` and are linked
+// by the root crate. Provide no-op stubs only when compiling `scrap`'s own unit tests.
+#[cfg(test)]
+mod host_bridge_test_stubs {
+    use super::*;
+
+    #[no_mangle]
+    extern "C" fn BackingScaleFactor(_display: u32) -> f32 {
+        1.0
+    }
+
+    #[no_mangle]
+    extern "C" fn MacSckCapturerCreate(
+        _display_id: u32,
+        _width: usize,
+        _height: usize,
+        _show_cursor: bool,
+        _min_frame_interval_secs: f64,
+        _queue_depth: i32,
+        _callback: extern "C" fn(*mut c_void, IOSurfaceRef),
+        _ctx: *mut c_void,
+    ) -> *mut c_void {
+        std::ptr::null_mut()
+    }
+
+    #[no_mangle]
+    extern "C" fn MacSckCapturerDestroy(_handle: *mut c_void) {}
+}

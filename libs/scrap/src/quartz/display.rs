@@ -70,15 +70,30 @@ impl Display {
         unsafe { CGDisplayIsOnline(self.0) != 0 }
     }
 
-    pub fn scale(self) -> f64 {
-        let s = unsafe { BackingScaleFactor(self.0) as _ };
-        if s > 1. {
-            let enable_retina = super::ENABLE_RETINA.lock().unwrap().clone();
-            if enable_retina {
-                return s;
-            }
+    pub fn backing_scale(self) -> f64 {
+        let s = unsafe { BackingScaleFactor(self.0) as f64 };
+        if s.is_finite() && s > 1.0 {
+            s
+        } else {
+            1.0
         }
-        1.
+    }
+
+    pub fn scale(self) -> f64 {
+        let backing_scale = self.backing_scale();
+        if backing_scale <= 1.0 {
+            return 1.0;
+        }
+        let logical_width = unsafe { CGDisplayPixelsWide(self.0) };
+        let enable_retina = *super::ENABLE_RETINA.lock().unwrap();
+        let state = super::retina_capture_state();
+        super::resolve_effective_scale(
+            logical_width,
+            backing_scale,
+            enable_retina,
+            state.policy,
+            state.prefer_1x_over_4k,
+        )
     }
 
     pub fn bounds(self) -> CGRect {

@@ -607,7 +607,16 @@ impl Server {
                 video_service_count += 1;
             }
         }
-        *scrap::quartz::ENABLE_RETINA.lock().unwrap() = video_service_count < 2;
+        let next = video_service_count < 2;
+        let changed = {
+            let mut guard = scrap::quartz::ENABLE_RETINA.lock().unwrap();
+            let changed = *guard != next;
+            *guard = next;
+            changed
+        };
+        if changed {
+            display_service::notify_displays_changed();
+        }
     }
 }
 

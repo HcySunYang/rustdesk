@@ -2154,6 +2154,12 @@ impl Connection {
                 "supported_privacy_mode_impl".into(),
                 json!(privacy_mode::get_supported_privacy_mode_impl()),
             );
+            let display_hidpi_flags: Vec<bool> = scrap::Display::all()
+                .map(|displays| displays.iter().map(|d| d.backing_scale() > 1.0).collect())
+                .unwrap_or_default();
+            let has_retina_display = display_hidpi_flags.iter().any(|&v| v);
+            platform_additions.insert("has_retina_display".into(), json!(has_retina_display));
+            platform_additions.insert("display_hidpi_flags".into(), json!(display_hidpi_flags));
         }
 
         #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -2323,6 +2329,20 @@ impl Connection {
 
             try_activate_screen();
 
+            #[cfg(target_os = "macos")]
+            {
+                let (image_quality, capture_scale_mode) = self
+                    .options_in_login
+                    .as_ref()
+                    .map(|o| (Self::extract_image_quality(o), o.capture_scale_mode))
+                    .unwrap_or((None, None));
+                let (policy, prefer_1x_over_4k) = video_service::VIDEO_QOS
+                    .lock()
+                    .unwrap()
+                    .preview_macos_retina_capture_state(image_quality, capture_scale_mode);
+                let _ = scrap::quartz::set_retina_capture_state(policy, prefer_1x_over_4k);
+            }
+
             let displays_on_login = match select_screen_msg {
                 Some(msg_out) => {
                     super::display_service::update_get_sync_displays_on_login_with_msg(
@@ -2334,6 +2354,8 @@ impl Connection {
             };
             match displays_on_login {
                 Err(err) => {
+                    #[cfg(target_os = "macos")]
+                    sync_macos_retina_capture_state(true);
                     res.set_error(format!("{}", err));
                 }
                 Ok((displays, primary_display_idx)) => {
@@ -5085,7 +5107,7 @@ impl Connection {
                     let fallback_mode = crate::platform::macos::DisplayModeSnapshot {
                         width: ((display.width() as f64) / safe_scale).round() as u32,
                         height: ((display.height() as f64) / safe_scale).round() as u32,
-                        is_hidpi: scale > 1.0,
+                        is_hidpi: display.backing_scale() > 1.0,
                         refresh_rate: 0.0,
                     };
                     if let Err(e) = display_service::change_resolution_macos(
@@ -5172,25 +5194,30 @@ impl Connection {
         }
     }
 
+    fn extract_image_quality(o: &OptionMessage) -> Option<i32> {
+        let q = o.image_quality.enum_value().ok()?;
+        let image_quality = if let ImageQuality::NotSet = q {
+            if o.custom_image_quality > 0 {
+                o.custom_image_quality
+            } else {
+                -1
+            }
+        } else {
+            q.value()
+        };
+        (image_quality > 0).then_some(image_quality)
+    }
+
     async fn update_options(&mut self, o: &OptionMessage) {
         log::info!("Option update: {:?}", o);
-        if let Ok(q) = o.image_quality.enum_value() {
-            let image_quality;
-            if let ImageQuality::NotSet = q {
-                if o.custom_image_quality > 0 {
-                    image_quality = o.custom_image_quality;
-                } else {
-                    image_quality = -1;
-                }
-            } else {
-                image_quality = q.value();
-            }
-            if image_quality > 0 {
-                video_service::VIDEO_QOS
-                    .lock()
-                    .unwrap()
-                    .user_image_quality(self.inner.id(), image_quality);
-            }
+        #[allow(unused_mut)]
+        let mut retina_option_updated = false;
+        if let Some(image_quality) = Self::extract_image_quality(o) {
+            video_service::VIDEO_QOS
+                .lock()
+                .unwrap()
+                .user_image_quality(self.inner.id(), image_quality);
+            retina_option_updated = true;
         }
         if o.custom_fps > 0 {
             video_service::VIDEO_QOS
@@ -5203,6 +5230,19 @@ impl Connection {
                 .lock()
                 .unwrap()
                 .user_max_bitrate_kbps(self.inner.id(), (kbps > 0).then_some(kbps));
+        }
+        if let Some(mode) = o.capture_scale_mode {
+            if mode <= 2 {
+                video_service::VIDEO_QOS
+                    .lock()
+                    .unwrap()
+                    .user_capture_scale_mode(self.inner.id(), mode);
+                retina_option_updated = true;
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if retina_option_updated && self.authed_conn_type() == Some(AuthConnType::Remote) {
+            sync_macos_retina_capture_state(true);
         }
         if let Some(q) = o.supported_decoding.clone().take() {
             scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Update(self.inner.id(), q));
@@ -6218,6 +6258,10 @@ impl Connection {
 
     async fn update_scoped_login_options(&mut self) {
         let Some(option) = self.options_in_login.take() else {
+            #[cfg(target_os = "macos")]
+            if self.authed_conn_type() == Some(AuthConnType::Remote) {
+                sync_macos_retina_capture_state(true);
+            }
             return;
         };
         let Some(conn_type) = self.authed_conn_type() else {
@@ -6237,6 +6281,10 @@ impl Connection {
         }
         if let Some(option) = scoped {
             self.update_options(&option).await;
+        }
+        #[cfg(target_os = "macos")]
+        if conn_type == AuthConnType::Remote {
+            sync_macos_retina_capture_state(true);
         }
     }
 
@@ -6327,6 +6375,7 @@ impl Connection {
             && option.custom_image_quality == 0
             && option.custom_fps == 0
             && option.max_bitrate_kbps.is_none()
+            && option.capture_scale_mode.is_none()
             && Self::is_bool_option_not_set(option.lock_after_session_end)
             && Self::is_bool_option_not_set(option.show_remote_cursor)
             && Self::is_bool_option_not_set(option.privacy_mode)
@@ -6471,7 +6520,8 @@ impl Connection {
     }
 
     fn option_has_non_view_camera_login_field(option: &OptionMessage) -> bool {
-        !(Self::is_bool_option_not_set(option.lock_after_session_end)
+        !(option.capture_scale_mode.is_none()
+            && Self::is_bool_option_not_set(option.lock_after_session_end)
             && Self::is_bool_option_not_set(option.show_remote_cursor)
             && Self::is_bool_option_not_set(option.privacy_mode)
             && Self::is_bool_option_not_set(option.block_input)
@@ -6490,6 +6540,7 @@ impl Connection {
             || option.custom_image_quality != 0
             || option.custom_fps != 0
             || option.max_bitrate_kbps.is_some()
+            || option.capture_scale_mode.is_some()
             || option.supported_decoding.is_some()
             || !Self::is_bool_option_not_set(option.lock_after_session_end)
             || !Self::is_bool_option_not_set(option.show_remote_cursor)
@@ -7131,6 +7182,17 @@ extern "C" fn connection_shutdown_hook() {
 }
 
 #[cfg(target_os = "macos")]
+fn sync_macos_retina_capture_state(notify: bool) {
+    let (policy, prefer_1x_over_4k) = video_service::VIDEO_QOS
+        .lock()
+        .unwrap()
+        .macos_retina_capture_state();
+    if scrap::quartz::set_retina_capture_state(policy, prefer_1x_over_4k) && notify {
+        display_service::notify_displays_changed();
+    }
+}
+
+#[cfg(target_os = "macos")]
 #[derive(Debug, Default)]
 struct Retina {
     displays: Vec<DisplayInfo>,
@@ -7427,6 +7489,8 @@ pub mod raii {
                     .lock()
                     .unwrap()
                     .on_connection_close(self.0);
+                #[cfg(target_os = "macos")]
+                super::sync_macos_retina_capture_state(true);
             }
             // Clear per-connection state to avoid stale behavior if conn ids are reused.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -8296,6 +8360,118 @@ mod test {
             Connection::scoped_login_option(AuthConnType::PortForward, &cap_only);
         assert!(scoped.is_none());
         assert_eq!(violation, Some("login.option"));
+    }
+
+    #[test]
+    fn capture_scale_mode_option_scope_checks() {
+        let mut decoding_only = OptionMessage::new();
+        decoding_only.supported_decoding = Some(SupportedDecoding::new()).into();
+        assert!(Connection::is_supported_decoding_only_option(&decoding_only));
+
+        let mut decoding_with_scale = decoding_only.clone();
+        decoding_with_scale.capture_scale_mode = Some(1);
+        assert!(!Connection::is_supported_decoding_only_option(
+            &decoding_with_scale
+        ));
+
+        let mut scale_only = OptionMessage::new();
+        scale_only.capture_scale_mode = Some(1);
+
+        let (scoped, violation) =
+            Connection::scoped_login_option(AuthConnType::Remote, &scale_only);
+        assert_eq!(violation, None);
+        assert_eq!(scoped.unwrap().capture_scale_mode, Some(1));
+
+        for limited in [
+            AuthConnType::ViewCamera,
+            AuthConnType::Terminal,
+            AuthConnType::FileTransfer,
+            AuthConnType::PortForward,
+        ] {
+            let (scoped, violation) = Connection::scoped_login_option(limited, &scale_only);
+            assert!(scoped.is_none(), "{limited:?} must strip capture_scale_mode");
+            assert_eq!(
+                violation,
+                Some("login.option"),
+                "{limited:?} must report scope violation"
+            );
+        }
+        assert!(!Connection::is_view_camera_scoped_option(&scale_only));
+        assert!(!Connection::is_terminal_scoped_option(&scale_only));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_retina_mouse_and_cursor_coordinates_preserve_logical_invariants_across_scales() {
+        let make_displays = |scale0: f64, scale1: f64| {
+            vec![
+                DisplayInfo {
+                    x: 0,
+                    y: 0,
+                    width: (2560.0 * scale0).round() as i32,
+                    height: (1440.0 * scale0).round() as i32,
+                    scale: scale0,
+                    ..Default::default()
+                },
+                DisplayInfo {
+                    x: 2560,
+                    y: 0,
+                    width: (1728.0 * scale1).round() as i32,
+                    height: (1117.0 * scale1).round() as i32,
+                    scale: scale1,
+                    ..Default::default()
+                },
+            ]
+        };
+
+        // Verify DisplayInfo logical invariant (width / scale == logical_w, origin unchanged).
+        for (s0, s1) in [(1.0, 2.0), (2.0, 2.0), (1.0, 1.0)] {
+            let displays = make_displays(s0, s1);
+            assert_eq!(((displays[0].width as f64) / displays[0].scale).round() as i32, 2560);
+            assert_eq!(((displays[0].height as f64) / displays[0].scale).round() as i32, 1440);
+            assert_eq!((displays[0].x, displays[0].y), (0, 0));
+            assert_eq!(((displays[1].width as f64) / displays[1].scale).round() as i32, 1728);
+            assert_eq!(((displays[1].height as f64) / displays[1].scale).round() as i32, 1117);
+            assert_eq!((displays[1].x, displays[1].y), (2560, 0));
+
+            let mut retina = Retina::default();
+            retina.set_displays(&displays);
+
+            // Click at midpoint of primary display (logical 1280, 720) in both 1x and 2x modes.
+            let mut me0 = MouseEvent {
+                x: (1280.0 * s0) as i32,
+                y: (720.0 * s0) as i32,
+                mask: 0,
+                ..Default::default()
+            };
+            retina.on_mouse_event(&mut me0, 0);
+            assert_eq!((me0.x, me0.y), (1280, 720));
+
+            // Click at offset (500, 400) on secondary display (origin 2560, 0 -> logical 3060, 400).
+            let mut me1 = MouseEvent {
+                x: 2560 + (500.0 * s1) as i32,
+                y: (400.0 * s1) as i32,
+                mask: 0,
+                ..Default::default()
+            };
+            retina.on_mouse_event(&mut me1, 1);
+            assert_eq!((me1.x, me1.y), (3060, 400));
+
+            // Cursor position on secondary display (logical 3060, 400) scales only when s1 > 1.0.
+            let cursor = CursorPosition {
+                x: 3060,
+                y: 400,
+                ..Default::default()
+            };
+            let mapped = retina.on_cursor_pos(&cursor, 1);
+            if s1 > 1.0 {
+                let msg = mapped.expect("cursor position should scale on Retina display");
+                assert_eq!(msg.cursor_position().x, 2560 + (500.0 * s1) as i32);
+                assert_eq!(msg.cursor_position().y, (400.0 * s1) as i32);
+            } else {
+                assert!(mapped.is_none());
+            }
+        }
     }
 
     #[test]

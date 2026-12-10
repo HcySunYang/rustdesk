@@ -1812,6 +1812,7 @@ class FfiModel with ChangeNotifier {
 
     cachedPeerData.peerInfo['platform_additions'] =
         json.encode(_pi.platformAdditions);
+    notifyListeners();
   }
 
   handleFollowCurrentDisplay(

@@ -2,11 +2,40 @@ use std::{ops, ptr, slice};
 
 use super::ffi::*;
 
+enum BgraStorage {
+    Empty,
+    Borrowed { offset: usize, len: usize },
+    Owned(Vec<u8>),
+}
+
 pub struct Frame {
     surface: IOSurfaceRef,
     inner: &'static [u8],
-    bgra: Vec<u8>,
+    bgra: BgraStorage,
     bgra_stride: usize,
+}
+
+fn resolve_borrowed_plane_range(
+    base_addr: usize,
+    alloc_size: usize,
+    plane0_addr: usize,
+    stride: usize,
+    h: usize,
+) -> Option<(usize, usize)> {
+    let len = stride.checked_mul(h)?;
+    if len == 0 {
+        return Some((0, 0));
+    }
+    if base_addr == 0 || plane0_addr == 0 || plane0_addr < base_addr {
+        return None;
+    }
+    let offset = plane0_addr - base_addr;
+    let available = alloc_size.checked_sub(offset)?;
+    if available >= len {
+        Some((offset, len))
+    } else {
+        None
+    }
 }
 
 impl Frame {
@@ -27,7 +56,7 @@ impl Frame {
         Frame {
             surface,
             inner,
-            bgra: Vec::new(),
+            bgra: BgraStorage::Empty,
             bgra_stride: 0,
         }
     }
@@ -41,7 +70,7 @@ impl Frame {
         self.bgra_stride
     }
 
-    pub fn surface_to_bgra<'a>(&'a mut self, h: usize) {
+    pub fn surface_to_bgra(&mut self, h: usize) {
         unsafe {
             let (plane0, stride) = if IOSurfaceGetPlaneCount(self.surface) == 0 {
                 (
@@ -55,20 +84,57 @@ impl Frame {
                 )
             };
             self.bgra_stride = stride;
-            let len = stride.saturating_mul(h);
-            self.bgra.resize(len, 0);
-            let copy_len = len.min(self.inner.len());
-            if !plane0.is_null() && copy_len > 0 {
-                std::ptr::copy_nonoverlapping(plane0 as _, self.bgra.as_mut_ptr(), copy_len);
+            let base_addr = if self.inner.is_empty() {
+                0
+            } else {
+                self.inner.as_ptr() as usize
+            };
+            let plane0_addr = plane0 as usize;
+            if let Some((offset, len)) = resolve_borrowed_plane_range(
+                base_addr,
+                self.inner.len(),
+                plane0_addr,
+                stride,
+                h,
+            ) {
+                self.bgra = BgraStorage::Borrowed { offset, len };
+                return;
             }
+            let Some(len) = stride.checked_mul(h) else {
+                self.bgra = BgraStorage::Empty;
+                return;
+            };
+            let mut buf = vec![0u8; len];
+            if !plane0.is_null() && len > 0 {
+                if base_addr != 0 && plane0_addr >= base_addr {
+                    let offset = plane0_addr - base_addr;
+                    if let Some(available) = self.inner.len().checked_sub(offset) {
+                        let copy_len = len.min(available);
+                        if copy_len > 0 {
+                            buf[..copy_len]
+                                .copy_from_slice(&self.inner[offset..offset + copy_len]);
+                        }
+                    }
+                } else {
+                    let copy_len = len.min(self.inner.len());
+                    if copy_len > 0 {
+                        std::ptr::copy_nonoverlapping(plane0 as _, buf.as_mut_ptr(), copy_len);
+                    }
+                }
+            }
+            self.bgra = BgraStorage::Owned(buf);
         }
     }
 }
 
 impl ops::Deref for Frame {
     type Target = [u8];
-    fn deref<'a>(&'a self) -> &'a [u8] {
-        &self.bgra
+    fn deref(&self) -> &[u8] {
+        match &self.bgra {
+            BgraStorage::Empty => &[],
+            BgraStorage::Borrowed { offset, len } => &self.inner[*offset..*offset + *len],
+            BgraStorage::Owned(buf) => buf.as_slice(),
+        }
     }
 }
 
@@ -80,5 +146,49 @@ impl Drop for Frame {
             IOSurfaceDecrementUseCount(self.surface);
             CFRelease(self.surface);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_borrowed_plane_range;
+
+    #[test]
+    fn resolve_borrowed_plane_range_handles_zero_copy_offset_and_fallback() {
+        let base = 0x1000_0000usize;
+        // Exact fit at base -> zero-copy borrow.
+        assert_eq!(
+            resolve_borrowed_plane_range(base, 4096, base, 1024, 4),
+            Some((0, 4096))
+        );
+        // Plane0 offset inside allocation with sufficient remaining bytes -> zero-copy borrow.
+        assert_eq!(
+            resolve_borrowed_plane_range(base, 8192, base + 512, 1024, 4),
+            Some((512, 4096))
+        );
+        // Zero height or stride -> empty borrow.
+        assert_eq!(
+            resolve_borrowed_plane_range(base, 4096, base, 1024, 0),
+            Some((0, 0))
+        );
+        // Insufficient remaining bytes -> fallback to owned padded buffer.
+        assert_eq!(
+            resolve_borrowed_plane_range(base, 4000, base, 1024, 4),
+            None
+        );
+        assert_eq!(
+            resolve_borrowed_plane_range(base, 4096, base + 64, 1024, 4),
+            None
+        );
+        // Null / out-of-range plane0 or overflow -> fallback.
+        assert_eq!(resolve_borrowed_plane_range(base, 4096, 0, 1024, 4), None);
+        assert_eq!(
+            resolve_borrowed_plane_range(base, 4096, base - 64, 1024, 4),
+            None
+        );
+        assert_eq!(
+            resolve_borrowed_plane_range(base, 4096, base, usize::MAX, 2),
+            None
+        );
     }
 }

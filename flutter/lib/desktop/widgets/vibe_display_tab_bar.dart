@@ -151,6 +151,17 @@ class VibeRemoteDisplayTabBar extends StatelessWidget {
               : switchNextShortcutHintOverride!.trim())
           : _safeShortcutHint(kShortcutActionSwitchDisplayNext);
 
+      final activeDisplay = (currentDisplay >= 0 && currentDisplay < displays.length)
+          ? displays[currentDisplay]
+          : null;
+      final activeDisplayPhysicalHiDpi = activeDisplay == null
+          ? null
+          : resolveDisplayPhysicalHiDpi(
+              display: activeDisplay,
+              displayIndex: currentDisplay,
+              platformAdditions: pi.platformAdditions,
+            );
+
       return VibeDisplayTabBar(
         displays: displays,
         currentDisplay: currentDisplay,
@@ -162,6 +173,7 @@ class VibeRemoteDisplayTabBar extends StatelessWidget {
         isOriginalResolutionSet: ffiModel.isOriginalResolutionSet,
         isOriginalResolution: ffiModel.isOriginalResolution,
         localLogicalResolution: _resolveLocalLogical(context),
+        activeDisplayPhysicalHiDpi: activeDisplayPhysicalHiDpi,
         qualityMonitorModel: ffi.qualityMonitorModel,
         switchPrevShortcutHint: prevHint,
         switchNextShortcutHint: nextHint,
@@ -199,6 +211,7 @@ class VibeDisplayTabBar extends StatelessWidget {
     this.isOriginalResolutionSet = false,
     this.isOriginalResolution = true,
     this.localLogicalResolution,
+    this.activeDisplayPhysicalHiDpi,
     this.qualityMonitorModel,
     this.switchPrevShortcutHint,
     this.switchNextShortcutHint,
@@ -225,6 +238,7 @@ class VibeDisplayTabBar extends StatelessWidget {
   final bool isOriginalResolutionSet;
   final bool isOriginalResolution;
   final Resolution? localLogicalResolution;
+  final bool? activeDisplayPhysicalHiDpi;
   final QualityMonitorModel? qualityMonitorModel;
   final String? switchPrevShortcutHint;
   final String? switchNextShortcutHint;
@@ -378,6 +392,7 @@ class VibeDisplayTabBar extends StatelessWidget {
                   _HiDpiResolutionCapsule(
                     key: hidpiCapsuleKey,
                     activeDisplay: _activeDisplay!,
+                    physicalHiDpi: activeDisplayPhysicalHiDpi,
                     resolutions: resolutions,
                     localLogicalResolution: localLogicalResolution,
                     isVirtualDisplayResolution: isVirtualDisplayResolution,
@@ -991,6 +1006,7 @@ class _HiDpiResolutionCapsule extends StatefulWidget {
   const _HiDpiResolutionCapsule({
     super.key,
     required this.activeDisplay,
+    this.physicalHiDpi,
     required this.resolutions,
     required this.localLogicalResolution,
     required this.isVirtualDisplayResolution,
@@ -1000,6 +1016,7 @@ class _HiDpiResolutionCapsule extends StatefulWidget {
   });
 
   final Display activeDisplay;
+  final bool? physicalHiDpi;
   final List<Resolution> resolutions;
   final Resolution? localLogicalResolution;
   final bool isVirtualDisplayResolution;
@@ -1021,7 +1038,8 @@ class _HiDpiResolutionCapsuleState extends State<_HiDpiResolutionCapsule> {
     final currentLogical = logicalResolutionOfDisplay(widget.activeDisplay);
     final currentLabel =
         formatResolutionLabel(currentLogical.width, currentLogical.height);
-    final isHiDpi = isDisplayHiDpi(widget.activeDisplay);
+    final isHiDpi =
+        widget.physicalHiDpi ?? isDisplayHiDpi(widget.activeDisplay);
 
     final bestFit = pickBestFitResolution(
       widget.localLogicalResolution,
@@ -1031,6 +1049,7 @@ class _HiDpiResolutionCapsuleState extends State<_HiDpiResolutionCapsule> {
     final alreadyMatched = isCurrentResolutionMatched(
       currentDisplay: widget.activeDisplay,
       targetResolution: bestFit,
+      isPhysicalHiDpi: isHiDpi,
     );
     final canRestoreOriginal = widget.isOriginalResolutionSet &&
         !widget.isOriginalResolution &&

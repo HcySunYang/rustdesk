@@ -266,6 +266,7 @@ struct UserData {
     custom_fps: Option<u32>,
     max_bitrate_kbps: Option<u32>,
     quality: Option<(i64, Quality)>, // (time, quality)
+    capture_scale_mode: Option<(i64, u32)>, // (time, mode: 0=Auto, 1=Logical1x, 2=NativeRetina)
     delay: UserDelay,
     record: bool,
     joined_at: Option<Instant>, // set by on_connection_open; the start-up guard's clock
@@ -446,26 +447,88 @@ impl VideoQoS {
         }
     }
 
-    pub fn user_image_quality(&mut self, id: i32, image_quality: i32) {
-        let convert_quality = |q: i32| -> Quality {
-            if q == ImageQuality::Balanced.value() {
-                Quality::Balanced
-            } else if q == ImageQuality::Low.value() {
-                Quality::Low
-            } else if q == ImageQuality::Best.value() {
-                Quality::Best
-            } else {
-                let b = ((q >> 8 & 0xFFF) * 2) as f32 / 100.0;
-                Quality::Custom(b.clamp(BR_MIN, BR_MAX))
-            }
-        };
+    fn convert_image_quality(q: i32) -> Quality {
+        if q == ImageQuality::Balanced.value() {
+            Quality::Balanced
+        } else if q == ImageQuality::Low.value() {
+            Quality::Low
+        } else if q == ImageQuality::Best.value() {
+            Quality::Best
+        } else {
+            let b = ((q >> 8 & 0xFFF) * 2) as f32 / 100.0;
+            Quality::Custom(b.clamp(BR_MIN, BR_MAX))
+        }
+    }
 
-        let quality = Some((hbb_common::get_time(), convert_quality(image_quality)));
+    pub fn user_image_quality(&mut self, id: i32, image_quality: i32) {
+        let now = hbb_common::get_time();
+        let next_ts = self
+            .users
+            .values()
+            .filter_map(|u| u.quality.map(|(ts, _)| ts))
+            .max()
+            .map_or(now, |max_ts| now.max(max_ts.saturating_add(1)));
+        let quality = Some((next_ts, Self::convert_image_quality(image_quality)));
         if let Some(user) = self.users.get_mut(&id) {
             user.quality = quality;
             // update ratio directly
             self.ratio = self.latest_quality().ratio();
         }
+    }
+
+    pub fn user_capture_scale_mode(&mut self, id: i32, mode: u32) {
+        if mode > 2 {
+            return;
+        }
+        let now = hbb_common::get_time();
+        let next_ts = self
+            .users
+            .values()
+            .filter_map(|u| u.capture_scale_mode.map(|(ts, _)| ts))
+            .max()
+            .map_or(now, |max_ts| now.max(max_ts.saturating_add(1)));
+        if let Some(user) = self.users.get_mut(&id) {
+            user.capture_scale_mode = Some((next_ts, mode));
+        }
+    }
+
+    pub fn latest_capture_scale_mode(&self) -> u32 {
+        self.users
+            .values()
+            .filter_map(|u| u.capture_scale_mode)
+            .max_by_key(|(ts, _)| *ts)
+            .map_or(0, |(_, mode)| mode)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn macos_retina_capture_state(&self) -> (scrap::quartz::RetinaCapturePolicy, bool) {
+        if self.users.is_empty() {
+            return (scrap::quartz::RetinaCapturePolicy::Auto, false);
+        }
+        let policy = scrap::quartz::RetinaCapturePolicy::from_proto(self.latest_capture_scale_mode())
+            .unwrap_or(scrap::quartz::RetinaCapturePolicy::Auto);
+        let prefer_1x_over_4k = self.latest_quality().ratio() < BR_BEST;
+        (policy, prefer_1x_over_4k)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn preview_macos_retina_capture_state(
+        &self,
+        image_quality: Option<i32>,
+        capture_scale_mode: Option<u32>,
+    ) -> (scrap::quartz::RetinaCapturePolicy, bool) {
+        let policy = capture_scale_mode
+            .and_then(scrap::quartz::RetinaCapturePolicy::from_proto)
+            .unwrap_or_else(|| {
+                scrap::quartz::RetinaCapturePolicy::from_proto(self.latest_capture_scale_mode())
+                    .unwrap_or(scrap::quartz::RetinaCapturePolicy::Auto)
+            });
+        let quality = image_quality
+            .filter(|&q| q > 0)
+            .map(Self::convert_image_quality)
+            .unwrap_or_else(|| self.latest_quality());
+        let prefer_1x_over_4k = quality.ratio() < BR_BEST;
+        (policy, prefer_1x_over_4k)
     }
 
     pub fn user_record(&mut self, id: i32, v: bool) {
@@ -769,9 +832,12 @@ impl VideoQoS {
         let current_ratio = self.ratio;
         let current_bitrate = self.bitrate();
 
-        // Calculate ratio for adding 150kbps bandwidth
-        let ratio_add_150kbps = if current_bitrate > 0 {
-            Some((current_bitrate + 150) as f32 * current_ratio / current_bitrate as f32)
+        // Bound quality recovery step per 3 s window: keep +150 kbps at <= 1.5 Mbps,
+        // and allow up to +10% on higher-bitrate streams so recovery after transient
+        // congestion does not stall for minutes.
+        let ratio_add_step = if current_bitrate > 0 {
+            let max_step_kbps = (current_bitrate / 10).max(150);
+            Some((current_bitrate + max_step_kbps) as f32 * current_ratio / current_bitrate as f32)
         } else {
             None
         };
@@ -799,12 +865,12 @@ impl VideoQoS {
         }
 
         // Limit quality increase rate for better stability
-        if let Some(ratio_add_150kbps) = ratio_add_150kbps {
-            if v > ratio_add_150kbps
-                && ratio_add_150kbps > current_ratio
+        if let Some(ratio_add_step) = ratio_add_step {
+            if v > ratio_add_step
+                && ratio_add_step > current_ratio
                 && current_ratio >= BR_SPEED
             {
-                v = ratio_add_150kbps;
+                v = ratio_add_step;
             }
         }
 
@@ -1009,6 +1075,165 @@ mod tests {
         // Explicit None clears the remaining user's cap.
         qos.user_max_bitrate_kbps(1, None);
         assert_eq!(qos.max_bitrate_kbps(), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_retina_capture_state_aggregates_policy_quality_and_resets_on_disconnect() {
+        use scrap::quartz::RetinaCapturePolicy;
+
+        let mut qos = VideoQoS::default();
+        // Idle (no viewers): Auto + prefer_1x_over_4k=false keeps local callers untouched.
+        assert_eq!(
+            qos.macos_retina_capture_state(),
+            (RetinaCapturePolicy::Auto, false)
+        );
+
+        // First viewer opens with default Balanced quality -> Auto + prefer_1x_over_4k=true.
+        qos.on_connection_open(1);
+        assert_eq!(
+            qos.macos_retina_capture_state(),
+            (RetinaCapturePolicy::Auto, true)
+        );
+
+        // Switching to Best (Code Clarity) disables Auto 1x downscale.
+        qos.user_image_quality(1, ImageQuality::Best.value());
+        assert_eq!(
+            qos.macos_retina_capture_state(),
+            (RetinaCapturePolicy::Auto, false)
+        );
+
+        // Explicit Logical1x overrides even under Best; invalid codes are ignored.
+        qos.user_capture_scale_mode(1, 1);
+        assert_eq!(
+            qos.macos_retina_capture_state(),
+            (RetinaCapturePolicy::Logical1x, false)
+        );
+        qos.user_capture_scale_mode(1, 99);
+        assert_eq!(
+            qos.macos_retina_capture_state(),
+            (RetinaCapturePolicy::Logical1x, false)
+        );
+
+        // Second viewer sets Balanced + NativeRetina -> latest update wins.
+        qos.on_connection_open(2);
+        qos.user_image_quality(2, ImageQuality::Balanced.value());
+        qos.user_capture_scale_mode(2, 2);
+        assert_eq!(
+            qos.macos_retina_capture_state(),
+            (RetinaCapturePolicy::NativeRetina, true)
+        );
+
+        // Preview during login predicts the exact incoming state without mutating VideoQoS.
+        assert_eq!(
+            qos.preview_macos_retina_capture_state(Some(ImageQuality::Best.value()), Some(0)),
+            (RetinaCapturePolicy::Auto, false)
+        );
+        assert_eq!(
+            qos.macos_retina_capture_state(),
+            (RetinaCapturePolicy::NativeRetina, true)
+        );
+
+        // Closing viewer 2 falls back to viewer 1; closing viewer 1 resets to idle default.
+        qos.on_connection_close(2);
+        assert_eq!(
+            qos.macos_retina_capture_state(),
+            (RetinaCapturePolicy::Logical1x, false)
+        );
+        qos.on_connection_close(1);
+        assert_eq!(
+            qos.macos_retina_capture_state(),
+            (RetinaCapturePolicy::Auto, false)
+        );
+    }
+
+    #[test]
+    fn cross_border_high_baseline_rtt_steady_and_single_spike_do_not_throttle() {
+        let mut qos = VideoQoS::default();
+        qos.abr_config = true;
+        qos.new_display("d".to_owned());
+        qos.set_support_changing_quality("d", true);
+        qos.on_connection_open(1);
+        qos.user_custom_fps(1, 60);
+        qos.user_image_quality(1, ImageQuality::Balanced.value());
+        qos.advance_ms(2000);
+
+        let target_ratio = qos.latest_quality().ratio();
+        let step = |qos: &mut VideoQoS, delay: u32| {
+            qos.advance_ms(1000);
+            let br = (18_000.0 * qos.ratio()) as u32;
+            qos.store_bitrate(br);
+            qos.user_network_delay(1, delay);
+            let br = (18_000.0 * qos.ratio()) as u32;
+            qos.store_bitrate(br);
+            qos.update_display_data("d", qos.fps() as usize);
+        };
+
+        // Steady 150–180 ms cross-border RTT with ±20 ms jitter: must reach 60 FPS and hold full ratio.
+        let pattern = [160, 175, 150, 180, 155, 170, 165, 145];
+        for i in 0..64 {
+            step(&mut qos, pattern[i % pattern.len()]);
+        }
+        assert_eq!(qos.fps(), 60);
+        assert_eq!(qos.ratio(), target_ratio);
+
+        // Single jitter spike (+300 ms above 160 ms baseline) must not cut bitrate or FPS.
+        step(&mut qos, 460);
+        step(&mut qos, 160);
+        step(&mut qos, 165);
+        assert_eq!(qos.fps(), 60);
+        assert_eq!(qos.ratio(), target_ratio);
+    }
+
+    #[test]
+    fn high_bitrate_cross_border_congestion_protects_and_recovers_smoothly() {
+        let mut qos = VideoQoS::default();
+        qos.abr_config = true;
+        qos.new_display("d".to_owned());
+        qos.set_support_changing_quality("d", true);
+        qos.on_connection_open(1);
+        qos.user_custom_fps(1, 60);
+        qos.user_image_quality(1, ImageQuality::Best.value());
+        qos.advance_ms(2000);
+
+        // Model a 12 Mbps stream at Best (ratio=1.0).
+        let target_ratio = qos.latest_quality().ratio();
+        let step = |qos: &mut VideoQoS, delay: u32| {
+            qos.advance_ms(1000);
+            let br = (12_000.0 * qos.ratio()) as u32;
+            qos.store_bitrate(br);
+            qos.user_network_delay(1, delay);
+            let br = (12_000.0 * qos.ratio()) as u32;
+            qos.store_bitrate(br);
+            qos.update_display_data("d", qos.fps() as usize);
+        };
+
+        for _ in 0..20 {
+            step(&mut qos, 160);
+        }
+        assert_eq!(qos.ratio(), target_ratio);
+        assert_eq!(qos.fps(), 60);
+
+        // Real sustained congestion (+450 ms queue on top of 160 ms baseline) must cut bitrate.
+        for _ in 0..9 {
+            step(&mut qos, 610);
+        }
+        let cut_ratio = qos.ratio();
+        assert!(
+            cut_ratio < target_ratio * 0.65,
+            "sustained congestion must reduce bitrate: cut_ratio={cut_ratio}, target={target_ratio}"
+        );
+
+        // Once congestion clears, 12 Mbps stream must recover smoothly within 45 s (not minutes).
+        for _ in 0..45 {
+            step(&mut qos, 160);
+        }
+        assert!(
+            qos.ratio() >= target_ratio * 0.95,
+            "12 Mbps stream failed to recover within 45 s: ratio={}, target={target_ratio}",
+            qos.ratio()
+        );
+        assert_eq!(qos.fps(), 60);
     }
 
     mod adaptation;

@@ -640,6 +640,19 @@ impl<T: InvokeUiSession> Session<T> {
             self.send(Data::Message(msg));
             return;
         }
+        if k == keys::OPTION_VIBE_RETINA_CAPTURE_MODE {
+            let Some((normalized, msg)) = build_retina_capture_mode_option_message(&v) else {
+                log::warn!(
+                    "Ignoring invalid {}: {:?}",
+                    keys::OPTION_VIBE_RETINA_CAPTURE_MODE,
+                    v
+                );
+                return;
+            };
+            self.lc.write().unwrap().set_option(k, normalized);
+            self.send(Data::Message(msg));
+            return;
+        }
         let mut lc = self.lc.write().unwrap();
         if k.eq("remote_dir") {
             v = lc.get_all_remote_dir(v);
@@ -2134,6 +2147,18 @@ fn build_max_bitrate_option_message(raw: &str) -> Option<(String, Message)> {
     Some((normalized, msg))
 }
 
+fn build_retina_capture_mode_option_message(raw: &str) -> Option<(String, Message)> {
+    let (normalized, code) = crate::client::parse_retina_capture_mode(raw)?;
+    let mut misc = Misc::new();
+    misc.set_option(OptionMessage {
+        capture_scale_mode: Some(code),
+        ..Default::default()
+    });
+    let mut msg = Message::new();
+    msg.set_misc(misc);
+    Some((normalized.to_owned(), msg))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2157,6 +2182,27 @@ mod tests {
         assert_eq!(msg.misc().option().max_bitrate_kbps, Some(0));
 
         assert!(build_max_bitrate_option_message("abc").is_none());
+    }
+
+    #[test]
+    fn build_retina_capture_mode_option_message_handles_valid_and_invalid() {
+        let (norm, msg) = build_retina_capture_mode_option_message("").unwrap();
+        assert_eq!(norm, "auto");
+        assert_eq!(msg.misc().option().capture_scale_mode, Some(0));
+
+        let (norm, msg) = build_retina_capture_mode_option_message(" AUTO ").unwrap();
+        assert_eq!(norm, "auto");
+        assert_eq!(msg.misc().option().capture_scale_mode, Some(0));
+
+        let (norm, msg) = build_retina_capture_mode_option_message("1x").unwrap();
+        assert_eq!(norm, "1x");
+        assert_eq!(msg.misc().option().capture_scale_mode, Some(1));
+
+        let (norm, msg) = build_retina_capture_mode_option_message("Retina").unwrap();
+        assert_eq!(norm, "retina");
+        assert_eq!(msg.misc().option().capture_scale_mode, Some(2));
+
+        assert!(build_retina_capture_mode_option_message("3x").is_none());
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]

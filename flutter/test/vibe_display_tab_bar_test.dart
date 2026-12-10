@@ -723,5 +723,117 @@ void main() {
       tester.view.resetPhysicalSize();
       tester.view.resetDevicePixelRatio();
     });
+
+    test('resolveDisplayPhysicalHiDpi prefers display_hidpi_flags and falls back to capture scale', () {
+      final captured1xRetina = _makeDisplay(width: 2560, height: 1440);
+      final externalLodpi = _makeDisplay(x: 2560, y: 0, width: 1920, height: 1080);
+      final nativeRetina = _makeDisplay(
+        width: 5120,
+        height: 2880,
+        scaledWidth: 2560,
+      );
+      final additions = {
+        kPlatformAdditionsHasRetinaDisplay: true,
+        kPlatformAdditionsDisplayHiDpiFlags: [true, false],
+      };
+
+      expect(
+        resolveDisplayPhysicalHiDpi(
+          display: captured1xRetina,
+          displayIndex: 0,
+          platformAdditions: additions,
+        ),
+        isTrue,
+      );
+      expect(
+        resolveDisplayPhysicalHiDpi(
+          display: externalLodpi,
+          displayIndex: 1,
+          platformAdditions: additions,
+        ),
+        isFalse,
+      );
+      // Out-of-bounds or missing platformAdditions falls back to display.scale.
+      expect(
+        resolveDisplayPhysicalHiDpi(
+          display: nativeRetina,
+          displayIndex: 2,
+          platformAdditions: additions,
+        ),
+        isTrue,
+      );
+      expect(
+        resolveDisplayPhysicalHiDpi(
+          display: captured1xRetina,
+          displayIndex: 0,
+          platformAdditions: const {},
+        ),
+        isFalse,
+      );
+      expect(
+        isCurrentResolutionMatched(
+          currentDisplay: captured1xRetina,
+          targetResolution: Resolution(2560, 1440),
+          isPhysicalHiDpi: true,
+        ),
+        isTrue,
+      );
+    });
+
+    testWidgets('treats 5K Retina in 1x logical capture as HiDPI & already matched when physicalHiDpi is true', (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final changes = <(int, int)>[];
+      // 5K Retina host running S2 1x logical capture: width=2560, height=1440, scale=1.0.
+      final captured1xRetina = _makeDisplay(width: 2560, height: 1440);
+      final resolutions = [
+        Resolution(2560, 1440),
+        Resolution(1920, 1080),
+      ];
+
+      await tester.pumpWidget(
+        _wrapWithTheme(
+          glass: VibeGlassTheme.light,
+          child: VibeDisplayTabBar(
+            displays: [captured1xRetina],
+            currentDisplay: 0,
+            resolutions: resolutions,
+            localLogicalResolution: Resolution(2560, 1440),
+            activeDisplayPhysicalHiDpi: true,
+            onChangeResolution: (w, h) => changes.add((w, h)),
+          ),
+        ),
+      );
+
+      expect(
+        find.descendant(
+          of: find.byKey(VibeDisplayTabBar.hidpiCapsuleKey),
+          matching: find.text('2560×1440'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('HiDPI'), findsOneWidget);
+      expect(find.text('1x'), findsNothing);
+
+      await tester.tap(find.byKey(VibeDisplayTabBar.hidpiCapsuleKey));
+      await tester.pumpAndSettle();
+      expect(find.text('已匹配本机 HiDPI (2560×1440)'), findsOneWidget);
+      expect(find.text('匹配本机 HiDPI (2560×1440)'), findsNothing);
+
+      // Both "已匹配本机 HiDPI" and the current 2560×1440 row are disabled (no-op).
+      await tester.tap(find.byKey(VibeDisplayTabBar.hidpiMatchLocalKey));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('2560×1440').last);
+      await tester.pumpAndSettle();
+      expect(changes, isEmpty);
+
+      // Selecting a different resolution still works normally.
+      await tester.tap(find.text('1920×1080'));
+      await tester.pumpAndSettle();
+      expect(changes, [(1920, 1080)]);
+    });
   });
 }

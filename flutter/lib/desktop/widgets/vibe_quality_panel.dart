@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_quality.dart';
+import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/model.dart';
 
 /// Reusable macOS "画面与码率" quality preset, `1–100 Mbps` ceiling slider,
@@ -22,6 +23,9 @@ class VibeQualityPanel extends StatefulWidget {
     required this.onToggleHud,
     this.compact = false,
     this.showHudToggle = true,
+    this.showRetinaCaptureMode = false,
+    this.initialRetinaCaptureMode = VibeRetinaCaptureMode.auto,
+    this.onSelectRetinaCaptureMode,
   });
 
   final QualityMonitorModel qualityMonitorModel;
@@ -33,6 +37,9 @@ class VibeQualityPanel extends StatefulWidget {
   final ValueChanged<bool> onToggleHud;
   final bool compact;
   final bool showHudToggle;
+  final bool showRetinaCaptureMode;
+  final VibeRetinaCaptureMode initialRetinaCaptureMode;
+  final ValueChanged<VibeRetinaCaptureMode>? onSelectRetinaCaptureMode;
 
   static const Key sliderKey = Key('vibe_bitrate_slider');
   static const Key bitrateValueKey = Key('vibe_bitrate_value');
@@ -41,9 +48,13 @@ class VibeQualityPanel extends StatefulWidget {
   static const Key detailTrafficKey = Key('vibe_session_traffic_detail');
   static const Key activeCodecKey = Key('vibe_active_codec_label');
   static const Key hudSwitchKey = Key('vibe_hud_switch');
+  static const Key retinaCaptureSectionKey = Key('vibe_retina_capture_section');
 
   static Key presetKey(VibeQualityPreset preset) =>
       Key('vibe_preset_${preset.key}');
+
+  static Key retinaCaptureModeKey(VibeRetinaCaptureMode mode) =>
+      Key('vibe_retina_capture_mode_${mode.key}');
 
   /// Convenience factory wired to an active [FFI] session via existing FFI APIs.
   /// Optional [bridge] allows deterministic unit/widget testing without native FFI.
@@ -71,6 +82,7 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
   static const Duration _kSliderThrottle = Duration(milliseconds: 150);
 
   late VibeQualityPreset _selectedPreset;
+  late VibeRetinaCaptureMode _selectedRetinaMode;
   late int _sliderMbps;
   late int _lastCommittedMbps;
   Timer? _throttleTimer;
@@ -79,6 +91,7 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
   void initState() {
     super.initState();
     _selectedPreset = widget.initialPreset;
+    _selectedRetinaMode = widget.initialRetinaCaptureMode;
     _sliderMbps = clampVibeBitrateMbps(widget.initialMaxBitrateMbps);
     _lastCommittedMbps = _sliderMbps;
   }
@@ -88,6 +101,9 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.initialPreset != widget.initialPreset) {
       _selectedPreset = widget.initialPreset;
+    }
+    if (oldWidget.initialRetinaCaptureMode != widget.initialRetinaCaptureMode) {
+      _selectedRetinaMode = widget.initialRetinaCaptureMode;
     }
     if (oldWidget.initialMaxBitrateMbps != widget.initialMaxBitrateMbps) {
       final clamped = clampVibeBitrateMbps(widget.initialMaxBitrateMbps);
@@ -113,6 +129,14 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
       _lastCommittedMbps = targetBitrate;
     });
     widget.onSelectPreset(preset, targetBitrate);
+  }
+
+  void _handleSelectRetinaMode(VibeRetinaCaptureMode mode) {
+    if (_selectedRetinaMode == mode) return;
+    setState(() {
+      _selectedRetinaMode = mode;
+    });
+    widget.onSelectRetinaCaptureMode?.call(mode);
   }
 
   void _handleSliderChanged(double rawValue) {
@@ -188,6 +212,10 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
                     height: 1.3,
                   ),
                 ),
+                if (widget.showRetinaCaptureMode) ...[
+                  SizedBox(height: sectionGap),
+                  _buildRetinaCaptureSection(glass, l10n),
+                ],
                 SizedBox(height: sectionGap),
                 _buildBitrateSliderSection(glass, l10n),
                 SizedBox(height: sectionGap),
@@ -274,6 +302,80 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
             ),
           ),
         ],
+      ],
+    );
+  }
+
+  Widget _buildRetinaCaptureSection(VibeGlassTheme glass, VibeStrings l10n) {
+    return Column(
+      key: VibeQualityPanel.retinaCaptureSectionKey,
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Icon(
+              Icons.aspect_ratio_rounded,
+              size: 13.5,
+              color: glass.textSecondary,
+            ),
+            const SizedBox(width: 5),
+            Expanded(
+              child: Text(
+                l10n.qualityRetinaCaptureTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: glass.textPrimary,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Container(
+          padding: const EdgeInsets.all(2.5),
+          decoration: BoxDecoration(
+            color: glass.isDark
+                ? const Color.fromRGBO(255, 255, 255, 0.04)
+                : const Color.fromRGBO(15, 23, 42, 0.04),
+            borderRadius: BorderRadius.circular(glass.controlRadius),
+            border: Border.all(color: glass.divider, width: 1),
+          ),
+          child: Row(
+            children: [
+              for (var i = 0; i < VibeRetinaCaptureMode.values.length; i++) ...[
+                if (i > 0) const SizedBox(width: 3),
+                Expanded(
+                  child: _RetinaModePill(
+                    key: VibeQualityPanel.retinaCaptureModeKey(
+                      VibeRetinaCaptureMode.values[i],
+                    ),
+                    mode: VibeRetinaCaptureMode.values[i],
+                    selected:
+                        _selectedRetinaMode == VibeRetinaCaptureMode.values[i],
+                    onTap: () => _handleSelectRetinaMode(
+                      VibeRetinaCaptureMode.values[i],
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          _selectedRetinaMode.localizedHint(l10n),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 10.5,
+            color: glass.textMuted,
+            height: 1.3,
+          ),
+        ),
       ],
     );
   }
@@ -599,6 +701,63 @@ class _PresetPill extends StatelessWidget {
   }
 }
 
+class _RetinaModePill extends StatelessWidget {
+  const _RetinaModePill({
+    super.key,
+    required this.mode,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final VibeRetinaCaptureMode mode;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
+    final bg = selected ? glass.brandSoft : Colors.transparent;
+    final borderColor = selected ? glass.brandOrbitStart : Colors.transparent;
+
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 130),
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(glass.controlRadius - 2),
+              border: Border.all(
+                color: borderColor,
+                width: selected ? 1.1 : 1,
+              ),
+            ),
+            child: Text(
+              mode.localizedShortTitle(l10n),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? glass.textPrimary : glass.textSecondary,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _VibeQualitySessionLoader extends StatefulWidget {
   const _VibeQualitySessionLoader({
     super.key,
@@ -621,10 +780,13 @@ class _VibeQualitySessionLoader extends StatefulWidget {
 class _VibeQualitySessionLoaderState extends State<_VibeQualitySessionLoader> {
   late VibeQualitySessionBridge _bridge;
   VibeQualityPreset _preset = VibeQualityPreset.codeClarity;
+  VibeRetinaCaptureMode _retinaCaptureMode = VibeRetinaCaptureMode.auto;
   int _maxBitrateMbps = kVibeDefaultBitrateMbps;
   bool _userInteracted = false;
+  bool _retinaUserInteracted = false;
   Future<void> _writeChain = Future<void>.value();
   int _presetSeq = 0;
+  int _retinaSeq = 0;
 
   @override
   void initState() {
@@ -641,7 +803,9 @@ class _VibeQualitySessionLoaderState extends State<_VibeQualitySessionLoader> {
       _bridge =
           widget.bridge ?? BindVibeQualitySessionBridge(widget.ffi.sessionId);
       _userInteracted = false;
+      _retinaUserInteracted = false;
       _presetSeq++;
+      _retinaSeq++;
       _loadInitial();
     }
   }
@@ -662,10 +826,15 @@ class _VibeQualitySessionLoaderState extends State<_VibeQualitySessionLoader> {
             .setShow(_bridge.getShowQualityMonitorSync());
       }
       final settings = await loadVibeQualitySettings(bridge: _bridge);
-      if (!mounted || _userInteracted) return;
+      if (!mounted) return;
       setState(() {
-        _preset = settings.preset;
-        _maxBitrateMbps = settings.maxBitrateMbps;
+        if (!_userInteracted) {
+          _preset = settings.preset;
+          _maxBitrateMbps = settings.maxBitrateMbps;
+        }
+        if (!_retinaUserInteracted) {
+          _retinaCaptureMode = settings.retinaCaptureMode;
+        }
       });
     } catch (e) {
       debugPrint('Failed to load VibeQuality settings: $e');
@@ -691,6 +860,26 @@ class _VibeQualitySessionLoaderState extends State<_VibeQualitySessionLoader> {
         );
       } catch (e) {
         debugPrint('Failed to apply VibeQualityPreset ${preset.key}: $e');
+      }
+    }));
+  }
+
+  void _onSelectRetinaCaptureMode(VibeRetinaCaptureMode mode) {
+    _retinaUserInteracted = true;
+    _retinaCaptureMode = mode;
+    final seq = ++_retinaSeq;
+    final bridge = _bridge;
+    unawaited(_enqueueWrite(() async {
+      if (seq != _retinaSeq) return;
+      try {
+        await applyVibeRetinaCaptureMode(
+          bridge: bridge,
+          mode: mode,
+        );
+      } catch (e) {
+        debugPrint(
+          'Failed to apply $kOptionVibeRetinaCaptureMode=${mode.key}: $e',
+        );
       }
     }));
   }
@@ -735,15 +924,28 @@ class _VibeQualitySessionLoaderState extends State<_VibeQualitySessionLoader> {
 
   @override
   Widget build(BuildContext context) {
-    return VibeQualityPanel(
-      qualityMonitorModel: widget.ffi.qualityMonitorModel,
-      initialPreset: _preset,
-      initialMaxBitrateMbps: _maxBitrateMbps,
-      onSelectPreset: _onSelectPreset,
-      onCommitMaxBitrateMbps: _onCommitMaxBitrateMbps,
-      onToggleHud: _onToggleHud,
-      compact: widget.compact,
-      showHudToggle: widget.showHudToggle,
+    return ListenableBuilder(
+      listenable: widget.ffi.ffiModel,
+      builder: (context, _) {
+        final pi = widget.ffi.ffiModel.pi;
+        final showRetina = isRemoteMacOsRetinaSupported(
+          isPeerMacOS: pi.platform == kPeerPlatformMacOS,
+          platformAdditions: pi.platformAdditions,
+        );
+        return VibeQualityPanel(
+          qualityMonitorModel: widget.ffi.qualityMonitorModel,
+          initialPreset: _preset,
+          initialMaxBitrateMbps: _maxBitrateMbps,
+          onSelectPreset: _onSelectPreset,
+          onCommitMaxBitrateMbps: _onCommitMaxBitrateMbps,
+          onToggleHud: _onToggleHud,
+          compact: widget.compact,
+          showHudToggle: widget.showHudToggle,
+          showRetinaCaptureMode: showRetina,
+          initialRetinaCaptureMode: _retinaCaptureMode,
+          onSelectRetinaCaptureMode: _onSelectRetinaCaptureMode,
+        );
+      },
     );
   }
 }

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:ui' show Offset, Size;
 
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
+import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/model.dart';
 
 /// Fixed height of the macOS top Liquid Glass multi-display tab bar.
@@ -112,6 +113,28 @@ Resolution logicalResolutionOfDisplay(Display display) {
 
 /// Returns true when the remote display is running in a HiDPI / Retina mode.
 bool isDisplayHiDpi(Display display) => display.scale > 1.05;
+
+/// Resolves whether the remote display at [displayIndex] is physically running
+/// in HiDPI / Retina mode, decoupling physical monitor mode from `S2` 1x
+/// logical capture scaling (`Display.scale == 1.0`).
+///
+/// Prefers `PeerInfo.platform_additions['display_hidpi_flags'][displayIndex]`
+/// when advertised by the host, falling back to [isDisplayHiDpi] for older
+/// hosts.
+bool resolveDisplayPhysicalHiDpi({
+  required Display display,
+  required int displayIndex,
+  Map<String, dynamic>? platformAdditions,
+}) {
+  final flags = platformAdditions?[kPlatformAdditionsDisplayHiDpiFlags];
+  if (flags is List && displayIndex >= 0 && displayIndex < flags.length) {
+    final flag = flags[displayIndex];
+    if (flag is bool) {
+      return flag;
+    }
+  }
+  return isDisplayHiDpi(display);
+}
 
 /// Formats a `W×H` resolution label, returning `''` for invalid dimensions.
 String formatResolutionLabel(int width, int height) {
@@ -265,13 +288,17 @@ Resolution? pickBestFitResolution(
 /// When [requireHiDpi] is true (default for the macOS "匹配本机 HiDPI" action),
 /// a LoDPI (`scale <= 1.05`) display at the same logical dimensions is not
 /// considered matched so the user can still click to upgrade to HiDPI.
+/// Pass [isPhysicalHiDpi] when physical Retina status is known independently
+/// of capture scaling (e.g. `S2` 1x logical capture on a 5K Retina host).
 bool isCurrentResolutionMatched({
   required Display? currentDisplay,
   required Resolution? targetResolution,
   bool requireHiDpi = true,
+  bool? isPhysicalHiDpi,
 }) {
   if (currentDisplay == null || targetResolution == null) return false;
-  if (requireHiDpi && !isDisplayHiDpi(currentDisplay)) return false;
+  final effectiveHiDpi = isPhysicalHiDpi ?? isDisplayHiDpi(currentDisplay);
+  if (requireHiDpi && !effectiveHiDpi) return false;
   final logical = logicalResolutionOfDisplay(currentDisplay);
   return logical.width == targetResolution.width &&
       logical.height == targetResolution.height;

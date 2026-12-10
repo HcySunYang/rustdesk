@@ -12,12 +12,25 @@ import 'package:uuid/uuid.dart';
 
 final _testSessionId = UuidValue('00000000-0000-4000-8000-000000000009');
 
+class _TestFfiModel extends FfiModel {
+  _TestFfiModel(super.parent);
+
+  void emitPeerInfoChanged({
+    required String platform,
+    required Map<String, dynamic> platformAdditions,
+  }) {
+    pi.platform = platform;
+    pi.platformAdditions = Map<String, dynamic>.from(platformAdditions);
+    notifyListeners();
+  }
+}
+
 class _FakeFFI implements FFI {
   @override
   UuidValue get sessionId => _testSessionId;
 
   @override
-  late final FfiModel ffiModel = FfiModel(WeakReference(this));
+  late final _TestFfiModel ffiModel = _TestFfiModel(WeakReference(this));
 
   @override
   late final QualityMonitorModel qualityMonitorModel =
@@ -201,6 +214,153 @@ void main() {
       final loaded = await loadVibeQualitySettings(bridge: bridge);
       expect(loaded.preset, VibeQualityPreset.balanced);
       expect(loaded.maxBitrateMbps, 100);
+      expect(loaded.retinaCaptureMode, VibeRetinaCaptureMode.auto);
+    });
+
+    test(
+        'VibeRetinaCaptureMode parses, falls back safely, localizes, and syncs via bridge',
+        () async {
+      expect(VibeRetinaCaptureMode.auto.key, 'auto');
+      expect(VibeRetinaCaptureMode.logical1x.key, '1x');
+      expect(VibeRetinaCaptureMode.nativeRetina.key, 'retina');
+
+      expect(VibeRetinaCaptureMode.tryParse('auto'), VibeRetinaCaptureMode.auto);
+      expect(
+        VibeRetinaCaptureMode.tryParse('  AUTO '),
+        VibeRetinaCaptureMode.auto,
+      );
+      expect(
+        VibeRetinaCaptureMode.tryParse('1x'),
+        VibeRetinaCaptureMode.logical1x,
+      );
+      expect(
+        VibeRetinaCaptureMode.tryParse('1X'),
+        VibeRetinaCaptureMode.logical1x,
+      );
+      expect(
+        VibeRetinaCaptureMode.tryParse('retina'),
+        VibeRetinaCaptureMode.nativeRetina,
+      );
+      expect(
+        VibeRetinaCaptureMode.tryParse(' RETINA '),
+        VibeRetinaCaptureMode.nativeRetina,
+      );
+      expect(VibeRetinaCaptureMode.tryParse(''), isNull);
+      expect(VibeRetinaCaptureMode.tryParse(null), isNull);
+      expect(VibeRetinaCaptureMode.tryParse('2x'), isNull);
+      expect(VibeRetinaCaptureMode.tryParse('unknown'), isNull);
+
+      expect(VibeRetinaCaptureMode.resolve(null), VibeRetinaCaptureMode.auto);
+      expect(VibeRetinaCaptureMode.resolve(''), VibeRetinaCaptureMode.auto);
+      expect(
+        VibeRetinaCaptureMode.resolve('invalid'),
+        VibeRetinaCaptureMode.auto,
+      );
+      expect(
+        VibeRetinaCaptureMode.resolve('1x'),
+        VibeRetinaCaptureMode.logical1x,
+      );
+      expect(
+        VibeRetinaCaptureMode.resolve('retina'),
+        VibeRetinaCaptureMode.nativeRetina,
+      );
+
+      expect(
+        VibeRetinaCaptureMode.auto.localizedShortTitle(VibeL10n.zhCn),
+        '自动',
+      );
+      expect(
+        VibeRetinaCaptureMode.logical1x.localizedShortTitle(VibeL10n.zhCn),
+        '标准 1x',
+      );
+      expect(
+        VibeRetinaCaptureMode.nativeRetina.localizedShortTitle(VibeL10n.zhCn),
+        '原生 Retina',
+      );
+      expect(
+        VibeRetinaCaptureMode.auto.localizedShortTitle(VibeL10n.en),
+        'Auto',
+      );
+      expect(
+        VibeRetinaCaptureMode.logical1x.localizedShortTitle(VibeL10n.en),
+        'Standard 1x',
+      );
+      expect(
+        VibeRetinaCaptureMode.nativeRetina.localizedShortTitle(VibeL10n.en),
+        'Native Retina',
+      );
+      expect(
+        VibeRetinaCaptureMode.auto.localizedHint(VibeL10n.zhCn),
+        isNotEmpty,
+      );
+      expect(
+        VibeRetinaCaptureMode.auto.localizedHint(VibeL10n.en),
+        isNotEmpty,
+      );
+
+      final bridge = _MockVibeQualityBridge();
+      final applied1x = await applyVibeRetinaCaptureMode(
+        bridge: bridge,
+        mode: VibeRetinaCaptureMode.logical1x,
+      );
+      expect(applied1x, VibeRetinaCaptureMode.logical1x);
+      expect(bridge.peerOptions[kOptionVibeRetinaCaptureMode], '1x');
+
+      final loaded1x = await loadVibeQualitySettings(bridge: bridge);
+      expect(loaded1x.retinaCaptureMode, VibeRetinaCaptureMode.logical1x);
+
+      await applyVibeRetinaCaptureMode(
+        bridge: bridge,
+        mode: VibeRetinaCaptureMode.nativeRetina,
+      );
+      expect(bridge.peerOptions[kOptionVibeRetinaCaptureMode], 'retina');
+      final loadedRetina = await loadVibeQualitySettings(bridge: bridge);
+      expect(loadedRetina.retinaCaptureMode, VibeRetinaCaptureMode.nativeRetina);
+    });
+
+    test('isRemoteMacOsRetinaSupported checks macOS + has_retina_display == true strictly', () {
+      expect(
+        isRemoteMacOsRetinaSupported(
+          isPeerMacOS: true,
+          platformAdditions: const {'has_retina_display': true},
+        ),
+        isTrue,
+      );
+      expect(
+        isRemoteMacOsRetinaSupported(
+          isPeerMacOS: false,
+          platformAdditions: const {'has_retina_display': true},
+        ),
+        isFalse,
+      );
+      expect(
+        isRemoteMacOsRetinaSupported(
+          isPeerMacOS: true,
+          platformAdditions: const {'has_retina_display': false},
+        ),
+        isFalse,
+      );
+      expect(
+        isRemoteMacOsRetinaSupported(
+          isPeerMacOS: true,
+          platformAdditions: const {},
+        ),
+        isFalse,
+      );
+      expect(
+        isRemoteMacOsRetinaSupported(
+          isPeerMacOS: true,
+          platformAdditions: const {'has_retina_display': 'true'},
+        ),
+        isFalse,
+      );
+      expect(
+        isRemoteMacOsRetinaSupported(
+          isPeerMacOS: true,
+          platformAdditions: const {'has_retina_display': null},
+        ),
+        isFalse,
+      );
     });
   });
 
@@ -1146,6 +1306,237 @@ void main() {
       expect(slowBridge.peerOptions[kOptionMaxBitrateMbps], '6');
       expect(slowBridge.imageQuality, kRemoteImageQualityLow);
       expect(slowBridge.customFps, 30);
+    });
+
+    testWidgets(
+        'hides Retina capture section when showRetinaCaptureMode is false and switches modes when true in Light/Dark & zh/en without overflow',
+        (tester) async {
+      final ffi = _FakeFFI();
+      final model = ffi.qualityMonitorModel;
+      final selectedModes = <VibeRetinaCaptureMode>[];
+
+      Future<void> pumpPanel({
+        required bool showRetina,
+        required ThemeData theme,
+        required VibeLocale locale,
+        VibeRetinaCaptureMode initialMode = VibeRetinaCaptureMode.auto,
+      }) async {
+        await tester.pumpWidget(
+          VibeL10nScope(
+            locale: locale,
+            child: MaterialApp(
+              theme: theme,
+              home: Scaffold(
+                body: Center(
+                  child: SizedBox(
+                    width: 316,
+                    child: VibeQualityPanel(
+                      qualityMonitorModel: model,
+                      initialPreset: VibeQualityPreset.balanced,
+                      initialMaxBitrateMbps: 12,
+                      onSelectPreset: (_, __) {},
+                      onCommitMaxBitrateMbps: (_) {},
+                      onToggleHud: (_) {},
+                      showRetinaCaptureMode: showRetina,
+                      initialRetinaCaptureMode: initialMode,
+                      onSelectRetinaCaptureMode: selectedModes.add,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      // Non-macOS Retina -> hidden completely.
+      await pumpPanel(
+        showRetina: false,
+        theme: MyTheme.lightTheme,
+        locale: VibeLocale.zhCn,
+      );
+      expect(find.byKey(VibeQualityPanel.retinaCaptureSectionKey), findsNothing);
+      expect(
+        find.byKey(
+          VibeQualityPanel.retinaCaptureModeKey(VibeRetinaCaptureMode.auto),
+        ),
+        findsNothing,
+      );
+
+      // macOS Retina -> visible in zh-CN Light theme, supports switching all 3 states.
+      await pumpPanel(
+        showRetina: true,
+        theme: MyTheme.lightTheme,
+        locale: VibeLocale.zhCn,
+      );
+      expect(
+        find.byKey(VibeQualityPanel.retinaCaptureSectionKey),
+        findsOneWidget,
+      );
+      expect(find.text('清晰度缩放'), findsOneWidget);
+      expect(find.text('自动'), findsOneWidget);
+      expect(find.text('标准 1x'), findsOneWidget);
+      expect(find.text('原生 Retina'), findsOneWidget);
+      expect(
+        find.text(VibeL10n.zhCn.qualityRetinaModeAutoHint),
+        findsOneWidget,
+      );
+
+      Semantics semanticsOf(VibeRetinaCaptureMode mode) => tester.widget<Semantics>(
+            find.descendant(
+              of: find.byKey(VibeQualityPanel.retinaCaptureModeKey(mode)),
+              matching: find.byType(Semantics),
+            ).first,
+          );
+
+      expect(semanticsOf(VibeRetinaCaptureMode.auto).properties.selected, isTrue);
+      expect(
+        semanticsOf(VibeRetinaCaptureMode.logical1x).properties.selected,
+        isFalse,
+      );
+
+      await tester.tap(
+        find.byKey(
+          VibeQualityPanel.retinaCaptureModeKey(VibeRetinaCaptureMode.logical1x),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(selectedModes, [VibeRetinaCaptureMode.logical1x]);
+      expect(
+        semanticsOf(VibeRetinaCaptureMode.logical1x).properties.selected,
+        isTrue,
+      );
+      expect(
+        find.text(VibeL10n.zhCn.qualityRetinaMode1xHint),
+        findsOneWidget,
+      );
+
+      await tester.tap(
+        find.byKey(
+          VibeQualityPanel.retinaCaptureModeKey(
+            VibeRetinaCaptureMode.nativeRetina,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        selectedModes,
+        [VibeRetinaCaptureMode.logical1x, VibeRetinaCaptureMode.nativeRetina],
+      );
+      expect(
+        semanticsOf(VibeRetinaCaptureMode.nativeRetina).properties.selected,
+        isTrue,
+      );
+      expect(
+        find.text(VibeL10n.zhCn.qualityRetinaModeRetinaHint),
+        findsOneWidget,
+      );
+
+      // Verify Dark theme + English bilingual rendering without overflow.
+      for (final (theme, locale) in [
+        (MyTheme.darkTheme, VibeLocale.zhCn),
+        (MyTheme.lightTheme, VibeLocale.en),
+        (MyTheme.darkTheme, VibeLocale.en),
+      ]) {
+        await pumpPanel(
+          showRetina: true,
+          theme: theme,
+          locale: locale,
+          initialMode: VibeRetinaCaptureMode.auto,
+        );
+        final expectedL10n = VibeL10n.stringsFor(locale);
+        expect(find.text(expectedL10n.qualityRetinaCaptureTitle), findsOneWidget);
+        expect(
+          find.text(expectedL10n.qualityRetinaModeAutoShort),
+          findsOneWidget,
+        );
+        expect(
+          find.text(expectedL10n.qualityRetinaMode1xShort),
+          findsOneWidget,
+        );
+        expect(
+          find.text(expectedL10n.qualityRetinaModeRetinaShort),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      }
+    });
+
+    testWidgets(
+        'forSession reacts to PeerInfo updates and persists Retina capture mode serially',
+        (tester) async {
+      final ffi = _FakeFFI();
+      final slowBridge = _SlowVibeQualityBridge();
+      slowBridge.peerOptions[kOptionVibeRetinaCaptureMode] = '1x';
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: MyTheme.lightTheme,
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 316,
+                child: VibeQualityPanel.forSession(
+                  ffi: ffi,
+                  compact: true,
+                  bridge: slowBridge,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Before PeerInfo arrives, section stays hidden.
+      expect(find.byKey(VibeQualityPanel.retinaCaptureSectionKey), findsNothing);
+
+      // Non-macOS or non-Retina macOS peer stays hidden.
+      ffi.ffiModel.emitPeerInfoChanged(
+        platform: kPeerPlatformWindows,
+        platformAdditions: const {'has_retina_display': true},
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(VibeQualityPanel.retinaCaptureSectionKey), findsNothing);
+
+      ffi.ffiModel.emitPeerInfoChanged(
+        platform: kPeerPlatformMacOS,
+        platformAdditions: const {'has_retina_display': false},
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(VibeQualityPanel.retinaCaptureSectionKey), findsNothing);
+
+      // macOS Retina peer immediately reveals the section with loaded '1x' state.
+      ffi.ffiModel.emitPeerInfoChanged(
+        platform: kPeerPlatformMacOS,
+        platformAdditions: const {'has_retina_display': true},
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(VibeQualityPanel.retinaCaptureSectionKey),
+        findsOneWidget,
+      );
+      expect(find.text(VibeL10n.zhCn.qualityRetinaMode1xHint), findsOneWidget);
+
+      // Rapidly switch retina -> auto; serialized queue preserves final choice.
+      await tester.tap(
+        find.byKey(
+          VibeQualityPanel.retinaCaptureModeKey(
+            VibeRetinaCaptureMode.nativeRetina,
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(
+        find.byKey(
+          VibeQualityPanel.retinaCaptureModeKey(VibeRetinaCaptureMode.auto),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(slowBridge.peerOptions[kOptionVibeRetinaCaptureMode], 'auto');
+      expect(find.text(VibeL10n.zhCn.qualityRetinaModeAutoHint), findsOneWidget);
     });
   });
 }
