@@ -51,6 +51,8 @@ abstract interface class VibeRemoteStrings {
   String get qualityHourlyUnlimited;
   String qualityHourlyMb(int mb);
   String qualityHourlyGb(String gb);
+  String get hudRelayUpgrading;
+  String hudP2pUpgradedToast(String transport);
   String get qualityBitrateCeiling;
   String get qualitySessionTraffic;
   String get qualityEstMax;
@@ -457,6 +459,10 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   String qualityHourlyMb(int mb) => '≤ $mb MB/h（满载）';
   @override
   String qualityHourlyGb(String gb) => '≤ $gb GB/h（满载）';
+  @override
+  String get hudRelayUpgrading => 'Relay · 升级中';
+  @override
+  String hudP2pUpgradedToast(String transport) => '已无感切换至直连 ($transport)';
   @override
   String get qualityBitrateCeiling => '自定义码率上限';
   @override
@@ -1184,6 +1190,11 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String qualityHourlyMb(int mb) => '≤ $mb MB/h (max)';
   @override
   String qualityHourlyGb(String gb) => '≤ $gb GB/h (max)';
+  @override
+  String get hudRelayUpgrading => 'Relay · Upgrading';
+  @override
+  String hudP2pUpgradedToast(String transport) =>
+      'Switched to direct ($transport)';
   @override
   String get qualityBitrateCeiling => 'Bitrate Limit';
   @override

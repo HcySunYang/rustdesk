@@ -8,7 +8,7 @@ use hbb_common::{
         FutureExt,
     },
     log,
-    rand::{self, RngCore},
+    rand::{self, Rng, RngCore},
     tokio::{
         self,
         net::UdpSocket,
@@ -18,10 +18,11 @@ use hbb_common::{
     webrtc::WebRTCStream,
     ResultType, Stream,
 };
+use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -32,24 +33,41 @@ use std::{
 use uuid::Uuid;
 
 use super::{
-    nat_probe::{collect_lan_candidates, LocalNatProfile, NatProfileCache},
+    nat_probe::{
+        collect_lan_candidates, is_usable_public_stun_ipv4, probe_socket_external_addr,
+        LocalNatProfile, NatProfileCache, UdpNatType, DEFAULT_NUMERIC_STUN_ADDRS,
+    },
     signaling::{
         NatProfilePayload, SignalEnvelope, SignalSession, UpnpMappedPayload,
         MAX_TRICKLE_ICE_PER_SESSION,
     },
     upnp::{try_map_udp_port, PortMappingGuard},
 };
-use crate::kcp_stream::KcpStream;
+use crate::kcp_stream::{KcpStream, KcpTuningProfile};
 #[cfg(not(target_os = "ios"))]
 use crate::server::{ConnectionMeta, ServerPtr};
 
 pub const PUNCH_MAGIC: [u8; 4] = *b"VRP1";
 pub const PUNCH_KIND_SYN: u8 = 1;
 pub const PUNCH_KIND_ACK: u8 = 2;
+pub const PUNCH_KIND_CONFIRM: u8 = 3;
 pub const PUNCH_PACKET_LEN: usize = 36;
 const PUNCH_NONCE_LEN: usize = 15;
 const PUNCH_TAG_LEN: usize = 16;
 const PUNCH_SECRET_LEN: usize = 32;
+
+pub const BIRTHDAY_HARD_SOCKETS: usize = 256;
+pub const BIRTHDAY_EASY_PORTS_PER_ROUND: usize = 512;
+pub const BIRTHDAY_EASY_ROUNDS: usize = 2;
+pub const PORT_PRED_WINDOW_HALF: i32 = 16;
+pub const BIRTHDAY_COOLDOWN: Duration = Duration::from_secs(60);
+const BIRTHDAY_HARD_PACE_DURATION: Duration = Duration::from_millis(400);
+const BIRTHDAY_EASY_ROUND_PACE_DURATION: Duration = Duration::from_millis(500);
+const PORT_PRED_PACE_DURATION: Duration = Duration::from_millis(240);
+const MAX_BIRTHDAY_HARD_IPS: usize = 2;
+const PUNCH_CONFIRM_TIMEOUT: Duration = Duration::from_millis(1500);
+const PUNCH_SYNC_TIMEOUT: Duration = Duration::from_secs(4);
+const L4_L5_TOTAL_TIMEOUT: Duration = Duration::from_secs(6);
 
 const MAX_IN_FLIGHT_P2P_OFFERS: usize = 16;
 const STAGE1_ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
@@ -61,6 +79,232 @@ const UDP_SYN_INTERVAL: Duration = Duration::from_millis(150);
 const PK_WAIT_TIMEOUT: Duration = Duration::from_millis(2500);
 const MAX_UDP_CANDIDATES_PER_LAYER: usize = 6;
 const KCP_MIN_PACKET_LEN: usize = 8;
+
+lazy_static! {
+    static ref GLOBAL_BIRTHDAY_COOLDOWN: BirthdayCooldown = BirthdayCooldown::new();
+}
+
+pub fn global_birthday_cooldown() -> &'static BirthdayCooldown {
+    &GLOBAL_BIRTHDAY_COOLDOWN
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SymmetricStrategy {
+    PortPrediction {
+        easy_is_local: bool,
+        stride: i32,
+    },
+    BidirectionalPortPrediction {
+        local_stride: i32,
+        remote_stride: i32,
+    },
+    Birthday {
+        easy_is_local: bool,
+    },
+}
+
+/// Deterministic L4/L5 strategy selector from RFC 5780 UDP NAT profiles.
+/// Never triggers packet storms on physically unreachable pairs (`EdmRand <-> EdmRand`,
+/// `UdpBlocked`, or `Unknown`).
+pub fn select_symmetric_strategy(
+    local: UdpNatType,
+    remote: UdpNatType,
+) -> Option<SymmetricStrategy> {
+    match (local, remote) {
+        (UdpNatType::Eim, UdpNatType::EdmSeq { stride }) if stride != 0 && stride.abs() <= 4 => {
+            Some(SymmetricStrategy::PortPrediction {
+                easy_is_local: true,
+                stride,
+            })
+        }
+        (UdpNatType::EdmSeq { stride }, UdpNatType::Eim) if stride != 0 && stride.abs() <= 4 => {
+            Some(SymmetricStrategy::PortPrediction {
+                easy_is_local: false,
+                stride,
+            })
+        }
+        (UdpNatType::EdmSeq { stride: ls }, UdpNatType::EdmSeq { stride: rs })
+            if ls != 0 && ls.abs() <= 4 && rs != 0 && rs.abs() <= 4 =>
+        {
+            Some(SymmetricStrategy::BidirectionalPortPrediction {
+                local_stride: ls,
+                remote_stride: rs,
+            })
+        }
+        (UdpNatType::Eim, UdpNatType::EdmRand) | (UdpNatType::Eim, UdpNatType::EdmSeq { .. }) => {
+            Some(SymmetricStrategy::Birthday {
+                easy_is_local: true,
+            })
+        }
+        (UdpNatType::EdmRand, UdpNatType::Eim) | (UdpNatType::EdmSeq { .. }, UdpNatType::Eim) => {
+            Some(SymmetricStrategy::Birthday {
+                easy_is_local: false,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Per-peer 60s cooldown guard preventing repeated L5 birthday sprays against the same peer.
+pub struct BirthdayCooldown {
+    entries: StdMutex<HashMap<String, Instant>>,
+    cooldown: Duration,
+}
+
+impl BirthdayCooldown {
+    pub fn new() -> Self {
+        Self::with_duration(BIRTHDAY_COOLDOWN)
+    }
+
+    pub fn with_duration(cooldown: Duration) -> Self {
+        Self {
+            entries: StdMutex::new(HashMap::new()),
+            cooldown,
+        }
+    }
+
+    pub fn try_acquire(&self, peer_id: &str) -> bool {
+        if peer_id.is_empty() {
+            return false;
+        }
+        let now = Instant::now();
+        let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, ts| now.saturating_duration_since(*ts) < self.cooldown);
+        if map.contains_key(peer_id) {
+            return false;
+        }
+        map.insert(peer_id.to_owned(), now);
+        true
+    }
+
+    #[cfg(test)]
+    pub fn remaining(&self, peer_id: &str) -> Option<Duration> {
+        let now = Instant::now();
+        let map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        let ts = map.get(peer_id)?;
+        let elapsed = now.saturating_duration_since(*ts);
+        if elapsed < self.cooldown {
+            Some(self.cooldown - elapsed)
+        } else {
+            None
+        }
+    }
+}
+
+impl Default for BirthdayCooldown {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// RAII guard owning up to `N = 256` UDP sockets and their spawned listener tasks.
+/// Extracting a winner via `take_winner(idx)` or dropping the guard immediately aborts
+/// every spawned listener task and releases all remaining sockets (< 1ms, 0 FD leak).
+pub struct SocketPoolGuard {
+    sockets: Vec<Option<Arc<UdpSocket>>>,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl SocketPoolGuard {
+    pub fn new(sockets: Vec<Arc<UdpSocket>>) -> Self {
+        Self {
+            sockets: sockets.into_iter().map(Some).collect(),
+            tasks: Vec::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.sockets.len()
+    }
+
+    #[cfg(test)]
+    pub fn active_count(&self) -> usize {
+        self.sockets.iter().filter(|s| s.is_some()).count()
+    }
+
+    pub fn get(&self, idx: usize) -> Option<&Arc<UdpSocket>> {
+        self.sockets.get(idx)?.as_ref()
+    }
+
+    pub fn push_task(&mut self, handle: tokio::task::JoinHandle<()>) {
+        self.tasks.push(handle);
+    }
+
+    fn abort_and_release_remaining(&mut self) {
+        for handle in self.tasks.drain(..) {
+            handle.abort();
+        }
+        for slot in &mut self.sockets {
+            slot.take();
+        }
+    }
+
+    /// Extracts the winning socket at `idx` and immediately aborts & drops all other sockets.
+    pub fn take_winner(&mut self, idx: usize) -> Option<Arc<UdpSocket>> {
+        let winner = self.sockets.get_mut(idx)?.take();
+        self.abort_and_release_remaining();
+        winner
+    }
+}
+
+impl Drop for SocketPoolGuard {
+    fn drop(&mut self) {
+        self.abort_and_release_remaining();
+    }
+}
+
+pub fn generate_port_prediction_targets(ip: Ipv4Addr, predicted_port: u16) -> Vec<SocketAddr> {
+    let center = predicted_port as i32;
+    let lo = (center - PORT_PRED_WINDOW_HALF).max(1024);
+    let hi = (center + PORT_PRED_WINDOW_HALF).min(65535);
+    let mut out = Vec::with_capacity((hi - lo + 1).max(0) as usize);
+    for port in lo..=hi {
+        out.push(SocketAddr::new(IpAddr::V4(ip), port as u16));
+    }
+    out
+}
+
+pub fn generate_birthday_ports(total: usize) -> Vec<u16> {
+    let cap = total.min(65535 - 1024 + 1);
+    let mut rng = rand::thread_rng();
+    let mut seen: HashSet<u16> = HashSet::with_capacity(cap);
+    let mut out = Vec::with_capacity(cap);
+    while out.len() < cap {
+        let port = rng.gen_range(1024u16..=65535u16);
+        if seen.insert(port) {
+            out.push(port);
+        }
+    }
+    out
+}
+
+pub fn build_birthday_target_rounds(hard_ips: &[Ipv4Addr]) -> Vec<Vec<SocketAddr>> {
+    if hard_ips.is_empty() {
+        return Vec::new();
+    }
+    let ips = &hard_ips[..hard_ips.len().min(MAX_BIRTHDAY_HARD_IPS)];
+    let total_ports = BIRTHDAY_EASY_PORTS_PER_ROUND * BIRTHDAY_EASY_ROUNDS;
+    let ports = generate_birthday_ports(total_ports);
+    let mut rounds = Vec::with_capacity(BIRTHDAY_EASY_ROUNDS);
+    for r in 0..BIRTHDAY_EASY_ROUNDS {
+        let start = r * BIRTHDAY_EASY_PORTS_PER_ROUND;
+        let slice = &ports[start..(start + BIRTHDAY_EASY_PORTS_PER_ROUND).min(ports.len())];
+        let mut round_targets = Vec::with_capacity(slice.len());
+        if ips.len() == 1 {
+            for &p in slice {
+                round_targets.push(SocketAddr::new(IpAddr::V4(ips[0]), p));
+            }
+        } else {
+            // Split each 512-packet round evenly across the top 2 enterprise egress IPs.
+            for (i, &p) in slice.iter().enumerate() {
+                let ip = ips[i % ips.len()];
+                round_targets.push(SocketAddr::new(IpAddr::V4(ip), p));
+            }
+        }
+        rounds.push(round_targets);
+    }
+    rounds
+}
 
 /// RFC 2104 HMAC-SHA256 implemented over `sha2::Sha256` with zero extra crates.
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
@@ -161,6 +405,8 @@ struct OfferPayload {
     punch_secret_b64: String,
     #[serde(default)]
     nat_profile: NatProfilePayload,
+    #[serde(default)]
+    upgrade_mode: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -184,19 +430,53 @@ struct IcePayload {
     candidate: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PunchPlanPayload {
+    pub strategy: String,
+    pub punch_secret_b64: String,
+    pub controller_role: String,
+    #[serde(default)]
+    pub easy_endpoint: Option<String>,
+    #[serde(default)]
+    pub hard_ips: Vec<String>,
+    #[serde(default)]
+    pub predicted_port: Option<u16>,
+    #[serde(default)]
+    pub stride: Option<i32>,
+    #[serde(default)]
+    pub upgrade_mode: bool,
+    #[serde(default)]
+    pub start_after_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PunchSyncPayload {
+    pub ready: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub easy_endpoint: Option<String>,
+    #[serde(default)]
+    pub hard_ips: Vec<String>,
+    #[serde(default)]
+    pub predicted_port: Option<u16>,
+    #[serde(default)]
+    pub start_after_ms: u64,
+}
+
 /// RAII guard that calls `WebRTCStream::close_detached()` if dropped before adoption.
-struct WebRtcGuard(Option<WebRTCStream>);
+pub(crate) struct WebRtcGuard(Option<WebRTCStream>);
 
 impl WebRtcGuard {
-    fn new(stream: WebRTCStream) -> Self {
+    pub(crate) fn new(stream: WebRTCStream) -> Self {
         Self(Some(stream))
     }
 
-    fn stream(&self) -> Option<&WebRTCStream> {
+    pub(crate) fn stream(&self) -> Option<&WebRTCStream> {
         self.0.as_ref()
     }
 
-    fn into_inner(mut self) -> Option<WebRTCStream> {
+    pub(crate) fn into_inner(mut self) -> Option<WebRTCStream> {
         self.0.take()
     }
 }
@@ -209,7 +489,7 @@ impl Drop for WebRtcGuard {
     }
 }
 
-fn build_nat_profile_payload(
+pub(crate) fn build_nat_profile_payload(
     profile: &LocalNatProfile,
     lan_candidates: &[SocketAddr],
     upnp_addr: Option<SocketAddr>,
@@ -222,9 +502,467 @@ fn build_nat_profile_payload(
             ip: a.ip().to_string(),
             port: a.port(),
         }),
+        external_ipv4s: profile.external_ipv4s.iter().map(|ip| ip.to_string()).collect(),
         lan_candidates: lan_candidates.iter().map(|a| a.to_string()).collect(),
-        capabilities: vec!["webrtc_ice_v1".to_owned(), "kcp_punch_v1".to_owned()],
+        capabilities: vec![
+            "webrtc_ice_v1".to_owned(),
+            "kcp_punch_v1".to_owned(),
+            "birthday_v1".to_owned(),
+            "hot_swap_v1".to_owned(),
+        ],
     }
+}
+
+enum SymmetricHit {
+    GotAck {
+        idx: usize,
+        from: SocketAddr,
+    },
+    GotConfirm {
+        idx: usize,
+        from: SocketAddr,
+    },
+}
+
+async fn send_confirm_twice(
+    socket: &UdpSocket,
+    target: SocketAddr,
+    nonce: &[u8; PUNCH_NONCE_LEN],
+    secret: &[u8],
+    trace_id: &str,
+) {
+    let confirm = build_punch_packet(PUNCH_KIND_CONFIRM, nonce, secret, trace_id);
+    let _ = socket.send_to(&confirm, target).await;
+    time::sleep(Duration::from_millis(20)).await;
+    let _ = socket.send_to(&confirm, target).await;
+}
+
+async fn complete_confirm_wait(
+    socket: Arc<UdpSocket>,
+    peer_addr: SocketAddr,
+    our_nonce: &[u8; PUNCH_NONCE_LEN],
+    peer_nonce: &[u8; PUNCH_NONCE_LEN],
+    secret: &[u8],
+    trace_id: &str,
+) -> ResultType<(Arc<UdpSocket>, SocketAddr, Option<BytesMut>)> {
+    let ack = build_punch_packet(PUNCH_KIND_ACK, peer_nonce, secret, trace_id);
+    let _ = socket.send_to(&ack, peer_addr).await;
+
+    let deadline = time::Instant::now() + PUNCH_CONFIRM_TIMEOUT;
+    let mut resend = time::interval(Duration::from_millis(100));
+    resend.tick().await;
+    let mut buf = [0u8; 1500];
+
+    loop {
+        let rem = deadline.saturating_duration_since(time::Instant::now());
+        if rem.is_zero() {
+            bail!("symmetric punch CONFIRM timeout");
+        }
+        tokio::select! {
+            _ = resend.tick() => {
+                let _ = socket.send_to(&ack, peer_addr).await;
+            }
+            res = time::timeout(rem, socket.recv_from(&mut buf)) => {
+                let (n, from) = res.map_err(|_| anyhow!("symmetric punch CONFIRM timeout"))??;
+                if from != peer_addr {
+                    continue;
+                }
+                if let Some(conf_nonce) = verify_punch_packet(&buf[..n], PUNCH_KIND_CONFIRM, secret, trace_id) {
+                    if ct_eq(&conf_nonce, peer_nonce) {
+                        socket.connect(peer_addr).await?;
+                        return Ok((socket, peer_addr, None));
+                    }
+                    continue;
+                }
+                if let Some(ack_nonce) = verify_punch_packet(&buf[..n], PUNCH_KIND_ACK, secret, trace_id) {
+                    if ct_eq(&ack_nonce, our_nonce) {
+                        send_confirm_twice(&socket, peer_addr, our_nonce, secret, trace_id).await;
+                        socket.connect(peer_addr).await?;
+                        return Ok((socket, peer_addr, None));
+                    }
+                    continue;
+                }
+                if let Some(syn_nonce) = verify_punch_packet(&buf[..n], PUNCH_KIND_SYN, secret, trace_id) {
+                    let re_ack = build_punch_packet(PUNCH_KIND_ACK, &syn_nonce, secret, trace_id);
+                    let _ = socket.send_to(&re_ack, peer_addr).await;
+                    continue;
+                }
+                // If peer already moved to KCP after sending CONFIRM (and CONFIRM was lost), accept it.
+                if n >= KCP_MIN_PACKET_LEN && (n != PUNCH_PACKET_LEN || buf[0..4] != PUNCH_MAGIC) {
+                    socket.connect(peer_addr).await?;
+                    return Ok((socket, peer_addr, Some(BytesMut::from(&buf[..n]))));
+                }
+                log::trace!("vibe_p2p symmetric punch dropped unauthenticated datagram during confirm");
+            }
+        }
+    }
+}
+
+/// Hard-side executor for L4 (1 socket) and L5 (`N = 256` sockets in `SocketPoolGuard`).
+/// Smoothly paces `VRP1 SYN` across all sockets over `pace_duration`, halts immediately on first
+/// valid HMAC collision, extracts & drops the other `N - 1` sockets via `pool.take_winner(idx)`,
+/// and completes 3-way `SYN -> ACK -> CONFIRM` before returning the connected socket.
+pub async fn execute_symmetric_hard_side(
+    pool: &mut SocketPoolGuard,
+    easy_endpoint: SocketAddr,
+    secret: &[u8],
+    trace_id: &str,
+    pace_duration: Duration,
+    total_timeout: Duration,
+) -> ResultType<(Arc<UdpSocket>, SocketAddr, Option<BytesMut>)> {
+    let n_socks = pool.len();
+    if n_socks == 0 {
+        bail!("empty hard-side socket pool");
+    }
+    let mut nonce_h = [0u8; PUNCH_NONCE_LEN];
+    rand::thread_rng().fill_bytes(&mut nonce_h);
+    let syn_pkt = build_punch_packet(PUNCH_KIND_SYN, &nonce_h, secret, trace_id);
+
+    let (hit_tx, mut hit_rx) = mpsc::channel::<SymmetricHit>(8);
+    let mut send_socks: Vec<Arc<UdpSocket>> = Vec::with_capacity(n_socks);
+    for idx in 0..n_socks {
+        let Some(sock) = pool.get(idx).cloned() else {
+            continue;
+        };
+        send_socks.push(sock.clone());
+        let tx = hit_tx.clone();
+        let sec = secret.to_vec();
+        let tid = trace_id.to_owned();
+        let handle = tokio::spawn(async move {
+            let mut buf = [0u8; 256];
+            let mut acked_peer_nonce: Option<[u8; PUNCH_NONCE_LEN]> = None;
+            loop {
+                match sock.recv_from(&mut buf).await {
+                    Ok((n, from)) => {
+                        if let Some(ack_nonce) =
+                            verify_punch_packet(&buf[..n], PUNCH_KIND_ACK, &sec, &tid)
+                        {
+                            if ct_eq(&ack_nonce, &nonce_h) {
+                                let _ = tx.send(SymmetricHit::GotAck { idx, from }).await;
+                                break;
+                            }
+                        } else if let Some(conf_nonce) =
+                            verify_punch_packet(&buf[..n], PUNCH_KIND_CONFIRM, &sec, &tid)
+                        {
+                            if acked_peer_nonce.is_some_and(|pn| ct_eq(&conf_nonce, &pn)) {
+                                let _ = tx.send(SymmetricHit::GotConfirm { idx, from }).await;
+                                break;
+                            }
+                        } else if let Some(peer_nonce) =
+                            verify_punch_packet(&buf[..n], PUNCH_KIND_SYN, &sec, &tid)
+                        {
+                            // Reply ACK without dropping sibling sockets yet: when multiple
+                            // sockets collide simultaneously, the single-socket Easy side is the
+                            // authoritative tie-breaker and commits one winner via ACK or CONFIRM.
+                            acked_peer_nonce = Some(peer_nonce);
+                            let ack = build_punch_packet(PUNCH_KIND_ACK, &peer_nonce, &sec, &tid);
+                            let _ = sock.send_to(&ack, from).await;
+                        } else {
+                            log::trace!("vibe_p2p hard-side dropped unauthenticated UDP datagram");
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        pool.push_task(handle);
+    }
+    drop(hit_tx);
+
+    // Paced sender task: for N=256 spreads 256 SYN packets smoothly over `pace_duration` (~400ms,
+    // ~640 pps); for N=1 (L4) resends periodically until collision or timeout.
+    let sender_task = tokio::spawn(async move {
+        if send_socks.len() == 1 {
+            let mut tick = time::interval(Duration::from_millis(120));
+            for _ in 0..32 {
+                tick.tick().await;
+                let _ = send_socks[0].send_to(&syn_pkt, easy_endpoint).await;
+            }
+            return;
+        }
+        let batch_size = 8usize;
+        let batches = send_socks.len().div_ceil(batch_size).max(1);
+        let step_us = (pace_duration.as_micros() / batches as u128).max(1_000) as u64;
+        for (b_idx, chunk) in send_socks.chunks(batch_size).enumerate() {
+            if b_idx > 0 {
+                time::sleep(Duration::from_micros(step_us)).await;
+            }
+            for sock in chunk {
+                let _ = sock.send_to(&syn_pkt, easy_endpoint).await;
+            }
+        }
+    });
+    pool.push_task(sender_task);
+
+    let hit = time::timeout(total_timeout, hit_rx.recv())
+        .await
+        .map_err(|_| anyhow!("symmetric hard-side punch timeout"))?
+        .ok_or_else(|| anyhow!("symmetric hard-side listeners ended"))?;
+
+    match hit {
+        SymmetricHit::GotAck { idx, from } => {
+            let winner = pool
+                .take_winner(idx)
+                .ok_or_else(|| anyhow!("winning socket missing"))?;
+            // Yield once so aborted listener tasks release their cloned Arc<UdpSocket> immediately.
+            tokio::task::yield_now().await;
+            send_confirm_twice(&winner, from, &nonce_h, secret, trace_id).await;
+            winner.connect(from).await?;
+            Ok((winner, from, None))
+        }
+        SymmetricHit::GotConfirm { idx, from } => {
+            let winner = pool
+                .take_winner(idx)
+                .ok_or_else(|| anyhow!("winning socket missing"))?;
+            tokio::task::yield_now().await;
+            winner.connect(from).await?;
+            Ok((winner, from, None))
+        }
+    }
+}
+
+/// Easy-side executor for L4 (33-port window) and L5 (2 rounds × 512 pseudo-random ports).
+/// Concurrently paces outbound `VRP1 SYN` sprays while listening on `socket`, halting the
+/// spray the instant a valid HMAC `SYN` or `ACK` arrives and completing 3-way `SYN -> ACK -> CONFIRM`.
+pub async fn execute_symmetric_easy_side(
+    socket: Arc<UdpSocket>,
+    target_rounds: Vec<Vec<SocketAddr>>,
+    secret: &[u8],
+    trace_id: &str,
+    round_pace_duration: Duration,
+    total_timeout: Duration,
+) -> ResultType<(Arc<UdpSocket>, SocketAddr, Option<BytesMut>)> {
+    if target_rounds.is_empty() || target_rounds.iter().all(|r| r.is_empty()) {
+        bail!("empty easy-side spray targets");
+    }
+    let mut nonce_e = [0u8; PUNCH_NONCE_LEN];
+    rand::thread_rng().fill_bytes(&mut nonce_e);
+    let syn_pkt = build_punch_packet(PUNCH_KIND_SYN, &nonce_e, secret, trace_id);
+
+    let spray_sock = socket.clone();
+    let _spray_guard = AbortOnDrop(tokio::spawn(async move {
+        for (round_idx, targets) in target_rounds.into_iter().enumerate() {
+            if targets.is_empty() {
+                continue;
+            }
+            if round_idx > 0 {
+                time::sleep(Duration::from_millis(80)).await;
+            }
+            let batch_size = 16usize;
+            let batches = targets.len().div_ceil(batch_size).max(1);
+            let step_us = (round_pace_duration.as_micros() / batches as u128).max(1_000) as u64;
+            for (b_idx, chunk) in targets.chunks(batch_size).enumerate() {
+                if b_idx > 0 {
+                    time::sleep(Duration::from_micros(step_us)).await;
+                }
+                for &target in chunk {
+                    let _ = spray_sock.send_to(&syn_pkt, target).await;
+                }
+            }
+        }
+    }));
+
+    let deadline = time::Instant::now() + total_timeout;
+    let mut buf = [0u8; 256];
+    loop {
+        let rem = deadline.saturating_duration_since(time::Instant::now());
+        if rem.is_zero() {
+            bail!("symmetric easy-side punch timeout");
+        }
+        let (n, from) = time::timeout(rem, socket.recv_from(&mut buf))
+            .await
+            .map_err(|_| anyhow!("symmetric easy-side punch timeout"))??;
+        if let Some(ack_nonce) = verify_punch_packet(&buf[..n], PUNCH_KIND_ACK, secret, trace_id) {
+            if ct_eq(&ack_nonce, &nonce_e) {
+                drop(_spray_guard);
+                send_confirm_twice(&socket, from, &nonce_e, secret, trace_id).await;
+                socket.connect(from).await?;
+                return Ok((socket, from, None));
+            }
+        } else if let Some(peer_nonce) =
+            verify_punch_packet(&buf[..n], PUNCH_KIND_SYN, secret, trace_id)
+        {
+            drop(_spray_guard);
+            return complete_confirm_wait(socket, from, &nonce_e, &peer_nonce, secret, trace_id)
+                .await;
+        } else {
+            log::trace!("vibe_p2p easy-side dropped unauthenticated UDP datagram");
+        }
+    }
+}
+
+#[cfg(unix)]
+const TARGET_NOFILE_SOFT_LIMIT: u64 = 4096;
+const MIN_FD_HEADROOM: usize = 128;
+const MIN_BIRTHDAY_POOL_SOCKETS: usize = 64;
+
+/// Raises the process soft `RLIMIT_NOFILE` limit to at least `4096` on Unix/macOS.
+/// macOS LaunchServices launches GUI `.app` bundles with `rlim_cur = 256` (`rlim_max = unlimited`),
+/// which would otherwise cause a 256-socket L5 birthday pool to hit `EMFILE` and crash other
+/// threads (e.g. `frb_workerpool` creating a Tokio runtime in `ipc::get_config`).
+pub fn ensure_nofile_soft_limit() -> Option<usize> {
+    #[cfg(unix)]
+    {
+        use hbb_common::libc;
+        // SAFETY: `getrlimit` / `setrlimit` on `RLIMIT_NOFILE` are standard POSIX syscalls taking
+        // a valid stack-allocated `rlimit` struct; capped to 4096 (<= macOS OPEN_MAX 10240).
+        unsafe {
+            let mut rl = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) != 0 {
+                return None;
+            }
+            let target = TARGET_NOFILE_SOFT_LIMIT.min(rl.rlim_max);
+            if rl.rlim_cur < target {
+                let prev = rl.rlim_cur;
+                rl.rlim_cur = target;
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &rl) == 0 {
+                    log::info!(
+                        "vibe_p2p raised RLIMIT_NOFILE soft limit: {} -> {}",
+                        prev,
+                        rl.rlim_cur
+                    );
+                } else {
+                    // Re-read current soft limit if OS rejected raising it.
+                    let _ = libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl);
+                }
+            }
+            Some((rl.rlim_cur as usize).min(usize::MAX))
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+#[cfg(unix)]
+fn count_open_fds() -> usize {
+    #[cfg(target_os = "macos")]
+    const FD_DIR: &str = "/dev/fd";
+    #[cfg(not(target_os = "macos"))]
+    const FD_DIR: &str = "/proc/self/fd";
+
+    std::fs::read_dir(FD_DIR)
+        .map(|it| it.count())
+        .unwrap_or(128)
+}
+
+/// Computes the safe socket pool size reserving at least `MIN_FD_HEADROOM` FDs for the rest of
+/// the process (Flutter UI, IPC runtimes, video/audio, logs). Returns `None` if fewer than
+/// `MIN_BIRTHDAY_POOL_SOCKETS` can be safely allocated without risking `EMFILE`.
+pub fn compute_safe_pool_size(
+    requested: usize,
+    soft_limit: Option<usize>,
+    open_fds: usize,
+) -> Option<usize> {
+    if requested == 0 {
+        return None;
+    }
+    let cap = match soft_limit {
+        Some(limit) => limit.saturating_sub(open_fds.saturating_add(MIN_FD_HEADROOM)),
+        None => requested,
+    };
+    let effective = requested.min(cap);
+    let min_required = MIN_BIRTHDAY_POOL_SOCKETS.min(requested);
+    if effective < min_required {
+        None
+    } else {
+        Some(effective)
+    }
+}
+
+/// Opens up to `count` UDP sockets bound to `bind_ip:0`, strictly preserving FD headroom so the
+/// host process never hits `EMFILE`. Any bind error aborts and drops all sockets immediately.
+pub async fn bind_socket_pool(bind_ip: Ipv4Addr, count: usize) -> ResultType<SocketPoolGuard> {
+    let soft_limit = ensure_nofile_soft_limit();
+    #[cfg(unix)]
+    let open_fds = count_open_fds();
+    #[cfg(not(unix))]
+    let open_fds = 0usize;
+
+    let Some(safe_count) = compute_safe_pool_size(count, soft_limit, open_fds) else {
+        bail!(
+            "insufficient FD headroom for L5 socket pool (soft_limit={:?}, open_fds={}, reserve={})",
+            soft_limit,
+            open_fds,
+            MIN_FD_HEADROOM
+        );
+    };
+
+    let mut sockets = Vec::with_capacity(safe_count);
+    for _ in 0..safe_count {
+        match UdpSocket::bind(SocketAddr::new(IpAddr::V4(bind_ip), 0)).await {
+            Ok(sock) => sockets.push(Arc::new(sock)),
+            Err(err) => {
+                // Fail-closed: drop every socket already bound instead of leaving the process
+                // pinned at 0 free FDs (which would crash concurrent Tokio/IPC callers).
+                drop(sockets);
+                return Err(err.into());
+            }
+        }
+    }
+    if sockets.is_empty() {
+        bail!("failed to bind hard-side UDP socket pool");
+    }
+    Ok(SocketPoolGuard::new(sockets))
+}
+
+/// Probes distinct public numeric STUN servers in parallel across pool sockets (bounded by
+/// 450ms) so destination-hashed ECMP NAT pools (e.g. enterprise dual-egress gateways) reliably
+/// surface all egress IPs, then merges with `profile.external_ipv4s` capped at `MAX_BIRTHDAY_HARD_IPS`.
+async fn collect_hard_side_egress_ips(
+    pool: &SocketPoolGuard,
+    profile: &LocalNatProfile,
+) -> Vec<Ipv4Addr> {
+    let mut observed: Vec<Ipv4Addr> = Vec::new();
+    let targets: Vec<SocketAddr> = DEFAULT_NUMERIC_STUN_ADDRS
+        .iter()
+        .filter_map(|s| s.parse::<SocketAddr>().ok())
+        .collect();
+
+    let mut futs = Vec::with_capacity(targets.len());
+    for (idx, target) in targets.into_iter().enumerate() {
+        let Some(sock) = pool.get(idx).cloned() else {
+            break;
+        };
+        futs.push(async move {
+            let mut tx_id = [0u8; 12];
+            rand::thread_rng().fill_bytes(&mut tx_id);
+            let req = super::nat_probe::build_stun_binding_request(&tx_id);
+            if sock.send_to(&req, target).await.is_err() {
+                return None;
+            }
+            let mut buf = [0u8; 512];
+            let Ok(Ok((n, _))) =
+                time::timeout(Duration::from_millis(450), sock.recv_from(&mut buf)).await
+            else {
+                return None;
+            };
+            let mapped = super::nat_probe::parse_stun_binding_response(&buf[..n], &tx_id)?;
+            match mapped.ip() {
+                IpAddr::V4(v4) if is_usable_public_stun_ipv4(v4) => Some(v4),
+                _ => None,
+            }
+        });
+    }
+
+    for maybe_ip in hbb_common::futures::future::join_all(futs).await {
+        if let Some(v4) = maybe_ip {
+            if !observed.contains(&v4) {
+                observed.push(v4);
+            }
+        }
+    }
+    for &ip in &profile.external_ipv4s {
+        if is_usable_public_stun_ipv4(ip) && !observed.contains(&ip) {
+            observed.push(ip);
+        }
+    }
+    observed.truncate(MAX_BIRTHDAY_HARD_IPS);
+    observed
 }
 
 /// Controlled-side UDP punch handshake: waits for valid HMAC `SYN`, replies `ACK` (re-sending on
@@ -438,6 +1176,16 @@ impl ControlledResponder {
     /// existing UPnP mapping against the current gateway, local IP, and STUN public IPv4 so
     /// PPPoE IP rotations or Wi-Fi switches never leave stale public IPs advertised.
     pub async fn ensure_warm(&self) {
+        self.ensure_warm_inner(false).await;
+    }
+
+    /// Invoked after a debounced OS network change (`SCDynamicStore`) to force single-flight
+    /// refresh of both NAT profile and UPnP/PCP/NAT-PMP mapping, bypassing the 60s retry cooldown.
+    pub async fn on_network_changed(&self) {
+        self.ensure_warm_inner(true).await;
+    }
+
+    async fn ensure_warm_inner(&self, force: bool) {
         let gw_local = super::upnp::current_gateway_and_local_ipv4().await;
         let existing_stale = {
             let mut slot = self.upnp_slot.lock().await;
@@ -461,10 +1209,10 @@ impl ControlledResponder {
             let slot = self.upnp_slot.lock().await;
             slot.is_some()
         };
-        if has_valid_upnp && super::global_nat_cache().cached().is_some() {
+        if !force && has_valid_upnp && super::global_nat_cache().cached().is_some() {
             return;
         }
-        if !existing_stale {
+        if !force && !existing_stale {
             let last = self
                 .last_warm_attempt
                 .lock()
@@ -630,7 +1378,12 @@ impl ControlledResponder {
                     .live_upnp_slot_for_profile(profile.external_ipv4)
                     .await
                     .map(|(_, ext)| ext);
-                let payload = build_nat_profile_payload(&profile, &[], upnp_addr);
+                let lan_addrs: Vec<SocketAddr> = profile
+                    .lan_ipv4s
+                    .iter()
+                    .map(|ip| SocketAddr::new(IpAddr::V4(*ip), 0))
+                    .collect();
+                let payload = build_nat_profile_payload(&profile, &lan_addrs, upnp_addr);
                 if let Ok(val) = serde_json::to_value(payload) {
                     let reply = SignalEnvelope::new(
                         "nat_profile",
@@ -642,8 +1395,366 @@ impl ControlledResponder {
                     let _ = out_tx.try_send(reply);
                 }
             }
+            "punch_plan" => {
+                if env.trace_id.trim().is_empty() {
+                    return;
+                }
+                let Ok(permit) = self.offer_slots.clone().try_acquire_owned() else {
+                    let sync_rej = PunchSyncPayload {
+                        ready: false,
+                        reason: Some("busy".to_owned()),
+                        easy_endpoint: None,
+                        hard_ips: Vec::new(),
+                        predicted_port: None,
+                        start_after_ms: 0,
+                    };
+                    if let Ok(val) = serde_json::to_value(sync_rej) {
+                        let _ = out_tx.try_send(SignalEnvelope::new(
+                            "punch_sync",
+                            env.trace_id,
+                            Config::get_id(),
+                            env.from_device,
+                            val,
+                        ));
+                    }
+                    return;
+                };
+                let this = self.clone();
+                tokio::spawn(async move {
+                    if let Err(err) = this.handle_punch_plan(env, out_tx, permit).await {
+                        log::debug!("vibe_p2p controlled punch_plan ended: {err}");
+                    }
+                });
+            }
+            "punch_sync" => {
+                log::trace!("vibe_p2p controlled ignoring unsolicited punch_sync");
+            }
             _ => {}
         }
+    }
+
+    async fn handle_punch_plan(
+        self: Arc<Self>,
+        env: SignalEnvelope,
+        out_tx: mpsc::Sender<SignalEnvelope>,
+        _permit: OwnedSemaphorePermit,
+    ) -> ResultType<()> {
+        let plan: PunchPlanPayload = serde_json::from_value(env.payload)
+            .map_err(|e| anyhow!("invalid punch_plan payload: {e}"))?;
+        let secret = BASE64_STANDARD
+            .decode(plan.punch_secret_b64.trim())
+            .map_err(|_| anyhow!("invalid punch_secret_b64 in punch_plan"))?;
+        if secret.len() != PUNCH_SECRET_LEN {
+            bail!("invalid punch secret length in punch_plan");
+        }
+        let my_id = Config::get_id();
+        let peer_device = env.from_device.clone();
+        let trace_id = env.trace_id.clone();
+
+        let send_reject = |reason: &str| {
+            let rej = PunchSyncPayload {
+                ready: false,
+                reason: Some(reason.to_owned()),
+                easy_endpoint: None,
+                hard_ips: Vec::new(),
+                predicted_port: None,
+                start_after_ms: 0,
+            };
+            if let Ok(val) = serde_json::to_value(rej) {
+                let _ = out_tx.try_send(SignalEnvelope::new(
+                    "punch_sync",
+                    trace_id.clone(),
+                    my_id.clone(),
+                    peer_device.clone(),
+                    val,
+                ));
+            }
+        };
+
+        if plan.strategy == "birthday" && !global_birthday_cooldown().try_acquire(&peer_device) {
+            send_reject("cooldown");
+            bail!("birthday punch rejected by 60s per-peer cooldown");
+        }
+
+        let profile = super::global_nat_cache().snapshot_and_refresh_bg();
+        let (sock, peer_addr, init_pkt) =
+            match (plan.strategy.as_str(), plan.controller_role.as_str()) {
+                ("birthday", "easy") => {
+                    let easy_ep: SocketAddr = plan
+                        .easy_endpoint
+                        .as_deref()
+                        .and_then(|s| s.parse().ok())
+                        .filter(|a: &SocketAddr| match a.ip() {
+                            IpAddr::V4(v4) => is_usable_public_stun_ipv4(v4) && a.port() > 0,
+                            IpAddr::V6(_) => false,
+                        })
+                        .ok_or_else(|| anyhow!("missing or invalid easy_endpoint"))?;
+
+                    let mut pool =
+                        bind_socket_pool(Ipv4Addr::UNSPECIFIED, BIRTHDAY_HARD_SOCKETS).await?;
+                    let hard_ips = collect_hard_side_egress_ips(&pool, &profile).await;
+                    if hard_ips.is_empty() {
+                        send_reject("no_egress_ip");
+                        bail!("hard-side could not determine public egress IP");
+                    }
+                    let sync = PunchSyncPayload {
+                        ready: true,
+                        reason: None,
+                        easy_endpoint: None,
+                        hard_ips: hard_ips.iter().map(|ip| ip.to_string()).collect(),
+                        predicted_port: None,
+                        start_after_ms: 40,
+                    };
+                    out_tx
+                        .send(SignalEnvelope::new(
+                            "punch_sync",
+                            trace_id.clone(),
+                            my_id,
+                            peer_device,
+                            serde_json::to_value(sync)?,
+                        ))
+                        .await
+                        .map_err(|_| anyhow!("signal channel closed before punch_sync"))?;
+                    if plan.start_after_ms > 0 {
+                        time::sleep(Duration::from_millis(plan.start_after_ms.min(500))).await;
+                    }
+                    execute_symmetric_hard_side(
+                        &mut pool,
+                        easy_ep,
+                        &secret,
+                        &trace_id,
+                        BIRTHDAY_HARD_PACE_DURATION,
+                        L4_L5_TOTAL_TIMEOUT,
+                    )
+                    .await?
+                }
+                ("birthday", "hard") => {
+                    let hard_ips: Vec<Ipv4Addr> = plan
+                        .hard_ips
+                        .iter()
+                        .filter_map(|s| s.parse::<Ipv4Addr>().ok())
+                        .filter(|ip| is_usable_public_stun_ipv4(*ip))
+                        .take(MAX_BIRTHDAY_HARD_IPS)
+                        .collect();
+                    if hard_ips.is_empty() {
+                        send_reject("no_hard_ips");
+                        bail!("missing valid hard_ips in birthday punch_plan");
+                    }
+                    let sock = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
+                    let Some(easy_ep) = probe_socket_external_addr(&sock).await else {
+                        send_reject("stun_failed");
+                        bail!("easy-side failed to probe external STUN endpoint");
+                    };
+                    let sync = PunchSyncPayload {
+                        ready: true,
+                        reason: None,
+                        easy_endpoint: Some(easy_ep.to_string()),
+                        hard_ips: Vec::new(),
+                        predicted_port: None,
+                        start_after_ms: 40,
+                    };
+                    out_tx
+                        .send(SignalEnvelope::new(
+                            "punch_sync",
+                            trace_id.clone(),
+                            my_id,
+                            peer_device,
+                            serde_json::to_value(sync)?,
+                        ))
+                        .await
+                        .map_err(|_| anyhow!("signal channel closed before punch_sync"))?;
+                    // Give the remote Hard side ~180ms (cross-border WSS OWD + start of 256-socket
+                    // outbound SYN pacing) so NAT pinholes open before Round 1 spray arrives.
+                    time::sleep(Duration::from_millis(180)).await;
+                    let rounds = build_birthday_target_rounds(&hard_ips);
+                    execute_symmetric_easy_side(
+                        sock,
+                        rounds,
+                        &secret,
+                        &trace_id,
+                        BIRTHDAY_EASY_ROUND_PACE_DURATION,
+                        L4_L5_TOTAL_TIMEOUT,
+                    )
+                    .await?
+                }
+                ("port_pred", "easy") => {
+                    let easy_ep: SocketAddr = plan
+                        .easy_endpoint
+                        .as_deref()
+                        .and_then(|s| s.parse().ok())
+                        .filter(|a: &SocketAddr| match a.ip() {
+                            IpAddr::V4(v4) => is_usable_public_stun_ipv4(v4) && a.port() > 0,
+                            IpAddr::V6(_) => false,
+                        })
+                        .ok_or_else(|| anyhow!("missing or invalid easy_endpoint"))?;
+                    let stride = plan
+                        .stride
+                        .or_else(|| profile.udp_nat.port_stride())
+                        .unwrap_or(1);
+                    let sock = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
+                    let Some(base_ep) = probe_socket_external_addr(&sock).await else {
+                        send_reject("stun_failed");
+                        bail!("seq-side failed to probe external STUN endpoint");
+                    };
+                    let predicted = (base_ep.port() as i32 + stride).clamp(1024, 65535) as u16;
+                    let sync = PunchSyncPayload {
+                        ready: true,
+                        reason: None,
+                        easy_endpoint: None,
+                        hard_ips: vec![base_ep.ip().to_string()],
+                        predicted_port: Some(predicted),
+                        start_after_ms: 30,
+                    };
+                    out_tx
+                        .send(SignalEnvelope::new(
+                            "punch_sync",
+                            trace_id.clone(),
+                            my_id,
+                            peer_device,
+                            serde_json::to_value(sync)?,
+                        ))
+                        .await
+                        .map_err(|_| anyhow!("signal channel closed before punch_sync"))?;
+                    let mut pool = SocketPoolGuard::new(vec![sock]);
+                    execute_symmetric_hard_side(
+                        &mut pool,
+                        easy_ep,
+                        &secret,
+                        &trace_id,
+                        PORT_PRED_PACE_DURATION,
+                        L4_L5_TOTAL_TIMEOUT,
+                    )
+                    .await?
+                }
+                ("port_pred", "hard") => {
+                    let hard_ip = plan
+                        .hard_ips
+                        .iter()
+                        .find_map(|s| s.parse::<Ipv4Addr>().ok())
+                        .filter(|ip| is_usable_public_stun_ipv4(*ip))
+                        .ok_or_else(|| anyhow!("missing valid hard_ip in port_pred"))?;
+                    let predicted_port = plan
+                        .predicted_port
+                        .filter(|&p| p >= 1024)
+                        .ok_or_else(|| anyhow!("missing predicted_port in port_pred"))?;
+                    let sock = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
+                    let Some(easy_ep) = probe_socket_external_addr(&sock).await else {
+                        send_reject("stun_failed");
+                        bail!("easy-side failed to probe external STUN endpoint");
+                    };
+                    let sync = PunchSyncPayload {
+                        ready: true,
+                        reason: None,
+                        easy_endpoint: Some(easy_ep.to_string()),
+                        hard_ips: Vec::new(),
+                        predicted_port: None,
+                        start_after_ms: 30,
+                    };
+                    out_tx
+                        .send(SignalEnvelope::new(
+                            "punch_sync",
+                            trace_id.clone(),
+                            my_id,
+                            peer_device,
+                            serde_json::to_value(sync)?,
+                        ))
+                        .await
+                        .map_err(|_| anyhow!("signal channel closed before punch_sync"))?;
+                    time::sleep(Duration::from_millis(30)).await;
+                    let window = generate_port_prediction_targets(hard_ip, predicted_port);
+                    let rounds = vec![window.clone(), window.clone(), window];
+                    execute_symmetric_easy_side(
+                        sock,
+                        rounds,
+                        &secret,
+                        &trace_id,
+                        PORT_PRED_PACE_DURATION,
+                        L4_L5_TOTAL_TIMEOUT,
+                    )
+                    .await?
+                }
+                ("bi_port_pred", "seq") => {
+                    let remote_ip = plan
+                        .hard_ips
+                        .iter()
+                        .find_map(|s| s.parse::<Ipv4Addr>().ok())
+                        .filter(|ip| is_usable_public_stun_ipv4(*ip))
+                        .ok_or_else(|| anyhow!("missing valid remote_ip in bi_port_pred"))?;
+                    let remote_pred = plan
+                        .predicted_port
+                        .filter(|&p| p >= 1024)
+                        .ok_or_else(|| anyhow!("missing predicted_port in bi_port_pred"))?;
+                    let local_stride = profile.udp_nat.port_stride().unwrap_or(1);
+                    let sock = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
+                    let Some(base_ep) = probe_socket_external_addr(&sock).await else {
+                        send_reject("stun_failed");
+                        bail!("bi-seq side failed to probe external STUN endpoint");
+                    };
+                    let local_pred =
+                        (base_ep.port() as i32 + local_stride).clamp(1024, 65535) as u16;
+                    let sync = PunchSyncPayload {
+                        ready: true,
+                        reason: None,
+                        easy_endpoint: None,
+                        hard_ips: vec![base_ep.ip().to_string()],
+                        predicted_port: Some(local_pred),
+                        start_after_ms: 30,
+                    };
+                    out_tx
+                        .send(SignalEnvelope::new(
+                            "punch_sync",
+                            trace_id.clone(),
+                            my_id,
+                            peer_device,
+                            serde_json::to_value(sync)?,
+                        ))
+                        .await
+                        .map_err(|_| anyhow!("signal channel closed before punch_sync"))?;
+                    time::sleep(Duration::from_millis(30)).await;
+                    let window = generate_port_prediction_targets(remote_ip, remote_pred);
+                    let rounds = vec![window.clone(), window.clone(), window];
+                    execute_symmetric_easy_side(
+                        sock,
+                        rounds,
+                        &secret,
+                        &trace_id,
+                        PORT_PRED_PACE_DURATION,
+                        L4_L5_TOTAL_TIMEOUT,
+                    )
+                    .await?
+                }
+                _ => {
+                    send_reject("unsupported_strategy");
+                    bail!("unsupported punch_plan strategy");
+                }
+            };
+
+        let (kcp, stream) = KcpStream::accept_with_profile(
+            sock,
+            KCP_HANDSHAKE_TIMEOUT,
+            init_pkt,
+            KcpTuningProfile::VibeP2p,
+        )
+        .await?;
+        log::info!(
+            "vibe_p2p controlled accepted transport=P2P/UDP strategy={} upgrade_mode={}",
+            plan.strategy,
+            plan.upgrade_mode
+        );
+        if plan.upgrade_mode {
+            super::upgrade::handle_controlled_hot_swap(stream, Some(kcp)).await?;
+        } else {
+            let _kcp = kcp;
+            crate::server::create_tcp_connection(
+                self.server.clone(),
+                stream,
+                peer_addr,
+                true,
+                ConnectionMeta::default(),
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     async fn handle_offer(
@@ -830,6 +1941,7 @@ impl ControlledResponder {
                 trace_id.clone(),
                 self.server.clone(),
                 None,
+                offer.upgrade_mode,
             );
         }
 
@@ -842,6 +1954,7 @@ impl ControlledResponder {
                 trace_id.clone(),
                 self.server.clone(),
                 None,
+                offer.upgrade_mode,
             );
         }
 
@@ -854,6 +1967,7 @@ impl ControlledResponder {
                 trace_id.clone(),
                 self.server.clone(),
                 l2_permit,
+                offer.upgrade_mode,
             );
         }
 
@@ -872,19 +1986,34 @@ impl ControlledResponder {
                     drop(offer_permit);
                     let peer_addr = webrtc_stream.local_addr();
                     let stream_for_cleanup = webrtc_stream.clone();
-                    log::info!("vibe_p2p controlled accepted transport=P2P/WebRTC");
-                    if let Err(err) = crate::server::create_tcp_connection(
-                        self.server.clone(),
-                        Stream::WebRTC(webrtc_stream),
-                        peer_addr,
-                        true,
-                        ConnectionMeta::default(),
-                    )
-                    .await
-                    {
-                        log::debug!("vibe_p2p controlled WebRTC session ended: {err}");
+                    log::info!(
+                        "vibe_p2p controlled accepted transport=P2P/WebRTC upgrade_mode={}",
+                        offer.upgrade_mode
+                    );
+                    if offer.upgrade_mode {
+                        if let Err(err) = super::upgrade::handle_controlled_hot_swap(
+                            Stream::WebRTC(webrtc_stream),
+                            None,
+                        )
+                        .await
+                        {
+                            log::debug!("vibe_p2p controlled WebRTC hot-swap ended: {err}");
+                            stream_for_cleanup.close().await;
+                        }
+                    } else {
+                        if let Err(err) = crate::server::create_tcp_connection(
+                            self.server.clone(),
+                            Stream::WebRTC(webrtc_stream),
+                            peer_addr,
+                            true,
+                            ConnectionMeta::default(),
+                        )
+                        .await
+                        {
+                            log::debug!("vibe_p2p controlled WebRTC session ended: {err}");
+                        }
+                        stream_for_cleanup.close().await;
                     }
-                    stream_for_cleanup.close().await;
                 }
             }
             Some(Err(err)) => {
@@ -910,6 +2039,7 @@ fn spawn_controlled_udp_leg(
     trace_id: String,
     server: ServerPtr,
     upnp_permit: Option<OwnedSemaphorePermit>,
+    upgrade_mode: bool,
 ) {
     tokio::spawn(async move {
         let _upnp_permit = upnp_permit;
@@ -926,14 +2056,28 @@ fn spawn_controlled_udp_leg(
             return;
         };
 
-        let Ok((_kcp, stream)) =
-            KcpStream::accept(socket, KCP_HANDSHAKE_TIMEOUT, init_packet).await
+        let Ok((kcp, stream)) = KcpStream::accept_with_profile(
+            socket,
+            KCP_HANDSHAKE_TIMEOUT,
+            init_packet,
+            KcpTuningProfile::VibeP2p,
+        )
+        .await
         else {
             return;
         };
 
-        log::info!("vibe_p2p controlled accepted transport={label}");
+        log::info!(
+            "vibe_p2p controlled accepted transport={label} upgrade_mode={upgrade_mode}"
+        );
+        if upgrade_mode {
+            if let Err(err) = super::upgrade::handle_controlled_hot_swap(stream, Some(kcp)).await {
+                log::debug!("vibe_p2p controlled {label} hot-swap ended: {err}");
+            }
+            return;
+        }
         // `_kcp` and `_upnp_permit` stay alive for the full lifetime of `create_tcp_connection`.
+        let _kcp = kcp;
         if let Err(err) = crate::server::create_tcp_connection(
             server,
             stream,
@@ -950,7 +2094,7 @@ fn spawn_controlled_udp_leg(
 
 /// RAII guard that deterministically aborts a spawned background task on drop so outer
 /// `select!` cancellation or early `?` returns never detach tasks holding `SignalSession`.
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
+pub(crate) struct AbortOnDrop(pub(crate) tokio::task::JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
@@ -963,6 +2107,12 @@ pub struct VibeP2pResult {
     pub kcp: Option<KcpStream>,
     pub stream_type: &'static str,
     pub signed_id_pk: Vec<u8>,
+}
+
+pub(crate) struct Stage2Transport {
+    pub stream: Stream,
+    pub kcp: Option<KcpStream>,
+    pub stream_type: &'static str,
 }
 
 struct P2pTransportWinner {
@@ -1025,7 +2175,12 @@ async fn race_udp_candidates(
                 let sock =
                     dial_authenticated_udp_punch(target, &sec, &tid, STAGE1_UDP_PUNCH_TIMEOUT)
                         .await?;
-                let (kcp, stream) = KcpStream::connect(sock, KCP_HANDSHAKE_TIMEOUT).await?;
+                let (kcp, stream) = KcpStream::connect_with_profile(
+                    sock,
+                    KCP_HANDSHAKE_TIMEOUT,
+                    KcpTuningProfile::VibeP2p,
+                )
+                .await?;
                 Ok(P2pTransportWinner {
                     stream,
                     kcp: Some(kcp),
@@ -1039,17 +2194,15 @@ async fn race_udp_candidates(
     Ok(winner)
 }
 
-/// Controlling-side Stage 1 P2P racing (`L0 LAN/VPN`, `L1 IPv6`, `L2 UPnP`, `L3 WebRTC Trickle ICE`).
-pub async fn race_l0_to_l3(
+async fn race_l0_to_l3_inner(
     peer_id: &str,
-    key: &str,
     ws_url: &str,
     access_token: &str,
     my_device_id: &str,
     nat_cache: &NatProfileCache,
-    mut pk_rx: watch::Receiver<Option<Vec<u8>>>,
-) -> ResultType<VibeP2pResult> {
-    let started = Instant::now();
+    upgrade_mode: bool,
+    webrtc_timeout_ms: u64,
+) -> ResultType<P2pTransportWinner> {
     let trace_id = Uuid::new_v4().to_string();
     let mut punch_secret = [0u8; PUNCH_SECRET_LEN];
     rand::thread_rng().fill_bytes(&mut punch_secret);
@@ -1071,6 +2224,7 @@ pub async fn race_l0_to_l3(
         session_key: session_key.clone(),
         punch_secret_b64,
         nat_profile: build_nat_profile_payload(&local_profile, &[], None),
+        upgrade_mode,
     };
     let offer_env = SignalEnvelope::new(
         "offer",
@@ -1266,7 +2420,7 @@ pub async fn race_l0_to_l3(
                     .stream()
                     .cloned()
                     .ok_or_else(|| anyhow!("missing webrtc offerer"))?;
-                stream.wait_connected(STAGE1_WEBRTC_TIMEOUT_MS).await?;
+                stream.wait_connected(webrtc_timeout_ms).await?;
                 if stream.is_relayed().await.unwrap_or(true) {
                     bail!("WebRTC did not confirm direct ICE pair; rejecting in P2P leg");
                 }
@@ -1289,7 +2443,7 @@ pub async fn race_l0_to_l3(
     if race_futs.is_empty() {
         drop(ice_forward_task);
         drop(remote_ice_task);
-        bail!("no viable Stage 1 P2P candidates");
+        bail!("no viable P2P candidates");
     }
 
     let race_outcome = select_ok(race_futs).await;
@@ -1297,6 +2451,30 @@ pub async fn race_l0_to_l3(
     drop(remote_ice_task);
 
     let (winner, _unfinished) = race_outcome?;
+    Ok(winner)
+}
+
+/// Controlling-side Stage 1 P2P racing (`L0 LAN/VPN`, `L1 IPv6`, `L2 UPnP`, `L3 WebRTC Trickle ICE`).
+pub async fn race_l0_to_l3(
+    peer_id: &str,
+    key: &str,
+    ws_url: &str,
+    access_token: &str,
+    my_device_id: &str,
+    nat_cache: &NatProfileCache,
+    mut pk_rx: watch::Receiver<Option<Vec<u8>>>,
+) -> ResultType<VibeP2pResult> {
+    let started = Instant::now();
+    let winner = race_l0_to_l3_inner(
+        peer_id,
+        ws_url,
+        access_token,
+        my_device_id,
+        nat_cache,
+        false,
+        STAGE1_WEBRTC_TIMEOUT_MS,
+    )
+    .await?;
 
     // Keep an RAII guard armed across `wait_for_signed_id_pk` so cancellation or error
     // always invokes `close_detached()` and never leaks the RTCPeerConnection in SESSIONS.
@@ -1331,6 +2509,367 @@ pub async fn race_l0_to_l3(
         kcp: winner.kcp,
         stream_type: winner.stream_type,
         signed_id_pk,
+    })
+}
+
+/// Controlling-side Stage 2 `L0-L3` hot-swap race (`upgrade_mode = true`).
+pub(crate) async fn race_l0_to_l3_upgrade(
+    peer_id: &str,
+    ws_url: &str,
+    access_token: &str,
+    my_device_id: &str,
+    nat_cache: &NatProfileCache,
+    timeout_dur: Duration,
+) -> ResultType<Stage2Transport> {
+    let timeout_ms = timeout_dur.as_millis().clamp(1000, 15_000) as u64;
+    let winner = time::timeout(
+        timeout_dur,
+        race_l0_to_l3_inner(
+            peer_id,
+            ws_url,
+            access_token,
+            my_device_id,
+            nat_cache,
+            true,
+            timeout_ms,
+        ),
+    )
+    .await
+    .map_err(|_| anyhow!("Stage 2 L0-L3 race timeout"))??;
+    Ok(Stage2Transport {
+        stream: winner.stream,
+        kcp: winner.kcp,
+        stream_type: winner.stream_type,
+    })
+}
+
+async fn wait_for_punch_sync(
+    session: &mut SignalSession,
+    trace_id: &str,
+) -> ResultType<PunchSyncPayload> {
+    let deadline = time::Instant::now() + PUNCH_SYNC_TIMEOUT;
+    loop {
+        let rem = deadline.saturating_duration_since(time::Instant::now());
+        if rem.is_zero() {
+            bail!("punch_sync timeout");
+        }
+        let maybe_env = time::timeout(rem, session.recv())
+            .await
+            .map_err(|_| anyhow!("punch_sync timeout"))?;
+        let Some(env) = maybe_env else {
+            bail!("signal closed before punch_sync");
+        };
+        if env.trace_id != trace_id {
+            continue;
+        }
+        if env.msg_type == "reject" {
+            bail!("punch_plan rejected by peer");
+        }
+        if env.msg_type == "punch_sync" {
+            let sync: PunchSyncPayload = serde_json::from_value(env.payload)
+                .map_err(|e| anyhow!("invalid punch_sync payload: {e}"))?;
+            if !sync.ready {
+                let reason = sync.reason.as_deref().unwrap_or("not_ready");
+                bail!("peer declined punch_plan ({reason})");
+            }
+            return Ok(sync);
+        }
+    }
+}
+
+/// Controlling-side Stage 2 `L4` (Port Prediction) / `L5` (Birthday Attack) executor.
+pub(crate) async fn run_symmetric_punch_upgrade(
+    peer_id: &str,
+    ws_url: &str,
+    access_token: &str,
+    my_device_id: &str,
+    local_profile: &LocalNatProfile,
+    strategy: SymmetricStrategy,
+) -> ResultType<Stage2Transport> {
+    let started = Instant::now();
+    let trace_id = Uuid::new_v4().to_string();
+    let mut punch_secret = [0u8; PUNCH_SECRET_LEN];
+    rand::thread_rng().fill_bytes(&mut punch_secret);
+    let punch_secret_b64 = BASE64_STANDARD.encode(punch_secret);
+
+    let mut session = SignalSession::connect(ws_url, access_token, my_device_id).await?;
+
+    let sock = match strategy {
+        SymmetricStrategy::Birthday { easy_is_local: true } => {
+            let sock = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
+            let easy_ep = probe_socket_external_addr(&sock)
+                .await
+                .ok_or_else(|| anyhow!("L5 easy-side STUN probe failed"))?;
+            let plan = PunchPlanPayload {
+                strategy: "birthday".to_owned(),
+                punch_secret_b64,
+                controller_role: "easy".to_owned(),
+                easy_endpoint: Some(easy_ep.to_string()),
+                hard_ips: Vec::new(),
+                predicted_port: None,
+                stride: None,
+                upgrade_mode: true,
+                start_after_ms: 40,
+            };
+            session
+                .send(SignalEnvelope::new(
+                    "punch_plan",
+                    trace_id.clone(),
+                    my_device_id,
+                    peer_id,
+                    serde_json::to_value(plan)?,
+                ))
+                .await?;
+            let sync = wait_for_punch_sync(&mut session, &trace_id).await?;
+            let hard_ips: Vec<Ipv4Addr> = sync
+                .hard_ips
+                .iter()
+                .filter_map(|s| s.parse::<Ipv4Addr>().ok())
+                .filter(|ip| is_usable_public_stun_ipv4(*ip))
+                .take(MAX_BIRTHDAY_HARD_IPS)
+                .collect();
+            if hard_ips.is_empty() {
+                bail!("peer punch_sync returned no usable hard_ips");
+            }
+            if sync.start_after_ms > 0 {
+                time::sleep(Duration::from_millis(sync.start_after_ms.min(500))).await;
+            }
+            let rounds = build_birthday_target_rounds(&hard_ips);
+            let (connected, _, _) = execute_symmetric_easy_side(
+                sock,
+                rounds,
+                &punch_secret,
+                &trace_id,
+                BIRTHDAY_EASY_ROUND_PACE_DURATION,
+                L4_L5_TOTAL_TIMEOUT,
+            )
+            .await?;
+            connected
+        }
+        SymmetricStrategy::Birthday {
+            easy_is_local: false,
+        } => {
+            let mut pool = bind_socket_pool(Ipv4Addr::UNSPECIFIED, BIRTHDAY_HARD_SOCKETS).await?;
+            let hard_ips = collect_hard_side_egress_ips(&pool, local_profile).await;
+            if hard_ips.is_empty() {
+                bail!("L5 hard-side could not determine public egress IP");
+            }
+            log::info!(
+                "vibe_p2p L5 birthday starting role=hard sockets={} egress_ips={}",
+                pool.len(),
+                hard_ips.len()
+            );
+            let plan = PunchPlanPayload {
+                strategy: "birthday".to_owned(),
+                punch_secret_b64,
+                controller_role: "hard".to_owned(),
+                easy_endpoint: None,
+                hard_ips: hard_ips.iter().map(|ip| ip.to_string()).collect(),
+                predicted_port: None,
+                stride: None,
+                upgrade_mode: true,
+                start_after_ms: 40,
+            };
+            session
+                .send(SignalEnvelope::new(
+                    "punch_plan",
+                    trace_id.clone(),
+                    my_device_id,
+                    peer_id,
+                    serde_json::to_value(plan)?,
+                ))
+                .await?;
+            let sync = wait_for_punch_sync(&mut session, &trace_id).await?;
+            let easy_ep: SocketAddr = sync
+                .easy_endpoint
+                .as_deref()
+                .and_then(|s| s.parse().ok())
+                .filter(|a: &SocketAddr| match a.ip() {
+                    IpAddr::V4(v4) => is_usable_public_stun_ipv4(v4) && a.port() > 0,
+                    IpAddr::V6(_) => false,
+                })
+                .ok_or_else(|| anyhow!("peer punch_sync returned invalid easy_endpoint"))?;
+            let (connected, _, _) = execute_symmetric_hard_side(
+                &mut pool,
+                easy_ep,
+                &punch_secret,
+                &trace_id,
+                BIRTHDAY_HARD_PACE_DURATION,
+                L4_L5_TOTAL_TIMEOUT,
+            )
+            .await?;
+            connected
+        }
+        SymmetricStrategy::PortPrediction {
+            easy_is_local: true,
+            stride,
+        } => {
+            let sock = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
+            let easy_ep = probe_socket_external_addr(&sock)
+                .await
+                .ok_or_else(|| anyhow!("L4 easy-side STUN probe failed"))?;
+            let plan = PunchPlanPayload {
+                strategy: "port_pred".to_owned(),
+                punch_secret_b64,
+                controller_role: "easy".to_owned(),
+                easy_endpoint: Some(easy_ep.to_string()),
+                hard_ips: Vec::new(),
+                predicted_port: None,
+                stride: Some(stride),
+                upgrade_mode: true,
+                start_after_ms: 30,
+            };
+            session
+                .send(SignalEnvelope::new(
+                    "punch_plan",
+                    trace_id.clone(),
+                    my_device_id,
+                    peer_id,
+                    serde_json::to_value(plan)?,
+                ))
+                .await?;
+            let sync = wait_for_punch_sync(&mut session, &trace_id).await?;
+            let hard_ip = sync
+                .hard_ips
+                .iter()
+                .find_map(|s| s.parse::<Ipv4Addr>().ok())
+                .filter(|ip| is_usable_public_stun_ipv4(*ip))
+                .ok_or_else(|| anyhow!("peer punch_sync missing hard_ip"))?;
+            let predicted = sync
+                .predicted_port
+                .filter(|&p| p >= 1024)
+                .ok_or_else(|| anyhow!("peer punch_sync missing predicted_port"))?;
+            let window = generate_port_prediction_targets(hard_ip, predicted);
+            let rounds = vec![window.clone(), window.clone(), window];
+            let (connected, _, _) = execute_symmetric_easy_side(
+                sock,
+                rounds,
+                &punch_secret,
+                &trace_id,
+                PORT_PRED_PACE_DURATION,
+                L4_L5_TOTAL_TIMEOUT,
+            )
+            .await?;
+            connected
+        }
+        SymmetricStrategy::PortPrediction {
+            easy_is_local: false,
+            stride,
+        } => {
+            let sock = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
+            let base_ep = probe_socket_external_addr(&sock)
+                .await
+                .ok_or_else(|| anyhow!("L4 seq-side STUN probe failed"))?;
+            let predicted = (base_ep.port() as i32 + stride).clamp(1024, 65535) as u16;
+            let plan = PunchPlanPayload {
+                strategy: "port_pred".to_owned(),
+                punch_secret_b64,
+                controller_role: "hard".to_owned(),
+                easy_endpoint: None,
+                hard_ips: vec![base_ep.ip().to_string()],
+                predicted_port: Some(predicted),
+                stride: Some(stride),
+                upgrade_mode: true,
+                start_after_ms: 30,
+            };
+            session
+                .send(SignalEnvelope::new(
+                    "punch_plan",
+                    trace_id.clone(),
+                    my_device_id,
+                    peer_id,
+                    serde_json::to_value(plan)?,
+                ))
+                .await?;
+            let sync = wait_for_punch_sync(&mut session, &trace_id).await?;
+            let easy_ep: SocketAddr = sync
+                .easy_endpoint
+                .as_deref()
+                .and_then(|s| s.parse().ok())
+                .filter(|a: &SocketAddr| match a.ip() {
+                    IpAddr::V4(v4) => is_usable_public_stun_ipv4(v4) && a.port() > 0,
+                    IpAddr::V6(_) => false,
+                })
+                .ok_or_else(|| anyhow!("peer punch_sync missing easy_endpoint"))?;
+            let mut pool = SocketPoolGuard::new(vec![sock]);
+            let (connected, _, _) = execute_symmetric_hard_side(
+                &mut pool,
+                easy_ep,
+                &punch_secret,
+                &trace_id,
+                PORT_PRED_PACE_DURATION,
+                L4_L5_TOTAL_TIMEOUT,
+            )
+            .await?;
+            connected
+        }
+        SymmetricStrategy::BidirectionalPortPrediction { local_stride, .. } => {
+            let sock = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
+            let base_ep = probe_socket_external_addr(&sock)
+                .await
+                .ok_or_else(|| anyhow!("L4 bi-seq STUN probe failed"))?;
+            let local_pred = (base_ep.port() as i32 + local_stride).clamp(1024, 65535) as u16;
+            let plan = PunchPlanPayload {
+                strategy: "bi_port_pred".to_owned(),
+                punch_secret_b64,
+                controller_role: "seq".to_owned(),
+                easy_endpoint: None,
+                hard_ips: vec![base_ep.ip().to_string()],
+                predicted_port: Some(local_pred),
+                stride: Some(local_stride),
+                upgrade_mode: true,
+                start_after_ms: 30,
+            };
+            session
+                .send(SignalEnvelope::new(
+                    "punch_plan",
+                    trace_id.clone(),
+                    my_device_id,
+                    peer_id,
+                    serde_json::to_value(plan)?,
+                ))
+                .await?;
+            let sync = wait_for_punch_sync(&mut session, &trace_id).await?;
+            let remote_ip = sync
+                .hard_ips
+                .iter()
+                .find_map(|s| s.parse::<Ipv4Addr>().ok())
+                .filter(|ip| is_usable_public_stun_ipv4(*ip))
+                .ok_or_else(|| anyhow!("peer punch_sync missing remote_ip"))?;
+            let remote_pred = sync
+                .predicted_port
+                .filter(|&p| p >= 1024)
+                .ok_or_else(|| anyhow!("peer punch_sync missing remote predicted_port"))?;
+            let window = generate_port_prediction_targets(remote_ip, remote_pred);
+            let rounds = vec![window.clone(), window.clone(), window];
+            let (connected, _, _) = execute_symmetric_easy_side(
+                sock,
+                rounds,
+                &punch_secret,
+                &trace_id,
+                PORT_PRED_PACE_DURATION,
+                L4_L5_TOTAL_TIMEOUT,
+            )
+            .await?;
+            connected
+        }
+    };
+
+    let (kcp, stream) = KcpStream::connect_with_profile(
+        sock,
+        KCP_HANDSHAKE_TIMEOUT,
+        KcpTuningProfile::VibeP2p,
+    )
+    .await?;
+    log::info!(
+        "vibe_p2p Stage 2 symmetric punch won transport=P2P/UDP strategy={:?} elapsed_ms={}",
+        strategy,
+        started.elapsed().as_millis()
+    );
+    Ok(Stage2Transport {
+        stream,
+        kcp: Some(kcp),
+        stream_type: "P2P/UDP",
     })
 }
 
@@ -1496,5 +3035,427 @@ mod tests {
         // Dropping IceRouteGuard deterministically cleans up the route for reuse.
         drop(guard);
         assert!(responder.register_ice_route("trace-early-ice").is_some());
+    }
+
+    #[test]
+    fn select_symmetric_strategy_matrix_and_cooldown() {
+        assert_eq!(
+            select_symmetric_strategy(UdpNatType::Eim, UdpNatType::EdmSeq { stride: 2 }),
+            Some(SymmetricStrategy::PortPrediction {
+                easy_is_local: true,
+                stride: 2,
+            })
+        );
+        assert_eq!(
+            select_symmetric_strategy(UdpNatType::EdmSeq { stride: -1 }, UdpNatType::Eim),
+            Some(SymmetricStrategy::PortPrediction {
+                easy_is_local: false,
+                stride: -1,
+            })
+        );
+        assert_eq!(
+            select_symmetric_strategy(
+                UdpNatType::EdmSeq { stride: 1 },
+                UdpNatType::EdmSeq { stride: 2 }
+            ),
+            Some(SymmetricStrategy::BidirectionalPortPrediction {
+                local_stride: 1,
+                remote_stride: 2,
+            })
+        );
+        assert_eq!(
+            select_symmetric_strategy(UdpNatType::Eim, UdpNatType::EdmRand),
+            Some(SymmetricStrategy::Birthday {
+                easy_is_local: true,
+            })
+        );
+        assert_eq!(
+            select_symmetric_strategy(UdpNatType::EdmRand, UdpNatType::Eim),
+            Some(SymmetricStrategy::Birthday {
+                easy_is_local: false,
+            })
+        );
+        // Zero packet storm on physically unreachable or non-symmetric pairs
+        assert_eq!(
+            select_symmetric_strategy(UdpNatType::EdmRand, UdpNatType::EdmRand),
+            None
+        );
+        assert_eq!(
+            select_symmetric_strategy(UdpNatType::UdpBlocked, UdpNatType::Eim),
+            None
+        );
+        assert_eq!(
+            select_symmetric_strategy(UdpNatType::Eim, UdpNatType::UdpBlocked),
+            None
+        );
+        assert_eq!(
+            select_symmetric_strategy(UdpNatType::Eim, UdpNatType::Unknown),
+            None
+        );
+        assert_eq!(
+            select_symmetric_strategy(UdpNatType::Eim, UdpNatType::Eim),
+            None
+        );
+
+        // 60s per-peer cooldown enforcement
+        let cd = BirthdayCooldown::with_duration(Duration::from_secs(60));
+        assert!(cd.try_acquire("peer-A"));
+        assert!(!cd.try_acquire("peer-A"));
+        assert!(cd.remaining("peer-A").is_some());
+        assert!(cd.try_acquire("peer-B"));
+        assert!(!cd.try_acquire(""));
+    }
+
+    #[test]
+    fn confirm_packet_hmac_forgery_rejected() {
+        let secret = [0x33u8; 32];
+        let nonce = [0x11u8; PUNCH_NONCE_LEN];
+        let tid = "confirm-trace";
+        let conf = build_punch_packet(PUNCH_KIND_CONFIRM, &nonce, &secret, tid);
+        assert_eq!(
+            verify_punch_packet(&conf, PUNCH_KIND_CONFIRM, &secret, tid),
+            Some(nonce)
+        );
+        assert_eq!(
+            verify_punch_packet(&conf, PUNCH_KIND_ACK, &secret, tid),
+            None
+        );
+        let mut forged = conf;
+        forged[22] ^= 0xff;
+        assert_eq!(
+            verify_punch_packet(&forged, PUNCH_KIND_CONFIRM, &secret, tid),
+            None
+        );
+    }
+
+    /// Mock Cone NAT (EIM + APDF) over the full unprivileged port space (1024..=65535).
+    struct MockConeNat {
+        ext_ip: Ipv4Addr,
+        ext_port: u16,
+        pinholes: HashSet<SocketAddr>,
+    }
+
+    impl MockConeNat {
+        fn new(ext_ip: Ipv4Addr, ext_port: u16) -> Self {
+            Self {
+                ext_ip,
+                ext_port,
+                pinholes: HashSet::new(),
+            }
+        }
+
+        fn ext_endpoint(&self) -> SocketAddr {
+            SocketAddr::new(IpAddr::V4(self.ext_ip), self.ext_port)
+        }
+
+        fn send_outbound(&mut self, dst: SocketAddr) -> SocketAddr {
+            self.pinholes.insert(dst);
+            self.ext_endpoint()
+        }
+
+        fn allow_inbound(&self, src: SocketAddr, dst: SocketAddr) -> bool {
+            dst == self.ext_endpoint() && self.pinholes.contains(&src)
+        }
+    }
+
+    /// Mock Sequential Symmetric NAT (EDM_SEQ + APDF) over full R = 64,511 space.
+    struct MockSymSeqNat {
+        ext_ip: Ipv4Addr,
+        stride: i32,
+        next_port: i32,
+        mappings: HashMap<(usize, SocketAddr), u16>,
+    }
+
+    impl MockSymSeqNat {
+        fn new(ext_ip: Ipv4Addr, base_port: u16, stride: i32) -> Self {
+            Self {
+                ext_ip,
+                stride,
+                next_port: base_port as i32,
+                mappings: HashMap::new(),
+            }
+        }
+
+        fn probe_stun(&mut self) -> SocketAddr {
+            let p = self.next_port.clamp(1024, 65535) as u16;
+            self.next_port += self.stride;
+            SocketAddr::new(IpAddr::V4(self.ext_ip), p)
+        }
+
+        fn simulate_background_traffic(&mut self, delta_flows: i32) {
+            self.next_port = (self.next_port + delta_flows * self.stride).clamp(1024, 65535);
+        }
+
+        fn send_outbound(&mut self, local_sock_idx: usize, dst: SocketAddr) -> SocketAddr {
+            let port = *self
+                .mappings
+                .entry((local_sock_idx, dst))
+                .or_insert_with(|| {
+                    let p = self.next_port.clamp(1024, 65535) as u16;
+                    self.next_port += self.stride;
+                    p
+                });
+            SocketAddr::new(IpAddr::V4(self.ext_ip), port)
+        }
+
+        fn allow_inbound(&self, src: SocketAddr, dst: SocketAddr) -> Option<usize> {
+            if dst.ip() != IpAddr::V4(self.ext_ip) {
+                return None;
+            }
+            self.mappings
+                .iter()
+                .find(|(&(_, mapped_dst), &ext_port)| mapped_dst == src && ext_port == dst.port())
+                .map(|(&(idx, _), _)| idx)
+        }
+    }
+
+    /// Mock Random Symmetric NAT (EDM_RAND + APDF) over full R = 64,511 (1024..=65535) space.
+    struct MockSymRandNat {
+        ext_ip: Ipv4Addr,
+        used_ports: HashSet<u16>,
+        mappings: HashMap<(usize, SocketAddr), u16>,
+    }
+
+    impl MockSymRandNat {
+        fn new(ext_ip: Ipv4Addr) -> Self {
+            Self {
+                ext_ip,
+                used_ports: HashSet::new(),
+                mappings: HashMap::new(),
+            }
+        }
+
+        fn send_outbound(
+            &mut self,
+            local_sock_idx: usize,
+            dst: SocketAddr,
+            rng: &mut impl Rng,
+        ) -> SocketAddr {
+            let port = *self
+                .mappings
+                .entry((local_sock_idx, dst))
+                .or_insert_with(|| loop {
+                    let p = rng.gen_range(1024u16..=65535u16);
+                    if self.used_ports.insert(p) {
+                        break p;
+                    }
+                });
+            SocketAddr::new(IpAddr::V4(self.ext_ip), port)
+        }
+
+        fn allow_inbound(&self, src: SocketAddr, dst: SocketAddr) -> Option<usize> {
+            if dst.ip() != IpAddr::V4(self.ext_ip) {
+                return None;
+            }
+            self.mappings
+                .iter()
+                .find(|(&(_, mapped_dst), &ext_port)| mapped_dst == src && ext_port == dst.port())
+                .map(|(&(idx, _), _)| idx)
+        }
+    }
+
+    #[test]
+    fn mock_double_nat_eim_vs_edm_seq_port_prediction_succeeds_ge_90_pct() {
+        let mut rng = rand::thread_rng();
+        let trials = 100usize;
+        let mut successes = 0usize;
+
+        for _ in 0..trials {
+            let stride = if rng.gen_bool(0.5) { 1 } else { 2 };
+            let base = rng.gen_range(10_000u16..55_000u16);
+            let mut easy_nat = MockConeNat::new(Ipv4Addr::new(198, 51, 100, 10), 40_000);
+            let mut seq_nat = MockSymSeqNat::new(Ipv4Addr::new(203, 0, 113, 20), base, stride);
+
+            let stun_obs = seq_nat.probe_stun();
+            let s_pred = (stun_obs.port() as i32 + stride).clamp(1024, 65535) as u16;
+            // Realistic NAT background churn (0..=4 concurrent flows before punch fires)
+            seq_nat.simulate_background_traffic(rng.gen_range(0..=4));
+
+            // Sequential side opens pinhole toward Easy endpoint
+            let seq_ext = seq_nat.send_outbound(0, easy_nat.ext_endpoint());
+            // Easy side sprays 33-port window [S_pred - 16 ..= S_pred + 16]
+            let targets = generate_port_prediction_targets(Ipv4Addr::new(203, 0, 113, 20), s_pred);
+            assert_eq!(targets.len(), 33);
+            let mut hit = false;
+            for dst in targets {
+                let easy_src = easy_nat.send_outbound(dst);
+                if seq_nat.allow_inbound(easy_src, dst).is_some()
+                    && easy_nat.allow_inbound(seq_ext, easy_nat.ext_endpoint())
+                {
+                    hit = true;
+                    break;
+                }
+            }
+            if hit {
+                successes += 1;
+            }
+        }
+        assert!(
+            successes >= 90,
+            "EIM <-> EDM_SEQ port prediction success rate too low: {successes}/{trials}"
+        );
+    }
+
+    #[test]
+    fn mock_double_nat_eim_vs_edm_rand_birthday_succeeds_ge_95_pct_over_full_port_space() {
+        let mut rng = rand::thread_rng();
+        let trials = 120usize;
+        let mut successes = 0usize;
+        let hard_ip = Ipv4Addr::new(203, 0, 113, 42);
+        let easy_ip = Ipv4Addr::new(198, 51, 100, 7);
+
+        for _ in 0..trials {
+            let mut easy_nat = MockConeNat::new(easy_ip, 45_000);
+            let mut hard_nat = MockSymRandNat::new(hard_ip);
+
+            // Hard side opens N = 256 sockets and sends SYN to Easy endpoint -> 256 random ports in R=64511
+            let mut hard_ext_addrs = Vec::with_capacity(BIRTHDAY_HARD_SOCKETS);
+            for idx in 0..BIRTHDAY_HARD_SOCKETS {
+                hard_ext_addrs.push(hard_nat.send_outbound(idx, easy_nat.ext_endpoint(), &mut rng));
+            }
+
+            // Easy side sprays M = 1024 distinct pseudo-random ports (2 rounds x 512)
+            let rounds = build_birthday_target_rounds(&[hard_ip]);
+            assert_eq!(rounds.len(), 2);
+            assert_eq!(rounds[0].len(), 512);
+            assert_eq!(rounds[1].len(), 512);
+
+            let mut hit = false;
+            'rounds: for round in rounds {
+                for dst in round {
+                    let easy_src = easy_nat.send_outbound(dst);
+                    if let Some(win_idx) = hard_nat.allow_inbound(easy_src, dst) {
+                        if easy_nat.allow_inbound(hard_ext_addrs[win_idx], easy_nat.ext_endpoint())
+                        {
+                            hit = true;
+                            break 'rounds;
+                        }
+                    }
+                }
+            }
+            if hit {
+                successes += 1;
+            }
+        }
+        // Mathematical collision probability is 1 - exp(-256*1024/64511) = 98.3%.
+        assert!(
+            successes * 100 >= trials * 95,
+            "EIM <-> EDM_RAND birthday success rate below 95%: {successes}/{trials}"
+        );
+    }
+
+    #[test]
+    fn compute_safe_pool_size_preserves_fd_headroom_and_nofile_limit_raises() {
+        // Under macOS default GUI soft limit (256) with 120 open FDs, reserving 128 FDs leaves
+        // only 8 (< 64 minimum): must refuse cleanly instead of exhausting process FDs (EMFILE).
+        assert_eq!(compute_safe_pool_size(256, Some(256), 120), None);
+        // With 320 soft limit and 100 open FDs, reserve 128 -> safe cap = 92 sockets.
+        assert_eq!(compute_safe_pool_size(256, Some(320), 100), Some(92));
+        // After raising soft limit to 4096 with 120 open FDs -> full 256 sockets allowed.
+        assert_eq!(compute_safe_pool_size(256, Some(4096), 120), Some(256));
+        #[cfg(unix)]
+        {
+            let raised = ensure_nofile_soft_limit().expect("getrlimit must succeed on Unix");
+            assert!(
+                raised >= 4096,
+                "RLIMIT_NOFILE soft limit must be >= 4096 after ensure_nofile_soft_limit (got {raised})"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn socket_pool_guard_zero_leaked_sockets_and_3way_hmac_handshake() {
+        let secret = [0x77u8; 32];
+        let trace_id = "birthday-loopback-3way";
+
+        // Easy side single socket
+        let easy_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let easy_addr = easy_sock.local_addr().unwrap();
+
+        // Hard side full N = 256 real UDP sockets in SocketPoolGuard
+        let mut pool = bind_socket_pool(Ipv4Addr::LOCALHOST, BIRTHDAY_HARD_SOCKETS)
+            .await
+            .unwrap();
+        assert_eq!(pool.len(), BIRTHDAY_HARD_SOCKETS);
+
+        // Track weak references to ALL 256 sockets so we can prove 0 leaked sockets!
+        let weak_socks: Vec<std::sync::Weak<UdpSocket>> = (0..pool.len())
+            .map(|i| Arc::downgrade(pool.get(i).unwrap()))
+            .collect();
+        let target_hard_addr = pool.get(137).unwrap().local_addr().unwrap();
+
+        // Inject forged SYN/ACK/CONFIRM datagrams before/during handshake to ensure rejection.
+        let attacker = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let forged_syn = build_punch_packet(PUNCH_KIND_SYN, &[1u8; PUNCH_NONCE_LEN], &[0x11u8; 32], trace_id);
+        let forged_ack = build_punch_packet(PUNCH_KIND_ACK, &[2u8; PUNCH_NONCE_LEN], &[0x11u8; 32], trace_id);
+        let forged_conf = build_punch_packet(PUNCH_KIND_CONFIRM, &[3u8; PUNCH_NONCE_LEN], &[0x11u8; 32], trace_id);
+        let _ = attacker.send_to(&forged_syn, easy_addr).await;
+        let _ = attacker.send_to(&forged_ack, easy_addr).await;
+        let _ = attacker.send_to(&forged_conf, target_hard_addr).await;
+
+        let hard_fut = execute_symmetric_hard_side(
+            &mut pool,
+            easy_addr,
+            &secret,
+            trace_id,
+            Duration::from_millis(80),
+            Duration::from_secs(3),
+        );
+        let easy_fut = execute_symmetric_easy_side(
+            easy_sock,
+            vec![vec![target_hard_addr]],
+            &secret,
+            trace_id,
+            Duration::from_millis(20),
+            Duration::from_secs(3),
+        );
+
+        let (hard_res, easy_res) = tokio::join!(hard_fut, easy_fut);
+        let (hard_win, _, _) = hard_res.expect("hard-side 3-way handshake must succeed");
+        let (easy_win, _, _) = easy_res.expect("easy-side 3-way handshake must succeed");
+
+        // All 255 losing sockets must be immediately released (< 1ms), leaving ONLY 1 winner alive.
+        assert_eq!(pool.active_count(), 0);
+        // One extra yield lets any already-aborted Tokio task drop cleanly on multi-thread/current-thread.
+        tokio::task::yield_now().await;
+        let alive_after_win = weak_socks.iter().filter(|w| w.strong_count() > 0).count();
+        assert_eq!(
+            alive_after_win, 1,
+            "expected exactly 1 winning socket alive and 255 released, got {alive_after_win}"
+        );
+
+        // Verify KcpStream VibeP2p profile connects cleanly over the winning punched sockets.
+        let (accept_res, connect_res) = tokio::join!(
+            KcpStream::accept_with_profile(
+                hard_win,
+                Duration::from_secs(3),
+                None,
+                KcpTuningProfile::VibeP2p
+            ),
+            KcpStream::connect_with_profile(
+                easy_win,
+                Duration::from_secs(3),
+                KcpTuningProfile::VibeP2p
+            ),
+        );
+        let (_k1, mut s1) = accept_res.expect("KCP accept over punched socket");
+        let (_k2, mut s2) = connect_res.expect("KCP connect over punched socket");
+        s2.send_bytes(bytes::Bytes::from_static(b"punched-ok"))
+            .await
+            .unwrap();
+        let got = s1.next_timeout(3000).await.unwrap().unwrap();
+        assert_eq!(&got[..], b"punched-ok");
+
+        // Also verify SocketPoolGuard Drop on timeout leaks 0 sockets.
+        let timeout_pool = bind_socket_pool(Ipv4Addr::LOCALHOST, 32).await.unwrap();
+        let timeout_weaks: Vec<std::sync::Weak<UdpSocket>> = (0..timeout_pool.len())
+            .map(|i| Arc::downgrade(timeout_pool.get(i).unwrap()))
+            .collect();
+        drop(timeout_pool);
+        assert_eq!(
+            timeout_weaks.iter().filter(|w| w.strong_count() > 0).count(),
+            0,
+            "SocketPoolGuard drop leaked sockets"
+        );
     }
 }

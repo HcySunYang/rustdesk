@@ -120,6 +120,12 @@ pub struct Remote<T: InvokeUiSession> {
     sent_close_reason: bool,
     cursor_dedupe: CursorDedupe,
     trusted_device: crate::trusted_devices::client::Session,
+    relay_rtt_ms: Arc<AtomicU32>,
+    hot_swap_ready_tx: Option<
+        hbb_common::tokio::sync::watch::Sender<
+            Option<crate::vibe_p2p::upgrade::HotSwapSessionContext>,
+        >,
+    >,
 }
 
 #[derive(Default)]
@@ -176,6 +182,8 @@ impl<T: InvokeUiSession> Remote<T> {
             sent_close_reason: false,
             cursor_dedupe: Default::default(),
             trusted_device: Default::default(),
+            relay_rtt_ms: Arc::new(AtomicU32::new(0)),
+            hot_swap_ready_tx: None,
         }
     }
 
@@ -222,7 +230,9 @@ impl<T: InvokeUiSession> Remote<T> {
         )
         .await
         {
-            Ok(((mut peer, direct, pk, kcp, stream_type), (feedback, rendezvous_server))) => {
+            Ok(((mut peer, mut direct, pk, mut kcp, stream_type), (feedback, rendezvous_server))) => {
+                let expected_peer_pk: Option<[u8; 32]> =
+                    pk.as_deref().and_then(|bytes| bytes.try_into().ok());
                 self.handler
                     .connection_round_state
                     .lock()
@@ -308,8 +318,73 @@ impl<T: InvokeUiSession> Remote<T> {
                 let mut last_rx_progress = peer.rx_progress();
                 let mut peer_gone = false;
 
+                let (mut upgrade_rx, mut upgrader_guard) = if conn_type == ConnType::DEFAULT_CONN
+                    && !direct
+                    && is_secured
+                    && crate::vibe_p2p::is_enabled_for_client(self.handler.is_policy_relay())
+                {
+                    if let Some(peer_pk) = expected_peer_pk {
+                        let (ready_tx, ready_rx) =
+                            hbb_common::tokio::sync::watch::channel(None);
+                        self.hot_swap_ready_tx = Some(ready_tx);
+                        let (rx, guard) = crate::vibe_p2p::upgrade::spawn_p2p_upgrader(
+                            self.handler.get_id(),
+                            peer_pk,
+                            self.relay_rtt_ms.clone(),
+                            ready_rx,
+                        );
+                        (Some(rx), Some(guard))
+                    } else {
+                        (None, None)
+                    }
+                } else {
+                    (None, None)
+                };
+
+                async fn recv_upgrade_event(
+                    rx: &mut Option<mpsc::Receiver<crate::vibe_p2p::upgrade::UpgradeEvent>>,
+                ) -> Option<crate::vibe_p2p::upgrade::UpgradeEvent> {
+                    match rx.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                }
+
                 loop {
                     tokio::select! {
+                        Some(upgrade_ev) = recv_upgrade_event(&mut upgrade_rx) => {
+                            match upgrade_ev {
+                                crate::vibe_p2p::upgrade::UpgradeEvent::State(state) => {
+                                    self.handler.update_quality_status(QualityStatus {
+                                        p2p_upgrade_state: Some(state.to_owned()),
+                                        ..Default::default()
+                                    });
+                                }
+                                crate::vibe_p2p::upgrade::UpgradeEvent::Swapped(upgraded) => {
+                                    let old_peer = std::mem::replace(&mut peer, upgraded.stream);
+                                    let old_kcp = std::mem::replace(&mut kcp, upgraded.kcp);
+                                    crate::vibe_p2p::upgrade::delayed_drop_transport(
+                                        old_peer,
+                                        old_kcp,
+                                    );
+                                    webrtc_suspect_since = None;
+                                    last_rx_progress = peer.rx_progress();
+                                    last_recv_time = Instant::now();
+                                    direct = true;
+                                    self.handler.update_direct(Some(true));
+                                    self.handler.update_quality_status(QualityStatus {
+                                        p2p_upgrade_state: Some("upgraded".to_owned()),
+                                        transport_direct: Some(true),
+                                        transport_stream_type: Some(
+                                            upgraded.stream_type.to_owned(),
+                                        ),
+                                        ..Default::default()
+                                    });
+                                    upgrade_rx = None;
+                                    upgrader_guard = None;
+                                }
+                            }
+                        }
                         res = peer.next() => {
                             if let Some(res) = res {
                                 match res {
@@ -464,6 +539,8 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                     }
                 }
+                drop(upgrader_guard);
+                self.hot_swap_ready_tx = None;
                 log::debug!("Exit io_loop of id={}", self.handler.get_id());
                 // Stop client audio server.
                 if let Some(s) = self.stop_voice_call_sender.take() {
@@ -1860,6 +1937,17 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
 
                         self.is_connected = true;
+                        if let Some(ready_tx) = self.hot_swap_ready_tx.take() {
+                            let (session_id, salt, challenge) =
+                                self.handler.lc.read().unwrap().hot_swap_binding_inputs();
+                            let _ = ready_tx.send(Some(
+                                crate::vibe_p2p::upgrade::HotSwapSessionContext {
+                                    session_id,
+                                    salt,
+                                    challenge,
+                                },
+                            ));
+                        }
                     }
                     _ => {}
                 },
@@ -2516,6 +2604,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     _ => {}
                 },
                 Some(message::Union::TestDelay(t)) => {
+                    if !t.from_client && t.last_delay > 0 {
+                        self.relay_rtt_ms.store(t.last_delay, Ordering::Relaxed);
+                    }
                     self.handler.handle_test_delay(t, peer).await;
                 }
                 Some(message::Union::AudioFrame(frame)) => {

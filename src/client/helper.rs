@@ -16,6 +16,9 @@ pub struct QualityStatus {
     pub tx_bytes_total: Option<u64>,
     pub frame_delay_ms: Option<u32>,
     pub packet_loss_pct: Option<f32>,
+    pub p2p_upgrade_state: Option<String>,
+    pub transport_direct: Option<bool>,
+    pub transport_stream_type: Option<String>,
 }
 
 #[inline]

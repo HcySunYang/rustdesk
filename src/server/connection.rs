@@ -519,6 +519,8 @@ pub struct Connection {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     terminal_user_token: Option<TerminalUserToken>,
     terminal_generic_service: Option<Box<GenericService>>,
+    hot_swap_rx: Option<mpsc::Receiver<crate::vibe_p2p::upgrade::HotSwapInbound>>,
+    hot_swap_guard: Option<crate::vibe_p2p::upgrade::HotSwapRegistrationGuard>,
 }
 
 impl ConnInner {
@@ -718,6 +720,8 @@ impl Connection {
             terminal_generic_service: None,
             conn_audit_primary_auth: ConnAuditPrimaryAuth::None,
             conn_audit_two_factor: ConnAuditTwoFactor::None,
+            hot_swap_rx: None,
+            hot_swap_guard: None,
         };
         let addr = hbb_common::try_into_v4(addr);
         if !conn.on_open(addr).await {
@@ -791,8 +795,42 @@ impl Connection {
             (_tx_clip, rx_clip) = mpsc::unbounded_channel::<i32>();
         }
 
+        let mut active_kcp: Option<crate::kcp_stream::KcpStream> = None;
+
+        async fn recv_hot_swap(
+            rx: &mut Option<mpsc::Receiver<crate::vibe_p2p::upgrade::HotSwapInbound>>,
+        ) -> Option<crate::vibe_p2p::upgrade::HotSwapInbound> {
+            match rx.as_mut() {
+                Some(rx) => rx.recv().await,
+                None => std::future::pending().await,
+            }
+        }
+
         loop {
             tokio::select! {
+                Some(swap) = recv_hot_swap(&mut conn.hot_swap_rx) => {
+                    // `handle_controlled_hot_swap_with_registry` already completed the 3-way
+                    // Prepare -> ACK -> Commit handshake outside `Connection::start`, so we swap
+                    // synchronously without blocking the live video/input loop on network I/O.
+                    let old_stream = std::mem::replace(&mut conn.stream, swap.stream);
+                    let old_kcp = std::mem::replace(&mut active_kcp, swap.kcp);
+                    conn.stream.set_send_timeout(SEND_TIMEOUT_VIDEO);
+                    // Discard any in-flight TestDelay sent on the old Relay so `test_delay_timer`
+                    // immediately probes the new P2P transport instead of starving VIDEO_QOS to
+                    // 5 fps or tripping the 30s idle timeout.
+                    reset_transport_keepalive_on_hot_swap(
+                        &mut conn.last_test_delay,
+                        &mut last_recv_time,
+                        conn.session_last_recv_time.as_ref(),
+                    );
+                    crate::vibe_p2p::upgrade::delayed_drop_transport(old_stream, old_kcp);
+                    conn.refresh_video_display(None);
+                    log::info!(
+                        "#{} vibe_p2p controlled hot-swap committed epoch={}",
+                        id,
+                        swap.epoch
+                    );
+                }
                 // biased; // video has higher priority // causing test_delay_timer failed while transferring big file
 
                 // Both end an unauthorized connection at once, not on the next timer tick:
@@ -2038,6 +2076,17 @@ impl Connection {
             self.tx_from_authed.clone(),
             self.lr.clone(),
         ));
+        if self.is_remote() && self.hot_swap_guard.is_none() {
+            if let Some((swap_rx, swap_guard)) = crate::vibe_p2p::upgrade::register_controlled_hot_swap(
+                &self.lr.my_id,
+                self.lr.session_id,
+                &self.hash.salt,
+                &self.hash.challenge,
+            ) {
+                self.hot_swap_rx = Some(swap_rx);
+                self.hot_swap_guard = Some(swap_guard);
+            }
+        }
         self.session_last_recv_time = SESSIONS
             .lock()
             .unwrap()
@@ -7522,6 +7571,22 @@ fn ip_whitelist_entries(option: &str) -> Vec<String> {
         .collect()
 }
 
+/// Resets transport-bound TestDelay / idle keepalive state upon Stage 2 hot-swap commit so
+/// an orphaned probe on the replaced Relay stream never freezes RTT, starves VIDEO_QOS to
+/// `MIN_AUTO_FPS`, or triggers a spurious 30s idle disconnect.
+fn reset_transport_keepalive_on_hot_swap(
+    last_test_delay: &mut Option<Instant>,
+    last_recv_time: &mut Instant,
+    session_last_recv_time: Option<&Arc<Mutex<Instant>>>,
+) {
+    *last_test_delay = None;
+    let now = Instant::now();
+    *last_recv_time = now;
+    if let Some(t) = session_last_recv_time {
+        *t.lock().unwrap_or_else(|e| e.into_inner()) = now;
+    }
+}
+
 #[cfg(test)]
 mod test {
     #[allow(unused)]
@@ -7551,6 +7616,34 @@ mod test {
             assert!(ip_whitelist_entries(option).is_empty(), "{option:?}");
         }
         assert_eq!(ip_whitelist_entries("10.0.0.1, "), vec!["10.0.0.1"]);
+    }
+
+    #[test]
+    fn test_hot_swap_resets_orphaned_test_delay_and_idle_timers() {
+        // Simulate an in-flight TestDelay sent 5s ago on the replaced Relay stream and a
+        // near-30s idle timestamp right before Stage 2 hot-swap commits.
+        let mut last_test_delay = Some(Instant::now() - Duration::from_secs(5));
+        let mut last_recv_time = Instant::now() - Duration::from_secs(29);
+        let session_last_recv = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(29)));
+
+        reset_transport_keepalive_on_hot_swap(
+            &mut last_test_delay,
+            &mut last_recv_time,
+            Some(&session_last_recv),
+        );
+
+        assert!(
+            last_test_delay.is_none(),
+            "orphaned Relay TestDelay must be cleared so next tick probes the new P2P stream"
+        );
+        assert!(
+            last_recv_time.elapsed() < Duration::from_secs(1),
+            "last_recv_time must refresh on hot-swap commit"
+        );
+        assert!(
+            session_last_recv.lock().unwrap().elapsed() < Duration::from_secs(1),
+            "session_last_recv_time must refresh on hot-swap commit"
+        );
     }
 
     #[test]

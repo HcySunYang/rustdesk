@@ -3996,9 +3996,15 @@ class QualityMonitorModel with ChangeNotifier {
 
   QualityMonitorModel(this.parent);
   var _show = false;
+  bool _p2pUpgrading = false;
   final _data = QualityMonitorData();
 
+  /// Optional callback fired when Stage 2 Make-Before-Break hot-swap commits
+  /// a direct P2P transport.
+  void Function(String transportLabel)? onP2pUpgraded;
+
   bool get show => _show;
+  bool get isP2pUpgrading => _p2pUpgrading;
   QualityMonitorData get data => _data;
 
   /// Concise transport path (`WSS` / `P2P` / `Relay` / `-`) derived from
@@ -4009,6 +4015,19 @@ class QualityMonitorModel with ChangeNotifier {
     return resolveTransportLabel(
       direct: ffiModel.direct,
       streamType: ffiModel.cachedPeerData.streamType,
+    );
+  }
+
+  /// HUD transport label reflecting Stage 2 P2P upgrading state when active
+  /// on `Relay` or `WSS`.
+  String hudTransportLabel([VibeStrings? l10n]) {
+    final ffiModel = parent.target?.ffiModel;
+    if (ffiModel == null) return '-';
+    return resolveHudTransportLabel(
+      direct: ffiModel.direct,
+      streamType: ffiModel.cachedPeerData.streamType,
+      isP2pUpgrading: _p2pUpgrading,
+      l10n: l10n,
     );
   }
 
@@ -4037,7 +4056,21 @@ class QualityMonitorModel with ChangeNotifier {
 
   void resetSessionStats() {
     _data.reset();
+    _p2pUpgrading = false;
     notifyListeners();
+  }
+
+  void _notifyP2pUpgraded(String upgradedLabel) {
+    onP2pUpgraded?.call(upgradedLabel);
+    if (!isMacOS || isWeb) return;
+    try {
+      showToast(
+        VibeL10n.current.hudP2pUpgradedToast(upgradedLabel),
+        tone: VibeToastTone.success,
+      );
+    } catch (_) {
+      // Safe no-op when invoked without a mounted Overlay (e.g. unit tests).
+    }
   }
 
   checkShowQualityMonitor(SessionID sessionId) async {
@@ -4151,6 +4184,53 @@ class QualityMonitorModel with ChangeNotifier {
               (evt['speed_bps'] ?? '').toString().trim().isNotEmpty;
           if (isPeriodicSample) {
             _data.packetLossPct = null;
+          }
+        }
+      }
+      final upgradeState = evt.containsKey('p2p_upgrade_state')
+          ? (evt['p2p_upgrade_state'] ?? '').toString().trim().toLowerCase()
+          : '';
+      if (upgradeState == 'upgrading') {
+        _p2pUpgrading = true;
+      } else if (upgradeState == 'idle' || upgradeState == 'upgraded') {
+        _p2pUpgrading = false;
+      }
+
+      final streamType = evt.containsKey('stream_type')
+          ? (evt['stream_type'] ?? '').toString().trim()
+          : '';
+      if (streamType.isNotEmpty) {
+        final ffiModel = parent.target?.ffiModel;
+        if (ffiModel != null) {
+          final wasDirect = ffiModel.direct == true;
+          final rawDirect = evt['direct'];
+          final directStr = rawDirect is String
+              ? rawDirect.trim().toLowerCase()
+              : (rawDirect is bool ? (rawDirect ? 'true' : 'false') : '');
+          final nextDirect = directStr == 'true'
+              ? true
+              : (directStr == 'false' ? false : (ffiModel.direct ?? false));
+          String peerId = '';
+          try {
+            peerId = parent.target?.id ?? '';
+          } catch (_) {
+            peerId = '';
+          }
+          // Stage 2 Make-Before-Break hot-swap: update transport metadata
+          // without resetting cumulative traffic, FPS, or codec telemetry.
+          ffiModel.setConnectionType(
+            peerId,
+            ffiModel.secure ?? true,
+            nextDirect,
+            streamType,
+          );
+          _p2pUpgrading = false;
+          if (nextDirect && (!wasDirect || upgradeState == 'upgraded')) {
+            final upgradedLabel = resolveTransportLabel(
+              direct: true,
+              streamType: streamType,
+            );
+            _notifyP2pUpgraded(upgradedLabel);
           }
         }
       }

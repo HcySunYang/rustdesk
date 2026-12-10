@@ -112,6 +112,8 @@ pub struct NatProfilePayload {
     pub ipv6_ready: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upnp_mapped: Option<UpnpMappedPayload>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_ipv4s: Vec<String>,
     #[serde(default)]
     pub lan_candidates: Vec<String>,
     #[serde(default)]
@@ -146,6 +148,7 @@ pub fn api_url_to_signal_ws_url(api_server: &str) -> Option<String> {
 }
 
 /// Builds an authenticated WSS Upgrade request using HTTP headers ONLY (never URL query params).
+#[cfg(test)]
 pub fn build_signal_request(
     ws_url: &str,
     access_token: &str,
@@ -362,7 +365,29 @@ async fn read_local_access_token_from_disk() -> String {
 /// Long-lived controlled-side signaling daemon started from `RendezvousMediator::start_all()`.
 #[cfg(not(target_os = "ios"))]
 pub async fn run_controlled_signal_loop(server: ServerPtr) {
+    super::upgrade::ensure_network_change_monitor_started();
     let responder = Arc::new(super::punch::ControlledResponder::new(server));
+
+    // Debounced OS network-change listener on the long-lived service runtime: collapses
+    // bursts of `SCDynamicStore` callbacks into one single-flight refresh of NAT + UPnP.
+    let net_responder = responder.clone();
+    let _net_watch_guard = super::punch::AbortOnDrop(tokio::spawn(async move {
+        let mut net_rx = super::upgrade::subscribe_network_changes();
+        loop {
+            if net_rx.changed().await.is_err() {
+                break;
+            }
+            time::sleep(super::upgrade::NETWORK_CHANGE_DEBOUNCE).await;
+            let _ = net_rx.borrow_and_update();
+            if is_controlled_service_disabled()
+                || !super::is_vibe_p2p_enabled_for_server().await
+            {
+                continue;
+            }
+            net_responder.on_network_changed().await;
+        }
+    }));
+
     let mut attempt: u32 = 0;
 
     loop {
@@ -520,7 +545,7 @@ async fn drive_controlled_ws(
                                 let _ = out_tx.try_send(pong);
                             }
                             "pong" => {}
-                            "offer" | "ice" | "nat_profile" => {
+                            "offer" | "ice" | "nat_profile" | "punch_plan" | "punch_sync" => {
                                 if is_controlled_service_disabled() {
                                     log::info!("vibe_p2p controlled signal closing on incoming {} while service disabled", env.msg_type);
                                     let _ = sink.close().await;

@@ -3106,6 +3106,14 @@ impl LoginConfigHandler {
         self.hash = hash;
     }
 
+    pub(crate) fn hot_swap_binding_inputs(&self) -> (u64, String, String) {
+        (
+            self.session_id,
+            self.hash.salt.clone(),
+            self.hash.challenge.clone(),
+        )
+    }
+
     /// Initialize the login config handler.
     ///
     /// # Arguments

@@ -14,6 +14,17 @@ use kcp_sys::{
 };
 use std::{net::SocketAddr, sync::Arc};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KcpTuningProfile {
+    Legacy,
+    VibeP2p,
+}
+
+const VIBE_P2P_KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
+const VIBE_P2P_KEEPALIVE_PACKET: &[u8; 4] = b"VRKA";
+const VIBE_P2P_PUNCH_MAGIC: &[u8; 4] = b"VRP1";
+const VIBE_P2P_PUNCH_LEN: usize = 36;
+
 pub struct KcpStream {
     endpoint: KcpEndpoint,
     conn_id: ConnId,
@@ -42,6 +53,61 @@ impl KcpStream {
         }
     }
 
+    fn apply_kcp_config_for_profile(endpoint: &mut KcpEndpoint, profile: KcpTuningProfile) {
+        match profile {
+            KcpTuningProfile::Legacy => Self::apply_kcp_config(endpoint),
+            KcpTuningProfile::VibeP2p => {
+                // Keep KCP turbo mode (`nc=1`) unless user explicitly opts into `allow-kcp-cc`:
+                // on ~200ms+ cross-border links, KCP's Reno `nc=0` collapses `cwnd` to 1 on any
+                // random UDP loss (~0.4 Mbps + 3s+ queue backlog), whereas `nc=1` + 1024 wnd
+                // sustains 30+ Mbps while `VideoQoS` regulates application bitrate/fps.
+                let nc = if crate::get_kcp_cc_enabled() { 0 } else { 1 };
+                endpoint.set_kcp_config_factory(Box::new(move |conv| {
+                    kcp_sys::ffi_safe::KcpConfig {
+                        conv,
+                        mtu: Some(1200),
+                        sndwnd: Some(1024),
+                        rcvwnd: Some(1024),
+                        nodelay: Some(1),
+                        interval: Some(10),
+                        resend: Some(2),
+                        nc: Some(nc),
+                    }
+                }));
+            }
+        }
+    }
+
+    fn tune_udp_socket_buffers(udp_socket: &UdpSocket) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let fd = udp_socket.as_raw_fd();
+            for opt in [hbb_common::libc::SO_SNDBUF, hbb_common::libc::SO_RCVBUF] {
+                for size in [4 * 1024 * 1024_i32, 2 * 1024 * 1024_i32, 1024 * 1024_i32] {
+                    let rc = unsafe {
+                        hbb_common::libc::setsockopt(
+                            fd,
+                            hbb_common::libc::SOL_SOCKET,
+                            opt,
+                            &size as *const hbb_common::libc::c_int
+                                as *const hbb_common::libc::c_void,
+                            std::mem::size_of::<hbb_common::libc::c_int>()
+                                as hbb_common::libc::socklen_t,
+                        )
+                    };
+                    if rc == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = udp_socket;
+        }
+    }
+
     /// How long since a valid packet was last received from the peer, or `None` once the
     /// connection is gone. Answered by the KCP endpoint's own tasks, not by the session's read
     /// loop, so it stays meaningful while that loop is busy sending a large message; and the
@@ -64,8 +130,20 @@ impl KcpStream {
         timeout: std::time::Duration,
         init_packet: Option<BytesMut>,
     ) -> ResultType<(Self, Stream)> {
+        Self::accept_with_profile(udp_socket, timeout, init_packet, KcpTuningProfile::Legacy).await
+    }
+
+    pub async fn accept_with_profile(
+        udp_socket: Arc<UdpSocket>,
+        timeout: std::time::Duration,
+        init_packet: Option<BytesMut>,
+        profile: KcpTuningProfile,
+    ) -> ResultType<(Self, Stream)> {
+        if profile == KcpTuningProfile::VibeP2p {
+            Self::tune_udp_socket_buffers(&udp_socket);
+        }
         let mut endpoint = KcpEndpoint::new();
-        Self::apply_kcp_config(&mut endpoint);
+        Self::apply_kcp_config_for_profile(&mut endpoint, profile);
         endpoint.run().await;
 
         let (input, output) = (
@@ -80,7 +158,7 @@ impl KcpStream {
                 input.send(packet.into()).await?;
             }
         }
-        Self::kcp_io(udp_socket.clone(), input, output, stop_receiver).await;
+        Self::kcp_io(udp_socket.clone(), input, output, stop_receiver, profile).await;
 
         let conn_id = tokio::time::timeout(timeout, endpoint.accept()).await??;
         if let Some(stream) = stream::KcpStream::new(&endpoint, conn_id) {
@@ -101,8 +179,19 @@ impl KcpStream {
         udp_socket: Arc<UdpSocket>,
         timeout: std::time::Duration,
     ) -> ResultType<(Self, Stream)> {
+        Self::connect_with_profile(udp_socket, timeout, KcpTuningProfile::Legacy).await
+    }
+
+    pub async fn connect_with_profile(
+        udp_socket: Arc<UdpSocket>,
+        timeout: std::time::Duration,
+        profile: KcpTuningProfile,
+    ) -> ResultType<(Self, Stream)> {
+        if profile == KcpTuningProfile::VibeP2p {
+            Self::tune_udp_socket_buffers(&udp_socket);
+        }
         let mut endpoint = KcpEndpoint::new();
-        Self::apply_kcp_config(&mut endpoint);
+        Self::apply_kcp_config_for_profile(&mut endpoint, profile);
         endpoint.run().await;
 
         let (input, output) = (
@@ -112,7 +201,7 @@ impl KcpStream {
                 .ok_or_else(|| anyhow::anyhow!("Failed to get output receiver"))?,
         );
         let (stop_sender, stop_receiver) = oneshot::channel();
-        Self::kcp_io(udp_socket.clone(), input, output, stop_receiver).await;
+        Self::kcp_io(udp_socket.clone(), input, output, stop_receiver, profile).await;
 
         let conn_id = endpoint.connect(timeout, 0, 0, Bytes::new()).await?;
         if let Some(stream) = stream::KcpStream::new(&endpoint, conn_id) {
@@ -134,10 +223,18 @@ impl KcpStream {
         input: mpsc::Sender<KcpPacket>,
         mut output: mpsc::Receiver<KcpPacket>,
         mut stop_receiver: oneshot::Receiver<()>,
+        profile: KcpTuningProfile,
     ) {
         let udp = udp_socket.clone();
         tokio::spawn(async move {
             let mut buf = vec![0; 1500];
+            let keepalive_enabled = profile == KcpTuningProfile::VibeP2p;
+            let mut keepalive_tick = tokio::time::interval_at(
+                tokio::time::Instant::now() + VIBE_P2P_KEEPALIVE_INTERVAL,
+                VIBE_P2P_KEEPALIVE_INTERVAL,
+            );
+            keepalive_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut last_tx = std::time::Instant::now();
             // Socket errors are ICMP unreachable on a connected UDP socket — advisory, and
             // routine while a hole forms — so treat them as loss and let KCP's pong timeout reap
             // a link that is really dead. One throttle PER DIRECTION: the error is reported once
@@ -148,18 +245,39 @@ impl KcpStream {
                         log::debug!("KCP io loop received stop signal");
                         break;
                     }
+                    _ = keepalive_tick.tick(), if keepalive_enabled => {
+                        if last_tx.elapsed() >= VIBE_P2P_KEEPALIVE_INTERVAL {
+                            if let Err(e) = udp.send(VIBE_P2P_KEEPALIVE_PACKET).await {
+                                if let Some(n) = KCP_SEND_ERR_LOG.due() {
+                                    log::debug!("KCP keepalive send error x{n}, last: {e}");
+                                }
+                            } else {
+                                last_tx = std::time::Instant::now();
+                            }
+                        }
+                    }
                     Some(data) = output.recv() => {
                         if let Err(e) = udp.send(&data.inner()).await {
                             if let Some(n) = KCP_SEND_ERR_LOG.due() {
                                 log::debug!("KCP send error x{n} (treated as loss), last: {e}");
                             }
                             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                        } else if keepalive_enabled {
+                            last_tx = std::time::Instant::now();
                         }
                     }
                     result = udp.recv_from(&mut buf) => {
                         match result {
                             Ok((size, _)) => {
                                 if size < std::mem::size_of::<KcpPacketHeader>() {
+                                    continue;
+                                }
+                                // Drop trailing VRP1 punch packets (SYN/ACK/CONFIRM retransmissions)
+                                // so they never pollute the KCP session after handoff.
+                                if keepalive_enabled
+                                    && size == VIBE_P2P_PUNCH_LEN
+                                    && &buf[..4] == VIBE_P2P_PUNCH_MAGIC
+                                {
                                     continue;
                                 }
                                 input
@@ -274,5 +392,47 @@ mod tests {
             }
         }
         assert_eq!(got, N, "graceful close lost frames");
+    }
+
+    #[tokio::test]
+    async fn test_kcp_stream_vibe_p2p_profile_loopback_roundtrip_and_close() {
+        let (a, b) = connected_pair().await;
+        let (accept_res, connect_res) = tokio::join!(
+            KcpStream::accept_with_profile(
+                b,
+                Duration::from_secs(5),
+                None,
+                KcpTuningProfile::VibeP2p
+            ),
+            KcpStream::connect_with_profile(
+                a,
+                Duration::from_secs(5),
+                KcpTuningProfile::VibeP2p
+            ),
+        );
+        let (_guard_a, mut stream_a) = connect_res.expect("VibeP2p connect over loopback");
+        let (_guard_b, mut stream_b) = accept_res.expect("VibeP2p accept over loopback");
+
+        // Verify multi-MTU transfer (16 KiB > 1200B MTU) works cleanly under VibeP2p profile.
+        let big = vec![0xA5u8; 16 * 1024];
+        stream_a
+            .send_bytes(Bytes::from(big.clone()))
+            .await
+            .unwrap();
+        let got = stream_b.next_timeout(5000).await.unwrap().unwrap();
+        assert_eq!(&got[..], &big[..]);
+
+        stream_b
+            .send_bytes(Bytes::from_static(b"vibe-p2p-ack"))
+            .await
+            .unwrap();
+        let got = stream_a.next_timeout(5000).await.unwrap().unwrap();
+        assert_eq!(&got[..], b"vibe-p2p-ack");
+
+        drop(stream_a);
+        match stream_b.next_timeout(10_000).await {
+            None | Some(Err(_)) => {}
+            Some(Ok(data)) => panic!("unexpected data after VibeP2p close: {:?}", data),
+        }
     }
 }

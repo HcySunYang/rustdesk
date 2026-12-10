@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_quality.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_network_hud.dart';
@@ -382,6 +383,70 @@ void main() {
       expect(isP2pTransportLabel('P2P·LAN'), isFalse);
     });
 
+    test('resolveHudTransportLabel & isRelayUpgradingLabel handle Stage 2 upgrading state', () {
+      expect(
+        resolveHudTransportLabel(
+          direct: false,
+          streamType: 'Relay',
+          isP2pUpgrading: true,
+          l10n: VibeL10n.zhCn,
+        ),
+        'Relay · 升级中',
+      );
+      expect(
+        resolveHudTransportLabel(
+          direct: false,
+          streamType: 'WebSocket',
+          isP2pUpgrading: true,
+          l10n: VibeL10n.en,
+        ),
+        'Relay · Upgrading',
+      );
+      expect(
+        resolveHudTransportLabel(
+          direct: false,
+          streamType: 'Relay',
+          isP2pUpgrading: false,
+          l10n: VibeL10n.zhCn,
+        ),
+        'Relay',
+      );
+      expect(
+        resolveHudTransportLabel(
+          direct: true,
+          streamType: 'P2P/UDP',
+          isP2pUpgrading: true,
+          l10n: VibeL10n.zhCn,
+        ),
+        'P2P · UDP',
+      );
+      expect(
+        resolveHudTransportLabel(
+          direct: null,
+          streamType: '',
+          isP2pUpgrading: true,
+          l10n: VibeL10n.en,
+        ),
+        '-',
+      );
+
+      expect(isRelayUpgradingLabel('Relay · 升级中', VibeL10n.zhCn), isTrue);
+      expect(isRelayUpgradingLabel('Relay · Upgrading', VibeL10n.en), isTrue);
+      expect(isRelayUpgradingLabel('Relay · 升级中'), isTrue);
+      expect(isRelayUpgradingLabel('Relay · Upgrading'), isTrue);
+      expect(isRelayUpgradingLabel('Relay'), isFalse);
+      expect(isRelayUpgradingLabel('P2P · UDP'), isFalse);
+
+      expect(
+        VibeL10n.zhCn.hudP2pUpgradedToast('P2P · UDP'),
+        '已无感切换至直连 (P2P · UDP)',
+      );
+      expect(
+        VibeL10n.en.hudP2pUpgradedToast('P2P · UDP'),
+        'Switched to direct (P2P · UDP)',
+      );
+    });
+
     test('metric severity classifiers follow exact PRD thresholds', () {
       expect(classifyRttSeverity(null), VibeMetricSeverity.normal);
       expect(classifyRttSeverity(79), VibeMetricSeverity.normal);
@@ -492,6 +557,71 @@ void main() {
       expect(model.data.frameDelayMs, isNull);
       expect(model.data.packetLossPct, isNull);
       expect(model.data.codecFormat, isNull);
+    });
+
+    test('Stage 2 hot-swap updates transport & clears upgrading without resetting traffic', () {
+      final ffi = _FakeFFI();
+      final model = ffi.qualityMonitorModel;
+      final upgradedLabels = <String>[];
+      model.onP2pUpgraded = upgradedLabels.add;
+
+      ffi.ffiModel.setConnectionType('peer-1', true, false, 'Relay');
+      model.updateQualityStatus({
+        'fps': '{"0": 60}',
+        'delay': '45',
+        'codec_format': 'VP9',
+        'chroma': '4:4:4',
+        'speed_bps': '3000000',
+        'rx_bytes_total': '134217728',
+        'tx_bytes_total': '5242880',
+      });
+
+      // Enter Stage 2 upgrading on Relay.
+      model.updateQualityStatus({
+        'p2p_upgrade_state': 'upgrading',
+        'direct': '',
+        'stream_type': '',
+      });
+      expect(model.isP2pUpgrading, isTrue);
+      expect(model.transportLabel, 'Relay');
+      expect(model.hudTransportLabel(VibeL10n.zhCn), 'Relay · 升级中');
+      expect(model.hudTransportLabel(VibeL10n.en), 'Relay · Upgrading');
+      expect(upgradedLabels, isEmpty);
+
+      // Idle clears upgrading flag cleanly.
+      model.updateQualityStatus({'p2p_upgrade_state': 'idle'});
+      expect(model.isP2pUpgrading, isFalse);
+      expect(model.hudTransportLabel(VibeL10n.zhCn), 'Relay');
+
+      // Re-enter upgrading, then commit Make-Before-Break hot-swap to P2P/UDP.
+      model.updateQualityStatus({'p2p_upgrade_state': 'upgrading'});
+      expect(model.isP2pUpgrading, isTrue);
+
+      model.updateQualityStatus({
+        'p2p_upgrade_state': 'upgraded',
+        'direct': 'true',
+        'stream_type': 'P2P/UDP',
+      });
+      expect(model.isP2pUpgrading, isFalse);
+      expect(ffi.ffiModel.direct, isTrue);
+      expect(ffi.ffiModel.cachedPeerData.streamType, 'P2P/UDP');
+      expect(model.transportLabel, 'P2P · UDP');
+      expect(model.hudTransportLabel(VibeL10n.zhCn), 'P2P · UDP');
+      expect(upgradedLabels, ['P2P · UDP']);
+
+      // Cumulative traffic, FPS, and codec state must remain completely intact.
+      expect(model.data.rxBytesTotal, 134217728);
+      expect(model.data.txBytesTotal, 5242880);
+      expect(model.data.totalBytes, 134217728 + 5242880);
+      expect(model.data.fps, '60');
+      expect(model.data.codecFormat, 'VP9');
+      expect(model.data.chroma, '4:4:4');
+
+      // resetSessionStats clears upgrading flag too.
+      model.updateQualityStatus({'p2p_upgrade_state': 'upgrading'});
+      expect(model.isP2pUpgrading, isTrue);
+      model.resetSessionStats();
+      expect(model.isP2pUpgrading, isFalse);
     });
   });
 
@@ -706,6 +836,120 @@ void main() {
           expect(tester.takeException(), isNull);
         }
       }
+    });
+
+    testWidgets(
+        'renders pulsing Relay · 升级中 / Relay · Upgrading and cleanly transitions to P2P · UDP without ticker leak',
+        (tester) async {
+      final ffi = _FakeFFI();
+      final model = ffi.qualityMonitorModel;
+      ffi.ffiModel.setConnectionType('peer-1', true, false, 'Relay');
+      model.setShow(true);
+      model.updateQualityStatus({
+        'fps': '{"0": 60}',
+        'delay': '28',
+        'codec_format': 'VP9',
+        'chroma': '4:4:4',
+        'speed_bps': '2250000',
+        'rx_bytes_total': '134217728',
+        'tx_bytes_total': '5242880',
+        'frame_delay_ms': '8',
+        'packet_loss_pct': '0.1',
+      });
+
+      final glass = MyTheme.darkTheme.extension<VibeGlassTheme>()!;
+
+      await tester.pumpWidget(
+        VibeL10nScope(
+          locale: VibeLocale.zhCn,
+          child: MaterialApp(
+            theme: MyTheme.darkTheme,
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topRight,
+                child: VibeNetworkHud(qualityMonitorModel: model),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Steady Relay state first.
+      expect(
+        tester.widget<Text>(find.byKey(VibeNetworkHud.transportKey)).data,
+        'Relay',
+      );
+
+      // Start Stage 2 background P2P upgrade -> pulsing amber + brand-blue glow.
+      model.updateQualityStatus({'p2p_upgrade_state': 'upgrading'});
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 550));
+
+      final upgradingText = tester.widget<Text>(
+        find.byKey(VibeNetworkHud.transportKey),
+      );
+      expect(upgradingText.data, 'Relay · 升级中');
+      expect(upgradingText.style?.color, glass.amber);
+
+      final pulsingDot = tester.widget<Container>(
+        find.byKey(VibeNetworkHud.statusDotKey),
+      );
+      final pulsingDecoration = pulsingDot.decoration as BoxDecoration;
+      expect(pulsingDecoration.border, isNotNull);
+      expect(pulsingDecoration.boxShadow?.length, 2);
+
+      // Verify English locale string as well.
+      await tester.pumpWidget(
+        VibeL10nScope(
+          locale: VibeLocale.en,
+          child: MaterialApp(
+            theme: MyTheme.darkTheme,
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topRight,
+                child: VibeNetworkHud(qualityMonitorModel: model),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(
+        tester.widget<Text>(find.byKey(VibeNetworkHud.transportKey)).data,
+        'Relay · Upgrading',
+      );
+
+      // Make-Before-Break hot-swap to P2P/UDP -> stops pulse cleanly & keeps traffic.
+      model.updateQualityStatus({
+        'p2p_upgrade_state': 'upgraded',
+        'direct': 'true',
+        'stream_type': 'P2P/UDP',
+      });
+      // pumpAndSettle proves the repeating pulse animation stopped cleanly.
+      await tester.pumpAndSettle();
+
+      final directText = tester.widget<Text>(
+        find.byKey(VibeNetworkHud.transportKey),
+      );
+      expect(directText.data, 'P2P · UDP');
+      expect(directText.style?.color, glass.textPrimary);
+
+      final steadyDot = tester.widget<Container>(
+        find.byKey(VibeNetworkHud.statusDotKey),
+      );
+      final steadyDecoration = steadyDot.decoration as BoxDecoration;
+      expect(steadyDecoration.color, glass.mint);
+      expect(steadyDecoration.border, isNull);
+      expect(find.text('133.0 MB'), findsOneWidget);
+
+      // Re-enable upgrading on Relay and dispose mid-animation to verify zero ticker leak.
+      ffi.ffiModel.setConnectionType('peer-1', true, false, 'Relay');
+      model.updateQualityStatus({'p2p_upgrade_state': 'upgrading'});
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
     });
   });
 

@@ -4,6 +4,8 @@
 #include <CoreAudio/CoreAudio.h>
 #include <Security/Authorization.h>
 #include <Security/AuthorizationTags.h>
+#include <SystemConfiguration/SystemConfiguration.h>
+#include <dispatch/dispatch.h>
 
 #include <CoreGraphics/CoreGraphics.h>
 #include <atomic>
@@ -1498,4 +1500,63 @@ extern "C" bool MacRestoreOutputMute(const MacAudioMuteSnapshot* snapshot, bool 
     }
 
     return false;
+}
+
+static void (*g_networkChangeCallback)(void) = nullptr;
+static SCDynamicStoreRef g_networkStore = nullptr;
+static std::once_flag g_networkMonitorOnce;
+
+static void NetworkChangeDynamicStoreCallback(
+    SCDynamicStoreRef store,
+    CFArrayRef changedKeys,
+    void* info
+) {
+    (void)store;
+    (void)changedKeys;
+    (void)info;
+    if (g_networkChangeCallback != nullptr) {
+        g_networkChangeCallback();
+    }
+}
+
+extern "C" void MacStartNetworkChangeMonitor(void (*callback)(void)) {
+    if (callback == nullptr) {
+        return;
+    }
+    std::call_once(g_networkMonitorOnce, [callback]() {
+        g_networkChangeCallback = callback;
+        SCDynamicStoreContext ctx = {0, nullptr, nullptr, nullptr, nullptr};
+        SCDynamicStoreRef store = SCDynamicStoreCreate(
+            kCFAllocatorDefault,
+            CFSTR("VibeRemoteNetworkMonitor"),
+            NetworkChangeDynamicStoreCallback,
+            &ctx
+        );
+        if (store == nullptr) {
+            return;
+        }
+        CFStringRef keys[3] = {
+            CFSTR("State:/Network/Global/IPv4"),
+            CFSTR("State:/Network/Global/IPv6"),
+            CFSTR("State:/Network/Global/DNS"),
+        };
+        CFArrayRef keyArray = CFArrayCreate(
+            kCFAllocatorDefault,
+            reinterpret_cast<const void**>(keys),
+            3,
+            &kCFTypeArrayCallBacks
+        );
+        if (keyArray != nullptr) {
+            if (SCDynamicStoreSetNotificationKeys(store, keyArray, nullptr)) {
+                dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
+                if (SCDynamicStoreSetDispatchQueue(store, queue)) {
+                    g_networkStore = store;
+                    CFRelease(keyArray);
+                    return;
+                }
+            }
+            CFRelease(keyArray);
+        }
+        CFRelease(store);
+    });
 }

@@ -1,17 +1,31 @@
 use hbb_common::{
     log,
     rand::{self, RngCore},
-    tokio::{self, net::UdpSocket, sync::mpsc, time},
+    tokio::{
+        self,
+        net::UdpSocket,
+        sync::{mpsc, Mutex as TokioMutex},
+        time,
+    },
 };
 use std::{
+    cmp::Reverse,
     collections::{HashMap, HashSet},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         RwLock,
     },
     time::{Duration, Instant},
 };
+
+pub const DEFAULT_NUMERIC_STUN_ADDRS: &[&str] = &[
+    "162.159.207.0:3478",  // Cloudflare Anycast STUN
+    "74.125.250.129:19302", // Google Public STUN
+    "111.206.174.3:3478",  // MiWifi CN STUN
+    "180.76.162.88:3478",  // Bilibili CN STUN
+    "46.225.95.169:443",   // Nextcloud UDP-443 STUN
+];
 
 pub const DEFAULT_STUN_HOSTS: &[&str] = &[
     "stun.miwifi.com:3478",
@@ -28,14 +42,18 @@ const STUN_MAGIC_COOKIE: u32 = 0x2112_A442;
 const ATTR_MAPPED_ADDRESS: u16 = 0x0001;
 const ATTR_XOR_MAPPED_ADDRESS: u16 = 0x0020;
 
-const STUN_RESOLVE_TIMEOUT: Duration = Duration::from_millis(1500);
-const STUN_RESOLVE_BUDGET: Duration = Duration::from_millis(600);
+const STUN_RESOLVE_TIMEOUT: Duration = Duration::from_millis(800);
+const STUN_RESOLVE_BUDGET: Duration = Duration::from_millis(500);
+const STUN_DOH_TIMEOUT: Duration = Duration::from_millis(800);
 const STUN_PROBE_TOTAL_TIMEOUT: Duration = Duration::from_millis(2000);
 const STUN_RETRY_AFTER: Duration = Duration::from_millis(350);
+const STUN_MULTI_EGRESS_SETTLE: Duration = Duration::from_millis(550);
 const STUN_EARLY_SETTLE_AFTER: Duration = Duration::from_millis(900);
+const SOCKET_EXTERNAL_PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
 const NAT_CACHE_TTL: Duration = Duration::from_secs(300);
 const NAT_NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(15);
 const MAX_LAN_CANDIDATES: usize = 8;
+const MAX_EXTERNAL_IPV4S: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UdpNatType {
@@ -82,7 +100,9 @@ impl UdpNatType {
 pub struct LocalNatProfile {
     pub udp_nat: UdpNatType,
     pub external_ipv4: Option<Ipv4Addr>,
+    pub external_ipv4s: Vec<Ipv4Addr>,
     pub ipv6_addrs: Vec<Ipv6Addr>,
+    pub lan_ipv4s: Vec<Ipv4Addr>,
     pub probed_at: Instant,
 }
 
@@ -91,10 +111,100 @@ impl Default for LocalNatProfile {
         Self {
             udp_nat: UdpNatType::Unknown,
             external_ipv4: None,
+            external_ipv4s: Vec::new(),
             ipv6_addrs: Vec::new(),
+            lan_ipv4s: Vec::new(),
             probed_at: Instant::now(),
         }
     }
+}
+
+/// Returns true if `ip` falls in known Enterprise ZTNA / Proxy Fake-IP ranges
+/// (`6.6.0.0/16` or RFC 2544 benchmarking `198.18.0.0/15`).
+pub fn is_fake_ip_v4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    (o[0] == 6 && o[1] == 6) || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+}
+
+/// Returns true only when `ip` is a genuine routable public IPv4 address (never Fake-IP/RFC1918/CGNAT).
+pub fn is_usable_public_stun_ipv4(ip: Ipv4Addr) -> bool {
+    !is_fake_ip_v4(ip) && super::upnp::is_public_ipv4(ip)
+}
+
+/// Filters STUN candidate targets, returning `(deduplicated_public_v4_targets, filtered_fake_ip_count)`.
+pub fn filter_stun_targets(addrs: impl IntoIterator<Item = SocketAddr>) -> (Vec<SocketAddr>, usize) {
+    let mut valid = Vec::new();
+    let mut seen_ips: HashSet<Ipv4Addr> = HashSet::new();
+    let mut fake_count = 0usize;
+    for addr in addrs {
+        if let IpAddr::V4(v4) = addr.ip() {
+            if is_fake_ip_v4(v4) {
+                fake_count += 1;
+                continue;
+            }
+            if is_usable_public_stun_ipv4(v4) && seen_ips.insert(v4) {
+                valid.push(addr);
+            }
+        }
+    }
+    (valid, fake_count)
+}
+
+/// Parses RFC 8484 / Google / Cloudflare JSON DoH responses (`Answer` type-1 A records),
+/// filtering out Fake-IP and non-public IPv4 addresses.
+pub fn parse_doh_a_records(json_body: &str, port: u16) -> Vec<SocketAddr> {
+    if port == 0 {
+        return Vec::new();
+    }
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(json_body) else {
+        return Vec::new();
+    };
+    let Some(answers) = root.get("Answer").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen: HashSet<Ipv4Addr> = HashSet::new();
+    for entry in answers {
+        if entry.get("type").and_then(|v| v.as_u64()) != Some(1) {
+            continue;
+        }
+        let Some(data) = entry.get("data").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if let Ok(ip) = data.trim().parse::<Ipv4Addr>() {
+            if is_usable_public_stun_ipv4(ip) && seen.insert(ip) {
+                out.push(SocketAddr::new(IpAddr::V4(ip), port));
+            }
+        }
+    }
+    out
+}
+
+/// Ranks observed public IPv4 egress addresses by descending frequency, tie-broken by first-seen
+/// order, deduplicated and capped at `MAX_EXTERNAL_IPV4S`.
+pub fn rank_external_ipv4s(samples: &[(usize, SocketAddr)]) -> Vec<Ipv4Addr> {
+    let mut stats: HashMap<Ipv4Addr, (usize, usize)> = HashMap::new();
+    for (order_idx, (_, addr)) in samples.iter().enumerate() {
+        if let IpAddr::V4(v4) = addr.ip() {
+            if !is_usable_public_stun_ipv4(v4) {
+                continue;
+            }
+            stats
+                .entry(v4)
+                .and_modify(|(count, _first)| *count += 1)
+                .or_insert((1, order_idx));
+        }
+    }
+    let mut ranked: Vec<(Ipv4Addr, usize, usize)> = stats
+        .into_iter()
+        .map(|(ip, (count, first))| (ip, count, first))
+        .collect();
+    ranked.sort_by_key(|&(_, count, first)| (Reverse(count), first));
+    ranked
+        .into_iter()
+        .take(MAX_EXTERNAL_IPV4S)
+        .map(|(ip, _, _)| ip)
+        .collect()
 }
 
 pub fn build_stun_binding_request(tx_id: &[u8; 12]) -> [u8; STUN_HEADER_LEN] {
@@ -219,8 +329,14 @@ pub fn classify_udp_nat_ordered(samples: &[(usize, SocketAddr)]) -> UdpNatType {
             let mut ordered: Vec<(usize, SocketAddr)> = samples.to_vec();
             ordered.sort_by_key(|(idx, _)| *idx);
 
-            let first_port = ordered[0].1.port();
-            if ordered.iter().all(|(_, s)| s.port() == first_port) {
+            let first_addr = ordered[0].1;
+            // RFC 5780 §4.3: EIM requires both external IP and external port to stay invariant
+            // across distinct destinations. Multi-egress NAT pools (different external IPs even
+            // with port preservation) are Endpoint-Dependent and route to multi-egress L5.
+            if !ordered.iter().all(|(_, s)| s.ip() == first_addr.ip()) {
+                return UdpNatType::EdmRand;
+            }
+            if ordered.iter().all(|(_, s)| *s == first_addr) {
                 return UdpNatType::Eim;
             }
 
@@ -255,6 +371,7 @@ pub fn classify_udp_nat_ordered(samples: &[(usize, SocketAddr)]) -> UdpNatType {
     }
 }
 
+#[cfg(test)]
 pub fn classify_udp_nat(samples: &[SocketAddr]) -> UdpNatType {
     let ordered: Vec<(usize, SocketAddr)> = samples.iter().copied().enumerate().collect();
     classify_udp_nat_ordered(&ordered)
@@ -298,7 +415,7 @@ pub fn is_usable_lan_or_vpn_ipv4(ip: Ipv4Addr) -> Option<u8> {
         return None;
     }
     // Enterprise ZTNA Fake-IP ranges: 6.6.0.0/16 and 198.18.0.0/15
-    if (o[0] == 6 && o[1] == 6) || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) {
+    if is_fake_ip_v4(ip) {
         return None;
     }
     // RFC 1918 LAN: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
@@ -312,10 +429,7 @@ pub fn is_usable_lan_or_vpn_ipv4(ip: Ipv4Addr) -> Option<u8> {
     None
 }
 
-pub fn collect_lan_candidates(port: u16) -> Vec<SocketAddr> {
-    if port == 0 {
-        return Vec::new();
-    }
+pub fn collect_lan_ipv4s() -> Vec<Ipv4Addr> {
     let mut ranked: Vec<(u8, Ipv4Addr)> = Vec::new();
     #[cfg(not(target_os = "ios"))]
     {
@@ -332,7 +446,17 @@ pub fn collect_lan_candidates(port: u16) -> Vec<SocketAddr> {
     ranked
         .into_iter()
         .take(MAX_LAN_CANDIDATES)
-        .map(|(_, ip)| SocketAddr::new(IpAddr::V4(ip), port))
+        .map(|(_, ip)| ip)
+        .collect()
+}
+
+pub fn collect_lan_candidates(port: u16) -> Vec<SocketAddr> {
+    if port == 0 {
+        return Vec::new();
+    }
+    collect_lan_ipv4s()
+        .into_iter()
+        .map(|ip| SocketAddr::new(IpAddr::V4(ip), port))
         .collect()
 }
 
@@ -376,89 +500,235 @@ pub async fn discover_public_ipv6() -> Vec<Ipv6Addr> {
     addrs
 }
 
-pub async fn probe_udp_nat_single_socket() -> (UdpNatType, Option<Ipv4Addr>) {
-    let Ok(socket) = UdpSocket::bind("0.0.0.0:0").await else {
-        return (UdpNatType::Unknown, None);
-    };
+fn numeric_stun_targets() -> Vec<SocketAddr> {
+    let parsed = DEFAULT_NUMERIC_STUN_ADDRS
+        .iter()
+        .filter_map(|s| s.parse::<SocketAddr>().ok());
+    filter_stun_targets(parsed).0
+}
 
-    // Resolve STUN hosts concurrently and proceed as soon as >= 3 unique IPv4 targets are ready
-    // or the 600ms fast budget elapses with >= 1 target (prevents a single slow overseas DNS
-    // lookup from stalling the entire probe for 1500ms).
-    let (dns_tx, mut dns_rx) = mpsc::channel::<Option<SocketAddr>>(DEFAULT_STUN_HOSTS.len());
+async fn resolve_stun_hosts_doh_fallback(hosts: &[&str], budget: Duration) -> Vec<SocketAddr> {
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(budget)
+        .no_proxy()
+        .build()
+    else {
+        return Vec::new();
+    };
+    let (tx, mut rx) = mpsc::channel::<Vec<SocketAddr>>(hosts.len().saturating_mul(2).max(1));
+    for &host_port in hosts.iter().take(3) {
+        let Some((host, port_str)) = host_port.rsplit_once(':') else {
+            continue;
+        };
+        let Ok(port) = port_str.parse::<u16>() else {
+            continue;
+        };
+        for url in [
+            format!("https://223.5.5.5/resolve?name={host}&type=A"),
+            format!("https://1.1.1.1/dns-query?name={host}&type=A"),
+        ] {
+            let cli = client.clone();
+            let tx_c = tx.clone();
+            tokio::spawn(async move {
+                let res = time::timeout(
+                    budget,
+                    cli.get(&url).header("Accept", "application/dns-json").send(),
+                )
+                .await;
+                if let Ok(Ok(resp)) = res {
+                    if resp.status().is_success() {
+                        if let Ok(body) = time::timeout(budget, resp.text()).await {
+                            if let Ok(text) = body {
+                                let addrs = parse_doh_a_records(&text, port);
+                                if !addrs.is_empty() {
+                                    let _ = tx_c.send(addrs).await;
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    }
+    drop(tx);
+
+    let mut all = Vec::new();
+    let deadline = time::Instant::now() + budget;
+    while all.len() < 4 {
+        let rem = deadline.saturating_duration_since(time::Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        match time::timeout(rem, rx.recv()).await {
+            Ok(Some(batch)) => all.extend(batch),
+            Ok(None) | Err(_) => break,
+        }
+    }
+    filter_stun_targets(all).0
+}
+
+async fn resolve_fallback_stun_targets(extra_tx: mpsc::Sender<SocketAddr>) {
+    let (dns_tx, mut dns_rx) = mpsc::channel::<Vec<SocketAddr>>(DEFAULT_STUN_HOSTS.len());
     for &host in DEFAULT_STUN_HOSTS {
         let tx = dns_tx.clone();
         tokio::spawn(async move {
             let resolved = match time::timeout(STUN_RESOLVE_TIMEOUT, tokio::net::lookup_host(host))
                 .await
             {
-                Ok(Ok(mut iter)) => iter.find(|a| a.is_ipv4()),
-                _ => None,
+                Ok(Ok(iter)) => iter.filter(|a| a.is_ipv4()).collect::<Vec<_>>(),
+                _ => Vec::new(),
             };
             let _ = tx.send(resolved).await;
         });
     }
     drop(dns_tx);
 
-    let mut targets: Vec<SocketAddr> = Vec::new();
-    let mut seen_ips: HashSet<IpAddr> = HashSet::new();
+    let mut raw_addrs = Vec::new();
     let fast_deadline = time::Instant::now() + STUN_RESOLVE_BUDGET;
     let hard_deadline = time::Instant::now() + STUN_RESOLVE_TIMEOUT;
     loop {
-        if targets.len() >= 3 {
-            break;
-        }
-        let active_deadline = if targets.is_empty() {
+        let active_deadline = if raw_addrs.is_empty() {
             hard_deadline
         } else {
             fast_deadline
         };
-        let remaining = active_deadline.saturating_duration_since(time::Instant::now());
-        if remaining.is_zero() {
+        let rem = active_deadline.saturating_duration_since(time::Instant::now());
+        if rem.is_zero() {
             break;
         }
-        match time::timeout(remaining, dns_rx.recv()).await {
-            Ok(Some(Some(addr))) => {
-                if seen_ips.insert(addr.ip()) {
-                    targets.push(addr);
-                }
-            }
-            Ok(Some(None)) => {}
+        match time::timeout(rem, dns_rx.recv()).await {
+            Ok(Some(batch)) => raw_addrs.extend(batch),
             Ok(None) | Err(_) => break,
         }
     }
-    if targets.is_empty() {
-        log::debug!("vibe_p2p nat_probe: no STUN servers resolved");
-        return (UdpNatType::Unknown, None);
+
+    let (valid_dns, fake_count) = filter_stun_targets(raw_addrs);
+    for addr in &valid_dns {
+        if extra_tx.send(*addr).await.is_err() {
+            return;
+        }
     }
 
+    // Only invoke DoH fallback when DNS returned Fake-IPs and yielded fewer than 2 valid targets.
+    if fake_count > 0 && valid_dns.len() < 2 {
+        log::debug!(
+            "vibe_p2p nat_probe: filtered fake_ip_count={}, valid_dns={}, running DoH fallback",
+            fake_count,
+            valid_dns.len()
+        );
+        let doh_targets = resolve_stun_hosts_doh_fallback(DEFAULT_STUN_HOSTS, STUN_DOH_TIMEOUT).await;
+        for addr in doh_targets {
+            if extra_tx.send(addr).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// Fast single-socket STUN external address probe against verified numeric public STUN nodes.
+/// Probes sequentially (one target at a time, 300ms per step, 1200ms total cap) so sequential
+/// symmetric NATs (`EdmSeq`) consume only 1 port mapping instead of N, keeping L4 port
+/// prediction centered with zero stride drift.
+pub async fn probe_socket_external_addr(socket: &UdpSocket) -> Option<SocketAddr> {
+    const PER_TARGET_WAIT: Duration = Duration::from_millis(300);
+    let targets = numeric_stun_targets();
+    if targets.is_empty() {
+        return None;
+    }
+
+    let deadline = time::Instant::now() + SOCKET_EXTERNAL_PROBE_TIMEOUT;
+    let mut pending: HashMap<[u8; 12], SocketAddr> = HashMap::with_capacity(targets.len());
+    let mut buf = [0u8; 512];
+
+    for target in targets {
+        let now = time::Instant::now();
+        if now >= deadline {
+            return None;
+        }
+        let mut tx_id = [0u8; 12];
+        rand::thread_rng().fill_bytes(&mut tx_id);
+        let req = build_stun_binding_request(&tx_id);
+        if socket.send_to(&req, target).await.is_err() {
+            continue;
+        }
+        pending.insert(tx_id, target);
+
+        let step_deadline = (now + PER_TARGET_WAIT).min(deadline);
+        loop {
+            let rem = step_deadline.saturating_duration_since(time::Instant::now());
+            if rem.is_zero() {
+                break;
+            }
+            match time::timeout(rem, socket.recv_from(&mut buf)).await {
+                Ok(Ok((n, _from))) if n >= STUN_HEADER_LEN => {
+                    let mut resp_tx = [0u8; 12];
+                    resp_tx.copy_from_slice(&buf[8..20]);
+                    if pending.contains_key(&resp_tx) {
+                        if let Some(mapped) = parse_stun_binding_response(&buf[..n], &resp_tx) {
+                            if mapped.port() > 0 {
+                                if let IpAddr::V4(v4) = mapped.ip() {
+                                    if is_usable_public_stun_ipv4(v4) {
+                                        return Some(mapped);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(Ok(_)) => {}
+                Ok(Err(_)) => return None,
+                Err(_) => break,
+            }
+        }
+    }
+    None
+}
+
+pub async fn probe_udp_nat_single_socket() -> (UdpNatType, Vec<Ipv4Addr>) {
+    let Ok(socket) = UdpSocket::bind("0.0.0.0:0").await else {
+        return (UdpNatType::Unknown, Vec::new());
+    };
+
+    // Probe verified numeric public STUN nodes immediately (0ms DNS wait, immune to ZTNA Fake-IP).
+    let numeric_targets = numeric_stun_targets();
+    let mut seen_ips: HashSet<IpAddr> = HashSet::new();
     let mut pending: HashMap<[u8; 12], (usize, SocketAddr)> =
-        HashMap::with_capacity(targets.len());
+        HashMap::with_capacity(numeric_targets.len() + DEFAULT_STUN_HOSTS.len());
     let mut send_idx: usize = 0;
-    for target in &targets {
+    for target in numeric_targets {
+        if !seen_ips.insert(target.ip()) {
+            continue;
+        }
         let mut tx_id = [0u8; 12];
         rand::thread_rng().fill_bytes(&mut tx_id);
         let req = build_stun_binding_request(&tx_id);
         if socket.send_to(&req, target).await.is_ok() {
-            pending.insert(tx_id, (send_idx, *target));
+            pending.insert(tx_id, (send_idx, target));
             send_idx += 1;
         }
     }
     if pending.is_empty() {
-        return (UdpNatType::UdpBlocked, None);
+        return (UdpNatType::UdpBlocked, Vec::new());
     }
 
     let started = Instant::now();
     let deadline = time::Instant::now() + STUN_PROBE_TOTAL_TIMEOUT;
     let mut retried = false;
+    let mut extra_rx: Option<mpsc::Receiver<SocketAddr>> = None;
     let mut samples: Vec<(usize, SocketAddr)> = Vec::new();
     let mut buf = [0u8; 512];
 
-    while !pending.is_empty() {
+    while !pending.is_empty() || extra_rx.is_some() {
         let now = time::Instant::now();
         if now >= deadline {
             break;
         }
-        if samples.len() >= 3 {
+        if samples.len() >= DEFAULT_NUMERIC_STUN_ADDRS.len() {
+            break;
+        }
+        // Hold briefly (550ms) after 3 fast replies so slower distinct-region STUN targets
+        // (~280ms) can reveal secondary egress IPs on destination-hashed ECMP NAT pools.
+        if samples.len() >= 3 && started.elapsed() >= STUN_MULTI_EGRESS_SETTLE {
             break;
         }
         if samples.len() >= 2 && started.elapsed() >= STUN_EARLY_SETTLE_AFTER {
@@ -473,6 +743,11 @@ pub async fn probe_udp_nat_single_socket() -> (UdpNatType, Option<Ipv4Addr>) {
                     let req = build_stun_binding_request(tx_id);
                     let _ = socket.send_to(&req, target).await;
                 }
+                if samples.len() < 2 {
+                    let (etx, erx) = mpsc::channel::<SocketAddr>(16);
+                    tokio::spawn(resolve_fallback_stun_targets(etx));
+                    extra_rx = Some(erx);
+                }
                 deadline.saturating_duration_since(now)
             } else {
                 retry_at.saturating_duration_since(now)
@@ -481,45 +756,86 @@ pub async fn probe_udp_nat_single_socket() -> (UdpNatType, Option<Ipv4Addr>) {
             deadline.saturating_duration_since(now)
         };
 
-        match time::timeout(next_wait, socket.recv_from(&mut buf)).await {
-            Ok(Ok((n, _from))) if n >= STUN_HEADER_LEN => {
-                let mut tx_id = [0u8; 12];
-                tx_id.copy_from_slice(&buf[8..20]);
-                if let Some(&(idx, _)) = pending.get(&tx_id) {
-                    if let Some(mapped) = parse_stun_binding_response(&buf[..n], &tx_id) {
-                        pending.remove(&tx_id);
-                        samples.push((idx, mapped));
+        let recv_extra = async {
+            if let Some(rx) = extra_rx.as_mut() {
+                rx.recv().await
+            } else {
+                std::future::pending::<Option<SocketAddr>>().await
+            }
+        };
+
+        tokio::select! {
+            maybe_extra = recv_extra => {
+                match maybe_extra {
+                    Some(target) => {
+                        if seen_ips.insert(target.ip()) {
+                            let mut tx_id = [0u8; 12];
+                            rand::thread_rng().fill_bytes(&mut tx_id);
+                            let req = build_stun_binding_request(&tx_id);
+                            if socket.send_to(&req, target).await.is_ok() {
+                                pending.insert(tx_id, (send_idx, target));
+                                send_idx += 1;
+                            }
+                        }
+                    }
+                    None => {
+                        extra_rx = None;
                     }
                 }
             }
-            Ok(Ok(_)) => {}
-            Ok(Err(_)) => break,
-            Err(_) => {
-                if !retried {
-                    retried = true;
-                    for (tx_id, (_idx, target)) in &pending {
-                        let req = build_stun_binding_request(tx_id);
-                        let _ = socket.send_to(&req, target).await;
+            res = time::timeout(next_wait, socket.recv_from(&mut buf)) => {
+                match res {
+                    Ok(Ok((n, _from))) if n >= STUN_HEADER_LEN => {
+                        let mut tx_id = [0u8; 12];
+                        tx_id.copy_from_slice(&buf[8..20]);
+                        if let Some(&(idx, _)) = pending.get(&tx_id) {
+                            if let Some(mapped) = parse_stun_binding_response(&buf[..n], &tx_id) {
+                                let valid_mapped = match mapped.ip() {
+                                    IpAddr::V4(v4) => is_usable_public_stun_ipv4(v4),
+                                    IpAddr::V6(_) => false,
+                                };
+                                pending.remove(&tx_id);
+                                if valid_mapped {
+                                    samples.push((idx, mapped));
+                                } else {
+                                    log::trace!("vibe_p2p nat_probe discarded non-public/fake mapped STUN addr");
+                                }
+                            }
+                        }
                     }
-                } else {
-                    break;
+                    Ok(Ok(_)) => {}
+                    Ok(Err(_)) => break,
+                    Err(_) => {
+                        if !retried {
+                            retried = true;
+                            for (tx_id, (_idx, target)) in &pending {
+                                let req = build_stun_binding_request(tx_id);
+                                let _ = socket.send_to(&req, target).await;
+                            }
+                            if samples.len() < 2 {
+                                let (etx, erx) = mpsc::channel::<SocketAddr>(16);
+                                tokio::spawn(resolve_fallback_stun_targets(etx));
+                                extra_rx = Some(erx);
+                            }
+                        } else {
+                            break;
+                        }
+                    }
                 }
             }
         }
     }
 
     let nat = classify_udp_nat_ordered(&samples);
-    let external_ipv4 = samples.iter().find_map(|(_, addr)| match addr.ip() {
-        IpAddr::V4(v4) => Some(v4),
-        IpAddr::V6(_) => None,
-    });
+    let external_ipv4s = rank_external_ipv4s(&samples);
     log::info!(
-        "vibe_p2p nat_probe: udp_nat={} samples={} elapsed_ms={}",
+        "vibe_p2p nat_probe: udp_nat={} samples={} egress_ips={} elapsed_ms={}",
         nat.as_wire_str(),
         samples.len(),
+        external_ipv4s.len(),
         started.elapsed().as_millis()
     );
-    (nat, external_ipv4)
+    (nat, external_ipv4s)
 }
 
 struct ResetAtomicBoolOnDrop<'a>(&'a AtomicBool);
@@ -534,7 +850,10 @@ pub struct NatProfileCache {
     entry: RwLock<Option<LocalNatProfile>>,
     ttl: Duration,
     negative_ttl: Duration,
+    stale: AtomicBool,
+    generation: AtomicU64,
     refreshing: AtomicBool,
+    probe_lock: TokioMutex<()>,
 }
 
 impl NatProfileCache {
@@ -547,7 +866,10 @@ impl NatProfileCache {
             entry: RwLock::new(None),
             ttl,
             negative_ttl,
+            stale: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
             refreshing: AtomicBool::new(false),
+            probe_lock: TokioMutex::new(()),
         }
     }
 
@@ -563,7 +885,7 @@ impl NatProfileCache {
     }
 
     fn is_fresh(&self, profile: &LocalNatProfile) -> bool {
-        profile.probed_at.elapsed() < self.effective_ttl(profile)
+        !self.stale.load(Ordering::Acquire) && profile.probed_at.elapsed() < self.effective_ttl(profile)
     }
 
     pub fn cached(&self) -> Option<LocalNatProfile> {
@@ -571,7 +893,7 @@ impl NatProfileCache {
         guard.as_ref().filter(|p| self.is_fresh(p)).cloned()
     }
 
-    /// Returns the last probed profile even if its TTL has expired (stale-while-revalidate).
+    /// Returns the last probed profile even if its TTL has expired or it was marked stale.
     pub fn snapshot_stale_ok(&self) -> Option<LocalNatProfile> {
         let guard = self.entry.read().unwrap_or_else(|e| e.into_inner());
         guard.clone()
@@ -597,24 +919,62 @@ impl NatProfileCache {
         snapshot
     }
 
-    #[allow(dead_code)]
-    pub fn invalidate(&self) {
-        let mut guard = self.entry.write().unwrap_or_else(|e| e.into_inner());
-        *guard = None;
+    /// Softly marks the cache stale and bumps the monotonic generation counter while keeping
+    /// the last known snapshot readable for non-blocking stale-while-revalidate callers.
+    pub fn mark_stale(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.stale.store(true, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
     }
 
     async fn probe_and_store(&self) -> LocalNatProfile {
-        let ((udp_nat, external_ipv4), ipv6_addrs) =
-            tokio::join!(probe_udp_nat_single_socket(), discover_public_ipv6());
+        // Single-flight across all callers (explicit `get_or_probe` and background SWR alike):
+        // concurrent callers coalesce onto the in-flight probe instead of firing duplicate STUN bursts.
+        let _probe_guard = self.probe_lock.lock().await;
+        if let Some(fresh) = self.cached() {
+            return fresh;
+        }
+        let started_gen = self.generation.load(Ordering::Acquire);
+
+        let ((udp_nat, external_ipv4s), ipv6_addrs, lan_ipv4s) = tokio::join!(
+            probe_udp_nat_single_socket(),
+            discover_public_ipv6(),
+            async {
+                tokio::task::spawn_blocking(collect_lan_ipv4s)
+                    .await
+                    .unwrap_or_default()
+            }
+        );
+        let external_ipv4 = external_ipv4s.first().copied();
         let profile = LocalNatProfile {
             udp_nat,
             external_ipv4,
+            external_ipv4s,
             ipv6_addrs,
+            lan_ipv4s,
             probed_at: Instant::now(),
         };
+        self.store_if_current(started_gen, profile)
+    }
+
+    /// Stores `profile` only if no newer `mark_stale()` generation superseded `started_gen`,
+    /// preventing an earlier transitional-route probe from clobbering a fresher profile.
+    fn store_if_current(&self, started_gen: u64, profile: LocalNatProfile) -> LocalNatProfile {
         let mut guard = self.entry.write().unwrap_or_else(|e| e.into_inner());
-        *guard = Some(profile.clone());
-        profile
+        if self.generation.load(Ordering::Acquire) == started_gen {
+            *guard = Some(profile.clone());
+            self.stale.store(false, Ordering::Release);
+            profile
+        } else if guard.is_none() {
+            *guard = Some(profile.clone());
+            profile
+        } else {
+            guard.clone().unwrap_or(profile)
+        }
     }
 
     pub async fn get_or_probe(&self) -> LocalNatProfile {
@@ -735,6 +1095,18 @@ mod tests {
             classify_udp_nat(&[s(50000), s(50001), s(61234)]),
             UdpNatType::EdmRand
         );
+        // RFC 5780 §4.3: multi-egress NAT pool preserving port across different external IPs
+        // is Endpoint-Dependent (`EdmRand`), never `Eim` or `EdmSeq`.
+        let s_other_ip =
+            |port: u16| SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 2)), port);
+        assert_eq!(
+            classify_udp_nat(&[s(50000), s_other_ip(50000)]),
+            UdpNatType::EdmRand
+        );
+        assert_eq!(
+            classify_udp_nat(&[s(50000), s_other_ip(50001)]),
+            UdpNatType::EdmRand
+        );
         assert_eq!(
             classify_udp_nat(&[s(40000), s(55123)]),
             UdpNatType::EdmRand
@@ -803,7 +1175,9 @@ mod tests {
         let offline = LocalNatProfile {
             udp_nat: UdpNatType::Unknown,
             external_ipv4: None,
+            external_ipv4s: Vec::new(),
             ipv6_addrs: Vec::new(),
+            lan_ipv4s: Vec::new(),
             probed_at: Instant::now() - Duration::from_secs(20),
         };
         assert_eq!(cache.effective_ttl(&offline), Duration::from_secs(15));
@@ -814,7 +1188,9 @@ mod tests {
         let valid_stale = LocalNatProfile {
             udp_nat: UdpNatType::Eim,
             external_ipv4: Some(Ipv4Addr::new(198, 51, 100, 9)),
+            external_ipv4s: vec![Ipv4Addr::new(198, 51, 100, 9)],
             ipv6_addrs: vec!["2409:8a00:1234::1".parse().unwrap()],
+            lan_ipv4s: Vec::new(),
             probed_at: Instant::now() - Duration::from_secs(310),
         };
         assert_eq!(cache.effective_ttl(&valid_stale), Duration::from_secs(300));
@@ -825,5 +1201,150 @@ mod tests {
             .expect("stale profile must remain readable for zero-block offer handling");
         assert_eq!(stale.udp_nat, UdpNatType::Eim);
         assert_eq!(stale.ipv6_addrs, valid_stale.ipv6_addrs);
+    }
+
+    #[test]
+    fn nat_profile_cache_mark_stale_preserves_snapshot_and_blocks_outdated_overwrite() {
+        let cache = NatProfileCache::with_ttls(Duration::from_secs(300), Duration::from_secs(15));
+        let fresh_eim = LocalNatProfile {
+            udp_nat: UdpNatType::Eim,
+            external_ipv4: Some(Ipv4Addr::new(198, 51, 100, 9)),
+            external_ipv4s: vec![Ipv4Addr::new(198, 51, 100, 9)],
+            ipv6_addrs: Vec::new(),
+            lan_ipv4s: vec![Ipv4Addr::new(192, 168, 1, 10)],
+            probed_at: Instant::now(),
+        };
+        let gen0 = cache.generation();
+        cache.store_if_current(gen0, fresh_eim.clone());
+        assert!(cache.cached().is_some());
+
+        // `mark_stale` preserves the existing snapshot for SWR readers while invalidating freshness.
+        cache.mark_stale();
+        assert!(cache.cached().is_none());
+        let preserved = cache
+            .snapshot_stale_ok()
+            .expect("mark_stale must preserve last known snapshot");
+        assert_eq!(preserved.udp_nat, UdpNatType::Eim);
+
+        // An outdated in-flight probe from `gen0` must NOT overwrite the snapshot or clear `stale`.
+        let transitional_unknown = LocalNatProfile {
+            udp_nat: UdpNatType::Unknown,
+            external_ipv4: None,
+            external_ipv4s: Vec::new(),
+            ipv6_addrs: Vec::new(),
+            lan_ipv4s: Vec::new(),
+            probed_at: Instant::now(),
+        };
+        let _ = cache.store_if_current(gen0, transitional_unknown);
+        assert!(cache.cached().is_none(), "stale probe must not clear stale flag");
+        assert_eq!(
+            cache.snapshot_stale_ok().unwrap().udp_nat,
+            UdpNatType::Eim,
+            "stale probe must not clobber existing valid snapshot"
+        );
+
+        // A probe started at the current generation updates and marks the cache fresh again.
+        let gen1 = cache.generation();
+        let settled_rand = LocalNatProfile {
+            udp_nat: UdpNatType::EdmRand,
+            external_ipv4: Some(Ipv4Addr::new(198, 51, 100, 44)),
+            external_ipv4s: vec![Ipv4Addr::new(198, 51, 100, 44)],
+            ipv6_addrs: Vec::new(),
+            lan_ipv4s: vec![Ipv4Addr::new(10, 0, 0, 5)],
+            probed_at: Instant::now(),
+        };
+        cache.store_if_current(gen1, settled_rand);
+        assert_eq!(cache.cached().unwrap().udp_nat, UdpNatType::EdmRand);
+    }
+
+    #[test]
+    fn fake_ip_filtering_and_numeric_stun_defaults() {
+        assert!(is_fake_ip_v4(Ipv4Addr::new(6, 6, 0, 1)));
+        assert!(is_fake_ip_v4(Ipv4Addr::new(6, 6, 255, 254)));
+        assert!(is_fake_ip_v4(Ipv4Addr::new(198, 18, 0, 1)));
+        assert!(is_fake_ip_v4(Ipv4Addr::new(198, 19, 255, 254)));
+        assert!(!is_fake_ip_v4(Ipv4Addr::new(162, 159, 207, 0)));
+        assert!(!is_fake_ip_v4(Ipv4Addr::new(198, 51, 100, 1)));
+
+        assert!(!is_usable_public_stun_ipv4(Ipv4Addr::new(6, 6, 1, 10)));
+        assert!(!is_usable_public_stun_ipv4(Ipv4Addr::new(198, 18, 1, 1)));
+        assert!(!is_usable_public_stun_ipv4(Ipv4Addr::new(10, 0, 0, 1)));
+        assert!(!is_usable_public_stun_ipv4(Ipv4Addr::new(100, 64, 0, 1)));
+        assert!(is_usable_public_stun_ipv4(Ipv4Addr::new(162, 159, 207, 0)));
+
+        // Every configured numeric STUN node must parse and pass public STUN filtering.
+        let numeric = numeric_stun_targets();
+        assert_eq!(numeric.len(), DEFAULT_NUMERIC_STUN_ADDRS.len());
+        assert_eq!(numeric[0], "162.159.207.0:3478".parse::<SocketAddr>().unwrap());
+
+        let mixed: Vec<SocketAddr> = vec![
+            "6.6.1.1:3478".parse().unwrap(),
+            "198.18.0.2:3478".parse().unwrap(),
+            "192.168.1.1:3478".parse().unwrap(),
+            "162.159.207.0:3478".parse().unwrap(),
+            "162.159.207.0:19302".parse().unwrap(), // duplicate IP deduplicated
+            "74.125.250.129:19302".parse().unwrap(),
+        ];
+        let (valid, fake_cnt) = filter_stun_targets(mixed);
+        assert_eq!(fake_cnt, 2);
+        assert_eq!(
+            valid,
+            vec![
+                "162.159.207.0:3478".parse::<SocketAddr>().unwrap(),
+                "74.125.250.129:19302".parse::<SocketAddr>().unwrap(),
+            ]
+        );
+    }
+
+    #[test]
+    fn doh_a_record_parsing_filters_fake_ips_and_non_a_records() {
+        let json = r#"{
+            "Status": 0,
+            "Answer": [
+                {"name": "stun.example.com.", "type": 5, "TTL": 60, "data": "alias.example.com."},
+                {"name": "alias.example.com.", "type": 1, "TTL": 60, "data": "6.6.12.34"},
+                {"name": "alias.example.com.", "type": 1, "TTL": 60, "data": "198.18.2.3"},
+                {"name": "alias.example.com.", "type": 1, "TTL": 60, "data": "10.0.0.5"},
+                {"name": "alias.example.com.", "type": 1, "TTL": 60, "data": "203.0.113.10"},
+                {"name": "alias.example.com.", "type": 1, "TTL": 60, "data": "203.0.113.10"},
+                {"name": "alias.example.com.", "type": 1, "TTL": 60, "data": "198.51.100.20"},
+                {"name": "alias.example.com.", "type": 28, "TTL": 60, "data": "2001:db8::1"}
+            ]
+        }"#;
+        let parsed = parse_doh_a_records(json, 3478);
+        assert_eq!(
+            parsed,
+            vec![
+                "203.0.113.10:3478".parse::<SocketAddr>().unwrap(),
+                "198.51.100.20:3478".parse::<SocketAddr>().unwrap(),
+            ]
+        );
+        assert!(parse_doh_a_records("not-json", 3478).is_empty());
+        assert!(parse_doh_a_records(json, 0).is_empty());
+    }
+
+    #[test]
+    fn rank_external_ipv4s_orders_by_frequency_and_first_seen_and_caps_at_six() {
+        let ip = |a, b, c, d, p| SocketAddr::new(IpAddr::V4(Ipv4Addr::new(a, b, c, d)), p);
+        let samples = vec![
+            (0, ip(198, 51, 100, 1, 1000)),
+            (1, ip(203, 0, 113, 2, 1001)),
+            (2, ip(203, 0, 113, 2, 1002)),
+            (3, ip(6, 6, 1, 1, 1003)),       // Fake-IP ignored
+            (4, ip(198, 51, 100, 3, 1004)),
+            (5, ip(198, 51, 100, 1, 1005)),  // ties count=2 with 203.0.113.2, seen first -> wins!
+            (6, ip(198, 51, 100, 4, 1006)),
+            (7, ip(198, 51, 100, 5, 1007)),
+            (8, ip(198, 51, 100, 6, 1008)),
+            (9, ip(198, 51, 100, 7, 1009)),
+        ];
+        let ranked = rank_external_ipv4s(&samples);
+        assert_eq!(ranked.len(), 6);
+        assert_eq!(ranked[0], Ipv4Addr::new(198, 51, 100, 1));
+        assert_eq!(ranked[1], Ipv4Addr::new(203, 0, 113, 2));
+        assert_eq!(ranked[2], Ipv4Addr::new(198, 51, 100, 3));
+        assert_eq!(ranked[3], Ipv4Addr::new(198, 51, 100, 4));
+        assert_eq!(ranked[4], Ipv4Addr::new(198, 51, 100, 5));
+        assert_eq!(ranked[5], Ipv4Addr::new(198, 51, 100, 6));
     }
 }

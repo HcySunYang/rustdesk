@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_quality.dart';
 import 'package:flutter_hbb/models/model.dart';
 
@@ -41,8 +42,11 @@ class VibeNetworkHud extends StatelessWidget {
 
   Widget _buildHudPill(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
+    final l10n = VibeL10n.of(context);
     final data = qualityMonitorModel.data;
-    final transport = qualityMonitorModel.transportLabel;
+    final transport = qualityMonitorModel.hudTransportLabel(l10n);
+    final isUpgrading = qualityMonitorModel.isP2pUpgrading &&
+        isRelayUpgradingLabel(transport, l10n);
 
     final rttMs = data.delayMs ??
         (data.delay != null ? int.tryParse(data.delay!.trim()) : null);
@@ -55,7 +59,12 @@ class VibeNetworkHud extends StatelessWidget {
       frmSeverity,
       lossSeverity,
     );
-    final dotColor = _statusDotColor(glass, transport, overallSeverity);
+    final dotColor = _statusDotColor(
+      glass,
+      transport,
+      overallSeverity,
+      isUpgrading: isUpgrading,
+    );
 
     final fpsLabel =
         (data.fps != null && data.fps!.trim().isNotEmpty) ? '${data.fps} fps' : '- fps';
@@ -124,20 +133,11 @@ class VibeNetworkHud extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  Container(
-                    key: statusDotKey,
-                    width: 7,
-                    height: 7,
-                    decoration: BoxDecoration(
-                      color: dotColor,
-                      shape: BoxShape.circle,
-                      boxShadow: [
-                        BoxShadow(
-                          color: dotColor.withAlpha(115),
-                          blurRadius: 5,
-                        ),
-                      ],
-                    ),
+                  _VibeStatusDot(
+                    dotKey: statusDotKey,
+                    color: dotColor,
+                    pulsing: isUpgrading,
+                    pulseGlowColor: glass.brandOrbitStart,
                   ),
                   const SizedBox(width: 6),
                   Text(
@@ -145,7 +145,11 @@ class VibeNetworkHud extends StatelessWidget {
                     key: transportKey,
                     style: glass.monoStyle(
                       fontSize: 11,
-                      color: _transportTextColor(glass, transport),
+                      color: _transportTextColor(
+                        glass,
+                        transport,
+                        isUpgrading: isUpgrading,
+                      ),
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -278,8 +282,10 @@ class VibeNetworkHud extends StatelessWidget {
 
   static Color _transportTextColor(
     VibeGlassTheme glass,
-    String transport,
-  ) {
+    String transport, {
+    bool isUpgrading = false,
+  }) {
+    if (isUpgrading) return glass.amber;
     if (isP2pTransportLabel(transport)) return glass.textPrimary;
     if (transport == 'Relay') return glass.amber;
     if (transport == '-') return glass.textMuted;
@@ -289,10 +295,12 @@ class VibeNetworkHud extends StatelessWidget {
   static Color _statusDotColor(
     VibeGlassTheme glass,
     String transport,
-    VibeMetricSeverity severity,
-  ) {
+    VibeMetricSeverity severity, {
+    bool isUpgrading = false,
+  }) {
     if (severity == VibeMetricSeverity.critical) return glass.coral;
     if (severity == VibeMetricSeverity.warn) return glass.amber;
+    if (isUpgrading) return glass.amber;
     if (isP2pTransportLabel(transport)) return glass.mint;
     if (transport == 'Relay') return glass.amber;
     if (transport == '-') return glass.textMuted;
@@ -323,5 +331,114 @@ class VibeNetworkHud extends StatelessWidget {
     if (hasCodec) return codec;
     if (hasChroma) return sample;
     return null;
+  }
+}
+
+/// Compact 7px status dot that animates a subtle amber + brand-blue pulse ONLY
+/// while Stage 2 P2P upgrade probing is in progress, keeping steady-state
+/// rendering at zero ticker overhead.
+class _VibeStatusDot extends StatefulWidget {
+  const _VibeStatusDot({
+    this.dotKey,
+    required this.color,
+    required this.pulsing,
+    required this.pulseGlowColor,
+  });
+
+  final Key? dotKey;
+  final Color color;
+  final bool pulsing;
+  final Color pulseGlowColor;
+
+  @override
+  State<_VibeStatusDot> createState() => _VibeStatusDotState();
+}
+
+class _VibeStatusDotState extends State<_VibeStatusDot>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1100),
+    );
+    if (widget.pulsing) {
+      _controller.repeat(reverse: true);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _VibeStatusDot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.pulsing && !oldWidget.pulsing) {
+      _controller.repeat(reverse: true);
+    } else if (!widget.pulsing && oldWidget.pulsing) {
+      _controller.stop();
+      _controller.value = 0.0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.pulsing) {
+      return Container(
+        key: widget.dotKey,
+        width: 7,
+        height: 7,
+        decoration: BoxDecoration(
+          color: widget.color,
+          shape: BoxShape.circle,
+          boxShadow: [
+            BoxShadow(
+              color: widget.color.withAlpha(115),
+              blurRadius: 5,
+            ),
+          ],
+        ),
+      );
+    }
+
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        final t = Curves.easeInOut.transform(_controller.value);
+        final dotColor =
+            Color.lerp(widget.color, widget.pulseGlowColor, 0.25 * t) ??
+                widget.color;
+        return Container(
+          key: widget.dotKey,
+          width: 7,
+          height: 7,
+          decoration: BoxDecoration(
+            color: dotColor,
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: widget.pulseGlowColor.withAlpha((80 + 110 * t).round()),
+              width: 1.0,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: widget.color.withAlpha((110 + 45 * (1 - t)).round()),
+                blurRadius: 5,
+              ),
+              BoxShadow(
+                color: widget.pulseGlowColor.withAlpha((55 + 125 * t).round()),
+                blurRadius: 4 + 4 * t,
+                spreadRadius: 0.4 + 0.8 * t,
+              ),
+            ],
+          ),
+        );
+      },
+    );
   }
 }

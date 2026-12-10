@@ -1,6 +1,7 @@
 pub mod nat_probe;
 pub mod punch;
 pub mod signaling;
+pub mod upgrade;
 pub mod upnp;
 
 use base::config::keys;

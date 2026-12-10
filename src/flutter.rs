@@ -756,6 +756,20 @@ impl InvokeUiSession for FlutterHandler {
                         .packet_loss_pct
                         .map_or(NULL, |it| format!("{:.1}", it)),
                 ),
+                (
+                    "p2p_upgrade_state",
+                    &status.p2p_upgrade_state.map_or(NULL, |it| it),
+                ),
+                (
+                    "direct",
+                    &status
+                        .transport_direct
+                        .map_or(NULL, |it| it.to_string()),
+                ),
+                (
+                    "stream_type",
+                    &status.transport_stream_type.map_or(NULL, |it| it),
+                ),
             ],
             &[],
         );

@@ -290,6 +290,31 @@ String resolveTransportLabel({
 bool isP2pTransportLabel(String label) =>
     label == 'P2P' || label.startsWith('P2P · ');
 
+/// Resolves the HUD transport label, displaying the localized Stage 2
+/// upgrading indicator when [isP2pUpgrading] is active on a `Relay` or `WSS`
+/// session.
+String resolveHudTransportLabel({
+  required bool? direct,
+  required String streamType,
+  bool isP2pUpgrading = false,
+  VibeStrings? l10n,
+}) {
+  final base = resolveTransportLabel(direct: direct, streamType: streamType);
+  if (isP2pUpgrading && (base == 'Relay' || base == 'WSS')) {
+    return (l10n ?? VibeL10n.current).hudRelayUpgrading;
+  }
+  return base;
+}
+
+/// Returns `true` when [label] represents the Stage 2 P2P upgrading state.
+bool isRelayUpgradingLabel(String label, [VibeStrings? l10n]) {
+  if (l10n != null) {
+    return label == l10n.hudRelayUpgrading;
+  }
+  return label == VibeL10n.zhCn.hudRelayUpgrading ||
+      label == VibeL10n.en.hudRelayUpgrading;
+}
+
 /// Visual severity level for HUD network metrics.
 enum VibeMetricSeverity { normal, warn, critical }
 

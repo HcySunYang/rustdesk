@@ -320,10 +320,10 @@
 针对「30 Mbps 峰值 × 100 ms 跨境 RTT」的带宽延迟积（BDP）：
 $$\text{BDP} = \frac{30 \times 10^6 \text{ bps} \times 0.10 \text{ s}}{8} = 375\text{ KB} \approx 320\text{ 个 1200B 分片}$$
 
-据此锁定 `vibe_p2p` KCP 参数基线（并保留运行期实测微调）：
+据此锁定 `vibe_p2p` KCP 参数基线（经 `2026-12-10` 微软中国 ↔ 北京家宽 `224 ms` 跨境实测校准）：
 - **MTU**：`1200 bytes`（严格低于 PPPoE 1492 / IPv6 1280 / WireGuard 1420 / IPSec 1380，彻底避免跨境路径 MTU 黑洞分片丢包）；
-- **工作模式**：`ikcp_nodelay(kcp, 1, 10, 2, 0)`（开启 nodelay、10ms 内部刷新周期、2 次乱序触发快速重传、**保留拥塞控制 `nc=0`** 防止把家用路由器缓冲区打爆导致 Bufferbloat 延迟飙升！）；
-- **发送/接收窗口**：`sndwnd = 512`，`rcvwnd = 512`（容量 ≈ `600 KB`，足以跑满 `48 Mbps @ 100 ms RTT`）；
+- **工作模式**：`ikcp_nodelay(kcp, 1, 10, 2, 1)`（开启 nodelay、10ms 内部刷新周期、2 次乱序触发快速重传、默认 **`nc=1`** 关闭 KCP 内置 Reno 拥塞窗口，仅在用户显式启用 `allow-kcp-cc` 时切回 `nc=0`；实测 `224 ms` 跨境链路下 `nc=0` 遇偶发随机丢包即把 `cwnd` 打回 `1` 并饿死至 `0.4 Mbps` + `3.7s` 队列堆积，因此交由上层 `VideoQoS` 实施应用层码率/帧率自适应）；
+- **发送/接收窗口**：`sndwnd = 1024`，`rcvwnd = 1024`（容量 ≈ `1.2 MB`，足以覆盖 `224 ms` 高延迟跨境链路下 `40+ Mbps` 峰值 BDP）；
 - **Socket 缓冲区**：向 macOS 申请 `SO_SNDBUF = 4 MB` / `SO_RCVBUF = 4 MB`（失败则优雅降级不报错）；
 - **NAT 保活心跳**：每 `15s` 发送 1 个轻量应用层 Keepalive（防止激进家用/企业 NAT 30s 回收 UDP 会话表项）。
 
