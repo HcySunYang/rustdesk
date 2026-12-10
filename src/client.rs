@@ -705,25 +705,34 @@ impl Client {
             let p2p_key = key.to_owned();
             let p2p_rs = rendezvous_server;
             let p2p_record_diag = conn_type == ConnType::DEFAULT_CONN;
+            let p2p_allow_fast_input = conn_type == ConnType::DEFAULT_CONN;
             let vibe_p2p_fut = async move {
                 let mut res = crate::vibe_p2p::connect_p2p_stage1(
                     &p2p_peer,
                     &p2p_key,
                     pk_rx,
                     p2p_record_diag,
+                    p2p_allow_fast_input,
                 )
                 .await?;
                 let mut webrtc_guard = match &res.stream {
                     Stream::WebRTC(ws) => Some(OffererGuard::new(ws.clone())),
                     _ => None,
                 };
-                let pk = Self::secure_connection(
+                let (pk, fast_input_key) = Self::secure_connection_with_fast_input(
                     &p2p_peer,
                     res.signed_id_pk,
                     &p2p_key,
                     &mut res.stream,
                 )
                 .await?;
+                if p2p_allow_fast_input && res.stream.is_secured() {
+                    if let (Some(kcp), Some(key_mat)) = (res.kcp.as_ref(), fast_input_key.as_ref())
+                    {
+                        kcp.arm_fast_input(key_mat, true);
+                    }
+                }
+                drop(fast_input_key);
                 if let Some(guard) = webrtc_guard.take() {
                     let _ = guard.into_inner();
                 }
@@ -1998,6 +2007,21 @@ impl Client {
         key: &str,
         conn: &mut Stream,
     ) -> ResultType<Option<Vec<u8>>> {
+        Self::secure_connection_with_fast_input(peer_id, signed_id_pk, key, conn)
+            .await
+            .map(|(pk, _)| pk)
+    }
+
+    async fn secure_connection_with_fast_input(
+        peer_id: &str,
+        signed_id_pk: Vec<u8>,
+        key: &str,
+        conn: &mut Stream,
+    ) -> ResultType<(
+        Option<Vec<u8>>,
+        Option<crate::vibe_p2p::fast_input::FastInputKeyMaterial>,
+    )> {
+        let mut fast_input_key = None;
         let rs_pk = get_rs_pk(if key.is_empty() {
             config::RS_PUB_KEY
         } else {
@@ -2036,7 +2060,7 @@ impl Client {
                 // a relay that fails the same check and then runs in plaintext.
                 // send an empty message out in case server is setting up secure and waiting for first message
                 conn.send(&Message::new()).await?;
-                return Ok(option_pk);
+                return Ok((option_pk, None));
             }
         };
         match timeout(READ_TIMEOUT, conn.next()).await? {
@@ -2077,6 +2101,15 @@ impl Client {
                                     ..Default::default()
                                 });
                                 timeout(CONNECT_TIMEOUT, conn.send(&msg_out)).await??;
+                                let key_mat = if !is_webrtc {
+                                    crate::vibe_p2p::fast_input::FastInputKeyMaterial::from_handshake(
+                                        &key,
+                                        &asymmetric_value,
+                                        &their_pk_b,
+                                    )
+                                } else {
+                                    None
+                                };
                                 conn.set_negotiated_key(
                                     key,
                                     true,
@@ -2087,6 +2120,9 @@ impl Client {
                                         picked,
                                     },
                                 )?;
+                                if conn.is_secured() {
+                                    fast_input_key = key_mat;
+                                }
                             } else {
                                 if is_webrtc {
                                     bail!("WebRTC handshake id mismatch (possible MITM)");
@@ -2123,7 +2159,7 @@ impl Client {
                 bail!("Reset by the peer");
             }
         }
-        Ok(option_pk)
+        Ok((option_pk, fast_input_key))
     }
 
     /// Total bounded budget (3.5s, single attempt) for probing an optional backup relay so a

@@ -27,7 +27,7 @@
 |---|---|---|---|---|---|---|
 | **`S1`** | macOS 硬件纹理直渲默认启用与渲染管线加固 | **P0** | 无（基于 `P3`） | Senior Client Engineer + Core Engineer | 否（按需） | `[x]` |
 | **`S2`** | 5K/6K 高分屏智能采集缩放与被控端低拷贝优化 | **P0** | `S1` | Senior Core Engineer + Client Engineer | 否（按需） | `[x]` |
-| **`S3`** | KCP-UDP 自适应 FEC 抗丢包与独立高优输入通道 | **P1** | `P2`, `P3` | Senior Core Engineer（Client 轻量联动） | **是（必审）** | `[ ]` |
+| **`S3`** | KCP-UDP 自适应 FEC 抗丢包与独立高优输入通道 | **P1** | `P2`, `P3` | Senior Core Engineer（Client 轻量联动） | **是（必审）** | `[x]` |
 | **`S4`** | 质量感知智能选路（P2P vs 备选中继）与多网卡卫生 | **P1** | `S3` | Senior Core Engineer + Client Engineer | **是（必审）** | `[ ]` |
 | **`S5`** | macOS 零拷贝硬件管线（VideoToolbox ↔ Metal 直渲） | **P2（门控）** | `S1`, `S2` + 实测门控 | Senior Core Engineer + Client Engineer | **是（必审）** | `[ ]` |
 
@@ -110,10 +110,11 @@
      - 将 `MouseEvent`（移动 Latest-Wins 丢旧留新；点击/滚轮双发去重防丢键）、`KeyEvent`（双发去重 + 防粘键兜底）与 `TestDelay` 分流至 `VRI1`，彻底脱离视频 KCP 流队头阻塞；
      - 切回 Relay / WebRTC 或热切重协商时原子清理密钥与状态，零残留。
 - **验收标准（DoD）**：
-  - [ ] Rust 仿真测试（内置丢包模拟器：`3%` / `5%` 随机丢包 + 2 包突发丢包）：验证 FEC 0 RTT 恢复率 ≥ 90%、Bypass 0 冗余、畸形/越界/重放包安全丢弃无 panic/OOM；验证 `VRI1` 在视频流人为施加 100% 阻塞时鼠标/键盘/`TestDelay` 依然 `< 20 ms` 本机送达、防重放拒绝重复包、防篡改拒绝损坏 MAC、未鉴权前拒收；
-  - [ ] 验证与不声明 `kcp_fec_v1`/`input_fastpath_v1` 的旧版对端 100% 互通；
-  - [ ] `cargo test --offline --lib`、`cargo check --offline --bin service`、`flutter analyze`、`flutter test` 全绿；
-  - [ ] 通过 **VibeRemote Architect** 1+1 独立评审（0 P0 / 0 P1）。
+  - [x] Rust 仿真测试（内置丢包模拟器：`3%` / `5%` 随机丢包 + 2 包突发丢包）：验证 FEC 0 RTT 恢复率 ≥ 90%、Bypass 0 冗余、畸形/越界/重放包安全丢弃无 panic/OOM；验证 `VRI1` 在视频流人为施加 100% 阻塞时鼠标/键盘/`TestDelay` 依然 `< 20 ms` 本机送达、因果保序防 `Down/Up` 倒置粘键、防重放拒绝重复包、防篡改拒绝损坏 MAC、未鉴权前拒收；
+  - [x] 验证与不声明 `kcp_fec_v1`/`input_fastpath_v1` 的旧版对端 100% 互通及非桌面会话（端口转发/文件传输/终端）`VRI1` 隔离不回归；
+  - [x] `cargo test --offline --lib`（`411 passed`）、`cargo check --offline --bin service`、`cargo check --offline --features flutter --lib`、`flutter analyze --no-pub`（0 issues）、`flutter test --no-pub`（全量 `+455 ~2` 含双防回退门禁）全绿；
+  - [x] 通过 **VibeRemote Architect** 1+1 独立评审（闭合全部 `P1-1`/`P1-2`/`P1-3`/`P2-1`，`+1` 复核 **`APPROVE`（0 P0 / 0 P1 / 0 P2）**）；
+  - [ ] **双 Mac 真机实测清单（记录为未验证边界供用户实测）**：跨国晚高峰 `3–5%` 丢包下对比 `VRF1` 自适应档位切换、诊断卡片双口径丢包（原始 vs 残余与 0-RTT 恢复数）、高负载滚屏期间键鼠跟手度与快速轻点/快捷键零粘键、Stage 2 热切及端口转发/文件传输/终端无回归。
 
 ---
 

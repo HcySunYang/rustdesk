@@ -60,6 +60,12 @@ pub struct P2pDiagnosticSnapshot {
     pub qos_window_rtt_p95_ms: Option<u32>,
     pub qos_window_loss_pct: Option<f32>,
     pub qos_window_bitrate_kbps: Option<u32>,
+    pub fec_enabled: bool,
+    pub fec_mode: String,
+    pub raw_loss_pct: Option<f32>,
+    pub effective_loss_pct: Option<f32>,
+    pub fec_recovered_packets: u64,
+    pub fast_input_active: bool,
     pub manual_retry_cooldown_ms: u64,
     pub attempts: Vec<PunchAttemptRecord>,
     pub updated_at_ms: u64,
@@ -83,6 +89,12 @@ struct PeerDiagState {
     qos_window_rtt_p95_ms: Option<u32>,
     qos_window_loss_pct: Option<f32>,
     qos_window_bitrate_kbps: Option<u32>,
+    fec_enabled: bool,
+    fec_mode: String,
+    raw_loss_pct: Option<f32>,
+    effective_loss_pct: Option<f32>,
+    fec_recovered_packets: u64,
+    fast_input_active: bool,
     attempts: VecDeque<PunchAttemptRecord>,
     updated_at_ms: u64,
 }
@@ -106,6 +118,12 @@ impl Default for PeerDiagState {
             qos_window_rtt_p95_ms: None,
             qos_window_loss_pct: None,
             qos_window_bitrate_kbps: None,
+            fec_enabled: false,
+            fec_mode: "off".to_owned(),
+            raw_loss_pct: None,
+            effective_loss_pct: None,
+            fec_recovered_packets: 0,
+            fast_input_active: false,
             attempts: VecDeque::new(),
             updated_at_ms: now_ms(),
         }
@@ -638,6 +656,29 @@ pub fn update_qos(
     entry.qos_window_bitrate_kbps = bitrate_kbps;
 }
 
+pub fn update_fec_stats(
+    peer_id: &str,
+    fec_enabled: bool,
+    fec_mode: &str,
+    raw_loss_pct: Option<f32>,
+    effective_loss_pct: Option<f32>,
+    fec_recovered_packets: u64,
+    fast_input_active: bool,
+) {
+    let peer_id = peer_id.trim();
+    if peer_id.is_empty() {
+        return;
+    }
+    let mut diags = PEER_DIAGS.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = ensure_peer_entry(&mut diags, peer_id);
+    entry.fec_enabled = fec_enabled;
+    entry.fec_mode = fec_mode.to_owned();
+    entry.raw_loss_pct = raw_loss_pct;
+    entry.effective_loss_pct = effective_loss_pct;
+    entry.fec_recovered_packets = fec_recovered_packets;
+    entry.fast_input_active = fast_input_active;
+}
+
 pub fn get_diagnostic_snapshot(peer_id: &str) -> P2pDiagnosticSnapshot {
     let peer_id = peer_id.trim();
     let stored = PEER_DIAGS
@@ -715,6 +756,12 @@ pub fn get_diagnostic_snapshot(peer_id: &str) -> P2pDiagnosticSnapshot {
         qos_window_rtt_p95_ms: stored.qos_window_rtt_p95_ms,
         qos_window_loss_pct: stored.qos_window_loss_pct,
         qos_window_bitrate_kbps: stored.qos_window_bitrate_kbps,
+        fec_enabled: stored.fec_enabled,
+        fec_mode: stored.fec_mode,
+        raw_loss_pct: stored.raw_loss_pct,
+        effective_loss_pct: stored.effective_loss_pct,
+        fec_recovered_packets: stored.fec_recovered_packets,
+        fast_input_active: stored.fast_input_active,
         manual_retry_cooldown_ms: manual_retry_cooldown_remaining_ms(peer_id),
         attempts: stored.attempts.into_iter().collect(),
         updated_at_ms: stored.updated_at_ms,

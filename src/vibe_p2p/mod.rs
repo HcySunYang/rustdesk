@@ -1,4 +1,6 @@
 pub mod diag;
+pub mod fast_input;
+pub mod fec;
 pub mod nat_probe;
 pub mod punch;
 pub mod qos;
@@ -123,6 +125,7 @@ pub async fn connect_p2p_stage1(
     key: &str,
     pk_rx: watch::Receiver<Option<Vec<u8>>>,
     record_diag: bool,
+    allow_fast_input: bool,
 ) -> ResultType<VibeP2pResult> {
     let Some(ws_url) = resolve_signal_ws_url() else {
         bail!("vibe_p2p requires https:// api_server");
@@ -148,6 +151,7 @@ pub async fn connect_p2p_stage1(
         &GLOBAL_NAT_CACHE,
         pk_rx,
         record_diag,
+        allow_fast_input,
     )
     .await
 }

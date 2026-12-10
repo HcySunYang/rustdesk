@@ -893,4 +893,285 @@ version=1.5.18 time=12:34:56
       expect(closed, isFalse);
     });
   });
+
+  group('Task S3 FEC & Fast Input telemetry', () {
+    test('fromJson parses S3 fields when present and applies safe legacy defaults when absent', () {
+      // Legacy payload without any S3 keys
+      final legacy = VibeP2pDiagnosticsSnapshot.fromJson(_sampleFullPayload);
+      expect(legacy.fecEnabled, isFalse);
+      expect(legacy.fecMode, 'off');
+      expect(legacy.rawLossPct, isNull);
+      expect(legacy.effectiveLossPct, isNull);
+      expect(legacy.fecRecoveredPackets, 0);
+      expect(legacy.fastInputActive, isFalse);
+
+      // S3 payload with all 6 fields populated
+      final s3 = VibeP2pDiagnosticsSnapshot.fromJson({
+        ..._sampleFullPayload,
+        'fec_enabled': true,
+        'fec_mode': '10:2',
+        'raw_loss_pct': 3.8,
+        'effective_loss_pct': 0.2,
+        'fec_recovered_packets': 42,
+        'fast_input_active': true,
+      });
+      expect(s3.fecEnabled, isTrue);
+      expect(s3.fecMode, '10:2');
+      expect(s3.rawLossPct, 3.8);
+      expect(s3.effectiveLossPct, 0.2);
+      expect(s3.fecRecoveredPackets, 42);
+      expect(s3.fastInputActive, isTrue);
+
+      // copyWith updates S3 fields without clobbering untouched fields
+      final updated = s3.copyWith(
+        fecMode: '8:3',
+        fecRecoveredPackets: 99,
+        fastInputActive: false,
+      );
+      expect(updated.fecEnabled, isTrue);
+      expect(updated.fecMode, '8:3');
+      expect(updated.rawLossPct, 3.8);
+      expect(updated.effectiveLossPct, 0.2);
+      expect(updated.fecRecoveredPackets, 99);
+      expect(updated.fastInputActive, isFalse);
+
+      // Negative recovered packet count is clamped safely to 0
+      final negativeRecovered = VibeP2pDiagnosticsSnapshot.fromJson({
+        ..._sampleFullPayload,
+        'fec_enabled': true,
+        'fec_recovered_packets': -5,
+      });
+      expect(negativeRecovered.fecRecoveredPackets, 0);
+    });
+
+    test('formatVibeSanitizedDiagnosticReport includes FEC & Fast Input metrics cleanly and scrubs sensitive info', () {
+      final snap = VibeP2pDiagnosticsSnapshot.fromJson({
+        ..._sampleFullPayload,
+        'fec_enabled': true,
+        'fec_mode': '10:2',
+        'raw_loss_pct': 3.8,
+        'effective_loss_pct': 0.2,
+        'fec_recovered_packets': 42,
+        'fast_input_active': true,
+        'local_egress_masked': ['203.0.113.55'],
+      });
+      final telemetry = QualityMonitorData()
+        ..speedBps = 2200000
+        ..delayMs = 158
+        ..frameDelayMs = 9
+        ..packetLossPct = 3.8
+        ..rxBytesTotal = 8 * 1024 * 1024
+        ..codecFormat = 'VP9'
+        ..chroma = '4:4:4';
+
+      final reportEn = formatVibeSanitizedDiagnosticReport(
+        snapshot: snap,
+        telemetry: telemetry,
+        transportLabel: 'P2P · UDP',
+        l10n: VibeL10n.en,
+      );
+      expect(
+        reportEn,
+        contains(
+          'Transport Protection: FEC=on (10:2) | raw_loss=3.8% | effective_loss=0.2% | recovered=42 | fast_input=active',
+        ),
+      );
+      expect(reportEn, contains('loss 0.2%'));
+      expect(
+        RegExp(r'\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b').hasMatch(reportEn),
+        isFalse,
+      );
+
+      final reportZh = formatVibeSanitizedDiagnosticReport(
+        snapshot: snap,
+        telemetry: telemetry,
+        transportLabel: 'P2P · UDP',
+        l10n: VibeL10n.zhCn,
+      );
+      expect(
+        reportZh,
+        contains(
+          '传输保护: FEC=on (10:2) | raw_loss=3.8% | effective_loss=0.2% | recovered=42 | fast_input=active',
+        ),
+      );
+    });
+
+    for (final (label, glass, l10n) in [
+      ('Light zh-CN', VibeGlassTheme.light, VibeL10n.zhCn),
+      ('Dark zh-CN', VibeGlassTheme.dark, VibeL10n.zhCn),
+      ('Light en', VibeGlassTheme.light, VibeL10n.en),
+      ('Dark en', VibeGlassTheme.dark, VibeL10n.en),
+    ]) {
+      testWidgets(
+          'VibeP2pDiagnosticsCard renders dual-metric loss, FEC badge, recovered count & Fast Input pill ($label)',
+          (tester) async {
+        final ffi = _FakeFFI();
+        ffi.ffiModel.setConnectionType('123456789', true, true, 'p2p/udp');
+        ffi.qualityMonitorModel.updateQualityStatus({
+          'speed_bps': '2400000',
+          'delay': '162',
+          'frame_delay_ms': '10',
+          'packet_loss_pct': '3.8',
+          'rx_bytes_total': '${10 * 1024 * 1024}',
+          'codec_format': 'H265',
+          'chroma': '4:2:0',
+        });
+
+        final snap = VibeP2pDiagnosticsSnapshot.fromJson({
+          ..._sampleFullPayload,
+          'fec_enabled': true,
+          'fec_mode': '10:2',
+          'raw_loss_pct': 3.8,
+          'effective_loss_pct': 0.2,
+          'fec_recovered_packets': 42,
+          'fast_input_active': true,
+        });
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            glass: glass,
+            l10n: l10n,
+            child: VibeP2pDiagnosticsCard(
+              snapshot: snap,
+              qualityMonitorModel: ffi.qualityMonitorModel,
+              currentlyDirect: true,
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(
+          find.byKey(VibeP2pDiagnosticsCard.fecProtectionStripKey),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(VibeP2pDiagnosticsCard.fecModeBadgeKey),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(VibeP2pDiagnosticsCard.fecLossComparisonKey),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(VibeP2pDiagnosticsCard.fecRecoveredBadgeKey),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(VibeP2pDiagnosticsCard.fastInputPillKey),
+          findsOneWidget,
+        );
+
+        // Primary Packet Loss metric shows post-FEC effective loss (0.2%) + raw subtitle.
+        expect(find.text('0.2%'), findsOneWidget);
+        expect(find.text(l10n.p2pDiagLossRawShort('3.8')), findsOneWidget);
+        expect(find.text(l10n.p2pDiagFecModeBadge('10:2')), findsOneWidget);
+        expect(
+          find.text(l10n.p2pDiagLossDualComparison('3.8', '0.2')),
+          findsOneWidget,
+        );
+        expect(find.text(l10n.p2pDiagFecRecovered(42)), findsOneWidget);
+        expect(find.text(l10n.p2pDiagFastInputBadge), findsOneWidget);
+      });
+    }
+
+    testWidgets(
+        'VibeP2pDiagnosticsCard renders Bypass mode cleanly without overflow on compact 360px viewport',
+        (tester) async {
+      final ffi = _FakeFFI();
+      ffi.ffiModel.setConnectionType('123456789', true, true, 'p2p/udp');
+      ffi.qualityMonitorModel.updateQualityStatus({
+        'speed_bps': '3200000',
+        'delay': '18',
+        'frame_delay_ms': '6',
+        'packet_loss_pct': '0.0',
+      });
+
+      final snap = VibeP2pDiagnosticsSnapshot.fromJson({
+        ..._sampleFullPayload,
+        'fec_enabled': true,
+        'fec_mode': 'bypass',
+        'raw_loss_pct': null,
+        'effective_loss_pct': 0.0,
+        'fec_recovered_packets': 0,
+        'fast_input_active': false,
+      });
+
+      await tester.pumpWidget(
+        _wrapTestApp(
+          glass: VibeGlassTheme.dark,
+          l10n: VibeL10n.en,
+          child: SizedBox(
+            width: 360,
+            height: 460,
+            child: VibeP2pDiagnosticsCard(
+              snapshot: snap,
+              qualityMonitorModel: ffi.qualityMonitorModel,
+              currentlyDirect: true,
+              onClose: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(
+        find.byKey(VibeP2pDiagnosticsCard.fecProtectionStripKey),
+        findsOneWidget,
+      );
+      expect(find.text(VibeL10n.en.p2pDiagFecBypassBadge), findsOneWidget);
+      expect(find.text(VibeL10n.en.p2pDiagFecZeroOverhead), findsOneWidget);
+      expect(
+        find.byKey(VibeP2pDiagnosticsCard.fecRecoveredBadgeKey),
+        findsNothing,
+      );
+      expect(
+        find.byKey(VibeP2pDiagnosticsCard.fastInputPillKey),
+        findsNothing,
+      );
+    });
+
+    testWidgets(
+        'VibeP2pDiagnosticsCard hides protection strip completely when FEC & Fast Input are inactive',
+        (tester) async {
+      final ffi = _FakeFFI();
+      ffi.ffiModel.setConnectionType('123456789', true, false, 'Relay');
+      ffi.qualityMonitorModel.updateQualityStatus({
+        'speed_bps': '1850000',
+        'delay': '68',
+        'frame_delay_ms': '12',
+        'packet_loss_pct': '0.5',
+      });
+
+      final snap = VibeP2pDiagnosticsSnapshot.fromJson({
+        ..._sampleFullPayload,
+        'active_transport': 'Relay',
+        'fec_enabled': false,
+        'fec_mode': 'off',
+        'fast_input_active': false,
+      });
+
+      await tester.pumpWidget(
+        _wrapTestApp(
+          glass: VibeGlassTheme.light,
+          l10n: VibeL10n.zhCn,
+          child: VibeP2pDiagnosticsCard(
+            snapshot: snap,
+            qualityMonitorModel: ffi.qualityMonitorModel,
+            currentlyDirect: false,
+            onClose: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(
+        find.byKey(VibeP2pDiagnosticsCard.fecProtectionStripKey),
+        findsNothing,
+      );
+      expect(find.byKey(VibeP2pDiagnosticsCard.fecModeBadgeKey), findsNothing);
+      expect(find.byKey(VibeP2pDiagnosticsCard.fastInputPillKey), findsNothing);
+      expect(find.text('0.5%'), findsOneWidget);
+    });
+  });
 }

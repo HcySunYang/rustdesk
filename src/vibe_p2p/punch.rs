@@ -43,7 +43,7 @@ use super::{
     },
     upnp::{try_map_udp_port, PortMappingGuard},
 };
-use crate::kcp_stream::{KcpStream, KcpTuningProfile};
+use crate::kcp_stream::{KcpStream, KcpTuningProfile, KcpVibeOptions};
 #[cfg(not(target_os = "ios"))]
 use crate::server::{ConnectionMeta, ServerPtr};
 
@@ -447,6 +447,8 @@ pub struct PunchPlanPayload {
     pub upgrade_mode: bool,
     #[serde(default)]
     pub start_after_ms: u64,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -462,6 +464,8 @@ pub struct PunchSyncPayload {
     pub predicted_port: Option<u16>,
     #[serde(default)]
     pub start_after_ms: u64,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
 }
 
 /// RAII guard that calls `WebRTCStream::close_detached()` if dropped before adoption.
@@ -504,10 +508,39 @@ pub(crate) fn record_remote_nat_profile_from_payload(
     );
 }
 
-pub(crate) fn build_nat_profile_payload(
+pub const CAP_KCP_FEC_V1: &str = "kcp_fec_v1";
+pub const CAP_INPUT_FASTPATH_V1: &str = "input_fastpath_v1";
+
+pub(crate) fn vibe_p2p_capabilities_with_options(allow_fast_input: bool) -> Vec<String> {
+    let mut caps = vec![
+        "webrtc_ice_v1".to_owned(),
+        "kcp_punch_v1".to_owned(),
+        "birthday_v1".to_owned(),
+        "hot_swap_v1".to_owned(),
+        CAP_KCP_FEC_V1.to_owned(),
+    ];
+    if allow_fast_input {
+        caps.push(CAP_INPUT_FASTPATH_V1.to_owned());
+    }
+    caps
+}
+
+pub(crate) fn vibe_p2p_capabilities() -> Vec<String> {
+    vibe_p2p_capabilities_with_options(true)
+}
+
+pub(crate) fn negotiate_kcp_vibe_options(peer_caps: &[String]) -> KcpVibeOptions {
+    KcpVibeOptions {
+        fec_enabled: peer_caps.iter().any(|c| c == CAP_KCP_FEC_V1),
+        fast_input_enabled: peer_caps.iter().any(|c| c == CAP_INPUT_FASTPATH_V1),
+    }
+}
+
+pub(crate) fn build_nat_profile_payload_with_options(
     profile: &LocalNatProfile,
     lan_candidates: &[SocketAddr],
     upnp_addr: Option<SocketAddr>,
+    allow_fast_input: bool,
 ) -> NatProfilePayload {
     NatProfilePayload {
         udp_nat: profile.udp_nat.as_wire_str().to_owned(),
@@ -519,13 +552,16 @@ pub(crate) fn build_nat_profile_payload(
         }),
         external_ipv4s: profile.external_ipv4s.iter().map(|ip| ip.to_string()).collect(),
         lan_candidates: lan_candidates.iter().map(|a| a.to_string()).collect(),
-        capabilities: vec![
-            "webrtc_ice_v1".to_owned(),
-            "kcp_punch_v1".to_owned(),
-            "birthday_v1".to_owned(),
-            "hot_swap_v1".to_owned(),
-        ],
+        capabilities: vibe_p2p_capabilities_with_options(allow_fast_input),
     }
+}
+
+pub(crate) fn build_nat_profile_payload(
+    profile: &LocalNatProfile,
+    lan_candidates: &[SocketAddr],
+    upnp_addr: Option<SocketAddr>,
+) -> NatProfilePayload {
+    build_nat_profile_payload_with_options(profile, lan_candidates, upnp_addr, true)
 }
 
 enum SymmetricHit {
@@ -1425,6 +1461,7 @@ impl ControlledResponder {
                         hard_ips: Vec::new(),
                         predicted_port: None,
                         start_after_ms: 0,
+                        capabilities: Vec::new(),
                     };
                     if let Ok(val) = serde_json::to_value(sync_rej) {
                         let _ = out_tx.try_send(SignalEnvelope::new(
@@ -1477,6 +1514,7 @@ impl ControlledResponder {
                 hard_ips: Vec::new(),
                 predicted_port: None,
                 start_after_ms: 0,
+                capabilities: Vec::new(),
             };
             if let Ok(val) = serde_json::to_value(rej) {
                 let _ = out_tx.try_send(SignalEnvelope::new(
@@ -1522,6 +1560,7 @@ impl ControlledResponder {
                         hard_ips: hard_ips.iter().map(|ip| ip.to_string()).collect(),
                         predicted_port: None,
                         start_after_ms: 40,
+                        capabilities: vibe_p2p_capabilities(),
                     };
                     out_tx
                         .send(SignalEnvelope::new(
@@ -1570,6 +1609,7 @@ impl ControlledResponder {
                         hard_ips: Vec::new(),
                         predicted_port: None,
                         start_after_ms: 40,
+                        capabilities: vibe_p2p_capabilities(),
                     };
                     out_tx
                         .send(SignalEnvelope::new(
@@ -1622,6 +1662,7 @@ impl ControlledResponder {
                         hard_ips: vec![base_ep.ip().to_string()],
                         predicted_port: Some(predicted),
                         start_after_ms: 30,
+                        capabilities: vibe_p2p_capabilities(),
                     };
                     out_tx
                         .send(SignalEnvelope::new(
@@ -1667,6 +1708,7 @@ impl ControlledResponder {
                         hard_ips: Vec::new(),
                         predicted_port: None,
                         start_after_ms: 30,
+                        capabilities: vibe_p2p_capabilities(),
                     };
                     out_tx
                         .send(SignalEnvelope::new(
@@ -1717,6 +1759,7 @@ impl ControlledResponder {
                         hard_ips: vec![base_ep.ip().to_string()],
                         predicted_port: Some(local_pred),
                         start_after_ms: 30,
+                        capabilities: vibe_p2p_capabilities(),
                     };
                     out_tx
                         .send(SignalEnvelope::new(
@@ -1747,25 +1790,29 @@ impl ControlledResponder {
                 }
             };
 
-        let (kcp, stream) = KcpStream::accept_with_profile(
+        let vibe_options = negotiate_kcp_vibe_options(&plan.capabilities);
+        let (kcp, stream) = KcpStream::accept_with_vibe_options(
             sock,
             KCP_HANDSHAKE_TIMEOUT,
             init_pkt,
             KcpTuningProfile::VibeP2p,
+            vibe_options,
         )
         .await?;
         log::info!(
-            "vibe_p2p controlled accepted transport=P2P/UDP strategy={} upgrade_mode={}",
+            "vibe_p2p controlled accepted transport=P2P/UDP strategy={} upgrade_mode={} fec={} fast_input={}",
             plan.strategy,
-            plan.upgrade_mode
+            plan.upgrade_mode,
+            vibe_options.fec_enabled,
+            vibe_options.fast_input_enabled
         );
         if plan.upgrade_mode {
             super::upgrade::handle_controlled_hot_swap(stream, Some(kcp)).await?;
         } else {
-            let _kcp = kcp;
-            crate::server::create_tcp_connection(
+            crate::server::create_tcp_connection_with_kcp(
                 self.server.clone(),
                 stream,
+                Some(kcp),
                 peer_addr,
                 true,
                 ConnectionMeta::default(),
@@ -1950,6 +1997,8 @@ impl ControlledResponder {
             });
         }
 
+        let vibe_options = negotiate_kcp_vibe_options(&offer.nat_profile.capabilities);
+
         // Spawn L0 LAN/VPN listener
         if let Some(sock) = l0_socket {
             spawn_controlled_udp_leg(
@@ -1960,6 +2009,7 @@ impl ControlledResponder {
                 self.server.clone(),
                 None,
                 offer.upgrade_mode,
+                vibe_options,
             );
         }
 
@@ -1973,6 +2023,7 @@ impl ControlledResponder {
                 self.server.clone(),
                 None,
                 offer.upgrade_mode,
+                vibe_options,
             );
         }
 
@@ -1986,6 +2037,7 @@ impl ControlledResponder {
                 self.server.clone(),
                 l2_permit,
                 offer.upgrade_mode,
+                vibe_options,
             );
         }
 
@@ -2050,6 +2102,7 @@ impl ControlledResponder {
 }
 
 #[cfg(not(target_os = "ios"))]
+#[allow(clippy::too_many_arguments)]
 fn spawn_controlled_udp_leg(
     label: &'static str,
     socket: Arc<UdpSocket>,
@@ -2058,6 +2111,7 @@ fn spawn_controlled_udp_leg(
     server: ServerPtr,
     upnp_permit: Option<OwnedSemaphorePermit>,
     upgrade_mode: bool,
+    vibe_options: KcpVibeOptions,
 ) {
     tokio::spawn(async move {
         let _upnp_permit = upnp_permit;
@@ -2074,11 +2128,12 @@ fn spawn_controlled_udp_leg(
             return;
         };
 
-        let Ok((kcp, stream)) = KcpStream::accept_with_profile(
+        let Ok((kcp, stream)) = KcpStream::accept_with_vibe_options(
             socket,
             KCP_HANDSHAKE_TIMEOUT,
             init_packet,
             KcpTuningProfile::VibeP2p,
+            vibe_options,
         )
         .await
         else {
@@ -2086,7 +2141,9 @@ fn spawn_controlled_udp_leg(
         };
 
         log::info!(
-            "vibe_p2p controlled accepted transport={label} upgrade_mode={upgrade_mode}"
+            "vibe_p2p controlled accepted transport={label} upgrade_mode={upgrade_mode} fec={} fast_input={}",
+            vibe_options.fec_enabled,
+            vibe_options.fast_input_enabled
         );
         if upgrade_mode {
             if let Err(err) = super::upgrade::handle_controlled_hot_swap(stream, Some(kcp)).await {
@@ -2094,11 +2151,11 @@ fn spawn_controlled_udp_leg(
             }
             return;
         }
-        // `_kcp` and `_upnp_permit` stay alive for the full lifetime of `create_tcp_connection`.
-        let _kcp = kcp;
-        if let Err(err) = crate::server::create_tcp_connection(
+        // `kcp` and `_upnp_permit` stay alive for the full lifetime of `create_tcp_connection_with_kcp`.
+        if let Err(err) = crate::server::create_tcp_connection_with_kcp(
             server,
             stream,
+            Some(kcp),
             peer_addr,
             true,
             ConnectionMeta::default(),
@@ -2180,6 +2237,7 @@ async fn race_udp_candidates(
     secret: Vec<u8>,
     trace_id: String,
     stream_type: &'static str,
+    vibe_options: KcpVibeOptions,
 ) -> ResultType<P2pTransportWinner> {
     if candidates.is_empty() {
         bail!("no candidates for {stream_type}");
@@ -2193,10 +2251,11 @@ async fn race_udp_candidates(
                 let sock =
                     dial_authenticated_udp_punch(target, &sec, &tid, STAGE1_UDP_PUNCH_TIMEOUT)
                         .await?;
-                let (kcp, stream) = KcpStream::connect_with_profile(
+                let (kcp, stream) = KcpStream::connect_with_vibe_options(
                     sock,
                     KCP_HANDSHAKE_TIMEOUT,
                     KcpTuningProfile::VibeP2p,
+                    vibe_options,
                 )
                 .await?;
                 Ok(P2pTransportWinner {
@@ -2212,6 +2271,7 @@ async fn race_udp_candidates(
     Ok(winner)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn race_l0_to_l3_inner(
     peer_id: &str,
     ws_url: &str,
@@ -2221,6 +2281,7 @@ async fn race_l0_to_l3_inner(
     upgrade_mode: bool,
     webrtc_timeout_ms: u64,
     record_diag: bool,
+    allow_fast_input: bool,
 ) -> ResultType<P2pTransportWinner> {
     let stage_label = if upgrade_mode { "stage2" } else { "stage1" };
     // Non-default companion sessions (file transfer, terminal, port forward) pass `record_diag =
@@ -2261,7 +2322,12 @@ async fn race_l0_to_l3_inner(
         webrtc_sdp_offer: offer_sdp,
         session_key: session_key.clone(),
         punch_secret_b64,
-        nat_profile: build_nat_profile_payload(&local_profile, &[], None),
+        nat_profile: build_nat_profile_payload_with_options(
+            &local_profile,
+            &[],
+            None,
+            allow_fast_input,
+        ),
         upgrade_mode,
     };
     let offer_env = SignalEnvelope::new(
@@ -2435,6 +2501,10 @@ async fn race_l0_to_l3_inner(
     };
 
     // Assemble concurrent Stage 1 racing futures (L0, L1, L2, L3)
+    let mut vibe_options = negotiate_kcp_vibe_options(&answer.nat_profile.capabilities);
+    if !allow_fast_input {
+        vibe_options.fast_input_enabled = false;
+    }
     let mut race_futs: Vec<BoxFuture<'_, ResultType<P2pTransportWinner>>> = Vec::new();
     let secret_vec = punch_secret.to_vec();
 
@@ -2456,7 +2526,9 @@ async fn race_l0_to_l3_inner(
         race_futs.push(
             async move {
                 let t0 = Instant::now();
-                let res = race_udp_candidates(lan_addrs, secret_lan, tid_lan, "P2P/LAN").await;
+                let res =
+                    race_udp_candidates(lan_addrs, secret_lan, tid_lan, "P2P/LAN", vibe_options)
+                        .await;
                 let elapsed = t0.elapsed().as_millis() as u64;
                 match &res {
                     Ok(_) => super::diag::record_attempt(
@@ -2504,7 +2576,9 @@ async fn race_l0_to_l3_inner(
                     time::sleep(Duration::from_millis(60)).await;
                 }
                 let t0 = Instant::now();
-                let res = race_udp_candidates(v6_addrs, secret_v6, tid_v6, "P2P/IPv6").await;
+                let res =
+                    race_udp_candidates(v6_addrs, secret_v6, tid_v6, "P2P/IPv6", vibe_options)
+                        .await;
                 let elapsed = t0.elapsed().as_millis() as u64;
                 match &res {
                     Ok(_) => super::diag::record_attempt(
@@ -2557,8 +2631,14 @@ async fn race_l0_to_l3_inner(
                     time::sleep(Duration::from_millis(60)).await;
                 }
                 let t0 = Instant::now();
-                let res = race_udp_candidates(vec![upnp_addr], secret_vec, tid_upnp, "P2P/UPnP")
-                    .await;
+                let res = race_udp_candidates(
+                    vec![upnp_addr],
+                    secret_vec,
+                    tid_upnp,
+                    "P2P/UPnP",
+                    vibe_options,
+                )
+                .await;
                 let elapsed = t0.elapsed().as_millis() as u64;
                 match &res {
                     Ok(_) => super::diag::record_attempt(
@@ -2658,6 +2738,7 @@ async fn race_l0_to_l3_inner(
 }
 
 /// Controlling-side Stage 1 P2P racing (`L0 LAN/VPN`, `L1 IPv6`, `L2 UPnP`, `L3 WebRTC Trickle ICE`).
+#[allow(clippy::too_many_arguments)]
 pub async fn race_l0_to_l3(
     peer_id: &str,
     key: &str,
@@ -2667,6 +2748,7 @@ pub async fn race_l0_to_l3(
     nat_cache: &NatProfileCache,
     mut pk_rx: watch::Receiver<Option<Vec<u8>>>,
     record_diag: bool,
+    allow_fast_input: bool,
 ) -> ResultType<VibeP2pResult> {
     let started = Instant::now();
     let winner = race_l0_to_l3_inner(
@@ -2678,6 +2760,7 @@ pub async fn race_l0_to_l3(
         false,
         STAGE1_WEBRTC_TIMEOUT_MS,
         record_diag,
+        allow_fast_input,
     )
     .await?;
 
@@ -2737,6 +2820,7 @@ pub(crate) async fn race_l0_to_l3_upgrade(
             nat_cache,
             true,
             timeout_ms,
+            true,
             true,
         ),
     )
@@ -2845,7 +2929,7 @@ async fn run_symmetric_punch_upgrade_inner(
 
     let mut session = SignalSession::connect(ws_url, access_token, my_device_id).await?;
 
-    let sock = match strategy {
+    let (sock, peer_caps) = match strategy {
         SymmetricStrategy::Birthday { easy_is_local: true } => {
             let sock = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
             let easy_ep = probe_socket_external_addr(&sock)
@@ -2861,6 +2945,7 @@ async fn run_symmetric_punch_upgrade_inner(
                 stride: None,
                 upgrade_mode: true,
                 start_after_ms: 40,
+                capabilities: vibe_p2p_capabilities(),
             };
             session
                 .send(SignalEnvelope::new(
@@ -2895,7 +2980,7 @@ async fn run_symmetric_punch_upgrade_inner(
                 L4_L5_TOTAL_TIMEOUT,
             )
             .await?;
-            connected
+            (connected, sync.capabilities)
         }
         SymmetricStrategy::Birthday {
             easy_is_local: false,
@@ -2920,6 +3005,7 @@ async fn run_symmetric_punch_upgrade_inner(
                 stride: None,
                 upgrade_mode: true,
                 start_after_ms: 40,
+                capabilities: vibe_p2p_capabilities(),
             };
             session
                 .send(SignalEnvelope::new(
@@ -2949,7 +3035,7 @@ async fn run_symmetric_punch_upgrade_inner(
                 L4_L5_TOTAL_TIMEOUT,
             )
             .await?;
-            connected
+            (connected, sync.capabilities)
         }
         SymmetricStrategy::PortPrediction {
             easy_is_local: true,
@@ -2969,6 +3055,7 @@ async fn run_symmetric_punch_upgrade_inner(
                 stride: Some(stride),
                 upgrade_mode: true,
                 start_after_ms: 30,
+                capabilities: vibe_p2p_capabilities(),
             };
             session
                 .send(SignalEnvelope::new(
@@ -3001,7 +3088,7 @@ async fn run_symmetric_punch_upgrade_inner(
                 L4_L5_TOTAL_TIMEOUT,
             )
             .await?;
-            connected
+            (connected, sync.capabilities)
         }
         SymmetricStrategy::PortPrediction {
             easy_is_local: false,
@@ -3022,6 +3109,7 @@ async fn run_symmetric_punch_upgrade_inner(
                 stride: Some(stride),
                 upgrade_mode: true,
                 start_after_ms: 30,
+                capabilities: vibe_p2p_capabilities(),
             };
             session
                 .send(SignalEnvelope::new(
@@ -3052,7 +3140,7 @@ async fn run_symmetric_punch_upgrade_inner(
                 L4_L5_TOTAL_TIMEOUT,
             )
             .await?;
-            connected
+            (connected, sync.capabilities)
         }
         SymmetricStrategy::BidirectionalPortPrediction { local_stride, .. } => {
             let sock = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
@@ -3070,6 +3158,7 @@ async fn run_symmetric_punch_upgrade_inner(
                 stride: Some(local_stride),
                 upgrade_mode: true,
                 start_after_ms: 30,
+                capabilities: vibe_p2p_capabilities(),
             };
             session
                 .send(SignalEnvelope::new(
@@ -3102,20 +3191,24 @@ async fn run_symmetric_punch_upgrade_inner(
                 L4_L5_TOTAL_TIMEOUT,
             )
             .await?;
-            connected
+            (connected, sync.capabilities)
         }
     };
 
-    let (kcp, stream) = KcpStream::connect_with_profile(
+    let vibe_options = negotiate_kcp_vibe_options(&peer_caps);
+    let (kcp, stream) = KcpStream::connect_with_vibe_options(
         sock,
         KCP_HANDSHAKE_TIMEOUT,
         KcpTuningProfile::VibeP2p,
+        vibe_options,
     )
     .await?;
     log::info!(
-        "vibe_p2p Stage 2 symmetric punch won transport=P2P/UDP strategy={:?} elapsed_ms={}",
+        "vibe_p2p Stage 2 symmetric punch won transport=P2P/UDP strategy={:?} elapsed_ms={} fec={} fast_input={}",
         strategy,
-        started.elapsed().as_millis()
+        started.elapsed().as_millis(),
+        vibe_options.fec_enabled,
+        vibe_options.fast_input_enabled
     );
     Ok(Stage2Transport {
         stream,
@@ -3738,5 +3831,55 @@ mod tests {
             0,
             "SocketPoolGuard drop leaked sockets"
         );
+    }
+
+    #[test]
+    fn capability_negotiation_and_legacy_punch_payload_backwards_compat() {
+        let caps = vibe_p2p_capabilities();
+        assert!(caps.iter().any(|c| c == CAP_KCP_FEC_V1));
+        assert!(caps.iter().any(|c| c == CAP_INPUT_FASTPATH_V1));
+
+        let full = negotiate_kcp_vibe_options(&caps);
+        assert!(full.fec_enabled);
+        assert!(full.fast_input_enabled);
+
+        let legacy = negotiate_kcp_vibe_options(&[
+            "webrtc_ice_v1".to_owned(),
+            "kcp_punch_v1".to_owned(),
+            "hot_swap_v1".to_owned(),
+        ]);
+        assert!(!legacy.fec_enabled);
+        assert!(!legacy.fast_input_enabled);
+
+        // Old peer JSON omitting `capabilities` deserializes cleanly to empty Vec
+        let old_plan: PunchPlanPayload = serde_json::from_value(serde_json::json!({
+            "strategy": "birthday",
+            "punch_secret_b64": "AAAA",
+            "controller_role": "easy",
+            "upgrade_mode": true
+        }))
+        .unwrap();
+        assert!(old_plan.capabilities.is_empty());
+
+        let old_sync: PunchSyncPayload = serde_json::from_value(serde_json::json!({
+            "ready": true
+        }))
+        .unwrap();
+        assert!(old_sync.capabilities.is_empty());
+
+        // Non-desktop Stage 1 sessions (`allow_fast_input = false`) omit `input_fastpath_v1`
+        // while keeping `kcp_fec_v1` and `hot_swap_v1`.
+        let non_desktop = build_nat_profile_payload_with_options(
+            &LocalNatProfile::default(),
+            &[],
+            None,
+            false,
+        );
+        assert!(!non_desktop.capabilities.iter().any(|c| c == CAP_INPUT_FASTPATH_V1));
+        assert!(non_desktop.capabilities.iter().any(|c| c == CAP_KCP_FEC_V1));
+        assert!(non_desktop.capabilities.iter().any(|c| c == "hot_swap_v1"));
+        let negotiated_non_desktop = negotiate_kcp_vibe_options(&non_desktop.capabilities);
+        assert!(negotiated_non_desktop.fec_enabled);
+        assert!(!negotiated_non_desktop.fast_input_enabled);
     }
 }

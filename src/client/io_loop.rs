@@ -379,9 +379,30 @@ impl<T: InvokeUiSession> Remote<T> {
                     (None, None)
                 };
 
+                if conn_type != ConnType::DEFAULT_CONN {
+                    if let Some(ref k) = kcp {
+                        k.deactivate_fast_input();
+                    }
+                }
+                let mut fast_input_rx: Option<mpsc::Receiver<Message>> =
+                    if conn_type == ConnType::DEFAULT_CONN {
+                        kcp.as_mut().and_then(|k| k.take_fast_input_rx())
+                    } else {
+                        None
+                    };
+
                 async fn recv_upgrade_event(
                     rx: &mut Option<mpsc::Receiver<crate::vibe_p2p::upgrade::UpgradeEvent>>,
                 ) -> Option<crate::vibe_p2p::upgrade::UpgradeEvent> {
+                    match rx.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                }
+
+                async fn recv_fast_input(
+                    rx: &mut Option<mpsc::Receiver<Message>>,
+                ) -> Option<Message> {
                     match rx.as_mut() {
                         Some(rx) => rx.recv().await,
                         None => std::future::pending().await,
@@ -401,6 +422,14 @@ impl<T: InvokeUiSession> Remote<T> {
                                 crate::vibe_p2p::upgrade::UpgradeEvent::Swapped(upgraded) => {
                                     let old_peer = std::mem::replace(&mut peer, upgraded.stream);
                                     let old_kcp = std::mem::replace(&mut kcp, upgraded.kcp);
+                                    if let Some(ref old) = old_kcp {
+                                        old.deactivate_fast_input();
+                                    }
+                                    fast_input_rx = if conn_type == ConnType::DEFAULT_CONN {
+                                        kcp.as_mut().and_then(|k| k.take_fast_input_rx())
+                                    } else {
+                                        None
+                                    };
                                     crate::vibe_p2p::upgrade::delayed_drop_transport(
                                         old_peer,
                                         old_kcp,
@@ -474,9 +503,33 @@ impl<T: InvokeUiSession> Remote<T> {
                                 break;
                             }
                         }
+                        Some(fast_msg) = recv_fast_input(&mut fast_input_rx) => {
+                            if let Some(message::Union::TestDelay(t)) = fast_msg.union {
+                                last_recv_time = Instant::now();
+                                if !t.from_client {
+                                    if t.last_delay > 0 {
+                                        self.relay_rtt_ms.store(t.last_delay, Ordering::Relaxed);
+                                    }
+                                    self.handler.update_quality_status(QualityStatus {
+                                        delay: Some(t.last_delay as _),
+                                        target_bitrate: Some(t.target_bitrate as _),
+                                        ..Default::default()
+                                    });
+                                    let mut msg_out = Message::new();
+                                    msg_out.set_test_delay(t);
+                                    if kcp
+                                        .as_ref()
+                                        .and_then(|k| k.try_send_fast_input(&msg_out))
+                                        .is_none()
+                                    {
+                                        allow_err!(peer.send(&msg_out).await);
+                                    }
+                                }
+                            }
+                        }
                         d = self.receiver.recv() => {
                             if let Some(d) = d {
-                                if !self.handle_msg_from_ui(d, &mut peer).await {
+                                if !self.handle_msg_from_ui(d, &mut peer, kcp.as_ref()).await {
                                     break;
                                 }
                             }
@@ -581,10 +634,32 @@ impl<T: InvokeUiSession> Remote<T> {
                             } else {
                                 Some(self.video_format.clone())
                             };
+                            let fec_stats = kcp.as_ref().map(|k| k.take_interval_fec_stats());
                             let packet_loss_pct =
-                                kcp.as_ref().and_then(|k| k.take_interval_loss_pct());
+                                fec_stats.as_ref().and_then(|s| s.effective_loss_pct);
                             let (qos_degraded, qos_degraded_reason) =
                                 if conn_type == ConnType::DEFAULT_CONN {
+                                    if let Some(ref fs) = fec_stats {
+                                        crate::vibe_p2p::diag::update_fec_stats(
+                                            &diag_peer_id,
+                                            fs.fec_enabled,
+                                            &fs.fec_mode,
+                                            fs.raw_loss_pct,
+                                            fs.effective_loss_pct,
+                                            fs.fec_recovered_total,
+                                            fs.fast_input_active,
+                                        );
+                                    } else {
+                                        crate::vibe_p2p::diag::update_fec_stats(
+                                            &diag_peer_id,
+                                            false,
+                                            "off",
+                                            None,
+                                            None,
+                                            0,
+                                            false,
+                                        );
+                                    }
                                     let active_fps = fps.values().copied().max().unwrap_or(0);
                                     let rtt_val = self.relay_rtt_ms.load(Ordering::Relaxed);
                                     let rtt_ms = (rtt_val > 0).then_some(rtt_val);
@@ -964,7 +1039,12 @@ impl<T: InvokeUiSession> Remote<T> {
         });
     }
 
-    async fn handle_msg_from_ui(&mut self, data: Data, peer: &mut Stream) -> bool {
+    async fn handle_msg_from_ui(
+        &mut self,
+        data: Data,
+        peer: &mut Stream,
+        kcp: Option<&crate::kcp_stream::KcpStream>,
+    ) -> bool {
         match data {
             Data::Close => {
                 self.send_close_reason(peer, "").await;
@@ -1056,6 +1136,18 @@ impl<T: InvokeUiSession> Remote<T> {
                         _ => {}
                     },
                     _ => {}
+                }
+                if self.is_connected
+                    && matches!(
+                        msg.union.as_ref(),
+                        Some(message::Union::MouseEvent(_) | message::Union::KeyEvent(_))
+                    )
+                {
+                    if let Some(sent_bytes) = kcp.and_then(|k| k.try_send_fast_input(&msg)) {
+                        self.tx_bytes_total
+                            .fetch_add(sent_bytes as u64, Ordering::Relaxed);
+                        return true;
+                    }
                 }
                 allow_err!(send_msg_counted(peer, &msg, &self.tx_bytes_total).await);
             }

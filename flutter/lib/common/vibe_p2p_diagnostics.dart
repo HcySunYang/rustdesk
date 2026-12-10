@@ -69,6 +69,12 @@ class VibeP2pDiagnosticsSnapshot {
     this.qosWindowRttP95Ms,
     this.qosWindowLossPct,
     this.qosWindowBitrateKbps,
+    this.fecEnabled = false,
+    this.fecMode = 'off',
+    this.rawLossPct,
+    this.effectiveLossPct,
+    this.fecRecoveredPackets = 0,
+    this.fastInputActive = false,
     this.manualRetryCooldownMs = 0,
     this.attempts = const [],
     this.updatedAtMs = 0,
@@ -102,6 +108,12 @@ class VibeP2pDiagnosticsSnapshot {
   final int? qosWindowRttP95Ms;
   final double? qosWindowLossPct;
   final int? qosWindowBitrateKbps;
+  final bool fecEnabled;
+  final String fecMode;
+  final double? rawLossPct;
+  final double? effectiveLossPct;
+  final int fecRecoveredPackets;
+  final bool fastInputActive;
   final int manualRetryCooldownMs;
   final List<VibePunchAttempt> attempts;
   final int updatedAtMs;
@@ -111,6 +123,8 @@ class VibeP2pDiagnosticsSnapshot {
       localNat == 'unknown' &&
       remoteNat == 'unknown' &&
       activeTransport.isEmpty &&
+      !fecEnabled &&
+      !fastInputActive &&
       attempts.isEmpty &&
       updatedAtMs == 0;
 
@@ -158,6 +172,12 @@ class VibeP2pDiagnosticsSnapshot {
       qosWindowRttP95Ms: _readInt(json['qos_window_rtt_p95_ms']),
       qosWindowLossPct: _readDouble(json['qos_window_loss_pct']),
       qosWindowBitrateKbps: _readInt(json['qos_window_bitrate_kbps']),
+      fecEnabled: _readBool(json['fec_enabled']),
+      fecMode: _readString(json['fec_mode'], fallback: 'off'),
+      rawLossPct: _readDouble(json['raw_loss_pct']),
+      effectiveLossPct: _readDouble(json['effective_loss_pct']),
+      fecRecoveredPackets: _readNonNegativeInt(json['fec_recovered_packets']),
+      fastInputActive: _readBool(json['fast_input_active']),
       manualRetryCooldownMs: _readInt(json['manual_retry_cooldown_ms']) ?? 0,
       attempts: List.unmodifiable(parsedAttempts),
       updatedAtMs: _readInt(json['updated_at_ms']) ?? 0,
@@ -215,6 +235,12 @@ class VibeP2pDiagnosticsSnapshot {
     int? qosWindowRttP95Ms,
     double? qosWindowLossPct,
     int? qosWindowBitrateKbps,
+    bool? fecEnabled,
+    String? fecMode,
+    double? rawLossPct,
+    double? effectiveLossPct,
+    int? fecRecoveredPackets,
+    bool? fastInputActive,
     int? manualRetryCooldownMs,
     List<VibePunchAttempt>? attempts,
     int? updatedAtMs,
@@ -248,6 +274,12 @@ class VibeP2pDiagnosticsSnapshot {
       qosWindowRttP95Ms: qosWindowRttP95Ms ?? this.qosWindowRttP95Ms,
       qosWindowLossPct: qosWindowLossPct ?? this.qosWindowLossPct,
       qosWindowBitrateKbps: qosWindowBitrateKbps ?? this.qosWindowBitrateKbps,
+      fecEnabled: fecEnabled ?? this.fecEnabled,
+      fecMode: fecMode ?? this.fecMode,
+      rawLossPct: rawLossPct ?? this.rawLossPct,
+      effectiveLossPct: effectiveLossPct ?? this.effectiveLossPct,
+      fecRecoveredPackets: fecRecoveredPackets ?? this.fecRecoveredPackets,
+      fastInputActive: fastInputActive ?? this.fastInputActive,
       manualRetryCooldownMs:
           manualRetryCooldownMs ?? this.manualRetryCooldownMs,
       attempts: attempts ?? this.attempts,
@@ -679,9 +711,9 @@ String formatVibeSanitizedDiagnosticReport({
   final rttText = rttMs != null ? '${rttMs}ms' : '-';
   final frmText =
       telemetry.frameDelayMs != null ? '${telemetry.frameDelayMs}ms' : '-';
-  final lossText = telemetry.packetLossPct != null
-      ? '${telemetry.packetLossPct!.toStringAsFixed(1)}%'
-      : '-';
+  final effectiveLoss = snapshot.effectiveLossPct ?? telemetry.packetLossPct;
+  final lossText =
+      effectiveLoss != null ? '${effectiveLoss.toStringAsFixed(1)}%' : '-';
   final trafficText = formatTrafficBytes(telemetry.totalBytes);
   final codecText = [
     if (telemetry.codecFormat != null && telemetry.codecFormat!.trim().isNotEmpty)
@@ -692,6 +724,22 @@ String formatVibeSanitizedDiagnosticReport({
   buf.writeln(
     '${l10n.p2pReportFieldTelemetry}: $speedText | RTT $rttText | frm $frmText | loss $lossText | $trafficText'
     '${codecText.isNotEmpty ? ' | $codecText' : ''}',
+  );
+
+  final normalizedFecMode =
+      snapshot.fecMode.trim().isEmpty ? 'off' : snapshot.fecMode.trim();
+  final protectionParts = <String>[
+    snapshot.fecEnabled ? 'FEC=on ($normalizedFecMode)' : 'FEC=off',
+    if (snapshot.rawLossPct != null)
+      'raw_loss=${snapshot.rawLossPct!.toStringAsFixed(1)}%',
+    if (snapshot.effectiveLossPct != null)
+      'effective_loss=${snapshot.effectiveLossPct!.toStringAsFixed(1)}%',
+    if (snapshot.fecEnabled || snapshot.fecRecoveredPackets > 0)
+      'recovered=${snapshot.fecRecoveredPackets}',
+    'fast_input=${snapshot.fastInputActive ? "active" : "off"}',
+  ];
+  buf.writeln(
+    '${l10n.p2pReportFieldProtection}: ${protectionParts.join(' | ')}',
   );
 
   final effectiveQosDegraded = telemetry.qosDegraded || snapshot.qosDegraded;
@@ -922,6 +970,12 @@ int? _readInt(dynamic value) {
   if (value is num) return value.round();
   if (value is String) return int.tryParse(value.trim());
   return null;
+}
+
+int _readNonNegativeInt(dynamic value) {
+  final parsed = _readInt(value);
+  if (parsed == null || parsed < 0) return 0;
+  return parsed;
 }
 
 double? _readDouble(dynamic value) {

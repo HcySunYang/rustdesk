@@ -752,9 +752,12 @@ async fn handle_controlled_hot_swap_with_commit_timeout(
     };
     stream.set_max_packet_length(HOT_SWAP_HANDSHAKE_MAX_PACKET);
 
+    let mut fast_input_key = None;
     if run_identity_handshake {
         #[cfg(not(target_os = "ios"))]
-        crate::server::identity_handshake(&mut stream, true).await?;
+        {
+            fast_input_key = crate::server::identity_handshake(&mut stream, true).await?;
+        }
         if !stream.is_secured() {
             bail!("Stage 2 hot-swap rejected unsecured transport");
         }
@@ -782,6 +785,13 @@ async fn handle_controlled_hot_swap_with_commit_timeout(
 
     let swap_tx = registry.lookup_commit_sender(&frame.controller_id, frame.session_id)?;
     stream.set_max_packet_length(usize::MAX);
+
+    if stream.is_secured() {
+        if let (Some(kcp_ref), Some(key_mat)) = (kcp.as_ref(), fast_input_key.as_ref()) {
+            kcp_ref.arm_fast_input(key_mat, false);
+        }
+    }
+    drop(fast_input_key);
 
     // Disarm guard right before transferring ownership to the live Connection loop.
     if let Some(guard) = webrtc_guard.take() {
@@ -813,7 +823,7 @@ pub async fn secure_connection_with_expected_pk(
     peer_id: &str,
     expected_peer_pk: &[u8; 32],
     conn: &mut Stream,
-) -> ResultType<()> {
+) -> ResultType<Option<super::fast_input::FastInputKeyMaterial>> {
     let sign_pk = sign::PublicKey(*expected_peer_pk);
     let is_webrtc = conn.is_webrtc();
     let Some(res) = conn
@@ -858,6 +868,15 @@ pub async fn secure_connection_with_expected_pk(
     time::timeout(Duration::from_millis(CONNECT_TIMEOUT), conn.send(&msg_out))
         .await
         .map_err(|_| anyhow!("Stage 2 E2EE PublicKey send timeout"))??;
+    let key_mat = if !is_webrtc {
+        super::fast_input::FastInputKeyMaterial::from_handshake(
+            &key,
+            &asymmetric_value,
+            &their_pk_b,
+        )
+    } else {
+        None
+    };
     conn.set_negotiated_key(
         key,
         true,
@@ -868,7 +887,7 @@ pub async fn secure_connection_with_expected_pk(
             picked,
         },
     )?;
-    Ok(())
+    Ok(if conn.is_secured() { key_mat } else { None })
 }
 
 /// Session binding parameters unlocked once Stage 1 completes `LoginRequest` + `PeerInfo`.
@@ -1476,15 +1495,18 @@ pub fn spawn_p2p_upgrader(
 
                 // E2EE handshake + 3-packet quality gate are fully cancellable by temp_force_relay.
                 let pre_commit_fut = async {
-                    if let Err(err) = secure_connection_with_expected_pk(
+                    let fast_input_key = match secure_connection_with_expected_pk(
                         &peer_id,
                         &expected_peer_pk,
                         &mut transport.stream,
                     )
                     .await
                     {
-                        return Err(("failed", "e2ee_handshake_failed", err.to_string()));
-                    }
+                        Ok(k) => k,
+                        Err(err) => {
+                            return Err(("failed", "e2ee_handshake_failed", err.to_string()));
+                        }
+                    };
                     let p2p_rtt = match run_controller_quality_gate(
                         &mut transport.stream,
                         live_relay_rtt,
@@ -1500,7 +1522,7 @@ pub fn spawn_p2p_upgrader(
                             ));
                         }
                     };
-                    Ok(p2p_rtt)
+                    Ok((p2p_rtt, fast_input_key))
                 };
 
                 let Some(pre_commit_res) = run_cancellable_by_temp_force_relay(
@@ -1516,31 +1538,31 @@ pub fn spawn_p2p_upgrader(
                     continue;
                 };
 
-                let swap_result: Result<u32, (&'static str, &'static str, String)> =
-                    match pre_commit_res {
-                        Ok(p2p_rtt) => {
-                            // Final check right before sending VRP2_SWITCH_STREAM and again right
-                            // before sending VRP2_SWITCH_COMMIT so an in-flight toggle never commits
-                            // a hot-swap against user intent.
-                            match run_controller_switch_handshake_checked(
-                                &mut transport.stream,
-                                &my_id,
-                                ctx.session_id,
-                                current_epoch,
-                                &bind_key,
-                                SWITCH_ACK_TIMEOUT,
-                                || super::diag::is_temp_force_relay(&peer_id),
-                            )
-                            .await
-                            {
-                                Ok(()) => Ok(p2p_rtt),
-                                Err(err) => {
-                                    Err(("failed", "hot_swap_ack_timeout", err.to_string()))
-                                }
-                            }
+                let swap_result: Result<
+                    (u32, Option<super::fast_input::FastInputKeyMaterial>),
+                    (&'static str, &'static str, String),
+                > = match pre_commit_res {
+                    Ok((p2p_rtt, fast_input_key)) => {
+                        // Final check right before sending VRP2_SWITCH_STREAM and again right
+                        // before sending VRP2_SWITCH_COMMIT so an in-flight toggle never commits
+                        // a hot-swap against user intent.
+                        match run_controller_switch_handshake_checked(
+                            &mut transport.stream,
+                            &my_id,
+                            ctx.session_id,
+                            current_epoch,
+                            &bind_key,
+                            SWITCH_ACK_TIMEOUT,
+                            || super::diag::is_temp_force_relay(&peer_id),
+                        )
+                        .await
+                        {
+                            Ok(()) => Ok((p2p_rtt, fast_input_key)),
+                            Err(err) => Err(("failed", "hot_swap_ack_timeout", err.to_string())),
                         }
-                        Err(e) => Err(e),
-                    };
+                    }
+                    Err(e) => Err(e),
+                };
 
                 if super::diag::is_temp_force_relay(&peer_id) && swap_result.is_err() {
                     drop(webrtc_guard);
@@ -1550,7 +1572,15 @@ pub fn spawn_p2p_upgrader(
                 }
 
                 match swap_result {
-                    Ok(p2p_rtt) => {
+                    Ok((p2p_rtt, fast_input_key)) => {
+                        if transport.stream.is_secured() {
+                            if let (Some(kcp), Some(key_mat)) =
+                                (transport.kcp.as_ref(), fast_input_key.as_ref())
+                            {
+                                kcp.arm_fast_input(key_mat, true);
+                            }
+                        }
+                        drop(fast_input_key);
                         if let Some(guard) = webrtc_guard.take() {
                             let _ = guard.into_inner();
                         }

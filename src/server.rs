@@ -217,6 +217,17 @@ pub async fn create_tcp_connection(
     secure: bool,
     meta: ConnectionMeta,
 ) -> ResultType<()> {
+    create_tcp_connection_with_kcp(server, stream, None, addr, secure, meta).await
+}
+
+pub async fn create_tcp_connection_with_kcp(
+    server: ServerPtr,
+    stream: Stream,
+    kcp: Option<crate::kcp_stream::KcpStream>,
+    addr: SocketAddr,
+    secure: bool,
+    meta: ConnectionMeta,
+) -> ResultType<()> {
     let mut stream = stream;
     // The address the connection layer keys on, whitelist and admission alike.
     let addr = hbb_common::try_into_v4(addr);
@@ -228,12 +239,18 @@ pub async fn create_tcp_connection(
     };
     // Before the handshake, so its read is bounded too; lifted again at authorization.
     stream.set_max_packet_length(MAX_UNAUTHORIZED_MESSAGE);
-    tokio::select! {
+    let fast_input_key = tokio::select! {
         handshake = identity_handshake(&mut stream, secure) => handshake?,
         _ = unauthorized.evicted() => {
             bail!("evicted to make room for a newer unauthenticated connection");
         }
+    };
+    if stream.is_secured() {
+        if let (Some(kcp_ref), Some(key_mat)) = (kcp.as_ref(), fast_input_key.as_ref()) {
+            kcp_ref.arm_fast_input(key_mat, false);
+        }
     }
+    drop(fast_input_key);
 
     #[cfg(target_os = "macos")]
     {
@@ -247,9 +264,10 @@ pub async fn create_tcp_connection(
         }
         log::info!("wake up macos");
     }
-    Connection::start(
+    Connection::start_with_kcp(
         addr,
         stream,
+        kcp,
         id,
         Arc::downgrade(&server),
         meta,
@@ -261,7 +279,11 @@ pub async fn create_tcp_connection(
 
 /// Our signed identity goes out and, when `secure`, the controller's reply keys `stream`.
 /// Separate so it can be raced against the connection's eviction.
-pub(crate) async fn identity_handshake(stream: &mut Stream, secure: bool) -> ResultType<()> {
+pub(crate) async fn identity_handshake(
+    stream: &mut Stream,
+    secure: bool,
+) -> ResultType<Option<crate::vibe_p2p::fast_input::FastInputKeyMaterial>> {
+    let mut fast_input_key = None;
     let (sk, pk) = Config::get_key_pair();
     if secure && pk.len() == sign::PUBLICKEYBYTES && sk.len() == sign::SECRETKEYBYTES {
         let mut sk_ = [0u8; sign::SECRETKEYBYTES];
@@ -321,6 +343,15 @@ pub(crate) async fn identity_handshake(stream: &mut Stream, secure: bool) -> Res
                                     advertised
                                 );
                             }
+                            let key_mat = if !stream.is_webrtc() {
+                                crate::vibe_p2p::fast_input::FastInputKeyMaterial::from_handshake(
+                                    &key,
+                                    &pk.asymmetric_value,
+                                    &our_pk_b.0,
+                                )
+                            } else {
+                                None
+                            };
                             stream.set_negotiated_key(
                                 key,
                                 false,
@@ -331,6 +362,9 @@ pub(crate) async fn identity_handshake(stream: &mut Stream, secure: bool) -> Res
                                     picked: pk.kx_version,
                                 },
                             )?;
+                            if stream.is_secured() {
+                                fast_input_key = key_mat;
+                            }
                         } else if pk.asymmetric_value.is_empty() {
                             Config::set_key_confirmed(false);
                             log::info!("Force to update pk");
@@ -350,7 +384,7 @@ pub(crate) async fn identity_handshake(stream: &mut Stream, secure: bool) -> Res
         }
     }
 
-    Ok(())
+    Ok(fast_input_key)
 }
 
 pub(crate) async fn accept_connection(

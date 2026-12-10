@@ -48,6 +48,12 @@ class VibeP2pDiagnosticsCard extends StatefulWidget {
   static const Key unreachableBannerKey = Key('vibe_p2p_diag_unreachable');
   static const Key attemptsListKey = Key('vibe_p2p_diag_attempts');
   static const Key telemetryGridKey = Key('vibe_p2p_diag_telemetry');
+  static const Key fecProtectionStripKey =
+      Key('vibe_p2p_diag_fec_protection_strip');
+  static const Key fecModeBadgeKey = Key('vibe_p2p_diag_fec_mode_badge');
+  static const Key fecLossComparisonKey = Key('vibe_p2p_diag_fec_loss_cmp');
+  static const Key fecRecoveredBadgeKey = Key('vibe_p2p_diag_fec_recovered');
+  static const Key fastInputPillKey = Key('vibe_p2p_diag_fast_input_pill');
   static const Key retryButtonKey = Key('vibe_p2p_diag_retry_btn');
   static const Key tempForceRelaySwitchKey =
       Key('vibe_p2p_diag_temp_force_relay');
@@ -659,15 +665,28 @@ class _VibeP2pDiagnosticsCardState extends State<VibeP2pDiagnosticsCard> {
     VibeStrings l10n,
     Color sectionBg,
   ) {
+    final snap = widget.snapshot;
     final data = widget.qualityMonitorModel.data;
     final rttMs = data.delayMs ??
         (data.delay != null ? int.tryParse(data.delay!.trim()) : null);
     final speedValue = formatSpeedMbps(data.speedBps, data.speed);
     final rttValue = rttMs != null ? '$rttMs ms' : '-';
     final frmValue = data.frameDelayMs != null ? '${data.frameDelayMs} ms' : '-';
-    final lossValue = data.packetLossPct != null
-        ? '${data.packetLossPct!.toStringAsFixed(1)}%'
+    final effectiveLossPct = snap.effectiveLossPct ?? data.packetLossPct;
+    final lossValue = effectiveLossPct != null
+        ? '${effectiveLossPct.toStringAsFixed(1)}%'
         : '-';
+    final rawLossPct = snap.rawLossPct;
+    final showRawLossSubtitle = snap.fecEnabled && rawLossPct != null;
+    final lossSubtitle = showRawLossSubtitle
+        ? l10n.p2pDiagLossRawShort(rawLossPct.toStringAsFixed(1))
+        : null;
+    final lossTooltip = (showRawLossSubtitle && effectiveLossPct != null)
+        ? l10n.p2pDiagLossTooltip(
+            rawLossPct.toStringAsFixed(1),
+            effectiveLossPct.toStringAsFixed(1),
+          )
+        : null;
     final trafficValue = formatTrafficBytes(data.totalBytes);
     final codecParts = [
       if (data.codecFormat != null && data.codecFormat!.trim().isNotEmpty)
@@ -676,9 +695,11 @@ class _VibeP2pDiagnosticsCardState extends State<VibeP2pDiagnosticsCard> {
         data.chroma!.trim(),
     ];
     final codecValue = codecParts.isEmpty ? '-' : codecParts.join(' ');
+    final showProtectionStrip = snap.fecEnabled || snap.fastInputActive;
 
     return Column(
       key: VibeP2pDiagnosticsCard.telemetryGridKey,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
           children: [
@@ -719,10 +740,12 @@ class _VibeP2pDiagnosticsCardState extends State<VibeP2pDiagnosticsCard> {
               child: _TelemetryTile(
                 label: l10n.p2pDiagMetricLoss,
                 value: lossValue,
+                subtitle: lossSubtitle,
+                tooltip: lossTooltip,
                 background: sectionBg,
                 valueColor: _severityColor(
                   glass,
-                  classifyPacketLossSeverity(data.packetLossPct),
+                  classifyPacketLossSeverity(effectiveLossPct),
                 ),
               ),
             ),
@@ -744,7 +767,169 @@ class _VibeP2pDiagnosticsCardState extends State<VibeP2pDiagnosticsCard> {
             ),
           ],
         ),
+        if (showProtectionStrip) ...[
+          const SizedBox(height: 7),
+          _buildProtectionStrip(glass, l10n, sectionBg, effectiveLossPct),
+        ],
       ],
+    );
+  }
+
+  Widget _buildProtectionStrip(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    Color sectionBg,
+    double? effectiveLossPct,
+  ) {
+    final snap = widget.snapshot;
+    final normalizedMode = snap.fecMode.trim().toLowerCase();
+    final isBypass = normalizedMode == 'bypass';
+    final String fecLabel;
+    final String fecTooltip;
+    if (isBypass) {
+      fecLabel = l10n.p2pDiagFecBypassBadge;
+      fecTooltip = l10n.p2pDiagFecBypassHint;
+    } else if (normalizedMode.isNotEmpty && normalizedMode != 'off') {
+      fecLabel = l10n.p2pDiagFecModeBadge(snap.fecMode.trim());
+      fecTooltip = l10n.p2pDiagFecTitle;
+    } else {
+      fecLabel = l10n.p2pDiagFecTitle;
+      fecTooltip = l10n.p2pDiagFecTitle;
+    }
+    final fecFg = isBypass ? glass.brandOrbitStart : glass.mint;
+    final fecBg = isBypass ? glass.brandSoft : glass.mintSoft;
+
+    final rawLoss = snap.rawLossPct;
+    final String? lossComparisonText;
+    if (snap.fecEnabled && rawLoss != null) {
+      final rawStr = rawLoss.toStringAsFixed(1);
+      lossComparisonText = effectiveLossPct != null
+          ? l10n.p2pDiagLossDualComparison(
+              rawStr,
+              effectiveLossPct.toStringAsFixed(1),
+            )
+          : l10n.p2pDiagLossRawShort(rawStr);
+    } else {
+      lossComparisonText = null;
+    }
+
+    return Container(
+      key: VibeP2pDiagnosticsCard.fecProtectionStripKey,
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+      decoration: BoxDecoration(
+        color: sectionBg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: glass.divider),
+      ),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 5,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          if (snap.fecEnabled)
+            Tooltip(
+              message: fecTooltip,
+              child: Container(
+                key: VibeP2pDiagnosticsCard.fecModeBadgeKey,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 6.5,
+                  vertical: 2.5,
+                ),
+                decoration: BoxDecoration(
+                  color: fecBg,
+                  borderRadius: BorderRadius.circular(glass.pillRadius),
+                  border: Border.all(
+                    color: fecFg.withAlpha(glass.isDark ? 95 : 75),
+                    width: 0.85,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.shield_outlined, size: 11, color: fecFg),
+                    const SizedBox(width: 4),
+                    Text(
+                      fecLabel,
+                      style: glass.monoStyle(
+                        fontSize: 10,
+                        color: fecFg,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          if (snap.fecEnabled &&
+              isBypass &&
+              lossComparisonText == null &&
+              snap.fecRecoveredPackets <= 0)
+            Text(
+              l10n.p2pDiagFecZeroOverhead,
+              style: TextStyle(
+                fontSize: 10.5,
+                color: glass.textSecondary,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          if (lossComparisonText != null)
+            Text(
+              lossComparisonText,
+              key: VibeP2pDiagnosticsCard.fecLossComparisonKey,
+              style: glass.monoStyle(
+                fontSize: 10,
+                color: glass.textSecondary,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          if (snap.fecEnabled && snap.fecRecoveredPackets > 0)
+            Text(
+              l10n.p2pDiagFecRecovered(snap.fecRecoveredPackets),
+              key: VibeP2pDiagnosticsCard.fecRecoveredBadgeKey,
+              style: glass.monoStyle(
+                fontSize: 10,
+                color: glass.mint,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          if (snap.fastInputActive)
+            Container(
+              key: VibeP2pDiagnosticsCard.fastInputPillKey,
+              padding: const EdgeInsets.symmetric(
+                horizontal: 6.5,
+                vertical: 2.5,
+              ),
+              decoration: BoxDecoration(
+                color: glass.brandSoft,
+                borderRadius: BorderRadius.circular(glass.pillRadius),
+                border: Border.all(
+                  color:
+                      glass.brandOrbitStart.withAlpha(glass.isDark ? 105 : 80),
+                  width: 0.85,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.bolt_rounded,
+                    size: 11.5,
+                    color: glass.brandOrbitStart,
+                  ),
+                  const SizedBox(width: 3),
+                  Text(
+                    l10n.p2pDiagFastInputBadge,
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: glass.brandOrbitStart,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
     );
   }
 
@@ -1237,17 +1422,21 @@ class _TelemetryTile extends StatelessWidget {
     required this.value,
     required this.background,
     this.valueColor,
+    this.subtitle,
+    this.tooltip,
   });
 
   final String label;
   final String value;
   final Color background;
   final Color? valueColor;
+  final String? subtitle;
+  final String? tooltip;
 
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
-    return Container(
+    final tile = Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
       decoration: BoxDecoration(
         color: background,
@@ -1268,19 +1457,47 @@ class _TelemetryTile extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 2.5),
-          Text(
-            value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: glass.monoStyle(
-              fontSize: 11.5,
-              color: valueColor ?? glass.textPrimary,
-              fontWeight: FontWeight.w700,
-            ),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Flexible(
+                flex: subtitle == null ? 1 : 0,
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: glass.monoStyle(
+                    fontSize: 11.5,
+                    color: valueColor ?? glass.textPrimary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (subtitle != null) ...[
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    subtitle!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: glass.monoStyle(
+                      fontSize: 9.5,
+                      color: glass.textMuted,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
+            ],
           ),
         ],
       ),
     );
+    if (tooltip != null && tooltip!.isNotEmpty) {
+      return Tooltip(message: tooltip!, child: tile);
+    }
+    return tile;
   }
 }
 

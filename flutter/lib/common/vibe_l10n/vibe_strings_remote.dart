@@ -102,6 +102,16 @@ abstract interface class VibeRemoteStrings {
   String get p2pDiagMetricLoss;
   String get p2pDiagMetricTraffic;
   String get p2pDiagMetricCodec;
+  String get p2pDiagFecTitle;
+  String get p2pDiagFecBypassBadge;
+  String get p2pDiagFecBypassHint;
+  String get p2pDiagFecZeroOverhead;
+  String p2pDiagFecModeBadge(String mode);
+  String p2pDiagLossRawShort(String rawPct);
+  String p2pDiagLossDualComparison(String rawPct, String effectivePct);
+  String p2pDiagLossTooltip(String rawPct, String effectivePct);
+  String p2pDiagFecRecovered(int count);
+  String get p2pDiagFastInputBadge;
   String get p2pStageStage1;
   String get p2pStageStage2;
   String get p2pStageSteady;
@@ -154,6 +164,7 @@ abstract interface class VibeRemoteStrings {
   String get p2pReportFieldRemoteNat;
   String get p2pReportFieldCapabilities;
   String get p2pReportFieldTelemetry;
+  String get p2pReportFieldProtection;
   String get p2pReportFieldQos;
   String get p2pReportFieldAttempts;
   String get p2pReportQosHealthy;
@@ -669,6 +680,28 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get p2pDiagMetricCodec => '编码 / 采样';
   @override
+  String get p2pDiagFecTitle => 'FEC 抗丢包';
+  @override
+  String get p2pDiagFecBypassBadge => 'FEC Bypass';
+  @override
+  String get p2pDiagFecBypassHint => 'Bypass (0% 冗余)';
+  @override
+  String get p2pDiagFecZeroOverhead => '0% 冗余';
+  @override
+  String p2pDiagFecModeBadge(String mode) => 'FEC $mode';
+  @override
+  String p2pDiagLossRawShort(String rawPct) => '原始 $rawPct%';
+  @override
+  String p2pDiagLossDualComparison(String rawPct, String effectivePct) =>
+      '原始 $rawPct% → 残余 $effectivePct%';
+  @override
+  String p2pDiagLossTooltip(String rawPct, String effectivePct) =>
+      '原始 UDP 丢包 $rawPct%，FEC 恢复后残余 $effectivePct%';
+  @override
+  String p2pDiagFecRecovered(int count) => '已 0-RTT 恢复 $count 包';
+  @override
+  String get p2pDiagFastInputBadge => '独立输入通道';
+  @override
   String get p2pStageStage1 => 'Stage 1 快速竞速';
   @override
   String get p2pStageStage2 => 'Stage 2 后台升级';
@@ -773,6 +806,8 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   String get p2pReportFieldCapabilities => '远端能力';
   @override
   String get p2pReportFieldTelemetry => '实时遥测';
+  @override
+  String get p2pReportFieldProtection => '传输保护';
   @override
   String get p2pReportFieldQos => 'QoS 状态';
   @override
@@ -1630,6 +1665,28 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   @override
   String get p2pDiagMetricCodec => 'Codec';
   @override
+  String get p2pDiagFecTitle => 'FEC Protection';
+  @override
+  String get p2pDiagFecBypassBadge => 'FEC Bypass';
+  @override
+  String get p2pDiagFecBypassHint => 'Bypass (0% overhead)';
+  @override
+  String get p2pDiagFecZeroOverhead => '0% overhead';
+  @override
+  String p2pDiagFecModeBadge(String mode) => 'FEC $mode';
+  @override
+  String p2pDiagLossRawShort(String rawPct) => 'Raw $rawPct%';
+  @override
+  String p2pDiagLossDualComparison(String rawPct, String effectivePct) =>
+      'Raw $rawPct% → Effective $effectivePct%';
+  @override
+  String p2pDiagLossTooltip(String rawPct, String effectivePct) =>
+      'Raw UDP loss $rawPct%, effective loss $effectivePct% after FEC';
+  @override
+  String p2pDiagFecRecovered(int count) => '$count pkt recovered';
+  @override
+  String get p2pDiagFastInputBadge => 'Fast Input';
+  @override
   String get p2pStageStage1 => 'Stage 1 Fast Race';
   @override
   String get p2pStageStage2 => 'Stage 2 Background Upgrade';
@@ -1742,6 +1799,8 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String get p2pReportFieldCapabilities => 'Remote Capabilities';
   @override
   String get p2pReportFieldTelemetry => 'Live Telemetry';
+  @override
+  String get p2pReportFieldProtection => 'Transport Protection';
   @override
   String get p2pReportFieldQos => 'QoS Status';
   @override

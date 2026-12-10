@@ -441,6 +441,7 @@ pub struct Connection {
     )>,
     control_permissions: Option<ControlPermissions>,
     last_test_delay: Option<Instant>,
+    pending_test_delay_id: Option<i64>,
     network_delay: u32,
     lock_after_session_end: bool,
     show_remote_cursor: bool,
@@ -588,6 +589,18 @@ impl Connection {
         meta: super::ConnectionMeta,
         unauthorized: UnauthorizedID,
     ) {
+        Self::start_with_kcp(addr, stream, None, id, server, meta, unauthorized).await;
+    }
+
+    pub async fn start_with_kcp(
+        addr: SocketAddr,
+        stream: super::Stream,
+        initial_kcp: Option<crate::kcp_stream::KcpStream>,
+        id: i32,
+        server: super::ServerPtrWeak,
+        meta: super::ConnectionMeta,
+        unauthorized: UnauthorizedID,
+    ) {
         let super::ConnectionMeta {
             control_permissions,
             controlled_context,
@@ -660,6 +673,7 @@ impl Connection {
             privacy_preparation: None,
             control_permissions,
             last_test_delay: None,
+            pending_test_delay_id: None,
             network_delay: 0,
             lock_after_session_end: false,
             show_remote_cursor: false,
@@ -795,11 +809,24 @@ impl Connection {
             (_tx_clip, rx_clip) = mpsc::unbounded_channel::<i32>();
         }
 
-        let mut active_kcp: Option<crate::kcp_stream::KcpStream> = None;
+        let mut active_kcp: Option<crate::kcp_stream::KcpStream> = initial_kcp;
+        let mut fast_input_rx: Option<mpsc::Receiver<Message>> =
+            active_kcp.as_mut().and_then(|k| k.take_fast_input_rx());
+        let mut next_test_delay_id: i64 = 1;
+        let mut fast_test_delay = FastTestDelayTracker::default();
 
         async fn recv_hot_swap(
             rx: &mut Option<mpsc::Receiver<crate::vibe_p2p::upgrade::HotSwapInbound>>,
         ) -> Option<crate::vibe_p2p::upgrade::HotSwapInbound> {
+            match rx.as_mut() {
+                Some(rx) => rx.recv().await,
+                None => std::future::pending().await,
+            }
+        }
+
+        async fn recv_fast_input(
+            rx: &mut Option<mpsc::Receiver<Message>>,
+        ) -> Option<Message> {
             match rx.as_mut() {
                 Some(rx) => rx.recv().await,
                 None => std::future::pending().await,
@@ -814,6 +841,12 @@ impl Connection {
                     // synchronously without blocking the live video/input loop on network I/O.
                     let old_stream = std::mem::replace(&mut conn.stream, swap.stream);
                     let old_kcp = std::mem::replace(&mut active_kcp, swap.kcp);
+                    if let Some(ref old) = old_kcp {
+                        old.deactivate_fast_input();
+                    }
+                    fast_input_rx = active_kcp.as_mut().and_then(|k| k.take_fast_input_rx());
+                    conn.pending_test_delay_id = None;
+                    fast_test_delay.reset();
                     conn.stream.set_send_timeout(SEND_TIMEOUT_VIDEO);
                     // Discard any in-flight TestDelay sent on the old Relay so `test_delay_timer`
                     // immediately probes the new P2P transport instead of starving VIDEO_QOS to
@@ -830,6 +863,36 @@ impl Connection {
                         id,
                         swap.epoch
                     );
+                }
+                Some(msg_in) = recv_fast_input(&mut fast_input_rx) => {
+                    let is_server_test_delay_reply = matches!(
+                        msg_in.union.as_ref(),
+                        Some(message::Union::TestDelay(t)) if !t.from_client
+                    );
+                    let allowed = match msg_in.union.as_ref() {
+                        Some(message::Union::TestDelay(_)) => conn.is_authed_remote_conn(),
+                        Some(message::Union::MouseEvent(_) | message::Union::KeyEvent(_)) => {
+                            conn.is_authed_remote_conn()
+                        }
+                        _ => false,
+                    };
+                    if allowed {
+                        let had_pending_test_delay = conn.last_test_delay.is_some();
+                        let now = Instant::now();
+                        last_recv_time = now;
+                        if let Some(ref t) = conn.session_last_recv_time {
+                            *t.lock().unwrap_or_else(|e| e.into_inner()) = now;
+                        }
+                        if !conn.on_message(msg_in).await {
+                            break;
+                        }
+                        if is_server_test_delay_reply
+                            && had_pending_test_delay
+                            && conn.last_test_delay.is_none()
+                        {
+                            fast_test_delay.on_fast_probe_reply();
+                        }
+                    }
                 }
                 // biased; // video has higher priority // causing test_delay_timer failed while transferring big file
 
@@ -1138,8 +1201,30 @@ impl Connection {
                                 last_recv_time = Instant::now();
                                 conn.session_last_recv_time.as_mut().map(|t| *t.lock().unwrap() = Instant::now());
                                 if let Ok(msg_in) = Message::parse_from_bytes(&bytes) {
+                                    let is_server_test_delay_reply = matches!(
+                                        msg_in.union.as_ref(),
+                                        Some(message::Union::TestDelay(t)) if !t.from_client
+                                    );
+                                    let had_pending_test_delay = conn.last_test_delay.is_some();
                                     if !conn.on_message(msg_in).await {
                                         break;
+                                    }
+                                    if is_server_test_delay_reply
+                                        && had_pending_test_delay
+                                        && conn.last_test_delay.is_none()
+                                    {
+                                        fast_test_delay.on_reliable_probe_reply();
+                                    }
+                                    // Defense-in-depth: once authorized as a non-desktop session
+                                    // (port_forward, file_transfer, terminal, view_camera),
+                                    // immediately tear down any fast-input channel/key material.
+                                    if conn.authorized && !conn.is_authed_remote_conn() {
+                                        if let Some(ref k) = active_kcp {
+                                            if k.is_fast_input_active() {
+                                                k.deactivate_fast_input();
+                                            }
+                                        }
+                                        fast_input_rx = None;
                                     }
                                     if conn.port_forward_socket.is_some() && conn.authorized {
                                         log::info!("Port forward, last_test_delay is none: {}", conn.last_test_delay.is_none());
@@ -1332,16 +1417,82 @@ impl Connection {
                         conn.on_close("Timeout", true).await;
                         break;
                     }
+                    let fast_active = active_kcp
+                        .as_ref()
+                        .is_some_and(|k| k.is_fast_input_active());
+                    if fast_test_delay.is_in_flight() {
+                        match conn.last_test_delay {
+                            None => {
+                                fast_test_delay.on_fast_probe_reply();
+                            }
+                            Some(tm) if tm.elapsed() >= Duration::from_millis(1500) => {
+                                if fast_test_delay.on_timeout_1500ms() {
+                                    // Clear 1st/2nd dropped UDP probe before 2000ms so VIDEO_QOS
+                                    // never falsely halves FPS on an isolated UDP packet loss.
+                                    conn.last_test_delay = None;
+                                    conn.pending_test_delay_id = None;
+                                } else {
+                                    // >= 3 consecutive fast-probe misses: fall back to reliable
+                                    // stream probe while preserving `last_test_delay` so VIDEO_QOS
+                                    // observes any real outage.
+                                    let probe_id = next_test_delay_id;
+                                    next_test_delay_id = next_test_delay_id.wrapping_add(1);
+                                    if next_test_delay_id == 0 {
+                                        next_test_delay_id = 1;
+                                    }
+                                    conn.pending_test_delay_id = Some(probe_id);
+                                    let mut msg_out = Message::new();
+                                    msg_out.set_test_delay(TestDelay {
+                                        time: probe_id,
+                                        last_delay: conn.network_delay,
+                                        target_bitrate: video_service::VIDEO_QOS.lock().unwrap().bitrate(),
+                                        ..Default::default()
+                                    });
+                                    conn.send(msg_out.into()).await;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                     // The control end will jump out of the loop after receiving LoginResponse and will not reply to the TestDelay
                     if conn.last_test_delay.is_none() && !(conn.port_forward_socket.is_some() && conn.authorized) {
                         conn.last_test_delay = Some(Instant::now());
-                        let mut msg_out = Message::new();
-                        msg_out.set_test_delay(TestDelay{
-                            last_delay: conn.network_delay,
-                            target_bitrate: video_service::VIDEO_QOS.lock().unwrap().bitrate(),
-                            ..Default::default()
-                        });
-                        conn.send(msg_out.into()).await;
+                        if fast_test_delay.should_use_fast_path(
+                            conn.is_authed_remote_conn(),
+                            fast_active,
+                        ) {
+                            let probe_id = next_test_delay_id;
+                            next_test_delay_id = next_test_delay_id.wrapping_add(1);
+                            if next_test_delay_id == 0 {
+                                next_test_delay_id = 1;
+                            }
+                            let mut msg_out = Message::new();
+                            msg_out.set_test_delay(TestDelay {
+                                time: probe_id,
+                                last_delay: conn.network_delay,
+                                target_bitrate: video_service::VIDEO_QOS.lock().unwrap().bitrate(),
+                                ..Default::default()
+                            });
+                            conn.pending_test_delay_id = Some(probe_id);
+                            if active_kcp
+                                .as_ref()
+                                .and_then(|k| k.try_send_fast_input(&msg_out))
+                                .is_some()
+                            {
+                                fast_test_delay.on_fast_probe_sent();
+                            } else {
+                                conn.send(msg_out.into()).await;
+                            }
+                        } else {
+                            conn.pending_test_delay_id = None;
+                            let mut msg_out = Message::new();
+                            msg_out.set_test_delay(TestDelay {
+                                last_delay: conn.network_delay,
+                                target_bitrate: video_service::VIDEO_QOS.lock().unwrap().bitrate(),
+                                ..Default::default()
+                            });
+                            conn.send(msg_out.into()).await;
+                        }
                     }
                     if conn.is_authed_remote_conn() || conn.view_camera {
                         if let Some(last_test_delay) = conn.last_test_delay {
@@ -3375,13 +3526,18 @@ impl Connection {
                 self.inner.send(msg_out.into());
             } else {
                 if let Some(tm) = self.last_test_delay {
-                    self.last_test_delay = None;
-                    let new_delay = tm.elapsed().as_millis() as u32;
-                    video_service::VIDEO_QOS
-                        .lock()
-                        .unwrap()
-                        .user_network_delay(self.inner.id(), new_delay);
-                    self.network_delay = new_delay;
+                    if self.pending_test_delay_id.is_none()
+                        || self.pending_test_delay_id == Some(t.time)
+                    {
+                        self.last_test_delay = None;
+                        self.pending_test_delay_id = None;
+                        let new_delay = tm.elapsed().as_millis() as u32;
+                        video_service::VIDEO_QOS
+                            .lock()
+                            .unwrap()
+                            .user_network_delay(self.inner.id(), new_delay);
+                        self.network_delay = new_delay;
+                    }
                 }
             }
         } else if let Some(message::Union::SwitchSidesResponse(_s)) = msg.union {
@@ -7635,6 +7791,67 @@ fn ip_whitelist_entries(option: &str) -> Vec<String> {
         .collect()
 }
 
+const FAST_TEST_DELAY_MISS_THRESHOLD: u8 = 3;
+const FAST_TEST_DELAY_RECOVER_RELIABLE_OKS: u32 = 10;
+
+/// Tracks fast-path (`VRI1`) `TestDelay` probe health, gating fast-path routing strictly to
+/// authorized desktop sessions (`is_authed_remote_conn`) and recovering back to `VRI1` after
+/// 10 healthy reliable replies during quiet viewing.
+#[derive(Debug, Default)]
+struct FastTestDelayTracker {
+    in_flight: bool,
+    consecutive_misses: u8,
+    reliable_ok_since_fallback: u32,
+}
+
+impl FastTestDelayTracker {
+    fn is_in_flight(&self) -> bool {
+        self.in_flight
+    }
+
+    fn should_use_fast_path(&self, is_authed_remote_conn: bool, fast_input_active: bool) -> bool {
+        is_authed_remote_conn
+            && fast_input_active
+            && self.consecutive_misses < FAST_TEST_DELAY_MISS_THRESHOLD
+    }
+
+    fn on_fast_probe_sent(&mut self) {
+        self.in_flight = true;
+    }
+
+    fn on_fast_probe_reply(&mut self) {
+        self.in_flight = false;
+        self.consecutive_misses = 0;
+        self.reliable_ok_since_fallback = 0;
+    }
+
+    fn on_reliable_probe_reply(&mut self) {
+        self.in_flight = false;
+        if self.consecutive_misses >= FAST_TEST_DELAY_MISS_THRESHOLD {
+            self.reliable_ok_since_fallback = self.reliable_ok_since_fallback.saturating_add(1);
+            if self.reliable_ok_since_fallback >= FAST_TEST_DELAY_RECOVER_RELIABLE_OKS {
+                self.consecutive_misses = 0;
+                self.reliable_ok_since_fallback = 0;
+            }
+        }
+    }
+
+    /// Records a 1500ms timeout on an in-flight fast probe. Returns `true` if the caller should
+    /// clear `last_test_delay` before 2000ms (1st/2nd isolated miss) or `false` once `>= 3`
+    /// consecutive misses trigger reliable fallback.
+    fn on_timeout_1500ms(&mut self) -> bool {
+        self.in_flight = false;
+        self.consecutive_misses = self.consecutive_misses.saturating_add(1);
+        self.consecutive_misses < FAST_TEST_DELAY_MISS_THRESHOLD
+    }
+
+    fn reset(&mut self) {
+        self.in_flight = false;
+        self.consecutive_misses = 0;
+        self.reliable_ok_since_fallback = 0;
+    }
+}
+
 /// Resets transport-bound TestDelay / idle keepalive state upon Stage 2 hot-swap commit so
 /// an orphaned probe on the replaced Relay stream never freezes RTT, starves VIDEO_QOS to
 /// `MIN_AUTO_FPS`, or triggers a spurious 30s idle disconnect.
@@ -7672,6 +7889,46 @@ mod test {
         assert!(entries
             .iter()
             .any(|x| IpCidr::from_str(x).map_or(false, |y| y.contains(ip))));
+    }
+
+    #[test]
+    fn test_fast_test_delay_tracker_gating_misses_and_quiet_recovery() {
+        let mut tracker = FastTestDelayTracker::default();
+
+        // Unauthorized or non-remote sessions (port_forward/file_transfer/terminal/view_camera)
+        // must NEVER route TestDelay onto VRI1 even when fast_input is active.
+        assert!(!tracker.should_use_fast_path(false, true));
+        assert!(!tracker.should_use_fast_path(true, false));
+        assert!(tracker.should_use_fast_path(true, true));
+
+        // 1st and 2nd isolated UDP probe misses clear before 2000ms and stay on fast path.
+        tracker.on_fast_probe_sent();
+        assert!(tracker.on_timeout_1500ms());
+        assert!(tracker.should_use_fast_path(true, true));
+        tracker.on_fast_probe_sent();
+        assert!(tracker.on_timeout_1500ms());
+        assert!(tracker.should_use_fast_path(true, true));
+
+        // 3rd consecutive miss falls back to reliable stream.
+        tracker.on_fast_probe_sent();
+        assert!(!tracker.on_timeout_1500ms());
+        assert!(!tracker.should_use_fast_path(true, true));
+
+        // 9 reliable probe replies keep fallback active; 10th re-enables VRI1 even during quiet viewing!
+        for _ in 0..9 {
+            tracker.on_reliable_probe_reply();
+            assert!(!tracker.should_use_fast_path(true, true));
+        }
+        tracker.on_reliable_probe_reply();
+        assert!(tracker.should_use_fast_path(true, true));
+
+        // Fast-path TestDelay reply immediately resets miss streak.
+        tracker.on_fast_probe_sent();
+        assert!(tracker.on_timeout_1500ms());
+        tracker.on_fast_probe_sent();
+        tracker.on_fast_probe_reply();
+        assert_eq!(tracker.consecutive_misses, 0);
+        assert!(!tracker.is_in_flight());
     }
 
     #[test]
