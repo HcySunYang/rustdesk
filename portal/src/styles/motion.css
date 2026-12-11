@@ -48,9 +48,9 @@
     opacity: 0.94;
   }
 
-  /* Pill-selected active = left (0) */
+  /* Pill-selected active = left (0) — scale(1) prevents GPU upscaling blur */
   .hero-deck[data-active="0"] .hero-card--left {
-    transform: translate3d(32px, calc(-50% - 10px), 0) rotateY(0deg) scale(1.04);
+    transform: translate3d(28px, calc(-50% - 10px), 0) rotateY(0deg) scale(1);
     z-index: 24;
     opacity: 1;
   }
@@ -63,15 +63,15 @@
   }
 
   .hero-deck[data-active="0"] .hero-card--right {
-    transform: translate3d(16px, -50%, 0) rotateY(-10deg) scale(0.86);
+    transform: translate3d(16px, -50%, 0) rotateY(-10deg) scale(0.84);
     z-index: 6;
     opacity: 0.74;
     filter: brightness(0.9);
   }
 
-  /* Pill-selected active = right (2) */
+  /* Pill-selected active = right (2) — scale(1) prevents GPU upscaling blur */
   .hero-deck[data-active="2"] .hero-card--right {
-    transform: translate3d(-32px, calc(-50% - 10px), 0) rotateY(0deg) scale(1.04);
+    transform: translate3d(-28px, calc(-50% - 10px), 0) rotateY(0deg) scale(1);
     z-index: 24;
     opacity: 1;
   }
@@ -84,7 +84,7 @@
   }
 
   .hero-deck[data-active="2"] .hero-card--left {
-    transform: translate3d(-16px, -50%, 0) rotateY(10deg) scale(0.86);
+    transform: translate3d(-16px, -50%, 0) rotateY(10deg) scale(0.84);
     z-index: 6;
     opacity: 0.74;
     filter: brightness(0.9);
@@ -94,7 +94,7 @@
 /* Pure CSS :has() Hover Fan Lift + Sheen on Fine Pointer Desktop */
 @media (min-width: 769px) and (hover: hover) and (pointer: fine) {
   .hero-deck:has(.hero-card--left:hover) .hero-card--left {
-    transform: translate3d(24px, calc(-50% - 14px), 0) rotateY(0deg) scale(1.04);
+    transform: translate3d(24px, calc(-50% - 14px), 0) rotateY(0deg) scale(1);
     z-index: 30;
     opacity: 1;
     filter: none;
@@ -112,14 +112,14 @@
   }
 
   .hero-deck:has(.hero-card--left:hover) .hero-card--right {
-    transform: translate3d(18px, -50%, 0) rotateY(-10deg) scale(0.86);
+    transform: translate3d(18px, -50%, 0) rotateY(-10deg) scale(0.84);
     z-index: 5;
     opacity: 0.72;
     filter: brightness(0.88);
   }
 
   .hero-deck:has(.hero-card--right:hover) .hero-card--right {
-    transform: translate3d(-24px, calc(-50% - 14px), 0) rotateY(0deg) scale(1.04);
+    transform: translate3d(-24px, calc(-50% - 14px), 0) rotateY(0deg) scale(1);
     z-index: 30;
     opacity: 1;
     filter: none;
@@ -137,14 +137,14 @@
   }
 
   .hero-deck:has(.hero-card--right:hover) .hero-card--left {
-    transform: translate3d(-18px, -50%, 0) rotateY(10deg) scale(0.86);
+    transform: translate3d(-18px, -50%, 0) rotateY(10deg) scale(0.84);
     z-index: 5;
     opacity: 0.72;
     filter: brightness(0.88);
   }
 
   .hero-deck:has(.hero-card--center:hover) .hero-card--center {
-    transform: translate3d(-50%, calc(-50% - 10px), 0) rotateY(0deg) scale(1.03);
+    transform: translate3d(-50%, calc(-50% - 10px), 0) rotateY(0deg) scale(1);
     z-index: 30;
     opacity: 1;
     filter: none;

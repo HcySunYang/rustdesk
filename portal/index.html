@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>VibeRemote — 远控 Mac 写代码，像坐在本机前</title>
+    <title>VibeRemote — 远控 Mac，像坐在本机前</title>
     <meta
       name="description"
-      content="macOS 专属远程桌面：4:4:4 代码清晰、VideoToolbox 到 Metal 零拷贝直渲、多屏独立窗与 Opt+G 置顶小窗、全场景 P2P 打洞与工位黑屏静音防窥。"
+      content="macOS 专属远程桌面：高清流畅画面与 4:4:4 真彩清晰、液态玻璃悬浮控制中心、多屏协同与巡航小窗、双向文件与剪贴板同步、工位黑屏静音防窥。"
     />
     <meta
       name="theme-color"
@@ -21,10 +21,10 @@
     <meta property="og:type" content="website" />
     <meta property="og:locale" content="zh_CN" />
     <meta property="og:site_name" content="VibeRemote" />
-    <meta property="og:title" content="VibeRemote — 远控 Mac 写代码，像坐在本机前" />
+    <meta property="og:title" content="VibeRemote — 远控 Mac，像坐在本机前" />
     <meta
       property="og:description"
-      content="4:4:4 代码清晰、零拷贝硬件直渲、多屏小窗与全场景 P2P 直连，为 Apple 生态开发者打造的 macOS 远程桌面。"
+      content="高清流畅画面、悬浮控制中心、多屏与巡航小窗、工位隐私防窥，为高效 Mac 远程办公打造。"
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
@@ -138,9 +138,9 @@
               <span>macOS 专属远程桌面 · Apple Silicon 原生</span>
             </div>
             <h1 id="hero-title" class="hero__title">
-              <span class="hero__title-part">远控 Mac 写代码，</span><span class="hero__title-part">像坐在本机前</span>
+              <span class="hero__title-part">远控 Mac，</span><span class="hero__title-part">像坐在本机前</span>
             </h1>
-            <p class="hero__subtitle">4:4:4 代码清晰 · 零拷贝硬件直渲 · 多屏小窗 · 全场景 P2P 直连</p>
+            <p class="hero__subtitle">高清流畅画面 · 悬浮控制中心 · 多屏与巡航小窗 · 工位隐私防窥</p>
 
             <div class="hero__actions">
               <a
@@ -230,7 +230,7 @@
             </p>
           </div>
 
-          <div class="hero-deck" data-active="1" role="region" aria-label="产品界面预览">
+          <div class="hero-deck" data-active="1" role="region" aria-label="产品真实界面预览">
             <figure
               class="hero-card hero-card--left"
               data-card="0"
@@ -239,81 +239,42 @@
             >
               <img
                 src="./src/assets/shots/hero-devices.webp"
-                width="1349"
-                height="768"
+                width="1401"
+                height="821"
                 decoding="async"
-                alt="VibeRemote 我的设备界面，展示在线 Mac 卡片、一键入口与三项权限自检状态"
+                alt="VibeRemote 我的设备界面，展示在线 Mac 卡片、一键入口与三项系统权限自检"
               />
             </figure>
 
             <figure
-              class="hero-card hero-card--center hero-card--flagship is-active-card"
+              class="hero-card hero-card--center is-active-card"
               data-card="1"
               tabindex="0"
-              aria-label="高清远控主桌面预览"
+              aria-label="高清远控桌面与悬浮控制中心预览"
               aria-current="true"
             >
-              <div class="remote-mock">
-                <div class="remote-mock__bar">
-                  <div class="remote-mock__tabs">
-                    <div class="window-dots" aria-hidden="true">
-                      <span class="window-dot window-dot--red"></span>
-                      <span class="window-dot window-dot--amber"></span>
-                      <span class="window-dot window-dot--green"></span>
-                    </div>
-                    <span class="remote-mock__tab remote-mock__tab--active">屏幕 1 · 主屏</span>
-                    <span class="remote-mock__tab">屏幕 2 · 4K 外接 ↗</span>
-                    <span class="remote-mock__tab remote-mock__tab--hidpi">HiDPI</span>
-                  </div>
-                  <span class="remote-mock__hud">
-                    <span class="remote-mock__hud-dot" aria-hidden="true"></span>
-                    P2P · UDP · 4:4:4 · 60fps
-                  </span>
-                </div>
-
-                <div class="remote-mock__workspace">
-                  <div class="remote-mock__ide">
-                    <span class="remote-mock__file">Cursor · src/vibe_p2p/punch.rs</span>
-                    <pre class="remote-mock__code"><span class="tok-kw">pub async fn</span> <span class="tok-fn">race_vibe_p2p</span>(peer: &amp;str) {
-  <span class="tok-var">let</span> nat = probe_bypass_fake_ip().<span class="tok-kw">await</span>?;
-  <span class="tok-cm">// L0 LAN -&gt; L3 ICE -&gt; L5 Birthday</span>
-  <span class="tok-kw">if</span> path.is_direct() {
-    <span class="tok-ok">stream.hot_swap_atomic();</span>
-  }
-}</pre>
-                    <div class="remote-mock__agent">
-                      <strong>AI Agent · 实时构建已完成</strong>
-                      <span>localhost:3000 已自动转发至本机浏览器</span>
-                    </div>
-                  </div>
-
-                  <div class="remote-mock__browser">
-                    <span class="remote-mock__url">http://localhost:3000 · DevTools</span>
-                    <div class="remote-mock__orb">
-                      <span class="remote-mock__orb-title">星核控制中心 Ctrl+Opt+G</span>
-                      <div class="remote-mock__orb-row"><span>画质</span><strong>代码清晰 4:4:4</strong></div>
-                      <div class="remote-mock__orb-row"><span>码率</span><span class="is-sky">30 Mbps · 42 MB</span></div>
-                      <div class="remote-mock__orb-row"><span>快捷键透传</span><span class="is-mint">开启</span></div>
-                      <div class="remote-mock__orb-row"><span>工位黑屏静音</span><span class="is-mint">开启</span></div>
-                      <div class="remote-mock__orb-row"><span>端口转发</span><span class="is-brand">:3000 活跃</span></div>
-                    </div>
-                  </div>
-                </div>
-              </div>
+              <img
+                src="./src/assets/shots/hero-control-center.webp"
+                width="1831"
+                height="1154"
+                fetchpriority="high"
+                decoding="async"
+                alt="VibeRemote 高清远控 macOS 桌面与展开的液态玻璃控制中心，展示窗口模式、三档画质、5K 缩放、码率流量账本、HiDPI 与快捷键透传"
+              />
             </figure>
 
             <figure
               class="hero-card hero-card--right"
               data-card="2"
               tabindex="0"
-              aria-label="辅助终端与端口转发预览"
+              aria-label="双向文件快传预览"
             >
               <img
-                src="./src/assets/shots/exp-terminal.webp"
-                width="1319"
-                height="768"
+                src="./src/assets/shots/exp-file-transfer.webp"
+                width="1320"
+                height="760"
                 decoding="async"
-                alt="VibeRemote 多页签远程辅助终端界面，展示 Zsh 与 localhost:3000 端口转发隧道"
+                alt="VibeRemote 对称双栏双向文件传输界面，支持拖拽直传与加密传输队列"
               />
             </figure>
           </div>
@@ -325,7 +286,7 @@
               data-deck-pill="0"
               aria-pressed="false"
             >
-              我的设备工作台
+              我的设备
             </button>
             <button
               type="button"
@@ -333,7 +294,7 @@
               data-deck-pill="1"
               aria-pressed="true"
             >
-              高清远控主桌面
+              远控与控制中心
             </button>
             <button
               type="button"
@@ -341,7 +302,7 @@
               data-deck-pill="2"
               aria-pressed="false"
             >
-              终端与端口转发
+              双向文件快传
             </button>
           </div>
         </div>
@@ -362,10 +323,10 @@
                   >
                     <div class="exp-step__head">
                       <span class="exp-step__num">01</span>
-                      <h3 class="exp-step__title">4:4:4 代码如刀刻</h3>
+                      <h3 class="exp-step__title">悬浮控制中心 · 一键全掌控</h3>
                     </div>
                     <p class="exp-step__desc">
-                      真彩采样 + Metal 零拷贝，小字和红绿高亮绝不发虚。
+                      窗口与巡航小窗、三档画质、5K 缩放、码率流量、HiDPI 与快捷键透传一处调齐。
                     </p>
                   </button>
 
@@ -377,10 +338,10 @@
                   >
                     <div class="exp-step__head">
                       <span class="exp-step__num">02</span>
-                      <h3 class="exp-step__title">多屏拖窗 · Opt+G 盯构建</h3>
+                      <h3 class="exp-step__title">高清流畅 · 4:4:4 真彩清晰</h3>
                     </div>
                     <p class="exp-step__desc">
-                      页签拖出独立屏，按 Opt+G 缩成置顶小窗看 AI 跑完。
+                      VideoToolbox 硬解直渲流畅 60fps，也可切 4:4:4 真彩模式，文档图表与细字不发虚。
                     </p>
                   </button>
 
@@ -392,10 +353,10 @@
                   >
                     <div class="exp-step__head">
                       <span class="exp-step__num">03</span>
-                      <h3 class="exp-step__title">跨网先打洞，丢包不卡手</h3>
+                      <h3 class="exp-step__title">跨网优先直连 · 弱网不卡手</h3>
                     </div>
                     <p class="exp-step__desc">
-                      L0–L5 多级 P2P 无感热切，FEC 抗丢包 + 独立输入。
+                      公司与家里跨网优先 P2P 直连省流量，配合抗丢包与独立输入通道，键鼠始终跟手。
                     </p>
                   </button>
 
@@ -407,10 +368,10 @@
                   >
                     <div class="exp-step__head">
                       <span class="exp-step__num">04</span>
-                      <h3 class="exp-step__title">工位黑屏，断开锁屏</h3>
+                      <h3 class="exp-step__title">工位黑屏静音 · 断开锁屏</h3>
                     </div>
                     <p class="exp-step__desc">
-                      连入自动黑屏静音，断开先还原显示再锁屏。
+                      连入自动黑屏并静音扬声器，断开先还原显示与音量再锁屏，办公更安心。
                     </p>
                   </button>
                 </div>
@@ -418,75 +379,30 @@
                 <div class="exp-stage-wrap">
                   <div class="exp-stage" data-active="0">
                     <div class="exp-panel is-active" data-panel="0" aria-hidden="false">
-                      <div class="compare-window compare-window--ide">
-                        <div class="compare-window__bar">
-                          <div class="window-dots" aria-hidden="true">
-                            <span class="window-dot window-dot--red"></span>
-                            <span class="window-dot window-dot--amber"></span>
-                            <span class="window-dot window-dot--green"></span>
-                          </div>
-                          <span class="compare-window__title">Dashboard.tsx — Cursor · Chrome DevTools</span>
-                          <span class="compare-window__badge">VP9 I444 · 4:4:4</span>
-                        </div>
-
-                        <div class="compare-window__body">
-                          <div class="compare-pane compare-pane--blur">
-                            <span class="compare-tag compare-tag--muted">常规 4:2:0 压缩</span>
-                            <pre class="compare-codebox compare-codebox--blur"><span class="tok-kw">export async function</span> <span class="tok-fn">syncDiff()</span>
-  <span class="tok-var">const</span> chroma = "4:4:4";
-<span class="tok-var">- color: #e11d48;</span> <span class="tok-cm">/* 4:2:0 */</span>
-<span class="tok-ok">+ color: #34d399;</span> <span class="tok-ok">/* 4:4:4 */</span></pre>
-                            <p class="compare-caption">彩色小字与细线发虚</p>
-                          </div>
-
-                          <div class="compare-pane compare-pane--sharp">
-                            <span class="compare-tag compare-tag--brand">VibeRemote 4:4:4</span>
-                            <pre class="compare-codebox"><span class="tok-kw">export async function</span> <span class="tok-fn">syncDiff()</span>
-  <span class="tok-var">const</span> chroma = "4:4:4";
-<span class="tok-var">- color: #e11d48;</span> <span class="tok-cm">/* 4:2:0 */</span>
-<span class="tok-ok">+ color: #34d399;</span> <span class="tok-ok">/* 4:4:4 */</span></pre>
-                            <p class="compare-caption compare-caption--sharp">红绿高亮与 1px 边框刀刻般清晰</p>
-                          </div>
-                        </div>
+                      <div class="multiscreen-showcase">
+                        <img
+                          src="./src/assets/shots/hero-control-center.webp"
+                          width="1831"
+                          height="1154"
+                          decoding="async"
+                          alt="VibeRemote 液态玻璃悬浮控制中心展开界面，展示窗口/巡航小窗、三档画质、5K/6K 清晰度缩放、1-100Mbps 码率与流量账本、HiDPI 匹配与快捷键外设开关"
+                        />
                       </div>
                     </div>
 
                     <div class="exp-panel" data-panel="1" aria-hidden="true">
-                      <div class="stage-card">
-                        <div class="remote-mock__bar">
-                          <div class="remote-mock__tabs">
-                            <div class="window-dots" aria-hidden="true">
-                              <span class="window-dot window-dot--red"></span>
-                              <span class="window-dot window-dot--amber"></span>
-                              <span class="window-dot window-dot--green"></span>
-                            </div>
-                            <span class="remote-mock__tab remote-mock__tab--active">屏幕 1 · IDE</span>
-                            <span class="remote-mock__tab">屏幕 2 · Chrome ↗ 拖出独立窗</span>
-                          </div>
-                          <span class="remote-mock__tab remote-mock__tab--hidpi">HiDPI 匹配</span>
-                        </div>
-
-                        <div class="stage-card__body">
-                          <div class="stage-pip-card">
-                            <div class="stage-pip-card__top">
-                              <span class="stage-pip-badge">⌥G 置顶巡航小窗</span>
-                              <span class="stage-pip-hint">双击秒回全屏</span>
-                            </div>
-                            <div class="stage-pip-log">
-                              <div>&gt; claude-code run --tests</div>
-                              <div class="tok-ok">✓ 467 passed · dist built in 1.4s</div>
-                              <div class="tok-fn">localhost:3000 ready</div>
-                            </div>
-                            <div class="stage-pip-progress" aria-hidden="true"><span></span></div>
-                          </div>
-
-                          <div class="remote-mock__orb">
-                            <span class="remote-mock__orb-title">星核悬浮控制中心 ⌃⌥G</span>
-                            <div class="remote-mock__orb-row"><span>窗口模式</span><span class="is-sky">全屏 / 适应 / 小窗</span></div>
-                            <div class="remote-mock__orb-row"><span>HiDPI 缩放</span><span class="is-mint">断开自动还原</span></div>
-                            <div class="remote-mock__orb-row"><span>独立窗拖出</span><span class="is-brand">双屏对双屏</span></div>
-                            <div class="remote-mock__orb-row"><span>悬浮球</span><span>2.5s 自动贴边</span></div>
-                          </div>
+                      <div class="multiscreen-showcase">
+                        <img
+                          src="./src/assets/shots/exp-remote-desktop.webp"
+                          width="1605"
+                          height="1055"
+                          loading="lazy"
+                          decoding="async"
+                          alt="VibeRemote 高清远控 macOS 桌面，展示顶栏多屏页签、2560x1440 HiDPI 匹配、常驻网络 HUD 与贴边悬浮球"
+                        />
+                        <div class="showcase-pills" aria-hidden="true">
+                          <span class="showcase-pill">VideoToolbox ↔ Metal 零拷贝</span>
+                          <span class="showcase-pill showcase-pill--accent">支持 4:4:4 真彩清晰模式</span>
                         </div>
                       </div>
                     </div>
@@ -495,50 +411,50 @@
                       <div class="stage-card">
                         <div class="stage-p2p">
                           <div class="stage-p2p__top">
-                            <h3 class="stage-p2p__title">L0–L5 P2P 打洞 + 后台无感热切</h3>
+                            <h3 class="stage-p2p__title">多级 P2P 优先直连 + 后台无感升级</h3>
                             <span class="remote-mock__hud">
                               <span class="remote-mock__hud-dot" aria-hidden="true"></span>
-                              P2P · UDP · 0 B 中继流量
+                              P2P · UDP · 零中继流量
                             </span>
                           </div>
 
                           <div class="stage-p2p__ladder">
                             <div class="stage-p2p__node stage-p2p__node--active">
                               <strong>L0 · LAN</strong>
-                              <span>局域网 / 组网</span>
-                              <small>直接通信</small>
+                              <span>局域网直连</span>
+                              <small>同网极速互通</small>
                             </div>
                             <div class="stage-p2p__node">
                               <strong>L1–L2</strong>
                               <span>IPv6 / UPnP</span>
-                              <small>端口映射直达</small>
+                              <small>路由自动映射</small>
                             </div>
                             <div class="stage-p2p__node">
                               <strong>L3 · ICE</strong>
-                              <span>WebRTC 打洞</span>
-                              <small>双 Cone 穿透</small>
+                              <span>标准打洞</span>
+                              <small>家庭宽带直通</small>
                             </div>
                             <div class="stage-p2p__node">
                               <strong>L4 · SEQ</strong>
                               <span>端口预测</span>
-                              <small>顺序对称 NAT</small>
+                              <small>穿透受限网络</small>
                             </div>
                             <div class="stage-p2p__node stage-p2p__node--active">
                               <strong>L5 · RAND</strong>
-                              <span>生日攻击</span>
-                              <small>单侧随机对称破冰</small>
+                              <span>复杂企业网破冰</span>
+                              <small>后台无感热切</small>
                             </div>
                             <div class="stage-p2p__node">
                               <strong>FALLBACK</strong>
                               <span>TLS 1.3 WSS</span>
-                              <small>受限网保底连通</small>
+                              <small>防火墙稳连保底</small>
                             </div>
                           </div>
 
                           <div class="stage-p2p__footer">
                             <span class="stage-chip stage-chip--mint">KCP-UDP FEC 抗丢包</span>
                             <span class="stage-chip stage-chip--mint">独立加密高优输入通道</span>
-                            <span class="stage-chip">Fake-IP 代理绕过</span>
+                            <span class="stage-chip">企业代理自动绕过</span>
                           </div>
                         </div>
                       </div>
@@ -548,8 +464,8 @@
                       <div class="multiscreen-showcase">
                         <img
                           src="./src/assets/shots/exp-privacy.webp"
-                          width="1349"
-                          height="768"
+                          width="1616"
+                          height="1013"
                           loading="lazy"
                           decoding="async"
                           alt="VibeRemote 本机被控与隐私防窥设置界面，支持黑屏自动静音、连入自动黑屏与断开自动锁屏"
@@ -570,8 +486,8 @@
 
       <section id="capabilities" class="section" aria-labelledby="bento-title">
         <div class="container">
-          <h2 id="bento-title" class="section-heading">不止画面好，整套工作流都顺手</h2>
-          <p class="section-sub">把 Mac 开发者每天用得到的能力，装进约 35 MB 的纯净应用。</p>
+          <h2 id="bento-title" class="section-heading">从日常办公到专业创作，样样顺手</h2>
+          <p class="section-sub">控制中心与工作台里的每项常用能力，都装进约 35 MB 的纯净 Mac 应用。</p>
 
           <div class="bento-grid">
             <article class="bento-card">
@@ -581,21 +497,26 @@
                   <span class="keycap">⌃ ← →</span>
                   <span class="keycap">⌃⌥ Esc</span>
                 </div>
+                <span class="bento-micro-note">7 组远控热键均可自定义</span>
               </div>
               <div>
-                <h3 class="bento-card__title">原生 Mac 快捷键</h3>
-                <p class="bento-card__desc">完整透传系统键，7 组热键防 IDE 冲突。</p>
+                <h3 class="bento-card__title">原生 Mac 快捷键透传</h3>
+                <p class="bento-card__desc">保留本机切应用与切桌面习惯，随时一键逃逸回本地。</p>
               </div>
             </article>
 
             <article class="bento-card">
               <div class="bento-visual" aria-hidden="true">
-                <span class="tunnel-pill">remote:3000 → 127.0.0.1:3000</span>
-                <span class="bento-micro-note">独立隧道 · 不中断主桌面会话</span>
+                <div class="scope-pills">
+                  <span class="scope-pill scope-pill--brand">全屏 / 适应</span>
+                  <span class="scope-pill scope-pill--mint">巡航小窗 ⌥G</span>
+                  <span class="scope-pill scope-pill--mono">HiDPI 匹配</span>
+                </div>
+                <span class="bento-micro-note">多屏页签拖出独立窗 · 断开自动还原</span>
               </div>
               <div>
-                <h3 class="bento-card__title">一键端口转发</h3>
-                <p class="bento-card__desc">3000 / 5173 / 8080 直通本机浏览器。</p>
+                <h3 class="bento-card__title">多屏协同与巡航小窗</h3>
+                <p class="bento-card__desc">一键匹配本机 HiDPI，缩成置顶小窗边忙本地边盯进度。</p>
               </div>
             </article>
 
@@ -611,19 +532,19 @@
                 />
               </div>
               <div>
-                <h3 class="bento-card__title">双栏快传与终端</h3>
-                <p class="bento-card__desc">拖拽断点续传，独立终端不占视频带宽。</p>
+                <h3 class="bento-card__title">剪贴板与双向文件快传</h3>
+                <p class="bento-card__desc">文本、截图与 Finder 文件跨机复制，双栏拖拽断点续传。</p>
               </div>
             </article>
 
             <article class="bento-card">
               <div class="bento-visual" aria-hidden="true">
                 <div class="bitrate-track"><span></span></div>
-                <span class="bitrate-label">30 Mbps 上限 · 本次已用 48 MB</span>
+                <span class="bitrate-label">1–100 Mbps 上限 · 实时与满载预估</span>
               </div>
               <div>
-                <h3 class="bento-card__title">码率与流量透明</h3>
-                <p class="bento-card__desc">1–100 Mbps 可调，静止自动降帧停编。</p>
+                <h3 class="bento-card__title">清晰度缩放与流量账本</h3>
+                <p class="bento-card__desc">5K/6K 自动提速或保留原生 Retina，静止自动停编省流。</p>
               </div>
             </article>
 
@@ -633,32 +554,29 @@
                   <span class="mint-pill__dot"></span>
                   Notarized Developer ID
                 </span>
-                <span class="bento-micro-note">NaCl 端到端加密 · TLS 1.3 WSS</span>
+                <span class="bento-micro-note">NaCl 端到端加密 · 升级不掉系统权限</span>
               </div>
               <div>
-                <h3 class="bento-card__title">Apple 官方公证</h3>
-                <p class="bento-card__desc">覆盖升级不掉权限，SHA-256 自动更新。</p>
+                <h3 class="bento-card__title">Apple 官方公证与安全</h3>
+                <p class="bento-card__desc">内置 SHA-256 自动更新，同账号受信任设备免密直连。</p>
               </div>
             </article>
 
             <article class="bento-card">
               <div class="bento-visual" aria-hidden="true">
-                <div class="scope-pills">
-                  <span class="scope-pill scope-pill--brand">macOS 原生</span>
-                  <span class="scope-pill scope-pill--mint">零广告弹窗</span>
-                  <span class="scope-pill scope-pill--mono">35 MB</span>
-                </div>
+                <span class="tunnel-pill">辅助终端 · 一键端口转发</span>
+                <span class="bento-micro-note">零广告弹窗 · 不做游戏冗余 · 约 35 MB</span>
               </div>
               <div>
-                <h3 class="bento-card__title">35 MB 纯净克制</h3>
-                <p class="bento-card__desc">专注 Apple 生态，无游戏冗余无广告。</p>
+                <h3 class="bento-card__title">纯净克制 · 兼顾专业进阶</h3>
+                <p class="bento-card__desc">日常办公简洁好上手，也为开发者备齐终端与端口转发。</p>
               </div>
             </article>
           </div>
 
           <nav class="subpage-links" aria-label="深入了解子页面">
             <a href="/features.html" class="subpage-pill">探索全部能力 →</a>
-            <a href="/network.html" class="subpage-pill">了解 P2P 穿透与安全架构 →</a>
+            <a href="/network.html" class="subpage-pill">了解跨网穿透与安全 →</a>
             <a href="/faq.html" class="subpage-pill">常见问题 →</a>
           </nav>
         </div>

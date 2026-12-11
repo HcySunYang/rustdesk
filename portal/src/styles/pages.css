@@ -8,6 +8,50 @@
   max-width: 860px;
 }
 
+/* Match real macOS screenshot ratios (~16:10) & eliminate GPU 1x texture blur on Retina */
+.hero-deck {
+  max-width: 1240px;
+  height: clamp(330px, 37vw, 528px);
+}
+
+.hero-card {
+  aspect-ratio: 16 / 10;
+  will-change: auto;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.hero-card--center {
+  width: min(820px, 68%);
+}
+
+.hero-card--left,
+.hero-card--right {
+  width: min(680px, 55%);
+}
+
+.hero-card img {
+  object-fit: cover;
+  object-position: top center;
+  image-rendering: -webkit-optimize-contrast;
+}
+
+.multiscreen-showcase {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #0b1120;
+}
+
+.multiscreen-showcase img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
 .exp-grid > *,
 .exp-stage-wrap,
 .exp-stage,

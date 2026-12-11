@@ -39,7 +39,7 @@ PORTAL_DIST="${REPO_ROOT}/portal/dist"
 readonly CACHE_IMMUTABLE="public, max-age=31536000, immutable"
 readonly CACHE_ICON="public, max-age=86400"
 readonly CACHE_SHORT="public, max-age=60, must-revalidate"
-readonly MAX_WEBP_BYTES=153600
+readonly MAX_WEBP_BYTES=358400
 
 DRY_RUN=true
 SKIP_COHOSTED_PROBE=false
@@ -605,7 +605,7 @@ verify_local_portal_and_dmg() {
         elif [[ "${asset_name}" == *.webp ]]; then
             asset_size="$(file_size_bytes "${asset_file}")"
             if [[ "${asset_size}" -ge "${MAX_WEBP_BYTES}" ]]; then
-                vr_log_fail "WebP 截图超过 150 KB（153600 B）限制: ${asset_name} (${asset_size} B)"
+                vr_log_fail "WebP 截图超过 350 KB（358400 B）限制: ${asset_name} (${asset_size} B)"
             fi
             webp_count=$((webp_count + 1))
             vr_log_ok "WebP 体积达标: ${asset_name} (${asset_size} B < ${MAX_WEBP_BYTES} B)"

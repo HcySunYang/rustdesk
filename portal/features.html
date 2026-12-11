@@ -6,7 +6,7 @@
     <title>全部能力 — VibeRemote</title>
     <meta
       name="description"
-      content="VibeRemote macOS 全部已实装能力：4:4:4 代码清晰、VideoToolbox 到 Metal 零拷贝、多屏独立窗与 Opt+G 置顶小窗、快捷键透传、一键端口转发、辅助终端与双栏文件快传。"
+      content="VibeRemote macOS 全部已实装能力：液态玻璃悬浮控制中心、均衡流畅与 4:4:4 真彩清晰、5K 清晰度缩放、多屏与巡航小窗、快捷键透传与双向剪贴板、文件快传、工位隐私防窥与进阶开发工具。"
     />
     <meta name="theme-color" content="#f4f7fc" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#0b101d" media="(prefers-color-scheme: dark)" />
@@ -62,156 +62,107 @@
       <section class="sub-hero">
         <div class="container">
           <span class="sub-hero__badge">ALL CAPABILITIES · MACOS&nbsp;<span data-release-version>v1.5.24</span></span>
-          <h1 class="sub-hero__title">为双 Mac 开发打磨的全部能力</h1>
-          <p class="sub-hero__desc">六大模块全部已实装，拒绝冗余功能，每一项都有清晰开关。</p>
+          <h1 class="sub-hero__title">为高效 Mac 远程办公打磨的全部能力</h1>
+          <p class="sub-hero__desc">无论是文档表格、设计创作还是代码开发，六大模块全部实装，每一项都有清晰开关。</p>
 
           <nav class="anchor-tabs" aria-label="能力模块导航">
-            <a href="#pipeline" class="anchor-tab is-active" data-anchor-tab aria-current="true">画质与零拷贝</a>
-            <a href="#multiscreen" class="anchor-tab" data-anchor-tab>多屏与小窗</a>
+            <a href="#control-center" class="anchor-tab is-active" data-anchor-tab aria-current="true">悬浮控制中心</a>
+            <a href="#pipeline" class="anchor-tab" data-anchor-tab>画质与缩放</a>
             <a href="#shortcuts" class="anchor-tab" data-anchor-tab>快捷键与剪贴板</a>
-            <a href="#workflow" class="anchor-tab" data-anchor-tab>端口 / 终端 / 文件</a>
-            <a href="#telemetry" class="anchor-tab" data-anchor-tab>码率与 HUD</a>
-            <a href="#native" class="anchor-tab" data-anchor-tab>原生品质</a>
+            <a href="#files" class="anchor-tab" data-anchor-tab>文件快传</a>
+            <a href="#workbench" class="anchor-tab" data-anchor-tab>设备工作台</a>
+            <a href="#privacy" class="anchor-tab" data-anchor-tab>防窥与进阶工具</a>
           </nav>
         </div>
       </section>
 
       <section class="container pillar-list" aria-label="六大能力详解">
-        <article id="pipeline" class="pillar-card">
+        <article id="control-center" class="pillar-card">
           <div class="pillar-card__copy">
-            <span class="pillar-card__num">01 · 画质与渲染管线</span>
-            <h2 class="pillar-card__title">4:4:4 代码锐利，VideoToolbox ↔ Metal 零拷贝</h2>
+            <span class="pillar-card__num">01 · 星核悬浮控制中心（Ctrl+Opt+G）</span>
+            <h2 class="pillar-card__title">窗口、画质、码率、HiDPI 与外设，一处全掌控</h2>
             <ul class="pillar-points">
-              <li>「代码清晰」默认 VP9 I444 + 静态补帧，画面静止自动停编省流</li>
-              <li>「均衡流畅 / 极速省流」走 VideoToolbox ↔ Metal 纹理零拷贝直渲</li>
-              <li>5K / 6K Retina 智能采集缩放，消除冗余像素拷贝，坐标零偏移</li>
+              <li>窗口秒切「全屏 / 适应 / 巡航小窗（⌥G）」，边处理本地事务边盯远端任务进度</li>
+              <li>顶部多屏页签支持向下拖出独立远控窗口，不遮挡远端 macOS 原生菜单栏</li>
+              <li>一键「HiDPI 匹配本机」自适应当前屏幕清晰度，断开后自动还原原分辨率与刷新率</li>
             </ul>
             <div class="pillar-chips">
-              <span class="pillar-chip">VP9 I444 4:4:4</span>
-              <span class="pillar-chip">Metal 零拷贝</span>
-              <span class="pillar-chip">5K 智能缩放</span>
+              <span class="pillar-chip">巡航小窗 ⌥G</span>
+              <span class="pillar-chip">多屏独立窗</span>
+              <span class="pillar-chip">HiDPI 匹配本机</span>
+              <span class="pillar-chip">悬浮球自动贴边</span>
             </div>
           </div>
           <div class="pillar-card__media">
-            <div class="pillar-spec-box">
-              <span class="pillar-spec-box__badge">三档预设 + 硬件零拷贝管线</span>
-              <div class="pillar-spec-row">代码清晰 · VP9 I444 · 60fps 动态降帧</div>
-              <div class="pillar-spec-row">均衡流畅 · H.265 VideoToolbox → Metal</div>
-              <div class="pillar-spec-row">极速省流 · 低码率 30fps 弱网应急</div>
+            <div class="pillar-shot">
+              <img src="./src/assets/shots/exp-control-center-zoom.webp" width="1172" height="1088" decoding="async" alt="VibeRemote 展开的液态玻璃控制中心，展示窗口模式、画质预设、5K 缩放、码率流量账本、HiDPI 与外设开关" />
             </div>
           </div>
         </article>
 
-        <article id="multiscreen" class="pillar-card pillar-card--flip">
+        <article id="pipeline" class="pillar-card pillar-card--flip">
           <div class="pillar-card__copy">
-            <span class="pillar-card__num">02 · 多屏协作与置顶小窗</span>
-            <h2 class="pillar-card__title">页签拖出独立全屏窗，Opt+G 缩成小窗盯 AI 构建</h2>
+            <span class="pillar-card__num">02 · 三档画质、5K 智能缩放与码率账本</span>
+            <h2 class="pillar-card__title">流畅 60fps 与 4:4:4 真彩清晰按需切换，流量清清楚楚</h2>
             <ul class="pillar-points">
-              <li>顶部浏览器式多屏页签，不遮挡远端 macOS 原生菜单栏</li>
-              <li>按住页签向下拖出为独立远控窗口，双屏 Mac 分放 IDE 与浏览器</li>
-              <li>Opt+G 秒切置顶巡航小窗；Ctrl+Opt+G 星核悬浮球贴边半隐；断开自动还原 HiDPI</li>
+              <li>「均衡流畅 60fps」与「极速省流 30fps」走 VideoToolbox ↔ Metal 零拷贝硬编硬解，滚动顺滑低耗</li>
+              <li>「真彩清晰 4:4:4」保留完整色彩采样与静态高清补帧，文档小字、图表细线与代码高亮绝不发虚</li>
+              <li>支持 5K/6K 清晰度缩放（自动 / 标准 1x / 原生 Retina）与 1–100 Mbps 码率上限滑块，实时显示当次流量与满载预估</li>
             </ul>
             <div class="pillar-chips">
-              <span class="pillar-chip">多屏拖窗</span>
-              <span class="pillar-chip">⌥G 置顶小窗</span>
-              <span class="pillar-chip">⌃⌥G 悬浮球</span>
-              <span class="pillar-chip">HiDPI 自动还原</span>
+              <span class="pillar-chip">均衡流畅 60fps</span>
+              <span class="pillar-chip">4:4:4 真彩清晰</span>
+              <span class="pillar-chip">5K/6K 智能缩放</span>
+              <span class="pillar-chip">1–100 Mbps 账本</span>
             </div>
           </div>
           <div class="pillar-card__media">
-            <div class="pillar-spec-box">
-              <span class="pillar-spec-box__badge">多屏与巡航小窗协同</span>
-              <div class="pillar-spec-row">顶部 38px 液态玻璃页签 + 常驻网络 HUD</div>
-              <div class="pillar-spec-row">独立窗口单连接分离，多窗焦点互不干扰</div>
-              <div class="pillar-spec-row">正常/异常退出均自动还原原分辨率与刷新率</div>
+            <div class="pillar-shot">
+              <img src="./src/assets/shots/exp-remote-desktop.webp" width="1605" height="1055" loading="lazy" decoding="async" alt="VibeRemote 高清远控 macOS 桌面，顶部展示分辨率 HiDPI 与常驻网络 HUD" />
             </div>
           </div>
         </article>
 
         <article id="shortcuts" class="pillar-card">
           <div class="pillar-card__copy">
-            <span class="pillar-card__num">03 · Mac 原生操控与剪贴板</span>
-            <h2 class="pillar-card__title">完整系统快捷键透传，不打断肌肉记忆</h2>
+            <span class="pillar-card__num">03 · 外设、系统快捷键与双向富剪贴板</span>
+            <h2 class="pillar-card__title">完整保留 Mac 操控手感，文本截图文件跨机直接粘贴</h2>
             <ul class="pillar-points">
-              <li>独立开关透传 Cmd+Tab、Cmd+Space、Cmd+~ 与 Ctrl+方向键</li>
-              <li>7 组远控功能热键在线自定义（切屏热键可清空避让 Cursor / VS Code）</li>
-              <li>Ctrl+Opt+Esc 本地逃逸安全阀；文本、Retina 截图（自动 PNG 去重）与 Finder 文件双向复制</li>
+              <li>独立开关透传 Cmd+Tab、Cmd+Space、Cmd+~ 与 Ctrl+方向键，附带 Ctrl+Opt+Esc 本地逃逸安全阀</li>
+              <li>支持「双向剪贴板」（文本与 PNG 截图自动去重同步）及「文件复制粘贴」（Finder ⌘C / ⌘V 跨机传文件）</li>
+              <li>7 组远控功能热键（悬浮球、巡航小窗、切屏、文件、HUD、逃逸）全部支持在线自定义防冲突</li>
             </ul>
             <div class="pillar-chips">
               <span class="pillar-chip">⌘Tab / ⌃←→ 透传</span>
+              <span class="pillar-chip">双向图文剪贴板</span>
+              <span class="pillar-chip">Finder ⌘C/⌘V</span>
               <span class="pillar-chip">7 组自定义热键</span>
-              <span class="pillar-chip">⌃⌥Esc 逃逸</span>
-              <span class="pillar-chip">富剪贴板</span>
             </div>
           </div>
           <div class="pillar-card__media">
             <div class="pillar-spec-box">
-              <span class="pillar-spec-box__badge">7 组可定制防冲突热键</span>
-              <div class="pillar-spec-row">⌃⌥G 显隐悬浮球 · ⌥G 切换置顶小窗</div>
-              <div class="pillar-spec-row">⌥⌘B / ⌥⌘N 切换屏幕（可清空避让 IDE）</div>
-              <div class="pillar-spec-row">⌃⌥F 文件传输 · ⌃⌥N 开关 HUD · ⌃⌥Esc 逃逸</div>
+              <span class="pillar-spec-box__badge">控制中心 · 外设与快捷键</span>
+              <div class="pillar-spec-row">系统快捷键透传：Cmd+Tab / Ctrl+←→ · 逃逸 ⌃⌥Esc</div>
+              <div class="pillar-spec-row">双向剪贴板：文本与 Retina PNG 截图自动同步</div>
+              <div class="pillar-spec-row">文件复制粘贴：Finder ⌘C / ⌘V 跨机直传</div>
+              <div class="pillar-spec-row">自定义热键：⌃⌥G 悬浮球 · ⌥G 巡航小窗 · ⌥⌘B/N 切屏</div>
             </div>
           </div>
         </article>
 
-        <article id="workflow" class="pillar-card pillar-card--flip">
+        <article id="files" class="pillar-card pillar-card--flip">
           <div class="pillar-card__copy">
-            <span class="pillar-card__num">04 · 开发工作流三件套</span>
-            <h2 class="pillar-card__title">一键端口转发、独立终端与双栏文件快传</h2>
+            <span class="pillar-card__num">04 · 对称双栏文件快传</span>
+            <h2 class="pillar-card__title">像用本地访达一样拖拽传输，端到端加密且断点续传</h2>
             <ul class="pillar-points">
-              <li>一键转发远端 localhost:3000 / 5173 / 8080 至本机 127.0.0.1 预览</li>
-              <li>多页签独立加密远程终端，无需开启视频流即可秒查日志跑命令</li>
-              <li>对称双栏液态玻璃文件浏览器，拖拽直传、断点续传、不干扰主桌面</li>
+              <li>左右对称双栏液态玻璃界面，直接从 macOS Finder 拖入文件即可高速传输</li>
+              <li>独立传输队列支持批量选择、断点续传与进度管理，不干扰主桌面远控窗口</li>
+              <li>内置目录导航、搜索筛选与排序切换，大文件往返无需借道网盘或聊天工具</li>
             </ul>
             <div class="pillar-chips">
-              <span class="pillar-chip">localhost 隧道</span>
-              <span class="pillar-chip">多页签 Zsh</span>
-              <span class="pillar-chip">双栏断点续传</span>
-            </div>
-          </div>
-          <div class="pillar-card__media">
-            <div class="pillar-shot">
-              <img src="./src/assets/shots/exp-terminal.webp" width="1319" height="768" loading="lazy" decoding="async" alt="VibeRemote 多页签独立远程终端与 localhost:3000 端口转发实机截图" />
-            </div>
-          </div>
-        </article>
-
-        <article id="telemetry" class="pillar-card">
-          <div class="pillar-card__copy">
-            <span class="pillar-card__num">05 · 透明码率与可观测 HUD</span>
-            <h2 class="pillar-card__title">1–100 Mbps 实时可调，路由与流量一目了然</h2>
-            <ul class="pillar-points">
-              <li>控制中心随时拖动 1–100 Mbps 码率上限，1 帧周期内即时生效</li>
-              <li>实时展示当前档位满载预估流量与本次会话已用 MB / GB</li>
-              <li>常驻网络 HUD 展示 P2P / Relay / WSS、RTT、FPS、帧耗时与丢包率</li>
-            </ul>
-            <div class="pillar-chips">
-              <span class="pillar-chip">1–100 Mbps 滑块</span>
-              <span class="pillar-chip">实时流量账本</span>
-              <span class="pillar-chip">P2P 诊断卡片</span>
-            </div>
-          </div>
-          <div class="pillar-card__media">
-            <div class="pillar-shot">
-              <img src="./src/assets/shots/hero-devices.webp" width="1349" height="768" loading="lazy" decoding="async" alt="VibeRemote 我的设备工作台、快捷入口与三项系统权限自检" />
-            </div>
-          </div>
-        </article>
-
-        <article id="native" class="pillar-card pillar-card--flip">
-          <div class="pillar-card__copy">
-            <span class="pillar-card__num">06 · Apple 原生品质与生命周期</span>
-            <h2 class="pillar-card__title">35 MB 轻量公证包，升级不掉权限</h2>
-            <ul class="pillar-points">
-              <li>Apple Developer ID 签名公证，覆盖升级保留录屏/辅助功能/输入监控</li>
-              <li>内置 SHA-256 + codesign + spctl 校验的一键应用内自动更新</li>
-              <li>简体中文 / English 即时切换，浅色 / 深色液态玻璃自动跟随 macOS</li>
-            </ul>
-            <div class="pillar-chips">
-              <span class="pillar-chip">Apple 官方公证</span>
-              <span class="pillar-chip">SHA-256 自动更新</span>
-              <span class="pillar-chip">中英双语</span>
-              <span class="pillar-chip">浅色 / 深色</span>
+              <span class="pillar-chip">Finder 拖拽直传</span>
+              <span class="pillar-chip">断点续传</span>
+              <span class="pillar-chip">端到端加密</span>
             </div>
           </div>
           <div class="pillar-card__media">
@@ -221,8 +172,54 @@
           </div>
         </article>
 
+        <article id="workbench" class="pillar-card">
+          <div class="pillar-card__copy">
+            <span class="pillar-card__num">05 · 我的设备工作台与 Apple 原生品质</span>
+            <h2 class="pillar-card__title">打开即见名下所有 Mac，权限自检与自动更新一步到位</h2>
+            <ul class="pillar-points">
+              <li>同账号受信任设备登录即见状态卡片，支持 ⌘1..9 快捷键秒连，告别反复手输 ID 与密码</li>
+              <li>左下角实时自检录屏、辅助功能与输入监控三项权限；Apple 官方公证覆盖升级不掉权限</li>
+              <li>内置 SHA-256 校验应用内自动更新，支持简体中文 / English 与浅色 / 深色系统外观自动跟随</li>
+            </ul>
+            <div class="pillar-chips">
+              <span class="pillar-chip">同账号免密直连</span>
+              <span class="pillar-chip">三项权限自检</span>
+              <span class="pillar-chip">Apple 官方公证</span>
+              <span class="pillar-chip">中英双语 / 浅深色</span>
+            </div>
+          </div>
+          <div class="pillar-card__media">
+            <div class="pillar-shot">
+              <img src="./src/assets/shots/hero-devices.webp" width="1401" height="821" loading="lazy" decoding="async" alt="VibeRemote 我的设备工作台、快捷入口与三项系统权限自检" />
+            </div>
+          </div>
+        </article>
+
+        <article id="privacy" class="pillar-card pillar-card--flip">
+          <div class="pillar-card__copy">
+            <span class="pillar-card__num">06 · 工位隐私防窥与专业进阶工具</span>
+            <h2 class="pillar-card__title">公司工位安心留守，也为研发与运维备齐终端与端口转发</h2>
+            <ul class="pillar-points">
+              <li>连入可自动开启隐私黑屏并静音被控端扬声器，断开先恢复显示与音量再自动锁屏，支持待机防休眠</li>
+              <li>除完整桌面外，工作台还提供「多页签独立远程终端」与「一键端口转发」（如 3000 / 5173 / 8080 直通本机）</li>
+              <li>安装包仅约 35 MB，坚持无广告弹窗、无游戏冗余的纯净克制体验</li>
+            </ul>
+            <div class="pillar-chips">
+              <span class="pillar-chip">黑屏静音锁屏</span>
+              <span class="pillar-chip">待机防休眠</span>
+              <span class="pillar-chip">独立远程终端</span>
+              <span class="pillar-chip">一键端口转发</span>
+            </div>
+          </div>
+          <div class="pillar-card__media">
+            <div class="pillar-shot">
+              <img src="./src/assets/shots/exp-terminal.webp" width="1319" height="768" loading="lazy" decoding="async" alt="VibeRemote 多页签独立远程终端与一键端口转发进阶工具" />
+            </div>
+          </div>
+        </article>
+
         <div class="cross-cta">
-          <p class="cross-cta__text">想了解复杂企业网如何打通 P2P，以及工位防窥如何保证安全？</p>
+          <p class="cross-cta__text">想了解复杂企业网如何稳定直连，以及工位防窥如何保证安全？</p>
           <a href="/network.html" class="cross-cta__btn">继续查看：网络与安全架构 →</a>
         </div>
       </section>

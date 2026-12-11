@@ -1,6 +1,6 @@
 # Product Marketing Context — VibeRemote
 
-**Document version:** v2
+**Document version:** v3
 **Last updated:** 2026-12-11
 
 ## Product Overview
@@ -221,10 +221,12 @@
 *Decisions and tested lessons. Newest first. Keep it to about 20 active entries.*
 | Date | Learning | Evidence | Applies to | Status |
 |---|---|---|---|---|
+| 2026-12-11 | 官网对外定位应面向所有 Mac 远程办公与专业创作人群（写文档、做表格、设计修图、写代码皆顺手），不窄化为「程序员专用」；首屏 C 位大图与核心体验舞台一律使用脱敏后的真实产品截图（`hero-control-center.webp` 展开液态玻璃控制中心 + `exp-remote-desktop.webp` + `exp-control-center-zoom.webp`），全面展示控制中心内的窗口/巡航小窗、三档画质、5K 缩放、码率流量账本、HiDPI、快捷键透传与双向剪贴板能力。 | 用户评审线上 v3 后明确反馈并提供 5 张实机截图 | Portal positioning, Hero, Experience Stage, `/features.html` | active |
 | 2026-12-11 | 官网采用多页架构（`/` 首页 + `/features.html` 全部能力 + `/network.html` 网络与安全 + `/faq.html` 常见问题）；首页严控字数（每张卡片仅短标题 + 一句短语，靠真实界面与微型 UI 图示表达），首屏 3 卡以「高清远控桌面（多屏+4:4:4+悬浮球+HUD）」为居中主视角，完整呈现 VibeRemote 6 大维度产品力而非局限于旧版 3 张图。 | 用户评审 v2 设计稿明确反馈（文字偏密、受旧版 3 卡限制、可拆多页） | Portal IA, Homepage, Sub-pages | active |
-| 2026-12-11 | 官网早期采用泛办公「财务预算.xlsx + 专注办公」口径，导致价值主张平庸、与实际开发者产品截图（远程终端跑 Vite `localhost:3000` 端口转发）割裂；需回归真实 Apple 开发者 / Vibe Coding 定位，同时保留现有 `motion.css` 3D 扇形卡片与滚动钉住舞台动效。 | 用户明确反馈（2026-12-11 门户改造需求）与现网 `portal/index.html` 逐段诊断 | Portal homepage, Hero, Experience Stage, Copy | active |
+| 2026-12-11 | 官网早期采用泛办公「财务预算.xlsx + 专注办公」口径，导致价值主张平庸、与实际开发者产品截图（远程终端跑 Vite `localhost:3000` 端口转发）割裂；需回归真实 Apple 开发者 / Vibe Coding 定位，同时保留现有 `motion.css` 3D 扇形卡片与滚动钉住舞台动效。 | 用户明确反馈（2026-12-11 门户改造需求）与现网 `portal/index.html` 逐段诊断 | Portal homepage, Hero, Experience Stage, Copy | retired |
 
 ## Changelog
 *Newest first. One line per revision: what changed and why.*
+- v3 (2026-12-11) — Broadened portal external messaging from developer-only to all Mac remote office & pro workflows; replaced Hero/Stage mockups with sanitized real screenshots showcasing the floating Control Center.
 - v2 (2026-12-11) — Adopted 4-page portal architecture (`/`, `/features`, `/network`, `/faq`), visual-first low-copy homepage rule, and expanded Hero/showcase to cover full 6-dimension shipped capabilities.
 - v1 (2026-12-11) — Initial product marketing context grounded in `PRD.md`, `roadmap.md` (through Phase 1I S5), and existing `portal/` audit.
