@@ -27,7 +27,7 @@
 | 任务 ID | 任务名称 | 波次 / 优先级 | 前置依赖 | 负责角色 | Architect 必审 | 状态 |
 |---|---|---|---|---|---|---|
 | **`C1`** | 零风险高收益止血快赢包（P3 原彩、后台守护入口、HiDPI 状态修复、删 `sleep` 卡顿与默认文件粘贴等 10 项） | **Wave 1 · P0** | 无（基于 `S5`） | Senior Core + Client Engineer | 否（按需） | `[x]` (`DONE`) |
-| **`C2`** | P2P 拥塞感知修复（`VRI1 × VideoQoS`）、KCP/FEC 流量整形与热切复位 | **Wave 2 · P0** | 无（基于 `S3`/`S4`） | Senior Core Engineer | **是（必审）** | `[ ]` |
+| **`C2`** | P2P 拥塞感知修复（`VRI1 × VideoQoS`）、KCP/FEC 流量整形与热切复位 | **Wave 2 · P0** | 无（基于 `S3`/`S4`） | Senior Core Engineer | **是（必审）** | `[x]` (`DONE`) |
 | **`C3`** | 弱中继 / 限带宽客户端极限优化（中继感知降载、反压解耦与缓冲治理） | **Wave 2 · P0** | `C2` | Senior Core Engineer | **是（必审）** | `[ ]` |
 | **`C4`** | 采集 / 编码热循环真正零拷贝与 `Balanced` 码率上限解锁 | **Wave 2 · P0** | `C1` | Senior Core Engineer | 否（按需） | `[ ]` |
 | **`C5`** | Mac 原生操控手感超越包（连续触控板/捏合 + `CapsLock` + Retina 60Hz 光标 + 自动 HiDPI） | **Wave 3 · P0** | `C1` | Senior Core + Client Engineer | 否（涉 `rdev::grab` 可选审） | `[ ]` |
@@ -67,7 +67,7 @@
 
 ---
 
-## Task `C2` · P2P 拥塞感知修复（`VRI1 × VideoQoS`）、KCP/FEC 流量整形与热切复位（Wave 2）
+## Task `C2` · P2P 拥塞感知修复（`VRI1 × VideoQoS`）、KCP/FEC 流量整形与热切复位（Wave 2 · `DONE`）
 
 - **优先级**：P0（P2P 流畅度核心）｜ **前置依赖**：无（基于 `S3`/`S4`）｜ **建议角色**：`VibeRemote Senior Core Engineer` ｜ **🛑 必须经过 `VibeRemote Architect` 独立评审**
 - **参考规格**：[client-excellence-spec.md §3.2](./client-excellence-spec.md)
@@ -83,9 +83,9 @@
   4. **Stage 2 热切复位 `VideoQoS`**：`connection.rs` 热切成功提交后重置对应 `conn_id` 的 `UserDelay`（清空劣化中继残留低 `ratio`/`fps` 历史）；
   5. **加快冷启动爬坡**：`Balanced`/`Best` 初始 `INIT_FPS` 从 `15` 提升至 `30`。
 - **验收标准（DoD）**：
-  - [ ] Rust 单测与仿真测试覆盖：① 人为限制 UDP 链路带宽并开启 `VRI1` 时，`VideoQoS` 能及时感知 KCP 队列积压并降码/降帧（不再误升码率）；② 200 KB 突发帧经 Pacing 分散发送且单次突发有界；③ `MAX_ACTIVE_GROUPS = 128` 仍保持严格防 DoS 上界；④ Stage 2 热切后 `UserDelay` 立即复位，不再锁死低 `ratio`；⑤ `VRI1` 加密、防重放与旧端兼容 100% 不回归；
-  - [ ] `cargo test --offline --lib`、`cargo check --offline --bin service` & `--features flutter --lib` 全绿；
-  - [ ] 通过 **VibeRemote Architect** 1+1 独立评审（0 P0 / 0 P1）；
+  - [x] Rust 单测与仿真测试覆盖：① 人为限制 UDP 链路带宽并开启 `VRI1` 时，`VideoQoS` 能及时感知 KCP 队列积压并降码/降帧（不再误升码率）；② 200 KB 突发帧经 Pacing 分散发送且单次突发有界；③ `MAX_ACTIVE_GROUPS = 128` 仍保持严格防 DoS 上界；④ Stage 2 热切后 `UserDelay` 立即复位，不再锁死低 `ratio`；⑤ `VRI1` 加密、防重放与旧端兼容 100% 不回归；
+  - [x] `cargo test --offline --lib`、`cargo check --offline --bin service` & `--features flutter --lib` 全绿；
+  - [x] 通过 **VibeRemote Architect** 1+1 独立评审（0 P0 / 0 P1）；
   - [ ] **双 Mac 真机实测清单（未验证边界）**：跨国晚高峰 3–5% 丢包 P2P 与带宽受限链路下对比队列延迟（无 500ms+ 胀队）、关键帧滚屏不卡死、从低速中继热切 P2P 后 2s 内满帧满码。
 
 ---

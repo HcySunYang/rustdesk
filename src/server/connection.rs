@@ -814,7 +814,7 @@ impl Connection {
         let mut fast_input_rx: Option<mpsc::Receiver<Message>> =
             active_kcp.as_mut().and_then(|k| k.take_fast_input_rx());
         let mut next_test_delay_id: i64 = 1;
-        let mut fast_test_delay = FastTestDelayTracker::default();
+        let mut vri1_path_rtt = Vri1PathRttTracker::default();
 
         async fn recv_hot_swap(
             rx: &mut Option<mpsc::Receiver<crate::vibe_p2p::upgrade::HotSwapInbound>>,
@@ -847,7 +847,7 @@ impl Connection {
                     }
                     fast_input_rx = active_kcp.as_mut().and_then(|k| k.take_fast_input_rx());
                     conn.pending_test_delay_id = None;
-                    fast_test_delay.reset();
+                    vri1_path_rtt.reset();
                     conn.stream.set_send_timeout(SEND_TIMEOUT_VIDEO);
                     // Discard any in-flight TestDelay sent on the old Relay so `test_delay_timer`
                     // immediately probes the new P2P transport instead of starving VIDEO_QOS to
@@ -857,6 +857,16 @@ impl Connection {
                         &mut last_recv_time,
                         conn.session_last_recv_time.as_ref(),
                     );
+                    if conn.is_authed_remote_conn() || conn.view_camera {
+                        let target_bitrate = {
+                            let mut qos = video_service::VIDEO_QOS.lock().unwrap();
+                            qos.reset_user_on_hot_swap(id);
+                            qos.bitrate()
+                        };
+                        if let Some(ref kcp) = active_kcp {
+                            kcp.set_pacing_bitrate_kbps(target_bitrate);
+                        }
+                    }
                     crate::vibe_p2p::upgrade::delayed_drop_transport(old_stream, old_kcp);
                     conn.refresh_video_display(None);
                     log::info!(
@@ -866,10 +876,6 @@ impl Connection {
                     );
                 }
                 Some(msg_in) = recv_fast_input(&mut fast_input_rx) => {
-                    let is_server_test_delay_reply = matches!(
-                        msg_in.union.as_ref(),
-                        Some(message::Union::TestDelay(t)) if !t.from_client
-                    );
                     let allowed = match msg_in.union.as_ref() {
                         Some(message::Union::TestDelay(_)) => conn.is_authed_remote_conn(),
                         Some(message::Union::MouseEvent(_) | message::Union::KeyEvent(_)) => {
@@ -878,20 +884,29 @@ impl Connection {
                         _ => false,
                     };
                     if allowed {
-                        let had_pending_test_delay = conn.last_test_delay.is_some();
                         let now = Instant::now();
                         last_recv_time = now;
                         if let Some(ref t) = conn.session_last_recv_time {
                             *t.lock().unwrap_or_else(|e| e.into_inner()) = now;
                         }
-                        if !conn.on_message(msg_in).await {
+                        if let Some(message::Union::TestDelay(ref t)) = msg_in.union {
+                            if t.from_client {
+                                let mut msg_out = Message::new();
+                                msg_out.set_test_delay(t.clone());
+                                if active_kcp
+                                    .as_ref()
+                                    .and_then(|k| k.try_send_fast_input(&msg_out))
+                                    .is_none()
+                                {
+                                    conn.send(msg_out.into()).await;
+                                }
+                            } else {
+                                // Out-of-band VRI1 probe reply measures bare physical path RTT
+                                // for HUD/keepalive only; never overwrite in-band VideoQoS state.
+                                vri1_path_rtt.on_reply(t.time, now);
+                            }
+                        } else if !conn.on_message(msg_in).await {
                             break;
-                        }
-                        if is_server_test_delay_reply
-                            && had_pending_test_delay
-                            && conn.last_test_delay.is_none()
-                        {
-                            fast_test_delay.on_fast_probe_reply();
                         }
                     }
                 }
@@ -1202,19 +1217,8 @@ impl Connection {
                                 last_recv_time = Instant::now();
                                 conn.session_last_recv_time.as_mut().map(|t| *t.lock().unwrap() = Instant::now());
                                 if let Ok(msg_in) = Message::parse_from_bytes(&bytes) {
-                                    let is_server_test_delay_reply = matches!(
-                                        msg_in.union.as_ref(),
-                                        Some(message::Union::TestDelay(t)) if !t.from_client
-                                    );
-                                    let had_pending_test_delay = conn.last_test_delay.is_some();
                                     if !conn.on_message(msg_in).await {
                                         break;
-                                    }
-                                    if is_server_test_delay_reply
-                                        && had_pending_test_delay
-                                        && conn.last_test_delay.is_none()
-                                    {
-                                        fast_test_delay.on_reliable_probe_reply();
                                     }
                                     // Defense-in-depth: once authorized as a non-desktop session
                                     // (port_forward, file_transfer, terminal, view_camera),
@@ -1418,86 +1422,95 @@ impl Connection {
                         conn.on_close("Timeout", true).await;
                         break;
                     }
+                    let now = Instant::now();
+                    let is_vibe_p2p = active_kcp.as_ref().is_some_and(|k| k.is_vibe_p2p());
                     let fast_active = active_kcp
                         .as_ref()
                         .is_some_and(|k| k.is_fast_input_active());
-                    if fast_test_delay.is_in_flight() {
-                        match conn.last_test_delay {
-                            None => {
-                                fast_test_delay.on_fast_probe_reply();
-                            }
-                            Some(tm) if tm.elapsed() >= Duration::from_millis(1500) => {
-                                if fast_test_delay.on_timeout_1500ms() {
-                                    // Clear 1st/2nd dropped UDP probe before 2000ms so VIDEO_QOS
-                                    // never falsely halves FPS on an isolated UDP packet loss.
-                                    conn.last_test_delay = None;
-                                    conn.pending_test_delay_id = None;
-                                } else {
-                                    // >= 3 consecutive fast-probe misses: fall back to reliable
-                                    // stream probe while preserving `last_test_delay` so VIDEO_QOS
-                                    // observes any real outage.
-                                    let probe_id = next_test_delay_id;
-                                    next_test_delay_id = next_test_delay_id.wrapping_add(1);
-                                    if next_test_delay_id == 0 {
-                                        next_test_delay_id = 1;
-                                    }
-                                    conn.pending_test_delay_id = Some(probe_id);
-                                    let mut msg_out = Message::new();
-                                    msg_out.set_test_delay(TestDelay {
-                                        time: probe_id,
-                                        last_delay: conn.network_delay,
-                                        target_bitrate: video_service::VIDEO_QOS.lock().unwrap().bitrate(),
-                                        ..Default::default()
-                                    });
-                                    conn.send(msg_out.into()).await;
-                                }
-                            }
-                            _ => {}
+
+                    // Feed real KCP send-queue backlog (`waitsnd` + oldest unacked age + post-FEC
+                    // residual retransmits) into VideoQoS and keep the token-bucket pacer synced.
+                    let target_bitrate = if is_vibe_p2p && (conn.is_authed_remote_conn() || conn.view_camera) {
+                        let snap = active_kcp
+                            .as_ref()
+                            .map(|k| k.take_send_congestion_snapshot())
+                            .unwrap_or_default();
+                        let bitrate = {
+                            let mut qos = video_service::VIDEO_QOS.lock().unwrap();
+                            qos.user_kcp_congestion(
+                                id,
+                                super::video_qos::KcpCongestionSignal {
+                                    waitsnd_segs: snap.waitsnd_segs,
+                                    oldest_unacked_ms: snap.oldest_unacked_ms,
+                                    pacer_queue_len: snap.pacer_queue_len,
+                                    tx_residual_loss_pct: snap.tx_residual_loss_pct,
+                                },
+                            );
+                            qos.bitrate()
+                        };
+                        if let Some(ref kcp) = active_kcp {
+                            kcp.set_pacing_bitrate_kbps(bitrate);
                         }
-                    }
+                        bitrate
+                    } else {
+                        video_service::VIDEO_QOS.lock().unwrap().bitrate()
+                    };
+
+                    let hud_delay = vri1_path_rtt.fresh_rtt_ms(now).unwrap_or(conn.network_delay);
+
+                    // Always probe in-band on the reliable stream so VideoQoS measures real video
+                    // queue delay behind queued frames (never blinded by out-of-band VRI1).
                     // The control end will jump out of the loop after receiving LoginResponse and will not reply to the TestDelay
                     if conn.last_test_delay.is_none() && !(conn.port_forward_socket.is_some() && conn.authorized) {
-                        conn.last_test_delay = Some(Instant::now());
-                        if fast_test_delay.should_use_fast_path(
-                            conn.is_authed_remote_conn(),
-                            fast_active,
-                        ) {
+                        conn.last_test_delay = Some(now);
+                        let mut msg_out = Message::new();
+                        if is_vibe_p2p {
                             let probe_id = next_test_delay_id;
                             next_test_delay_id = next_test_delay_id.wrapping_add(1);
-                            if next_test_delay_id == 0 {
+                            if next_test_delay_id <= 0 {
                                 next_test_delay_id = 1;
                             }
-                            let mut msg_out = Message::new();
+                            conn.pending_test_delay_id = Some(probe_id);
                             msg_out.set_test_delay(TestDelay {
                                 time: probe_id,
-                                last_delay: conn.network_delay,
-                                target_bitrate: video_service::VIDEO_QOS.lock().unwrap().bitrate(),
+                                last_delay: hud_delay,
+                                target_bitrate,
                                 ..Default::default()
                             });
-                            conn.pending_test_delay_id = Some(probe_id);
+                        } else {
+                            conn.pending_test_delay_id = None;
+                            msg_out.set_test_delay(TestDelay {
+                                last_delay: hud_delay,
+                                target_bitrate,
+                                ..Default::default()
+                            });
+                        }
+                        conn.send(msg_out.into()).await;
+                    }
+                    if conn.is_authed_remote_conn() || conn.view_camera {
+                        if let Some(last_test_delay) = conn.last_test_delay {
+                            video_service::VIDEO_QOS.lock().unwrap().user_delay_response_elapsed(id, last_test_delay.elapsed().as_millis());
+                        }
+                    }
+
+                    // Independent out-of-band VRI1 bare-path RTT probe (negative probe_id):
+                    // updates HUD physical path RTT & keepalive only, decoupled from VideoQoS.
+                    if conn.is_authed_remote_conn() && fast_active {
+                        if let Some(vri1_probe_id) = vri1_path_rtt.next_probe_id(now) {
+                            let mut msg_out = Message::new();
+                            msg_out.set_test_delay(TestDelay {
+                                time: vri1_probe_id,
+                                last_delay: hud_delay,
+                                target_bitrate,
+                                ..Default::default()
+                            });
                             if active_kcp
                                 .as_ref()
                                 .and_then(|k| k.try_send_fast_input(&msg_out))
                                 .is_some()
                             {
-                                fast_test_delay.on_fast_probe_sent();
-                            } else {
-                                conn.send(msg_out.into()).await;
+                                vri1_path_rtt.on_sent(vri1_probe_id, now);
                             }
-                        } else {
-                            conn.pending_test_delay_id = None;
-                            let mut msg_out = Message::new();
-                            msg_out.set_test_delay(TestDelay {
-                                last_delay: conn.network_delay,
-                                target_bitrate: video_service::VIDEO_QOS.lock().unwrap().bitrate(),
-                                ..Default::default()
-                            });
-                            conn.send(msg_out.into()).await;
-                        }
-                    }
-                    if conn.is_authed_remote_conn() || conn.view_camera {
-                        if let Some(last_test_delay) = conn.last_test_delay {
-                            video_service::VIDEO_QOS.lock().unwrap().user_delay_response_elapsed(id, last_test_delay.elapsed().as_millis());
                         }
                     }
                 }
@@ -3522,7 +3535,7 @@ impl Connection {
                 let mut msg_out = Message::new();
                 msg_out.set_test_delay(t);
                 self.inner.send(msg_out.into());
-            } else {
+            } else if t.time >= 0 {
                 if let Some(tm) = self.last_test_delay {
                     if self.pending_test_delay_id.is_none()
                         || self.pending_test_delay_id == Some(t.time)
@@ -7789,64 +7802,57 @@ fn ip_whitelist_entries(option: &str) -> Vec<String> {
         .collect()
 }
 
-const FAST_TEST_DELAY_MISS_THRESHOLD: u8 = 3;
-const FAST_TEST_DELAY_RECOVER_RELIABLE_OKS: u32 = 10;
+const VRI1_PATH_RTT_FRESH_TTL: Duration = Duration::from_secs(5);
+const VRI1_PATH_PROBE_EXPIRE: Duration = Duration::from_millis(1500);
 
-/// Tracks fast-path (`VRI1`) `TestDelay` probe health, gating fast-path routing strictly to
-/// authorized desktop sessions (`is_authed_remote_conn`) and recovering back to `VRI1` after
-/// 10 healthy reliable replies during quiet viewing.
+/// Tracks out-of-band `VRI1` bare-path RTT probes strictly for HUD display and keepalive.
+/// Uses strictly negative probe IDs (`<= -1`) so replies never collide with in-band reliable
+/// `TestDelay` probes (`>= 1`) consumed by `VIDEO_QOS`.
 #[derive(Debug, Default)]
-struct FastTestDelayTracker {
-    in_flight: bool,
-    consecutive_misses: u8,
-    reliable_ok_since_fallback: u32,
+struct Vri1PathRttTracker {
+    next_id: i64,
+    in_flight: Option<(i64, Instant)>,
+    last_rtt: Option<(u32, Instant)>,
 }
 
-impl FastTestDelayTracker {
-    fn is_in_flight(&self) -> bool {
-        self.in_flight
-    }
-
-    fn should_use_fast_path(&self, is_authed_remote_conn: bool, fast_input_active: bool) -> bool {
-        is_authed_remote_conn
-            && fast_input_active
-            && self.consecutive_misses < FAST_TEST_DELAY_MISS_THRESHOLD
-    }
-
-    fn on_fast_probe_sent(&mut self) {
-        self.in_flight = true;
-    }
-
-    fn on_fast_probe_reply(&mut self) {
-        self.in_flight = false;
-        self.consecutive_misses = 0;
-        self.reliable_ok_since_fallback = 0;
-    }
-
-    fn on_reliable_probe_reply(&mut self) {
-        self.in_flight = false;
-        if self.consecutive_misses >= FAST_TEST_DELAY_MISS_THRESHOLD {
-            self.reliable_ok_since_fallback = self.reliable_ok_since_fallback.saturating_add(1);
-            if self.reliable_ok_since_fallback >= FAST_TEST_DELAY_RECOVER_RELIABLE_OKS {
-                self.consecutive_misses = 0;
-                self.reliable_ok_since_fallback = 0;
+impl Vri1PathRttTracker {
+    fn next_probe_id(&mut self, now: Instant) -> Option<i64> {
+        if let Some((_, sent_at)) = self.in_flight {
+            if now.saturating_duration_since(sent_at) < VRI1_PATH_PROBE_EXPIRE {
+                return None;
             }
+            self.in_flight = None;
         }
+        self.next_id = self.next_id.wrapping_sub(1);
+        if self.next_id >= 0 {
+            self.next_id = -1;
+        }
+        Some(self.next_id)
     }
 
-    /// Records a 1500ms timeout on an in-flight fast probe. Returns `true` if the caller should
-    /// clear `last_test_delay` before 2000ms (1st/2nd isolated miss) or `false` once `>= 3`
-    /// consecutive misses trigger reliable fallback.
-    fn on_timeout_1500ms(&mut self) -> bool {
-        self.in_flight = false;
-        self.consecutive_misses = self.consecutive_misses.saturating_add(1);
-        self.consecutive_misses < FAST_TEST_DELAY_MISS_THRESHOLD
+    fn on_sent(&mut self, probe_id: i64, now: Instant) {
+        self.in_flight = Some((probe_id, now));
+    }
+
+    fn on_reply(&mut self, probe_id: i64, now: Instant) -> Option<u32> {
+        let (expected_id, sent_at) = self.in_flight?;
+        if expected_id != probe_id {
+            return None;
+        }
+        self.in_flight = None;
+        let rtt_ms = now.saturating_duration_since(sent_at).as_millis() as u32;
+        self.last_rtt = Some((rtt_ms, now));
+        Some(rtt_ms)
+    }
+
+    fn fresh_rtt_ms(&self, now: Instant) -> Option<u32> {
+        let (rtt, updated_at) = self.last_rtt?;
+        (now.saturating_duration_since(updated_at) <= VRI1_PATH_RTT_FRESH_TTL).then_some(rtt)
     }
 
     fn reset(&mut self) {
-        self.in_flight = false;
-        self.consecutive_misses = 0;
-        self.reliable_ok_since_fallback = 0;
+        self.in_flight = None;
+        self.last_rtt = None;
     }
 }
 
@@ -7890,43 +7896,44 @@ mod test {
     }
 
     #[test]
-    fn test_fast_test_delay_tracker_gating_misses_and_quiet_recovery() {
-        let mut tracker = FastTestDelayTracker::default();
+    fn test_vri1_path_rtt_tracker_uses_negative_ids_expires_stale_and_resets() {
+        let t0 = Instant::now();
+        let mut tracker = Vri1PathRttTracker::default();
+        assert_eq!(tracker.fresh_rtt_ms(t0), None);
 
-        // Unauthorized or non-remote sessions (port_forward/file_transfer/terminal/view_camera)
-        // must NEVER route TestDelay onto VRI1 even when fast_input is active.
-        assert!(!tracker.should_use_fast_path(false, true));
-        assert!(!tracker.should_use_fast_path(true, false));
-        assert!(tracker.should_use_fast_path(true, true));
+        // Allocates strictly negative probe IDs to stay disjoint from positive in-band QoS probes.
+        let id1 = tracker.next_probe_id(t0).unwrap();
+        assert!(id1 < 0);
+        tracker.on_sent(id1, t0);
+        // While in flight (< 1500ms), does not allocate another probe.
+        assert_eq!(tracker.next_probe_id(t0 + Duration::from_millis(500)), None);
 
-        // 1st and 2nd isolated UDP probe misses clear before 2000ms and stay on fast path.
-        tracker.on_fast_probe_sent();
-        assert!(tracker.on_timeout_1500ms());
-        assert!(tracker.should_use_fast_path(true, true));
-        tracker.on_fast_probe_sent();
-        assert!(tracker.on_timeout_1500ms());
-        assert!(tracker.should_use_fast_path(true, true));
+        // Wrong ID (e.g. positive in-band probe ID) is ignored.
+        assert_eq!(tracker.on_reply(1, t0 + Duration::from_millis(40)), None);
+        // Matching negative ID records bare-path RTT.
+        assert_eq!(
+            tracker.on_reply(id1, t0 + Duration::from_millis(42)),
+            Some(42)
+        );
+        assert_eq!(tracker.fresh_rtt_ms(t0 + Duration::from_secs(2)), Some(42));
+        // Stale RTT beyond 5s TTL expires cleanly so HUD falls back to in-band delay.
+        assert_eq!(tracker.fresh_rtt_ms(t0 + Duration::from_secs(6)), None);
 
-        // 3rd consecutive miss falls back to reliable stream.
-        tracker.on_fast_probe_sent();
-        assert!(!tracker.on_timeout_1500ms());
-        assert!(!tracker.should_use_fast_path(true, true));
+        // Lost UDP probe expires after 1500ms without blocking future probes.
+        let t1 = t0 + Duration::from_secs(7);
+        let id2 = tracker.next_probe_id(t1).unwrap();
+        assert!(id2 < 0 && id2 != id1);
+        tracker.on_sent(id2, t1);
+        let id3 = tracker
+            .next_probe_id(t1 + Duration::from_millis(1600))
+            .unwrap();
+        assert!(id3 < 0 && id3 != id2);
 
-        // 9 reliable probe replies keep fallback active; 10th re-enables VRI1 even during quiet viewing!
-        for _ in 0..9 {
-            tracker.on_reliable_probe_reply();
-            assert!(!tracker.should_use_fast_path(true, true));
-        }
-        tracker.on_reliable_probe_reply();
-        assert!(tracker.should_use_fast_path(true, true));
-
-        // Fast-path TestDelay reply immediately resets miss streak.
-        tracker.on_fast_probe_sent();
-        assert!(tracker.on_timeout_1500ms());
-        tracker.on_fast_probe_sent();
-        tracker.on_fast_probe_reply();
-        assert_eq!(tracker.consecutive_misses, 0);
-        assert!(!tracker.is_in_flight());
+        tracker.on_sent(id3, t1 + Duration::from_millis(1600));
+        tracker.on_reply(id3, t1 + Duration::from_millis(1620));
+        assert!(tracker.fresh_rtt_ms(t1 + Duration::from_millis(1625)).is_some());
+        tracker.reset();
+        assert_eq!(tracker.fresh_rtt_ms(t1 + Duration::from_millis(1625)), None);
     }
 
     #[test]

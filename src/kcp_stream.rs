@@ -25,11 +25,13 @@ use kcp_sys::{
     stream,
 };
 use std::{
+    collections::VecDeque,
     net::SocketAddr,
     sync::{
         atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering},
         Arc, Mutex,
     },
+    time::{Duration, Instant},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,15 +56,367 @@ pub struct KcpFecIntervalStats {
     pub fast_input_active: bool,
 }
 
-const VIBE_P2P_KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
-const VIBE_P2P_FEC_FEEDBACK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct KcpSendCongestionSnapshot {
+    pub waitsnd_segs: u32,
+    pub oldest_unacked_ms: u32,
+    pub pacer_queue_len: u32,
+    pub tx_residual_loss_pct: Option<f32>,
+}
+
+const VIBE_P2P_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+const VIBE_P2P_FEC_FEEDBACK_INTERVAL: Duration = Duration::from_secs(1);
 const VIBE_P2P_KEEPALIVE_PACKET: &[u8; 4] = b"VRKA";
 const VIBE_P2P_PUNCH_MAGIC: &[u8; 4] = b"VRP1";
 const VIBE_P2P_PUNCH_LEN: usize = 36;
 const IKCP_OVERHEAD: usize = 24;
 const IKCP_CMD_PUSH: u8 = 81;
+const IKCP_CMD_ACK: u8 = 82;
 const KCP_LOSS_MIN_INTERVAL_SAMPLES: u64 = 5;
+const KCP_TX_LOSS_MIN_INTERVAL_SAMPLES: u64 = 10;
+const KCP_TX_MAX_TRACKED_UNACKED: usize = 2048;
+const PACER_MIN_RATE_KBPS: u32 = 4_000;
+const PACER_DEFAULT_TARGET_BITRATE_KBPS: u32 = 20_000;
+const PACER_MAX_RATE_KBPS: u32 = 200_000;
+const PACER_BURST_MIN_BYTES: usize = 4_800;
+const PACER_BURST_MAX_BYTES: usize = 14_400;
+const PACER_MAX_QUEUE_PACKETS: usize = 2048;
+const PACER_MIN_WAIT: Duration = Duration::from_millis(1);
 const RAW_LOSS_NONE: u32 = u32::MAX;
+
+#[derive(Default)]
+struct KcpSendCongestionStats {
+    unacked_segs: AtomicU32,
+    pacer_queue_len: AtomicU32,
+    oldest_unacked_since_epoch_ms: AtomicU64,
+    tx_push_segs: AtomicU64,
+    tx_retrans_segs: AtomicU64,
+    pacing_bitrate_kbps: AtomicU32,
+}
+
+impl KcpSendCongestionStats {
+    fn snapshot(&self, epoch: Instant) -> KcpSendCongestionSnapshot {
+        let unacked = self.unacked_segs.load(Ordering::Relaxed);
+        let pacer_q = self.pacer_queue_len.load(Ordering::Relaxed);
+        let raw_oldest = self.oldest_unacked_since_epoch_ms.load(Ordering::Relaxed);
+        let oldest_unacked_ms = if raw_oldest == 0 {
+            0
+        } else {
+            let now_ms = epoch.elapsed().as_millis() as u64;
+            now_ms.saturating_sub(raw_oldest - 1).min(u32::MAX as u64) as u32
+        };
+        let total_push = self.tx_push_segs.swap(0, Ordering::Relaxed);
+        let retrans = self.tx_retrans_segs.swap(0, Ordering::Relaxed);
+        let tx_residual_loss_pct = if total_push >= KCP_TX_LOSS_MIN_INTERVAL_SAMPLES {
+            Some(((retrans as f32 * 100.0) / (total_push as f32)).clamp(0.0, 100.0))
+        } else {
+            None
+        };
+        KcpSendCongestionSnapshot {
+            waitsnd_segs: unacked,
+            oldest_unacked_ms,
+            pacer_queue_len: pacer_q,
+            tx_residual_loss_pct,
+        }
+    }
+}
+
+/// Sender-side KCP wire-header tracker that estimates unacked send-window backlog (`waitsnd`),
+/// oldest unacknowledged segment age, and post-FEC residual retransmission rate without modifying
+/// `kcp-sys`.
+#[derive(Default)]
+struct KcpTxBacklogTracker {
+    max_tx_sn: Option<u32>,
+    peer_una: Option<u32>,
+    unacked: VecDeque<(u32, Instant, bool)>,
+    unacked_count: u32,
+}
+
+impl KcpTxBacklogTracker {
+    fn publish(&self, epoch: Instant, stats: &KcpSendCongestionStats) {
+        stats
+            .unacked_segs
+            .store(self.unacked_count, Ordering::Relaxed);
+        let oldest_raw = self
+            .unacked
+            .front()
+            .map(|(_, sent_at, _)| sent_at.saturating_duration_since(epoch).as_millis() as u64 + 1)
+            .unwrap_or(0);
+        stats
+            .oldest_unacked_since_epoch_ms
+            .store(oldest_raw, Ordering::Relaxed);
+    }
+
+    fn drain_acked_front(&mut self) {
+        while let Some(&(sn, _, acked)) = self.unacked.front() {
+            let passed_una = self
+                .peer_una
+                .is_some_and(|una| (sn.wrapping_sub(una) as i32) < 0);
+            if !acked && !passed_una {
+                break;
+            }
+            if !acked {
+                self.unacked_count = self.unacked_count.saturating_sub(1);
+            }
+            self.unacked.pop_front();
+        }
+    }
+
+    fn mark_acked_sn(&mut self, ack_sn: u32) {
+        let Some(&(front_sn, _, _)) = self.unacked.front() else {
+            return;
+        };
+        let offset = ack_sn.wrapping_sub(front_sn) as usize;
+        if let Some(entry) = self.unacked.get_mut(offset) {
+            if entry.0 == ack_sn {
+                if !entry.2 {
+                    entry.2 = true;
+                    self.unacked_count = self.unacked_count.saturating_sub(1);
+                }
+                return;
+            }
+        }
+        for entry in &mut self.unacked {
+            if entry.0 == ack_sn {
+                if !entry.2 {
+                    entry.2 = true;
+                    self.unacked_count = self.unacked_count.saturating_sub(1);
+                }
+                break;
+            }
+        }
+    }
+
+    /// Inspects an outbound KCP payload. Returns `true` if at least one `IKCP_CMD_PUSH` data
+    /// segment is present (as opposed to pure ACK / window probe control traffic).
+    fn on_tx_kcp_payload(
+        &mut self,
+        payload: &[u8],
+        now: Instant,
+        epoch: Instant,
+        stats: &KcpSendCongestionStats,
+    ) -> bool {
+        let mut has_push = false;
+        let mut offset = 0usize;
+        while offset.saturating_add(IKCP_OVERHEAD) <= payload.len() {
+            let cmd = payload[offset + 4];
+            let sn = u32::from_le_bytes([
+                payload[offset + 12],
+                payload[offset + 13],
+                payload[offset + 14],
+                payload[offset + 15],
+            ]);
+            let seg_len = u32::from_le_bytes([
+                payload[offset + 20],
+                payload[offset + 21],
+                payload[offset + 22],
+                payload[offset + 23],
+            ]) as usize;
+            let next_offset = match offset
+                .checked_add(IKCP_OVERHEAD)
+                .and_then(|v| v.checked_add(seg_len))
+            {
+                Some(v) if v <= payload.len() => v,
+                _ => break,
+            };
+            if cmd == IKCP_CMD_PUSH {
+                has_push = true;
+                stats.tx_push_segs.fetch_add(1, Ordering::Relaxed);
+                let is_new = match self.max_tx_sn {
+                    None => true,
+                    Some(max_sn) => (sn.wrapping_sub(max_sn) as i32) > 0,
+                };
+                if is_new {
+                    self.max_tx_sn = Some(sn);
+                    let already_acked = self
+                        .peer_una
+                        .is_some_and(|una| (sn.wrapping_sub(una) as i32) < 0);
+                    if !already_acked {
+                        if self.unacked.len() >= KCP_TX_MAX_TRACKED_UNACKED {
+                            if let Some((_, _, acked)) = self.unacked.pop_front() {
+                                if !acked {
+                                    self.unacked_count = self.unacked_count.saturating_sub(1);
+                                }
+                            }
+                        }
+                        self.unacked.push_back((sn, now, false));
+                        self.unacked_count = self.unacked_count.saturating_add(1);
+                    }
+                } else {
+                    stats.tx_retrans_segs.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            offset = next_offset;
+        }
+        if has_push {
+            self.drain_acked_front();
+            self.publish(epoch, stats);
+        }
+        has_push
+    }
+
+    /// Inspects an inbound KCP payload to advance `peer_una` and mark individual `IKCP_CMD_ACK`
+    /// segments as acknowledged.
+    fn on_rx_kcp_payload(
+        &mut self,
+        payload: &[u8],
+        epoch: Instant,
+        stats: &KcpSendCongestionStats,
+    ) {
+        let mut updated = false;
+        let mut offset = 0usize;
+        while offset.saturating_add(IKCP_OVERHEAD) <= payload.len() {
+            let cmd = payload[offset + 4];
+            let sn = u32::from_le_bytes([
+                payload[offset + 12],
+                payload[offset + 13],
+                payload[offset + 14],
+                payload[offset + 15],
+            ]);
+            let una = u32::from_le_bytes([
+                payload[offset + 16],
+                payload[offset + 17],
+                payload[offset + 18],
+                payload[offset + 19],
+            ]);
+            let seg_len = u32::from_le_bytes([
+                payload[offset + 20],
+                payload[offset + 21],
+                payload[offset + 22],
+                payload[offset + 23],
+            ]) as usize;
+            let next_offset = match offset
+                .checked_add(IKCP_OVERHEAD)
+                .and_then(|v| v.checked_add(seg_len))
+            {
+                Some(v) if v <= payload.len() => v,
+                _ => break,
+            };
+            let advance_una = match self.peer_una {
+                None => true,
+                Some(prev) => (una.wrapping_sub(prev) as i32) > 0,
+            };
+            if advance_una {
+                self.peer_una = Some(una);
+                updated = true;
+            }
+            if cmd == IKCP_CMD_ACK {
+                self.mark_acked_sn(sn);
+                updated = true;
+            }
+            offset = next_offset;
+        }
+        if updated {
+            self.drain_acked_front();
+            self.publish(epoch, stats);
+        }
+    }
+}
+
+/// Lightweight token-bucket pacer for `KcpTuningProfile::VibeP2p` outbound KCP/FEC data bursts.
+/// Spreads large IDR keyframes across 1–2 ms pacing ticks at `max(target_bitrate * 1.35, 4 Mbps)`
+/// with a strict single-burst ceiling so shallow router queues never suffer micro-burst tail drop.
+struct PacketPacer {
+    queue: VecDeque<Vec<u8>>,
+    tokens_bytes: f64,
+    last_refill: Instant,
+    rate_bytes_per_sec: f64,
+    burst_bytes: f64,
+    configured_target_kbps: u32,
+}
+
+impl PacketPacer {
+    fn new(now: Instant) -> Self {
+        let mut pacer = Self {
+            queue: VecDeque::with_capacity(256),
+            tokens_bytes: 0.0,
+            last_refill: now,
+            rate_bytes_per_sec: 0.0,
+            burst_bytes: 0.0,
+            configured_target_kbps: u32::MAX,
+        };
+        pacer.update_target_bitrate_kbps(0);
+        pacer.tokens_bytes = pacer.burst_bytes;
+        pacer
+    }
+
+    fn update_target_bitrate_kbps(&mut self, target_bitrate_kbps: u32) {
+        if target_bitrate_kbps == self.configured_target_kbps {
+            return;
+        }
+        self.configured_target_kbps = target_bitrate_kbps;
+        let effective_target = if target_bitrate_kbps == 0 {
+            PACER_DEFAULT_TARGET_BITRATE_KBPS
+        } else {
+            target_bitrate_kbps
+        };
+        let paced_kbps = ((effective_target as u64).saturating_mul(135) / 100)
+            .clamp(PACER_MIN_RATE_KBPS as u64, PACER_MAX_RATE_KBPS as u64);
+        let rate_bps = (paced_kbps as f64) * 125.0; // kbps * 1000 / 8
+        let burst = (rate_bps * 0.002)
+            .clamp(PACER_BURST_MIN_BYTES as f64, PACER_BURST_MAX_BYTES as f64);
+        self.rate_bytes_per_sec = rate_bps;
+        self.burst_bytes = burst;
+        if self.tokens_bytes > self.burst_bytes {
+            self.tokens_bytes = self.burst_bytes;
+        }
+    }
+
+    fn can_accept(&self) -> bool {
+        self.queue.len() < PACER_MAX_QUEUE_PACKETS
+    }
+
+    fn len(&self) -> usize {
+        self.queue.len()
+    }
+
+    fn enqueue(&mut self, pkt: Vec<u8>) {
+        self.queue.push_back(pkt);
+    }
+
+    fn refill(&mut self, now: Instant) {
+        let elapsed = now.saturating_duration_since(self.last_refill);
+        if !elapsed.is_zero() {
+            self.last_refill = now;
+            self.tokens_bytes = (self.tokens_bytes
+                + elapsed.as_secs_f64() * self.rate_bytes_per_sec)
+                .min(self.burst_bytes);
+        }
+    }
+
+    fn pop_ready(&mut self, now: Instant) -> Vec<Vec<u8>> {
+        self.refill(now);
+        let mut out = Vec::new();
+        while let Some(front) = self.queue.front() {
+            let cost = front.len() as f64;
+            if self.tokens_bytes >= cost || (out.is_empty() && self.tokens_bytes >= self.burst_bytes)
+            {
+                self.tokens_bytes = (self.tokens_bytes - cost).max(0.0);
+                if let Some(pkt) = self.queue.pop_front() {
+                    out.push(pkt);
+                }
+            } else {
+                break;
+            }
+        }
+        out
+    }
+
+    fn next_deadline(&self, now: Instant) -> Option<Instant> {
+        let front = self.queue.front()?;
+        let elapsed = now.saturating_duration_since(self.last_refill);
+        let projected_tokens = (self.tokens_bytes
+            + elapsed.as_secs_f64() * self.rate_bytes_per_sec)
+            .min(self.burst_bytes);
+        let deficit = (front.len() as f64 - projected_tokens).max(0.0);
+        if deficit <= 0.0 {
+            Some(now)
+        } else {
+            let wait = Duration::from_secs_f64(deficit / self.rate_bytes_per_sec).max(PACER_MIN_WAIT);
+            Some(now + wait)
+        }
+    }
+}
 
 struct KcpFecSharedStats {
     last_raw_loss_bps: AtomicU32,
@@ -256,6 +610,8 @@ pub struct KcpStream {
     stop_sender: Option<oneshot::Sender<()>>,
     loss_counters: Arc<KcpLossCounters>,
     fec_stats: Arc<KcpFecSharedStats>,
+    send_congestion: Arc<KcpSendCongestionStats>,
+    epoch: Instant,
     fast_input: Arc<Mutex<Option<Arc<FastInputChannel>>>>,
     fast_input_rx: Mutex<Option<mpsc::Receiver<Message>>>,
 }
@@ -349,6 +705,24 @@ impl KcpStream {
     /// over the last reporting interval, or `None` when fewer than 5 KCP data segments arrived.
     pub fn take_interval_loss_pct(&self) -> Option<f32> {
         self.loss_counters.take_interval_loss_pct()
+    }
+
+    /// Returns `true` when this KCP stream runs the `VibeP2p` profile.
+    pub fn is_vibe_p2p(&self) -> bool {
+        self.profile == KcpTuningProfile::VibeP2p
+    }
+
+    /// Updates the target video bitrate (kbps) used by the `VibeP2p` token-bucket pacer
+    /// (`pacing_rate = max(target_bitrate * 1.35, 4 Mbps)`). Passing `0` restores default pacing.
+    pub fn set_pacing_bitrate_kbps(&self, bitrate_kbps: u32) {
+        self.send_congestion
+            .pacing_bitrate_kbps
+            .store(bitrate_kbps, Ordering::Relaxed);
+    }
+
+    /// Consumes sender-side KCP send-queue backlog and post-FEC residual retransmission stats.
+    pub fn take_send_congestion_snapshot(&self) -> KcpSendCongestionSnapshot {
+        self.send_congestion.snapshot(self.epoch)
     }
 
     /// Consumes interval FEC and loss metrics (post-FEC effective loss + raw pre-FEC loss).
@@ -492,6 +866,8 @@ impl KcpStream {
         let (stop_sender, stop_receiver) = oneshot::channel();
         let loss_counters = Arc::new(KcpLossCounters::default());
         let fec_stats = Arc::new(KcpFecSharedStats::default());
+        let send_congestion = Arc::new(KcpSendCongestionStats::default());
+        let epoch = Instant::now();
         let fast_input = Arc::new(Mutex::new(None));
         let fec_active = profile == KcpTuningProfile::VibeP2p && vibe_options.fec_enabled;
         let deferred_vrf1_init = if let Some(packet) = init_packet {
@@ -515,6 +891,8 @@ impl KcpStream {
             vibe_options,
             loss_counters.clone(),
             fec_stats.clone(),
+            send_congestion.clone(),
+            epoch,
             fast_input.clone(),
             deferred_vrf1_init,
         )
@@ -533,6 +911,8 @@ impl KcpStream {
                     stop_sender: Some(stop_sender),
                     loss_counters,
                     fec_stats,
+                    send_congestion,
+                    epoch,
                     fast_input,
                     fast_input_rx: Mutex::new(None),
                 },
@@ -586,6 +966,8 @@ impl KcpStream {
         let (stop_sender, stop_receiver) = oneshot::channel();
         let loss_counters = Arc::new(KcpLossCounters::default());
         let fec_stats = Arc::new(KcpFecSharedStats::default());
+        let send_congestion = Arc::new(KcpSendCongestionStats::default());
+        let epoch = Instant::now();
         let fast_input = Arc::new(Mutex::new(None));
         Self::kcp_io(
             udp_socket.clone(),
@@ -596,6 +978,8 @@ impl KcpStream {
             vibe_options,
             loss_counters.clone(),
             fec_stats.clone(),
+            send_congestion.clone(),
+            epoch,
             fast_input.clone(),
             None,
         )
@@ -614,6 +998,8 @@ impl KcpStream {
                     stop_sender: Some(stop_sender),
                     loss_counters,
                     fec_stats,
+                    send_congestion,
+                    epoch,
                     fast_input,
                     fast_input_rx: Mutex::new(None),
                 },
@@ -634,6 +1020,8 @@ impl KcpStream {
         vibe_options: KcpVibeOptions,
         loss_counters: Arc<KcpLossCounters>,
         fec_stats: Arc<KcpFecSharedStats>,
+        send_congestion: Arc<KcpSendCongestionStats>,
+        epoch: Instant,
         fast_input: Arc<Mutex<Option<Arc<FastInputChannel>>>>,
         deferred_vrf1_init: Option<BytesMut>,
     ) {
@@ -641,16 +1029,19 @@ impl KcpStream {
         tokio::spawn(async move {
             let mut buf = vec![0u8; 2048];
             let mut seq_tracker = KcpSeqTracker::default();
+            let mut tx_tracker = KcpTxBacklogTracker::default();
             let bypass_loss_counters = KcpLossCounters::default();
             let keepalive_enabled = profile == KcpTuningProfile::VibeP2p;
+            let pacer_enabled = keepalive_enabled;
             let fec_active = keepalive_enabled && vibe_options.fec_enabled;
             let fast_input_allowed = keepalive_enabled && vibe_options.fast_input_enabled;
 
             let mut fec_encoder = FecEncoder::new();
             let mut fec_decoder = FecDecoder::new();
+            let mut pacer = PacketPacer::new(Instant::now());
 
             if let Some(init_vrf1) = deferred_vrf1_init {
-                let now = std::time::Instant::now();
+                let now = Instant::now();
                 for item in fec_decoder.on_shard(&init_vrf1, now) {
                     if item.payload.len() >= std::mem::size_of::<KcpPacketHeader>() {
                         let pkt: KcpPacket = BytesMut::from(&item.payload[..]).into();
@@ -661,6 +1052,13 @@ impl KcpStream {
                                 &loss_counters,
                                 Some(&bypass_loss_counters),
                             );
+                            if pacer_enabled {
+                                tx_tracker.on_rx_kcp_payload(
+                                    pkt.payload(),
+                                    epoch,
+                                    &send_congestion,
+                                );
+                            }
                         }
                         input.send(pkt).await.ok();
                     }
@@ -679,13 +1077,51 @@ impl KcpStream {
             );
             fec_feedback_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-            let mut last_tx = std::time::Instant::now();
+            let mut last_tx = Instant::now();
 
-            async fn sleep_opt_deadline(deadline: Option<std::time::Instant>) {
+            async fn sleep_opt_deadline(deadline: Option<Instant>) {
                 if let Some(d) = deadline {
                     tokio::time::sleep_until(tokio::time::Instant::from_std(d)).await;
                 } else {
                     std::future::pending::<()>().await;
+                }
+            }
+
+            async fn send_paced_batch(
+                udp: &UdpSocket,
+                pacer: &mut PacketPacer,
+                now: Instant,
+                last_tx: &mut Instant,
+                loss_counters: &KcpLossCounters,
+                bypass_loss_counters: &KcpLossCounters,
+                fec_active: bool,
+                send_congestion: &KcpSendCongestionStats,
+            ) {
+                pacer.update_target_bitrate_kbps(
+                    send_congestion.pacing_bitrate_kbps.load(Ordering::Relaxed),
+                );
+                let ready = pacer.pop_ready(now);
+                send_congestion
+                    .pacer_queue_len
+                    .store(pacer.len() as u32, Ordering::Relaxed);
+                let mut send_err = None;
+                for pkt in ready {
+                    if let Err(e) = udp.send(&pkt).await {
+                        send_err = Some(e);
+                        break;
+                    } else {
+                        *last_tx = now;
+                    }
+                }
+                if let Some(e) = send_err {
+                    loss_counters.io_errors.fetch_add(1, Ordering::Relaxed);
+                    if fec_active {
+                        bypass_loss_counters.io_errors.fetch_add(1, Ordering::Relaxed);
+                    }
+                    if let Some(n) = KCP_SEND_ERR_LOG.due() {
+                        log::debug!("KCP send error x{n} (treated as loss), last: {e}");
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
                 }
             }
 
@@ -699,6 +1135,11 @@ impl KcpStream {
                 } else {
                     None
                 };
+                let pacer_deadline = if pacer_enabled {
+                    pacer.next_deadline(Instant::now())
+                } else {
+                    None
+                };
                 let reorder_deadline = if fast_input_allowed {
                     fast_input
                         .lock()
@@ -708,6 +1149,7 @@ impl KcpStream {
                 } else {
                     None
                 };
+                let accept_output = !pacer_enabled || pacer.can_accept();
                 tokio::select! {
                     _ = &mut stop_receiver => {
                         log::debug!("KCP io loop received stop signal");
@@ -720,15 +1162,47 @@ impl KcpStream {
                                     log::debug!("KCP keepalive send error x{n}, last: {e}");
                                 }
                             } else {
-                                last_tx = std::time::Instant::now();
+                                last_tx = Instant::now();
                             }
                         }
                     }
+                    _ = sleep_opt_deadline(pacer_deadline), if pacer_deadline.is_some() => {
+                        let now = Instant::now();
+                        send_paced_batch(
+                            &udp,
+                            &mut pacer,
+                            now,
+                            &mut last_tx,
+                            &loss_counters,
+                            &bypass_loss_counters,
+                            fec_active,
+                            &send_congestion,
+                        )
+                        .await;
+                    }
                     _ = sleep_opt_deadline(tail_deadline), if tail_deadline.is_some() => {
-                        let now = std::time::Instant::now();
-                        for pkt in fec_encoder.poll_tail_flush(now) {
-                            if udp.send(&pkt).await.is_ok() {
-                                last_tx = now;
+                        let now = Instant::now();
+                        let parity_pkts = fec_encoder.poll_tail_flush(now);
+                        if pacer_enabled {
+                            for pkt in parity_pkts {
+                                pacer.enqueue(pkt);
+                            }
+                            send_paced_batch(
+                                &udp,
+                                &mut pacer,
+                                now,
+                                &mut last_tx,
+                                &loss_counters,
+                                &bypass_loss_counters,
+                                fec_active,
+                                &send_congestion,
+                            )
+                            .await;
+                        } else {
+                            for pkt in parity_pkts {
+                                if udp.send(&pkt).await.is_ok() {
+                                    last_tx = now;
+                                }
                             }
                         }
                     }
@@ -738,11 +1212,11 @@ impl KcpStream {
                             .unwrap_or_else(|e| e.into_inner())
                             .clone();
                         if let Some(ch) = ch {
-                            ch.flush_expired_reorder(std::time::Instant::now());
+                            ch.flush_expired_reorder(Instant::now());
                         }
                     }
                     _ = fec_feedback_tick.tick(), if fec_active => {
-                        let now = std::time::Instant::now();
+                        let now = Instant::now();
                         let feedback_sample = if let Some((bps, rec_delta)) =
                             fec_decoder.take_interval_raw_loss(now)
                         {
@@ -772,44 +1246,78 @@ impl KcpStream {
                                 .store(RAW_LOSS_NONE, Ordering::Relaxed);
                         }
 
-                        for pkt in fec_encoder.on_idle_tick(now) {
-                            let _ = udp.send(&pkt).await;
+                        let idle_parity = fec_encoder.on_idle_tick(now);
+                        if !idle_parity.is_empty() {
+                            if pacer_enabled {
+                                for pkt in idle_parity {
+                                    pacer.enqueue(pkt);
+                                }
+                                send_paced_batch(
+                                    &udp,
+                                    &mut pacer,
+                                    now,
+                                    &mut last_tx,
+                                    &loss_counters,
+                                    &bypass_loss_counters,
+                                    fec_active,
+                                    &send_congestion,
+                                )
+                                .await;
+                            } else {
+                                for pkt in idle_parity {
+                                    let _ = udp.send(&pkt).await;
+                                }
+                            }
                         }
                         fec_stats.set_mode(fec_encoder.mode(), fec_decoder.rx_mode(now));
                         fec_stats
                             .recovered_total
                             .store(fec_decoder.total_recovered_packets(), Ordering::Relaxed);
                     }
-                    Some(data) = output.recv() => {
+                    Some(data) = output.recv(), if accept_output => {
+                        let now = Instant::now();
+                        let is_push = pacer_enabled
+                            && data.header().is_data()
+                            && tx_tracker.on_tx_kcp_payload(
+                                data.payload(),
+                                now,
+                                epoch,
+                                &send_congestion,
+                            );
                         let raw = data.inner();
-                        if fec_active {
-                            let now = std::time::Instant::now();
-                            let pkts = fec_encoder.encode_packet(&raw, now);
-                            let mut send_err = None;
-                            for pkt in pkts {
-                                if let Err(e) = udp.send(&pkt).await {
-                                    send_err = Some(e);
-                                    break;
-                                } else {
-                                    last_tx = now;
+                        if pacer_enabled && is_push {
+                            if fec_active {
+                                for pkt in fec_encoder.encode_packet(&raw, now) {
+                                    pacer.enqueue(pkt);
                                 }
+                            } else {
+                                pacer.enqueue(raw.to_vec());
                             }
-                            if let Some(e) = send_err {
-                                loss_counters.io_errors.fetch_add(1, Ordering::Relaxed);
-                                bypass_loss_counters.io_errors.fetch_add(1, Ordering::Relaxed);
-                                if let Some(n) = KCP_SEND_ERR_LOG.due() {
-                                    log::debug!("KCP send error x{n} (treated as loss), last: {e}");
-                                }
-                                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                            }
+                            send_paced_batch(
+                                &udp,
+                                &mut pacer,
+                                now,
+                                &mut last_tx,
+                                &loss_counters,
+                                &bypass_loss_counters,
+                                fec_active,
+                                &send_congestion,
+                            )
+                            .await;
                         } else if let Err(e) = udp.send(&raw).await {
+                            // Pure ACK/control packets in VibeP2p bypass BOTH FecEncoder and
+                            // PacketPacer so they never allocate a newer VRF1 group_id ahead of
+                            // paced video shards (and Legacy profile keeps raw UDP behavior).
                             loss_counters.io_errors.fetch_add(1, Ordering::Relaxed);
+                            if fec_active {
+                                bypass_loss_counters.io_errors.fetch_add(1, Ordering::Relaxed);
+                            }
                             if let Some(n) = KCP_SEND_ERR_LOG.due() {
                                 log::debug!("KCP send error x{n} (treated as loss), last: {e}");
                             }
-                            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                            tokio::time::sleep(Duration::from_millis(10)).await;
                         } else if keepalive_enabled {
-                            last_tx = std::time::Instant::now();
+                            last_tx = now;
                         }
                     }
                     result = udp.recv_from(&mut buf) => {
@@ -842,13 +1350,34 @@ impl KcpStream {
                                     }
                                     if is_vrf1_packet(&buf[..size]) {
                                         if fec_active {
-                                            let now = std::time::Instant::now();
+                                            let now = Instant::now();
                                             if size == VRF1_HDR_LEN && buf[11] == VRF1_FLAG_FEEDBACK {
                                                 if let Some((raw_loss_bps, _rec_delta)) =
                                                     decode_feedback_packet(&buf[..size])
                                                 {
-                                                    for pkt in fec_encoder.on_peer_feedback(raw_loss_bps, now) {
-                                                        let _ = udp.send(&pkt).await;
+                                                    let fb_parity = fec_encoder
+                                                        .on_peer_feedback(raw_loss_bps, now);
+                                                    if !fb_parity.is_empty() {
+                                                        if pacer_enabled {
+                                                            for pkt in fb_parity {
+                                                                pacer.enqueue(pkt);
+                                                            }
+                                                            send_paced_batch(
+                                                                &udp,
+                                                                &mut pacer,
+                                                                now,
+                                                                &mut last_tx,
+                                                                &loss_counters,
+                                                                &bypass_loss_counters,
+                                                                fec_active,
+                                                                &send_congestion,
+                                                            )
+                                                            .await;
+                                                        } else {
+                                                            for pkt in fb_parity {
+                                                                let _ = udp.send(&pkt).await;
+                                                            }
+                                                        }
                                                     }
                                                     fec_stats.set_mode(
                                                         fec_encoder.mode(),
@@ -880,6 +1409,13 @@ impl KcpStream {
                                                             &loss_counters,
                                                             Some(&bypass_loss_counters),
                                                         );
+                                                        if pacer_enabled {
+                                                            tx_tracker.on_rx_kcp_payload(
+                                                                pkt.payload(),
+                                                                epoch,
+                                                                &send_congestion,
+                                                            );
+                                                        }
                                                     }
                                                     input.send(pkt).await.ok();
                                                 }
@@ -899,6 +1435,13 @@ impl KcpStream {
                                         &loss_counters,
                                         fec_active.then_some(&bypass_loss_counters),
                                     );
+                                    if pacer_enabled {
+                                        tx_tracker.on_rx_kcp_payload(
+                                            pkt.payload(),
+                                            epoch,
+                                            &send_congestion,
+                                        );
+                                    }
                                 }
                                 input.send(pkt).await.ok();
                             }
@@ -910,7 +1453,7 @@ impl KcpStream {
                                 if let Some(n) = KCP_RECV_ERR_LOG.due() {
                                     log::debug!("KCP recv error x{n} (treated as loss), last: {e}");
                                 }
-                                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                                tokio::time::sleep(Duration::from_millis(10)).await;
                             }
                         }
                     }
@@ -1410,5 +1953,368 @@ mod tests {
             (dup_loss - 20.0).abs() < 0.01,
             "expected subsequent duplicate sn=101 to count as 20% loss, got {dup_loss}"
         );
+    }
+
+    fn make_kcp_ack_segment(ack_sn: u32, una: u32) -> Vec<u8> {
+        let mut buf = vec![0u8; IKCP_OVERHEAD];
+        buf[4] = IKCP_CMD_ACK;
+        buf[12..16].copy_from_slice(&ack_sn.to_le_bytes());
+        buf[16..20].copy_from_slice(&una.to_le_bytes());
+        buf
+    }
+
+    #[test]
+    fn packet_pacer_spreads_200kb_idr_burst_with_bounded_single_burst_and_target_rate() {
+        let t0 = Instant::now();
+        let mut pacer = PacketPacer::new(t0);
+        // 10 Mbps target video bitrate -> 13.5 Mbps paced wire rate (1.6875 MB/s).
+        pacer.update_target_bitrate_kbps(10_000);
+
+        // Enqueue a ~200 KB IDR burst (~170 MTU packets of 1200 bytes).
+        const PACKET_LEN: usize = 1200;
+        const TOTAL_PACKETS: usize = 170;
+        for i in 0..TOTAL_PACKETS {
+            pacer.enqueue(vec![(i & 0xFF) as u8; PACKET_LEN]);
+        }
+
+        // First burst at t0 MUST be strictly bounded (never dump all 170 packets in 0 ms).
+        let first_batch = pacer.pop_ready(t0);
+        assert!(
+            !first_batch.is_empty() && first_batch.len() <= 12,
+            "expected bounded initial burst <= 12 packets, got {}",
+            first_batch.len()
+        );
+        assert!(pacer.len() > 150);
+
+        // Advance in 2 ms pacing ticks until drained; verify every single tick stays bounded
+        // and total drain duration matches ~200 KB / 1.6875 MB/s (~110–130 ms).
+        let mut sent_packets = first_batch.len();
+        let mut max_tick_packets = first_batch.len();
+        let mut elapsed_ms = 0u64;
+        while pacer.len() > 0 {
+            elapsed_ms += 2;
+            let batch = pacer.pop_ready(t0 + Duration::from_millis(elapsed_ms));
+            max_tick_packets = max_tick_packets.max(batch.len());
+            sent_packets += batch.len();
+            assert!(elapsed_ms < 500, "pacer failed to drain within 500 ms");
+        }
+        assert_eq!(sent_packets, TOTAL_PACKETS);
+        assert!(
+            max_tick_packets <= 12,
+            "single tick burst exceeded ceiling: {max_tick_packets}"
+        );
+        assert!(
+            (95..=145).contains(&elapsed_ms),
+            "expected 200 KB burst at 13.5 Mbps to spread over ~115 ms, got {elapsed_ms} ms"
+        );
+
+        // Low target bitrate (1 Mbps) must obey the 4 Mbps pacing floor.
+        pacer.update_target_bitrate_kbps(1_000);
+        assert!(
+            (pacer.rate_bytes_per_sec - 500_000.0).abs() < 1.0,
+            "expected 4 Mbps (500 KB/s) floor, got {} B/s",
+            pacer.rate_bytes_per_sec
+        );
+    }
+
+    #[test]
+    fn kcp_tx_backlog_tracker_measures_waitsnd_oldest_age_and_residual_retransmits() {
+        let epoch = Instant::now();
+        let stats = KcpSendCongestionStats::default();
+        let mut tracker = KcpTxBacklogTracker::default();
+
+        // Send 20 new PUSH segments (sn 1..=20)
+        for sn in 1u32..=20 {
+            let seg = make_kcp_push_segment(sn, 1000);
+            assert!(tracker.on_tx_kcp_payload(&seg, epoch, epoch, &stats));
+        }
+        // Pure ACK outbound payload must return false (bypasses pacer).
+        assert!(!tracker.on_tx_kcp_payload(&make_kcp_ack_segment(1, 1), epoch, epoch, &stats));
+        // Retransmit 4 segments (20% of total 24 pushes -> ~16.7% residual loss)
+        for sn in [3u32, 4, 5, 6] {
+            assert!(tracker.on_tx_kcp_payload(
+                &make_kcp_push_segment(sn, 1000),
+                epoch + Duration::from_millis(50),
+                epoch,
+                &stats
+            ));
+        }
+
+        // Peer cumulatively ACKs sn < 11 (una=11) plus selective ACKs sn=12, 13 -> 8 still unacked.
+        let mut ack_payload = make_kcp_ack_segment(12, 11);
+        ack_payload.extend_from_slice(&make_kcp_ack_segment(13, 11));
+        tracker.on_rx_kcp_payload(&ack_payload, epoch, &stats);
+        // Pacer backlog must NOT be double-counted into waitsnd_segs (unacked already covers it).
+        stats.pacer_queue_len.store(5, Ordering::Relaxed);
+
+        let snap = stats.snapshot(epoch);
+        assert_eq!(snap.waitsnd_segs, 8);
+        assert_eq!(snap.pacer_queue_len, 5);
+        let loss = snap.tx_residual_loss_pct.expect("expected tx loss sample");
+        assert!(
+            (loss - (4.0 * 100.0 / 24.0)).abs() < 0.2,
+            "unexpected tx residual loss: {loss}"
+        );
+
+        // Peer ACKs everything (una=21) -> waitsnd & oldest_unacked_ms return to 0.
+        stats.pacer_queue_len.store(0, Ordering::Relaxed);
+        tracker.on_rx_kcp_payload(&make_kcp_ack_segment(20, 21), epoch, &stats);
+        let drained = stats.snapshot(epoch);
+        assert_eq!(drained.waitsnd_segs, 0);
+        assert_eq!(drained.oldest_unacked_ms, 0);
+    }
+
+    #[tokio::test]
+    async fn fec_active_pacer_keeps_vrf1_group_ids_monotonic_when_pure_acks_bypass() {
+        // Reproduce P1-1: enable FEC + pacing at 4 Mbps, push a large IDR-sized burst while
+        // the receiver continuously sends data/ACKs (triggering pure ACK & control traffic on
+        // the sender side). Verify every VRF1 packet arrives with monotonic group_ids (never
+        // jumped ahead by bypassed control traffic) and 0% phantom raw loss!
+        let ep_server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let ep_client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let proxy_server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let proxy_client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+
+        ep_server.connect(proxy_server.local_addr().unwrap()).await.unwrap();
+        proxy_server.connect(ep_server.local_addr().unwrap()).await.unwrap();
+        ep_client.connect(proxy_client.local_addr().unwrap()).await.unwrap();
+        proxy_client.connect(ep_client.local_addr().unwrap()).await.unwrap();
+
+        let inject_one_feedback = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let max_group_gap = Arc::new(AtomicU32::new(0));
+        let max_gap_clone = max_group_gap.clone();
+        let inject_clone = inject_one_feedback.clone();
+        let proxy_task = tokio::spawn(async move {
+            let mut buf_s = vec![0u8; 2048];
+            let mut buf_c = vec![0u8; 2048];
+            let mut last_gid: Option<u32> = None;
+            loop {
+                tokio::select! {
+                    res = proxy_server.recv(&mut buf_s) => {
+                        let Ok(n) = res else { break };
+                        let pkt = &buf_s[..n];
+                        if is_vrf1_packet(pkt) && pkt[11] != VRF1_FLAG_FEEDBACK {
+                            let gid = u32::from_be_bytes([pkt[4], pkt[5], pkt[6], pkt[7]]);
+                            if let Some(prev) = last_gid {
+                                let diff = gid.wrapping_sub(prev) as i32;
+                                if diff < 0 {
+                                    let back = diff.unsigned_abs();
+                                    max_gap_clone.fetch_max(back, Ordering::Relaxed);
+                                }
+                            }
+                            last_gid = Some(match last_gid {
+                                Some(prev) if (gid.wrapping_sub(prev) as i32) > 0 => gid,
+                                Some(prev) => prev,
+                                None => gid,
+                            });
+                        }
+                        let _ = proxy_client.send(pkt).await;
+                    }
+                    res = proxy_client.recv(&mut buf_c) => {
+                        let Ok(n) = res else { break };
+                        if inject_clone.swap(false, Ordering::Relaxed) {
+                            // Force sender FEC into Rs10_2 (4% feedback) so VRF1 shards are active.
+                            let fb = encode_feedback_packet(400, 0);
+                            let _ = proxy_server.send(&fb).await;
+                        }
+                        let _ = proxy_server.send(&buf_c[..n]).await;
+                    }
+                }
+            }
+        });
+
+        let fec_opts = KcpVibeOptions {
+            fec_enabled: true,
+            fast_input_enabled: false,
+        };
+        let (acc_res, con_res) = tokio::join!(
+            KcpStream::accept_with_vibe_options(
+                Arc::new(ep_server),
+                Duration::from_secs(5),
+                None,
+                KcpTuningProfile::VibeP2p,
+                fec_opts,
+            ),
+            KcpStream::connect_with_vibe_options(
+                Arc::new(ep_client),
+                Duration::from_secs(5),
+                KcpTuningProfile::VibeP2p,
+                fec_opts,
+            ),
+        );
+        let (kcp_server, mut stream_server) = acc_res.expect("server accept");
+        let (kcp_client, mut stream_client) = con_res.expect("client connect");
+
+        // Trigger Rs10_2 on server and pace at 4 Mbps floor so pacer holds a deep queue.
+        kcp_server.set_pacing_bitrate_kbps(1_000);
+        inject_one_feedback.store(true, Ordering::Relaxed);
+        stream_client
+            .send_bytes(Bytes::from_static(b"wake-fec"))
+            .await
+            .unwrap();
+        let _ = stream_server.next_timeout(2000).await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // Send a 180 KB video burst from server while client sends 20 small reverse messages
+        // (forcing server KCP to emit pure ACKs mid-burst while pacer is queued).
+        let idr = Bytes::from(vec![0x7Au8; 180 * 1024]);
+        let recv_task = tokio::spawn(async move {
+            for i in 0..20u8 {
+                let _ = stream_client.send_bytes(Bytes::from(vec![i; 16])).await;
+                tokio::time::sleep(Duration::from_millis(8)).await;
+            }
+            let got = stream_client.next_timeout(5000).await.unwrap().unwrap();
+            assert_eq!(got.len(), 180 * 1024);
+            stream_client
+        });
+
+        stream_server.send_bytes(idr).await.unwrap();
+        for _ in 0..20 {
+            let _ = stream_server.next_timeout(3000).await.unwrap().unwrap();
+        }
+        let _stream_client = recv_task.await.unwrap();
+
+        // Zero VRF1 group_id backward inversion (no control packet ever leaped ahead!).
+        assert_eq!(
+            max_group_gap.load(Ordering::Relaxed),
+            0,
+            "VRF1 group_id regressed because a bypassed packet allocated a newer group_id"
+        );
+        let stats = kcp_client.take_interval_fec_stats();
+        assert_eq!(stats.effective_loss_pct.unwrap_or(0.0), 0.0);
+        proxy_task.abort();
+    }
+
+    #[tokio::test]
+    async fn bandwidth_limited_udp_with_vri1_active_surfaces_kcp_backlog_while_vri1_stays_fast() {
+        use base::message_proto::{message, TestDelay};
+        use hbb_common::sodiumoxide::crypto::secretbox;
+
+        // Build a bandwidth-limited proxy (~400 KB/s = 3.2 Mbps) on non-VRI1 packets while
+        // letting VRI1 pass immediately (reproducing the exact VRI1 x VideoQoS blind-spot).
+        let ep_server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let ep_client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let proxy_server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let proxy_client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+
+        ep_server.connect(proxy_server.local_addr().unwrap()).await.unwrap();
+        proxy_server.connect(ep_server.local_addr().unwrap()).await.unwrap();
+        ep_client.connect(proxy_client.local_addr().unwrap()).await.unwrap();
+        proxy_client.connect(ep_client.local_addr().unwrap()).await.unwrap();
+
+        let throttle_on = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let throttle_flag = throttle_on.clone();
+        let proxy_task = tokio::spawn(async move {
+            let mut buf_s = vec![0u8; 2048];
+            let mut buf_c = vec![0u8; 2048];
+            // Non-blocking 1.2 Mbps (150 KB/s) policer on non-VRI1 packets so VRI1 is never
+            // head-of-line blocked by the proxy itself.
+            let rate_bytes_per_sec = 150_000.0_f64;
+            let burst_cap = 6_000.0_f64;
+            let mut tokens = burst_cap;
+            let mut last_refill = Instant::now();
+            loop {
+                tokio::select! {
+                    res = proxy_server.recv(&mut buf_s) => {
+                        let Ok(n) = res else { break };
+                        let pkt = &buf_s[..n];
+                        if is_vri1_packet(pkt) || !throttle_flag.load(Ordering::Relaxed) {
+                            let _ = proxy_client.send(pkt).await;
+                        } else {
+                            let now = Instant::now();
+                            let elapsed = now.saturating_duration_since(last_refill).as_secs_f64();
+                            last_refill = now;
+                            tokens = (tokens + elapsed * rate_bytes_per_sec).min(burst_cap);
+                            if tokens >= n as f64 {
+                                tokens -= n as f64;
+                                let _ = proxy_client.send(pkt).await;
+                            }
+                        }
+                    }
+                    res = proxy_client.recv(&mut buf_c) => {
+                        let Ok(n) = res else { break };
+                        let _ = proxy_server.send(&buf_c[..n]).await;
+                    }
+                }
+            }
+        });
+
+        let opts = KcpVibeOptions {
+            fec_enabled: true,
+            fast_input_enabled: true,
+        };
+        let (acc_res, con_res) = tokio::join!(
+            KcpStream::accept_with_vibe_options(
+                Arc::new(ep_server),
+                Duration::from_secs(5),
+                None,
+                KcpTuningProfile::VibeP2p,
+                opts,
+            ),
+            KcpStream::connect_with_vibe_options(
+                Arc::new(ep_client),
+                Duration::from_secs(5),
+                KcpTuningProfile::VibeP2p,
+                opts,
+            ),
+        );
+        let (kcp_server, mut stream_server) = acc_res.expect("server accept");
+        let (kcp_client, mut stream_client) = con_res.expect("client connect");
+
+        let mat = FastInputKeyMaterial::from_handshake(
+            &secretbox::Key([0x44; 32]),
+            &[0x33; 32],
+            &[0x55; 32],
+        )
+        .unwrap();
+        kcp_client.arm_fast_input(&mat, true);
+        kcp_server.arm_fast_input(&mat, false);
+        let mut rx_client = kcp_client.take_fast_input_rx().unwrap();
+        let mut rx_server = kcp_server.take_fast_input_rx().unwrap();
+
+        // Turn on 1.6 Mbps bottleneck while server pushes ~600 KB of video frames at 20 Mbps pacing.
+        throttle_on.store(true, Ordering::Relaxed);
+        kcp_server.set_pacing_bitrate_kbps(20_000);
+        let drain_client = tokio::spawn(async move {
+            while let Some(Ok(_)) = stream_client.next_timeout(2000).await {}
+        });
+        let video_frame = Bytes::from(vec![0xEFu8; 40 * 1024]);
+        for _ in 0..15 {
+            let _ = stream_server.send_bytes(video_frame.clone()).await;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+
+        // 1. VRI1 bare-path probe still completes < 30 ms despite KCP backlog.
+        let mut vri_probe = Message::new();
+        vri_probe.set_test_delay(TestDelay {
+            time: -1,
+            ..Default::default()
+        });
+        let t0 = Instant::now();
+        assert!(kcp_server.try_send_fast_input(&vri_probe).is_some());
+        let got_at_client = tokio::time::timeout(Duration::from_millis(100), rx_client.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(kcp_client.try_send_fast_input(&got_at_client).is_some());
+        let got_at_server = tokio::time::timeout(Duration::from_millis(100), rx_server.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            got_at_server.union,
+            Some(message::Union::TestDelay(td)) if td.time == -1
+        ));
+        assert!(t0.elapsed() < Duration::from_millis(50));
+
+        // 2. Server-side KCP congestion snapshot accurately exposes the real backlog (`waitsnd` + age).
+        let snap = kcp_server.take_send_congestion_snapshot();
+        assert!(
+            snap.waitsnd_segs >= 32 && snap.oldest_unacked_ms >= 50,
+            "expected KCP send backlog to be visible despite fast VRI1, got {snap:?}"
+        );
+
+        drain_client.abort();
+        proxy_task.abort();
     }
 }

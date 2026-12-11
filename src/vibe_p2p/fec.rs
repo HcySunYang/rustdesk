@@ -11,7 +11,9 @@ pub const VRF1_FLAG_FEEDBACK: u8 = 0x01;
 pub const MAX_FEC_DATA_SHARDS: usize = 16;
 pub const MAX_FEC_PARITY_SHARDS: usize = 4;
 pub const MAX_FEC_PAYLOAD_LEN: usize = 1450;
-pub const MAX_ACTIVE_GROUPS: usize = 32;
+pub const MAX_ACTIVE_GROUPS: usize = 128;
+/// Strict heap byte ceiling across all buffered incomplete FEC groups (anti-DoS guard).
+pub const MAX_ACTIVE_BUFFER_BYTES: usize = 2 * 1024 * 1024;
 pub const FEC_TAIL_FLUSH_MS: u64 = 8;
 
 const FEC_DOWNGRADE_STREAK_REQUIRED: u8 = 2;
@@ -465,11 +467,14 @@ struct FecGroup {
     p: u8,
     parity_shard_len: Option<usize>,
     data_shards: [Option<Vec<u8>>; MAX_FEC_DATA_SHARDS],
+    delivered_data_mask: u16,
     received_data_mask: u16,
     data_present_count: u8,
     max_seen_data_idx: Option<u8>,
     parity_shards: [Option<Vec<u8>>; MAX_FEC_PARITY_SHARDS],
+    received_parity_mask: u8,
     parity_received_count: u8,
+    buffered_bytes: usize,
     last_updated: Instant,
     loss_accounted: bool,
 }
@@ -483,14 +488,35 @@ impl FecGroup {
             p,
             parity_shard_len: None,
             data_shards: std::array::from_fn(|_| None),
+            delivered_data_mask: 0,
             received_data_mask: 0,
             data_present_count: 0,
             max_seen_data_idx: None,
             parity_shards: std::array::from_fn(|_| None),
+            received_parity_mask: 0,
             parity_received_count: 0,
+            buffered_bytes: 0,
             last_updated: now,
             loss_accounted: false,
         }
+    }
+
+    fn is_data_complete(&self) -> bool {
+        self.actual_k
+            .is_some_and(|ak| self.data_present_count >= ak)
+    }
+
+    fn release_buffers(&mut self) -> usize {
+        if self.buffered_bytes == 0 {
+            return 0;
+        }
+        for slot in &mut self.data_shards {
+            *slot = None;
+        }
+        for slot in &mut self.parity_shards {
+            *slot = None;
+        }
+        std::mem::take(&mut self.buffered_bytes)
     }
 
     fn is_all_raw_shards_received(&self) -> bool {
@@ -623,6 +649,8 @@ impl FecGroup {
 
         let mut delivered = Vec::with_capacity(solved.len());
         for (d_idx, bytes) in solved {
+            self.delivered_data_mask |= 1u16 << d_idx;
+            self.buffered_bytes = self.buffered_bytes.saturating_add(bytes.len());
             self.data_shards[d_idx] = Some(bytes.clone());
             self.data_present_count = self.data_present_count.saturating_add(1);
             delivered.push(bytes);
@@ -639,6 +667,7 @@ pub struct FecDelivered {
 
 pub struct FecDecoder {
     groups: VecDeque<FecGroup>,
+    buffered_bytes: usize,
     highest_group_id: Option<u32>,
     interval_expected_shards: u64,
     interval_received_shards: u64,
@@ -659,6 +688,7 @@ impl FecDecoder {
     pub fn new() -> Self {
         Self {
             groups: VecDeque::with_capacity(MAX_ACTIVE_GROUPS),
+            buffered_bytes: 0,
             highest_group_id: None,
             interval_expected_shards: 0,
             interval_received_shards: 0,
@@ -673,6 +703,11 @@ impl FecDecoder {
     #[cfg(test)]
     pub fn active_group_count(&self) -> usize {
         self.groups.len()
+    }
+
+    #[cfg(test)]
+    pub fn buffered_bytes(&self) -> usize {
+        self.buffered_bytes
     }
 
     pub fn total_recovered_packets(&self) -> u64 {
@@ -749,6 +784,8 @@ impl FecDecoder {
             None => {
                 if self.groups.len() >= MAX_ACTIVE_GROUPS {
                     if let Some(mut evicted) = self.groups.pop_front() {
+                        self.buffered_bytes =
+                            self.buffered_bytes.saturating_sub(evicted.release_buffers());
                         self.account_group(&mut evicted);
                     }
                 }
@@ -778,7 +815,8 @@ impl FecDecoder {
                 return Vec::new();
             }
 
-            if !is_parity {
+            let prev_group_bytes = group.buffered_bytes;
+            let rec = if !is_parity {
                 if let Some(ak) = group.actual_k {
                     if shard_idx >= ak || hdr_k < ak {
                         return Vec::new();
@@ -805,13 +843,17 @@ impl FecDecoder {
                 );
                 group.last_updated = now;
 
-                if group.data_shards[idx].is_some() {
+                if (group.delivered_data_mask & bit) != 0 {
                     // Duplicate or already recovered via FEC: do NOT re-deliver to KCP.
                     return Vec::new();
                 }
 
-                group.data_shards[idx] = Some(payload.to_vec());
+                group.delivered_data_mask |= bit;
                 group.data_present_count = group.data_present_count.saturating_add(1);
+                if !group.is_data_complete() {
+                    group.data_shards[idx] = Some(payload.to_vec());
+                    group.buffered_bytes = group.buffered_bytes.saturating_add(payload.len());
+                }
                 delivered.push(FecDelivered {
                     payload: payload.to_vec(),
                     recovered: false,
@@ -848,14 +890,46 @@ impl FecDecoder {
                 }
 
                 group.last_updated = now;
-                if group.parity_shards[parity_idx].is_some() {
+                let p_bit = 1u8 << parity_idx;
+                if (group.received_parity_mask & p_bit) != 0 {
                     return Vec::new();
                 }
-                group.parity_shards[parity_idx] = Some(payload.to_vec());
+                group.received_parity_mask |= p_bit;
                 group.parity_received_count = group.parity_received_count.saturating_add(1);
-                group.try_recover()
+                if !group.is_data_complete() {
+                    group.parity_shards[parity_idx] = Some(payload.to_vec());
+                    group.buffered_bytes = group.buffered_bytes.saturating_add(payload.len());
+                    group.try_recover()
+                } else {
+                    Vec::new()
+                }
+            };
+
+            if group.is_data_complete() {
+                group.release_buffers();
             }
+            let next_group_bytes = group.buffered_bytes;
+            self.buffered_bytes = self
+                .buffered_bytes
+                .saturating_sub(prev_group_bytes)
+                .saturating_add(next_group_bytes);
+            rec
         };
+
+        // Enforce strict total heap byte cap across active incomplete groups AFTER validating
+        // and processing the shard so invalid/duplicate packets can never evict live groups.
+        let mut live_group_idx = group_idx;
+        while self.buffered_bytes > MAX_ACTIVE_BUFFER_BYTES && live_group_idx > 0 {
+            if let Some(mut evicted) = self.groups.pop_front() {
+                self.buffered_bytes =
+                    self.buffered_bytes.saturating_sub(evicted.release_buffers());
+                self.account_group(&mut evicted);
+                live_group_idx -= 1;
+            } else {
+                break;
+            }
+        }
+        let group_idx = live_group_idx;
 
         if !recovered.is_empty() {
             let count = recovered.len() as u64;
@@ -1264,7 +1338,7 @@ mod tests {
         short_parity.extend_from_slice(&[0u8; 20]);
         assert!(dec.on_shard(&short_parity, now).is_empty());
 
-        // > 1000 group IDs strictly bounded to MAX_ACTIVE_GROUPS (32)
+        // > 1000 group IDs strictly bounded to MAX_ACTIVE_GROUPS (128)
         for gid in 1u32..=1200 {
             let mut pkt = Vec::with_capacity(VRF1_HDR_LEN + 16);
             pkt.extend_from_slice(VRF1_MAGIC);
@@ -1274,7 +1348,68 @@ mod tests {
             let out = dec.on_shard(&pkt, now);
             assert_eq!(out.len(), 1);
             assert!(dec.active_group_count() <= MAX_ACTIVE_GROUPS);
+            assert!(dec.buffered_bytes() <= MAX_ACTIVE_BUFFER_BYTES);
         }
         assert_eq!(dec.active_group_count(), MAX_ACTIVE_GROUPS);
+    }
+
+    #[test]
+    fn expanded_128_group_window_recovers_in_flight_groups_and_enforces_dos_byte_cap() {
+        let now = Instant::now();
+        let mut enc = FecEncoder::new();
+        enc.set_mode_for_test(FecMode::Rs10_1);
+        let mut dec = FecDecoder::new();
+
+        // Hold 80 concurrent in-flight groups (> old 32 limit, < new 128 limit),
+        // dropping shard 0 and deferring parity until all 80 groups' data shards arrive.
+        let mut deferred_parities = Vec::new();
+        let mut expected_missing = Vec::new();
+        for g in 0..80usize {
+            let mut wire = Vec::new();
+            for s in 0..10usize {
+                let payload = vec![((g * 13 + s) & 0xFF) as u8; 400];
+                if s == 0 {
+                    expected_missing.push(payload.clone());
+                }
+                wire.extend(enc.encode_packet(&payload, now));
+            }
+            assert_eq!(wire.len(), 11);
+            for shard in &wire[1..10] {
+                assert_eq!(dec.on_shard(shard, now).len(), 1);
+            }
+            deferred_parities.push(wire[10].clone());
+        }
+        assert_eq!(dec.active_group_count(), 80);
+
+        // Now deliver all 80 deferred parities: every single group must recover without eviction,
+        // and completed groups must release their shard heap buffers down to 0 bytes.
+        for (idx, parity) in deferred_parities.iter().enumerate() {
+            let rec = dec.on_shard(parity, now);
+            assert_eq!(rec.len(), 1, "group {idx} was prematurely evicted");
+            assert!(rec[0].recovered);
+            assert_eq!(rec[0].payload, expected_missing[idx]);
+        }
+        assert_eq!(dec.buffered_bytes(), 0);
+
+        // Worst-case DoS flood: 128 incomplete max-size groups (16 shards x 1450B each ~= 2.97 MiB)
+        // must stay strictly within MAX_ACTIVE_BUFFER_BYTES (2 MiB).
+        let mut dos_dec = FecDecoder::new();
+        for gid in 1u32..=128 {
+            for shard_idx in 0..15u8 {
+                let mut pkt = Vec::with_capacity(VRF1_HDR_LEN + MAX_FEC_PAYLOAD_LEN);
+                pkt.extend_from_slice(VRF1_MAGIC);
+                pkt.extend_from_slice(&gid.to_be_bytes());
+                pkt.extend_from_slice(&[16, 4, shard_idx, VRF1_FLAG_SHARD]);
+                pkt.extend(std::iter::repeat(0xAA).take(MAX_FEC_PAYLOAD_LEN));
+                let _ = dos_dec.on_shard(&pkt, now);
+                assert!(dos_dec.active_group_count() <= MAX_ACTIVE_GROUPS);
+                assert!(
+                    dos_dec.buffered_bytes() <= MAX_ACTIVE_BUFFER_BYTES,
+                    "buffered_bytes {} exceeded cap {}",
+                    dos_dec.buffered_bytes(),
+                    MAX_ACTIVE_BUFFER_BYTES
+                );
+            }
+        }
     }
 }

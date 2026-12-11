@@ -565,12 +565,14 @@ impl<T: InvokeUiSession> Remote<T> {
                                         target_bitrate: Some(t.target_bitrate as _),
                                         ..Default::default()
                                     });
+                                    let is_vri1_bare_path_probe = t.time < 0;
                                     let mut msg_out = Message::new();
                                     msg_out.set_test_delay(t);
                                     if kcp
                                         .as_ref()
                                         .and_then(|k| k.try_send_fast_input(&msg_out))
                                         .is_none()
+                                        && !is_vri1_bare_path_probe
                                     {
                                         if !self.send_peer_msg(&mut peer, &msg_out, false).await {
                                             break;

@@ -51,10 +51,31 @@ delay:
 pub const FPS: u32 = 30;
 pub const MIN_FPS: u32 = 1;
 pub const MAX_FPS: u32 = 120;
-pub const INIT_FPS: u32 = 15;
+pub const INIT_FPS: u32 = 30;
+const INIT_FPS_LOW_QUALITY: u32 = 15;
 pub const MIN_MAX_BITRATE_KBPS: u32 = 1_000;
 pub const MAX_MAX_BITRATE_KBPS: u32 = 100_000;
 const MIN_AUTO_FPS: u32 = 5;
+
+// KCP send-queue congestion thresholds for VibeP2p (`sndwnd = 1024`, `nc = 1`).
+const KCP_WAITSND_SEVERE_SEGS: u32 = 768;
+const KCP_PACER_SEVERE_PACKETS: u32 = 256;
+const KCP_WAITSND_ELEVATED_SEGS: u32 = 128;
+const KCP_WAITSND_MIN_LOSS_SEGS: u32 = 16;
+const KCP_QUEUE_EXCESS_WARN_MS: u32 = 200;
+const KCP_QUEUE_EXCESS_SEVERE_MS: u32 = 500;
+const KCP_RESIDUAL_LOSS_WARN_PCT: f32 = 5.0;
+const KCP_RESIDUAL_LOSS_SEVERE_PCT: f32 = 10.0;
+const KCP_UNINITIALIZED_RTT_FALLBACK_MS: u32 = 150;
+const KCP_SEVERE_RATIO_COOLDOWN_SECS: u64 = 2;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct KcpCongestionSignal {
+    pub waitsnd_segs: u32,
+    pub oldest_unacked_ms: u32,
+    pub pacer_queue_len: u32,
+    pub tx_residual_loss_pct: Option<f32>,
+}
 
 // Bitrate ratio constants for different quality levels
 const BR_MAX: f32 = 40.0; // 2000 * 2 / 100
@@ -84,6 +105,7 @@ struct UserDelay {
     samples_since_restore: Option<u8>,  // set by a restore, cleared once it proved stable
     stall_reference_fps: Option<u32>,   // fps when the outstanding probe passed two seconds
     startup_good_samples: u8,           // u8::MAX permanently ends startup acceleration
+    kcp_congestion_ticks: u8,           // consecutive 1s ticks with KCP send backlog / residual loss
 }
 
 impl UserDelay {
@@ -539,6 +561,7 @@ impl VideoQoS {
 
     pub fn user_network_delay(&mut self, id: i32, delay: u32) {
         let target_ratio = self.latest_quality().ratio();
+        let init_fps = self.init_fps();
         // Fewer frames only save bytes with encoders that size frames for a fixed rate;
         // bitrate-targeted encoders keep the bitrate, so the bitrate has to come down first.
         let bitrate_first = self.can_reduce_bitrate();
@@ -569,11 +592,11 @@ impl VideoQoS {
             user.delay.add_delay(delay);
             let mut avg_delay = user.delay.avg_delay();
             avg_delay = avg_delay.max(10);
-            // Each viewer adapts from its own target, starts at INIT_FPS and is capped
+            // Each viewer adapts from its own target, starts at init_fps and is capped
             // by its own limit.  The stream follows the slowest viewer in adjust_fps;
             // neither that minimum nor another viewer's limit feeds back into it.
             let user_cap = user.fps_cap();
-            let current_fps = user.delay.fps.unwrap_or(INIT_FPS.min(user_cap));
+            let current_fps = user.delay.fps.unwrap_or(init_fps.min(user_cap));
             let mut fps = current_fps;
 
             // Adaptive FPS adjustment based on network delay:
@@ -675,6 +698,7 @@ impl VideoQoS {
     }
 
     pub fn user_delay_response_elapsed(&mut self, id: i32, elapsed: u128) {
+        let init_fps = self.init_fps();
         let Some(user) = self.users.get_mut(&id) else {
             return;
         };
@@ -688,7 +712,7 @@ impl VideoQoS {
         let reference = match user.delay.stall_reference_fps {
             Some(reference) => reference,
             None => {
-                let reference = user.delay.fps.unwrap_or(INIT_FPS.min(user.fps_cap()));
+                let reference = user.delay.fps.unwrap_or(init_fps.min(user.fps_cap()));
                 user.delay.stall_reference_fps = Some(reference);
                 user.delay.on_reduction(reference);
                 reference
@@ -706,6 +730,133 @@ impl VideoQoS {
             "qos_trace t={} id={id} timeout={elapsed} fps={fps}",
             hbb_common::get_time()
         );
+        self.adjust_fps();
+    }
+
+    /// Consumes real KCP send-queue backlog (`waitsnd` + pacer queue + oldest unacked sojourn)
+    /// and sender-observed post-FEC residual loss on `VibeP2p` (`nc=1`) streams.
+    /// Does NOT touch `rtt_calculator` so synthetic queue pressure never corrupts path RTT.
+    pub fn user_kcp_congestion(&mut self, id: i32, signal: KcpCongestionSignal) {
+        let init_fps = self.init_fps();
+        let bitrate_first = self.can_reduce_bitrate();
+        let mut should_reduce_bitrate = false;
+        let mut severe = false;
+        let mut adjusted_fps = false;
+
+        if let Some(user) = self.users.get_mut(&id) {
+            let base_rtt = user
+                .delay
+                .rtt_calculator
+                .get_rtt()
+                .unwrap_or(KCP_UNINITIALIZED_RTT_FALLBACK_MS);
+            let queue_excess_ms = if signal.waitsnd_segs >= 32 {
+                signal.oldest_unacked_ms.saturating_sub(base_rtt)
+            } else {
+                0
+            };
+            let residual_loss = signal
+                .tx_residual_loss_pct
+                .filter(|v| v.is_finite())
+                .unwrap_or(0.0);
+
+            let severe_backlog = ((signal.waitsnd_segs >= KCP_WAITSND_SEVERE_SEGS
+                || signal.pacer_queue_len >= KCP_PACER_SEVERE_PACKETS)
+                && queue_excess_ms >= KCP_QUEUE_EXCESS_WARN_MS)
+                || (signal.waitsnd_segs >= KCP_WAITSND_ELEVATED_SEGS
+                    && queue_excess_ms >= KCP_QUEUE_EXCESS_SEVERE_MS);
+            let moderate_backlog = signal.pacer_queue_len >= KCP_PACER_SEVERE_PACKETS
+                || (signal.waitsnd_segs >= KCP_WAITSND_ELEVATED_SEGS
+                    && queue_excess_ms >= KCP_QUEUE_EXCESS_WARN_MS)
+                || (signal.waitsnd_segs >= KCP_WAITSND_MIN_LOSS_SEGS
+                    && residual_loss >= KCP_RESIDUAL_LOSS_WARN_PCT);
+
+            if !severe_backlog && !moderate_backlog {
+                user.delay.kcp_congestion_ticks = 0;
+                return;
+            }
+
+            user.delay.kcp_congestion_ticks = user.delay.kcp_congestion_ticks.saturating_add(1);
+            severe = severe_backlog;
+            let confirmed = severe || user.delay.kcp_congestion_ticks >= 2;
+            if !confirmed {
+                return;
+            }
+
+            let synthetic_excess_ms = if severe {
+                600
+            } else if residual_loss >= KCP_RESIDUAL_LOSS_SEVERE_PCT || queue_excess_ms >= 300 {
+                350
+            } else {
+                220
+            };
+            let synthetic_delay = base_rtt.saturating_add(synthetic_excess_ms);
+            user.delay.add_delay(synthetic_delay);
+            user.delay.consecutive_bad_samples = user
+                .delay
+                .consecutive_bad_samples
+                .max(if severe { 3 } else { 2 });
+            user.delay.good_samples = 0;
+            user.delay.startup_good_samples = u8::MAX;
+
+            should_reduce_bitrate = bitrate_first;
+            if !bitrate_first || severe {
+                let user_cap = user.fps_cap();
+                let current_fps = user.delay.fps.unwrap_or(init_fps.min(user_cap));
+                let divisor = if severe { 3 } else { 5 };
+                let step = (current_fps / divisor).max(1);
+                let floor = MIN_AUTO_FPS.min(user_cap);
+                let next_fps = current_fps.saturating_sub(step).max(floor);
+                if next_fps < current_fps {
+                    user.delay.on_reduction(current_fps);
+                    user.delay.fps = Some(next_fps);
+                    adjusted_fps = true;
+                }
+            }
+            log::trace!(
+                "qos_trace t={} id={id} kcp_congestion waitsnd={} pacer={} oldest_ms={} excess_ms={} loss={:.2}% severe={} fps={:?}",
+                hbb_common::get_time(),
+                signal.waitsnd_segs,
+                signal.pacer_queue_len,
+                signal.oldest_unacked_ms,
+                queue_excess_ms,
+                residual_loss,
+                severe,
+                user.delay.fps,
+            );
+        }
+
+        if adjusted_fps {
+            self.adjust_fps();
+        }
+        let cooldown = if severe {
+            KCP_SEVERE_RATIO_COOLDOWN_SECS
+        } else {
+            ADJUST_RATIO_INTERVAL as u64
+        };
+        if should_reduce_bitrate && self.since(self.adjust_ratio_instant).as_secs() >= cooldown {
+            self.adjust_ratio(false);
+        }
+    }
+
+    /// Resets degraded transport history for `id` after a Stage 2 P2P hot-swap commit so
+    /// stale relay RTT/FPS/ratio penalties never throttle the freshly upgraded P2P path.
+    pub fn reset_user_on_hot_swap(&mut self, id: i32) {
+        let Some(user) = self.users.get_mut(&id) else {
+            return;
+        };
+        user.delay = UserDelay::default();
+        // Session is already running; skip the cold-connect 1s startup guard so the new P2P
+        // stream ramps smoothly from `init_fps` to full cap within 2 clean replies.
+        user.joined_at = None;
+        let any_other_congested = self
+            .users
+            .iter()
+            .any(|(&uid, u)| uid != id && u.delay.needs_bitrate_reduction());
+        if !any_other_congested {
+            self.ratio = self.latest_quality().ratio();
+            self.reset_send_counters();
+            self.adjust_ratio_instant = self.now();
+        }
         self.adjust_fps();
     }
 }
@@ -894,24 +1045,33 @@ impl VideoQoS {
         self.adjust_ratio_instant = self.now();
     }
 
+    #[inline]
+    fn init_fps(&self) -> u32 {
+        match self.latest_quality() {
+            Quality::Low => INIT_FPS_LOW_QUALITY,
+            Quality::Balanced | Quality::Best | Quality::Custom(_) => INIT_FPS,
+        }
+    }
+
     // Adjust fps based on network delay and user response time
     fn adjust_fps(&mut self) {
         let highest_fps = self.highest_fps();
+        let init_fps = self.init_fps();
         // Get minimum fps from all users
         let mut fps = self
             .users
             .iter()
-            .map(|u| u.1.delay.fps.unwrap_or(INIT_FPS))
+            .map(|u| u.1.delay.fps.unwrap_or(init_fps))
             .min()
-            .unwrap_or(INIT_FPS);
+            .unwrap_or(init_fps);
 
-        // Every viewer inside its first second keeps the stream at INIT_FPS to
+        // Every viewer inside its first second keeps the stream at init_fps to
         // ensure stability; each viewer carries its own start-up clock.
         if self.users.values().any(|u| {
             u.joined_at
                 .is_some_and(|joined| self.since(joined).as_secs() < 1)
         }) {
-            fps = fps.min(INIT_FPS);
+            fps = fps.min(init_fps);
         }
 
         // Ensure fps stays within valid range
@@ -1234,6 +1394,157 @@ mod tests {
             qos.ratio()
         );
         assert_eq!(qos.fps(), 60);
+    }
+
+    #[test]
+    fn kcp_congestion_signal_throttles_backlog_without_false_positives_on_clean_high_bdp() {
+        let mut qos = VideoQoS::default();
+        qos.abr_config = true;
+        qos.new_display("d".to_owned());
+        qos.set_support_changing_quality("d", true);
+        qos.on_connection_open(1);
+        qos.user_custom_fps(1, 60);
+        qos.user_image_quality(1, ImageQuality::Best.value());
+        qos.advance_ms(2000);
+        qos.store_bitrate(30_000);
+
+        for _ in 0..4 {
+            qos.advance_ms(1000);
+            qos.user_network_delay(1, 180);
+            qos.update_display_data("d", qos.fps() as usize);
+        }
+        assert_eq!(qos.fps(), 60);
+        let full_ratio = qos.ratio();
+
+        // Clean high-BDP cross-border stream (180 ms RTT, 30 Mbps -> ~550 segments in flight,
+        // oldest_unacked ~= RTT, 0% residual loss) MUST NOT false-trigger congestion.
+        for _ in 0..5 {
+            qos.advance_ms(1000);
+            qos.user_kcp_congestion(
+                1,
+                KcpCongestionSignal {
+                    waitsnd_segs: 550,
+                    oldest_unacked_ms: 185,
+                    pacer_queue_len: 8,
+                    tx_residual_loss_pct: Some(0.2),
+                },
+            );
+        }
+        assert_eq!(qos.fps(), 60);
+        assert_eq!(qos.ratio(), full_ratio);
+
+        // Single-tick transient 4K/5K IDR burst on a healthy 180 ms / 30 Mbps link
+        // (`pacer_queue_len = 280`, `waitsnd = 780`, `oldest_unacked_ms = 220` => `excess = 40ms`)
+        // MUST NOT false-throttle on a single sample.
+        qos.advance_ms(1000);
+        qos.user_kcp_congestion(
+            1,
+            KcpCongestionSignal {
+                waitsnd_segs: 780,
+                oldest_unacked_ms: 220,
+                pacer_queue_len: 280,
+                tx_residual_loss_pct: Some(0.0),
+            },
+        );
+        assert_eq!(qos.fps(), 60);
+        assert_eq!(qos.ratio(), full_ratio);
+        // Clear tick resets the moderate counter so isolated IDR bursts never accumulate.
+        qos.advance_ms(1000);
+        qos.user_kcp_congestion(
+            1,
+            KcpCongestionSignal {
+                waitsnd_segs: 550,
+                oldest_unacked_ms: 185,
+                pacer_queue_len: 0,
+                tx_residual_loss_pct: Some(0.0),
+            },
+        );
+        assert_eq!(qos.fps(), 60);
+        assert_eq!(qos.ratio(), full_ratio);
+
+        // Severe KCP send-queue backlog (e.g. bandwidth-limited UDP while VRI1 still reports 180ms):
+        // must immediately cut bitrate & fps instead of ramping up.
+        qos.advance_ms(3000);
+        qos.user_kcp_congestion(
+            1,
+            KcpCongestionSignal {
+                waitsnd_segs: 820,
+                oldest_unacked_ms: 950,
+                pacer_queue_len: 180,
+                tx_residual_loss_pct: Some(8.5),
+            },
+        );
+        assert!(
+            qos.ratio() < full_ratio,
+            "expected severe KCP backlog to cut ratio: {} vs {full_ratio}",
+            qos.ratio()
+        );
+        assert!(
+            qos.fps() < 60,
+            "expected severe KCP backlog to cut fps: {}",
+            qos.fps()
+        );
+    }
+
+    #[test]
+    fn stage2_hot_swap_reset_clears_degraded_relay_history_and_ramps_to_60fps() {
+        let mut qos = VideoQoS::default();
+        qos.abr_config = true;
+        qos.new_display("d".to_owned());
+        qos.set_support_changing_quality("d", true);
+        qos.on_connection_open(1);
+        qos.user_custom_fps(1, 60);
+        qos.user_image_quality(1, ImageQuality::Balanced.value());
+        qos.advance_ms(2000);
+        qos.store_bitrate(6_000);
+
+        let target_ratio = qos.latest_quality().ratio();
+        // Simulate severely degraded relay: 3s+ stalls and 1500ms delays collapsing ratio & fps.
+        qos.user_network_delay(1, 150);
+        for _ in 0..6 {
+            qos.advance_ms(3000);
+            qos.user_network_delay(1, 1500);
+            qos.update_display_data("d", qos.fps() as usize);
+        }
+        assert!(qos.ratio() < target_ratio * 0.7);
+        assert!(qos.fps() < 20);
+
+        // Stage 2 P2P hot-swap commits: immediately restores INIT_FPS (30) and full ratio.
+        qos.reset_user_on_hot_swap(1);
+        assert_eq!(qos.ratio(), target_ratio);
+        assert_eq!(qos.fps(), INIT_FPS);
+
+        // Two clean P2P replies (~2s) double 30 -> 60 fps.
+        qos.advance_ms(1000);
+        qos.user_network_delay(1, 160);
+        qos.advance_ms(1000);
+        qos.user_network_delay(1, 160);
+        assert_eq!(qos.fps(), 60);
+        assert_eq!(qos.ratio(), target_ratio);
+    }
+
+    #[test]
+    fn cold_start_init_fps_is_30_for_balanced_best_and_15_for_low() {
+        for quality in [ImageQuality::Balanced.value(), ImageQuality::Best.value()] {
+            let mut qos = VideoQoS::default();
+            qos.on_connection_open(1);
+            qos.user_custom_fps(1, 60);
+            qos.user_image_quality(1, quality);
+            qos.adjust_fps();
+            assert_eq!(qos.fps(), 30);
+            qos.advance_ms(1100);
+            qos.user_network_delay(1, 20);
+            qos.advance_ms(1000);
+            qos.user_network_delay(1, 20);
+            assert_eq!(qos.fps(), 60);
+        }
+
+        let mut low_qos = VideoQoS::default();
+        low_qos.on_connection_open(1);
+        low_qos.user_custom_fps(1, 60);
+        low_qos.user_image_quality(1, ImageQuality::Low.value());
+        low_qos.adjust_fps();
+        assert_eq!(low_qos.fps(), 15);
     }
 
     mod adaptation;
