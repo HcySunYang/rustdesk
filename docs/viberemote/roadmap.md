@@ -3,7 +3,7 @@
 > **唯一真相源**：任务顺序、前置依赖、负责角色、状态与完成摘要仅在本文件维护。
 > **状态图例**：`[ ]` 待开始 · `[~]` 进行中 · `[x]` 已完成 · `[!]` 阻塞
 > **当前聚焦范围（`2026-12-05` 用户决策）**：当前仅聚焦 **macOS 端**（Phase 0 + Phase 1A + Phase 1B 全部代码与首版 Developer ID 签名公证 `.dmg` 已交付，进入双 Mac 真机实测打磨）；**iOS / iPadOS（Phase 2A / 2B，`2.1`–`2.6b`）暂缓**，待后续按需重启。
-> **参考规格**：[PRD.md](./PRD.md) · [p2p-traversal-spec.md](./p2p-traversal-spec.md) · [low-latency-spec.md](./low-latency-spec.md) · [low-latency-outline.md](./low-latency-outline.md) · [user-system-spec.md](./user-system-spec.md) · [auto-update-spec.md](./auto-update-spec.md) · [i18n-spec.md](./i18n-spec.md) · [legacy-ui-cleanup-spec.md](./design/legacy-ui-cleanup-spec.md) · [aliyun-resource-spec.md](./infra/aliyun-resource-spec.md) · [portal-launch-spec.md](./infra/portal-launch-spec.md) · [macos-ui-spec.md](./design/macos-ui-spec.md) · [portal-ui-spec.md](./design/portal-ui-spec.md) · [**AI Agent 20 步执行手册 (execution-plan.md)**](./execution-plan.md)
+> **参考规格**：[PRD.md](./PRD.md) · [p2p-traversal-spec.md](./p2p-traversal-spec.md) · [low-latency-spec.md](./low-latency-spec.md) · [low-latency-outline.md](./low-latency-outline.md) · [client-excellence-spec.md](./client-excellence-spec.md) · [client-excellence-outline.md](./client-excellence-outline.md) · [user-system-spec.md](./user-system-spec.md) · [auto-update-spec.md](./auto-update-spec.md) · [i18n-spec.md](./i18n-spec.md) · [legacy-ui-cleanup-spec.md](./design/legacy-ui-cleanup-spec.md) · [aliyun-resource-spec.md](./infra/aliyun-resource-spec.md) · [portal-launch-spec.md](./infra/portal-launch-spec.md) · [macos-ui-spec.md](./design/macos-ui-spec.md) · [portal-ui-spec.md](./design/portal-ui-spec.md) · [**AI Agent 20 步执行手册 (execution-plan.md)**](./execution-plan.md)
 
 ---
 
@@ -127,11 +127,27 @@
 
 ---
 
-## Phase 1.5 · macOS 手动虚拟屏（可选进阶）
+## Phase 1J · macOS 客户端极致化与超越 UU 远程专项（[client-excellence-spec.md](./client-excellence-spec.md) V1.0 · [client-excellence-outline.md](./client-excellence-outline.md)）
+
+> **立项依据（`2026-12-11` 全团队 `v1.5.24+92` 源码深挖 + UU 远程 macOS 竞品核查）**：在服务器资源暂不如 UU 远程的大前提下，先把纯客户端（控制端 + 被控端）做到极致，随后再推进服务器扩容。全部优化项均经源码行级核验、零凑数（已明确不返工的强项：S5 Metal 客户端解码渲染、`L0–L5` 打洞引擎、Mac 快捷键透传、隐私防窥/开发工具套件、SCK 原生系统音频）。按 3 波次编排 **`C1` → `C7`**（配套 Prompt：`.github/prompts/claim-client-task.prompt.md` / `.github/prompts/review-client-task.prompt.md`）。
 
 | 任务 ID | 任务名称 | 负责角色 | 前置依赖 | 状态 | 核心交付与验收标准 |
 |---------|----------|----------|----------|------|--------------------|
-| `1.11` | macOS `CGVirtualDisplay` 动态创建虚拟扩展屏 | Senior Core Engineer + Client Engineer | `1.6`, `1.9` | `[ ]` | 远控顶部 `+` 按钮按需创建/销毁 macOS 虚拟屏，支持把浏览器拖到独立虚拟屏且与物理主屏隐私黑屏兼容；无硬件欺骗器时亦可合盖/扩展工作空间 |
+| `C1` | 零风险高收益止血快赢包（Wave 1 · 10 项立竿见影点修） | Senior Core + Client Engineer | `S5` | `[ ]` | Display P3 原彩（`macos_sck.mm`+`macos_vt_zerocopy.mm`）；重新暴露既有 `LaunchDaemon`/`LaunchAgent` 后台守护安装入口至本机设置；修复控制中心 `_buildHiDpiRow` 漏传 `isPhysicalHiDpi` 矛盾；删除 `input_model.dart::waitLastFlingDone()` 50ms 主线程同步 `sleep`；默认开启 `enable-file-copy-paste=Y`；补齐 `connection.rs` `rx_clip.recv()` 关闭防空转守卫；VP9 补齐 `TUNE_CONTENT=SCREEN` + `AQ_MODE=3`；音频抖动缓冲下限 `600ms→100ms`；消除首连 `1280×720` 白闪与重复定位；工作台唤醒刷新在线态 & 能力门控隐藏 `+` 占位 |
+| `C2` | P2P 拥塞感知修复（`VRI1 × VideoQoS`）、KCP/FEC 流量整形与热切复位（Wave 2） | Senior Core Engineer + Architect | `S3`, `S4` | `[ ]` | 解除 `VRI1` 带外 `TestDelay` 致盲 `VideoQoS` 悖论（键鼠留 `VRI1`，`VideoQoS` 恢复消费 KCP 带内排队/`ikcp_waitsnd()`+残余丢包）；`kcp_io` 增设 1–2ms 轻量令牌桶 Pacing 防关键帧 230 包突发击穿 FEC；`FecDecoder::MAX_ACTIVE_GROUPS` `32→128`（严守防 DoS 上界）；Stage 2 热切复位 `VIDEO_QOS` 历史 `UserDelay`；冷启动 `INIT_FPS` `15→30`（必过 Architect 1+1 评审） |
+| `C3` | 弱中继 / 限带宽客户端极限优化（Wave 2） | Senior Core Engineer + Architect | `C2` | `[ ]` | 修正私有服中继 `allow_more` 盲放高帧/高码（中继自动 `30–45 fps`、温和初始码率、全部 `>=2560` Retina 自动 1× 逻辑采集并支持热切 P2P 自动恢复）；裁剪 `MacVtEncoder` `StaticRefresh` `50–90→6–10` 帧+早停；`connection.rs` 将 `notify_video_frame_fetched` 移至 `send().await` 之后+有界视频队列/过期非关键帧丢弃+中继 TCP `SO_SNDBUF` 封顶 `64–128 KB`+读侧优先防视频阻塞入站键鼠；客户端 `VIDEO_QUEUE_SIZE` `120→6–8` 帧；评估 WSS 低延迟与出站回退解耦（严守零改 `libs/hbb_common` 优先红线，必过 Architect 1+1 评审） |
+| `C4` | 采集 / 编码热循环真正零拷贝与 `Balanced` 码率上限解锁（Wave 2） | Senior Core Engineer | `C1` | `[ ]` | `quartz::Capturer` 增加 `Condvar` 唤醒消灭 8–17ms 盲睡抖动；消灭 `VideoFrameController::try_wait_next` 每帧 `#[tokio::main]` 60 次 Runtime 建拆；S5 路径以 `SCStreamFrameInfoDirtyRects` 零字节判静并移除每帧 `IOSurfaceLock` + 全帧 CPU 哈希（省 `330–1,330 MB/s` 带宽）；解锁 `MacVtEncoder::calc_bitrate` 3.0 Mbps 暗上限使 `1–100 Mbps` 滑块真正生效；启用 `EnableLowLatencyRateControl` + 实时同步 `ExpectedFrameRate` |
+| `C5` | Mac 原生操控手感超越包（触控板 + `CapsLock` + Retina 光标 + 自动 HiDPI · Wave 3） | Senior Core + Client Engineer | `C1` | `[ ]` | 单次双轴像素 `CGEventCreateScrollWheelEvent` + `IsContinuous`/`ScrollPhase`/`MomentumPhase` + 亚像素累加 + Magic Mouse 平滑滚轮 + macOS 被控端双指捏合缩放 `ScaleUpdate`；Mac↔Mac `rdev::grab` 支持 `CapsLock` 中英输入法透传（保 `⌃⌥Esc` 逃逸）与 `kVK_RightOption`；`CGBitmapContext` 导出 2× Retina 光标 + 单层 60Hz 同步 + 修复 S2 1×「原尺寸 1:1」1/4 画布与 0.5× 光标 Bug + 隔离 `CursorModel`/折叠悬浮球无谓重建；新增「连接时自动匹配本机 HiDPI」（断连自动还原） |
+| `C6` | 原生 macOS 桌面工作流升级（桌面直拖 + 菜单栏快连 + 唤醒秒连 · Wave 3） | Senior Client + Core Engineer | `C1` | `[ ]` | 远控画布接入 `DropTarget`（复用 `DesktopDropPlugin`）实现 Finder 拖拽文件直传远程桌面 + 进度胶囊 + 文件粘贴失败 Toast；原生 macOS 菜单栏 `NSStatusItem` 在线设备 1 键直连与被控开关；`NSWorkspace.didWakeNotification` + `NWPathMonitor` 触发被控端 `/api/vr/signal`（补 10s 写/60s 读超时）与 `hbbs` 秒重连及控端静默重连（封顶退避 + 非阻断重连胶囊）；按 `(peerId, displayIndex)` 记忆多屏独立窗位置 |
+| `C7` | macOS `CGVirtualDisplay` 动态虚拟扩展屏（Wave 3 · 收编原 `1.11`） | Senior Core + Client Engineer + Architect | `C1`, `C5` | `[ ]` | `src/platform/macos_virtual_display.mm` 运行时 `NSClassFromString` 容错封装 `CGVirtualDisplay`；支持合盖 MacBook/无头 Mac mini 自动建虚拟屏兜底 + 手动创建/销毁最多 2–3 块 HiDPI 扩展屏（兼容物理屏隐私黑屏与 `CHANGED_RESOLUTIONS` 隔离）；正常/异常断连/`SIGTERM`/`atexit` 100% 销毁零残留；正式点亮 `VibeDisplayTabBar` 顶栏 `+` 按钮（必过 Architect 1+1 评审） |
+
+---
+
+## Phase 1.5 · macOS 手动虚拟屏（已收编至 Phase 1J · `C7`）
+
+| 任务 ID | 任务名称 | 负责角色 | 前置依赖 | 状态 | 核心交付与验收标准 |
+|---------|----------|----------|----------|------|--------------------|
+| `1.11` | macOS `CGVirtualDisplay` 动态创建虚拟扩展屏（→ 已合并至 `C7`） | Senior Core Engineer + Client Engineer | `C1`, `C5` | `[ ]` | 已完整收编至 Phase 1J `C7`（规格见 [client-excellence-spec.md §3.7](./client-excellence-spec.md)），同步覆盖合盖/无头兜底与远控顶部 `+` 动态扩展屏，完成 `C7` 后同步勾选本项 |
 
 ---
 
