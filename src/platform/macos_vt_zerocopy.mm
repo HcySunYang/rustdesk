@@ -589,12 +589,12 @@ struct MacVtEncoderState {
             (void)VTSessionSetProperty(
                 session.get(),
                 kVTCompressionPropertyKey_ColorPrimaries,
-                kCVImageBufferColorPrimaries_ITU_R_709_2
+                kCVImageBufferColorPrimaries_P3_D65
             );
             (void)VTSessionSetProperty(
                 session.get(),
                 kVTCompressionPropertyKey_TransferFunction,
-                kCVImageBufferTransferFunction_ITU_R_709_2
+                kCVImageBufferTransferFunction_sRGB
             );
             (void)VTSessionSetProperty(
                 session.get(),

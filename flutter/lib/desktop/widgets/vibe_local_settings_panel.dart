@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/vibe_control_center_state.dart';
@@ -35,6 +37,9 @@ class VibeLocalSettingsSnapshot {
     this.backupRelayServer = '',
     this.autoRelayOnQos = false,
     this.hasPermanentPassword = false,
+    this.isAppInstalled = true,
+    this.daemonInstalled = false,
+    this.daemonBusy = false,
     this.themeMode = ThemeMode.system,
     this.languageCode = '',
     this.appVersion = '',
@@ -54,6 +59,9 @@ class VibeLocalSettingsSnapshot {
   final String backupRelayServer;
   final bool autoRelayOnQos;
   final bool hasPermanentPassword;
+  final bool isAppInstalled;
+  final bool daemonInstalled;
+  final bool daemonBusy;
   final ThemeMode themeMode;
   final String languageCode;
   final String appVersion;
@@ -73,6 +81,9 @@ class VibeLocalSettingsSnapshot {
     String? backupRelayServer,
     bool? autoRelayOnQos,
     bool? hasPermanentPassword,
+    bool? isAppInstalled,
+    bool? daemonInstalled,
+    bool? daemonBusy,
     ThemeMode? themeMode,
     String? languageCode,
     String? appVersion,
@@ -93,6 +104,9 @@ class VibeLocalSettingsSnapshot {
       backupRelayServer: backupRelayServer ?? this.backupRelayServer,
       autoRelayOnQos: autoRelayOnQos ?? this.autoRelayOnQos,
       hasPermanentPassword: hasPermanentPassword ?? this.hasPermanentPassword,
+      isAppInstalled: isAppInstalled ?? this.isAppInstalled,
+      daemonInstalled: daemonInstalled ?? this.daemonInstalled,
+      daemonBusy: daemonBusy ?? this.daemonBusy,
       themeMode: themeMode ?? this.themeMode,
       languageCode: languageCode ?? this.languageCode,
       appVersion: appVersion ?? this.appVersion,
@@ -135,12 +149,17 @@ class VibeLocalSettingsPanel extends StatefulWidget {
   State<VibeLocalSettingsPanel> createState() => _VibeLocalSettingsPanelState();
 }
 
-class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
+class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
+    with WidgetsBindingObserver {
   bool _privacyAutoMute = false;
   bool _defaultPrivacyMode = false;
   bool _defaultLockAfterSessionEnd = false;
   bool _keepAwakeWhenIdle = false;
   bool _hasPermanentPassword = false;
+  bool _isAppInstalled = false;
+  bool _daemonInstalled = false;
+  bool _daemonBusy = false;
+  Timer? _daemonPollTimer;
   ThemeMode _themeMode = ThemeMode.system;
   String _languageCode = vibeFollowSystemLangCode;
   String _appVersion = '';
@@ -155,7 +174,169 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadOptions();
+  }
+
+  @override
+  void dispose() {
+    _daemonPollTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    if (state == AppLifecycleState.resumed && mounted) {
+      _refreshDaemonStatus();
+    }
+  }
+
+  void _refreshDaemonStatus() {
+    if (!isMacOS || isWeb) return;
+    var appInstalled = _isAppInstalled;
+    var daemonInstalled = _daemonInstalled;
+    try {
+      appInstalled = bind.mainIsInstalled();
+    } catch (_) {}
+    try {
+      daemonInstalled = bind.mainIsInstalledDaemon(prompt: false);
+    } catch (_) {}
+    if (!mounted) return;
+    if (appInstalled != _isAppInstalled ||
+        daemonInstalled != _daemonInstalled) {
+      setState(() {
+        _isAppInstalled = appInstalled;
+        _daemonInstalled = daemonInstalled;
+      });
+    }
+  }
+
+  void _startDaemonStatusPoll({required bool expectInstalled}) {
+    _daemonPollTimer?.cancel();
+    var ticks = 0;
+    const maxTicks = 30;
+    _daemonPollTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      ticks++;
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      var currentInstalled = _daemonInstalled;
+      try {
+        currentInstalled = bind.mainIsInstalledDaemon(prompt: false);
+      } catch (_) {}
+      if (currentInstalled == expectInstalled) {
+        timer.cancel();
+        setState(() {
+          _daemonInstalled = currentInstalled;
+          _daemonBusy = false;
+        });
+        showToast(
+          expectInstalled
+              ? VibeL10n.current.settingsDaemonInstalledToast
+              : VibeL10n.current.settingsDaemonUninstalledToast,
+          tone: VibeToastTone.success,
+        );
+      } else if (ticks >= maxTicks) {
+        timer.cancel();
+        setState(() {
+          _daemonInstalled = currentInstalled;
+          _daemonBusy = false;
+        });
+      }
+    });
+  }
+
+  Future<void> _handleInstallDaemon() async {
+    if (!isMacOS || isWeb || _daemonBusy) return;
+    var appInstalled = false;
+    try {
+      appInstalled = bind.mainIsInstalled();
+    } catch (_) {}
+    if (!appInstalled) {
+      if (mounted) {
+        setState(() => _isAppInstalled = false);
+      }
+      showToast(VibeL10n.current.settingsDaemonNeedApplicationsHint);
+      return;
+    }
+    if (widget.svcStopped) {
+      showToast(VibeL10n.current.settingsDaemonEnableIncomingFirstHint);
+      return;
+    }
+    setState(() => _daemonBusy = true);
+    try {
+      bind.mainIsInstalledDaemon(prompt: true);
+      showToast(VibeL10n.current.settingsDaemonInstallPromptToast);
+      _startDaemonStatusPoll(expectInstalled: true);
+    } catch (e) {
+      debugPrint('Failed to install macOS daemon: $e');
+      if (mounted) {
+        setState(() => _daemonBusy = false);
+      }
+    }
+  }
+
+  Future<void> _handleUninstallDaemon() async {
+    if (!isMacOS || isWeb || _daemonBusy) return;
+    final l10n = context.vibeL10n;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierColor: const Color.fromRGBO(10, 14, 24, 0.36),
+      builder: (dialogCtx) {
+        final glass = VibeGlassTheme.of(dialogCtx);
+        return VibeGlassDialogShell(
+          title: Text(
+            l10n.settingsDaemonUninstallConfirmTitle,
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: glass.textPrimary,
+            ),
+          ),
+          content: Text(
+            l10n.settingsDaemonUninstallConfirmBody,
+            style: TextStyle(
+              fontSize: 12.5,
+              color: glass.textSecondary,
+              height: 1.45,
+            ),
+          ),
+          onCancel: () => Navigator.of(dialogCtx).pop(false),
+          onSubmit: () => Navigator.of(dialogCtx).pop(true),
+          actions: [
+            VibeGlassDialogButton(
+              label: l10n.commonCancel,
+              variant: VibeGlassButtonVariant.secondary,
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+            ),
+            VibeGlassDialogButton(
+              label: l10n.settingsDaemonUninstallConfirmAction,
+              variant: VibeGlassButtonVariant.danger,
+              onPressed: () => Navigator.of(dialogCtx).pop(true),
+            ),
+          ],
+        );
+      },
+    );
+    if (!mounted || confirmed != true) return;
+
+    setState(() => _daemonBusy = true);
+    try {
+      // On macOS, setting `stop-service` = 'Y' invokes
+      // `crate::platform::uninstall_service(true, false)` via `src/ui_interface.rs`
+      // without needing any additional FRB binding.
+      await bind.mainSetOption(key: kOptionStopService, value: 'Y');
+      showToast(VibeL10n.current.settingsDaemonUninstallPromptToast);
+      _startDaemonStatusPoll(expectInstalled: false);
+    } catch (e) {
+      debugPrint('Failed to uninstall macOS daemon: $e');
+      if (mounted) {
+        setState(() => _daemonBusy = false);
+      }
+    }
   }
 
   Future<void> _loadOptions() async {
@@ -164,6 +345,8 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
     var defaultLock = false;
     var keepAwake = false;
     var hasPermanentPassword = false;
+    var isAppInstalled = false;
+    var daemonInstalled = false;
     var themeMode = ThemeMode.system;
     var languageCode = vibeFollowSystemLangCode;
     var appVersion = '';
@@ -192,6 +375,14 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
       hasPermanentPassword =
           (await bind.mainGetCommon(key: 'permanent-password-set')) == 'true';
     } catch (_) {}
+    if (isMacOS && !isWeb) {
+      try {
+        isAppInstalled = bind.mainIsInstalled();
+      } catch (_) {}
+      try {
+        daemonInstalled = bind.mainIsInstalledDaemon(prompt: false);
+      } catch (_) {}
+    }
     try {
       themeMode = MyTheme.getThemeModePreference();
     } catch (_) {}
@@ -231,6 +422,8 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
       _defaultLockAfterSessionEnd = defaultLock;
       _keepAwakeWhenIdle = keepAwake;
       _hasPermanentPassword = hasPermanentPassword;
+      _isAppInstalled = isAppInstalled;
+      _daemonInstalled = daemonInstalled;
       _themeMode = themeMode;
       _languageCode = languageCode;
       _appVersion = appVersion;
@@ -390,10 +583,16 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel> {
           backupRelayServer: _backupRelayServer,
           autoRelayOnQos: _autoRelayOnQos,
           hasPermanentPassword: _hasPermanentPassword,
+          isAppInstalled: _isAppInstalled,
+          daemonInstalled: _daemonInstalled,
+          daemonBusy: _daemonBusy,
           themeMode: _themeMode,
           languageCode: _languageCode,
           appVersion: _appVersion,
         ),
+        showDaemonSection: isMacOS && !isWeb,
+        onInstallDaemon: _handleInstallDaemon,
+        onUninstallDaemon: _handleUninstallDaemon,
         permissions: widget.permissions,
         hotkeyConfig: _hotkeyConfig,
         onToggleAllowIncoming: (v) => widget.onToggleService(v),
@@ -464,6 +663,9 @@ class VibeLocalSettingsView extends StatefulWidget {
     this.updateState,
     this.onCheckForUpdates,
     this.onOpenUpdateDialog,
+    this.showDaemonSection = true,
+    this.onInstallDaemon,
+    this.onUninstallDaemon,
   });
 
   final VibeLocalSettingsSnapshot snapshot;
@@ -485,6 +687,9 @@ class VibeLocalSettingsView extends StatefulWidget {
   final VibeUpdateState? updateState;
   final VoidCallback? onCheckForUpdates;
   final VoidCallback? onOpenUpdateDialog;
+  final bool showDaemonSection;
+  final VoidCallback? onInstallDaemon;
+  final VoidCallback? onUninstallDaemon;
 
   static const Key viewKey = Key('vibe_local_settings_view');
   static const Key allowIncomingSwitchKey =
@@ -497,6 +702,15 @@ class VibeLocalSettingsView extends StatefulWidget {
       Key('vibe_local_settings_default_lock');
   static const Key keepAwakeWhenIdleSwitchKey =
       Key('vibe_local_settings_keep_awake');
+  static const Key daemonCardKey = Key('vibe_local_settings_daemon_card');
+  static const Key daemonStatusBadgeKey =
+      Key('vibe_local_settings_daemon_status_badge');
+  static const Key daemonActionButtonKey =
+      Key('vibe_local_settings_daemon_action_button');
+  static const Key daemonFileVaultNoteKey =
+      Key('vibe_local_settings_daemon_filevault_note');
+  static const Key daemonRequirementHintKey =
+      Key('vibe_local_settings_daemon_requirement_hint');
   static const Key clamshellTipKey = Key('vibe_local_settings_clamshell_tip');
   static const Key gatewayExpandButtonKey =
       Key('vibe_local_settings_gateway_expand');
@@ -627,6 +841,10 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               _buildHeader(glass, l10n),
               const SizedBox(height: 16),
               _buildToggleCard(glass, l10n, snap),
+              if (widget.showDaemonSection) ...[
+                const SizedBox(height: 12),
+                _buildDaemonCard(glass, l10n, snap),
+              ],
               const SizedBox(height: 12),
               _buildClamshellTip(glass, l10n),
               const SizedBox(height: 12),
@@ -1161,6 +1379,237 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
             value: snap.keepAwakeWhenIdle,
             activeColor: glass.amber,
             onChanged: widget.onToggleKeepAwakeWhenIdle,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDaemonCard(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeLocalSettingsSnapshot snap,
+  ) {
+    final installed = snap.daemonInstalled;
+    final busy = snap.daemonBusy;
+    final statusColor = installed ? glass.mint : glass.amber;
+    final statusBg = installed ? glass.mintSoft : glass.amberSoft;
+    final statusLabel = installed
+        ? l10n.settingsDaemonInstalledBadge
+        : l10n.settingsDaemonNotInstalledBadge;
+
+    final String? requirementHint;
+    if (!installed && !snap.isAppInstalled) {
+      requirementHint = l10n.settingsDaemonNeedApplicationsHint;
+    } else if (!installed && !snap.allowIncoming) {
+      requirementHint = l10n.settingsDaemonEnableIncomingFirstHint;
+    } else {
+      requirementHint = null;
+    }
+
+    final bool actionEnabled = !busy &&
+        (installed
+            ? widget.onUninstallDaemon != null
+            : (requirementHint == null && widget.onInstallDaemon != null));
+
+    final String actionLabel = installed
+        ? (busy
+            ? l10n.settingsDaemonUninstallingBtn
+            : l10n.settingsDaemonUninstallBtn)
+        : (busy
+            ? l10n.settingsDaemonInstallingBtn
+            : l10n.settingsDaemonInstallBtn);
+
+    return Container(
+      key: VibeLocalSettingsView.daemonCardKey,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: glass.isDark
+            ? const Color.fromRGBO(255, 255, 255, 0.04)
+            : const Color.fromRGBO(255, 255, 255, 0.66),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: glass.glassBorderOuter, width: 1),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: Icon(
+                  installed
+                      ? Icons.verified_user_outlined
+                      : Icons.admin_panel_settings_outlined,
+                  size: 17,
+                  color: installed ? glass.mint : glass.brandOrbitStart,
+                ),
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            l10n.settingsDaemonTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: glass.textPrimary,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          key: VibeLocalSettingsView.daemonStatusBadgeKey,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: statusBg,
+                            borderRadius:
+                                BorderRadius.circular(glass.pillRadius),
+                          ),
+                          child: Text(
+                            statusLabel,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: statusColor,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      l10n.settingsDaemonCoverageDesc,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: glass.textSecondary,
+                        height: 1.35,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              if (installed)
+                VibeGlassCapsule(
+                  key: VibeLocalSettingsView.daemonActionButtonKey,
+                  label: actionLabel,
+                  icon: Icons.delete_outline_rounded,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  textColor: actionEnabled ? glass.coral : glass.textMuted,
+                  backgroundColor:
+                      actionEnabled ? glass.coralSoft : glass.divider,
+                  borderColor: actionEnabled
+                      ? glass.coral.withAlpha(90)
+                      : glass.divider,
+                  onPressed: actionEnabled ? widget.onUninstallDaemon : null,
+                )
+              else
+                VibeGlassCapsule(
+                  key: VibeLocalSettingsView.daemonActionButtonKey,
+                  label: actionLabel,
+                  icon: Icons.security_rounded,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  textColor:
+                      actionEnabled ? glass.brandOrbitStart : glass.textMuted,
+                  backgroundColor:
+                      actionEnabled ? glass.brandSoft : glass.divider,
+                  borderColor: actionEnabled
+                      ? glass.brandOrbitStart.withAlpha(95)
+                      : glass.divider,
+                  onPressed: actionEnabled ? widget.onInstallDaemon : null,
+                ),
+            ],
+          ),
+          if (requirementHint != null) ...[
+            const SizedBox(height: 9),
+            Container(
+              key: VibeLocalSettingsView.daemonRequirementHintKey,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: glass.coralSoft,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: glass.coral.withAlpha(85), width: 1),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1),
+                    child: Icon(
+                      Icons.info_outline_rounded,
+                      size: 14,
+                      color: glass.coral,
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      requirementHint,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w500,
+                        color: glass.coral,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 9),
+          Container(
+            key: VibeLocalSettingsView.daemonFileVaultNoteKey,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              color: glass.isDark
+                  ? const Color.fromRGBO(14, 19, 32, 0.45)
+                  : const Color.fromRGBO(243, 246, 252, 0.85),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: glass.divider, width: 1),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 1),
+                  child: Icon(
+                    Icons.lock_clock_outlined,
+                    size: 14,
+                    color: glass.textMuted,
+                  ),
+                ),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    l10n.settingsDaemonFileVaultNote,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: glass.textSecondary,
+                      height: 1.4,
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       ),

@@ -317,10 +317,45 @@ class MainFlutterWindow: NSWindow {
         )
     }
 
+    private static let vibeLightWindowBg = NSColor(
+        srgbRed: 0xF3 / 255.0,
+        green: 0xF6 / 255.0,
+        blue: 0xFC / 255.0,
+        alpha: 1.0
+    )
+    private static let vibeDarkWindowBg = NSColor(
+        srgbRed: 0x0E / 255.0,
+        green: 0x13 / 255.0,
+        blue: 0x20 / 255.0,
+        alpha: 1.0
+    )
+    private static let vibeDynamicWindowBg = NSColor(
+        name: NSColor.Name("VibeGlassWindowBg")
+    ) { appearance in
+        let best = appearance.bestMatch(from: [.darkAqua, .aqua])
+        return best == .darkAqua ? vibeDarkWindowBg : vibeLightWindowBg
+    }
+
+    private func applyVibeWindowBackground(_ window: NSWindow, themeName: String? = nil) {
+        if let themeName = themeName {
+            let isDark = themeName != "light"
+            window.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+            window.backgroundColor = isDark
+                ? MainFlutterWindow.vibeDarkWindowBg
+                : MainFlutterWindow.vibeLightWindowBg
+        } else {
+            if let inheritedAppearance = self.appearance, window !== self {
+                window.appearance = inheritedAppearance
+            }
+            window.backgroundColor = MainFlutterWindow.vibeDynamicWindowBg
+        }
+    }
+
     override func awakeFromNib() {
         rustdesk_core_main();
         registerZeroCopyTextureCallbackWithCore()
         _ = MainFlutterWindow.fullscreenObserver
+        applyVibeWindowBackground(self)
         let flutterViewController = FlutterViewController.init()
         let windowFrame = self.frame
         self.contentViewController = flutterViewController
@@ -335,6 +370,9 @@ class MainFlutterWindow: NSWindow {
         RegisterGeneratedPlugins(registry: flutterViewController)
 
         FlutterMultiWindowPlugin.setOnWindowCreatedCallback { controller in
+            if let subWindow = controller.view.window {
+                self.applyVibeWindowBackground(subWindow)
+            }
             // Register the plugin which you want access from other isolate.
             // DesktopLifecyclePlugin.register(with: controller.registrar(forPlugin: "DesktopLifecyclePlugin"))
             // Note: copy below from above RegisterGeneratedPlugins
@@ -363,7 +401,7 @@ class MainFlutterWindow: NSWindow {
 
     /// Override window theme.
     public func setWindowInterfaceMode(window: NSWindow, themeName: String) {
-        window.appearance = NSAppearance(named: themeName == "light" ? .aqua : .darkAqua)
+        applyVibeWindowBackground(window, themeName: themeName)
     }
 
     private func enableNativeRelativeMouseMode(channel: FlutterMethodChannel) -> Bool {

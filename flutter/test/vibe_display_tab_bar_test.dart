@@ -399,6 +399,7 @@ void main() {
             currentDisplay: 0,
             resolutions: [Resolution(1680, 1050), Resolution(1440, 900)],
             localLogicalResolution: Resolution(1440, 900),
+            showVirtualDisplayButton: true,
             switchPrevShortcutHint: 'Cmd+Option+Shift+Left',
             switchNextShortcutHint: 'Cmd+Option+Shift+Right',
             onSwitchDisplay: switched.add,
@@ -834,6 +835,33 @@ void main() {
       await tester.tap(find.text('1920×1080'));
       await tester.pumpAndSettle();
       expect(changes, [(1920, 1080)]);
+    });
+
+    testWidgets('hides virtual display + button by default and shows only when enabled', (tester) async {
+      final displays = [_makeDisplay(width: 2880, height: 1800, scaledWidth: 1440)];
+
+      await tester.pumpWidget(
+        _wrapWithTheme(
+          glass: VibeGlassTheme.light,
+          child: VibeDisplayTabBar(
+            displays: displays,
+            currentDisplay: 0,
+          ),
+        ),
+      );
+      expect(find.byKey(VibeDisplayTabBar.addVirtualDisplayKey), findsNothing);
+
+      await tester.pumpWidget(
+        _wrapWithTheme(
+          glass: VibeGlassTheme.light,
+          child: VibeDisplayTabBar(
+            displays: displays,
+            currentDisplay: 0,
+            showVirtualDisplayButton: true,
+          ),
+        ),
+      );
+      expect(find.byKey(VibeDisplayTabBar.addVirtualDisplayKey), findsOneWidget);
     });
   });
 }

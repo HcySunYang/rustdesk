@@ -165,6 +165,30 @@ impl EncoderApi for VpxEncoder {
                         VP9E_SET_TILE_COLUMNS as _,
                         4 as c_int
                     ));
+
+                    let tune_err = unsafe {
+                        vpx_codec_control_(
+                            &mut ctx,
+                            VP9E_SET_TUNE_CONTENT as _,
+                            vp9e_tune_content::VP9E_CONTENT_SCREEN as c_int,
+                        )
+                    };
+                    if tune_err != VPX_CODEC_OK {
+                        log::warn!(
+                            "VP9E_SET_TUNE_CONTENT(SCREEN) failed ({:?}), continuing with default content tuning",
+                            tune_err
+                        );
+                    }
+
+                    let aq_err = unsafe {
+                        vpx_codec_control_(&mut ctx, VP9E_SET_AQ_MODE as _, 3 as c_uint)
+                    };
+                    if aq_err != VPX_CODEC_OK {
+                        log::warn!(
+                            "VP9E_SET_AQ_MODE(3) failed ({:?}), continuing with default AQ mode",
+                            aq_err
+                        );
+                    }
                 } else if config.codec == VpxVideoCodecId::VP8 {
                     // https://github.com/webmproject/libvpx/blob/972149cafeb71d6f08df89e91a0130d6a38c4b15/vpx/vp8cx.h#L172
                     // https://groups.google.com/a/webmproject.org/g/webm-discuss/c/DJhSrmfQ61M
@@ -749,5 +773,65 @@ mod tests {
 
         let white = sample(3 * W / 4, 3 * H / 4);
         assert!(white[0] > 180 && white[1] > 180 && white[2] > 180 && white[3] == 255, "white={:?}", white);
+    }
+
+    #[test]
+    fn vp9_screen_content_and_vp8_encoders_initialize_and_encode() {
+        const W: u32 = 128;
+        const H: u32 = 128;
+
+        for (codec, i444) in [
+            (VpxVideoCodecId::VP9, true),
+            (VpxVideoCodecId::VP9, false),
+            (VpxVideoCodecId::VP8, false),
+        ] {
+            let mut enc = VpxEncoder::new(
+                EncoderCfg::VPX(VpxEncoderConfig {
+                    width: W,
+                    height: H,
+                    quality: BR_BEST,
+                    codec,
+                    keyframe_interval: None,
+                }),
+                i444,
+            )
+            .expect("VPX encoder should initialize cleanly");
+
+            if codec == VpxVideoCodecId::VP9 {
+                let tune_res = unsafe {
+                    vpx_codec_control_(
+                        &mut enc.ctx,
+                        VP9E_SET_TUNE_CONTENT as _,
+                        vp9e_tune_content::VP9E_CONTENT_SCREEN as c_int,
+                    )
+                };
+                assert_eq!(tune_res, VPX_CODEC_OK, "VP9E_SET_TUNE_CONTENT(SCREEN) failed");
+                let aq_res = unsafe {
+                    vpx_codec_control_(&mut enc.ctx, VP9E_SET_AQ_MODE as _, 3 as c_uint)
+                };
+                assert_eq!(aq_res, VPX_CODEC_OK, "VP9E_SET_AQ_MODE(3) failed");
+            }
+
+            let bpp = if i444 { 24 } else { 12 };
+            let yuv = vec![128u8; (W as usize) * (H as usize) * bpp / 8];
+            let mut packets: Vec<usize> = enc
+                .encode(0, &yuv, STRIDE_ALIGN)
+                .expect("encode should succeed")
+                .map(|f| f.data.len())
+                .collect();
+            if packets.is_empty() {
+                packets.extend(
+                    enc.flush()
+                        .expect("flush should succeed")
+                        .map(|f| f.data.len()),
+                );
+            }
+            assert!(
+                !packets.is_empty() && packets[0] > 0,
+                "expected non-empty packet for {:?} (i444={})",
+                codec,
+                i444
+            );
+        }
     }
 }

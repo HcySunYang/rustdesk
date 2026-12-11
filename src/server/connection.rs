@@ -808,6 +808,7 @@ impl Connection {
         {
             (_tx_clip, rx_clip) = mpsc::unbounded_channel::<i32>();
         }
+        let mut clip_closed = false;
 
         let mut active_kcp: Option<crate::kcp_stream::KcpStream> = initial_kcp;
         let mut fast_input_rx: Option<mpsc::Receiver<Message>> =
@@ -1500,18 +1501,15 @@ impl Connection {
                         }
                     }
                 }
-                clip_file = rx_clip.recv() => match clip_file {
-                    Some(_clip) => {
+                clip_file = rx_clip.recv(), if !clip_closed => {
+                    if let Some(_clip) = consume_clip_recv(&mut clip_closed, clip_file) {
                         #[cfg(feature = "unix-file-copy-paste")]
                         if crate::is_support_file_copy_paste(&conn.lr.version)
                         {
                             conn.handle_file_clip(_clip).await;
                         }
                     }
-                    None => {
-                        //
-                    }
-                },
+                }
             }
         }
 
@@ -8813,4 +8811,54 @@ mod test {
             Some(false)
         );
     }
+
+    #[tokio::test]
+    async fn test_rx_clip_closed_guard_prevents_select_busy_spin() {
+        let (tx_clip, mut rx_clip) = mpsc::unbounded_channel::<i32>();
+        let mut clip_closed = false;
+
+        tx_clip.send(42).unwrap();
+        assert_eq!(
+            consume_clip_recv(&mut clip_closed, rx_clip.recv().await),
+            Some(42)
+        );
+        assert!(!clip_closed);
+
+        // Dropping the sender closes the channel; once None is observed, clip_closed must
+        // latch true so subsequent select! iterations never re-poll the closed receiver.
+        drop(tx_clip);
+
+        let (tx_other, mut rx_other) = mpsc::unbounded_channel::<i32>();
+        let mut clip_none_hits = 0usize;
+        let mut other_received = None;
+
+        for step in 0..3 {
+            if step == 1 {
+                tx_other.send(99).unwrap();
+            }
+            tokio::select! {
+                clip_file = rx_clip.recv(), if !clip_closed => {
+                    if consume_clip_recv(&mut clip_closed, clip_file).is_none() {
+                        clip_none_hits += 1;
+                    }
+                }
+                val = rx_other.recv() => {
+                    other_received = val;
+                    break;
+                }
+            }
+        }
+
+        assert!(clip_closed);
+        assert_eq!(clip_none_hits, 1, "closed rx_clip must only fire once");
+        assert_eq!(other_received, Some(99));
+    }
+}
+
+#[inline]
+fn consume_clip_recv<T>(clip_closed: &mut bool, item: Option<T>) -> Option<T> {
+    if item.is_none() {
+        *clip_closed = true;
+    }
+    item
 }

@@ -104,6 +104,24 @@ abstract interface class VibeWorkbenchStrings {
   String get settingsDefaultLockSubtitle;
   String get settingsKeepAwakeTitle;
   String get settingsKeepAwakeSubtitle;
+  String get settingsDaemonTitle;
+  String get settingsDaemonInstalledBadge;
+  String get settingsDaemonNotInstalledBadge;
+  String get settingsDaemonCoverageDesc;
+  String get settingsDaemonFileVaultNote;
+  String get settingsDaemonInstallBtn;
+  String get settingsDaemonInstallingBtn;
+  String get settingsDaemonUninstallBtn;
+  String get settingsDaemonUninstallingBtn;
+  String get settingsDaemonNeedApplicationsHint;
+  String get settingsDaemonEnableIncomingFirstHint;
+  String get settingsDaemonInstallPromptToast;
+  String get settingsDaemonInstalledToast;
+  String get settingsDaemonUninstallConfirmTitle;
+  String get settingsDaemonUninstallConfirmBody;
+  String get settingsDaemonUninstallConfirmAction;
+  String get settingsDaemonUninstallPromptToast;
+  String get settingsDaemonUninstalledToast;
   String get settingsClamshellTip;
   String get settingsPermanentPasswordTitle;
   String get settingsPermanentPasswordSet;
@@ -567,6 +585,49 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   String get settingsKeepAwakeTitle => '防系统休眠保活 (Caffeinate)';
   @override
   String get settingsKeepAwakeSubtitle => '0 连接待机防系统休眠，允许熄屏省电';
+  @override
+  String get settingsDaemonTitle => '后台常驻守护服务 (LaunchDaemon / LaunchAgent)';
+  @override
+  String get settingsDaemonInstalledBadge => '已安装';
+  @override
+  String get settingsDaemonNotInstalledBadge => '未安装';
+  @override
+  String get settingsDaemonCoverageDesc =>
+      '安装后支持退出 App、锁屏及重启后无人值守远控可达';
+  @override
+  String get settingsDaemonFileVaultNote =>
+      'FileVault 说明：若本机已开启磁盘加密，重启后受 macOS 系统物理限制，需先在本地输入一次开机密码解锁磁盘，随后后台守护才会自动拉起。';
+  @override
+  String get settingsDaemonInstallBtn => '安装后台守护';
+  @override
+  String get settingsDaemonInstallingBtn => '等待系统授权…';
+  @override
+  String get settingsDaemonUninstallBtn => '卸载守护';
+  @override
+  String get settingsDaemonUninstallingBtn => '正在卸载…';
+  @override
+  String get settingsDaemonNeedApplicationsHint =>
+      '请先将 VibeRemote 拖入「应用程序」(/Applications) 目录后再安装后台守护';
+  @override
+  String get settingsDaemonEnableIncomingFirstHint =>
+      '请先开启上方「允许本设备被控」后再安装后台守护';
+  @override
+  String get settingsDaemonInstallPromptToast =>
+      '请在弹出的 macOS 系统授权窗口中输入密码完成安装';
+  @override
+  String get settingsDaemonInstalledToast => '后台守护已安装并生效';
+  @override
+  String get settingsDaemonUninstallConfirmTitle => '卸载后台常驻守护服务？';
+  @override
+  String get settingsDaemonUninstallConfirmBody =>
+      '卸载后将移除 macOS 系统级 LaunchDaemon / LaunchAgent 守护并停止后台被控服务，授权完成后应用窗口将自动重启。';
+  @override
+  String get settingsDaemonUninstallConfirmAction => '确认卸载';
+  @override
+  String get settingsDaemonUninstallPromptToast =>
+      '请在弹出的 macOS 系统授权窗口中确认卸载后台守护';
+  @override
+  String get settingsDaemonUninstalledToast => '后台守护已卸载';
   @override
   String get settingsClamshellTip =>
       '合盖建议：搭配 Type-C 虚拟显示器欺骗器，或待 Phase 1.5 通过顶栏 + 创建软件虚拟屏';
@@ -1319,6 +1380,53 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
   @override
   String get settingsKeepAwakeSubtitle =>
       'Prevents system sleep while idle; display can still dim';
+  @override
+  String get settingsDaemonTitle =>
+      'Background Daemon Service (LaunchDaemon / LaunchAgent)';
+  @override
+  String get settingsDaemonInstalledBadge => 'Installed';
+  @override
+  String get settingsDaemonNotInstalledBadge => 'Not Installed';
+  @override
+  String get settingsDaemonCoverageDesc =>
+      'Keeps this Mac reachable for unattended access after quitting the app, locking the screen, or rebooting';
+  @override
+  String get settingsDaemonFileVaultNote =>
+      'FileVault note: On Macs with FileVault enabled, macOS physically requires one local disk-unlock password after a reboot before the background daemon can start.';
+  @override
+  String get settingsDaemonInstallBtn => 'Install Daemon';
+  @override
+  String get settingsDaemonInstallingBtn => 'Authorizing…';
+  @override
+  String get settingsDaemonUninstallBtn => 'Uninstall';
+  @override
+  String get settingsDaemonUninstallingBtn => 'Uninstalling…';
+  @override
+  String get settingsDaemonNeedApplicationsHint =>
+      'Move VibeRemote into /Applications before installing the background daemon';
+  @override
+  String get settingsDaemonEnableIncomingFirstHint =>
+      'Enable "Allow Remote Control" above before installing the background daemon';
+  @override
+  String get settingsDaemonInstallPromptToast =>
+      'Approve the macOS administrator prompt to finish installing the background daemon';
+  @override
+  String get settingsDaemonInstalledToast =>
+      'Background daemon installed and active';
+  @override
+  String get settingsDaemonUninstallConfirmTitle =>
+      'Uninstall background daemon service?';
+  @override
+  String get settingsDaemonUninstallConfirmBody =>
+      'This removes the macOS LaunchDaemon / LaunchAgent service, stops background incoming access, and restarts the app window after administrator approval.';
+  @override
+  String get settingsDaemonUninstallConfirmAction => 'Uninstall';
+  @override
+  String get settingsDaemonUninstallPromptToast =>
+      'Approve the macOS administrator prompt to uninstall the background daemon';
+  @override
+  String get settingsDaemonUninstalledToast =>
+      'Background daemon uninstalled';
   @override
   String get settingsClamshellTip =>
       'Clamshell tip: Use a USB-C display dummy plug, or create a virtual display from the top bar';

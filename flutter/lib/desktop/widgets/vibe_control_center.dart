@@ -523,6 +523,13 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
               currentIdx < pi.displays.length)
           ? pi.displays[currentIdx]
           : null;
+      final activeDisplayPhysicalHiDpi = activeDisplay == null
+          ? null
+          : resolveDisplayPhysicalHiDpi(
+              display: activeDisplay,
+              displayIndex: currentIdx,
+              platformAdditions: pi.platformAdditions,
+            );
 
       return ListenableBuilder(
         listenable: widget.ffi.qualityMonitorModel,
@@ -534,6 +541,7 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
             isFullscreen: isFullscreen,
             isOriginalViewStyle: _viewStyle == kRemoteViewStyleOriginal,
             activeDisplay: activeDisplay,
+            activeDisplayPhysicalHiDpi: activeDisplayPhysicalHiDpi,
             resolutions: pi.resolutions,
             localLogicalResolution: _resolveLocalLogical(context),
             canChangeResolution:
@@ -627,6 +635,7 @@ class VibeControlCenterView extends StatefulWidget {
     required this.onOpenTerminal,
     required this.onToggleHud,
     this.activeDisplay,
+    this.activeDisplayPhysicalHiDpi,
     this.resolutions = const [],
     this.localLogicalResolution,
     this.canChangeResolution = false,
@@ -657,6 +666,7 @@ class VibeControlCenterView extends StatefulWidget {
   final bool isFullscreen;
   final bool isOriginalViewStyle;
   final Display? activeDisplay;
+  final bool? activeDisplayPhysicalHiDpi;
   final List<Resolution> resolutions;
   final Resolution? localLogicalResolution;
   final bool canChangeResolution;
@@ -1135,7 +1145,8 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
   ) {
     final logical = logicalResolutionOfDisplay(activeDisplay);
     final resLabel = formatResolutionLabel(logical.width, logical.height);
-    final isHiDpi = isDisplayHiDpi(activeDisplay);
+    final isHiDpi =
+        widget.activeDisplayPhysicalHiDpi ?? isDisplayHiDpi(activeDisplay);
     final bestFit = pickBestFitResolution(
       widget.localLogicalResolution,
       widget.resolutions,
@@ -1144,6 +1155,7 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
     final alreadyMatched = isCurrentResolutionMatched(
       currentDisplay: activeDisplay,
       targetResolution: bestFit,
+      isPhysicalHiDpi: widget.activeDisplayPhysicalHiDpi,
     );
     final canRestoreOriginal = widget.canChangeResolution &&
         widget.isOriginalResolutionSet &&

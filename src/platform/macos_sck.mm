@@ -209,9 +209,13 @@ void *MacSckCapturerCreateWithFormat(
             config.height = height;
             if (pixel_format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) {
                 config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+                // Paired with macos_vt_zerocopy.mm's P3_D65 + sRGB + ITU_R_709_2 VUI.
+                config.colorSpaceName = kCGColorSpaceDisplayP3;
                 config.colorMatrix = kCGDisplayStreamYCbCrMatrix_ITU_R_709_2;
             } else {
                 config.pixelFormat = kCVPixelFormatType_32BGRA;
+                // VP9 / software codecs and texture_rgba_renderer carry no P3 metadata (untagged sRGB).
+                config.colorSpaceName = kCGColorSpaceSRGB;
             }
             config.showsCursor = show_cursor ? YES : NO;
             config.scalesToFit = YES;

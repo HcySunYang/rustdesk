@@ -52,8 +52,6 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
   static const IconData unselectedIcon = Icons.desktop_windows_outlined;
 
   String? peerId;
-  bool _isScreenRectSet = false;
-  int? _display;
 
   var connectionMap = RxList<Widget>.empty(growable: true);
 
@@ -65,8 +63,6 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
     final display = params['display'];
     final displays = params['displays'];
     final screenRect = parseParamScreenRect(params);
-    _isScreenRectSet = screenRect != null;
-    _display = display as int?;
     tryMoveToScreenAndSetFullscreen(screenRect);
     if (peerId != null) {
       ConnectionTypeState.init(peerId!);
@@ -114,24 +110,6 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
     }
     tabController.onRemoved = (_, id) => onRemoveId(id);
     rustDeskWinManager.setMethodHandler(_remoteMethodHandler);
-  }
-
-  @override
-  void initState() {
-    super.initState();
-
-    if (!_isScreenRectSet) {
-      Future.delayed(Duration.zero, () {
-        restoreWindowPosition(
-          WindowType.RemoteDesktop,
-          windowId: windowId(),
-          peerId: tabController.state.value.tabs.isEmpty
-              ? null
-              : tabController.state.value.tabs[0].key,
-          display: _display,
-        );
-      });
-    }
   }
 
   @override

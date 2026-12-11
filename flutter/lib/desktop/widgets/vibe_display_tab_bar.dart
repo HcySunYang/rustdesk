@@ -161,6 +161,8 @@ class VibeRemoteDisplayTabBar extends StatelessWidget {
               displayIndex: currentDisplay,
               platformAdditions: pi.platformAdditions,
             );
+      final supportVirtualDisplay =
+          pi.platformAdditions[kPlatformAdditionsSupportVirtualDisplay] == true;
 
       return VibeDisplayTabBar(
         displays: displays,
@@ -174,6 +176,7 @@ class VibeRemoteDisplayTabBar extends StatelessWidget {
         isOriginalResolution: ffiModel.isOriginalResolution,
         localLogicalResolution: _resolveLocalLogical(context),
         activeDisplayPhysicalHiDpi: activeDisplayPhysicalHiDpi,
+        showVirtualDisplayButton: supportVirtualDisplay,
         qualityMonitorModel: ffi.qualityMonitorModel,
         switchPrevShortcutHint: prevHint,
         switchNextShortcutHint: nextHint,
@@ -212,6 +215,7 @@ class VibeDisplayTabBar extends StatelessWidget {
     this.isOriginalResolution = true,
     this.localLogicalResolution,
     this.activeDisplayPhysicalHiDpi,
+    this.showVirtualDisplayButton = false,
     this.qualityMonitorModel,
     this.switchPrevShortcutHint,
     this.switchNextShortcutHint,
@@ -239,6 +243,7 @@ class VibeDisplayTabBar extends StatelessWidget {
   final bool isOriginalResolution;
   final Resolution? localLogicalResolution;
   final bool? activeDisplayPhysicalHiDpi;
+  final bool showVirtualDisplayButton;
   final QualityMonitorModel? qualityMonitorModel;
   final String? switchPrevShortcutHint;
   final String? switchNextShortcutHint;
@@ -372,10 +377,11 @@ class VibeDisplayTabBar extends StatelessWidget {
                           ),
                           const SizedBox(width: 6),
                         ],
-                        _AddVirtualDisplayPill(
-                          key: addVirtualDisplayKey,
-                          onPressed: onVirtualDisplayPressed,
-                        ),
+                        if (showVirtualDisplayButton)
+                          _AddVirtualDisplayPill(
+                            key: addVirtualDisplayKey,
+                            onPressed: onVirtualDisplayPressed,
+                          ),
                       ],
                     ),
                   ),

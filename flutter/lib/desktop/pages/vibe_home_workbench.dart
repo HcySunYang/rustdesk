@@ -338,6 +338,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
         });
       }
       unawaited(_updateController.onAppResumed());
+      unawaited(_devicesController.refresh(quiet: true));
     }
   }
 

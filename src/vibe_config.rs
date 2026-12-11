@@ -457,6 +457,8 @@ fn resolve_build_defaults(cfg: &VibeBuildConfig<'_>) -> ResolvedVibeDefaults {
             .push((keys::OPTION_VIEW_STYLE, "adaptive".to_owned()));
         out.default_display_settings
             .push((keys::OPTION_SCROLL_STYLE, "scrollbar".to_owned()));
+        out.default_display_settings
+            .push((keys::OPTION_ENABLE_FILE_COPY_PASTE, "Y".to_owned()));
     }
 
     out
@@ -965,6 +967,11 @@ mod tests {
             dds.get(keys::OPTION_SCROLL_STYLE).map(String::as_str),
             Some("scrollbar")
         );
+        assert_eq!(
+            dds.get(keys::OPTION_ENABLE_FILE_COPY_PASTE)
+                .map(String::as_str),
+            Some("Y")
+        );
     }
 
     #[test]
@@ -1303,6 +1310,40 @@ mod tests {
         assert_eq!(
             config::UserDefaultConfig::load().get(keys::OPTION_SCROLL_STYLE),
             "scrollbar"
+        );
+        assert_eq!(
+            config::UserDefaultConfig::load().get(keys::OPTION_ENABLE_FILE_COPY_PASTE),
+            "Y"
+        );
+        assert!(
+            !config::OVERWRITE_DISPLAY_SETTINGS
+                .read()
+                .unwrap()
+                .contains_key(keys::OPTION_ENABLE_FILE_COPY_PASTE),
+            "enable-file-copy-paste must stay a default, never locked in OVERWRITE_*"
+        );
+        let mut user_defaults = config::UserDefaultConfig::load();
+        user_defaults.set(
+            keys::OPTION_ENABLE_FILE_COPY_PASTE.to_owned(),
+            "N".to_owned(),
+        );
+        assert_eq!(
+            config::UserDefaultConfig::load().get(keys::OPTION_ENABLE_FILE_COPY_PASTE),
+            "N"
+        );
+        // Re-applying build defaults must not overwrite explicit user "N" choice.
+        apply_config(&branch_a);
+        assert_eq!(
+            config::UserDefaultConfig::load().get(keys::OPTION_ENABLE_FILE_COPY_PASTE),
+            "N"
+        );
+        user_defaults.set(
+            keys::OPTION_ENABLE_FILE_COPY_PASTE.to_owned(),
+            "Y".to_owned(),
+        );
+        assert_eq!(
+            config::UserDefaultConfig::load().get(keys::OPTION_ENABLE_FILE_COPY_PASTE),
+            "Y"
         );
 
         // 3. Explicit WSS opt-in verifies check_ws() produces wss://vr.example.com:9443/ws/{id,relay}

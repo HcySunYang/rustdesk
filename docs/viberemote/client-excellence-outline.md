@@ -26,7 +26,7 @@
 
 | 任务 ID | 任务名称 | 波次 / 优先级 | 前置依赖 | 负责角色 | Architect 必审 | 状态 |
 |---|---|---|---|---|---|---|
-| **`C1`** | 零风险高收益止血快赢包（P3 原彩、后台守护入口、HiDPI 状态修复、删 `sleep` 卡顿与默认文件粘贴等 10 项） | **Wave 1 · P0** | 无（基于 `S5`） | Senior Core + Client Engineer | 否（按需） | `[ ]` |
+| **`C1`** | 零风险高收益止血快赢包（P3 原彩、后台守护入口、HiDPI 状态修复、删 `sleep` 卡顿与默认文件粘贴等 10 项） | **Wave 1 · P0** | 无（基于 `S5`） | Senior Core + Client Engineer | 否（按需） | `[x]` (`DONE`) |
 | **`C2`** | P2P 拥塞感知修复（`VRI1 × VideoQoS`）、KCP/FEC 流量整形与热切复位 | **Wave 2 · P0** | 无（基于 `S3`/`S4`） | Senior Core Engineer | **是（必审）** | `[ ]` |
 | **`C3`** | 弱中继 / 限带宽客户端极限优化（中继感知降载、反压解耦与缓冲治理） | **Wave 2 · P0** | `C2` | Senior Core Engineer | **是（必审）** | `[ ]` |
 | **`C4`** | 采集 / 编码热循环真正零拷贝与 `Balanced` 码率上限解锁 | **Wave 2 · P0** | `C1` | Senior Core Engineer | 否（按需） | `[ ]` |
@@ -38,7 +38,7 @@
 
 ---
 
-## Task `C1` · 零风险高收益止血快赢包（Wave 1）
+## Task `C1` · 零风险高收益止血快赢包（Wave 1 · `DONE`）
 
 - **优先级**：P0（最快出效果）｜ **前置依赖**：无 ｜ **建议角色**：`VibeRemote Senior Core Engineer` + `VibeRemote Senior Client Engineer`（支持子切片 `C1-core` / `C1-ui`）
 - **参考规格**：[client-excellence-spec.md §3.1](./client-excellence-spec.md)
@@ -50,7 +50,7 @@
   - `flutter/lib/desktop/widgets/vibe_control_center.dart`（`_buildHiDpiRow`）、`flutter/lib/desktop/widgets/vibe_display_tab_bar.dart`（`+` 按钮与 `resolveDisplayPhysicalHiDpi`）
   - `flutter/lib/models/input_model.dart`（`waitLastFlingDone`）、`flutter/lib/utils/multi_window_manager.dart`、`flutter/lib/desktop/pages/remote_tab_page.dart`、`flutter/lib/desktop/pages/vibe_home_workbench.dart`
 - **核心交付清单（10 项全闭环）**：
-  1. **Display P3 原彩**：`macos_sck.mm` 设置 `config.colorSpaceName = kCGColorSpaceDisplayP3`，`macos_vt_zerocopy.mm` VUI 对齐 `P3_D65 + sRGB + ITU_R_709_2`；
+  1. **Display P3 原彩**：`macos_sck.mm` `420v` 分支设置 `config.colorSpaceName = kCGColorSpaceDisplayP3`（与 `macos_vt_zerocopy.mm` `P3_D65 + sRGB + ITU_R_709_2` VUI 成对），`32BGRA` 分支设置 `kCGColorSpaceSRGB` 对齐 VP9/`texture_rgba_renderer` 无标签 sRGB 管线；
   2. **暴露已有后台守护安装入口**：`vibe_local_settings_panel.dart` 接入 `mainIsInstalledDaemon(prompt: false/true)` 与卸载，展示清晰状态与锁屏/重启说明（双语）；
   3. **修复控制中心 `HiDPI` 矛盾 Bug**：`vibe_control_center.dart::_buildHiDpiRow` 传入 `resolveDisplayPhysicalHiDpi(...)`；
   4. **消除触控板 50 ms 主线程同步卡顿**：移除 `input_model.dart::waitLastFlingDone()` 内 `sleep(10ms)*5`；
@@ -61,8 +61,8 @@
   9. **消除首连窗口白屏跳变**：macOS 取消 `multi_window_manager.dart::newSessionWindow` 过早 `show()` 与 `remote_tab_page.dart` 重复 `restoreWindowPosition()`，预置匹配主题的窗口背景色；
   10. **工作台唤醒刷新 & `+` 按钮能力门控**：`vibe_home_workbench.dart` `resumed` 触发 quiet refresh；`vibe_display_tab_bar.dart` `+` 按钮改为仅在 `support_virtual_display == true` 时显示。
 - **验收标准（DoD）**：
-  - [ ] Rust 单测覆盖 `AudioBuffer::try_shrink` 100 ms 收敛、`vibe_config` 默认 `enable-file-copy-paste`、`rx_clip` 守卫与 VP9 参数；`cargo test --offline --lib`、`cargo test --offline -p scrap --lib`、`cargo check --offline --bin service` 全绿；
-  - [ ] Flutter 单测/Widget 测覆盖控制中心 1× 逻辑采集物理 HiDPI 状态一致、`waitLastFlingDone` 零阻塞、`+` 按钮能力隐藏、后台守护设置行双语展示；`flutter analyze --no-pub` 0 新增 issues，`flutter test --no-pub`（含双防回退门禁）全绿；
+  - [x] Rust 单测覆盖 `AudioBuffer::try_shrink` 100 ms 收敛、`vibe_config` 默认 `enable-file-copy-paste`、`rx_clip` 守卫与 VP9 参数；`cargo test --offline --lib`、`cargo test --offline -p scrap --lib`、`cargo check --offline --bin service` 全绿；
+  - [x] Flutter 单测/Widget 测覆盖控制中心 1× 逻辑采集物理 HiDPI 状态一致、`waitLastFlingDone` 零阻塞、`+` 按钮能力隐藏、后台守护设置行双语展示；`flutter analyze --no-pub` 0 新增 issues，`flutter test --no-pub`（含双防回退门禁）全绿；
   - [ ] **双 Mac 真机实测清单（未验证边界）**：对比 Display P3 深色 IDE 色彩与本地一致、点击安装后台守护后退出 App/锁屏仍可连入、连续快速双指滑动零卡顿、开箱 `Cmd+C/V` 跨机传文件、首连无 `1280×720` 白闪。
 
 ---

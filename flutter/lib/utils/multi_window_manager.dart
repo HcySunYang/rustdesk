@@ -176,9 +176,6 @@ class RustDeskMultiWindowManager {
         overrideType: type,
       ));
     }
-    if (isMacOS) {
-      Future.microtask(() => windowController.show());
-    }
     registerActiveWindow(windowId);
     windows.add(windowId);
     return windowId;

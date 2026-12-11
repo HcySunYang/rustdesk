@@ -2818,11 +2818,15 @@ fn prepare_decoded_audio(
 }
 
 #[cfg(not(target_os = "linux"))]
+const AUDIO_SHRINK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(1500);
+
+#[cfg(not(target_os = "linux"))]
 struct AudioBuffer(
     pub Arc<std::sync::Mutex<ringbuf::HeapRb<f32>>>,
     usize,
     [usize; 30],
     Arc<std::sync::atomic::AtomicUsize>,
+    Option<std::time::Instant>,
 );
 
 #[cfg(not(target_os = "linux"))]
@@ -2835,6 +2839,7 @@ impl Default for AudioBuffer {
             48000 * 2,
             [0; 30],
             Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            None,
         )
     }
 }
@@ -2847,36 +2852,44 @@ impl AudioBuffer {
         if capacity != old_capacity {
             *self.0.lock().unwrap() = ringbuf::HeapRb::<f32>::new(capacity);
             self.1 = sample_rate * channels;
+            self.2 = [0; 30];
+            self.4 = None;
             log::info!("Audio buffer resized from {old_capacity} to {capacity}");
         }
     }
 
     fn try_shrink(&mut self, having: usize) {
-        extern crate chrono;
-        use chrono::prelude::*;
+        self.try_shrink_at(having, std::time::Instant::now());
+    }
 
+    fn try_shrink_at(&mut self, having: usize, now: std::time::Instant) {
+        if self.1 == 0 {
+            return;
+        }
         let mut i = (having * 10) / self.1;
         if i > 29 {
             i = 29;
         }
         self.2[i] += 1;
 
-        #[allow(non_upper_case_globals)]
-        static mut tms: i64 = 0;
-        let dt = Local::now().timestamp_millis();
-        unsafe {
-            if tms == 0 {
-                tms = dt;
-                return;
-            } else if dt < tms + 12000 {
+        match self.4 {
+            None => {
+                self.4 = Some(now);
                 return;
             }
-            tms = dt;
+            Some(last_check)
+                if now.saturating_duration_since(last_check) < AUDIO_SHRINK_INTERVAL =>
+            {
+                return;
+            }
+            Some(_) => {
+                self.4 = Some(now);
+            }
         }
 
-        // the safer water mark to drop
+        // the safer water mark to drop (lowest non-empty 100ms bucket)
         let mut zero = 0;
-        // the water mark taking most of time
+        // the water mark taking most of time (modal 100ms bucket)
         let mut max = 0;
         for i in 0..30 {
             if self.2[i] == 0 && zero == i {
@@ -2890,24 +2903,31 @@ impl AudioBuffer {
                 self.2[i] = 0;
             }
         }
-        zero = zero * 2 / 3;
+        self.2[max] = 0;
 
         // how many data can be dropped:
-        // 1. will not drop if buffered data is less than 600ms
-        // 2. choose based on min(zero, max)
+        // 1. will not drop if buffered data is less than ~100ms or dipped below 100ms in this window
+        // 2. choose based on min(safe_zero * N, max) and never drop below ~100ms floor
         const N: usize = 4;
-        self.2[max] = 0;
-        if max < 6 {
+        if max < 1 || zero == 0 {
             return;
-        } else if max > zero * N {
-            max = zero * N;
+        }
+        let safe_zero = (zero * 2 / 3).max(1);
+        if max > safe_zero * N {
+            max = safe_zero * N;
         }
 
         let mut lock = self.0.lock().unwrap();
         let cap = lock.capacity();
         let having = lock.occupied_len();
-        let skip = (cap * max / (30 * N) + 1) & (!1);
-        if (having > skip * 3) && (skip > 0) {
+        let min_keep = self.1 / 10;
+        if having <= min_keep {
+            return;
+        }
+        let raw_skip = (cap * max / (30 * N) + 1) & (!1);
+        let max_droppable = (having - min_keep) & (!1);
+        let skip = raw_skip.min(max_droppable);
+        if skip > 0 {
             lock.skip(skip);
             let generation = self.signal_discontinuity();
             drop(lock);
@@ -2944,7 +2964,7 @@ impl AudioBuffer {
     }
 
     /// append pcm to audio buffer, trying to drop data
-    /// when data is too much (per 12 seconds) based
+    /// when data is too much (per 1.5 seconds) based
     /// statistics.
     pub fn append_pcm(&mut self, buffer: &[f32]) {
         let having = self.append_pcm2(buffer);
@@ -7317,5 +7337,113 @@ mod kx_tests {
         let (seen, decrypted) = handshake(KX_VERSION_LATEST, Some(0)).await;
         assert_eq!(seen.picked, 1);
         assert!(!seen.decrypted && !decrypted);
+    }
+}
+
+#[cfg(all(test, not(target_os = "linux")))]
+mod audio_buffer_tests {
+    use super::{AudioBuffer, AUDIO_SHRINK_INTERVAL};
+    use ringbuf::ring_buffer::RbBase;
+    use std::{
+        sync::atomic::Ordering,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn try_shrink_converges_to_100ms_instead_of_stalling_at_600ms() {
+        // 48kHz stereo = 96_000 samples/sec; 100ms = 9_600 samples.
+        let mut buf = AudioBuffer::default();
+        let samples_per_100ms = buf.1 / 10;
+        let initial_samples = samples_per_100ms * 5; // 500ms (previously stuck forever because < 600ms)
+        let pcm = vec![0.25_f32; initial_samples];
+        let having = buf.append_pcm2(&pcm);
+        assert_eq!(having, initial_samples);
+
+        let t0 = Instant::now();
+        // First sample initializes the per-instance timer and must not drop yet.
+        buf.try_shrink_at(having, t0);
+        assert_eq!(buf.0.lock().unwrap().occupied_len(), initial_samples);
+
+        // Before the 1500ms interval elapses, no shrink should happen.
+        buf.try_shrink_at(having, t0 + Duration::from_millis(1000));
+        assert_eq!(buf.0.lock().unwrap().occupied_len(), initial_samples);
+
+        // Across repeated 1500ms intervals at steady backlog, buffer must converge to ~100ms.
+        let mut now = t0;
+        for _ in 0..10 {
+            now += AUDIO_SHRINK_INTERVAL;
+            let cur = buf.0.lock().unwrap().occupied_len();
+            buf.try_shrink_at(cur, now);
+        }
+
+        let final_occupied = buf.0.lock().unwrap().occupied_len();
+        assert_eq!(
+            final_occupied, samples_per_100ms,
+            "expected convergence to ~100ms floor ({samples_per_100ms} samples), got {final_occupied}"
+        );
+        assert!(
+            buf.3.load(Ordering::Relaxed) > 0,
+            "shrink should bump discontinuity generation"
+        );
+
+        // Once at the 100ms floor, additional shrink cycles must not drop below 100ms.
+        let gen_before = buf.3.load(Ordering::Relaxed);
+        now += AUDIO_SHRINK_INTERVAL;
+        buf.try_shrink_at(final_occupied, now);
+        assert_eq!(buf.0.lock().unwrap().occupied_len(), samples_per_100ms);
+        assert_eq!(buf.3.load(Ordering::Relaxed), gen_before);
+    }
+
+    #[test]
+    fn try_shrink_does_not_drop_when_buffer_dipped_below_100ms() {
+        let mut buf = AudioBuffer::default();
+        let samples_300ms = (buf.1 / 10) * 3;
+        let samples_50ms = buf.1 / 20;
+        let having = buf.append_pcm2(&vec![0.1_f32; samples_300ms]);
+
+        let t0 = Instant::now();
+        // Record a dip below 100ms during the window -> zero watermark is 0 -> do not shrink.
+        buf.try_shrink_at(samples_50ms, t0);
+        buf.try_shrink_at(having, t0 + Duration::from_millis(500));
+        buf.try_shrink_at(having, t0 + AUDIO_SHRINK_INTERVAL);
+
+        assert_eq!(buf.0.lock().unwrap().occupied_len(), samples_300ms);
+        assert_eq!(buf.3.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn try_shrink_instances_have_independent_timers() {
+        let mut buf_a = AudioBuffer::default();
+        let mut buf_b = AudioBuffer::default();
+        let samples_500ms = buf_a.1 / 2;
+        let pcm = vec![0.1_f32; samples_500ms];
+        let having_a = buf_a.append_pcm2(&pcm);
+        let having_b = buf_b.append_pcm2(&pcm);
+
+        let t0 = Instant::now();
+        // Prime and shrink buf_a across [t0, t0 + 1500ms].
+        buf_a.try_shrink_at(having_a, t0);
+        let t1 = t0 + AUDIO_SHRINK_INTERVAL;
+        buf_a.try_shrink_at(having_a, t1);
+        assert!(
+            buf_a.0.lock().unwrap().occupied_len() < samples_500ms,
+            "buf_a should have shrunk after its own interval elapsed"
+        );
+
+        // First call on buf_b at t1 must initialize buf_b's own timer without shrinking,
+        // proving there is no shared static mut timer cross-talk.
+        buf_b.try_shrink_at(having_b, t1);
+        assert_eq!(
+            buf_b.0.lock().unwrap().occupied_len(),
+            samples_500ms,
+            "buf_b must not inherit buf_a's timer"
+        );
+
+        // After buf_b's own interval elapses, buf_b shrinks independently.
+        buf_b.try_shrink_at(having_b, t1 + AUDIO_SHRINK_INTERVAL);
+        assert!(
+            buf_b.0.lock().unwrap().occupied_len() < samples_500ms,
+            "buf_b should shrink after its own interval"
+        );
     }
 }
