@@ -1,5 +1,6 @@
 import './styles/tokens.css';
 import './styles/layout.css';
+import './styles/pages.css';
 import './styles/motion.css';
 
 interface LatestRelease {
@@ -445,8 +446,58 @@ function initContactModal(): void {
   });
 }
 
+function initFeatureAnchorTabs(): void {
+  const tabs = Array.from(
+    document.querySelectorAll<HTMLAnchorElement>('[data-anchor-tab]'),
+  );
+  if (tabs.length === 0) return;
+
+  const setActiveTab = (href: string): void => {
+    tabs.forEach((tab) => {
+      const active = tab.getAttribute('href') === href;
+      tab.classList.toggle('is-active', active);
+      if (active) {
+        tab.setAttribute('aria-current', 'true');
+      } else {
+        tab.removeAttribute('aria-current');
+      }
+    });
+  };
+
+  tabs.forEach((tab) => {
+    tab.addEventListener('click', () => {
+      const href = tab.getAttribute('href');
+      if (href) setActiveTab(href);
+    });
+  });
+
+  if (typeof IntersectionObserver === 'undefined') return;
+  const targets = tabs
+    .map((tab) => tab.getAttribute('href'))
+    .filter((href): href is string => Boolean(href && href.startsWith('#')))
+    .map((href) => document.querySelector<HTMLElement>(href))
+    .filter((el): el is HTMLElement => Boolean(el));
+
+  if (targets.length === 0) return;
+
+  const observer = new IntersectionObserver(
+    (entries) => {
+      const visible = entries
+        .filter((entry) => entry.isIntersecting)
+        .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+      if (visible[0]?.target.id) {
+        setActiveTab(`#${visible[0].target.id}`);
+      }
+    },
+    { rootMargin: '-18% 0px -60% 0px', threshold: 0.05 },
+  );
+
+  targets.forEach((el) => observer.observe(el));
+}
+
 initHeroDeck();
 initExperienceStage();
 initMobileCopyLink();
 initContactModal();
+initFeatureAnchorTabs();
 void hydrateLatestRelease();

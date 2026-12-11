@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>VibeRemote — 远控 Mac，像坐在它面前</title>
+    <title>VibeRemote — 远控 Mac 写代码，像坐在本机前</title>
     <meta
       name="description"
-      content="专注 Mac 高效远程办公，清晰文档画质、多屏协同、工位隐私防窥，纯净无广。"
+      content="macOS 专属远程桌面：4:4:4 代码清晰、VideoToolbox 到 Metal 零拷贝直渲、多屏独立窗与 Opt+G 置顶小窗、全场景 P2P 打洞与工位黑屏静音防窥。"
     />
     <meta
       name="theme-color"
@@ -21,10 +21,10 @@
     <meta property="og:type" content="website" />
     <meta property="og:locale" content="zh_CN" />
     <meta property="og:site_name" content="VibeRemote" />
-    <meta property="og:title" content="VibeRemote — 远控 Mac，像坐在它面前" />
+    <meta property="og:title" content="VibeRemote — 远控 Mac 写代码，像坐在本机前" />
     <meta
       property="og:description"
-      content="专注 Mac 高效远程办公，清晰文档画质、多屏协同、工位隐私防窥，纯净无广。"
+      content="4:4:4 代码清晰、零拷贝硬件直渲、多屏小窗与全场景 P2P 直连，为 Apple 生态开发者打造的 macOS 远程桌面。"
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
@@ -76,9 +76,10 @@
         </a>
 
         <nav class="site-nav__links" aria-label="主导航">
-          <a href="#experience" class="site-nav__link">体验</a>
-          <a href="#focus" class="site-nav__link">专注办公</a>
-          <a href="#security" class="site-nav__link">安全</a>
+          <a href="/" class="site-nav__link is-active" aria-current="page">首页</a>
+          <a href="/features.html" class="site-nav__link">全部能力</a>
+          <a href="/network.html" class="site-nav__link">网络与安全</a>
+          <a href="/faq.html" class="site-nav__link">常见问题</a>
           <button
             type="button"
             class="site-nav__link site-nav__link--contact"
@@ -89,6 +90,11 @@
         </nav>
 
         <div class="site-nav__actions">
+          <div class="nav-mobile-links" aria-label="快捷导航">
+            <a href="/features.html" class="nav-mobile-link">能力</a>
+            <a href="/network.html" class="nav-mobile-link">网络</a>
+            <a href="/faq.html" class="nav-mobile-link">问答</a>
+          </div>
           <button
             type="button"
             class="nav-contact-mobile"
@@ -127,10 +133,14 @@
       <section id="top" class="hero" aria-labelledby="hero-title">
         <div class="container hero__inner">
           <div class="hero__copy">
+            <div class="hero-eyebrow">
+              <span class="hero-eyebrow__dot" aria-hidden="true"></span>
+              <span>macOS 专属远程桌面 · Apple Silicon 原生</span>
+            </div>
             <h1 id="hero-title" class="hero__title">
-              <span class="hero__title-part">远控 Mac，</span><span class="hero__title-part">像坐在它面前</span>
+              <span class="hero__title-part">远控 Mac 写代码，</span><span class="hero__title-part">像坐在本机前</span>
             </h1>
-            <p class="hero__subtitle">专注办公 · 纯净无广</p>
+            <p class="hero__subtitle">4:4:4 代码清晰 · 零拷贝硬件直渲 · 多屏小窗 · 全场景 P2P 直连</p>
 
             <div class="hero__actions">
               <a
@@ -155,6 +165,14 @@
                 <span>下载 macOS 版 (.dmg)</span>
                 <span class="btn-meta" data-release-size>35 MB</span>
               </a>
+
+              <button
+                type="button"
+                class="btn-secondary"
+                data-contact-open
+              >
+                申请内测邀请码 →
+              </button>
 
               <button
                 type="button"
@@ -206,16 +224,9 @@
               data-copy-feedback
             ></p>
 
-            <p class="hero-meta">
-              <span data-release-version>v1.5.24</span> · Apple Silicon ·
-              <span data-release-macos>macOS 12.3+</span> · Apple 官方公证 ·
-              <button
-                type="button"
-                class="inline-contact-link"
-                data-contact-open
-              >
-                内测需邀请码，联系获取 →
-              </button>
+            <p class="hero-meta hero-meta--mono">
+              <span data-release-version>v1.5.24</span> ·
+              <span data-release-macos>macOS 12.3+</span> · Apple 官方公证 · 内测需邀请码
             </p>
           </div>
 
@@ -224,46 +235,85 @@
               class="hero-card hero-card--left"
               data-card="0"
               tabindex="0"
-              aria-label="文件传输界面预览"
-            >
-              <img
-                src="./src/assets/shots/exp-file-transfer.webp"
-                width="1320"
-                height="760"
-                decoding="async"
-                alt="VibeRemote 对称双栏双向文件传输界面，展示本机与远端目录与加密传输队列"
-              />
-            </figure>
-
-            <figure
-              class="hero-card hero-card--center is-active-card"
-              data-card="1"
-              tabindex="0"
-              aria-label="我的设备界面预览"
-              aria-current="true"
+              aria-label="我的设备工作台预览"
             >
               <img
                 src="./src/assets/shots/hero-devices.webp"
                 width="1349"
                 height="768"
-                fetchpriority="high"
                 decoding="async"
                 alt="VibeRemote 我的设备界面，展示在线 Mac 卡片、一键入口与三项权限自检状态"
               />
             </figure>
 
             <figure
+              class="hero-card hero-card--center hero-card--flagship is-active-card"
+              data-card="1"
+              tabindex="0"
+              aria-label="高清远控主桌面预览"
+              aria-current="true"
+            >
+              <div class="remote-mock">
+                <div class="remote-mock__bar">
+                  <div class="remote-mock__tabs">
+                    <div class="window-dots" aria-hidden="true">
+                      <span class="window-dot window-dot--red"></span>
+                      <span class="window-dot window-dot--amber"></span>
+                      <span class="window-dot window-dot--green"></span>
+                    </div>
+                    <span class="remote-mock__tab remote-mock__tab--active">屏幕 1 · 主屏</span>
+                    <span class="remote-mock__tab">屏幕 2 · 4K 外接 ↗</span>
+                    <span class="remote-mock__tab remote-mock__tab--hidpi">HiDPI</span>
+                  </div>
+                  <span class="remote-mock__hud">
+                    <span class="remote-mock__hud-dot" aria-hidden="true"></span>
+                    P2P · UDP · 4:4:4 · 60fps
+                  </span>
+                </div>
+
+                <div class="remote-mock__workspace">
+                  <div class="remote-mock__ide">
+                    <span class="remote-mock__file">Cursor · src/vibe_p2p/punch.rs</span>
+                    <pre class="remote-mock__code"><span class="tok-kw">pub async fn</span> <span class="tok-fn">race_vibe_p2p</span>(peer: &amp;str) {
+  <span class="tok-var">let</span> nat = probe_bypass_fake_ip().<span class="tok-kw">await</span>?;
+  <span class="tok-cm">// L0 LAN -&gt; L3 ICE -&gt; L5 Birthday</span>
+  <span class="tok-kw">if</span> path.is_direct() {
+    <span class="tok-ok">stream.hot_swap_atomic();</span>
+  }
+}</pre>
+                    <div class="remote-mock__agent">
+                      <strong>AI Agent · 实时构建已完成</strong>
+                      <span>localhost:3000 已自动转发至本机浏览器</span>
+                    </div>
+                  </div>
+
+                  <div class="remote-mock__browser">
+                    <span class="remote-mock__url">http://localhost:3000 · DevTools</span>
+                    <div class="remote-mock__orb">
+                      <span class="remote-mock__orb-title">星核控制中心 Ctrl+Opt+G</span>
+                      <div class="remote-mock__orb-row"><span>画质</span><strong>代码清晰 4:4:4</strong></div>
+                      <div class="remote-mock__orb-row"><span>码率</span><span class="is-sky">30 Mbps · 42 MB</span></div>
+                      <div class="remote-mock__orb-row"><span>快捷键透传</span><span class="is-mint">开启</span></div>
+                      <div class="remote-mock__orb-row"><span>工位黑屏静音</span><span class="is-mint">开启</span></div>
+                      <div class="remote-mock__orb-row"><span>端口转发</span><span class="is-brand">:3000 活跃</span></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </figure>
+
+            <figure
               class="hero-card hero-card--right"
               data-card="2"
               tabindex="0"
-              aria-label="远程终端界面预览"
+              aria-label="辅助终端与端口转发预览"
             >
               <img
                 src="./src/assets/shots/exp-terminal.webp"
                 width="1319"
                 height="768"
                 decoding="async"
-                alt="VibeRemote 多页签远程辅助终端界面，支持 Zsh 与端到端加密低带宽直连"
+                alt="VibeRemote 多页签远程辅助终端界面，展示 Zsh 与 localhost:3000 端口转发隧道"
               />
             </figure>
           </div>
@@ -275,7 +325,7 @@
               data-deck-pill="0"
               aria-pressed="false"
             >
-              文件传输
+              我的设备工作台
             </button>
             <button
               type="button"
@@ -283,7 +333,7 @@
               data-deck-pill="1"
               aria-pressed="true"
             >
-              我的设备
+              高清远控主桌面
             </button>
             <button
               type="button"
@@ -291,181 +341,223 @@
               data-deck-pill="2"
               aria-pressed="false"
             >
-              远程终端
+              终端与端口转发
             </button>
           </div>
         </div>
       </section>
 
-      <section id="experience" class="experience" aria-label="核心办公体验">
+      <section id="experience" class="experience" aria-labelledby="exp-heading">
         <div class="exp-runway" data-exp-runway>
           <div class="exp-sticky">
-            <div class="container exp-grid">
-              <div class="exp-steps" role="list">
-                <button
-                  type="button"
-                  class="exp-step is-active"
-                  data-exp-step="0"
-                  aria-pressed="true"
-                >
-                  <h2 class="exp-step__title">字字清晰</h2>
-                  <p class="exp-step__desc">
-                    真彩无损压缩，文档表格与图表锐利如本地。
-                  </p>
-                </button>
-
-                <button
-                  type="button"
-                  class="exp-step"
-                  data-exp-step="1"
-                  aria-pressed="false"
-                >
-                  <h2 class="exp-step__title">文件快传</h2>
-                  <p class="exp-step__desc">
-                    对称双栏液态玻璃浏览器，拖拽即传、断点续传。
-                  </p>
-                </button>
-
-                <button
-                  type="button"
-                  class="exp-step"
-                  data-exp-step="2"
-                  aria-pressed="false"
-                >
-                  <h2 class="exp-step__title">辅助终端</h2>
-                  <p class="exp-step__desc">
-                    多页签独立远程终端，不占画面流也能极速巡检。
-                  </p>
-                </button>
-
-                <button
-                  type="button"
-                  class="exp-step"
-                  data-exp-step="3"
-                  aria-pressed="false"
-                >
-                  <h2 class="exp-step__title">工位安心</h2>
-                  <p class="exp-step__desc">
-                    连入自动黑屏静音，断开自动锁屏防窥视。
-                  </p>
-                </button>
-              </div>
-
-              <div class="exp-stage-wrap">
-                <div class="exp-stage" data-active="0">
-                  <div
-                    class="exp-panel is-active"
-                    data-panel="0"
-                    aria-hidden="false"
+            <div class="container">
+              <h2 id="exp-heading" class="exp-section-heading">四件小事，让远控像坐在本机前</h2>
+              <div class="exp-grid">
+                <div class="exp-steps" role="list">
+                  <button
+                    type="button"
+                    class="exp-step is-active"
+                    data-exp-step="0"
+                    aria-pressed="true"
                   >
-                    <div class="compare-window">
-                      <div class="compare-window__bar">
-                        <div class="window-dots" aria-hidden="true">
-                          <span class="window-dot window-dot--red"></span>
-                          <span class="window-dot window-dot--amber"></span>
-                          <span class="window-dot window-dot--green"></span>
-                        </div>
-                        <span class="compare-window__title">
-                          Q4 财务预算与汇报.xlsx
-                        </span>
-                        <span class="compare-window__badge">4:4:4</span>
-                      </div>
+                    <div class="exp-step__head">
+                      <span class="exp-step__num">01</span>
+                      <h3 class="exp-step__title">4:4:4 代码如刀刻</h3>
+                    </div>
+                    <p class="exp-step__desc">
+                      真彩采样 + Metal 零拷贝，小字和红绿高亮绝不发虚。
+                    </p>
+                  </button>
 
-                      <div class="compare-window__body">
-                        <div class="compare-pane compare-pane--blur">
-                          <span class="compare-tag compare-tag--muted">
-                            普通远程画面
-                          </span>
-                          <div class="compare-sample compare-sample--blur">
-                            <div class="compare-amount">¥ 482,000.00</div>
-                            <div class="compare-table">
-                              <div class="compare-row compare-row--alert">
-                                重点项：华东区预算待终审
-                              </div>
-                              <div class="compare-row compare-row--growth">
-                                同比增幅 +18.6%
-                              </div>
-                            </div>
-                            <p class="compare-caption">细字与红蓝标注意外发虚</p>
+                  <button
+                    type="button"
+                    class="exp-step"
+                    data-exp-step="1"
+                    aria-pressed="false"
+                  >
+                    <div class="exp-step__head">
+                      <span class="exp-step__num">02</span>
+                      <h3 class="exp-step__title">多屏拖窗 · Opt+G 盯构建</h3>
+                    </div>
+                    <p class="exp-step__desc">
+                      页签拖出独立屏，按 Opt+G 缩成置顶小窗看 AI 跑完。
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    class="exp-step"
+                    data-exp-step="2"
+                    aria-pressed="false"
+                  >
+                    <div class="exp-step__head">
+                      <span class="exp-step__num">03</span>
+                      <h3 class="exp-step__title">跨网先打洞，丢包不卡手</h3>
+                    </div>
+                    <p class="exp-step__desc">
+                      L0–L5 多级 P2P 无感热切，FEC 抗丢包 + 独立输入。
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    class="exp-step"
+                    data-exp-step="3"
+                    aria-pressed="false"
+                  >
+                    <div class="exp-step__head">
+                      <span class="exp-step__num">04</span>
+                      <h3 class="exp-step__title">工位黑屏，断开锁屏</h3>
+                    </div>
+                    <p class="exp-step__desc">
+                      连入自动黑屏静音，断开先还原显示再锁屏。
+                    </p>
+                  </button>
+                </div>
+
+                <div class="exp-stage-wrap">
+                  <div class="exp-stage" data-active="0">
+                    <div class="exp-panel is-active" data-panel="0" aria-hidden="false">
+                      <div class="compare-window compare-window--ide">
+                        <div class="compare-window__bar">
+                          <div class="window-dots" aria-hidden="true">
+                            <span class="window-dot window-dot--red"></span>
+                            <span class="window-dot window-dot--amber"></span>
+                            <span class="window-dot window-dot--green"></span>
+                          </div>
+                          <span class="compare-window__title">Dashboard.tsx — Cursor · Chrome DevTools</span>
+                          <span class="compare-window__badge">VP9 I444 · 4:4:4</span>
+                        </div>
+
+                        <div class="compare-window__body">
+                          <div class="compare-pane compare-pane--blur">
+                            <span class="compare-tag compare-tag--muted">常规 4:2:0 压缩</span>
+                            <pre class="compare-codebox compare-codebox--blur"><span class="tok-kw">export async function</span> <span class="tok-fn">syncDiff()</span>
+  <span class="tok-var">const</span> chroma = "4:4:4";
+<span class="tok-var">- color: #e11d48;</span> <span class="tok-cm">/* 4:2:0 */</span>
+<span class="tok-ok">+ color: #34d399;</span> <span class="tok-ok">/* 4:4:4 */</span></pre>
+                            <p class="compare-caption">彩色小字与细线发虚</p>
+                          </div>
+
+                          <div class="compare-pane compare-pane--sharp">
+                            <span class="compare-tag compare-tag--brand">VibeRemote 4:4:4</span>
+                            <pre class="compare-codebox"><span class="tok-kw">export async function</span> <span class="tok-fn">syncDiff()</span>
+  <span class="tok-var">const</span> chroma = "4:4:4";
+<span class="tok-var">- color: #e11d48;</span> <span class="tok-cm">/* 4:2:0 */</span>
+<span class="tok-ok">+ color: #34d399;</span> <span class="tok-ok">/* 4:4:4 */</span></pre>
+                            <p class="compare-caption compare-caption--sharp">红绿高亮与 1px 边框刀刻般清晰</p>
                           </div>
                         </div>
+                      </div>
+                    </div>
 
-                        <div class="compare-pane compare-pane--sharp">
-                          <span class="compare-tag compare-tag--brand">
-                            VibeRemote 清晰模式
-                          </span>
-                          <div class="compare-sample compare-sample--sharp">
-                            <div class="compare-amount">¥ 482,000.00</div>
-                            <div class="compare-table">
-                              <div class="compare-row compare-row--alert">
-                                重点项：华东区预算待终审
-                              </div>
-                              <div class="compare-row compare-row--growth">
-                                同比增幅 +18.6%
-                              </div>
+                    <div class="exp-panel" data-panel="1" aria-hidden="true">
+                      <div class="stage-card">
+                        <div class="remote-mock__bar">
+                          <div class="remote-mock__tabs">
+                            <div class="window-dots" aria-hidden="true">
+                              <span class="window-dot window-dot--red"></span>
+                              <span class="window-dot window-dot--amber"></span>
+                              <span class="window-dot window-dot--green"></span>
                             </div>
-                            <p class="compare-caption compare-caption--sharp">
-                              小字与 1px 表格线刀刻般锐利
-                            </p>
+                            <span class="remote-mock__tab remote-mock__tab--active">屏幕 1 · IDE</span>
+                            <span class="remote-mock__tab">屏幕 2 · Chrome ↗ 拖出独立窗</span>
+                          </div>
+                          <span class="remote-mock__tab remote-mock__tab--hidpi">HiDPI 匹配</span>
+                        </div>
+
+                        <div class="stage-card__body">
+                          <div class="stage-pip-card">
+                            <div class="stage-pip-card__top">
+                              <span class="stage-pip-badge">⌥G 置顶巡航小窗</span>
+                              <span class="stage-pip-hint">双击秒回全屏</span>
+                            </div>
+                            <div class="stage-pip-log">
+                              <div>&gt; claude-code run --tests</div>
+                              <div class="tok-ok">✓ 467 passed · dist built in 1.4s</div>
+                              <div class="tok-fn">localhost:3000 ready</div>
+                            </div>
+                            <div class="stage-pip-progress" aria-hidden="true"><span></span></div>
+                          </div>
+
+                          <div class="remote-mock__orb">
+                            <span class="remote-mock__orb-title">星核悬浮控制中心 ⌃⌥G</span>
+                            <div class="remote-mock__orb-row"><span>窗口模式</span><span class="is-sky">全屏 / 适应 / 小窗</span></div>
+                            <div class="remote-mock__orb-row"><span>HiDPI 缩放</span><span class="is-mint">断开自动还原</span></div>
+                            <div class="remote-mock__orb-row"><span>独立窗拖出</span><span class="is-brand">双屏对双屏</span></div>
+                            <div class="remote-mock__orb-row"><span>悬浮球</span><span>2.5s 自动贴边</span></div>
                           </div>
                         </div>
                       </div>
                     </div>
-                  </div>
 
-                  <div class="exp-panel" data-panel="1" aria-hidden="true">
-                    <div class="multiscreen-showcase">
-                      <img
-                        src="./src/assets/shots/exp-file-transfer.webp"
-                        width="1320"
-                        height="760"
-                        loading="lazy"
-                        decoding="async"
-                        alt="VibeRemote 对称双栏双向文件传输界面，展示本机与远端目录、快捷工具栏与加密传输队列"
-                      />
-                      <div class="showcase-pills" aria-hidden="true">
-                        <span class="showcase-pill">对称双栏浏览</span>
-                        <span class="showcase-pill showcase-pill--accent">
-                          拖拽即传 · 断点续传
-                        </span>
+                    <div class="exp-panel" data-panel="2" aria-hidden="true">
+                      <div class="stage-card">
+                        <div class="stage-p2p">
+                          <div class="stage-p2p__top">
+                            <h3 class="stage-p2p__title">L0–L5 P2P 打洞 + 后台无感热切</h3>
+                            <span class="remote-mock__hud">
+                              <span class="remote-mock__hud-dot" aria-hidden="true"></span>
+                              P2P · UDP · 0 B 中继流量
+                            </span>
+                          </div>
+
+                          <div class="stage-p2p__ladder">
+                            <div class="stage-p2p__node stage-p2p__node--active">
+                              <strong>L0 · LAN</strong>
+                              <span>局域网 / 组网</span>
+                              <small>直接通信</small>
+                            </div>
+                            <div class="stage-p2p__node">
+                              <strong>L1–L2</strong>
+                              <span>IPv6 / UPnP</span>
+                              <small>端口映射直达</small>
+                            </div>
+                            <div class="stage-p2p__node">
+                              <strong>L3 · ICE</strong>
+                              <span>WebRTC 打洞</span>
+                              <small>双 Cone 穿透</small>
+                            </div>
+                            <div class="stage-p2p__node">
+                              <strong>L4 · SEQ</strong>
+                              <span>端口预测</span>
+                              <small>顺序对称 NAT</small>
+                            </div>
+                            <div class="stage-p2p__node stage-p2p__node--active">
+                              <strong>L5 · RAND</strong>
+                              <span>生日攻击</span>
+                              <small>单侧随机对称破冰</small>
+                            </div>
+                            <div class="stage-p2p__node">
+                              <strong>FALLBACK</strong>
+                              <span>TLS 1.3 WSS</span>
+                              <small>受限网保底连通</small>
+                            </div>
+                          </div>
+
+                          <div class="stage-p2p__footer">
+                            <span class="stage-chip stage-chip--mint">KCP-UDP FEC 抗丢包</span>
+                            <span class="stage-chip stage-chip--mint">独立加密高优输入通道</span>
+                            <span class="stage-chip">Fake-IP 代理绕过</span>
+                          </div>
+                        </div>
                       </div>
                     </div>
-                  </div>
 
-                  <div class="exp-panel" data-panel="2" aria-hidden="true">
-                    <div class="multiscreen-showcase">
-                      <img
-                        src="./src/assets/shots/exp-terminal.webp"
-                        width="1319"
-                        height="768"
-                        loading="lazy"
-                        decoding="async"
-                        alt="VibeRemote 多页签远程辅助终端界面，支持 Zsh 与独立端到端加密通道低带宽快速响应"
-                      />
-                      <div class="showcase-pills" aria-hidden="true">
-                        <span class="showcase-pill">多页签独立会话</span>
-                        <span class="showcase-pill showcase-pill--accent">
-                          低带宽极速直连
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div class="exp-panel" data-panel="3" aria-hidden="true">
-                    <div class="multiscreen-showcase">
-                      <img
-                        src="./src/assets/shots/exp-privacy.webp"
-                        width="1349"
-                        height="768"
-                        loading="lazy"
-                        decoding="async"
-                        alt="VibeRemote 本机被控与隐私防窥设置界面，支持黑屏自动静音、连入自动黑屏与断开自动锁屏"
-                      />
-                      <div class="showcase-pills" aria-hidden="true">
-                        <span class="showcase-pill">黑屏静音防窥</span>
-                        <span class="showcase-pill showcase-pill--accent">
-                          断开自动锁屏
-                        </span>
+                    <div class="exp-panel" data-panel="3" aria-hidden="true">
+                      <div class="multiscreen-showcase">
+                        <img
+                          src="./src/assets/shots/exp-privacy.webp"
+                          width="1349"
+                          height="768"
+                          loading="lazy"
+                          decoding="async"
+                          alt="VibeRemote 本机被控与隐私防窥设置界面，支持黑屏自动静音、连入自动黑屏与断开自动锁屏"
+                        />
+                        <div class="showcase-pills" aria-hidden="true">
+                          <span class="showcase-pill">黑屏静音防窥</span>
+                          <span class="showcase-pill showcase-pill--accent">断开先还原再锁屏</span>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -476,152 +568,109 @@
         </div>
       </section>
 
-      <section id="focus" class="section focus" aria-labelledby="focus-title">
+      <section id="capabilities" class="section" aria-labelledby="bento-title">
         <div class="container">
-          <h2 id="focus-title" class="section-heading">只做办公，不做游戏</h2>
+          <h2 id="bento-title" class="section-heading">不止画面好，整套工作流都顺手</h2>
+          <p class="section-sub">把 Mac 开发者每天用得到的能力，装进约 35 MB 的纯净应用。</p>
 
-          <div class="focus-grid">
-            <article class="focus-card focus-card--yes">
-              <div class="focus-card__head">
-                <div class="focus-card__icon focus-card__icon--yes" aria-hidden="true">
-                  <svg
-                    width="18"
-                    height="18"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2.4"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <path d="M20 6 9 17l-5-5" />
-                  </svg>
+          <div class="bento-grid">
+            <article class="bento-card">
+              <div class="bento-visual" aria-hidden="true">
+                <div class="keycap-row">
+                  <span class="keycap">⌘ Tab</span>
+                  <span class="keycap">⌃ ← →</span>
+                  <span class="keycap">⌃⌥ Esc</span>
                 </div>
-                <h3 class="focus-card__title">为 Mac 办公而生</h3>
               </div>
-              <p class="focus-card__desc">
-                清晰文档 · 多屏独立窗 · 双向文件快传 · 辅助终端 · 快捷键透传 · 隐私防窥
-              </p>
+              <div>
+                <h3 class="bento-card__title">原生 Mac 快捷键</h3>
+                <p class="bento-card__desc">完整透传系统键，7 组热键防 IDE 冲突。</p>
+              </div>
             </article>
 
-            <article class="focus-card focus-card--no">
-              <div class="focus-card__head">
-                <div class="focus-card__icon focus-card__icon--no" aria-hidden="true">
-                  <svg
-                    width="18"
-                    height="18"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2.4"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  >
-                    <path d="M18 6 6 18" />
-                    <path d="m6 6 12 12" />
-                  </svg>
-                </div>
-                <h3 class="focus-card__title">不做游戏串流</h3>
+            <article class="bento-card">
+              <div class="bento-visual" aria-hidden="true">
+                <span class="tunnel-pill">remote:3000 → 127.0.0.1:3000</span>
+                <span class="bento-micro-note">独立隧道 · 不中断主桌面会话</span>
               </div>
-              <p class="focus-card__desc">
-                放弃 144Hz 游戏与手柄，换来更稳的办公连接与 35 MB 轻量无广。
-              </p>
+              <div>
+                <h3 class="bento-card__title">一键端口转发</h3>
+                <p class="bento-card__desc">3000 / 5173 / 8080 直通本机浏览器。</p>
+              </div>
+            </article>
+
+            <article class="bento-card">
+              <div class="bento-visual bento-visual--shot">
+                <img
+                  src="./src/assets/shots/exp-file-transfer.webp"
+                  width="1320"
+                  height="760"
+                  loading="lazy"
+                  decoding="async"
+                  alt="VibeRemote 对称双栏双向文件传输界面"
+                />
+              </div>
+              <div>
+                <h3 class="bento-card__title">双栏快传与终端</h3>
+                <p class="bento-card__desc">拖拽断点续传，独立终端不占视频带宽。</p>
+              </div>
+            </article>
+
+            <article class="bento-card">
+              <div class="bento-visual" aria-hidden="true">
+                <div class="bitrate-track"><span></span></div>
+                <span class="bitrate-label">30 Mbps 上限 · 本次已用 48 MB</span>
+              </div>
+              <div>
+                <h3 class="bento-card__title">码率与流量透明</h3>
+                <p class="bento-card__desc">1–100 Mbps 可调，静止自动降帧停编。</p>
+              </div>
+            </article>
+
+            <article class="bento-card">
+              <div class="bento-visual" aria-hidden="true">
+                <span class="mint-pill">
+                  <span class="mint-pill__dot"></span>
+                  Notarized Developer ID
+                </span>
+                <span class="bento-micro-note">NaCl 端到端加密 · TLS 1.3 WSS</span>
+              </div>
+              <div>
+                <h3 class="bento-card__title">Apple 官方公证</h3>
+                <p class="bento-card__desc">覆盖升级不掉权限，SHA-256 自动更新。</p>
+              </div>
+            </article>
+
+            <article class="bento-card">
+              <div class="bento-visual" aria-hidden="true">
+                <div class="scope-pills">
+                  <span class="scope-pill scope-pill--brand">macOS 原生</span>
+                  <span class="scope-pill scope-pill--mint">零广告弹窗</span>
+                  <span class="scope-pill scope-pill--mono">35 MB</span>
+                </div>
+              </div>
+              <div>
+                <h3 class="bento-card__title">35 MB 纯净克制</h3>
+                <p class="bento-card__desc">专注 Apple 生态，无游戏冗余无广告。</p>
+              </div>
             </article>
           </div>
+
+          <nav class="subpage-links" aria-label="深入了解子页面">
+            <a href="/features.html" class="subpage-pill">探索全部能力 →</a>
+            <a href="/network.html" class="subpage-pill">了解 P2P 穿透与安全架构 →</a>
+            <a href="/faq.html" class="subpage-pill">常见问题 →</a>
+          </nav>
         </div>
       </section>
 
-      <section id="security" class="section closing" aria-label="安全保障与下载">
+      <section id="security" class="section closing" aria-label="下载与内测邀请">
         <div class="container">
-          <ul class="trust-grid">
-            <li class="trust-badge">
-              <span class="trust-badge__icon trust-badge__icon--mint" aria-hidden="true">
-                <svg
-                  width="18"
-                  height="18"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                >
-                  <path
-                    d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"
-                  />
-                  <path d="m9 12 2 2 4-4" />
-                </svg>
-              </span>
-              <span class="trust-badge__label">Apple 官方公证</span>
-            </li>
-
-            <li class="trust-badge">
-              <span class="trust-badge__icon trust-badge__icon--brand" aria-hidden="true">
-                <svg
-                  width="18"
-                  height="18"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                >
-                  <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
-                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-                </svg>
-              </span>
-              <span class="trust-badge__label">端到端加密</span>
-            </li>
-
-            <li class="trust-badge">
-              <span class="trust-badge__icon trust-badge__icon--coral" aria-hidden="true">
-                <svg
-                  width="18"
-                  height="18"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                >
-                  <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" />
-                  <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" />
-                  <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" />
-                  <path d="m2 2 20 20" />
-                </svg>
-              </span>
-              <span class="trust-badge__label">黑屏静音防窥</span>
-            </li>
-
-            <li class="trust-badge">
-              <span class="trust-badge__icon trust-badge__icon--sky" aria-hidden="true">
-                <svg
-                  width="18"
-                  height="18"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                >
-                  <path d="M12 20h.01" />
-                  <path d="M2 8.82a15 15 0 0 1 20 0" />
-                  <path d="M5 12.859a10 10 0 0 1 14 0" />
-                  <path d="M8.5 16.429a5 5 0 0 1 7 0" />
-                </svg>
-              </span>
-              <span class="trust-badge__label">企业网稳定直连</span>
-            </li>
-          </ul>
-
           <div id="download" class="download-banner">
             <svg
               class="download-banner__mark"
-              width="58"
-              height="58"
+              width="54"
+              height="54"
               viewBox="0 0 128 128"
               fill="none"
               aria-hidden="true"
@@ -684,6 +733,8 @@
                 <span class="btn-meta" data-release-size>35 MB</span>
               </a>
 
+              <a href="#contact" class="btn-ghost-dark">扫码拿内测邀请码 ↓</a>
+
               <button
                 type="button"
                 class="btn-copy-link btn-copy-link--dark"
@@ -737,61 +788,23 @@
             <p class="download-banner__meta">
               <span class="mono-inline" data-release-filename>VibeRemote-1.5.24-arm64.dmg</span>
               · <span data-release-macos>macOS 12.3+</span> · Apple Silicon (M1–M4)
-              · <a href="#contact" class="banner-contact-link">内测需邀请码，下方扫码获取 ↓</a>
             </p>
           </div>
 
-          <section id="contact" class="contact-card" aria-labelledby="contact-title">
+          <section id="contact" class="contact-card contact-card--compact" aria-labelledby="contact-title">
             <div class="contact-card__copy">
               <div class="contact-pill">
-                <svg
-                  class="icon-wechat"
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  aria-hidden="true"
-                  focusable="false"
-                >
-                  <path
-                    d="M9.5 4C5.36 4 2 6.86 2 10.4c0 1.98 1.07 3.75 2.74 4.92L4 18l2.9-1.45c.82.22 1.7.35 2.6.35.33 0 .66-.02.98-.05-.21-.56-.33-1.16-.33-1.78 0-3.03 2.84-5.48 6.35-5.48.24 0 .48.01.71.04C16.67 6.39 13.42 4 9.5 4z"
-                    fill="#07C160"
-                  />
-                  <path
-                    d="M16.5 11.2c-2.93 0-5.3 2.02-5.3 4.5 0 2.49 2.37 4.5 5.3 4.5.64 0 1.25-.1 1.82-.28L20.5 21l-.54-1.94c1.14-.83 1.84-2.04 1.84-3.36 0-2.48-2.37-4.5-5.3-4.5z"
-                    fill="#07C160"
-                  />
+                <svg class="icon-wechat" width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
+                  <path d="M9.5 4C5.36 4 2 6.86 2 10.4c0 1.98 1.07 3.75 2.74 4.92L4 18l2.9-1.45c.82.22 1.7.35 2.6.35.33 0 .66-.02.98-.05-.21-.56-.33-1.16-.33-1.78 0-3.03 2.84-5.48 6.35-5.48.24 0 .48.01.71.04C16.67 6.39 13.42 4 9.5 4z" fill="#07C160" />
+                  <path d="M16.5 11.2c-2.93 0-5.3 2.02-5.3 4.5 0 2.49 2.37 4.5 5.3 4.5.64 0 1.25-.1 1.82-.28L20.5 21l-.54-1.94c1.14-.83 1.84-2.04 1.84-3.36 0-2.48-2.37-4.5-5.3-4.5z" fill="#07C160" />
                 </svg>
-                <span>内测邀请 · 商务合作</span>
+                <span>内测邀请 · 一对一反馈</span>
               </div>
 
-              <h2 id="contact-title" class="contact-card__title">联系我们</h2>
+              <h2 id="contact-title" class="contact-card__title">扫码加作者微信，备注「邀请码」</h2>
               <p class="contact-card__desc">
-                想抢先体验 VibeRemote 获取内测邀请码，或洽谈商务合作与产品建议？扫码添加作者微信，直接一对一沟通。
+                当前为邀请码内测，下载安装包后凭码激活；实测反馈与合作也可直接沟通。
               </p>
-
-              <div class="contact-scenarios">
-                <div class="contact-scenario">
-                  <div class="contact-scenario__head">
-                    <span class="contact-dot contact-dot--brand" aria-hidden="true"></span>
-                    <strong>获取内测邀请码</strong>
-                  </div>
-                  <p>备注「邀请码」优先通过，下载后即可激活使用</p>
-                </div>
-
-                <div class="contact-scenario">
-                  <div class="contact-scenario__head">
-                    <span class="contact-dot contact-dot--mint" aria-hidden="true"></span>
-                    <strong>商务合作与交流</strong>
-                  </div>
-                  <p>合作洽谈、团队定制需求、使用体验反馈</p>
-                </div>
-              </div>
-
-              <div class="contact-card__footnote">
-                <span class="contact-tag-mint">微信扫码直连作者</span>
-                <span class="contact-card__hours">工作日与晚间均会及时回复</span>
-              </div>
             </div>
 
             <div class="contact-card__qr-col">
@@ -802,36 +815,17 @@
                   height="1131"
                   loading="lazy"
                   decoding="async"
-                  alt="VibeRemote 作者微信二维码（HcySunYang），扫码添加好友获取邀请码或洽谈合作"
+                  alt="VibeRemote 作者微信二维码，扫码备注邀请码或反馈"
                 />
               </div>
-              <p class="contact-qr-caption">
-                打开微信「扫一扫」· 备注「邀请码」或「合作」
-              </p>
               <p class="contact-qr-mobile-hint">
-                手机浏览可长按上方二维码或点击保存，再打开微信「扫一扫」从相册识别
+                手机可长按二维码或点击下方保存，再打开微信「扫一扫」从相册识别
               </p>
               <a
                 href="/contact-wechat-qr.jpg"
                 download="VibeRemote-WeChat-QR.jpg"
                 class="btn-save-qr btn-save-qr--mobile-card"
               >
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                  focusable="false"
-                >
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                  <polyline points="7 10 12 15 17 10" />
-                  <line x1="12" x2="12" y1="15" y2="3" />
-                </svg>
                 <span>保存微信二维码图片</span>
               </a>
             </div>
@@ -881,9 +875,15 @@
             />
             <circle cx="94.5" cy="34.5" r="3" fill="#34D399" />
           </svg>
-          <span>VibeRemote · 专注 Mac 高效远程办公</span>
+          <span>VibeRemote · macOS 专属远程桌面</span>
         </div>
         <div class="site-footer__meta">
+          <a href="/features.html" class="site-footer__link">全部能力</a>
+          <span class="site-footer__sep" aria-hidden="true">·</span>
+          <a href="/network.html" class="site-footer__link">网络与安全</a>
+          <span class="site-footer__sep" aria-hidden="true">·</span>
+          <a href="/faq.html" class="site-footer__link">常见问题</a>
+          <span class="site-footer__sep" aria-hidden="true">·</span>
           <a href="/legal/terms.html" class="site-footer__link">用户协议</a>
           <span class="site-footer__sep" aria-hidden="true">·</span>
           <a href="/legal/privacy.html" class="site-footer__link">隐私政策</a>
@@ -896,7 +896,7 @@
             联系我们
           </button>
           <span class="site-footer__sep" aria-hidden="true">·</span>
-          <span class="site-footer__copy">© 2026 VibeRemote</span>
+          <span class="site-footer__copy">© 2026</span>
         </div>
       </div>
     </footer>
