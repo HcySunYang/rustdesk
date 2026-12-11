@@ -9,6 +9,10 @@ mod verified_dmg;
 #[path = "macos/verified_dmg_tests.rs"]
 mod verified_dmg_tests;
 
+#[cfg(test)]
+#[path = "macos_vt_tests.rs"]
+pub(crate) mod vt_zerocopy_tests;
+
 use super::{validate_install_app_name, CursorData, ResultType};
 use cocoa::{
     appkit::{NSApp, NSApplication, NSApplicationActivationPolicy::*},
@@ -997,6 +1001,40 @@ pub fn toggle_blank_screen(_v: bool) {
 
 pub fn block_input(_v: bool) -> (bool, String) {
     (true, "".to_owned())
+}
+
+pub type VibeMacZeroCopySetFrameFn =
+    unsafe extern "C" fn(handle_id: u64, cv_pixel_buffer: *mut c_void) -> bool;
+
+extern "C" {
+    fn MacVtZeroCopyRegisterTextureCb(cb: Option<VibeMacZeroCopySetFrameFn>);
+    fn MacVtZeroCopyHasTextureCb() -> bool;
+    fn MacVtZeroCopySetTextureFrame(handle_id: u64, cv_pixel_buffer: *mut c_void) -> bool;
+}
+
+/// Public C ABI exported by `libviberemote_core.dylib` so the macOS Swift runner can register
+/// its `FlutterTexture` zero-copy Metal frame callback without adding any FRB exports.
+#[cfg(test)]
+pub(crate) static ZEROCOPY_CB_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+#[no_mangle]
+pub extern "C" fn vibe_macos_register_zerocopy_texture_cb(
+    cb: Option<VibeMacZeroCopySetFrameFn>,
+) {
+    unsafe { MacVtZeroCopyRegisterTextureCb(cb) }
+}
+
+#[no_mangle]
+pub extern "C" fn vibe_macos_zerocopy_texture_has_callback() -> bool {
+    unsafe { MacVtZeroCopyHasTextureCb() }
+}
+
+#[no_mangle]
+pub extern "C" fn vibe_macos_zerocopy_texture_set_frame(
+    handle_id: u64,
+    cv_pixel_buffer: *mut c_void,
+) -> bool {
+    unsafe { MacVtZeroCopySetTextureFrame(handle_id, cv_pixel_buffer) }
 }
 
 pub fn is_installed() -> bool {

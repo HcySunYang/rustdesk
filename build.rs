@@ -33,6 +33,14 @@ fn build_mac() {
         .file(sck_file)
         .compile("macos_sck");
     println!("cargo:rerun-if-changed={}", sck_file);
+
+    let vt_file = "src/platform/macos_vt_zerocopy.mm";
+    cc::Build::new()
+        .flag("-std=c++17")
+        .flag("-fobjc-arc")
+        .file(vt_file)
+        .compile("macos_vt_zerocopy");
+    println!("cargo:rerun-if-changed={}", vt_file);
 }
 
 #[cfg(all(windows, feature = "inline"))]
@@ -134,6 +142,7 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=ScreenCaptureKit");
         println!("cargo:rustc-link-lib=framework=CoreMedia");
         println!("cargo:rustc-link-lib=framework=CoreVideo");
+        println!("cargo:rustc-link-lib=framework=VideoToolbox");
         println!("cargo:rustc-link-lib=framework=IOSurface");
         println!("cargo:rustc-link-lib=framework=CoreGraphics");
         println!("cargo:rustc-link-lib=framework=Foundation");

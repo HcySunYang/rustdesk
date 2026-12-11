@@ -3263,7 +3263,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 if pixelbuffer {
                     handler.on_rgba(display, data);
                 } else {
-                    #[cfg(all(feature = "vram", feature = "flutter"))]
+                    #[cfg(all(any(feature = "vram", target_os = "macos"), feature = "flutter"))]
                     handler.on_texture(display, _texture);
                 }
             },
@@ -3558,16 +3558,16 @@ mod tests {
     async fn a_clipboard_queued_before_this_rounds_login_is_dropped() {
         let (mut remote, mut peer, mut far) = remote_and_peer().await;
         assert!(!remote.is_connected);
-        assert!(remote.handle_msg_from_ui(clipboard(), &mut peer).await);
+        assert!(remote.handle_msg_from_ui(clipboard(), &mut peer, None).await);
         assert!(
             !arrives(&mut far).await,
             "a clipboard went out before the login"
         );
-        assert!(remote.handle_msg_from_ui(auth_2fa(), &mut peer).await);
+        assert!(remote.handle_msg_from_ui(auth_2fa(), &mut peer, None).await);
         assert!(arrives(&mut far).await, "the 2FA code was held back");
 
         remote.is_connected = true;
-        assert!(remote.handle_msg_from_ui(clipboard(), &mut peer).await);
+        assert!(remote.handle_msg_from_ui(clipboard(), &mut peer, None).await);
         assert!(
             arrives(&mut far).await,
             "a clipboard after the login was held back"
@@ -3597,7 +3597,7 @@ mod tests {
                 let lc = &remote.handler.lc;
                 let msg = lc.write().unwrap().set_custom_fps(fps, false);
                 remote
-                    .handle_msg_from_ui(Data::Message(msg), &mut peer)
+                    .handle_msg_from_ui(Data::Message(msg), &mut peer, None)
                     .await;
             } else {
                 remote

@@ -13,6 +13,7 @@ pub struct Frame {
     inner: &'static [u8],
     bgra: BgraStorage,
     bgra_stride: usize,
+    locked: bool,
 }
 
 fn resolve_borrowed_plane_range(
@@ -58,12 +59,70 @@ impl Frame {
             inner,
             bgra: BgraStorage::Empty,
             bgra_stride: 0,
+            locked: true,
         }
     }
 
     #[inline]
     pub fn inner(&self) -> &[u8] {
         self.inner
+    }
+
+    #[inline]
+    pub fn iosurface(&self) -> IOSurfaceRef {
+        self.surface
+    }
+
+    /// Releases the CPU read lock so VideoToolbox / GPU hardware can consume the
+    /// `IOSurface` directly without CPU/GPU contention, while keeping `CFRetain`
+    /// and `IOSurfaceIncrementUseCount` active until `Drop`.
+    pub fn unlock_for_hardware(&mut self) {
+        if self.locked {
+            unsafe {
+                IOSurfaceUnlock(self.surface, SURFACE_LOCK_READ_ONLY, ptr::null_mut());
+            }
+            self.locked = false;
+            self.inner = &[];
+            self.bgra = BgraStorage::Empty;
+        }
+    }
+
+    /// Returns bounds-checked `(y_plane, y_stride, uv_plane, uv_stride)` views
+    /// while the `IOSurface` is CPU-locked for reading.
+    pub fn nv12_planes(&self) -> Option<(&[u8], usize, &[u8], usize)> {
+        if !self.locked || self.surface.is_null() || self.inner.is_empty() {
+            return None;
+        }
+        unsafe {
+            if IOSurfaceGetPlaneCount(self.surface) < 2 {
+                return None;
+            }
+            let base_addr = self.inner.as_ptr() as usize;
+            let alloc_size = self.inner.len();
+
+            let y_ptr = IOSurfaceGetBaseAddressOfPlane(self.surface, 0) as usize;
+            let y_stride = IOSurfaceGetBytesPerRowOfPlane(self.surface, 0);
+            let y_h = IOSurfaceGetHeightOfPlane(self.surface, 0);
+
+            let uv_ptr = IOSurfaceGetBaseAddressOfPlane(self.surface, 1) as usize;
+            let uv_stride = IOSurfaceGetBytesPerRowOfPlane(self.surface, 1);
+            let uv_h = IOSurfaceGetHeightOfPlane(self.surface, 1);
+
+            let (y_off, y_len) =
+                resolve_borrowed_plane_range(base_addr, alloc_size, y_ptr, y_stride, y_h)?;
+            let (uv_off, uv_len) =
+                resolve_borrowed_plane_range(base_addr, alloc_size, uv_ptr, uv_stride, uv_h)?;
+            if y_len == 0 || uv_len == 0 {
+                return None;
+            }
+
+            Some((
+                &self.inner[y_off..y_off + y_len],
+                y_stride,
+                &self.inner[uv_off..uv_off + uv_len],
+                uv_stride,
+            ))
+        }
     }
 
     pub fn stride(&self) -> usize {
@@ -141,7 +200,9 @@ impl ops::Deref for Frame {
 impl Drop for Frame {
     fn drop(&mut self) {
         unsafe {
-            IOSurfaceUnlock(self.surface, SURFACE_LOCK_READ_ONLY, ptr::null_mut());
+            if self.locked {
+                IOSurfaceUnlock(self.surface, SURFACE_LOCK_READ_ONLY, ptr::null_mut());
+            }
 
             IOSurfaceDecrementUseCount(self.surface);
             CFRelease(self.surface);

@@ -7,6 +7,11 @@ use std::{
 
 #[cfg(feature = "hwcodec")]
 use crate::hwcodec::*;
+#[cfg(target_os = "macos")]
+use crate::macos_vt::{
+    macos_vt_zerocopy_enabled, set_mac_vt_encode_disabled, MacVtDecodeStatus, MacVtDecoder,
+    MacVtEncoder, MacVtEncoderConfig,
+};
 #[cfg(feature = "mediacodec")]
 use crate::mediacodec::{MediaCodecDecoder, H264_DECODER_SUPPORT, H265_DECODER_SUPPORT};
 #[cfg(feature = "vram")]
@@ -55,6 +60,8 @@ pub enum EncoderCfg {
     HWRAM(HwRamEncoderConfig),
     #[cfg(feature = "vram")]
     VRAM(VRamEncoderConfig),
+    #[cfg(target_os = "macos")]
+    MacVt(MacVtEncoderConfig),
 }
 
 pub trait EncoderApi {
@@ -66,8 +73,10 @@ pub trait EncoderApi {
 
     fn yuvfmt(&self) -> EncodeYuvFormat;
 
-    #[cfg(feature = "vram")]
-    fn input_texture(&self) -> bool;
+    #[cfg(any(feature = "vram", target_os = "macos"))]
+    fn input_texture(&self) -> bool {
+        false
+    }
 
     fn set_quality(&mut self, ratio: f32) -> ResultType<()>;
 
@@ -116,6 +125,16 @@ pub struct Decoder {
     h264_vram: Option<VRamDecoder>,
     #[cfg(feature = "vram")]
     h265_vram: Option<VRamDecoder>,
+    #[cfg(target_os = "macos")]
+    h264_mac_vt: Option<MacVtDecoder>,
+    #[cfg(target_os = "macos")]
+    h265_mac_vt: Option<MacVtDecoder>,
+    #[cfg(target_os = "macos")]
+    mac_vt_err_count: u8,
+    #[cfg(target_os = "macos")]
+    mac_vt_decoded_any: bool,
+    #[cfg(all(target_os = "macos", feature = "hwcodec"))]
+    mac_vt_fallback_awaiting_keyframe: bool,
     #[cfg(feature = "mediacodec")]
     h264_media_codec: MediaCodecDecoder,
     #[cfg(feature = "mediacodec")]
@@ -169,6 +188,17 @@ impl Encoder {
                     Err(e)
                 }
             },
+            #[cfg(target_os = "macos")]
+            EncoderCfg::MacVt(_) => match MacVtEncoder::new(config, i444) {
+                Ok(vt) => Ok(Encoder {
+                    codec: Box::new(vt),
+                }),
+                Err(e) => {
+                    log::error!("new mac_vt encoder failed: {e:?}");
+                    set_mac_vt_encode_disabled(true);
+                    Err(e)
+                }
+            },
         }
     }
 
@@ -217,6 +247,15 @@ impl Encoder {
                 if VRamEncoder::available(CodecFormat::H265).len() > 0 {
                     h265vram_encoding = true;
                 }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if macos_vt_zerocopy_enabled() {
+            if _all_support_h264_decoding && MacVtEncoder::is_available(CodecFormat::H264) {
+                h264vram_encoding = true;
+            }
+            if _all_support_h265_decoding && MacVtEncoder::is_available(CodecFormat::H265) {
+                h265vram_encoding = true;
             }
         }
         #[allow(unused_mut)]
@@ -355,6 +394,11 @@ impl Encoder {
             encoding.h264 |= VRamEncoder::available(CodecFormat::H264).len() > 0;
             encoding.h265 |= VRamEncoder::available(CodecFormat::H265).len() > 0;
         }
+        #[cfg(target_os = "macos")]
+        if macos_vt_zerocopy_enabled() {
+            encoding.h264 |= MacVtEncoder::is_available(CodecFormat::H264);
+            encoding.h265 |= MacVtEncoder::is_available(CodecFormat::H265);
+        }
         encoding
     }
 
@@ -396,6 +440,8 @@ impl Encoder {
                     return;
                 }
             },
+            #[cfg(target_os = "macos")]
+            EncoderCfg::MacVt(vt) => vt.format,
         };
         let current = ENCODE_CODEC_FORMAT.lock().unwrap().clone();
         if current != format {
@@ -419,6 +465,8 @@ impl Encoder {
             EncoderCfg::HWRAM(_) => false,
             #[cfg(feature = "vram")]
             EncoderCfg::VRAM(_) => false,
+            #[cfg(target_os = "macos")]
+            EncoderCfg::MacVt(_) => false,
         };
         prefer_i444 && i444_useable && !decodings.is_empty()
     }
@@ -474,6 +522,11 @@ impl Decoder {
                 0
             };
         }
+        #[cfg(target_os = "macos")]
+        if macos_vt_zerocopy_enabled() && _use_texture_render && _luid.unwrap_or_default() != 0 {
+            decoding.ability_h264 |= 1;
+            decoding.ability_h265 |= 1;
+        }
         #[cfg(feature = "mediacodec")]
         if enable_hwcodec_option() {
             decoding.ability_h264 =
@@ -509,6 +562,8 @@ impl Decoder {
         let (mut h264_ram, mut h265_ram) = (None, None);
         #[cfg(feature = "vram")]
         let (mut h264_vram, mut h265_vram) = (None, None);
+        #[cfg(target_os = "macos")]
+        let (mut h264_mac_vt, mut h265_mac_vt) = (None, None);
         #[cfg(feature = "mediacodec")]
         let (mut h264_media_codec, mut h265_media_codec) = (None, None);
         let mut valid = false;
@@ -548,6 +603,14 @@ impl Decoder {
                     }
                     valid = h264_vram.is_some();
                 }
+                #[cfg(target_os = "macos")]
+                if !valid && _luid.unwrap_or_default() != 0 && macos_vt_zerocopy_enabled() {
+                    match MacVtDecoder::new(format) {
+                        Ok(v) => h264_mac_vt = Some(v),
+                        Err(e) => log::error!("create H264 mac_vt decoder failed: {}", e),
+                    }
+                    valid = h264_mac_vt.is_some();
+                }
                 #[cfg(feature = "hwcodec")]
                 if !valid {
                     match HwRamDecoder::new(format) {
@@ -573,6 +636,14 @@ impl Decoder {
                         Err(e) => log::error!("create H265 vram decoder failed: {}", e),
                     }
                     valid = h265_vram.is_some();
+                }
+                #[cfg(target_os = "macos")]
+                if !valid && _luid.unwrap_or_default() != 0 && macos_vt_zerocopy_enabled() {
+                    match MacVtDecoder::new(format) {
+                        Ok(v) => h265_mac_vt = Some(v),
+                        Err(e) => log::error!("create H265 mac_vt decoder failed: {}", e),
+                    }
+                    valid = h265_mac_vt.is_some();
                 }
                 #[cfg(feature = "hwcodec")]
                 if !valid {
@@ -612,6 +683,16 @@ impl Decoder {
             h264_vram,
             #[cfg(feature = "vram")]
             h265_vram,
+            #[cfg(target_os = "macos")]
+            h264_mac_vt,
+            #[cfg(target_os = "macos")]
+            h265_mac_vt,
+            #[cfg(target_os = "macos")]
+            mac_vt_err_count: 0,
+            #[cfg(target_os = "macos")]
+            mac_vt_decoded_any: false,
+            #[cfg(all(target_os = "macos", feature = "hwcodec"))]
+            mac_vt_fallback_awaiting_keyframe: false,
             #[cfg(feature = "mediacodec")]
             h264_media_codec,
             #[cfg(feature = "mediacodec")]
@@ -662,7 +743,7 @@ impl Decoder {
                     bail!("av1 decoder not available");
                 }
             }
-            #[cfg(any(feature = "hwcodec", feature = "vram"))]
+            #[cfg(any(feature = "hwcodec", feature = "vram", target_os = "macos"))]
             video_frame::Union::H264s(h264s) => {
                 *chroma = Some(Chroma::I420);
                 #[cfg(feature = "vram")]
@@ -670,13 +751,27 @@ impl Decoder {
                     *_pixelbuffer = false;
                     return Decoder::handle_vram_video_frame(decoder, h264s, _texture);
                 }
+                #[cfg(target_os = "macos")]
+                if self.h264_mac_vt.is_some() {
+                    return self.handle_mac_vt_video_frame(
+                        CodecFormat::H264,
+                        h264s,
+                        rgb,
+                        _texture,
+                        _pixelbuffer,
+                    );
+                }
                 #[cfg(feature = "hwcodec")]
-                if let Some(decoder) = &mut self.h264_ram {
-                    return Decoder::handle_hwram_video_frame(decoder, h264s, rgb, &mut self.i420);
+                if self.h264_ram.is_some() {
+                    return self.handle_hwram_with_mac_vt_fallback_guard(
+                        CodecFormat::H264,
+                        h264s,
+                        rgb,
+                    );
                 }
                 Err(anyhow!("don't support h264!"))
             }
-            #[cfg(any(feature = "hwcodec", feature = "vram"))]
+            #[cfg(any(feature = "hwcodec", feature = "vram", target_os = "macos"))]
             video_frame::Union::H265s(h265s) => {
                 *chroma = Some(Chroma::I420);
                 #[cfg(feature = "vram")]
@@ -684,9 +779,23 @@ impl Decoder {
                     *_pixelbuffer = false;
                     return Decoder::handle_vram_video_frame(decoder, h265s, _texture);
                 }
+                #[cfg(target_os = "macos")]
+                if self.h265_mac_vt.is_some() {
+                    return self.handle_mac_vt_video_frame(
+                        CodecFormat::H265,
+                        h265s,
+                        rgb,
+                        _texture,
+                        _pixelbuffer,
+                    );
+                }
                 #[cfg(feature = "hwcodec")]
-                if let Some(decoder) = &mut self.h265_ram {
-                    return Decoder::handle_hwram_video_frame(decoder, h265s, rgb, &mut self.i420);
+                if self.h265_ram.is_some() {
+                    return self.handle_hwram_with_mac_vt_fallback_guard(
+                        CodecFormat::H265,
+                        h265s,
+                        rgb,
+                    );
                 }
                 Err(anyhow!("don't support h265!"))
             }
@@ -784,6 +893,127 @@ impl Decoder {
             }
         }
         return Ok(ret);
+    }
+
+    #[cfg(feature = "hwcodec")]
+    fn handle_hwram_with_mac_vt_fallback_guard(
+        &mut self,
+        format: CodecFormat,
+        frames: &EncodedVideoFrames,
+        rgb: &mut ImageRgb,
+    ) -> ResultType<bool> {
+        let ram = match format {
+            CodecFormat::H264 => self.h264_ram.as_mut(),
+            CodecFormat::H265 => self.h265_ram.as_mut(),
+            _ => None,
+        };
+        let Some(ram) = ram else {
+            return Err(anyhow!("don't support {:?}!", format));
+        };
+        let res = Decoder::handle_hwram_video_frame(ram, frames, rgb, &mut self.i420);
+        #[cfg(target_os = "macos")]
+        if self.mac_vt_fallback_awaiting_keyframe {
+            match res {
+                Ok(true) => {
+                    self.mac_vt_fallback_awaiting_keyframe = false;
+                    return Ok(true);
+                }
+                Ok(false) => {
+                    return Err(anyhow!("mac_vt_need_keyframe"));
+                }
+                Err(e) => {
+                    let has_key = frames.frames.iter().any(|f| f.key);
+                    if !has_key {
+                        return Err(anyhow!("mac_vt_need_keyframe"));
+                    }
+                    self.mac_vt_fallback_awaiting_keyframe = false;
+                    return Err(e);
+                }
+            }
+        }
+        res
+    }
+
+    #[cfg(target_os = "macos")]
+    fn handle_mac_vt_video_frame(
+        &mut self,
+        format: CodecFormat,
+        frames: &EncodedVideoFrames,
+        #[allow(unused_variables)] rgb: &mut ImageRgb,
+        texture: &mut ImageTexture,
+        pixelbuffer: &mut bool,
+    ) -> ResultType<bool> {
+        let status = match format {
+            CodecFormat::H264 => self
+                .h264_mac_vt
+                .as_mut()
+                .map(|d| d.decode(frames, texture)),
+            CodecFormat::H265 => self
+                .h265_mac_vt
+                .as_mut()
+                .map(|d| d.decode(frames, texture)),
+            _ => None,
+        };
+        let Some(status) = status else {
+            return Err(anyhow!("don't support {:?}!", format));
+        };
+        match status {
+            MacVtDecodeStatus::Frame => {
+                *pixelbuffer = false;
+                self.mac_vt_err_count = 0;
+                self.mac_vt_decoded_any = true;
+                Ok(true)
+            }
+            MacVtDecodeStatus::NoOutput => Ok(false),
+            MacVtDecodeStatus::NeedKeyframe => Err(anyhow!("mac_vt_need_keyframe")),
+            MacVtDecodeStatus::HardwareError(code) => {
+                self.mac_vt_err_count = self.mac_vt_err_count.saturating_add(1);
+                hbb_common::throttled_log!(
+                    std::time::Duration::from_secs(2),
+                    warn,
+                    "mac_vt {:?} decode error (code={}, count={}, decoded_any={})",
+                    format,
+                    code,
+                    self.mac_vt_err_count,
+                    self.mac_vt_decoded_any
+                );
+                // Fall back immediately on first-frame hardware failure (so VideoHandler::first_frame
+                // never blacklists H.264/H.265 before HwRamDecoder is tried) and after 2 consecutive
+                // mid-stream errors (strictly below MAX_DECODE_FAIL_COUNTER = 3).
+                if !self.mac_vt_decoded_any || self.mac_vt_err_count >= 2 {
+                    log::warn!(
+                        "mac_vt {:?} falling back to HwRamDecoder (err_count={}, decoded_any={})",
+                        format,
+                        self.mac_vt_err_count,
+                        self.mac_vt_decoded_any
+                    );
+                    match format {
+                        CodecFormat::H264 => self.h264_mac_vt = None,
+                        CodecFormat::H265 => self.h265_mac_vt = None,
+                        _ => {}
+                    }
+                    #[cfg(feature = "hwcodec")]
+                    {
+                        let ram_slot = match format {
+                            CodecFormat::H264 => &mut self.h264_ram,
+                            CodecFormat::H265 => &mut self.h265_ram,
+                            _ => return Err(anyhow!("don't support {:?}!", format)),
+                        };
+                        if ram_slot.is_none() {
+                            *ram_slot = HwRamDecoder::new(format).ok();
+                        }
+                        if ram_slot.is_some() {
+                            *pixelbuffer = true;
+                            self.mac_vt_fallback_awaiting_keyframe = true;
+                            return self.handle_hwram_with_mac_vt_fallback_guard(
+                                format, frames, rgb,
+                            );
+                        }
+                    }
+                }
+                Err(anyhow!("mac_vt {:?} decode failed: {}", format, code))
+            }
+        }
     }
 
     #[cfg(feature = "vram")]

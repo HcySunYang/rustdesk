@@ -207,6 +207,7 @@ pub const OPTION_KEEP_AWAKE_DURING_OUTGOING_SESSIONS: &str = "keep-awake-during-
 pub const OPTION_DISABLE_GROUP_PANEL: &str = "disable-group-panel";
 pub const OPTION_VIBE_QUALITY_PRESET: &str = "vibe-quality-preset";
 pub const OPTION_VIBE_RETINA_CAPTURE_MODE: &str = "vibe-retina-capture-mode";
+pub const OPTION_VIBE_MACOS_VT_ZEROCOPY: &str = "vibe-macos-vt-zerocopy";
 pub const OPTION_MAX_BITRATE_MBPS: &str = "max-bitrate-mbps";
 pub const OPTION_DISABLE_DISCOVERY_PANEL: &str = "disable-discovery-panel";
 pub const OPTION_PRE_ELEVATE_SERVICE: &str = "pre-elevate-service";
@@ -334,6 +335,7 @@ pub const KEYS_SETTINGS: &[&str] = &[
     OPTION_ALLOW_REMOVE_WALLPAPER,
     OPTION_ALLOW_ALWAYS_SOFTWARE_RENDER,
     OPTION_ENABLE_HWCODEC,
+    OPTION_VIBE_MACOS_VT_ZEROCOPY,
     OPTION_APPROVE_MODE,
     OPTION_VERIFICATION_METHOD,
     OPTION_TEMPORARY_PASSWORD_LENGTH,

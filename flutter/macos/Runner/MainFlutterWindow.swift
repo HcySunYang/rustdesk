@@ -1,5 +1,7 @@
 import Cocoa
 import AVFoundation
+import CoreVideo
+import Darwin
 import FlutterMacOS
 import UserNotifications
 import desktop_multi_window
@@ -34,6 +36,220 @@ class RelativeMouseState {
     var accumulatedDeltaY: CGFloat = 0
 
     private init() {}
+}
+
+private final class VibeZeroCopyTexture: NSObject, FlutterTexture {
+    private let lock = NSLock()
+    private var currentBuffer: CVPixelBuffer?
+    private var unregistered = false
+    private weak var registry: FlutterTextureRegistry?
+    private(set) var textureId: Int64 = -1
+
+    init(registry: FlutterTextureRegistry) {
+        self.registry = registry
+        super.init()
+    }
+
+    func attachTextureId(_ tid: Int64) {
+        lock.lock()
+        textureId = tid
+        lock.unlock()
+    }
+
+    func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
+        lock.lock()
+        defer { lock.unlock() }
+        if unregistered {
+            return nil
+        }
+        guard let buf = currentBuffer else {
+            return nil
+        }
+        return Unmanaged.passRetained(buf)
+    }
+
+    func updateFrame(_ pixelBuffer: CVPixelBuffer) -> Bool {
+        lock.lock()
+        if unregistered || textureId < 0 {
+            lock.unlock()
+            return false
+        }
+        currentBuffer = pixelBuffer
+        let reg = registry
+        let tid = textureId
+        lock.unlock()
+        // Notify Flutter outside the lock to prevent lock-order inversion with
+        // Flutter's raster thread calling copyPixelBuffer().
+        reg?.textureFrameAvailable(tid)
+        return true
+    }
+
+    func invalidate() {
+        lock.lock()
+        unregistered = true
+        currentBuffer = nil
+        registry = nil
+        lock.unlock()
+    }
+
+    func belongsTo(_ candidate: FlutterTextureRegistry) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let reg = registry else {
+            return false
+        }
+        return (reg as AnyObject) === (candidate as AnyObject)
+    }
+
+    func currentTextureId() -> Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return textureId
+    }
+}
+
+private final class VibeZeroCopyTextureManager {
+    static let shared = VibeZeroCopyTextureManager()
+
+    private let lock = NSLock()
+    private var textures: [UInt64: VibeZeroCopyTexture] = [:]
+    private var nextHandleId: UInt64 = 1
+
+    private init() {}
+
+    func createTexture(registry: FlutterTextureRegistry) -> (textureId: Int64, handleId: UInt64)? {
+        assert(Thread.isMainThread, "createTexture must run on the main thread")
+        let tex = VibeZeroCopyTexture(registry: registry)
+        let tid = registry.register(tex)
+        guard tid >= 0 else {
+            tex.invalidate()
+            return nil
+        }
+        tex.attachTextureId(tid)
+
+        lock.lock()
+        if nextHandleId == 0 {
+            nextHandleId = 1
+        }
+        let handleId = nextHandleId
+        nextHandleId &+= 1
+        if nextHandleId == 0 {
+            nextHandleId = 1
+        }
+        textures[handleId] = tex
+        lock.unlock()
+        return (tid, handleId)
+    }
+
+    func setFrame(handleId: UInt64, pixelBufferPtr: UnsafeMutableRawPointer?) -> Bool {
+        guard handleId != 0, let rawPtr = pixelBufferPtr else {
+            return false
+        }
+        lock.lock()
+        let tex = textures[handleId]
+        lock.unlock()
+        guard let tex = tex else {
+            return false
+        }
+        let buf = Unmanaged<CVPixelBuffer>.fromOpaque(rawPtr).takeUnretainedValue()
+        return tex.updateFrame(buf)
+    }
+
+    func destroyTexture(
+        handleId: UInt64,
+        textureId: Int64,
+        registry: FlutterTextureRegistry?
+    ) {
+        let tex: VibeZeroCopyTexture?
+        if handleId != 0 {
+            lock.lock()
+            tex = textures.removeValue(forKey: handleId)
+            lock.unlock()
+        } else {
+            tex = nil
+        }
+        let resolvedTid: Int64
+        if let tex = tex {
+            resolvedTid = textureId >= 0 ? textureId : tex.currentTextureId()
+            tex.invalidate()
+        } else if handleId == 0 && textureId >= 0 {
+            resolvedTid = textureId
+        } else {
+            return
+        }
+        guard resolvedTid >= 0, let reg = registry else {
+            return
+        }
+        if Thread.isMainThread {
+            reg.unregisterTexture(resolvedTid)
+        } else {
+            DispatchQueue.main.async {
+                reg.unregisterTexture(resolvedTid)
+            }
+        }
+    }
+
+    func destroyAll(for registry: FlutterTextureRegistry) {
+        var removed: [(VibeZeroCopyTexture, Int64)] = []
+        lock.lock()
+        let keysToRemove = textures.compactMap { (key, value) -> UInt64? in
+            value.belongsTo(registry) ? key : nil
+        }
+        for key in keysToRemove {
+            if let tex = textures.removeValue(forKey: key) {
+                removed.append((tex, tex.currentTextureId()))
+            }
+        }
+        lock.unlock()
+
+        if removed.isEmpty {
+            return
+        }
+        for (tex, _) in removed {
+            tex.invalidate()
+        }
+        let tids = removed.map { $0.1 }.filter { $0 >= 0 }
+        if tids.isEmpty {
+            return
+        }
+        let unregisterBlock = {
+            for tid in tids {
+                registry.unregisterTexture(tid)
+            }
+        }
+        if Thread.isMainThread {
+            unregisterBlock()
+        } else {
+            DispatchQueue.main.async(execute: unregisterBlock)
+        }
+    }
+}
+
+@_cdecl("VibeMacZeroCopyTextureSetFrame")
+public func vibeMacZeroCopyTextureSetFrame(
+    _ handleId: UInt64,
+    _ pixelBufferPtr: UnsafeMutableRawPointer?
+) -> Bool {
+    return VibeZeroCopyTextureManager.shared.setFrame(
+        handleId: handleId,
+        pixelBufferPtr: pixelBufferPtr
+    )
+}
+
+private func registerZeroCopyTextureCallbackWithCore() {
+    typealias SetFrameFn = @convention(c) (UInt64, UnsafeMutableRawPointer?) -> Bool
+    typealias RegisterFn = @convention(c) (SetFrameFn?) -> Void
+    // RTLD_DEFAULT is (void *)-2 on Darwin and resolves symbols across all loaded images
+    // without requiring edits to gitignored bridge_generated.h.
+    guard let sym = dlsym(
+        UnsafeMutableRawPointer(bitPattern: -2),
+        "vibe_macos_register_zerocopy_texture_cb"
+    ) else {
+        NSLog("[VibeRemote] vibe_macos_register_zerocopy_texture_cb symbol not found; zero-copy GPU texture disabled")
+        return
+    }
+    let registerFn = unsafeBitCast(sym, to: RegisterFn.self)
+    registerFn(vibeMacZeroCopyTextureSetFrame)
 }
 
 private final class VibePipWindowSnapshot: NSObject {
@@ -85,6 +301,7 @@ class MainFlutterWindow: NSWindow {
         keyOptions: [.weakMemory, .objectPointerPersonality],
         valueOptions: .strongMemory
     )
+    private static let observedZeroCopyWindows = NSHashTable<NSWindow>.weakObjects()
     private static let fullscreenObserver = NotificationCenter.default.addObserver(
         forName: NSWindow.willEnterFullScreenNotification,
         object: nil,
@@ -102,6 +319,7 @@ class MainFlutterWindow: NSWindow {
 
     override func awakeFromNib() {
         rustdesk_core_main();
+        registerZeroCopyTextureCallbackWithCore()
         _ = MainFlutterWindow.fullscreenObserver
         let flutterViewController = FlutterViewController.init()
         let windowFrame = self.frame
@@ -251,6 +469,35 @@ class MainFlutterWindow: NSWindow {
             block()
         } else {
             DispatchQueue.main.async(execute: block)
+        }
+    }
+
+    private func attachZeroCopyCloseObserverIfNeeded(
+        window: NSWindow?,
+        registry: FlutterTextureRegistry
+    ) {
+        assert(Thread.isMainThread, "attachZeroCopyCloseObserverIfNeeded must run on the main thread")
+        guard let window = window else { return }
+        if MainFlutterWindow.observedZeroCopyWindows.contains(window) {
+            return
+        }
+        MainFlutterWindow.observedZeroCopyWindows.add(window)
+        var observerToken: NSObjectProtocol?
+        observerToken = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: window,
+            queue: .main
+        ) { [weak registry, weak window] _ in
+            if let token = observerToken {
+                NotificationCenter.default.removeObserver(token)
+                observerToken = nil
+            }
+            if let closingWindow = window {
+                MainFlutterWindow.observedZeroCopyWindows.remove(closingWindow)
+            }
+            if let reg = registry {
+                VibeZeroCopyTextureManager.shared.destroyAll(for: reg)
+            }
         }
     }
 
@@ -803,6 +1050,37 @@ class MainFlutterWindow: NSWindow {
                         onlyWhenBackground: onlyWhenBackground
                     ) { delivered in
                         result(delivered)
+                    }
+
+                case "vibeCreateZeroCopyTexture":
+                    self.runOnMainThread {
+                        self.attachZeroCopyCloseObserverIfNeeded(
+                            window: registrar.view?.window,
+                            registry: registrar.textures
+                        )
+                        guard let created = VibeZeroCopyTextureManager.shared.createTexture(
+                            registry: registrar.textures
+                        ) else {
+                            result(nil)
+                            return
+                        }
+                        result([
+                            "textureId": created.textureId,
+                            "outputPtr": Int64(bitPattern: created.handleId),
+                        ])
+                    }
+
+                case "vibeDestroyZeroCopyTexture":
+                    let args = call.arguments as? [String: Any]
+                    let textureId = (args?["textureId"] as? NSNumber)?.int64Value ?? -1
+                    let outputPtr = (args?["outputPtr"] as? NSNumber)?.int64Value ?? 0
+                    self.runOnMainThread {
+                        VibeZeroCopyTextureManager.shared.destroyTexture(
+                            handleId: UInt64(bitPattern: outputPtr),
+                            textureId: textureId,
+                            registry: registrar.textures
+                        )
+                        result(true)
                     }
 
                 default:

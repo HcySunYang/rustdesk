@@ -3247,6 +3247,13 @@ mod audio_format_tests {
     }
 }
 
+#[cfg(target_os = "macos")]
+const MAX_MAC_VT_NEED_KEYFRAME_FRAMES: usize = 120;
+
+#[cfg(target_os = "macos")]
+const MAC_VT_NEED_KEYFRAME_REFRESH_INTERVAL: std::time::Duration =
+    std::time::Duration::from_millis(300);
+
 /// Video handler for the [`Client`].
 pub struct VideoHandler {
     decoder: Decoder,
@@ -3256,6 +3263,8 @@ pub struct VideoHandler {
     record: bool,
     _display: usize, // useful for debug
     fail_counter: usize,
+    #[cfg(target_os = "macos")]
+    need_keyframe_frames: usize,
     first_frame: bool,
 }
 
@@ -3288,6 +3297,8 @@ impl VideoHandler {
             record: false,
             _display,
             fail_counter: 0,
+            #[cfg(target_os = "macos")]
+            need_keyframe_frames: 0,
             first_frame: true,
         }
     }
@@ -3313,10 +3324,41 @@ impl VideoHandler {
                     pixelbuffer,
                     chroma,
                 );
+                #[cfg(target_os = "macos")]
+                let mut preserve_first_frame = false;
                 if res.as_ref().is_ok_and(|x| *x) {
                     self.fail_counter = 0;
+                    #[cfg(target_os = "macos")]
+                    {
+                        self.need_keyframe_frames = 0;
+                    }
                 } else {
-                    if self.fail_counter < usize::MAX {
+                    #[cfg(target_os = "macos")]
+                    let is_need_keyframe = res
+                        .as_ref()
+                        .err()
+                        .map_or(false, |e| e.to_string().contains("mac_vt_need_keyframe"));
+                    #[cfg(not(target_os = "macos"))]
+                    let is_need_keyframe = false;
+                    if is_need_keyframe {
+                        #[cfg(target_os = "macos")]
+                        {
+                            preserve_first_frame = true;
+                            self.need_keyframe_frames = self.need_keyframe_frames.saturating_add(1);
+                            if self.need_keyframe_frames >= MAX_MAC_VT_NEED_KEYFRAME_FRAMES
+                                && self.fail_counter < usize::MAX
+                            {
+                                self.fail_counter += 1;
+                                hbb_common::throttled_log!(
+                                    std::time::Duration::from_secs(2),
+                                    warn,
+                                    "macOS VT decoder awaited keyframe for {} frames, fail counter: {}",
+                                    self.need_keyframe_frames,
+                                    self.fail_counter
+                                );
+                            }
+                        }
+                    } else if self.fail_counter < usize::MAX {
                         if self.first_frame && self.fail_counter < MAX_DECODE_FAIL_COUNTER {
                             log::error!("decode first frame failed");
                             self.fail_counter = MAX_DECODE_FAIL_COUNTER;
@@ -3329,7 +3371,14 @@ impl VideoHandler {
                         );
                     }
                 }
-                self.first_frame = false;
+                #[cfg(target_os = "macos")]
+                if !preserve_first_frame {
+                    self.first_frame = false;
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    self.first_frame = false;
+                }
                 if self.record {
                     self.recorder.lock().unwrap().as_mut().map(|r| {
                         let (w, h) = if *pixelbuffer {
@@ -3358,6 +3407,10 @@ impl VideoHandler {
         let format = format.unwrap_or(self.decoder.format());
         self.decoder = Decoder::new(format, luid);
         self.fail_counter = 0;
+        #[cfg(target_os = "macos")]
+        {
+            self.need_keyframe_frames = 0;
+        }
         self.first_frame = true;
     }
 
@@ -4730,6 +4783,8 @@ pub fn start_video_thread<F, T>(
         let mut count = 0;
         let mut duration = std::time::Duration::ZERO;
         let mut skip_beginning = 0;
+        #[cfg(target_os = "macos")]
+        let mut last_need_keyframe_refresh: Option<std::time::Instant> = None;
         loop {
             if let Ok(data) = video_receiver.recv() {
                 match data {
@@ -4773,6 +4828,10 @@ pub fn start_video_thread<F, T>(
                             let format_changed = handler.decoder.format() != format;
                             match handler.handle_frame(vf, &mut pixelbuffer, &mut tmp_chroma) {
                                 Ok(true) => {
+                                    #[cfg(target_os = "macos")]
+                                    {
+                                        last_need_keyframe_refresh = None;
+                                    }
                                     video_callback(
                                         display,
                                         &mut handler.rgb,
@@ -4803,19 +4862,43 @@ pub fn start_video_thread<F, T>(
                                     );
                                 }
                                 Err(e) => {
-                                    // This is a simple workaround.
-                                    //
-                                    // I only see the following error:
-                                    // FailedCall("errcode=1 scrap::common::vpxcodec:libs\\scrap\\src\\common\\vpxcodec.rs:433:9")
-                                    // When switching from all displays to one display, the error occurs.
-                                    // eg:
-                                    // 1. Connect to a device with two displays (A and B).
-                                    // 2. Switch to display A. The error occurs.
-                                    // 3. If the error does not occur. Switch from A to display B. The error occurs.
-                                    //
-                                    // to-do: fix the error
-                                    log::error!("handle video frame error, {}", e);
-                                    session.refresh_video(display as _);
+                                    #[cfg(target_os = "macos")]
+                                    let is_need_keyframe =
+                                        e.to_string().contains("mac_vt_need_keyframe");
+                                    #[cfg(not(target_os = "macos"))]
+                                    let is_need_keyframe = false;
+                                    if is_need_keyframe {
+                                        #[cfg(target_os = "macos")]
+                                        {
+                                            hbb_common::throttled_log!(
+                                                std::time::Duration::from_secs(2),
+                                                debug,
+                                                "macOS VT decoder awaiting keyframe: {}",
+                                                e
+                                            );
+                                            if last_need_keyframe_refresh.map_or(true, |t| {
+                                                t.elapsed() >= MAC_VT_NEED_KEYFRAME_REFRESH_INTERVAL
+                                            }) {
+                                                last_need_keyframe_refresh =
+                                                    Some(std::time::Instant::now());
+                                                session.refresh_video(display as _);
+                                            }
+                                        }
+                                    } else {
+                                        // This is a simple workaround.
+                                        //
+                                        // I only see the following error:
+                                        // FailedCall("errcode=1 scrap::common::vpxcodec:libs\\scrap\\src\\common\\vpxcodec.rs:433:9")
+                                        // When switching from all displays to one display, the error occurs.
+                                        // eg:
+                                        // 1. Connect to a device with two displays (A and B).
+                                        // 2. Switch to display A. The error occurs.
+                                        // 3. If the error does not occur. Switch from A to display B. The error occurs.
+                                        //
+                                        // to-do: fix the error
+                                        log::error!("handle video frame error, {}", e);
+                                        session.refresh_video(display as _);
+                                    }
                                 }
                                 _ => {}
                             }
@@ -4843,6 +4926,10 @@ pub fn start_video_thread<F, T>(
                         }
                     }
                     MediaData::Reset => {
+                        #[cfg(target_os = "macos")]
+                        {
+                            last_need_keyframe_refresh = None;
+                        }
                         if let Some(handler) = video_handler.as_mut() {
                             handler.reset(None);
                         }
@@ -6590,6 +6677,157 @@ mod webrtc_race_tests {
             .unwrap_err();
             assert_eq!(err.to_string(), "Remote desktop is offline");
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_vt_inflight_pframes_before_keyframe_do_not_blacklist_codec() {
+        let mut handler = super::VideoHandler {
+            decoder: scrap::codec::Decoder::new(scrap::CodecFormat::H265, Some(1)),
+            rgb: scrap::ImageRgb::new(scrap::ImageFormat::ARGB, crate::get_dst_align_rgba()),
+            texture: Default::default(),
+            recorder: Default::default(),
+            record: false,
+            _display: 0,
+            fail_counter: 0,
+            need_keyframe_frames: 0,
+            first_frame: true,
+        };
+        assert!(handler.decoder.valid());
+
+        // Feed 10 in-flight HEVC non-IDR slice frames before VPS/SPS/PPS arrive.
+        for _ in 0..10 {
+            let mut vf = base::message_proto::VideoFrame::new();
+            vf.set_h265s(base::message_proto::EncodedVideoFrames {
+                frames: vec![base::message_proto::EncodedVideoFrame {
+                    data: hbb_common::bytes::Bytes::from_static(&[
+                        0x00, 0x00, 0x00, 0x01, 0x02, 0x01, 0xAA, 0xBB,
+                    ]),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            let mut pixelbuffer = true;
+            let mut chroma = None;
+            let err = handler
+                .handle_frame(vf, &mut pixelbuffer, &mut chroma)
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("mac_vt_need_keyframe"),
+                "unexpected error: {err}"
+            );
+        }
+
+        // Must not accumulate fail_counter or mark codec unsupported during 1-RTT keyframe wait.
+        assert_eq!(handler.fail_counter, 0);
+        assert_eq!(handler.need_keyframe_frames, 10);
+        assert!(handler.first_frame);
+    }
+
+    #[cfg(all(target_os = "macos", feature = "hwcodec"))]
+    #[test]
+    fn mac_vt_first_frame_hw_error_falls_back_to_hwram_without_blacklisting() {
+        use scrap::codec::{EncoderApi, EncoderCfg};
+        use scrap::macos_vt::{
+            reset_mac_vt_encode_disabled_for_test, MacVtEncoder, MacVtEncoderConfig,
+        };
+
+        // Ensure a valid real H.265 keyframe (carrying VPS/SPS/PPS + IDR) to test takeover.
+        reset_mac_vt_encode_disabled_for_test();
+        let w = 640;
+        let h = 360;
+        let mut encoder = MacVtEncoder::new(
+            EncoderCfg::MacVt(MacVtEncoderConfig {
+                format: scrap::CodecFormat::H265,
+                width: w,
+                height: h,
+                quality: 1.0,
+                keyframe_interval: Some(60),
+            }),
+            false,
+        )
+        .expect("create MacVtEncoder");
+
+        // Reuse the valid bi-planar NV12 IOSurface test helper.
+        let surface =
+            crate::platform::macos::vt_zerocopy_tests::create_nv12_iosurface(w, h, 1);
+        let real_kf = encoder
+            .encode_to_message(scrap::EncodeInput::Texture((surface.0, 0)), 0)
+            .expect("encode real keyframe");
+        drop(surface);
+
+        // Extract VPS/SPS/PPS prefix from real_kf and append a corrupted IDR NALU (type 19)
+        // to force MacVtDecoder to hit HardwareError on frame 1.
+        let real_kf_bytes = match real_kf.union.as_ref().unwrap() {
+            base::message_proto::video_frame::Union::H265s(fs) => fs.frames[0].data.clone(),
+            _ => panic!("expected H265s"),
+        };
+        // Locate the first VCL start code (NAL type <= 31) and replace the VCL payload with garbage IDR.
+        let mut corrupt_au = Vec::new();
+        let mut i = 0usize;
+        while i + 5 <= real_kf_bytes.len() {
+            if real_kf_bytes[i..i + 4] == [0, 0, 0, 1] {
+                let nal_type = (real_kf_bytes[i + 4] >> 1) & 0x3F;
+                if nal_type <= 31 {
+                    corrupt_au.extend_from_slice(&real_kf_bytes[..i]);
+                    break;
+                }
+            }
+            i += 1;
+        }
+        assert!(!corrupt_au.is_empty(), "expected parameter sets prefix");
+        corrupt_au.extend_from_slice(&[0x00, 0x00, 0x00, 0x01, 0x26, 0x01, 0xFF, 0xFF, 0xFF, 0xFF]);
+
+        let mut handler = super::VideoHandler {
+            decoder: scrap::codec::Decoder::new(scrap::CodecFormat::H265, Some(1)),
+            rgb: scrap::ImageRgb::new(scrap::ImageFormat::ARGB, crate::get_dst_align_rgba()),
+            texture: Default::default(),
+            recorder: Default::default(),
+            record: false,
+            _display: 0,
+            fail_counter: 0,
+            need_keyframe_frames: 0,
+            first_frame: true,
+        };
+        assert!(handler.decoder.valid());
+
+        // Frame 1 triggers MacVtDecoder HardwareError -> must immediately fall back to HwRamDecoder
+        // and request keyframe without jumping fail_counter to MAX_DECODE_FAIL_COUNTER.
+        let mut corrupt_vf = base::message_proto::VideoFrame::new();
+        corrupt_vf.set_h265s(base::message_proto::EncodedVideoFrames {
+            frames: vec![base::message_proto::EncodedVideoFrame {
+                data: hbb_common::bytes::Bytes::from(corrupt_au),
+                key: false,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let mut pixelbuffer = false;
+        let mut chroma = None;
+        let res1 = handler.handle_frame(corrupt_vf, &mut pixelbuffer, &mut chroma);
+        assert!(
+            res1.as_ref()
+                .err()
+                .map_or(false, |e| e.to_string().contains("mac_vt_need_keyframe")),
+            "expected mac_vt_need_keyframe transition to HwRamDecoder, got {:?}",
+            res1
+        );
+        assert!(pixelbuffer, "fallback must switch to pixelbuffer (HwRamDecoder)");
+        assert!(
+            handler.fail_counter < super::MAX_DECODE_FAIL_COUNTER,
+            "first-frame VT fallback must not blacklist H265 (fail_counter={})",
+            handler.fail_counter
+        );
+
+        // Next real H.265 keyframe must be decoded cleanly by HwRamDecoder!
+        let mut pb2 = true;
+        let mut chroma2 = None;
+        let res2 = handler.handle_frame(real_kf, &mut pb2, &mut chroma2);
+        assert_eq!(res2.expect("HwRamDecoder takeover decode"), true);
+        assert!(pb2);
+        assert_eq!(handler.rgb.w, w);
+        assert_eq!(handler.rgb.h, h);
+        assert_eq!(handler.fail_counter, 0);
     }
 }
 

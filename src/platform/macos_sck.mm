@@ -14,6 +14,18 @@ extern "C" {
 
 typedef void (*MacSckFrameCallback)(void *ctx, IOSurfaceRef surface);
 
+void *MacSckCapturerCreateWithFormat(
+    uint32_t display_id,
+    size_t width,
+    size_t height,
+    uint32_t pixel_format,
+    bool show_cursor,
+    double min_frame_interval_secs,
+    int32_t queue_depth,
+    MacSckFrameCallback callback,
+    void *ctx
+);
+
 void *MacSckCapturerCreate(
     uint32_t display_id,
     size_t width,
@@ -132,10 +144,11 @@ API_AVAILABLE(macos(12.3))
 @implementation VibeSckCapturerHolder
 @end
 
-void *MacSckCapturerCreate(
+void *MacSckCapturerCreateWithFormat(
     uint32_t display_id,
     size_t width,
     size_t height,
+    uint32_t pixel_format,
     bool show_cursor,
     double min_frame_interval_secs,
     int32_t queue_depth,
@@ -194,7 +207,12 @@ void *MacSckCapturerCreate(
             SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
             config.width = width;
             config.height = height;
-            config.pixelFormat = kCVPixelFormatType_32BGRA;
+            if (pixel_format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) {
+                config.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+                config.colorMatrix = kCGDisplayStreamYCbCrMatrix_ITU_R_709_2;
+            } else {
+                config.pixelFormat = kCVPixelFormatType_32BGRA;
+            }
             config.showsCursor = show_cursor ? YES : NO;
             config.scalesToFit = YES;
             config.queueDepth = (queue_depth >= 1 && queue_depth <= 8) ? queue_depth : 3;
@@ -277,6 +295,29 @@ void *MacSckCapturerCreate(
     }
 
     return nullptr;
+}
+
+void *MacSckCapturerCreate(
+    uint32_t display_id,
+    size_t width,
+    size_t height,
+    bool show_cursor,
+    double min_frame_interval_secs,
+    int32_t queue_depth,
+    MacSckFrameCallback callback,
+    void *ctx
+) {
+    return MacSckCapturerCreateWithFormat(
+        display_id,
+        width,
+        height,
+        kCVPixelFormatType_32BGRA,
+        show_cursor,
+        min_frame_interval_secs,
+        queue_depth,
+        callback,
+        ctx
+    );
 }
 
 void MacSckCapturerDestroy(void *handle) {

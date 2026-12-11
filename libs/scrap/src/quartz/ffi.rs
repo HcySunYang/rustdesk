@@ -162,6 +162,8 @@ extern "C" {
     pub static kCGDisplayStreamPreserveAspectRatio: CFStringRef;
     pub static kCGDisplayStreamMinimumFrameTime: CFStringRef;
     pub static kCGDisplayStreamQueueDepth: CFStringRef;
+    pub static kCGDisplayStreamYCbCrMatrix: CFStringRef;
+    pub static kCGDisplayStreamYCbCrMatrix_ITU_R_709_2: CFStringRef;
 
     pub fn CGDisplayStreamCreateWithDispatchQueue(
         display: u32,
@@ -200,6 +202,8 @@ extern "C" {
     pub fn IOSurfaceGetAllocSize(buffer: IOSurfaceRef) -> usize;
     pub fn IOSurfaceGetBaseAddress(buffer: IOSurfaceRef) -> *mut c_void;
     pub fn IOSurfaceGetBytesPerRow(buffer: IOSurfaceRef) -> usize;
+    pub fn IOSurfaceGetWidth(buffer: IOSurfaceRef) -> usize;
+    pub fn IOSurfaceGetHeight(buffer: IOSurfaceRef) -> usize;
     pub fn IOSurfaceGetPlaneCount(buffer: IOSurfaceRef) -> usize;
     pub fn IOSurfaceIncrementUseCount(buffer: IOSurfaceRef);
     pub fn IOSurfaceDecrementUseCount(buffer: IOSurfaceRef);
@@ -207,8 +211,22 @@ extern "C" {
     pub fn IOSurfaceUnlock(buffer: IOSurfaceRef, options: u32, seed: *mut u32) -> i32;
     pub fn IOSurfaceGetBaseAddressOfPlane(buffer: IOSurfaceRef, index: usize) -> *mut c_void;
     pub fn IOSurfaceGetBytesPerRowOfPlane(buffer: IOSurfaceRef, index: usize) -> usize;
+    pub fn IOSurfaceGetWidthOfPlane(buffer: IOSurfaceRef, index: usize) -> usize;
+    pub fn IOSurfaceGetHeightOfPlane(buffer: IOSurfaceRef, index: usize) -> usize;
 
     // ScreenCaptureKit bridge (implemented in src/platform/macos_sck.mm)
+
+    pub fn MacSckCapturerCreateWithFormat(
+        display_id: u32,
+        width: usize,
+        height: usize,
+        pixel_format: u32,
+        show_cursor: bool,
+        min_frame_interval_secs: f64,
+        queue_depth: i32,
+        callback: extern "C" fn(*mut c_void, IOSurfaceRef),
+        ctx: *mut c_void,
+    ) -> *mut c_void;
 
     pub fn MacSckCapturerCreate(
         display_id: u32,
@@ -266,6 +284,21 @@ mod host_bridge_test_stubs {
     #[no_mangle]
     extern "C" fn BackingScaleFactor(_display: u32) -> f32 {
         1.0
+    }
+
+    #[no_mangle]
+    extern "C" fn MacSckCapturerCreateWithFormat(
+        _display_id: u32,
+        _width: usize,
+        _height: usize,
+        _pixel_format: u32,
+        _show_cursor: bool,
+        _min_frame_interval_secs: f64,
+        _queue_depth: i32,
+        _callback: extern "C" fn(*mut c_void, IOSurfaceRef),
+        _ctx: *mut c_void,
+    ) -> *mut c_void {
+        std::ptr::null_mut()
     }
 
     #[no_mangle]

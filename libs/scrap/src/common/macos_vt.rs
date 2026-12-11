@@ -1,0 +1,637 @@
+use crate::{
+    codec::{apply_max_bitrate, base_bitrate, EncoderApi, EncoderCfg, MIN_SAFE_BITRATE_KBPS},
+    CodecFormat, EncodeInput, EncodeYuvFormat, ImageTexture, Pixfmt,
+};
+use base::{
+    config::keys,
+    message_proto::{EncodedVideoFrame, EncodedVideoFrames, VideoFrame},
+};
+use hbb_common::{
+    anyhow::{anyhow, bail},
+    bytes::Bytes,
+    config::Config,
+    log, ResultType,
+};
+use std::{
+    ffi::c_void,
+    ptr,
+    slice,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+const CODEC_H264: i32 = 1;
+const CODEC_H265: i32 = 2;
+
+const DECODE_NO_OUTPUT: i32 = 0;
+const DECODE_GOT_FRAME: i32 = 1;
+const DECODE_NEED_KEYFRAME: i32 = 2;
+
+const DEFAULT_FPS: i32 = 30;
+const DEFAULT_GOP: i32 = 3000;
+const MAX_BITRATE_KBPS: u32 = 100_000;
+
+type MacVtEncodedPacketCallback = extern "C" fn(
+    ctx: *mut c_void,
+    data: *const u8,
+    len: usize,
+    pts_ms: i64,
+    is_keyframe: bool,
+);
+
+extern "C" {
+    fn MacVtPixelBufferRetain(pixel_buffer: *mut c_void);
+    fn MacVtPixelBufferRelease(pixel_buffer: *mut c_void);
+
+    fn MacVtDecoderCreate(codec_id: i32) -> *mut c_void;
+    fn MacVtDecoderDecode(
+        handle: *mut c_void,
+        annexb_data: *const u8,
+        len: usize,
+        out_pixel_buffer: *mut *mut c_void,
+        out_width: *mut u32,
+        out_height: *mut u32,
+    ) -> i32;
+    fn MacVtDecoderInvalidateSession(handle: *mut c_void);
+    fn MacVtDecoderDestroy(handle: *mut c_void);
+
+    fn MacVtEncoderIsHardwareAvailable(codec_id: i32) -> bool;
+    fn MacVtEncoderCreate(
+        codec_id: i32,
+        width: i32,
+        height: i32,
+        bitrate_kbps: i32,
+        fps: i32,
+        gop: i32,
+    ) -> *mut c_void;
+    fn MacVtEncoderSetBitrate(handle: *mut c_void, bitrate_kbps: i32) -> i32;
+    fn MacVtEncoderEncodeSurface(
+        handle: *mut c_void,
+        iosurface_ref: *mut c_void,
+        pts_ms: i64,
+        force_keyframe: bool,
+        cb: MacVtEncodedPacketCallback,
+        cb_ctx: *mut c_void,
+    ) -> i32;
+    fn MacVtEncoderRepeatLast(
+        handle: *mut c_void,
+        pts_ms: i64,
+        cb: MacVtEncodedPacketCallback,
+        cb_ctx: *mut c_void,
+    ) -> i32;
+    fn MacVtEncoderDestroy(handle: *mut c_void);
+}
+
+static MAC_VT_ENCODE_DISABLED: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+fn codec_id_for(format: CodecFormat) -> Option<i32> {
+    match format {
+        CodecFormat::H264 => Some(CODEC_H264),
+        CodecFormat::H265 => Some(CODEC_H265),
+        _ => None,
+    }
+}
+
+/// Enabled on macOS when both `enable-hwcodec` and `vibe-macos-vt-zerocopy` are not `"N"`.
+#[inline]
+pub fn macos_vt_zerocopy_enabled() -> bool {
+    Config::get_option(keys::OPTION_ENABLE_HWCODEC) != "N"
+        && Config::get_option(keys::OPTION_VIBE_MACOS_VT_ZEROCOPY) != "N"
+}
+
+#[inline]
+pub fn is_mac_vt_encode_disabled() -> bool {
+    MAC_VT_ENCODE_DISABLED.load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn set_mac_vt_encode_disabled(disabled: bool) {
+    MAC_VT_ENCODE_DISABLED.store(disabled, Ordering::Release);
+}
+
+pub fn reset_mac_vt_encode_disabled_for_test() {
+    MAC_VT_ENCODE_DISABLED.store(false, Ordering::Release);
+}
+
+/// Owned, reference-counted handle to a `CVPixelBufferRef`.
+pub struct MacCvPixelBuffer {
+    ptr: *mut c_void,
+}
+
+unsafe impl Send for MacCvPixelBuffer {}
+
+impl MacCvPixelBuffer {
+    /// Takes ownership of an already +1 retained `CVPixelBufferRef`.
+    pub unsafe fn from_retained(ptr: *mut c_void) -> Option<Self> {
+        if ptr.is_null() {
+            None
+        } else {
+            Some(Self { ptr })
+        }
+    }
+
+    /// Retains a borrowed `CVPixelBufferRef` and returns an owned handle.
+    pub unsafe fn retain(ptr: *mut c_void) -> Option<Self> {
+        if ptr.is_null() {
+            None
+        } else {
+            MacVtPixelBufferRetain(ptr);
+            Some(Self { ptr })
+        }
+    }
+
+    #[inline]
+    pub fn as_ptr(&self) -> *mut c_void {
+        self.ptr
+    }
+}
+
+impl Clone for MacCvPixelBuffer {
+    fn clone(&self) -> Self {
+        unsafe {
+            MacVtPixelBufferRetain(self.ptr);
+        }
+        Self { ptr: self.ptr }
+    }
+}
+
+impl Drop for MacCvPixelBuffer {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe {
+                MacVtPixelBufferRelease(self.ptr);
+            }
+            self.ptr = ptr::null_mut();
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MacVtDecodeStatus {
+    Frame,
+    NoOutput,
+    NeedKeyframe,
+    HardwareError(i32),
+}
+
+pub struct MacVtDecoder {
+    handle: *mut c_void,
+    format: CodecFormat,
+    last_frame: Option<MacCvPixelBuffer>,
+}
+
+unsafe impl Send for MacVtDecoder {}
+
+impl MacVtDecoder {
+    pub fn new(format: CodecFormat) -> ResultType<Self> {
+        let Some(codec_id) = codec_id_for(format) else {
+            bail!("MacVtDecoder unsupported codec: {:?}", format);
+        };
+        let handle = unsafe { MacVtDecoderCreate(codec_id) };
+        if handle.is_null() {
+            bail!("MacVtDecoderCreate failed for {:?}", format);
+        }
+        Ok(Self {
+            handle,
+            format,
+            last_frame: None,
+        })
+    }
+
+    #[inline]
+    pub fn format(&self) -> CodecFormat {
+        self.format
+    }
+
+    pub fn decode(
+        &mut self,
+        frames: &EncodedVideoFrames,
+        texture: &mut ImageTexture,
+    ) -> MacVtDecodeStatus {
+        let mut got_frame = false;
+        let mut need_keyframe = false;
+
+        for frame in frames.frames.iter() {
+            if frame.data.is_empty() {
+                continue;
+            }
+            let mut out_pb: *mut c_void = ptr::null_mut();
+            let mut out_w: u32 = 0;
+            let mut out_h: u32 = 0;
+            let rc = unsafe {
+                MacVtDecoderDecode(
+                    self.handle,
+                    frame.data.as_ptr(),
+                    frame.data.len(),
+                    &mut out_pb,
+                    &mut out_w,
+                    &mut out_h,
+                )
+            };
+            match rc {
+                DECODE_GOT_FRAME => {
+                    if let Some(pb) = unsafe { MacCvPixelBuffer::from_retained(out_pb) } {
+                        let raw_ptr = pb.as_ptr();
+                        // Keep the CVPixelBuffer alive inside `self.last_frame` for the duration
+                        // of the synchronous `video_callback` -> Swift `setFrame` handoff.
+                        self.last_frame = Some(pb);
+                        *texture = ImageTexture {
+                            texture: raw_ptr,
+                            w: out_w as usize,
+                            h: out_h as usize,
+                        };
+                        got_frame = true;
+                    }
+                }
+                DECODE_NO_OUTPUT => {}
+                DECODE_NEED_KEYFRAME => {
+                    need_keyframe = true;
+                }
+                err => {
+                    return MacVtDecodeStatus::HardwareError(err);
+                }
+            }
+        }
+
+        if got_frame {
+            MacVtDecodeStatus::Frame
+        } else if need_keyframe {
+            MacVtDecodeStatus::NeedKeyframe
+        } else {
+            MacVtDecodeStatus::NoOutput
+        }
+    }
+    /// Invalidates the underlying VTDecompressionSession and marks the decoder as
+    /// awaiting the next IDR/IRAP keyframe (mirrors macOS sleep/wake session invalidation).
+    pub fn invalidate_session(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                MacVtDecoderInvalidateSession(self.handle);
+            }
+        }
+    }
+}
+
+impl Drop for MacVtDecoder {
+    fn drop(&mut self) {
+        self.last_frame = None;
+        if !self.handle.is_null() {
+            unsafe {
+                MacVtDecoderDestroy(self.handle);
+            }
+            self.handle = ptr::null_mut();
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MacVtEncoderConfig {
+    pub format: CodecFormat,
+    pub width: usize,
+    pub height: usize,
+    pub quality: f32,
+    pub keyframe_interval: Option<usize>,
+}
+
+pub struct MacVtEncoder {
+    handle: *mut c_void,
+    config: MacVtEncoderConfig,
+    bitrate: u32,
+    max_bitrate_kbps: Option<u32>,
+}
+
+unsafe impl Send for MacVtEncoder {}
+
+extern "C" fn encode_packet_trampoline(
+    ctx: *mut c_void,
+    data: *const u8,
+    len: usize,
+    pts_ms: i64,
+    is_keyframe: bool,
+) {
+    if ctx.is_null() || data.is_null() || len == 0 {
+        return;
+    }
+    let packets = unsafe { &mut *(ctx as *mut Vec<EncodedVideoFrame>) };
+    let bytes = unsafe { slice::from_raw_parts(data, len) };
+    packets.push(EncodedVideoFrame {
+        data: Bytes::copy_from_slice(bytes),
+        pts: pts_ms,
+        key: is_keyframe,
+        ..Default::default()
+    });
+}
+
+impl MacVtEncoder {
+    pub fn is_available(format: CodecFormat) -> bool {
+        if is_mac_vt_encode_disabled() {
+            return false;
+        }
+        let Some(codec_id) = codec_id_for(format) else {
+            return false;
+        };
+        unsafe { MacVtEncoderIsHardwareAvailable(codec_id) }
+    }
+
+    pub fn calc_bitrate(width: usize, height: usize, ratio: f32, max_kbps: Option<u32>) -> u32 {
+        let base = base_bitrate(width as u32, height as u32) as f32 * ratio;
+        let threshold = 2000.0;
+        let decay_rate = 0.001;
+        let factor = if base > threshold {
+            1.0 + 0.5 / (1.0 + (base - threshold) * decay_rate)
+        } else {
+            1.5
+        };
+        let target = ((base * factor).round() as u32).clamp(MIN_SAFE_BITRATE_KBPS, MAX_BITRATE_KBPS);
+        apply_max_bitrate(target, max_kbps)
+    }
+
+    fn apply_bitrate(&mut self) -> ResultType<()> {
+        let bitrate = Self::calc_bitrate(
+            self.config.width,
+            self.config.height,
+            self.config.quality,
+            self.max_bitrate_kbps,
+        );
+        if bitrate > 0 {
+            let rc = unsafe { MacVtEncoderSetBitrate(self.handle, bitrate as i32) };
+            if rc != 0 {
+                log::warn!(
+                    "MacVtEncoderSetBitrate({} kbps) returned {}",
+                    bitrate,
+                    rc
+                );
+            } else {
+                self.bitrate = bitrate;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl EncoderApi for MacVtEncoder {
+    fn new(cfg: EncoderCfg, _i444: bool) -> ResultType<Self>
+    where
+        Self: Sized,
+    {
+        match cfg {
+            EncoderCfg::MacVt(config) => {
+                let Some(codec_id) = codec_id_for(config.format) else {
+                    bail!("MacVtEncoder unsupported format: {:?}", config.format);
+                };
+                if config.width < 16
+                    || config.height < 16
+                    || config.width % 2 != 0
+                    || config.height % 2 != 0
+                {
+                    bail!(
+                        "MacVtEncoder requires even dimensions >= 16, got {}x{}",
+                        config.width,
+                        config.height
+                    );
+                }
+                let bitrate = Self::calc_bitrate(config.width, config.height, config.quality, None);
+                let gop = config
+                    .keyframe_interval
+                    .map(|g| g.min(i32::MAX as usize) as i32)
+                    .unwrap_or(DEFAULT_GOP);
+                let handle = unsafe {
+                    MacVtEncoderCreate(
+                        codec_id,
+                        config.width as i32,
+                        config.height as i32,
+                        bitrate as i32,
+                        DEFAULT_FPS,
+                        gop,
+                    )
+                };
+                if handle.is_null() {
+                    bail!(
+                        "MacVtEncoderCreate failed ({:?} {}x{})",
+                        config.format,
+                        config.width,
+                        config.height
+                    );
+                }
+                log::info!(
+                    "MacVtEncoder created ({:?}, {}x{}, {} kbps, gop={})",
+                    config.format,
+                    config.width,
+                    config.height,
+                    bitrate,
+                    gop
+                );
+                Ok(Self {
+                    handle,
+                    config,
+                    bitrate,
+                    max_bitrate_kbps: None,
+                })
+            }
+            _ => Err(anyhow!("encoder type mismatch")),
+        }
+    }
+
+    fn encode_to_message(&mut self, frame: EncodeInput, ms: i64) -> ResultType<VideoFrame> {
+        let mut packets: Vec<EncodedVideoFrame> = Vec::with_capacity(1);
+        let repeated = match frame {
+            EncodeInput::Texture((surface, rotation)) => {
+                if rotation != 0 {
+                    bail!("MacVtEncoder does not support rotated textures");
+                }
+                if surface.is_null() {
+                    bail!("MacVtEncoder received null IOSurface");
+                }
+                let rc = unsafe {
+                    MacVtEncoderEncodeSurface(
+                        self.handle,
+                        surface,
+                        ms,
+                        false,
+                        encode_packet_trampoline,
+                        &mut packets as *mut _ as *mut c_void,
+                    )
+                };
+                if rc < 0 {
+                    bail!("MacVtEncoderEncodeSurface failed: {}", rc);
+                }
+                false
+            }
+            EncodeInput::Repeat => {
+                let rc = unsafe {
+                    MacVtEncoderRepeatLast(
+                        self.handle,
+                        ms,
+                        encode_packet_trampoline,
+                        &mut packets as *mut _ as *mut c_void,
+                    )
+                };
+                if rc < 0 {
+                    bail!("MacVtEncoderRepeatLast failed: {}", rc);
+                }
+                true
+            }
+            EncodeInput::YUV(_) => {
+                bail!("MacVtEncoder requires IOSurface texture input");
+            }
+        };
+
+        let mut vf = VideoFrame::new();
+        if packets.is_empty() {
+            if repeated {
+                return Ok(vf);
+            }
+            return Err(anyhow!("no valid frame"));
+        }
+
+        let frames = EncodedVideoFrames {
+            frames: packets.into(),
+            ..Default::default()
+        };
+        match self.config.format {
+            CodecFormat::H264 => vf.set_h264s(frames),
+            CodecFormat::H265 => vf.set_h265s(frames),
+            other => bail!("unsupported format: {:?}", other),
+        }
+        Ok(vf)
+    }
+
+    fn yuvfmt(&self) -> EncodeYuvFormat {
+        EncodeYuvFormat {
+            pixfmt: Pixfmt::BGRA,
+            w: self.config.width,
+            h: self.config.height,
+            stride: Vec::new(),
+            u: 0,
+            v: 0,
+        }
+    }
+
+    fn input_texture(&self) -> bool {
+        true
+    }
+
+    fn set_quality(&mut self, ratio: f32) -> ResultType<()> {
+        self.config.quality = ratio;
+        self.apply_bitrate()
+    }
+
+    fn set_max_bitrate(&mut self, max_kbps: Option<u32>) -> ResultType<()> {
+        self.max_bitrate_kbps = max_kbps;
+        self.apply_bitrate()
+    }
+
+    fn bitrate(&self) -> u32 {
+        self.bitrate
+    }
+
+    fn support_changing_quality(&self) -> bool {
+        true
+    }
+
+    fn latency_free(&self) -> bool {
+        true
+    }
+
+    fn is_hardware(&self) -> bool {
+        true
+    }
+
+    fn disable(&self) {
+        set_mac_vt_encode_disabled(true);
+    }
+}
+
+impl Drop for MacVtEncoder {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                MacVtEncoderDestroy(self.handle);
+            }
+            self.handle = ptr::null_mut();
+        }
+    }
+}
+
+// Host-provided Objective-C++ bridge lives in `src/platform/macos_vt_zerocopy.mm` and is linked
+// by the root crate. Provide no-op stubs only when compiling `scrap`'s own unit tests.
+#[cfg(test)]
+mod vt_host_bridge_test_stubs {
+    use super::*;
+
+    #[no_mangle]
+    extern "C" fn MacVtPixelBufferRetain(_pixel_buffer: *mut c_void) {}
+
+    #[no_mangle]
+    extern "C" fn MacVtPixelBufferRelease(_pixel_buffer: *mut c_void) {}
+
+    #[no_mangle]
+    extern "C" fn MacVtDecoderCreate(_codec_id: i32) -> *mut c_void {
+        ptr::null_mut()
+    }
+
+    #[no_mangle]
+    extern "C" fn MacVtDecoderDecode(
+        _handle: *mut c_void,
+        _annexb_data: *const u8,
+        _len: usize,
+        _out_pixel_buffer: *mut *mut c_void,
+        _out_width: *mut u32,
+        _out_height: *mut u32,
+    ) -> i32 {
+        -1
+    }
+
+    #[no_mangle]
+    extern "C" fn MacVtDecoderInvalidateSession(_handle: *mut c_void) {}
+
+    #[no_mangle]
+    extern "C" fn MacVtDecoderDestroy(_handle: *mut c_void) {}
+
+    #[no_mangle]
+    extern "C" fn MacVtEncoderIsHardwareAvailable(_codec_id: i32) -> bool {
+        false
+    }
+
+    #[no_mangle]
+    extern "C" fn MacVtEncoderCreate(
+        _codec_id: i32,
+        _width: i32,
+        _height: i32,
+        _bitrate_kbps: i32,
+        _fps: i32,
+        _gop: i32,
+    ) -> *mut c_void {
+        ptr::null_mut()
+    }
+
+    #[no_mangle]
+    extern "C" fn MacVtEncoderSetBitrate(_handle: *mut c_void, _bitrate_kbps: i32) -> i32 {
+        -1
+    }
+
+    #[no_mangle]
+    extern "C" fn MacVtEncoderEncodeSurface(
+        _handle: *mut c_void,
+        _iosurface_ref: *mut c_void,
+        _pts_ms: i64,
+        _force_keyframe: bool,
+        _cb: MacVtEncodedPacketCallback,
+        _cb_ctx: *mut c_void,
+    ) -> i32 {
+        -1
+    }
+
+    #[no_mangle]
+    extern "C" fn MacVtEncoderRepeatLast(
+        _handle: *mut c_void,
+        _pts_ms: i64,
+        _cb: MacVtEncodedPacketCallback,
+        _cb_ctx: *mut c_void,
+    ) -> i32 {
+        -1
+    }
+
+    #[no_mangle]
+    extern "C" fn MacVtEncoderDestroy(_handle: *mut c_void) {}
+}

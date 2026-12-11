@@ -4,7 +4,6 @@ use hbb_common::libc::c_void;
 
 use super::ffi::*;
 
-//TODO: Color space, YCbCr matrix.
 pub struct Config {
     /// Whether the cursor is visible.
     pub cursor: bool,
@@ -16,6 +15,8 @@ pub struct Config {
     /// 3 is the recommended value.
     /// 8 is the maximum value.
     pub queue_length: i8,
+    /// Whether to tag YCbCr output with ITU-R BT.709 matrix.
+    pub ycbcr_bt709: bool,
 }
 
 impl Config {
@@ -33,24 +34,27 @@ impl Config {
                 &self.queue_length as *const _ as *const c_void,
             );
 
-            let keys: [CFStringRef; 4] = [
+            let mut keys: [CFStringRef; 5] = [
                 kCGDisplayStreamShowCursor,
                 kCGDisplayStreamPreserveAspectRatio,
                 kCGDisplayStreamMinimumFrameTime,
                 kCGDisplayStreamQueueDepth,
+                kCGDisplayStreamYCbCrMatrix,
             ];
-            let values: [*mut c_void; 4] = [
+            let mut values: [*mut c_void; 5] = [
                 cfbool(self.cursor),
                 cfbool(self.letterbox),
                 throttle,
                 queue_length,
+                kCGDisplayStreamYCbCrMatrix_ITU_R_709_2,
             ];
+            let count = if self.ycbcr_bt709 { 5 } else { 4 };
 
             let res = CFDictionaryCreate(
                 ptr::null_mut(),
-                keys.as_ptr(),
-                values.as_ptr(),
-                4,
+                keys.as_mut_ptr() as *const *mut c_void,
+                values.as_mut_ptr() as *const *mut c_void,
+                count,
                 &kCFTypeDictionaryKeyCallBacks,
                 &kCFTypeDictionaryValueCallBacks,
             );
@@ -70,6 +74,7 @@ impl Default for Config {
             letterbox: true,
             throttle: 0.0,
             queue_length: 3,
+            ycbcr_bt709: false,
         }
     }
 }

@@ -53,26 +53,34 @@ impl Capturer {
     ) -> Result<Capturer, CGError> {
         let handler: SckCallback = Box::new(handler);
 
-        let handler = if format == PixelFormat::Argb8888 {
+        let handler = if matches!(format, PixelFormat::Argb8888 | PixelFormat::YCbCr420Video) {
             let ctx_ptr = Box::into_raw(Box::new(handler));
+            let queue_depth = if format == PixelFormat::YCbCr420Video {
+                (config.queue_length as i32).max(4)
+            } else {
+                config.queue_length as i32
+            };
             let handle = unsafe {
-                MacSckCapturerCreate(
+                MacSckCapturerCreateWithFormat(
                     display.id(),
                     width,
                     height,
+                    format as i32 as u32,
                     config.cursor,
                     config.throttle,
-                    config.queue_length as i32,
+                    queue_depth,
                     sck_frame_trampoline,
                     ctx_ptr as *mut c_void,
                 )
             };
             if !handle.is_null() {
                 log::info!(
-                    "macOS ScreenCaptureKit capturer started for display {} ({}x{})",
+                    "macOS ScreenCaptureKit capturer started for display {} ({}x{}, format={:?}, queue_depth={})",
                     display.id(),
                     width,
-                    height
+                    height,
+                    format,
+                    queue_depth
                 );
                 return Ok(Capturer {
                     backend: Backend::ScreenCaptureKit {
@@ -86,10 +94,11 @@ impl Capturer {
                 });
             }
             log::warn!(
-                "macOS ScreenCaptureKit capturer unavailable for display {} ({}x{}), falling back to CGDisplayStream",
+                "macOS ScreenCaptureKit capturer unavailable for display {} ({}x{}, format={:?}), falling back to CGDisplayStream",
                 display.id(),
                 width,
-                height
+                height,
+                format
             );
             *unsafe { Box::from_raw(ctx_ptr) }
         } else {
@@ -118,6 +127,10 @@ impl Capturer {
             )
         };
 
+        let mut config = config;
+        if format == PixelFormat::YCbCr420Video {
+            config.ycbcr_bt709 = true;
+        }
         let stream = unsafe {
             let config = config.build();
             let stream = CGDisplayStreamCreateWithDispatchQueue(

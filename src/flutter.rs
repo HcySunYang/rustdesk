@@ -246,7 +246,7 @@ struct SessionHandler {
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum RenderType {
     PixelBuffer,
-    #[cfg(feature = "vram")]
+    #[cfg(any(feature = "vram", target_os = "macos"))]
     Texture,
 }
 
@@ -302,7 +302,7 @@ struct DisplaySessionInfo {
     // TextureRgba pointer in flutter native.
     texture_rgba_ptr: TextureRgbaPtr,
     size: (usize, usize),
-    #[cfg(feature = "vram")]
+    #[cfg(any(feature = "vram", target_os = "macos"))]
     gpu_output_ptr: usize,
     notify_render_type: Option<RenderType>,
 }
@@ -414,14 +414,22 @@ impl VideoRenderer {
             if let Some(info) = sessions_lock.get_mut(&display) {
                 info.size = (width, height);
                 info.notify_render_type = None;
-                has_ptr = info.texture_rgba_ptr != usize::default();
+                #[cfg(target_os = "macos")]
+                {
+                    has_ptr = info.texture_rgba_ptr != usize::default()
+                        || info.gpu_output_ptr != usize::default();
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    has_ptr = info.texture_rgba_ptr != usize::default();
+                }
             } else {
                 sessions_lock.insert(
                     display,
                     DisplaySessionInfo {
                         texture_rgba_ptr: usize::default(),
                         size: (width, height),
-                        #[cfg(feature = "vram")]
+                        #[cfg(any(feature = "vram", target_os = "macos"))]
                         gpu_output_ptr: usize::default(),
                         notify_render_type: None,
                     },
@@ -461,7 +469,7 @@ impl VideoRenderer {
                     if info.texture_rgba_ptr != usize::default() {
                         info.texture_rgba_ptr = usize::default();
                     }
-                    #[cfg(feature = "vram")]
+                    #[cfg(any(feature = "vram", target_os = "macos"))]
                     if info.gpu_output_ptr != usize::default() {
                         return false;
                     }
@@ -489,7 +497,7 @@ impl VideoRenderer {
                         DisplaySessionInfo {
                             texture_rgba_ptr: ptr as _,
                             size: (0, 0),
-                            #[cfg(feature = "vram")]
+                            #[cfg(any(feature = "vram", target_os = "macos"))]
                             gpu_output_ptr: usize::default(),
                             notify_render_type: None,
                         },
@@ -515,24 +523,27 @@ impl VideoRenderer {
         }
     }
 
-    #[cfg(feature = "vram")]
-    pub fn register_gpu_output(&self, display: usize, ptr: usize) {
-        let mut sessions_lock = self.map_display_sessions.write().unwrap();
-        if ptr == 0 {
-            if let Some(info) = sessions_lock.get_mut(&display) {
-                if info.gpu_output_ptr != usize::default() {
-                    info.gpu_output_ptr = usize::default();
+    #[cfg(any(feature = "vram", target_os = "macos"))]
+    pub fn register_gpu_output(&self, display: usize, ptr: usize) -> bool {
+        let was_unregistered;
+        {
+            let mut sessions_lock = self.map_display_sessions.write().unwrap();
+            if ptr == 0 {
+                if let Some(info) = sessions_lock.get_mut(&display) {
+                    if info.gpu_output_ptr != usize::default() {
+                        info.gpu_output_ptr = usize::default();
+                    }
+                    if info.texture_rgba_ptr != usize::default() {
+                        return false;
+                    }
                 }
-                if info.texture_rgba_ptr != usize::default() {
-                    return;
-                }
-            }
-            sessions_lock.remove(&display);
-        } else {
-            if let Some(info) = sessions_lock.get_mut(&display) {
+                sessions_lock.remove(&display);
+                was_unregistered = false;
+            } else if let Some(info) = sessions_lock.get_mut(&display) {
+                was_unregistered = info.gpu_output_ptr == usize::default();
                 if info.gpu_output_ptr != usize::default() && info.gpu_output_ptr != ptr {
                     log::error!(
-                        "gpu_output_ptr is not null and not equal to ptr, relace {} to {}",
+                        "gpu_output_ptr is not null and not equal to ptr, replace {} to {}",
                         info.gpu_output_ptr,
                         ptr
                     );
@@ -540,18 +551,33 @@ impl VideoRenderer {
                 info.gpu_output_ptr = ptr as _;
                 info.notify_render_type = None;
             } else {
-                if ptr != usize::default() {
-                    sessions_lock.insert(
-                        display,
-                        DisplaySessionInfo {
-                            texture_rgba_ptr: usize::default(),
-                            size: (0, 0),
-                            gpu_output_ptr: ptr,
-                            notify_render_type: None,
-                        },
-                    );
-                }
+                was_unregistered = true;
+                sessions_lock.insert(
+                    display,
+                    DisplaySessionInfo {
+                        texture_rgba_ptr: usize::default(),
+                        size: (0, 0),
+                        gpu_output_ptr: ptr,
+                        notify_render_type: None,
+                    },
+                );
             }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if ptr == 0 {
+                self.dropped_displays.write().unwrap().remove(&display);
+                false
+            } else if was_unregistered {
+                self.dropped_displays.write().unwrap().remove(&display)
+            } else {
+                false
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = was_unregistered;
+            false
         }
     }
 
@@ -654,28 +680,73 @@ impl VideoRenderer {
         notify
     }
 
-    #[cfg(feature = "vram")]
+    #[cfg(any(feature = "vram", target_os = "macos"))]
     pub fn on_texture(&self, display: usize, texture: *mut c_void) -> bool {
-        let mut write_lock = self.map_display_sessions.write().unwrap();
-        let opt_info = if !self.is_support_multi_ui_session {
-            write_lock.values_mut().next()
-        } else {
-            write_lock.get_mut(&display)
-        };
-        let Some(info) = opt_info else {
-            return false;
-        };
-        if info.gpu_output_ptr == usize::default() {
-            return false;
+        #[cfg(target_os = "macos")]
+        {
+            let handle_id = {
+                let read_lock = self.map_display_sessions.read().unwrap();
+                let opt_info = if !self.is_support_multi_ui_session {
+                    read_lock.values().next()
+                } else {
+                    read_lock.get(&display)
+                };
+                opt_info.map(|info| info.gpu_output_ptr).unwrap_or(0)
+            };
+            if handle_id == 0
+                || !crate::platform::macos::vibe_macos_zerocopy_texture_set_frame(
+                    handle_id as u64,
+                    texture,
+                )
+            {
+                self.dropped_displays.write().unwrap().insert(display);
+                return false;
+            }
+            let notify = {
+                let mut write_lock = self.map_display_sessions.write().unwrap();
+                let opt_info = if !self.is_support_multi_ui_session {
+                    write_lock.values_mut().next()
+                } else {
+                    write_lock.get_mut(&display)
+                };
+                match opt_info {
+                    Some(info) if info.gpu_output_ptr == handle_id => {
+                        if info.notify_render_type != Some(RenderType::Texture) {
+                            info.notify_render_type = Some(RenderType::Texture);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                }
+            };
+            self.dropped_displays.write().unwrap().remove(&display);
+            notify
         }
-        if let Some(func) = &self.on_texture_func {
-            unsafe { func(info.gpu_output_ptr as _, texture) };
-        }
-        if info.notify_render_type != Some(RenderType::Texture) {
-            info.notify_render_type = Some(RenderType::Texture);
-            true
-        } else {
-            false
+        #[cfg(not(target_os = "macos"))]
+        {
+            let mut write_lock = self.map_display_sessions.write().unwrap();
+            let opt_info = if !self.is_support_multi_ui_session {
+                write_lock.values_mut().next()
+            } else {
+                write_lock.get_mut(&display)
+            };
+            let Some(info) = opt_info else {
+                return false;
+            };
+            if info.gpu_output_ptr == usize::default() {
+                return false;
+            }
+            if let Some(func) = &self.on_texture_func {
+                unsafe { func(info.gpu_output_ptr as _, texture) };
+            }
+            if info.notify_render_type != Some(RenderType::Texture) {
+                info.notify_render_type = Some(RenderType::Texture);
+                true
+            } else {
+                false
+            }
         }
     }
 
@@ -1062,7 +1133,7 @@ impl InvokeUiSession for FlutterHandler {
     }
 
     #[inline]
-    #[cfg(feature = "vram")]
+    #[cfg(any(feature = "vram", target_os = "macos"))]
     fn on_texture(&self, display: usize, texture: *mut c_void) {
         if !self.use_texture_render.load(Ordering::Relaxed) {
             return;
@@ -2022,28 +2093,54 @@ pub fn session_register_pixelbuffer_texture(session_id: SessionID, display: usiz
 
 #[inline]
 pub fn session_register_gpu_texture(_session_id: SessionID, _display: usize, _output_ptr: usize) {
-    #[cfg(feature = "vram")]
-    for s in sessions::get_sessions() {
-        if let Some(h) = s
-            .ui_handler
-            .session_handlers
-            .read()
-            .unwrap()
-            .get(&_session_id)
-        {
-            h.renderer.register_gpu_output(_display, _output_ptr);
-            break;
+    #[cfg(any(feature = "vram", target_os = "macos"))]
+    {
+        let mut refresh_session: Option<FlutterSession> = None;
+        for s in sessions::get_sessions() {
+            let mut found = false;
+            let mut should_refresh = false;
+            if let Some(h) = s
+                .ui_handler
+                .session_handlers
+                .read()
+                .unwrap()
+                .get(&_session_id)
+            {
+                found = true;
+                should_refresh = h.renderer.register_gpu_output(_display, _output_ptr);
+            }
+            if found {
+                if should_refresh {
+                    refresh_session = Some(s);
+                }
+                break;
+            }
+        }
+        if let Some(s) = refresh_session {
+            s.refresh_video(_display as i32);
         }
     }
 }
 
 #[inline]
-#[cfg(not(feature = "vram"))]
+#[cfg(not(any(feature = "vram", target_os = "macos")))]
 pub fn get_adapter_luid() -> Option<i64> {
     None
 }
 
-#[cfg(feature = "vram")]
+#[cfg(target_os = "macos")]
+pub fn get_adapter_luid() -> Option<i64> {
+    if crate::ui_interface::use_texture_render()
+        && scrap::macos_vt::macos_vt_zerocopy_enabled()
+        && crate::platform::macos::vibe_macos_zerocopy_texture_has_callback()
+    {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+#[cfg(all(feature = "vram", not(target_os = "macos")))]
 pub fn get_adapter_luid() -> Option<i64> {
     if !crate::ui_interface::use_texture_render() {
         return None;
@@ -2789,5 +2886,173 @@ mod s1_video_renderer_tests {
         assert!(!renderer.register_pixelbuffer_texture(2, 0));
         assert!(!renderer.register_pixelbuffer_texture(2, 0x3000));
         assert!(renderer.map_display_sessions.read().unwrap().contains_key(&2));
+    }
+
+    mod s5_zerocopy_tests {
+        use super::{make_renderer, make_rgba, RenderType};
+        use crate::{
+            flutter::get_adapter_luid,
+            platform::macos::{vibe_macos_register_zerocopy_texture_cb, ZEROCOPY_CB_TEST_LOCK},
+        };
+        use base::config::keys;
+        use hbb_common::config::{Config, LocalConfig};
+        use std::{
+            ffi::c_void,
+            sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        };
+
+        static MOCK_ACCEPT: AtomicBool = AtomicBool::new(true);
+        static MOCK_CALLS: AtomicUsize = AtomicUsize::new(0);
+        static MOCK_LAST_HANDLE: AtomicU64 = AtomicU64::new(0);
+
+        unsafe extern "C" fn mock_set_frame(handle_id: u64, cv_pixel_buffer: *mut c_void) -> bool {
+            MOCK_CALLS.fetch_add(1, Ordering::SeqCst);
+            MOCK_LAST_HANDLE.store(handle_id, Ordering::SeqCst);
+            !cv_pixel_buffer.is_null() && MOCK_ACCEPT.load(Ordering::SeqCst)
+        }
+
+        struct CallbackResetGuard;
+        impl Drop for CallbackResetGuard {
+            fn drop(&mut self) {
+                vibe_macos_register_zerocopy_texture_cb(None);
+            }
+        }
+
+        #[test]
+        fn on_texture_cold_start_drops_then_register_gpu_output_requests_refresh() {
+            let _guard = ZEROCOPY_CB_TEST_LOCK.lock().unwrap();
+            let _reset = CallbackResetGuard;
+            MOCK_ACCEPT.store(true, Ordering::SeqCst);
+            MOCK_CALLS.store(0, Ordering::SeqCst);
+            vibe_macos_register_zerocopy_texture_cb(Some(mock_set_frame));
+
+            let renderer = make_renderer(true);
+            let fake_pb = 0xDEAD_BEEFusize as *mut c_void;
+
+            // Frame arrives before Flutter registers GPU texture handle.
+            assert!(!renderer.on_texture(0, fake_pb));
+            assert_eq!(MOCK_CALLS.load(Ordering::SeqCst), 0);
+
+            // First 0 -> non-zero registration reports should_refresh = true.
+            assert!(renderer.register_gpu_output(0, 42));
+            // Re-registering does not spuriously refresh again.
+            assert!(!renderer.register_gpu_output(0, 42));
+
+            // Subsequent texture frame succeeds and notifies Texture render type once.
+            assert!(renderer.on_texture(0, fake_pb));
+            assert_eq!(MOCK_CALLS.load(Ordering::SeqCst), 1);
+            assert_eq!(MOCK_LAST_HANDLE.load(Ordering::SeqCst), 42);
+            assert!(!renderer.on_texture(0, fake_pb));
+            assert_eq!(MOCK_CALLS.load(Ordering::SeqCst), 2);
+        }
+
+        #[test]
+        fn on_rgba_and_on_texture_switch_render_type_bidirectionally() {
+            let _guard = ZEROCOPY_CB_TEST_LOCK.lock().unwrap();
+            let _reset = CallbackResetGuard;
+            MOCK_ACCEPT.store(true, Ordering::SeqCst);
+            vibe_macos_register_zerocopy_texture_cb(Some(mock_set_frame));
+
+            let renderer = make_renderer(true);
+            let rgba = make_rgba(128, 64, 64);
+            let fake_pb = 0xCAFE_BABEusize as *mut c_void;
+
+            assert!(!renderer.register_pixelbuffer_texture(0, 0x1000));
+            assert!(!renderer.register_gpu_output(0, 77));
+
+            // Start in VP9 (PixelBuffer)
+            assert!(renderer.on_rgba(0, &rgba));
+            assert!(!renderer.on_rgba(0, &rgba));
+
+            // Switch to H.265 zero-copy (Texture)
+            assert!(renderer.on_texture(0, fake_pb));
+            assert!(!renderer.on_texture(0, fake_pb));
+            {
+                let sessions = renderer.map_display_sessions.read().unwrap();
+                assert_eq!(
+                    sessions.get(&0).unwrap().notify_render_type,
+                    Some(RenderType::Texture)
+                );
+            }
+
+            // Switch back to VP9 (PixelBuffer)
+            assert!(renderer.on_rgba(0, &rgba));
+            assert!(!renderer.on_rgba(0, &rgba));
+            {
+                let sessions = renderer.map_display_sessions.read().unwrap();
+                assert_eq!(
+                    sessions.get(&0).unwrap().notify_render_type,
+                    Some(RenderType::PixelBuffer)
+                );
+            }
+        }
+
+        #[test]
+        fn unregistered_or_rejected_texture_marks_display_dropped() {
+            let _guard = ZEROCOPY_CB_TEST_LOCK.lock().unwrap();
+            let _reset = CallbackResetGuard;
+            let renderer = make_renderer(true);
+            let fake_pb = 0x1234_5678usize as *mut c_void;
+
+            // Unregistered callback rejects and records dropped display.
+            vibe_macos_register_zerocopy_texture_cb(None);
+            assert!(!renderer.register_gpu_output(1, 99));
+            assert!(!renderer.on_texture(1, fake_pb));
+            assert!(renderer.dropped_displays.read().unwrap().contains(&1));
+
+            // Callback returning false also marks dropped.
+            MOCK_ACCEPT.store(false, Ordering::SeqCst);
+            vibe_macos_register_zerocopy_texture_cb(Some(mock_set_frame));
+            assert!(!renderer.on_texture(1, fake_pb));
+            assert!(renderer.dropped_displays.read().unwrap().contains(&1));
+
+            // Null pixel buffer is rejected cleanly.
+            MOCK_ACCEPT.store(true, Ordering::SeqCst);
+            assert!(!renderer.on_texture(1, std::ptr::null_mut()));
+
+            // Unregistering GPU handle clears dropped display when no pixelbuffer handle exists.
+            assert!(!renderer.register_gpu_output(1, 0));
+            assert!(!renderer.dropped_displays.read().unwrap().contains(&1));
+        }
+
+        #[test]
+        fn get_adapter_luid_respects_callback_and_escape_switch() {
+            let _guard = ZEROCOPY_CB_TEST_LOCK.lock().unwrap();
+            let _reset = CallbackResetGuard;
+
+            let prev_vt = Config::get_option(keys::OPTION_VIBE_MACOS_VT_ZEROCOPY);
+            let prev_hw = Config::get_option(keys::OPTION_ENABLE_HWCODEC);
+            let prev_tex = LocalConfig::get_option(keys::OPTION_TEXTURE_RENDER);
+
+            struct ConfigRestore(String, String, String);
+            impl Drop for ConfigRestore {
+                fn drop(&mut self) {
+                    Config::set_option(keys::OPTION_VIBE_MACOS_VT_ZEROCOPY.to_owned(), self.0.clone());
+                    Config::set_option(keys::OPTION_ENABLE_HWCODEC.to_owned(), self.1.clone());
+                    LocalConfig::set_option(keys::OPTION_TEXTURE_RENDER.to_owned(), self.2.clone());
+                }
+            }
+            let _restore = ConfigRestore(prev_vt, prev_hw, prev_tex);
+
+            Config::set_option(keys::OPTION_VIBE_MACOS_VT_ZEROCOPY.to_owned(), String::new());
+            Config::set_option(keys::OPTION_ENABLE_HWCODEC.to_owned(), String::new());
+            LocalConfig::set_option(keys::OPTION_TEXTURE_RENDER.to_owned(), String::new());
+
+            // No callback registered -> None.
+            vibe_macos_register_zerocopy_texture_cb(None);
+            assert_eq!(get_adapter_luid(), None);
+
+            // Callback registered + options enabled -> Some(1).
+            vibe_macos_register_zerocopy_texture_cb(Some(mock_set_frame));
+            assert_eq!(get_adapter_luid(), Some(1));
+
+            // Escape switch OPTION_VIBE_MACOS_VT_ZEROCOPY == "N" -> None.
+            Config::set_option(keys::OPTION_VIBE_MACOS_VT_ZEROCOPY.to_owned(), "N".to_owned());
+            assert_eq!(get_adapter_luid(), None);
+
+            // Re-enabling restores Some(1).
+            Config::set_option(keys::OPTION_VIBE_MACOS_VT_ZEROCOPY.to_owned(), "Y".to_owned());
+            assert_eq!(get_adapter_luid(), Some(1));
+        }
     }
 }

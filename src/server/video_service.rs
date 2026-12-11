@@ -319,6 +319,19 @@ pub fn new(source: VideoSource, idx: usize) -> GenericService {
     vs.sp
 }
 
+#[cfg(target_os = "macos")]
+fn should_use_macos_vt_encoder(width: usize, height: usize, source: VideoSource) -> bool {
+    if !source.is_monitor() || width < 16 || height < 16 || width % 2 != 0 || height % 2 != 0 {
+        return false;
+    }
+    if !scrap::macos_vt::macos_vt_zerocopy_enabled() {
+        return false;
+    }
+    let negotiated = Encoder::negotiated_codec();
+    matches!(negotiated, CodecFormat::H264 | CodecFormat::H265)
+        && scrap::macos_vt::MacVtEncoder::is_available(negotiated)
+}
+
 // Capturer object is expensive, avoiding to create it frequently.
 fn create_capturer(
     privacy_mode_id: i32,
@@ -360,7 +373,23 @@ fn create_capturer(
                     _portable_service_running,
                 );
             }
-            #[cfg(not(windows))]
+            #[cfg(target_os = "macos")]
+            {
+                let output_texture = should_use_macos_vt_encoder(
+                    display.width(),
+                    display.height(),
+                    VideoSource::Monitor,
+                );
+                log::debug!(
+                    "Create capturer from scrap (macos, output_texture={})",
+                    output_texture
+                );
+                return Ok(Box::new(
+                    Capturer::new_with_output_texture(display, output_texture)
+                        .with_context(|| "Failed to create capturer")?,
+                ));
+            }
+            #[cfg(not(any(windows, target_os = "macos")))]
             {
                 log::debug!("Create capturer from scrap");
                 return Ok(Box::new(
@@ -690,7 +719,7 @@ fn run(vs: VideoService) -> ResultType<()> {
             )?
         }
     };
-    #[cfg(feature = "vram")]
+    #[cfg(any(feature = "vram", target_os = "macos"))]
     c.set_output_texture(encoder.input_texture());
     #[cfg(target_os = "android")]
     if vs.source.is_monitor() {
@@ -830,6 +859,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                 if frame.valid() {
                     let screenshot_key = (vs.source, display_idx);
                     let screenshot = SCREENSHOTS.lock().unwrap().remove(&screenshot_key);
+                    #[cfg_attr(target_os = "macos", allow(unused_mut))]
                     if let Some(mut screenshot) = screenshot {
                         let restore_vram = screenshot.restore_vram;
                         let (msg, w, h, data) = match &frame {
@@ -844,26 +874,53 @@ fn run(vs: VideoService) -> ResultType<()> {
                                     (format!("Convert pixfmt: {}", serr), 0, 0, vec![])
                                 }
                             },
-                            scrap::Frame::Texture(_) => {
-                                if restore_vram {
-                                    // Already set one time, just ignore to break infinite loop.
-                                    // Though it's unreachable, this branch is kept to avoid infinite loop.
-                                    (
-                                        "Please change codec and try again.".to_owned(),
-                                        0,
-                                        0,
-                                        vec![],
-                                    )
-                                } else {
-                                    #[cfg(all(windows, feature = "vram"))]
-                                    VRamEncoder::set_not_use(sp.name(), true);
-                                    screenshot.restore_vram = true;
-                                    SCREENSHOTS
-                                        .lock()
-                                        .unwrap()
-                                        .insert(screenshot_key, screenshot);
-                                    _raii.try_vram = false;
-                                    bail!("SWITCH");
+                            scrap::Frame::Texture((surface, _)) => {
+                                #[cfg(target_os = "macos")]
+                                {
+                                    match scrap::nv12_iosurface_to_rgba(
+                                        *surface,
+                                        capture_width,
+                                        capture_height,
+                                    ) {
+                                        Ok(rgba) => (
+                                            "".to_owned(),
+                                            capture_width,
+                                            capture_height,
+                                            rgba,
+                                        ),
+                                        Err(e) => {
+                                            let serr = e.to_string();
+                                            log::error!(
+                                                "Failed to convert NV12 IOSurface into rgba, {}",
+                                                &serr
+                                            );
+                                            (format!("Convert pixfmt: {}", serr), 0, 0, vec![])
+                                        }
+                                    }
+                                }
+                                #[cfg(not(target_os = "macos"))]
+                                {
+                                    let _ = surface;
+                                    if restore_vram {
+                                        // Already set one time, just ignore to break infinite loop.
+                                        // Though it's unreachable, this branch is kept to avoid infinite loop.
+                                        (
+                                            "Please change codec and try again.".to_owned(),
+                                            0,
+                                            0,
+                                            vec![],
+                                        )
+                                    } else {
+                                        #[cfg(all(windows, feature = "vram"))]
+                                        VRamEncoder::set_not_use(sp.name(), true);
+                                        screenshot.restore_vram = true;
+                                        SCREENSHOTS
+                                            .lock()
+                                            .unwrap()
+                                            .insert(screenshot_key, screenshot);
+                                        _raii.try_vram = false;
+                                        bail!("SWITCH");
+                                    }
                                 }
                             }
                         };
@@ -873,6 +930,15 @@ fn run(vs: VideoService) -> ResultType<()> {
                         if restore_vram {
                             bail!("SWITCH");
                         }
+                    }
+
+                    #[cfg(target_os = "macos")]
+                    if encoder.input_texture() && matches!(&frame, scrap::Frame::PixelBuffer(_)) {
+                        log::warn!(
+                            "macOS capturer fell back to BGRA while zero-copy VT encoder requires IOSurface; disabling zero-copy encode and switching"
+                        );
+                        encoder.disable();
+                        bail!("SWITCH");
                     }
 
                     let frame = frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?;
@@ -1132,6 +1198,16 @@ fn get_encoder_config(
     let negotiated_codec = Encoder::negotiated_codec();
     match negotiated_codec {
         CodecFormat::H264 | CodecFormat::H265 => {
+            #[cfg(target_os = "macos")]
+            if should_use_macos_vt_encoder(c.width, c.height, _source) {
+                return EncoderCfg::MacVt(scrap::macos_vt::MacVtEncoderConfig {
+                    format: negotiated_codec,
+                    width: c.width,
+                    height: c.height,
+                    quality,
+                    keyframe_interval,
+                });
+            }
             #[cfg(feature = "vram")]
             if let Some(feature) = VRamEncoder::try_get(&c.device(), negotiated_codec) {
                 return EncoderCfg::VRAM(VRamEncoderConfig {

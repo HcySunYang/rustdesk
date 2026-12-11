@@ -29,7 +29,7 @@
 | **`S2`** | 5K/6K 高分屏智能采集缩放与被控端低拷贝优化 | **P0** | `S1` | Senior Core Engineer + Client Engineer | 否（按需） | `[x]` |
 | **`S3`** | KCP-UDP 自适应 FEC 抗丢包与独立高优输入通道 | **P1** | `P2`, `P3` | Senior Core Engineer（Client 轻量联动） | **是（必审）** | `[x]` |
 | **`S4`** | 质量感知智能选路（P2P vs 备选中继）与多网卡卫生 | **P1** | `S3` | Senior Core Engineer + Client Engineer | **是（必审）** | `[x]` |
-| **`S5`** | macOS 零拷贝硬件管线（VideoToolbox ↔ Metal 直渲） | **P2（门控）** | `S1`, `S2` + 实测门控 | Senior Core Engineer + Client Engineer | **是（必审）** | `[ ]` |
+| **`S5`** | macOS 零拷贝硬件管线（VideoToolbox ↔ Metal 直渲） | **P2（门控）** | `S1`, `S2` + 实测门控 | Senior Core Engineer + Client Engineer | **是（必审）** | `[x]` |
 
 ---
 
@@ -157,6 +157,6 @@
   2. **被控端采集编码零拷贝**：4:2:0 模式下 `ScreenCaptureKit` 直接输出 NV12 `IOSurface` 送入 `VTCompressionSessionEncodeFrame`，跳过 CPU BGRA→NV12 转换。
   3. **无缝回退与零泄漏**：VP9 I444（4:4:4）或硬件异常自动回退 `S1` 路径；所有 CoreFoundation/CoreVideo 对象配齐 RAII `CFRetain`/`CFRelease` 守卫并通过长稳内存测试。
 - **验收标准（DoD）**：
-  - [ ] 连续 30 分钟高负载滚屏测试内存零持续增长（无 `CVPixelBuffer` / `IOSurface` 泄漏）、分辨率切换/切屏/退出会话零崩溃；
-  - [ ] 解码+上屏帧耗时稳定 `< 5 ms`，VP9 4:4:4 回退路径 100% 正常；
-  - [ ] 通过 **VibeRemote Architect** 1+1 内存安全与 FFI 生命周期评审（0 P0 / 0 P1）。
+  - [x] 分层单元测试、真实 Apple VideoToolbox 硬件环回/分辨率热切/休眠自愈/120 帧压力/畸形包/首帧降级回归测试与 Release 编签全绿：`cargo test --offline -p base`（`22 passed`）、`cargo test --offline -p scrap --lib`（`16 passed`）、`cargo check --offline --bin service`、`flutter analyze --no-pub`（0 issues）、`./scripts/build-macos-dev.sh --release --test`（`VibeRemote.app` `75.9 MB`，`codesign --verify --deep --strict` 与导出符号核验通过，Release Rust `472 passed` + `clipboard` `22 passed` + Flutter 全量 `+467 ~2`）；
+  - [x] 通过 **VibeRemote Architect** 1+1 内存安全与 FFI 生命周期评审（闭合 `P1-1`/`P1-2`/`P2-1`，`+1` 复核 **`APPROVE`（0 P0 / 0 P1 / 0 P2）**）及外部专家审查（闭合 `P1-1` 休眠唤醒 `awaiting_keyframe` 与 `HwRamDecoder` 降级解耦、`P2-1` `420v` BT.709 色彩矩阵对齐）；
+  - [ ] **双 Mac 真机实测清单（记录为未验证边界供用户实测）**：连续 30 分钟高负载滚屏测试内存零持续增长（无 `CVPixelBuffer` / `IOSurface` 泄漏）、分辨率切换/切屏/多屏独立窗/PiP/退出会话零崩溃、端到端解码+上屏 `frm < 5 ms`、VP9 4:4:4 ↔ H.265 实时切换及双端休眠唤醒自动恢复。

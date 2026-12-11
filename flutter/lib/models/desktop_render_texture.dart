@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_gpu_texture_renderer/flutter_gpu_texture_renderer.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -160,85 +161,190 @@ class _PixelbufferTexture {
   }
 }
 
+class GpuTextureHandle {
+  final int textureId;
+  final int outputPtr;
+  const GpuTextureHandle({required this.textureId, required this.outputPtr});
+}
+
+@visibleForTesting
+abstract class GpuTextureBackend {
+  bool get isSupported;
+  Future<GpuTextureHandle?> createTexture();
+  Future<void> destroyTexture(int textureId, int outputPtr);
+  void registerGpuTexture(SessionID sessionId, int display, int ptr);
+  Future<void> unregisterGraceDelay();
+}
+
+class _MacZeroCopyGpuTextureBackend implements GpuTextureBackend {
+  static const MethodChannel _hostChannel = MethodChannel('viberemote/host');
+
+  @override
+  bool get isSupported => bind.mainHasGpuTextureRender();
+
+  @override
+  Future<GpuTextureHandle?> createTexture() async {
+    try {
+      final res =
+          await _hostChannel.invokeMethod<dynamic>('vibeCreateZeroCopyTexture');
+      if (res is! Map) {
+        return null;
+      }
+      final rawTextureId = res['textureId'];
+      final rawOutputPtr = res['outputPtr'];
+      if (rawTextureId is! int || rawOutputPtr is! int) {
+        return null;
+      }
+      if (rawTextureId < 0 || rawOutputPtr == 0) {
+        return null;
+      }
+      return GpuTextureHandle(
+        textureId: rawTextureId,
+        outputPtr: rawOutputPtr,
+      );
+    } on MissingPluginException {
+      return null;
+    } on PlatformException catch (err) {
+      debugPrint('Failed to create macOS zero-copy gpu texture: $err');
+      return null;
+    }
+  }
+
+  @override
+  Future<void> destroyTexture(int textureId, int outputPtr) async {
+    try {
+      await _hostChannel.invokeMethod<dynamic>(
+        'vibeDestroyZeroCopyTexture',
+        <String, int>{
+          'textureId': textureId,
+          'outputPtr': outputPtr,
+        },
+      );
+    } on MissingPluginException {
+      // Host window may already be torn down.
+    } on PlatformException catch (err) {
+      debugPrint('Failed to destroy macOS zero-copy gpu texture: $err');
+    }
+  }
+
+  @override
+  void registerGpuTexture(SessionID sessionId, int display, int ptr) {
+    platformFFI.registerGpuTexture(sessionId, display, ptr);
+  }
+
+  @override
+  Future<void> unregisterGraceDelay() => Future<void>.value();
+}
+
+class _DefaultGpuTextureBackend implements GpuTextureBackend {
+  final FlutterGpuTextureRenderer _renderer = FlutterGpuTextureRenderer();
+
+  @override
+  bool get isSupported => bind.mainHasGpuTextureRender();
+
+  @override
+  Future<GpuTextureHandle?> createTexture() async {
+    final id = await _renderer.registerTexture();
+    if (id == null) {
+      return null;
+    }
+    final output = await _renderer.output(id);
+    if (output == null) {
+      await _renderer.unregisterTexture(id);
+      return null;
+    }
+    return GpuTextureHandle(textureId: id, outputPtr: output);
+  }
+
+  @override
+  Future<void> destroyTexture(int textureId, int outputPtr) async {
+    await _renderer.unregisterTexture(textureId);
+  }
+
+  @override
+  void registerGpuTexture(SessionID sessionId, int display, int ptr) {
+    platformFFI.registerGpuTexture(sessionId, display, ptr);
+  }
+
+  @override
+  Future<void> unregisterGraceDelay() =>
+      Future.delayed(const Duration(milliseconds: 100));
+}
+
 class _GpuTexture {
+  final GpuTextureBackend _backend;
   int _textureId = -1;
+  int _outputPtr = 0;
   SessionID? _sessionId;
-  final support = bind.mainHasGpuTextureRender();
   bool _destroying = false;
   bool _disposed = false;
   bool _unregistered = false;
   int _display = 0;
-  int? _id;
-  int? _output;
+
+  _GpuTexture([GpuTextureBackend? backend])
+      : _backend = backend ??
+            (isMacOS
+                ? _MacZeroCopyGpuTextureBackend()
+                : _DefaultGpuTextureBackend());
 
   int get display => _display;
 
-  final gpuTextureRenderer = FlutterGpuTextureRenderer();
-
-  _GpuTexture();
-
-  create(int d, SessionID sessionId, FFI ffi) {
-    if (support) {
-      _sessionId = sessionId;
-      _display = d;
-
-      gpuTextureRenderer.registerTexture().then((id) async {
-        _id = id;
-        if (id != null) {
-          if (_disposed) {
-            await gpuTextureRenderer.unregisterTexture(id);
-            return;
-          }
-          _textureId = id;
-          ffi.textureModel.setGpuTextureId(display: d, id: id);
-          final output = await gpuTextureRenderer.output(id);
-          _output = output;
-          if (_disposed) {
-            if (_textureId == id) {
-              _textureId = -1;
-              await gpuTextureRenderer.unregisterTexture(id);
-            }
-            return;
-          }
-          if (output != null) {
-            platformFFI.registerGpuTexture(sessionId, d, output);
-          }
-          debugPrint(
-              "create gpu texture: peerId: ${ffi.id} display:$_display, textureId:$id, output:$output");
-        }
-      }, onError: (err) {
-        debugPrint("Failed to register gpu texture:$err");
-      });
+  void create(
+    int d,
+    SessionID sessionId,
+    String peerId,
+    void Function(int display, int id) onTextureId,
+  ) {
+    if (!_backend.isSupported) {
+      return;
     }
+    _sessionId = sessionId;
+    _display = d;
+
+    _backend.createTexture().then((handle) async {
+      if (handle == null) {
+        return;
+      }
+      if (_disposed) {
+        await _backend.destroyTexture(handle.textureId, handle.outputPtr);
+        return;
+      }
+      _textureId = handle.textureId;
+      _outputPtr = handle.outputPtr;
+      onTextureId(d, handle.textureId);
+      _backend.registerGpuTexture(sessionId, d, handle.outputPtr);
+      debugPrint(
+          "create gpu texture: peerId: $peerId display:$_display, textureId:${handle.textureId}, output:${handle.outputPtr}");
+    }, onError: (err) {
+      debugPrint("Failed to register gpu texture:$err");
+    });
   }
 
   void beginDestroy(bool unregisterTexture) {
     _disposed = true;
-    if (unregisterTexture &&
-        !_unregistered &&
-        support &&
-        _sessionId != null &&
-        _textureId != -1) {
+    if (unregisterTexture && !_unregistered && _sessionId != null) {
       _unregistered = true;
-      platformFFI.registerGpuTexture(_sessionId!, _display, 0);
+      _backend.registerGpuTexture(_sessionId!, _display, 0);
     }
   }
 
-  destroy(bool unregisterTexture, {String peerId = ''}) async {
+  Future<void> destroy(bool unregisterTexture, {String peerId = ''}) async {
     beginDestroy(unregisterTexture);
     // must stop texture render, render unregistered texture cause crash
-    if (!_destroying && support && _sessionId != null && _textureId != -1) {
+    if (!_destroying && _sessionId != null && _textureId != -1) {
       _destroying = true;
       final textureId = _textureId;
+      final outputPtr = _outputPtr;
       _textureId = -1;
+      _outputPtr = 0;
       if (unregisterTexture) {
         // sleep for a while to avoid the texture is used after it's unregistered.
-        await Future.delayed(Duration(milliseconds: 100));
+        await _backend.unregisterGraceDelay();
       }
-      await gpuTextureRenderer.unregisterTexture(textureId);
+      await _backend.destroyTexture(textureId, outputPtr);
       _destroying = false;
       debugPrint(
-          "destroy gpu texture: peerId: $peerId display:$_display, textureId:$_id, output:$_output");
+          "destroy gpu texture: peerId: $peerId display:$_display, textureId:$textureId, output:$outputPtr");
     }
   }
 }
@@ -275,20 +381,24 @@ class TextureModel {
   final Map<int, _PixelbufferTexture> _pixelbufferRenderTextures = {};
   final Map<int, _GpuTexture> _gpuRenderTextures = {};
   final PixelbufferTextureBackend? _pixelbufferBackend;
+  final GpuTextureBackend? _gpuBackend;
   final bool _enableGpuTexture;
   bool _disposed = false;
 
   TextureModel(WeakReference<FFI> this.parent)
       : _pixelbufferBackend = null,
+        _gpuBackend = null,
         _enableGpuTexture = true;
 
   @visibleForTesting
   TextureModel.forTest({
     required PixelbufferTextureBackend pixelbufferBackend,
+    GpuTextureBackend? gpuBackend,
     this.parent,
-    bool enableGpuTexture = false,
+    bool? enableGpuTexture,
   })  : _pixelbufferBackend = pixelbufferBackend,
-        _enableGpuTexture = enableGpuTexture;
+        _gpuBackend = gpuBackend,
+        _enableGpuTexture = enableGpuTexture ?? (gpuBackend != null);
 
   setTextureType({required int display, required bool gpuTexture}) {
     debugPrint("setTextureType: display=$display, isGpuTexture=$gpuTexture");
@@ -363,12 +473,15 @@ class TextureModel {
           (display, id) => setRgbaTextureId(display: display, id: id),
         );
       }
-      if (_enableGpuTexture &&
-          ffi != null &&
-          !_gpuRenderTextures.containsKey(idx)) {
-        final renderTexture = _GpuTexture();
+      if (_enableGpuTexture && !_gpuRenderTextures.containsKey(idx)) {
+        final renderTexture = _GpuTexture(_gpuBackend);
         _gpuRenderTextures[idx] = renderTexture;
-        renderTexture.create(idx, sessionId, ffi);
+        renderTexture.create(
+          idx,
+          sessionId,
+          peerId,
+          (display, id) => setGpuTextureId(display: display, id: id),
+        );
       }
     }
 
