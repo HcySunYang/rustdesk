@@ -360,19 +360,47 @@ pub fn verify_switch_commit_frame(
     ct_eq(&bytes[29..61], &expected_tag)
 }
 
-/// Quality gate threshold: requires 3/3 probes (0% loss) AND
-/// `p2p_rtt_ms <= max(relay_rtt_ms + 80, 150)` (allowing modest cross-border routing delta
-/// over bandwidth-capped Relay while still blocking degraded UDP links).
-pub fn quality_gate_allows(received_probes: u8, p2p_rtt_ms: u32, relay_rtt_ms: u32) -> bool {
-    let max_allowed = relay_rtt_ms.saturating_add(80).max(150);
-    received_probes == QUALITY_GATE_PROBE_COUNT && p2p_rtt_ms <= max_allowed
+pub const HEALTHY_BACKUP_RELAY_RTT_THRESHOLD_MS: u32 = 110;
+pub const HEALTHY_BACKUP_RELAY_MAX_DELTA_MS: u32 = 25;
+
+/// Bidirectional Stage 2 quality gate threshold:
+/// - Always requires 3/3 probes (0% loss).
+/// - When currently on a healthy high-bandwidth backup relay (`relay_rtt_ms > 0 && < 110ms`),
+///   requires `p2p_rtt_ms <= relay_rtt_ms + 25` (no `max(150)` floor!) so Stage 2 never degrades
+///   a fast Tokyo/HK backup relay into a slower cross-border P2P link.
+/// - Otherwise (default primary relay, or degraded backup relay >= 110ms), keeps the permissive
+///   escape gate `p2p_rtt_ms <= max(relay_rtt_ms + 80, 150)`.
+pub fn quality_gate_allows_for_relay(
+    received_probes: u8,
+    p2p_rtt_ms: u32,
+    relay_rtt_ms: u32,
+    is_backup_relay: bool,
+) -> bool {
+    if received_probes != QUALITY_GATE_PROBE_COUNT {
+        return false;
+    }
+    if is_backup_relay && relay_rtt_ms > 0 && relay_rtt_ms < HEALTHY_BACKUP_RELAY_RTT_THRESHOLD_MS {
+        p2p_rtt_ms <= relay_rtt_ms.saturating_add(HEALTHY_BACKUP_RELAY_MAX_DELTA_MS)
+    } else {
+        let max_allowed = relay_rtt_ms.saturating_add(80).max(150);
+        p2p_rtt_ms <= max_allowed
+    }
 }
 
-/// Runs the 3-packet authenticated echo quality gate on the controlling side.
-pub async fn run_controller_quality_gate(
+/// Quality gate threshold for the default relay path (delegates to `quality_gate_allows_for_relay`).
+#[allow(dead_code)]
+pub fn quality_gate_allows(received_probes: u8, p2p_rtt_ms: u32, relay_rtt_ms: u32) -> bool {
+    quality_gate_allows_for_relay(received_probes, p2p_rtt_ms, relay_rtt_ms, false)
+}
+
+/// Runs the 3-packet authenticated echo quality gate on the controlling side with relay-aware
+/// thresholds and structured static rejection reason codes (`"gate_loss"`,
+/// `"gate_backup_relay_better"`, `"gate_rtt_high"`).
+pub async fn run_controller_quality_gate_for_relay(
     stream: &mut Stream,
     relay_rtt_ms: u32,
-) -> ResultType<u32> {
+    is_backup_relay: bool,
+) -> Result<u32, (&'static str, String)> {
     let mut rtt_sum_ms: u64 = 0;
     let mut received: u8 = 0;
 
@@ -381,35 +409,67 @@ pub async fn run_controller_quality_gate(
         rand::thread_rng().fill_bytes(&mut nonce);
         let req = encode_probe_frame(VRP2_PROBE_REQ, seq, &nonce);
         let sent_at = Instant::now();
-        stream.send_raw(req.to_vec()).await?;
+        stream
+            .send_raw(req.to_vec())
+            .await
+            .map_err(|e| ("gate_loss", format!("Stage 2 quality gate send #{seq} failed: {e}")))?;
 
         let Some(res) = stream
             .next_timeout(QUALITY_GATE_PROBE_TIMEOUT.as_millis() as u64)
             .await
         else {
-            bail!("Stage 2 quality gate probe #{seq} timed out");
+            return Err((
+                "gate_loss",
+                format!("Stage 2 quality gate probe #{seq} timed out"),
+            ));
         };
-        let bytes = res?;
+        let bytes = res
+            .map_err(|e| ("gate_loss", format!("Stage 2 quality gate recv #{seq} failed: {e}")))?;
         let Some((rsp_seq, rsp_nonce)) = decode_probe_frame(&bytes, VRP2_PROBE_RSP) else {
-            bail!("Stage 2 quality gate received invalid probe response");
+            return Err((
+                "gate_loss",
+                "Stage 2 quality gate received invalid probe response".to_owned(),
+            ));
         };
         if rsp_seq != seq || !ct_eq(&rsp_nonce, &nonce) {
-            bail!("Stage 2 quality gate probe nonce/seq mismatch");
+            return Err((
+                "gate_loss",
+                "Stage 2 quality gate probe nonce/seq mismatch".to_owned(),
+            ));
         }
         rtt_sum_ms = rtt_sum_ms.saturating_add(sent_at.elapsed().as_millis() as u64);
         received += 1;
     }
 
     let avg_rtt_ms = (rtt_sum_ms / QUALITY_GATE_PROBE_COUNT as u64).min(u32::MAX as u64) as u32;
-    if !quality_gate_allows(received, avg_rtt_ms, relay_rtt_ms) {
-        bail!(
-            "Stage 2 quality gate rejected: probes={}/3 p2p_rtt_ms={} relay_rtt_ms={}",
-            received,
-            avg_rtt_ms,
-            relay_rtt_ms
-        );
+    if !quality_gate_allows_for_relay(received, avg_rtt_ms, relay_rtt_ms, is_backup_relay) {
+        let reason_code = if is_backup_relay
+            && relay_rtt_ms > 0
+            && relay_rtt_ms < HEALTHY_BACKUP_RELAY_RTT_THRESHOLD_MS
+        {
+            "gate_backup_relay_better"
+        } else {
+            "gate_rtt_high"
+        };
+        return Err((
+            reason_code,
+            format!(
+                "Stage 2 quality gate rejected ({reason_code}): probes={received}/3 p2p_rtt_ms={avg_rtt_ms} relay_rtt_ms={relay_rtt_ms} is_backup_relay={is_backup_relay}"
+            ),
+        ));
     }
     Ok(avg_rtt_ms)
+}
+
+/// Runs the 3-packet authenticated echo quality gate on the controlling side (default relay mode).
+#[allow(dead_code)]
+pub async fn run_controller_quality_gate(
+    stream: &mut Stream,
+    relay_rtt_ms: u32,
+) -> ResultType<u32> {
+    run_controller_quality_gate_for_relay(stream, relay_rtt_ms, false)
+        .await
+        .map_err(|(_, msg)| anyhow!(msg))
 }
 
 /// Executes the 3-way Make-Before-Break switch handshake on the controlling side:
@@ -1096,6 +1156,7 @@ pub fn spawn_p2p_upgrader(
     peer_id: String,
     expected_peer_pk: [u8; 32],
     relay_rtt_ms: Arc<AtomicU32>,
+    is_backup_relay: bool,
     mut ready_rx: watch::Receiver<Option<HotSwapSessionContext>>,
 ) -> (mpsc::Receiver<UpgradeEvent>, UpgraderGuard) {
     ensure_network_change_monitor_started();
@@ -1490,7 +1551,14 @@ pub fn spawn_p2p_upgrader(
                 };
                 let current_epoch = epoch;
                 epoch = epoch.saturating_add(1);
-                let live_relay_rtt = relay_rtt_ms.load(Ordering::Relaxed);
+                let live_relay_rtt = {
+                    let live = relay_rtt_ms.load(Ordering::Relaxed);
+                    if live == 0 && is_backup_relay {
+                        super::diag::cached_backup_relay_rtt_ms().unwrap_or(0)
+                    } else {
+                        live
+                    }
+                };
                 let swap_started = Instant::now();
 
                 // E2EE handshake + 3-packet quality gate are fully cancellable by temp_force_relay.
@@ -1507,19 +1575,16 @@ pub fn spawn_p2p_upgrader(
                             return Err(("failed", "e2ee_handshake_failed", err.to_string()));
                         }
                     };
-                    let p2p_rtt = match run_controller_quality_gate(
+                    let p2p_rtt = match run_controller_quality_gate_for_relay(
                         &mut transport.stream,
                         live_relay_rtt,
+                        is_backup_relay,
                     )
                     .await
                     {
                         Ok(rtt) => rtt,
-                        Err(err) => {
-                            return Err((
-                                "rejected_gate",
-                                "quality_gate_rejected",
-                                err.to_string(),
-                            ));
+                        Err((reason_code, msg)) => {
+                            return Err(("rejected_gate", reason_code, msg));
                         }
                     };
                     Ok((p2p_rtt, fast_input_key))
@@ -1833,11 +1898,71 @@ mod tests {
         assert!(!quality_gate_allows(2, 20, 80));
         assert!(!quality_gate_allows(0, 0, 80));
 
-        // Threshold = max(relay_rtt + 80, 150)
+        // Threshold = max(relay_rtt + 80, 150) for default primary relay
         assert!(quality_gate_allows(3, 150, 50)); // max(130, 150) = 150 -> pass
         assert!(!quality_gate_allows(3, 151, 50)); // 151 > 150 -> fail
         assert!(quality_gate_allows(3, 260, 180)); // max(260, 150) = 260 -> pass
         assert!(!quality_gate_allows(3, 261, 180)); // 261 > 260 -> fail
+        assert!(quality_gate_allows_for_relay(3, 165, 85, false)); // default relay: max(165, 150) = 165 -> pass
+        assert!(quality_gate_allows_for_relay(3, 280, 200, false)); // default relay: 280 <= 280 -> pass
+
+        // Healthy backup relay (< 110ms): strict p2p_rtt <= relay_rtt + 25 (no 150ms floor!)
+        assert!(!quality_gate_allows_for_relay(3, 165, 85, true)); // 165 > 110 -> reject!
+        assert!(!quality_gate_allows_for_relay(3, 111, 85, true)); // 111 > 110 -> reject!
+        assert!(quality_gate_allows_for_relay(3, 110, 85, true)); // 110 <= 110 -> pass
+        assert!(!quality_gate_allows_for_relay(2, 80, 85, true)); // 2/3 probes -> reject (loss)
+
+        // Degraded backup relay (>= 110ms): falls back to normal escape gate max(relay + 80, 150)
+        assert!(quality_gate_allows_for_relay(3, 220, 140, true)); // 220 <= 140 + 80 -> pass
+        assert!(!quality_gate_allows_for_relay(3, 221, 140, true)); // 221 > 220 -> fail
+    }
+
+    #[tokio::test]
+    async fn quality_gate_for_relay_returns_structured_reason_codes() {
+        // 1. Healthy backup relay (85ms) rejecting slower P2P (~135ms) -> "gate_backup_relay_better"
+        let (mut cli, mut srv) = loopback_stream_pair().await;
+        let srv_task = tokio::spawn(async move {
+            for _ in 0..3 {
+                let bytes = srv.next_timeout(2000).await.unwrap().unwrap();
+                let (seq, nonce) = decode_probe_frame(&bytes, VRP2_PROBE_REQ).unwrap();
+                time::sleep(Duration::from_millis(135)).await;
+                let rsp = encode_probe_frame(VRP2_PROBE_RSP, seq, &nonce);
+                srv.send_bytes(Bytes::copy_from_slice(&rsp)).await.unwrap();
+            }
+        });
+        let err = run_controller_quality_gate_for_relay(&mut cli, 85, true)
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, "gate_backup_relay_better");
+        srv_task.await.unwrap();
+
+        // 2. Default relay (50ms) rejecting high RTT (~180ms) -> "gate_rtt_high"
+        let (mut cli, mut srv) = loopback_stream_pair().await;
+        let srv_task = tokio::spawn(async move {
+            for _ in 0..3 {
+                let bytes = srv.next_timeout(2000).await.unwrap().unwrap();
+                let (seq, nonce) = decode_probe_frame(&bytes, VRP2_PROBE_REQ).unwrap();
+                time::sleep(Duration::from_millis(180)).await;
+                let rsp = encode_probe_frame(VRP2_PROBE_RSP, seq, &nonce);
+                srv.send_bytes(Bytes::copy_from_slice(&rsp)).await.unwrap();
+            }
+        });
+        let err = run_controller_quality_gate_for_relay(&mut cli, 50, false)
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, "gate_rtt_high");
+        srv_task.await.unwrap();
+
+        // 3. Probe timeout / packet loss -> "gate_loss"
+        let (mut cli, mut srv) = loopback_stream_pair().await;
+        let srv_task = tokio::spawn(async move {
+            let _ = srv.next_timeout(1000).await;
+        });
+        let err = run_controller_quality_gate_for_relay(&mut cli, 85, true)
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, "gate_loss");
+        srv_task.await.unwrap();
     }
 
     #[tokio::test]
@@ -2321,6 +2446,7 @@ mod tests {
             lan_ipv4s: lan,
             upnp_available: false,
             probed_at: Instant::now(),
+            ..Default::default()
         };
         let mk_remote = |lan: Vec<&str>, ext: Vec<&str>| NatProfilePayload {
             udp_nat: "eim".to_owned(),

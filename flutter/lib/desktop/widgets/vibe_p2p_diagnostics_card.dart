@@ -23,7 +23,9 @@ class VibeP2pDiagnosticsCard extends StatefulWidget {
     required this.currentlyDirect,
     required this.onClose,
     this.isRetrying = false,
+    this.isProbingBackupRelay = false,
     this.onManualRetry,
+    this.onProbeBackupRelay,
     this.onToggleTempForceRelay,
     this.onQuickSwitchRelay,
     this.onCopyReport,
@@ -33,8 +35,10 @@ class VibeP2pDiagnosticsCard extends StatefulWidget {
   final QualityMonitorModel qualityMonitorModel;
   final bool? currentlyDirect;
   final bool isRetrying;
+  final bool isProbingBackupRelay;
   final VoidCallback onClose;
   final Future<void> Function()? onManualRetry;
+  final Future<void> Function({bool force})? onProbeBackupRelay;
   final Future<void> Function(bool enabled)? onToggleTempForceRelay;
   final Future<void> Function()? onQuickSwitchRelay;
   final Future<void> Function(String sanitizedReport)? onCopyReport;
@@ -45,6 +49,14 @@ class VibeP2pDiagnosticsCard extends StatefulWidget {
   static const Key qosAlertStripKey = Key('vibe_p2p_diag_qos_strip');
   static const Key qosSwitchRelayButtonKey = Key('vibe_p2p_diag_qos_switch');
   static const Key topologyCardKey = Key('vibe_p2p_diag_topology');
+  static const Key localEgressIfaceKey = Key('vibe_p2p_diag_local_egress_iface');
+  static const Key pathComparisonCardKey = Key('vibe_p2p_diag_path_comparison');
+  static const Key currentPathTileKey = Key('vibe_p2p_diag_current_path_tile');
+  static const Key backupRelayTileKey = Key('vibe_p2p_diag_backup_relay_tile');
+  static const Key probeBackupRelayButtonKey =
+      Key('vibe_p2p_diag_probe_backup_btn');
+  static const Key switchBackupRelayButtonKey =
+      Key('vibe_p2p_diag_switch_backup_btn');
   static const Key unreachableBannerKey = Key('vibe_p2p_diag_unreachable');
   static const Key attemptsListKey = Key('vibe_p2p_diag_attempts');
   static const Key telemetryGridKey = Key('vibe_p2p_diag_telemetry');
@@ -67,6 +79,7 @@ class _VibeP2pDiagnosticsCardState extends State<VibeP2pDiagnosticsCard> {
   bool _copied = false;
   bool _togglingForceRelay = false;
   bool _switchingRelay = false;
+  bool _probingBackupRelay = false;
   Timer? _copiedResetTimer;
 
   @override
@@ -120,6 +133,20 @@ class _VibeP2pDiagnosticsCardState extends State<VibeP2pDiagnosticsCard> {
       await handler();
     } finally {
       if (mounted) setState(() => _switchingRelay = false);
+    }
+  }
+
+  Future<void> _handleProbeBackupRelay({bool force = true}) async {
+    if (_probingBackupRelay ||
+        widget.isProbingBackupRelay ||
+        widget.onProbeBackupRelay == null) {
+      return;
+    }
+    setState(() => _probingBackupRelay = true);
+    try {
+      await widget.onProbeBackupRelay!(force: force);
+    } finally {
+      if (mounted) setState(() => _probingBackupRelay = false);
     }
   }
 
@@ -220,6 +247,21 @@ class _VibeP2pDiagnosticsCardState extends State<VibeP2pDiagnosticsCard> {
                                         sectionBg,
                                         transportLabel,
                                       ),
+                                      if (widget
+                                          .snapshot.backupRelayConfigured) ...[
+                                        const SizedBox(height: 12),
+                                        _buildSectionTitle(
+                                          glass,
+                                          l10n.p2pDiagPathComparisonSection,
+                                        ),
+                                        const SizedBox(height: 6),
+                                        _buildPathComparisonCard(
+                                          glass,
+                                          l10n,
+                                          sectionBg,
+                                          transportLabel,
+                                        ),
+                                      ],
                                       const SizedBox(height: 12),
                                       _buildSectionTitle(
                                         glass,
@@ -472,6 +514,11 @@ class _VibeP2pDiagnosticsCardState extends State<VibeP2pDiagnosticsCard> {
     final isDirect = isP2pTransportLabel(transportLabel);
     final linkColor = isDirect ? glass.mint : glass.amber;
 
+    final sanitizedEgressIface = snap.localEgressIface != null &&
+            snap.localEgressIface!.trim().isNotEmpty
+        ? sanitizeVibeDiagnosticText(snap.localEgressIface!.trim())
+        : null;
+
     return Container(
       key: VibeP2pDiagnosticsCard.topologyCardKey,
       padding: const EdgeInsets.all(11),
@@ -494,6 +541,10 @@ class _VibeP2pDiagnosticsCardState extends State<VibeP2pDiagnosticsCard> {
               ),
               ipv6Ready: snap.localIpv6Ready,
               upnpReady: snap.localUpnpReady,
+              egressIfaceHint: sanitizedEgressIface != null
+                  ? l10n.p2pDiagPhysicalEgressIface(sanitizedEgressIface)
+                  : null,
+              egressIfaceKey: VibeP2pDiagnosticsCard.localEgressIfaceKey,
               egressHint: snap.localEgressMasked.isNotEmpty
                   ? l10n.p2pDiagEgressMasked(snap.localEgressMasked.first)
                   : null,
@@ -558,10 +609,427 @@ class _VibeP2pDiagnosticsCardState extends State<VibeP2pDiagnosticsCard> {
               ),
               ipv6Ready: snap.remoteIpv6Ready,
               upnpReady: snap.remoteUpnpReady,
+              egressIfaceHint: null,
+              egressIfaceKey: null,
               egressHint: null,
               alignEnd: true,
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPathComparisonCard(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    Color sectionBg,
+    String transportLabel,
+  ) {
+    final snap = widget.snapshot;
+    final data = widget.qualityMonitorModel.data;
+    final currentRttMs = data.delayMs ??
+        (data.delay != null ? int.tryParse(data.delay!.trim()) : null) ??
+        snap.qosWindowRttP95Ms;
+    final currentLossPct =
+        snap.effectiveLossPct ?? data.packetLossPct ?? snap.qosWindowLossPct;
+    final currentScore = snap.qosPathScore ??
+        (currentRttMs != null
+            ? computeVibePathScore(currentRttMs, currentLossPct ?? 0.0)
+            : null);
+
+    final probeStatus = snap.backupRelayProbeStatus.trim().toLowerCase();
+    final isProbing = widget.isProbingBackupRelay ||
+        _probingBackupRelay ||
+        probeStatus == 'probing';
+    final backupRttMs = snap.backupRelayRttMs;
+    final backupScore = (!isProbing && probeStatus == 'ok')
+        ? (snap.backupRelayScore ??
+            (backupRttMs != null ? computeVibePathScore(backupRttMs, 0.0) : null))
+        : null;
+
+    final currentPreferred =
+        currentScore != null && backupScore != null && currentScore < backupScore;
+    final backupPreferred =
+        currentScore != null && backupScore != null && backupScore < currentScore;
+
+    final isOnBackupRelay =
+        snap.activeRelayMode.trim().toLowerCase() == 'backup' &&
+            widget.currentlyDirect != true;
+    final canSwitchToBackup = !isOnBackupRelay && !snap.policyRelay;
+    final cooldownSec = snap.qosSwitchCooldownMs > 0
+        ? (snap.qosSwitchCooldownMs / 1000).ceil()
+        : 0;
+
+    final tileSurface = glass.isDark
+        ? const Color.fromRGBO(255, 255, 255, 0.035)
+        : const Color.fromRGBO(255, 255, 255, 0.86);
+
+    final currentRttText = currentRttMs != null ? '$currentRttMs ms' : '-';
+    final currentLossText =
+        currentLossPct != null ? '${currentLossPct.toStringAsFixed(1)}%' : '-';
+    final currentMetricsLine = '$currentRttText · $currentLossText';
+
+    Widget buildScoreChip(double score, {required bool highlighted}) {
+      final fg = highlighted ? glass.mint : glass.textSecondary;
+      final bg = highlighted ? glass.mintSoft : glass.divider;
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(glass.pillRadius),
+        ),
+        child: Text(
+          l10n.p2pDiagPathScore(score.round()),
+          style: glass.monoStyle(
+            fontSize: 10,
+            color: fg,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      );
+    }
+
+    Widget buildPreferredPill() {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1.5),
+        decoration: BoxDecoration(
+          color: glass.mintSoft,
+          borderRadius: BorderRadius.circular(glass.pillRadius),
+        ),
+        child: Text(
+          l10n.p2pDiagPathPreferredBadge,
+          style: TextStyle(
+            fontSize: 9.5,
+            fontWeight: FontWeight.w700,
+            color: glass.mint,
+          ),
+        ),
+      );
+    }
+
+    Widget buildBackupMetrics() {
+      if (isProbing) {
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 10,
+              height: 10,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.5,
+                valueColor:
+                    AlwaysStoppedAnimation<Color>(glass.brandOrbitStart),
+              ),
+            ),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                l10n.p2pDiagBackupProbeProbing,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  color: glass.textSecondary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        );
+      }
+      if (probeStatus == 'ok' && backupRttMs != null) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '$backupRttMs ms · 0.0%',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: glass.monoStyle(
+                fontSize: 11,
+                color: _severityColor(glass, classifyRttSeverity(backupRttMs)) ??
+                    glass.textPrimary,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            if (backupScore != null) ...[
+              const SizedBox(height: 5),
+              buildScoreChip(backupScore, highlighted: backupPreferred),
+            ],
+          ],
+        );
+      }
+      final String statusText;
+      final Color statusColor;
+      switch (probeStatus) {
+        case 'timeout':
+          statusText = l10n.p2pDiagBackupProbeTimeout;
+          statusColor = glass.amber;
+          break;
+        case 'unreachable':
+          statusText = l10n.p2pDiagBackupProbeUnreachable;
+          statusColor = glass.coral;
+          break;
+        default:
+          statusText = l10n.p2pDiagBackupProbeIdle;
+          statusColor = glass.textMuted;
+      }
+      return Text(
+        statusText,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: 11,
+          color: statusColor,
+          fontWeight: FontWeight.w600,
+        ),
+      );
+    }
+
+    final showBottomBar = isOnBackupRelay || canSwitchToBackup || cooldownSec > 0;
+
+    return Container(
+      key: VibeP2pDiagnosticsCard.pathComparisonCardKey,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: sectionBg,
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(color: glass.divider),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: Container(
+                    key: VibeP2pDiagnosticsCard.currentPathTileKey,
+                    padding: const EdgeInsets.all(9),
+                    decoration: BoxDecoration(
+                      color: tileSurface,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: currentPreferred
+                            ? glass.mint.withAlpha(glass.isDark ? 145 : 125)
+                            : glass.divider,
+                        width: currentPreferred ? 1.15 : 1,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                l10n.p2pDiagCurrentPathLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: glass.textSecondary,
+                                ),
+                              ),
+                            ),
+                            if (currentPreferred) ...[
+                              const SizedBox(width: 4),
+                              buildPreferredPill(),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          transportLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: glass.monoStyle(
+                            fontSize: 10,
+                            color: isP2pTransportLabel(transportLabel)
+                                ? glass.mint
+                                : glass.amber,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          currentMetricsLine,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: glass.monoStyle(
+                            fontSize: 11,
+                            color: glass.textPrimary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        if (currentScore != null) ...[
+                          const SizedBox(height: 5),
+                          buildScoreChip(
+                            currentScore,
+                            highlighted: currentPreferred,
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Container(
+                    key: VibeP2pDiagnosticsCard.backupRelayTileKey,
+                    padding: const EdgeInsets.all(9),
+                    decoration: BoxDecoration(
+                      color: tileSurface,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: backupPreferred
+                            ? glass.mint.withAlpha(glass.isDark ? 145 : 125)
+                            : glass.divider,
+                        width: backupPreferred ? 1.15 : 1,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                l10n.p2pDiagBackupRelayLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: glass.textSecondary,
+                                ),
+                              ),
+                            ),
+                            if (backupPreferred) ...[
+                              const SizedBox(width: 4),
+                              buildPreferredPill(),
+                            ],
+                            const SizedBox(width: 2),
+                            Tooltip(
+                              message: l10n.p2pDiagBackupProbeRefreshTooltip,
+                              child: InkWell(
+                                key: VibeP2pDiagnosticsCard
+                                    .probeBackupRelayButtonKey,
+                                onTap: isProbing ||
+                                        widget.onProbeBackupRelay == null
+                                    ? null
+                                    : () => unawaited(
+                                          _handleProbeBackupRelay(force: true),
+                                        ),
+                                borderRadius: BorderRadius.circular(6),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(3),
+                                  child: Icon(
+                                    Icons.refresh_rounded,
+                                    size: 13.5,
+                                    color: isProbing
+                                        ? glass.textMuted
+                                        : glass.textSecondary,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        buildBackupMetrics(),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (showBottomBar) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                if (cooldownSec > 0)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: glass.amberSoft,
+                      borderRadius: BorderRadius.circular(glass.pillRadius),
+                    ),
+                    child: Text(
+                      l10n.p2pDiagSwitchCooldownBadge(cooldownSec),
+                      style: glass.monoStyle(
+                        fontSize: 10,
+                        color: glass.amber,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                const Spacer(),
+                if (isOnBackupRelay)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: glass.mintSoft,
+                      borderRadius: BorderRadius.circular(glass.pillRadius),
+                      border: Border.all(
+                        color: glass.mint.withAlpha(glass.isDark ? 110 : 85),
+                        width: 0.9,
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.check_circle_outline_rounded,
+                          size: 12,
+                          color: glass.mint,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          l10n.p2pDiagPathActiveBadge,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: glass.mint,
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                else if (canSwitchToBackup)
+                  VibeGlassCapsule(
+                    key: VibeP2pDiagnosticsCard.switchBackupRelayButtonKey,
+                    label: l10n.p2pDiagSwitchToBackupButton,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4.5,
+                    ),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    textColor: backupPreferred
+                        ? glass.mint
+                        : glass.brandOrbitStart,
+                    backgroundColor:
+                        backupPreferred ? glass.mintSoft : glass.brandSoft,
+                    borderColor: (backupPreferred
+                            ? glass.mint
+                            : glass.brandOrbitStart)
+                        .withAlpha(glass.isDark ? 120 : 90),
+                    onPressed: _switchingRelay ? null : _handleQuickSwitchRelay,
+                  ),
+              ],
+            ),
+          ],
         ],
       ),
     );
@@ -1196,6 +1664,8 @@ class _TopologyPeerNode extends StatelessWidget {
     required this.natLabel,
     required this.ipv6Ready,
     required this.upnpReady,
+    required this.egressIfaceHint,
+    required this.egressIfaceKey,
     required this.egressHint,
     required this.alignEnd,
   });
@@ -1204,6 +1674,8 @@ class _TopologyPeerNode extends StatelessWidget {
   final String natLabel;
   final bool ipv6Ready;
   final bool upnpReady;
+  final String? egressIfaceHint;
+  final Key? egressIfaceKey;
   final String? egressHint;
   final bool alignEnd;
 
@@ -1247,6 +1719,28 @@ class _TopologyPeerNode extends StatelessWidget {
             _CapabilityChip(label: 'UPnP', ready: upnpReady),
           ],
         ),
+        if (egressIfaceHint != null) ...[
+          const SizedBox(height: 4),
+          Container(
+            key: egressIfaceKey,
+            padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1.5),
+            decoration: BoxDecoration(
+              color: glass.brandSoft,
+              borderRadius: BorderRadius.circular(5),
+            ),
+            child: Text(
+              egressIfaceHint!,
+              textAlign: textAlign,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: glass.monoStyle(
+                fontSize: 9.5,
+                color: glass.brandOrbitStart,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
         if (egressHint != null) ...[
           const SizedBox(height: 4),
           Text(

@@ -3,7 +3,12 @@
 use base::config::keys;
 use hbb_common::{
     config::{Config, LocalConfig},
-    tokio::sync::watch,
+    tokio::{
+        net::TcpStream,
+        runtime::{Builder as TokioRuntimeBuilder, Handle},
+        sync::watch,
+        time,
+    },
 };
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
@@ -21,6 +26,11 @@ pub const MAX_TRACKED_PEERS: usize = 32;
 pub const MAX_ATTEMPTS_PER_PEER: usize = 16;
 pub const MAX_TEMP_FORCE_RELAY_PEERS: usize = 64;
 pub const MANUAL_RETRY_COOLDOWN: Duration = Duration::from_secs(5);
+pub const BACKUP_RELAY_PROBE_TIMEOUT: Duration = Duration::from_millis(1_500);
+pub const BACKUP_RELAY_PROBE_CACHE_TTL: Duration = Duration::from_secs(30);
+pub const BACKUP_RELAY_PROBE_FORCE_MIN_INTERVAL: Duration = Duration::from_secs(5);
+pub const PATH_SWITCH_COOLDOWN: Duration = Duration::from_secs(60);
+const BACKUP_RELAY_RTT_REUSE_TTL: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PunchAttemptRecord {
@@ -41,6 +51,8 @@ pub struct P2pDiagnosticSnapshot {
     pub local_upnp_ready: bool,
     pub local_lan_count: usize,
     pub local_egress_masked: Vec<String>,
+    pub local_egress_iface: Option<String>,
+    pub local_physical_ifaces: Vec<String>,
     pub remote_nat: Option<String>,
     pub remote_stride: Option<i32>,
     pub remote_ipv6_ready: Option<bool>,
@@ -60,6 +72,12 @@ pub struct P2pDiagnosticSnapshot {
     pub qos_window_rtt_p95_ms: Option<u32>,
     pub qos_window_loss_pct: Option<f32>,
     pub qos_window_bitrate_kbps: Option<u32>,
+    pub qos_path_score: Option<f32>,
+    pub qos_switch_cooldown_ms: u64,
+    pub backup_relay_probe_status: String,
+    pub backup_relay_rtt_ms: Option<u32>,
+    pub backup_relay_score: Option<f32>,
+    pub backup_relay_probed_at_ms: Option<u64>,
     pub fec_enabled: bool,
     pub fec_mode: String,
     pub raw_loss_pct: Option<f32>,
@@ -89,6 +107,8 @@ struct PeerDiagState {
     qos_window_rtt_p95_ms: Option<u32>,
     qos_window_loss_pct: Option<f32>,
     qos_window_bitrate_kbps: Option<u32>,
+    qos_path_score: Option<f32>,
+    qos_switch_cooldown_secs: u32,
     fec_enabled: bool,
     fec_mode: String,
     raw_loss_pct: Option<f32>,
@@ -118,6 +138,8 @@ impl Default for PeerDiagState {
             qos_window_rtt_p95_ms: None,
             qos_window_loss_pct: None,
             qos_window_bitrate_kbps: None,
+            qos_path_score: None,
+            qos_switch_cooldown_secs: 0,
             fec_enabled: false,
             fec_mode: "off".to_owned(),
             raw_loss_pct: None,
@@ -130,11 +152,31 @@ impl Default for PeerDiagState {
     }
 }
 
+#[derive(Debug, Clone)]
+struct BackupRelayProbeState {
+    target: String,
+    status: String,
+    rtt_ms: Option<u32>,
+    probed_at: Option<Instant>,
+    probed_at_ms: Option<u64>,
+    last_attempt_at: Option<Instant>,
+}
+
+struct ResetAtomicBoolOnDrop(&'static AtomicBool);
+
+impl Drop for ResetAtomicBoolOnDrop {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 lazy_static! {
     static ref PEER_DIAGS: Mutex<HashMap<String, PeerDiagState>> = Mutex::new(HashMap::new());
     static ref TEMP_FORCE_RELAY_PEERS: Mutex<HashMap<String, Instant>> =
         Mutex::new(HashMap::new());
     static ref MANUAL_RETRY_LAST: Mutex<HashMap<String, Instant>> = Mutex::new(HashMap::new());
+    static ref PATH_SWITCH_LAST: Mutex<HashMap<String, Instant>> = Mutex::new(HashMap::new());
+    static ref BACKUP_RELAY_PROBE_CACHE: Mutex<Option<BackupRelayProbeState>> = Mutex::new(None);
     static ref TEMP_FORCE_RELAY_CHANNEL: (watch::Sender<u64>, watch::Receiver<u64>) =
         watch::channel(0u64);
     static ref MANUAL_RETRY_CHANNEL: (
@@ -144,6 +186,7 @@ lazy_static! {
 }
 
 static LOCAL_UPNP_READY: AtomicBool = AtomicBool::new(false);
+static BACKUP_PROBE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static MANUAL_RETRY_SEQ: AtomicU64 = AtomicU64::new(1);
 
 fn now_ms() -> u64 {
@@ -344,6 +387,230 @@ pub fn configured_backup_relay_server() -> Option<String> {
     normalize_backup_relay_addr(&raw)
 }
 
+/// Pure SSRF whitelist guard for on-demand backup relay probing.
+/// Only allows probing the locally configured canonical backup relay endpoint; rejects any
+/// mismatched `requested` target or unconfigured/invalid backup relay.
+pub fn resolve_allowed_backup_relay_probe_target(
+    requested: Option<&str>,
+    configured: Option<&str>,
+) -> Option<String> {
+    let cfg = normalize_backup_relay_addr(configured?)?;
+    if let Some(req) = requested.map(str::trim).filter(|s| !s.is_empty()) {
+        if !relay_endpoints_equal(req, &cfg) {
+            return None;
+        }
+    }
+    Some(cfg)
+}
+
+/// Lightweight zero-byte TCP handshake probe measuring backup relay reachability and RTT.
+/// Immediately drops the socket upon connect without sending any application payload.
+pub async fn probe_backup_relay_tcp_once(
+    target: &str,
+    timeout: Duration,
+) -> (&'static str, Option<u32>) {
+    let started = Instant::now();
+    match time::timeout(timeout, TcpStream::connect(target)).await {
+        Ok(Ok(stream)) => {
+            drop(stream);
+            let elapsed_ms = (started.elapsed().as_millis() as u32).max(1);
+            ("ok", Some(elapsed_ms))
+        }
+        Ok(Err(_)) => ("unreachable", None),
+        Err(_) => ("timeout", None),
+    }
+}
+
+fn reset_probing_status_on_spawn_failure(target: &str) {
+    let mut cache = BACKUP_RELAY_PROBE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = cache.as_mut() {
+        if entry.target == target && entry.status == "probing" {
+            entry.status = "idle".to_owned();
+        }
+    }
+}
+
+fn trigger_backup_relay_probe_for_target(
+    target: String,
+    force: bool,
+    require_configured_match: bool,
+) -> bool {
+    let min_interval = if force {
+        BACKUP_RELAY_PROBE_FORCE_MIN_INTERVAL
+    } else {
+        BACKUP_RELAY_PROBE_CACHE_TTL
+    };
+
+    {
+        let cache = BACKUP_RELAY_PROBE_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cache.as_ref().filter(|e| e.target == target) {
+            if entry.status == "probing" {
+                return false;
+            }
+            if let Some(last) = entry.probed_at.or(entry.last_attempt_at) {
+                if last.elapsed() < min_interval {
+                    return false;
+                }
+            }
+        }
+    }
+
+    if BACKUP_PROBE_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+
+    {
+        let mut cache = BACKUP_RELAY_PROBE_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (prev_rtt, prev_probed_at, prev_probed_at_ms) = match cache.as_ref() {
+            Some(entry) if entry.target == target => {
+                (entry.rtt_ms, entry.probed_at, entry.probed_at_ms)
+            }
+            _ => (None, None, None),
+        };
+        *cache = Some(BackupRelayProbeState {
+            target: target.clone(),
+            status: "probing".to_owned(),
+            rtt_ms: prev_rtt,
+            probed_at: prev_probed_at,
+            probed_at_ms: prev_probed_at_ms,
+            last_attempt_at: Some(Instant::now()),
+        });
+    }
+
+    let target_for_fallback = target.clone();
+    let run_probe = async move {
+        let (status, rtt_ms) =
+            probe_backup_relay_tcp_once(&target, BACKUP_RELAY_PROBE_TIMEOUT).await;
+        if require_configured_match
+            && configured_backup_relay_server().as_deref() != Some(target.as_str())
+        {
+            return;
+        }
+        let mut cache = BACKUP_RELAY_PROBE_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let now_inst = Instant::now();
+        *cache = Some(BackupRelayProbeState {
+            target,
+            status: status.to_owned(),
+            rtt_ms,
+            probed_at: Some(now_inst),
+            probed_at_ms: Some(now_ms()),
+            last_attempt_at: Some(now_inst),
+        });
+    };
+
+    if let Ok(handle) = Handle::try_current() {
+        handle.spawn(async move {
+            let _reset = ResetAtomicBoolOnDrop(&BACKUP_PROBE_IN_FLIGHT);
+            run_probe.await;
+        });
+        return true;
+    }
+
+    // FRB worker threads (e.g. `main_set_common`) have no ambient Tokio runtime; spawn a single
+    // bounded thread (at most 1 globally via `BACKUP_PROBE_IN_FLIGHT`) with a current-thread runtime.
+    let target_in_thread = target_for_fallback.clone();
+    match std::thread::Builder::new()
+        .name("vr-backup-probe".to_owned())
+        .spawn(move || {
+            let _reset = ResetAtomicBoolOnDrop(&BACKUP_PROBE_IN_FLIGHT);
+            match TokioRuntimeBuilder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt.block_on(run_probe),
+                Err(_) => reset_probing_status_on_spawn_failure(&target_in_thread),
+            }
+        }) {
+        Ok(_) => true,
+        Err(_) => {
+            reset_probing_status_on_spawn_failure(&target_for_fallback);
+            BACKUP_PROBE_IN_FLIGHT.store(false, Ordering::Release);
+            false
+        }
+    }
+}
+
+/// Triggers an asynchronous single-flight TCP probe against the locally configured backup relay
+/// (`vibe-backup-relay-server`). Never accepts an arbitrary caller-supplied host (SSRF-safe).
+pub fn trigger_backup_relay_probe(force: bool) -> bool {
+    let Some(target) = configured_backup_relay_server() else {
+        *BACKUP_RELAY_PROBE_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        return false;
+    };
+    trigger_backup_relay_probe_for_target(target, force, true)
+}
+
+/// Returns the cached backup relay RTT (ms) if freshly probed (`<= 120s`) and `"ok"` for the
+/// currently configured `vibe-backup-relay-server`.
+pub fn cached_backup_relay_rtt_ms() -> Option<u32> {
+    let target = configured_backup_relay_server()?;
+    let cache = BACKUP_RELAY_PROBE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let entry = cache.as_ref()?;
+    if entry.target == target
+        && entry.status == "ok"
+        && entry
+            .probed_at
+            .is_some_and(|t| t.elapsed() <= BACKUP_RELAY_RTT_REUSE_TTL)
+    {
+        entry.rtt_ms
+    } else {
+        None
+    }
+}
+
+/// Records a path switch event for `peer_id` to enforce cross-reconnect anti-ping-pong cooldown.
+pub fn record_path_switch(peer_id: &str) {
+    let peer_id = peer_id.trim();
+    if peer_id.is_empty() {
+        return;
+    }
+    let mut map = PATH_SWITCH_LAST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !map.contains_key(peer_id) && map.len() >= MAX_TEMP_FORCE_RELAY_PEERS {
+        if let Some(oldest_key) = map
+            .iter()
+            .min_by_key(|(_, ts)| *ts)
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest_key);
+        }
+    }
+    map.insert(peer_id.to_owned(), Instant::now());
+}
+
+/// Returns the remaining anti-ping-pong path switch cooldown (ms) for `peer_id`.
+pub fn path_switch_cooldown_remaining_ms(peer_id: &str) -> u64 {
+    let peer_id = peer_id.trim();
+    if peer_id.is_empty() {
+        return 0;
+    }
+    let map = PATH_SWITCH_LAST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Some(last) = map.get(peer_id) else {
+        return 0;
+    };
+    let elapsed = last.elapsed();
+    if elapsed >= PATH_SWITCH_COOLDOWN {
+        0
+    } else {
+        (PATH_SWITCH_COOLDOWN - elapsed).as_millis() as u64
+    }
+}
+
 pub fn is_auto_relay_on_qos_enabled() -> bool {
     LocalConfig::get_option(keys::OPTION_VIBE_AUTO_RELAY_ON_QOS) == "Y"
 }
@@ -373,7 +640,7 @@ pub fn set_temp_force_relay(peer_id: &str, enabled: bool) {
     if peer_id.is_empty() {
         return;
     }
-    {
+    let state_changed = {
         let mut map = TEMP_FORCE_RELAY_PEERS
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -387,10 +654,13 @@ pub fn set_temp_force_relay(peer_id: &str, enabled: bool) {
                     map.remove(&oldest_key);
                 }
             }
-            map.insert(peer_id.to_owned(), Instant::now());
+            map.insert(peer_id.to_owned(), Instant::now()).is_none()
         } else {
-            map.remove(peer_id);
+            map.remove(peer_id).is_some()
         }
+    };
+    if state_changed {
+        record_path_switch(peer_id);
     }
     {
         let mut diags = PEER_DIAGS.lock().unwrap_or_else(|e| e.into_inner());
@@ -642,6 +912,8 @@ pub fn update_qos(
     rtt_p95: Option<u32>,
     loss_pct: Option<f32>,
     bitrate_kbps: Option<u32>,
+    path_score: Option<f32>,
+    switch_cooldown_secs: u32,
 ) {
     let peer_id = peer_id.trim();
     if peer_id.is_empty() {
@@ -654,6 +926,8 @@ pub fn update_qos(
     entry.qos_window_rtt_p95_ms = rtt_p95;
     entry.qos_window_loss_pct = loss_pct;
     entry.qos_window_bitrate_kbps = bitrate_kbps;
+    entry.qos_path_score = path_score;
+    entry.qos_switch_cooldown_secs = switch_cooldown_secs;
 }
 
 pub fn update_fec_stats(
@@ -696,6 +970,8 @@ pub fn get_diagnostic_snapshot(peer_id: &str) -> P2pDiagnosticSnapshot {
         local_profile_upnp,
         local_lan_count,
         local_egress_masked,
+        local_egress_iface,
+        local_physical_ifaces,
     ) = match local_profile {
         Some(p) => {
             let mut masked = Vec::new();
@@ -717,9 +993,45 @@ pub fn get_diagnostic_snapshot(peer_id: &str) -> P2pDiagnosticSnapshot {
                 p.upnp_available,
                 p.lan_ipv4s.len(),
                 masked,
+                p.egress_iface,
+                p.physical_ifaces,
             )
         }
-        None => ("unknown".to_owned(), None, false, false, 0, Vec::new()),
+        None => (
+            "unknown".to_owned(),
+            None,
+            false,
+            false,
+            0,
+            Vec::new(),
+            None,
+            Vec::new(),
+        ),
+    };
+
+    let configured_backup = configured_backup_relay_server();
+    let backup_relay_configured = configured_backup.is_some();
+    let (
+        backup_relay_probe_status,
+        backup_relay_rtt_ms,
+        backup_relay_score,
+        backup_relay_probed_at_ms,
+    ) = match configured_backup {
+        None => ("unconfigured".to_owned(), None, None, None),
+        Some(target) => {
+            let cache = BACKUP_RELAY_PROBE_CACHE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match cache.as_ref() {
+                Some(st) if st.target == target => (
+                    st.status.clone(),
+                    st.rtt_ms,
+                    st.rtt_ms.map(|r| super::qos::compute_path_score(r, 0.0)),
+                    st.probed_at_ms,
+                ),
+                _ => ("idle".to_owned(), None, None, None),
+            }
+        }
     };
 
     let temp_force_relay = is_temp_force_relay(peer_id);
@@ -728,6 +1040,8 @@ pub fn get_diagnostic_snapshot(peer_id: &str) -> P2pDiagnosticSnapshot {
     } else {
         stored.stage
     };
+    let qos_switch_cooldown_ms = path_switch_cooldown_remaining_ms(peer_id)
+        .max((stored.qos_switch_cooldown_secs as u64).saturating_mul(1000));
 
     P2pDiagnosticSnapshot {
         peer_id_masked: mask_peer_id(peer_id),
@@ -737,6 +1051,8 @@ pub fn get_diagnostic_snapshot(peer_id: &str) -> P2pDiagnosticSnapshot {
         local_upnp_ready: is_local_upnp_ready() || local_profile_upnp,
         local_lan_count,
         local_egress_masked,
+        local_egress_iface,
+        local_physical_ifaces,
         remote_nat: stored.remote_nat,
         remote_stride: stored.remote_stride,
         remote_ipv6_ready: stored.remote_ipv6_ready,
@@ -749,13 +1065,19 @@ pub fn get_diagnostic_snapshot(peer_id: &str) -> P2pDiagnosticSnapshot {
         unreachable_reason: stored.unreachable_reason,
         temp_force_relay,
         policy_relay: stored.policy_relay,
-        backup_relay_configured: configured_backup_relay_server().is_some(),
+        backup_relay_configured,
         auto_relay_on_qos: is_auto_relay_on_qos_enabled(),
         qos_degraded: stored.qos_degraded,
         qos_degraded_reason: stored.qos_degraded_reason,
         qos_window_rtt_p95_ms: stored.qos_window_rtt_p95_ms,
         qos_window_loss_pct: stored.qos_window_loss_pct,
         qos_window_bitrate_kbps: stored.qos_window_bitrate_kbps,
+        qos_path_score: stored.qos_path_score,
+        qos_switch_cooldown_ms,
+        backup_relay_probe_status,
+        backup_relay_rtt_ms,
+        backup_relay_score,
+        backup_relay_probed_at_ms,
         fec_enabled: stored.fec_enabled,
         fec_mode: stored.fec_mode,
         raw_loss_pct: stored.raw_loss_pct,
@@ -776,6 +1098,7 @@ pub fn get_diagnostic_snapshot_json(peer_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hbb_common::tokio;
 
     #[test]
     fn mask_ip_str_masks_ipv4_ipv6_and_invalid() {
@@ -952,7 +1275,16 @@ mod tests {
         );
         update_reachability(peer, true, Some("dual_edm_rand_no_ipv6_upnp"));
         update_transport(peer, "steady", "Relay", "default", false);
-        update_qos(peer, true, Some("high_loss"), Some(280), Some(12.5), Some(900));
+        update_qos(
+            peer,
+            true,
+            Some("high_loss"),
+            Some(280),
+            Some(12.5),
+            Some(900),
+            Some(505.0),
+            42,
+        );
 
         let json_str = get_diagnostic_snapshot_json(peer);
         let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
@@ -969,5 +1301,145 @@ mod tests {
         assert_eq!(parsed["qos_degraded_reason"], "high_loss");
         assert_eq!(parsed["qos_window_rtt_p95_ms"], 280);
         assert_eq!(parsed["qos_window_bitrate_kbps"], 900);
+        assert_eq!(parsed["qos_path_score"], 505.0);
+        assert_eq!(parsed["qos_switch_cooldown_ms"], 42_000);
+        assert!(parsed.get("backup_relay_probe_status").is_some());
+        assert!(parsed.get("local_physical_ifaces").is_some());
+    }
+
+    #[test]
+    fn resolve_allowed_backup_relay_probe_target_enforces_ssrf_whitelist() {
+        // Unconfigured or invalid configured backup relay -> rejected
+        assert_eq!(
+            resolve_allowed_backup_relay_probe_target(None, None),
+            None
+        );
+        assert_eq!(
+            resolve_allowed_backup_relay_probe_target(Some("203.0.113.10:21117"), Some("")),
+            None
+        );
+
+        // Configured valid backup relay with matching or empty request -> canonical target
+        assert_eq!(
+            resolve_allowed_backup_relay_probe_target(None, Some("Relay-Tokyo.Example.com")),
+            Some("relay-tokyo.example.com:21117".to_owned())
+        );
+        assert_eq!(
+            resolve_allowed_backup_relay_probe_target(
+                Some("relay-tokyo.example.com:21117"),
+                Some("Relay-Tokyo.Example.com")
+            ),
+            Some("relay-tokyo.example.com:21117".to_owned())
+        );
+
+        // Mismatched requested target -> SSRF rejected!
+        assert_eq!(
+            resolve_allowed_backup_relay_probe_target(
+                Some("169.254.169.254:80"),
+                Some("relay-tokyo.example.com")
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_allowed_backup_relay_probe_target(
+                Some("198.51.100.99:21117"),
+                Some("203.0.113.10:21117")
+            ),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_backup_relay_tcp_once_measures_loopback_and_handles_unreachable_and_timeout() {
+        // 1. Live local TCP listener -> ("ok", Some(rtt >= 1))
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accept_task = tokio::spawn(async move {
+            let _ = listener.accept().await;
+        });
+        let (status, rtt) =
+            probe_backup_relay_tcp_once(&addr.to_string(), BACKUP_RELAY_PROBE_TIMEOUT).await;
+        assert_eq!(status, "ok");
+        assert!(rtt.is_some_and(|ms| ms >= 1));
+        let _ = accept_task.await;
+
+        // 2. Closed local port -> ("unreachable", None)
+        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap();
+        let closed_addr = closed_listener.local_addr().unwrap();
+        drop(closed_listener);
+        let (status, rtt) =
+            probe_backup_relay_tcp_once(&closed_addr.to_string(), BACKUP_RELAY_PROBE_TIMEOUT).await;
+        assert_eq!(status, "unreachable");
+        assert_eq!(rtt, None);
+
+        // 3. Zero timeout against RFC 5737 blackhole TEST-NET-1 -> ("timeout", None)
+        let (status, rtt) =
+            probe_backup_relay_tcp_once("192.0.2.1:21117", Duration::from_millis(1)).await;
+        assert!(matches!(status, "timeout" | "unreachable"));
+        assert_eq!(rtt, None);
+    }
+
+    #[test]
+    fn backup_relay_probe_runs_on_non_tokio_worker_thread_fallback() {
+        assert!(
+            Handle::try_current().is_err(),
+            "test must run outside any Tokio runtime to exercise FRB worker-thread fallback"
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let target = addr.to_string();
+        let accept_thread = std::thread::spawn(move || {
+            let _ = listener.accept();
+        });
+
+        // Clear any prior cached entry for this ephemeral target and wait if another test had an in-flight probe.
+        let wait_idle_deadline = Instant::now() + Duration::from_secs(2);
+        while BACKUP_PROBE_IN_FLIGHT.load(Ordering::Acquire) && Instant::now() < wait_idle_deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        assert!(trigger_backup_relay_probe_for_target(target.clone(), true, false));
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut observed_ok = None;
+        while Instant::now() < deadline {
+            let entry = BACKUP_RELAY_PROBE_CACHE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(st) = entry {
+                if st.target == target && st.status != "probing" {
+                    observed_ok = Some((st.status, st.rtt_ms));
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = accept_thread.join();
+
+        let (status, rtt_ms) = observed_ok.expect("non-Tokio fallback probe must complete");
+        assert_eq!(status, "ok");
+        assert!(rtt_ms.is_some_and(|ms| ms >= 1));
+
+        // Wait briefly for RAII drop guard on the worker thread to release single-flight lock.
+        let release_deadline = Instant::now() + Duration::from_secs(1);
+        while BACKUP_PROBE_IN_FLIGHT.load(Ordering::Acquire) && Instant::now() < release_deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!BACKUP_PROBE_IN_FLIGHT.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn path_switch_cooldown_records_and_reports_remaining_ms() {
+        let peer = "900100299";
+        assert_eq!(path_switch_cooldown_remaining_ms(peer), 0);
+        record_path_switch(peer);
+        let rem = path_switch_cooldown_remaining_ms(peer);
+        assert!(rem > 0 && rem <= PATH_SWITCH_COOLDOWN.as_millis() as u64);
     }
 }

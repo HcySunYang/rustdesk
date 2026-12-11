@@ -71,6 +71,7 @@ abstract interface class VibeRemoteStrings {
   String get p2pQosAlertDismissTooltip;
   String get p2pQosAutoSwitchedBackupToast;
   String get p2pQosReasonHighLoss;
+  String get p2pQosReasonFecSaturatedLoss;
   String get p2pQosReasonLowBitrateHighDelay;
   String get p2pQosReasonGeneric;
   String get p2pDiagTitle;
@@ -78,6 +79,20 @@ abstract interface class VibeRemoteStrings {
   String get p2pDiagTopologySection;
   String get p2pDiagLocalNode;
   String get p2pDiagRemoteNode;
+  String p2pDiagPhysicalEgressIface(String iface);
+  String get p2pDiagPathComparisonSection;
+  String get p2pDiagCurrentPathLabel;
+  String get p2pDiagBackupRelayLabel;
+  String p2pDiagPathScore(int score);
+  String get p2pDiagBackupProbeProbing;
+  String get p2pDiagBackupProbeUnreachable;
+  String get p2pDiagBackupProbeTimeout;
+  String get p2pDiagBackupProbeIdle;
+  String get p2pDiagBackupProbeRefreshTooltip;
+  String get p2pDiagSwitchToBackupButton;
+  String get p2pDiagPathPreferredBadge;
+  String get p2pDiagPathActiveBadge;
+  String p2pDiagSwitchCooldownBadge(int seconds);
   String get p2pDiagAttemptsSection;
   String get p2pDiagAttemptsEmpty;
   String get p2pDiagTelemetrySection;
@@ -147,6 +162,7 @@ abstract interface class VibeRemoteStrings {
   String get p2pReasonBirthdayCooldown;
   String get p2pReasonGateRttHigh;
   String get p2pReasonGateLoss;
+  String get p2pReasonGateBackupRelayBetter;
   String get p2pReasonDualEdmRand;
   String get p2pReasonUdpBlocked;
   String get p2pReasonRemoteNoHotSwap;
@@ -166,6 +182,7 @@ abstract interface class VibeRemoteStrings {
   String get p2pReportFieldTelemetry;
   String get p2pReportFieldProtection;
   String get p2pReportFieldQos;
+  String get p2pReportFieldBackupProbe;
   String get p2pReportFieldAttempts;
   String get p2pReportQosHealthy;
   String p2pReportQosDegraded(String reason);
@@ -616,7 +633,9 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get p2pQosAutoSwitchedBackupToast => '检测到直连 UDP 线路波动，已自动切换至备选中继';
   @override
-  String get p2pQosReasonHighLoss => '持续高丢包 (>8%)';
+  String get p2pQosReasonHighLoss => '持续残余丢包 (>3%)';
+  @override
+  String get p2pQosReasonFecSaturatedLoss => 'FEC 满载且原始高丢包 (>8%)';
   @override
   String get p2pQosReasonLowBitrateHighDelay => '低吞吐且帧延迟偏高';
   @override
@@ -631,6 +650,34 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   String get p2pDiagLocalNode => '本机';
   @override
   String get p2pDiagRemoteNode => '远端';
+  @override
+  String p2pDiagPhysicalEgressIface(String iface) => '物理出口 $iface';
+  @override
+  String get p2pDiagPathComparisonSection => '路径质量对比';
+  @override
+  String get p2pDiagCurrentPathLabel => '当前通道';
+  @override
+  String get p2pDiagBackupRelayLabel => '备选中继';
+  @override
+  String p2pDiagPathScore(int score) => '评分 $score';
+  @override
+  String get p2pDiagBackupProbeProbing => '探测中…';
+  @override
+  String get p2pDiagBackupProbeUnreachable => '不可达';
+  @override
+  String get p2pDiagBackupProbeTimeout => '探测超时';
+  @override
+  String get p2pDiagBackupProbeIdle => '待探测';
+  @override
+  String get p2pDiagBackupProbeRefreshTooltip => '重新探测备选中继延迟';
+  @override
+  String get p2pDiagSwitchToBackupButton => '切换备选中继';
+  @override
+  String get p2pDiagPathPreferredBadge => '当前更优';
+  @override
+  String get p2pDiagPathActiveBadge => '当前使用中';
+  @override
+  String p2pDiagSwitchCooldownBadge(int seconds) => '冷却中 ${seconds}s';
   @override
   String get p2pDiagAttemptsSection => '打洞尝试轨迹';
   @override
@@ -773,6 +820,8 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get p2pReasonGateLoss => 'P2P 探测存在丢包';
   @override
+  String get p2pReasonGateBackupRelayBetter => '当前备选中继更优，已跳过 P2P 热切';
+  @override
   String get p2pReasonDualEdmRand => '双端随机对称 NAT 且无公网 IPv6/UPnP';
   @override
   String get p2pReasonUdpBlocked => '当前网络阻断出站 UDP';
@@ -810,6 +859,8 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   String get p2pReportFieldProtection => '传输保护';
   @override
   String get p2pReportFieldQos => 'QoS 状态';
+  @override
+  String get p2pReportFieldBackupProbe => '备选中继探测';
   @override
   String get p2pReportFieldAttempts => '打洞轨迹';
   @override
@@ -1593,7 +1644,10 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String get p2pQosAutoSwitchedBackupToast =>
       'Direct UDP degraded — automatically switched to Backup Relay';
   @override
-  String get p2pQosReasonHighLoss => 'Sustained high packet loss (>8%)';
+  String get p2pQosReasonHighLoss => 'Sustained residual packet loss (>3%)';
+  @override
+  String get p2pQosReasonFecSaturatedLoss =>
+      'FEC saturated under heavy raw loss (>8%)';
   @override
   String get p2pQosReasonLowBitrateHighDelay =>
       'Low bitrate with high frame delay';
@@ -1609,6 +1663,34 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String get p2pDiagLocalNode => 'Local';
   @override
   String get p2pDiagRemoteNode => 'Remote';
+  @override
+  String p2pDiagPhysicalEgressIface(String iface) => 'NIC $iface';
+  @override
+  String get p2pDiagPathComparisonSection => 'Path Comparison';
+  @override
+  String get p2pDiagCurrentPathLabel => 'Current Path';
+  @override
+  String get p2pDiagBackupRelayLabel => 'Backup Relay';
+  @override
+  String p2pDiagPathScore(int score) => 'Score $score';
+  @override
+  String get p2pDiagBackupProbeProbing => 'Probing...';
+  @override
+  String get p2pDiagBackupProbeUnreachable => 'Unreachable';
+  @override
+  String get p2pDiagBackupProbeTimeout => 'Timed out';
+  @override
+  String get p2pDiagBackupProbeIdle => 'Not probed';
+  @override
+  String get p2pDiagBackupProbeRefreshTooltip => 'Re-probe backup relay RTT';
+  @override
+  String get p2pDiagSwitchToBackupButton => 'Switch to Backup';
+  @override
+  String get p2pDiagPathPreferredBadge => 'Preferred';
+  @override
+  String get p2pDiagPathActiveBadge => 'Active';
+  @override
+  String p2pDiagSwitchCooldownBadge(int seconds) => 'Cooldown ${seconds}s';
   @override
   String get p2pDiagAttemptsSection => 'Punch Attempt Trajectory';
   @override
@@ -1762,6 +1844,9 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   @override
   String get p2pReasonGateLoss => 'Packet loss detected in quality gate';
   @override
+  String get p2pReasonGateBackupRelayBetter =>
+      'Healthy backup relay outperformed P2P; skipped hot-swap';
+  @override
   String get p2pReasonDualEdmRand =>
       'Both peers random symmetric NAT without IPv6/UPnP';
   @override
@@ -1803,6 +1888,8 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String get p2pReportFieldProtection => 'Transport Protection';
   @override
   String get p2pReportFieldQos => 'QoS Status';
+  @override
+  String get p2pReportFieldBackupProbe => 'Backup Relay Probe';
   @override
   String get p2pReportFieldAttempts => 'Attempt Trajectory';
   @override

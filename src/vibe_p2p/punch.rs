@@ -2513,9 +2513,12 @@ async fn race_l0_to_l3_inner(
         .lan_candidates
         .iter()
         .filter_map(|s| s.parse::<SocketAddr>().ok())
-        .filter(|a| match a.ip() {
-            IpAddr::V4(v4) => super::nat_probe::is_usable_lan_or_vpn_ipv4(v4).is_some(),
-            IpAddr::V6(_) => false,
+        .filter(|a| {
+            a.port() > 0
+                && match a.ip() {
+                    IpAddr::V4(v4) => super::nat_probe::is_usable_lan_or_vpn_ipv4(v4).is_some(),
+                    IpAddr::V6(_) => false,
+                }
         })
         .collect();
     let has_lan_candidates = !lan_addrs.is_empty();

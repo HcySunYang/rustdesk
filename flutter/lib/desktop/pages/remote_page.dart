@@ -133,10 +133,12 @@ class _RemotePageState extends State<RemotePage>
   final Rx<VibeP2pDiagnosticsSnapshot> _vibeDiagnosticsSnapshot =
       VibeP2pDiagnosticsSnapshot.empty.obs;
   final RxBool _vibeDiagnosticsRetrying = false.obs;
+  final RxBool _vibeProbingBackupRelay = false.obs;
   final RxBool _vibeQosBannerVisible = false.obs;
   final RxBool _vibeQosBannerDismissed = false.obs;
   final RxBool _vibeBackupRelayConfigured = false.obs;
   Timer? _vibeDiagnosticsTimer;
+  Timer? _vibeBackupProbeRefreshTimer;
   bool _vibeAutoFallbackTriggeredForEpisode = false;
   final VibeP2pDiagnosticsBridge _vibeDiagnosticsBridge =
       const BindVibeP2pDiagnosticsBridge();
@@ -618,12 +620,47 @@ class _RemotePageState extends State<RemotePage>
     _setMacOSInputPaused(kVibePauseReasonDiagnostics, open);
     _vibeDiagnosticsTimer?.cancel();
     _vibeDiagnosticsTimer = null;
+    _vibeBackupProbeRefreshTimer?.cancel();
+    _vibeBackupProbeRefreshTimer = null;
     if (open) {
+      unawaited(_triggerVibeBackupRelayProbe(force: false));
       unawaited(_refreshVibeDiagnosticsSnapshot());
+      _vibeBackupProbeRefreshTimer = Timer(
+        const Duration(milliseconds: 350),
+        () => unawaited(_refreshVibeDiagnosticsSnapshot()),
+      );
       _vibeDiagnosticsTimer = Timer.periodic(
         const Duration(seconds: 2),
         (_) => unawaited(_refreshVibeDiagnosticsSnapshot()),
       );
+    }
+  }
+
+  Future<void> _triggerVibeBackupRelayProbe({bool force = false}) async {
+    if (!mounted) return;
+    try {
+      await _vibeDiagnosticsBridge.triggerBackupRelayProbe(force: force);
+    } catch (e) {
+      debugPrint('Failed to trigger backup relay probe: $e');
+    }
+  }
+
+  Future<void> _handleVibeProbeBackupRelay({bool force = false}) async {
+    if (!mounted || _vibeProbingBackupRelay.value) return;
+    _vibeProbingBackupRelay.value = true;
+    try {
+      await _triggerVibeBackupRelayProbe(force: force);
+      if (!mounted) return;
+      await _refreshVibeDiagnosticsSnapshot();
+      _vibeBackupProbeRefreshTimer?.cancel();
+      _vibeBackupProbeRefreshTimer = Timer(
+        const Duration(milliseconds: 350),
+        () => unawaited(_refreshVibeDiagnosticsSnapshot()),
+      );
+    } finally {
+      if (mounted) {
+        _vibeProbingBackupRelay.value = false;
+      }
     }
   }
 
@@ -691,12 +728,20 @@ class _RemotePageState extends State<RemotePage>
   Future<void> _switchToRelayFromQos({bool automatic = false}) async {
     if (!mounted) return;
     try {
+      final snap = _vibeDiagnosticsSnapshot.value;
+      final backupConfigured =
+          _vibeBackupRelayConfigured.value || snap.backupRelayConfigured;
+      final alreadyOnBackup =
+          snap.activeRelayMode.trim().toLowerCase() == 'backup' ||
+              _ffi.qualityMonitorModel.activeRelayMode.trim().toLowerCase() ==
+                  'backup';
       await applyVibeTempForceRelayToggle(
         bridge: _vibeDiagnosticsBridge,
         peerId: widget.id,
         sessionId: _ffi.sessionId,
         enabled: true,
         currentlyDirect: _ffi.ffiModel.direct,
+        forceReconnect: backupConfigured && !alreadyOnBackup,
       );
       if (!mounted) return;
       _vibeQosBannerVisible.value = false;
@@ -737,13 +782,22 @@ class _RemotePageState extends State<RemotePage>
     if (!mounted) return;
     _vibeBackupRelayConfigured.value = backupConfigured;
     final autoRelay = _vibeDiagnosticsBridge.isAutoRelayOnQosEnabled();
-    if (backupConfigured &&
-        autoRelay &&
-        !_vibeAutoFallbackTriggeredForEpisode &&
-        _ffi.ffiModel.direct == true) {
-      _vibeAutoFallbackTriggeredForEpisode = true;
-      await _switchToRelayFromQos(automatic: true);
+    if (!backupConfigured ||
+        !autoRelay ||
+        _vibeAutoFallbackTriggeredForEpisode ||
+        _ffi.ffiModel.direct != true) {
+      return;
     }
+    await _refreshVibeDiagnosticsSnapshot();
+    if (!mounted) return;
+    final snapshot = _vibeDiagnosticsSnapshot.value;
+    if (snapshot.qosSwitchCooldownMs > 0 ||
+        _vibeAutoFallbackTriggeredForEpisode ||
+        _ffi.ffiModel.direct != true) {
+      return;
+    }
+    _vibeAutoFallbackTriggeredForEpisode = true;
+    await _switchToRelayFromQos(automatic: true);
   }
 
   void _updateVibeOrbState(VibeOrbState next) {
@@ -1315,6 +1369,8 @@ class _RemotePageState extends State<RemotePage>
     // https://github.com/flutter/flutter/issues/64935
     _vibeDiagnosticsTimer?.cancel();
     _vibeDiagnosticsTimer = null;
+    _vibeBackupProbeRefreshTimer?.cancel();
+    _vibeBackupProbeRefreshTimer = null;
     _ffi.qualityMonitorModel.onQosDegraded = null;
     _ffi.qualityMonitorModel.removeListener(_onVibeQualityMonitorChanged);
     final pfController = _vibePortForwardController;
@@ -1591,8 +1647,12 @@ class _RemotePageState extends State<RemotePage>
                                   qualityMonitorModel: _ffi.qualityMonitorModel,
                                   currentlyDirect: _ffi.ffiModel.direct,
                                   isRetrying: _vibeDiagnosticsRetrying.value,
+                                  isProbingBackupRelay:
+                                      _vibeProbingBackupRelay.value,
                                   onClose: () => _setVibeDiagnosticsOpen(false),
                                   onManualRetry: _handleVibeManualRetryP2p,
+                                  onProbeBackupRelay:
+                                      _handleVibeProbeBackupRelay,
                                   onToggleTempForceRelay:
                                       _handleVibeToggleTempForceRelay,
                                   onQuickSwitchRelay: _switchToRelayFromQos,

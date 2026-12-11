@@ -320,6 +320,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 let diag_peer_id = self.handler.get_id();
                 let mut qos_monitor = crate::vibe_p2p::qos::UdpQosMonitor::new();
 
+                let mut initial_is_backup_relay = false;
                 if conn_type == ConnType::DEFAULT_CONN {
                     let initial_relay_mode = if direct {
                         "none".to_owned()
@@ -331,6 +332,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             "default".to_owned()
                         }
                     };
+                    initial_is_backup_relay = initial_relay_mode == "backup";
                     let initial_stage = if crate::vibe_p2p::diag::is_temp_force_relay(&diag_peer_id)
                     {
                         "force_relay"
@@ -369,6 +371,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.handler.get_id(),
                             peer_pk,
                             self.relay_rtt_ms.clone(),
+                            initial_is_backup_relay,
                             ready_rx,
                         );
                         (Some(rx), Some(guard))
@@ -440,6 +443,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                     direct = true;
                                     self.relay_rtt_ms.store(0, Ordering::Relaxed);
                                     qos_monitor.reset();
+                                    crate::vibe_p2p::diag::record_path_switch(&diag_peer_id);
                                     crate::vibe_p2p::diag::update_transport(
                                         &diag_peer_id,
                                         "steady",
@@ -454,6 +458,8 @@ impl<T: InvokeUiSession> Remote<T> {
                                         None,
                                         None,
                                         None,
+                                        None,
+                                        crate::vibe_p2p::qos::QOS_SWITCH_COOLDOWN_SECS,
                                     );
                                     self.handler.update_direct(Some(true));
                                     self.handler.update_quality_status(QualityStatus {
@@ -670,9 +676,20 @@ impl<T: InvokeUiSession> Remote<T> {
                                             is_direct_udp_p2p,
                                             rtt_ms,
                                             packet_loss_pct,
+                                            raw_loss_pct: fec_stats
+                                                .as_ref()
+                                                .and_then(|s| s.raw_loss_pct),
+                                            fec_saturated: fec_stats.as_ref().is_some_and(|s| {
+                                                s.fec_enabled && s.fec_mode == "8:3"
+                                            }),
                                             speed_bps,
                                             frame_delay_ms,
                                             active_fps,
+                                            switch_cooldown_remaining_ms: Some(
+                                                crate::vibe_p2p::diag::path_switch_cooldown_remaining_ms(
+                                                    &diag_peer_id,
+                                                ),
+                                            ),
                                         },
                                     );
                                     crate::vibe_p2p::diag::update_qos(
@@ -682,7 +699,14 @@ impl<T: InvokeUiSession> Remote<T> {
                                         eval.window_rtt_p95_ms,
                                         eval.window_loss_pct,
                                         eval.window_bitrate_kbps,
+                                        eval.window_score,
+                                        eval.switch_cooldown_remaining_secs,
                                     );
+                                    if eval.changed && eval.degraded {
+                                        let _ = crate::vibe_p2p::diag::trigger_backup_relay_probe(
+                                            false,
+                                        );
+                                    }
                                     if eval.changed || eval.degraded {
                                         (Some(eval.degraded), eval.reason.map(str::to_owned))
                                     } else {

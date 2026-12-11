@@ -3,7 +3,12 @@ use std::collections::VecDeque;
 pub const QOS_WINDOW_SECS: usize = 5;
 pub const QOS_DEGRADED_CONSECUTIVE_SECS: u32 = 15;
 pub const QOS_RECOVER_CONSECUTIVE_SECS: u32 = 10;
-pub const QOS_HIGH_LOSS_PCT: f32 = 8.0;
+pub const QOS_LOSS_WEIGHT: f32 = 18.0;
+pub const QOS_HIGH_EFFECTIVE_LOSS_PCT: f32 = 3.0;
+pub const QOS_FEC_SATURATED_RAW_LOSS_PCT: f32 = 8.0;
+#[allow(dead_code)]
+pub const QOS_HIGH_LOSS_PCT: f32 = QOS_FEC_SATURATED_RAW_LOSS_PCT;
+pub const QOS_SWITCH_COOLDOWN_SECS: u32 = 60;
 pub const QOS_LOW_BITRATE_KBPS: u32 = 1_500;
 pub const QOS_HIGH_FRAME_DELAY_MS: u32 = 200;
 /// Minimum relative RTT inflation over the session's self-calibrated baseline RTT
@@ -13,14 +18,32 @@ pub const QOS_RTT_INFLATION_DELTA_MS: u32 = 150;
 pub const QOS_EXTREME_RTT_MS: u32 = 450;
 pub const QOS_ACTIVE_FPS_MIN: i32 = 3;
 
+/// Computes the unified path cost score: `rtt_ms + 18.0 * effective_loss_pct.clamp(0.0, 100.0)`
+/// (lower is better). Non-finite or negative loss values are sanitized to `0.0`.
+pub fn compute_path_score(rtt_ms: u32, effective_loss_pct: f32) -> f32 {
+    let loss = if effective_loss_pct.is_finite() {
+        effective_loss_pct.clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    rtt_ms as f32 + QOS_LOSS_WEIGHT * loss
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct QosSample {
     pub is_direct_udp_p2p: bool,
     pub rtt_ms: Option<u32>,
     pub packet_loss_pct: Option<f32>,
+    pub raw_loss_pct: Option<f32>,
+    pub fec_saturated: bool,
     pub speed_bps: u64,
     pub frame_delay_ms: Option<u32>,
     pub active_fps: i32,
+    /// Optional monotonic wall-clock remaining path-switch cooldown in milliseconds
+    /// (Single Source of Truth from `diag::path_switch_cooldown_remaining_ms`).
+    /// When `Some`, supersedes the internal 1s-tick countdown to prevent phase drift
+    /// across non-integer-second hot-swaps or reconnects.
+    pub switch_cooldown_remaining_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -31,6 +54,8 @@ pub struct QosEvaluation {
     pub window_rtt_p95_ms: Option<u32>,
     pub window_loss_pct: Option<f32>,
     pub window_bitrate_kbps: Option<u32>,
+    pub window_score: Option<f32>,
+    pub switch_cooldown_remaining_secs: u32,
 }
 
 #[derive(Debug, Default)]
@@ -41,6 +66,8 @@ pub struct UdpQosMonitor {
     consecutive_healthy: u32,
     degraded: bool,
     last_reason: Option<&'static str>,
+    switch_cooldown_remaining_secs: u32,
+    retrigger_cooldown_remaining_secs: u32,
 }
 
 impl UdpQosMonitor {
@@ -49,12 +76,26 @@ impl UdpQosMonitor {
     }
 
     pub fn reset(&mut self) {
+        self.reset_preserving_cooldown();
+        self.switch_cooldown_remaining_secs = 0;
+        self.retrigger_cooldown_remaining_secs = 0;
+    }
+
+    pub fn reset_preserving_cooldown(&mut self) {
         self.window.clear();
         self.baseline_rtt_ms = None;
         self.consecutive_degraded = 0;
         self.consecutive_healthy = 0;
         self.degraded = false;
         self.last_reason = None;
+    }
+
+    pub fn start_switch_cooldown(&mut self) {
+        self.switch_cooldown_remaining_secs = QOS_SWITCH_COOLDOWN_SECS;
+    }
+
+    pub fn set_switch_cooldown_secs(&mut self, secs: u32) {
+        self.switch_cooldown_remaining_secs = secs.min(QOS_SWITCH_COOLDOWN_SECS);
     }
 
     fn is_rtt_inflated(&self, robust_rtt_ms: u32) -> bool {
@@ -81,8 +122,26 @@ impl UdpQosMonitor {
                 window_rtt_p95_ms: None,
                 window_loss_pct: None,
                 window_bitrate_kbps: None,
+                window_score: None,
+                switch_cooldown_remaining_secs: 0,
             };
         }
+
+        let switch_cooldown_active = if let Some(rem_ms) = sample.switch_cooldown_remaining_ms {
+            let secs = if rem_ms == 0 {
+                0
+            } else {
+                (rem_ms.saturating_add(999) / 1000).min(QOS_SWITCH_COOLDOWN_SECS as u64) as u32
+            };
+            self.switch_cooldown_remaining_secs = secs;
+            rem_ms > 0
+        } else {
+            self.switch_cooldown_remaining_secs =
+                self.switch_cooldown_remaining_secs.saturating_sub(1);
+            self.switch_cooldown_remaining_secs > 0
+        };
+        self.retrigger_cooldown_remaining_secs =
+            self.retrigger_cooldown_remaining_secs.saturating_sub(1);
 
         if let Some(rtt) = sample.rtt_ms.filter(|&r| r > 0) {
             self.baseline_rtt_ms = Some(match self.baseline_rtt_ms {
@@ -114,6 +173,9 @@ impl UdpQosMonitor {
 
         let mut loss_sum = 0.0f32;
         let mut loss_cnt = 0u32;
+        let mut raw_loss_sum = 0.0f32;
+        let mut raw_loss_cnt = 0u32;
+        let mut fec_saturated_cnt = 0usize;
         for s in &self.window {
             if let Some(loss) = s.packet_loss_pct {
                 if loss.is_finite() {
@@ -121,12 +183,30 @@ impl UdpQosMonitor {
                     loss_cnt += 1;
                 }
             }
+            if let Some(raw_loss) = s.raw_loss_pct {
+                if raw_loss.is_finite() {
+                    raw_loss_sum += raw_loss;
+                    raw_loss_cnt += 1;
+                }
+            }
+            if s.fec_saturated {
+                fec_saturated_cnt += 1;
+            }
         }
         let window_loss_pct = if loss_cnt > 0 {
             Some(loss_sum / loss_cnt as f32)
         } else {
             None
         };
+        let window_raw_loss_pct = if raw_loss_cnt > 0 {
+            Some(raw_loss_sum / raw_loss_cnt as f32)
+        } else {
+            None
+        };
+        let fec_saturated_in_window = fec_saturated_cnt * 2 >= self.window.len();
+
+        let window_score = window_rtt_p95_ms
+            .map(|r| compute_path_score(r, window_loss_pct.unwrap_or(0.0)));
 
         let win_len = self.window.len() as u64;
         let bitrate_sum_kbps: u64 = self
@@ -147,7 +227,11 @@ impl UdpQosMonitor {
         let avg_fps = (fps_sum / self.window.len() as i64) as i32;
 
         let tick_reason = if self.window.len() >= QOS_WINDOW_SECS {
-            if window_loss_pct.is_some_and(|l| l > QOS_HIGH_LOSS_PCT) {
+            if fec_saturated_in_window
+                && window_raw_loss_pct.is_some_and(|l| l > QOS_FEC_SATURATED_RAW_LOSS_PCT)
+            {
+                Some("fec_saturated_loss")
+            } else if window_loss_pct.is_some_and(|l| l > QOS_HIGH_EFFECTIVE_LOSS_PCT) {
                 Some("high_loss")
             } else if avg_fps >= QOS_ACTIVE_FPS_MIN
                 && avg_bitrate_kbps < QOS_LOW_BITRATE_KBPS
@@ -167,8 +251,13 @@ impl UdpQosMonitor {
             self.consecutive_degraded = self.consecutive_degraded.saturating_add(1);
             self.consecutive_healthy = 0;
             self.last_reason = Some(reason);
-            if !self.degraded && self.consecutive_degraded >= QOS_DEGRADED_CONSECUTIVE_SECS {
+            if !self.degraded
+                && self.consecutive_degraded >= QOS_DEGRADED_CONSECUTIVE_SECS
+                && !switch_cooldown_active
+                && self.retrigger_cooldown_remaining_secs == 0
+            {
                 self.degraded = true;
+                self.retrigger_cooldown_remaining_secs = QOS_SWITCH_COOLDOWN_SECS;
                 changed = true;
             }
         } else {
@@ -191,6 +280,8 @@ impl UdpQosMonitor {
             window_rtt_p95_ms,
             window_loss_pct,
             window_bitrate_kbps: Some(avg_bitrate_kbps),
+            window_score,
+            switch_cooldown_remaining_secs: self.switch_cooldown_remaining_secs,
         }
     }
 }
@@ -207,7 +298,20 @@ mod tests {
             speed_bps: 1_500_000, // 12 Mbps
             frame_delay_ms: Some(12),
             active_fps: 30,
+            ..Default::default()
         }
+    }
+
+    #[test]
+    fn compute_path_score_handles_normal_and_invalid_loss() {
+        // Cross-border degraded P2P (220ms, 4% residual loss) = 292.0 vs Tokyo backup relay (85ms, 0%) = 85.0
+        assert_eq!(compute_path_score(220, 4.0), 292.0);
+        assert_eq!(compute_path_score(85, 0.0), 85.0);
+        assert_eq!(compute_path_score(100, -5.0), 100.0);
+        assert_eq!(compute_path_score(100, f32::NAN), 100.0);
+        assert_eq!(compute_path_score(100, f32::INFINITY), 100.0);
+        assert_eq!(compute_path_score(100, f32::NEG_INFINITY), 100.0);
+        assert_eq!(compute_path_score(100, 150.0), 1900.0);
     }
 
     #[test]
@@ -220,6 +324,7 @@ mod tests {
             speed_bps: 1_000_000,
             frame_delay_ms: Some(25),
             active_fps: 20,
+            ..Default::default()
         };
 
         // First 4 ticks fill the 5s window; ticks 5..=18 are 14 degraded ticks (not yet alerted).
@@ -229,20 +334,21 @@ mod tests {
             assert!(!ev.changed);
         }
 
-        // 15th consecutive degraded tick triggers alert.
+        // 15th consecutive degraded tick triggers alert WITHOUT falsely arming real switch cooldown.
         let trigger = mon.push_sample(bad);
         assert!(trigger.degraded);
         assert!(trigger.changed);
         assert_eq!(trigger.reason, Some("high_loss"));
+        assert_eq!(trigger.switch_cooldown_remaining_secs, 0);
+        assert_eq!(trigger.window_score, Some(compute_path_score(90, 10.5)));
 
         // 16th stays degraded with changed=false.
         let steady_bad = mon.push_sample(bad);
         assert!(steady_bad.degraded);
         assert!(!steady_bad.changed);
 
-        // Push healthy samples: first 2 ticks still have window avg loss > 8% (3*10.5 + 2*0.5)/5 = 6.5 <= 8%
-        // Actually after 1 healthy tick: (4*10.5 + 0.5)/5 = 8.5% -> still degraded!
-        // After 2nd healthy tick: (3*10.5 + 1.0)/5 = 6.5% -> 1st healthy tick.
+        // Push healthy samples (0.5% loss):
+        // ticks 1..3 keep 5s avg > 3.0% (8.5%, 6.5%, 4.5%), tick 4 drops to 2.5% <= 3.0% (1st healthy tick).
         let mut recovered = false;
         let mut healthy_evals_until_recover = 0;
         for _ in 0..20 {
@@ -256,8 +362,152 @@ mod tests {
             }
         }
         assert!(recovered);
-        // 1 tick to bring 5s window avg below 8% + 10 consecutive healthy ticks = 11 ticks.
-        assert_eq!(healthy_evals_until_recover, 11);
+        // 3 ticks to bring 5s window avg below 3.0% + 10 consecutive healthy ticks = 13 ticks.
+        assert_eq!(healthy_evals_until_recover, 13);
+    }
+
+    #[test]
+    fn graded_effective_loss_3_5_pct_triggers_while_2_0_pct_stays_healthy() {
+        let mut mon = UdpQosMonitor::new();
+        let mild_loss = QosSample {
+            is_direct_udp_p2p: true,
+            rtt_ms: Some(120),
+            packet_loss_pct: Some(2.0),
+            speed_bps: 1_500_000,
+            frame_delay_ms: Some(15),
+            active_fps: 30,
+            ..Default::default()
+        };
+        for _ in 0..30 {
+            let ev = mon.push_sample(mild_loss);
+            assert!(!ev.degraded);
+            assert!(!ev.changed);
+        }
+
+        let cross_border_loss = QosSample {
+            packet_loss_pct: Some(3.5),
+            ..mild_loss
+        };
+        let mut triggered = false;
+        for _ in 0..25 {
+            let ev = mon.push_sample(cross_border_loss);
+            if ev.changed && ev.degraded {
+                assert_eq!(ev.reason, Some("high_loss"));
+                triggered = true;
+                break;
+            }
+        }
+        assert!(triggered, "sustained 3.5% effective loss must trigger high_loss");
+    }
+
+    #[test]
+    fn fec_saturated_with_high_raw_loss_triggers_even_when_effective_loss_is_low() {
+        let mut mon = UdpQosMonitor::new();
+        let saturated = QosSample {
+            is_direct_udp_p2p: true,
+            rtt_ms: Some(140),
+            packet_loss_pct: Some(2.0), // below 3.0% residual threshold
+            raw_loss_pct: Some(9.5),    // above 8.0% raw threshold
+            fec_saturated: true,        // 8:3 FEC saturated
+            speed_bps: 1_500_000,
+            frame_delay_ms: Some(20),
+            active_fps: 30,
+            ..Default::default()
+        };
+        let mut triggered = false;
+        for _ in 0..(QOS_WINDOW_SECS as u32 + QOS_DEGRADED_CONSECUTIVE_SECS) {
+            let ev = mon.push_sample(saturated);
+            if ev.changed && ev.degraded {
+                assert_eq!(ev.reason, Some("fec_saturated_loss"));
+                triggered = true;
+                break;
+            }
+        }
+        assert!(triggered, "8:3 FEC saturation with >8% raw loss must trigger");
+    }
+
+    #[test]
+    fn first_degradation_keeps_switch_cooldown_zero_while_hysteresis_and_real_switch_cooldown_both_hold_60s() {
+        let mut mon = UdpQosMonitor::new();
+        let bad = QosSample {
+            is_direct_udp_p2p: true,
+            rtt_ms: Some(100),
+            packet_loss_pct: Some(4.5),
+            speed_bps: 1_000_000,
+            frame_delay_ms: Some(20),
+            active_fps: 25,
+            ..Default::default()
+        };
+
+        // 1. Fresh session (no prior path switch): first degradation triggers with switch_cooldown == 0
+        // so auto-relay protection is never self-locked on the initial alert!
+        let mut ticks_since_trigger = 0u32;
+        let mut initial_triggered = false;
+        for _ in 0..30 {
+            let ev = mon.push_sample(bad);
+            if ev.changed && ev.degraded {
+                assert_eq!(ev.switch_cooldown_remaining_secs, 0);
+                initial_triggered = true;
+                break;
+            }
+        }
+        assert!(initial_triggered);
+
+        // 2. Recover with healthy samples (0.5% loss -> recovers after 10 healthy ticks).
+        let mut recovered = false;
+        for _ in 0..20 {
+            let ev = mon.push_sample(healthy_sample());
+            ticks_since_trigger += 1;
+            if ev.changed && !ev.degraded {
+                recovered = true;
+                assert_eq!(ev.switch_cooldown_remaining_secs, 0);
+                break;
+            }
+        }
+        assert!(recovered);
+
+        // 3. Re-degrade immediately: internal 60s retrigger hysteresis suppresses a second alert
+        // without reporting a fake path-switch cooldown, then allows retrigger once 60s elapses.
+        let mut retriggered_at = None;
+        while ticks_since_trigger < QOS_SWITCH_COOLDOWN_SECS + 10 {
+            let ev = mon.push_sample(bad);
+            ticks_since_trigger += 1;
+            assert_eq!(ev.switch_cooldown_remaining_secs, 0);
+            if ticks_since_trigger < QOS_SWITCH_COOLDOWN_SECS {
+                assert!(
+                    !ev.degraded,
+                    "retrigger hysteresis must suppress ping-pong at tick {ticks_since_trigger}"
+                );
+                assert!(!ev.changed);
+            } else if ev.changed && ev.degraded {
+                retriggered_at = Some(ticks_since_trigger);
+                assert_eq!(ev.reason, Some("high_loss"));
+                break;
+            }
+        }
+        assert_eq!(retriggered_at, Some(QOS_SWITCH_COOLDOWN_SECS));
+
+        // 4. Real path switch (`start_switch_cooldown`): reports switch_cooldown > 0 and blocks
+        // degradation for the full 60s post-switch cooldown window.
+        mon.reset();
+        mon.start_switch_cooldown();
+        let mut triggered_after_switch_at = None;
+        for tick in 1..=(QOS_SWITCH_COOLDOWN_SECS + 5) {
+            let ev = mon.push_sample(bad);
+            if tick < QOS_SWITCH_COOLDOWN_SECS {
+                assert!(!ev.degraded, "real switch cooldown must block at tick {tick}");
+                assert!(!ev.changed);
+                assert_eq!(
+                    ev.switch_cooldown_remaining_secs,
+                    QOS_SWITCH_COOLDOWN_SECS - tick
+                );
+            } else if ev.changed && ev.degraded {
+                triggered_after_switch_at = Some(tick);
+                assert_eq!(ev.switch_cooldown_remaining_secs, 0);
+                break;
+            }
+        }
+        assert_eq!(triggered_after_switch_at, Some(QOS_SWITCH_COOLDOWN_SECS));
     }
 
     #[test]
@@ -271,6 +521,7 @@ mod tests {
             speed_bps: 20_000, // 160 kbps
             frame_delay_ms: Some(250),
             active_fps: 1,
+            ..Default::default()
         };
         for _ in 0..40 {
             let ev = mon.push_sample(static_screen);
@@ -299,6 +550,7 @@ mod tests {
                 speed_bps: 43_750, // 350 kbps
                 frame_delay_ms: Some(5),
                 active_fps: 12,
+                ..Default::default()
             });
             assert!(
                 !ev.degraded,
@@ -320,6 +572,7 @@ mod tests {
                 speed_bps: 2_000_000,
                 frame_delay_ms: Some(6),
                 active_fps: 30,
+                ..Default::default()
             });
             assert!(!ev.degraded);
         }
@@ -333,6 +586,7 @@ mod tests {
             speed_bps: 75_000, // 600 kbps < 1500 kbps
             frame_delay_ms: Some(10),
             active_fps: 12,
+            ..Default::default()
         };
         let mut triggered = false;
         for _ in 0..25 {
@@ -361,6 +615,7 @@ mod tests {
                     speed_bps: 2_000_000,
                     frame_delay_ms: Some(5),
                     active_fps: 30,
+                    ..Default::default()
                 })
                 .degraded);
         }
@@ -373,6 +628,7 @@ mod tests {
             speed_bps: 100_000, // 800 kbps < 1500 kbps
             frame_delay_ms: Some(20),
             active_fps: 15,
+            ..Default::default()
         };
         let mut triggered = false;
         for _ in 0..25 {
@@ -398,6 +654,7 @@ mod tests {
             speed_bps: 50_000,
             frame_delay_ms: Some(250),
             active_fps: 20,
+            ..Default::default()
         };
         for _ in 0..(QOS_WINDOW_SECS as u32 + QOS_DEGRADED_CONSECUTIVE_SECS) {
             mon.push_sample(bad);
@@ -430,6 +687,7 @@ mod tests {
                 speed_bps: 2_000_000,
                 frame_delay_ms: Some(10),
                 active_fps: 30,
+                ..Default::default()
             });
         }
         let ev = mon.push_sample(QosSample {
@@ -439,8 +697,49 @@ mod tests {
             speed_bps: 2_000_000,
             frame_delay_ms: Some(10),
             active_fps: 30,
+            ..Default::default()
         });
         // Window is [60, 70, 80, 260, 55] -> sorted [55, 60, 70, 80, 260]; trimmed 2nd-highest = 80.
         assert_eq!(ev.window_rtt_p95_ms, Some(80));
+    }
+
+    #[test]
+    fn wall_clock_switch_cooldown_ms_is_single_source_of_truth() {
+        let mut mon = UdpQosMonitor::new();
+        let make_bad = |rem_ms: u64| QosSample {
+            is_direct_udp_p2p: true,
+            rtt_ms: Some(165),
+            packet_loss_pct: Some(4.2),
+            speed_bps: 1_200_000,
+            frame_delay_ms: Some(18),
+            active_fps: 24,
+            switch_cooldown_remaining_ms: Some(rem_ms),
+            ..Default::default()
+        };
+
+        // Even after >= 15 consecutive degraded ticks (e.g. tick 60 after a non-integer-second
+        // Stage 2 hot-swap where 500ms of monotonic wall-clock cooldown still remain), `Some(500)`
+        // MUST suppress degradation and report 1s remaining.
+        for _ in 0..(QOS_WINDOW_SECS as u32 + QOS_DEGRADED_CONSECUTIVE_SECS + 5) {
+            let ev = mon.push_sample(make_bad(500));
+            assert!(!ev.degraded);
+            assert!(!ev.changed);
+            assert_eq!(ev.switch_cooldown_remaining_secs, 1);
+        }
+
+        // Sub-millisecond residual (`Some(1)`) still blocks.
+        let still_blocked = mon.push_sample(make_bad(1));
+        assert!(!still_blocked.degraded);
+        assert!(!still_blocked.changed);
+        assert_eq!(still_blocked.switch_cooldown_remaining_secs, 1);
+
+        // Once the monotonic wall-clock cooldown reaches 0, the very next degraded tick fires
+        // immediately with `switch_cooldown_remaining_secs == 0` so edge-triggered auto-relay
+        // sees `qos_switch_cooldown_ms == 0`.
+        let trigger = mon.push_sample(make_bad(0));
+        assert!(trigger.degraded);
+        assert!(trigger.changed);
+        assert_eq!(trigger.reason, Some("high_loss"));
+        assert_eq!(trigger.switch_cooldown_remaining_secs, 0);
     }
 }

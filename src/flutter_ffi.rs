@@ -3030,6 +3030,10 @@ pub fn main_set_common(_key: String, _value: String) {
             }
         }
         return;
+    } else if _key == "vibe-p2p-probe-backup-relay" {
+        let force = matches!(_value.trim(), "force" | "1" | "true");
+        let _ = crate::vibe_p2p::diag::trigger_backup_relay_probe(force);
+        return;
     }
 
     #[cfg(target_os = "macos")]

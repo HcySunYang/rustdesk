@@ -28,7 +28,7 @@
 | **`S1`** | macOS 硬件纹理直渲默认启用与渲染管线加固 | **P0** | 无（基于 `P3`） | Senior Client Engineer + Core Engineer | 否（按需） | `[x]` |
 | **`S2`** | 5K/6K 高分屏智能采集缩放与被控端低拷贝优化 | **P0** | `S1` | Senior Core Engineer + Client Engineer | 否（按需） | `[x]` |
 | **`S3`** | KCP-UDP 自适应 FEC 抗丢包与独立高优输入通道 | **P1** | `P2`, `P3` | Senior Core Engineer（Client 轻量联动） | **是（必审）** | `[x]` |
-| **`S4`** | 质量感知智能选路（P2P vs 备选中继）与多网卡卫生 | **P1** | `S3` | Senior Core Engineer + Client Engineer | **是（必审）** | `[ ]` |
+| **`S4`** | 质量感知智能选路（P2P vs 备选中继）与多网卡卫生 | **P1** | `S3` | Senior Core Engineer + Client Engineer | **是（必审）** | `[x]` |
 | **`S5`** | macOS 零拷贝硬件管线（VideoToolbox ↔ Metal 直渲） | **P2（门控）** | `S1`, `S2` + 实测门控 | Senior Core Engineer + Client Engineer | **是（必审）** | `[ ]` |
 
 ---
@@ -139,9 +139,10 @@
   4. **多物理网卡探测卫生**：
      - 在 `nat_probe.rs` / `punch.rs` 显式排除代理虚拟网卡段（含 `6.6.0.0/16`、`198.18.0.0/15`、`169.254.0.0/16` 及常见点对点 TUN 伪地址），并在脱敏诊断快照展示当前生效物理出口概览（不泄露完整 IP）。
 - **验收标准（DoD）**：
-  - [ ] Rust 单测覆盖综合路径评分、残余丢包 `>3%` 劣化与 `60s` 防乒乓滞回、健康备选中继拒绝负优化热切、备选中继探测 SSRF 白名单拦截与超时不阻塞、虚拟 TUN 地址过滤；
-  - [ ] `flutter analyze --no-pub`、`flutter test --no-pub`（含双防回退门禁）全绿；
-  - [ ] 核验 `deploy/` 0 违规改动（0 触碰 `YangLao`/`CIT`），通过 **VibeRemote Architect** 1+1 独立评审（0 P0 / 0 P1）。
+  - [x] Rust 单测覆盖综合路径评分、残余丢包 `>3%` 与 FEC 满载 `>8%` 劣化、`60s` 单调墙钟唯一真相源冷却与首次劣化不自锁自动切选、健康备选中继拒绝负优化热切、备选中继探测 SSRF 白名单拦截与非 Tokio FRB 线程回退/超时不阻塞、虚拟 TUN 地址过滤与 Tailscale `100.64/10` 保留；`cargo test --offline --lib vibe_p2p`（`86 passed`）、`cargo test --offline --lib`（`423 passed`）、`cargo check --offline --bin service` & `--features flutter --lib` 全绿；
+  - [x] `flutter analyze --no-pub`（修改/新增 Vibe 文件 0 issues）、`flutter test --no-pub`（`vibe_p2p_diagnostics_test` + 双防回退门禁 `39/39`、全量 `+462 ~2`）全绿；
+  - [x] 核验 `deploy/` 与 `libs/hbb_common` 0 改动（0 触碰 `YangLao`/`CIT`），新增纯文档化独立海外 `hbbr` 部署参考 [backup-relay-guide.md](./infra/backup-relay-guide.md)，通过 **VibeRemote Architect** 1+1 独立评审（闭合 `P1-1`/`P1-2`/`P2-1`，`+1` 复核 **`APPROVE`**）及外部专家审查（闭合 `P1-1` 单调墙钟唯一真相源冷却、`P2-1` 默认中继 + `tempForceRelay` 保持切换按钮可见）；
+  - [ ] **双 Mac 真机实测清单（记录为未验证边界供用户实测）**：跨国晚高峰 + 真实独立海外 `hbbr` 节点下验证诊断面板按需测速对比、健康备选中继拒绝高延迟 P2P 热切、默认中继一键重连切入备选中继、持续 `3–5%` 丢包触发自动切选与 `en0`/`en1`/代理 `utun`/Tailscale `utun` 物理出口识别。
 
 ---
 

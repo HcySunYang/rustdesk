@@ -50,6 +50,8 @@ class VibeP2pDiagnosticsSnapshot {
     this.localUpnpReady = false,
     this.localLanCount = 0,
     this.localEgressMasked = const [],
+    this.localEgressIface,
+    this.localPhysicalIfaces = const [],
     this.remoteNat = 'unknown',
     this.remoteStride,
     this.remoteIpv6Ready = false,
@@ -69,6 +71,12 @@ class VibeP2pDiagnosticsSnapshot {
     this.qosWindowRttP95Ms,
     this.qosWindowLossPct,
     this.qosWindowBitrateKbps,
+    this.qosPathScore,
+    this.qosSwitchCooldownMs = 0,
+    this.backupRelayProbeStatus = 'unconfigured',
+    this.backupRelayRttMs,
+    this.backupRelayScore,
+    this.backupRelayProbedAtMs,
     this.fecEnabled = false,
     this.fecMode = 'off',
     this.rawLossPct,
@@ -89,6 +97,8 @@ class VibeP2pDiagnosticsSnapshot {
   final bool localUpnpReady;
   final int localLanCount;
   final List<String> localEgressMasked;
+  final String? localEgressIface;
+  final List<String> localPhysicalIfaces;
   final String remoteNat;
   final int? remoteStride;
   final bool remoteIpv6Ready;
@@ -108,6 +118,12 @@ class VibeP2pDiagnosticsSnapshot {
   final int? qosWindowRttP95Ms;
   final double? qosWindowLossPct;
   final int? qosWindowBitrateKbps;
+  final double? qosPathScore;
+  final int qosSwitchCooldownMs;
+  final String backupRelayProbeStatus;
+  final int? backupRelayRttMs;
+  final double? backupRelayScore;
+  final int? backupRelayProbedAtMs;
   final bool fecEnabled;
   final String fecMode;
   final double? rawLossPct;
@@ -153,6 +169,8 @@ class VibeP2pDiagnosticsSnapshot {
       localUpnpReady: _readBool(json['local_upnp_ready']),
       localLanCount: _readInt(json['local_lan_count']) ?? 0,
       localEgressMasked: _readStringList(json['local_egress_masked']),
+      localEgressIface: _readNullableString(json['local_egress_iface']),
+      localPhysicalIfaces: _readStringList(json['local_physical_ifaces']),
       remoteNat: _readString(json['remote_nat'], fallback: 'unknown'),
       remoteStride: _readInt(json['remote_stride']),
       remoteIpv6Ready: _readBool(json['remote_ipv6_ready']),
@@ -172,6 +190,15 @@ class VibeP2pDiagnosticsSnapshot {
       qosWindowRttP95Ms: _readInt(json['qos_window_rtt_p95_ms']),
       qosWindowLossPct: _readDouble(json['qos_window_loss_pct']),
       qosWindowBitrateKbps: _readInt(json['qos_window_bitrate_kbps']),
+      qosPathScore: _readDouble(json['qos_path_score']),
+      qosSwitchCooldownMs: _readNonNegativeInt(json['qos_switch_cooldown_ms']),
+      backupRelayProbeStatus: _readString(
+        json['backup_relay_probe_status'],
+        fallback: 'unconfigured',
+      ),
+      backupRelayRttMs: _readInt(json['backup_relay_rtt_ms']),
+      backupRelayScore: _readDouble(json['backup_relay_score']),
+      backupRelayProbedAtMs: _readInt(json['backup_relay_probed_at_ms']),
       fecEnabled: _readBool(json['fec_enabled']),
       fecMode: _readString(json['fec_mode'], fallback: 'off'),
       rawLossPct: _readDouble(json['raw_loss_pct']),
@@ -216,6 +243,8 @@ class VibeP2pDiagnosticsSnapshot {
     bool? localUpnpReady,
     int? localLanCount,
     List<String>? localEgressMasked,
+    String? localEgressIface,
+    List<String>? localPhysicalIfaces,
     String? remoteNat,
     int? remoteStride,
     bool? remoteIpv6Ready,
@@ -235,6 +264,12 @@ class VibeP2pDiagnosticsSnapshot {
     int? qosWindowRttP95Ms,
     double? qosWindowLossPct,
     int? qosWindowBitrateKbps,
+    double? qosPathScore,
+    int? qosSwitchCooldownMs,
+    String? backupRelayProbeStatus,
+    int? backupRelayRttMs,
+    double? backupRelayScore,
+    int? backupRelayProbedAtMs,
     bool? fecEnabled,
     String? fecMode,
     double? rawLossPct,
@@ -253,6 +288,8 @@ class VibeP2pDiagnosticsSnapshot {
       localUpnpReady: localUpnpReady ?? this.localUpnpReady,
       localLanCount: localLanCount ?? this.localLanCount,
       localEgressMasked: localEgressMasked ?? this.localEgressMasked,
+      localEgressIface: localEgressIface ?? this.localEgressIface,
+      localPhysicalIfaces: localPhysicalIfaces ?? this.localPhysicalIfaces,
       remoteNat: remoteNat ?? this.remoteNat,
       remoteStride: remoteStride ?? this.remoteStride,
       remoteIpv6Ready: remoteIpv6Ready ?? this.remoteIpv6Ready,
@@ -274,6 +311,14 @@ class VibeP2pDiagnosticsSnapshot {
       qosWindowRttP95Ms: qosWindowRttP95Ms ?? this.qosWindowRttP95Ms,
       qosWindowLossPct: qosWindowLossPct ?? this.qosWindowLossPct,
       qosWindowBitrateKbps: qosWindowBitrateKbps ?? this.qosWindowBitrateKbps,
+      qosPathScore: qosPathScore ?? this.qosPathScore,
+      qosSwitchCooldownMs: qosSwitchCooldownMs ?? this.qosSwitchCooldownMs,
+      backupRelayProbeStatus:
+          backupRelayProbeStatus ?? this.backupRelayProbeStatus,
+      backupRelayRttMs: backupRelayRttMs ?? this.backupRelayRttMs,
+      backupRelayScore: backupRelayScore ?? this.backupRelayScore,
+      backupRelayProbedAtMs:
+          backupRelayProbedAtMs ?? this.backupRelayProbedAtMs,
       fecEnabled: fecEnabled ?? this.fecEnabled,
       fecMode: fecMode ?? this.fecMode,
       rawLossPct: rawLossPct ?? this.rawLossPct,
@@ -293,6 +338,7 @@ class VibeP2pDiagnosticsSnapshot {
 abstract class VibeP2pDiagnosticsBridge {
   Future<String> fetchSnapshotJson(String peerId);
   Future<void> triggerManualRetry(String peerId);
+  Future<void> triggerBackupRelayProbe({bool force = false});
   Future<void> setTempForceRelay(String peerId, bool enabled);
   Future<void> reconnectSession(SessionID sessionId, {bool forceRelay = false});
   bool isAutoRelayOnQosEnabled();
@@ -310,6 +356,13 @@ class BindVibeP2pDiagnosticsBridge implements VibeP2pDiagnosticsBridge {
   @override
   Future<void> triggerManualRetry(String peerId) =>
       bind.mainSetCommon(key: 'vibe-p2p-retry', value: peerId);
+
+  @override
+  Future<void> triggerBackupRelayProbe({bool force = false}) =>
+      bind.mainSetCommon(
+        key: 'vibe-p2p-probe-backup-relay',
+        value: force ? 'force' : '',
+      );
 
   @override
   Future<void> setTempForceRelay(String peerId, bool enabled) =>
@@ -350,23 +403,43 @@ class BindVibeP2pDiagnosticsBridge implements VibeP2pDiagnosticsBridge {
   }
 }
 
-/// Applies the temporary force-relay toggle according to the locked Phase P3
+/// Computes the unified quality-aware routing path score matching Rust Core
+/// `qos.rs`: `Score = rtt_ms + 18.0 * effective_loss_pct` (lower is better).
+///
+/// Clamps negative RTT to `0` and non-finite/out-of-range loss to `0.0..100.0`.
+double computeVibePathScore(int rttMs, double effectiveLossPct) {
+  final clampedRtt = rttMs < 0 ? 0 : rttMs;
+  final double clampedLoss;
+  if (!effectiveLossPct.isFinite || effectiveLossPct < 0.0) {
+    clampedLoss = 0.0;
+  } else if (effectiveLossPct > 100.0) {
+    clampedLoss = 100.0;
+  } else {
+    clampedLoss = effectiveLossPct;
+  }
+  return clampedRtt + 18.0 * clampedLoss;
+}
+
+/// Applies the temporary force-relay toggle according to the locked Phase P3 / S4
 /// cross-layer contract:
 /// - Always writes `vibe-p2p-temp-force-relay` (`<peerId>:<0|1>`).
-/// - If enabling while currently on P2P (`currentlyDirect == true`), reconnects
-///   with `forceRelay: false` so the session switches cleanly to Relay without
-///   permanently writing `force-always-relay` to disk.
-/// - If enabling while already on Relay, or disabling while on Relay, does NOT
-///   reconnect (Rust silently pauses or wakes the Stage 2 background upgrader).
+/// - If enabling while currently on P2P (`currentlyDirect == true`), or when
+///   `forceReconnect == true` (e.g. explicitly switching from Default Relay onto
+///   a configured Backup Relay), reconnects with `forceRelay: false` so the
+///   session switches cleanly without permanently writing `force-always-relay`
+///   to disk.
+/// - Otherwise, when toggling while already on Relay (`forceReconnect == false`),
+///   does NOT reconnect (Rust silently pauses or wakes the Stage 2 upgrader).
 Future<bool> applyVibeTempForceRelayToggle({
   required VibeP2pDiagnosticsBridge bridge,
   required String peerId,
   required SessionID sessionId,
   required bool enabled,
   required bool? currentlyDirect,
+  bool forceReconnect = false,
 }) async {
   await bridge.setTempForceRelay(peerId, enabled);
-  if (enabled && currentlyDirect == true) {
+  if (enabled && (currentlyDirect == true || forceReconnect)) {
     await bridge.reconnectSession(sessionId, forceRelay: false);
     return true;
   }
@@ -682,6 +755,9 @@ String formatVibeSanitizedDiagnosticReport({
     'IPv6=${snapshot.localIpv6Ready ? "ready" : "off"}',
     'UPnP=${snapshot.localUpnpReady ? "ready" : "off"}',
     'LAN=${snapshot.localLanCount}',
+    if (snapshot.localEgressIface != null &&
+        snapshot.localEgressIface!.isNotEmpty)
+      'iface=${snapshot.localEgressIface}',
     if (snapshot.localEgressMasked.isNotEmpty)
       'egress=${snapshot.localEgressMasked.join(",")}',
   ];
@@ -758,8 +834,26 @@ String formatVibeSanitizedDiagnosticReport({
       'win_loss=${snapshot.qosWindowLossPct!.toStringAsFixed(1)}%',
     if (snapshot.qosWindowBitrateKbps != null)
       'win_rate=${(snapshot.qosWindowBitrateKbps! / 1000.0).toStringAsFixed(1)}Mbps',
+    if (snapshot.qosPathScore != null)
+      'score=${snapshot.qosPathScore!.toStringAsFixed(1)}',
   ];
   buf.writeln('${l10n.p2pReportFieldQos}: ${qosWindowParts.join(' | ')}');
+
+  if (snapshot.backupRelayConfigured) {
+    final probeStatus = snapshot.backupRelayProbeStatus.trim().isEmpty
+        ? 'idle'
+        : snapshot.backupRelayProbeStatus.trim();
+    final probeParts = <String>[
+      'status=$probeStatus',
+      if (snapshot.backupRelayRttMs != null)
+        'rtt=${snapshot.backupRelayRttMs}ms',
+      if (snapshot.backupRelayScore != null)
+        'score=${snapshot.backupRelayScore!.toStringAsFixed(1)}',
+    ];
+    buf.writeln(
+      '${l10n.p2pReportFieldBackupProbe}: ${probeParts.join(' | ')}',
+    );
+  }
 
   if (snapshot.physicallyUnreachable) {
     final reason = snapshot.unreachableReason != null &&
@@ -882,6 +976,8 @@ String localizeVibeReasonCode(String code, VibeStrings l10n) {
       return l10n.p2pReasonGateRttHigh;
     case 'gate_loss':
       return l10n.p2pReasonGateLoss;
+    case 'gate_backup_relay_better':
+      return l10n.p2pReasonGateBackupRelayBetter;
     case 'dual_edm_rand_no_ipv6_upnp':
       return l10n.p2pReasonDualEdmRand;
     case 'udp_blocked':
@@ -905,6 +1001,8 @@ String localizeVibeQosDegradedReason(String? reason, VibeStrings l10n) {
   switch ((reason ?? '').trim().toLowerCase()) {
     case 'high_loss':
       return l10n.p2pQosReasonHighLoss;
+    case 'fec_saturated_loss':
+      return l10n.p2pQosReasonFecSaturatedLoss;
     case 'low_bitrate_high_delay':
       return l10n.p2pQosReasonLowBitrateHighDelay;
     default:

@@ -104,6 +104,8 @@ pub struct LocalNatProfile {
     pub ipv6_addrs: Vec<Ipv6Addr>,
     pub lan_ipv4s: Vec<Ipv4Addr>,
     pub upnp_available: bool,
+    pub egress_iface: Option<String>,
+    pub physical_ifaces: Vec<String>,
     pub probed_at: Instant,
 }
 
@@ -116,6 +118,8 @@ impl Default for LocalNatProfile {
             ipv6_addrs: Vec::new(),
             lan_ipv4s: Vec::new(),
             upnp_available: false,
+            egress_iface: None,
+            physical_ifaces: Vec::new(),
             probed_at: Instant::now(),
         }
     }
@@ -128,9 +132,32 @@ pub fn is_fake_ip_v4(ip: Ipv4Addr) -> bool {
     (o[0] == 6 && o[1] == 6) || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
 }
 
+/// Returns true if `ip` is a known virtual proxy / ZTNA / link-local TUN pseudo-address:
+/// `6.6.0.0/16`, `198.18.0.0/15`, `169.254.0.0/16`, or `10.10.10.10/32`.
+pub fn is_proxy_tun_pseudo_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    is_fake_ip_v4(ip) || (o[0] == 169 && o[1] == 254) || o == [10, 10, 10, 10]
+}
+
+/// Returns true if `name` matches a virtual, tunnel, loopback, bridge, or container interface
+/// that should be excluded from physical LAN candidate & egress discovery.
+pub fn is_virtual_proxy_or_tun_iface_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return true;
+    }
+    const VIRTUAL_PREFIXES: &[&str] = &[
+        "utun", "tun", "tap", "ppp", "ipsec", "awdl", "llw", "anpi", "gif", "stf", "lo",
+        "bridge", "vboxnet", "vmnet", "docker", "veth", "virbr", "br-", "feth", "vmenet",
+    ];
+    VIRTUAL_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
 /// Returns true only when `ip` is a genuine routable public IPv4 address (never Fake-IP/RFC1918/CGNAT).
 pub fn is_usable_public_stun_ipv4(ip: Ipv4Addr) -> bool {
-    !is_fake_ip_v4(ip) && super::upnp::is_public_ipv4(ip)
+    !is_proxy_tun_pseudo_ipv4(ip) && super::upnp::is_public_ipv4(ip)
 }
 
 /// Filters STUN candidate targets, returning `(deduplicated_public_v4_targets, filtered_fake_ip_count)`.
@@ -405,19 +432,19 @@ pub fn is_public_unicast_ipv6(ip: Ipv6Addr) -> bool {
 }
 
 /// Returns candidate priority rank (`1` = RFC1918 LAN, `2` = Overlay VPN `100.64.0.0/10`),
-/// or `None` if unusable (loopback, link-local, enterprise ZTNA Fake-IP, multicast, etc.).
+/// or `None` if unusable (loopback, link-local, proxy/ZTNA TUN pseudo-IP, multicast, etc.).
 pub fn is_usable_lan_or_vpn_ipv4(ip: Ipv4Addr) -> Option<u8> {
     let o = ip.octets();
-    // Unspecified 0.0.0.0/8, loopback 127.0.0.0/8, link-local 169.254.0.0/16
-    if o[0] == 0 || o[0] == 127 || (o[0] == 169 && o[1] == 254) {
+    // Unspecified 0.0.0.0/8, loopback 127.0.0.0/8
+    if o[0] == 0 || o[0] == 127 {
         return None;
     }
     // Multicast / reserved / broadcast 224.0.0.0/4+
     if o[0] >= 224 {
         return None;
     }
-    // Enterprise ZTNA Fake-IP ranges: 6.6.0.0/16 and 198.18.0.0/15
-    if is_fake_ip_v4(ip) {
+    // Enterprise ZTNA Fake-IP, link-local 169.254/16, and proxy TUN pseudo-address 10.10.10.10
+    if is_proxy_tun_pseudo_ipv4(ip) {
         return None;
     }
     // RFC 1918 LAN: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
@@ -431,13 +458,76 @@ pub fn is_usable_lan_or_vpn_ipv4(ip: Ipv4Addr) -> Option<u8> {
     None
 }
 
+/// Evaluates an interface-bound IPv4 candidate for L0 LAN / Overlay VPN discovery.
+/// - Preserves `100.64.0.0/10` (Tailscale / Headscale overlay VPN) on `utun*` as rank `2`.
+/// - Rejects RFC 1918 pseudo-addresses on virtual/TUN, point-to-point, or `/32` host-only interfaces.
+pub fn is_usable_lan_candidate_on_iface(
+    iface_name: &str,
+    is_point_to_point: bool,
+    ip: Ipv4Addr,
+    prefix_len: u8,
+) -> Option<u8> {
+    let rank = is_usable_lan_or_vpn_ipv4(ip)?;
+    if rank == 2 {
+        let lower = iface_name.trim().to_ascii_lowercase();
+        if lower.is_empty()
+            || lower.starts_with("lo")
+            || lower.starts_with("awdl")
+            || lower.starts_with("llw")
+        {
+            return None;
+        }
+        return Some(2);
+    }
+    if is_virtual_proxy_or_tun_iface_name(iface_name) || is_point_to_point || prefix_len >= 32 {
+        return None;
+    }
+    Some(1)
+}
+
+/// Formats a sanitized outbound interface overview label (e.g. `"en0 (ethernet)"`, `"en1 (wifi)"`)
+/// containing zero full IP or MAC address data.
+pub fn format_egress_iface_summary(
+    iface_name: &str,
+    if_type: default_net::interface::InterfaceType,
+    is_tun: bool,
+) -> Option<String> {
+    let trimmed = iface_name.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == ':' || c == '.')
+    {
+        return None;
+    }
+    let kind = match if_type {
+        default_net::interface::InterfaceType::Wireless80211 => "wifi",
+        default_net::interface::InterfaceType::Ethernet
+        | default_net::interface::InterfaceType::GigabitEthernet
+        | default_net::interface::InterfaceType::FastEthernetT
+        | default_net::interface::InterfaceType::FastEthernetFx
+        | default_net::interface::InterfaceType::Ethernet3Megabit => "ethernet",
+        default_net::interface::InterfaceType::Tunnel
+        | default_net::interface::InterfaceType::Ppp => "tun",
+        _ if is_tun || is_virtual_proxy_or_tun_iface_name(trimmed) => "tun",
+        _ => "other",
+    };
+    Some(format!("{trimmed} ({kind})"))
+}
+
 pub fn collect_lan_ipv4s() -> Vec<Ipv4Addr> {
     let mut ranked: Vec<(u8, Ipv4Addr)> = Vec::new();
     #[cfg(not(target_os = "ios"))]
     {
         for iface in default_net::get_interfaces() {
+            if !iface.is_up() || iface.is_loopback() {
+                continue;
+            }
+            let p2p = iface.is_point_to_point() || iface.is_tun();
             for net in &iface.ipv4 {
-                if let Some(rank) = is_usable_lan_or_vpn_ipv4(net.addr) {
+                if let Some(rank) =
+                    is_usable_lan_candidate_on_iface(&iface.name, p2p, net.addr, net.prefix_len)
+                {
                     ranked.push((rank, net.addr));
                 }
             }
@@ -450,6 +540,75 @@ pub fn collect_lan_ipv4s() -> Vec<Ipv4Addr> {
         .take(MAX_LAN_CANDIDATES)
         .map(|(_, ip)| ip)
         .collect()
+}
+
+/// Collects a sanitized summary of the primary physical outbound interface and up to 4 active
+/// physical interfaces with usable IPv4/IPv6 addresses (zero full IP / zero MAC).
+pub fn collect_network_interface_overview() -> (Option<String>, Vec<String>) {
+    #[cfg(target_os = "ios")]
+    {
+        (None, Vec::new())
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let interfaces = default_net::get_interfaces();
+        let mut physical_entries: Vec<(bool, String, default_net::interface::InterfaceType)> =
+            Vec::new();
+        for iface in &interfaces {
+            if !iface.is_up()
+                || iface.is_loopback()
+                || iface.is_point_to_point()
+                || iface.is_tun()
+                || is_virtual_proxy_or_tun_iface_name(&iface.name)
+            {
+                continue;
+            }
+            let has_usable_v4 = iface.ipv4.iter().any(|net| {
+                is_usable_lan_candidate_on_iface(&iface.name, false, net.addr, net.prefix_len)
+                    .is_some()
+                    || is_usable_public_stun_ipv4(net.addr)
+            });
+            let has_usable_v6 = iface
+                .ipv6
+                .iter()
+                .any(|net| is_public_unicast_ipv6(net.addr));
+            if has_usable_v4 || has_usable_v6 {
+                let name = iface.name.trim().to_owned();
+                if !name.is_empty() && !physical_entries.iter().any(|(_, n, _)| n == &name) {
+                    physical_entries.push((iface.gateway.is_some(), name, iface.if_type));
+                }
+            }
+        }
+
+        let mut physical_ifaces: Vec<String> = physical_entries
+            .iter()
+            .map(|(_, name, _)| name.clone())
+            .collect();
+        physical_ifaces.sort();
+        physical_ifaces.truncate(4);
+
+        let default_iface = default_net::get_default_interface().ok();
+        let egress_iface = default_iface
+            .as_ref()
+            .filter(|def| !def.is_tun() && !is_virtual_proxy_or_tun_iface_name(&def.name))
+            .and_then(|def| format_egress_iface_summary(&def.name, def.if_type, false))
+            .or_else(|| {
+                physical_entries
+                    .iter()
+                    .find(|(has_gw, _, _)| *has_gw)
+                    .or_else(|| physical_entries.first())
+                    .and_then(|(_, name, if_type)| {
+                        format_egress_iface_summary(name, *if_type, false)
+                    })
+            })
+            .or_else(|| {
+                default_iface
+                    .as_ref()
+                    .and_then(|def| format_egress_iface_summary(&def.name, def.if_type, def.is_tun()))
+            });
+
+        (egress_iface, physical_ifaces)
+    }
 }
 
 pub fn collect_lan_candidates(port: u16) -> Vec<SocketAddr> {
@@ -480,6 +639,12 @@ pub async fn discover_public_ipv6() -> Vec<Ipv6Addr> {
         if let Ok(iface_v6) = tokio::task::spawn_blocking(|| {
             let mut found = Vec::new();
             for iface in default_net::get_interfaces() {
+                if !iface.is_up()
+                    || iface.is_loopback()
+                    || is_virtual_proxy_or_tun_iface_name(&iface.name)
+                {
+                    continue;
+                }
                 for net in &iface.ipv6 {
                     if is_public_unicast_ipv6(net.addr) {
                         found.push(net.addr);
@@ -942,16 +1107,21 @@ impl NatProfileCache {
         }
         let started_gen = self.generation.load(Ordering::Acquire);
 
-        let ((udp_nat, external_ipv4s), ipv6_addrs, lan_ipv4s, gateway_ext_ipv4) = tokio::join!(
-            probe_udp_nat_single_socket(),
-            discover_public_ipv6(),
-            async {
-                tokio::task::spawn_blocking(collect_lan_ipv4s)
+        let ((udp_nat, external_ipv4s), ipv6_addrs, (lan_ipv4s, egress_iface, physical_ifaces), gateway_ext_ipv4) =
+            tokio::join!(
+                probe_udp_nat_single_socket(),
+                discover_public_ipv6(),
+                async {
+                    tokio::task::spawn_blocking(|| {
+                        let lan = collect_lan_ipv4s();
+                        let (egress, phys) = collect_network_interface_overview();
+                        (lan, egress, phys)
+                    })
                     .await
-                    .unwrap_or_default()
-            },
-            super::upnp::probe_gateway_external_ipv4(),
-        );
+                    .unwrap_or_else(|_| (Vec::new(), None, Vec::new()))
+                },
+                super::upnp::probe_gateway_external_ipv4(),
+            );
         let external_ipv4 = external_ipv4s.first().copied();
         let upnp_available = gateway_ext_ipv4
             .is_some_and(|ext_ip| super::upnp::verify_mapping_not_cgnat(ext_ip, external_ipv4));
@@ -962,6 +1132,8 @@ impl NatProfileCache {
             ipv6_addrs,
             lan_ipv4s,
             upnp_available,
+            egress_iface,
+            physical_ifaces,
             probed_at: Instant::now(),
         };
         self.store_if_current(started_gen, profile)
@@ -1186,6 +1358,7 @@ mod tests {
             lan_ipv4s: Vec::new(),
             upnp_available: false,
             probed_at: Instant::now() - Duration::from_secs(20),
+            ..Default::default()
         };
         assert_eq!(cache.effective_ttl(&offline), Duration::from_secs(15));
         *cache.entry.write().unwrap() = Some(offline);
@@ -1200,6 +1373,7 @@ mod tests {
             lan_ipv4s: Vec::new(),
             upnp_available: true,
             probed_at: Instant::now() - Duration::from_secs(310),
+            ..Default::default()
         };
         assert_eq!(cache.effective_ttl(&valid_stale), Duration::from_secs(300));
         *cache.entry.write().unwrap() = Some(valid_stale.clone());
@@ -1223,6 +1397,7 @@ mod tests {
             lan_ipv4s: vec![Ipv4Addr::new(192, 168, 1, 10)],
             upnp_available: false,
             probed_at: Instant::now(),
+            ..Default::default()
         };
         let gen0 = cache.generation();
         cache.store_if_current(gen0, fresh_eim.clone());
@@ -1245,6 +1420,7 @@ mod tests {
             lan_ipv4s: Vec::new(),
             upnp_available: false,
             probed_at: Instant::now(),
+            ..Default::default()
         };
         let _ = cache.store_if_current(gen0, transitional_unknown);
         assert!(cache.cached().is_none(), "stale probe must not clear stale flag");
@@ -1264,6 +1440,7 @@ mod tests {
             lan_ipv4s: vec![Ipv4Addr::new(10, 0, 0, 5)],
             upnp_available: false,
             probed_at: Instant::now(),
+            ..Default::default()
         };
         cache.store_if_current(gen1, settled_rand);
         assert_eq!(cache.cached().unwrap().udp_nat, UdpNatType::EdmRand);
@@ -1358,5 +1535,113 @@ mod tests {
         assert_eq!(ranked[3], Ipv4Addr::new(198, 51, 100, 4));
         assert_eq!(ranked[4], Ipv4Addr::new(198, 51, 100, 5));
         assert_eq!(ranked[5], Ipv4Addr::new(198, 51, 100, 6));
+    }
+
+    #[test]
+    fn virtual_tun_and_proxy_pseudo_ip_hygiene_preserves_tailscale_and_physical_lan() {
+        // Proxy / ZTNA / link-local pseudo-IPs rejected everywhere
+        assert!(is_proxy_tun_pseudo_ipv4(Ipv4Addr::new(6, 6, 0, 1)));
+        assert!(is_proxy_tun_pseudo_ipv4(Ipv4Addr::new(198, 18, 0, 1)));
+        assert!(is_proxy_tun_pseudo_ipv4(Ipv4Addr::new(198, 19, 255, 1)));
+        assert!(is_proxy_tun_pseudo_ipv4(Ipv4Addr::new(169, 254, 1, 1)));
+        assert!(is_proxy_tun_pseudo_ipv4(Ipv4Addr::new(10, 10, 10, 10)));
+        assert!(!is_proxy_tun_pseudo_ipv4(Ipv4Addr::new(192, 168, 1, 20)));
+        assert!(!is_proxy_tun_pseudo_ipv4(Ipv4Addr::new(100, 64, 1, 5)));
+
+        assert_eq!(is_usable_lan_or_vpn_ipv4(Ipv4Addr::new(10, 10, 10, 10)), None);
+
+        // Virtual interface name classification
+        for v in [
+            "utun3", "tun0", "tap0", "ppp0", "ipsec0", "awdl0", "llw0", "anpi0", "gif0", "stf0",
+            "lo0", "bridge0", "vboxnet0", "vmnet8", "docker0", "veth123", "virbr0", "br-abc",
+            "feth0", "vmenet0",
+        ] {
+            assert!(
+                is_virtual_proxy_or_tun_iface_name(v),
+                "expected {v} to be classified as virtual/TUN"
+            );
+        }
+        assert!(!is_virtual_proxy_or_tun_iface_name("en0"));
+        assert!(!is_virtual_proxy_or_tun_iface_name("en1"));
+        assert!(!is_virtual_proxy_or_tun_iface_name("eth0"));
+
+        // Interface-aware LAN / VPN candidate filtering
+        assert_eq!(
+            is_usable_lan_candidate_on_iface("en0", false, Ipv4Addr::new(192, 168, 1, 20), 24),
+            Some(1)
+        );
+        // Tailscale / Headscale 100.64/10 on utun* MUST be preserved as rank 2
+        assert_eq!(
+            is_usable_lan_candidate_on_iface("utun3", true, Ipv4Addr::new(100, 64, 1, 5), 32),
+            Some(2)
+        );
+        // Proxy/ZTNA RFC1918 pseudo-address on utun* or /32 MUST be rejected
+        assert_eq!(
+            is_usable_lan_candidate_on_iface("utun3", true, Ipv4Addr::new(10, 0, 0, 2), 32),
+            None
+        );
+        assert_eq!(
+            is_usable_lan_candidate_on_iface("en0", false, Ipv4Addr::new(10, 10, 10, 10), 24),
+            None
+        );
+        assert_eq!(
+            is_usable_lan_candidate_on_iface("en0", false, Ipv4Addr::new(10, 0, 0, 2), 32),
+            None
+        );
+        assert_eq!(
+            is_usable_lan_candidate_on_iface("awdl0", false, Ipv4Addr::new(192, 168, 2, 1), 24),
+            None
+        );
+        assert_eq!(
+            is_usable_lan_candidate_on_iface("llw0", false, Ipv4Addr::new(192, 168, 2, 2), 24),
+            None
+        );
+        assert_eq!(
+            is_usable_lan_candidate_on_iface("bridge0", false, Ipv4Addr::new(192, 168, 2, 3), 24),
+            None
+        );
+        assert_eq!(
+            is_usable_lan_candidate_on_iface("en0", false, Ipv4Addr::new(6, 6, 0, 1), 16),
+            None
+        );
+        assert_eq!(
+            is_usable_lan_candidate_on_iface("en0", false, Ipv4Addr::new(198, 18, 0, 1), 15),
+            None
+        );
+        assert_eq!(
+            is_usable_lan_candidate_on_iface("en0", false, Ipv4Addr::new(169, 254, 1, 1), 16),
+            None
+        );
+    }
+
+    #[test]
+    fn format_egress_iface_summary_formats_cleanly_without_ip_or_mac() {
+        use default_net::interface::InterfaceType;
+
+        assert_eq!(
+            format_egress_iface_summary("en0", InterfaceType::Ethernet, false),
+            Some("en0 (ethernet)".to_owned())
+        );
+        assert_eq!(
+            format_egress_iface_summary("en1", InterfaceType::Wireless80211, false),
+            Some("en1 (wifi)".to_owned())
+        );
+        assert_eq!(
+            format_egress_iface_summary("utun4", InterfaceType::Unknown, true),
+            Some("utun4 (tun)".to_owned())
+        );
+        // Reject anything that looks like an IP/MAC/injection
+        assert_eq!(
+            format_egress_iface_summary("203.0.113.1", InterfaceType::Ethernet, false),
+            None
+        );
+        assert_eq!(
+            format_egress_iface_summary("aa:bb:cc:dd:ee:ff", InterfaceType::Ethernet, false),
+            None
+        );
+        assert_eq!(
+            format_egress_iface_summary("", InterfaceType::Ethernet, false),
+            None
+        );
     }
 }

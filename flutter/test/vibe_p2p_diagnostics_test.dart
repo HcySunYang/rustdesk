@@ -53,6 +53,11 @@ class _MockP2pDiagnosticsBridge implements VibeP2pDiagnosticsBridge {
   }
 
   @override
+  Future<void> triggerBackupRelayProbe({bool force = false}) async {
+    callLog.add('probeBackupRelay:force=$force');
+  }
+
+  @override
   Future<void> setTempForceRelay(String peerId, bool enabled) async {
     callLog.add('tempForceRelay:$peerId:${enabled ? 1 : 0}');
   }
@@ -426,7 +431,7 @@ version=1.5.18 time=12:34:56
         'reconnect:$_testSessionId:forceRelay=false',
       ]);
 
-      // Enabling while already on Relay -> does NOT reconnect
+      // Enabling while already on Relay without forceReconnect -> does NOT reconnect
       bridge.callLog.clear();
       final reconnectedOnRelay = await applyVibeTempForceRelayToggle(
         bridge: bridge,
@@ -438,7 +443,23 @@ version=1.5.18 time=12:34:56
       expect(reconnectedOnRelay, isFalse);
       expect(bridge.callLog, ['tempForceRelay:123456789:1']);
 
-      // Disabling while on Relay -> does NOT reconnect
+      // Enabling while on Default Relay WITH forceReconnect -> switches to Backup Relay
+      bridge.callLog.clear();
+      final reconnectedOnForceSwitch = await applyVibeTempForceRelayToggle(
+        bridge: bridge,
+        peerId: '123456789',
+        sessionId: _testSessionId,
+        enabled: true,
+        currentlyDirect: false,
+        forceReconnect: true,
+      );
+      expect(reconnectedOnForceSwitch, isTrue);
+      expect(bridge.callLog, [
+        'tempForceRelay:123456789:1',
+        'reconnect:$_testSessionId:forceRelay=false',
+      ]);
+
+      // Disabling while on Relay even if forceReconnect is true -> does NOT reconnect
       bridge.callLog.clear();
       final reconnectedOnDisable = await applyVibeTempForceRelayToggle(
         bridge: bridge,
@@ -446,6 +467,7 @@ version=1.5.18 time=12:34:56
         sessionId: _testSessionId,
         enabled: false,
         currentlyDirect: false,
+        forceReconnect: true,
       );
       expect(reconnectedOnDisable, isFalse);
       expect(bridge.callLog, ['tempForceRelay:123456789:0']);
@@ -1172,6 +1194,444 @@ version=1.5.18 time=12:34:56
       expect(find.byKey(VibeP2pDiagnosticsCard.fecModeBadgeKey), findsNothing);
       expect(find.byKey(VibeP2pDiagnosticsCard.fastInputPillKey), findsNothing);
       expect(find.text('0.5%'), findsOneWidget);
+    });
+  });
+
+  group('Task S4 Quality-Aware Path Comparison & NIC Hygiene', () {
+    test('fromJson parses S4 fields when present and keeps backward-compatible defaults when absent', () {
+      final legacy = VibeP2pDiagnosticsSnapshot.fromJson(_sampleFullPayload);
+      expect(legacy.localEgressIface, isNull);
+      expect(legacy.localPhysicalIfaces, isEmpty);
+      expect(legacy.qosPathScore, isNull);
+      expect(legacy.qosSwitchCooldownMs, 0);
+      expect(legacy.backupRelayProbeStatus, 'unconfigured');
+      expect(legacy.backupRelayRttMs, isNull);
+      expect(legacy.backupRelayScore, isNull);
+      expect(legacy.backupRelayProbedAtMs, isNull);
+
+      final s4 = VibeP2pDiagnosticsSnapshot.fromJson({
+        ..._sampleFullPayload,
+        'local_egress_iface': 'en0 (ethernet)',
+        'local_physical_ifaces': ['en0 (ethernet)', 'en1 (wifi)'],
+        'qos_path_score': 168.6,
+        'qos_switch_cooldown_ms': 45000,
+        'backup_relay_probe_status': 'ok',
+        'backup_relay_rtt_ms': 85,
+        'backup_relay_score': 85.0,
+        'backup_relay_probed_at_ms': 1765350010000,
+      });
+      expect(s4.localEgressIface, 'en0 (ethernet)');
+      expect(s4.localPhysicalIfaces, ['en0 (ethernet)', 'en1 (wifi)']);
+      expect(s4.qosPathScore, 168.6);
+      expect(s4.qosSwitchCooldownMs, 45000);
+      expect(s4.backupRelayProbeStatus, 'ok');
+      expect(s4.backupRelayRttMs, 85);
+      expect(s4.backupRelayScore, 85.0);
+      expect(s4.backupRelayProbedAtMs, 1765350010000);
+
+      final updated = s4.copyWith(
+        localEgressIface: 'en1 (wifi)',
+        qosPathScore: 92.0,
+        qosSwitchCooldownMs: 0,
+        backupRelayProbeStatus: 'timeout',
+      );
+      expect(updated.localEgressIface, 'en1 (wifi)');
+      expect(updated.localPhysicalIfaces, ['en0 (ethernet)', 'en1 (wifi)']);
+      expect(updated.qosPathScore, 92.0);
+      expect(updated.qosSwitchCooldownMs, 0);
+      expect(updated.backupRelayProbeStatus, 'timeout');
+      expect(updated.backupRelayRttMs, 85);
+
+      final negativeCooldown = VibeP2pDiagnosticsSnapshot.fromJson({
+        ..._sampleFullPayload,
+        'qos_switch_cooldown_ms': -1000,
+      });
+      expect(negativeCooldown.qosSwitchCooldownMs, 0);
+    });
+
+    test('computeVibePathScore matches Rust formula and clamps edge inputs', () {
+      expect(computeVibePathScore(165, 0.2), closeTo(168.6, 0.001));
+      expect(computeVibePathScore(85, 0.0), 85.0);
+      expect(computeVibePathScore(-20, 2.0), 36.0);
+      expect(computeVibePathScore(50, -5.0), 50.0);
+      expect(computeVibePathScore(50, 150.0), 1850.0);
+      expect(computeVibePathScore(40, double.nan), 40.0);
+      expect(computeVibePathScore(40, double.infinity), 40.0);
+      expect(computeVibePathScore(40, double.negativeInfinity), 40.0);
+    });
+
+    test('localizes S4 QoS degraded reasons and gate_backup_relay_better in zh_CN and en', () {
+      expect(
+        localizeVibeQosDegradedReason('high_loss', VibeL10n.zhCn),
+        contains('>3%'),
+      );
+      expect(
+        localizeVibeQosDegradedReason('high_loss', VibeL10n.en),
+        contains('>3%'),
+      );
+      expect(
+        localizeVibeQosDegradedReason('fec_saturated_loss', VibeL10n.zhCn),
+        VibeL10n.zhCn.p2pQosReasonFecSaturatedLoss,
+      );
+      expect(
+        localizeVibeQosDegradedReason('fec_saturated_loss', VibeL10n.en),
+        VibeL10n.en.p2pQosReasonFecSaturatedLoss,
+      );
+      expect(
+        localizeVibeReasonCode('gate_backup_relay_better', VibeL10n.zhCn),
+        VibeL10n.zhCn.p2pReasonGateBackupRelayBetter,
+      );
+      expect(
+        localizeVibeReasonCode('gate_backup_relay_better', VibeL10n.en),
+        VibeL10n.en.p2pReasonGateBackupRelayBetter,
+      );
+    });
+
+    for (final (label, glass, l10n) in [
+      ('Light zh-CN', VibeGlassTheme.light, VibeL10n.zhCn),
+      ('Dark en', VibeGlassTheme.dark, VibeL10n.en),
+    ]) {
+      testWidgets(
+          'VibeP2pDiagnosticsCard renders side-by-side path comparison, Preferred highlight, NIC pill, probe refresh & quick switch ($label)',
+          (tester) async {
+        final ffi = _FakeFFI();
+        ffi.ffiModel.setConnectionType('123456789', true, true, 'p2p/udp');
+        ffi.qualityMonitorModel.updateQualityStatus({
+          'speed_bps': '2100000',
+          'delay': '165',
+          'frame_delay_ms': '11',
+          'packet_loss_pct': '0.2',
+          'rx_bytes_total': '${6 * 1024 * 1024}',
+        });
+
+        final bridge = _MockP2pDiagnosticsBridge();
+        var quickSwitchCount = 0;
+
+        final snap = VibeP2pDiagnosticsSnapshot.fromJson({
+          ..._sampleFullPayload,
+          'local_egress_iface': 'en0 (ethernet)',
+          'local_egress_masked': ['203.0.*.*'],
+          'backup_relay_configured': true,
+          'qos_path_score': 168.6,
+          'qos_switch_cooldown_ms': 32000,
+          'backup_relay_probe_status': 'ok',
+          'backup_relay_rtt_ms': 85,
+          'backup_relay_score': 85.0,
+        });
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            glass: glass,
+            l10n: l10n,
+            child: VibeP2pDiagnosticsCard(
+              snapshot: snap,
+              qualityMonitorModel: ffi.qualityMonitorModel,
+              currentlyDirect: true,
+              onClose: () {},
+              onProbeBackupRelay: ({bool force = false}) =>
+                  bridge.triggerBackupRelayProbe(force: force),
+              onQuickSwitchRelay: () async => quickSwitchCount++,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(
+          find.byKey(VibeP2pDiagnosticsCard.localEgressIfaceKey),
+          findsOneWidget,
+        );
+        expect(
+          find.text(l10n.p2pDiagPhysicalEgressIface('en0 (ethernet)')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(VibeP2pDiagnosticsCard.pathComparisonCardKey),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(VibeP2pDiagnosticsCard.currentPathTileKey),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(VibeP2pDiagnosticsCard.backupRelayTileKey),
+          findsOneWidget,
+        );
+        expect(find.text(l10n.p2pDiagPathScore(169)), findsOneWidget);
+        expect(find.text(l10n.p2pDiagPathScore(85)), findsOneWidget);
+        expect(find.text('85 ms · 0.0%'), findsOneWidget);
+        expect(find.text(l10n.p2pDiagPathPreferredBadge), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(VibeP2pDiagnosticsCard.backupRelayTileKey),
+            matching: find.text(l10n.p2pDiagPathPreferredBadge),
+          ),
+          findsOneWidget,
+        );
+        expect(find.text(l10n.p2pDiagSwitchCooldownBadge(32)), findsOneWidget);
+
+        // Tap refresh probe button.
+        final probeBtn =
+            find.byKey(VibeP2pDiagnosticsCard.probeBackupRelayButtonKey);
+        await tester.ensureVisible(probeBtn);
+        await tester.tap(probeBtn);
+        await tester.pump();
+        expect(bridge.callLog, contains('probeBackupRelay:force=true'));
+
+        // Tap one-click Switch to Backup button.
+        final switchBtn =
+            find.byKey(VibeP2pDiagnosticsCard.switchBackupRelayButtonKey);
+        await tester.ensureVisible(switchBtn);
+        await tester.tap(switchBtn);
+        await tester.pump();
+        expect(quickSwitchCount, 1);
+      });
+    }
+
+    testWidgets(
+        'VibeP2pDiagnosticsCard handles probing, unreachable, Active-on-backup, and unconfigured states',
+        (tester) async {
+      final ffi = _FakeFFI();
+      ffi.ffiModel.setConnectionType('123456789', true, true, 'p2p/udp');
+      ffi.qualityMonitorModel.updateQualityStatus({'delay': '42'});
+
+      // Probing state
+      final probingSnap = VibeP2pDiagnosticsSnapshot.fromJson({
+        ..._sampleFullPayload,
+        'backup_relay_configured': true,
+        'backup_relay_probe_status': 'probing',
+      });
+      await tester.pumpWidget(
+        _wrapTestApp(
+          glass: VibeGlassTheme.light,
+          l10n: VibeL10n.en,
+          child: VibeP2pDiagnosticsCard(
+            snapshot: probingSnap,
+            qualityMonitorModel: ffi.qualityMonitorModel,
+            currentlyDirect: true,
+            onClose: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text(VibeL10n.en.p2pDiagBackupProbeProbing), findsOneWidget);
+
+      // Unreachable state
+      final unreachableSnap = probingSnap.copyWith(
+        backupRelayProbeStatus: 'unreachable',
+      );
+      await tester.pumpWidget(
+        _wrapTestApp(
+          glass: VibeGlassTheme.dark,
+          l10n: VibeL10n.zhCn,
+          child: VibeP2pDiagnosticsCard(
+            snapshot: unreachableSnap,
+            qualityMonitorModel: ffi.qualityMonitorModel,
+            currentlyDirect: true,
+            onClose: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(
+        find.text(VibeL10n.zhCn.p2pDiagBackupProbeUnreachable),
+        findsOneWidget,
+      );
+
+      // Active on Backup Relay -> shows Active badge instead of Switch button
+      final activeBackupSnap = VibeP2pDiagnosticsSnapshot.fromJson({
+        ..._sampleFullPayload,
+        'active_transport': 'Relay',
+        'active_relay_mode': 'backup',
+        'backup_relay_configured': true,
+        'backup_relay_probe_status': 'ok',
+        'backup_relay_rtt_ms': 62,
+        'backup_relay_score': 62.0,
+      });
+      await tester.pumpWidget(
+        _wrapTestApp(
+          glass: VibeGlassTheme.dark,
+          l10n: VibeL10n.en,
+          child: VibeP2pDiagnosticsCard(
+            snapshot: activeBackupSnap,
+            qualityMonitorModel: ffi.qualityMonitorModel,
+            currentlyDirect: false,
+            onClose: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text(VibeL10n.en.p2pDiagPathActiveBadge), findsOneWidget);
+      expect(
+        find.byKey(VibeP2pDiagnosticsCard.switchBackupRelayButtonKey),
+        findsNothing,
+      );
+
+      // Timeout state + Current Path preferred over Backup Relay on compact 360px viewport
+      final currentBetterSnap = VibeP2pDiagnosticsSnapshot.fromJson({
+        ..._sampleFullPayload,
+        'local_egress_iface': 'en0 (ethernet)',
+        'active_transport': 'Relay',
+        'active_relay_mode': 'default',
+        'backup_relay_configured': true,
+        'qos_path_score': 38.0,
+        'backup_relay_probe_status': 'ok',
+        'backup_relay_rtt_ms': 110,
+        'backup_relay_score': 110.0,
+      });
+      await tester.pumpWidget(
+        _wrapTestApp(
+          glass: VibeGlassTheme.light,
+          l10n: VibeL10n.zhCn,
+          child: SizedBox(
+            width: 360,
+            height: 460,
+            child: VibeP2pDiagnosticsCard(
+              snapshot: currentBetterSnap,
+              qualityMonitorModel: ffi.qualityMonitorModel,
+              currentlyDirect: false,
+              onClose: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(
+        find.descendant(
+          of: find.byKey(VibeP2pDiagnosticsCard.currentPathTileKey),
+          matching: find.text(VibeL10n.zhCn.p2pDiagPathPreferredBadge),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(VibeP2pDiagnosticsCard.backupRelayTileKey),
+          matching: find.text(VibeL10n.zhCn.p2pDiagPathPreferredBadge),
+        ),
+        findsNothing,
+      );
+      // On Default Relay with tempForceRelay == false -> Switch to Backup button is shown.
+      expect(
+        find.byKey(VibeP2pDiagnosticsCard.switchBackupRelayButtonKey),
+        findsOneWidget,
+      );
+
+      // On Default Relay with tempForceRelay == true (e.g. after fallback from unconfigured
+      // controlled host or manual temp-force-relay toggle) -> Switch to Backup button MUST
+      // remain visible and actionable instead of dead-ending the user.
+      var defaultTempRelaySwitchCount = 0;
+      final defaultRelayWithTempForceSnap = currentBetterSnap.copyWith(
+        tempForceRelay: true,
+        backupRelayRttMs: 85,
+        backupRelayScore: 85.0,
+      );
+      await tester.pumpWidget(
+        _wrapTestApp(
+          glass: VibeGlassTheme.light,
+          l10n: VibeL10n.zhCn,
+          child: VibeP2pDiagnosticsCard(
+            snapshot: defaultRelayWithTempForceSnap,
+            qualityMonitorModel: ffi.qualityMonitorModel,
+            currentlyDirect: false,
+            onClose: () {},
+            onQuickSwitchRelay: () async => defaultTempRelaySwitchCount++,
+          ),
+        ),
+      );
+      await tester.pump();
+      final defaultTempSwitchBtn =
+          find.byKey(VibeP2pDiagnosticsCard.switchBackupRelayButtonKey);
+      expect(defaultTempSwitchBtn, findsOneWidget);
+      await tester.ensureVisible(defaultTempSwitchBtn);
+      await tester.tap(defaultTempSwitchBtn);
+      await tester.pump();
+      expect(defaultTempRelaySwitchCount, 1);
+
+      // Timeout state
+      final timeoutSnap = currentBetterSnap.copyWith(
+        backupRelayProbeStatus: 'timeout',
+      );
+      await tester.pumpWidget(
+        _wrapTestApp(
+          glass: VibeGlassTheme.dark,
+          l10n: VibeL10n.en,
+          child: VibeP2pDiagnosticsCard(
+            snapshot: timeoutSnap,
+            qualityMonitorModel: ffi.qualityMonitorModel,
+            currentlyDirect: true,
+            onClose: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text(VibeL10n.en.p2pDiagBackupProbeTimeout), findsOneWidget);
+
+      // Unconfigured backup relay -> hides Path Comparison section
+      final unconfiguredSnap = activeBackupSnap.copyWith(
+        backupRelayConfigured: false,
+      );
+      await tester.pumpWidget(
+        _wrapTestApp(
+          glass: VibeGlassTheme.light,
+          l10n: VibeL10n.en,
+          child: VibeP2pDiagnosticsCard(
+            snapshot: unconfiguredSnap,
+            qualityMonitorModel: ffi.qualityMonitorModel,
+            currentlyDirect: true,
+            onClose: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(
+        find.byKey(VibeP2pDiagnosticsCard.pathComparisonCardKey),
+        findsNothing,
+      );
+    });
+
+    test('formatVibeSanitizedDiagnosticReport includes S4 iface, score & backup probe without leaking raw IPs or relay hostnames', () {
+      final snap = VibeP2pDiagnosticsSnapshot.fromJson({
+        ..._sampleFullPayload,
+        'local_egress_iface': 'en0 (ethernet) 198.51.100.24',
+        'local_egress_masked': ['203.0.113.88'],
+        'qos_path_score': 168.6,
+        'backup_relay_configured': true,
+        'backup_relay_probe_status': 'ok',
+        'backup_relay_rtt_ms': 85,
+        'backup_relay_score': 85.0,
+      });
+      final telemetry = QualityMonitorData()
+        ..speedBps = 1900000
+        ..delayMs = 165
+        ..frameDelayMs = 10
+        ..packetLossPct = 0.2;
+
+      final reportEn = formatVibeSanitizedDiagnosticReport(
+        snapshot: snap,
+        telemetry: telemetry,
+        transportLabel: 'P2P · UDP',
+        l10n: VibeL10n.en,
+      );
+      expect(reportEn, contains('iface=en0 (ethernet) 198.51.*.*'));
+      expect(reportEn, contains('score=168.6'));
+      expect(
+        reportEn,
+        contains('Backup Relay Probe: status=ok | rtt=85ms | score=85.0'),
+      );
+      expect(
+        RegExp(r'\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b').hasMatch(reportEn),
+        isFalse,
+      );
+
+      final reportZh = formatVibeSanitizedDiagnosticReport(
+        snapshot: snap,
+        telemetry: telemetry,
+        transportLabel: 'P2P · UDP',
+        l10n: VibeL10n.zhCn,
+      );
+      expect(
+        reportZh,
+        contains('备选中继探测: status=ok | rtt=85ms | score=85.0'),
+      );
     });
   });
 }
