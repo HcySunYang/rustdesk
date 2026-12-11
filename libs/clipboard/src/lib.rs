@@ -187,23 +187,23 @@ pub fn get_rx_cliprdr_client(
     peer_id: &str,
 ) -> (i32, Arc<TokioMutex<UnboundedReceiver<ClipboardFile>>>) {
     let mut lock = VEC_MSG_CHANNEL.write().unwrap();
-    match lock.iter().find(|x| x.peer_id == peer_id) {
-        Some(msg_channel) => (msg_channel.conn_id, msg_channel.receiver.clone()),
-        None => {
-            let (sender, receiver) = unbounded_channel();
-            let receiver = Arc::new(TokioMutex::new(receiver));
-            let receiver2 = receiver.clone();
-            let conn_id = get_conn_id();
-            let msg_channel = MsgChannel {
-                peer_id: peer_id.to_owned(),
-                conn_id,
-                sender,
-                receiver,
-            };
-            lock.push(msg_channel);
-            (conn_id, receiver2)
-        }
-    }
+    // Always allocate a fresh channel and conn_id for a new session round instead of reusing
+    // an existing peer_id entry. Reusing the same Arc<TokioMutex<...>> deadlocks the new
+    // session if the previous io_loop has not exited yet, and causes the old session's cleanup
+    // hook to remove the new session's conn_id from VEC_MSG_CHANNEL.
+    lock.retain(|x| x.peer_id != peer_id);
+    let (sender, receiver) = unbounded_channel();
+    let receiver = Arc::new(TokioMutex::new(receiver));
+    let receiver2 = receiver.clone();
+    let conn_id = get_conn_id();
+    let msg_channel = MsgChannel {
+        peer_id: peer_id.to_owned(),
+        conn_id,
+        sender,
+        receiver,
+    };
+    lock.push(msg_channel);
+    (conn_id, receiver2)
 }
 
 pub fn get_rx_cliprdr_server(conn_id: i32) -> Arc<TokioMutex<UnboundedReceiver<ClipboardFile>>> {
@@ -286,5 +286,32 @@ fn send_data_to_all(data: ClipboardFile) {
     // Need more tests to see if it's necessary to handle the error.
     for msg_channel in VEC_MSG_CHANNEL.read().unwrap().iter() {
         allow_err!(msg_channel.sender.send(data.clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn get_rx_cliprdr_client_replaces_stale_peer_without_blocking_new_session() {
+        let peer_id = "test_peer_cliprdr_replace_no_deadlock";
+        let (old_conn_id, old_rx) = get_rx_cliprdr_client(peer_id);
+        let _old_guard = old_rx.try_lock().expect("old session acquires its rx lock");
+
+        let (new_conn_id, new_rx) = get_rx_cliprdr_client(peer_id);
+        assert_ne!(old_conn_id, new_conn_id);
+        assert_eq!(get_client_conn_id(peer_id), Some(new_conn_id));
+        assert!(
+            new_rx.try_lock().is_ok(),
+            "new session must acquire its own rx lock even while old session still holds its lock"
+        );
+
+        // Old session cleanup must not evict the new session's channel.
+        remove_channel_by_conn_id(old_conn_id);
+        assert_eq!(get_client_conn_id(peer_id), Some(new_conn_id));
+
+        remove_channel_by_conn_id(new_conn_id);
+        assert_eq!(get_client_conn_id(peer_id), None);
     }
 }

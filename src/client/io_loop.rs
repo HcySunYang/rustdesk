@@ -18,6 +18,18 @@ const KCP_CLOSE_REASON_FLUSH_DELAY: Duration = Duration::from_millis(30);
 // Deadline for the parting close-reason send once the peer is presumed gone; KCP waits for send
 // capacity with no deadline of its own.
 const KCP_CLOSE_REASON_GONE_DEADLINE: Duration = Duration::from_millis(500);
+// Bounds inline client sends on TCP/WebSocket/KCP streams so a stalled send buffer cannot
+// wedge the session select loop indefinitely (matches server SEND_TIMEOUT_VIDEO).
+const CLIENT_SEND_TIMEOUT: Duration = Duration::from_secs(12);
+// Matches server SEND_TIMEOUT_OTHER for bulk/interactive non-video channels.
+const CLIENT_SEND_TIMEOUT_OTHER: Duration = Duration::from_secs(120);
+// Single frames above 512 KiB (e.g. uncompressed/Retina PNG clipboard sync on slow relays)
+// temporarily raise the per-message deadline so healthy low-bandwidth transfers are not cut off.
+const CLIENT_LARGE_MSG_THRESHOLD: u64 = 512 * 1024;
+const CLIENT_LARGE_MSG_SEND_TIMEOUT: Duration = Duration::from_secs(45);
+// Short bound for best-effort close_reason frames so Data::Close exits promptly even if
+// the peer's send queue is already full.
+const CLOSE_REASON_SEND_TIMEOUT: Duration = Duration::from_millis(500);
 // Grace after ICE reports Disconnected, which it does ~5s after it stops hearing from the peer,
 // for ~8s in total. Disconnected is transient by design, so this waits out a Wi-Fi roam or a
 // sleep/wake rather than acting on the first hint.
@@ -72,6 +84,25 @@ use std::{
 };
 
 #[inline]
+fn client_base_send_timeout_ms(conn_type: ConnType) -> u64 {
+    match conn_type {
+        ConnType::FILE_TRANSFER | ConnType::TERMINAL => {
+            CLIENT_SEND_TIMEOUT_OTHER.as_millis() as u64
+        }
+        _ => CLIENT_SEND_TIMEOUT.as_millis() as u64,
+    }
+}
+
+#[inline]
+fn configure_client_send_timeout(peer: &mut Stream, timeout_ms: u64) {
+    // WebRTC streams already carry a send timeout (and close their peer connection on expiry).
+    // TCP/WebSocket/KCP streams default to 0 (unbounded) and must be bounded here.
+    if !peer.is_webrtc() && timeout_ms > 0 {
+        peer.set_send_timeout(timeout_ms);
+    }
+}
+
+#[inline]
 async fn send_msg_counted(
     peer: &mut Stream,
     msg: &Message,
@@ -121,6 +152,8 @@ pub struct Remote<T: InvokeUiSession> {
     cursor_dedupe: CursorDedupe,
     trusted_device: crate::trusted_devices::client::Session,
     relay_rtt_ms: Arc<AtomicU32>,
+    round: u32,
+    base_send_timeout_ms: u64,
     hot_swap_ready_tx: Option<
         hbb_common::tokio::sync::watch::Sender<
             Option<crate::vibe_p2p::upgrade::HotSwapSessionContext>,
@@ -183,11 +216,14 @@ impl<T: InvokeUiSession> Remote<T> {
             cursor_dedupe: Default::default(),
             trusted_device: Default::default(),
             relay_rtt_ms: Arc::new(AtomicU32::new(0)),
+            round: 0,
+            base_send_timeout_ms: 0,
             hot_swap_ready_tx: None,
         }
     }
 
     pub async fn io_loop(&mut self, key: &str, token: &str, round: u32) {
+        self.round = round;
         #[cfg(target_os = "windows")]
         let _file_clip_context_holder = {
             // `is_port_forward()` will not reach here, but we still check it for clarity.
@@ -220,6 +256,7 @@ impl<T: InvokeUiSession> Remote<T> {
         } else {
             ConnType::default()
         };
+        self.base_send_timeout_ms = client_base_send_timeout_ms(conn_type);
 
         match Client::start(
             &self.handler.get_id(),
@@ -231,6 +268,7 @@ impl<T: InvokeUiSession> Remote<T> {
         .await
         {
             Ok(((mut peer, mut direct, pk, mut kcp, stream_type), (feedback, rendezvous_server))) => {
+                configure_client_send_timeout(&mut peer, self.base_send_timeout_ms);
                 let expected_peer_pk: Option<[u8; 32]> =
                     pk.as_deref().and_then(|bytes| bytes.try_into().ok());
                 self.handler
@@ -412,6 +450,8 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
 
+                let mut clip_client_closed = false;
+
                 loop {
                     tokio::select! {
                         Some(upgrade_ev) = recv_upgrade_event(&mut upgrade_rx) => {
@@ -424,6 +464,10 @@ impl<T: InvokeUiSession> Remote<T> {
                                 }
                                 crate::vibe_p2p::upgrade::UpgradeEvent::Swapped(upgraded) => {
                                     let old_peer = std::mem::replace(&mut peer, upgraded.stream);
+                                    configure_client_send_timeout(
+                                        &mut peer,
+                                        self.base_send_timeout_ms,
+                                    );
                                     let old_kcp = std::mem::replace(&mut kcp, upgraded.kcp);
                                     if let Some(ref old) = old_kcp {
                                         old.deactivate_fast_input();
@@ -528,7 +572,9 @@ impl<T: InvokeUiSession> Remote<T> {
                                         .and_then(|k| k.try_send_fast_input(&msg_out))
                                         .is_none()
                                     {
-                                        allow_err!(peer.send(&msg_out).await);
+                                        if !self.send_peer_msg(&mut peer, &msg_out, false).await {
+                                            break;
+                                        }
                                     }
                                 }
                             }
@@ -540,9 +586,15 @@ impl<T: InvokeUiSession> Remote<T> {
                                 }
                             }
                         }
-                        _msg = rx_clip_client.recv() => {
-                            #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
-                            self.handle_local_clipboard_msg(&mut peer, _msg).await;
+                        _msg = rx_clip_client.recv(), if !clip_client_closed => {
+                            if _msg.is_none() {
+                                clip_client_closed = true;
+                            } else {
+                                #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
+                                if !self.handle_local_clipboard_msg(&mut peer, _msg).await {
+                                    break;
+                                }
+                            }
                         }
                         _ = self.timer.tick() => {
                             if last_recv_time.elapsed() >= SEC30 {
@@ -627,7 +679,9 @@ impl<T: InvokeUiSession> Remote<T> {
                             } else {
                                 Some(0)
                             };
-                            self.fps_control(direct, fps.clone(), &mut peer).await;
+                            if !self.fps_control(direct, fps.clone(), &mut peer).await {
+                                break;
+                            }
                             let chroma = self.chroma.read().unwrap().clone();
                             let chroma = match chroma {
                                 Some(Chroma::I444) => "4:4:4",
@@ -804,7 +858,7 @@ impl<T: InvokeUiSession> Remote<T> {
         &mut self,
         peer: &mut Stream,
         msg: Option<clipboard::ClipboardFile>,
-    ) {
+    ) -> bool {
         match msg {
             Some(clip) => match clip {
                 clipboard::ClipboardFile::NotifyCallback {
@@ -848,7 +902,9 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.initial_clipboard_pending = false;
                         }
                         let msg = crate::clipboard_file::clip_2_msg(clip);
-                        allow_err!(send_msg_counted(peer, &msg, &self.tx_bytes_total).await);
+                        if !self.send_peer_msg(peer, &msg, true).await {
+                            return false;
+                        }
                     }
                 }
             },
@@ -856,6 +912,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 // unreachable!()
             }
         }
+        true
     }
 
     fn handle_job_status(&mut self, id: i32, file_num: i32, err: Option<String>) {
@@ -975,16 +1032,72 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
+    #[inline]
+    fn should_report_send_error(&self) -> bool {
+        !self
+            .handler
+            .connection_round_state
+            .lock()
+            .unwrap()
+            .is_round_gt(self.round)
+    }
+
+    fn report_send_error(&self, err: impl std::fmt::Display) {
+        if self.should_report_send_error() {
+            self.handler.on_establish_connection_error(err.to_string());
+        }
+    }
+
+    async fn send_peer_msg(&self, peer: &mut Stream, msg: &Message, count_tx: bool) -> bool {
+        let size = msg.compute_size();
+        let large_timeout_ms = CLIENT_LARGE_MSG_SEND_TIMEOUT.as_millis() as u64;
+        let raised_timeout = if !peer.is_webrtc()
+            && self.base_send_timeout_ms > 0
+            && self.base_send_timeout_ms < large_timeout_ms
+            && size > CLIENT_LARGE_MSG_THRESHOLD
+        {
+            peer.set_send_timeout(large_timeout_ms);
+            true
+        } else {
+            false
+        };
+        let res = peer.send(msg).await;
+        if raised_timeout {
+            peer.set_send_timeout(self.base_send_timeout_ms);
+        }
+        match res {
+            Ok(()) => {
+                if count_tx {
+                    self.tx_bytes_total.fetch_add(size, Ordering::Relaxed);
+                }
+                true
+            }
+            Err(err) => {
+                // A timed-out or broken send can leave a FramedStream mid-frame or desync
+                // the encryption nonce; tear down this session cleanly instead of reusing it.
+                self.report_send_error(err);
+                false
+            }
+        }
+    }
+
     async fn send_close_reason(&mut self, peer: &mut Stream, reason: &str) {
         if self.sent_close_reason {
             return;
         }
+        self.sent_close_reason = true;
         let mut misc = Misc::new();
         misc.set_close_reason(reason.to_owned());
         let mut msg = Message::new();
         msg.set_misc(misc);
-        allow_err!(send_msg_counted(peer, &msg, &self.tx_bytes_total).await);
-        self.sent_close_reason = true;
+        // Closing a session must never hang on a stalled send queue; bound the best-effort frame.
+        allow_err!(
+            time::timeout(
+                CLOSE_REASON_SEND_TIMEOUT,
+                send_msg_counted(peer, &msg, &self.tx_bytes_total),
+            )
+            .await
+        );
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1075,16 +1188,20 @@ impl<T: InvokeUiSession> Remote<T> {
                 return false;
             }
             Data::Login((os_username, os_password, password, remember)) => {
-                self.handler
-                    .handle_login_from_ui(
-                        os_username,
-                        os_password,
-                        password,
-                        remember,
-                        &mut self.trusted_device,
-                        peer,
-                    )
-                    .await;
+                if let Err(err) = client::handle_login_from_ui(
+                    self.handler.lc.clone(),
+                    os_username,
+                    os_password,
+                    password,
+                    remember,
+                    &mut self.trusted_device,
+                    peer,
+                )
+                .await
+                {
+                    self.report_send_error(err);
+                    return false;
+                }
             }
             #[cfg(all(target_os = "windows", not(feature = "flutter")))]
             Data::ToggleClipboardFile => {
@@ -1108,7 +1225,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     return true;
                 }
                 if let Some(msg) = msg {
-                    allow_err!(send_msg_counted(peer, &msg, &self.tx_bytes_total).await);
+                    if !self.send_peer_msg(peer, &msg, true).await {
+                        return false;
+                    }
                 }
             }
             Data::Message(msg) => {
@@ -1173,7 +1292,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         return true;
                     }
                 }
-                allow_err!(send_msg_counted(peer, &msg, &self.tx_bytes_total).await);
+                if !self.send_peer_msg(peer, &msg, true).await {
+                    return false;
+                }
             }
             Data::SendFiles((id, r#type, path, to, file_num, include_hidden, is_remote)) => {
                 log::info!("send files, is remote {}", is_remote);
@@ -1205,10 +1326,16 @@ impl<T: InvokeUiSession> Remote<T> {
                         is_remote,
                         od,
                     ));
-                    allow_err!(
-                        peer.send(&fs::new_send(id, r#type, path, file_num, include_hidden))
-                            .await
-                    );
+                    if !self
+                        .send_peer_msg(
+                            peer,
+                            &fs::new_send(id, r#type, path, file_num, include_hidden),
+                            false,
+                        )
+                        .await
+                    {
+                        return false;
+                    }
                 } else {
                     #[cfg(target_os = "android")]
                     let result = {
@@ -1277,10 +1404,16 @@ impl<T: InvokeUiSession> Remote<T> {
                             let total_size = job.total_size();
                             self.read_jobs.push(job);
                             self.timer = crate::rustdesk_interval(time::interval(MILLI1));
-                            allow_err!(
-                                peer.send(&fs::new_receive(id, to, file_num, files, total_size))
-                                    .await
-                            );
+                            if !self
+                                .send_peer_msg(
+                                    peer,
+                                    &fs::new_receive(id, to, file_num, files, total_size),
+                                    false,
+                                )
+                                .await
+                            {
+                                return false;
+                            }
                         }
                     }
                 }
@@ -1374,16 +1507,16 @@ impl<T: InvokeUiSession> Remote<T> {
                     if let Some(job) = get_job(id, &mut self.write_jobs) {
                         job.is_last_job = false;
                         job.is_resume = true;
-                        allow_err!(
-                            peer.send(&fs::new_send(
-                                id,
-                                fs::JobType::Generic,
-                                job.remote.clone(),
-                                job.file_num,
-                                job.show_hidden
-                            ))
-                            .await
+                        let msg = fs::new_send(
+                            id,
+                            fs::JobType::Generic,
+                            job.remote.clone(),
+                            job.file_num,
+                            job.show_hidden,
                         );
+                        if !self.send_peer_msg(peer, &msg, false).await {
+                            return false;
+                        }
                     }
                 } else {
                     if let Some(job) = get_job(id, &mut self.read_jobs) {
@@ -1401,16 +1534,16 @@ impl<T: InvokeUiSession> Remote<T> {
                                     // peer is not windows, need transform \ to /
                                     fs::transform_windows_path(&mut files);
                                 }
-                                allow_err!(
-                                    peer.send(&fs::new_receive(
-                                        id,
-                                        job.remote.clone(),
-                                        job.file_num,
-                                        files,
-                                        job.total_size(),
-                                    ))
-                                    .await
+                                let msg = fs::new_receive(
+                                    id,
+                                    job.remote.clone(),
+                                    job.file_num,
+                                    files,
+                                    job.total_size(),
                                 );
+                                if !self.send_peer_msg(peer, &msg, false).await {
+                                    return false;
+                                }
                             }
                             fs::DataSource::MemoryCursor(_) => {
                                 // unreachable!()
@@ -1475,7 +1608,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         job.confirm(&req).await;
                         file_action.set_send_confirm(req);
                         msg.set_file_action(file_action);
-                        allow_err!(peer.send(&msg).await);
+                        if !self.send_peer_msg(peer, &msg, false).await {
+                            return false;
+                        }
                     }
                 }
             }
@@ -1491,7 +1626,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         ..Default::default()
                     });
                     msg_out.set_file_action(file_action);
-                    allow_err!(peer.send(&msg_out).await);
+                    if !self.send_peer_msg(peer, &msg_out, false).await {
+                        return false;
+                    }
                     self.remove_jobs
                         .insert(id, RemoveJob::new(Vec::new(), path, sep, is_remote));
                 } else {
@@ -1528,7 +1665,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
             }
             Data::CancelJob(id) => {
-                self.cancel_transfer_job(id, peer).await;
+                if !self.cancel_transfer_job(id, peer).await {
+                    return false;
+                }
             }
             Data::RemoveDir((id, path)) => {
                 let mut msg_out = Message::new();
@@ -1540,7 +1679,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     ..Default::default()
                 });
                 msg_out.set_file_action(file_action);
-                allow_err!(peer.send(&msg_out).await);
+                if !self.send_peer_msg(peer, &msg_out, false).await {
+                    return false;
+                }
             }
             Data::RemoveFile((id, path, file_num, is_remote)) => {
                 if is_remote {
@@ -1553,7 +1694,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         ..Default::default()
                     });
                     msg_out.set_file_action(file_action);
-                    allow_err!(peer.send(&msg_out).await);
+                    if !self.send_peer_msg(peer, &msg_out, false).await {
+                        return false;
+                    }
                 } else {
                     #[cfg(target_os = "android")]
                     let result = if fs::android::is_path(path.as_ref()) {
@@ -1586,7 +1729,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         ..Default::default()
                     });
                     msg_out.set_file_action(file_action);
-                    allow_err!(peer.send(&msg_out).await);
+                    if !self.send_peer_msg(peer, &msg_out, false).await {
+                        return false;
+                    }
                 } else {
                     #[cfg(target_os = "android")]
                     let result = if fs::android::is_path(path.as_ref()) {
@@ -1620,7 +1765,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         ..Default::default()
                     });
                     msg_out.set_file_action(file_action);
-                    allow_err!(peer.send(&msg_out).await);
+                    if !self.send_peer_msg(peer, &msg_out, false).await {
+                        return false;
+                    }
                 } else {
                     #[cfg(target_os = "android")]
                     let err = if fs::android::is_path(path.as_ref()) {
@@ -1651,7 +1798,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 misc.set_elevation_request(request);
                 let mut msg = Message::new();
                 msg.set_misc(misc);
-                allow_err!(peer.send(&msg).await);
+                if !self.send_peer_msg(peer, &msg, false).await {
+                    return false;
+                }
                 self.elevation_requested = true;
             }
             Data::ElevateWithLogon(username, password) => {
@@ -1665,7 +1814,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 misc.set_elevation_request(request);
                 let mut msg = Message::new();
                 msg.set_misc(misc);
-                allow_err!(peer.send(&msg).await);
+                if !self.send_peer_msg(peer, &msg, false).await {
+                    return false;
+                }
                 self.elevation_requested = true;
             }
             Data::NewVoiceCall => {
@@ -1675,7 +1826,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     NonZeroI64::new(msg.voice_call_request().req_timestamp)
                         .unwrap_or(NonZeroI64::new(get_time()).unwrap()),
                 );
-                allow_err!(peer.send(&msg).await);
+                if !self.send_peer_msg(peer, &msg, false).await {
+                    return false;
+                }
                 self.handler.on_voice_call_waiting();
             }
             Data::CloseVoiceCall => {
@@ -1683,7 +1836,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 let msg = new_voice_call_request(false);
                 self.handler
                     .on_voice_call_closed("Closed manually by the peer");
-                allow_err!(peer.send(&msg).await);
+                if !self.send_peer_msg(peer, &msg, false).await {
+                    return false;
+                }
             }
             Data::ResetDecoder(display) => match display {
                 Some(display) => {
@@ -1704,7 +1859,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     sid,
                     ..Default::default()
                 });
-                allow_err!(peer.send(&msg).await);
+                if !self.send_peer_msg(peer, &msg, false).await {
+                    return false;
+                }
             }
             _ => {}
         }
@@ -1758,7 +1915,7 @@ impl<T: InvokeUiSession> Remote<T> {
         }
     }
 
-    async fn cancel_transfer_job(&mut self, id: i32, peer: &mut Stream) {
+    async fn cancel_transfer_job(&mut self, id: i32, peer: &mut Stream) -> bool {
         let mut msg_out = Message::new();
         let mut file_action = FileAction::new();
         file_action.set_cancel(FileTransferCancel {
@@ -1766,7 +1923,7 @@ impl<T: InvokeUiSession> Remote<T> {
             ..Default::default()
         });
         msg_out.set_file_action(file_action);
-        allow_err!(peer.send(&msg_out).await);
+        let sent = self.send_peer_msg(peer, &msg_out, false).await;
         if let Some(job) = fs::remove_job(id, &mut self.write_jobs) {
             #[cfg(target_os = "android")]
             let mut job = job;
@@ -1778,6 +1935,7 @@ impl<T: InvokeUiSession> Remote<T> {
         }
         let _ = fs::remove_job(id, &mut self.read_jobs);
         self.remove_jobs.remove(&id);
+        sent
     }
 
     pub async fn sync_jobs_status_to_local(&mut self) -> bool {
@@ -1802,15 +1960,14 @@ impl<T: InvokeUiSession> Remote<T> {
         true
     }
 
-    async fn send_toggle_virtual_display_msg(&self, peer: &mut Stream) {
+    async fn send_toggle_virtual_display_msg(&self, peer: &mut Stream) -> bool {
         if self.handler.is_view_camera() {
-            return;
+            return true;
         }
         if !self.peer_info.is_support_virtual_display() {
-            return;
+            return true;
         }
-        let lc = self.handler.lc.read().unwrap();
-        let displays = lc.get_option("virtual-display");
+        let displays = self.handler.lc.read().unwrap().get_option("virtual-display");
         for d in displays.split(',') {
             if let Ok(index) = d.parse::<i32>() {
                 let mut misc = Misc::new();
@@ -1821,35 +1978,47 @@ impl<T: InvokeUiSession> Remote<T> {
                 });
                 let mut msg_out = Message::new();
                 msg_out.set_misc(misc);
-                allow_err!(peer.send(&msg_out).await);
+                if !self.send_peer_msg(peer, &msg_out, false).await {
+                    return false;
+                }
             }
         }
+        true
     }
 
-    async fn send_toggle_privacy_mode_msg(&self, peer: &mut Stream) {
+    async fn send_toggle_privacy_mode_msg(&self, peer: &mut Stream) -> bool {
         if self.handler.is_view_camera() {
-            return;
+            return true;
         }
-        let lc = self.handler.lc.read().unwrap();
-        if lc.version >= hbb_common::get_version_number("1.2.4")
-            && lc.get_toggle_option("privacy-mode")
-        {
-            let impl_key = lc.get_option("privacy-mode-impl-key");
-            if impl_key == crate::privacy_mode::PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY
-                && !self.peer_info.is_support_virtual_display()
+        let msg_out = {
+            let lc = self.handler.lc.read().unwrap();
+            if lc.version >= hbb_common::get_version_number("1.2.4")
+                && lc.get_toggle_option("privacy-mode")
             {
-                return;
+                let impl_key = lc.get_option("privacy-mode-impl-key");
+                if impl_key == crate::privacy_mode::PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY
+                    && !self.peer_info.is_support_virtual_display()
+                {
+                    None
+                } else {
+                    let mut misc = Misc::new();
+                    misc.set_toggle_privacy_mode(TogglePrivacyMode {
+                        impl_key,
+                        on: true,
+                        ..Default::default()
+                    });
+                    let mut msg_out = Message::new();
+                    msg_out.set_misc(misc);
+                    Some(msg_out)
+                }
+            } else {
+                None
             }
-            let mut misc = Misc::new();
-            misc.set_toggle_privacy_mode(TogglePrivacyMode {
-                impl_key,
-                on: true,
-                ..Default::default()
-            });
-            let mut msg_out = Message::new();
-            msg_out.set_misc(misc);
-            allow_err!(peer.send(&msg_out).await);
+        };
+        if let Some(msg_out) = msg_out {
+            return self.send_peer_msg(peer, &msg_out, false).await;
         }
+        true
     }
 
     fn contains_key_frame(vf: &VideoFrame) -> bool {
@@ -1871,7 +2040,7 @@ impl<T: InvokeUiSession> Remote<T> {
         direct: bool,
         real_fps_map: HashMap<usize, i32>,
         peer: &mut Stream,
-    ) {
+    ) -> bool {
         self.video_threads.iter_mut().for_each(|(k, v)| {
             let real_fps = real_fps_map.get(k).cloned().unwrap_or_default();
             if real_fps == 0 {
@@ -1901,7 +2070,7 @@ impl<T: InvokeUiSession> Remote<T> {
             .min()
             .flatten();
         let Some(min_decode_fps) = min_decode_fps else {
-            return;
+            return true;
         };
         let mut limited_fps = if direct {
             min_decode_fps * 9 / 10 // 30 got 27
@@ -1958,7 +2127,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 let mut msg = Message::new();
                 msg.set_misc(misc);
                 // Send inline so a queued manual FPS update is applied after this decision.
-                allow_err!(send_msg_counted(peer, &msg, &self.tx_bytes_total).await);
+                if !self.send_peer_msg(peer, &msg, true).await {
+                    return false;
+                }
                 log::info!("Set fps to {}", auto_fps);
                 self.last_auto_fps = Some(auto_fps);
             }
@@ -1980,6 +2151,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 ctl.last_refresh_instant = Some(Instant::now());
             }
         }
+        true
     }
 
     fn check_view_camera_support(&self, peer_version: &str, peer_platform: &str) -> bool {
@@ -2027,8 +2199,11 @@ impl<T: InvokeUiSession> Remote<T> {
                         self.first_frame = true;
                         self.handler.close_success();
                         self.handler.adapt_size();
-                        self.send_toggle_virtual_display_msg(peer).await;
-                        self.send_toggle_privacy_mode_msg(peer).await;
+                        if !self.send_toggle_virtual_display_msg(peer).await
+                            || !self.send_toggle_privacy_mode_msg(peer).await
+                        {
+                            return false;
+                        }
                     }
                     self.video_format = CodecFormat::from(&vf);
 
@@ -2276,7 +2451,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
                 Some(message::Union::Cliprdr(clip)) => {
-                    self.handle_cliprdr_msg(clip, peer).await;
+                    if !self.handle_cliprdr_msg(clip, peer).await {
+                        return false;
+                    }
                 }
                 Some(message::Union::FileResponse(fr)) => {
                     match fr.union {
@@ -2338,7 +2515,9 @@ impl<T: InvokeUiSession> Remote<T> {
                                     fd.id,
                                     err
                                 );
-                                self.cancel_transfer_job(fd.id, peer).await;
+                                if !self.cancel_transfer_job(fd.id, peer).await {
+                                    return false;
+                                }
                                 self.handle_job_status(fd.id, -1, Some(err));
                             }
                         }
@@ -2373,7 +2552,9 @@ impl<T: InvokeUiSession> Remote<T> {
                                                 };
                                                 job.confirm(&req).await;
                                                 let msg = new_send_confirm(req);
-                                                allow_err!(peer.send(&msg).await);
+                                                if !self.send_peer_msg(peer, &msg, false).await {
+                                                    return false;
+                                                }
                                             } else {
                                                 self.handler.override_file_confirm(
                                                     digest.id,
@@ -2428,7 +2609,12 @@ impl<T: InvokeUiSession> Remote<T> {
                                                         };
                                                         job.confirm(&req).await;
                                                         let msg = new_send_confirm(req);
-                                                        allow_err!(peer.send(&msg).await);
+                                                        if !self
+                                                            .send_peer_msg(peer, &msg, false)
+                                                            .await
+                                                        {
+                                                            return false;
+                                                        }
                                                     }
                                                     DigestCheckResult::NeedConfirm(digest) => {
                                                         let mut overwrite_strategy =
@@ -2456,7 +2642,12 @@ impl<T: InvokeUiSession> Remote<T> {
                                                                 };
                                                             job.confirm(&req).await;
                                                             let msg = new_send_confirm(req);
-                                                            allow_err!(peer.send(&msg).await);
+                                                            if !self
+                                                                .send_peer_msg(peer, &msg, false)
+                                                                .await
+                                                            {
+                                                                return false;
+                                                            }
                                                         } else {
                                                             self.handler.override_file_confirm(
                                                                 digest.id,
@@ -2476,17 +2667,24 @@ impl<T: InvokeUiSession> Remote<T> {
                                                     };
                                                         // This did not approve replacing an existing local file.
                                                         let msg = new_send_confirm(req);
-                                                        allow_err!(peer.send(&msg).await);
+                                                        if !self
+                                                            .send_peer_msg(peer, &msg, false)
+                                                            .await
+                                                        {
+                                                            return false;
+                                                        }
                                                     }
                                                 },
                                                 Err(err) => {
-                                                    self.cancel_transfer_job(digest.id, peer).await;
+                                                    let sent = self
+                                                        .cancel_transfer_job(digest.id, peer)
+                                                        .await;
                                                     self.handle_job_status(
                                                         digest.id,
                                                         -1,
                                                         Some(err.to_string()),
                                                     );
-                                                    return true;
+                                                    return sent;
                                                 }
                                             }
                                         }
@@ -2505,8 +2703,11 @@ impl<T: InvokeUiSession> Remote<T> {
                                 }
                             }
                             if let Some(err) = write_error {
-                                self.cancel_transfer_job(id, peer).await;
+                                let sent = self.cancel_transfer_job(id, peer).await;
                                 self.handle_job_status(id, -1, Some(err));
+                                if !sent {
+                                    return false;
+                                }
                             }
                         }
                         Some(file_response::Union::Done(d)) => {
@@ -2814,10 +3015,21 @@ impl<T: InvokeUiSession> Remote<T> {
                     _ => {}
                 },
                 Some(message::Union::TestDelay(t)) => {
-                    if !t.from_client && t.last_delay > 0 {
-                        self.relay_rtt_ms.store(t.last_delay, Ordering::Relaxed);
+                    if !t.from_client {
+                        if t.last_delay > 0 {
+                            self.relay_rtt_ms.store(t.last_delay, Ordering::Relaxed);
+                        }
+                        self.handler.update_quality_status(QualityStatus {
+                            delay: Some(t.last_delay as _),
+                            target_bitrate: Some(t.target_bitrate as _),
+                            ..Default::default()
+                        });
+                        let mut msg_out = Message::new();
+                        msg_out.set_test_delay(t);
+                        if !self.send_peer_msg(peer, &msg_out, false).await {
+                            return false;
+                        }
                     }
-                    self.handler.handle_test_delay(t, peer).await;
                 }
                 Some(message::Union::AudioFrame(frame)) => {
                     if !self.handler.lc.read().unwrap().disable_audio.v {
@@ -3140,10 +3352,14 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
-    async fn handle_cliprdr_msg(&mut self, clip: base::message_proto::Cliprdr, _peer: &mut Stream) {
+    async fn handle_cliprdr_msg(
+        &mut self,
+        clip: base::message_proto::Cliprdr,
+        _peer: &mut Stream,
+    ) -> bool {
         if !self.is_connected {
             log::debug!("Discarding incoming file clipboard message before login");
-            return;
+            return true;
         }
         log::debug!("handling cliprdr msg from server peer");
         #[cfg(feature = "flutter")]
@@ -3151,13 +3367,13 @@ impl<T: InvokeUiSession> Remote<T> {
             if self.client_conn_id
                 != clipboard::get_client_conn_id(&crate::flutter::get_cur_peer_id()).unwrap_or(0)
             {
-                return;
+                return true;
             }
         }
 
         let Some(clip) = crate::clipboard_file::msg_2_clip(clip) else {
             log::warn!("failed to decode cliprdr msg from server peer");
-            return;
+            return true;
         };
 
         let is_stopping_allowed = clip.is_beginning_message();
@@ -3220,10 +3436,13 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
 
                 for msg in out_msgs.into_iter() {
-                    allow_err!(_peer.send(&msg).await);
+                    if !self.send_peer_msg(_peer, &msg, false).await {
+                        return false;
+                    }
                 }
             }
         }
+        true
     }
 
     fn new_video_thread(&mut self, display: usize) {
@@ -3615,6 +3834,168 @@ mod tests {
         assert!(
             remote.tx_bytes_total.load(Ordering::Relaxed) > 0,
             "outgoing UI/FPS messages should be counted in tx_bytes_total"
+        );
+    }
+
+    #[tokio::test]
+    async fn stalled_tcp_send_breaks_loop_instead_of_hanging_forever() {
+        let (mut remote, mut peer, _far) = remote_and_peer().await;
+        remote.is_connected = true;
+        // Simulate a stalled peer that never reads until the TCP send buffer fills.
+        peer.set_send_timeout(150);
+
+        let mut payload = Message::new();
+        payload.set_clipboard(Clipboard {
+            content: vec![b'x'; 256 * 1024].into(),
+            ..Default::default()
+        });
+
+        let mut broke = false;
+        for _ in 0..64 {
+            if !remote
+                .handle_msg_from_ui(Data::Message(payload.clone()), &mut peer, None)
+                .await
+            {
+                broke = true;
+                break;
+            }
+        }
+        assert!(
+            broke,
+            "handle_msg_from_ui must return false once a stalled send times out"
+        );
+    }
+
+    async fn fill_tcp_send_buffer(peer: &mut Stream) {
+        peer.set_send_timeout(100);
+        let mut payload = Message::new();
+        payload.set_clipboard(Clipboard {
+            content: vec![b'y'; 256 * 1024].into(),
+            ..Default::default()
+        });
+        for _ in 0..64 {
+            if peer.send(&payload).await.is_err() {
+                break;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn data_close_exits_promptly_when_tcp_send_buffer_is_full() {
+        let (mut remote, mut peer, _far) = remote_and_peer().await;
+        remote.is_connected = true;
+        fill_tcp_send_buffer(&mut peer).await;
+
+        // Remove the stream timeout to verify send_close_reason enforces its own short cap.
+        peer.set_send_timeout(0);
+        let started = Instant::now();
+        let keep_running = remote
+            .handle_msg_from_ui(Data::Close, &mut peer, None)
+            .await;
+        assert!(!keep_running);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "Data::Close took too long on a full send buffer: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn stalled_tcp_send_on_test_delay_breaks_loop() {
+        let (mut remote, mut peer, _far) = remote_and_peer().await;
+        remote.is_connected = true;
+        fill_tcp_send_buffer(&mut peer).await;
+
+        peer.set_send_timeout(150);
+        let mut incoming = Message::new();
+        incoming.set_test_delay(TestDelay {
+            time: 1234,
+            from_client: false,
+            last_delay: 42,
+            target_bitrate: 5000,
+            ..Default::default()
+        });
+        let bytes = incoming.write_to_bytes().unwrap();
+
+        let keep_running = remote.handle_msg_from_peer(&bytes, &mut peer).await;
+        assert!(
+            !keep_running,
+            "handle_msg_from_peer must return false when echoing TestDelay times out"
+        );
+        assert_eq!(remote.relay_rtt_ms.load(Ordering::Relaxed), 42);
+    }
+
+    #[tokio::test]
+    async fn stalled_tcp_send_on_login_breaks_loop() {
+        let (mut remote, mut peer, _far) = remote_and_peer().await;
+        fill_tcp_send_buffer(&mut peer).await;
+
+        peer.set_send_timeout(150);
+        let keep_running = remote
+            .handle_msg_from_ui(
+                Data::Login((
+                    String::new(),
+                    String::new(),
+                    "pw".to_owned(),
+                    false,
+                )),
+                &mut peer,
+                None,
+            )
+            .await;
+        assert!(
+            !keep_running,
+            "Data::Login must return false when sending LoginRequest times out"
+        );
+    }
+
+    #[tokio::test]
+    async fn superseded_round_suppresses_send_error_and_conn_type_timeouts_differ() {
+        let (mut remote, mut peer, _far) = remote_and_peer().await;
+        let round1 = remote
+            .handler
+            .connection_round_state
+            .lock()
+            .unwrap()
+            .new_round();
+        remote.round = round1;
+        assert!(remote.should_report_send_error());
+
+        // Simulate Session::reconnect() advancing the shared handler to round 2.
+        let round2 = remote
+            .handler
+            .connection_round_state
+            .lock()
+            .unwrap()
+            .new_round();
+        assert_ne!(round1, round2);
+        assert!(
+            !remote.should_report_send_error(),
+            "a superseded round must not push send-timeout UI errors onto the active round"
+        );
+
+        // Even while superseded, the old round still tears down its own stalled loop.
+        fill_tcp_send_buffer(&mut peer).await;
+        peer.set_send_timeout(150);
+        let mut msg = Message::new();
+        msg.set_test_delay(TestDelay {
+            time: 99,
+            from_client: false,
+            ..Default::default()
+        });
+        assert!(!remote.send_peer_msg(&mut peer, &msg, false).await);
+
+        assert_eq!(
+            client_base_send_timeout_ms(ConnType::DEFAULT_CONN),
+            CLIENT_SEND_TIMEOUT.as_millis() as u64
+        );
+        assert_eq!(
+            client_base_send_timeout_ms(ConnType::FILE_TRANSFER),
+            CLIENT_SEND_TIMEOUT_OTHER.as_millis() as u64
+        );
+        assert_eq!(
+            client_base_send_timeout_ms(ConnType::TERMINAL),
+            CLIENT_SEND_TIMEOUT_OTHER.as_millis() as u64
         );
     }
 }
