@@ -40,27 +40,25 @@ fn resolve_borrowed_plane_range(
 }
 
 impl Frame {
+    /// Retains the `IOSurface` without acquiring a CPU `IOSurfaceLock`.
+    /// Callers that need CPU pixel access lazily lock via `lock_read_only`,
+    /// `surface_to_bgra`, or `nv12_planes`; hardware zero-copy paths stay unlocked.
     pub unsafe fn new(surface: IOSurfaceRef) -> Frame {
         CFRetain(surface);
         IOSurfaceIncrementUseCount(surface);
 
-        IOSurfaceLock(surface, SURFACE_LOCK_READ_ONLY, ptr::null_mut());
-
-        let base = IOSurfaceGetBaseAddress(surface) as *const u8;
-        let alloc_size = IOSurfaceGetAllocSize(surface);
-        let inner = if base.is_null() || alloc_size == 0 {
-            &[]
-        } else {
-            slice::from_raw_parts(base, alloc_size)
-        };
-
         Frame {
             surface,
-            inner,
+            inner: &[],
             bgra: BgraStorage::Empty,
             bgra_stride: 0,
-            locked: true,
+            locked: false,
         }
+    }
+
+    #[inline]
+    pub fn is_locked(&self) -> bool {
+        self.locked
     }
 
     #[inline]
@@ -71,6 +69,31 @@ impl Frame {
     #[inline]
     pub fn iosurface(&self) -> IOSurfaceRef {
         self.surface
+    }
+
+    /// Lazily acquires a read-only CPU lock on the backing `IOSurface`.
+    /// Returns `true` if the surface is locked and ready for CPU reads.
+    pub fn lock_read_only(&mut self) -> bool {
+        if self.locked {
+            return true;
+        }
+        if self.surface.is_null() {
+            return false;
+        }
+        unsafe {
+            if IOSurfaceLock(self.surface, SURFACE_LOCK_READ_ONLY, ptr::null_mut()) != 0 {
+                return false;
+            }
+            let base = IOSurfaceGetBaseAddress(self.surface) as *const u8;
+            let alloc_size = IOSurfaceGetAllocSize(self.surface);
+            self.inner = if base.is_null() || alloc_size == 0 {
+                &[]
+            } else {
+                slice::from_raw_parts(base, alloc_size)
+            };
+            self.locked = true;
+            true
+        }
     }
 
     /// Releases the CPU read lock so VideoToolbox / GPU hardware can consume the
@@ -87,10 +110,10 @@ impl Frame {
         }
     }
 
-    /// Returns bounds-checked `(y_plane, y_stride, uv_plane, uv_stride)` views
-    /// while the `IOSurface` is CPU-locked for reading.
-    pub fn nv12_planes(&self) -> Option<(&[u8], usize, &[u8], usize)> {
-        if !self.locked || self.surface.is_null() || self.inner.is_empty() {
+    /// Returns bounds-checked `(y_plane, y_stride, uv_plane, uv_stride)` views,
+    /// lazily locking the `IOSurface` for CPU read access if needed.
+    pub fn nv12_planes(&mut self) -> Option<(&[u8], usize, &[u8], usize)> {
+        if !self.lock_read_only() || self.inner.is_empty() {
             return None;
         }
         unsafe {
@@ -130,6 +153,11 @@ impl Frame {
     }
 
     pub fn surface_to_bgra(&mut self, h: usize) {
+        if !self.lock_read_only() {
+            self.bgra_stride = 0;
+            self.bgra = BgraStorage::Empty;
+            return;
+        }
         unsafe {
             let (plane0, stride) = if IOSurfaceGetPlaneCount(self.surface) == 0 {
                 (

@@ -1,5 +1,7 @@
 use crate::{
-    codec::{apply_max_bitrate, base_bitrate, EncoderApi, EncoderCfg, MIN_SAFE_BITRATE_KBPS},
+    codec::{
+        apply_max_bitrate, base_bitrate, EncoderApi, EncoderCfg, BR_BALANCED, MIN_SAFE_BITRATE_KBPS,
+    },
     CodecFormat, EncodeInput, EncodeYuvFormat, ImageTexture, Pixfmt,
 };
 use base::{
@@ -27,8 +29,11 @@ const DECODE_GOT_FRAME: i32 = 1;
 const DECODE_NEED_KEYFRAME: i32 = 2;
 
 const DEFAULT_FPS: i32 = 30;
+const MIN_ENCODER_FPS: u32 = 1;
+const MAX_ENCODER_FPS: u32 = 240;
 const DEFAULT_GOP: i32 = 3000;
 const MAX_BITRATE_KBPS: u32 = 100_000;
+const CONGESTION_FLOOR_RATIO: f32 = 0.1;
 
 type MacVtEncodedPacketCallback = extern "C" fn(
     ctx: *mut c_void,
@@ -64,6 +69,7 @@ extern "C" {
         gop: i32,
     ) -> *mut c_void;
     fn MacVtEncoderSetBitrate(handle: *mut c_void, bitrate_kbps: i32) -> i32;
+    fn MacVtEncoderSetFps(handle: *mut c_void, fps: i32) -> i32;
     fn MacVtEncoderEncodeSurface(
         handle: *mut c_void,
         iosurface_ref: *mut c_void,
@@ -297,6 +303,7 @@ pub struct MacVtEncoder {
     handle: *mut c_void,
     config: MacVtEncoderConfig,
     bitrate: u32,
+    fps: u32,
     max_bitrate_kbps: Option<u32>,
 }
 
@@ -334,7 +341,12 @@ impl MacVtEncoder {
     }
 
     pub fn calc_bitrate(width: usize, height: usize, ratio: f32, max_kbps: Option<u32>) -> u32 {
-        let base = base_bitrate(width as u32, height as u32) as f32 * ratio;
+        let safe_ratio = if ratio.is_finite() && ratio > 0.0 {
+            ratio
+        } else {
+            0.0
+        };
+        let base = base_bitrate(width as u32, height as u32) as f32 * safe_ratio;
         let threshold = 2000.0;
         let decay_rate = 0.001;
         let factor = if base > threshold {
@@ -342,8 +354,29 @@ impl MacVtEncoder {
         } else {
             1.5
         };
-        let target = ((base * factor).round() as u32).clamp(MIN_SAFE_BITRATE_KBPS, MAX_BITRATE_KBPS);
-        apply_max_bitrate(target, max_kbps)
+        let default_target =
+            ((base * factor).round() as u32).clamp(MIN_SAFE_BITRATE_KBPS, MAX_BITRATE_KBPS);
+        let Some(cap_kbps) = max_kbps else {
+            return default_target;
+        };
+        let safe_cap = cap_kbps.clamp(MIN_SAFE_BITRATE_KBPS, MAX_BITRATE_KBPS);
+        if safe_cap <= default_target {
+            return apply_max_bitrate(default_target, Some(safe_cap));
+        }
+        // Unlock the user's bitrate slider ceiling (e.g. 12 / 30 / 100 Mbps) on uncongested links
+        // while keeping VideoQoS congestion cuts smooth all the way down to `default_target` at
+        // `CONGESTION_FLOOR_RATIO` (0.10), so even a 100 Mbps slider drains congestion safely.
+        let t = ((safe_ratio - CONGESTION_FLOOR_RATIO) / (BR_BALANCED - CONGESTION_FLOOR_RATIO))
+            .clamp(0.0, 1.0);
+        let unlocked = (default_target as f64)
+            * ((safe_cap as f64) / (default_target as f64)).powf(t as f64);
+        let target = (unlocked.round() as u32).clamp(MIN_SAFE_BITRATE_KBPS, MAX_BITRATE_KBPS);
+        apply_max_bitrate(target, Some(safe_cap))
+    }
+
+    #[inline]
+    pub fn fps(&self) -> u32 {
+        self.fps
     }
 
     fn apply_bitrate(&mut self) -> ResultType<()> {
@@ -425,6 +458,7 @@ impl EncoderApi for MacVtEncoder {
                     handle,
                     config,
                     bitrate,
+                    fps: DEFAULT_FPS as u32,
                     max_bitrate_kbps: None,
                 })
             }
@@ -521,6 +555,20 @@ impl EncoderApi for MacVtEncoder {
         self.apply_bitrate()
     }
 
+    fn set_fps(&mut self, fps: u32) -> ResultType<()> {
+        let safe_fps = fps.clamp(MIN_ENCODER_FPS, MAX_ENCODER_FPS);
+        if safe_fps == self.fps {
+            return Ok(());
+        }
+        let rc = unsafe { MacVtEncoderSetFps(self.handle, safe_fps as i32) };
+        if rc != 0 {
+            log::warn!("MacVtEncoderSetFps({}) returned {}", safe_fps, rc);
+        } else {
+            self.fps = safe_fps;
+        }
+        Ok(())
+    }
+
     fn bitrate(&self) -> u32 {
         self.bitrate
     }
@@ -611,6 +659,11 @@ mod vt_host_bridge_test_stubs {
     }
 
     #[no_mangle]
+    extern "C" fn MacVtEncoderSetFps(_handle: *mut c_void, _fps: i32) -> i32 {
+        -1
+    }
+
+    #[no_mangle]
     extern "C" fn MacVtEncoderEncodeSurface(
         _handle: *mut c_void,
         _iosurface_ref: *mut c_void,
@@ -634,4 +687,77 @@ mod vt_host_bridge_test_stubs {
 
     #[no_mangle]
     extern "C" fn MacVtEncoderDestroy(_handle: *mut c_void) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calc_bitrate_unlocks_balanced_slider_and_obeys_congestion_and_relay_caps() {
+        let (w, h) = (2560, 1440);
+
+        // Legacy viewers without max_bitrate_kbps keep classic formula (~3 Mbps at 1440p Balanced).
+        let legacy = MacVtEncoder::calc_bitrate(w, h, BR_BALANCED, None);
+        assert!(
+            (2_900..=3_100).contains(&legacy),
+            "unexpected legacy bitrate: {}",
+            legacy
+        );
+
+        // Uncongested Balanced reaches user's slider ceiling (12 / 30 / 100 Mbps).
+        assert_eq!(
+            MacVtEncoder::calc_bitrate(w, h, BR_BALANCED, Some(12_000)),
+            12_000
+        );
+        assert_eq!(
+            MacVtEncoder::calc_bitrate(w, h, BR_BALANCED, Some(30_000)),
+            30_000
+        );
+        assert_eq!(
+            MacVtEncoder::calc_bitrate(w, h, BR_BALANCED, Some(100_000)),
+            100_000
+        );
+
+        // C3 constrained relay cap (4 Mbps) and low manual cap (1.5 Mbps) are strictly respected.
+        assert_eq!(
+            MacVtEncoder::calc_bitrate(w, h, BR_BALANCED, Some(4_000)),
+            4_000
+        );
+        assert_eq!(
+            MacVtEncoder::calc_bitrate(w, h, BR_BALANCED, Some(1_500)),
+            1_500
+        );
+
+        // Congestion ratio cuts monotonically reduce bitrate even with a 30 Mbps or 100 Mbps slider,
+        // converging all the way down to the legacy floor (~450 kbps) at ratio=0.10.
+        for cap in [12_000u32, 30_000, 100_000] {
+            let r_full = MacVtEncoder::calc_bitrate(w, h, BR_BALANCED, Some(cap));
+            let r_mild = MacVtEncoder::calc_bitrate(w, h, 0.55, Some(cap));
+            let r_mid = MacVtEncoder::calc_bitrate(w, h, 0.35, Some(cap));
+            let r_low = MacVtEncoder::calc_bitrate(w, h, 0.20, Some(cap));
+            let r_floor = MacVtEncoder::calc_bitrate(w, h, CONGESTION_FLOOR_RATIO, Some(cap));
+
+            assert!(r_full > r_mild, "cap={}: {} <= {}", cap, r_full, r_mild);
+            assert!(r_mild > r_mid, "cap={}: {} <= {}", cap, r_mild, r_mid);
+            assert!(r_mid > r_low, "cap={}: {} <= {}", cap, r_mid, r_low);
+            assert!(r_low > r_floor, "cap={}: {} <= {}", cap, r_low, r_floor);
+            assert!(
+                r_floor <= 600,
+                "cap={}: floor bitrate {} kbps too high to drain congestion",
+                cap,
+                r_floor
+            );
+        }
+
+        // Degenerate / NaN ratio never panics and stays clamped to safe minimum.
+        assert_eq!(
+            MacVtEncoder::calc_bitrate(w, h, f32::NAN, Some(30_000)),
+            MIN_SAFE_BITRATE_KBPS
+        );
+        assert_eq!(
+            MacVtEncoder::calc_bitrate(w, h, -1.0, Some(30_000)),
+            MIN_SAFE_BITRATE_KBPS
+        );
+    }
 }

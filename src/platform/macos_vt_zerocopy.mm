@@ -493,7 +493,26 @@ OSStatus apply_encoder_bitrate(VTCompressionSessionRef session, int32_t bitrate_
             kVTCompressionPropertyKey_DataRateLimits,
             (__bridge CFArrayRef)limits
         );
-        return (s1 != noErr) ? s1 : s2;
+        if (s1 != noErr) {
+            return s1;
+        }
+        // Low-latency rate control may report kVTPropertyNotSupportedErr for DataRateLimits
+        // while honoring AverageBitRate; treat that as non-fatal.
+        return (s2 == kVTPropertyNotSupportedErr) ? noErr : s2;
+    }
+}
+
+OSStatus apply_encoder_fps(VTCompressionSessionRef session, int32_t fps) {
+    if (session == nullptr) {
+        return paramErr;
+    }
+    @autoreleasepool {
+        int32_t safe_fps = std::clamp(fps, 1, 240);
+        return VTSessionSetProperty(
+            session,
+            kVTCompressionPropertyKey_ExpectedFrameRate,
+            (__bridge CFNumberRef)@(safe_fps)
+        );
     }
 }
 
@@ -504,6 +523,7 @@ struct MacVtEncoderState {
     int32_t bitrate_kbps = 0;
     int32_t fps = 30;
     int32_t gop = 3000;
+    bool low_latency_rc = false;
     CFRef<VTCompressionSessionRef> session;
     SurfacePin last_surface;
     bool force_next_keyframe = true;
@@ -516,6 +536,7 @@ struct MacVtEncoderState {
             VTCompressionSessionInvalidate(session.get());
             session.reset();
         }
+        low_latency_rc = false;
     }
 
     bool recreate_session() {
@@ -524,33 +545,64 @@ struct MacVtEncoderState {
             (codec_id == kCodecH264) ? kCMVideoCodecType_H264 : kCMVideoCodecType_HEVC;
 
         @autoreleasepool {
-            NSDictionary *encoder_spec = @{
-                (__bridge NSString *)
-                kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder : @YES,
-                (__bridge NSString *)
-                kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder : @YES,
-            };
             NSDictionary *source_attrs = @{
                 (__bridge NSString *)
                 kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
                 (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey : @{},
             };
 
-            OSStatus status = VTCompressionSessionCreate(
-                kCFAllocatorDefault,
-                width,
-                height,
-                codec_type,
-                (__bridge CFDictionaryRef)encoder_spec,
-                (__bridge CFDictionaryRef)source_attrs,
-                nullptr,
-                vt_encode_output_callback,
-                nullptr,
-                session.put()
-            );
-            if (status != noErr || !session) {
-                session.reset();
-                return false;
+            OSStatus status = kVTPropertyNotSupportedErr;
+            if (@available(macOS 11.3, *)) {
+                NSDictionary *low_latency_spec = @{
+                    (__bridge NSString *)
+                    kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder : @YES,
+                    (__bridge NSString *)
+                    kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder : @YES,
+                    (__bridge NSString *)
+                    kVTVideoEncoderSpecification_EnableLowLatencyRateControl : @YES,
+                };
+                status = VTCompressionSessionCreate(
+                    kCFAllocatorDefault,
+                    width,
+                    height,
+                    codec_type,
+                    (__bridge CFDictionaryRef)low_latency_spec,
+                    (__bridge CFDictionaryRef)source_attrs,
+                    nullptr,
+                    vt_encode_output_callback,
+                    nullptr,
+                    session.put()
+                );
+                if (status == noErr && session) {
+                    low_latency_rc = true;
+                } else {
+                    session.reset();
+                }
+            }
+
+            if (!session) {
+                NSDictionary *encoder_spec = @{
+                    (__bridge NSString *)
+                    kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder : @YES,
+                    (__bridge NSString *)
+                    kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder : @YES,
+                };
+                status = VTCompressionSessionCreate(
+                    kCFAllocatorDefault,
+                    width,
+                    height,
+                    codec_type,
+                    (__bridge CFDictionaryRef)encoder_spec,
+                    (__bridge CFDictionaryRef)source_attrs,
+                    nullptr,
+                    vt_encode_output_callback,
+                    nullptr,
+                    session.put()
+                );
+                if (status != noErr || !session) {
+                    session.reset();
+                    return false;
+                }
             }
 
             int32_t safe_fps = (fps > 0 && fps <= 240) ? fps : 30;
@@ -568,9 +620,10 @@ struct MacVtEncoderState {
             );
             (void)VTSessionSetProperty(
                 session.get(),
-                kVTCompressionPropertyKey_ExpectedFrameRate,
-                (__bridge CFNumberRef)@(safe_fps)
+                kVTCompressionPropertyKey_MaxFrameDelayCount,
+                (__bridge CFNumberRef)@(1)
             );
+            (void)apply_encoder_fps(session.get(), safe_fps);
             (void)VTSessionSetProperty(
                 session.get(),
                 kVTCompressionPropertyKey_MaxKeyFrameInterval,
@@ -1136,6 +1189,20 @@ int32_t MacVtEncoderSetBitrate(void *handle, int32_t bitrate_kbps) {
         return 0;
     }
     OSStatus status = apply_encoder_bitrate(enc->session.get(), bitrate_kbps);
+    return (status == noErr) ? 0 : ((status < 0) ? static_cast<int32_t>(status) : -1);
+}
+
+int32_t MacVtEncoderSetFps(void *handle, int32_t fps) {
+    if (handle == nullptr) {
+        return -1;
+    }
+    auto *enc = reinterpret_cast<MacVtEncoderState *>(handle);
+    int32_t safe_fps = std::clamp(fps, 1, 240);
+    enc->fps = safe_fps;
+    if (!enc->session) {
+        return 0;
+    }
+    OSStatus status = apply_encoder_fps(enc->session.get(), safe_fps);
     return (status == noErr) ? 0 : ((status < 0) ? static_cast<int32_t>(status) : -1);
 }
 

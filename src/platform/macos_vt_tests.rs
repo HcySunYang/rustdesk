@@ -683,3 +683,129 @@ fn decoder_sleep_wake_invalidation_awaits_keyframe_then_recovers_zerocopy() {
         assert_valid_metal_bgra_pixelbuffer(tex.texture, w, h);
     }
 }
+
+#[test]
+fn sck_dirty_rects_filter_skips_empty_and_zero_area_frames() {
+    extern "C" {
+        fn MacSckDirtyRectsHasAreaForTest(
+            rects_xywh: *const f64,
+            count: usize,
+            mode: i32,
+        ) -> bool;
+    }
+
+    unsafe {
+        // Missing attachment (nil) fails open so we never drop frames if macOS omits the key.
+        assert!(MacSckDirtyRectsHasAreaForTest(ptr::null(), 0, 0));
+
+        // Empty array in either NSValue or CFDictionary representation -> static frame, skip!
+        assert!(!MacSckDirtyRectsHasAreaForTest(ptr::null(), 0, 1));
+        assert!(!MacSckDirtyRectsHasAreaForTest(ptr::null(), 0, 2));
+
+        // Zero-area rects [{0,0,0,0}, {10,20,0,100}, {10,20,100,0}] -> static frame, skip!
+        let zero_rects = [0.0, 0.0, 0.0, 0.0, 10.0, 20.0, 0.0, 100.0, 10.0, 20.0, 100.0, 0.0];
+        assert!(!MacSckDirtyRectsHasAreaForTest(zero_rects.as_ptr(), 3, 1));
+        assert!(!MacSckDirtyRectsHasAreaForTest(zero_rects.as_ptr(), 3, 2));
+
+        // Non-empty rect (even alongside an empty rect) -> deliver frame!
+        let dirty_rects = [0.0, 0.0, 0.0, 0.0, 100.0, 200.0, 32.0, 16.0];
+        assert!(MacSckDirtyRectsHasAreaForTest(dirty_rects.as_ptr(), 2, 1));
+        assert!(MacSckDirtyRectsHasAreaForTest(dirty_rects.as_ptr(), 2, 2));
+    }
+}
+
+#[test]
+fn quartz_frame_skips_iosurface_lock_on_zerocopy_path_and_locks_lazily_on_cpu_read() {
+    let w = 128;
+    let h = 64;
+    let surface = create_nv12_iosurface(w, h, 9);
+
+    // S5 hardware zero-copy path: Frame::new does not acquire IOSurfaceLock.
+    let mut frame = unsafe { scrap::quartz::Frame::new(surface.0) };
+    assert!(
+        !frame.is_locked(),
+        "Frame::new must not lock IOSurface for S5 zero-copy path"
+    );
+    assert_eq!(frame.iosurface(), surface.0);
+
+    // Passing the unlocked IOSurface directly to MacVtEncoder succeeds with zero CPU lock.
+    reset_mac_vt_encode_disabled_for_test();
+    let mut encoder = MacVtEncoder::new(
+        EncoderCfg::MacVt(MacVtEncoderConfig {
+            format: CodecFormat::H265,
+            width: w,
+            height: h,
+            quality: scrap::codec::BR_BALANCED,
+            keyframe_interval: Some(60),
+        }),
+        false,
+    )
+    .expect("create H265 encoder");
+    let vf = encoder
+        .encode_to_message(EncodeInput::Texture((frame.iosurface(), 0)), 0)
+        .expect("encode unlocked IOSurface");
+    assert!(!extract_encoded_frames(&vf).frames.is_empty());
+    assert!(!frame.is_locked());
+
+    // CPU fallback lazily locks on demand and unlocks cleanly via unlock_for_hardware / Drop.
+    let has_planes = frame.nv12_planes().is_some();
+    assert!(has_planes);
+    assert!(frame.is_locked());
+    frame.unlock_for_hardware();
+    assert!(!frame.is_locked());
+    drop(frame);
+
+    // Verify no leaked IOSurface lock remains.
+    unsafe {
+        assert_eq!(
+            IOSurfaceLock(surface.0, SURFACE_LOCK_READ_ONLY, ptr::null_mut()),
+            0
+        );
+        assert_eq!(
+            IOSurfaceUnlock(surface.0, SURFACE_LOCK_READ_ONLY, ptr::null_mut()),
+            0
+        );
+    }
+}
+
+#[test]
+fn hardware_encoder_dynamic_fps_and_unlocked_bitrate_roundtrip() {
+    reset_mac_vt_encode_disabled_for_test();
+    let w = 640;
+    let h = 360;
+    for format in [CodecFormat::H265, CodecFormat::H264] {
+        let mut encoder = MacVtEncoder::new(
+            EncoderCfg::MacVt(MacVtEncoderConfig {
+                format,
+                width: w,
+                height: h,
+                quality: scrap::codec::BR_BALANCED,
+                keyframe_interval: Some(120),
+            }),
+            false,
+        )
+        .expect("create low-latency VT encoder");
+        let mut decoder = MacVtDecoder::new(format).expect("create VT decoder");
+
+        // Unlock bitrate slider to 30 Mbps and sync ExpectedFrameRate to 60 -> 15 -> 30 fps.
+        encoder.set_max_bitrate(Some(30_000)).unwrap();
+        assert_eq!(encoder.bitrate(), 30_000);
+        encoder.set_fps(60).unwrap();
+        assert_eq!(encoder.fps(), 60);
+
+        let mut tex = ImageTexture::default();
+        for (idx, next_fps) in [(0usize, 60u32), (1, 15), (2, 30)] {
+            encoder.set_fps(next_fps).unwrap();
+            assert_eq!(encoder.fps(), next_fps);
+            let s = create_nv12_iosurface(w, h, idx + 50);
+            let vf = encoder
+                .encode_to_message(EncodeInput::Texture((s.0, 0)), (idx * 33) as i64)
+                .expect("encode frame after dynamic fps update");
+            assert_eq!(
+                decoder.decode(extract_encoded_frames(&vf), &mut tex),
+                MacVtDecodeStatus::Frame
+            );
+            assert_valid_metal_bgra_pixelbuffer(tex.texture, w, h);
+        }
+    }
+}

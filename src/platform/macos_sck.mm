@@ -39,7 +39,48 @@ void *MacSckCapturerCreate(
 
 void MacSckCapturerDestroy(void *handle);
 
+// Test helper for verifying Objective-C dirty-rect filtering across nil, NSValue, and CFDictionary.
+// mode: 0 = nil attachment, 1 = NSValue(CGRect) array, 2 = CGRectCreateDictionaryRepresentation array.
+bool MacSckDirtyRectsHasAreaForTest(const double *rects_xywh, size_t count, int32_t mode);
+
 } // extern "C"
+
+static bool sck_dirty_rects_has_area(id dirtyRectsObj) {
+    if (dirtyRectsObj == nil || ![dirtyRectsObj isKindOfClass:[NSArray class]]) {
+        return true;
+    }
+    NSArray *rects = (NSArray *)dirtyRectsObj;
+    if (rects.count == 0) {
+        return false;
+    }
+    for (id elem in rects) {
+        CGRect rect = CGRectZero;
+        if ([elem isKindOfClass:[NSValue class]]) {
+            NSValue *val = (NSValue *)elem;
+            const char *objcType = [val objCType];
+            if (objcType == NULL) {
+                return true;
+            }
+            NSUInteger size = 0;
+            NSGetSizeAndAlignment(objcType, &size, NULL);
+            if (size != sizeof(CGRect)) {
+                return true;
+            }
+            [val getValue:&rect size:sizeof(rect)];
+        } else if ([elem isKindOfClass:[NSDictionary class]]) {
+            if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)elem, &rect)) {
+                return true;
+            }
+        } else {
+            return true;
+        }
+        if (!CGRectIsNull(rect) && !CGRectIsEmpty(rect) &&
+            rect.size.width > 0.0 && rect.size.height > 0.0) {
+            return true;
+        }
+    }
+    return false;
+}
 
 API_AVAILABLE(macos(12.3))
 @interface VibeSckStreamDelegate : NSObject <SCStreamOutput, SCStreamDelegate> {
@@ -49,6 +90,7 @@ API_AVAILABLE(macos(12.3))
     void *_ctx;
     size_t _expectedWidth;
     size_t _expectedHeight;
+    bool _deliveredFirstFrame;
 }
 
 - (instancetype)initWithCallback:(MacSckFrameCallback)callback
@@ -72,6 +114,7 @@ API_AVAILABLE(macos(12.3))
         _ctx = ctx;
         _expectedWidth = expectedWidth;
         _expectedHeight = expectedHeight;
+        _deliveredFirstFrame = false;
     }
     return self;
 }
@@ -108,6 +151,13 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
         return;
     }
 
+    // Always deliver the first complete frame so static desktops immediately produce an IDR.
+    // On subsequent frames, empty / zero-area dirty rects mean zero pixels changed.
+    if (_deliveredFirstFrame &&
+        !sck_dirty_rects_has_area(attachmentDict[SCStreamFrameInfoDirtyRects])) {
+        return;
+    }
+
     CVImageBufferRef imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer);
     if (imageBuffer == NULL) {
         return;
@@ -121,6 +171,7 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
         return;
     }
 
+    _deliveredFirstFrame = true;
     _callback(_ctx, surface);
 }
 
@@ -359,5 +410,34 @@ void MacSckCapturerDestroy(void *handle) {
             holder.delegate = nil;
             holder.sampleQueue = nil;
         }
+    }
+}
+
+bool MacSckDirtyRectsHasAreaForTest(const double *rects_xywh, size_t count, int32_t mode) {
+    @autoreleasepool {
+        if (mode == 0) {
+            return sck_dirty_rects_has_area(nil);
+        }
+        NSMutableArray *arr = [NSMutableArray arrayWithCapacity:count];
+        if (rects_xywh != nullptr) {
+            for (size_t i = 0; i < count; ++i) {
+                CGRect r = CGRectMake(
+                    rects_xywh[i * 4 + 0],
+                    rects_xywh[i * 4 + 1],
+                    rects_xywh[i * 4 + 2],
+                    rects_xywh[i * 4 + 3]
+                );
+                if (mode == 2) {
+                    CFDictionaryRef dict = CGRectCreateDictionaryRepresentation(r);
+                    if (dict != NULL) {
+                        [arr addObject:(__bridge id)dict];
+                        CFRelease(dict);
+                    }
+                } else {
+                    [arr addObject:[NSValue valueWithBytes:&r objCType:@encode(CGRect)]];
+                }
+            }
+        }
+        return sck_dirty_rects_has_area(arr);
     }
 }

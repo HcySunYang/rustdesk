@@ -187,6 +187,11 @@ impl Capturer {
     pub fn display(&self) -> Display {
         self.display
     }
+
+    #[inline]
+    pub fn is_sck(&self) -> bool {
+        matches!(self.backend, Backend::ScreenCaptureKit { .. })
+    }
 }
 
 impl Drop for Capturer {

@@ -29,7 +29,7 @@
 | **`C1`** | 零风险高收益止血快赢包（P3 原彩、后台守护入口、HiDPI 状态修复、删 `sleep` 卡顿与默认文件粘贴等 10 项） | **Wave 1 · P0** | 无（基于 `S5`） | Senior Core + Client Engineer | 否（按需） | `[x]` (`DONE`) |
 | **`C2`** | P2P 拥塞感知修复（`VRI1 × VideoQoS`）、KCP/FEC 流量整形与热切复位 | **Wave 2 · P0** | 无（基于 `S3`/`S4`） | Senior Core Engineer | **是（必审）** | `[x]` (`DONE`) |
 | **`C3`** | 弱中继 / 限带宽客户端极限优化（中继感知降载、反压解耦与缓冲治理） | **Wave 2 · P0** | `C2` | Senior Core Engineer | **是（必审）** | `[x]` (`DONE`) |
-| **`C4`** | 采集 / 编码热循环真正零拷贝与 `Balanced` 码率上限解锁 | **Wave 2 · P0** | `C1` | Senior Core Engineer | 否（按需） | `[ ]` |
+| **`C4`** | 采集 / 编码热循环真正零拷贝与 `Balanced` 码率上限解锁 | **Wave 2 · P0** | `C1` | Senior Core Engineer | 否（按需） | `[x]` (`DONE`) |
 | **`C5`** | Mac 原生操控手感超越包（连续触控板/捏合 + `CapsLock` + Retina 60Hz 光标 + 自动 HiDPI） | **Wave 3 · P0** | `C1` | Senior Core + Client Engineer | 否（涉 `rdev::grab` 可选审） | `[ ]` |
 | **`C6`** | 原生桌面工作流升级（桌面直拖文件 + 菜单栏 `NSStatusItem` 快连 + 唤醒秒连 + 多屏窗位记忆） | **Wave 3 · P1** | `C1` | Senior Client + Core Engineer | 否（按需） | `[ ]` |
 | **`C7`** | macOS `CGVirtualDisplay` 动态虚拟扩展屏（合盖/无头被控 + `+` 扩展屏 · 收编原 `1.11`） | **Wave 3 · P1** | `C1`, `C5` | Senior Core + Client Engineer | **是（必审）** | `[ ]` |
@@ -120,7 +120,7 @@
 
 ---
 
-## Task `C4` · 采集 / 编码热循环真正零拷贝与 `Balanced` 码率上限解锁（Wave 2）
+## Task `C4` · 采集 / 编码热循环真正零拷贝与 `Balanced` 码率上限解锁（Wave 2 · `DONE`）
 
 - **优先级**：P0（本地管线极致化）｜ **前置依赖**：`C1` ｜ **建议角色**：`VibeRemote Senior Core Engineer`
 - **参考规格**：[client-excellence-spec.md §3.4](./client-excellence-spec.md)
@@ -136,8 +136,8 @@
   4. **解锁 `Balanced` 码率滑块上限**：调整 `MacVtEncoder::calc_bitrate` 使其在无拥塞链路下可真正上探至用户滑块 `max_bitrate_kbps`（同时严守 `VideoQoS` 降码与 `C3` 中继限额）；
   5. **VideoToolbox 低延迟码控与实时帧率同步**：启用 `kVTVideoEncoderSpecification_EnableLowLatencyRateControl = @YES`（优雅回退）与 `MaxFrameDelayCount = @(1)`；将 `ExpectedFrameRate` 与 `VideoQoS::fps()` 动态同步。
 - **验收标准（DoD）**：
-  - [ ] Rust 单测覆盖 `Capturer` `Condvar` 毫秒级唤醒（无整帧盲睡）、`try_wait_next` 零嵌套 Runtime、S5 空脏区帧跳过与非空帧零 `IOSurfaceLock` 路径、`calc_bitrate` 响应 12/30/100 Mbps 滑块且仍服从拥塞比例降码、`MacVtEncoder` 真实硬件编码环回与动态更新 `ExpectedFrameRate`；
-  - [ ] `cargo test --offline -p scrap --lib`、`cargo test --offline --lib`、`cargo check --offline --bin service` 全绿；
+  - [x] Rust 单测覆盖 `Capturer` `Condvar` 毫秒级唤醒（无整帧盲睡）、`try_wait_next` 零嵌套 Runtime、S5 空脏区帧跳过与非空帧零 `IOSurfaceLock` 路径、`calc_bitrate` 响应 12/30/100 Mbps 滑块且仍服从拥塞比例降码、`MacVtEncoder` 真实硬件编码环回与动态更新 `ExpectedFrameRate`；
+  - [x] `cargo test --offline -p scrap --lib`、`cargo test --offline --lib`、`cargo check --offline --bin service` 全绿；
   - [ ] **双 Mac 真机实测清单（未验证边界）**：5K/4K 高负载滚屏对比被控端 CPU 占用降幅、静态桌面 0 码率保持、局域网将码率滑块从 6 Mbps 拖至 30 Mbps 时肉眼清晰度与实时 Mbps 真实提升。
 
 ---

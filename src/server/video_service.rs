@@ -30,14 +30,7 @@ use crate::{
     privacy_mode::{is_current_privacy_mode_impl, PRIVACY_MODE_IMPL_WIN_MAG},
     ui_interface::is_installed,
 };
-use hbb_common::{
-    anyhow::anyhow,
-    config,
-    tokio::sync::{
-        mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender},
-        Mutex as TokioMutex,
-    },
-};
+use hbb_common::{anyhow::anyhow, config};
 #[cfg(feature = "hwcodec")]
 use scrap::hwcodec::{HwRamEncoder, HwRamEncoderConfig};
 #[cfg(feature = "vram")]
@@ -59,6 +52,7 @@ use std::{
     collections::HashSet,
     io::ErrorKind::WouldBlock,
     ops::{Deref, DerefMut},
+    sync::mpsc::{self, Receiver as MpscReceiver, RecvTimeoutError, Sender as MpscSender},
     time::{self, Duration, Instant},
 };
 
@@ -119,8 +113,8 @@ impl DxgiRecoveryState {
     }
 }
 
-type FrameFetchedNotifierSender = UnboundedSender<(i32, Option<Instant>)>;
-type FrameFetchedNotifierReceiver = Arc<TokioMutex<UnboundedReceiver<(i32, Option<Instant>)>>>;
+type FrameFetchedNotifierSender = MpscSender<(i32, Option<Instant>)>;
+type FrameFetchedNotifierReceiver = Arc<Mutex<MpscReceiver<(i32, Option<Instant>)>>>;
 
 lazy_static::lazy_static! {
     static ref FRAME_FETCHED_NOTIFIERS: Mutex<HashMap<usize, (FrameFetchedNotifierSender, FrameFetchedNotifierReceiver)>> = Mutex::new(HashMap::default());
@@ -203,13 +197,12 @@ impl VideoFrameController {
         }
     }
 
-    #[tokio::main(flavor = "current_thread")]
-    async fn try_wait_next(&mut self, fetched_conn_ids: &mut HashSet<i32>, timeout_millis: u64) {
+    fn try_wait_next(&mut self, fetched_conn_ids: &mut HashSet<i32>, timeout_millis: u64) {
         if self.send_conn_ids.is_empty() {
             return;
         }
 
-        let timeout_dur = Duration::from_millis(timeout_millis as u64);
+        let timeout_dur = Duration::from_millis(timeout_millis);
         let receiver = {
             match FRAME_FETCHED_NOTIFIERS
                 .lock()
@@ -222,29 +215,21 @@ impl VideoFrameController {
                 }
             }
         };
-        let mut receiver_guard = receiver.lock().await;
-        match tokio::time::timeout(timeout_dur, receiver_guard.recv()).await {
-            Err(_) => {
-                // break if timeout
-                // log::error!("blocking wait frame receiving timeout {}", timeout_millis);
-            }
-            Ok(Some((id, instant))) => {
+        let receiver_guard = receiver.lock().unwrap();
+        match receiver_guard.recv_timeout(timeout_dur) {
+            Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => {}
+            Ok((id, instant)) => {
                 if let Some(tm) = instant {
                     log::trace!("Channel recv latency: {}", tm.elapsed().as_secs_f32());
                 }
                 fetched_conn_ids.insert(id);
-            }
-            Ok(None) => {
-                // this branch would never be reached
             }
         }
-        while !receiver_guard.is_empty() {
-            if let Some((id, instant)) = receiver_guard.recv().await {
-                if let Some(tm) = instant {
-                    log::trace!("Channel recv latency: {}", tm.elapsed().as_secs_f32());
-                }
-                fetched_conn_ids.insert(id);
+        while let Ok((id, instant)) = receiver_guard.try_recv() {
+            if let Some(tm) = instant {
+                log::trace!("Channel recv latency: {}", tm.elapsed().as_secs_f32());
             }
+            fetched_conn_ids.insert(id);
         }
     }
 }
@@ -305,8 +290,8 @@ pub fn new(source: VideoSource, idx: usize) -> GenericService {
         .unwrap()
         .entry(idx)
         .or_insert_with(|| {
-            let (tx, rx) = unbounded_channel();
-            (tx, Arc::new(TokioMutex::new(rx)))
+            let (tx, rx) = mpsc::channel();
+            (tx, Arc::new(Mutex::new(rx)))
         });
     let vs = VideoService {
         sp: GenericService::new(get_service_name(source, idx), true),
@@ -733,6 +718,8 @@ fn run(vs: VideoService) -> ResultType<()> {
     if last_max_bitrate_kbps.is_some() {
         allow_err!(encoder.set_max_bitrate(last_max_bitrate_kbps));
     }
+    let mut last_encoder_fps = VIDEO_QOS.lock().unwrap().fps();
+    allow_err!(encoder.set_fps(last_encoder_fps));
     VIDEO_QOS.lock().unwrap().store_bitrate(encoder.bitrate());
     VIDEO_QOS
         .lock()
@@ -786,6 +773,7 @@ fn run(vs: VideoService) -> ResultType<()> {
             &mut encoder,
             &mut quality,
             &mut last_max_bitrate_kbps,
+            &mut last_encoder_fps,
             &mut spf,
             client_record,
             &mut send_counter,
@@ -1554,10 +1542,20 @@ pub fn make_display_changed_msg(
     Some(msg_out)
 }
 
+#[inline]
+fn should_sync_encoder_fps(applied_fps: u32, current_fps: u32) -> bool {
+    if current_fps == applied_fps {
+        return false;
+    }
+    let diff = current_fps.abs_diff(applied_fps);
+    diff >= 5 || (applied_fps > 0 && diff.saturating_mul(5) >= applied_fps)
+}
+
 fn check_qos(
     encoder: &mut Encoder,
     ratio: &mut f32,
     max_bitrate_kbps: &mut Option<u32>,
+    last_encoder_fps: &mut u32,
     spf: &mut Duration,
     client_record: bool,
     send_counter: &mut usize,
@@ -1566,6 +1564,11 @@ fn check_qos(
 ) -> ResultType<()> {
     let mut video_qos = VIDEO_QOS.lock().unwrap();
     *spf = video_qos.spf();
+    let current_fps = video_qos.fps();
+    if should_sync_encoder_fps(*last_encoder_fps, current_fps) {
+        *last_encoder_fps = current_fps;
+        allow_err!(encoder.set_fps(current_fps));
+    }
     if *ratio != video_qos.ratio() {
         *ratio = video_qos.ratio();
         if encoder.support_changing_quality() {
@@ -1675,7 +1678,16 @@ fn handle_screenshot(screenshot: Screenshot, msg: String, w: usize, h: usize, da
 
 #[cfg(test)]
 mod tests {
-    use super::refresh_allowed;
+    use super::{
+        notify_video_frame_fetched, refresh_allowed, should_sync_encoder_fps, VideoFrameController,
+        FRAME_FETCHED_NOTIFIERS,
+    };
+    use std::{
+        collections::HashSet,
+        sync::{mpsc, Arc, Mutex},
+        thread,
+        time::{Duration, Instant},
+    };
 
     #[test]
     fn refresh_waits_for_hw_encoder_warmup() {
@@ -1688,5 +1700,68 @@ mod tests {
         assert!(refresh_allowed(false, false, true));
         // Nothing fed yet: no warm-up to lose, and a refresh can restart a stalled capturer.
         assert!(refresh_allowed(true, false, false));
+    }
+
+    #[test]
+    fn try_wait_next_runs_without_nested_tokio_runtime_and_drains_promptly() {
+        let display_idx = 98_765usize;
+        {
+            let (tx, rx) = mpsc::channel();
+            FRAME_FETCHED_NOTIFIERS
+                .lock()
+                .unwrap()
+                .insert(display_idx, (tx, Arc::new(Mutex::new(rx))));
+        }
+
+        // Calling inside an active Tokio runtime would panic if try_wait_next still created
+        // a nested #[tokio::main] current_thread runtime per frame.
+        let rt = hbb_common::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let mut ctrl = VideoFrameController::new(display_idx);
+            let mut send_ids = HashSet::new();
+            send_ids.insert(101);
+            send_ids.insert(202);
+            ctrl.set_send(Instant::now(), send_ids);
+
+            let sender = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(8));
+                notify_video_frame_fetched(display_idx, 101, Some(Instant::now()));
+                notify_video_frame_fetched(display_idx, 202, Some(Instant::now()));
+            });
+
+            let mut fetched = HashSet::new();
+            let started = Instant::now();
+            ctrl.try_wait_next(&mut fetched, 300);
+            let elapsed = started.elapsed();
+            sender.join().unwrap();
+
+            assert!(fetched.contains(&101));
+            assert!(
+                elapsed < Duration::from_millis(150),
+                "expected prompt wakeup on mpsc notification, took {:?}",
+                elapsed
+            );
+            if !fetched.contains(&202) {
+                ctrl.try_wait_next(&mut fetched, 100);
+            }
+            assert!(fetched.contains(&202));
+        });
+
+        FRAME_FETCHED_NOTIFIERS.lock().unwrap().remove(&display_idx);
+    }
+
+    #[test]
+    fn should_sync_encoder_fps_tracks_significant_changes_without_jitter() {
+        assert!(!should_sync_encoder_fps(30, 30));
+        assert!(!should_sync_encoder_fps(30, 32));
+        assert!(should_sync_encoder_fps(30, 60));
+        assert!(should_sync_encoder_fps(60, 45));
+        assert!(should_sync_encoder_fps(30, 24));
+        // Low-fps relative threshold (>=20%) also triggers promptly.
+        assert!(should_sync_encoder_fps(10, 8));
+        assert!(!should_sync_encoder_fps(10, 9));
     }
 }

@@ -2,8 +2,9 @@ use crate::{convert::NV12ToABGR, quartz, Frame, Pixfmt};
 use hbb_common::{bail, log, ResultType};
 use std::{
     ffi::c_void,
-    io, mem, ptr,
-    sync::{Arc, Mutex, TryLockError},
+    io, ptr,
+    sync::{Arc, Condvar, Mutex},
+    time::{Duration, Instant},
 };
 
 const FP_P1: u64 = 0x9E37_79B1_85EB_CA87;
@@ -357,13 +358,77 @@ pub fn nv12_iosurface_to_rgba(
     }
 }
 
+struct FrameSlot<T> {
+    frame: Mutex<Option<T>>,
+    ready: Condvar,
+}
+
+impl<T> FrameSlot<T> {
+    fn new() -> Self {
+        Self {
+            frame: Mutex::new(None),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn push(&self, item: T) {
+        let old = match self.frame.lock() {
+            Ok(mut guard) => guard.replace(item),
+            Err(_) => return,
+        };
+        self.ready.notify_one();
+        drop(old);
+    }
+
+    fn clear(&self) {
+        let old = match self.frame.lock() {
+            Ok(mut guard) => guard.take(),
+            Err(_) => None,
+        };
+        drop(old);
+    }
+
+    fn take_wait(&self, timeout: Duration) -> io::Result<Option<T>> {
+        let mut guard = self
+            .frame
+            .lock()
+            .map_err(|_| io::Error::from(io::ErrorKind::Other))?;
+        if let Some(item) = guard.take() {
+            return Ok(Some(item));
+        }
+        if timeout.is_zero() {
+            return Ok(None);
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return Ok(None);
+            };
+            if remaining.is_zero() {
+                return Ok(None);
+            }
+            let (next_guard, wait_res) = self
+                .ready
+                .wait_timeout(guard, remaining)
+                .map_err(|_| io::Error::from(io::ErrorKind::Other))?;
+            guard = next_guard;
+            if let Some(item) = guard.take() {
+                return Ok(Some(item));
+            }
+            if wait_res.timed_out() {
+                return Ok(None);
+            }
+        }
+    }
+}
+
 pub struct Capturer {
     display: quartz::Display,
     width: usize,
     height: usize,
     output_texture: bool,
     inner: Option<quartz::Capturer>,
-    frame: Arc<Mutex<Option<quartz::Frame>>>,
+    slot: Arc<FrameSlot<quartz::Frame>>,
     active_texture_frame: Option<quartz::Frame>,
     last_frame_fingerprint: Option<(u64, u64, usize, usize)>,
 }
@@ -374,24 +439,20 @@ impl Capturer {
     }
 
     pub fn new_with_output_texture(display: Display, output_texture: bool) -> io::Result<Capturer> {
-        let frame = Arc::new(Mutex::new(None));
+        let slot = Arc::new(FrameSlot::new());
         let width = display.width();
         let height = display.height();
         let want_nv12 = output_texture && width % 2 == 0 && height % 2 == 0;
 
         let (inner, actual_output_texture) = if want_nv12 {
-            let f = frame.clone();
+            let s = slot.clone();
             match quartz::Capturer::new(
                 display.0,
                 width,
                 height,
                 quartz::PixelFormat::YCbCr420Video,
                 Default::default(),
-                move |inner| {
-                    if let Ok(mut slot) = f.lock() {
-                        *slot = Some(inner);
-                    }
-                },
+                move |inner| s.push(inner),
             ) {
                 Ok(cap) => (cap, true),
                 Err(err) => {
@@ -402,36 +463,28 @@ impl Capturer {
                         height,
                         err
                     );
-                    let f_bgra = frame.clone();
+                    let s_bgra = slot.clone();
                     let cap = quartz::Capturer::new(
                         display.0,
                         width,
                         height,
                         quartz::PixelFormat::Argb8888,
                         Default::default(),
-                        move |inner| {
-                            if let Ok(mut slot) = f_bgra.lock() {
-                                *slot = Some(inner);
-                            }
-                        },
+                        move |inner| s_bgra.push(inner),
                     )
                     .map_err(|_| io::Error::from(io::ErrorKind::Other))?;
                     (cap, false)
                 }
             }
         } else {
-            let f = frame.clone();
+            let s = slot.clone();
             let cap = quartz::Capturer::new(
                 display.0,
                 width,
                 height,
                 quartz::PixelFormat::Argb8888,
                 Default::default(),
-                move |inner| {
-                    if let Ok(mut slot) = f.lock() {
-                        *slot = Some(inner);
-                    }
-                },
+                move |inner| s.push(inner),
             )
             .map_err(|_| io::Error::from(io::ErrorKind::Other))?;
             (cap, false)
@@ -443,7 +496,7 @@ impl Capturer {
             height,
             output_texture: actual_output_texture,
             inner: Some(inner),
-            frame,
+            slot,
             active_texture_frame: None,
             last_frame_fingerprint: None,
         })
@@ -460,21 +513,15 @@ impl Capturer {
     fn recreate_inner(&mut self, format: quartz::PixelFormat) -> Result<(), quartz::CGError> {
         self.active_texture_frame = None;
         self.inner = None;
-        if let Ok(mut slot) = self.frame.lock() {
-            *slot = None;
-        }
-        let f = self.frame.clone();
+        self.slot.clear();
+        let s = self.slot.clone();
         let cap = quartz::Capturer::new(
             self.display,
             self.width,
             self.height,
             format,
             Default::default(),
-            move |inner| {
-                if let Ok(mut slot) = f.lock() {
-                    *slot = Some(inner);
-                }
-            },
+            move |inner| s.push(inner),
         )?;
         self.inner = Some(cap);
         self.last_frame_fingerprint = None;
@@ -513,59 +560,47 @@ impl crate::TraitCapturer for Capturer {
         }
     }
 
-    fn frame<'a>(&'a mut self, _timeout_ms: std::time::Duration) -> io::Result<Frame<'a>> {
-        if self.inner.is_none() {
+    fn frame<'a>(&'a mut self, timeout_ms: Duration) -> io::Result<Frame<'a>> {
+        let Some(inner) = self.inner.as_ref() else {
             return Err(io::ErrorKind::Other.into());
-        }
-        match self.frame.try_lock() {
-            Ok(mut handle) => {
-                let mut frame = None;
-                mem::swap(&mut frame, &mut handle);
-                drop(handle);
+        };
+        let using_sck = inner.is_sck();
+        let Some(mut frame) = self.slot.take_wait(timeout_ms)? else {
+            return Err(io::ErrorKind::WouldBlock.into());
+        };
 
-                match frame {
-                    Some(mut frame) => {
-                        let width = self.width();
-                        let height = self.height();
-                        if self.output_texture {
-                            if let Some((y_data, y_stride, uv_data, uv_stride)) =
-                                frame.nv12_planes()
-                            {
-                                let fp = nv12_frame_fingerprint(
-                                    y_data, y_stride, uv_data, uv_stride, width, height,
-                                );
-                                if self.last_frame_fingerprint == Some(fp) {
-                                    return Err(io::ErrorKind::WouldBlock.into());
-                                }
-                                self.last_frame_fingerprint = Some(fp);
-                            }
-                            frame.unlock_for_hardware();
-                            let surface = frame.iosurface();
-                            self.active_texture_frame = Some(frame);
-                            return Ok(Frame::Texture((surface, 0)));
-                        }
-
-                        frame.surface_to_bgra(height);
-                        let fp = bgra_frame_fingerprint(&frame, width, height, frame.stride());
-                        if self.last_frame_fingerprint == Some(fp) {
-                            return Err(io::ErrorKind::WouldBlock.into());
-                        }
-                        self.last_frame_fingerprint = Some(fp);
-                        Ok(Frame::PixelBuffer(PixelBuffer {
-                            source: PixelSource::Screen(frame),
-                            width,
-                            height,
-                        }))
+        let width = self.width();
+        let height = self.height();
+        if self.output_texture {
+            if !using_sck {
+                // CGDisplayStream fallback lacks SCStreamFrameInfoDirtyRects metadata; keep
+                // fingerprint dedup on the fallback path and unlock before hardware encoding.
+                if let Some((y_data, y_stride, uv_data, uv_stride)) = frame.nv12_planes() {
+                    let fp =
+                        nv12_frame_fingerprint(y_data, y_stride, uv_data, uv_stride, width, height);
+                    if self.last_frame_fingerprint == Some(fp) {
+                        return Err(io::ErrorKind::WouldBlock.into());
                     }
-
-                    None => Err(io::ErrorKind::WouldBlock.into()),
+                    self.last_frame_fingerprint = Some(fp);
                 }
+                frame.unlock_for_hardware();
             }
-
-            Err(TryLockError::WouldBlock) => Err(io::ErrorKind::WouldBlock.into()),
-
-            Err(TryLockError::Poisoned(..)) => Err(io::ErrorKind::Other.into()),
+            let surface = frame.iosurface();
+            self.active_texture_frame = Some(frame);
+            return Ok(Frame::Texture((surface, 0)));
         }
+
+        frame.surface_to_bgra(height);
+        let fp = bgra_frame_fingerprint(&frame, width, height, frame.stride());
+        if self.last_frame_fingerprint == Some(fp) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        self.last_frame_fingerprint = Some(fp);
+        Ok(Frame::PixelBuffer(PixelBuffer {
+            source: PixelSource::Screen(frame),
+            width,
+            height,
+        }))
     }
 }
 
@@ -858,5 +893,51 @@ mod tests {
         let fp_16x8 = nv12_frame_fingerprint(&zeros, 16, &zeros, 16, 16, 8);
         let fp_8x16 = nv12_frame_fingerprint(&zeros, 8, &zeros, 8, 8, 16);
         assert_ne!(fp_16x8, fp_8x16);
+    }
+
+    #[test]
+    fn frame_slot_wakes_promptly_on_push_without_full_frame_blind_sleep() {
+        use super::FrameSlot;
+        use std::{
+            sync::Arc,
+            thread,
+            time::{Duration, Instant},
+        };
+
+        let slot = Arc::new(FrameSlot::<u32>::new());
+        let producer_slot = slot.clone();
+        let producer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(10));
+            producer_slot.push(42);
+        });
+
+        let started = Instant::now();
+        let got = slot
+            .take_wait(Duration::from_millis(250))
+            .expect("take_wait ok");
+        let elapsed = started.elapsed();
+        producer.join().unwrap();
+
+        assert_eq!(got, Some(42));
+        assert!(
+            elapsed < Duration::from_millis(120),
+            "expected Condvar wakeup well before 250ms timeout, took {:?}",
+            elapsed
+        );
+    }
+
+    #[test]
+    fn frame_slot_returns_none_on_timeout_and_keeps_latest_frame() {
+        use super::FrameSlot;
+        use std::time::Duration;
+
+        let slot = FrameSlot::<u32>::new();
+        assert_eq!(slot.take_wait(Duration::ZERO).unwrap(), None);
+        assert_eq!(slot.take_wait(Duration::from_millis(5)).unwrap(), None);
+
+        slot.push(1);
+        slot.push(2);
+        assert_eq!(slot.take_wait(Duration::from_millis(50)).unwrap(), Some(2));
+        assert_eq!(slot.take_wait(Duration::ZERO).unwrap(), None);
     }
 }
