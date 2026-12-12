@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/vibe_control_center_state.dart';
+import 'package:flutter_hbb/common/vibe_window_geometry.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_menu.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
@@ -650,6 +651,24 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           .map((e) => e.key)
           .toList()
           .join(',');
+    } else if (call.method == kWindowEventGetRemoteDisplayList) {
+      final targets = tabController.state.value.tabs
+          .map((e) => VibeRemoteWindowTarget(
+                peerId: e.key,
+                display:
+                    e.page is RemotePage ? (e.page as RemotePage).display : null,
+              ))
+          .toList(growable: false);
+      return encodeVibeRemoteWindowTargets(targets);
+    } else if (call.method == kWindowEventVibeWakeOrNetworkChanged) {
+      final reason = call.arguments?.toString() ?? 'wake';
+      for (final tab in tabController.state.value.tabs) {
+        final page = tab.page;
+        if (page is RemotePage) {
+          page.onSystemWakeOrNetworkChanged(reason);
+        }
+      }
+      return true;
     } else if (call.method == kWindowEventGetSessionIdList) {
       return tabController.state.value.tabs
           .map((e) => '${e.key},${(e.page as RemotePage).ffi.sessionId}')

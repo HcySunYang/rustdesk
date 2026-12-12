@@ -13,6 +13,7 @@ import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
+import 'package:flutter_hbb/common/vibe_window_geometry.dart';
 import 'package:flutter_hbb/desktop/widgets/refresh_wrapper.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/main.dart';
@@ -2028,12 +2029,10 @@ Future<void> _saveWindowPositionActual(WindowKey key) async {
 
 Future _saveSessionWindowPosition(WindowType windowType, int windowId,
     bool isMaximized, bool isFullscreen, LastWindowPosition pos) async {
-  final remoteList = await DesktopMultiWindow.invokeMethod(
-      windowId, kWindowEventGetRemoteList, null);
-  getPeerPos(String peerId) {
+  String getPeerPos(String peerId, String optionKey) {
     if (isMaximized || isFullscreen) {
-      final peerPos = bind.mainGetPeerFlutterOptionSync(
-          id: peerId, k: windowFramePrefix + windowType.name);
+      final peerPos =
+          bind.mainGetPeerFlutterOptionSync(id: peerId, k: optionKey);
       var lpos = LastWindowPosition.loadFromString(peerPos);
       return LastWindowPosition(
               lpos?.width ?? pos.offsetWidth,
@@ -2048,12 +2047,38 @@ Future _saveSessionWindowPosition(WindowType windowType, int windowId,
     }
   }
 
+  if (isMacOS && !isWeb && windowType == WindowType.RemoteDesktop) {
+    try {
+      final rawTargets = await DesktopMultiWindow.invokeMethod(
+          windowId, kWindowEventGetRemoteDisplayList, null);
+      final targets = decodeVibeRemoteWindowTargets(rawTargets);
+      if (targets.isNotEmpty) {
+        for (final target in targets) {
+          final optionKey = target.display != null
+              ? vibeDisplayWindowPositionKey(
+                  windowFramePrefix, windowType.name, target.display!)
+              : windowFramePrefix + windowType.name;
+          bind.mainSetPeerFlutterOptionSync(
+            id: target.peerId,
+            k: optionKey,
+            v: getPeerPos(target.peerId, optionKey),
+          );
+        }
+        return;
+      }
+    } catch (e) {
+      debugPrint(
+          'Falling back to kWindowEventGetRemoteList for window $windowId: $e');
+    }
+  }
+
+  final remoteList = await DesktopMultiWindow.invokeMethod(
+      windowId, kWindowEventGetRemoteList, null);
   if (remoteList != null) {
+    final legacyKey = windowFramePrefix + windowType.name;
     for (final peerId in remoteList.split(',')) {
       bind.mainSetPeerFlutterOptionSync(
-          id: peerId,
-          k: windowFramePrefix + windowType.name,
-          v: getPeerPos(peerId));
+          id: peerId, k: legacyKey, v: getPeerPos(peerId, legacyKey));
     }
   }
 }
@@ -2166,23 +2191,32 @@ Future<bool> restoreWindowPosition(WindowType type,
     return false;
   }
 
-  bool isRemotePeerPos = false;
+  bool applyWindowOffset = true;
+  bool applyDisplayOffset = display != null;
   String? pos;
   // No need to check mainGetLocalBoolOptionSync(kOptionOpenNewConnInTabs)
   // Though "open in tabs" is true and the new window restore peer position, it's ok.
   if ((type == WindowType.RemoteDesktop || type == WindowType.ViewCamera) &&
       windowId != null &&
       peerId != null) {
-    final peerPos = bind.mainGetPeerFlutterOptionSync(
-        id: peerId, k: windowFramePrefix + type.name);
-    if (peerPos.isNotEmpty) {
-      pos = peerPos;
-    }
-    isRemotePeerPos = pos != null;
+    final resolved = resolveVibeRestoredWindowPosition(
+      isMacOSHost: isMacOS && !isWeb && type == WindowType.RemoteDesktop,
+      prefix: windowFramePrefix,
+      windowTypeName: type.name,
+      peerId: peerId,
+      display: display,
+      readPeerOption: (id, key) =>
+          bind.mainGetPeerFlutterOptionSync(id: id, k: key),
+      readLocalOption: (key) => bind.getLocalFlutterOption(k: key),
+    );
+    pos = resolved.rawPos;
+    applyWindowOffset = resolved.applyWindowOffset;
+    applyDisplayOffset = resolved.applyDisplayOffset;
+  } else {
+    pos = bind.getLocalFlutterOption(k: windowFramePrefix + type.name);
   }
-  pos ??= bind.getLocalFlutterOption(k: windowFramePrefix + type.name);
 
-  var lpos = LastWindowPosition.loadFromString(pos);
+  var lpos = LastWindowPosition.loadFromString(pos ?? '');
   if (lpos == null) {
     debugPrint("No window position saved, trying to center the window.");
     switch (type) {
@@ -2204,7 +2238,7 @@ Future<bool> restoreWindowPosition(WindowType type,
     return true;
   }
   if (type == WindowType.RemoteDesktop || type == WindowType.ViewCamera) {
-    if (!isRemotePeerPos && windowId != null) {
+    if (applyWindowOffset && windowId != null) {
       if (lpos.offsetWidth != null) {
         lpos.offsetWidth = lpos.offsetWidth! + windowId * kNewWindowOffset;
       }
@@ -2212,7 +2246,7 @@ Future<bool> restoreWindowPosition(WindowType type,
         lpos.offsetHeight = lpos.offsetHeight! + windowId * kNewWindowOffset;
       }
     }
-    if (display != null) {
+    if (applyDisplayOffset && display != null) {
       if (lpos.offsetWidth != null) {
         lpos.offsetWidth = lpos.offsetWidth! + display * kNewWindowOffset;
       }
@@ -2999,11 +3033,36 @@ bool isRunningInPortableMode() {
   return bool.hasEnvironment(kEnvPortableExecutable);
 }
 
+/// Whether closing all visible windows should terminate the desktop process.
+///
+/// On macOS (`DesktopType.main`), VibeRemote hosts a resident native menu bar
+/// `NSStatusItem` with explicit Quit, so closing the workbench or last session
+/// window hides windows without killing the app/service. Non-macOS targets and
+/// `--cm` connection-manager processes preserve the upstream quit-on-last-window
+/// behavior.
+bool shouldTerminateWhenAllWindowsClosed({
+  required bool isMacOSHost,
+  required bool isWebHost,
+  required DesktopType? currentDesktopType,
+}) {
+  if (isMacOSHost && !isWebHost && currentDesktopType == DesktopType.main) {
+    return false;
+  }
+  return true;
+}
+
 /// Window status callback
 Future<void> onActiveWindowChanged() async {
   print(
       "[MultiWindowHandler] active window changed: ${rustDeskWinManager.getActiveWindows()}");
   if (rustDeskWinManager.getActiveWindows().isEmpty) {
+    if (!shouldTerminateWhenAllWindowsClosed(
+      isMacOSHost: isMacOS,
+      isWebHost: isWeb,
+      currentDesktopType: desktopType,
+    )) {
+      return;
+    }
     // close all sub windows
     try {
       if (isLinux) {
@@ -3303,18 +3362,25 @@ void onCopyId(String value) {
   }
 }
 
-Future<bool> callMainCheckSuperUserPermission() async {
+Future<bool> callMainCheckSuperUserPermission({
+  bool showWindowAfterAuth = true,
+}) async {
   bool checked = await bind.mainCheckSuperUserPermission();
-  if (isMacOS) {
+  if (isMacOS && showWindowAfterAuth) {
     await windowManager.show();
   }
   return checked;
 }
 
-Future<void> start_service(bool is_start) async {
+Future<void> start_service(
+  bool is_start, {
+  bool showWindowAfterAuth = true,
+}) async {
   bool checked = !bind.mainIsInstalled() ||
       !isMacOS ||
-      await callMainCheckSuperUserPermission();
+      await callMainCheckSuperUserPermission(
+        showWindowAfterAuth: showWindowAfterAuth,
+      );
   if (checked) {
     mainSetBoolOption(kOptionStopService, !is_start);
   }
@@ -3576,6 +3642,13 @@ openMonitorInTheSameTab(int i, FFI ffi, PeerInfo pi,
     ffi.ffiModel.lastUserDisplay = i;
     ffi.ffiModel.cancelPendingRestoreTimer();
     ffi.ffiModel.pendingMonitorRestore = null;
+    if (isMacOS &&
+        !isWeb &&
+        ffi.fixedDisplay == null &&
+        i >= 0 &&
+        VibeRememberLastDisplayPreference.load()) {
+      saveVibePeerLastDisplay(ffi.id, i);
+    }
   }
   final displays = i == kAllDisplayValue
       ? List.generate(pi.displays.length, (index) => index)

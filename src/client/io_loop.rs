@@ -102,6 +102,37 @@ fn configure_client_send_timeout(peer: &mut Stream, timeout_ms: u64) {
     }
 }
 
+#[cfg(any(all(target_os = "macos", feature = "unix-file-copy-paste"), test))]
+const CLIP_FILE_ERROR_TOAST_THROTTLE: Duration = Duration::from_secs(3);
+
+#[cfg(any(all(target_os = "macos", feature = "unix-file-copy-paste"), test))]
+fn classify_macos_clip_file_error(err: &str) -> &'static str {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("too many temp files") {
+        "vibe_clip_file_too_many_temp"
+    } else if lower.contains("previous file paste task is not finished") {
+        "vibe_clip_file_paste_busy"
+    } else {
+        "vibe_clip_file_paste_failed"
+    }
+}
+
+#[cfg(any(all(target_os = "macos", feature = "unix-file-copy-paste"), test))]
+fn should_emit_clip_file_toast(
+    last: &mut Option<(&'static str, Instant)>,
+    key: &'static str,
+    now: Instant,
+) -> bool {
+    if let Some((prev_key, prev_at)) = *last {
+        if prev_key == key && now.saturating_duration_since(prev_at) < CLIP_FILE_ERROR_TOAST_THROTTLE
+        {
+            return false;
+        }
+    }
+    *last = Some((key, now));
+    true
+}
+
 #[inline]
 async fn send_msg_counted(
     peer: &mut Stream,
@@ -138,6 +169,8 @@ pub struct Remote<T: InvokeUiSession> {
     first_frame: bool,
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
     client_conn_id: i32, // used for file clipboard
+    #[cfg(all(target_os = "macos", feature = "unix-file-copy-paste"))]
+    last_clip_file_error_toast: Option<(&'static str, Instant)>,
     data_count: Arc<AtomicUsize>,
     rx_bytes_total: Arc<AtomicU64>,
     tx_bytes_total: Arc<AtomicU64>,
@@ -200,6 +233,8 @@ impl<T: InvokeUiSession> Remote<T> {
             first_frame: false,
             #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
             client_conn_id: 0,
+            #[cfg(all(target_os = "macos", feature = "unix-file-copy-paste"))]
+            last_clip_file_error_toast: None,
             data_count: Arc::new(AtomicUsize::new(0)),
             rx_bytes_total: Arc::new(AtomicU64::new(0)),
             tx_bytes_total: Arc::new(AtomicU64::new(0)),
@@ -549,7 +584,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             if let Some(res) = res {
                                 match res {
                                     Err(err) => {
-                                        self.handler.on_establish_connection_error(err.to_string());
+                                        self.report_peer_read_error(err);
                                         break;
                                     }
                                     Ok(ref bytes) => {
@@ -567,13 +602,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                     }
                                 }
                             } else {
-                                if self.handler.is_restarting_remote_device() {
-                                    log::info!("Restart remote device");
-                                    self.handler.msgbox("restarting", "Restarting remote device", "Connection in progress. Please wait.", "");
-                                } else {
-                                    log::info!("Reset by the peer");
-                                    self.handler.msgbox("error", "Connection Error", "Reset by the peer", "");
-                                }
+                                self.report_peer_eof();
                                 break;
                             }
                         }
@@ -831,12 +860,16 @@ impl<T: InvokeUiSession> Remote<T> {
                     // 1ms works in my test, but 30ms is more reliable.
                     tokio::time::sleep(KCP_CLOSE_REASON_FLUSH_DELAY).await;
                 }
+                self.handle_disconnected(round);
             }
             Err(err) => {
-                self.handler.on_establish_connection_error(err.to_string());
+                // Transition ConnectionState::Connecting -> Disconnected before pushing
+                // the error msgbox so an immediate Dart reconnect (e.g. queued relay switch)
+                // cannot race ahead of set_disconnected and be dropped by Session::reconnect.
+                self.handle_disconnected(round);
+                self.report_peer_read_error(err);
             }
         }
-        self.handle_disconnected(round);
         #[cfg(target_os = "android")]
         for job in &mut self.write_jobs {
             if let Err(error) = job.cancel_document().await {
@@ -1059,7 +1092,7 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     #[inline]
-    fn should_report_send_error(&self) -> bool {
+    fn should_report_connection_error(&self) -> bool {
         !self
             .handler
             .connection_round_state
@@ -1068,10 +1101,44 @@ impl<T: InvokeUiSession> Remote<T> {
             .is_round_gt(self.round)
     }
 
+    #[inline]
+    fn should_report_send_error(&self) -> bool {
+        self.should_report_connection_error()
+    }
+
     fn report_send_error(&self, err: impl std::fmt::Display) {
-        if self.should_report_send_error() {
+        if self.should_report_connection_error() {
             self.handler.on_establish_connection_error(err.to_string());
         }
+    }
+
+    fn report_peer_read_error(&self, err: impl std::fmt::Display) -> bool {
+        if self.should_report_connection_error() {
+            self.handler.on_establish_connection_error(err.to_string());
+            true
+        } else {
+            false
+        }
+    }
+
+    fn report_peer_eof(&self) -> bool {
+        if !self.should_report_connection_error() {
+            return false;
+        }
+        if self.handler.is_restarting_remote_device() {
+            log::info!("Restart remote device");
+            self.handler.msgbox(
+                "restarting",
+                "Restarting remote device",
+                "Connection in progress. Please wait.",
+                "",
+            );
+        } else {
+            log::info!("Reset by the peer");
+            self.handler
+                .msgbox("error", "Connection Error", "Reset by the peer", "");
+        }
+        true
     }
 
     async fn send_peer_msg(&self, peer: &mut Stream, msg: &Message, count_tx: bool) -> bool {
@@ -3425,6 +3492,14 @@ impl<T: InvokeUiSession> Remote<T> {
                             .map_err(|e| e.into())
                     }) {
                         log::error!("failed to handle cliprdr msg: {}", e);
+                        let key = classify_macos_clip_file_error(&e.to_string());
+                        if should_emit_clip_file_toast(
+                            &mut self.last_clip_file_error_toast,
+                            key,
+                            Instant::now(),
+                        ) {
+                            self.handler.msgbox("vibe-clip-file-toast-error", "", key, "");
+                        }
                     }
                 } else {
                     out_msgs = unix_file_clip::serve_clip_messages(
@@ -4057,6 +4132,34 @@ mod tests {
             CLIENT_SEND_TIMEOUT_OTHER.as_millis() as u64
         );
     }
+
+    #[tokio::test]
+    async fn superseded_round_suppresses_peer_read_error_and_eof() {
+        let (mut remote, _peer, _far) = remote_and_peer().await;
+        let round1 = remote
+            .handler
+            .connection_round_state
+            .lock()
+            .unwrap()
+            .new_round();
+        remote.round = round1;
+        assert!(remote.should_report_connection_error());
+        assert!(remote.report_peer_read_error("connection reset by peer"));
+        assert!(remote.report_peer_eof());
+
+        // Advance to round 2 (e.g. wake/network silent reconnect). Round 1's late read
+        // error or EOF must be suppressed so it cannot overwrite round 2's UI state.
+        let round2 = remote
+            .handler
+            .connection_round_state
+            .lock()
+            .unwrap()
+            .new_round();
+        assert_ne!(round1, round2);
+        assert!(!remote.should_report_connection_error());
+        assert!(!remote.report_peer_read_error("connection reset by peer"));
+        assert!(!remote.report_peer_eof());
+    }
 }
 
 #[cfg(test)]
@@ -4306,5 +4409,77 @@ mod kept_cursor_tests {
         let mut bomb = compressed(4, 4);
         bomb.colors = hbb_common::compress::compress(&vec![0u8; 1 << 20]).into();
         assert!(kept_cursor_rgba(bomb).is_err(), "more pixels than its size");
+    }
+}
+
+#[cfg(test)]
+mod clip_file_toast_tests {
+    use super::*;
+
+    #[test]
+    fn classify_macos_clip_file_error_maps_known_and_fallback_messages() {
+        assert_eq!(
+            classify_macos_clip_file_error("too many temp files, current: 3, limit: 3"),
+            "vibe_clip_file_too_many_temp"
+        );
+        assert_eq!(
+            classify_macos_clip_file_error("CommonError: TOO MANY TEMP FILES"),
+            "vibe_clip_file_too_many_temp"
+        );
+        assert_eq!(
+            classify_macos_clip_file_error("previous file paste task is not finished"),
+            "vibe_clip_file_paste_busy"
+        );
+        assert_eq!(
+            classify_macos_clip_file_error("Previous File Paste Task Is Not Finished"),
+            "vibe_clip_file_paste_busy"
+        );
+        assert_eq!(
+            classify_macos_clip_file_error("pasteboard context is not inited"),
+            "vibe_clip_file_paste_failed"
+        );
+        assert_eq!(
+            classify_macos_clip_file_error(""),
+            "vibe_clip_file_paste_failed"
+        );
+    }
+
+    #[test]
+    fn should_emit_clip_file_toast_throttles_repeats_for_3s_per_key() {
+        let mut last = None;
+        let t0 = Instant::now();
+
+        assert!(should_emit_clip_file_toast(
+            &mut last,
+            "vibe_clip_file_too_many_temp",
+            t0
+        ));
+        assert!(!should_emit_clip_file_toast(
+            &mut last,
+            "vibe_clip_file_too_many_temp",
+            t0 + Duration::from_millis(500)
+        ));
+        assert!(!should_emit_clip_file_toast(
+            &mut last,
+            "vibe_clip_file_too_many_temp",
+            t0 + Duration::from_millis(2_999)
+        ));
+        assert!(should_emit_clip_file_toast(
+            &mut last,
+            "vibe_clip_file_too_many_temp",
+            t0 + Duration::from_secs(3)
+        ));
+
+        // A distinct error key surfaces immediately without waiting for the previous key's window.
+        assert!(should_emit_clip_file_toast(
+            &mut last,
+            "vibe_clip_file_paste_busy",
+            t0 + Duration::from_millis(3_200)
+        ));
+        assert!(!should_emit_clip_file_toast(
+            &mut last,
+            "vibe_clip_file_paste_busy",
+            t0 + Duration::from_millis(5_000)
+        ));
     }
 }

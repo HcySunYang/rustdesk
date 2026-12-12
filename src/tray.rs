@@ -147,8 +147,12 @@ fn make_tray() -> hbb_common::ResultType<()> {
 
         if let tao::event::Event::NewEvents(tao::event::StartCause::Init) = event {
             // for fixing https://github.com/rustdesk/rustdesk/discussions/10210#discussioncomment-14600745
-            // so we start tray, but not to show it
-            if crate::ui_interface::get_builtin_option(keys::OPTION_HIDE_TRAY) == "Y" {
+            // so we start tray, but not to show it.
+            // On macOS, VibeRemote also owns the single native menu bar NSStatusItem in
+            // MainFlutterWindow.swift (VibeStatusBarController), so `--server` keeps the
+            // tao Cocoa RunLoop alive without registering a duplicate Rust tray icon.
+            let hide_tray = crate::ui_interface::get_builtin_option(keys::OPTION_HIDE_TRAY) == "Y";
+            if should_skip_rust_tray_icon(cfg!(target_os = "macos"), hide_tray) {
                 return;
             }
             // We create the icon once the event loop is actually running
@@ -315,4 +319,21 @@ fn load_icon_from_asset() -> Option<image::DynamicImage> {
         }
     }
     None
+}
+
+fn should_skip_rust_tray_icon(is_macos: bool, hide_tray_builtin: bool) -> bool {
+    is_macos || hide_tray_builtin
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_skip_rust_tray_icon;
+
+    #[test]
+    fn macos_server_skips_legacy_rust_tray_icon_while_preserving_other_platforms() {
+        assert!(should_skip_rust_tray_icon(true, false));
+        assert!(should_skip_rust_tray_icon(true, true));
+        assert!(!should_skip_rust_tray_icon(false, false));
+        assert!(should_skip_rust_tray_icon(false, true));
+    }
 }

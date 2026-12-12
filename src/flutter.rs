@@ -1274,6 +1274,19 @@ impl InvokeUiSession for FlutterHandler {
             );
             return;
         }
+        if msgtype == "vibe-clip-file-toast-error" {
+            const ERROR_DURATION_MS: u32 = 4_000;
+            self.push_event(
+                "toast",
+                &[
+                    ("type", json!("error")),
+                    ("text", json!(text)),
+                    ("dur_msec", json!(ERROR_DURATION_MS)),
+                ],
+                &[],
+            );
+            return;
+        }
         let has_retry = if retry { "true" } else { "" };
         self.push_event(
             "msgbox",

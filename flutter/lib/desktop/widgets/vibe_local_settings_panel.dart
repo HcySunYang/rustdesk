@@ -9,6 +9,7 @@ import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_p2p_diagnostics.dart';
 import 'package:flutter_hbb/common/vibe_update_controller.dart';
+import 'package:flutter_hbb/common/vibe_window_geometry.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_devices_controller.dart';
@@ -38,6 +39,7 @@ class VibeLocalSettingsSnapshot {
     this.autoRelayOnQos = false,
     this.autoMatchHiDpi = false,
     this.capsLockPassthrough = true,
+    this.rememberLastDisplay = true,
     this.hasPermanentPassword = false,
     this.isAppInstalled = true,
     this.daemonInstalled = false,
@@ -62,6 +64,7 @@ class VibeLocalSettingsSnapshot {
   final bool autoRelayOnQos;
   final bool autoMatchHiDpi;
   final bool capsLockPassthrough;
+  final bool rememberLastDisplay;
   final bool hasPermanentPassword;
   final bool isAppInstalled;
   final bool daemonInstalled;
@@ -86,6 +89,7 @@ class VibeLocalSettingsSnapshot {
     bool? autoRelayOnQos,
     bool? autoMatchHiDpi,
     bool? capsLockPassthrough,
+    bool? rememberLastDisplay,
     bool? hasPermanentPassword,
     bool? isAppInstalled,
     bool? daemonInstalled,
@@ -111,6 +115,7 @@ class VibeLocalSettingsSnapshot {
       autoRelayOnQos: autoRelayOnQos ?? this.autoRelayOnQos,
       autoMatchHiDpi: autoMatchHiDpi ?? this.autoMatchHiDpi,
       capsLockPassthrough: capsLockPassthrough ?? this.capsLockPassthrough,
+      rememberLastDisplay: rememberLastDisplay ?? this.rememberLastDisplay,
       hasPermanentPassword: hasPermanentPassword ?? this.hasPermanentPassword,
       isAppInstalled: isAppInstalled ?? this.isAppInstalled,
       daemonInstalled: daemonInstalled ?? this.daemonInstalled,
@@ -180,6 +185,7 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
   bool _passThroughEnabled = true;
   bool _autoMatchHiDpi = false;
   bool _capsLockPassthrough = true;
+  bool _rememberLastDisplay = true;
 
   @override
   void initState() {
@@ -426,6 +432,7 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
     final passThrough = VibeSystemShortcutPassthrough.load();
     final autoMatchHiDpi = VibeAutoMatchHiDpi.load();
     final capsLockPassthrough = VibeCapsLockPassthrough.load();
+    final rememberLastDisplay = VibeRememberLastDisplayPreference.load();
 
     if (!mounted) return;
     setState(() {
@@ -448,6 +455,7 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
       _passThroughEnabled = passThrough;
       _autoMatchHiDpi = autoMatchHiDpi;
       _capsLockPassthrough = capsLockPassthrough;
+      _rememberLastDisplay = rememberLastDisplay;
     });
   }
 
@@ -603,6 +611,19 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
     }
   }
 
+  Future<void> _handleToggleRememberLastDisplay(bool enabled) async {
+    final prev = _rememberLastDisplay;
+    setState(() => _rememberLastDisplay = enabled);
+    try {
+      await VibeRememberLastDisplayPreference.save(enabled);
+    } catch (e) {
+      debugPrint('Failed to persist $kOptionVibeRememberLastDisplay: $e');
+      if (mounted) {
+        setState(() => _rememberLastDisplay = prev);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final updateController = widget.updateController;
@@ -624,6 +645,7 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
           autoRelayOnQos: _autoRelayOnQos,
           autoMatchHiDpi: _autoMatchHiDpi,
           capsLockPassthrough: _capsLockPassthrough,
+          rememberLastDisplay: _rememberLastDisplay,
           hasPermanentPassword: _hasPermanentPassword,
           isAppInstalled: _isAppInstalled,
           daemonInstalled: _daemonInstalled,
@@ -665,6 +687,7 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
         onToggleAutoRelayOnQos: _handleToggleAutoRelayOnQos,
         onToggleAutoMatchHiDpi: _handleToggleAutoMatchHiDpi,
         onToggleCapsLockPassthrough: _handleToggleCapsLockPassthrough,
+        onToggleRememberLastDisplay: _handleToggleRememberLastDisplay,
         onOpenHotkeyEditor: _openHotkeyEditor,
         onRequestPermission: widget.onRequestPermission,
         onOpenContact: widget.onOpenContact,
@@ -705,6 +728,7 @@ class VibeLocalSettingsView extends StatefulWidget {
     this.onToggleAutoRelayOnQos,
     this.onToggleAutoMatchHiDpi,
     this.onToggleCapsLockPassthrough,
+    this.onToggleRememberLastDisplay,
     this.onOpenContact,
     this.updateState,
     this.onCheckForUpdates,
@@ -731,6 +755,7 @@ class VibeLocalSettingsView extends StatefulWidget {
   final ValueChanged<bool>? onToggleAutoRelayOnQos;
   final ValueChanged<bool>? onToggleAutoMatchHiDpi;
   final ValueChanged<bool>? onToggleCapsLockPassthrough;
+  final ValueChanged<bool>? onToggleRememberLastDisplay;
   final VoidCallback? onOpenContact;
   final VibeUpdateState? updateState;
   final VoidCallback? onCheckForUpdates;
@@ -754,6 +779,8 @@ class VibeLocalSettingsView extends StatefulWidget {
       Key('vibe_local_settings_auto_hidpi');
   static const Key capsLockPassthroughSwitchKey =
       Key('vibe_local_settings_capslock_passthrough');
+  static const Key rememberLastDisplaySwitchKey =
+      Key('vibe_local_settings_remember_last_display');
   static const Key daemonCardKey = Key('vibe_local_settings_daemon_card');
   static const Key daemonStatusBadgeKey =
       Key('vibe_local_settings_daemon_status_badge');
@@ -1449,6 +1476,15 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
             value: snap.capsLockPassthrough,
             activeColor: glass.brandOrbitStart,
             onChanged: widget.onToggleCapsLockPassthrough ?? (_) {},
+          ),
+          Divider(height: 14, color: glass.divider),
+          _SettingSwitchRow(
+            switchKey: VibeLocalSettingsView.rememberLastDisplaySwitchKey,
+            title: l10n.settingsRememberLastDisplayTitle,
+            subtitle: l10n.settingsRememberLastDisplaySubtitle,
+            value: snap.rememberLastDisplay,
+            activeColor: glass.brandOrbitStart,
+            onChanged: widget.onToggleRememberLastDisplay ?? (_) {},
           ),
         ],
       ),

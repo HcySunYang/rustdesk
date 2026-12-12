@@ -389,6 +389,24 @@ abstract interface class VibeWorkbenchStrings {
   String get workbenchUpdateReadyTooltip;
   String updateNotificationTitle(String version);
   String get updateNotificationFallbackBody;
+
+  // --- C6: Remember Last Display & Native Menu Bar Tray ---
+  String get settingsRememberLastDisplayTitle;
+  String get settingsRememberLastDisplaySubtitle;
+  String get traySvcReady;
+  String get traySvcConnecting;
+  String get traySvcNotReady;
+  String get traySvcIncomingOff;
+  String get trayOnlineDevicesHeader;
+  String get trayMoreActions;
+  String get trayNoOnlineDevices;
+  String get trayAllowIncoming;
+  String trayActiveSessions(int count);
+  String get trayOpenWorkbench;
+  String get trayCheckUpdates;
+  String get trayQuit;
+  String get trayTooltipBase;
+  String trayTooltipActive(int count);
 }
 
 mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
@@ -1175,6 +1193,41 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   String updateNotificationTitle(String version) => 'VibeRemote $version 已发布';
   @override
   String get updateNotificationFallbackBody => '发现新版本，点击查看更新详情并一键升级';
+
+  // --- C6: Remember Last Display & Native Menu Bar Tray ---
+  @override
+  String get settingsRememberLastDisplayTitle => '记住每台设备上次查看的屏幕';
+  @override
+  String get settingsRememberLastDisplaySubtitle =>
+      '重连多屏 Mac 时自动切回上次查看的屏幕（独立分屏窗口保持各自屏幕）';
+  @override
+  String get traySvcReady => '服务就绪';
+  @override
+  String get traySvcConnecting => '正在连接服务…';
+  @override
+  String get traySvcNotReady => '服务未就绪';
+  @override
+  String get traySvcIncomingOff => '已暂停被控';
+  @override
+  String get trayOnlineDevicesHeader => '在线设备（点击直连桌面）';
+  @override
+  String get trayMoreActions => '文件 / 终端 / 端口转发';
+  @override
+  String get trayNoOnlineDevices => '暂无其他在线设备';
+  @override
+  String get trayAllowIncoming => '允许本设备被控';
+  @override
+  String trayActiveSessions(int count) => '当前活跃连入: $count';
+  @override
+  String get trayOpenWorkbench => '打开工作台';
+  @override
+  String get trayCheckUpdates => '检查更新…';
+  @override
+  String get trayQuit => '退出 VibeRemote';
+  @override
+  String get trayTooltipBase => 'VibeRemote';
+  @override
+  String trayTooltipActive(int count) => 'VibeRemote · $count 个活跃连入';
 }
 
 mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
@@ -2061,4 +2114,42 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
   @override
   String get updateNotificationFallbackBody =>
       'A new version is ready. Click to view release notes and update.';
+
+  // --- C6: Remember Last Display & Native Menu Bar Tray ---
+  @override
+  String get settingsRememberLastDisplayTitle =>
+      'Remember last viewed display per device';
+  @override
+  String get settingsRememberLastDisplaySubtitle =>
+      'Automatically restore your last viewed screen when reconnecting (detached display windows keep their own screen)';
+  @override
+  String get traySvcReady => 'Ready';
+  @override
+  String get traySvcConnecting => 'Connecting…';
+  @override
+  String get traySvcNotReady => 'Offline';
+  @override
+  String get traySvcIncomingOff => 'Incoming Paused';
+  @override
+  String get trayOnlineDevicesHeader => 'Online Devices (Click for Desktop)';
+  @override
+  String get trayMoreActions => 'File / Terminal / Port Forward';
+  @override
+  String get trayNoOnlineDevices => 'No other online devices';
+  @override
+  String get trayAllowIncoming => 'Allow Incoming Connections';
+  @override
+  String trayActiveSessions(int count) => 'Active incoming sessions: $count';
+  @override
+  String get trayOpenWorkbench => 'Open Workbench';
+  @override
+  String get trayCheckUpdates => 'Check for Updates…';
+  @override
+  String get trayQuit => 'Quit VibeRemote';
+  @override
+  String get trayTooltipBase => 'VibeRemote';
+  @override
+  String trayTooltipActive(int count) => count == 1
+      ? 'VibeRemote · 1 active incoming session'
+      : 'VibeRemote · $count active incoming sessions';
 }

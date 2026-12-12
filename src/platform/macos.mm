@@ -2,6 +2,9 @@
 #import <AppKit/AppKit.h>
 #import <IOKit/hidsystem/IOHIDLib.h>
 #include <IOKit/hidsystem/IOHIDParameter.h>
+#include <IOKit/IOMessage.h>
+#include <IOKit/pwr_mgt/IOPMLib.h>
+#import <Network/Network.h>
 #include <Carbon/Carbon.h>
 #include <CoreAudio/CoreAudio.h>
 #include <Security/Authorization.h>
@@ -1508,6 +1511,19 @@ extern "C" bool MacRestoreOutputMute(const MacAudioMuteSnapshot* snapshot, bool 
 
 static void (*g_networkChangeCallback)(void) = nullptr;
 static SCDynamicStoreRef g_networkStore = nullptr;
+static nw_path_monitor_t g_nwPathMonitor = nullptr;
+static dispatch_queue_t g_nwPathQueue = nullptr;
+static bool g_nwHasInitialPath = false;
+static nw_path_status_t g_nwLastStatus = nw_path_status_invalid;
+static uint32_t g_nwLastPrimaryIfaceIndex = 0;
+static uint32_t g_nwLastPrimaryIfaceType = 0;
+static bool g_nwLastIsExpensive = false;
+static bool g_nwLastIsConstrained = false;
+static id g_wakeObserver = nil;
+static IONotificationPortRef g_powerNotifyPort = nullptr;
+static io_object_t g_powerNotifierObject = 0;
+static io_connect_t g_powerRootPort = 0;
+static dispatch_queue_t g_powerQueue = nullptr;
 static std::once_flag g_networkMonitorOnce;
 
 static void NetworkChangeDynamicStoreCallback(
@@ -1523,45 +1539,193 @@ static void NetworkChangeDynamicStoreCallback(
     }
 }
 
+static void StartDynamicStoreMonitor() {
+    SCDynamicStoreContext ctx = {0, nullptr, nullptr, nullptr, nullptr};
+    SCDynamicStoreRef store = SCDynamicStoreCreate(
+        kCFAllocatorDefault,
+        CFSTR("VibeRemoteNetworkMonitor"),
+        NetworkChangeDynamicStoreCallback,
+        &ctx
+    );
+    if (store == nullptr) {
+        return;
+    }
+    CFStringRef keys[3] = {
+        CFSTR("State:/Network/Global/IPv4"),
+        CFSTR("State:/Network/Global/IPv6"),
+        CFSTR("State:/Network/Global/DNS"),
+    };
+    CFArrayRef keyArray = CFArrayCreate(
+        kCFAllocatorDefault,
+        reinterpret_cast<const void**>(keys),
+        3,
+        &kCFTypeArrayCallBacks
+    );
+    if (keyArray != nullptr) {
+        if (SCDynamicStoreSetNotificationKeys(store, keyArray, nullptr)) {
+            dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
+            if (SCDynamicStoreSetDispatchQueue(store, queue)) {
+                g_networkStore = store;
+                CFRelease(keyArray);
+                return;
+            }
+        }
+        CFRelease(keyArray);
+    }
+    CFRelease(store);
+}
+
+static void StartNWPathMonitor() {
+    nw_path_monitor_t monitor = nw_path_monitor_create();
+    if (monitor == nullptr) {
+        return;
+    }
+    dispatch_queue_t queue = dispatch_queue_create(
+        "com.viberemote.network_path_monitor",
+        DISPATCH_QUEUE_SERIAL
+    );
+    if (queue == nullptr) {
+        nw_release(monitor);
+        return;
+    }
+    g_nwPathMonitor = monitor;
+    g_nwPathQueue = queue;
+    nw_path_monitor_set_queue(monitor, queue);
+    nw_path_monitor_set_update_handler(monitor, ^(nw_path_t path) {
+        nw_path_status_t status = nw_path_get_status(path);
+        // Track only the highest-priority primary interface so secondary USB/VPN
+        // interface churn never needlessly resets `/api/vr/signal` or `hbbs`, while
+        // primary route switches and same-interface IP/DNS changes (via SCDynamicStore)
+        // are caught promptly.
+        __block uint32_t primaryIfaceIndex = 0;
+        __block uint32_t primaryIfaceType = 0;
+        nw_path_enumerate_interfaces(path, ^bool(nw_interface_t iface) {
+            primaryIfaceIndex = nw_interface_get_index(iface);
+            primaryIfaceType = static_cast<uint32_t>(nw_interface_get_type(iface));
+            return false;
+        });
+        bool isExpensive = nw_path_is_expensive(path);
+        bool isConstrained = nw_path_is_constrained(path);
+        // Ignore the initial startup snapshot fired immediately on nw_path_monitor_start.
+        if (!g_nwHasInitialPath) {
+            g_nwHasInitialPath = true;
+            g_nwLastStatus = status;
+            g_nwLastPrimaryIfaceIndex = primaryIfaceIndex;
+            g_nwLastPrimaryIfaceType = primaryIfaceType;
+            g_nwLastIsExpensive = isExpensive;
+            g_nwLastIsConstrained = isConstrained;
+            return;
+        }
+        bool changed = (status != g_nwLastStatus) ||
+                       (primaryIfaceIndex != g_nwLastPrimaryIfaceIndex) ||
+                       (primaryIfaceType != g_nwLastPrimaryIfaceType) ||
+                       (isExpensive != g_nwLastIsExpensive) ||
+                       (isConstrained != g_nwLastIsConstrained);
+        g_nwLastStatus = status;
+        g_nwLastPrimaryIfaceIndex = primaryIfaceIndex;
+        g_nwLastPrimaryIfaceType = primaryIfaceType;
+        g_nwLastIsExpensive = isExpensive;
+        g_nwLastIsConstrained = isConstrained;
+        if (changed && status == nw_path_status_satisfied && g_networkChangeCallback != nullptr) {
+            g_networkChangeCallback();
+        }
+    });
+    nw_path_monitor_start(monitor);
+}
+
+static void StartWorkspaceWakeMonitor() {
+    // Dispatch onto the main queue so GUI apps register safely on AppKit's thread,
+    // while headless LaunchDaemons without a Cocoa runloop rely on IORegisterForSystemPower.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            @try {
+                NSNotificationCenter* nc = [[NSWorkspace sharedWorkspace] notificationCenter];
+                if (nc != nil) {
+                    id observer = [nc addObserverForName:NSWorkspaceDidWakeNotification
+                                                  object:nil
+                                                   queue:nil
+                                              usingBlock:^(NSNotification* note) {
+                                                  (void)note;
+                                                  if (g_networkChangeCallback != nullptr) {
+                                                      g_networkChangeCallback();
+                                                  }
+                                              }];
+                    g_wakeObserver = [observer retain];
+                }
+            } @catch (NSException* exception) {
+                NSLog(@"VibeRemote: failed to register NSWorkspaceDidWakeNotification: %@", exception);
+            }
+        }
+    });
+}
+
+static void PowerNotificationCallback(
+    void* refCon,
+    io_service_t service,
+    natural_t messageType,
+    void* messageArgument
+) {
+    (void)refCon;
+    (void)service;
+    switch (messageType) {
+        case kIOMessageCanSystemSleep:
+        case kIOMessageSystemWillSleep:
+            // CRITICAL: always allow sleep immediately; never delay or veto system sleep.
+            if (g_powerRootPort != 0) {
+                IOAllowPowerChange(g_powerRootPort, (long)messageArgument);
+            }
+            break;
+        case kIOMessageSystemHasPoweredOn:
+            if (g_networkChangeCallback != nullptr) {
+                g_networkChangeCallback();
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+static void StartIOPowerWakeMonitor() {
+    io_connect_t rootPort = IORegisterForSystemPower(
+        nullptr,
+        &g_powerNotifyPort,
+        PowerNotificationCallback,
+        &g_powerNotifierObject
+    );
+    if (rootPort == 0 || g_powerNotifyPort == nullptr) {
+        if (g_powerNotifyPort != nullptr) {
+            IONotificationPortDestroy(g_powerNotifyPort);
+            g_powerNotifyPort = nullptr;
+        }
+        return;
+    }
+    dispatch_queue_t queue = dispatch_queue_create(
+        "com.viberemote.power_wake_monitor",
+        DISPATCH_QUEUE_SERIAL
+    );
+    if (queue == nullptr) {
+        IODeregisterForSystemPower(&g_powerNotifierObject);
+        IONotificationPortDestroy(g_powerNotifyPort);
+        IOServiceClose(rootPort);
+        g_powerNotifyPort = nullptr;
+        g_powerNotifierObject = 0;
+        return;
+    }
+    g_powerRootPort = rootPort;
+    g_powerQueue = queue;
+    IONotificationPortSetDispatchQueue(g_powerNotifyPort, queue);
+}
+
 extern "C" void MacStartNetworkChangeMonitor(void (*callback)(void)) {
     if (callback == nullptr) {
         return;
     }
     std::call_once(g_networkMonitorOnce, [callback]() {
         g_networkChangeCallback = callback;
-        SCDynamicStoreContext ctx = {0, nullptr, nullptr, nullptr, nullptr};
-        SCDynamicStoreRef store = SCDynamicStoreCreate(
-            kCFAllocatorDefault,
-            CFSTR("VibeRemoteNetworkMonitor"),
-            NetworkChangeDynamicStoreCallback,
-            &ctx
-        );
-        if (store == nullptr) {
-            return;
-        }
-        CFStringRef keys[3] = {
-            CFSTR("State:/Network/Global/IPv4"),
-            CFSTR("State:/Network/Global/IPv6"),
-            CFSTR("State:/Network/Global/DNS"),
-        };
-        CFArrayRef keyArray = CFArrayCreate(
-            kCFAllocatorDefault,
-            reinterpret_cast<const void**>(keys),
-            3,
-            &kCFTypeArrayCallBacks
-        );
-        if (keyArray != nullptr) {
-            if (SCDynamicStoreSetNotificationKeys(store, keyArray, nullptr)) {
-                dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
-                if (SCDynamicStoreSetDispatchQueue(store, queue)) {
-                    g_networkStore = store;
-                    CFRelease(keyArray);
-                    return;
-                }
-            }
-            CFRelease(keyArray);
-        }
-        CFRelease(store);
+        StartDynamicStoreMonitor();
+        StartNWPathMonitor();
+        StartWorkspaceWakeMonitor();
+        StartIOPowerWakeMonitor();
     });
 }
 

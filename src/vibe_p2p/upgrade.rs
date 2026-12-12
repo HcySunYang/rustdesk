@@ -66,6 +66,7 @@ const CONTROLLED_HOT_SWAP_TIMEOUT: Duration = Duration::from_secs(6);
 const STAGE2_E2EE_READ_TIMEOUT: Duration = Duration::from_secs(6);
 const DELAYED_DROP_DURATION: Duration = Duration::from_millis(1_500);
 pub(crate) const NETWORK_CHANGE_DEBOUNCE: Duration = Duration::from_secs(2);
+pub(crate) const WAKE_RECONNECT_DEBOUNCE: Duration = Duration::from_millis(400);
 const MAX_CONTROLLED_PROBE_ECHOES: usize = 8;
 const HOT_SWAP_HANDSHAKE_MAX_PACKET: usize = 64 * 1024;
 const STEADY_BACKOFF_SECS: [u64; 3] = [60, 180, 600];
@@ -113,6 +114,20 @@ pub fn notify_network_changed() {
 
 pub fn subscribe_network_changes() -> watch::Receiver<u64> {
     NETWORK_CHANGE_CHANNEL.0.subscribe()
+}
+
+/// Awaits a wake/network change notification and coalesces rapid bursts over `debounce`.
+/// Returns `false` if the sender has been closed.
+pub(crate) async fn wait_network_change_debounced(
+    net_rx: &mut watch::Receiver<u64>,
+    debounce: Duration,
+) -> bool {
+    if net_rx.changed().await.is_err() {
+        return false;
+    }
+    time::sleep(debounce).await;
+    let _ = net_rx.borrow_and_update();
+    true
 }
 
 /// Derives a 32-byte zero-trust hot-swap binding key from values exchanged exclusively inside
@@ -2639,5 +2654,32 @@ mod tests {
         );
 
         super::super::diag::clear_temp_force_relay(peer);
+    }
+
+    #[tokio::test]
+    async fn wait_network_change_debounced_coalesces_burst_and_handles_closed_sender() {
+        let (tx, mut rx) = watch::channel(0u64);
+        let waiter = tokio::spawn(async move {
+            let woke = wait_network_change_debounced(&mut rx, Duration::from_millis(60)).await;
+            (woke, rx)
+        });
+
+        for i in 1..=8u64 {
+            tx.send(i).unwrap();
+            time::sleep(Duration::from_millis(4)).await;
+        }
+
+        let (woke, mut rx) = waiter.await.unwrap();
+        assert!(woke);
+        assert!(
+            !rx.has_changed().unwrap(),
+            "burst notifications inside debounce window must coalesce into one clean trigger"
+        );
+
+        drop(tx);
+        assert!(
+            !wait_network_change_debounced(&mut rx, Duration::from_millis(20)).await,
+            "closed watch sender must return false"
+        );
     }
 }

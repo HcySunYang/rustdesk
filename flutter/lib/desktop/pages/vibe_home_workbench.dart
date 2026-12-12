@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +10,7 @@ import 'package:flutter_hbb/common/vibe_auth_service.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
+import 'package:flutter_hbb/common/vibe_tray_menu_state.dart';
 import 'package:flutter_hbb/common/vibe_update_controller.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
@@ -148,6 +150,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
   bool _updateDialogOpen = false;
   bool _boundNativeMenuChannel = false;
   SvcStatus _lastSvcStatus = SvcStatus.connecting;
+  VibeTrayMenuSnapshot? _lastTraySnapshot;
 
   @override
   void initState() {
@@ -179,6 +182,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       _macHostChannel.setMethodCallHandler(_handleMacHostMethodCall);
       _boundNativeMenuChannel = true;
       unawaited(_drainPendingMacHostMethod());
+      _syncNativeStatusBarMenu(force: true);
     }
 
     _authService.addListener(_onAuthChanged);
@@ -187,6 +191,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     gFFI.serverModel.addListener(_onServerModelChanged);
 
     _svcStoppedWorker = ever<bool>(_svcStopped, (_) {
+      _syncNativeStatusBarMenu();
       if (mounted) setState(() {});
     });
     _svcStatusWorker = ever<SvcStatus>(stateGlobal.svcStatus, (next) {
@@ -196,6 +201,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       if (becameReady) {
         _refreshPermanentPasswordState();
       }
+      _syncNativeStatusBarMenu();
       if (mounted) setState(() {});
     });
     _userNameWorker = ever<String>(gFFI.userModel.userName, (_) {
@@ -236,6 +242,42 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     super.dispose();
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncNativeStatusBarMenu(localeOverride: context.vibeLocale);
+  }
+
+  int get _activeIncomingSessionCount {
+    final videoCount = stateGlobal.videoConnCount.value;
+    final clientCount =
+        gFFI.serverModel.clients.where((c) => !c.disconnected).length;
+    return math.max(videoCount, clientCount);
+  }
+
+  void _syncNativeStatusBarMenu({
+    bool force = false,
+    VibeLocale? localeOverride,
+  }) {
+    if (!isMacOS || isWeb || !widget.bindNativeMenuChannel) return;
+    final locale = localeOverride ?? VibeL10n.locale;
+    final snapshot = VibeTrayMenuSnapshot.fromDevices(
+      allowIncoming: !_svcStopped.value,
+      svcStatus: stateGlobal.svcStatus.value,
+      activeIncomingCount: _activeIncomingSessionCount,
+      devices: _devicesController.devices,
+      locale: locale,
+    );
+    if (!force && snapshot == _lastTraySnapshot) return;
+    _lastTraySnapshot = snapshot;
+    final payload = snapshot.toChannelPayload(VibeL10n.stringsFor(locale));
+    unawaited(
+      _macHostChannel
+          .invokeMethod<dynamic>('vibeUpdateStatusBarMenu', payload)
+          .catchError((_) => null),
+    );
+  }
+
   void _onUpdateChanged() {
     if (mounted) setState(() {});
   }
@@ -246,17 +288,83 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     try {
       final pending = await _macHostChannel
           .invokeMethod<String>('vibeConsumePendingHostMethod');
-      if (!mounted || pending == null || pending.isEmpty) return;
-      await _dispatchMacHostMethod(pending);
+      if (mounted && pending != null && pending.isNotEmpty) {
+        await _dispatchMacHostMethod(pending);
+      }
+    } catch (_) {}
+    if (!mounted) return;
+    try {
+      final rawEvents = await _macHostChannel
+          .invokeMethod<List<dynamic>>('vibeConsumePendingHostEvents');
+      if (!mounted || rawEvents == null) return;
+      for (final item in rawEvents) {
+        if (!mounted || item is! Map) continue;
+        final method = item['method']?.toString() ?? '';
+        if (method.isEmpty) continue;
+        await _dispatchMacHostMethod(method, arguments: item['arguments']);
+      }
     } catch (_) {}
   }
 
   Future<dynamic> _handleMacHostMethodCall(MethodCall call) async {
-    await _dispatchMacHostMethod(call.method);
+    await _dispatchMacHostMethod(call.method, arguments: call.arguments);
     return null;
   }
 
-  Future<void> _dispatchMacHostMethod(String method) async {
+  VibeConnectAction _parseTrayConnectAction(String raw) {
+    return switch (raw) {
+      'fileTransfer' => VibeConnectAction.fileTransfer,
+      'terminal' => VibeConnectAction.terminal,
+      'portForward' => VibeConnectAction.portForward,
+      _ => VibeConnectAction.desktop,
+    };
+  }
+
+  Future<void> _dispatchMacHostMethod(
+    String method, {
+    dynamic arguments,
+  }) async {
+    if (method == 'vibeSystemWakeOrNetworkChanged') {
+      final reason = (arguments is Map ? arguments['reason']?.toString() : null)
+              ?.trim() ??
+          'wake';
+      final normalizedReason = reason.isEmpty ? 'wake' : reason;
+      unawaited(_devicesController.refresh(quiet: true));
+      unawaited(_pollRuntimeState());
+      unawaited(
+        rustDeskWinManager.broadcastWakeOrNetworkChanged(normalizedReason),
+      );
+      return;
+    }
+    if (method == 'vibeTrayConnect') {
+      if (arguments is! Map) return;
+      final id = arguments['id']?.toString().trim() ?? '';
+      if (id.isEmpty || !mounted) return;
+      final action = _parseTrayConnectAction(
+        arguments['action']?.toString() ?? 'desktop',
+      );
+      await _handleConnect(id, action);
+      return;
+    }
+    if (method == 'vibeTrayToggleIncoming') {
+      if (arguments is! Map) return;
+      final allowIncoming = arguments['allowIncoming'] == true;
+      await _handleToggleService(
+        allowIncoming,
+        showWindowAfterAuth: false,
+      );
+      return;
+    }
+    if (method == 'vibeTrayOpenWorkbench') {
+      await ensureMainWindowRegisteredForNativeWake();
+      if (!mounted) return;
+      if (_activeNav != VibeHomeNavTab.devices) {
+        setState(() {
+          _activeNav = VibeHomeNavTab.devices;
+        });
+      }
+      return;
+    }
     if (method == 'vibeOpenSettings') {
       await ensureMainWindowRegisteredForNativeWake();
       if (!mounted) return;
@@ -343,12 +451,14 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
   }
 
   void _onDevicesChanged() {
+    _syncNativeStatusBarMenu();
     if (mounted) setState(() {});
   }
 
   void _onServerModelChanged() {
     if (mounted) {
       _devicesController.recompute();
+      _syncNativeStatusBarMenu();
       setState(() {});
     }
   }
@@ -478,6 +588,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       } catch (_) {}
 
       if (!mounted) return;
+      _syncNativeStatusBarMenu();
       if (nextPerms != _permissions ||
           nextGateway != _gatewayHost ||
           nextApiConfigured != _apiServerConfigured ||
@@ -506,11 +617,18 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     );
   }
 
-  Future<void> _handleToggleService(bool allowIncoming) async {
-    await start_service(allowIncoming);
+  Future<void> _handleToggleService(
+    bool allowIncoming, {
+    bool showWindowAfterAuth = true,
+  }) async {
+    await start_service(
+      allowIncoming,
+      showWindowAfterAuth: showWindowAfterAuth,
+    );
     if (mounted) {
       final stopped = await mainGetBoolOption(kOptionStopService);
       _svcStopped.value = stopped;
+      _syncNativeStatusBarMenu();
       setState(() {});
     }
   }

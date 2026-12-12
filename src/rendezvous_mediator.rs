@@ -313,6 +313,13 @@ impl RendezvousMediator {
         log::info!("server restart");
     }
 
+    pub fn restart_for_network_change() {
+        SHOULD_EXIT.store(true, Ordering::SeqCst);
+        MANUAL_RESTARTED.store(true, Ordering::SeqCst);
+        MANUAL_RESTART_NOTIFY.notify_waiters();
+        log::info!("rendezvous mediator restart on wake/network change");
+    }
+
     pub async fn start_all() {
         crate::test_nat_type();
         if config::is_outgoing_only() {
@@ -337,6 +344,27 @@ impl RendezvousMediator {
         let server_p2p = server.clone();
         tokio::spawn(async move {
             crate::vibe_p2p::start_controlled_signaling(server_p2p).await;
+        });
+        #[cfg(target_os = "macos")]
+        tokio::spawn(async move {
+            crate::vibe_p2p::upgrade::ensure_network_change_monitor_started();
+            let mut net_rx = crate::vibe_p2p::upgrade::subscribe_network_changes();
+            let _ = net_rx.borrow_and_update();
+            loop {
+                if !crate::vibe_p2p::upgrade::wait_network_change_debounced(
+                    &mut net_rx,
+                    crate::vibe_p2p::upgrade::WAKE_RECONNECT_DEBOUNCE,
+                )
+                .await
+                {
+                    break;
+                }
+                if !config::option2bool("stop-service", &Config::get_option("stop-service"))
+                    && !crate::platform::installing_service()
+                {
+                    Self::restart_for_network_change();
+                }
+            }
         });
         #[cfg(target_os = "android")]
         let start_lan_listening = true;
@@ -442,6 +470,12 @@ impl RendezvousMediator {
         let mut old_latency = 0;
         let mut ema_latency = 0;
         loop {
+            let restarted = MANUAL_RESTART_NOTIFY.notified();
+            tokio::pin!(restarted);
+            restarted.as_mut().enable();
+            if SHOULD_EXIT.load(Ordering::SeqCst) {
+                break;
+            }
             let mut update_latency = || {
                 last_register_resp = Some(Instant::now());
                 fails = 0;
@@ -470,6 +504,11 @@ impl RendezvousMediator {
                 }
             };
             select! {
+                _ = &mut restarted => {
+                    if SHOULD_EXIT.load(Ordering::SeqCst) {
+                        break;
+                    }
+                },
                 n = socket.next() => {
                     match n {
                         Some(Ok((bytes, _))) => {
@@ -657,6 +696,12 @@ impl RendezvousMediator {
         // we won't support connecting to multiple rendzvous servers any more, so we can use a global variable here.
         Config::set_host_key_confirmed(&rz.host_prefix, false);
         loop {
+            let restarted = MANUAL_RESTART_NOTIFY.notified();
+            tokio::pin!(restarted);
+            restarted.as_mut().enable();
+            if SHOULD_EXIT.load(Ordering::SeqCst) {
+                break;
+            }
             let mut update_latency = || {
                 let latency = last_register_sent
                     .map(|x| x.elapsed().as_micros() as i64)
@@ -665,6 +710,11 @@ impl RendezvousMediator {
                 log::debug!("Latency of {}: {}ms", host, latency as f64 / 1000.);
             };
             select! {
+                _ = &mut restarted => {
+                    if SHOULD_EXIT.load(Ordering::SeqCst) {
+                        break;
+                    }
+                }
                 res = conn.next() => {
                     last_recv_msg = Instant::now();
                     let bytes = res.ok_or_else(|| anyhow::anyhow!("Rendezvous connection is reset by the peer"))??;
@@ -1815,8 +1865,13 @@ mod tests {
     };
     use hbb_common::protobuf::Message as _;
 
+    lazy_static::lazy_static! {
+        static ref RESTART_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::new(());
+    }
+
     #[tokio::test]
     async fn manual_restart_interrupts_retry_wait() {
+        let _guard = RESTART_TEST_LOCK.lock().await;
         const WAKE_TIMEOUT: Duration = Duration::from_secs(1);
         let waiting = wait_for_retry(
             (CONNECT_TIMEOUT / 1000) as _,
@@ -1833,6 +1888,49 @@ mod tests {
             result.is_ok(),
             "restart must interrupt the pending retry delay"
         );
+    }
+
+    #[tokio::test]
+    async fn network_change_restart_coalesces_burst_and_wakes_immediately() {
+        let _guard = RESTART_TEST_LOCK.lock().await;
+        MANUAL_RESTARTED.store(false, Ordering::SeqCst);
+        SHOULD_EXIT.store(false, Ordering::SeqCst);
+
+        // 1. Burst wake/network notifications coalesce into a single debounced trigger.
+        let (tx, mut rx) = tokio::sync::watch::channel(0u64);
+        let debounce_task = tokio::spawn(async move {
+            let woke = crate::vibe_p2p::upgrade::wait_network_change_debounced(
+                &mut rx,
+                Duration::from_millis(60),
+            )
+            .await;
+            (woke, rx.has_changed().unwrap())
+        });
+        for i in 1..=8u64 {
+            tx.send(i).unwrap();
+            tokio::time::sleep(Duration::from_millis(4)).await;
+        }
+        let (woke, still_dirty) = debounce_task.await.unwrap();
+        assert!(woke);
+        assert!(!still_dirty, "burst notifications must coalesce into one wake");
+
+        // 2. restart_for_network_change() wakes a pending select/retry wait immediately.
+        let notified = MANUAL_RESTART_NOTIFY.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        RendezvousMediator::restart_for_network_change();
+        let wake_res = tokio::time::timeout(Duration::from_millis(200), notified).await;
+        let saw_exit = SHOULD_EXIT.load(Ordering::SeqCst);
+        let saw_manual = MANUAL_RESTARTED.load(Ordering::SeqCst);
+        MANUAL_RESTARTED.store(false, Ordering::SeqCst);
+        SHOULD_EXIT.store(false, Ordering::SeqCst);
+
+        assert!(
+            wake_res.is_ok(),
+            "restart_for_network_change must wake pending waiters immediately"
+        );
+        assert!(saw_exit);
+        assert!(saw_manual);
     }
 
     // The places are the bound and they come back on drop: a punch past the limit is declined

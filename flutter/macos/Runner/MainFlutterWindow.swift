@@ -3,6 +3,7 @@ import AVFoundation
 import CoreVideo
 import Darwin
 import FlutterMacOS
+import Network
 import UserNotifications
 import desktop_multi_window
 // import bitsdojo_window_macos
@@ -289,9 +290,405 @@ private final class VibePipWindowSnapshot: NSObject {
     }
 }
 
+private final class VibeStatusBarController: NSObject {
+    private let statusItem: NSStatusItem
+    private var currentAllowIncoming = true
+
+    var onConnect: ((String, String) -> Void)?
+    var onToggleIncoming: ((Bool) -> Void)?
+    var onOpenWorkbench: (() -> Void)?
+    var onCheckForUpdates: (() -> Void)?
+    var onQuit: (() -> Void)?
+
+    override init() {
+        self.statusItem = NSStatusBar.system.statusItem(
+            withLength: NSStatusItem.variableLength
+        )
+        super.init()
+        if let button = statusItem.button {
+            button.image = VibeStatusBarController.makeTemplateIcon()
+            button.imagePosition = .imageLeading
+            button.title = ""
+            button.toolTip = "VibeRemote"
+        }
+        update(payload: [:])
+    }
+
+    func invalidate() {
+        NSStatusBar.system.removeStatusItem(statusItem)
+    }
+
+    private static func makeTemplateIcon() -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let image = NSImage(size: size, flipped: false) { _ in
+            NSColor.labelColor.setStroke()
+            NSColor.labelColor.setFill()
+
+            let screenRect = NSRect(x: 2.0, y: 5.5, width: 14.0, height: 10.0)
+            let screenPath = NSBezierPath(
+                roundedRect: screenRect,
+                xRadius: 2.2,
+                yRadius: 2.2
+            )
+            screenPath.lineWidth = 1.5
+            screenPath.stroke()
+
+            let stand = NSBezierPath()
+            stand.lineWidth = 1.5
+            stand.lineCapStyle = .round
+            stand.move(to: NSPoint(x: 9.0, y: 5.5))
+            stand.line(to: NSPoint(x: 9.0, y: 3.0))
+            stand.move(to: NSPoint(x: 6.2, y: 3.0))
+            stand.line(to: NSPoint(x: 11.8, y: 3.0))
+            stand.stroke()
+
+            let orbitArc = NSBezierPath()
+            orbitArc.lineWidth = 1.25
+            orbitArc.lineCapStyle = .round
+            orbitArc.appendArc(
+                withCenter: NSPoint(x: 9.0, y: 10.5),
+                radius: 3.0,
+                startAngle: 25.0,
+                endAngle: 215.0,
+                clockwise: false
+            )
+            orbitArc.stroke()
+
+            let coreDot = NSBezierPath(
+                ovalIn: NSRect(x: 7.75, y: 9.25, width: 2.5, height: 2.5)
+            )
+            coreDot.fill()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
+    func update(payload: [String: Any]) {
+        assert(Thread.isMainThread, "VibeStatusBarController.update must run on main thread")
+        let allowIncoming = (payload["allowIncoming"] as? Bool) ?? true
+        let svcStatus = (payload["svcStatus"] as? String) ?? "connecting"
+        let activeIncomingCount = max(
+            0,
+            (payload["activeIncomingCount"] as? NSNumber)?.intValue ?? 0
+        )
+        let rawDevices = (payload["devices"] as? [[String: Any]]) ?? []
+        let labels = (payload["labels"] as? [String: String]) ?? [:]
+        currentAllowIncoming = allowIncoming
+
+        func label(_ key: String, fallback: String) -> String {
+            if let value = labels[key], !value.isEmpty {
+                return value
+            }
+            return fallback
+        }
+
+        let defaultSvcLabel: String
+        if !allowIncoming {
+            defaultSvcLabel = "Incoming Paused"
+        } else {
+            switch svcStatus {
+            case "ready":
+                defaultSvcLabel = "Ready"
+            case "connecting":
+                defaultSvcLabel = "Connecting…"
+            default:
+                defaultSvcLabel = "Offline"
+            }
+        }
+        let svcStatusLabel = label("svcStatusLabel", fallback: defaultSvcLabel)
+
+        if let button = statusItem.button {
+            button.title = activeIncomingCount > 0 ? " \(activeIncomingCount)" : ""
+            let fallbackTooltip = activeIncomingCount > 0
+                ? "VibeRemote · \(activeIncomingCount) active"
+                : "VibeRemote"
+            button.toolTip = label("tooltip", fallback: fallbackTooltip)
+        }
+
+        let onlineDevices: [[String: Any]] = Array(
+            rawDevices.filter { dev in
+                let online = (dev["online"] as? Bool) ?? false
+                let isSelf = (dev["isSelf"] as? Bool) ?? false
+                let id = (dev["id"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return online && !isSelf && !id.isEmpty
+            }.prefix(12)
+        )
+
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        let headerItem = NSMenuItem(
+            title: "VibeRemote · \(svcStatusLabel)",
+            action: nil,
+            keyEquivalent: ""
+        )
+        headerItem.isEnabled = false
+        menu.addItem(headerItem)
+        menu.addItem(NSMenuItem.separator())
+
+        let devicesHeader = NSMenuItem(
+            title: label(
+                "onlineDevicesHeader",
+                fallback: "Online Devices (Click for Desktop)"
+            ),
+            action: nil,
+            keyEquivalent: ""
+        )
+        devicesHeader.isEnabled = false
+        menu.addItem(devicesHeader)
+
+        if onlineDevices.isEmpty {
+            let emptyItem = NSMenuItem(
+                title: label("noOnlineDevices", fallback: "No other online devices"),
+                action: nil,
+                keyEquivalent: ""
+            )
+            emptyItem.isEnabled = false
+            menu.addItem(emptyItem)
+        } else {
+            for dev in onlineDevices {
+                let id = (dev["id"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let rawTitle = (dev["title"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let title = rawTitle.isEmpty ? id : rawTitle
+                let subtitle = (dev["subtitle"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let item = NSMenuItem(
+                    title: "● \(title)",
+                    action: #selector(handleConnectMenuItem(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.representedObject = ["id": id, "action": "desktop"]
+                if !subtitle.isEmpty {
+                    item.toolTip = subtitle
+                }
+                menu.addItem(item)
+            }
+
+            let moreItem = NSMenuItem(
+                title: label("moreActions", fallback: "File / Terminal / Port Forward"),
+                action: nil,
+                keyEquivalent: ""
+            )
+            let moreSubmenu = NSMenu()
+            moreSubmenu.autoenablesItems = false
+            let actionEntries: [(String, String, String)] = [
+                ("desktop", "actionDesktop", "Desktop"),
+                ("fileTransfer", "actionFileTransfer", "File Transfer"),
+                ("terminal", "actionTerminal", "Terminal"),
+                ("portForward", "actionPortForward", "Port Forward"),
+            ]
+            for dev in onlineDevices {
+                let id = (dev["id"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let rawTitle = (dev["title"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let title = rawTitle.isEmpty ? id : rawTitle
+                let deviceItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                let deviceSubmenu = NSMenu()
+                deviceSubmenu.autoenablesItems = false
+                for (actionKey, labelKey, fallbackTitle) in actionEntries {
+                    let actItem = NSMenuItem(
+                        title: label(labelKey, fallback: fallbackTitle),
+                        action: #selector(handleConnectMenuItem(_:)),
+                        keyEquivalent: ""
+                    )
+                    actItem.target = self
+                    actItem.representedObject = ["id": id, "action": actionKey]
+                    deviceSubmenu.addItem(actItem)
+                }
+                deviceItem.submenu = deviceSubmenu
+                moreSubmenu.addItem(deviceItem)
+            }
+            moreItem.submenu = moreSubmenu
+            menu.addItem(moreItem)
+        }
+
+        menu.addItem(NSMenuItem.separator())
+
+        let toggleItem = NSMenuItem(
+            title: label("allowIncoming", fallback: "Allow Incoming Connections"),
+            action: #selector(handleToggleIncoming(_:)),
+            keyEquivalent: ""
+        )
+        toggleItem.target = self
+        toggleItem.state = allowIncoming ? .on : .off
+        menu.addItem(toggleItem)
+
+        let activeSessionsItem = NSMenuItem(
+            title: label(
+                "activeSessions",
+                fallback: "Active incoming sessions: \(activeIncomingCount)"
+            ),
+            action: nil,
+            keyEquivalent: ""
+        )
+        activeSessionsItem.isEnabled = false
+        menu.addItem(activeSessionsItem)
+
+        menu.addItem(NSMenuItem.separator())
+
+        let openItem = NSMenuItem(
+            title: label("openWorkbench", fallback: "Open Workbench"),
+            action: #selector(handleOpenWorkbench(_:)),
+            keyEquivalent: ""
+        )
+        openItem.target = self
+        menu.addItem(openItem)
+
+        let updateItem = NSMenuItem(
+            title: label("checkUpdates", fallback: "Check for Updates…"),
+            action: #selector(handleCheckForUpdates(_:)),
+            keyEquivalent: ""
+        )
+        updateItem.target = self
+        menu.addItem(updateItem)
+
+        let quitItem = NSMenuItem(
+            title: label("quit", fallback: "Quit VibeRemote"),
+            action: #selector(handleQuit(_:)),
+            keyEquivalent: ""
+        )
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        statusItem.menu = menu
+    }
+
+    @objc private func handleConnectMenuItem(_ sender: NSMenuItem) {
+        guard let info = sender.representedObject as? [String: String],
+              let id = info["id"], !id.isEmpty,
+              let action = info["action"], !action.isEmpty else {
+            return
+        }
+        onConnect?(id, action)
+    }
+
+    @objc private func handleToggleIncoming(_ sender: NSMenuItem) {
+        onToggleIncoming?(!currentAllowIncoming)
+    }
+
+    @objc private func handleOpenWorkbench(_ sender: NSMenuItem) {
+        onOpenWorkbench?()
+    }
+
+    @objc private func handleCheckForUpdates(_ sender: NSMenuItem) {
+        onCheckForUpdates?()
+    }
+
+    @objc private func handleQuit(_ sender: NSMenuItem) {
+        onQuit?()
+    }
+}
+
+private final class VibeWakeNetworkObserver {
+    private let onTrigger: (String) -> Void
+    private let monitor = NWPathMonitor()
+    private let monitorQueue = DispatchQueue(
+        label: "com.viberemote.client.nwpathmonitor",
+        qos: .utility
+    )
+    private var wakeObserver: NSObjectProtocol?
+    private var hasInitialPath = false
+    private var lastSatisfied = false
+    private var lastSignature = ""
+    private var debounceWorkItem: DispatchWorkItem?
+    private var pendingReason: String?
+
+    init(onTrigger: @escaping (String) -> Void) {
+        self.onTrigger = onTrigger
+        start()
+    }
+
+    deinit {
+        stop()
+    }
+
+    private func start() {
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.scheduleNotify(reason: "wake")
+        }
+
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self = self else { return }
+            let satisfied = path.status == .satisfied
+            // Track only the highest-priority primary interface (`availableInterfaces.first`
+            // is ordered by macOS routing priority) so secondary USB/VPN interface churn
+            // never tears down healthy remote sessions while primary route switches are caught.
+            let primaryIface = path.availableInterfaces.first
+                .map { "\($0.type):\($0.name)" } ?? "none"
+            let signature = "\(primaryIface)|exp:\(path.isExpensive)|con:\(path.isConstrained)"
+
+            if !self.hasInitialPath {
+                self.hasInitialPath = true
+                self.lastSatisfied = satisfied
+                self.lastSignature = signature
+                return
+            }
+
+            let recoveredFromDrop = !self.lastSatisfied && satisfied
+            let interfaceChanged = satisfied && signature != self.lastSignature
+            self.lastSatisfied = satisfied
+            self.lastSignature = signature
+
+            if recoveredFromDrop || interfaceChanged {
+                self.scheduleNotify(reason: "network")
+            }
+        }
+        monitor.start(queue: monitorQueue)
+    }
+
+    private func scheduleNotify(reason: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if self.pendingReason != "wake" || reason == "wake" {
+                self.pendingReason = reason
+            }
+            self.debounceWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self else { return }
+                let resolved = self.pendingReason ?? reason
+                self.pendingReason = nil
+                self.debounceWorkItem = nil
+                self.onTrigger(resolved)
+            }
+            self.debounceWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+        }
+    }
+
+    func stop() {
+        monitor.cancel()
+        if let observer = wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            wakeObserver = nil
+        }
+        let work = debounceWorkItem
+        debounceWorkItem = nil
+        pendingReason = nil
+        work?.cancel()
+    }
+}
+
 class MainFlutterWindow: NSWindow {
     private(set) var mainHostChannel: FlutterMethodChannel?
     private var pendingHostMethod: String?
+    private var pendingHostEvents: [[String: Any]] = []
+    private var statusBarController: VibeStatusBarController?
+    private var wakeNetworkObserver: VibeWakeNetworkObserver?
+
+    deinit {
+        wakeNetworkObserver?.stop()
+        statusBarController?.invalidate()
+    }
 
     private static let vibePipSnapshots = NSMapTable<NSWindow, VibePipWindowSnapshot>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
@@ -363,6 +760,43 @@ class MainFlutterWindow: NSWindow {
         // register self method handler
         let registrar = flutterViewController.registrar(forPlugin: "VibeRemotePlugin")
         setMethodHandler(registrar: registrar, isMainWindow: true)
+        let isConnectionManagerProcess =
+            ProcessInfo.processInfo.arguments.dropFirst().contains("--cm")
+        if !isConnectionManagerProcess {
+            let statusBar = VibeStatusBarController()
+            statusBar.onConnect = { [weak self] id, action in
+                self?.dispatchHostEvent(
+                    "vibeTrayConnect",
+                    arguments: ["id": id, "action": action],
+                    activateWindow: false,
+                    activateApp: true
+                )
+            }
+            statusBar.onToggleIncoming = { [weak self] allowIncoming in
+                self?.dispatchHostEvent(
+                    "vibeTrayToggleIncoming",
+                    arguments: ["allowIncoming": allowIncoming],
+                    activateWindow: false
+                )
+            }
+            statusBar.onOpenWorkbench = { [weak self] in
+                self?.openWorkbenchWindow()
+            }
+            statusBar.onCheckForUpdates = { [weak self] in
+                self?.triggerCheckForUpdates()
+            }
+            statusBar.onQuit = {
+                NSApp.terminate(nil)
+            }
+            self.statusBarController = statusBar
+
+            self.wakeNetworkObserver = VibeWakeNetworkObserver { [weak self] reason in
+                self?.mainHostChannel?.invokeMethod(
+                    "vibeSystemWakeOrNetworkChanged",
+                    arguments: ["reason": reason]
+                )
+            }
+        }
         DispatchQueue.main.async { [weak self] in
             self?.updateMenuBarLanguage(locale: Locale.preferredLanguages.first ?? "en")
         }
@@ -705,6 +1139,49 @@ class MainFlutterWindow: NSWindow {
 
     public func triggerOpenPreferences() {
         dispatchHostMethod("vibeOpenSettings")
+    }
+
+    public func openWorkbenchWindow() {
+        dispatchHostEvent("vibeTrayOpenWorkbench", arguments: nil, activateWindow: true)
+    }
+
+    private func enqueuePendingHostEvent(method: String, arguments: [String: Any]?) {
+        if pendingHostEvents.count >= 16 {
+            pendingHostEvents.removeFirst()
+        }
+        pendingHostEvents.append([
+            "method": method,
+            "arguments": arguments ?? [:],
+        ])
+    }
+
+    private func dispatchHostEvent(
+        _ method: String,
+        arguments: [String: Any]?,
+        activateWindow: Bool,
+        activateApp: Bool = false
+    ) {
+        runOnMainThread { [weak self] in
+            guard let self = self else { return }
+            if activateWindow || activateApp {
+                NSApp.activate(ignoringOtherApps: true)
+            }
+            if activateWindow {
+                if self.isMiniaturized {
+                    self.deminiaturize(nil)
+                }
+                self.makeKeyAndOrderFront(nil)
+            }
+            guard let channel = self.mainHostChannel else {
+                self.enqueuePendingHostEvent(method: method, arguments: arguments)
+                return
+            }
+            channel.invokeMethod(method, arguments: arguments) { [weak self] result in
+                if let obj = result as? NSObject, obj === FlutterMethodNotImplemented {
+                    self?.enqueuePendingHostEvent(method: method, arguments: arguments)
+                }
+            }
+        }
     }
 
     private func dispatchHostMethod(_ method: String) {
@@ -1073,6 +1550,28 @@ class MainFlutterWindow: NSWindow {
                         let method = self.pendingHostMethod
                         self.pendingHostMethod = nil
                         result(method)
+                    }
+
+                case "vibeConsumePendingHostEvents":
+                    guard isMainWindow else {
+                        result([])
+                        break
+                    }
+                    self.runOnMainThread {
+                        let events = self.pendingHostEvents
+                        self.pendingHostEvents.removeAll()
+                        result(events)
+                    }
+
+                case "vibeUpdateStatusBarMenu":
+                    guard isMainWindow,
+                          let payload = call.arguments as? [String: Any] else {
+                        result(false)
+                        break
+                    }
+                    self.runOnMainThread {
+                        self.statusBarController?.update(payload: payload)
+                        result(true)
                     }
 
                 case "vibeShowUpdateNotification":

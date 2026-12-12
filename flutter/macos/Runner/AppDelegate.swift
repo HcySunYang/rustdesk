@@ -5,11 +5,21 @@ import UserNotifications
 @main
 class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
     var launched = false;
-  override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-      dummy_method_to_enforce_bundling()
-    // https://github.com/leanflutter/window_manager/issues/214
-    return false
-  }
+    override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        dummy_method_to_enforce_bundling()
+      // https://github.com/leanflutter/window_manager/issues/214
+      return false
+    }
+
+    override func applicationShouldHandleReopen(
+        _ sender: NSApplication,
+        hasVisibleWindows flag: Bool
+    ) -> Bool {
+        if !flag {
+            resolveMainFlutterWindow()?.openWorkbenchWindow()
+        }
+        return true
+    }
     
     override func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {
         if (launched) {

@@ -501,6 +501,42 @@ abstract interface class VibeRemoteStrings {
   String get chatDeliveredLabel;
   String chatUnreadBadge(int count);
   String get chatCollapsedHint;
+
+  // Clipboard File Paste Failure Toasts (C6)
+  String get clipFileTooManyTemp;
+  String get clipFilePasteBusy;
+  String get clipFilePasteFailed;
+
+  // Remote Canvas Drag & Drop File Upload (C6)
+  String canvasDropHeadline(String targetLabel);
+  String get canvasDropSubheadline;
+  String get canvasDropViewOnlyBlocked;
+  String get canvasDropPermissionBlocked;
+  String get canvasDropNotReadyBlocked;
+  String get canvasDropConnecting;
+  String canvasDropUploadingTitle(int completed, int total);
+  String canvasDropCompletedTitle(int count, String targetLabel);
+  String get canvasDropFailedTitle;
+  String get canvasDropConnectTimeout;
+  String get canvasDropPasswordRequired;
+  String get canvasDropNoValidFiles;
+  String canvasDropConflictTitle(String fileName);
+  String get canvasDropConflictOverwrite;
+  String get canvasDropConflictSkip;
+  String get canvasDropConflictCancel;
+  String get canvasDropCancelTooltip;
+  String get canvasDropDismissTooltip;
+
+  // Non-Blocking Reconnect Capsule (C6)
+  String get reconnectConnecting;
+  String get reconnectConnectingRelay;
+  String get reconnectRelayQueued;
+  String get reconnectWakeRecovering;
+  String get reconnectNetworkRecovering;
+  String reconnectCountdown(int seconds);
+  String get reconnectRetryNow;
+  String get reconnectSwitchRelay;
+  String get reconnectCloseTooltip;
 }
 
 mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
@@ -1503,6 +1539,75 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   String chatUnreadBadge(int count) => '$count 条未读';
   @override
   String get chatCollapsedHint => '点击展开';
+
+  // Clipboard File Paste Failure Toasts (C6)
+  @override
+  String get clipFileTooManyTemp => '剪贴板文件暂存区已满，请先完成粘贴或稍后重试';
+  @override
+  String get clipFilePasteBusy => '上一个文件粘贴任务尚未完成，请稍候再试';
+  @override
+  String get clipFilePasteFailed => '跨机文件粘贴失败，可改用拖放上传或文件传输';
+
+  // Remote Canvas Drag & Drop File Upload (C6)
+  @override
+  String canvasDropHeadline(String targetLabel) =>
+      targetLabel == 'Desktop' ? '松手上传至远端桌面' : '松手上传至远端 $targetLabel';
+  @override
+  String get canvasDropSubheadline => '支持文件与文件夹 · 独立加密通道传输，不中断当前画面';
+  @override
+  String get canvasDropViewOnlyBlocked => '当前为只读模式，无法拖放上传文件';
+  @override
+  String get canvasDropPermissionBlocked => '远端已禁用文件传输权限，无法上传文件';
+  @override
+  String get canvasDropNotReadyBlocked => '远控会话尚未就绪，请稍后再拖放文件';
+  @override
+  String get canvasDropConnecting => '正在建立传输通道…';
+  @override
+  String canvasDropUploadingTitle(int completed, int total) =>
+      '正在上传 ($completed/$total)';
+  @override
+  String canvasDropCompletedTitle(int count, String targetLabel) =>
+      '已上传 $count 项至远端 ~/$targetLabel';
+  @override
+  String get canvasDropFailedTitle => '拖放上传失败';
+  @override
+  String get canvasDropConnectTimeout => '文件传输通道连接超时，请稍后重试';
+  @override
+  String get canvasDropPasswordRequired => '独立文件传输需要设备密码，请使用「文件传输」窗口';
+  @override
+  String get canvasDropNoValidFiles => '未找到可上传的本地文件或文件夹';
+  @override
+  String canvasDropConflictTitle(String fileName) => '远端已存在「$fileName」';
+  @override
+  String get canvasDropConflictOverwrite => '覆盖';
+  @override
+  String get canvasDropConflictSkip => '跳过';
+  @override
+  String get canvasDropConflictCancel => '取消';
+  @override
+  String get canvasDropCancelTooltip => '取消上传';
+  @override
+  String get canvasDropDismissTooltip => '关闭提示';
+
+  // Non-Blocking Reconnect Capsule (C6)
+  @override
+  String get reconnectConnecting => '正在重连…';
+  @override
+  String get reconnectConnectingRelay => '正在切换中继重连…';
+  @override
+  String get reconnectRelayQueued => '本轮拨号结束后将切中继重连…';
+  @override
+  String get reconnectWakeRecovering => '唤醒恢复连接中…';
+  @override
+  String get reconnectNetworkRecovering => '检测到网络变化，正在恢复连接…';
+  @override
+  String reconnectCountdown(int seconds) => '网络波动，$seconds 秒后自动重连…';
+  @override
+  String get reconnectRetryNow => '立即重试';
+  @override
+  String get reconnectSwitchRelay => '切中继';
+  @override
+  String get reconnectCloseTooltip => '断开并关闭';
 }
 
 mixin VibeRemoteStringsEn implements VibeRemoteStrings {
@@ -2576,4 +2681,88 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String chatUnreadBadge(int count) => '$count unread';
   @override
   String get chatCollapsedHint => 'Click to expand';
+
+  // Clipboard File Paste Failure Toasts (C6)
+  @override
+  String get clipFileTooManyTemp =>
+      'File clipboard cache is full. Finish pasting or try again shortly.';
+  @override
+  String get clipFilePasteBusy =>
+      'Previous file paste is still in progress. Please wait.';
+  @override
+  String get clipFilePasteFailed =>
+      'File clipboard paste failed. Try drag-and-drop or File Transfer.';
+
+  // Remote Canvas Drag & Drop File Upload (C6)
+  @override
+  String canvasDropHeadline(String targetLabel) =>
+      'Drop to upload to remote $targetLabel';
+  @override
+  String get canvasDropSubheadline =>
+      'Files & folders supported · Isolated encrypted transfer';
+  @override
+  String get canvasDropViewOnlyBlocked =>
+      'Cannot upload files while View-Only mode is active';
+  @override
+  String get canvasDropPermissionBlocked =>
+      'File transfer is disabled by the remote host';
+  @override
+  String get canvasDropNotReadyBlocked =>
+      'Remote session is not ready yet. Please try again shortly.';
+  @override
+  String get canvasDropConnecting => 'Connecting transfer channel…';
+  @override
+  String canvasDropUploadingTitle(int completed, int total) =>
+      'Uploading ($completed/$total)';
+  @override
+  String canvasDropCompletedTitle(int count, String targetLabel) => count == 1
+      ? 'Uploaded 1 item to remote ~/$targetLabel'
+      : 'Uploaded $count items to remote ~/$targetLabel';
+  @override
+  String get canvasDropFailedTitle => 'Drag-and-drop upload failed';
+  @override
+  String get canvasDropConnectTimeout =>
+      'File transfer channel timed out. Please try again.';
+  @override
+  String get canvasDropPasswordRequired =>
+      'Isolated transfer requires device password. Use the File Transfer window.';
+  @override
+  String get canvasDropNoValidFiles =>
+      'No readable local files or folders were found';
+  @override
+  String canvasDropConflictTitle(String fileName) =>
+      '“$fileName” already exists on remote';
+  @override
+  String get canvasDropConflictOverwrite => 'Overwrite';
+  @override
+  String get canvasDropConflictSkip => 'Skip';
+  @override
+  String get canvasDropConflictCancel => 'Cancel';
+  @override
+  String get canvasDropCancelTooltip => 'Cancel upload';
+  @override
+  String get canvasDropDismissTooltip => 'Dismiss';
+
+  // Non-Blocking Reconnect Capsule (C6)
+  @override
+  String get reconnectConnecting => 'Reconnecting…';
+  @override
+  String get reconnectConnectingRelay => 'Reconnecting via relay…';
+  @override
+  String get reconnectRelayQueued =>
+      'Will switch to relay after current attempt…';
+  @override
+  String get reconnectWakeRecovering => 'Resuming connection after wake…';
+  @override
+  String get reconnectNetworkRecovering =>
+      'Network changed, restoring connection…';
+  @override
+  String reconnectCountdown(int seconds) =>
+      'Connection interrupted · reconnecting in ${seconds}s…';
+  @override
+  String get reconnectRetryNow => 'Retry';
+  @override
+  String get reconnectSwitchRelay => 'Relay';
+  @override
+  String get reconnectCloseTooltip => 'Disconnect and close';
 }

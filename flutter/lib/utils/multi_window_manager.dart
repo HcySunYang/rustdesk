@@ -146,7 +146,28 @@ class RustDeskMultiWindowManager {
       windowIDs,
       jsonEncode(params),
       screenRect: screenRect,
+      display: display,
     );
+  }
+
+  /// Broadcasts macOS system sleep-wake or `NWPathMonitor` network-change
+  /// events to all currently active remote desktop windows so each tab can
+  /// silently recover in `< 3s`.
+  Future<void> broadcastWakeOrNetworkChanged(String reason) async {
+    final snapshot = List<int>.from(_remoteDesktopWindows);
+    for (final windowId in snapshot) {
+      if (_inactiveWindows.contains(windowId)) continue;
+      try {
+        await DesktopMultiWindow.invokeMethod(
+          windowId,
+          kWindowEventVibeWakeOrNetworkChanged,
+          reason,
+        );
+      } catch (e) {
+        debugPrint(
+            'broadcastWakeOrNetworkChanged($reason) failed for window $windowId: $e');
+      }
+    }
   }
 
   Future<int> newSessionWindow(
@@ -189,6 +210,7 @@ class RustDeskMultiWindowManager {
     List<int> windows,
     String msg, {
     Rect? screenRect,
+    int? display,
   }) async {
     if (openInTabs) {
       if (windows.isEmpty) {
@@ -204,7 +226,7 @@ class RustDeskMultiWindowManager {
           if (_inactiveWindows.contains(windowId)) {
             if (screenRect == null) {
               await restoreWindowPosition(type,
-                  windowId: windowId, peerId: remoteId);
+                  windowId: windowId, peerId: remoteId, display: display);
             }
             await DesktopMultiWindow.invokeMethod(windowId, methodName, msg);
             if (methodName != kWindowEventNewRemoteDesktop) {

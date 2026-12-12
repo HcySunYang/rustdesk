@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -21,6 +22,7 @@ import '../../models/input_model.dart';
 import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../common/shared_state.dart';
+import '../../common/vibe_canvas_drop_controller.dart';
 import '../../common/vibe_control_center_state.dart';
 import '../../common/vibe_display_utils.dart';
 import '../../common/vibe_glass/vibe_glass_dialogs.dart';
@@ -29,11 +31,13 @@ import '../../common/vibe_p2p_diagnostics.dart';
 import '../../common/vibe_port_forward_controller.dart';
 import '../../utils/image.dart';
 import '../widgets/remote_toolbar.dart';
+import '../widgets/vibe_canvas_drop_overlay.dart';
 import '../widgets/vibe_control_center.dart';
 import '../widgets/vibe_display_tab_bar.dart';
 import '../widgets/vibe_p2p_diagnostics_card.dart';
 import '../widgets/vibe_pip_overlay.dart';
 import '../widgets/vibe_port_forward_popover.dart';
+import '../widgets/vibe_reconnect_capsule.dart';
 import '../widgets/kb_layout_type_chooser.dart';
 import '../widgets/tabbar_widget.dart';
 import 'macos_full_screen_focus_recovery.dart';
@@ -86,6 +90,13 @@ class RemotePage extends StatefulWidget {
     // Release before removing the source tab. Its delayed disposal must not
     // disable a native keyboard hook already acquired by the destination page.
     (_lastState.value! as _RemotePageState)._releaseMacOSRemoteInput();
+  }
+
+  void onSystemWakeOrNetworkChanged(String reason) {
+    final state = _lastState.value;
+    if (state is _RemotePageState && state.mounted) {
+      state._ffi.ffiModel.onSystemWakeOrNetworkChanged(reason);
+    }
   }
 
   @override
@@ -145,8 +156,10 @@ class _RemotePageState extends State<RemotePage>
       const BindVibeP2pDiagnosticsBridge();
   final RxBool _vibeInputEscaped = false.obs;
   final RxInt _vibeActivePortForwardCount = 0.obs;
+  final RxBool _vibeDropHovering = false.obs;
   final VibeAutoHiDpiMatcher _autoHiDpiMatcher = VibeAutoHiDpiMatcher();
   VibePortForwardTunnelController? _vibePortForwardController;
+  VibeCanvasDropController? _vibeCanvasDropController;
   bool _vibeHotkeyRecording = false;
   bool _vibeHardwareKeyRegistered = false;
   final _cursorOverImage = false.obs;
@@ -520,6 +533,106 @@ class _RemotePageState extends State<RemotePage>
     if (!mounted) return;
     _vibeActivePortForwardCount.value =
         _vibePortForwardController?.activeCount ?? 0;
+  }
+
+  VibeCanvasDropController _ensureVibeCanvasDropController() {
+    final existing = _vibeCanvasDropController;
+    if (existing != null && !existing.isDisposed) {
+      return existing;
+    }
+    final created = VibeCanvasDropController(
+      peerId: widget.id,
+      forceRelay: widget.forceRelay ?? false,
+      password: widget.password ?? '',
+      isSharedPassword: widget.isSharedPassword ?? false,
+      connTokenProvider: () {
+        try {
+          return bind.sessionGetConnToken(sessionId: _ffi.sessionId);
+        } catch (_) {
+          return null;
+        }
+      },
+      loginMethodProvider: () {
+        try {
+          return bind.sessionGetCommonSync(
+                sessionId: _ffi.sessionId,
+                key: 'login_method',
+                param: '',
+              ) ??
+              '';
+        } catch (_) {
+          return '';
+        }
+      },
+      loginMethod: widget.loginMethod,
+      remoteIsWindowsHint: _ffi.ffiModel.isPeerWindows,
+      onBatchCompleted: (uploadedCount, targetSubdir) {
+        if (!mounted) return;
+        showToast(
+          VibeL10n.current.canvasDropCompletedTitle(uploadedCount, targetSubdir),
+          tone: VibeToastTone.success,
+        );
+      },
+      onErrorToast: (message) {
+        if (!mounted) return;
+        showToast(message, tone: VibeToastTone.error);
+      },
+    );
+    _vibeCanvasDropController = created;
+    if (mounted) {
+      setState(() {});
+    }
+    return created;
+  }
+
+  String _resolveVibeDropTargetSubdir() {
+    final existing = _vibeCanvasDropController;
+    if (existing != null) return existing.targetSubdir;
+    try {
+      return sanitizeVibeDropTargetSubdir(
+        bind.getLocalFlutterOption(k: kOptionVibeDropTargetSubdir),
+      );
+    } catch (_) {
+      return kVibeDefaultDropTargetSubdir;
+    }
+  }
+
+  void _handleVibeCanvasDrop(DropDoneDetails details) {
+    _vibeDropHovering.value = false;
+    if (!mounted ||
+        !_useVibeMacOSChrome ||
+        !_isSelectedTab ||
+        stateGlobal.vibePipMode.isTrue) {
+      return;
+    }
+    if (_ffi.ffiModel.pi.isSet.isFalse) {
+      showToast(
+        VibeL10n.current.canvasDropNotReadyBlocked,
+        tone: VibeToastTone.warning,
+      );
+      return;
+    }
+    if (_ffi.ffiModel.viewOnly) {
+      showToast(
+        VibeL10n.current.canvasDropViewOnlyBlocked,
+        tone: VibeToastTone.warning,
+      );
+      return;
+    }
+    if (_ffi.ffiModel.permissions['file'] == false) {
+      showToast(
+        VibeL10n.current.canvasDropPermissionBlocked,
+        tone: VibeToastTone.warning,
+      );
+      return;
+    }
+    final paths = details.files
+        .map((file) => file.path)
+        .where((p) => p.trim().isNotEmpty)
+        .toList(growable: false);
+    if (paths.isEmpty) return;
+    final controller = _ensureVibeCanvasDropController();
+    unawaited(controller.enqueueLocalPaths(paths));
   }
 
   Future<void> _openVibePortForwardPopover() async {
@@ -977,6 +1090,9 @@ class _RemotePageState extends State<RemotePage>
 
   void _onMacOSTabStateChanged(DesktopTabState _) {
     if (!_isSelectedTab) {
+      if (_vibeDropHovering.value) {
+        _vibeDropHovering.value = false;
+      }
       if (_vibeControlCenterExpanded.value) {
         _setVibeControlCenterExpanded(false);
       }
@@ -1446,6 +1562,9 @@ class _RemotePageState extends State<RemotePage>
       pfController.removeListener(_onVibePortForwardChanged);
       pfController.dispose();
     }
+    final dropController = _vibeCanvasDropController;
+    _vibeCanvasDropController = null;
+    dropController?.dispose();
     _vibePipModeWorker?.dispose();
     _vibePipModeWorker = null;
     _vibePipController.removeListener(_onVibePipControllerChanged);
@@ -1593,7 +1712,9 @@ class _RemotePageState extends State<RemotePage>
             child: Stack(
               children: [
                 _ffi.ffiModel.pi.isSet.isTrue &&
-                        _ffi.ffiModel.waitForFirstImage.isTrue
+                        _ffi.ffiModel.waitForFirstImage.isTrue &&
+                        !(_useVibeMacOSChrome &&
+                            _ffi.ffiModel.vibeSilentReconnectInProgress)
                     ? emptyOverlay()
                     : () {
                         if (!_ffi.ffiModel.isPeerAndroid) {
@@ -1745,6 +1866,79 @@ class _RemotePageState extends State<RemotePage>
                       );
                     }),
                   ),
+                if (_useVibeMacOSChrome)
+                  Obx(() {
+                    final reconnectState =
+                        _ffi.ffiModel.vibeReconnectState.value;
+                    if (!reconnectState.active) {
+                      return const SizedBox.shrink();
+                    }
+                    return Positioned(
+                      top: 12,
+                      left: 16,
+                      right: 16,
+                      child: Center(
+                        child: VibeReconnectCapsule(
+                          state: reconnectState,
+                          onRetryNow: () => _ffi.ffiModel.reconnect(
+                            _ffi.dialogManager,
+                            sessionId,
+                            reconnectState.forceRelay ||
+                                (widget.forceRelay ?? false),
+                            silent: true,
+                          ),
+                          onSwitchRelay: () =>
+                              _ffi.ffiModel.requestVibeSwitchToRelay(
+                            _ffi.dialogManager,
+                            sessionId,
+                          ),
+                          onClose: closeConnection,
+                        ),
+                      ),
+                    );
+                  }),
+                if (_useVibeMacOSChrome)
+                  Obx(() {
+                    if (stateGlobal.vibePipMode.isTrue ||
+                        _vibeDropHovering.isFalse) {
+                      return const SizedBox.shrink();
+                    }
+                    final targetSubdir = _resolveVibeDropTargetSubdir();
+                    return Positioned.fill(
+                      child: VibeCanvasDropOverlay(targetSubdir: targetSubdir),
+                    );
+                  }),
+                if (_useVibeMacOSChrome && _vibeCanvasDropController != null)
+                  Obx(() {
+                    if (stateGlobal.vibePipMode.isTrue) {
+                      return const SizedBox.shrink();
+                    }
+                    final controller = _vibeCanvasDropController!;
+                    return Positioned(
+                      right: 16,
+                      bottom: 16,
+                      child: AnimatedBuilder(
+                        animation: controller,
+                        builder: (context, _) {
+                          final dropState = controller.state;
+                          if (!dropState.isVisible) {
+                            return const SizedBox.shrink();
+                          }
+                          return VibeCanvasUploadProgressPill(
+                            state: dropState,
+                            onCancelAll: () => unawaited(controller.cancelAll()),
+                            onDismiss: controller.dismiss,
+                            onOverwriteConflict: () =>
+                                unawaited(controller.resolveConflictOverwrite()),
+                            onSkipConflict: () =>
+                                unawaited(controller.resolveConflictSkip()),
+                            onCancelConflict: () =>
+                                unawaited(controller.resolveConflictCancel()),
+                          );
+                        },
+                      ),
+                    );
+                  }),
                 _ffi.ffiModel.pi.isSet.isFalse ? emptyOverlay() : Offstage(),
               ],
             ),
@@ -1754,6 +1948,22 @@ class _RemotePageState extends State<RemotePage>
       if (!_useVibeMacOSChrome) {
         return remoteCanvasStack;
       }
+      final dropEnabledCanvas = Obx(() {
+        widget.tabController?.state.value;
+        final canAcceptDrop = _isSelectedTab && stateGlobal.vibePipMode.isFalse;
+        return VibeCanvasDropTarget(
+          enabled: canAcceptDrop,
+          onDragEntered: () {
+            if (!_isSelectedTab || stateGlobal.vibePipMode.isTrue) return;
+            _vibeDropHovering.value = true;
+          },
+          onDragExited: () {
+            _vibeDropHovering.value = false;
+          },
+          onDragDone: _handleVibeCanvasDrop,
+          child: remoteCanvasStack,
+        );
+      });
       // Keep top-bar transitions inside a local Obx under BlockableOverlay so
       // the outer Obx only subscribes to pi.isSet / waitForFirstImage and
       // never freezes inside Overlay.initialEntries or dismisses dialogs.
@@ -1790,7 +2000,7 @@ class _RemotePageState extends State<RemotePage>
             }
             return const SizedBox.shrink();
           }),
-          Expanded(child: remoteCanvasStack),
+          Expanded(child: dropEnabledCanvas),
         ],
       );
     }

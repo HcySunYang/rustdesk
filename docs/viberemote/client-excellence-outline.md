@@ -31,7 +31,7 @@
 | **`C3`** | 弱中继 / 限带宽客户端极限优化（中继感知降载、反压解耦与缓冲治理） | **Wave 2 · P0** | `C2` | Senior Core Engineer | **是（必审）** | `[x]` (`DONE`) |
 | **`C4`** | 采集 / 编码热循环真正零拷贝与 `Balanced` 码率上限解锁 | **Wave 2 · P0** | `C1` | Senior Core Engineer | 否（按需） | `[x]` (`DONE`) |
 | **`C5`** | Mac 原生操控手感超越包（连续触控板/捏合 + `CapsLock` + Retina 60Hz 光标 + 自动 HiDPI） | **Wave 3 · P0** | `C1` | Senior Core + Client Engineer | 否（涉 `rdev::grab` 可选审） | `[x]` (`DONE`) |
-| **`C6`** | 原生桌面工作流升级（桌面直拖文件 + 菜单栏 `NSStatusItem` 快连 + 唤醒秒连 + 多屏窗位记忆） | **Wave 3 · P1** | `C1` | Senior Client + Core Engineer | 否（按需） | `[ ]` |
+| **`C6`** | 原生桌面工作流升级（桌面直拖文件 + 菜单栏 `NSStatusItem` 快连 + 唤醒秒连 + 多屏窗位记忆） | **Wave 3 · P1** | `C1` | Senior Client + Core Engineer | 否（按需） | `[x]` (`DONE`) |
 | **`C7`** | macOS `CGVirtualDisplay` 动态虚拟扩展屏（合盖/无头被控 + `+` 扩展屏 · 收编原 `1.11`） | **Wave 3 · P1** | `C1`, `C5` | Senior Core + Client Engineer | **是（必审）** | `[ ]` |
 
 > **并行建议**：完成 `C1` 后，`C2 → C3`（传输与中继线）、`C4`（采集编码线）、`C5`（输入/光标/HiDPI 线）与 `C6`（桌面工作流线）文件边界基本正交，可按需分批推进；`C7` 在 `C5` 固化 HiDPI 与坐标契约后落地。
@@ -171,7 +171,7 @@
 
 ---
 
-## Task `C6` · 原生 macOS 桌面工作流升级（Wave 3）
+## Task `C6` · 原生 macOS 桌面工作流升级（Wave 3 · `DONE`）
 
 - **优先级**：P1（高频工作流与唤醒无感化）｜ **前置依赖**：`C1` ｜ **建议角色**：`VibeRemote Senior Client Engineer` + `VibeRemote Senior Core Engineer`（支持子切片 `C6-dnd-tray` / `C6-wake-reconnect`）
 - **参考规格**：[client-excellence-spec.md §3.6](./client-excellence-spec.md)
@@ -186,8 +186,8 @@
   3. **睡眠唤醒与切网秒重连**：原生订阅 `NSWorkspace.didWakeNotification` + `NWPathMonitor`，被控端补齐 `/api/vr/signal` 10s 写超时/60s 读超时并立即重连注册，控端静默发起重连（封顶退避 + 非阻断半透明重连胶囊取代全屏阻断错误弹窗）；
   4. **多屏独立窗几何记忆**：按 `(peerId, displayIndex)` 记忆独立窗位置并可选记忆上次屏幕。
 - **验收标准（DoD）**：
-  - [ ] Rust 单测覆盖 `/api/vr/signal` 读写超时断开重连与唤醒信号防抖触发；`cargo test --offline --lib` 与 `cargo check --offline --bin service` 全绿；
-  - [ ] Flutter 单测/Widget 测覆盖画布拖放状态机与隔离传输、非阻断重连胶囊与封顶退避、`(peerId, displayIndex)` 窗口几何读写与双防回退门禁；`flutter analyze --no-pub`、`flutter test --no-pub` 与 `./scripts/build-macos-dev.sh --release --skip-cargo`（验证 Swift 零告警编签）全绿；
+  - [x] Rust 单测覆盖 `/api/vr/signal` 读写超时断开重连与唤醒信号防抖触发；`cargo test --offline --lib` 与 `cargo check --offline --bin service` 全绿；
+  - [x] Flutter 单测/Widget 测覆盖画布拖放状态机与隔离传输、非阻断重连胶囊与封顶退避、`(peerId, displayIndex)` 窗口几何读写与双防回退门禁；`flutter analyze --no-pub`、`flutter test --no-pub` 与 `./scripts/build-macos-dev.sh --release --test`（验证 Swift 零告警编签与 Release 全量单测）全绿；
   - [ ] **双 Mac 真机实测清单（未验证边界）**：从本地 Finder 拖拽单文件/文件夹至远程桌面画布上传完成、关闭主窗后通过 macOS 菜单栏 1 键直连设备、合盖唤醒/切 Wi-Fi↔热点 `< 3 s` 无感恢复连接、双屏拖出独立窗下次重连回落原显示器。
 
 ---

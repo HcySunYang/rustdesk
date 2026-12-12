@@ -1,7 +1,9 @@
+#[cfg(not(target_os = "ios"))]
+use hbb_common::{futures_util::Stream, tokio::sync::watch};
 use hbb_common::{
     anyhow::{anyhow, bail},
     config::{self, Config, LocalConfig},
-    futures_util::{SinkExt, StreamExt},
+    futures_util::{Sink, SinkExt, StreamExt},
     log,
     rand::{self, Rng},
     tokio::{
@@ -38,7 +40,12 @@ pub const SIGNAL_ROLE_HOST: &str = "host";
 pub const SIGNAL_ROLE_CLIENT: &str = "client";
 pub const MAX_SIGNAL_BYTES: usize = 16 * 1024;
 pub const MAX_TRICKLE_ICE_PER_SESSION: usize = 64;
+pub const SIGNAL_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+pub const SIGNAL_READ_TIMEOUT: Duration = Duration::from_secs(60);
 const SIGNAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+const SIGNAL_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+#[cfg(not(target_os = "ios"))]
+const SIGNAL_NETWORK_CHANGE_CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 const SIGNAL_PING_INTERVAL: Duration = Duration::from_secs(45);
 const SIGNAL_IDLE_RECHECK: Duration = Duration::from_secs(5);
 #[cfg(not(target_os = "ios"))]
@@ -252,6 +259,20 @@ pub async fn connect_signal_ws(
     Ok(ws_stream)
 }
 
+async fn send_ws_with_timeout<S, E>(sink: &mut S, msg: WsMessage, timeout: Duration) -> bool
+where
+    S: Sink<WsMessage, Error = E> + Unpin,
+{
+    matches!(time::timeout(timeout, sink.send(msg)).await, Ok(Ok(())))
+}
+
+async fn close_ws_with_timeout<S, E>(sink: &mut S, timeout: Duration)
+where
+    S: Sink<WsMessage, Error = E> + Unpin,
+{
+    let _ = time::timeout(timeout, sink.close()).await;
+}
+
 /// Lightweight per-attempt WSS signaling session used by the controlling side during Stage 1.
 /// Dropping the session cancels its background I/O pump and closes the socket cleanly.
 pub struct SignalSession {
@@ -276,12 +297,18 @@ impl SignalSession {
                 tokio::select! {
                     maybe_out = out_rx.recv() => {
                         let Some(env) = maybe_out else {
-                            let _ = sink.close().await;
+                            close_ws_with_timeout(&mut sink, SIGNAL_CLOSE_TIMEOUT).await;
                             break;
                         };
                         match encode_envelope(&env) {
                             Ok(text) => {
-                                if sink.send(WsMessage::Text(text.into())).await.is_err() {
+                                if !send_ws_with_timeout(
+                                    &mut sink,
+                                    WsMessage::Text(text.into()),
+                                    SIGNAL_WRITE_TIMEOUT,
+                                )
+                                .await
+                                {
                                     break;
                                 }
                             }
@@ -303,7 +330,15 @@ impl SignalSession {
                                             serde_json::json!({}),
                                         );
                                         if let Ok(t) = encode_envelope(&pong) {
-                                            let _ = sink.send(WsMessage::Text(t.into())).await;
+                                            if !send_ws_with_timeout(
+                                                &mut sink,
+                                                WsMessage::Text(t.into()),
+                                                SIGNAL_WRITE_TIMEOUT,
+                                            )
+                                            .await
+                                            {
+                                                break;
+                                            }
                                         }
                                     } else if in_tx.send(env).await.is_err() {
                                         break;
@@ -311,7 +346,13 @@ impl SignalSession {
                                 }
                             }
                             Some(Ok(WsMessage::Ping(data))) => {
-                                if sink.send(WsMessage::Pong(data)).await.is_err() {
+                                if !send_ws_with_timeout(
+                                    &mut sink,
+                                    WsMessage::Pong(data),
+                                    SIGNAL_WRITE_TIMEOUT,
+                                )
+                                .await
+                                {
                                     break;
                                 }
                             }
@@ -362,6 +403,74 @@ async fn read_local_access_token_from_disk() -> String {
         .to_owned()
 }
 
+#[cfg(not(target_os = "ios"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ControlledWsExit {
+    Disconnected,
+    Superseded,
+    NetworkChanged,
+}
+
+#[cfg(not(target_os = "ios"))]
+trait ControlledWsCallbacks {
+    fn is_disabled_sync(&self) -> bool;
+    fn check_should_close(&self) -> impl std::future::Future<Output = bool> + Send;
+    fn check_token_valid(&self) -> impl std::future::Future<Output = bool> + Send;
+    fn on_signal(
+        &self,
+        env: SignalEnvelope,
+        out_tx: mpsc::Sender<SignalEnvelope>,
+    ) -> impl std::future::Future<Output = ()> + Send;
+}
+
+#[cfg(not(target_os = "ios"))]
+struct ProdControlledWsCallbacks<'a> {
+    connected_token: &'a str,
+    responder: Arc<super::punch::ControlledResponder>,
+}
+
+#[cfg(not(target_os = "ios"))]
+impl ControlledWsCallbacks for ProdControlledWsCallbacks<'_> {
+    fn is_disabled_sync(&self) -> bool {
+        is_controlled_service_disabled()
+    }
+
+    async fn check_should_close(&self) -> bool {
+        is_controlled_service_disabled() || !super::is_vibe_p2p_enabled_for_server().await
+    }
+
+    async fn check_token_valid(&self) -> bool {
+        let latest_token = read_local_access_token_from_disk().await;
+        !latest_token.is_empty() && latest_token == self.connected_token
+    }
+
+    async fn on_signal(&self, env: SignalEnvelope, out_tx: mpsc::Sender<SignalEnvelope>) {
+        self.responder.handle_incoming_signal(env, out_tx).await;
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+async fn wait_reconnect_backoff(
+    backoff: Duration,
+    service_notify: &Notify,
+    net_rx: &mut watch::Receiver<u64>,
+    debounce: Duration,
+) -> bool {
+    let state_notified = service_notify.notified();
+    tokio::pin!(state_notified);
+    state_notified.as_mut().enable();
+    let net_wait = async {
+        if !super::upgrade::wait_network_change_debounced(net_rx, debounce).await {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        _ = time::sleep(backoff) => false,
+        _ = &mut state_notified => false,
+        _ = net_wait => true,
+    }
+}
+
 /// Long-lived controlled-side signaling daemon started from `RendezvousMediator::start_all()`.
 #[cfg(not(target_os = "ios"))]
 pub async fn run_controlled_signal_loop(server: ServerPtr) {
@@ -388,6 +497,8 @@ pub async fn run_controlled_signal_loop(server: ServerPtr) {
         }
     }));
 
+    let mut net_rx = super::upgrade::subscribe_network_changes();
+    let _ = net_rx.borrow_and_update();
     let mut attempt: u32 = 0;
 
     loop {
@@ -398,12 +509,14 @@ pub async fn run_controlled_signal_loop(server: ServerPtr) {
                 _ = state_notified => {}
                 _ = time::sleep(SIGNAL_IDLE_RECHECK) => {}
             }
+            let _ = net_rx.borrow_and_update();
             continue;
         }
 
         let Some(ws_url) = super::resolve_signal_ws_url() else {
             attempt = 0;
             time::sleep(SIGNAL_IDLE_RECHECK).await;
+            let _ = net_rx.borrow_and_update();
             continue;
         };
 
@@ -412,9 +525,13 @@ pub async fn run_controlled_signal_loop(server: ServerPtr) {
         if my_id.is_empty() || access_token.is_empty() {
             attempt = 0;
             time::sleep(SIGNAL_IDLE_RECHECK).await;
+            let _ = net_rx.borrow_and_update();
             continue;
         }
 
+        // Clear any wake/network events observed prior to starting this fresh dial so only
+        // transitions occurring during or after connect trigger a reconnect.
+        let _ = net_rx.borrow_and_update();
         match connect_signal_ws(&ws_url, &access_token, &my_id, SIGNAL_ROLE_HOST).await {
             Ok(ws) => {
                 log::info!("vibe_p2p controlled signal WSS connected");
@@ -425,16 +542,31 @@ pub async fn run_controlled_signal_loop(server: ServerPtr) {
                 tokio::spawn(async move {
                     warm_responder.ensure_warm().await;
                 });
-                let superseded =
-                    drive_controlled_ws(ws, &my_id, &access_token, responder.clone()).await;
-                if superseded {
-                    // Local UI process briefly claimed this device_id for an outgoing Stage 1
-                    // handshake; yield long enough for Stage 1 to finish before reconnecting.
-                    log::debug!(
-                        "vibe_p2p controlled signal superseded (4409); yielding {}s",
-                        SIGNAL_SUPERSEDED_YIELD.as_secs()
-                    );
-                    time::sleep(SIGNAL_SUPERSEDED_YIELD).await;
+                match drive_controlled_ws(
+                    ws,
+                    &my_id,
+                    &access_token,
+                    responder.clone(),
+                    &mut net_rx,
+                )
+                .await
+                {
+                    ControlledWsExit::Superseded => {
+                        // Local UI process briefly claimed this device_id for an outgoing Stage 1
+                        // handshake; yield long enough for Stage 1 to finish before reconnecting.
+                        log::debug!(
+                            "vibe_p2p controlled signal superseded (4409); yielding {}s",
+                            SIGNAL_SUPERSEDED_YIELD.as_secs()
+                        );
+                        time::sleep(SIGNAL_SUPERSEDED_YIELD).await;
+                    }
+                    ControlledWsExit::NetworkChanged => {
+                        log::info!(
+                            "vibe_p2p controlled signal reconnecting immediately after wake/network change"
+                        );
+                        attempt = 0;
+                    }
+                    ControlledWsExit::Disconnected => {}
                 }
             }
             Err(err) => {
@@ -447,7 +579,19 @@ pub async fn run_controlled_signal_loop(server: ServerPtr) {
                     err
                 );
                 attempt = attempt.saturating_add(1);
-                time::sleep(Duration::from_millis(backoff)).await;
+                if wait_reconnect_backoff(
+                    Duration::from_millis(backoff),
+                    &SERVICE_STATE_NOTIFY,
+                    &mut net_rx,
+                    super::upgrade::WAKE_RECONNECT_DEBOUNCE,
+                )
+                .await
+                {
+                    log::info!(
+                        "vibe_p2p controlled signal resetting backoff after wake/network change"
+                    );
+                    attempt = 0;
+                }
             }
         }
     }
@@ -459,58 +603,124 @@ async fn drive_controlled_ws(
     my_id: &str,
     connected_token: &str,
     responder: Arc<super::punch::ControlledResponder>,
-) -> bool {
-    let (mut sink, mut stream) = ws.split();
-    let (out_tx, mut out_rx) = mpsc::channel::<SignalEnvelope>(SIGNAL_OUTBOUND_QUEUE);
-    let mut ping_interval = time::interval(SIGNAL_PING_INTERVAL);
+    net_rx: &mut watch::Receiver<u64>,
+) -> ControlledWsExit {
+    let (sink, stream) = ws.split();
+    let (out_tx, out_rx) = mpsc::channel::<SignalEnvelope>(SIGNAL_OUTBOUND_QUEUE);
+    let callbacks = ProdControlledWsCallbacks {
+        connected_token,
+        responder,
+    };
+    drive_ws_io_loop(
+        sink,
+        stream,
+        my_id,
+        out_tx,
+        out_rx,
+        net_rx,
+        SIGNAL_PING_INTERVAL,
+        SIGNAL_WRITE_TIMEOUT,
+        SIGNAL_READ_TIMEOUT,
+        super::upgrade::WAKE_RECONNECT_DEBOUNCE,
+        &callbacks,
+    )
+    .await
+}
+
+#[cfg(not(target_os = "ios"))]
+#[allow(clippy::too_many_arguments)]
+async fn drive_ws_io_loop<S, SE, R, RE, C>(
+    mut sink: S,
+    mut stream: R,
+    my_id: &str,
+    out_tx: mpsc::Sender<SignalEnvelope>,
+    mut out_rx: mpsc::Receiver<SignalEnvelope>,
+    net_rx: &mut watch::Receiver<u64>,
+    ping_interval_dur: Duration,
+    write_timeout: Duration,
+    read_timeout: Duration,
+    wake_debounce: Duration,
+    callbacks: &C,
+) -> ControlledWsExit
+where
+    S: Sink<WsMessage, Error = SE> + Unpin,
+    R: Stream<Item = Result<WsMessage, RE>> + Unpin,
+    C: ControlledWsCallbacks + Sync,
+{
+    let mut ping_interval = time::interval(ping_interval_dur);
+    ping_interval.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
     ping_interval.tick().await; // consume immediate first tick
+
+    let read_sleep = time::sleep_until(time::Instant::now() + read_timeout);
+    tokio::pin!(read_sleep);
+
+    // Pin outside the select loop so inbound frames arriving during the debounce window
+    // never cancel the watch future after `changed()` has already marked the update seen.
+    let net_change = super::upgrade::wait_network_change_debounced(net_rx, wake_debounce);
+    tokio::pin!(net_change);
+    let mut net_closed = false;
 
     loop {
         let state_notified = SERVICE_STATE_NOTIFY.notified();
-        if is_controlled_service_disabled() {
-            let _ = sink.close().await;
-            return false;
+        tokio::pin!(state_notified);
+        state_notified.as_mut().enable();
+        if callbacks.is_disabled_sync() {
+            close_ws_with_timeout(&mut sink, SIGNAL_CLOSE_TIMEOUT).await;
+            return ControlledWsExit::Disconnected;
         }
         tokio::select! {
-            _ = state_notified => {
-                if is_controlled_service_disabled()
-                    || !super::is_vibe_p2p_enabled_for_server().await
-                {
+            _ = &mut state_notified => {
+                if callbacks.check_should_close().await {
                     log::info!("vibe_p2p controlled signal closing immediately on service state change");
-                    let _ = sink.close().await;
-                    return false;
+                    close_ws_with_timeout(&mut sink, SIGNAL_CLOSE_TIMEOUT).await;
+                    return ControlledWsExit::Disconnected;
                 }
+            }
+            changed = &mut net_change, if !net_closed => {
+                if changed {
+                    log::info!("vibe_p2p controlled signal closing stale WSS on wake/network change");
+                    close_ws_with_timeout(&mut sink, SIGNAL_NETWORK_CHANGE_CLOSE_TIMEOUT).await;
+                    return ControlledWsExit::NetworkChanged;
+                }
+                net_closed = true;
+            }
+            _ = &mut read_sleep => {
+                log::info!(
+                    "vibe_p2p controlled signal WSS read timeout ({}s without inbound frames); reconnecting",
+                    read_timeout.as_secs()
+                );
+                close_ws_with_timeout(&mut sink, SIGNAL_CLOSE_TIMEOUT).await;
+                return ControlledWsExit::Disconnected;
             }
             _ = ping_interval.tick() => {
                 // Re-check logout / stop-service / feature disable so we drop WSS promptly.
-                if is_controlled_service_disabled()
-                    || !super::is_vibe_p2p_enabled_for_server().await
-                {
-                    let _ = sink.close().await;
-                    return false;
+                if callbacks.check_should_close().await {
+                    close_ws_with_timeout(&mut sink, SIGNAL_CLOSE_TIMEOUT).await;
+                    return ControlledWsExit::Disconnected;
                 }
-                let latest_token = read_local_access_token_from_disk().await;
-                if latest_token.is_empty() || latest_token != connected_token {
+                if !callbacks.check_token_valid().await {
                     log::info!("vibe_p2p controlled signal closing due to token change/logout");
-                    let _ = sink.close().await;
-                    return false;
+                    close_ws_with_timeout(&mut sink, SIGNAL_CLOSE_TIMEOUT).await;
+                    return ControlledWsExit::Disconnected;
                 }
                 let ping_trace = format!("cli-{}", Uuid::new_v4().simple());
                 let ping = SignalEnvelope::new("ping", ping_trace, my_id, "server", serde_json::json!({}));
                 if let Ok(text) = encode_envelope(&ping) {
-                    if sink.send(WsMessage::Text(text.into())).await.is_err() {
-                        return false;
+                    if !send_ws_with_timeout(&mut sink, WsMessage::Text(text.into()), write_timeout).await {
+                        log::debug!("vibe_p2p controlled signal WSS ping write failed/timed out");
+                        return ControlledWsExit::Disconnected;
                     }
                 }
             }
             maybe_out = out_rx.recv() => {
                 let Some(env) = maybe_out else {
-                    return false;
+                    return ControlledWsExit::Disconnected;
                 };
                 match encode_envelope(&env) {
                     Ok(text) => {
-                        if sink.send(WsMessage::Text(text.into())).await.is_err() {
-                            return false;
+                        if !send_ws_with_timeout(&mut sink, WsMessage::Text(text.into()), write_timeout).await {
+                            log::debug!("vibe_p2p controlled signal WSS outbound write failed/timed out");
+                            return ControlledWsExit::Disconnected;
                         }
                     }
                     Err(e) => {
@@ -521,6 +731,7 @@ async fn drive_controlled_ws(
             maybe_in = stream.next() => {
                 match maybe_in {
                     Some(Ok(WsMessage::Text(text))) => {
+                        read_sleep.as_mut().reset(time::Instant::now() + read_timeout);
                         let env = match decode_envelope(text.as_str()) {
                             Ok(env) => env,
                             Err(e) => {
@@ -546,12 +757,12 @@ async fn drive_controlled_ws(
                             }
                             "pong" => {}
                             "offer" | "ice" | "nat_profile" | "punch_plan" | "punch_sync" => {
-                                if is_controlled_service_disabled() {
+                                if callbacks.is_disabled_sync() {
                                     log::info!("vibe_p2p controlled signal closing on incoming {} while service disabled", env.msg_type);
-                                    let _ = sink.close().await;
-                                    return false;
+                                    close_ws_with_timeout(&mut sink, SIGNAL_CLOSE_TIMEOUT).await;
+                                    return ControlledWsExit::Disconnected;
                                 }
-                                responder.handle_incoming_signal(env, out_tx.clone()).await;
+                                callbacks.on_signal(env, out_tx.clone()).await;
                             }
                             other => {
                                 log::trace!("vibe_p2p controlled signal ignoring type={other}");
@@ -559,11 +770,15 @@ async fn drive_controlled_ws(
                         }
                     }
                     Some(Ok(WsMessage::Ping(data))) => {
-                        if sink.send(WsMessage::Pong(data)).await.is_err() {
-                            return false;
+                        read_sleep.as_mut().reset(time::Instant::now() + read_timeout);
+                        if !send_ws_with_timeout(&mut sink, WsMessage::Pong(data), write_timeout).await {
+                            log::debug!("vibe_p2p controlled signal WSS pong write failed/timed out");
+                            return ControlledWsExit::Disconnected;
                         }
                     }
-                    Some(Ok(WsMessage::Pong(_))) => {}
+                    Some(Ok(WsMessage::Pong(_))) | Some(Ok(WsMessage::Binary(_))) => {
+                        read_sleep.as_mut().reset(time::Instant::now() + read_timeout);
+                    }
                     Some(Ok(WsMessage::Close(frame))) => {
                         let superseded = frame
                             .as_ref()
@@ -571,11 +786,15 @@ async fn drive_controlled_ws(
                         log::debug!(
                             "vibe_p2p controlled signal WSS closed (superseded={superseded})"
                         );
-                        return superseded;
+                        return if superseded {
+                            ControlledWsExit::Superseded
+                        } else {
+                            ControlledWsExit::Disconnected
+                        };
                     }
                     Some(Err(_)) | None => {
                         log::debug!("vibe_p2p controlled signal WSS disconnected");
-                        return false;
+                        return ControlledWsExit::Disconnected;
                     }
                     Some(Ok(_)) => {}
                 }
@@ -730,5 +949,342 @@ mod tests {
         notify_service_state_changed();
         let res = time::timeout(Duration::from_millis(100), notified).await;
         assert!(res.is_ok(), "service state notification must wake waiters immediately");
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    mod io_loop_tests {
+        use super::*;
+        use std::{
+            pin::Pin,
+            sync::{
+                atomic::{AtomicBool, Ordering},
+                Mutex as StdMutex,
+            },
+            task::{Context, Poll},
+        };
+
+        struct DummyCallbacks;
+
+        impl ControlledWsCallbacks for DummyCallbacks {
+            fn is_disabled_sync(&self) -> bool {
+                false
+            }
+            async fn check_should_close(&self) -> bool {
+                false
+            }
+            async fn check_token_valid(&self) -> bool {
+                true
+            }
+            async fn on_signal(&self, _env: SignalEnvelope, _out_tx: mpsc::Sender<SignalEnvelope>) {}
+        }
+
+        struct StallingSink;
+
+        impl Sink<WsMessage> for StallingSink {
+            type Error = std::io::Error;
+            fn poll_ready(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<Result<(), Self::Error>> {
+                Poll::Pending
+            }
+            fn start_send(self: Pin<&mut Self>, _item: WsMessage) -> Result<(), Self::Error> {
+                Ok(())
+            }
+            fn poll_flush(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<Result<(), Self::Error>> {
+                Poll::Pending
+            }
+            fn poll_close(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<Result<(), Self::Error>> {
+                Poll::Pending
+            }
+        }
+
+        struct RecordingSink {
+            sent: Arc<StdMutex<Vec<WsMessage>>>,
+            closed: Arc<AtomicBool>,
+        }
+
+        impl RecordingSink {
+            fn new() -> (Self, Arc<StdMutex<Vec<WsMessage>>>, Arc<AtomicBool>) {
+                let sent = Arc::new(StdMutex::new(Vec::new()));
+                let closed = Arc::new(AtomicBool::new(false));
+                (
+                    Self {
+                        sent: sent.clone(),
+                        closed: closed.clone(),
+                    },
+                    sent,
+                    closed,
+                )
+            }
+        }
+
+        impl Sink<WsMessage> for RecordingSink {
+            type Error = std::io::Error;
+            fn poll_ready(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<Result<(), Self::Error>> {
+                Poll::Ready(Ok(()))
+            }
+            fn start_send(self: Pin<&mut Self>, item: WsMessage) -> Result<(), Self::Error> {
+                self.sent.lock().unwrap().push(item);
+                Ok(())
+            }
+            fn poll_flush(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<Result<(), Self::Error>> {
+                Poll::Ready(Ok(()))
+            }
+            fn poll_close(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<Result<(), Self::Error>> {
+                self.closed.store(true, Ordering::SeqCst);
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        struct ChannelStream(mpsc::UnboundedReceiver<Result<WsMessage, std::io::Error>>);
+
+        impl Stream for ChannelStream {
+            type Item = Result<WsMessage, std::io::Error>;
+            fn poll_next(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<Option<Self::Item>> {
+                self.0.poll_recv(cx)
+            }
+        }
+
+        #[tokio::test]
+        async fn write_timeout_triggers_immediate_disconnect_when_sink_stalls() {
+            let (_in_tx, in_rx) = mpsc::unbounded_channel();
+            let (out_tx, out_rx) = mpsc::channel(8);
+            let (_net_tx, mut net_rx) = watch::channel(0u64);
+            let env = SignalEnvelope::new("pong", "t-1", "111", "222", serde_json::json!({}));
+            out_tx.send(env).await.unwrap();
+
+            let started = time::Instant::now();
+            let exit = drive_ws_io_loop(
+                StallingSink,
+                ChannelStream(in_rx),
+                "111",
+                out_tx,
+                out_rx,
+                &mut net_rx,
+                Duration::from_secs(30),
+                Duration::from_millis(60),
+                Duration::from_secs(30),
+                Duration::from_millis(40),
+                &DummyCallbacks,
+            )
+            .await;
+
+            assert_eq!(exit, ControlledWsExit::Disconnected);
+            assert!(
+                started.elapsed() < Duration::from_millis(500),
+                "stalled write should disconnect promptly at write_timeout, took {:?}",
+                started.elapsed()
+            );
+        }
+
+        #[tokio::test]
+        async fn read_timeout_disconnects_silent_stream_even_with_outbound_pings_and_messages() {
+            let (_in_tx, in_rx) = mpsc::unbounded_channel();
+            let (out_tx, out_rx) = mpsc::channel(16);
+            let (_net_tx, mut net_rx) = watch::channel(0u64);
+            let (sink, sent, closed) = RecordingSink::new();
+
+            let out_tx_spam = out_tx.clone();
+            let spammer = tokio::spawn(async move {
+                for i in 0..10 {
+                    let env = SignalEnvelope::new(
+                        "pong",
+                        format!("t-{i}"),
+                        "111",
+                        "222",
+                        serde_json::json!({}),
+                    );
+                    if out_tx_spam.send(env).await.is_err() {
+                        break;
+                    }
+                    time::sleep(Duration::from_millis(20)).await;
+                }
+            });
+
+            let started = time::Instant::now();
+            let exit = drive_ws_io_loop(
+                sink,
+                ChannelStream(in_rx),
+                "111",
+                out_tx,
+                out_rx,
+                &mut net_rx,
+                Duration::from_millis(30),
+                Duration::from_millis(100),
+                Duration::from_millis(130),
+                Duration::from_millis(40),
+                &DummyCallbacks,
+            )
+            .await;
+            spammer.abort();
+
+            assert_eq!(exit, ControlledWsExit::Disconnected);
+            assert!(closed.load(Ordering::SeqCst), "read timeout must close sink");
+            assert!(
+                !sent.lock().unwrap().is_empty(),
+                "outbound pings/messages should have been sent without masking read timeout"
+            );
+            assert!(
+                started.elapsed() >= Duration::from_millis(110)
+                    && started.elapsed() < Duration::from_millis(600),
+                "expected read timeout disconnect around 130ms, took {:?}",
+                started.elapsed()
+            );
+        }
+
+        #[tokio::test]
+        async fn incoming_pong_and_text_reset_read_deadline_and_keep_connection_alive() {
+            let (in_tx, in_rx) = mpsc::unbounded_channel();
+            let (out_tx, out_rx) = mpsc::channel(8);
+            let (_net_tx, mut net_rx) = watch::channel(0u64);
+            let (sink, _sent, _closed) = RecordingSink::new();
+
+            let feeder = tokio::spawn(async move {
+                // Keep sending alternating Pong & Text every 45ms for ~270ms (> 2x 120ms read_timeout).
+                for i in 0..6 {
+                    time::sleep(Duration::from_millis(45)).await;
+                    let msg = if i % 2 == 0 {
+                        WsMessage::Pong(vec![1, 2, 3].into())
+                    } else {
+                        let pong = SignalEnvelope::new(
+                            "pong",
+                            format!("p-{i}"),
+                            "server",
+                            "111",
+                            serde_json::json!({}),
+                        );
+                        WsMessage::Text(encode_envelope(&pong).unwrap().into())
+                    };
+                    if in_tx.send(Ok(msg)).is_err() {
+                        return;
+                    }
+                }
+                time::sleep(Duration::from_millis(45)).await;
+                let _ = in_tx.send(Ok(WsMessage::Close(None)));
+            });
+
+            let started = time::Instant::now();
+            let exit = drive_ws_io_loop(
+                sink,
+                ChannelStream(in_rx),
+                "111",
+                out_tx,
+                out_rx,
+                &mut net_rx,
+                Duration::from_secs(30),
+                Duration::from_millis(100),
+                Duration::from_millis(120),
+                Duration::from_millis(40),
+                &DummyCallbacks,
+            )
+            .await;
+            feeder.await.unwrap();
+
+            assert_eq!(exit, ControlledWsExit::Disconnected);
+            assert!(
+                started.elapsed() >= Duration::from_millis(260),
+                "connection must remain alive across >2x read_timeout when Pong/Text arrive, elapsed={:?}",
+                started.elapsed()
+            );
+        }
+
+        #[tokio::test]
+        async fn wake_burst_coalesces_and_interrupts_active_loop_and_backoff_sleep() {
+            // 1. Active WSS loop: burst of wake/network notifications (even interleaved with an
+            //    inbound Pong mid-debounce) must coalesce and return ControlledWsExit::NetworkChanged.
+            let (in_tx, in_rx) = mpsc::unbounded_channel();
+            let (out_tx, out_rx) = mpsc::channel(8);
+            let (net_tx, mut net_rx) = watch::channel(0u64);
+            let (sink, _sent, closed) = RecordingSink::new();
+
+            let burst = tokio::spawn(async move {
+                time::sleep(Duration::from_millis(15)).await;
+                for i in 1..=6u64 {
+                    net_tx.send(i).unwrap();
+                    if i == 3 {
+                        // Inbound frame mid-debounce must NOT cancel the pending debounce future.
+                        let _ = in_tx.send(Ok(WsMessage::Pong(vec![].into())));
+                    }
+                    time::sleep(Duration::from_millis(5)).await;
+                }
+                (net_tx, in_tx)
+            });
+
+            let started = time::Instant::now();
+            let exit = drive_ws_io_loop(
+                sink,
+                ChannelStream(in_rx),
+                "111",
+                out_tx,
+                out_rx,
+                &mut net_rx,
+                Duration::from_secs(30),
+                Duration::from_millis(100),
+                Duration::from_secs(30),
+                Duration::from_millis(60),
+                &DummyCallbacks,
+            )
+            .await;
+            let (net_tx, _in_tx) = burst.await.unwrap();
+
+            assert_eq!(exit, ControlledWsExit::NetworkChanged);
+            assert!(closed.load(Ordering::SeqCst));
+            assert!(
+                !net_rx.has_changed().unwrap(),
+                "burst must be fully coalesced after NetworkChanged exit"
+            );
+            assert!(
+                started.elapsed() < Duration::from_millis(500),
+                "active loop must exit promptly on wake/network change, took {:?}",
+                started.elapsed()
+            );
+
+            // 2. Backoff sleep: wake/network burst interrupts a 30s backoff sleep immediately.
+            let backoff_started = time::Instant::now();
+            let backoff_burst = tokio::spawn(async move {
+                time::sleep(Duration::from_millis(15)).await;
+                for i in 10..=14u64 {
+                    net_tx.send(i).unwrap();
+                    time::sleep(Duration::from_millis(4)).await;
+                }
+                net_tx
+            });
+            let local_notify = Notify::new();
+            let woke_by_net = wait_reconnect_backoff(
+                Duration::from_secs(30),
+                &local_notify,
+                &mut net_rx,
+                Duration::from_millis(50),
+            )
+            .await;
+            let _net_tx = backoff_burst.await.unwrap();
+
+            assert!(woke_by_net, "wake/network burst must interrupt backoff sleep");
+            assert!(!net_rx.has_changed().unwrap());
+            assert!(
+                backoff_started.elapsed() < Duration::from_millis(500),
+                "backoff sleep was not interrupted promptly: {:?}",
+                backoff_started.elapsed()
+            );
+        }
     }
 }

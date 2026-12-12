@@ -15,6 +15,8 @@ import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_form_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_quality.dart';
+import 'package:flutter_hbb/common/vibe_reconnect_state.dart';
+import 'package:flutter_hbb/common/vibe_window_geometry.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/ab_model.dart';
@@ -60,6 +62,18 @@ typedef ReconnectHandle = Function(OverlayDialogManager, SessionID, bool);
 final _constSessionId = Uuid().v4obj();
 // Empirical restart reconnect cadence: keep the last frame briefly and retry quickly.
 const _restartReconnectSilentDelaySecs = 5;
+
+/// Translates semantic toast keys emitted by Rust Core (C6 clipboard file paste
+/// errors) through [VibeL10n], falling back to RustDesk's `translate()`.
+String translateVibeToastText(String rawText, [VibeStrings? l10n]) {
+  final s = l10n ?? VibeL10n.current;
+  return switch (rawText) {
+    'vibe_clip_file_too_many_temp' => s.clipFileTooManyTemp,
+    'vibe_clip_file_paste_busy' => s.clipFilePasteBusy,
+    'vibe_clip_file_paste_failed' => s.clipFilePasteFailed,
+    _ => translate(rawText),
+  };
+}
 
 class CachedPeerData {
   Map<String, dynamic> updatePrivacyMode = {};
@@ -125,8 +139,14 @@ class FfiModel with ChangeNotifier {
   late VirtualMouseMode virtualMouseMode;
   Timer? _timer;
   Timer? _restartReconnectDelayTimer;
+  Timer? _vibeCountdownTimer;
   var _reconnects = 1;
+  int _reconnectAttempt = 0;
   DateTime? _offlineReconnectStartTime;
+  DateTime? _lastWakeReconnectAt;
+  bool _vibeSilentReconnectInProgress = false;
+  final Rx<VibeReconnectState> vibeReconnectState =
+      VibeReconnectState.idle.obs;
   bool _androidDocumentPickerActive = false;
   bool _androidDocumentPickerInterruptedConnection = false;
   bool _viewOnly = false;
@@ -179,6 +199,18 @@ class FfiModel with ChangeNotifier {
 
   bool get viewOnly => _viewOnly;
   bool get showMyCursor => _showMyCursor;
+
+  bool get vibeSilentReconnectInProgress => _vibeSilentReconnectInProgress;
+
+  void clearVibeSilentReconnectInProgress() {
+    _vibeSilentReconnectInProgress = false;
+  }
+
+  bool get _useVibeNonBlockingReconnect =>
+      isMacOS &&
+      !isWeb &&
+      parent.target?.connType == ConnType.defaultConn &&
+      _pi.isSet.isTrue;
 
   set inputBlocked(v) {
     _inputBlocked = v;
@@ -268,12 +300,32 @@ class FfiModel with ChangeNotifier {
     _inputBlocked = false;
     _timer?.cancel();
     _timer = null;
+    _vibeCountdownTimer?.cancel();
+    _vibeCountdownTimer = null;
+    _reconnectAttempt = 0;
+    _vibeSilentReconnectInProgress = false;
+    vibeReconnectState.value = VibeReconnectState.idle;
     _androidDocumentPickerActive = false;
     _androidDocumentPickerInterruptedConnection = false;
     resetRestartReconnectState();
     clearPermissions();
     waitForImageTimer?.cancel();
     timerScreenshot?.cancel();
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _timer = null;
+    _vibeCountdownTimer?.cancel();
+    _vibeCountdownTimer = null;
+    _pendingRestoreTimer?.cancel();
+    _pendingRestoreTimer = null;
+    _restartReconnectDelayTimer?.cancel();
+    _restartReconnectDelayTimer = null;
+    waitForImageTimer?.cancel();
+    timerScreenshot?.cancel();
+    super.dispose();
   }
 
   setConnectionType(
@@ -998,6 +1050,70 @@ class FfiModel with ChangeNotifier {
     _restartReconnectDelayTimer = null;
   }
 
+  /// Arms the non-blocking reconnect countdown and auto-reconnect timer on
+  /// macOS desktop sessions.
+  void scheduleVibeTransientReconnect(
+    SessionID sessionId,
+    OverlayDialogManager dialogManager, {
+    required int delaySeconds,
+    required String reasonText,
+    required bool preferRelay,
+    String triggerReason = '',
+  }) {
+    _timer?.cancel();
+    _timer = null;
+    _vibeCountdownTimer?.cancel();
+    _vibeCountdownTimer = null;
+    dialogManager.dismissAll();
+    vibeReconnectState.value = VibeReconnectState(
+      active: true,
+      isConnecting: false,
+      attempt: _reconnectAttempt,
+      countdownSeconds: delaySeconds,
+      reasonText: reasonText,
+      triggerReason: triggerReason,
+      forceRelay: preferRelay,
+      pendingRelaySwitch: false,
+    );
+    _vibeCountdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      final cur = vibeReconnectState.value;
+      if (!cur.active || cur.isConnecting || parent.target?.closed == true) {
+        timer.cancel();
+        return;
+      }
+      final nextSec = cur.countdownSeconds - 1;
+      if (nextSec <= 0) {
+        timer.cancel();
+        vibeReconnectState.value = cur.copyWith(countdownSeconds: 0);
+      } else {
+        vibeReconnectState.value = cur.copyWith(countdownSeconds: nextSec);
+      }
+    });
+    _timer = Timer(Duration(seconds: delaySeconds), () {
+      if (parent.target?.closed == true) return;
+      reconnect(
+        dialogManager,
+        sessionId,
+        vibeReconnectState.value.forceRelay,
+        silent: true,
+      );
+    });
+  }
+
+  /// Clears all pending auto-reconnect timers and transient reconnect capsule
+  /// state once a live connection delivers `PeerInfo`.
+  void resetReconnectOnConnected() {
+    _timer?.cancel();
+    _timer = null;
+    _vibeCountdownTimer?.cancel();
+    _vibeCountdownTimer = null;
+    _reconnects = 1;
+    _reconnectAttempt = 0;
+    vibeReconnectState.value = VibeReconnectState.idle;
+    _offlineReconnectStartTime = null;
+    resetRestartReconnectState();
+  }
+
   void beginAndroidDocumentPicker() {
     if (!isAndroid) return;
     _androidDocumentPickerActive = true;
@@ -1067,9 +1183,10 @@ class FfiModel with ChangeNotifier {
         );
       }
     } else {
+      final resolvedText = translateVibeToastText(text.toString());
       if (isMacOS) {
         showVibeGlassBotToast(
-          translate(text),
+          resolvedText,
           tone: resolveVibeToastTone(type.toString()),
           duration: duration,
           clickClose: true,
@@ -1078,14 +1195,14 @@ class FfiModel with ChangeNotifier {
       } else if (type.contains('error')) {
         BotToast.showText(
           contentColor: Colors.red,
-          text: translate(text),
+          text: resolvedText,
           duration: duration,
           clickClose: true,
           onlyOne: true,
         );
       } else {
         BotToast.showText(
-          text: translate(text),
+          text: resolvedText,
           duration: duration,
           clickClose: true,
           onlyOne: true,
@@ -1102,6 +1219,48 @@ class FfiModel with ChangeNotifier {
         allowAskForNoteAtEndOfConnection(parent.target, false) &&
         (title == "Connection Error" || type == "restarting");
     final showNoteEdit = noteAllowed && !hasRetry;
+    if (_useVibeNonBlockingReconnect &&
+        !showNoteEdit &&
+        isVibeTransientDisconnectError(
+          type: type,
+          title: title,
+          text: text,
+          hasRetry: hasRetry,
+        )) {
+      final prev = vibeReconnectState.value;
+      final preferRelay = prev.forceRelay ||
+          prev.pendingRelaySwitch ||
+          (parent.target?.initialForceRelay ?? false);
+      final reason = text.trim().isNotEmpty ? translate(text) : '';
+      if (prev.pendingRelaySwitch) {
+        // The previous dial just exited ConnectionState::Connecting into
+        // Disconnected; execute the queued relay switch immediately.
+        vibeReconnectState.value = prev.copyWith(
+          reasonText: reason,
+          forceRelay: true,
+          pendingRelaySwitch: false,
+        );
+        reconnect(dialogManager, sessionId, true, silent: true);
+        return;
+      }
+      final delay = computeVibeReconnectDelaySeconds(_reconnectAttempt);
+      _reconnectAttempt++;
+      scheduleVibeTransientReconnect(
+        sessionId,
+        dialogManager,
+        delaySeconds: delay,
+        reasonText: reason,
+        preferRelay: preferRelay,
+        triggerReason: prev.triggerReason,
+      );
+      return;
+    }
+
+    _vibeCountdownTimer?.cancel();
+    _vibeCountdownTimer = null;
+    _vibeSilentReconnectInProgress = false;
+    vibeReconnectState.value = VibeReconnectState.idle;
+
     if (showNoteEdit) {
       await showConnEndAuditDialogCloseCanceled(
           ffi: parent.target!, type: type, title: title, text: text);
@@ -1148,15 +1307,110 @@ class FfiModel with ChangeNotifier {
   }
 
   void reconnect(OverlayDialogManager dialogManager, SessionID sessionId,
-      bool forceRelay) {
+      bool forceRelay,
+      {bool silent = false, String triggerReason = ''}) {
+    _timer?.cancel();
+    _timer = null;
+    _vibeCountdownTimer?.cancel();
+    _vibeCountdownTimer = null;
     // Disable relative mouse mode before reconnecting to ensure cursor is released.
     parent.target?.inputModel.setRelativeMouseMode(false);
     _cancelPendingMonitorRestore();
     bind.sessionReconnect(sessionId: sessionId, forceRelay: forceRelay);
     clearPermissions();
     dialogManager.dismissAll();
+    if (silent && _useVibeNonBlockingReconnect) {
+      _vibeSilentReconnectInProgress = true;
+      final prev = vibeReconnectState.value;
+      vibeReconnectState.value = VibeReconnectState(
+        active: true,
+        isConnecting: true,
+        attempt: _reconnectAttempt,
+        countdownSeconds: 0,
+        reasonText: prev.reasonText,
+        triggerReason:
+            triggerReason.isNotEmpty ? triggerReason : prev.triggerReason,
+        forceRelay: forceRelay,
+        pendingRelaySwitch: false,
+      );
+      return;
+    }
+    _vibeSilentReconnectInProgress = false;
+    vibeReconnectState.value = VibeReconnectState.idle;
     dialogManager.showLoading(translate('Connecting...'),
         onCancel: closeConnection);
+  }
+
+  /// Handles clicking "Switch to Relay" on [VibeReconnectCapsule].
+  ///
+  /// When Rust is currently in `ConnectionState::Connecting`, `sessionReconnect`
+  /// is ignored by `Session::reconnect`; queue the relay preference honestly and
+  /// execute it with zero countdown as soon as the active dial ends.
+  void requestVibeSwitchToRelay(
+      OverlayDialogManager dialogManager, SessionID sessionId) {
+    final cur = vibeReconnectState.value;
+    if (cur.active && cur.isConnecting) {
+      if (!cur.forceRelay && !cur.pendingRelaySwitch) {
+        vibeReconnectState.value = cur.copyWith(
+          forceRelay: true,
+          pendingRelaySwitch: true,
+        );
+      }
+      return;
+    }
+    reconnect(dialogManager, sessionId, true, silent: true);
+  }
+
+  /// Triggered on macOS system sleep-wake or `NWPathMonitor` network changes
+  /// to recover active remote desktop sessions silently in `< 3s`.
+  void onSystemWakeOrNetworkChanged(String reason) {
+    if (!isMacOS || isWeb) return;
+    final target = parent.target;
+    if (target == null ||
+        target.closed ||
+        target.connType != ConnType.defaultConn) {
+      return;
+    }
+    if (vibeReconnectState.value.active) {
+      final cur = vibeReconnectState.value;
+      final preferRelay =
+          cur.forceRelay || cur.pendingRelaySwitch || target.initialForceRelay;
+      _reconnectAttempt = 0;
+      _lastWakeReconnectAt = DateTime.now();
+      if (cur.isConnecting) {
+        // Avoid sending a dropped duplicate `sessionReconnect` while Rust is
+        // still in `ConnectionState::Connecting`, while preserving relay prefs.
+        vibeReconnectState.value = cur.copyWith(
+          triggerReason: reason.isNotEmpty ? reason : cur.triggerReason,
+          forceRelay: preferRelay,
+        );
+        return;
+      }
+      reconnect(
+        target.dialogManager,
+        sessionId,
+        preferRelay,
+        silent: true,
+        triggerReason: reason,
+      );
+      return;
+    }
+    if (_pi.isSet.isTrue) {
+      final now = DateTime.now();
+      if (_lastWakeReconnectAt != null &&
+          now.difference(_lastWakeReconnectAt!) < const Duration(seconds: 2)) {
+        return;
+      }
+      _lastWakeReconnectAt = now;
+      _reconnectAttempt = 0;
+      reconnect(
+        target.dialogManager,
+        sessionId,
+        target.initialForceRelay,
+        silent: true,
+        triggerReason: reason,
+      );
+    }
   }
 
   Future<void> showRelayHintDialog(
@@ -1237,6 +1491,16 @@ class FfiModel with ChangeNotifier {
     }
 
     if (waitForFirstImage.isFalse) return;
+    if (_vibeSilentReconnectInProgress && _useVibeNonBlockingReconnect) {
+      waitForImageTimer?.cancel();
+      waitForImageTimer = Timer(Duration(milliseconds: 1500), () {
+        if (waitForFirstImage.isTrue && !isRefreshing) {
+          bind.sessionInputOsPassword(sessionId: sessionId, value: '');
+        }
+      });
+      bind.sessionOnWaitingForImageDialogShow(sessionId: sessionId);
+      return;
+    }
     dialogManager.show(
       (setState, close, context) => isMacOS
           ? VibeGlassWaitingFrameCard(
@@ -1490,7 +1754,17 @@ class FfiModel with ChangeNotifier {
       // After reconnecting, restore the last selected monitor once the canvas is ready.
       // Switching earlier can offset the view if the monitor sizes differ.
       // New monitor windows keep their selection in currentDisplay.
-      final last = lastUserDisplay ?? _pi.currentDisplay;
+      int? savedLastDisplay;
+      if (isMacOS &&
+          !isWeb &&
+          !isCache &&
+          connType == ConnType.defaultConn &&
+          lastUserDisplay == null &&
+          parent.target?.fixedDisplay == null &&
+          VibeRememberLastDisplayPreference.load()) {
+        savedLastDisplay = loadVibePeerLastDisplay(peerId);
+      }
+      final last = lastUserDisplay ?? savedLastDisplay ?? _pi.currentDisplay;
       pendingMonitorRestore = (!isCache &&
               last != currentDisplay &&
               bind.sessionGetUseAllMyDisplaysForTheRemoteSession(
@@ -1507,9 +1781,7 @@ class FfiModel with ChangeNotifier {
             () => parent.target?._applyPendingMonitorRestore());
       }
       if (displays.isNotEmpty) {
-        _reconnects = 1;
-        _offlineReconnectStartTime = null;
-        resetRestartReconnectState();
+        resetReconnectOnConnected();
         waitForFirstImage.value = true;
         isRefreshing = false;
       }
@@ -4398,6 +4670,8 @@ class FFI {
   var version = '';
   var connType = ConnType.defaultConn;
   var closed = false;
+  int? fixedDisplay;
+  bool initialForceRelay = false;
 
   /// dialogManager use late to ensure init after main page binding [globalKey]
   late final dialogManager = OverlayDialogManager();
@@ -4493,6 +4767,8 @@ class FFI {
     String loginMethod = '',
   }) {
     closed = false;
+    fixedDisplay = display;
+    initialForceRelay = forceRelay ?? false;
     if (isMobile) mobileReset();
     assert(
         (!(isPortForward && isViewCamera)) &&
@@ -4696,6 +4972,7 @@ class FFI {
     }
     if (ffiModel.waitForFirstImage.value == true) {
       ffiModel.waitForFirstImage.value = false;
+      ffiModel.clearVibeSilentReconnectInProgress();
       ffiModel.cancelPendingRestoreTimer();
       ffiModel.resetRestartReconnectState();
       dialogManager.dismissAll();
