@@ -2091,6 +2091,21 @@ pub fn session_send_mouse(session_id: SessionID, msg: String) {
                 _ => 0,
             } << 3;
         }
+        if mask & MOUSE_TYPE_MASK == MOUSE_TYPE_TRACKPAD {
+            let phase = m
+                .get("phase")
+                .map(|p| match p.as_str() {
+                    "began" => MOUSE_SCROLL_PHASE_BEGAN,
+                    "changed" => MOUSE_SCROLL_PHASE_CHANGED,
+                    "ended" => MOUSE_SCROLL_PHASE_ENDED,
+                    "momentum_begin" => MOUSE_SCROLL_PHASE_MOMENTUM_BEGIN,
+                    "momentum_continue" => MOUSE_SCROLL_PHASE_MOMENTUM_CONTINUE,
+                    "momentum_end" => MOUSE_SCROLL_PHASE_MOMENTUM_END,
+                    _ => MOUSE_SCROLL_PHASE_UNSPECIFIED,
+                })
+                .unwrap_or(MOUSE_SCROLL_PHASE_UNSPECIFIED);
+            mask |= (phase & MOUSE_SCROLL_PHASE_MASK) << MOUSE_SCROLL_PHASE_SHIFT;
+        }
         if let Some(session) = sessions::get_session_by_session_id(&session_id) {
             session.send_mouse(mask, x, y, alt, ctrl, shift, command);
         }

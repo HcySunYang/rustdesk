@@ -67,6 +67,8 @@ class VibeFloatingControlCenter extends StatefulWidget {
 class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
   String _viewStyle = kRemoteViewStyleAdaptive;
   bool _passThrough = true;
+  bool _capsLockPassthrough = true;
+  bool _autoMatchHiDpi = false;
   VibeInputMonitoringStatus _inputMonitoringStatus =
       VibeInputMonitoringStatus.ready;
   bool _clipboardSyncEnabled = true;
@@ -159,6 +161,8 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
   void _refreshSessionOptions() {
     final sessionId = widget.ffi.sessionId;
     _passThrough = VibeSystemShortcutPassthrough.load();
+    _capsLockPassthrough = VibeCapsLockPassthrough.load();
+    _autoMatchHiDpi = VibeAutoMatchHiDpi.load();
     _refreshInputMonitoringWarning();
     try {
       final disabled = bind.sessionGetToggleOptionSync(
@@ -283,6 +287,30 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
           _passThrough = VibeSystemShortcutPassthrough.load();
           _refreshInputMonitoringWarning();
         });
+      }
+    }
+  }
+
+  Future<void> _handleToggleCapsLockPassthrough(bool enabled) async {
+    setState(() => _capsLockPassthrough = enabled);
+    try {
+      await VibeCapsLockPassthrough.save(enabled);
+    } catch (e) {
+      debugPrint('Failed to update $kOptionVibeCapsLockPassthrough: $e');
+      if (mounted) {
+        setState(() => _capsLockPassthrough = VibeCapsLockPassthrough.load());
+      }
+    }
+  }
+
+  Future<void> _handleToggleAutoMatchHiDpi(bool enabled) async {
+    setState(() => _autoMatchHiDpi = enabled);
+    try {
+      await VibeAutoMatchHiDpi.save(enabled);
+    } catch (e) {
+      debugPrint('Failed to update $kOptionVibeAutoMatchHiDpi: $e');
+      if (mounted) {
+        setState(() => _autoMatchHiDpi = VibeAutoMatchHiDpi.load());
       }
     }
   }
@@ -531,70 +559,79 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
               platformAdditions: pi.platformAdditions,
             );
 
+      Widget buildControlCenter(BuildContext context) {
+        return VibeControlCenterView(
+          orbState: widget.orbState,
+          hotkeyConfig: widget.hotkeyConfig,
+          expanded: widget.expanded,
+          isFullscreen: isFullscreen,
+          isOriginalViewStyle: _viewStyle == kRemoteViewStyleOriginal,
+          activeDisplay: activeDisplay,
+          activeDisplayPhysicalHiDpi: activeDisplayPhysicalHiDpi,
+          resolutions: pi.resolutions,
+          localLogicalResolution: _resolveLocalLogical(context),
+          canChangeResolution:
+              ffiModel.keyboard && currentIdx != kAllDisplayValue,
+          isVirtualDisplayResolution: ffiModel.isVirtualDisplayResolution,
+          isOriginalResolutionSet: ffiModel.isOriginalResolutionSet,
+          isOriginalResolution: ffiModel.isOriginalResolution,
+          autoMatchHiDpiEnabled: _autoMatchHiDpi,
+          onToggleAutoMatchHiDpi: _handleToggleAutoMatchHiDpi,
+          passThroughEnabled: _passThrough,
+          capsLockPassthroughEnabled: _capsLockPassthrough,
+          onToggleCapsLockPassthrough: _handleToggleCapsLockPassthrough,
+          inputMonitoringStatus: _inputMonitoringStatus,
+          onSwitchToGrabInputSource: _handleSwitchToGrabInputSource,
+          clipboardSyncEnabled:
+              clipboardAvailable ? _clipboardSyncEnabled : false,
+          clipboardSyncAvailable: clipboardAvailable,
+          fileCopyPasteEnabled: _fileCopyPasteEnabled,
+          fileCopyPasteAvailable: fileClipboardAvailable,
+          fileCopyPasteInteractive: fileClipboardInteractive,
+          privacyModeEnabled: privacyActive,
+          privacyModeAvailable: privacyAvailable,
+          muteEnabled: _muteEnabled,
+          muteAvailable: muteAvailable,
+          lockAfterSessionEndEnabled: _lockAfterEndEnabled,
+          lockAfterSessionEndAvailable: lockAvailable,
+          hudEnabled: widget.ffi.qualityMonitorModel.show,
+          qualityPanelBuilder: (ctx) => VibeQualityPanel.forSession(
+            ffi: widget.ffi,
+            compact: true,
+            showHudToggle: false,
+          ),
+          onExpandedChanged: widget.onExpandedChanged,
+          onOrbStateChanged: widget.onOrbStateChanged,
+          onToggleFullscreen: _handleToggleFullscreen,
+          onToggleViewStyle: _handleToggleViewStyle,
+          onEnterPip: _handleEnterPip,
+          onChangeResolution: _handleChangeResolution,
+          onTogglePassThrough: _handleTogglePassThrough,
+          onToggleClipboardSync: _handleToggleClipboardSync,
+          onToggleFileCopyPaste: _handleToggleFileCopyPaste,
+          onOpenHotkeyEditor: _handleOpenHotkeyEditor,
+          onTogglePrivacyMode: _handleTogglePrivacyMode,
+          onToggleMute: _handleToggleMute,
+          onToggleLockAfterSessionEnd: _handleToggleLockAfterEnd,
+          onOpenPortForward: widget.onOpenPortForward != null
+              ? () {
+                  widget.onExpandedChanged(false);
+                  widget.onOpenPortForward!();
+                }
+              : () => _openCompanionTool(isTcpTunneling: true),
+          activePortForwardCount: widget.activePortForwardCount,
+          onOpenFileTransfer: () => _openCompanionTool(isFileTransfer: true),
+          onOpenTerminal: () => _openCompanionTool(isTerminal: true),
+          onToggleHud: _handleToggleHud,
+        );
+      }
+
+      if (!widget.expanded) {
+        return buildControlCenter(context);
+      }
       return ListenableBuilder(
         listenable: widget.ffi.qualityMonitorModel,
-        builder: (context, _) {
-          return VibeControlCenterView(
-            orbState: widget.orbState,
-            hotkeyConfig: widget.hotkeyConfig,
-            expanded: widget.expanded,
-            isFullscreen: isFullscreen,
-            isOriginalViewStyle: _viewStyle == kRemoteViewStyleOriginal,
-            activeDisplay: activeDisplay,
-            activeDisplayPhysicalHiDpi: activeDisplayPhysicalHiDpi,
-            resolutions: pi.resolutions,
-            localLogicalResolution: _resolveLocalLogical(context),
-            canChangeResolution:
-                ffiModel.keyboard && currentIdx != kAllDisplayValue,
-            isVirtualDisplayResolution: ffiModel.isVirtualDisplayResolution,
-            isOriginalResolutionSet: ffiModel.isOriginalResolutionSet,
-            isOriginalResolution: ffiModel.isOriginalResolution,
-            passThroughEnabled: _passThrough,
-            inputMonitoringStatus: _inputMonitoringStatus,
-            onSwitchToGrabInputSource: _handleSwitchToGrabInputSource,
-            clipboardSyncEnabled:
-                clipboardAvailable ? _clipboardSyncEnabled : false,
-            clipboardSyncAvailable: clipboardAvailable,
-            fileCopyPasteEnabled: _fileCopyPasteEnabled,
-            fileCopyPasteAvailable: fileClipboardAvailable,
-            fileCopyPasteInteractive: fileClipboardInteractive,
-            privacyModeEnabled: privacyActive,
-            privacyModeAvailable: privacyAvailable,
-            muteEnabled: _muteEnabled,
-            muteAvailable: muteAvailable,
-            lockAfterSessionEndEnabled: _lockAfterEndEnabled,
-            lockAfterSessionEndAvailable: lockAvailable,
-            hudEnabled: widget.ffi.qualityMonitorModel.show,
-            qualityPanelBuilder: (ctx) => VibeQualityPanel.forSession(
-              ffi: widget.ffi,
-              compact: true,
-              showHudToggle: false,
-            ),
-            onExpandedChanged: widget.onExpandedChanged,
-            onOrbStateChanged: widget.onOrbStateChanged,
-            onToggleFullscreen: _handleToggleFullscreen,
-            onToggleViewStyle: _handleToggleViewStyle,
-            onEnterPip: _handleEnterPip,
-            onChangeResolution: _handleChangeResolution,
-            onTogglePassThrough: _handleTogglePassThrough,
-            onToggleClipboardSync: _handleToggleClipboardSync,
-            onToggleFileCopyPaste: _handleToggleFileCopyPaste,
-            onOpenHotkeyEditor: _handleOpenHotkeyEditor,
-            onTogglePrivacyMode: _handleTogglePrivacyMode,
-            onToggleMute: _handleToggleMute,
-            onToggleLockAfterSessionEnd: _handleToggleLockAfterEnd,
-            onOpenPortForward: widget.onOpenPortForward != null
-                ? () {
-                    widget.onExpandedChanged(false);
-                    widget.onOpenPortForward!();
-                  }
-                : () => _openCompanionTool(isTcpTunneling: true),
-            activePortForwardCount: widget.activePortForwardCount,
-            onOpenFileTransfer: () => _openCompanionTool(isFileTransfer: true),
-            onOpenTerminal: () => _openCompanionTool(isTerminal: true),
-            onToggleHud: _handleToggleHud,
-          );
-        },
+        builder: (context, _) => buildControlCenter(context),
       );
     });
   }
@@ -643,6 +680,10 @@ class VibeControlCenterView extends StatefulWidget {
     this.isOriginalResolutionSet = false,
     this.isOriginalResolution = true,
     this.onChangeResolution,
+    this.autoMatchHiDpiEnabled = false,
+    this.onToggleAutoMatchHiDpi,
+    this.capsLockPassthroughEnabled = true,
+    this.onToggleCapsLockPassthrough,
     this.privacyModeAvailable = true,
     this.muteAvailable = true,
     this.lockAfterSessionEndAvailable = true,
@@ -674,7 +715,11 @@ class VibeControlCenterView extends StatefulWidget {
   final bool isOriginalResolutionSet;
   final bool isOriginalResolution;
   final void Function(int width, int height)? onChangeResolution;
+  final bool autoMatchHiDpiEnabled;
+  final ValueChanged<bool>? onToggleAutoMatchHiDpi;
   final bool passThroughEnabled;
+  final bool capsLockPassthroughEnabled;
+  final ValueChanged<bool>? onToggleCapsLockPassthrough;
   final bool inputMonitoringRequiredWarning;
   final VibeInputMonitoringStatus? inputMonitoringStatus;
   final VoidCallback? onSwitchToGrabInputSource;
@@ -726,9 +771,11 @@ class VibeControlCenterView extends StatefulWidget {
   static const Key hidpiRowKey = Key('vibe_cc_hidpi_row');
   static const Key hidpiMatchButtonKey = Key('vibe_cc_hidpi_match');
   static const Key hidpiRestoreButtonKey = Key('vibe_cc_hidpi_restore');
+  static const Key autoMatchHiDpiSwitchKey = Key('vibe_cc_auto_hidpi_switch');
 
   // Group 3: Peripherals & Shortcuts
   static const Key passThroughSwitchKey = Key('vibe_cc_passthrough_switch');
+  static const Key capsLockSwitchKey = Key('vibe_cc_capslock_switch');
   static const Key inputMonitoringHintKey = Key('vibe_cc_input_monitoring_hint');
   static const Key flutterInputSourceHintKey =
       Key('vibe_cc_flutter_input_source_hint');
@@ -1134,6 +1181,25 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
           const SizedBox(height: 8),
           _buildHiDpiRow(glass, l10n, widget.activeDisplay!),
         ],
+        const SizedBox(height: 6),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: glass.isDark
+                ? const Color.fromRGBO(255, 255, 255, 0.04)
+                : const Color.fromRGBO(15, 23, 42, 0.03),
+            borderRadius: BorderRadius.circular(glass.controlRadius),
+            border: Border.all(color: glass.divider, width: 1),
+          ),
+          child: _SwitchRow(
+            switchKey: VibeControlCenterView.autoMatchHiDpiSwitchKey,
+            title: l10n.ccAutoHiDpiTitle,
+            subtitle: l10n.ccAutoHiDpiSubtitle,
+            value: widget.autoMatchHiDpiEnabled,
+            activeColor: glass.brandOrbitStart,
+            onChanged: widget.onToggleAutoMatchHiDpi ?? (_) {},
+          ),
+        ),
       ],
     );
   }
@@ -1398,6 +1464,15 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
               ),
             ),
           ],
+          const SizedBox(height: 6),
+          _SwitchRow(
+            switchKey: VibeControlCenterView.capsLockSwitchKey,
+            title: l10n.ccCapsLockPassthroughTitle,
+            subtitle: l10n.ccCapsLockPassthroughSubtitle,
+            value: widget.capsLockPassthroughEnabled,
+            activeColor: glass.brandOrbitStart,
+            onChanged: widget.onToggleCapsLockPassthrough ?? (_) {},
+          ),
           const SizedBox(height: 6),
           _SwitchRow(
             switchKey: VibeControlCenterView.clipboardSwitchKey,

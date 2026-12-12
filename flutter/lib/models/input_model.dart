@@ -30,6 +30,181 @@ const _kMouseEventDown = 'mousedown';
 const _kMouseEventUp = 'mouseup';
 const _kMouseEventMove = 'mousemove';
 
+/// Sub-pixel accumulator, EWMA velocity estimator, pinch accumulator, and
+/// macOS `NSScrollView`-matched exponential-decay momentum helper (`tau = 0.325s`).
+@visibleForTesting
+class VibeTrackpadAccumulator {
+  static const double kMomentumTauSec = 0.325;
+  static const double kMomentumStartSpeedPxPerSec = 60.0;
+  static const double kMomentumStopSpeedPxPerSec = 15.0;
+  static const int kMinVelocityDtUs = 4000;
+  static const int kMaxVelocityDtUs = 100000;
+  static const int kMinMomentumDtUs = 4000;
+  static const int kMaxMomentumDtUs = 50000;
+  static const double kDefaultInitialDtSec = 0.016;
+
+  Offset _scrollUnsent = Offset.zero;
+  Offset _wheelUnsent = Offset.zero;
+  Offset _flingUnsent = Offset.zero;
+  Offset _velocityPxPerSec = Offset.zero;
+  int _lastUpdateUs = 0;
+  double _lastScale = 1.0;
+  bool _scrollBegan = false;
+  bool _pinchActive = false;
+  bool _momentumBegan = false;
+
+  Offset get scrollUnsent => _scrollUnsent;
+  Offset get wheelUnsent => _wheelUnsent;
+  Offset get velocityPxPerSec => _velocityPxPerSec;
+  double get lastScale => _lastScale;
+  bool get scrollBegan => _scrollBegan;
+  bool get pinchActive => _pinchActive;
+  bool get momentumBegan => _momentumBegan;
+
+  void resetGesture() {
+    _scrollUnsent = Offset.zero;
+    _scrollBegan = false;
+    _pinchActive = false;
+    _velocityPxPerSec = Offset.zero;
+    _lastUpdateUs = 0;
+    _lastScale = 1.0;
+  }
+
+  void resetWheel() {
+    _wheelUnsent = Offset.zero;
+  }
+
+  void resetMomentum() {
+    _flingUnsent = Offset.zero;
+    _momentumBegan = false;
+  }
+
+  /// Computes integer pinch delta (x1000) while preserving sub-integer
+  /// remainder so slow smooth pinches accumulate instead of dropping to zero.
+  int consumePinchDelta(double scale) {
+    final scaleDelta = ((scale - _lastScale) * 1000).truncate();
+    if (scaleDelta != 0) {
+      _lastScale += scaleDelta / 1000.0;
+      _pinchActive = true;
+    }
+    return scaleDelta;
+  }
+
+  /// Accumulates a continuous macOS trackpad pan delta and updates EWMA
+  /// release velocity (`0.6 * instant + 0.4 * prev`).
+  /// Returns `(x, y, phase)` when integer scroll pixels are ready, else `null`.
+  ({int x, int y, String phase})? consumeMacTrackpadScroll(
+    Offset delta, {
+    required int timestampUs,
+  }) {
+    final double dtSec;
+    if (_lastUpdateUs <= 0) {
+      dtSec = kDefaultInitialDtSec;
+    } else {
+      final rawDtUs = timestampUs - _lastUpdateUs;
+      dtSec = rawDtUs <= 0
+          ? kDefaultInitialDtSec
+          : rawDtUs.clamp(kMinVelocityDtUs, kMaxVelocityDtUs) / 1000000.0;
+    }
+    _lastUpdateUs = timestampUs;
+
+    final instantVelocity = Offset(delta.dx / dtSec, delta.dy / dtSec);
+    if (_velocityPxPerSec == Offset.zero) {
+      _velocityPxPerSec = instantVelocity;
+    } else {
+      _velocityPxPerSec = Offset(
+        0.6 * instantVelocity.dx + 0.4 * _velocityPxPerSec.dx,
+        0.6 * instantVelocity.dy + 0.4 * _velocityPxPerSec.dy,
+      );
+    }
+
+    _scrollUnsent += delta;
+    final x = _scrollUnsent.dx.truncate();
+    final y = _scrollUnsent.dy.truncate();
+    _scrollUnsent -= Offset(x.toDouble(), y.toDouble());
+    if (x == 0 && y == 0) {
+      return null;
+    }
+    final phase = _scrollBegan ? 'changed' : 'began';
+    _scrollBegan = true;
+    return (x: x, y: y, phase: phase);
+  }
+
+  /// Accumulates a Mac→Mac continuous wheel / Magic Mouse delta with standard
+  /// inverted scroll sign (`rawDy > 0` scroll down -> negative `y`).
+  ({int x, int y})? consumeMacWheelScroll(double rawDx, double rawDy) {
+    _wheelUnsent += Offset(-rawDx, -rawDy);
+    final x = _wheelUnsent.dx.truncate();
+    final y = _wheelUnsent.dy.truncate();
+    _wheelUnsent -= Offset(x.toDouble(), y.toDouble());
+    if (x == 0 && y == 0) {
+      return null;
+    }
+    return (x: x, y: y);
+  }
+
+  /// Advances macOS exponential-decay momentum by [dtSec] (clamped to [4ms, 50ms]).
+  ({
+    Offset nextVelocity,
+    int x,
+    int y,
+    String? phase,
+    bool finished,
+    bool emitMomentumEnd,
+  }) stepMacMomentum(Offset velocity, double dtSec) {
+    final clampedDt = dtSec.clamp(
+      kMinMomentumDtUs / 1000000.0,
+      kMaxMomentumDtUs / 1000000.0,
+    );
+    final decay = exp(-clampedDt / kMomentumTauSec);
+    final displacementScale = kMomentumTauSec * (1.0 - decay);
+    final step = Offset(
+      velocity.dx * displacementScale,
+      velocity.dy * displacementScale,
+    );
+    final nextVelocity = Offset(velocity.dx * decay, velocity.dy * decay);
+
+    _flingUnsent += step;
+    final x = _flingUnsent.dx.truncate();
+    final y = _flingUnsent.dy.truncate();
+    _flingUnsent -= Offset(x.toDouble(), y.toDouble());
+
+    String? phase;
+    if (x != 0 || y != 0) {
+      phase = _momentumBegan ? 'momentum_continue' : 'momentum_begin';
+      _momentumBegan = true;
+    }
+
+    final finished = nextVelocity.distance < kMomentumStopSpeedPxPerSec;
+    var emitMomentumEnd = false;
+    if (finished && _momentumBegan) {
+      emitMomentumEnd = true;
+      _momentumBegan = false;
+      _flingUnsent = Offset.zero;
+    } else if (finished) {
+      _flingUnsent = Offset.zero;
+    }
+
+    return (
+      nextVelocity: nextVelocity,
+      x: x,
+      y: y,
+      phase: phase,
+      finished: finished,
+      emitMomentumEnd: emitMomentumEnd,
+    );
+  }
+
+  /// Clears momentum state when interrupted externally. Returns `true` if a
+  /// matching `momentum_end` event must be emitted.
+  bool cancelMomentum() {
+    final shouldEmitEnd = _momentumBegan;
+    _momentumBegan = false;
+    _flingUnsent = Offset.zero;
+    return shouldEmitEnd;
+  }
+}
+
 class CanvasCoords {
   double x = 0;
   double y = 0;
@@ -445,12 +620,15 @@ class InputModel {
   int _trackpadSpeed = kDefaultTrackpadSpeed;
   double _trackpadSpeedInner = kDefaultTrackpadSpeed / 100.0;
   var _trackpadScrollUnsent = Offset.zero;
+  final VibeTrackpadAccumulator _vibeTrackpad = VibeTrackpadAccumulator();
+  int _macMomentumLastTickUs = 0;
 
   // Mobile relative mouse delta accumulators (for slow/fine movements).
   double _mobileDeltaRemainderX = 0.0;
   double _mobileDeltaRemainderY = 0.0;
 
-  var _lastScale = 1.0;
+  @visibleForTesting
+  VibeTrackpadAccumulator get vibeTrackpadForTesting => _vibeTrackpad;
 
   bool _pointerMovedAfterEnter = false;
   bool _pointerInsideImage = false;
@@ -1469,9 +1647,20 @@ class InputModel {
     // Fix status
     if (!enter) {
       resetModifiers();
+      waitLastFlingDone();
+      if (_vibeTrackpad.pinchActive && !isViewCamera && !isViewOnly) {
+        bind.sessionSendPointer(
+            sessionId: sessionId,
+            msg: json.encode(
+                PointerEventToRust(kPointerEventKindTouch, 'scale', 0)
+                    .toJson()));
+      }
+      _vibeTrackpad.resetGesture();
+      _vibeTrackpad.resetWheel();
+    } else {
+      waitLastFlingDone();
     }
     _relativeMouse.onEnterOrLeaveImage(enter);
-    _flingTimer?.cancel();
     if (!isInputSourceFlutter) {
       bind.sessionEnterOrLeave(sessionId: sessionId, enter: enter);
     }
@@ -1632,8 +1821,8 @@ class InputModel {
   }
 
   void onPointerPanZoomStart(PointerPanZoomStartEvent e) {
-    _lastScale = 1.0;
-    _stopFling = true;
+    waitLastFlingDone();
+    _vibeTrackpad.resetGesture();
     if (isViewOnly) return;
     if (isViewCamera) return;
     if (peerPlatform == kPeerPlatformAndroid) {
@@ -1646,14 +1835,12 @@ class InputModel {
     if (isViewOnly) return;
     if (isViewCamera) return;
     if (peerPlatform != kPeerPlatformAndroid) {
-      final scale = ((e.scale - _lastScale) * 1000).toInt();
-      _lastScale = e.scale;
-
-      if (scale != 0) {
+      final scaleDelta = _vibeTrackpad.consumePinchDelta(e.scale);
+      if (scaleDelta != 0) {
         bind.sessionSendPointer(
             sessionId: sessionId,
             msg: json.encode(
-                PointerEventToRust(kPointerEventKindTouch, 'scale', scale)
+                PointerEventToRust(kPointerEventKindTouch, 'scale', scaleDelta)
                     .toJson()));
         return;
       }
@@ -1665,6 +1852,21 @@ class InputModel {
     }
     delta = _filterTrackpadDeltaAxis(delta);
     _trackpadLastDelta = delta;
+
+    if (peerPlatform == kPeerPlatformMacOS) {
+      final tsUs = e.timeStamp != Duration.zero
+          ? e.timeStamp.inMicroseconds
+          : DateTime.now().microsecondsSinceEpoch;
+      final scroll =
+          _vibeTrackpad.consumeMacTrackpadScroll(delta, timestampUs: tsUs);
+      if (scroll != null) {
+        bind.sessionSendMouse(
+            sessionId: sessionId,
+            msg:
+                '{"type": "trackpad", "x": "${scroll.x}", "y": "${scroll.y}", "phase": "${scroll.phase}"}');
+      }
+      return;
+    }
 
     var x = delta.dx.toInt();
     var y = delta.dy.toInt();
@@ -1753,6 +1955,55 @@ class InputModel {
     });
   }
 
+  void _scheduleMacMomentum(Offset velocity) {
+    if (isViewCamera) return;
+    if (_stopFling ||
+        velocity.distance < VibeTrackpadAccumulator.kMomentumStopSpeedPxPerSec) {
+      _fling = false;
+      _flingTimer = null;
+      if (_vibeTrackpad.cancelMomentum()) {
+        bind.sessionSendMouse(
+            sessionId: sessionId,
+            msg:
+                '{"type": "trackpad", "x": "0", "y": "0", "phase": "momentum_end"}');
+      }
+      return;
+    }
+
+    _flingTimer = Timer(const Duration(milliseconds: 8), () {
+      if (_stopFling || isViewCamera) {
+        _fling = false;
+        _flingTimer = null;
+        return;
+      }
+      final nowUs = DateTime.now().microsecondsSinceEpoch;
+      final dtSec = _macMomentumLastTickUs <= 0
+          ? 0.008
+          : (nowUs - _macMomentumLastTickUs) / 1000000.0;
+      _macMomentumLastTickUs = nowUs;
+
+      final res = _vibeTrackpad.stepMacMomentum(velocity, dtSec);
+      if (res.phase != null) {
+        bind.sessionSendMouse(
+            sessionId: sessionId,
+            msg:
+                '{"type": "trackpad", "x": "${res.x}", "y": "${res.y}", "phase": "${res.phase}"}');
+      }
+      if (res.finished) {
+        _fling = false;
+        _flingTimer = null;
+        if (res.emitMomentumEnd) {
+          bind.sessionSendMouse(
+              sessionId: sessionId,
+              msg:
+                  '{"type": "trackpad", "x": "0", "y": "0", "phase": "momentum_end"}');
+        }
+        return;
+      }
+      _scheduleMacMomentum(res.nextVelocity);
+    });
+  }
+
   bool get isFlingActive => _fling;
 
   void waitLastFlingDone() {
@@ -1760,6 +2011,12 @@ class InputModel {
     _flingTimer?.cancel();
     _flingTimer = null;
     _fling = false;
+    if (_vibeTrackpad.cancelMomentum() && !isViewCamera) {
+      bind.sessionSendMouse(
+          sessionId: sessionId,
+          msg:
+              '{"type": "trackpad", "x": "0", "y": "0", "phase": "momentum_end"}');
+    }
   }
 
   void onPointerPanZoomEnd(PointerPanZoomEndEvent e) {
@@ -1769,11 +2026,38 @@ class InputModel {
       return;
     }
 
-    bind.sessionSendPointer(
-        sessionId: sessionId,
-        msg: json.encode(
-            PointerEventToRust(kPointerEventKindTouch, 'scale', 0).toJson()));
+    if (_vibeTrackpad.pinchActive || peerPlatform != kPeerPlatformMacOS) {
+      bind.sessionSendPointer(
+          sessionId: sessionId,
+          msg: json.encode(
+              PointerEventToRust(kPointerEventKindTouch, 'scale', 0).toJson()));
+    }
 
+    if (peerPlatform == kPeerPlatformMacOS) {
+      final scrollBegan = _vibeTrackpad.scrollBegan;
+      final releaseVelocity = _vibeTrackpad.velocityPxPerSec;
+      _vibeTrackpad.resetGesture();
+      _trackpadLastDelta = Offset.zero;
+
+      if (scrollBegan) {
+        bind.sessionSendMouse(
+            sessionId: sessionId,
+            msg: '{"type": "trackpad", "x": "0", "y": "0", "phase": "ended"}');
+      }
+
+      waitLastFlingDone();
+      _stopFling = false;
+      if (releaseVelocity.distance >
+          VibeTrackpadAccumulator.kMomentumStartSpeedPxPerSec) {
+        _fling = true;
+        _vibeTrackpad.resetMomentum();
+        _macMomentumLastTickUs = DateTime.now().microsecondsSinceEpoch;
+        _scheduleMacMomentum(releaseVelocity);
+      }
+      return;
+    }
+
+    _vibeTrackpad.resetGesture();
     waitLastFlingDone();
     _stopFling = false;
 
@@ -1825,7 +2109,7 @@ class InputModel {
 
   void onPointDownImage(PointerDownEvent e) {
     debugPrint("onPointDownImage ${e.kind}");
-    _stopFling = true;
+    waitLastFlingDone();
     if (isDesktop) _queryOtherWindowCoords = true;
     _remoteWindowCoords = [];
     _windowRect = null;
@@ -1973,6 +2257,15 @@ class InputModel {
     if (e is PointerScrollEvent) {
       final rawDx = e.scrollDelta.dx;
       final rawDy = e.scrollDelta.dy;
+      if (isMacOS && peerPlatform == kPeerPlatformMacOS) {
+        final scroll = _vibeTrackpad.consumeMacWheelScroll(rawDx, rawDy);
+        if (scroll != null) {
+          bind.sessionSendMouse(
+              sessionId: sessionId,
+              msg: '{"type": "trackpad", "x": "${scroll.x}", "y": "${scroll.y}"}');
+        }
+        return;
+      }
       final dominantDelta = rawDx.abs() > rawDy.abs() ? rawDx.abs() : rawDy.abs();
       final isSmooth = dominantDelta < 1;
       final nowUs = DateTime.now().microsecondsSinceEpoch;

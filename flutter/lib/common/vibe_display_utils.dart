@@ -333,3 +333,86 @@ int? pickAdjacentDisplayAfterDetach({
   if (detachedDisplay < 0 || detachedDisplay >= displayCount) return null;
   return (detachedDisplay + 1) % displayCount;
 }
+
+/// Per-session single-shot coordinator for auto-matching a remote macOS
+/// display's HiDPI logical resolution to the local controller on connect.
+///
+/// The host restores the original resolution automatically on disconnect via
+/// `CHANGED_RESOLUTIONS`.
+class VibeAutoHiDpiMatcher {
+  bool _attempted = false;
+  int _lastPeerInfoEpoch = 0;
+
+  bool get attempted => _attempted;
+
+  void reset() {
+    _attempted = false;
+  }
+
+  /// Re-arms the single-shot guard when a new non-cached `handlePeerInfo`
+  /// arrives on the same tab (e.g., network drop / wake / relay-switch
+  /// reconnect after the host restored its original resolution on disconnect).
+  void syncPeerInfoEpoch(int peerInfoEpoch) {
+    if (peerInfoEpoch > 0 && peerInfoEpoch != _lastPeerInfoEpoch) {
+      _lastPeerInfoEpoch = peerInfoEpoch;
+      _attempted = false;
+    }
+  }
+
+  /// Returns the best-fit [Resolution] to apply once, or `null` when disabled,
+  /// already attempted, not yet ready, unsupported, or already matched.
+  ///
+  /// Does not consume [attempted] until `displays`, `resolutions`, and
+  /// `localLogical` are all available.
+  Resolution? takeResolutionToApply({
+    required bool enabled,
+    required bool isMacOSHost,
+    required bool canChangeResolution,
+    required int currentDisplay,
+    required List<Display> displays,
+    required List<Resolution> resolutions,
+    required Resolution? localLogical,
+    Map<String, dynamic>? platformAdditions,
+    bool isVirtualDisplay = false,
+  }) {
+    if (!enabled ||
+        _attempted ||
+        !isMacOSHost ||
+        !canChangeResolution ||
+        currentDisplay == kAllDisplayValue ||
+        currentDisplay < 0 ||
+        currentDisplay >= displays.length ||
+        resolutions.isEmpty ||
+        localLogical == null) {
+      return null;
+    }
+
+    _attempted = true;
+
+    final bestFit = pickBestFitResolution(
+      localLogical,
+      resolutions,
+      isVirtualDisplay: isVirtualDisplay,
+    );
+    if (bestFit == null) {
+      return null;
+    }
+
+    final activeDisplay = displays[currentDisplay];
+    final isPhysicalHiDpi = resolveDisplayPhysicalHiDpi(
+      display: activeDisplay,
+      displayIndex: currentDisplay,
+      platformAdditions: platformAdditions,
+    );
+    final alreadyMatched = isCurrentResolutionMatched(
+      currentDisplay: activeDisplay,
+      targetResolution: bestFit,
+      isPhysicalHiDpi: isPhysicalHiDpi,
+    );
+    if (alreadyMatched) {
+      return null;
+    }
+
+    return bestFit;
+  }
+}

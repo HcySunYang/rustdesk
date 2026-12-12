@@ -131,7 +131,13 @@ class FfiModel with ChangeNotifier {
   bool _androidDocumentPickerInterruptedConnection = false;
   bool _viewOnly = false;
   bool _showMyCursor = false;
+  int _peerInfoEpoch = 0;
   WeakReference<FFI> parent;
+
+  /// Increments once per live (non-cached) `handlePeerInfo` arrival so
+  /// per-connection one-shot helpers (e.g. auto-HiDPI match) re-arm cleanly
+  /// after a same-tab reconnect without firing on mid-session display updates.
+  int get peerInfoEpoch => _peerInfoEpoch;
   late final SessionID sessionId;
 
   RxBool waitForImageDialogShow = true.obs;
@@ -254,6 +260,7 @@ class FfiModel with ChangeNotifier {
 
   clear() {
     _pi = PeerInfo();
+    _peerInfoEpoch = 0;
     lastUserDisplay = null;
     _cancelPendingMonitorRestore();
     _secure = null;
@@ -1546,6 +1553,9 @@ class FfiModel with ChangeNotifier {
       await parent.target?.inputModel.updateKeyboardMode();
     }
 
+    if (!isCache) {
+      _peerInfoEpoch++;
+    }
     notifyListeners();
 
     if (!isCache) {
@@ -2328,6 +2338,7 @@ class CanvasModel with ChangeNotifier {
   // to avoid hammering a non-functional Bump Mouse
   bool _bumpMouseIsWorking = true;
   ViewStyle _lastViewStyle = ViewStyle.defaultViewStyle();
+  double? _lastDisplayScale;
 
   Timer? _timerMobileFocusCanvasCursor;
   Timer? _timerMobileRestoreCanvasOffset;
@@ -2464,6 +2475,10 @@ class CanvasModel with ChangeNotifier {
     updateSize();
     final displayWidth = getDisplayWidth();
     final displayHeight = getDisplayHeight();
+    final pi = parent.target?.ffiModel.pi;
+    final isAllDisplay = pi?.currentDisplay == kAllDisplayValue;
+    final activeDisplayScale =
+        (pi != null && !isAllDisplay) ? pi.tryGetDisplayIfNotAllDisplay()?.scale : null;
     final viewStyle = ViewStyle(
       style: style,
       width: size.width,
@@ -2479,6 +2494,7 @@ class CanvasModel with ChangeNotifier {
     // rest of the ViewStyle fields are unchanged.
     if (_lastViewStyle == viewStyle &&
         _devicePixelRatio == ui.window.devicePixelRatio &&
+        _lastDisplayScale == activeDisplayScale &&
         style != kRemoteViewStyleCustom) {
       return;
     }
@@ -2486,6 +2502,7 @@ class CanvasModel with ChangeNotifier {
       _resetScroll();
     }
     _lastViewStyle = viewStyle;
+    _lastDisplayScale = activeDisplayScale;
     _scale = viewStyle.scale;
 
     // Apply custom scale percent when in Custom mode
@@ -2501,10 +2518,16 @@ class CanvasModel with ChangeNotifier {
 
     _devicePixelRatio = ui.window.devicePixelRatio;
     if (kIgnoreDpi) {
+      final originalScale = resolveOriginalCanvasScale(
+        devicePixelRatio: _devicePixelRatio,
+        peerPlatform: pi?.platform ?? '',
+        activeDisplayScale: activeDisplayScale,
+        isAllDisplay: isAllDisplay,
+      );
       if (style == kRemoteViewStyleOriginal) {
-        _scale = 1.0 / _devicePixelRatio;
+        _scale = originalScale;
       } else if (_scale != 0 && style == kRemoteViewStyleCustom) {
-        _scale /= _devicePixelRatio;
+        _scale *= originalScale;
       }
     }
     _resetCanvasOffset(displayWidth, displayHeight);
@@ -2833,7 +2856,16 @@ class CanvasModel with ChangeNotifier {
     _scale = _lastViewStyle.scale;
     _devicePixelRatio = ui.window.devicePixelRatio;
     if (kIgnoreDpi && _lastViewStyle.style == kRemoteViewStyleOriginal) {
-      _scale = 1.0 / _devicePixelRatio;
+      final pi = parent.target?.ffiModel.pi;
+      final isAllDisplay = pi?.currentDisplay == kAllDisplayValue;
+      final activeDisplayScale =
+          (pi != null && !isAllDisplay) ? pi.tryGetDisplayIfNotAllDisplay()?.scale : null;
+      _scale = resolveOriginalCanvasScale(
+        devicePixelRatio: _devicePixelRatio,
+        peerPlatform: pi?.platform ?? '',
+        activeDisplayScale: activeDisplayScale,
+        isAllDisplay: isAllDisplay,
+      );
     }
     _resetCanvasOffset(getDisplayWidth(), getDisplayHeight());
     bind.sessionSetViewStyle(sessionId: sessionId, value: _lastViewStyle.style);
@@ -2846,6 +2878,7 @@ class CanvasModel with ChangeNotifier {
     _scale = 1.0;
     _locked = false;
     _lastViewStyle = ViewStyle.defaultViewStyle();
+    _lastDisplayScale = null;
     _timerMobileFocusCanvasCursor?.cancel();
     _timerMobileRestoreCanvasOffset?.cancel();
     _offsetBeforeMobileSoftKeyboard = null;
@@ -3706,8 +3739,11 @@ class CursorModel with ChangeNotifier {
   static int _nextKeyScope = 0;
   final int _keyScope = _nextKeyScope++;
 
-  String nativeKey(CursorData cache, double scale) {
-    final key = '${_keyScope}_${cache.updateGetKey(scale)}';
+  String nativeKey(CursorData cache, double scale,
+      {double backingScale = 1.0}) {
+    final suffix =
+        backingScale > 1.01 ? '_bs${(backingScale * 100).round()}' : '';
+    final key = '${_keyScope}_${cache.updateGetKey(scale)}$suffix';
     // A native cursor at another raster does not hold the pixels this one is made from.
     if (!_cacheKeys.contains(key)) _nativeIds.remove(cache.id);
     return key;
@@ -4734,6 +4770,7 @@ class FFI {
     ffiModel.clear();
     canvasModel.clear();
     inputModel.resetModifiers();
+    inputModel.waitLastFlingDone();
     // Dispose relative mouse mode resources to ensure cursor is restored
     inputModel.disposeRelativeMouseMode();
     inputModel.disposeSideButtonTracking();
@@ -4843,6 +4880,30 @@ class Features {
 
 const kInvalidDisplayIndex = -1;
 
+/// Resolves the `Original (1:1)` canvas scale divisor on macOS and other peers.
+///
+/// For macOS single-display sessions, dividing by `min(dpr, activeDisplayScale)`
+/// ensures both Retina 2x capture (`display.scale == 2.0` -> `scale = 0.5`) and
+/// S2 1x logical capture (`display.scale == 1.0` -> `scale = 1.0`) render at
+/// exact 1:1 logical size on Retina controllers.
+@visibleForTesting
+double resolveOriginalCanvasScale({
+  required double devicePixelRatio,
+  required String peerPlatform,
+  required double? activeDisplayScale,
+  required bool isAllDisplay,
+}) {
+  final dpr = devicePixelRatio > 0 ? devicePixelRatio : 1.0;
+  if (peerPlatform == kPeerPlatformMacOS &&
+      !isAllDisplay &&
+      activeDisplayScale != null &&
+      activeDisplayScale >= 1.0) {
+    final effectiveDivisor = min(dpr, activeDisplayScale);
+    return 1.0 / (effectiveDivisor > 0 ? effectiveDivisor : 1.0);
+  }
+  return 1.0 / dpr;
+}
+
 class PeerInfo with ChangeNotifier {
   String version = '';
   String username = '';
@@ -4879,6 +4940,14 @@ class PeerInfo with ChangeNotifier {
       platformAdditions[kPlatformAdditionsIddImpl] == 'rustdesk_idd';
   bool get isAmyuniIdd =>
       platformAdditions[kPlatformAdditionsIddImpl] == 'amyuni_idd';
+
+  double get cursorPixelScale {
+    final raw = platformAdditions[kPlatformAdditionsCursorPixelScale];
+    if (raw is num && raw >= 1.0 && raw <= 4.0) {
+      return raw.toDouble();
+    }
+    return 1.0;
+  }
 
   Display? tryGetDisplay({int? display}) {
     if (displays.isEmpty) {

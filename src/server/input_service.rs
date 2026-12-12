@@ -23,7 +23,7 @@ use std::{
     ops::{Deref, DerefMut},
     sync::atomic::{AtomicBool, Ordering},
     thread,
-    time::{self, Duration, Instant},
+    time::{Duration, Instant},
 };
 
 #[cfg(windows)]
@@ -329,13 +329,21 @@ impl MouseCursorService {
 
 pub fn new_cursor() -> ServiceTmpl<MouseCursorSub> {
     let svc = MouseCursorService::new(NAME_CURSOR.to_owned(), true);
-    ServiceTmpl::<MouseCursorSub>::repeat::<StateCursor, _, _>(&svc.clone(), 33, run_cursor);
+    #[cfg(target_os = "macos")]
+    let interval = 16;
+    #[cfg(not(target_os = "macos"))]
+    let interval = 33;
+    ServiceTmpl::<MouseCursorSub>::repeat::<StateCursor, _, _>(&svc.clone(), interval, run_cursor);
     svc.sp
 }
 
 pub fn new_pos() -> GenericService {
     let svc = EmptyExtraFieldService::new(NAME_POS.to_owned(), false);
-    GenericService::repeat::<StatePos, _, _>(&svc.clone(), 33, run_pos);
+    #[cfg(target_os = "macos")]
+    let interval = 16;
+    #[cfg(not(target_os = "macos"))]
+    let interval = 33;
+    GenericService::repeat::<StatePos, _, _>(&svc.clone(), interval, run_pos);
     svc.sp
 }
 
@@ -345,6 +353,7 @@ pub fn new_window_focus() -> GenericService {
     svc.sp
 }
 
+#[cfg(not(target_os = "macos"))]
 #[inline]
 fn update_last_cursor_pos(x: i32, y: i32) {
     let mut lock = LATEST_SYS_CURSOR_POS.lock().unwrap();
@@ -354,6 +363,12 @@ fn update_last_cursor_pos(x: i32, y: i32) {
 }
 
 fn run_pos(sp: EmptyExtraFieldService, state: &mut StatePos) -> ResultType<()> {
+    #[cfg(target_os = "macos")]
+    let (x, y) = match crate::get_cursor_pos() {
+        Some(pos) => pos,
+        None => return Ok(()),
+    };
+    #[cfg(not(target_os = "macos"))]
     let (_, (x, y)) = *LATEST_SYS_CURSOR_POS.lock().unwrap();
     if x == INVALID_CURSOR_POS || y == INVALID_CURSOR_POS {
         return Ok(());
@@ -504,10 +519,15 @@ lazy_static::lazy_static! {
     };
     static ref KEYS_DOWN: Arc<Mutex<HashMap<KeysDown, Instant>>> = Default::default();
     static ref LATEST_PEER_INPUT_CURSOR: Arc<Mutex<Input>> = Default::default();
-    static ref LATEST_SYS_CURSOR_POS: Arc<Mutex<(Option<Instant>, (i32, i32))>> = Arc::new(Mutex::new((None, (INVALID_CURSOR_POS, INVALID_CURSOR_POS))));
     // Track connections that are currently using relative mouse movement.
     // Used to disable whiteboard/cursor display for all events while in relative mode.
     static ref RELATIVE_MOUSE_CONNS: Arc<Mutex<std::collections::HashSet<i32>>> = Default::default();
+}
+
+#[cfg(not(target_os = "macos"))]
+lazy_static::lazy_static! {
+    static ref LATEST_SYS_CURSOR_POS: Arc<Mutex<(Option<Instant>, (i32, i32))>> =
+        Arc::new(Mutex::new((None, (INVALID_CURSOR_POS, INVALID_CURSOR_POS))));
 }
 
 lazy_static::lazy_static! {
@@ -659,30 +679,38 @@ fn set_last_legacy_mode(v: bool) {
 }
 
 pub fn try_start_record_cursor_pos() -> Option<thread::JoinHandle<()>> {
-    if RECORD_CURSOR_POS_RUNNING.load(Ordering::SeqCst) {
+    #[cfg(target_os = "macos")]
+    {
         return None;
     }
 
-    RECORD_CURSOR_POS_RUNNING.store(true, Ordering::SeqCst);
-    let handle = thread::spawn(|| {
-        let interval = time::Duration::from_millis(33);
-        loop {
-            if !RECORD_CURSOR_POS_RUNNING.load(Ordering::SeqCst) {
-                break;
-            }
-
-            let now = time::Instant::now();
-            if let Some((x, y)) = crate::get_cursor_pos() {
-                update_last_cursor_pos(x, y);
-            }
-            let elapsed = now.elapsed();
-            if elapsed < interval {
-                thread::sleep(interval - elapsed);
-            }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if RECORD_CURSOR_POS_RUNNING.load(Ordering::SeqCst) {
+            return None;
         }
-        update_last_cursor_pos(INVALID_CURSOR_POS, INVALID_CURSOR_POS);
-    });
-    Some(handle)
+
+        RECORD_CURSOR_POS_RUNNING.store(true, Ordering::SeqCst);
+        let handle = thread::spawn(|| {
+            let interval = Duration::from_millis(33);
+            loop {
+                if !RECORD_CURSOR_POS_RUNNING.load(Ordering::SeqCst) {
+                    break;
+                }
+
+                let now = Instant::now();
+                if let Some((x, y)) = crate::get_cursor_pos() {
+                    update_last_cursor_pos(x, y);
+                }
+                let elapsed = now.elapsed();
+                if elapsed < interval {
+                    thread::sleep(interval - elapsed);
+                }
+            }
+            update_last_cursor_pos(INVALID_CURSOR_POS, INVALID_CURSOR_POS);
+        });
+        Some(handle)
+    }
 }
 
 pub fn try_stop_record_cursor_pos() {
@@ -1246,6 +1274,8 @@ pub fn handle_pointer_(evt: &PointerDeviceEvent, conn: i32) {
             Some(ScaleUpdate(_scale_evt)) => {
                 #[cfg(target_os = "windows")]
                 handle_scale(_scale_evt.scale);
+                #[cfg(target_os = "macos")]
+                handle_macos_scale(_scale_evt.scale);
             }
             _ => {}
         },
@@ -1439,11 +1469,17 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
                     y = 0;
                 }
 
-                if x != 0 {
-                    en.mouse_scroll_x(x, is_track_pad);
-                }
-                if y != 0 {
-                    en.mouse_scroll_y(y, is_track_pad);
+                let phase_code = if is_track_pad {
+                    (evt.mask >> MOUSE_SCROLL_PHASE_SHIFT) & MOUSE_SCROLL_PHASE_MASK
+                } else {
+                    MOUSE_SCROLL_PHASE_UNSPECIFIED
+                };
+                if x != 0
+                    || y != 0
+                    || (is_track_pad && phase_code != MOUSE_SCROLL_PHASE_UNSPECIFIED)
+                {
+                    let (scroll_phase, momentum_phase) = encode_scroll_phases(phase_code);
+                    en.mouse_scroll_xy(x, y, is_track_pad, scroll_phase, momentum_phase);
                 }
             }
 
@@ -1514,6 +1550,77 @@ pub fn handle_mouse_show_cursor_(evt: &MouseEvent, conn: i32, username: String, 
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn encode_scroll_phases(phase_code: i32) -> (u32, u32) {
+    match phase_code {
+        MOUSE_SCROLL_PHASE_BEGAN => (1, 0),
+        MOUSE_SCROLL_PHASE_CHANGED => (2, 0),
+        MOUSE_SCROLL_PHASE_ENDED => (4, 0),
+        MOUSE_SCROLL_PHASE_MOMENTUM_BEGIN => (0, 1),
+        MOUSE_SCROLL_PHASE_MOMENTUM_CONTINUE => (0, 2),
+        MOUSE_SCROLL_PHASE_MOMENTUM_END => (0, 3),
+        _ => (0, 0),
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+const MACOS_MAGNIFY_PHASE_BEGAN: u32 = 1;
+#[cfg(any(target_os = "macos", test))]
+const MACOS_MAGNIFY_PHASE_CHANGED: u32 = 2;
+#[cfg(any(target_os = "macos", test))]
+const MACOS_MAGNIFY_PHASE_ENDED: u32 = 4;
+
+#[cfg(any(target_os = "macos", test))]
+fn next_macos_scale_steps(active: &mut bool, raw_scale: i32) -> Vec<(f64, u32)> {
+    let clamped = raw_scale.clamp(-500, 500);
+    if clamped == 0 {
+        if *active {
+            *active = false;
+            return vec![(0.0, MACOS_MAGNIFY_PHASE_ENDED)];
+        }
+        return Vec::new();
+    }
+    let mag = clamped as f64 / 1000.0;
+    if !*active {
+        *active = true;
+        vec![
+            (0.0, MACOS_MAGNIFY_PHASE_BEGAN),
+            (mag, MACOS_MAGNIFY_PHASE_CHANGED),
+        ]
+    } else {
+        vec![(mag, MACOS_MAGNIFY_PHASE_CHANGED)]
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+static MACOS_MAGNIFY_ACTIVE: Mutex<bool> = Mutex::new(false);
+
+#[cfg(any(target_os = "macos", test))]
+fn reset_macos_magnify_active() -> Option<(f64, u32)> {
+    let mut active = MACOS_MAGNIFY_ACTIVE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if *active {
+        *active = false;
+        Some((0.0, MACOS_MAGNIFY_PHASE_ENDED))
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn handle_macos_scale(scale: i32) {
+    let steps = {
+        let mut active = MACOS_MAGNIFY_ACTIVE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        next_macos_scale_steps(&mut active, scale)
+    };
+    for (mag, phase) in steps {
+        crate::platform::macos::post_magnify_gesture(mag, phase);
     }
 }
 
@@ -1604,6 +1711,10 @@ pub fn handle_key(evt: &KeyEvent) {
 #[cfg(target_os = "macos")]
 #[inline]
 fn reset_input() {
+    if let Some((mag, phase)) = reset_macos_magnify_active() {
+        crate::platform::macos::post_magnify_gesture(mag, phase);
+    }
+    MACOS_CAPSLOCK_HANDLED_ON_DOWN.store(false, Ordering::SeqCst);
     unsafe {
         let _lock = VIRTUAL_INPUT_MTX.lock();
         VIRTUAL_INPUT_STATE = VirtualInputState::new();
@@ -1717,6 +1828,9 @@ fn char_value_to_key(value: u32) -> Key {
     Key::Layout(std::char::from_u32(value).unwrap_or('\0'))
 }
 
+#[cfg(target_os = "macos")]
+static MACOS_CAPSLOCK_HANDLED_ON_DOWN: AtomicBool = AtomicBool::new(false);
+
 fn map_keyboard_mode(evt: &KeyEvent) {
     #[cfg(windows)]
     crate::platform::windows::try_change_desktop();
@@ -1726,6 +1840,19 @@ fn map_keyboard_mode(evt: &KeyEvent) {
     if !crate::platform::linux::is_x11() {
         wayland_send_raw_key(evt.chr() as u16, evt.down);
         return;
+    }
+
+    #[cfg(target_os = "macos")]
+    if evt.chr() == rdev::kVK_CapsLock as u32 {
+        if evt.down {
+            if crate::platform::macos::handle_remote_capslock_tap() {
+                MACOS_CAPSLOCK_HANDLED_ON_DOWN.store(true, Ordering::SeqCst);
+                return;
+            }
+            MACOS_CAPSLOCK_HANDLED_ON_DOWN.store(false, Ordering::SeqCst);
+        } else if MACOS_CAPSLOCK_HANDLED_ON_DOWN.swap(false, Ordering::SeqCst) {
+            return;
+        }
     }
 
     sim_rdev_rawkey_position(evt.chr() as _, evt.down);
@@ -2453,7 +2580,12 @@ fn is_numpad_control_key(key: &ControlKey) -> bool {
     )
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn skip_led_sync_rdev_key(key: &RdevKey) -> bool {
+    matches!(key, RdevKey::CapsLock)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 fn skip_led_sync_rdev_key(_key: &RdevKey) -> bool {
     false
 }
@@ -2818,6 +2950,98 @@ mod cursor_shape_tests {
             cursor_data_message(u64::MAX - 1).is_none(),
             "a reset forgets them"
         );
+    }
+
+    #[test]
+    fn scroll_phase_code_maps_to_core_graphics_phases() {
+        assert_eq!(encode_scroll_phases(MOUSE_SCROLL_PHASE_UNSPECIFIED), (0, 0));
+        assert_eq!(encode_scroll_phases(MOUSE_SCROLL_PHASE_BEGAN), (1, 0));
+        assert_eq!(encode_scroll_phases(MOUSE_SCROLL_PHASE_CHANGED), (2, 0));
+        assert_eq!(encode_scroll_phases(MOUSE_SCROLL_PHASE_ENDED), (4, 0));
+        assert_eq!(
+            encode_scroll_phases(MOUSE_SCROLL_PHASE_MOMENTUM_BEGIN),
+            (0, 1)
+        );
+        assert_eq!(
+            encode_scroll_phases(MOUSE_SCROLL_PHASE_MOMENTUM_CONTINUE),
+            (0, 2)
+        );
+        assert_eq!(
+            encode_scroll_phases(MOUSE_SCROLL_PHASE_MOMENTUM_END),
+            (0, 3)
+        );
+        assert_eq!(encode_scroll_phases(7), (0, 0));
+        assert_eq!(encode_scroll_phases(-1), (0, 0));
+    }
+
+    #[test]
+    fn macos_scale_state_machine_emits_began_changed_ended_and_clamps() {
+        let mut active = false;
+
+        // Idempotent zero while inactive.
+        assert!(next_macos_scale_steps(&mut active, 0).is_empty());
+        assert!(!active);
+
+        // First non-zero scale emits Began(0.0) followed by Changed(mag).
+        let steps = next_macos_scale_steps(&mut active, 125);
+        assert!(active);
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0], (0.0, MACOS_MAGNIFY_PHASE_BEGAN));
+        assert!((steps[1].0 - 0.125).abs() < 1e-9);
+        assert_eq!(steps[1].1, MACOS_MAGNIFY_PHASE_CHANGED);
+
+        // Subsequent non-zero scale clamps to [-500, 500] and emits Changed only.
+        let clamped_pos = next_macos_scale_steps(&mut active, 9999);
+        assert_eq!(clamped_pos.len(), 1);
+        assert!((clamped_pos[0].0 - 0.5).abs() < 1e-9);
+        assert_eq!(clamped_pos[0].1, MACOS_MAGNIFY_PHASE_CHANGED);
+
+        let clamped_neg = next_macos_scale_steps(&mut active, -9999);
+        assert_eq!(clamped_neg.len(), 1);
+        assert!((clamped_neg[0].0 - (-0.5)).abs() < 1e-9);
+        assert_eq!(clamped_neg[0].1, MACOS_MAGNIFY_PHASE_CHANGED);
+
+        // Zero while active emits Ended and resets active flag.
+        let ended = next_macos_scale_steps(&mut active, 0);
+        assert!(!active);
+        assert_eq!(ended, vec![(0.0, MACOS_MAGNIFY_PHASE_ENDED)]);
+
+        // Second zero is idempotent.
+        assert!(next_macos_scale_steps(&mut active, 0).is_empty());
+        assert!(!active);
+    }
+
+    #[test]
+    fn macos_scale_disconnect_reset_emits_ended_and_rearms_began() {
+        {
+            let mut active = MACOS_MAGNIFY_ACTIVE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *active = false;
+            let steps = next_macos_scale_steps(&mut active, 80);
+            assert!(active_state_eq(&active, true));
+            assert_eq!(steps[0], (0.0, MACOS_MAGNIFY_PHASE_BEGAN));
+        }
+
+        // Disconnect reset must emit Ended and clear active state.
+        assert_eq!(
+            reset_macos_magnify_active(),
+            Some((0.0, MACOS_MAGNIFY_PHASE_ENDED))
+        );
+        // Subsequent reset is idempotent.
+        assert_eq!(reset_macos_magnify_active(), None);
+
+        // Next pinch after reconnect must start with Began again.
+        let mut active = MACOS_MAGNIFY_ACTIVE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let next = next_macos_scale_steps(&mut active, 50);
+        assert_eq!(next[0], (0.0, MACOS_MAGNIFY_PHASE_BEGAN));
+        *active = false;
+    }
+
+    fn active_state_eq(active: &bool, expected: bool) -> bool {
+        *active == expected
     }
 }
 

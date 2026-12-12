@@ -692,6 +692,45 @@ fn reload_vibe_system_shortcut_passthrough_from_config() {
 }
 
 #[cfg(any(target_os = "macos", test))]
+const VIBE_CAPS_LOCK_PASSTHROUGH_OPTION_KEY: &str = "vibe-caps-lock-passthrough";
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn parse_caps_lock_passthrough(raw: &str) -> bool {
+    !matches!(raw.trim().to_ascii_lowercase().as_str(), "n" | "false" | "0")
+}
+
+#[cfg(any(target_os = "macos", test))]
+lazy_static::lazy_static! {
+    static ref VIBE_CAPS_LOCK_PASSTHROUGH: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(parse_caps_lock_passthrough(
+            &hbb_common::config::LocalConfig::get_flutter_option(
+                VIBE_CAPS_LOCK_PASSTHROUGH_OPTION_KEY,
+            ),
+        ));
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn is_caps_lock_passthrough_enabled() -> bool {
+    VIBE_CAPS_LOCK_PASSTHROUGH.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn update_caps_lock_passthrough_cache(raw: &str) {
+    VIBE_CAPS_LOCK_PASSTHROUGH.store(
+        parse_caps_lock_passthrough(raw),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+}
+
+#[cfg(target_os = "macos")]
+fn reload_vibe_caps_lock_passthrough_from_config() {
+    let raw = hbb_common::config::LocalConfig::get_flutter_option(
+        VIBE_CAPS_LOCK_PASSTHROUGH_OPTION_KEY,
+    );
+    update_caps_lock_passthrough_cache(&raw);
+}
+
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn is_macos_system_shortcut_chord(
     key: rdev::Key,
     alt: bool,
@@ -827,6 +866,7 @@ pub fn reload_from_config() {
     {
         reload_vibe_hotkeys_from_config();
         reload_vibe_system_shortcut_passthrough_from_config();
+        reload_vibe_caps_lock_passthrough_from_config();
     }
 }
 

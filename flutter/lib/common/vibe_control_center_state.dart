@@ -15,6 +15,8 @@ const String kOptionVibeControlHotkeys = 'vibe-control-hotkeys';
 const String kOptionVibeOrbState = 'vibe-orb-state';
 const String kOptionVibeSystemShortcutPassthrough =
     'vibe-system-shortcut-passthrough';
+const String kOptionVibeCapsLockPassthrough = 'vibe-caps-lock-passthrough';
+const String kOptionVibeAutoMatchHiDpi = 'vibe-auto-match-hidpi';
 
 /// macOS system keyboard grab input source (`rdev::grab`).
 const String kVibeInputSourceGrab = 'Input source 1';
@@ -106,6 +108,100 @@ class VibeSystemShortcutPassthrough {
       debugPrint(
         'Failed to reload keyboard shortcuts for VibeSystemShortcutPassthrough: $e',
       );
+    }
+  }
+}
+
+/// Persists the `vibe-caps-lock-passthrough` option (`'Y'` / `'N'`),
+/// enabled by default unless explicitly `'n'`, `'false'`, or `'0'`.
+class VibeCapsLockPassthrough {
+  const VibeCapsLockPassthrough._();
+
+  static bool parse(String raw) {
+    final normalized = raw.trim().toLowerCase();
+    return normalized != 'n' && normalized != 'false' && normalized != '0';
+  }
+
+  static bool load({String Function(String key)? reader}) {
+    try {
+      final raw = reader != null
+          ? reader(kOptionVibeCapsLockPassthrough)
+          : bind.getLocalFlutterOption(k: kOptionVibeCapsLockPassthrough);
+      return parse(raw);
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static Future<void> save(
+    bool enabled, {
+    Future<void> Function(String key, String value)? writer,
+    VoidCallback? reloader,
+  }) async {
+    final value = enabled ? 'Y' : 'N';
+    try {
+      if (writer != null) {
+        await writer(kOptionVibeCapsLockPassthrough, value);
+      } else {
+        await bind.setLocalFlutterOption(
+          k: kOptionVibeCapsLockPassthrough,
+          v: value,
+        );
+      }
+    } catch (e) {
+      debugPrint('Failed to persist VibeCapsLockPassthrough: $e');
+    }
+    try {
+      if (reloader != null) {
+        reloader();
+      } else if (writer == null) {
+        bind.mainReloadKeyboardShortcuts();
+      }
+    } catch (e) {
+      debugPrint(
+        'Failed to reload keyboard shortcuts for VibeCapsLockPassthrough: $e',
+      );
+    }
+  }
+}
+
+/// Persists the `vibe-auto-match-hidpi` option (`'Y'` / `'N'`),
+/// disabled by default (`'N'`).
+class VibeAutoMatchHiDpi {
+  const VibeAutoMatchHiDpi._();
+
+  static bool parse(String raw) {
+    final normalized = raw.trim().toLowerCase();
+    return normalized == 'y' || normalized == 'true' || normalized == '1';
+  }
+
+  static bool load({String Function(String key)? reader}) {
+    try {
+      final raw = reader != null
+          ? reader(kOptionVibeAutoMatchHiDpi)
+          : bind.getLocalFlutterOption(k: kOptionVibeAutoMatchHiDpi);
+      return parse(raw);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> save(
+    bool enabled, {
+    Future<void> Function(String key, String value)? writer,
+  }) async {
+    final value = enabled ? 'Y' : 'N';
+    try {
+      if (writer != null) {
+        await writer(kOptionVibeAutoMatchHiDpi, value);
+      } else {
+        await bind.setLocalFlutterOption(
+          k: kOptionVibeAutoMatchHiDpi,
+          v: value,
+        );
+      }
+    } catch (e) {
+      debugPrint('Failed to persist VibeAutoMatchHiDpi: $e');
     }
   }
 }

@@ -84,6 +84,84 @@ lazy_static::lazy_static! {
 lazy_static::lazy_static! {
     static ref BYPASSED_SYSTEM_KEYS: Mutex<std::collections::HashSet<Key>> =
         Mutex::new(std::collections::HashSet::new());
+    static ref MACOS_CAPSLOCK_DEDUP: Mutex<MacosCapsLockTapDeduplicator> =
+        Mutex::new(MacosCapsLockTapDeduplicator::default());
+}
+
+#[cfg(any(target_os = "macos", test))]
+const MACOS_CAPSLOCK_DUP_PRESS_WINDOW: std::time::Duration = std::time::Duration::from_millis(150);
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+struct MacosCapsLockTapDeduplicator {
+    last_event: Option<(bool, std::time::Instant)>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl MacosCapsLockTapDeduplicator {
+    fn reset(&mut self) {
+        self.last_event = None;
+    }
+
+    fn should_emit_tap(&mut self, is_press: bool, now: std::time::Instant) -> bool {
+        if is_press {
+            if let Some((true, prev)) = self.last_event {
+                if now.saturating_duration_since(prev) < MACOS_CAPSLOCK_DUP_PRESS_WINDOW {
+                    self.last_event = None;
+                    return false;
+                }
+            }
+        }
+        self.last_event = Some((is_press, now));
+        true
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn should_passthrough_macos_capslock(
+    keyboard_hooked: bool,
+    enabled: bool,
+    peer_platform: &str,
+) -> bool {
+    if !keyboard_hooked || !enabled {
+        return false;
+    }
+    peer_platform
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .map(|b| b.to_ascii_lowercase())
+        .eq(OS_LOWER_MACOS.bytes())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn reset_macos_capslock_dedup() {
+    MACOS_CAPSLOCK_DEDUP
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .reset();
+}
+
+#[cfg(target_os = "macos")]
+fn should_emit_macos_capslock_tap(is_press: bool) -> bool {
+    MACOS_CAPSLOCK_DEDUP
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .should_emit_tap(is_press, std::time::Instant::now())
+}
+
+#[cfg(target_os = "macos")]
+fn send_macos_capslock_tap() {
+    let mut down_evt = KeyEvent::new();
+    down_evt.mode = KeyboardMode::Map.into();
+    down_evt.set_chr(rdev::kVK_CapsLock as u32);
+    down_evt.down = true;
+    send_key_event(&down_evt);
+
+    let mut up_evt = KeyEvent::new();
+    up_evt.mode = KeyboardMode::Map.into();
+    up_evt.set_chr(rdev::kVK_CapsLock as u32);
+    up_evt.down = false;
+    send_key_event(&up_evt);
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -337,7 +415,10 @@ pub mod client {
                 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
                 KEYBOARD_HOOKED.store(false, Ordering::SeqCst);
                 #[cfg(target_os = "macos")]
-                clear_bypassed_system_keys();
+                {
+                    clear_bypassed_system_keys();
+                    reset_macos_capslock_dedup();
+                }
 
                 gs.owner = None;
                 #[cfg(windows)]
@@ -748,7 +829,21 @@ fn start_grab_loop() {
             }
 
             // fix #2211：CAPS LOCK don't work
-            if key == Key::CapsLock || key == Key::NumLock {
+            if key == Key::NumLock {
+                return Some(event);
+            }
+            if key == Key::CapsLock {
+                #[cfg(target_os = "macos")]
+                if should_passthrough_macos_capslock(
+                    KEYBOARD_HOOKED.load(Ordering::SeqCst),
+                    shortcuts::is_caps_lock_passthrough_enabled(),
+                    &get_peer_platform(),
+                ) {
+                    if should_emit_macos_capslock_tap(is_press) {
+                        send_macos_capslock_tap();
+                    }
+                    return None;
+                }
                 return Some(event);
             }
 
@@ -1637,8 +1732,8 @@ pub fn translate_keyboard_mode(peer: &str, event: &Event, key_event: KeyEvent) -
     }
 
     #[cfg(target_os = "macos")]
-    // ignore right option key
-    if event.platform_code == rdev::kVK_RightOption as u32 {
+    // ignore right option key for non-macOS peers (AltGr workaround)
+    if peer != OS_LOWER_MACOS && event.platform_code == rdev::kVK_RightOption as u32 {
         return events;
     }
 
@@ -1987,5 +2082,84 @@ mod tests {
         // Restore shared test state.
         MODIFIERS_STATE.lock().unwrap().insert(Key::MetaLeft, false);
         shortcuts::update_system_shortcut_passthrough_cache(if prev_passthrough { "Y" } else { "N" });
+    }
+
+    #[test]
+    fn macos_capslock_passthrough_gate_and_deduplicator() {
+        use super::{
+            should_passthrough_macos_capslock, shortcuts, MacosCapsLockTapDeduplicator,
+        };
+        use std::time::{Duration, Instant};
+
+        // Option parser defaults to enabled unless explicitly turned off.
+        assert!(shortcuts::parse_caps_lock_passthrough(""));
+        assert!(shortcuts::parse_caps_lock_passthrough("Y"));
+        assert!(shortcuts::parse_caps_lock_passthrough("true"));
+        assert!(!shortcuts::parse_caps_lock_passthrough("N"));
+        assert!(!shortcuts::parse_caps_lock_passthrough("false"));
+        assert!(!shortcuts::parse_caps_lock_passthrough("0"));
+
+        // Gate requires hooked + enabled + macOS peer (both "Mac OS" and "macos").
+        assert!(should_passthrough_macos_capslock(true, true, "Mac OS"));
+        assert!(should_passthrough_macos_capslock(true, true, "macos"));
+        assert!(!should_passthrough_macos_capslock(false, true, "Mac OS"));
+        assert!(!should_passthrough_macos_capslock(true, false, "Mac OS"));
+        assert!(!should_passthrough_macos_capslock(true, true, "Windows"));
+        assert!(!should_passthrough_macos_capslock(true, true, "Linux"));
+
+        // Deduplicator: alternating KeyPress/KeyRelease is NEVER debounced.
+        let mut dedup = MacosCapsLockTapDeduplicator::default();
+        let t0 = Instant::now();
+        assert!(dedup.should_emit_tap(true, t0));
+        assert!(dedup.should_emit_tap(false, t0 + Duration::from_millis(40)));
+        assert!(dedup.should_emit_tap(true, t0 + Duration::from_millis(80)));
+        assert!(dedup.should_emit_tap(false, t0 + Duration::from_millis(120)));
+
+        // Deduplicator: ABC/CJK IME quirk emits two KeyPress within 150ms -> suppress second.
+        dedup.reset();
+        assert!(dedup.should_emit_tap(true, t0));
+        assert!(!dedup.should_emit_tap(true, t0 + Duration::from_millis(90)));
+        // Next physical tap shortly after suppressed release must NOT be debounced.
+        assert!(dedup.should_emit_tap(true, t0 + Duration::from_millis(160)));
+        assert!(!dedup.should_emit_tap(true, t0 + Duration::from_millis(240)));
+
+        // Consecutive KeyPress >= 150ms apart both emit.
+        dedup.reset();
+        assert!(dedup.should_emit_tap(true, t0));
+        assert!(dedup.should_emit_tap(true, t0 + Duration::from_millis(150)));
+
+        // Reset (GrabState::Wait) clears state so next press immediately emits.
+        dedup.reset();
+        assert!(dedup.should_emit_tap(true, t0));
+        dedup.reset();
+        assert!(dedup.should_emit_tap(true, t0 + Duration::from_millis(10)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_right_option_preserved_for_macos_peer_and_ignored_for_non_macos() {
+        use super::{translate_keyboard_mode, KeyEvent, OS_LOWER_MACOS};
+        use rdev::Key;
+
+        let mut ev = make_key_event(Key::AltGr, true);
+        ev.platform_code = rdev::kVK_RightOption as u32;
+
+        let mac_events = translate_keyboard_mode(OS_LOWER_MACOS, &ev, KeyEvent::new());
+        assert!(
+            !mac_events.is_empty(),
+            "Mac->Mac must preserve kVK_RightOption"
+        );
+
+        let win_events = translate_keyboard_mode("windows", &ev, KeyEvent::new());
+        assert!(
+            win_events.is_empty(),
+            "Mac->Windows must keep ignoring kVK_RightOption"
+        );
+
+        let linux_events = translate_keyboard_mode("linux", &ev, KeyEvent::new());
+        assert!(
+            linux_events.is_empty(),
+            "Mac->Linux must keep ignoring kVK_RightOption"
+        );
     }
 }

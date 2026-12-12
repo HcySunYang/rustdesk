@@ -36,6 +36,8 @@ class VibeLocalSettingsSnapshot {
     this.apiServerSummary = '',
     this.backupRelayServer = '',
     this.autoRelayOnQos = false,
+    this.autoMatchHiDpi = false,
+    this.capsLockPassthrough = true,
     this.hasPermanentPassword = false,
     this.isAppInstalled = true,
     this.daemonInstalled = false,
@@ -58,6 +60,8 @@ class VibeLocalSettingsSnapshot {
   final String apiServerSummary;
   final String backupRelayServer;
   final bool autoRelayOnQos;
+  final bool autoMatchHiDpi;
+  final bool capsLockPassthrough;
   final bool hasPermanentPassword;
   final bool isAppInstalled;
   final bool daemonInstalled;
@@ -80,6 +84,8 @@ class VibeLocalSettingsSnapshot {
     String? apiServerSummary,
     String? backupRelayServer,
     bool? autoRelayOnQos,
+    bool? autoMatchHiDpi,
+    bool? capsLockPassthrough,
     bool? hasPermanentPassword,
     bool? isAppInstalled,
     bool? daemonInstalled,
@@ -103,6 +109,8 @@ class VibeLocalSettingsSnapshot {
       apiServerSummary: apiServerSummary ?? this.apiServerSummary,
       backupRelayServer: backupRelayServer ?? this.backupRelayServer,
       autoRelayOnQos: autoRelayOnQos ?? this.autoRelayOnQos,
+      autoMatchHiDpi: autoMatchHiDpi ?? this.autoMatchHiDpi,
+      capsLockPassthrough: capsLockPassthrough ?? this.capsLockPassthrough,
       hasPermanentPassword: hasPermanentPassword ?? this.hasPermanentPassword,
       isAppInstalled: isAppInstalled ?? this.isAppInstalled,
       daemonInstalled: daemonInstalled ?? this.daemonInstalled,
@@ -170,6 +178,8 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
   bool _autoRelayOnQos = false;
   VibeHotkeyConfig _hotkeyConfig = VibeHotkeyConfig.defaults;
   bool _passThroughEnabled = true;
+  bool _autoMatchHiDpi = false;
+  bool _capsLockPassthrough = true;
 
   @override
   void initState() {
@@ -414,6 +424,8 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
 
     final hotkeys = VibeHotkeyConfig.load();
     final passThrough = VibeSystemShortcutPassthrough.load();
+    final autoMatchHiDpi = VibeAutoMatchHiDpi.load();
+    final capsLockPassthrough = VibeCapsLockPassthrough.load();
 
     if (!mounted) return;
     setState(() {
@@ -434,6 +446,8 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
       _autoRelayOnQos = autoRelayOnQos;
       _hotkeyConfig = hotkeys;
       _passThroughEnabled = passThrough;
+      _autoMatchHiDpi = autoMatchHiDpi;
+      _capsLockPassthrough = capsLockPassthrough;
     });
   }
 
@@ -563,6 +577,32 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
     }
   }
 
+  Future<void> _handleToggleAutoMatchHiDpi(bool enabled) async {
+    final prev = _autoMatchHiDpi;
+    setState(() => _autoMatchHiDpi = enabled);
+    try {
+      await VibeAutoMatchHiDpi.save(enabled);
+    } catch (e) {
+      debugPrint('Failed to persist $kOptionVibeAutoMatchHiDpi: $e');
+      if (mounted) {
+        setState(() => _autoMatchHiDpi = prev);
+      }
+    }
+  }
+
+  Future<void> _handleToggleCapsLockPassthrough(bool enabled) async {
+    final prev = _capsLockPassthrough;
+    setState(() => _capsLockPassthrough = enabled);
+    try {
+      await VibeCapsLockPassthrough.save(enabled);
+    } catch (e) {
+      debugPrint('Failed to persist $kOptionVibeCapsLockPassthrough: $e');
+      if (mounted) {
+        setState(() => _capsLockPassthrough = prev);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final updateController = widget.updateController;
@@ -582,6 +622,8 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
           apiServerSummary: _apiServerSummary,
           backupRelayServer: _backupRelayServer,
           autoRelayOnQos: _autoRelayOnQos,
+          autoMatchHiDpi: _autoMatchHiDpi,
+          capsLockPassthrough: _capsLockPassthrough,
           hasPermanentPassword: _hasPermanentPassword,
           isAppInstalled: _isAppInstalled,
           daemonInstalled: _daemonInstalled,
@@ -621,6 +663,8 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
         onChangeLanguage: _handleChangeLanguage,
         onSaveBackupRelay: _handleSaveBackupRelay,
         onToggleAutoRelayOnQos: _handleToggleAutoRelayOnQos,
+        onToggleAutoMatchHiDpi: _handleToggleAutoMatchHiDpi,
+        onToggleCapsLockPassthrough: _handleToggleCapsLockPassthrough,
         onOpenHotkeyEditor: _openHotkeyEditor,
         onRequestPermission: widget.onRequestPermission,
         onOpenContact: widget.onOpenContact,
@@ -659,6 +703,8 @@ class VibeLocalSettingsView extends StatefulWidget {
     this.onChangeLanguage,
     this.onSaveBackupRelay,
     this.onToggleAutoRelayOnQos,
+    this.onToggleAutoMatchHiDpi,
+    this.onToggleCapsLockPassthrough,
     this.onOpenContact,
     this.updateState,
     this.onCheckForUpdates,
@@ -683,6 +729,8 @@ class VibeLocalSettingsView extends StatefulWidget {
   final ValueChanged<String>? onChangeLanguage;
   final Future<void> Function(String address)? onSaveBackupRelay;
   final ValueChanged<bool>? onToggleAutoRelayOnQos;
+  final ValueChanged<bool>? onToggleAutoMatchHiDpi;
+  final ValueChanged<bool>? onToggleCapsLockPassthrough;
   final VoidCallback? onOpenContact;
   final VibeUpdateState? updateState;
   final VoidCallback? onCheckForUpdates;
@@ -702,6 +750,10 @@ class VibeLocalSettingsView extends StatefulWidget {
       Key('vibe_local_settings_default_lock');
   static const Key keepAwakeWhenIdleSwitchKey =
       Key('vibe_local_settings_keep_awake');
+  static const Key autoMatchHiDpiSwitchKey =
+      Key('vibe_local_settings_auto_hidpi');
+  static const Key capsLockPassthroughSwitchKey =
+      Key('vibe_local_settings_capslock_passthrough');
   static const Key daemonCardKey = Key('vibe_local_settings_daemon_card');
   static const Key daemonStatusBadgeKey =
       Key('vibe_local_settings_daemon_status_badge');
@@ -1379,6 +1431,24 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
             value: snap.keepAwakeWhenIdle,
             activeColor: glass.amber,
             onChanged: widget.onToggleKeepAwakeWhenIdle,
+          ),
+          Divider(height: 14, color: glass.divider),
+          _SettingSwitchRow(
+            switchKey: VibeLocalSettingsView.autoMatchHiDpiSwitchKey,
+            title: l10n.settingsAutoHiDpiTitle,
+            subtitle: l10n.settingsAutoHiDpiSubtitle,
+            value: snap.autoMatchHiDpi,
+            activeColor: glass.brandOrbitStart,
+            onChanged: widget.onToggleAutoMatchHiDpi ?? (_) {},
+          ),
+          Divider(height: 14, color: glass.divider),
+          _SettingSwitchRow(
+            switchKey: VibeLocalSettingsView.capsLockPassthroughSwitchKey,
+            title: l10n.settingsCapsLockPassthroughTitle,
+            subtitle: l10n.settingsCapsLockPassthroughSubtitle,
+            value: snap.capsLockPassthrough,
+            activeColor: glass.brandOrbitStart,
+            onChanged: widget.onToggleCapsLockPassthrough ?? (_) {},
           ),
         ],
       ),

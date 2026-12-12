@@ -1286,7 +1286,10 @@ impl<T: InvokeUiSession> Session<T> {
             keyboard::client::get_modifiers_state(alt, ctrl, shift, command);
         let is_left = (mask & (MOUSE_BUTTON_LEFT << 3)) > 0;
         let is_right = (mask & (MOUSE_BUTTON_RIGHT << 3)) > 0;
-        if is_left ^ is_right {
+        if event_type != MOUSE_TYPE_WHEEL
+            && event_type != MOUSE_TYPE_TRACKPAD
+            && (is_left ^ is_right)
+        {
             let swap_lr = self.get_toggle_option("swap-left-right-mouse".to_string());
             if swap_lr {
                 if is_left {

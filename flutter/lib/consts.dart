@@ -29,6 +29,7 @@ const String kPlatformAdditionsAmyuniVirtualDisplays =
 const String kPlatformAdditionsHasFileClipboard = "has_file_clipboard";
 const String kPlatformAdditionsHasRetinaDisplay = "has_retina_display";
 const String kPlatformAdditionsDisplayHiDpiFlags = "display_hidpi_flags";
+const String kPlatformAdditionsCursorPixelScale = "cursor_pixel_scale";
 const String kPlatformAdditionsSupportVirtualDisplay =
     "support_virtual_display";
 const String kPlatformAdditionsSupportedPrivacyModeImpl =

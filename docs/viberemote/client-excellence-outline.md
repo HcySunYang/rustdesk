@@ -30,7 +30,7 @@
 | **`C2`** | P2P 拥塞感知修复（`VRI1 × VideoQoS`）、KCP/FEC 流量整形与热切复位 | **Wave 2 · P0** | 无（基于 `S3`/`S4`） | Senior Core Engineer | **是（必审）** | `[x]` (`DONE`) |
 | **`C3`** | 弱中继 / 限带宽客户端极限优化（中继感知降载、反压解耦与缓冲治理） | **Wave 2 · P0** | `C2` | Senior Core Engineer | **是（必审）** | `[x]` (`DONE`) |
 | **`C4`** | 采集 / 编码热循环真正零拷贝与 `Balanced` 码率上限解锁 | **Wave 2 · P0** | `C1` | Senior Core Engineer | 否（按需） | `[x]` (`DONE`) |
-| **`C5`** | Mac 原生操控手感超越包（连续触控板/捏合 + `CapsLock` + Retina 60Hz 光标 + 自动 HiDPI） | **Wave 3 · P0** | `C1` | Senior Core + Client Engineer | 否（涉 `rdev::grab` 可选审） | `[ ]` |
+| **`C5`** | Mac 原生操控手感超越包（连续触控板/捏合 + `CapsLock` + Retina 60Hz 光标 + 自动 HiDPI） | **Wave 3 · P0** | `C1` | Senior Core + Client Engineer | 否（涉 `rdev::grab` 可选审） | `[x]` (`DONE`) |
 | **`C6`** | 原生桌面工作流升级（桌面直拖文件 + 菜单栏 `NSStatusItem` 快连 + 唤醒秒连 + 多屏窗位记忆） | **Wave 3 · P1** | `C1` | Senior Client + Core Engineer | 否（按需） | `[ ]` |
 | **`C7`** | macOS `CGVirtualDisplay` 动态虚拟扩展屏（合盖/无头被控 + `+` 扩展屏 · 收编原 `1.11`） | **Wave 3 · P1** | `C1`, `C5` | Senior Core + Client Engineer | **是（必审）** | `[ ]` |
 
@@ -142,7 +142,7 @@
 
 ---
 
-## Task `C5` · Mac 原生操控手感超越包（Wave 3）
+## Task `C5` · Mac 原生操控手感超越包（Wave 3 · `DONE`）
 
 - **优先级**：P0（全面反超 UU 远程的决定性手感）｜ **前置依赖**：`C1` ｜ **建议角色**：`VibeRemote Senior Core Engineer` + `VibeRemote Senior Client Engineer`（支持子切片 `C5-input` / `C5-cursor-hidpi`）
 - **参考规格**：[client-excellence-spec.md §3.5](./client-excellence-spec.md)
@@ -164,9 +164,10 @@
      - 隔离 `remote_page.dart` `CursorModel` 与 `vibe_control_center.dart` 折叠态悬浮球无谓重建。
   4. **连接时自动匹配本机 HiDPI**：新增开关（双语），连入获知分辨率列表后自动匹配一次，断连由既有 `CHANGED_RESOLUTIONS` 自动还原。
 - **验收标准（DoD）**：
-  - [ ] Rust 单测覆盖单次双轴像素滚动参数、macOS `ScaleUpdate`、`CapsLock` 透传开关与 `GrabState::Wait` 安全释放、`CGBitmapContext` Retina 光标尺寸与热点换算；`cargo test --offline --lib` 全绿；
-  - [ ] Flutter 单测/Widget 测覆盖亚像素滚动累加、S2 1× 下 `Original 1:1` 与光标缩放公式、自动匹配 HiDPI 触发一次且不重复请求、`CursorModel` 重建隔离与双防回退门禁；`flutter analyze --no-pub` 与 `flutter test --no-pub` 全绿；
-  - [ ] **双 Mac 真机实测清单（未验证边界）**：在远程 VS Code/Cursor/Chrome/Figma 实测双指平滑滚动、惯性减速、双指捏合缩放、Magic Mouse 滚动、按 `CapsLock` 切远程中英文输入法（本地状态不受污染）、Retina 屏幕 I-beam 光标清晰度与连入自动匹配/断连自动还原 HiDPI。
+  - [x] Rust 单测覆盖单次双轴像素滚动参数、macOS `ScaleUpdate`、`CapsLock` 透传开关与 `GrabState::Wait` 安全释放、`CGBitmapContext` Retina 光标尺寸与热点换算；`cargo test --offline --lib` 全绿；
+  - [x] Flutter 单测/Widget 测覆盖亚像素滚动累加、S2 1× 下 `Original 1:1` 与光标缩放公式、自动匹配 HiDPI 触发一次且不重复请求、`CursorModel` 重建隔离与双防回退门禁；`flutter analyze --no-pub` 与 `flutter test --no-pub` 全绿；
+  - [ ] **双 Mac 真机实测清单（未验证边界）**：在远程 VS Code/Cursor/Chrome/Figma 实测双指平滑滚动、惯性减速、双指捏合缩放、Magic Mouse 滚动、按 `CapsLock` 切远程中英文输入法（本地状态不受污染）、Retina 屏幕 I-beam 光标清晰度与连入自动匹配/同页签重连重匹配/断连自动还原 HiDPI。
+  - **已知限制（滚动升级窗口）**：被控端升级 C5+ 后输出 2× Retina 光标；若控端短暂滞留预 C5 旧版（不识别 `cursor_pixel_scale`），过渡期内远程光标呈 2× 尺寸，双端经应用内更新同步升级至 C5+ 即恢复正常。
 
 ---
 

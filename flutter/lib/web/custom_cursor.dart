@@ -100,7 +100,11 @@ deleteCustomCursor(String key) => CursorManager.instance.deleteCursor(key);
 resetSystemCursor() => CursorManager.instance.resetSystemCursor();
 
 MouseCursor buildCursorOfCache(
-    model.CursorModel cursor, double scale, model.CursorData? cache) {
+  model.CursorModel cursor,
+  double scale,
+  model.CursorData? cache, {
+  double backingScale = 1.0,
+}) {
   if (cache == null) {
     return _shownCursor(cursor);
   } else {

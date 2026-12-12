@@ -865,6 +865,7 @@ fn build_macos_platform_additions_json(display_hidpi_flags: &[bool]) -> String {
         "display_hidpi_flags".into(),
         serde_json::json!(display_hidpi_flags),
     );
+    m.insert("cursor_pixel_scale".into(), serde_json::json!(2.0));
     serde_json::to_string(&m).unwrap_or_default()
 }
 
@@ -1444,6 +1445,7 @@ mod login_msg_tests {
             parsed["display_hidpi_flags"],
             serde_json::json!([true, false])
         );
+        assert_eq!(parsed["cursor_pixel_scale"], serde_json::json!(2.0));
     }
 }
 

@@ -1196,6 +1196,7 @@ class CursorPaint extends StatelessWidget {
     double hotx = cursorModel.hotx;
     double hoty = cursorModel.hoty;
     var image = cursorModel.image;
+    final usingRemoteImage = image != null;
     if (image == null) {
       if (preDefaultCursor.image != null) {
         image = preDefaultCursor.image;
@@ -1210,8 +1211,17 @@ class CursorPaint extends StatelessWidget {
     if (scale <= 0) {
       return const Offstage();
     }
+    final peerPixelScale = usingRemoteImage
+        ? (cursorModel.parent.target?.ffiModel.pi.cursorPixelScale ?? 1.0)
+        : 1.0;
+    final pixelScale = peerPixelScale > 1.01 ? peerPixelScale : 1.0;
     return CustomPaint(
-      painter: ImagePainter(image: image, x: -hotx, y: -hoty, scale: scale),
+      painter: ImagePainter(
+        image: image,
+        x: -hotx,
+        y: -hoty,
+        scale: scale / pixelScale,
+      ),
     );
   }
 }

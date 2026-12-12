@@ -2374,6 +2374,7 @@ impl Connection {
             let has_retina_display = display_hidpi_flags.iter().any(|&v| v);
             platform_additions.insert("has_retina_display".into(), json!(has_retina_display));
             platform_additions.insert("display_hidpi_flags".into(), json!(display_hidpi_flags));
+            platform_additions.insert("cursor_pixel_scale".into(), json!(2.0));
         }
 
         #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]

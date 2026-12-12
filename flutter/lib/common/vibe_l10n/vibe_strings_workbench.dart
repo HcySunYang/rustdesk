@@ -167,6 +167,10 @@ abstract interface class VibeWorkbenchStrings {
   String get settingsBackupRelayErrInvalidHost;
   String get settingsHotkeysTitle;
   String get settingsHotkeysSubtitle;
+  String get settingsAutoHiDpiTitle;
+  String get settingsAutoHiDpiSubtitle;
+  String get settingsCapsLockPassthroughTitle;
+  String get settingsCapsLockPassthroughSubtitle;
   String settingsPermissionsSummary({
     required bool screenRecording,
     required bool accessibility,
@@ -721,6 +725,16 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   String get settingsHotkeysTitle => '自定义功能热键';
   @override
   String get settingsHotkeysSubtitle => '切屏、悬浮球、巡航小窗、逃逸键、文件传输与网络 HUD';
+  @override
+  String get settingsAutoHiDpiTitle => '连接时自动匹配 HiDPI';
+  @override
+  String get settingsAutoHiDpiSubtitle =>
+      '连接 macOS 主机后自动匹配本机 HiDPI 逻辑分辨率，断开自动恢复';
+  @override
+  String get settingsCapsLockPassthroughTitle => 'CapsLock 中英切换透传';
+  @override
+  String get settingsCapsLockPassthroughSubtitle =>
+      'Mac↔Mac 远控时透传 CapsLock 切换远程输入法，不翻转本机大小写';
   @override
   String settingsPermissionsSummary({
     required bool screenRecording,
@@ -1530,6 +1544,17 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
   @override
   String get settingsHotkeysSubtitle =>
       'Displays, Floating Orb, Mini Window, release key, files & HUD';
+  @override
+  String get settingsAutoHiDpiTitle => 'Auto-Match HiDPI on Connect';
+  @override
+  String get settingsAutoHiDpiSubtitle =>
+      'Match local HiDPI logical resolution on connect and restore on disconnect';
+  @override
+  String get settingsCapsLockPassthroughTitle =>
+      'CapsLock Input Switch Passthrough';
+  @override
+  String get settingsCapsLockPassthroughSubtitle =>
+      'Forward CapsLock to switch remote IME on Mac-to-Mac sessions without toggling local CapsLock';
   @override
   String settingsPermissionsSummary({
     required bool screenRecording,

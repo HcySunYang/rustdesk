@@ -89,6 +89,18 @@ pub mod input {
     pub const MOUSE_BUTTON_WHEEL: i32 = 0x04;
     pub const MOUSE_BUTTON_BACK: i32 = 0x08;
     pub const MOUSE_BUTTON_FORWARD: i32 = 0x10;
+
+    /// Trackpad scroll gesture / momentum phase encoded in bits 8..=10 of MouseEvent.mask
+    /// (disjoint from MOUSE_TYPE_* in bits 0..=2 and MOUSE_BUTTON_* in bits 3..=7).
+    pub const MOUSE_SCROLL_PHASE_SHIFT: i32 = 8;
+    pub const MOUSE_SCROLL_PHASE_MASK: i32 = 0x7;
+    pub const MOUSE_SCROLL_PHASE_UNSPECIFIED: i32 = 0;
+    pub const MOUSE_SCROLL_PHASE_BEGAN: i32 = 1;
+    pub const MOUSE_SCROLL_PHASE_CHANGED: i32 = 2;
+    pub const MOUSE_SCROLL_PHASE_ENDED: i32 = 3;
+    pub const MOUSE_SCROLL_PHASE_MOMENTUM_BEGIN: i32 = 4;
+    pub const MOUSE_SCROLL_PHASE_MOMENTUM_CONTINUE: i32 = 5;
+    pub const MOUSE_SCROLL_PHASE_MOMENTUM_END: i32 = 6;
 }
 
 lazy_static::lazy_static! {

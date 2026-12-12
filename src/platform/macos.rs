@@ -17,7 +17,7 @@ use super::{validate_install_app_name, CursorData, ResultType};
 use cocoa::{
     appkit::{NSApp, NSApplication, NSApplicationActivationPolicy::*},
     base::{id, nil, BOOL, NO, YES},
-    foundation::{NSDictionary, NSPoint, NSSize, NSString},
+    foundation::{NSDictionary, NSString},
 };
 use core_foundation::{
     array::{CFArrayGetCount, CFArrayGetValueAtIndex},
@@ -154,6 +154,25 @@ extern "C" {
     ) -> bool;
     fn CGWarpMouseCursorPosition(newCursorPosition: CGPoint) -> CGError;
     fn CGAssociateMouseAndMouseCursorPosition(connected: BooleanT) -> CGError;
+    fn MacPostMagnifyGesture(magnification: f64, phase: u32) -> bool;
+    fn MacHandleRemoteCapsLockTap() -> bool;
+    fn MacGetCurrentCursorRgba2x(
+        out_rgba: *mut *mut u8,
+        out_len: *mut u32,
+        out_w: *mut i32,
+        out_h: *mut i32,
+        out_hotx: *mut i32,
+        out_hoty: *mut i32,
+    ) -> bool;
+    fn MacFreeCursorRgba(ptr: *mut u8);
+}
+
+pub fn post_magnify_gesture(magnification: f64, phase: u32) -> bool {
+    unsafe { MacPostMagnifyGesture(magnification, phase) }
+}
+
+pub fn handle_remote_capslock_tap() -> bool {
+    unsafe { MacHandleRemoteCapsLockTap() }
 }
 
 pub fn major_version() -> u32 {
@@ -716,64 +735,43 @@ pub fn get_cursor_data(hcursor: u64) -> ResultType<CursorData> {
     autoreleasepool(|| unsafe_get_cursor_data(hcursor))
 }
 
-// https://github.com/stweil/OSXvnc/blob/master/OSXvnc-server/mousecursor.c
 fn unsafe_get_cursor_data(hcursor: u64) -> ResultType<CursorData> {
-    unsafe {
-        // The cursor shown is captured even if it changed after get_cursor read the seed: the
-        // content names the shape, and that change moved the seed on, so the next poll captures it.
-        let c: id = msg_send![class!(NSCursor), currentSystemCursor];
-        if c == nil {
-            bail!("Failed to call [NSCursor currentSystemCursor]");
+    let mut ptr: *mut u8 = std::ptr::null_mut();
+    let mut len: u32 = 0;
+    let mut width: i32 = 0;
+    let mut height: i32 = 0;
+    let mut hotx: i32 = 0;
+    let mut hoty: i32 = 0;
+    let ok = unsafe {
+        MacGetCurrentCursorRgba2x(
+            &mut ptr,
+            &mut len,
+            &mut width,
+            &mut height,
+            &mut hotx,
+            &mut hoty,
+        )
+    };
+    if !ok || ptr.is_null() || len == 0 || width <= 0 || height <= 0 {
+        if !ptr.is_null() {
+            unsafe { MacFreeCursorRgba(ptr) };
         }
-        let hotspot: NSPoint = msg_send![c, hotSpot];
-        let img: id = msg_send![c, image];
-        let size: NSSize = msg_send![img, size];
-        let reps: id = msg_send![img, representations];
-        if reps == nil {
-            bail!("Failed to call [NSImage representations]");
-        }
-        let nreps: usize = msg_send![reps, count];
-        if nreps == 0 {
-            bail!("Get empty [NSImage representations]");
-        }
-        let rep: id = msg_send![reps, objectAtIndex: 0];
-        /*
-        let n: id = msg_send![class!(NSNumber), numberWithFloat:1.0];
-        let props: id = msg_send![class!(NSDictionary), dictionaryWithObject:n forKey:NSString::alloc(nil).init_str("NSImageCompressionFactor")];
-        let image_data: id = msg_send![rep, representationUsingType:2 properties:props];
-        let () = msg_send![image_data, writeToFile:NSString::alloc(nil).init_str("cursor.jpg") atomically:0];
-        */
-        let mut colors: Vec<u8> = Vec::new();
-        colors.reserve((size.height * size.width) as usize * 4);
-        // TIFF is rgb colorspace, no need to convert
-        // let cs: id = msg_send![class!(NSColorSpace), sRGBColorSpace];
-        for y in 0..(size.height as _) {
-            for x in 0..(size.width as _) {
-                let color: id = msg_send![rep, colorAtX:x as cocoa::foundation::NSInteger y:y as cocoa::foundation::NSInteger];
-                // let color: id = msg_send![color, colorUsingColorSpace: cs];
-                if color == nil {
-                    continue;
-                }
-                let r: f64 = msg_send![color, redComponent];
-                let g: f64 = msg_send![color, greenComponent];
-                let b: f64 = msg_send![color, blueComponent];
-                let a: f64 = msg_send![color, alphaComponent];
-                colors.push((r * 255.) as _);
-                colors.push((g * 255.) as _);
-                colors.push((b * 255.) as _);
-                colors.push((a * 255.) as _);
-            }
-        }
-        Ok(CursorData {
-            id: hcursor,
-            colors: colors.into(),
-            hotx: hotspot.x as _,
-            hoty: hotspot.y as _,
-            width: size.width as _,
-            height: size.height as _,
-            ..Default::default()
-        })
+        bail!("Failed to call MacGetCurrentCursorRgba2x");
     }
+    let colors = unsafe {
+        let v = std::slice::from_raw_parts(ptr, len as usize).to_vec();
+        MacFreeCursorRgba(ptr);
+        v
+    };
+    Ok(CursorData {
+        id: hcursor,
+        colors: colors.into(),
+        hotx,
+        hoty,
+        width,
+        height,
+        ..Default::default()
+    })
 }
 
 fn get_active_user(t: &str) -> String {
@@ -3427,5 +3425,123 @@ mod sck_capture_tests {
             got_high_level_frame,
             "scrap::Capturer::frame did not deliver a PixelBuffer frame within 3s"
         );
+    }
+}
+
+#[cfg(test)]
+mod c5_native_input_and_cursor_tests {
+    use super::*;
+
+    extern "C" {
+        fn MacVerifyMagnifyGestureEvent(
+            magnification: f64,
+            phase: u32,
+            out_mag: *mut f64,
+        ) -> bool;
+        fn MacTestRenderSyntheticCursorRgba2x(
+            out_rgba: *mut *mut u8,
+            out_len: *mut u32,
+            out_w: *mut i32,
+            out_h: *mut i32,
+            out_hotx: *mut i32,
+            out_hoty: *mut i32,
+        ) -> bool;
+        fn MacUnpremultiplyRgbaForTest(buf: *mut u8, pixel_count: usize);
+    }
+
+    #[test]
+    fn appkit_recognizes_magnify_gesture_cgevent() {
+        let mut out_mag = 0.0f64;
+        let ok = unsafe { MacVerifyMagnifyGestureEvent(0.25, 2, &mut out_mag) };
+        assert!(
+            ok,
+            "AppKit [NSEvent eventWithCGEvent:] must parse CGEventType(29) as NSEventTypeMagnify"
+        );
+        assert!(
+            (out_mag - 0.25).abs() < 1e-6,
+            "Expected magnification 0.25, got {}",
+            out_mag
+        );
+
+        let mut neg_mag = 0.0f64;
+        let ok_neg = unsafe { MacVerifyMagnifyGestureEvent(-0.15, 2, &mut neg_mag) };
+        assert!(ok_neg);
+        assert!((neg_mag - (-0.15)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn retina_2x_cursor_capture_scales_dimensions_hotspot_and_unpremultiplies() {
+        // 1. Deterministic synthetic 16x16 cursor (top half red, bottom half transparent, hotspot (3,2)).
+        let mut ptr: *mut u8 = std::ptr::null_mut();
+        let mut len: u32 = 0;
+        let mut w: i32 = 0;
+        let mut h: i32 = 0;
+        let mut hotx: i32 = 0;
+        let mut hoty: i32 = 0;
+
+        let ok = unsafe {
+            MacTestRenderSyntheticCursorRgba2x(
+                &mut ptr,
+                &mut len,
+                &mut w,
+                &mut h,
+                &mut hotx,
+                &mut hoty,
+            )
+        };
+        assert!(ok, "MacTestRenderSyntheticCursorRgba2x must succeed");
+        assert!(!ptr.is_null());
+        let bytes = unsafe {
+            let v = std::slice::from_raw_parts(ptr, len as usize).to_vec();
+            MacFreeCursorRgba(ptr);
+            v
+        };
+
+        assert_eq!(w, 32);
+        assert_eq!(h, 32);
+        assert_eq!(len as usize, 32 * 32 * 4);
+        assert_eq!(hotx, 6);
+        assert_eq!(hoty, 4);
+        // Top-down row 0 must be red (proving upright orientation without vertical flip).
+        assert!(bytes[0] > 200 && bytes[1] < 20 && bytes[2] < 20 && bytes[3] == 255);
+        // Bottom row (row 31) must be transparent.
+        let bottom_row_start = 31 * 32 * 4;
+        assert_eq!(bytes[bottom_row_start + 3], 0);
+
+        // 2. Live production capture via MacGetCurrentCursorRgba2x when WindowServer is active.
+        let mut cur_ptr: *mut u8 = std::ptr::null_mut();
+        let mut cur_len: u32 = 0;
+        let mut cur_w: i32 = 0;
+        let mut cur_h: i32 = 0;
+        let mut cur_hotx: i32 = 0;
+        let mut cur_hoty: i32 = 0;
+        if unsafe {
+            MacGetCurrentCursorRgba2x(
+                &mut cur_ptr,
+                &mut cur_len,
+                &mut cur_w,
+                &mut cur_h,
+                &mut cur_hotx,
+                &mut cur_hoty,
+            )
+        } {
+            assert!(!cur_ptr.is_null());
+            assert!(cur_w > 0 && cur_h > 0);
+            assert_eq!(cur_len as usize, (cur_w as usize) * (cur_h as usize) * 4);
+            assert!((0..cur_w).contains(&cur_hotx));
+            assert!((0..cur_h).contains(&cur_hoty));
+            unsafe { MacFreeCursorRgba(cur_ptr) };
+        }
+
+        // 3. Verify unpremultiply math directly (50% premultiplied -> straight alpha).
+        let mut px = [
+            128u8, 64u8, 0u8, 128u8, 255u8, 100u8, 50u8, 255u8, 0u8, 0u8, 0u8, 0u8,
+        ];
+        unsafe {
+            MacUnpremultiplyRgbaForTest(px.as_mut_ptr(), 3);
+        }
+        assert_eq!(&px[0..4], &[255, 128, 0, 128]);
+        assert_eq!(&px[4..8], &[255, 100, 50, 255]);
+        assert_eq!(&px[8..12], &[0, 0, 0, 0]);
     }
 }

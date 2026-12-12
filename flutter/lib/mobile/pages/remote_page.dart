@@ -1251,6 +1251,7 @@ class CursorPaint extends StatelessWidget {
     double hotx = m.hotx;
     double hoty = m.hoty;
     var image = m.image;
+    var usingRemoteImage = image != null;
     if (image == null) {
       if (preDefaultCursor.image != null) {
         image = preDefaultCursor.image;
@@ -1263,6 +1264,7 @@ class CursorPaint extends StatelessWidget {
         !ffiModel.keyboard &&
         !ShowRemoteCursorState.find(id).value) {
       image = preForbiddenCursor.image;
+      usingRemoteImage = false;
       hotx = preForbiddenCursor.image!.width / 2;
       hoty = preForbiddenCursor.image!.height / 2;
     }
@@ -1270,9 +1272,18 @@ class CursorPaint extends StatelessWidget {
       return Offstage();
     }
 
+    final peerPixelScale = usingRemoteImage ? ffiModel.pi.cursorPixelScale : 1.0;
+    final pixelScale = peerPixelScale > 1.01 ? peerPixelScale : 1.0;
+    if (usingRemoteImage) {
+      hotx = m.hotx / pixelScale;
+      hoty = m.hoty / pixelScale;
+    }
+
     final minSize = 12.0;
+    final logicalWidth = image.width / pixelScale;
+    final logicalHeight = image.height / pixelScale;
     double mins =
-        minSize / (image.width > image.height ? image.width : image.height);
+        minSize / (logicalWidth > logicalHeight ? logicalWidth : logicalHeight);
     double factor = 1.0;
     if (s < mins) {
       factor = s / mins;
@@ -1282,9 +1293,9 @@ class CursorPaint extends StatelessWidget {
     return CustomPaint(
       painter: ImagePainter(
           image: image,
-          x: (m.x - hotx) * factor + c.x / s2,
-          y: (m.y - hoty) * factor + (c.y + adjust) / s2,
-          scale: s2),
+          x: ((m.x - hotx) * factor + c.x / s2) * pixelScale,
+          y: ((m.y - hoty) * factor + (c.y + adjust) / s2) * pixelScale,
+          scale: s2 / pixelScale),
     );
   }
 }

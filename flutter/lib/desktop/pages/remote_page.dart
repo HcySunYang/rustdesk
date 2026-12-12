@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
@@ -144,6 +145,7 @@ class _RemotePageState extends State<RemotePage>
       const BindVibeP2pDiagnosticsBridge();
   final RxBool _vibeInputEscaped = false.obs;
   final RxInt _vibeActivePortForwardCount = 0.obs;
+  final VibeAutoHiDpiMatcher _autoHiDpiMatcher = VibeAutoHiDpiMatcher();
   VibePortForwardTunnelController? _vibePortForwardController;
   bool _vibeHotkeyRecording = false;
   bool _vibeHardwareKeyRegistered = false;
@@ -260,6 +262,12 @@ class _RemotePageState extends State<RemotePage>
     if (_useVibeMacOSChrome) {
       _ffi.qualityMonitorModel.onQosDegraded = _onVibeQosDegraded;
       _ffi.qualityMonitorModel.addListener(_onVibeQualityMonitorChanged);
+      _ffi.ffiModel.addListener(_onVibeFfiModelChanged);
+      if (_ffi.ffiModel.pi.isSet.value) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _onVibeFfiModelChanged();
+        });
+      }
     }
     _ffi.dialogManager.loadMobileActionsOverlayVisible();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -363,6 +371,64 @@ class _RemotePageState extends State<RemotePage>
 
   bool get _useVibeMacOSChrome =>
       isMacOS && _ffi.connType == ConnType.defaultConn;
+
+  void _onVibeFfiModelChanged() {
+    if (!mounted || !_useVibeMacOSChrome) {
+      return;
+    }
+    final ffiModel = _ffi.ffiModel;
+    _autoHiDpiMatcher.syncPeerInfoEpoch(ffiModel.peerInfoEpoch);
+    if (_autoHiDpiMatcher.attempted) {
+      return;
+    }
+    final pi = ffiModel.pi;
+    if (!pi.isSet.value) return;
+    final enabled = VibeAutoMatchHiDpi.load();
+    if (!enabled) return;
+
+    final flutterView = View.maybeOf(context);
+    final displaySize = flutterView?.display.size;
+    final dpr = flutterView?.display.devicePixelRatio ??
+        MediaQuery.maybeDevicePixelRatioOf(context) ??
+        1.0;
+    String? mainDisplayJson;
+    if (displaySize == null || displaySize.isEmpty) {
+      try {
+        mainDisplayJson = bind.mainGetMainDisplay();
+      } catch (_) {
+        mainDisplayJson = null;
+      }
+    }
+    final localLogical = resolveLocalLogicalResolution(
+      displayPhysicalSize: displaySize,
+      devicePixelRatio: dpr,
+      mainDisplayJson: mainDisplayJson,
+      isMacOSHost: isMacOS,
+    );
+
+    final target = _autoHiDpiMatcher.takeResolutionToApply(
+      enabled: enabled,
+      isMacOSHost: pi.platform == kPeerPlatformMacOS,
+      canChangeResolution:
+          ffiModel.keyboard && pi.currentDisplay != kAllDisplayValue,
+      currentDisplay: pi.currentDisplay,
+      displays: pi.displays,
+      resolutions: pi.resolutions,
+      localLogical: localLogical,
+      platformAdditions: pi.platformAdditions,
+      isVirtualDisplay: ffiModel.isVirtualDisplayResolution,
+    );
+    if (target != null) {
+      unawaited(
+        bind.sessionChangeResolution(
+          sessionId: sessionId,
+          display: pi.currentDisplay,
+          width: target.width,
+          height: target.height,
+        ),
+      );
+    }
+  }
 
   void _setMacOSInputPaused(String reason, bool paused) {
     if (!isMacOS) return;
@@ -1373,6 +1439,7 @@ class _RemotePageState extends State<RemotePage>
     _vibeBackupProbeRefreshTimer = null;
     _ffi.qualityMonitorModel.onQosDegraded = null;
     _ffi.qualityMonitorModel.removeListener(_onVibeQualityMonitorChanged);
+    _ffi.ffiModel.removeListener(_onVibeFfiModelChanged);
     final pfController = _vibePortForwardController;
     _vibePortForwardController = null;
     if (pfController != null) {
@@ -1405,6 +1472,8 @@ class _RemotePageState extends State<RemotePage>
       // Tab moves release before transfer to avoid a late retained-session leave.
       if (closeSession) {
         _releaseMacOSRemoteInput();
+      } else {
+        _ffi.inputModel.waitLastFlingDone();
       }
       _tabStateSubscription?.cancel();
       WidgetsBinding.instance.removeObserver(this);
@@ -2053,6 +2122,34 @@ class ImagePaint extends StatefulWidget {
   State<StatefulWidget> createState() => _ImagePaintState();
 }
 
+/// Resolves the raster resize scale and macOS Retina `pHYs` backing scale for a
+/// remote cursor shape given its desired [logicalScale] and host
+/// [cursorPixelScale].
+@visibleForTesting
+({double rasterScale, double backingScale})
+    resolveDesktopCursorRasterAndBacking({
+  required double logicalScale,
+  required double cursorPixelScale,
+  required double devicePixelRatio,
+  required bool isMacOSController,
+}) {
+  final effectivePixelScale =
+      cursorPixelScale.isFinite && cursorPixelScale > 1.01
+          ? cursorPixelScale
+          : 1.0;
+  if (isMacOSController &&
+      effectivePixelScale > 1.01 &&
+      devicePixelRatio > 1.01) {
+    final backingScale = math.min(devicePixelRatio, effectivePixelScale);
+    final rasterScale = (logicalScale * backingScale) / effectivePixelScale;
+    return (rasterScale: rasterScale, backingScale: backingScale);
+  }
+  return (
+    rasterScale: logicalScale / effectivePixelScale,
+    backingScale: 1.0,
+  );
+}
+
 class _ImagePaintState extends State<ImagePaint> {
   bool _lastRemoteCursorMoved = false;
   final _cursorDisplayScale = 1.0.obs;
@@ -2074,42 +2171,45 @@ class _ImagePaintState extends State<ImagePaint> {
 
     bool isViewOriginal() => c.viewStyle.style == kRemoteViewStyleOriginal;
 
-    mouseRegion({child}) => Obx(() {
-          double getCursorScale() {
-            var c = Provider.of<CanvasModel>(context);
-            if (isDesktop) {
-              return _getDesktopCursorScale(c, dpr);
-            } else {
-              return zoomCursor.value || isViewOriginal() ? s : 1.0;
+    Widget mouseRegion({required Widget child}) => Consumer<CursorModel>(
+          child: child,
+          builder: (cursorCtx, cursor, stableChild) => Obx(() {
+            double getCursorScale() {
+              if (isDesktop) {
+                return _getDesktopCursorScale(c, dpr);
+              } else {
+                return zoomCursor.value || isViewOriginal() ? s : 1.0;
+              }
             }
-          }
 
-          return MouseRegion(
-              cursor: cursorOverImage.isTrue
-                  ? c.cursorEmbedded
-                      ? SystemMouseCursors.none
-                      // Hide cursor when relative mouse mode is active
-                      : widget.ffi.inputModel.relativeMouseMode.value
-                          ? SystemMouseCursors.none
-                          : keyboardEnabled.isTrue
-                              ? (() {
-                                  if (remoteCursorMoved.isTrue) {
-                                    _lastRemoteCursorMoved = true;
-                                    return SystemMouseCursors.none;
-                                  } else {
-                                    if (_lastRemoteCursorMoved) {
-                                      _lastRemoteCursorMoved = false;
-                                      _firstEnterImage.value = true;
+            return MouseRegion(
+                cursor: cursorOverImage.isTrue
+                    ? c.cursorEmbedded
+                        ? SystemMouseCursors.none
+                        // Hide cursor when relative mouse mode is active
+                        : widget.ffi.inputModel.relativeMouseMode.value
+                            ? SystemMouseCursors.none
+                            : keyboardEnabled.isTrue
+                                ? (() {
+                                    if (remoteCursorMoved.isTrue) {
+                                      _lastRemoteCursorMoved = true;
+                                      return SystemMouseCursors.none;
+                                    } else {
+                                      if (_lastRemoteCursorMoved) {
+                                        _lastRemoteCursorMoved = false;
+                                        _firstEnterImage.value = true;
+                                      }
+                                      return _buildCustomCursor(
+                                          cursor, getCursorScale(), dpr);
                                     }
-                                    return _buildCustomCursor(
-                                        context, getCursorScale());
-                                  }
-                                }())
-                              : _buildDisabledCursor(context, getCursorScale())
-                  : MouseCursor.defer,
-              onHover: (evt) {},
-              child: child);
-        });
+                                  }())
+                                : _buildDisabledCursor(
+                                    cursor, getCursorScale())
+                    : MouseCursor.defer,
+                onHover: (evt) {},
+                child: stableChild);
+          }),
+        );
     if (c.imageOverflow.isTrue && c.scrollStyle != ScrollStyle.scrollauto) {
       final paintWidth = c.getDisplayWidth() * s;
       final paintHeight = c.getDisplayHeight() * s;
@@ -2166,6 +2266,11 @@ class _ImagePaintState extends State<ImagePaint> {
         (c.viewStyle.style == kRemoteViewStyleAdaptive ||
             c.viewStyle.style == kRemoteViewStyleCustom)) {
       return isWindows ? dpr : 1.0;
+    }
+    if (c.viewStyle.style == kRemoteViewStyleOriginal &&
+        peer.pi.platform == kPeerPlatformMacOS &&
+        !isWindows) {
+      return _getCursorScaleForDisplay(c.scale);
     }
     if (peer.isPeerLinux && peer.pi.currentDisplay == kAllDisplayValue) {
       if (!zoomCursor.value || c.viewStyle.style == kRemoteViewStyleOriginal) {
@@ -2308,14 +2413,29 @@ class _ImagePaintState extends State<ImagePaint> {
     );
   }
 
-  MouseCursor _buildCustomCursor(BuildContext context, double scale) {
-    final cursor = Provider.of<CursorModel>(context);
+  MouseCursor _buildCustomCursor(
+    CursorModel cursor,
+    double logicalScale,
+    double dpr,
+  ) {
+    final hasRemoteCache = cursor.cache != null;
     final cache = cursor.cache ?? preDefaultCursor.cache;
-    return buildCursorOfCache(cursor, scale, cache);
+    final resolved = resolveDesktopCursorRasterAndBacking(
+      logicalScale: logicalScale,
+      cursorPixelScale:
+          hasRemoteCache ? widget.ffi.ffiModel.pi.cursorPixelScale : 1.0,
+      devicePixelRatio: dpr,
+      isMacOSController: isMacOS,
+    );
+    return buildCursorOfCache(
+      cursor,
+      resolved.rasterScale,
+      cache,
+      backingScale: resolved.backingScale,
+    );
   }
 
-  MouseCursor _buildDisabledCursor(BuildContext context, double scale) {
-    final cursor = Provider.of<CursorModel>(context);
+  MouseCursor _buildDisabledCursor(CursorModel cursor, double scale) {
     final cache = preForbiddenCursor.cache;
     return buildCursorOfCache(cursor, scale, cache);
   }
@@ -2426,8 +2546,12 @@ class CursorPaint extends StatelessWidget {
   Widget build(BuildContext context) {
     final m = Provider.of<CursorModel>(context);
     final c = Provider.of<CanvasModel>(context);
-    double hotx = m.hotx;
-    double hoty = m.hoty;
+    final peerPixelScale = m.image != null
+        ? (c.parent.target?.ffiModel.pi.cursorPixelScale ?? 1.0)
+        : 1.0;
+    final pixelScale = peerPixelScale > 1.01 ? peerPixelScale : 1.0;
+    double hotx = m.hotx / pixelScale;
+    double hoty = m.hoty / pixelScale;
     if (m.image == null) {
       if (preDefaultCursor.image != null) {
         hotx = preDefaultCursor.image!.width / 2;
@@ -2468,9 +2592,9 @@ class CursorPaint extends StatelessWidget {
     return CustomPaint(
       painter: ImagePainter(
         image: m.image ?? preDefaultCursor.image,
-        x: x,
-        y: y,
-        scale: scale,
+        x: x * pixelScale,
+        y: y * pixelScale,
+        scale: scale / pixelScale,
       ),
     );
   }

@@ -41,6 +41,14 @@ const KEYBOARD_ERROR_LOG_INTERVAL: std::time::Duration = std::time::Duration::fr
 const MOUSE_EVENT_BUTTON_NUMBER_BACK: i64 = 3;
 const MOUSE_EVENT_BUTTON_NUMBER_FORWARD: i64 = 4;
 
+const CG_SCROLL_WHEEL_EVENT_IS_CONTINUOUS: u32 = 88;
+const CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_1: u32 = 96;
+const CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_2: u32 = 97;
+const CG_SCROLL_WHEEL_EVENT_SCROLL_PHASE: u32 = 99;
+const CG_SCROLL_WHEEL_EVENT_MOMENTUM_PHASE: u32 = 123;
+const CG_EVENT_SOURCE_USER_DATA: u32 = 42;
+const MAX_SCROLL_DELTA: i32 = 4096;
+
 /// The event source user data value of cgevent.
 pub const ENIGO_INPUT_EXTRA_VALUE: i64 = 100;
 
@@ -76,6 +84,7 @@ extern "C" {
     ) -> Boolean;
 
     fn CGEventPost(tapLocation: CGEventTapLocation, event: *mut MyCGEvent);
+    fn CGEventSetIntegerValueField(event: *mut MyCGEvent, field: u32, value: i64);
     // Actually return CFDataRef which is const here, but for coding convenience, return *mut c_void
     fn TISGetInputSourceProperty(source: TISInputSourceRef, property: *const c_void)
         -> *mut c_void;
@@ -353,56 +362,11 @@ impl MouseControllable for Enigo {
     }
 
     fn mouse_scroll_x(&mut self, length: i32) {
-        let mut scroll_direction = -1; // 1 left -1 right;
-        let mut length = length;
-
-        if length < 0 {
-            length *= -1;
-            scroll_direction *= -1;
-        }
-
-        if let Some(src) = self.event_source.as_ref() {
-            for _ in 0..length {
-                unsafe {
-                    let mouse_ev = CGEventCreateScrollWheelEvent(
-                        &src,
-                        ScrollUnit::Line,
-                        2, // CGWheelCount 1 = y 2 = xy 3 = xyz
-                        0,
-                        scroll_direction,
-                    );
-
-                    CGEventPost(CGEventTapLocation::HID, mouse_ev);
-                    CFRelease(mouse_ev as *const std::ffi::c_void);
-                }
-            }
-        }
+        self.mouse_scroll_xy(length, 0, false, 0, 0);
     }
 
     fn mouse_scroll_y(&mut self, length: i32) {
-        let mut scroll_direction = -1; // 1 left -1 right;
-        let mut length = length;
-
-        if length < 0 {
-            length *= -1;
-            scroll_direction *= -1;
-        }
-
-        if let Some(src) = self.event_source.as_ref() {
-            for _ in 0..length {
-                unsafe {
-                    let mouse_ev = CGEventCreateScrollWheelEvent(
-                        &src,
-                        ScrollUnit::Line,
-                        1, // CGWheelCount 1 = y 2 = xy 3 = xyz
-                        scroll_direction,
-                    );
-
-                    CGEventPost(CGEventTapLocation::HID, mouse_ev);
-                    CFRelease(mouse_ev as *const std::ffi::c_void);
-                }
-            }
-        }
+        self.mouse_scroll_xy(0, length, false, 0, 0);
     }
 }
 
@@ -768,57 +732,91 @@ impl Enigo {
         }
     }
 
-    #[inline]
-    fn mouse_scroll_impl(&mut self, length: i32, is_track_pad: bool, is_horizontal: bool) {
-        let mut scroll_direction = -1; // 1 left -1 right;
-        let mut length = length;
-
-        if length < 0 {
-            length *= -1;
-            scroll_direction *= -1;
+    /// Post a single dual-axis scroll wheel event with optional trackpad phase metadata.
+    pub fn mouse_scroll_xy(
+        &mut self,
+        dx: i32,
+        dy: i32,
+        is_track_pad: bool,
+        scroll_phase: u32,
+        momentum_phase: u32,
+    ) {
+        let cg_dx = normalize_scroll_delta(dx);
+        let cg_dy = normalize_scroll_delta(dy);
+        if cg_dx == 0
+            && cg_dy == 0
+            && (!is_track_pad || (scroll_phase == 0 && momentum_phase == 0))
+        {
+            return;
         }
 
         if let Some(src) = self.event_source.as_ref() {
-            for _ in 0..length {
-                unsafe {
-                    let units = if is_track_pad {
-                        ScrollUnit::Pixel
-                    } else {
-                        ScrollUnit::Line
-                    };
-                    let mouse_ev = if is_horizontal {
-                        CGEventCreateScrollWheelEvent(
-                            &src,
-                            units,
-                            2, // CGWheelCount 1 = y 2 = xy 3 = xyz
-                            0,
-                            scroll_direction,
-                        )
-                    } else {
-                        CGEventCreateScrollWheelEvent(
-                            &src,
-                            units,
-                            1, // CGWheelCount 1 = y 2 = xy 3 = xyz
-                            scroll_direction,
-                        )
-                    };
-
-                    CGEventPost(CGEventTapLocation::HID, mouse_ev);
-                    CFRelease(mouse_ev as *const std::ffi::c_void);
+            let units = if is_track_pad {
+                ScrollUnit::Pixel
+            } else {
+                ScrollUnit::Line
+            };
+            unsafe {
+                let mouse_ev = CGEventCreateScrollWheelEvent(
+                    &src,
+                    units,
+                    2, // CGWheelCount 2 = xy (wheel1 = Y, wheel2 = X)
+                    cg_dy,
+                    cg_dx,
+                );
+                if mouse_ev.is_null() {
+                    return;
                 }
+                if is_track_pad {
+                    CGEventSetIntegerValueField(mouse_ev, CG_SCROLL_WHEEL_EVENT_IS_CONTINUOUS, 1);
+                    CGEventSetIntegerValueField(
+                        mouse_ev,
+                        CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_1,
+                        cg_dy as i64,
+                    );
+                    CGEventSetIntegerValueField(
+                        mouse_ev,
+                        CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_2,
+                        cg_dx as i64,
+                    );
+                    CGEventSetIntegerValueField(
+                        mouse_ev,
+                        CG_SCROLL_WHEEL_EVENT_SCROLL_PHASE,
+                        scroll_phase as i64,
+                    );
+                    CGEventSetIntegerValueField(
+                        mouse_ev,
+                        CG_SCROLL_WHEEL_EVENT_MOMENTUM_PHASE,
+                        momentum_phase as i64,
+                    );
+                }
+                CGEventSetIntegerValueField(
+                    mouse_ev,
+                    CG_EVENT_SOURCE_USER_DATA,
+                    ENIGO_INPUT_EXTRA_VALUE,
+                );
+                CGEventPost(CGEventTapLocation::HID, mouse_ev);
+                CFRelease(mouse_ev as *const std::ffi::c_void);
             }
         }
     }
 
     /// handle scroll vertically
     pub fn mouse_scroll_y(&mut self, length: i32, is_track_pad: bool) {
-        self.mouse_scroll_impl(length, is_track_pad, false)
+        self.mouse_scroll_xy(0, length, is_track_pad, 0, 0)
     }
 
     /// handle scroll horizontally
     pub fn mouse_scroll_x(&mut self, length: i32, is_track_pad: bool) {
-        self.mouse_scroll_impl(length, is_track_pad, true)
+        self.mouse_scroll_xy(length, 0, is_track_pad, 0, 0)
     }
+}
+
+#[inline]
+fn normalize_scroll_delta(delta: i32) -> i32 {
+    delta
+        .saturating_neg()
+        .clamp(-MAX_SCROLL_DELTA, MAX_SCROLL_DELTA)
 }
 
 #[inline]
@@ -917,3 +915,19 @@ fn get_map(name: &str, layout: *const u8) -> Map<char, CGKeyCode> {
     map
 }
 unsafe impl Send for Enigo {}
+
+#[cfg(test)]
+mod tests {
+    use super::{normalize_scroll_delta, MAX_SCROLL_DELTA};
+
+    #[test]
+    fn scroll_delta_preserves_sign_and_clamps() {
+        assert_eq!(normalize_scroll_delta(0), 0);
+        assert_eq!(normalize_scroll_delta(15), -15);
+        assert_eq!(normalize_scroll_delta(-15), 15);
+        assert_eq!(normalize_scroll_delta(100_000), -MAX_SCROLL_DELTA);
+        assert_eq!(normalize_scroll_delta(-100_000), MAX_SCROLL_DELTA);
+        assert_eq!(normalize_scroll_delta(i32::MIN), MAX_SCROLL_DELTA);
+        assert_eq!(normalize_scroll_delta(i32::MAX), -MAX_SCROLL_DELTA);
+    }
+}

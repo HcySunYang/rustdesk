@@ -1,6 +1,8 @@
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <IOKit/hidsystem/IOHIDLib.h>
+#include <IOKit/hidsystem/IOHIDParameter.h>
+#include <Carbon/Carbon.h>
 #include <CoreAudio/CoreAudio.h>
 #include <Security/Authorization.h>
 #include <Security/AuthorizationTags.h>
@@ -8,8 +10,10 @@
 #include <dispatch/dispatch.h>
 
 #include <CoreGraphics/CoreGraphics.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
 #include <map>
@@ -1559,4 +1563,410 @@ extern "C" void MacStartNetworkChangeMonitor(void (*callback)(void)) {
         }
         CFRelease(store);
     });
+}
+
+// ---- Pinch-to-Zoom Magnify Gesture (NSEventTypeMagnify via CGEventType 29) ----
+
+extern "C" CGEventRef MacCreateMagnifyGestureEvent(double magnification, uint32_t phase) {
+    CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStateCombinedSessionState);
+    CGEventRef ev = CGEventCreate(source);
+    if (source != NULL) {
+        CFRelease(source);
+    }
+    if (ev == NULL) {
+        return NULL;
+    }
+    // NSEventTypeGesture = 29
+    CGEventSetType(ev, static_cast<CGEventType>(29));
+    // kIOHIDEventTypeZoom = 8 on field 110
+    CGEventSetIntegerValueField(ev, static_cast<CGEventField>(110), 8);
+    // Magnification delta double on field 113
+    CGEventSetDoubleValueField(ev, static_cast<CGEventField>(113), magnification);
+    // Gesture phase on field 132 (1 = Began, 2 = Changed, 4 = Ended)
+    CGEventSetIntegerValueField(ev, static_cast<CGEventField>(132), static_cast<int64_t>(phase));
+    // Mark as remote-injected input so privacy-mode event tap lets it through
+    CGEventSetIntegerValueField(ev, kCGEventSourceUserData, ENIGO_INPUT_EXTRA_VALUE);
+    return ev;
+}
+
+extern "C" bool MacPostMagnifyGesture(double magnification, uint32_t phase) {
+    CGEventRef ev = MacCreateMagnifyGestureEvent(magnification, phase);
+    if (ev == NULL) {
+        return false;
+    }
+    CGEventPost(kCGHIDEventTap, ev);
+    CFRelease(ev);
+    return true;
+}
+
+extern "C" bool MacVerifyMagnifyGestureEvent(double magnification, uint32_t phase, double *out_mag) {
+    @autoreleasepool {
+        CGEventRef ev = MacCreateMagnifyGestureEvent(magnification, phase);
+        if (ev == NULL) {
+            return false;
+        }
+        NSEvent *nsEvent = [NSEvent eventWithCGEvent:ev];
+        bool ok = false;
+        if (nsEvent != nil && nsEvent.type == NSEventTypeMagnify) {
+            if (out_mag != NULL) {
+                *out_mag = nsEvent.magnification;
+            }
+            ok = true;
+        }
+        CFRelease(ev);
+        return ok;
+    }
+}
+
+// ---- Remote CapsLock / ABC-CJK IME Switching ----
+
+static std::mutex g_lastNonAsciiInputSourceMutex;
+static std::string g_lastNonAsciiInputSourceId;
+
+static std::string CFStringToStdString(CFStringRef str) {
+    if (str == NULL) {
+        return {};
+    }
+    CFIndex len = CFStringGetLength(str);
+    CFIndex maxSize = CFStringGetMaximumSizeForEncoding(len, kCFStringEncodingUTF8) + 1;
+    std::vector<char> buf(static_cast<size_t>(maxSize), 0);
+    if (CFStringGetCString(str, buf.data(), maxSize, kCFStringEncodingUTF8)) {
+        return std::string(buf.data());
+    }
+    return {};
+}
+
+static bool IsTisRomanSwitchEnabled() {
+    CFPropertyListRef pref = CFPreferencesCopyAppValue(
+        CFSTR("TISRomanSwitchState"),
+        CFSTR("com.apple.HIToolbox")
+    );
+    if (pref == NULL) {
+        return false;
+    }
+    bool enabled = false;
+    CFTypeID typeId = CFGetTypeID(pref);
+    if (typeId == CFBooleanGetTypeID()) {
+        enabled = CFBooleanGetValue(static_cast<CFBooleanRef>(pref));
+    } else if (typeId == CFNumberGetTypeID()) {
+        int val = 0;
+        if (CFNumberGetValue(static_cast<CFNumberRef>(pref), kCFNumberIntType, &val)) {
+            enabled = (val != 0);
+        }
+    }
+    CFRelease(pref);
+    return enabled;
+}
+
+static bool TrySwitchTisRomanInputSource() {
+    TISInputSourceRef current = TISCopyCurrentKeyboardInputSource();
+    if (current == NULL) {
+        return false;
+    }
+    CFBooleanRef isAsciiRef = static_cast<CFBooleanRef>(
+        TISGetInputSourceProperty(current, kTISPropertyInputSourceIsASCIICapable)
+    );
+    bool isAscii = (isAsciiRef != NULL && CFBooleanGetValue(isAsciiRef));
+
+    if (!isAscii) {
+        CFStringRef curIdRef = static_cast<CFStringRef>(
+            TISGetInputSourceProperty(current, kTISPropertyInputSourceID)
+        );
+        std::string curId = CFStringToStdString(curIdRef);
+        if (!curId.empty()) {
+            std::lock_guard<std::mutex> lock(g_lastNonAsciiInputSourceMutex);
+            g_lastNonAsciiInputSourceId = curId;
+        }
+        CFRelease(current);
+
+        TISInputSourceRef asciiSrc = TISCopyCurrentASCIICapableKeyboardInputSource();
+        if (asciiSrc == NULL) {
+            return false;
+        }
+        OSStatus status = TISSelectInputSource(asciiSrc);
+        CFRelease(asciiSrc);
+        return status == noErr;
+    }
+
+    CFRelease(current);
+
+    std::string preferredId;
+    {
+        std::lock_guard<std::mutex> lock(g_lastNonAsciiInputSourceMutex);
+        preferredId = g_lastNonAsciiInputSourceId;
+    }
+
+    const void *keys[3] = {
+        kTISPropertyInputSourceCategory,
+        kTISPropertyInputSourceIsSelectCapable,
+        kTISPropertyInputSourceIsEnabled
+    };
+    const void *values[3] = {
+        kTISCategoryKeyboardInputSource,
+        kCFBooleanTrue,
+        kCFBooleanTrue
+    };
+    CFDictionaryRef filter = CFDictionaryCreate(
+        kCFAllocatorDefault,
+        keys,
+        values,
+        3,
+        &kCFTypeDictionaryKeyCallBacks,
+        &kCFTypeDictionaryValueCallBacks
+    );
+    if (filter == NULL) {
+        return false;
+    }
+    CFArrayRef list = TISCreateInputSourceList(filter, false);
+    CFRelease(filter);
+    if (list == NULL) {
+        return false;
+    }
+
+    TISInputSourceRef fallbackNonAscii = NULL;
+    TISInputSourceRef preferredNonAscii = NULL;
+    CFIndex count = CFArrayGetCount(list);
+    for (CFIndex i = 0; i < count; i++) {
+        TISInputSourceRef src = reinterpret_cast<TISInputSourceRef>(
+            const_cast<void *>(CFArrayGetValueAtIndex(list, i))
+        );
+        if (src == NULL) {
+            continue;
+        }
+        CFBooleanRef asciiProp = static_cast<CFBooleanRef>(
+            TISGetInputSourceProperty(src, kTISPropertyInputSourceIsASCIICapable)
+        );
+        if (asciiProp != NULL && CFBooleanGetValue(asciiProp)) {
+            continue;
+        }
+        if (fallbackNonAscii == NULL) {
+            fallbackNonAscii = src;
+        }
+        if (!preferredId.empty()) {
+            CFStringRef srcIdRef = static_cast<CFStringRef>(
+                TISGetInputSourceProperty(src, kTISPropertyInputSourceID)
+            );
+            if (CFStringToStdString(srcIdRef) == preferredId) {
+                preferredNonAscii = src;
+                break;
+            }
+        }
+    }
+
+    TISInputSourceRef target = preferredNonAscii != NULL ? preferredNonAscii : fallbackNonAscii;
+    bool switched = false;
+    if (target != NULL) {
+        switched = (TISSelectInputSource(target) == noErr);
+    }
+    CFRelease(list);
+    return switched;
+}
+
+static bool ToggleIohidCapsLockState() {
+#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 120000
+    mach_port_t mainPort = kIOMainPortDefault;
+#else
+    mach_port_t mainPort = kIOMasterPortDefault;
+#endif
+    io_service_t service = IOServiceGetMatchingService(
+        mainPort,
+        IOServiceMatching(kIOHIDSystemClass)
+    );
+    if (service == IO_OBJECT_NULL) {
+        return false;
+    }
+    io_connect_t conn = IO_OBJECT_NULL;
+    kern_return_t kr = IOServiceOpen(service, mach_task_self(), kIOHIDParamConnectType, &conn);
+    IOObjectRelease(service);
+    if (kr != KERN_SUCCESS || conn == IO_OBJECT_NULL) {
+        return false;
+    }
+    bool state = false;
+    kr = IOHIDGetModifierLockState(conn, kIOHIDCapsLockState, &state);
+    if (kr == KERN_SUCCESS) {
+        kr = IOHIDSetModifierLockState(conn, kIOHIDCapsLockState, !state);
+    }
+    IOServiceClose(conn);
+    return kr == KERN_SUCCESS;
+}
+
+extern "C" bool MacHandleRemoteCapsLockTap() {
+    if (IsTisRomanSwitchEnabled() && TrySwitchTisRomanInputSource()) {
+        return true;
+    }
+    return ToggleIohidCapsLockState();
+}
+
+// ---- Retina 2x Sharp Cursor Capture via CGBitmapContext ----
+
+static void UnpremultiplyRgbaInPlace(uint8_t *buf, size_t pixelCount) {
+    for (size_t i = 0; i < pixelCount; i++) {
+        uint8_t *p = buf + i * 4;
+        uint8_t a = p[3];
+        if (a > 0 && a < 255) {
+            uint32_t r = (static_cast<uint32_t>(p[0]) * 255u + (a / 2u)) / a;
+            uint32_t g = (static_cast<uint32_t>(p[1]) * 255u + (a / 2u)) / a;
+            uint32_t b = (static_cast<uint32_t>(p[2]) * 255u + (a / 2u)) / a;
+            p[0] = static_cast<uint8_t>(r > 255u ? 255u : r);
+            p[1] = static_cast<uint8_t>(g > 255u ? 255u : g);
+            p[2] = static_cast<uint8_t>(b > 255u ? 255u : b);
+        }
+    }
+}
+
+static bool RenderCursorToRgba2x(
+    NSCursor *c,
+    uint8_t **out_rgba,
+    uint32_t *out_len,
+    int32_t *out_w,
+    int32_t *out_h,
+    int32_t *out_hotx,
+    int32_t *out_hoty
+) {
+    if (c == nil || out_rgba == NULL || out_len == NULL || out_w == NULL || out_h == NULL ||
+        out_hotx == NULL || out_hoty == NULL) {
+        return false;
+    }
+    NSImage *img = [c image];
+    if (img == nil) {
+        return false;
+    }
+    NSSize size = [img size];
+    NSPoint hot = [c hotSpot];
+    if (!std::isfinite(size.width) || !std::isfinite(size.height) || size.width <= 0.0 ||
+        size.height <= 0.0) {
+        return false;
+    }
+    const CGFloat logicalW = std::min<CGFloat>(size.width, 256.0);
+    const CGFloat logicalH = std::min<CGFloat>(size.height, 256.0);
+    const CGFloat scale = 2.0;
+    const int32_t pw = static_cast<int32_t>(std::ceil(logicalW * scale));
+    const int32_t ph = static_cast<int32_t>(std::ceil(logicalH * scale));
+    if (pw <= 0 || ph <= 0) {
+        return false;
+    }
+    int32_t hotx = static_cast<int32_t>(std::llround(hot.x * scale));
+    int32_t hoty = static_cast<int32_t>(std::llround(hot.y * scale));
+    if (hotx < 0) hotx = 0;
+    if (hoty < 0) hoty = 0;
+    if (hotx >= pw) hotx = pw - 1;
+    if (hoty >= ph) hoty = ph - 1;
+
+    const size_t pixelCount = static_cast<size_t>(pw) * static_cast<size_t>(ph);
+    const size_t len = pixelCount * 4;
+    uint8_t *buf = static_cast<uint8_t *>(std::calloc(len, 1));
+    if (buf == NULL) {
+        return false;
+    }
+
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (cs == NULL) {
+        cs = CGColorSpaceCreateDeviceRGB();
+    }
+    if (cs == NULL) {
+        std::free(buf);
+        return false;
+    }
+
+    CGContextRef ctx = CGBitmapContextCreate(
+        buf,
+        static_cast<size_t>(pw),
+        static_cast<size_t>(ph),
+        8,
+        static_cast<size_t>(pw) * 4,
+        cs,
+        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big
+    );
+    if (ctx == NULL) {
+        CGColorSpaceRelease(cs);
+        std::free(buf);
+        return false;
+    }
+
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext *gc = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
+    if (gc == nil) {
+        [NSGraphicsContext restoreGraphicsState];
+        CGContextRelease(ctx);
+        CGColorSpaceRelease(cs);
+        std::free(buf);
+        return false;
+    }
+    [NSGraphicsContext setCurrentContext:gc];
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    CGContextScaleCTM(ctx, scale, scale);
+    [img drawInRect:NSMakeRect(0, 0, logicalW, logicalH)
+           fromRect:NSZeroRect
+          operation:NSCompositingOperationCopy
+           fraction:1.0];
+    [NSGraphicsContext restoreGraphicsState];
+
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(cs);
+
+    UnpremultiplyRgbaInPlace(buf, pixelCount);
+
+    *out_rgba = buf;
+    *out_len = static_cast<uint32_t>(len);
+    *out_w = pw;
+    *out_h = ph;
+    *out_hotx = hotx;
+    *out_hoty = hoty;
+    return true;
+}
+
+extern "C" bool MacGetCurrentCursorRgba2x(
+    uint8_t **out_rgba,
+    uint32_t *out_len,
+    int32_t *out_w,
+    int32_t *out_h,
+    int32_t *out_hotx,
+    int32_t *out_hoty
+) {
+    @autoreleasepool {
+        NSCursor *c = [NSCursor currentSystemCursor];
+        if (c == nil) {
+            return false;
+        }
+        return RenderCursorToRgba2x(c, out_rgba, out_len, out_w, out_h, out_hotx, out_hoty);
+    }
+}
+
+extern "C" bool MacTestRenderSyntheticCursorRgba2x(
+    uint8_t **out_rgba,
+    uint32_t *out_len,
+    int32_t *out_w,
+    int32_t *out_h,
+    int32_t *out_hotx,
+    int32_t *out_hoty
+) {
+    @autoreleasepool {
+        // 16x16 logical cursor: top half opaque red (y in 8..16 in Cocoa bottom-up coords),
+        // bottom half transparent, hotspot at (3, 2) from top-left.
+        NSImage *img = [[NSImage alloc] initWithSize:NSMakeSize(16.0, 16.0)];
+        [img lockFocus];
+        [[NSColor clearColor] setFill];
+        NSRectFill(NSMakeRect(0.0, 0.0, 16.0, 16.0));
+        [[NSColor colorWithSRGBRed:1.0 green:0.0 blue:0.0 alpha:1.0] setFill];
+        NSRectFill(NSMakeRect(0.0, 8.0, 16.0, 8.0));
+        [img unlockFocus];
+
+        NSCursor *c = [[NSCursor alloc] initWithImage:img hotSpot:NSMakePoint(3.0, 2.0)];
+        bool ok = RenderCursorToRgba2x(c, out_rgba, out_len, out_w, out_h, out_hotx, out_hoty);
+        [c release];
+        [img release];
+        return ok;
+    }
+}
+
+extern "C" void MacFreeCursorRgba(uint8_t *ptr) {
+    if (ptr != NULL) {
+        std::free(ptr);
+    }
+}
+
+extern "C" void MacUnpremultiplyRgbaForTest(uint8_t *buf, size_t pixelCount) {
+    if (buf != NULL && pixelCount > 0) {
+        UnpremultiplyRgbaInPlace(buf, pixelCount);
+    }
 }

@@ -234,8 +234,12 @@ abstract interface class VibeRemoteStrings {
   String get ccHiDpiRestore;
   String get ccHiDpiMatched;
   String get ccHiDpiMatch;
+  String get ccAutoHiDpiTitle;
+  String get ccAutoHiDpiSubtitle;
   String get ccGroupPeripherals;
   String get ccPassthroughTitle;
+  String get ccCapsLockPassthroughTitle;
+  String get ccCapsLockPassthroughSubtitle;
   String get ccEscapeHotkeyLabel;
   String get ccInputMonitoringHint;
   String get ccFlutterInputSourceHint;
@@ -967,9 +971,18 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get ccHiDpiMatch => '匹配本机';
   @override
+  String get ccAutoHiDpiTitle => '连接时自动匹配 HiDPI';
+  @override
+  String get ccAutoHiDpiSubtitle => '连接后匹配本机逻辑分辨率，断开自动恢复';
+  @override
   String get ccGroupPeripherals => '外设与快捷键';
   @override
   String get ccPassthroughTitle => '系统快捷键透传';
+  @override
+  String get ccCapsLockPassthroughTitle => 'CapsLock 中英切换透传';
+  @override
+  String get ccCapsLockPassthroughSubtitle =>
+      'Mac↔Mac 透传切换远程输入法，不翻转本机大小写';
   @override
   String get ccEscapeHotkeyLabel => '逃逸热键';
   @override
@@ -2000,9 +2013,19 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   @override
   String get ccHiDpiMatch => 'Match';
   @override
+  String get ccAutoHiDpiTitle => 'Auto-Match HiDPI on Connect';
+  @override
+  String get ccAutoHiDpiSubtitle =>
+      'Match local HiDPI on connect; auto-restores on disconnect';
+  @override
   String get ccGroupPeripherals => 'Peripherals & Shortcuts';
   @override
   String get ccPassthroughTitle => 'System Shortcut Passthrough';
+  @override
+  String get ccCapsLockPassthroughTitle => 'CapsLock Input Switch Passthrough';
+  @override
+  String get ccCapsLockPassthroughSubtitle =>
+      'Forward CapsLock for remote IME without toggling local CapsLock';
   @override
   String get ccEscapeHotkeyLabel => 'Release Key';
   @override
