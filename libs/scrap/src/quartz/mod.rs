@@ -13,6 +13,7 @@ mod frame;
 use std::sync::{Arc, Mutex};
 
 pub const RETINA_AUTO_1X_PHYSICAL_WIDTH_THRESHOLD: usize = 3840;
+pub const RETINA_AUTO_1X_CONSTRAINED_PHYSICAL_WIDTH_THRESHOLD: usize = 2560;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetinaCapturePolicy {
@@ -42,6 +43,7 @@ impl RetinaCapturePolicy {
 pub struct RetinaCaptureState {
     pub policy: RetinaCapturePolicy,
     pub prefer_1x_over_4k: bool,
+    pub prefer_1x_constrained: bool,
 }
 
 lazy_static::lazy_static! {
@@ -55,9 +57,18 @@ pub fn retina_capture_state() -> RetinaCaptureState {
 }
 
 pub fn set_retina_capture_state(policy: RetinaCapturePolicy, prefer_1x_over_4k: bool) -> bool {
+    set_retina_capture_state_with_constrained(policy, prefer_1x_over_4k, false)
+}
+
+pub fn set_retina_capture_state_with_constrained(
+    policy: RetinaCapturePolicy,
+    prefer_1x_over_4k: bool,
+    prefer_1x_constrained: bool,
+) -> bool {
     let next = RetinaCaptureState {
         policy,
         prefer_1x_over_4k,
+        prefer_1x_constrained,
     };
     let mut guard = RETINA_CAPTURE_STATE.lock().unwrap();
     if *guard == next {
@@ -74,6 +85,24 @@ pub fn resolve_effective_scale(
     policy: RetinaCapturePolicy,
     prefer_1x_over_4k: bool,
 ) -> f64 {
+    resolve_effective_scale_with_constrained(
+        logical_width,
+        backing_scale,
+        enable_retina,
+        policy,
+        prefer_1x_over_4k,
+        false,
+    )
+}
+
+pub fn resolve_effective_scale_with_constrained(
+    logical_width: usize,
+    backing_scale: f64,
+    enable_retina: bool,
+    policy: RetinaCapturePolicy,
+    prefer_1x_over_4k: bool,
+    prefer_1x_constrained: bool,
+) -> f64 {
     if !backing_scale.is_finite() || backing_scale <= 1.0 || !enable_retina {
         return 1.0;
     }
@@ -82,7 +111,11 @@ pub fn resolve_effective_scale(
         RetinaCapturePolicy::NativeRetina => backing_scale,
         RetinaCapturePolicy::Auto => {
             let physical_width = ((logical_width as f64) * backing_scale).round() as usize;
-            if prefer_1x_over_4k && physical_width > RETINA_AUTO_1X_PHYSICAL_WIDTH_THRESHOLD {
+            if (prefer_1x_constrained
+                && physical_width >= RETINA_AUTO_1X_CONSTRAINED_PHYSICAL_WIDTH_THRESHOLD)
+                || (prefer_1x_over_4k
+                    && physical_width > RETINA_AUTO_1X_PHYSICAL_WIDTH_THRESHOLD)
+            {
                 1.0
             } else {
                 backing_scale
@@ -157,6 +190,69 @@ mod tests {
     }
 
     #[test]
+    fn resolve_effective_scale_constrained_covers_all_retina_widths_and_preserves_invariants() {
+        // Constrained relay / sustained low bitrate: Auto drops 13" (2560px), 16" MBP (3456px),
+        // 4K (3840px), and 5K (5120px) to 1.0 even when prefer_1x_over_4k is false.
+        for (logical_w, logical_h, backing) in [
+            (1280usize, 800usize, 2.0f64),
+            (1728, 1117, 2.0),
+            (1920, 1080, 2.0),
+            (2560, 1440, 2.0),
+        ] {
+            let scale = resolve_effective_scale_with_constrained(
+                logical_w,
+                backing,
+                true,
+                RetinaCapturePolicy::Auto,
+                false,
+                true,
+            );
+            assert_eq!(scale, 1.0);
+            let captured_w = ((logical_w as f64) * scale).round() as usize;
+            let captured_h = ((logical_h as f64) * scale).round() as usize;
+            assert_eq!((captured_w as f64 / scale).round() as usize, logical_w);
+            assert_eq!((captured_h as f64 / scale).round() as usize, logical_h);
+        }
+
+        // Smaller than 2560px Retina display is not forced down.
+        assert_eq!(
+            resolve_effective_scale_with_constrained(
+                1024,
+                2.0,
+                true,
+                RetinaCapturePolicy::Auto,
+                false,
+                true
+            ),
+            2.0
+        );
+
+        // Explicit NativeRetina always overrides constrained auto-1x; non-Retina stays 1.0.
+        assert_eq!(
+            resolve_effective_scale_with_constrained(
+                1728,
+                2.0,
+                true,
+                RetinaCapturePolicy::NativeRetina,
+                true,
+                true
+            ),
+            2.0
+        );
+        assert_eq!(
+            resolve_effective_scale_with_constrained(
+                1920,
+                1.0,
+                true,
+                RetinaCapturePolicy::Auto,
+                true,
+                true
+            ),
+            1.0
+        );
+    }
+
+    #[test]
     fn retina_capture_state_defaults_and_reports_changes() {
         // Default state keeps local callers untouched.
         assert_eq!(
@@ -164,6 +260,7 @@ mod tests {
             RetinaCaptureState {
                 policy: RetinaCapturePolicy::Auto,
                 prefer_1x_over_4k: false,
+                prefer_1x_constrained: false,
             }
         );
         assert_eq!(
@@ -185,10 +282,24 @@ mod tests {
         assert!(!set_retina_capture_state(RetinaCapturePolicy::Auto, false));
         assert!(set_retina_capture_state(RetinaCapturePolicy::Auto, true));
         assert!(!set_retina_capture_state(RetinaCapturePolicy::Auto, true));
+        assert!(set_retina_capture_state_with_constrained(
+            RetinaCapturePolicy::Auto,
+            true,
+            true
+        ));
+        assert!(!set_retina_capture_state_with_constrained(
+            RetinaCapturePolicy::Auto,
+            true,
+            true
+        ));
         assert!(set_retina_capture_state(
             RetinaCapturePolicy::Logical1x,
             true
         ));
-        let _ = set_retina_capture_state(prev.policy, prev.prefer_1x_over_4k);
+        let _ = set_retina_capture_state_with_constrained(
+            prev.policy,
+            prev.prefer_1x_over_4k,
+            prev.prefer_1x_constrained,
+        );
     }
 }

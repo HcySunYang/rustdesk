@@ -16,6 +16,9 @@ const INITIAL_REPEAT_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_REPEAT_FPS: u32 = 30;
 const MAX_REPEAT_FAILURES: usize = 3;
 const MAX_REPEAT_NO_OUTPUTS: usize = 100;
+const STATIC_REFRESH_EARLY_STOP_BYTES: usize = 2048;
+const STATIC_REFRESH_EARLY_STOP_CONSECUTIVE_BYTES: usize = 4096;
+const STATIC_REFRESH_EARLY_STOP_CONSECUTIVE_FRAMES: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HardwareBackend {
@@ -26,6 +29,19 @@ enum HardwareBackend {
     VideoToolbox,
     MediaCodec,
     Other,
+}
+
+fn encoded_video_frame_stats(vf: &base::message_proto::VideoFrame) -> (usize, usize, bool) {
+    use base::message_proto::video_frame::Union::*;
+    match &vf.union {
+        Some(Vp8s(f)) | Some(Vp9s(f)) | Some(Av1s(f)) | Some(H264s(f)) | Some(H265s(f)) => {
+            let count = f.frames.len();
+            let bytes = f.frames.iter().map(|e| e.data.len()).sum();
+            let has_key = f.frames.iter().any(|e| e.key);
+            (count, bytes, has_key)
+        }
+        _ => (0, 0, false),
+    }
 }
 
 fn max_repeat_frames(codec: CodecFormat, quality: f32, backend: HardwareBackend) -> usize {
@@ -43,8 +59,9 @@ fn max_repeat_frames(codec: CodecFormat, quality: f32, backend: HardwareBackend)
         (CodecFormat::H265, Nvenc) => (160, 90, 60, 30), // Original: (160, 90, 60, 30)
         (CodecFormat::H265, Qsv) => (150, 30, 30, 30), // Original: (150, 30, 30, 30)
         (CodecFormat::H265, Amf) => (200, 200, 200, 120), // Original: (580, 200, 200, 120)
-        // The capture loop already repeats ten frames to drain VideoToolbox latency.
-        (CodecFormat::H265, VideoToolbox) => (90, 90, 50, 90), // Original: (230, 90, 50, 90)
+        // VideoToolbox real-time encoding converges quickly; keep static tail tightly bounded.
+        (CodecFormat::H264, VideoToolbox) => (10, 8, 8, 6),
+        (CodecFormat::H265, VideoToolbox) => (10, 8, 8, 6),
         (CodecFormat::H264, MediaCodec) => (50, 20, 20, 10),
         (CodecFormat::H265, MediaCodec) => (90, 20, 20, 20),
         (CodecFormat::H264, _) => (90, 60, 60, 30),
@@ -84,6 +101,7 @@ pub(super) struct StaticRefresh<'a> {
     repeat_output_limit: usize,
     repeat_no_outputs: usize,
     repeat_failures: usize,
+    small_repeat_streak: usize,
     source_ready: bool,
     #[cfg(any(all(windows, feature = "vram"), target_os = "macos"))]
     has_texture: bool,
@@ -107,7 +125,7 @@ impl<'a> StaticRefresh<'a> {
                 "h264_qsv" | "hevc_qsv" => HardwareBackend::Qsv,
                 "h264_amf" | "hevc_amf" => HardwareBackend::Amf,
                 "h264_vaapi" => HardwareBackend::Vaapi,
-                "hevc_videotoolbox" => HardwareBackend::VideoToolbox,
+                "h264_videotoolbox" | "hevc_videotoolbox" => HardwareBackend::VideoToolbox,
                 "h264_mediacodec" | "hevc_mediacodec" => HardwareBackend::MediaCodec,
                 _ => HardwareBackend::Other,
             },
@@ -139,6 +157,7 @@ impl<'a> StaticRefresh<'a> {
             repeat_output_limit: 0,
             repeat_no_outputs: 0,
             repeat_failures: 0,
+            small_repeat_streak: 0,
             source_ready: false,
             #[cfg(any(all(windows, feature = "vram"), target_os = "macos"))]
             has_texture: false,
@@ -149,6 +168,7 @@ impl<'a> StaticRefresh<'a> {
         self.repeat_output_counter = 0;
         self.repeat_output_limit = 0;
         self.repeat_no_outputs = 0;
+        self.small_repeat_streak = 0;
         self.source_ready = false;
         #[cfg(any(all(windows, feature = "vram"), target_os = "macos"))]
         {
@@ -277,6 +297,24 @@ impl<'a> StaticRefresh<'a> {
             };
             self.repeat_output_counter += 1;
             self.repeat_failures = 0;
+            let (frame_count, payload_bytes, has_keyframe) = encoded_video_frame_stats(&vf);
+            if frame_count > 0 && !has_keyframe && payload_bytes > 0 {
+                let avg_frame_bytes = payload_bytes / frame_count;
+                if avg_frame_bytes <= STATIC_REFRESH_EARLY_STOP_CONSECUTIVE_BYTES {
+                    self.small_repeat_streak += 1;
+                } else {
+                    self.small_repeat_streak = 0;
+                }
+                let tiny_after_initial = self.repeat_output_counter >= 2
+                    && avg_frame_bytes <= STATIC_REFRESH_EARLY_STOP_BYTES;
+                let consecutive_small =
+                    self.small_repeat_streak >= STATIC_REFRESH_EARLY_STOP_CONSECUTIVE_FRAMES;
+                if tiny_after_initial || consecutive_small {
+                    self.repeat_output_counter = self.repeat_output_limit;
+                }
+            } else {
+                self.small_repeat_streak = 0;
+            }
             vf.display = self.display_idx as _;
             let mut msg = Message::new();
             msg.set_video_frame(vf);
@@ -741,7 +779,7 @@ mod tests {
             ("h264_vaapi", HardwareBackend::Vaapi),
             ("hevc_vaapi", HardwareBackend::Other),
             ("hevc_videotoolbox", HardwareBackend::VideoToolbox),
-            ("h264_videotoolbox", HardwareBackend::Other),
+            ("h264_videotoolbox", HardwareBackend::VideoToolbox),
             ("h264_mediacodec", HardwareBackend::MediaCodec),
             ("hevc_mediacodec", HardwareBackend::MediaCodec),
         ] {
@@ -773,6 +811,170 @@ mod tests {
                 assert_output_budget(&mut refresh, &sp, quality, limit);
             }
         }
+    }
+
+    #[test]
+    fn videotoolbox_budget_is_tightly_bounded_and_small_p_frames_early_stop() {
+        use base::message_proto::{EncodedVideoFrame, EncodedVideoFrames};
+
+        for codec in [CodecFormat::H264, CodecFormat::H265] {
+            let budgets = [0.1, BR_SPEED, BR_BALANCED, BR_BEST]
+                .map(|q| max_repeat_frames(codec, q, HardwareBackend::VideoToolbox));
+            assert_eq!(budgets, [10, 8, 8, 6]);
+            assert!(budgets.iter().all(|&b| (6..=10).contains(&b)));
+        }
+
+        struct SizedFrameEncoder {
+            sizes: std::collections::VecDeque<(usize, bool)>,
+            calls: Rc<Cell<usize>>,
+        }
+
+        impl EncoderApi for SizedFrameEncoder {
+            fn new(_: EncoderCfg, _: bool) -> ResultType<Self> {
+                unreachable!()
+            }
+
+            fn encode_to_message(&mut self, _: EncodeInput, _: i64) -> ResultType<VideoFrame> {
+                self.calls.set(self.calls.get() + 1);
+                let (bytes, key) = self.sizes.pop_front().unwrap_or((512, false));
+                let mut vf = VideoFrame::new();
+                vf.set_h265s(EncodedVideoFrames {
+                    frames: vec![EncodedVideoFrame {
+                        data: vec![0u8; bytes].into(),
+                        key,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                });
+                Ok(vf)
+            }
+
+            fn yuvfmt(&self) -> EncodeYuvFormat {
+                unreachable!()
+            }
+
+            #[cfg(feature = "vram")]
+            fn input_texture(&self) -> bool {
+                false
+            }
+
+            fn set_quality(&mut self, _: f32) -> ResultType<()> {
+                unreachable!()
+            }
+
+            fn bitrate(&self) -> u32 {
+                0
+            }
+
+            fn support_changing_quality(&self) -> bool {
+                false
+            }
+
+            fn latency_free(&self) -> bool {
+                true
+            }
+
+            fn is_hardware(&self) -> bool {
+                true
+            }
+
+            fn disable(&self) {
+                unreachable!()
+            }
+        }
+
+        let sp = GenericService::new("vt-early-stop-test".to_owned(), false);
+        let recorder = Arc::new(Mutex::new(None));
+        let mut refresh = new_refresh(
+            VideoSource::Monitor,
+            CodecFormat::H265,
+            &sp,
+            &recorder,
+            0,
+            1920,
+            1080,
+        );
+        refresh.hardware_backend = HardwareBackend::VideoToolbox;
+
+        // 1st repeat: large refinement (12 KB), 2nd repeat: tiny P-skip (900 B <= 2048 B) ->
+        // sends 2nd frame and early-stops instead of burning all 8 frames.
+        let calls = Rc::new(Cell::new(0));
+        let mut encoder = Encoder {
+            codec: Box::new(SizedFrameEncoder {
+                sizes: vec![(12_000, false), (900, false), (900, false)].into(),
+                calls: Rc::clone(&calls),
+            }),
+        };
+        refresh.on_frame(&EncodeInput::YUV(&[1]));
+        refresh.on_encoded(true);
+        for _ in 0..8 {
+            refresh.elapsed_since_encode = Duration::from_secs(1);
+            refresh
+                .try_encode(
+                    &[1],
+                    Duration::from_millis(33),
+                    BR_BALANCED,
+                    Instant::now(),
+                    0,
+                    &mut encoder,
+                    &mut VideoFrameController::new(0),
+                )
+                .unwrap();
+        }
+        assert_eq!(calls.get(), 2);
+
+        // Two consecutive <= 4096 B frames also early-stop after 2 frames, while a new motion
+        // frame completely resets the budget & streak.
+        let calls2 = Rc::new(Cell::new(0));
+        let mut encoder2 = Encoder {
+            codec: Box::new(SizedFrameEncoder {
+                sizes: vec![(3_500, false), (3_200, false), (3_200, false)].into(),
+                calls: Rc::clone(&calls2),
+            }),
+        };
+        refresh.on_frame(&EncodeInput::YUV(&[1]));
+        refresh.on_encoded(true);
+        for _ in 0..8 {
+            refresh.elapsed_since_encode = Duration::from_secs(1);
+            refresh
+                .try_encode(
+                    &[1],
+                    Duration::from_millis(33),
+                    BR_BALANCED,
+                    Instant::now(),
+                    0,
+                    &mut encoder2,
+                    &mut VideoFrameController::new(0),
+                )
+                .unwrap();
+        }
+        assert_eq!(calls2.get(), 2);
+
+        // A keyframe never triggers early-stop.
+        let calls3 = Rc::new(Cell::new(0));
+        let mut encoder3 = Encoder {
+            codec: Box::new(SizedFrameEncoder {
+                sizes: vec![(512, true), (12_000, false), (12_000, false)].into(),
+                calls: Rc::clone(&calls3),
+            }),
+        };
+        refresh.on_frame(&EncodeInput::YUV(&[1]));
+        refresh.on_encoded(true);
+        for _ in 0..3 {
+            refresh.elapsed_since_encode = Duration::from_secs(1);
+            refresh
+                .try_encode(
+                    &[1],
+                    Duration::from_millis(33),
+                    BR_BALANCED,
+                    Instant::now(),
+                    0,
+                    &mut encoder3,
+                    &mut VideoFrameController::new(0),
+                )
+                .unwrap();
+        }
+        assert_eq!(calls3.get(), 3);
     }
 
     #[test]

@@ -85,9 +85,15 @@ const MAX_BR_MULTIPLE: f32 = 1.0;
 
 const HISTORY_DELAY_LEN: usize = 2;
 const ADJUST_RATIO_INTERVAL: usize = 3; // Adjust quality ratio every 3 seconds
+const CONGESTION_ADJUST_RATIO_INTERVAL: usize = 1; // Fast 1s cooldown for confirmed bitrate cuts
 const DYNAMIC_SCREEN_THRESHOLD: usize = 2; // Allow increase quality ratio if encode more than 2 times in one second
 const DELAY_THRESHOLD_150MS: u32 = 150; // 150ms is the threshold for good network condition
 const RESTORE_GUARD_SAMPLES: u8 = 5; // A restored level that congests this soon is lowered
+const SUSTAINED_LOW_BITRATE_ENTER_KBPS: u32 = 2_500;
+const SUSTAINED_LOW_BITRATE_EXIT_KBPS: u32 = 3_000;
+const SUSTAINED_LOW_BITRATE_HOLD_SECS: u64 = 5;
+const EARLY_SESSION_WINDOW_SECS: u64 = 3;
+const EARLY_CONGESTION_EXCESS_MS: u32 = 250;
 
 #[derive(Default, Debug, Clone)]
 struct UserDelay {
@@ -291,6 +297,7 @@ struct UserData {
     capture_scale_mode: Option<(i64, u32)>, // (time, mode: 0=Auto, 1=Logical1x, 2=NativeRetina)
     delay: UserDelay,
     record: bool,
+    is_relay: bool,
     joined_at: Option<Instant>, // set by on_connection_open; the start-up guard's clock
 }
 
@@ -323,6 +330,9 @@ pub struct VideoQoS {
     adjust_ratio_instant: Instant,
     abr_config: bool,
     first_reply_adjusts_ratio: bool, // false on Linux, where it can create vaapi twice
+    low_bitrate_since: Option<Instant>,
+    high_bitrate_since: Option<Instant>,
+    sustained_low_bitrate: bool,
     #[cfg(test)]
     test_now: Option<Instant>,
 }
@@ -338,6 +348,9 @@ impl Default for VideoQoS {
             adjust_ratio_instant: Instant::now(),
             abr_config: true,
             first_reply_adjusts_ratio: !cfg!(target_os = "linux"),
+            low_bitrate_since: None,
+            high_bitrate_since: None,
+            sustained_low_bitrate: false,
             #[cfg(test)]
             test_now: None,
         }
@@ -522,15 +535,26 @@ impl VideoQoS {
             .map_or(0, |(_, mode)| mode)
     }
 
+    pub fn user_set_relay(&mut self, id: i32, is_relay: bool) {
+        if let Some(user) = self.users.get_mut(&id) {
+            user.is_relay = is_relay;
+        }
+    }
+
+    pub fn has_relay_user(&self) -> bool {
+        self.users.values().any(|u| u.is_relay)
+    }
+
     #[cfg(target_os = "macos")]
-    pub fn macos_retina_capture_state(&self) -> (scrap::quartz::RetinaCapturePolicy, bool) {
+    pub fn macos_retina_capture_state(&self) -> (scrap::quartz::RetinaCapturePolicy, bool, bool) {
         if self.users.is_empty() {
-            return (scrap::quartz::RetinaCapturePolicy::Auto, false);
+            return (scrap::quartz::RetinaCapturePolicy::Auto, false, false);
         }
         let policy = scrap::quartz::RetinaCapturePolicy::from_proto(self.latest_capture_scale_mode())
             .unwrap_or(scrap::quartz::RetinaCapturePolicy::Auto);
         let prefer_1x_over_4k = self.latest_quality().ratio() < BR_BEST;
-        (policy, prefer_1x_over_4k)
+        let prefer_1x_constrained = self.has_relay_user() || self.sustained_low_bitrate;
+        (policy, prefer_1x_over_4k, prefer_1x_constrained)
     }
 
     #[cfg(target_os = "macos")]
@@ -538,7 +562,8 @@ impl VideoQoS {
         &self,
         image_quality: Option<i32>,
         capture_scale_mode: Option<u32>,
-    ) -> (scrap::quartz::RetinaCapturePolicy, bool) {
+        is_relay: bool,
+    ) -> (scrap::quartz::RetinaCapturePolicy, bool, bool) {
         let policy = capture_scale_mode
             .and_then(scrap::quartz::RetinaCapturePolicy::from_proto)
             .unwrap_or_else(|| {
@@ -550,7 +575,8 @@ impl VideoQoS {
             .map(Self::convert_image_quality)
             .unwrap_or_else(|| self.latest_quality());
         let prefer_1x_over_4k = quality.ratio() < BR_BEST;
-        (policy, prefer_1x_over_4k)
+        let prefer_1x_constrained = is_relay || self.has_relay_user() || self.sustained_low_bitrate;
+        (policy, prefer_1x_over_4k, prefer_1x_constrained)
     }
 
     pub fn user_record(&mut self, id: i32, v: bool) {
@@ -578,6 +604,7 @@ impl VideoQoS {
         // Calculate minimum acceptable delay-fps product
         let dividend_ms = DELAY_THRESHOLD_150MS * min_fps;
 
+        let now = self.now();
         let mut adjust_ratio = false;
         let mut reduce_bitrate = false;
         if let Some(user) = self.users.get_mut(&id) {
@@ -592,6 +619,8 @@ impl VideoQoS {
             user.delay.add_delay(delay);
             let mut avg_delay = user.delay.avg_delay();
             avg_delay = avg_delay.max(10);
+            let base = user.delay.rtt_calculator.get_rtt().unwrap_or_default();
+            let excess = delay.saturating_sub(base);
             // Each viewer adapts from its own target, starts at init_fps and is capped
             // by its own limit.  The stream follows the slowest viewer in adjust_fps;
             // neither that minimum nor another viewer's limit feeds back into it.
@@ -663,6 +692,21 @@ impl VideoQoS {
             fps = user
                 .delay
                 .accelerate_startup(current_fps, fps, user_cap, delay, braked);
+
+            // On constrained relays or during the initial 3s cold-start window, sharp queue growth
+            // (>= 250ms excess) confirms bitrate reduction immediately so convergence finishes in < 2s.
+            let in_early_window = user.joined_at.is_some_and(|joined| {
+                now.saturating_duration_since(joined)
+                    <= Duration::from_secs(EARLY_SESSION_WINDOW_SECS)
+            });
+            if bitrate_first
+                && !braked
+                && excess >= EARLY_CONGESTION_EXCESS_MS
+                && (user.is_relay || in_early_window)
+                && user.delay.consecutive_bad_samples < 2
+            {
+                user.delay.consecutive_bad_samples = 2;
+            }
             reduce_bitrate = bitrate_first
                 && user.delay.needs_bitrate_reduction()
                 && user.delay.replies_after_bitrate_reduction.is_none();
@@ -670,11 +714,9 @@ impl VideoQoS {
             // first network delay message
             adjust_ratio = user.delay.fps.is_none();
             user.delay.fps = Some(fps);
-            let base = user.delay.rtt_calculator.get_rtt().unwrap_or_default();
             log::trace!(
-                "qos_trace t={} id={id} delay={delay} base={base} excess={} avg={avg_delay} bad={} good={} braked={braked} fps={fps} ratio={:.3} reduce_bitrate={reduce_bitrate}",
+                "qos_trace t={} id={id} delay={delay} base={base} excess={excess} avg={avg_delay} bad={} good={} braked={braked} fps={fps} ratio={:.3} reduce_bitrate={reduce_bitrate}",
                 hbb_common::get_time(),
-                delay.saturating_sub(base),
                 user.delay.consecutive_bad_samples,
                 user.delay.good_samples,
                 self.ratio,
@@ -691,7 +733,8 @@ impl VideoQoS {
             self.adjust_ratio(false);
         }
         if reduce_bitrate
-            && self.since(self.adjust_ratio_instant).as_secs() >= ADJUST_RATIO_INTERVAL as u64
+            && self.since(self.adjust_ratio_instant).as_secs()
+                >= CONGESTION_ADJUST_RATIO_INTERVAL as u64
         {
             self.adjust_ratio(false);
         }
@@ -844,6 +887,7 @@ impl VideoQoS {
         let Some(user) = self.users.get_mut(&id) else {
             return;
         };
+        user.is_relay = false;
         user.delay = UserDelay::default();
         // Session is already running; skip the cold-connect 1s startup guard so the new P2P
         // stream ramps smoothly from `init_fps` to full cap within 2 clean replies.
@@ -853,6 +897,9 @@ impl VideoQoS {
             .iter()
             .any(|(&uid, u)| uid != id && u.delay.needs_bitrate_reduction());
         if !any_other_congested {
+            self.low_bitrate_since = None;
+            self.high_bitrate_since = None;
+            self.sustained_low_bitrate = false;
             self.ratio = self.latest_quality().ratio();
             self.reset_send_counters();
             self.adjust_ratio_instant = self.now();
@@ -863,6 +910,56 @@ impl VideoQoS {
 
 // Common adjust functions
 impl VideoQoS {
+    fn update_sustained_low_bitrate(&mut self) {
+        if self.users.is_empty() {
+            self.low_bitrate_since = None;
+            self.high_bitrate_since = None;
+            self.sustained_low_bitrate = false;
+            return;
+        }
+        let br = self.bitrate_store;
+        if br == 0 {
+            return;
+        }
+        let now = self.now();
+        let target_ratio = self.latest_quality().ratio();
+        let max_bitrate_cap = self.max_bitrate_kbps();
+        if !self.sustained_low_bitrate {
+            let bitrate_constrained = self.ratio < target_ratio * 0.9
+                || max_bitrate_cap.is_some_and(|cap| cap < SUSTAINED_LOW_BITRATE_ENTER_KBPS);
+            if br < SUSTAINED_LOW_BITRATE_ENTER_KBPS && bitrate_constrained {
+                let since = *self.low_bitrate_since.get_or_insert(now);
+                if now.saturating_duration_since(since)
+                    >= Duration::from_secs(SUSTAINED_LOW_BITRATE_HOLD_SECS)
+                {
+                    self.sustained_low_bitrate = true;
+                    self.high_bitrate_since = None;
+                }
+            } else {
+                self.low_bitrate_since = None;
+            }
+        } else {
+            let abr_recovered = self.ratio >= target_ratio * 0.95
+                && !self
+                    .users
+                    .values()
+                    .any(|u| u.delay.needs_bitrate_reduction())
+                && max_bitrate_cap.map_or(true, |cap| cap >= SUSTAINED_LOW_BITRATE_EXIT_KBPS);
+            if br >= SUSTAINED_LOW_BITRATE_EXIT_KBPS || abr_recovered {
+                let since = *self.high_bitrate_since.get_or_insert(now);
+                if now.saturating_duration_since(since)
+                    >= Duration::from_secs(SUSTAINED_LOW_BITRATE_HOLD_SECS)
+                {
+                    self.sustained_low_bitrate = false;
+                    self.low_bitrate_since = None;
+                    self.high_bitrate_since = None;
+                }
+            } else {
+                self.high_bitrate_since = None;
+            }
+        }
+    }
+
     pub fn new_display(&mut self, video_service_name: String) {
         self.displays
             .insert(video_service_name, DisplayData::default());
@@ -876,6 +973,7 @@ impl VideoQoS {
         if let Some(display) = self.displays.get_mut(video_service_name) {
             display.send_counter += send_counter;
         }
+        self.update_sustained_low_bitrate();
         self.adjust_fps();
         let abr_enabled = self.in_vbr_state();
         if abr_enabled {
@@ -1243,36 +1341,36 @@ mod tests {
         use scrap::quartz::RetinaCapturePolicy;
 
         let mut qos = VideoQoS::default();
-        // Idle (no viewers): Auto + prefer_1x_over_4k=false keeps local callers untouched.
+        // Idle (no viewers): Auto + prefer_1x_over_4k=false + prefer_1x_constrained=false.
         assert_eq!(
             qos.macos_retina_capture_state(),
-            (RetinaCapturePolicy::Auto, false)
+            (RetinaCapturePolicy::Auto, false, false)
         );
 
         // First viewer opens with default Balanced quality -> Auto + prefer_1x_over_4k=true.
         qos.on_connection_open(1);
         assert_eq!(
             qos.macos_retina_capture_state(),
-            (RetinaCapturePolicy::Auto, true)
+            (RetinaCapturePolicy::Auto, true, false)
         );
 
         // Switching to Best (Code Clarity) disables Auto 1x downscale.
         qos.user_image_quality(1, ImageQuality::Best.value());
         assert_eq!(
             qos.macos_retina_capture_state(),
-            (RetinaCapturePolicy::Auto, false)
+            (RetinaCapturePolicy::Auto, false, false)
         );
 
         // Explicit Logical1x overrides even under Best; invalid codes are ignored.
         qos.user_capture_scale_mode(1, 1);
         assert_eq!(
             qos.macos_retina_capture_state(),
-            (RetinaCapturePolicy::Logical1x, false)
+            (RetinaCapturePolicy::Logical1x, false, false)
         );
         qos.user_capture_scale_mode(1, 99);
         assert_eq!(
             qos.macos_retina_capture_state(),
-            (RetinaCapturePolicy::Logical1x, false)
+            (RetinaCapturePolicy::Logical1x, false, false)
         );
 
         // Second viewer sets Balanced + NativeRetina -> latest update wins.
@@ -1281,29 +1379,260 @@ mod tests {
         qos.user_capture_scale_mode(2, 2);
         assert_eq!(
             qos.macos_retina_capture_state(),
-            (RetinaCapturePolicy::NativeRetina, true)
+            (RetinaCapturePolicy::NativeRetina, true, false)
         );
 
         // Preview during login predicts the exact incoming state without mutating VideoQoS.
         assert_eq!(
-            qos.preview_macos_retina_capture_state(Some(ImageQuality::Best.value()), Some(0)),
-            (RetinaCapturePolicy::Auto, false)
+            qos.preview_macos_retina_capture_state(Some(ImageQuality::Best.value()), Some(0), true),
+            (RetinaCapturePolicy::Auto, false, true)
         );
         assert_eq!(
             qos.macos_retina_capture_state(),
-            (RetinaCapturePolicy::NativeRetina, true)
+            (RetinaCapturePolicy::NativeRetina, true, false)
         );
 
         // Closing viewer 2 falls back to viewer 1; closing viewer 1 resets to idle default.
         qos.on_connection_close(2);
         assert_eq!(
             qos.macos_retina_capture_state(),
-            (RetinaCapturePolicy::Logical1x, false)
+            (RetinaCapturePolicy::Logical1x, false, false)
         );
         qos.on_connection_close(1);
         assert_eq!(
             qos.macos_retina_capture_state(),
-            (RetinaCapturePolicy::Auto, false)
+            (RetinaCapturePolicy::Auto, false, false)
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sustained_low_bitrate_hysteresis_relay_flag_and_hot_swap_reset_retina_state() {
+        use scrap::quartz::RetinaCapturePolicy;
+
+        let mut qos = VideoQoS::default();
+        qos.new_display("d".to_owned());
+        qos.set_support_changing_quality("d", true);
+        qos.on_connection_open(1);
+        qos.user_image_quality(1, ImageQuality::Best.value());
+        qos.user_set_relay(1, false);
+        assert_eq!(
+            qos.macos_retina_capture_state(),
+            (RetinaCapturePolicy::Auto, false, false)
+        );
+
+        // Explicit bitrate cap below 2.5 Mbps for 4s is not sustained yet.
+        qos.user_max_bitrate_kbps(1, Some(2_000));
+        qos.store_bitrate(2_000);
+        qos.update_display_data("d", 10);
+        for _ in 0..4 {
+            qos.advance_ms(1000);
+            qos.update_display_data("d", 10);
+        }
+        assert_eq!(qos.macos_retina_capture_state().2, false);
+
+        // Reaching 5s below 2.5 Mbps activates prefer_1x_constrained.
+        qos.advance_ms(1000);
+        qos.update_display_data("d", 10);
+        assert_eq!(qos.macos_retina_capture_state().2, true);
+
+        // Hysteresis deadband (2.5–3.0 Mbps) keeps prefer_1x_constrained active.
+        qos.user_max_bitrate_kbps(1, Some(2_700));
+        qos.store_bitrate(2_700);
+        for _ in 0..6 {
+            qos.advance_ms(1000);
+            qos.update_display_data("d", 10);
+        }
+        assert_eq!(qos.macos_retina_capture_state().2, true);
+
+        // >= 3.0 Mbps for 4s is still holding; at 5s it clears cleanly.
+        qos.user_max_bitrate_kbps(1, None);
+        qos.store_bitrate(3_200);
+        qos.update_display_data("d", 10);
+        for _ in 0..4 {
+            qos.advance_ms(1000);
+            qos.update_display_data("d", 10);
+        }
+        assert_eq!(qos.macos_retina_capture_state().2, true);
+        qos.advance_ms(1000);
+        qos.update_display_data("d", 10);
+        assert_eq!(qos.macos_retina_capture_state().2, false);
+
+        // Relay user immediately triggers prefer_1x_constrained; hot-swap to P2P clears both
+        // relay and sustained low bitrate immediately.
+        qos.user_set_relay(1, true);
+        qos.user_max_bitrate_kbps(1, Some(1_800));
+        qos.store_bitrate(1_800);
+        qos.update_display_data("d", 10);
+        qos.advance_ms(5_000);
+        qos.update_display_data("d", 10);
+        assert_eq!(qos.macos_retina_capture_state().2, true);
+
+        qos.reset_user_on_hot_swap(1);
+        assert_eq!(
+            qos.macos_retina_capture_state(),
+            (RetinaCapturePolicy::Auto, false, false)
+        );
+    }
+
+    #[test]
+    fn healthy_lan_low_nominal_bitrate_never_triggers_sustained_low_bitrate() {
+        let mut qos = VideoQoS::default();
+        qos.abr_config = true;
+        qos.new_display("d".to_owned());
+        qos.set_support_changing_quality("d", true);
+        qos.on_connection_open(1);
+        qos.user_image_quality(1, ImageQuality::Balanced.value());
+        qos.user_set_relay(1, false);
+        assert_eq!(qos.ratio(), BR_BALANCED);
+        assert_eq!(qos.max_bitrate_kbps(), None);
+
+        // 13" MBA VP9 Balanced nominal bitrate (2233 kbps < 2500) on a healthy LAN for 10s
+        // must NEVER false-trigger sustained_low_bitrate.
+        qos.store_bitrate(2_233);
+        qos.update_display_data("d", 10);
+        for _ in 0..10 {
+            qos.advance_ms(1000);
+            qos.user_network_delay(1, 5);
+            qos.store_bitrate(2_233);
+            qos.update_display_data("d", 10);
+        }
+        assert!(!qos.sustained_low_bitrate);
+        #[cfg(target_os = "macos")]
+        assert!(!qos.macos_retina_capture_state().2);
+    }
+
+    #[test]
+    fn p2p_congestion_triggers_and_recovers_sustained_low_bitrate_at_low_1x_bitrate() {
+        let mut qos = VideoQoS::default();
+        qos.abr_config = true;
+        qos.new_display("d".to_owned());
+        qos.set_support_changing_quality("d", true);
+        qos.on_connection_open(1);
+        qos.user_custom_fps(1, 60);
+        qos.user_image_quality(1, ImageQuality::Best.value());
+        qos.user_set_relay(1, false);
+        qos.advance_ms(2000);
+
+        let target_ratio = qos.latest_quality().ratio();
+        // Establish clean P2P baseline.
+        for _ in 0..4 {
+            qos.advance_ms(1000);
+            qos.store_bitrate(8_000);
+            qos.user_network_delay(1, 30);
+            qos.update_display_data("d", qos.fps() as usize);
+        }
+        assert!(!qos.sustained_low_bitrate);
+
+        // Sustained P2P congestion drops ABR ratio below 0.9 * target while bitrate falls to 1800 kbps.
+        for _ in 0..10 {
+            qos.advance_ms(1000);
+            qos.store_bitrate(1_800);
+            qos.user_network_delay(1, 550);
+            qos.update_display_data("d", qos.fps() as usize);
+        }
+        assert!(qos.ratio() < target_ratio * 0.9);
+        assert!(
+            qos.sustained_low_bitrate,
+            "congested P2P with ratio < 0.9 * target and 1800 kbps must enter sustained_low_bitrate"
+        );
+
+        // After dropping to 1x capture, nominal bitrate stays at 1940 kbps (< 3000) even when
+        // network congestion clears and ABR recovers ratio >= 0.95 * target.
+        for _ in 0..60 {
+            qos.advance_ms(1000);
+            qos.store_bitrate(1_940);
+            qos.user_network_delay(1, 30);
+            qos.update_display_data("d", qos.fps() as usize);
+        }
+        assert!(
+            qos.ratio() >= target_ratio * 0.95,
+            "expected ABR ratio to recover >= 0.95 * target, got {}",
+            qos.ratio()
+        );
+        assert!(
+            !qos.sustained_low_bitrate,
+            "sustained_low_bitrate must clear after ABR recovers for 5s even when 1x bitrate is 1940 kbps"
+        );
+        #[cfg(target_os = "macos")]
+        assert!(!qos.macos_retina_capture_state().2);
+    }
+
+    #[test]
+    fn explicit_max_bitrate_cap_triggers_and_clears_sustained_low_bitrate() {
+        let mut qos = VideoQoS::default();
+        qos.new_display("d".to_owned());
+        qos.set_support_changing_quality("d", true);
+        qos.on_connection_open(1);
+        qos.user_image_quality(1, ImageQuality::Best.value());
+        qos.user_set_relay(1, false);
+
+        // Explicit 2000 kbps cap held for 5s activates sustained_low_bitrate.
+        qos.user_max_bitrate_kbps(1, Some(2_000));
+        qos.store_bitrate(2_000);
+        qos.update_display_data("d", 10);
+        for _ in 0..4 {
+            qos.advance_ms(1000);
+            qos.update_display_data("d", 10);
+        }
+        assert!(!qos.sustained_low_bitrate);
+        qos.advance_ms(1000);
+        qos.update_display_data("d", 10);
+        assert!(qos.sustained_low_bitrate);
+
+        // Raising the explicit cap to >= 3000 kbps (even if nominal 1x bitrate stays 2000 kbps)
+        // clears sustained_low_bitrate after 5s.
+        qos.user_max_bitrate_kbps(1, Some(3_000));
+        qos.update_display_data("d", 10);
+        for _ in 0..4 {
+            qos.advance_ms(1000);
+            qos.update_display_data("d", 10);
+        }
+        assert!(qos.sustained_low_bitrate);
+        qos.advance_ms(1000);
+        qos.update_display_data("d", 10);
+        assert!(!qos.sustained_low_bitrate);
+
+        // Re-trigger with 2000 kbps cap, then verify clearing cap to None also recovers after 5s.
+        qos.user_max_bitrate_kbps(1, Some(2_000));
+        qos.update_display_data("d", 10);
+        qos.advance_ms(5_000);
+        qos.update_display_data("d", 10);
+        assert!(qos.sustained_low_bitrate);
+
+        qos.user_max_bitrate_kbps(1, None);
+        qos.update_display_data("d", 10);
+        qos.advance_ms(5_000);
+        qos.update_display_data("d", 10);
+        assert!(!qos.sustained_low_bitrate);
+    }
+
+    #[test]
+    fn relay_and_early_congestion_converge_bitrate_within_two_seconds() {
+        let mut qos = VideoQoS::default();
+        qos.abr_config = true;
+        qos.new_display("d".to_owned());
+        qos.set_support_changing_quality("d", true);
+        qos.on_connection_open(1);
+        qos.user_set_relay(1, true);
+        qos.user_custom_fps(1, 30);
+        qos.user_image_quality(1, ImageQuality::Balanced.value());
+        qos.store_bitrate(4_000);
+
+        let initial_ratio = qos.ratio();
+        // t = 1s: establish clean baseline (40ms).
+        qos.advance_ms(1000);
+        qos.user_network_delay(1, 40);
+        assert_eq!(qos.ratio(), initial_ratio);
+
+        // t = 2s: sharp relay queue buildup (+360ms excess -> 400ms delay).
+        // Must cut bitrate immediately (< 2s from congestion onset) rather than waiting 3s+.
+        qos.advance_ms(1000);
+        qos.user_network_delay(1, 400);
+        let after_first_cut = qos.ratio();
+        assert!(
+            after_first_cut < initial_ratio,
+            "expected < 2s bitrate reduction on relay congestion: after={after_first_cut}, initial={initial_ratio}"
         );
     }
 

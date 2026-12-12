@@ -112,7 +112,7 @@ pub const MILLI1: Duration = Duration::from_millis(1);
 pub const SEC30: Duration = Duration::from_secs(30);
 // Empirical restart reconnect grace window.
 const RESTART_REMOTE_DEVICE_GRACE: Duration = Duration::from_secs(5 * 60);
-pub const VIDEO_QUEUE_SIZE: usize = 120;
+pub const VIDEO_QUEUE_SIZE: usize = 8;
 const MAX_DECODE_FAIL_COUNTER: usize = 3;
 
 pub const LOGIN_MSG_PASSWORD_EMPTY: &str = "Empty Password";
@@ -3517,6 +3517,30 @@ pub const MAX_MAX_BITRATE_MBPS: u32 = 100;
 const APPLE_DEFAULT_FPS: i32 = 60;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 const APPLE_DEFAULT_MAX_BITRATE_KBPS: u32 = 12_000;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+const RELAY_DEFAULT_FPS: i32 = 30;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+const RELAY_DEFAULT_MAX_BITRATE_KBPS: u32 = 4_000;
+const RELAY_MAX_FPS: i32 = 45;
+const HEALTHY_BACKUP_RELAY_MAX_RTT_MS: u32 = 120;
+
+/// Determines whether the active session is on a bandwidth-constrained relay / WSS path
+/// (default primary relay, WSS, or unprobed/high-latency backup relay).
+/// Direct P2P (`Some(true)`) and healthy low-latency backup relays (`mode == "backup"` with
+/// freshly probed RTT `< 120 ms`) are NOT constrained.
+pub(crate) fn is_constrained_relay_path(
+    direct: Option<bool>,
+    relay_mode: &str,
+    backup_relay_rtt_ms: Option<u32>,
+) -> bool {
+    if direct != Some(false) {
+        return false;
+    }
+    let healthy_backup = relay_mode == "backup"
+        && backup_relay_rtt_ms
+            .is_some_and(|rtt| rtt > 0 && rtt < HEALTHY_BACKUP_RELAY_MAX_RTT_MS);
+    !healthy_backup
+}
 
 /// Parse `max-bitrate-mbps` peer option.
 /// - `""` or `"0"` => `Some(None)` (clear / no custom cap)
@@ -4090,13 +4114,32 @@ impl LoginConfigHandler {
         &mut self.config
     }
 
+    pub(crate) fn is_constrained_relay(&self) -> bool {
+        let relay_mode = crate::vibe_p2p::diag::get_last_relay_mode(&self.id);
+        let backup_rtt = crate::vibe_p2p::diag::cached_backup_relay_rtt_ms();
+        is_constrained_relay_path(self.direct, &relay_mode, backup_rtt)
+    }
+
     /// Get [`OptionMessage`] of the current [`LoginConfigHandler`].
     /// Return `None` if there's no option, for example, when the session is only for file transfer.
     ///
     /// # Arguments
     ///
     /// * `ignore_default` - If `true`, ignore the default value of the option.
-    fn get_option_message(&self, ignore_default: bool) -> Option<OptionMessage> {
+    pub(crate) fn get_option_message(&self, ignore_default: bool) -> Option<OptionMessage> {
+        self.get_option_message_with_context(
+            ignore_default,
+            crate::using_public_server(),
+            self.is_constrained_relay(),
+        )
+    }
+
+    fn get_option_message_with_context(
+        &self,
+        ignore_default: bool,
+        using_public_server: bool,
+        constrained_relay: bool,
+    ) -> Option<OptionMessage> {
         if self.conn_type.eq(&ConnType::PORT_FORWARD)
             || self.conn_type.eq(&ConnType::RDP)
             || self.conn_type.eq(&ConnType::FILE_TRANSFER)
@@ -4112,7 +4155,8 @@ impl LoginConfigHandler {
                 return None;
             }
         }
-        let allow_more = !crate::using_public_server() || self.direct == Some(true);
+        let public_non_direct = using_public_server && self.direct != Some(true);
+        let allow_more = !public_non_direct && !constrained_relay;
         let q = self.image_quality.clone();
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         let use_apple_balanced_default = (q.is_empty() || (ignore_default && q == "balanced"))
@@ -4131,16 +4175,18 @@ impl LoginConfigHandler {
         if let Some(q) = self.get_image_quality_enum(&q, ignore_default) {
             msg.image_quality = q.into();
         } else if q == "custom" {
-            let config = self.load_config();
-            let quality = if config.custom_image_quality.is_empty() {
-                50
+            let mut quality = if !self.config.custom_image_quality.is_empty() {
+                self.config.custom_image_quality[0]
             } else {
-                let mut quality = config.custom_image_quality[0];
-                if !allow_more && quality > 100 {
-                    quality = 50;
-                }
-                quality
+                self.load_config()
+                    .custom_image_quality
+                    .first()
+                    .copied()
+                    .unwrap_or(50)
             };
+            if !allow_more && quality > 100 {
+                quality = 50;
+            }
             msg.custom_image_quality = quality << 8;
         }
 
@@ -4153,7 +4199,11 @@ impl LoginConfigHandler {
         let desired_fps = if use_apple_balanced_default
             && matches!(configured_fps, None | Some(30))
         {
-            Some(APPLE_DEFAULT_FPS)
+            Some(if constrained_relay {
+                RELAY_DEFAULT_FPS
+            } else {
+                APPLE_DEFAULT_FPS
+            })
         } else {
             configured_fps
         };
@@ -4161,8 +4211,10 @@ impl LoginConfigHandler {
         let desired_fps = configured_fps;
 
         if let Some(mut custom_fps) = desired_fps {
-            if !allow_more && custom_fps > 30 {
+            if public_non_direct && custom_fps > 30 {
                 custom_fps = 30;
+            } else if constrained_relay && custom_fps > RELAY_MAX_FPS {
+                custom_fps = RELAY_MAX_FPS;
             }
             msg.custom_fps = custom_fps;
             *self.custom_fps.lock().unwrap() = Some(custom_fps as _);
@@ -4175,7 +4227,11 @@ impl LoginConfigHandler {
             None => {
                 #[cfg(any(target_os = "macos", target_os = "ios"))]
                 if use_apple_balanced_default {
-                    Some(APPLE_DEFAULT_MAX_BITRATE_KBPS)
+                    Some(if constrained_relay {
+                        RELAY_DEFAULT_MAX_BITRATE_KBPS
+                    } else {
+                        APPLE_DEFAULT_MAX_BITRATE_KBPS
+                    })
                 } else {
                     None
                 }
@@ -4771,6 +4827,31 @@ pub enum MediaData {
 
 pub type MediaSender = mpsc::Sender<MediaData>;
 
+pub(crate) fn dequeue_video_media_data(
+    data: MediaData,
+    video_queue: &RwLock<ArrayQueue<VideoFrame>>,
+    discard_queue: &RwLock<bool>,
+) -> Option<VideoFrame> {
+    match data {
+        MediaData::VideoFrame(vf) => {
+            *discard_queue.write().unwrap() = false;
+            Some(*vf)
+        }
+        MediaData::VideoQueue => {
+            let vf = video_queue.read().unwrap().pop()?;
+            if crate::client::io_loop::video_frame_is_key(&vf) {
+                *discard_queue.write().unwrap() = false;
+                Some(vf)
+            } else if *discard_queue.read().unwrap() {
+                None
+            } else {
+                Some(vf)
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Start video thread.
 ///
 /// # Arguments
@@ -4809,25 +4890,9 @@ pub fn start_video_thread<F, T>(
             if let Ok(data) = video_receiver.recv() {
                 match data {
                     MediaData::VideoFrame(_) | MediaData::VideoQueue => {
-                        let vf = match data {
-                            MediaData::VideoFrame(vf) => {
-                                *discard_queue.write().unwrap() = false;
-                                *vf
-                            }
-                            MediaData::VideoQueue => {
-                                if let Some(vf) = video_queue.read().unwrap().pop() {
-                                    if discard_queue.read().unwrap().clone() {
-                                        continue;
-                                    }
-                                    vf
-                                } else {
-                                    continue;
-                                }
-                            }
-                            _ => {
-                                // unreachable!();
-                                continue;
-                            }
+                        let Some(vf) = dequeue_video_media_data(data, &video_queue, &discard_queue)
+                        else {
+                            continue;
                         };
                         let display = vf.display as usize;
                         let start = std::time::Instant::now();
@@ -6991,6 +7056,74 @@ mod auto_login_tests {
             assert_eq!(opt.custom_fps, 60);
             assert_eq!(opt.max_bitrate_kbps, Some(30_000));
         }
+    }
+
+    #[test]
+    fn constrained_relay_path_classification_and_option_convergence() {
+        // Direct P2P is never constrained.
+        assert!(!is_constrained_relay_path(Some(true), "none", None));
+        assert!(!is_constrained_relay_path(Some(true), "default", None));
+        assert!(!is_constrained_relay_path(None, "default", None));
+
+        // Default primary relay, WSS, unprobed or high-RTT backup relay are constrained.
+        assert!(is_constrained_relay_path(Some(false), "default", None));
+        assert!(is_constrained_relay_path(Some(false), "default", Some(40)));
+        assert!(is_constrained_relay_path(Some(false), "backup", None));
+        assert!(is_constrained_relay_path(Some(false), "backup", Some(0)));
+        assert!(is_constrained_relay_path(Some(false), "backup", Some(120)));
+        assert!(is_constrained_relay_path(Some(false), "backup", Some(180)));
+
+        // Healthy low-latency backup relay (< 120ms) is NOT constrained.
+        assert!(!is_constrained_relay_path(Some(false), "backup", Some(65)));
+        assert!(!is_constrained_relay_path(Some(false), "backup", Some(119)));
+
+        // Private server + constrained relay:
+        // 1. Default Apple preset starts gently at 30fps / 4 Mbps.
+        let mut lc_default = LoginConfigHandler::default();
+        lc_default.id = "123456789".to_owned();
+        lc_default.direct = Some(false);
+        let relay_opt = lc_default
+            .get_option_message_with_context(true, false, true)
+            .unwrap();
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            assert_eq!(relay_opt.custom_fps, 30);
+            assert_eq!(relay_opt.max_bitrate_kbps, Some(4_000));
+        }
+
+        // Healthy backup relay (constrained_relay=false) gets full Apple defaults (60fps / 12 Mbps).
+        let backup_opt = lc_default
+            .get_option_message_with_context(true, false, false)
+            .unwrap();
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            assert_eq!(backup_opt.custom_fps, 60);
+            assert_eq!(backup_opt.max_bitrate_kbps, Some(12_000));
+        }
+
+        // 2. Custom FPS 60 is gently capped to 45 on constrained relay, restored to 60 on P2P/backup.
+        let mut lc_custom = LoginConfigHandler::default();
+        lc_custom.id = "123456789".to_owned();
+        lc_custom.direct = Some(false);
+        lc_custom
+            .config
+            .options
+            .insert("custom-fps".to_owned(), "60".to_owned());
+        lc_custom.config.image_quality = "custom".to_owned();
+        lc_custom.config.custom_image_quality = vec![150, 30];
+        let capped = lc_custom
+            .get_option_message_with_context(true, false, true)
+            .unwrap();
+        assert_eq!(capped.custom_fps, 45);
+        assert_eq!(capped.custom_image_quality, 50 << 8);
+
+        // Hot-swap to direct P2P restores full 60 fps and custom quality > 100.
+        lc_custom.direct = Some(true);
+        let restored = lc_custom
+            .get_option_message_with_context(true, false, false)
+            .unwrap();
+        assert_eq!(restored.custom_fps, 60);
+        assert_eq!(restored.custom_image_quality, 150 << 8);
     }
 }
 

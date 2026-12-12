@@ -87,12 +87,13 @@ impl Display {
         let logical_width = unsafe { CGDisplayPixelsWide(self.0) };
         let enable_retina = *super::ENABLE_RETINA.lock().unwrap();
         let state = super::retina_capture_state();
-        super::resolve_effective_scale(
+        super::resolve_effective_scale_with_constrained(
             logical_width,
             backing_scale,
             enable_retina,
             state.policy,
             state.prefer_1x_over_4k,
+            state.prefer_1x_constrained,
         )
     }
 

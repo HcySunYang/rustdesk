@@ -482,6 +482,12 @@ impl<T: InvokeUiSession> Remote<T> {
                                         old_kcp,
                                     );
                                     webrtc_suspect_since = None;
+                                    let was_constrained_relay = self
+                                        .handler
+                                        .lc
+                                        .read()
+                                        .unwrap()
+                                        .is_constrained_relay();
                                     last_rx_progress = peer.rx_progress();
                                     last_recv_time = Instant::now();
                                     direct = true;
@@ -506,6 +512,24 @@ impl<T: InvokeUiSession> Remote<T> {
                                         crate::vibe_p2p::qos::QOS_SWITCH_COOLDOWN_SECS,
                                     );
                                     self.handler.update_direct(Some(true));
+                                    if was_constrained_relay {
+                                        self.last_auto_fps = None;
+                                        let restored_opt = self
+                                            .handler
+                                            .lc
+                                            .read()
+                                            .unwrap()
+                                            .get_option_message(true);
+                                        if let Some(opt) = restored_opt {
+                                            let mut misc = Misc::new();
+                                            misc.set_option(opt);
+                                            let mut msg = Message::new();
+                                            msg.set_misc(misc);
+                                            if !self.send_peer_msg(&mut peer, &msg, true).await {
+                                                break;
+                                            }
+                                        }
+                                    }
                                     self.handler.update_quality_status(QualityStatus {
                                         p2p_upgrade_state: Some("upgraded".to_owned()),
                                         transport_direct: Some(true),
@@ -2023,17 +2047,6 @@ impl<T: InvokeUiSession> Remote<T> {
         true
     }
 
-    fn contains_key_frame(vf: &VideoFrame) -> bool {
-        use video_frame::Union::*;
-        match &vf.union {
-            Some(vf) => match vf {
-                Vp8s(f) | Vp9s(f) | Av1s(f) | H264s(f) | H265s(f) => f.frames.iter().any(|e| e.key),
-                _ => false,
-            },
-            None => false,
-        }
-    }
-
     // Currently, this function only considers decoding speed and queue length, not network delay.
     // The controlled end can consider auto fps as the maximum decoding fps.
     #[inline]
@@ -2087,13 +2100,17 @@ impl<T: InvokeUiSession> Remote<T> {
         let mut fps_trending = |display: usize| {
             let thread = self.video_threads.get_mut(&display)?;
             let ctl = &mut thread.fps_control;
-            let len = thread.video_queue.read().unwrap().len();
+            let (len, cap) = {
+                let q = thread.video_queue.read().unwrap();
+                (q.len(), q.capacity())
+            };
             let decode_fps = thread.decode_fps.read().unwrap().clone()?;
             let last_auto_fps = last_auto_fps.clone().unwrap_or(custom_fps as _);
             if ctl.inactive_counter > inactive_threshold {
                 return None;
             }
-            if len > 1 && last_auto_fps > limited_fps || len > std::cmp::max(1, decode_fps / 2) {
+            let backlog_threshold = std::cmp::max(1, std::cmp::min(decode_fps / 2, cap / 2));
+            if len > 1 && last_auto_fps > limited_fps || len > backlog_threshold {
                 ctl.idle_counter = 0;
                 return Some(false);
             }
@@ -2140,7 +2157,7 @@ impl<T: InvokeUiSession> Remote<T> {
         for (display, thread) in self.video_threads.iter_mut() {
             let ctl = &mut thread.fps_control;
             let video_queue = thread.video_queue.read().unwrap();
-            let tolerable = std::cmp::min(min_decode_fps, video_queue.capacity() / 2);
+            let tolerable = std::cmp::max(1, std::cmp::min(min_decode_fps, video_queue.capacity() / 2));
             if ctl.refresh_times < 20 // enough
                     && (video_queue.len() > tolerable
                             && (ctl.refresh_times == 0 || ctl.last_refresh_instant.map(|t|t.elapsed().as_secs() > 10).unwrap_or(false)))
@@ -2216,19 +2233,8 @@ impl<T: InvokeUiSession> Remote<T> {
                     let Some(thread) = self.video_threads.get_mut(&display) else {
                         return true;
                     };
-                    if Self::contains_key_frame(&vf) {
-                        thread
-                            .video_sender
-                            .send(MediaData::VideoFrame(Box::new(vf)))
-                            .ok();
-                    } else {
-                        let video_queue = thread.video_queue.read().unwrap();
-                        if video_queue.force_push(vf).is_some() {
-                            drop(video_queue);
-                            self.handler.refresh_video(display as _);
-                        } else {
-                            thread.video_sender.send(MediaData::VideoQueue).ok();
-                        }
+                    if enqueue_video_frame_for_thread(thread, vf, Instant::now()) {
+                        self.handler.refresh_video(display as _);
                     }
                 }
                 Some(message::Union::Hash(hash)) => {
@@ -3701,12 +3707,63 @@ impl RemoveJob {
     }
 }
 
+const FORCE_PUSH_REFRESH_MIN_INTERVAL: Duration = Duration::from_millis(500);
+
 #[derive(Debug, Default)]
 struct FpsControl {
     refresh_times: usize,
     last_refresh_instant: Option<Instant>,
+    last_overflow_refresh: Option<Instant>,
     idle_counter: usize,
     inactive_counter: usize,
+}
+
+impl FpsControl {
+    fn should_request_overflow_refresh(&mut self, now: Instant) -> bool {
+        let allowed = self
+            .last_overflow_refresh
+            .map_or(true, |prev| now.saturating_duration_since(prev) >= FORCE_PUSH_REFRESH_MIN_INTERVAL);
+        if allowed {
+            self.last_overflow_refresh = Some(now);
+        }
+        allowed
+    }
+}
+
+pub(crate) fn video_frame_is_key(vf: &VideoFrame) -> bool {
+    use video_frame::Union::*;
+    match &vf.union {
+        Some(Vp8s(f)) | Some(Vp9s(f)) | Some(Av1s(f)) | Some(H264s(f)) | Some(H265s(f)) => {
+            f.frames.iter().any(|e| e.key)
+        }
+        _ => false,
+    }
+}
+
+/// Enqueues an incoming video frame onto `thread`'s bounded decode queue without blocking.
+/// Returns `true` when an overflow occurred and a throttled `refresh_video` should be sent.
+fn enqueue_video_frame_for_thread(
+    thread: &mut VideoThread,
+    vf: VideoFrame,
+    now: Instant,
+) -> bool {
+    if video_frame_is_key(&vf) {
+        let video_queue = thread.video_queue.write().unwrap();
+        while video_queue.pop().is_some() {}
+        let _ = video_queue.push(vf);
+        drop(video_queue);
+        thread.video_sender.send(MediaData::VideoQueue).ok();
+        false
+    } else {
+        let evicted = thread.video_queue.read().unwrap().force_push(vf).is_some();
+        if evicted {
+            *thread.discard_queue.write().unwrap() = true;
+            thread.fps_control.should_request_overflow_refresh(now)
+        } else {
+            thread.video_sender.send(MediaData::VideoQueue).ok();
+            false
+        }
+    }
 }
 
 struct VideoThread {
@@ -3999,6 +4056,197 @@ mod tests {
             client_base_send_timeout_ms(ConnType::TERMINAL),
             CLIENT_SEND_TIMEOUT_OTHER.as_millis() as u64
         );
+    }
+}
+
+#[cfg(test)]
+mod video_queue_tests {
+    use super::*;
+
+    fn make_vf(key: bool, tag: u8) -> VideoFrame {
+        let mut vf = VideoFrame::new();
+        vf.set_h265s(EncodedVideoFrames {
+            frames: vec![EncodedVideoFrame {
+                data: vec![tag; 16].into(),
+                key,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        vf
+    }
+
+    #[test]
+    fn bounded_video_queue_size_8_skips_on_overflow_throttles_refresh_and_recovers_on_keyframe() {
+        assert_eq!(client::VIDEO_QUEUE_SIZE, 8);
+
+        let (video_sender, video_receiver) = std::sync::mpsc::channel();
+        let mut thread = VideoThread {
+            video_queue: Arc::new(RwLock::new(ArrayQueue::new(client::VIDEO_QUEUE_SIZE))),
+            video_sender,
+            decode_fps: Arc::new(RwLock::new(Some(60))),
+            frame_count: Default::default(),
+            decode_time_us: Default::default(),
+            decode_frames: Default::default(),
+            discard_queue: Default::default(),
+            fps_control: Default::default(),
+        };
+
+        let t0 = Instant::now();
+        // Fill all 8 slots without overflow or blocking.
+        for i in 0..client::VIDEO_QUEUE_SIZE {
+            assert!(!enqueue_video_frame_for_thread(
+                &mut thread,
+                make_vf(false, i as u8),
+                t0
+            ));
+        }
+        assert_eq!(thread.video_queue.read().unwrap().len(), 8);
+        assert!(!*thread.discard_queue.read().unwrap());
+
+        // 9th P-frame overflows: triggers exactly one refresh, marks discard_queue, stays bounded at 8.
+        assert!(enqueue_video_frame_for_thread(
+            &mut thread,
+            make_vf(false, 9),
+            t0
+        ));
+        assert_eq!(thread.video_queue.read().unwrap().len(), 8);
+        assert!(*thread.discard_queue.read().unwrap());
+
+        // Immediate subsequent overflows within 500ms do NOT spam refresh_video (anti-IDR storm).
+        for i in 10..15 {
+            assert!(!enqueue_video_frame_for_thread(
+                &mut thread,
+                make_vf(false, i),
+                t0 + Duration::from_millis(200)
+            ));
+        }
+        // After >= 500ms, another overflow may request a fresh IDR again.
+        assert!(enqueue_video_frame_for_thread(
+            &mut thread,
+            make_vf(false, 15),
+            t0 + Duration::from_millis(500)
+        ));
+
+        // Fresh keyframe drains obsolete P-frames and enqueues onto the same FIFO video_queue.
+        assert!(!enqueue_video_frame_for_thread(
+            &mut thread,
+            make_vf(true, 99),
+            t0 + Duration::from_millis(550)
+        ));
+        assert_eq!(thread.video_queue.read().unwrap().len(), 1);
+        let mut decoded_tags = Vec::new();
+        while let Ok(item) = video_receiver.try_recv() {
+            assert!(matches!(item, MediaData::VideoQueue));
+            if let Some(vf) =
+                crate::client::dequeue_video_media_data(item, &thread.video_queue, &thread.discard_queue)
+            {
+                assert!(video_frame_is_key(&vf));
+                if let Some(video_frame::Union::H265s(f)) = vf.union {
+                    decoded_tags.push(f.frames[0].data[0]);
+                }
+            }
+        }
+        assert_eq!(decoded_tags, vec![99]);
+        assert!(!*thread.discard_queue.read().unwrap());
+    }
+
+    #[test]
+    fn keyframe_and_following_pframe_preserve_fifo_order_across_stale_tokens() {
+        let extract_tag = |vf: VideoFrame| match vf.union {
+            Some(video_frame::Union::H265s(f)) => f.frames[0].data[0],
+            other => panic!("unexpected video frame union: {other:?}"),
+        };
+
+        for overflow_before_keyframe in [true, false] {
+            let (video_sender, video_receiver) = std::sync::mpsc::channel();
+            let mut thread = VideoThread {
+                video_queue: Arc::new(RwLock::new(ArrayQueue::new(client::VIDEO_QUEUE_SIZE))),
+                video_sender,
+                decode_fps: Arc::new(RwLock::new(Some(60))),
+                frame_count: Default::default(),
+                decode_time_us: Default::default(),
+                decode_frames: Default::default(),
+                discard_queue: Default::default(),
+                fps_control: Default::default(),
+            };
+
+            let t0 = Instant::now();
+            let old_p_count = if overflow_before_keyframe {
+                client::VIDEO_QUEUE_SIZE + 1
+            } else {
+                4
+            };
+            for i in 0..old_p_count {
+                let _ = enqueue_video_frame_for_thread(&mut thread, make_vf(false, i as u8), t0);
+            }
+            assert_eq!(*thread.discard_queue.read().unwrap(), overflow_before_keyframe);
+
+            // Enqueue keyframe K1 (101) followed immediately by P1 (102) while stale
+            // MediaData::VideoQueue tokens from old P-frames are still sitting in video_receiver.
+            assert!(!enqueue_video_frame_for_thread(
+                &mut thread,
+                make_vf(true, 101),
+                t0 + Duration::from_millis(10)
+            ));
+            assert!(!enqueue_video_frame_for_thread(
+                &mut thread,
+                make_vf(false, 102),
+                t0 + Duration::from_millis(20)
+            ));
+
+            let mut decoded = Vec::new();
+            while let Ok(item) = video_receiver.try_recv() {
+                if let Some(vf) = crate::client::dequeue_video_media_data(
+                    item,
+                    &thread.video_queue,
+                    &thread.discard_queue,
+                ) {
+                    decoded.push(extract_tag(vf));
+                }
+            }
+            assert_eq!(
+                decoded,
+                vec![101, 102],
+                "overflow_before_keyframe={overflow_before_keyframe}: must decode strictly [K1, P1]"
+            );
+            assert!(!*thread.discard_queue.read().unwrap());
+        }
+
+        // Cover all 5 codec unions in video_frame_is_key.
+        for setter in [
+            |vf: &mut VideoFrame, frames| vf.set_vp8s(frames),
+            |vf: &mut VideoFrame, frames| vf.set_vp9s(frames),
+            |vf: &mut VideoFrame, frames| vf.set_av1s(frames),
+            |vf: &mut VideoFrame, frames| vf.set_h264s(frames),
+            |vf: &mut VideoFrame, frames| vf.set_h265s(frames),
+        ] {
+            let mut key_vf = VideoFrame::new();
+            setter(
+                &mut key_vf,
+                EncodedVideoFrames {
+                    frames: vec![EncodedVideoFrame {
+                        key: true,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            );
+            assert!(video_frame_is_key(&key_vf));
+
+            let mut delta_vf = VideoFrame::new();
+            setter(
+                &mut delta_vf,
+                EncodedVideoFrames {
+                    frames: vec![EncodedVideoFrame {
+                        key: false,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            );
+            assert!(!video_frame_is_key(&delta_vf));
+        }
     }
 }
 

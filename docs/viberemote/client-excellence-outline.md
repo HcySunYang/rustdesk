@@ -28,7 +28,7 @@
 |---|---|---|---|---|---|---|
 | **`C1`** | 零风险高收益止血快赢包（P3 原彩、后台守护入口、HiDPI 状态修复、删 `sleep` 卡顿与默认文件粘贴等 10 项） | **Wave 1 · P0** | 无（基于 `S5`） | Senior Core + Client Engineer | 否（按需） | `[x]` (`DONE`) |
 | **`C2`** | P2P 拥塞感知修复（`VRI1 × VideoQoS`）、KCP/FEC 流量整形与热切复位 | **Wave 2 · P0** | 无（基于 `S3`/`S4`） | Senior Core Engineer | **是（必审）** | `[x]` (`DONE`) |
-| **`C3`** | 弱中继 / 限带宽客户端极限优化（中继感知降载、反压解耦与缓冲治理） | **Wave 2 · P0** | `C2` | Senior Core Engineer | **是（必审）** | `[ ]` |
+| **`C3`** | 弱中继 / 限带宽客户端极限优化（中继感知降载、反压解耦与缓冲治理） | **Wave 2 · P0** | `C2` | Senior Core Engineer | **是（必审）** | `[x]` (`DONE`) |
 | **`C4`** | 采集 / 编码热循环真正零拷贝与 `Balanced` 码率上限解锁 | **Wave 2 · P0** | `C1` | Senior Core Engineer | 否（按需） | `[ ]` |
 | **`C5`** | Mac 原生操控手感超越包（连续触控板/捏合 + `CapsLock` + Retina 60Hz 光标 + 自动 HiDPI） | **Wave 3 · P0** | `C1` | Senior Core + Client Engineer | 否（涉 `rdev::grab` 可选审） | `[ ]` |
 | **`C6`** | 原生桌面工作流升级（桌面直拖文件 + 菜单栏 `NSStatusItem` 快连 + 唤醒秒连 + 多屏窗位记忆） | **Wave 3 · P1** | `C1` | Senior Client + Core Engineer | 否（按需） | `[ ]` |
@@ -90,7 +90,7 @@
 
 ---
 
-## Task `C3` · 弱中继 / 限带宽客户端极限优化（Wave 2）
+## Task `C3` · 弱中继 / 限带宽客户端极限优化（Wave 2 · `DONE`）
 
 - **优先级**：P0（弱服务器杠杆最高）｜ **前置依赖**：`C2`（共享 `connection.rs`/`video_qos.rs`）｜ **建议角色**：`VibeRemote Senior Core Engineer` ｜ **🛑 必须经过 `VibeRemote Architect` 独立评审**
 - **参考规格**：[client-excellence-spec.md §3.3](./client-excellence-spec.md)
@@ -113,9 +113,9 @@
      - 将客户端解码缓冲 `VIDEO_QUEUE_SIZE` 从 `120` 收缩至 `6–8` 帧（积压时快速跳帧追齐实时画面）。
   4. **WSS 低延迟与回退解耦核查**：评估主仓零侵入实现出站 WSS 回退与 `allow-websocket` 解耦；若需改动 `libs/hbb_common/src/websocket.rs:206`（`disable_nagle = true`），先向用户汇报决策，绝不私自修改子模块。
 - **验收标准（DoD）**：
-  - [ ] Rust 单测覆盖中继初始参数收敛、4K/16" MBP 中继自动 1× 逻辑缩放与坐标不变量、`StaticRefresh` 6–10 帧早停、`notify_video_frame_fetched` 顺序与过期帧丢弃、有界 `VIDEO_QUEUE_SIZE` 不阻塞解码；
-  - [ ] `cargo test --offline --lib`、`cargo test --offline -p scrap --lib`、`cargo check --offline --bin service` 全绿；验证 `git submodule status` `libs/hbb_common` 未被私自修改；
-  - [ ] 通过 **VibeRemote Architect** 1+1 独立评审（0 P0 / 0 P1）；
+  - [x] Rust 单测覆盖中继初始参数收敛、4K/16" MBP 中继自动 1× 逻辑缩放与坐标不变量、`StaticRefresh` 6–10 帧早停、`notify_video_frame_fetched` 顺序与过期帧丢弃、有界 `VIDEO_QUEUE_SIZE` 不阻塞解码；
+  - [x] `cargo test --offline --lib`、`cargo test --offline -p scrap --lib`、`cargo check --offline --bin service` 全绿；验证 `git submodule status` `libs/hbb_common` 未被私自修改；
+  - [x] 通过 **VibeRemote Architect** 1+1 独立评审（0 P0 / 0 P1）；
   - [ ] **双 Mac 真机实测清单（未验证边界）**：在 3 Mbps 阿里云杭州中继上实测 16" MBP / 4K / 5K 滚屏与打字延迟对比、静止停手后中继瞬时流量归零时间、热切 P2P 后分辨率与帧率自动恢复。
 
 ---

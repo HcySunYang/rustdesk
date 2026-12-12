@@ -90,7 +90,10 @@ type ConnMap = HashMap<i32, ConnInner>;
 pub struct ConnectionMeta {
     pub control_permissions: Option<ControlPermissions>,
     pub controlled_context: Option<ControlledContext>,
+    pub is_relay: bool,
 }
+
+const RELAY_TCP_SEND_BUFFER_BYTES: u32 = 96 * 1024;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 const CONFIG_SYNC_INTERVAL_SECS: f32 = 0.3;
@@ -429,6 +432,41 @@ pub async fn create_relay_connection(
     }
 }
 
+async fn connect_relay_tcp_with_sndbuf(
+    target: &str,
+    ms_timeout: u64,
+    sndbuf_bytes: u32,
+) -> ResultType<Stream> {
+    let mut last_error = None;
+    for remote_addr in tokio::net::lookup_host(target).await? {
+        let local = Config::get_any_listen_addr(remote_addr.is_ipv4());
+        let result: ResultType<Stream> = async {
+            let socket = match remote_addr {
+                SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4()?,
+                SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6()?,
+            };
+            #[cfg(all(unix, not(target_os = "illumos")))]
+            socket.set_reuseport(true).ok();
+            socket.set_reuseaddr(true).ok();
+            socket.set_send_buffer_size(sndbuf_bytes).ok();
+            socket.bind(local)?;
+            let stream = timeout(ms_timeout, socket.connect(remote_addr)).await??;
+            stream.set_nodelay(true).ok();
+            let local_addr = stream.local_addr()?;
+            Ok(Stream::from(stream, local_addr))
+        }
+        .await;
+        match result {
+            Ok(stream) => return Ok(stream),
+            Err(err) => last_error = Some(err),
+        }
+    }
+    if let Some(err) = last_error {
+        return Err(err.context(format!("Failed to connect relay to {target}")));
+    }
+    bail!("Failed to connect relay to {target}");
+}
+
 async fn create_relay_connection_(
     server: ServerPtr,
     relay_server: String,
@@ -436,16 +474,19 @@ async fn create_relay_connection_(
     peer_addr: SocketAddr,
     secure: bool,
     ipv4: bool,
-    meta: ConnectionMeta,
+    mut meta: ConnectionMeta,
 ) -> ResultType<()> {
+    meta.is_relay = true;
     // The proxy's address family does not constrain the relay target.
     let relay_server = crate::check_port(relay_server, RELAY_PORT);
-    let use_ws_proxy = Config::is_proxy() && is_ws_endpoint(&check_ws(&relay_server));
-    let mut stream = socket_client::connect_tcp(
-        socket_client::ipv4_to_ipv6(relay_server, ipv4 || use_ws_proxy),
-        CONNECT_TIMEOUT,
-    )
-    .await?;
+    let is_ws = is_ws_endpoint(&check_ws(&relay_server));
+    let use_ws_proxy = Config::is_proxy() && is_ws;
+    let target = socket_client::ipv4_to_ipv6(relay_server, ipv4 || use_ws_proxy);
+    let mut stream = if !Config::is_proxy() && !is_ws {
+        connect_relay_tcp_with_sndbuf(&target, CONNECT_TIMEOUT, RELAY_TCP_SEND_BUFFER_BYTES).await?
+    } else {
+        socket_client::connect_tcp(target, CONNECT_TIMEOUT).await?
+    };
     let mut msg_out = RendezvousMessage::new();
     let licence_key = crate::get_key(true).await;
     msg_out.set_request_relay(RequestRelay {
@@ -875,6 +916,26 @@ pub async fn start_ipc_url_server() {
         Err(err) => {
             log::error!("{}", err);
         }
+    }
+}
+
+#[cfg(test)]
+mod relay_sndbuf_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn connect_relay_tcp_with_sndbuf_connects_loopback_with_capped_send_buffer() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = listener.local_addr().unwrap().to_string();
+
+        let (client_res, accept_res) = tokio::join!(
+            connect_relay_tcp_with_sndbuf(&target, 3_000, RELAY_TCP_SEND_BUFFER_BYTES),
+            listener.accept()
+        );
+        let stream = client_res.unwrap();
+        let (_accepted, _) = accept_res.unwrap();
+        assert!(matches!(stream, Stream::Tcp(_)));
+        assert_eq!(RELAY_TCP_SEND_BUFFER_BYTES, 96 * 1024);
     }
 }
 

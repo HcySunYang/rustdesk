@@ -33,7 +33,7 @@ use hbb_common::{
         local_permanent_password_storage_is_usable_for_auth,
         preset_permanent_password_storage_is_usable_for_auth, Config,
     },
-    futures::{SinkExt, StreamExt},
+    futures::{future::poll_fn, Future, Sink, SinkExt, Stream as FuturesStream, StreamExt},
     get_time, get_version_number,
     password_security::{self as password, ApproveMode},
     sha2::{Digest, Sha256},
@@ -56,15 +56,17 @@ use scrap::camera;
 use serde_derive::Serialize;
 use serde_json::{json, value::Value};
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     net::{IpAddr, Ipv6Addr},
     num::NonZeroI64,
     path::PathBuf,
+    pin::Pin,
     str::FromStr,
     sync::{
         atomic::{AtomicBool, AtomicI64, Ordering},
         mpsc as std_mpsc,
     },
+    task::Poll,
 };
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use system_shutdown;
@@ -522,6 +524,7 @@ pub struct Connection {
     terminal_generic_service: Option<Box<GenericService>>,
     hot_swap_rx: Option<mpsc::Receiver<crate::vibe_p2p::upgrade::HotSwapInbound>>,
     hot_swap_guard: Option<crate::vibe_p2p::upgrade::HotSwapRegistrationGuard>,
+    is_relay: bool,
 }
 
 impl ConnInner {
@@ -604,7 +607,9 @@ impl Connection {
         let super::ConnectionMeta {
             control_permissions,
             controlled_context,
+            is_relay: meta_is_relay,
         } = meta;
+        let is_relay = meta_is_relay || matches!(stream, Stream::WebSocket(_));
         // Android is not supported yet, so we always set control_permissions to None.
         #[cfg(target_os = "android")]
         let control_permissions = None;
@@ -736,6 +741,7 @@ impl Connection {
             conn_audit_two_factor: ConnAuditTwoFactor::None,
             hot_swap_rx: None,
             hot_swap_guard: None,
+            is_relay,
         };
         let addr = hbb_common::try_into_v4(addr);
         if !conn.on_open(addr).await {
@@ -809,6 +815,8 @@ impl Connection {
             (_tx_clip, rx_clip) = mpsc::unbounded_channel::<i32>();
         }
         let mut clip_closed = false;
+        let mut video_closed = false;
+        let mut video_queue = VideoOutboundQueue::new(conn.is_relay);
 
         let mut active_kcp: Option<crate::kcp_stream::KcpStream> = initial_kcp;
         let mut fast_input_rx: Option<mpsc::Receiver<Message>> =
@@ -834,8 +842,20 @@ impl Connection {
             }
         }
 
+        async fn wait_video_ready(
+            rx_video: &mut mpsc::UnboundedReceiver<(Instant, Arc<Message>)>,
+            has_buffered: bool,
+        ) -> Option<Option<(Instant, Arc<Message>)>> {
+            if has_buffered {
+                return Some(None);
+            }
+            rx_video.recv().await.map(Some)
+        }
+
         loop {
             tokio::select! {
+                biased;
+
                 Some(swap) = recv_hot_swap(&mut conn.hot_swap_rx) => {
                     // `handle_controlled_hot_swap_with_registry` already completed the 3-way
                     // Prepare -> ACK -> Commit handshake outside `Connection::start`, so we swap
@@ -846,6 +866,8 @@ impl Connection {
                         old.deactivate_fast_input();
                     }
                     fast_input_rx = active_kcp.as_mut().and_then(|k| k.take_fast_input_rx());
+                    conn.is_relay = false;
+                    video_queue.set_relay_mode(false);
                     conn.pending_test_delay_id = None;
                     vri1_path_rtt.reset();
                     conn.stream.set_send_timeout(SEND_TIMEOUT_VIDEO);
@@ -863,6 +885,10 @@ impl Connection {
                             qos.reset_user_on_hot_swap(id);
                             qos.bitrate()
                         };
+                        #[cfg(target_os = "macos")]
+                        if conn.is_authed_remote_conn() {
+                            sync_macos_retina_capture_state(true);
+                        }
                         if let Some(ref kcp) = active_kcp {
                             kcp.set_pacing_bitrate_kbps(target_bitrate);
                         }
@@ -875,42 +901,6 @@ impl Connection {
                         swap.epoch
                     );
                 }
-                Some(msg_in) = recv_fast_input(&mut fast_input_rx) => {
-                    let allowed = match msg_in.union.as_ref() {
-                        Some(message::Union::TestDelay(_)) => conn.is_authed_remote_conn(),
-                        Some(message::Union::MouseEvent(_) | message::Union::KeyEvent(_)) => {
-                            conn.is_authed_remote_conn()
-                        }
-                        _ => false,
-                    };
-                    if allowed {
-                        let now = Instant::now();
-                        last_recv_time = now;
-                        if let Some(ref t) = conn.session_last_recv_time {
-                            *t.lock().unwrap_or_else(|e| e.into_inner()) = now;
-                        }
-                        if let Some(message::Union::TestDelay(ref t)) = msg_in.union {
-                            if t.from_client {
-                                let mut msg_out = Message::new();
-                                msg_out.set_test_delay(t.clone());
-                                if active_kcp
-                                    .as_ref()
-                                    .and_then(|k| k.try_send_fast_input(&msg_out))
-                                    .is_none()
-                                {
-                                    conn.send(msg_out.into()).await;
-                                }
-                            } else {
-                                // Out-of-band VRI1 probe reply measures bare physical path RTT
-                                // for HUD/keepalive only; never overwrite in-band VideoQoS state.
-                                vri1_path_rtt.on_reply(t.time, now);
-                            }
-                        } else if !conn.on_message(msg_in).await {
-                            break;
-                        }
-                    }
-                }
-                // biased; // video has higher priority // causing test_delay_timer failed while transferring big file
 
                 // Both end an unauthorized connection at once, not on the next timer tick:
                 // told to go to make room, or past the grace for its authorization. Neither
@@ -922,6 +912,167 @@ impl Connection {
                 _ = login_deadline(conn.authorized, started) => {
                     conn.on_close("Timeout", true).await;
                     break;
+                }
+
+                Some(msg_in) = recv_fast_input(&mut fast_input_rx) => {
+                    if !handle_fast_input_message(
+                        &mut conn,
+                        msg_in,
+                        &active_kcp,
+                        &mut last_recv_time,
+                        &mut vri1_path_rtt,
+                    )
+                    .await
+                    {
+                        break;
+                    }
+                }
+                res = conn.stream.next() => {
+                    if let Some(res) = res {
+                        match res {
+                            Err(err) => {
+                                conn.on_close(&err.to_string(), true).await;
+                                break;
+                            }
+                            Ok(bytes) => {
+                                if !handle_inbound_stream_bytes(
+                                    &mut conn,
+                                    bytes,
+                                    &mut fast_input_rx,
+                                    &active_kcp,
+                                    &mut last_recv_time,
+                                )
+                                .await
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                    } else {
+                        conn.on_close("Reset by the peer", true).await;
+                        break;
+                    }
+                }
+                _ = test_delay_timer.tick() => {
+                    if last_recv_time.elapsed() >= SEC30 {
+                        conn.on_close("Timeout", true).await;
+                        break;
+                    }
+                    let now = Instant::now();
+                    let is_vibe_p2p = active_kcp.as_ref().is_some_and(|k| k.is_vibe_p2p());
+                    let fast_active = active_kcp
+                        .as_ref()
+                        .is_some_and(|k| k.is_fast_input_active());
+
+                    // Feed real KCP send-queue backlog (`waitsnd` + oldest unacked age + post-FEC
+                    // residual retransmits) into VideoQoS and keep the token-bucket pacer synced.
+                    let target_bitrate = if is_vibe_p2p && (conn.is_authed_remote_conn() || conn.view_camera) {
+                        let snap = active_kcp
+                            .as_ref()
+                            .map(|k| k.take_send_congestion_snapshot())
+                            .unwrap_or_default();
+                        let bitrate = {
+                            let mut qos = video_service::VIDEO_QOS.lock().unwrap();
+                            qos.user_kcp_congestion(
+                                id,
+                                super::video_qos::KcpCongestionSignal {
+                                    waitsnd_segs: snap.waitsnd_segs,
+                                    oldest_unacked_ms: snap.oldest_unacked_ms,
+                                    pacer_queue_len: snap.pacer_queue_len,
+                                    tx_residual_loss_pct: snap.tx_residual_loss_pct,
+                                },
+                            );
+                            qos.bitrate()
+                        };
+                        if let Some(ref kcp) = active_kcp {
+                            kcp.set_pacing_bitrate_kbps(bitrate);
+                        }
+                        bitrate
+                    } else {
+                        video_service::VIDEO_QOS.lock().unwrap().bitrate()
+                    };
+
+                    let hud_delay = vri1_path_rtt.fresh_rtt_ms(now).unwrap_or(conn.network_delay);
+
+                    // Always probe in-band on the reliable stream so VideoQoS measures real video
+                    // queue delay behind queued frames (never blinded by out-of-band VRI1).
+                    // The control end will jump out of the loop after receiving LoginResponse and will not reply to the TestDelay
+                    if conn.last_test_delay.is_none() && !(conn.port_forward_socket.is_some() && conn.authorized) {
+                        conn.last_test_delay = Some(now);
+                        let mut msg_out = Message::new();
+                        if is_vibe_p2p {
+                            let probe_id = next_test_delay_id;
+                            next_test_delay_id = next_test_delay_id.wrapping_add(1);
+                            if next_test_delay_id <= 0 {
+                                next_test_delay_id = 1;
+                            }
+                            conn.pending_test_delay_id = Some(probe_id);
+                            msg_out.set_test_delay(TestDelay {
+                                time: probe_id,
+                                last_delay: hud_delay,
+                                target_bitrate,
+                                ..Default::default()
+                            });
+                        } else {
+                            conn.pending_test_delay_id = None;
+                            msg_out.set_test_delay(TestDelay {
+                                last_delay: hud_delay,
+                                target_bitrate,
+                                ..Default::default()
+                            });
+                        }
+                        conn.send(msg_out.into()).await;
+                    }
+                    if conn.is_authed_remote_conn() || conn.view_camera {
+                        if let Some(last_test_delay) = conn.last_test_delay {
+                            video_service::VIDEO_QOS.lock().unwrap().user_delay_response_elapsed(id, last_test_delay.elapsed().as_millis());
+                        }
+                    }
+
+                    // Independent out-of-band VRI1 bare-path RTT probe (negative probe_id):
+                    // updates HUD physical path RTT & keepalive only, decoupled from VideoQoS.
+                    if conn.is_authed_remote_conn() && fast_active {
+                        if let Some(vri1_probe_id) = vri1_path_rtt.next_probe_id(now) {
+                            let mut msg_out = Message::new();
+                            msg_out.set_test_delay(TestDelay {
+                                time: vri1_probe_id,
+                                last_delay: hud_delay,
+                                target_bitrate,
+                                ..Default::default()
+                            });
+                            if active_kcp
+                                .as_ref()
+                                .and_then(|k| k.try_send_fast_input(&msg_out))
+                                .is_some()
+                            {
+                                vri1_path_rtt.on_sent(vri1_probe_id, now);
+                            }
+                        }
+                    }
+                }
+                _ = second_timer.tick() => {
+                    #[cfg(windows)]
+                    conn.portable_check();
+                    #[cfg(windows)]
+                    if let Some((impl_key, _)) = conn.privacy_preparation.as_ref() {
+                        let impl_key = impl_key.clone();
+                        conn.turn_on_privacy(impl_key).await;
+                    }
+                    raii::AuthedConnID::check_wake_lock_on_setting_changed();
+                    #[cfg(target_os = "macos")]
+                    if conn.is_authed_remote_conn() {
+                        sync_macos_retina_capture_state(true);
+                    }
+                    if let Some((instant, minute)) = conn.auto_disconnect_timer.as_ref() {
+                        if instant.elapsed().as_secs() > minute * 60 {
+                            conn.send_close_reason_no_retry("Connection failed due to inactivity").await;
+                            conn.on_close("auto disconnect", true).await;
+                            break;
+                        }
+                    }
+                    conn.file_remove_log_control.on_timer().drain(..).map(|x| conn.send_to_cm(x)).count();
+                    #[cfg(feature = "hwcodec")]
+                    conn.update_supported_encoding();
                 }
                 Some(data) = rx_from_cm.recv() => {
                     match data {
@@ -1206,64 +1357,6 @@ impl Connection {
                         _ => {}
                     }
                 },
-                res = conn.stream.next() => {
-                    if let Some(res) = res {
-                        match res {
-                            Err(err) => {
-                                conn.on_close(&err.to_string(), true).await;
-                                break;
-                            },
-                            Ok(bytes) => {
-                                last_recv_time = Instant::now();
-                                conn.session_last_recv_time.as_mut().map(|t| *t.lock().unwrap() = Instant::now());
-                                if let Ok(msg_in) = Message::parse_from_bytes(&bytes) {
-                                    if !conn.on_message(msg_in).await {
-                                        break;
-                                    }
-                                    // Defense-in-depth: once authorized as a non-desktop session
-                                    // (port_forward, file_transfer, terminal, view_camera),
-                                    // immediately tear down any fast-input channel/key material.
-                                    if conn.authorized && !conn.is_authed_remote_conn() {
-                                        if let Some(ref k) = active_kcp {
-                                            if k.is_fast_input_active() {
-                                                k.deactivate_fast_input();
-                                            }
-                                        }
-                                        fast_input_rx = None;
-                                    }
-                                    if conn.port_forward_socket.is_some() && conn.authorized {
-                                        log::info!("Port forward, last_test_delay is none: {}", conn.last_test_delay.is_none());
-                                        // Avoid TestDelay reply injection into rdp data stream
-                                        if conn.last_test_delay.is_none() {
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        conn.on_close("Reset by the peer", true).await;
-                        break;
-                    }
-                },
-                _ = conn.file_timer.tick() => {
-                    if !conn.read_jobs.is_empty() {
-                        conn.send_to_cm(ipc::Data::FileTransferLog(("transfer".to_string(), fs::serialize_transfer_jobs(&conn.read_jobs))));
-                        match fs::handle_read_jobs(&mut conn.read_jobs, &mut conn.stream).await {
-                            Ok(log) => {
-                                if !log.is_empty() {
-                                    conn.send_to_cm(ipc::Data::FileTransferLog(("transfer".to_string(), log)));
-                                }
-                            }
-                            Err(err) =>  {
-                                conn.on_close(&err.to_string(), false).await;
-                                break;
-                            }
-                        }
-                    } else {
-                        conn.file_timer = crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));
-                    }
-                }
                 Ok(conns) = hbbs_rx.recv() => {
                     if conns.contains(&id) {
                         conn.send_close_reason_no_retry("Closed manually by web console").await;
@@ -1271,17 +1364,60 @@ impl Connection {
                         break;
                     }
                 }
-                Some((instant, value)) = rx_video.recv() => {
-                    if !conn.video_ack_required {
-                        if let Some(message::Union::VideoFrame(vf)) = &value.union {
-                            video_service::notify_video_frame_fetched(vf.display as usize, id, Some(instant.into()));
+                Some(data) = rx_from_authed.recv() => {
+                    match data {
+                        ipc::Data::Close => {
+                            conn.send(crate::common::make_privacy_mode_msg(
+                                back_notification::PrivacyModeState::PrvOnByOther,
+                                String::new(),
+                            )).await;
+                            conn.on_close("privacy mode", false).await;
+                            break;
                         }
+                        #[cfg(windows)]
+                        ipc::Data::PrivacyModeState((_, privacy_mode::PrivacyModeState::OffUnknown, impl_key)) => {
+                            if privacy_mode::get_cur_impl_key().as_deref() == Some(impl_key.as_str()) {
+                                conn.privacy_preparation = None;
+                                conn.send(crate::common::make_privacy_mode_msg(
+                                    back_notification::PrivacyModeState::PrvOffUnknown,
+                                    impl_key,
+                                )).await;
+                            }
+                        }
+                        #[cfg(target_os = "macos")]
+                        ipc::Data::PrivacyModeState((_, state, impl_key)) => {
+                            let proto_state = match state {
+                                privacy_mode::PrivacyModeState::OffSucceeded => {
+                                    Some(back_notification::PrivacyModeState::PrvOffSucceeded)
+                                }
+                                privacy_mode::PrivacyModeState::OffUnknown => {
+                                    Some(back_notification::PrivacyModeState::PrvOffUnknown)
+                                }
+                                _ => None,
+                            };
+                            if let Some(proto_state) = proto_state {
+                                if privacy_mode::get_cur_impl_key().as_deref()
+                                    == Some(impl_key.as_str())
+                                {
+                                    conn.send(crate::common::make_privacy_mode_msg(
+                                        proto_state,
+                                        impl_key,
+                                    ))
+                                    .await;
+                                }
+                            }
+                        }
+                        #[cfg(all(target_os = "windows", feature = "flutter"))]
+                        ipc::Data::PrinterData(data) => {
+                            if Self::permission(keys::OPTION_ENABLE_REMOTE_PRINTER, &conn.control_permissions) {
+                                conn.send_printer_request(data).await;
+                            } else {
+                                conn.send_remote_printing_disallowed().await;
+                            }
+                        }
+                        _ => {}
                     }
-                    if let Err(err) = conn.stream.send(&value as &Message).await {
-                        conn.on_close(&err.to_string(), false).await;
-                        break;
-                    }
-                },
+                }
                 Some((instant, value)) = rx.recv() => {
                     let latency = instant.elapsed().as_millis() as i64;
                     #[allow(unused_mut)]
@@ -1343,177 +1479,6 @@ impl Connection {
                         break;
                     }
                 },
-                Some(data) = rx_from_authed.recv() => {
-                    match data {
-                        ipc::Data::Close => {
-                            conn.send(crate::common::make_privacy_mode_msg(
-                                back_notification::PrivacyModeState::PrvOnByOther,
-                                String::new(),
-                            )).await;
-                            conn.on_close("privacy mode", false).await;
-                            break;
-                        }
-                        #[cfg(windows)]
-                        ipc::Data::PrivacyModeState((_, privacy_mode::PrivacyModeState::OffUnknown, impl_key)) => {
-                            if privacy_mode::get_cur_impl_key().as_deref() == Some(impl_key.as_str()) {
-                                conn.privacy_preparation = None;
-                                conn.send(crate::common::make_privacy_mode_msg(
-                                    back_notification::PrivacyModeState::PrvOffUnknown,
-                                    impl_key,
-                                )).await;
-                            }
-                        }
-                        #[cfg(target_os = "macos")]
-                        ipc::Data::PrivacyModeState((_, state, impl_key)) => {
-                            let proto_state = match state {
-                                privacy_mode::PrivacyModeState::OffSucceeded => {
-                                    Some(back_notification::PrivacyModeState::PrvOffSucceeded)
-                                }
-                                privacy_mode::PrivacyModeState::OffUnknown => {
-                                    Some(back_notification::PrivacyModeState::PrvOffUnknown)
-                                }
-                                _ => None,
-                            };
-                            if let Some(proto_state) = proto_state {
-                                if privacy_mode::get_cur_impl_key().as_deref()
-                                    == Some(impl_key.as_str())
-                                {
-                                    conn.send(crate::common::make_privacy_mode_msg(
-                                        proto_state,
-                                        impl_key,
-                                    ))
-                                    .await;
-                                }
-                            }
-                        }
-                        #[cfg(all(target_os = "windows", feature = "flutter"))]
-                        ipc::Data::PrinterData(data) => {
-                            if Self::permission(keys::OPTION_ENABLE_REMOTE_PRINTER, &conn.control_permissions) {
-                                conn.send_printer_request(data).await;
-                            } else {
-                                conn.send_remote_printing_disallowed().await;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                _ = second_timer.tick() => {
-                    #[cfg(windows)]
-                    conn.portable_check();
-                    #[cfg(windows)]
-                    if let Some((impl_key, _)) = conn.privacy_preparation.as_ref() {
-                        let impl_key = impl_key.clone();
-                        conn.turn_on_privacy(impl_key).await;
-                    }
-                    raii::AuthedConnID::check_wake_lock_on_setting_changed();
-                    if let Some((instant, minute)) = conn.auto_disconnect_timer.as_ref() {
-                        if instant.elapsed().as_secs() > minute * 60 {
-                            conn.send_close_reason_no_retry("Connection failed due to inactivity").await;
-                            conn.on_close("auto disconnect", true).await;
-                            break;
-                        }
-                    }
-                    conn.file_remove_log_control.on_timer().drain(..).map(|x| conn.send_to_cm(x)).count();
-                    #[cfg(feature = "hwcodec")]
-                    conn.update_supported_encoding();
-                }
-                _ = test_delay_timer.tick() => {
-                    if last_recv_time.elapsed() >= SEC30 {
-                        conn.on_close("Timeout", true).await;
-                        break;
-                    }
-                    let now = Instant::now();
-                    let is_vibe_p2p = active_kcp.as_ref().is_some_and(|k| k.is_vibe_p2p());
-                    let fast_active = active_kcp
-                        .as_ref()
-                        .is_some_and(|k| k.is_fast_input_active());
-
-                    // Feed real KCP send-queue backlog (`waitsnd` + oldest unacked age + post-FEC
-                    // residual retransmits) into VideoQoS and keep the token-bucket pacer synced.
-                    let target_bitrate = if is_vibe_p2p && (conn.is_authed_remote_conn() || conn.view_camera) {
-                        let snap = active_kcp
-                            .as_ref()
-                            .map(|k| k.take_send_congestion_snapshot())
-                            .unwrap_or_default();
-                        let bitrate = {
-                            let mut qos = video_service::VIDEO_QOS.lock().unwrap();
-                            qos.user_kcp_congestion(
-                                id,
-                                super::video_qos::KcpCongestionSignal {
-                                    waitsnd_segs: snap.waitsnd_segs,
-                                    oldest_unacked_ms: snap.oldest_unacked_ms,
-                                    pacer_queue_len: snap.pacer_queue_len,
-                                    tx_residual_loss_pct: snap.tx_residual_loss_pct,
-                                },
-                            );
-                            qos.bitrate()
-                        };
-                        if let Some(ref kcp) = active_kcp {
-                            kcp.set_pacing_bitrate_kbps(bitrate);
-                        }
-                        bitrate
-                    } else {
-                        video_service::VIDEO_QOS.lock().unwrap().bitrate()
-                    };
-
-                    let hud_delay = vri1_path_rtt.fresh_rtt_ms(now).unwrap_or(conn.network_delay);
-
-                    // Always probe in-band on the reliable stream so VideoQoS measures real video
-                    // queue delay behind queued frames (never blinded by out-of-band VRI1).
-                    // The control end will jump out of the loop after receiving LoginResponse and will not reply to the TestDelay
-                    if conn.last_test_delay.is_none() && !(conn.port_forward_socket.is_some() && conn.authorized) {
-                        conn.last_test_delay = Some(now);
-                        let mut msg_out = Message::new();
-                        if is_vibe_p2p {
-                            let probe_id = next_test_delay_id;
-                            next_test_delay_id = next_test_delay_id.wrapping_add(1);
-                            if next_test_delay_id <= 0 {
-                                next_test_delay_id = 1;
-                            }
-                            conn.pending_test_delay_id = Some(probe_id);
-                            msg_out.set_test_delay(TestDelay {
-                                time: probe_id,
-                                last_delay: hud_delay,
-                                target_bitrate,
-                                ..Default::default()
-                            });
-                        } else {
-                            conn.pending_test_delay_id = None;
-                            msg_out.set_test_delay(TestDelay {
-                                last_delay: hud_delay,
-                                target_bitrate,
-                                ..Default::default()
-                            });
-                        }
-                        conn.send(msg_out.into()).await;
-                    }
-                    if conn.is_authed_remote_conn() || conn.view_camera {
-                        if let Some(last_test_delay) = conn.last_test_delay {
-                            video_service::VIDEO_QOS.lock().unwrap().user_delay_response_elapsed(id, last_test_delay.elapsed().as_millis());
-                        }
-                    }
-
-                    // Independent out-of-band VRI1 bare-path RTT probe (negative probe_id):
-                    // updates HUD physical path RTT & keepalive only, decoupled from VideoQoS.
-                    if conn.is_authed_remote_conn() && fast_active {
-                        if let Some(vri1_probe_id) = vri1_path_rtt.next_probe_id(now) {
-                            let mut msg_out = Message::new();
-                            msg_out.set_test_delay(TestDelay {
-                                time: vri1_probe_id,
-                                last_delay: hud_delay,
-                                target_bitrate,
-                                ..Default::default()
-                            });
-                            if active_kcp
-                                .as_ref()
-                                .and_then(|k| k.try_send_fast_input(&msg_out))
-                                .is_some()
-                            {
-                                vri1_path_rtt.on_sent(vri1_probe_id, now);
-                            }
-                        }
-                    }
-                }
                 clip_file = rx_clip.recv(), if !clip_closed => {
                     if let Some(_clip) = consume_clip_recv(&mut clip_closed, clip_file) {
                         #[cfg(feature = "unix-file-copy-paste")]
@@ -1521,6 +1486,83 @@ impl Connection {
                         {
                             conn.handle_file_clip(_clip).await;
                         }
+                    }
+                }
+                video_ready = wait_video_ready(&mut rx_video, !video_queue.is_empty()), if !video_closed => {
+                    match video_ready {
+                        None => {
+                            video_closed = true;
+                        }
+                        Some(first_opt) => {
+                            let now = Instant::now();
+                            let mut outcome = VideoQueueDrainOutcome::default();
+                            if let Some((instant, msg)) = first_opt {
+                                video_queue.push(instant, msg, now, &mut outcome);
+                            }
+                            while let Ok((instant, msg)) = rx_video.try_recv() {
+                                video_queue.push(instant, msg, now, &mut outcome);
+                            }
+                            let next_item = video_queue.pop_next(now, &mut outcome);
+                            if !conn.video_ack_required {
+                                for dropped in &outcome.dropped {
+                                    video_service::notify_video_frame_fetched(
+                                        dropped.display,
+                                        id,
+                                        Some(dropped.instant.into()),
+                                    );
+                                }
+                            }
+                            for display in outcome.refresh_displays {
+                                conn.refresh_video_display(Some(display));
+                            }
+                            if let Some((instant, value)) = next_item {
+                                match send_video_frame_while_reading(
+                                    &mut conn,
+                                    &value as &Message,
+                                    &mut fast_input_rx,
+                                    &active_kcp,
+                                    &mut last_recv_time,
+                                    &mut vri1_path_rtt,
+                                )
+                                .await
+                                {
+                                    Ok(true) => {
+                                        if !conn.video_ack_required {
+                                            if let Some(message::Union::VideoFrame(vf)) = &value.union {
+                                                video_service::notify_video_frame_fetched(
+                                                    vf.display as usize,
+                                                    id,
+                                                    Some(instant.into()),
+                                                );
+                                            }
+                                        }
+                                    }
+                                    Ok(false) => break,
+                                    Err(err) => {
+                                        conn.on_close(&err.to_string(), false).await;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                _ = conn.file_timer.tick() => {
+                    if !conn.read_jobs.is_empty() {
+                        conn.send_to_cm(ipc::Data::FileTransferLog(("transfer".to_string(), fs::serialize_transfer_jobs(&conn.read_jobs))));
+                        match fs::handle_read_jobs(&mut conn.read_jobs, &mut conn.stream).await {
+                            Ok(log) => {
+                                if !log.is_empty() {
+                                    conn.send_to_cm(ipc::Data::FileTransferLog(("transfer".to_string(), log)));
+                                }
+                            }
+                            Err(err) =>  {
+                                conn.on_close(&err.to_string(), false).await;
+                                break;
+                            }
+                        }
+                    } else {
+                        conn.file_timer = crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));
                     }
                 }
             }
@@ -2238,6 +2280,16 @@ impl Connection {
             self.tx_from_authed.clone(),
             self.lr.clone(),
         ));
+        if auth_conn_type == AuthConnType::Remote || auth_conn_type == AuthConnType::ViewCamera {
+            video_service::VIDEO_QOS
+                .lock()
+                .unwrap()
+                .user_set_relay(self.inner.id(), self.is_relay);
+            #[cfg(target_os = "macos")]
+            if auth_conn_type == AuthConnType::Remote {
+                sync_macos_retina_capture_state(true);
+            }
+        }
         if self.is_remote() && self.hot_swap_guard.is_none() {
             if let Some((swap_rx, swap_guard)) = crate::vibe_p2p::upgrade::register_controlled_hot_swap(
                 &self.lr.my_id,
@@ -2498,11 +2550,19 @@ impl Connection {
                     .as_ref()
                     .map(|o| (Self::extract_image_quality(o), o.capture_scale_mode))
                     .unwrap_or((None, None));
-                let (policy, prefer_1x_over_4k) = video_service::VIDEO_QOS
+                let (policy, prefer_1x_over_4k, prefer_1x_constrained) = video_service::VIDEO_QOS
                     .lock()
                     .unwrap()
-                    .preview_macos_retina_capture_state(image_quality, capture_scale_mode);
-                let _ = scrap::quartz::set_retina_capture_state(policy, prefer_1x_over_4k);
+                    .preview_macos_retina_capture_state(
+                        image_quality,
+                        capture_scale_mode,
+                        self.is_relay,
+                    );
+                let _ = scrap::quartz::set_retina_capture_state_with_constrained(
+                    policy,
+                    prefer_1x_over_4k,
+                    prefer_1x_constrained,
+                );
             }
 
             let displays_on_login = match select_screen_msg {
@@ -7350,11 +7410,16 @@ extern "C" fn connection_shutdown_hook() {
 
 #[cfg(target_os = "macos")]
 fn sync_macos_retina_capture_state(notify: bool) {
-    let (policy, prefer_1x_over_4k) = video_service::VIDEO_QOS
+    let (policy, prefer_1x_over_4k, prefer_1x_constrained) = video_service::VIDEO_QOS
         .lock()
         .unwrap()
         .macos_retina_capture_state();
-    if scrap::quartz::set_retina_capture_state(policy, prefer_1x_over_4k) && notify {
+    if scrap::quartz::set_retina_capture_state_with_constrained(
+        policy,
+        prefer_1x_over_4k,
+        prefer_1x_constrained,
+    ) && notify
+    {
         display_service::notify_displays_changed();
     }
 }
@@ -7856,6 +7921,487 @@ impl Vri1PathRttTracker {
     }
 }
 
+const VIDEO_OUTBOUND_QUEUE_CAP_RELAY: usize = 4;
+const VIDEO_OUTBOUND_QUEUE_CAP_DIRECT: usize = 8;
+const VIDEO_FRAME_MAX_AGE_RELAY: Duration = Duration::from_millis(250);
+const VIDEO_FRAME_MAX_AGE_DIRECT: Duration = Duration::from_millis(500);
+const VIDEO_DROP_REFRESH_MIN_INTERVAL: Duration = Duration::from_millis(500);
+
+fn video_frame_contains_keyframe(vf: &VideoFrame) -> bool {
+    use base::message_proto::video_frame::Union::*;
+    match &vf.union {
+        Some(Vp8s(f)) | Some(Vp9s(f)) | Some(Av1s(f)) | Some(H264s(f)) | Some(H265s(f)) => {
+            f.frames.iter().any(|e| e.key)
+        }
+        _ => false,
+    }
+}
+
+fn is_switch_display_msg(msg: &Message) -> bool {
+    matches!(
+        &msg.union,
+        Some(message::Union::Misc(misc))
+            if matches!(&misc.union, Some(misc::Union::SwitchDisplay(_)))
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DroppedVideoFrame {
+    display: usize,
+    instant: Instant,
+}
+
+#[derive(Debug, Default)]
+struct VideoQueueDrainOutcome {
+    dropped: Vec<DroppedVideoFrame>,
+    refresh_displays: Vec<usize>,
+}
+
+struct VideoOutboundQueue {
+    items: VecDeque<(Instant, Arc<Message>)>,
+    max_video_frames: usize,
+    max_frame_age: Duration,
+    awaiting_keyframe: HashSet<usize>,
+    last_refresh_requested: HashMap<usize, Instant>,
+}
+
+impl VideoOutboundQueue {
+    fn new(is_relay: bool) -> Self {
+        let mut q = Self {
+            items: VecDeque::new(),
+            max_video_frames: VIDEO_OUTBOUND_QUEUE_CAP_DIRECT,
+            max_frame_age: VIDEO_FRAME_MAX_AGE_DIRECT,
+            awaiting_keyframe: HashSet::new(),
+            last_refresh_requested: HashMap::new(),
+        };
+        q.set_relay_mode(is_relay);
+        q
+    }
+
+    fn set_relay_mode(&mut self, is_relay: bool) {
+        if is_relay {
+            self.max_video_frames = VIDEO_OUTBOUND_QUEUE_CAP_RELAY;
+            self.max_frame_age = VIDEO_FRAME_MAX_AGE_RELAY;
+        } else {
+            self.max_video_frames = VIDEO_OUTBOUND_QUEUE_CAP_DIRECT;
+            self.max_frame_age = VIDEO_FRAME_MAX_AGE_DIRECT;
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    fn video_frame_count(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|(_, m)| matches!(m.union, Some(message::Union::VideoFrame(_))))
+            .count()
+    }
+
+    fn record_throttled_refresh(
+        &mut self,
+        display: usize,
+        now: Instant,
+        outcome: &mut VideoQueueDrainOutcome,
+    ) {
+        let allowed = self
+            .last_refresh_requested
+            .get(&display)
+            .map_or(true, |prev| {
+                now.saturating_duration_since(*prev) >= VIDEO_DROP_REFRESH_MIN_INTERVAL
+            });
+        if allowed {
+            self.last_refresh_requested.insert(display, now);
+            if !outcome.refresh_displays.contains(&display) {
+                outcome.refresh_displays.push(display);
+            }
+        }
+    }
+
+    fn prune_display_video_frames(
+        &mut self,
+        display: usize,
+        outcome: &mut VideoQueueDrainOutcome,
+    ) -> usize {
+        let mut removed = 0usize;
+        let mut kept = VecDeque::with_capacity(self.items.len());
+        while let Some((inst, msg)) = self.items.pop_front() {
+            let matches_display = matches!(
+                &msg.union,
+                Some(message::Union::VideoFrame(vf)) if vf.display as usize == display
+            );
+            if matches_display {
+                outcome.dropped.push(DroppedVideoFrame {
+                    display,
+                    instant: inst,
+                });
+                removed += 1;
+            } else {
+                kept.push_back((inst, msg));
+            }
+        }
+        self.items = kept;
+        removed
+    }
+
+    fn push(
+        &mut self,
+        instant: Instant,
+        msg: Arc<Message>,
+        now: Instant,
+        outcome: &mut VideoQueueDrainOutcome,
+    ) {
+        if is_switch_display_msg(&msg) {
+            self.items.push_back((instant, msg));
+            return;
+        }
+        let Some(message::Union::VideoFrame(vf)) = &msg.union else {
+            self.items.push_back((instant, msg));
+            return;
+        };
+        let display = vf.display as usize;
+        if video_frame_contains_keyframe(vf) {
+            self.awaiting_keyframe.remove(&display);
+            self.prune_display_video_frames(display, outcome);
+            self.items.push_back((instant, msg));
+            return;
+        }
+
+        if self.awaiting_keyframe.contains(&display) {
+            outcome.dropped.push(DroppedVideoFrame { display, instant });
+            self.record_throttled_refresh(display, now, outcome);
+            return;
+        }
+
+        if now.saturating_duration_since(instant) > self.max_frame_age {
+            outcome.dropped.push(DroppedVideoFrame { display, instant });
+            self.awaiting_keyframe.insert(display);
+            self.prune_display_video_frames(display, outcome);
+            self.record_throttled_refresh(display, now, outcome);
+            return;
+        }
+
+        if self.video_frame_count() >= self.max_video_frames {
+            let has_same_display = self.items.iter().any(|(_, m)| {
+                matches!(
+                    &m.union,
+                    Some(message::Union::VideoFrame(existing)) if existing.display as usize == display
+                )
+            });
+            if has_same_display {
+                self.prune_display_video_frames(display, outcome);
+                outcome.dropped.push(DroppedVideoFrame { display, instant });
+                self.awaiting_keyframe.insert(display);
+                self.record_throttled_refresh(display, now, outcome);
+                return;
+            }
+            if let Some(victim_display) = self.items.iter().find_map(|(_, m)| match &m.union {
+                Some(message::Union::VideoFrame(existing))
+                    if !video_frame_contains_keyframe(existing) =>
+                {
+                    Some(existing.display as usize)
+                }
+                _ => None,
+            }) {
+                self.prune_display_video_frames(victim_display, outcome);
+                self.awaiting_keyframe.insert(victim_display);
+                self.record_throttled_refresh(victim_display, now, outcome);
+            } else {
+                outcome.dropped.push(DroppedVideoFrame { display, instant });
+                self.awaiting_keyframe.insert(display);
+                self.record_throttled_refresh(display, now, outcome);
+                return;
+            }
+        }
+
+        self.items.push_back((instant, msg));
+    }
+
+    fn pop_next(
+        &mut self,
+        now: Instant,
+        outcome: &mut VideoQueueDrainOutcome,
+    ) -> Option<(Instant, Arc<Message>)> {
+        while let Some((instant, msg)) = self.items.pop_front() {
+            if is_switch_display_msg(&msg) {
+                return Some((instant, msg));
+            }
+            let Some(message::Union::VideoFrame(vf)) = &msg.union else {
+                return Some((instant, msg));
+            };
+            let display = vf.display as usize;
+            if video_frame_contains_keyframe(vf) {
+                return Some((instant, msg));
+            }
+            if self.awaiting_keyframe.contains(&display) {
+                outcome.dropped.push(DroppedVideoFrame { display, instant });
+                self.record_throttled_refresh(display, now, outcome);
+                continue;
+            }
+            if now.saturating_duration_since(instant) > self.max_frame_age {
+                outcome.dropped.push(DroppedVideoFrame { display, instant });
+                self.awaiting_keyframe.insert(display);
+                self.record_throttled_refresh(display, now, outcome);
+                continue;
+            }
+            return Some((instant, msg));
+        }
+        None
+    }
+}
+
+enum TcpVideoSendStep {
+    Done,
+    InboundBytes(bytes::BytesMut),
+    FastInput(Message),
+    PeerClosed,
+}
+
+enum TcpVideoSendPhase {
+    Ready(Vec<u8>),
+    Flushing,
+}
+
+async fn step_tcp_video_send(
+    tcp: &mut hbb_common::tcp::FramedStream,
+    fast_input_rx: &mut Option<mpsc::Receiver<Message>>,
+    phase: &mut TcpVideoSendPhase,
+    deadline: Option<Instant>,
+) -> ResultType<TcpVideoSendStep> {
+    if deadline.is_some_and(|d| Instant::now() >= d) {
+        bail!("Timeout");
+    }
+    let sleep_fut = deadline.map(time::sleep_until);
+    tokio::pin!(sleep_fut);
+
+    poll_fn(|cx| {
+        if let Some(rx) = fast_input_rx.as_mut() {
+            if let Poll::Ready(Some(msg)) = rx.poll_recv(cx) {
+                return Poll::Ready(Ok(TcpVideoSendStep::FastInput(msg)));
+            }
+        }
+
+        match FuturesStream::poll_next(Pin::new(&mut tcp.0), cx) {
+            Poll::Ready(Some(Ok(mut bytes))) => {
+                if let Some(key) = tcp.2.as_mut() {
+                    if let Err(err) = key.dec(&mut bytes) {
+                        return Poll::Ready(Err(err.into()));
+                    }
+                }
+                return Poll::Ready(Ok(TcpVideoSendStep::InboundBytes(bytes)));
+            }
+            Poll::Ready(Some(Err(err))) => {
+                return Poll::Ready(Err(err.into()));
+            }
+            Poll::Ready(None) => {
+                return Poll::Ready(Ok(TcpVideoSendStep::PeerClosed));
+            }
+            Poll::Pending => {}
+        }
+
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            return Poll::Ready(Err(hbb_common::anyhow::anyhow!("Timeout")));
+        }
+
+        loop {
+            match phase {
+                TcpVideoSendPhase::Ready(_) => {
+                    match Sink::poll_ready(Pin::new(&mut tcp.0), cx) {
+                        Poll::Ready(Ok(())) => {
+                            if let TcpVideoSendPhase::Ready(raw) =
+                                std::mem::replace(phase, TcpVideoSendPhase::Flushing)
+                            {
+                                let wire = if let Some(key) = tcp.2.as_mut() {
+                                    key.enc(&raw)
+                                } else {
+                                    raw
+                                };
+                                if let Err(err) =
+                                    Sink::start_send(Pin::new(&mut tcp.0), Bytes::from(wire))
+                                {
+                                    return Poll::Ready(Err(err.into()));
+                                }
+                            }
+                        }
+                        Poll::Ready(Err(err)) => {
+                            return Poll::Ready(Err(err.into()));
+                        }
+                        Poll::Pending => break,
+                    }
+                }
+                TcpVideoSendPhase::Flushing => match Sink::poll_flush(Pin::new(&mut tcp.0), cx) {
+                    Poll::Ready(Ok(())) => {
+                        return Poll::Ready(Ok(TcpVideoSendStep::Done));
+                    }
+                    Poll::Ready(Err(err)) => {
+                        return Poll::Ready(Err(err.into()));
+                    }
+                    Poll::Pending => break,
+                },
+            }
+        }
+
+        if let Some(sleep) = sleep_fut.as_mut().as_pin_mut() {
+            if sleep.poll(cx).is_ready() {
+                return Poll::Ready(Err(hbb_common::anyhow::anyhow!("Timeout")));
+            }
+        }
+
+        Poll::Pending
+    })
+    .await
+}
+
+async fn handle_fast_input_message(
+    conn: &mut Connection,
+    msg_in: Message,
+    active_kcp: &Option<crate::kcp_stream::KcpStream>,
+    last_recv_time: &mut Instant,
+    vri1_path_rtt: &mut Vri1PathRttTracker,
+) -> bool {
+    let allowed = match msg_in.union.as_ref() {
+        Some(message::Union::TestDelay(_)) => conn.is_authed_remote_conn(),
+        Some(message::Union::MouseEvent(_) | message::Union::KeyEvent(_)) => {
+            conn.is_authed_remote_conn()
+        }
+        _ => false,
+    };
+    if !allowed {
+        return true;
+    }
+    let now = Instant::now();
+    *last_recv_time = now;
+    if let Some(ref t) = conn.session_last_recv_time {
+        *t.lock().unwrap_or_else(|e| e.into_inner()) = now;
+    }
+    if let Some(message::Union::TestDelay(ref t)) = msg_in.union {
+        if t.from_client {
+            let mut msg_out = Message::new();
+            msg_out.set_test_delay(t.clone());
+            if active_kcp
+                .as_ref()
+                .and_then(|k| k.try_send_fast_input(&msg_out))
+                .is_none()
+            {
+                conn.send(msg_out.into()).await;
+            }
+        } else {
+            // Out-of-band VRI1 probe reply measures bare physical path RTT
+            // for HUD/keepalive only; never overwrite in-band VideoQoS state.
+            vri1_path_rtt.on_reply(t.time, now);
+        }
+        true
+    } else {
+        conn.on_message(msg_in).await
+    }
+}
+
+async fn handle_inbound_stream_bytes(
+    conn: &mut Connection,
+    bytes: bytes::BytesMut,
+    fast_input_rx: &mut Option<mpsc::Receiver<Message>>,
+    active_kcp: &Option<crate::kcp_stream::KcpStream>,
+    last_recv_time: &mut Instant,
+) -> bool {
+    let now = Instant::now();
+    *last_recv_time = now;
+    if let Some(t) = conn.session_last_recv_time.as_mut() {
+        *t.lock().unwrap_or_else(|e| e.into_inner()) = now;
+    }
+    if let Ok(msg_in) = Message::parse_from_bytes(&bytes) {
+        if !conn.on_message(msg_in).await {
+            return false;
+        }
+        // Defense-in-depth: once authorized as a non-desktop session
+        // (port_forward, file_transfer, terminal, view_camera),
+        // immediately tear down any fast-input channel/key material.
+        if conn.authorized && !conn.is_authed_remote_conn() {
+            if let Some(ref k) = active_kcp {
+                if k.is_fast_input_active() {
+                    k.deactivate_fast_input();
+                }
+            }
+            *fast_input_rx = None;
+        }
+        if conn.port_forward_socket.is_some() && conn.authorized {
+            log::info!(
+                "Port forward, last_test_delay is none: {}",
+                conn.last_test_delay.is_none()
+            );
+            // Avoid TestDelay reply injection into rdp data stream
+            if conn.last_test_delay.is_none() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+async fn send_video_frame_while_reading(
+    conn: &mut Connection,
+    msg: &Message,
+    fast_input_rx: &mut Option<mpsc::Receiver<Message>>,
+    active_kcp: &Option<crate::kcp_stream::KcpStream>,
+    last_recv_time: &mut Instant,
+    vri1_path_rtt: &mut Vri1PathRttTracker,
+) -> ResultType<bool> {
+    if !matches!(conn.stream, Stream::Tcp(_)) {
+        conn.stream.send(msg).await?;
+        return Ok(true);
+    }
+    let raw = msg.write_to_bytes()?;
+    let deadline = match &conn.stream {
+        Stream::Tcp(tcp) if tcp.3 > 0 => Some(Instant::now() + Duration::from_millis(tcp.3)),
+        _ => None,
+    };
+    let mut phase = TcpVideoSendPhase::Ready(raw);
+    loop {
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            bail!("Timeout");
+        }
+        let step = match &mut conn.stream {
+            Stream::Tcp(tcp) => {
+                step_tcp_video_send(tcp, fast_input_rx, &mut phase, deadline).await?
+            }
+            _ => return Ok(true),
+        };
+        match step {
+            TcpVideoSendStep::Done => return Ok(true),
+            TcpVideoSendStep::PeerClosed => {
+                conn.on_close("Reset by the peer", true).await;
+                return Ok(false);
+            }
+            TcpVideoSendStep::FastInput(msg_in) => {
+                if !handle_fast_input_message(
+                    conn,
+                    msg_in,
+                    active_kcp,
+                    last_recv_time,
+                    vri1_path_rtt,
+                )
+                .await
+                {
+                    return Ok(false);
+                }
+            }
+            TcpVideoSendStep::InboundBytes(bytes) => {
+                if !handle_inbound_stream_bytes(
+                    conn,
+                    bytes,
+                    fast_input_rx,
+                    active_kcp,
+                    last_recv_time,
+                )
+                .await
+                {
+                    return Ok(false);
+                }
+            }
+        }
+    }
+}
+
 /// Resets transport-bound TestDelay / idle keepalive state upon Stage 2 hot-swap commit so
 /// an orphaned probe on the replaced Relay stream never freezes RTT, starves VIDEO_QOS to
 /// `MIN_AUTO_FPS`, or triggers a spurious 30s idle disconnect.
@@ -7942,6 +8488,354 @@ mod test {
             assert!(ip_whitelist_entries(option).is_empty(), "{option:?}");
         }
         assert_eq!(ip_whitelist_entries("10.0.0.1, "), vec!["10.0.0.1"]);
+    }
+
+    fn make_test_video_msg(display: i32, key: bool, tag: u8, payload_len: usize) -> Arc<Message> {
+        let mut vf = VideoFrame::new();
+        vf.display = display;
+        vf.set_h265s(EncodedVideoFrames {
+            frames: vec![EncodedVideoFrame {
+                data: vec![tag; payload_len].into(),
+                key,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let mut msg = Message::new();
+        msg.set_video_frame(vf);
+        Arc::new(msg)
+    }
+
+    fn make_test_switch_display_msg(display: i32) -> Arc<Message> {
+        let mut misc = Misc::new();
+        misc.set_switch_display(SwitchDisplay {
+            display,
+            ..Default::default()
+        });
+        let mut msg = Message::new();
+        msg.set_misc(misc);
+        Arc::new(msg)
+    }
+
+    #[test]
+    fn test_video_outbound_queue_bounds_expiry_keyframe_gating_and_switch_display() {
+        let mut q = VideoOutboundQueue::new(true);
+        let t0 = Instant::now();
+        let mut out = VideoQueueDrainOutcome::default();
+
+        // Fill relay cap (4 frames) on display 0 without drops.
+        for i in 0..VIDEO_OUTBOUND_QUEUE_CAP_RELAY {
+            q.push(
+                t0,
+                make_test_video_msg(0, i == 0, i as u8, 32),
+                t0,
+                &mut out,
+            );
+        }
+        assert!(out.dropped.is_empty());
+        assert!(out.refresh_displays.is_empty());
+        assert_eq!(q.video_frame_count(), 4);
+
+        // Interleave a SwitchDisplay message — must NEVER be dropped on overflow or keyframe prune.
+        q.push(t0, make_test_switch_display_msg(1), t0, &mut out);
+
+        // 5th P-frame overflows relay cap: evicts display 0 frames + drops incoming,
+        // arms awaiting_keyframe, requests one throttled refresh, keeps SwitchDisplay!
+        q.push(t0, make_test_video_msg(0, false, 5, 32), t0, &mut out);
+        assert_eq!(out.dropped.len(), 5);
+        assert_eq!(out.refresh_displays, vec![0]);
+        assert!(q.awaiting_keyframe.contains(&0));
+        assert_eq!(q.video_frame_count(), 0);
+
+        // Subsequent P-frame while awaiting_keyframe is skipped immediately, and refresh is
+        // throttled within 500ms.
+        let mut out2 = VideoQueueDrainOutcome::default();
+        q.push(
+            t0 + Duration::from_millis(100),
+            make_test_video_msg(0, false, 6, 32),
+            t0 + Duration::from_millis(100),
+            &mut out2,
+        );
+        assert_eq!(out2.dropped.len(), 1);
+        assert!(out2.refresh_displays.is_empty());
+
+        // Fresh keyframe clears awaiting_keyframe and sits AFTER SwitchDisplay in strict order.
+        let mut out3 = VideoQueueDrainOutcome::default();
+        q.push(
+            t0 + Duration::from_millis(150),
+            make_test_video_msg(0, true, 77, 32),
+            t0 + Duration::from_millis(150),
+            &mut out3,
+        );
+        assert!(!q.awaiting_keyframe.contains(&0));
+        assert!(out3.dropped.is_empty());
+
+        // Pop 1: SwitchDisplay preserved in exact order.
+        let (_, first) = q
+            .pop_next(t0 + Duration::from_millis(160), &mut out3)
+            .unwrap();
+        assert!(is_switch_display_msg(&first));
+        // Pop 2: Fresh keyframe delivered cleanly.
+        let (_, second) = q
+            .pop_next(t0 + Duration::from_millis(160), &mut out3)
+            .unwrap();
+        assert!(matches!(second.union, Some(message::Union::VideoFrame(_))));
+
+        // Expiry check: P-frame older than 250ms on relay is dropped on pop_next and gates
+        // subsequent P-frames until a fresh IDR arrives.
+        let mut out4 = VideoQueueDrainOutcome::default();
+        let t1 = t0 + Duration::from_secs(2);
+        q.push(t1, make_test_video_msg(0, false, 10, 32), t1, &mut out4);
+        q.push(
+            t1 + Duration::from_millis(50),
+            make_test_video_msg(0, false, 11, 32),
+            t1 + Duration::from_millis(50),
+            &mut out4,
+        );
+        let expired_now = t1 + Duration::from_millis(300);
+        assert!(q.pop_next(expired_now, &mut out4).is_none());
+        assert_eq!(out4.dropped.len(), 2);
+        assert!(q.awaiting_keyframe.contains(&0));
+        assert_eq!(out4.refresh_displays, vec![0]);
+
+        // New keyframe prunes older queued frames for the same display while keeping other displays.
+        let mut out5 = VideoQueueDrainOutcome::default();
+        let t2 = t1 + Duration::from_secs(2);
+        q.set_relay_mode(false);
+        q.push(t2, make_test_video_msg(0, true, 20, 32), t2, &mut out5);
+        q.push(t2, make_test_video_msg(1, true, 21, 32), t2, &mut out5);
+        q.push(t2, make_test_video_msg(0, false, 22, 32), t2, &mut out5);
+        q.push(t2, make_test_video_msg(0, true, 23, 32), t2, &mut out5);
+        assert_eq!(out5.dropped.len(), 2); // display 0's old frames 20 and 22 pruned
+        let (_, d1) = q.pop_next(t2, &mut out5).unwrap();
+        let (_, d0_new) = q.pop_next(t2, &mut out5).unwrap();
+        match (&d1.union, &d0_new.union) {
+            (
+                Some(message::Union::VideoFrame(vf1)),
+                Some(message::Union::VideoFrame(vf0)),
+            ) => {
+                assert_eq!(vf1.display, 1);
+                assert_eq!(vf0.display, 0);
+                assert!(video_frame_contains_keyframe(vf0));
+            }
+            _ => panic!("expected display 1 frame followed by display 0 keyframe"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_step_tcp_video_send_delivers_inbound_input_while_send_buffer_is_blocked() {
+        use hbb_common::{
+            sodiumoxide::crypto::secretbox,
+            tcp::{Encrypt, FramedStream},
+            tokio::net::TcpSocket,
+        };
+
+        let listener_sock = TcpSocket::new_v4().unwrap();
+        listener_sock.set_reuseaddr(true).ok();
+        listener_sock.set_recv_buffer_size(16 * 1024).ok();
+        listener_sock
+            .bind("127.0.0.1:0".parse().unwrap())
+            .unwrap();
+        let listener = listener_sock.listen(16).unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let connect_server = async {
+            let sock = TcpSocket::new_v4().unwrap();
+            sock.set_send_buffer_size(16 * 1024).ok();
+            let stream = sock.connect(addr).await.unwrap();
+            stream.set_nodelay(true).ok();
+            let local = stream.local_addr().unwrap();
+            FramedStream::from(stream, local)
+        };
+        let accept_client = async {
+            let (stream, peer) = listener.accept().await.unwrap();
+            stream.set_nodelay(true).ok();
+            FramedStream::from(stream, peer)
+        };
+        let (mut server_tcp, mut client_tcp) = tokio::join!(connect_server, accept_client);
+
+        // Enable real NaCl secretbox encryption on both ends so nonce & framing integrity are verified.
+        let key = secretbox::gen_key();
+        server_tcp.2 = Some(Encrypt::new(key.clone()));
+        client_tcp.2 = Some(Encrypt::new(key));
+        server_tcp.set_send_timeout(5_000);
+
+        // Fill the server->client TCP buffers while the client is NOT reading until a video frame
+        // genuinely blocks inside `step_tcp_video_send`.
+        let mut expected_tags: Vec<u8> = Vec::new();
+        let mut blocked_phase: Option<TcpVideoSendPhase> = None;
+        let mut fast_rx: Option<mpsc::Receiver<Message>> = None;
+
+        for tag in 1u8..=120 {
+            let msg = make_test_video_msg(0, tag == 1, tag, 64 * 1024);
+            let raw = msg.write_to_bytes().unwrap();
+            let mut phase = TcpVideoSendPhase::Ready(raw);
+            let probe_deadline = Some(Instant::now() + Duration::from_millis(25));
+            match step_tcp_video_send(&mut server_tcp, &mut fast_rx, &mut phase, probe_deadline)
+                .await
+            {
+                Ok(TcpVideoSendStep::Done) => {
+                    expected_tags.push(tag);
+                }
+                Err(_) => {
+                    // Kernel send buffer is now saturated and `phase` is mid-flush (or waiting ready).
+                    expected_tags.push(tag);
+                    blocked_phase = Some(phase);
+                    break;
+                }
+                Ok(_) => panic!("unexpected inbound step before client sent anything"),
+            }
+        }
+        let mut blocked_phase =
+            blocked_phase.expect("expected loopback TCP send buffer to saturate while unread");
+
+        // While server video send is blocked (with a long 5s deadline!), client sends encrypted
+        // MouseEvent and KeyEvent. Server MUST receive and decrypt them in milliseconds!
+        let mut mouse_msg = Message::new();
+        mouse_msg.set_mouse_event(MouseEvent {
+            x: 321,
+            y: 654,
+            ..Default::default()
+        });
+        let mut key_msg = Message::new();
+        key_msg.set_key_event(KeyEvent {
+            down: true,
+            ..Default::default()
+        });
+        client_tcp.send(&mouse_msg).await.unwrap();
+        client_tcp.send(&key_msg).await.unwrap();
+
+        let mut events: Vec<&'static str> = Vec::new();
+        let started = Instant::now();
+        let long_deadline = Some(Instant::now() + Duration::from_secs(5));
+
+        let step1 =
+            step_tcp_video_send(&mut server_tcp, &mut fast_rx, &mut blocked_phase, long_deadline)
+                .await
+                .unwrap();
+        events.push("inbound_mouse");
+        let step2 =
+            step_tcp_video_send(&mut server_tcp, &mut fast_rx, &mut blocked_phase, long_deadline)
+                .await
+                .unwrap();
+        events.push("inbound_key");
+        let input_latency = started.elapsed();
+        assert!(
+            input_latency < Duration::from_millis(500),
+            "inbound input was starved behind blocked video send: {input_latency:?}"
+        );
+        // Video frame fetch notification MUST NOT fire while the send is still blocked/in-flight.
+        assert!(!events.contains(&"video_fetched"));
+
+        match step1 {
+            TcpVideoSendStep::InboundBytes(bytes) => {
+                let parsed = Message::parse_from_bytes(&bytes).unwrap();
+                match parsed.union {
+                    Some(message::Union::MouseEvent(me)) => {
+                        assert_eq!((me.x, me.y), (321, 654));
+                    }
+                    other => panic!("expected MouseEvent, got {other:?}"),
+                }
+            }
+            _ => panic!("expected InboundBytes for MouseEvent"),
+        }
+        match step2 {
+            TcpVideoSendStep::InboundBytes(bytes) => {
+                let parsed = Message::parse_from_bytes(&bytes).unwrap();
+                match parsed.union {
+                    Some(message::Union::KeyEvent(ke)) => assert!(ke.down),
+                    other => panic!("expected KeyEvent, got {other:?}"),
+                }
+            }
+            _ => panic!("expected InboundBytes for KeyEvent"),
+        }
+
+        // Now client drains all frames concurrently while server resumes and finishes the blocked send.
+        let expected_count = expected_tags.len();
+        let reader_task = tokio::spawn(async move {
+            let mut got_tags = Vec::with_capacity(expected_count);
+            for _ in 0..expected_count {
+                let bytes = client_tcp.next().await.unwrap().unwrap();
+                let msg = Message::parse_from_bytes(&bytes).unwrap();
+                match msg.union {
+                    Some(message::Union::VideoFrame(vf)) => match vf.union {
+                        Some(base::message_proto::video_frame::Union::H265s(h)) => {
+                            assert_eq!(h.frames.len(), 1);
+                            assert_eq!(h.frames[0].data.len(), 64 * 1024);
+                            got_tags.push(h.frames[0].data[0]);
+                        }
+                        other => panic!("unexpected video union: {other:?}"),
+                    },
+                    other => panic!("unexpected message: {other:?}"),
+                }
+            }
+            got_tags
+        });
+
+        let finish_step =
+            step_tcp_video_send(&mut server_tcp, &mut fast_rx, &mut blocked_phase, long_deadline)
+                .await
+                .unwrap();
+        assert!(matches!(finish_step, TcpVideoSendStep::Done));
+        events.push("send_done");
+        events.push("video_fetched");
+        assert_eq!(
+            events,
+            vec!["inbound_mouse", "inbound_key", "send_done", "video_fetched"]
+        );
+
+        let received_tags = reader_task.await.unwrap();
+        assert_eq!(
+            received_tags, expected_tags,
+            "all encrypted video frames must arrive 100% lossless in exact order"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_step_tcp_video_send_expired_deadline_returns_timeout_not_done() {
+        use hbb_common::{tcp::FramedStream, tokio::net::TcpListener};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (client_stream, accepted) = tokio::join!(
+            hbb_common::tokio::net::TcpStream::connect(addr),
+            listener.accept()
+        );
+        let client_stream = client_stream.unwrap();
+        let (server_stream, peer) = accepted.unwrap();
+        let _keep_client_alive = client_stream;
+        let mut server_tcp = FramedStream::from(server_stream, peer);
+        let mut fast_rx: Option<mpsc::Receiver<Message>> = None;
+
+        let expired_deadline = Some(Instant::now() - Duration::from_millis(1));
+
+        // Even when the TCP sink is immediately flushable, an expired deadline must return
+        // Timeout rather than Done in both Ready and Flushing phases.
+        let mut ready_phase = TcpVideoSendPhase::Ready(vec![1u8; 32]);
+        match step_tcp_video_send(
+            &mut server_tcp,
+            &mut fast_rx,
+            &mut ready_phase,
+            expired_deadline,
+        )
+        .await
+        {
+            Err(err) => assert!(err.to_string().contains("Timeout"), "{err}"),
+            Ok(_) => panic!("expected Timeout for expired deadline in Ready phase"),
+        }
+
+        let mut flushing_phase = TcpVideoSendPhase::Flushing;
+        match step_tcp_video_send(
+            &mut server_tcp,
+            &mut fast_rx,
+            &mut flushing_phase,
+            expired_deadline,
+        )
+        .await
+        {
+            Err(err) => assert!(err.to_string().contains("Timeout"), "{err}"),
+            Ok(_) => panic!("expected Timeout for expired deadline in Flushing phase"),
+        }
     }
 
     #[test]
