@@ -88,6 +88,10 @@ pub trait EncoderApi {
         Ok(())
     }
 
+    fn request_keyframe(&mut self) -> bool {
+        false
+    }
+
     fn bitrate(&self) -> u32;
 
     fn support_changing_quality(&self) -> bool;

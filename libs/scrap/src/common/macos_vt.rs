@@ -1,6 +1,6 @@
 use crate::{
     codec::{
-        apply_max_bitrate, base_bitrate, EncoderApi, EncoderCfg, BR_BALANCED, MIN_SAFE_BITRATE_KBPS,
+        apply_max_bitrate, base_bitrate, EncoderApi, EncoderCfg, BR_BEST, MIN_SAFE_BITRATE_KBPS,
     },
     CodecFormat, EncodeInput, EncodeYuvFormat, ImageTexture, Pixfmt,
 };
@@ -70,6 +70,7 @@ extern "C" {
     ) -> *mut c_void;
     fn MacVtEncoderSetBitrate(handle: *mut c_void, bitrate_kbps: i32) -> i32;
     fn MacVtEncoderSetFps(handle: *mut c_void, fps: i32) -> i32;
+    fn MacVtEncoderForceKeyframe(handle: *mut c_void);
     fn MacVtEncoderEncodeSurface(
         handle: *mut c_void,
         iosurface_ref: *mut c_void,
@@ -363,10 +364,11 @@ impl MacVtEncoder {
         if safe_cap <= default_target {
             return apply_max_bitrate(default_target, Some(safe_cap));
         }
-        // Unlock the user's bitrate slider ceiling (e.g. 12 / 30 / 100 Mbps) on uncongested links
-        // while keeping VideoQoS congestion cuts smooth all the way down to `default_target` at
-        // `CONGESTION_FLOOR_RATIO` (0.10), so even a 100 Mbps slider drains congestion safely.
-        let t = ((safe_ratio - CONGESTION_FLOOR_RATIO) / (BR_BALANCED - CONGESTION_FLOOR_RATIO))
+        // Smoothly unlock the user's bitrate slider ceiling (12 / 30 / 100 Mbps) while keeping
+        // default Balanced (~5.3 Mbps at 1440p with 12 Mbps slider) gentle enough to avoid KCP
+        // retransmission storms on cross-network full-screen animations, scaling smoothly to
+        // full `safe_cap` at BR_BEST (1.5) and converging to `default_target` at floor 0.10.
+        let t = ((safe_ratio - CONGESTION_FLOOR_RATIO) / (BR_BEST - CONGESTION_FLOOR_RATIO))
             .clamp(0.0, 1.0);
         let unlocked = (default_target as f64)
             * ((safe_cap as f64) / (default_target as f64)).powf(t as f64);
@@ -512,10 +514,11 @@ impl EncoderApi for MacVtEncoder {
 
         let mut vf = VideoFrame::new();
         if packets.is_empty() {
-            if repeated {
-                return Ok(vf);
-            }
-            return Err(anyhow!("no valid frame"));
+            // `rc == 0` with empty packets indicates a benign rate-control frame drop or empty
+            // repeat (not a hardware failure). Returning an empty VideoFrame lets video_service
+            // skip sending without incrementing encode_fail_counter or disabling zero-copy VT.
+            let _ = repeated;
+            return Ok(vf);
         }
 
         let frames = EncodedVideoFrames {
@@ -567,6 +570,17 @@ impl EncoderApi for MacVtEncoder {
             self.fps = safe_fps;
         }
         Ok(())
+    }
+
+    fn request_keyframe(&mut self) -> bool {
+        if !self.handle.is_null() {
+            unsafe {
+                MacVtEncoderForceKeyframe(self.handle);
+            }
+            true
+        } else {
+            false
+        }
     }
 
     fn bitrate(&self) -> u32 {
@@ -664,6 +678,9 @@ mod vt_host_bridge_test_stubs {
     }
 
     #[no_mangle]
+    extern "C" fn MacVtEncoderForceKeyframe(_handle: *mut c_void) {}
+
+    #[no_mangle]
     extern "C" fn MacVtEncoderEncodeSurface(
         _handle: *mut c_void,
         _iosurface_ref: *mut c_void,
@@ -692,6 +709,7 @@ mod vt_host_bridge_test_stubs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codec::BR_BALANCED;
 
     #[test]
     fn calc_bitrate_unlocks_balanced_slider_and_obeys_congestion_and_relay_caps() {
@@ -705,24 +723,35 @@ mod tests {
             legacy
         );
 
-        // Uncongested Balanced reaches user's slider ceiling (12 / 30 / 100 Mbps).
+        // Default Balanced (12 Mbps slider) stays gentle (~5.2 Mbps at 1440p) so cross-network
+        // full-screen animations do not trigger KCP retransmission storms, while raising the
+        // slider genuinely increases throughput and BR_BEST reaches the full slider ceiling.
+        let bal_12 = MacVtEncoder::calc_bitrate(w, h, BR_BALANCED, Some(12_000));
+        let bal_30 = MacVtEncoder::calc_bitrate(w, h, BR_BALANCED, Some(30_000));
+        let bal_100 = MacVtEncoder::calc_bitrate(w, h, BR_BALANCED, Some(100_000));
+        assert!(
+            (4_500..=6_000).contains(&bal_12),
+            "expected gentle Balanced 12M target around ~5.2 Mbps, got {}",
+            bal_12
+        );
+        assert!(bal_30 > bal_12, "30M slider should exceed 12M at Balanced");
+        assert!(bal_100 > bal_30, "100M slider should exceed 30M at Balanced");
         assert_eq!(
-            MacVtEncoder::calc_bitrate(w, h, BR_BALANCED, Some(12_000)),
+            MacVtEncoder::calc_bitrate(w, h, BR_BEST, Some(12_000)),
             12_000
         );
         assert_eq!(
-            MacVtEncoder::calc_bitrate(w, h, BR_BALANCED, Some(30_000)),
+            MacVtEncoder::calc_bitrate(w, h, BR_BEST, Some(30_000)),
             30_000
         );
         assert_eq!(
-            MacVtEncoder::calc_bitrate(w, h, BR_BALANCED, Some(100_000)),
+            MacVtEncoder::calc_bitrate(w, h, BR_BEST, Some(100_000)),
             100_000
         );
 
         // C3 constrained relay cap (4 Mbps) and low manual cap (1.5 Mbps) are strictly respected.
-        assert_eq!(
-            MacVtEncoder::calc_bitrate(w, h, BR_BALANCED, Some(4_000)),
-            4_000
+        assert!(
+            MacVtEncoder::calc_bitrate(w, h, BR_BALANCED, Some(4_000)) <= 4_000
         );
         assert_eq!(
             MacVtEncoder::calc_bitrate(w, h, BR_BALANCED, Some(1_500)),

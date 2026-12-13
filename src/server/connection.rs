@@ -8091,9 +8091,9 @@ impl Vri1PathRttTracker {
 }
 
 const VIDEO_OUTBOUND_QUEUE_CAP_RELAY: usize = 4;
-const VIDEO_OUTBOUND_QUEUE_CAP_DIRECT: usize = 8;
+const VIDEO_OUTBOUND_QUEUE_CAP_DIRECT: usize = 32;
 const VIDEO_FRAME_MAX_AGE_RELAY: Duration = Duration::from_millis(250);
-const VIDEO_FRAME_MAX_AGE_DIRECT: Duration = Duration::from_millis(500);
+const VIDEO_FRAME_MAX_AGE_DIRECT: Duration = Duration::from_millis(2500);
 const VIDEO_DROP_REFRESH_MIN_INTERVAL: Duration = Duration::from_millis(500);
 
 fn video_frame_contains_keyframe(vf: &VideoFrame) -> bool {

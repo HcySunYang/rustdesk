@@ -787,10 +787,36 @@ fn run(vs: VideoService) -> ResultType<()> {
             && refresh_allowed(first_frame, encoder_warmed_up, encoder.latency_free())
         {
             if vs.source.is_monitor() {
-                let _ = try_broadcast_display_changed(&sp, display_idx, &c, true);
+                try_broadcast_display_changed(&sp, display_idx, &c, true)?;
             }
-            log::info!("switch to refresh");
-            bail!("SWITCH");
+            if encoder.request_keyframe() {
+                sp.set_option_bool(OPTION_REFRESH, false);
+                if encoder_warmed_up {
+                    let now = Instant::now();
+                    let ms = now.duration_since(start).as_millis() as i64;
+                    let result = handle_one_frame(
+                        display_idx,
+                        &sp,
+                        EncodeInput::Repeat,
+                        ms,
+                        &mut encoder,
+                        recorder.clone(),
+                        &mut encode_fail_counter,
+                        &mut first_frame,
+                        &mut encoder_warmed_up,
+                        capture_width,
+                        capture_height,
+                    )?;
+                    if !result.send_conn_ids.is_empty() {
+                        frame_controller.set_send(now, result.send_conn_ids);
+                        send_counter += 1;
+                    }
+                }
+                log::debug!("in-place keyframe refresh completed");
+            } else {
+                log::info!("switch to refresh");
+                bail!("SWITCH");
+            }
         }
         if codec_format != Encoder::negotiated_codec() {
             log::info!(
@@ -1383,6 +1409,12 @@ fn handle_one_frame(
     match encoder.encode_to_message(frame, ms) {
         Ok(mut vf) => {
             *encode_fail_counter = 0;
+            if vf.union.is_none() {
+                return Ok(static_refresh::FrameEncodeResult {
+                    send_conn_ids,
+                    vpx_no_output: false,
+                });
+            }
             *encoder_warmed_up = true;
             vf.display = display as _;
             let mut msg = Message::new();

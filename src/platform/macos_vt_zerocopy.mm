@@ -551,58 +551,27 @@ struct MacVtEncoderState {
                 (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey : @{},
             };
 
-            OSStatus status = kVTPropertyNotSupportedErr;
-            if (@available(macOS 11.3, *)) {
-                NSDictionary *low_latency_spec = @{
-                    (__bridge NSString *)
-                    kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder : @YES,
-                    (__bridge NSString *)
-                    kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder : @YES,
-                    (__bridge NSString *)
-                    kVTVideoEncoderSpecification_EnableLowLatencyRateControl : @YES,
-                };
-                status = VTCompressionSessionCreate(
-                    kCFAllocatorDefault,
-                    width,
-                    height,
-                    codec_type,
-                    (__bridge CFDictionaryRef)low_latency_spec,
-                    (__bridge CFDictionaryRef)source_attrs,
-                    nullptr,
-                    vt_encode_output_callback,
-                    nullptr,
-                    session.put()
-                );
-                if (status == noErr && session) {
-                    low_latency_rc = true;
-                } else {
-                    session.reset();
-                }
-            }
-
-            if (!session) {
-                NSDictionary *encoder_spec = @{
-                    (__bridge NSString *)
-                    kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder : @YES,
-                    (__bridge NSString *)
-                    kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder : @YES,
-                };
-                status = VTCompressionSessionCreate(
-                    kCFAllocatorDefault,
-                    width,
-                    height,
-                    codec_type,
-                    (__bridge CFDictionaryRef)encoder_spec,
-                    (__bridge CFDictionaryRef)source_attrs,
-                    nullptr,
-                    vt_encode_output_callback,
-                    nullptr,
-                    session.put()
-                );
-                if (status != noErr || !session) {
-                    session.reset();
-                    return false;
-                }
+            NSDictionary *encoder_spec = @{
+                (__bridge NSString *)
+                kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder : @YES,
+                (__bridge NSString *)
+                kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder : @YES,
+            };
+            OSStatus status = VTCompressionSessionCreate(
+                kCFAllocatorDefault,
+                width,
+                height,
+                codec_type,
+                (__bridge CFDictionaryRef)encoder_spec,
+                (__bridge CFDictionaryRef)source_attrs,
+                nullptr,
+                vt_encode_output_callback,
+                nullptr,
+                session.put()
+            );
+            if (status != noErr || !session) {
+                session.reset();
+                return false;
             }
 
             int32_t safe_fps = (fps > 0 && fps <= 240) ? fps : 30;
@@ -1229,6 +1198,14 @@ int32_t MacVtEncoderEncodeSurface(
     return rc;
 }
 
+void MacVtEncoderForceKeyframe(void *handle) {
+    if (handle == nullptr) {
+        return;
+    }
+    auto *enc = reinterpret_cast<MacVtEncoderState *>(handle);
+    enc->force_next_keyframe = true;
+}
+
 int32_t MacVtEncoderRepeatLast(
     void *handle,
     int64_t pts_ms,
@@ -1243,7 +1220,12 @@ int32_t MacVtEncoderRepeatLast(
     if (surface == nullptr) {
         return 0;
     }
-    return encode_surface_impl(enc, surface, pts_ms, false, cb, cb_ctx);
+    bool need_key = enc->force_next_keyframe;
+    int32_t rc = encode_surface_impl(enc, surface, pts_ms, need_key, cb, cb_ctx);
+    if (rc > 0) {
+        enc->force_next_keyframe = false;
+    }
+    return rc;
 }
 
 void MacVtEncoderDestroy(void *handle) {

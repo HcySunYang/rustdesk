@@ -4180,8 +4180,8 @@ mod video_queue_tests {
     }
 
     #[test]
-    fn bounded_video_queue_size_8_skips_on_overflow_throttles_refresh_and_recovers_on_keyframe() {
-        assert_eq!(client::VIDEO_QUEUE_SIZE, 8);
+    fn bounded_video_queue_skips_on_overflow_throttles_refresh_and_recovers_on_keyframe() {
+        assert_eq!(client::VIDEO_QUEUE_SIZE, 32);
 
         let (video_sender, video_receiver) = std::sync::mpsc::channel();
         let mut thread = VideoThread {
@@ -4196,7 +4196,7 @@ mod video_queue_tests {
         };
 
         let t0 = Instant::now();
-        // Fill all 8 slots without overflow or blocking.
+        // Fill all 32 slots without overflow or blocking.
         for i in 0..client::VIDEO_QUEUE_SIZE {
             assert!(!enqueue_video_frame_for_thread(
                 &mut thread,
@@ -4204,16 +4204,16 @@ mod video_queue_tests {
                 t0
             ));
         }
-        assert_eq!(thread.video_queue.read().unwrap().len(), 8);
+        assert_eq!(thread.video_queue.read().unwrap().len(), client::VIDEO_QUEUE_SIZE);
         assert!(!*thread.discard_queue.read().unwrap());
 
-        // 9th P-frame overflows: triggers exactly one refresh, marks discard_queue, stays bounded at 8.
+        // Next P-frame overflows: triggers exactly one refresh, marks discard_queue, stays bounded.
         assert!(enqueue_video_frame_for_thread(
             &mut thread,
-            make_vf(false, 9),
+            make_vf(false, 99),
             t0
         ));
-        assert_eq!(thread.video_queue.read().unwrap().len(), 8);
+        assert_eq!(thread.video_queue.read().unwrap().len(), client::VIDEO_QUEUE_SIZE);
         assert!(*thread.discard_queue.read().unwrap());
 
         // Immediate subsequent overflows within 500ms do NOT spam refresh_video (anti-IDR storm).

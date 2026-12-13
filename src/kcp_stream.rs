@@ -1032,7 +1032,13 @@ impl KcpStream {
             let mut tx_tracker = KcpTxBacklogTracker::default();
             let bypass_loss_counters = KcpLossCounters::default();
             let keepalive_enabled = profile == KcpTuningProfile::VibeP2p;
-            let pacer_enabled = keepalive_enabled;
+            let track_tx_backlog = keepalive_enabled;
+            // Userspace pacing AFTER `kcp-sys` violates KCP's internal RTO clock (kcp-sys starts
+            // retransmit timers the instant it flushes to `output`, so holding burst frames in a
+            // post-KCP queue for 200-400ms triggers KCP self-retransmission storms on cross-network
+            // RTT links). Flush KCP/FEC packets straight to the 4 MB kernel UDP buffer while
+            // keeping passive `tx_tracker` congestion telemetry active.
+            let pacer_enabled = false;
             let fec_active = keepalive_enabled && vibe_options.fec_enabled;
             let fast_input_allowed = keepalive_enabled && vibe_options.fast_input_enabled;
 
@@ -1052,7 +1058,7 @@ impl KcpStream {
                                 &loss_counters,
                                 Some(&bypass_loss_counters),
                             );
-                            if pacer_enabled {
+                            if track_tx_backlog {
                                 tx_tracker.on_rx_kcp_payload(
                                     pkt.payload(),
                                     epoch,
@@ -1276,7 +1282,7 @@ impl KcpStream {
                     }
                     Some(data) = output.recv(), if accept_output => {
                         let now = Instant::now();
-                        let is_push = pacer_enabled
+                        let is_push = track_tx_backlog
                             && data.header().is_data()
                             && tx_tracker.on_tx_kcp_payload(
                                 data.payload(),
@@ -1304,6 +1310,24 @@ impl KcpStream {
                                 &send_congestion,
                             )
                             .await;
+                        } else if fec_active && is_push {
+                            let mut send_err = None;
+                            for pkt in fec_encoder.encode_packet(&raw, now) {
+                                if let Err(e) = udp.send(&pkt).await {
+                                    send_err = Some(e);
+                                    break;
+                                } else {
+                                    last_tx = now;
+                                }
+                            }
+                            if let Some(e) = send_err {
+                                loss_counters.io_errors.fetch_add(1, Ordering::Relaxed);
+                                bypass_loss_counters.io_errors.fetch_add(1, Ordering::Relaxed);
+                                if let Some(n) = KCP_SEND_ERR_LOG.due() {
+                                    log::debug!("KCP send error x{n} (treated as loss), last: {e}");
+                                }
+                                tokio::time::sleep(Duration::from_millis(10)).await;
+                            }
                         } else if let Err(e) = udp.send(&raw).await {
                             // Pure ACK/control packets in VibeP2p bypass BOTH FecEncoder and
                             // PacketPacer so they never allocate a newer VRF1 group_id ahead of
@@ -1409,7 +1433,7 @@ impl KcpStream {
                                                             &loss_counters,
                                                             Some(&bypass_loss_counters),
                                                         );
-                                                        if pacer_enabled {
+                                                        if track_tx_backlog {
                                                             tx_tracker.on_rx_kcp_payload(
                                                                 pkt.payload(),
                                                                 epoch,
@@ -1435,7 +1459,7 @@ impl KcpStream {
                                         &loss_counters,
                                         fec_active.then_some(&bypass_loss_counters),
                                     );
-                                    if pacer_enabled {
+                                    if track_tx_backlog {
                                         tx_tracker.on_rx_kcp_payload(
                                             pkt.payload(),
                                             epoch,

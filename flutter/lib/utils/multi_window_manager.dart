@@ -197,6 +197,14 @@ class RustDeskMultiWindowManager {
         overrideType: type,
       ));
     }
+    if (isMacOS) {
+      // Required on macOS: FlutterViewController only launches the subwindow
+      // Dart engine on viewWillAppear (triggered by the first order/show),
+      // while desktop_multi_window's FlutterWindowInner.hiddenSubWindowAtLaunch()
+      // immediately hides that first order() so main.dart's show() reveals the
+      // window only after restoreWindowPosition() finishes.
+      Future.microtask(() => windowController.show());
+    }
     registerActiveWindow(windowId);
     windows.add(windowId);
     return windowId;

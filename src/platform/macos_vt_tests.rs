@@ -784,12 +784,17 @@ fn hardware_encoder_dynamic_fps_and_unlocked_bitrate_roundtrip() {
             }),
             false,
         )
-        .expect("create low-latency VT encoder");
+        .expect("create VT encoder");
         let mut decoder = MacVtDecoder::new(format).expect("create VT decoder");
 
-        // Unlock bitrate slider to 30 Mbps and sync ExpectedFrameRate to 60 -> 15 -> 30 fps.
+        // Smoothness-first quadratic unlock increases bitrate above legacy at Balanced
+        // and reaches the full slider cap at BR_BEST.
+        let legacy_bitrate = encoder.bitrate();
         encoder.set_max_bitrate(Some(30_000)).unwrap();
+        assert!(encoder.bitrate() > legacy_bitrate && encoder.bitrate() < 30_000);
+        encoder.set_quality(scrap::codec::BR_BEST).unwrap();
         assert_eq!(encoder.bitrate(), 30_000);
+        encoder.set_quality(scrap::codec::BR_BALANCED).unwrap();
         encoder.set_fps(60).unwrap();
         assert_eq!(encoder.fps(), 60);
 
@@ -807,5 +812,24 @@ fn hardware_encoder_dynamic_fps_and_unlocked_bitrate_roundtrip() {
             );
             assert_valid_metal_bgra_pixelbuffer(tex.texture, w, h);
         }
+
+        // In-place keyframe refresh emits a real decodable IDR on Repeat without recreating
+        // the encoder or ScreenCaptureKit stream.
+        assert!(encoder.request_keyframe());
+        let key_vf = encoder
+            .encode_to_message(EncodeInput::Repeat, 120)
+            .expect("repeat keyframe");
+        let key_frames = extract_encoded_frames(&key_vf);
+        assert!(
+            key_frames.frames.iter().any(|f| f.key),
+            "expected in-place refresh Repeat to emit a keyframe for {:?}",
+            format
+        );
+        let mut fresh_decoder = MacVtDecoder::new(format).expect("create fresh VT decoder");
+        assert_eq!(
+            fresh_decoder.decode(key_frames, &mut tex),
+            MacVtDecodeStatus::Frame
+        );
+        assert_valid_metal_bgra_pixelbuffer(tex.texture, w, h);
     }
 }
