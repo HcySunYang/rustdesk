@@ -992,6 +992,8 @@ mod macos_runtime {
         }
         let _ = crate::privacy_mode::turn_off_privacy(0, None);
         crate::server::display_service::restore_resolutions();
+        #[cfg(target_os = "macos")]
+        let _ = crate::virtual_display_manager::reset_all();
         std::thread::sleep(Duration::from_millis(250));
     }
 
@@ -1756,6 +1758,8 @@ mod macos_runtime {
             } else {
                 let _ = crate::privacy_mode::turn_off_privacy(0, None);
                 crate::server::display_service::restore_resolutions();
+                #[cfg(target_os = "macos")]
+                let _ = crate::virtual_display_manager::reset_all();
             }
         };
 

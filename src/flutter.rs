@@ -832,15 +832,27 @@ impl FlutterHandler {
     fn make_displays_msg(displays: &Vec<DisplayInfo>) -> String {
         let mut msg_vec = Vec::new();
         for ref d in displays.iter() {
-            let mut h: HashMap<&str, i32> = Default::default();
-            h.insert("x", d.x);
-            h.insert("y", d.y);
-            h.insert("width", d.width);
-            h.insert("height", d.height);
-            h.insert("cursor_embedded", if d.cursor_embedded { 1 } else { 0 });
+            let mut h = serde_json::Map::new();
+            h.insert("x".into(), serde_json::json!(d.x));
+            h.insert("y".into(), serde_json::json!(d.y));
+            h.insert("width".into(), serde_json::json!(d.width));
+            h.insert("height".into(), serde_json::json!(d.height));
+            h.insert(
+                "cursor_embedded".into(),
+                serde_json::json!(if d.cursor_embedded { 1 } else { 0 }),
+            );
+            if !d.name.is_empty() {
+                h.insert("name".into(), serde_json::json!(d.name));
+            }
             if let Some(original_resolution) = d.original_resolution.as_ref() {
-                h.insert("original_width", original_resolution.width);
-                h.insert("original_height", original_resolution.height);
+                h.insert(
+                    "original_width".into(),
+                    serde_json::json!(original_resolution.width),
+                );
+                h.insert(
+                    "original_height".into(),
+                    serde_json::json!(original_resolution.height),
+                );
             }
             // Don't convert scale (x 100) to i32 directly.
             // (d.scale * 100.0f64) as i32 may produces inaccuracies.
@@ -856,9 +868,9 @@ impl FlutterHandler {
             // Send scaled_width for accurate logical scale calculation.
             if d.scale > 0.0 {
                 let scaled_width = (d.width as f64 / d.scale).round() as i32;
-                h.insert("scaled_width", scaled_width);
+                h.insert("scaled_width".into(), serde_json::json!(scaled_width));
             }
-            msg_vec.push(h);
+            msg_vec.push(serde_json::Value::Object(h));
         }
         serde_json::ser::to_string(&msg_vec).unwrap_or("".to_owned())
     }

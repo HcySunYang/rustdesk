@@ -73,7 +73,7 @@ use system_shutdown;
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use crate::virtual_display_manager;
 pub type Sender = mpsc::UnboundedSender<(Instant, Arc<Message>)>;
 
@@ -2375,6 +2375,7 @@ impl Connection {
             platform_additions.insert("has_retina_display".into(), json!(has_retina_display));
             platform_additions.insert("display_hidpi_flags".into(), json!(display_hidpi_flags));
             platform_additions.insert("cursor_pixel_scale".into(), json!(2.0));
+            platform_additions.extend(virtual_display_manager::get_platform_additions());
         }
 
         #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -2573,7 +2574,26 @@ impl Connection {
                     )
                     .await
                 }
-                None => super::display_service::update_get_sync_displays_on_login().await,
+                None => {
+                    #[cfg(target_os = "macos")]
+                    {
+                        let (preferred_w, preferred_h) = self
+                            .options_in_login
+                            .as_ref()
+                            .or(self.lr.option.as_ref())
+                            .map(|o| (o.preferred_virtual_width, o.preferred_virtual_height))
+                            .unwrap_or((None, None));
+                        super::display_service::update_get_sync_displays_on_login_with_preferred(
+                            preferred_w,
+                            preferred_h,
+                        )
+                        .await
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        super::display_service::update_get_sync_displays_on_login().await
+                    }
+                }
             };
             match displays_on_login {
                 Err(err) => {
@@ -2587,6 +2607,19 @@ impl Connection {
                     #[cfg(target_os = "macos")]
                     {
                         self.retina.set_displays(&displays);
+                        // Refresh platform_additions after login display discovery in case a
+                        // headless virtual display was created during update_get_sync_displays_on_login.
+                        let display_hidpi_flags =
+                            super::display_service::get_sync_display_hidpi_flags();
+                        let has_retina_display = display_hidpi_flags.iter().any(|&v| v);
+                        platform_additions
+                            .insert("has_retina_display".into(), json!(has_retina_display));
+                        platform_additions
+                            .insert("display_hidpi_flags".into(), json!(display_hidpi_flags));
+                        platform_additions
+                            .extend(virtual_display_manager::get_platform_additions());
+                        pi.platform_additions =
+                            serde_json::to_string(&platform_additions).unwrap_or("".into());
                     }
                     // A separate primary lookup here could race with display hot-plug.
                     self.display_idx = primary_display_idx;
@@ -4384,7 +4417,7 @@ impl Connection {
                         let set = displays.set.iter().map(|d| *d as usize).collect::<Vec<_>>();
                         self.capture_displays(&add, &sub, &set).await;
                     }
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     Some(misc::Union::ToggleVirtualDisplay(t)) => {
                         if !self.view_camera {
                             self.toggle_virtual_display(t).await;
@@ -5295,6 +5328,100 @@ impl Connection {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    async fn toggle_virtual_display(&mut self, t: ToggleVirtualDisplay) {
+        if self.authed_conn_type() != Some(AuthConnType::Remote)
+            || self.view_camera
+            || !self.keyboard
+        {
+            return;
+        }
+        let make_msg = |text: String| {
+            let mut msg_out = Message::new();
+            let res = MessageBox {
+                msgtype: "nook-nocancel-hasclose".to_owned(),
+                title: "Virtual display".to_owned(),
+                text,
+                link: "".to_owned(),
+                ..Default::default()
+            };
+            msg_out.set_message_box(res);
+            msg_out
+        };
+
+        if t.on {
+            let slot = t.display;
+            let width = t.width;
+            let height = t.height;
+            let hidpi = if width == 0 && height == 0 {
+                true
+            } else {
+                t.hidpi
+            };
+            let res = tokio::task::spawn_blocking(move || {
+                virtual_display_manager::macos::plug_in_manual(slot, width, height, hidpi)
+            })
+            .await;
+            match res {
+                Ok(Ok(_)) => {
+                    display_service::notify_displays_changed();
+                }
+                Ok(Err(e)) => {
+                    log::error!("Failed to plug in macOS virtual display: {}", e);
+                    self.send(make_msg(format!(
+                        "Failed to plug in virtual display: {}",
+                        e
+                    )))
+                    .await;
+                }
+                Err(e) => {
+                    log::error!("Failed to join macOS virtual display create task: {}", e);
+                    self.send(make_msg(format!(
+                        "Failed to plug in virtual display: {}",
+                        e
+                    )))
+                    .await;
+                }
+            }
+        } else {
+            let slot = t.display;
+            let res = tokio::task::spawn_blocking(move || {
+                let has_physical_displays = scrap::Display::all()
+                    .map(|displays| {
+                        displays
+                            .iter()
+                            .any(|d| !virtual_display_manager::macos::is_virtual_display(&d.name()))
+                    })
+                    .unwrap_or(false);
+                virtual_display_manager::macos::plug_out_slot(slot, has_physical_displays)
+            })
+            .await;
+            match res {
+                Ok(Ok(changed)) => {
+                    if changed {
+                        display_service::notify_displays_changed();
+                    }
+                }
+                Ok(Err(e)) => {
+                    log::error!("Failed to plug out macOS virtual display {}: {}", slot, e);
+                    self.send(make_msg(format!(
+                        "Failed to plug out virtual display: {}",
+                        e
+                    )))
+                    .await;
+                }
+                Err(e) => {
+                    log::error!("Failed to join macOS virtual display remove task: {}", e);
+                    self.send(make_msg(format!(
+                        "Failed to plug out virtual display: {}",
+                        e
+                    )))
+                    .await;
+                }
+            }
+        }
+    }
+
     async fn toggle_privacy_mode(&mut self, t: TogglePrivacyMode) {
         if t.on {
             self.turn_on_privacy(t.impl_key).await;
@@ -5330,6 +5457,23 @@ impl Connection {
                 }
                 #[cfg(target_os = "macos")]
                 {
+                    if let Some(res) = virtual_display_manager::macos::change_resolution(
+                        &name,
+                        r.width as _,
+                        r.height as _,
+                    ) {
+                        match res {
+                            Ok(()) => display_service::notify_displays_changed(),
+                            Err(e) => log::error!(
+                                "Failed to change virtual display '{}' resolution to ({},{}): {:?}",
+                                &name,
+                                r.width,
+                                r.height,
+                                e
+                            ),
+                        }
+                        return;
+                    }
                     let scale = display.scale();
                     let safe_scale = if scale > 0.0 { scale } else { 1.0 };
                     let fallback_mode = crate::platform::macos::DisplayModeSnapshot {
@@ -5936,6 +6080,19 @@ impl Connection {
         self.port_forward_socket.take();
         if let Some(mut mux) = self.port_forward_mux.take() {
             mux.close_all();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let my_id = self.inner.id();
+            let other_remote_count = AUTHED_CONNS
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| c.conn_type == AuthConnType::Remote && c.conn_id != my_id)
+                .count();
+            if other_remote_count == 0 && virtual_display_manager::macos::has_any_active() {
+                let _ = tokio::task::spawn_blocking(virtual_display_manager::reset_all).await;
+            }
         }
     }
 
@@ -6604,6 +6761,8 @@ impl Connection {
             && option.custom_fps == 0
             && option.max_bitrate_kbps.is_none()
             && option.capture_scale_mode.is_none()
+            && option.preferred_virtual_width.is_none()
+            && option.preferred_virtual_height.is_none()
             && Self::is_bool_option_not_set(option.lock_after_session_end)
             && Self::is_bool_option_not_set(option.show_remote_cursor)
             && Self::is_bool_option_not_set(option.privacy_mode)
@@ -6749,6 +6908,8 @@ impl Connection {
 
     fn option_has_non_view_camera_login_field(option: &OptionMessage) -> bool {
         !(option.capture_scale_mode.is_none()
+            && option.preferred_virtual_width.is_none()
+            && option.preferred_virtual_height.is_none()
             && Self::is_bool_option_not_set(option.lock_after_session_end)
             && Self::is_bool_option_not_set(option.show_remote_cursor)
             && Self::is_bool_option_not_set(option.privacy_mode)
@@ -6769,6 +6930,8 @@ impl Connection {
             || option.custom_fps != 0
             || option.max_bitrate_kbps.is_some()
             || option.capture_scale_mode.is_some()
+            || option.preferred_virtual_width.is_some()
+            || option.preferred_virtual_height.is_some()
             || option.supported_decoding.is_some()
             || !Self::is_bool_option_not_set(option.lock_after_session_end)
             || !Self::is_bool_option_not_set(option.show_remote_cursor)
@@ -7406,6 +7569,7 @@ extern "C" fn connection_shutdown_hook() {
     {
         display_service::restore_resolutions_silent();
         privacy_mode::macos::restore_privacy_mode_silent();
+        virtual_display_manager::reset_all_silent();
     }
 }
 
@@ -7744,6 +7908,10 @@ pub mod raii {
                 display_service::restore_resolutions();
                 #[cfg(windows)]
                 let _ = virtual_display_manager::reset_all();
+                #[cfg(target_os = "macos")]
+                if virtual_display_manager::macos::has_any_active() {
+                    let _ = virtual_display_manager::reset_all();
+                }
                 #[cfg(target_os = "linux")]
                 if self.1 == AuthConnType::Remote || self.1 == AuthConnType::ViewCamera {
                     wayland::try_close_portal_session();
@@ -9555,6 +9723,51 @@ mod test {
         }
         assert!(!Connection::is_view_camera_scoped_option(&scale_only));
         assert!(!Connection::is_terminal_scoped_option(&scale_only));
+    }
+
+    #[test]
+    fn preferred_virtual_dimensions_option_scope_checks() {
+        let mut decoding_only = OptionMessage::new();
+        decoding_only.supported_decoding = Some(SupportedDecoding::new()).into();
+        assert!(Connection::is_supported_decoding_only_option(&decoding_only));
+
+        let mut decoding_with_vdim = decoding_only.clone();
+        decoding_with_vdim.preferred_virtual_width = Some(2560);
+        decoding_with_vdim.preferred_virtual_height = Some(1440);
+        assert!(!Connection::is_supported_decoding_only_option(
+            &decoding_with_vdim
+        ));
+
+        let mut vdim_only = OptionMessage::new();
+        vdim_only.preferred_virtual_width = Some(2560);
+        vdim_only.preferred_virtual_height = Some(1440);
+
+        let (scoped, violation) =
+            Connection::scoped_login_option(AuthConnType::Remote, &vdim_only);
+        assert_eq!(violation, None);
+        let scoped = scoped.unwrap();
+        assert_eq!(scoped.preferred_virtual_width, Some(2560));
+        assert_eq!(scoped.preferred_virtual_height, Some(1440));
+
+        for limited in [
+            AuthConnType::ViewCamera,
+            AuthConnType::Terminal,
+            AuthConnType::FileTransfer,
+            AuthConnType::PortForward,
+        ] {
+            let (scoped, violation) = Connection::scoped_login_option(limited, &vdim_only);
+            assert!(
+                scoped.is_none(),
+                "{limited:?} must strip preferred_virtual_width/height"
+            );
+            assert_eq!(
+                violation,
+                Some("login.option"),
+                "{limited:?} must report scope violation"
+            );
+        }
+        assert!(!Connection::is_view_camera_scoped_option(&vdim_only));
+        assert!(!Connection::is_terminal_scoped_option(&vdim_only));
     }
 
     #[cfg(target_os = "macos")]

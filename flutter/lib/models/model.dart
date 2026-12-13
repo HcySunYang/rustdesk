@@ -905,6 +905,9 @@ class FfiModel with ChangeNotifier {
     newDisplay.y = double.tryParse(evt['y']) ?? newDisplay.y;
     newDisplay.width = int.tryParse(evt['width']) ?? newDisplay.width;
     newDisplay.height = int.tryParse(evt['height']) ?? newDisplay.height;
+    if (display >= 0 && display < _pi.displays.length) {
+      newDisplay.name = _pi.displays[display].name;
+    }
     newDisplay.cursorEmbedded = int.tryParse(evt['cursor_embedded']) == 1;
     newDisplay.originalWidth = int.tryParse(
             evt['original_width'] ?? kInvalidResolutionValue.toString()) ??
@@ -1972,6 +1975,7 @@ class FfiModel with ChangeNotifier {
     d.y = evt['y']?.toDouble() ?? d.y;
     d.width = evt['width'] ?? d.width;
     d.height = evt['height'] ?? d.height;
+    d.name = evt['name']?.toString() ?? '';
     d.cursorEmbedded = evt['cursor_embedded'] == 1;
     d.originalWidth = evt['original_width'] ?? kInvalidResolutionValue;
     d.originalHeight = evt['original_height'] ?? kInvalidResolutionValue;
@@ -2020,12 +2024,28 @@ class FfiModel with ChangeNotifier {
       for (int i = 0; i < displays.length; ++i) {
         newDisplays.add(evtToDisplay(displays[i]));
       }
+      final oldDisplays = _pi.displays.toList(growable: false);
+      final remappedIdx = remapDisplayIndexByName(
+        currentDisplay: _pi.currentDisplay,
+        oldDisplays: oldDisplays,
+        newDisplays: newDisplays,
+      );
       _pi.displays.value = newDisplays;
       _pi.displaysCount.value = _pi.displays.length;
 
       if (_pi.currentDisplay == kAllDisplayValue) {
         updateCurDisplay(sessionId);
         // to-do: What if the displays are changed?
+      } else if (remappedIdx != null && remappedIdx != _pi.currentDisplay) {
+        // The active display is still present; an earlier display was added or
+        // removed so only its list index shifted. Silently remap without
+        // popping `display_is_plugged_out_msg` or jumping to a different screen.
+        bind.sessionSwitchDisplay(
+          isDesktop: isDesktop,
+          sessionId: sessionId,
+          value: Int32List.fromList([remappedIdx]),
+        );
+        switchToNewDisplay(remappedIdx, sessionId, peerId);
       } else {
         if (_pi.currentDisplay >= 0 &&
             _pi.currentDisplay < _pi.displays.length) {
@@ -2073,6 +2093,7 @@ class FfiModel with ChangeNotifier {
     if (updateData.isEmpty) {
       _pi.platformAdditions.remove(kPlatformAdditionsRustDeskVirtualDisplays);
       _pi.platformAdditions.remove(kPlatformAdditionsAmyuniVirtualDisplays);
+      _pi.platformAdditions.remove(kPlatformAdditionsMacosVirtualDisplays);
     } else {
       try {
         final updateJson = json.decode(updateData) as Map<String, dynamic>;
@@ -5101,6 +5122,7 @@ class Display {
   double y = 0;
   int width = 0;
   int height = 0;
+  String name = '';
   bool cursorEmbedded = false;
   int originalWidth = kInvalidResolutionValue;
   int originalHeight = kInvalidResolutionValue;
@@ -5127,6 +5149,7 @@ class Display {
       other.y == y &&
       other.width == width &&
       other.height == height &&
+      other.name == name &&
       other.cursorEmbedded == cursorEmbedded;
 
   bool get isOriginalResolutionSet =>

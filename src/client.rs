@@ -4247,6 +4247,21 @@ impl LoginConfigHandler {
                 msg.capture_scale_mode = Some(code);
             }
         }
+        #[cfg(target_os = "macos")]
+        if self.conn_type == ConnType::DEFAULT_CONN {
+            if let Some((w, h)) = crate::platform::macos::local_main_display_logical_resolution() {
+                if (crate::virtual_display_manager::macos::MIN_WIDTH
+                    ..=crate::virtual_display_manager::macos::MAX_WIDTH)
+                    .contains(&w)
+                    && (crate::virtual_display_manager::macos::MIN_HEIGHT
+                        ..=crate::virtual_display_manager::macos::MAX_HEIGHT)
+                        .contains(&h)
+                {
+                    msg.preferred_virtual_width = Some(w);
+                    msg.preferred_virtual_height = Some(h);
+                }
+            }
+        }
         let view_only = self.get_toggle_option("view-only");
         if view_only {
             msg.disable_keyboard = BoolOption::Yes.into();

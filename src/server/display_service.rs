@@ -2,7 +2,7 @@ use super::*;
 use crate::common::SimpleCallOnReturn;
 #[cfg(target_os = "linux")]
 use crate::platform::linux::is_x11;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use crate::virtual_display_manager;
 #[cfg(windows)]
 use hbb_common::get_version_number;
@@ -518,6 +518,8 @@ struct SyncDisplaysInfo {
     displays: Vec<DisplayInfo>,
     #[cfg(target_os = "macos")]
     display_hidpi_flags: Vec<bool>,
+    #[cfg(target_os = "macos")]
+    virtual_displays: Vec<virtual_display_manager::macos::ManagedVirtualDisplay>,
     is_synced: bool,
 }
 
@@ -535,15 +537,22 @@ impl SyncDisplaysInfo {
     }
 
     #[cfg(target_os = "macos")]
-    fn check_changed(&mut self, displays: &[DisplayInfo], display_hidpi_flags: &[bool]) {
+    fn check_changed(
+        &mut self,
+        displays: &[DisplayInfo],
+        display_hidpi_flags: &[bool],
+        virtual_displays: &[virtual_display_manager::macos::ManagedVirtualDisplay],
+    ) {
         if self.displays.as_slice() == displays
             && self.display_hidpi_flags.as_slice() == display_hidpi_flags
+            && self.virtual_displays.as_slice() == virtual_displays
         {
             return;
         }
 
         self.displays = displays.to_vec();
         self.display_hidpi_flags = display_hidpi_flags.to_vec();
+        self.virtual_displays = virtual_displays.to_vec();
         if !TEMP_IGNORE_DISPLAYS_CHANGED.load(Ordering::Relaxed) {
             self.is_synced = false;
         }
@@ -719,6 +728,8 @@ pub fn change_resolution_macos(
     record_changed: bool,
     fallback_mode: crate::platform::macos::DisplayModeSnapshot,
 ) -> ResultType<()> {
+    let record_changed =
+        effective_record_changed_macos(record_changed, virtual_display_manager::macos::is_virtual_display(display_name));
     let current_mode =
         crate::platform::macos::current_display_mode(display_name).unwrap_or(fallback_mode);
     apply_macos_resolution_change_with(
@@ -731,6 +742,12 @@ pub fn change_resolution_macos(
         crate::platform::change_resolution,
         crate::platform::macos::restore_display_mode,
     )
+}
+
+#[cfg(target_os = "macos")]
+#[inline]
+fn effective_record_changed_macos(record_changed: bool, is_virtual_display: bool) -> bool {
+    record_changed && !is_virtual_display
 }
 
 #[inline]
@@ -866,6 +883,7 @@ fn build_macos_platform_additions_json(display_hidpi_flags: &[bool]) -> String {
         serde_json::json!(display_hidpi_flags),
     );
     m.insert("cursor_pixel_scale".into(), serde_json::json!(2.0));
+    m.extend(virtual_display_manager::macos::get_platform_additions());
     serde_json::to_string(&m).unwrap_or_default()
 }
 
@@ -1000,11 +1018,22 @@ pub(super) fn get_original_resolution(
     h: usize,
 ) -> MessageField<Resolution> {
     #[cfg(windows)]
-    let is_rustdesk_virtual_display =
+    let is_virtual_display =
         crate::virtual_display_manager::rustdesk_idd::is_virtual_display(&display_name);
-    #[cfg(not(windows))]
-    let is_rustdesk_virtual_display = false;
-    Some(if is_rustdesk_virtual_display {
+    #[cfg(target_os = "macos")]
+    let is_virtual_display = virtual_display_manager::macos::is_virtual_display(display_name);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let is_virtual_display = false;
+    get_original_resolution_with(display_name, w, h, is_virtual_display)
+}
+
+fn get_original_resolution_with(
+    display_name: &str,
+    w: usize,
+    h: usize,
+    is_virtual_display: bool,
+) -> MessageField<Resolution> {
+    Some(if is_virtual_display {
         Resolution {
             width: 0,
             height: 0,
@@ -1040,6 +1069,11 @@ pub(super) fn get_original_resolution(
 
 pub(super) fn get_sync_displays() -> Vec<DisplayInfo> {
     SYNC_DISPLAYS.lock().unwrap().displays.clone()
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn get_sync_display_hidpi_flags() -> Vec<bool> {
+    SYNC_DISPLAYS.lock().unwrap().display_hidpi_flags.clone()
 }
 
 pub(super) fn get_display_info(idx: usize) -> Option<DisplayInfo> {
@@ -1144,10 +1178,11 @@ pub(super) fn update_sync_displays(all: &Vec<Display>) -> Vec<DisplayInfo> {
     #[cfg(target_os = "macos")]
     {
         let hidpi_flags: Vec<bool> = all.iter().map(|d| d.backing_scale() > 1.0).collect();
+        let virtual_displays = virtual_display_manager::macos::active_displays();
         SYNC_DISPLAYS
             .lock()
             .unwrap()
-            .check_changed(&displays, &hidpi_flags);
+            .check_changed(&displays, &hidpi_flags, &virtual_displays);
     }
     #[cfg(not(target_os = "macos"))]
     SYNC_DISPLAYS.lock().unwrap().check_changed(&displays);
@@ -1196,26 +1231,71 @@ async fn late_unless_done<T>(
 
 // Return the primary index with the refreshed list so login cannot mix display snapshots.
 pub async fn update_get_sync_displays_on_login() -> ResultType<(Vec<DisplayInfo>, usize)> {
-    #[cfg(target_os = "linux")]
+    #[cfg(target_os = "macos")]
     {
-        if !is_x11() {
-            let (displays, primary_display_idx) =
-                super::wayland::get_displays_and_primary().await?;
-            let primary_display_idx =
-                normalize_primary_display_idx(primary_display_idx, displays.len());
-            return Ok((displays, primary_display_idx));
-        }
+        return update_get_sync_displays_on_login_with_preferred(None, None).await;
     }
-    #[cfg(not(windows))]
-    let displays = display_service::try_get_displays();
-    #[cfg(windows)]
-    let displays = display_service::try_get_displays_add_amyuni_headless();
-    let displays = displays?;
+    #[cfg(not(target_os = "macos"))]
+    {
+        #[cfg(target_os = "linux")]
+        {
+            if !is_x11() {
+                let (displays, primary_display_idx) =
+                    super::wayland::get_displays_and_primary().await?;
+                let primary_display_idx =
+                    normalize_primary_display_idx(primary_display_idx, displays.len());
+                return Ok((displays, primary_display_idx));
+            }
+        }
+        #[cfg(not(windows))]
+        let displays = display_service::try_get_displays();
+        #[cfg(windows)]
+        let displays = display_service::try_get_displays_add_amyuni_headless();
+        let displays = displays?;
+        let primary_display_idx = get_primary_2(&displays);
+        let sync_displays = update_sync_displays(&displays);
+        let primary_display_idx =
+            normalize_primary_display_idx(primary_display_idx, sync_displays.len());
+        Ok((sync_displays, primary_display_idx))
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub async fn update_get_sync_displays_on_login_with_preferred(
+    preferred_w: Option<u32>,
+    preferred_h: Option<u32>,
+) -> ResultType<(Vec<DisplayInfo>, usize)> {
+    let displays = tokio::task::spawn_blocking(move || {
+        try_get_displays_for_login(preferred_w, preferred_h)
+    })
+    .await
+    .map_err(|e| hbb_common::anyhow::anyhow!("join error querying macOS login displays: {}", e))??;
     let primary_display_idx = get_primary_2(&displays);
     let sync_displays = update_sync_displays(&displays);
     let primary_display_idx =
         normalize_primary_display_idx(primary_display_idx, sync_displays.len());
     Ok((sync_displays, primary_display_idx))
+}
+
+#[cfg(target_os = "macos")]
+pub fn try_get_displays_for_login(
+    preferred_w: Option<u32>,
+    preferred_h: Option<u32>,
+) -> ResultType<Vec<Display>> {
+    let mut displays = Display::all()?;
+    if displays.is_empty() && virtual_display_manager::is_virtual_display_supported() {
+        log::info!(
+            "No displays detected on macOS login; creating headless virtual display (preferred={:?}x{:?})",
+            preferred_w,
+            preferred_h
+        );
+        if let Err(e) = virtual_display_manager::macos::plug_in_headless(preferred_w, preferred_h) {
+            log::error!("Failed to plug in macOS headless virtual display: {}", e);
+        } else {
+            displays = Display::all()?;
+        }
+    }
+    Ok(displays)
 }
 
 #[inline]
@@ -1421,7 +1501,7 @@ mod login_msg_tests {
         ];
 
         // Initial 5K Retina (captured at 1x) + external LoDPI monitor.
-        sync.check_changed(&displays, &[true, false]);
+        sync.check_changed(&displays, &[true, false], &[]);
         let (out_displays, out_flags) = sync
             .get_update_sync_displays()
             .expect("first snapshot should mark unsynced");
@@ -1430,13 +1510,30 @@ mod login_msg_tests {
         assert!(sync.get_update_sync_displays().is_none());
 
         // Same DisplayInfo (1x capture) when secondary upgrades to HiDPI must still trigger sync.
-        sync.check_changed(&displays, &[true, true]);
+        sync.check_changed(&displays, &[true, true], &[]);
         let (_, updated_flags) = sync
             .get_update_sync_displays()
             .expect("physical HiDPI flag change must mark unsynced");
         assert_eq!(updated_flags, vec![true, true]);
 
-        // Verify platform_additions payload carries both has_retina_display and display_hidpi_flags.
+        // Virtual display metadata change with identical DisplayInfo/flags must still trigger sync.
+        let vdisp = crate::virtual_display_manager::macos::ManagedVirtualDisplay {
+            slot: 1,
+            display_id: 42,
+            name: "42".into(),
+            headless: false,
+            width: 1920,
+            height: 1080,
+            hidpi: true,
+        };
+        sync.check_changed(&displays, &[true, true], &[vdisp]);
+        assert!(
+            sync.get_update_sync_displays().is_some(),
+            "virtual display metadata change must mark unsynced"
+        );
+
+        // Verify platform_additions payload carries both has_retina_display and display_hidpi_flags
+        // as well as macOS virtual display capability metadata.
         let msg = super::displays_to_msg(displays, vec![true, false]);
         let parsed: serde_json::Value =
             serde_json::from_str(&msg.peer_info().platform_additions).unwrap();
@@ -1446,6 +1543,14 @@ mod login_msg_tests {
             serde_json::json!([true, false])
         );
         assert_eq!(parsed["cursor_pixel_scale"], serde_json::json!(2.0));
+        assert!(parsed["support_virtual_display"].is_boolean());
+        if parsed["support_virtual_display"] == serde_json::json!(true) {
+            assert!(parsed["macos_virtual_displays"].is_array());
+            assert_eq!(
+                parsed["macos_virtual_display_max_count"],
+                serde_json::json!(3)
+            );
+        }
     }
 }
 
@@ -1754,5 +1859,53 @@ mod changed_resolution_tests {
         let drained = drain_changed_resolutions(&map);
         assert_eq!(drained.len(), 1);
         assert!(map.read().unwrap().is_empty());
+    }
+
+    #[test]
+    fn virtual_display_original_resolution_is_zero_and_isolated_from_changed_resolutions() {
+        let virt = get_original_resolution_with("9001", 2560, 1440, true);
+        assert_eq!(virt.width, 0);
+        assert_eq!(virt.height, 0);
+
+        let phys = get_original_resolution_with("9001", 2560, 1440, false);
+        assert_eq!(phys.width, 2560);
+        assert_eq!(phys.height, 1440);
+
+        assert!(!effective_record_changed_macos(true, true));
+        assert!(effective_record_changed_macos(true, false));
+        assert!(!effective_record_changed_macos(false, false));
+
+        // Virtual display resolution change must never pollute CHANGED_RESOLUTIONS.
+        let map: RwLock<HashMap<String, ChangedResolution>> = Default::default();
+        let orig = DisplayModeSnapshot {
+            width: 1920,
+            height: 1080,
+            is_hidpi: true,
+            refresh_rate: 60.0,
+        };
+        apply_macos_resolution_change_with(
+            &map,
+            "9001",
+            2560,
+            1440,
+            effective_record_changed_macos(true, true),
+            orig,
+            |_, _, _| Ok(()),
+            |_, _| panic!("restore should not be called"),
+        )
+        .unwrap();
+        assert!(map.read().unwrap().is_empty());
+
+        // build_macos_platform_additions_json always includes support_virtual_display key.
+        let json_str = build_macos_platform_additions_json(&[true]);
+        let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
+        assert!(parsed["support_virtual_display"].is_boolean());
+        if parsed["support_virtual_display"] == serde_json::json!(true) {
+            assert!(parsed["macos_virtual_displays"].is_array());
+            assert_eq!(
+                parsed["macos_virtual_display_max_count"],
+                serde_json::json!(3)
+            );
+        }
     }
 }

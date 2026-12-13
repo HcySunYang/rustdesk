@@ -623,6 +623,9 @@ message CaptureDisplays {
 message ToggleVirtualDisplay {
   int32 display = 1;
   bool on = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+  bool hidpi = 5;
 }
 
 message TogglePrivacyMode {
@@ -702,6 +705,8 @@ message OptionMessage {
   BoolOption show_my_cursor = 19;
   optional uint32 max_bitrate_kbps = 20;
   optional uint32 capture_scale_mode = 21;
+  optional uint32 preferred_virtual_width = 22;
+  optional uint32 preferred_virtual_height = 23;
 }
 
 message TestDelay {

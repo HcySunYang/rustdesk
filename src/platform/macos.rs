@@ -165,6 +165,89 @@ extern "C" {
         out_hoty: *mut i32,
     ) -> bool;
     fn MacFreeCursorRgba(ptr: *mut u8);
+    fn MacVirtualDisplayIsSupported() -> bool;
+    fn MacVirtualDisplayCreate(
+        slot: u32,
+        logical_w: u32,
+        logical_h: u32,
+        hidpi: bool,
+        refresh_rate: f64,
+        wait_online: bool,
+    ) -> u32;
+    fn MacVirtualDisplayUpdateResolution(
+        display_id: u32,
+        logical_w: u32,
+        logical_h: u32,
+        hidpi: bool,
+        refresh_rate: f64,
+    ) -> bool;
+    fn MacVirtualDisplayDestroy(display_id: u32) -> bool;
+    fn MacVirtualDisplayDestroyAll() -> u32;
+    fn MacVirtualDisplayDestroyAllSilent();
+    fn MacIsVirtualDisplay(display_id: u32) -> bool;
+    fn MacVirtualDisplaySetTerminationCallback(cb: Option<extern "C" fn(u32)>);
+}
+
+pub fn virtual_display_is_supported() -> bool {
+    unsafe { MacVirtualDisplayIsSupported() }
+}
+
+pub fn virtual_display_create(
+    slot: u32,
+    logical_w: u32,
+    logical_h: u32,
+    hidpi: bool,
+    refresh_rate: f64,
+    wait_online: bool,
+) -> Option<u32> {
+    let id = unsafe {
+        MacVirtualDisplayCreate(slot, logical_w, logical_h, hidpi, refresh_rate, wait_online)
+    };
+    (id != 0).then_some(id)
+}
+
+pub fn virtual_display_update_resolution(
+    display_id: u32,
+    logical_w: u32,
+    logical_h: u32,
+    hidpi: bool,
+    refresh_rate: f64,
+) -> bool {
+    unsafe { MacVirtualDisplayUpdateResolution(display_id, logical_w, logical_h, hidpi, refresh_rate) }
+}
+
+pub fn virtual_display_destroy(display_id: u32) -> bool {
+    unsafe { MacVirtualDisplayDestroy(display_id) }
+}
+
+pub fn virtual_display_destroy_all() -> u32 {
+    unsafe { MacVirtualDisplayDestroyAll() }
+}
+
+pub fn virtual_display_destroy_all_silent() {
+    unsafe { MacVirtualDisplayDestroyAllSilent() }
+}
+
+pub fn is_virtual_display_id(display_id: u32) -> bool {
+    unsafe { MacIsVirtualDisplay(display_id) }
+}
+
+pub fn virtual_display_set_termination_callback(cb: Option<extern "C" fn(u32)>) {
+    unsafe { MacVirtualDisplaySetTerminationCallback(cb) }
+}
+
+pub fn local_main_display_logical_resolution() -> Option<(u32, u32)> {
+    let display_id = scrap::quartz::Display::primary().id();
+    if display_id == 0 {
+        return None;
+    }
+    let (mut width, mut height) = (0u32, 0u32);
+    let ok = unsafe { MacGetMode(display_id, &mut width, &mut height) == YES };
+    if ok && width > 0 && height > 0 {
+        Some((width, height))
+    } else {
+        None
+    }
 }
 
 pub fn post_magnify_gesture(magnification: f64, phase: u32) -> bool {

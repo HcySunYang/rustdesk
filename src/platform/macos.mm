@@ -627,6 +627,8 @@ static void ScheduleAsyncPrivacyModeShutdown(const char* reason) {
     });
 }
 
+extern "C" bool MacIsVirtualDisplay(uint32_t display_id);
+
 // Helper function to apply blackout to all online displays.
 // Must be called while holding g_privacyModeMutex.
 static void ApplyBlackoutToAllDisplays() {
@@ -636,6 +638,9 @@ static void ApplyBlackoutToAllDisplays() {
     CGGetOnlineDisplayList(onlineCount, onlineDisplays.data(), &onlineCount);
     
     for (uint32_t i = 0; i < onlineCount; i++) {
+        if (MacIsVirtualDisplay(onlineDisplays[i])) {
+            continue;
+        }
         ApplyBlackoutToDisplay(onlineDisplays[i]);
     }
 }
@@ -693,6 +698,9 @@ static void RunBlackoutMonitor() {
         
         bool needsReapply = false;
         for (uint32_t i = 0; i < onlineCount; i++) {
+            if (MacIsVirtualDisplay(onlineDisplays[i])) {
+                continue;
+            }
             if (!IsDisplayBlackedOut(onlineDisplays[i])) {
                 needsReapply = true;
                 break;
@@ -762,6 +770,11 @@ static void DisplayReconfigurationCallback(CGDirectDisplayID display, CGDisplayC
     }
     
     if (flags & kCGDisplayAddFlag) {
+        if (MacIsVirtualDisplay(display)) {
+            NSLog(@"Virtual display %u added during privacy mode, skipping gamma blackout", (unsigned)display);
+            ScheduleDelayedBlackoutReapplication("after virtual display added");
+            return;
+        }
         // A display was added - apply blackout to it
         NSLog(@"Display %u added during privacy mode, applying blackout", (unsigned)display);
         std::string uuid = GetDisplayUUID(display);
@@ -1022,6 +1035,9 @@ extern "C" bool MacSetPrivacyMode(bool on) {
 
         for (uint32_t i = 0; i < count; i++) {
             CGDirectDisplayID d = displays[i];
+            if (MacIsVirtualDisplay(d)) {
+                continue;
+            }
             std::string uuid = GetDisplayUUID(d);
             
             if (uuid.empty()) {

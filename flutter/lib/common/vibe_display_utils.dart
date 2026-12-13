@@ -416,3 +416,357 @@ class VibeAutoHiDpiMatcher {
     return bestFit;
   }
 }
+
+/// Default cap on manually created macOS `CGVirtualDisplay` extended screens.
+const int kDefaultMacosVirtualDisplayMaxCount = 3;
+
+const int _kMaxSupportedMacosVirtualDisplayCount = 8;
+
+/// Metadata for an active macOS `CGVirtualDisplay` advertised by the host via
+/// `PeerInfo.platform_additions['macos_virtual_displays']`.
+class VibeMacosVirtualDisplayInfo {
+  const VibeMacosVirtualDisplayInfo({
+    required this.slot,
+    required this.displayId,
+    required this.name,
+    required this.headless,
+    required this.width,
+    required this.height,
+    required this.hidpi,
+  });
+
+  /// Slot `0` is the auto-created clamshell/headless fallback display;
+  /// slots `1..=3` are manually created extended virtual displays.
+  final int slot;
+  final int displayId;
+  final String name;
+  final bool headless;
+  final int width;
+  final int height;
+  final bool hidpi;
+
+  /// Canonical matching key aligned with `Display.name`.
+  String get matchKey => name.isNotEmpty ? name : displayId.toString();
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is VibeMacosVirtualDisplayInfo &&
+          other.slot == slot &&
+          other.displayId == displayId &&
+          other.name == name &&
+          other.headless == headless &&
+          other.width == width &&
+          other.height == height &&
+          other.hidpi == hidpi;
+
+  @override
+  int get hashCode =>
+      Object.hash(slot, displayId, name, headless, width, height, hidpi);
+
+  @override
+  String toString() =>
+      'VibeMacosVirtualDisplayInfo(slot: $slot, displayId: $displayId, '
+      'name: $name, headless: $headless, ${width}x$height, hidpi: $hidpi)';
+}
+
+int? _parseIntField(dynamic raw) {
+  if (raw is int) return raw;
+  if (raw is num) return raw.toInt();
+  if (raw is String) return int.tryParse(raw.trim());
+  return null;
+}
+
+/// Parses `platform_additions['macos_virtual_displays']` into a sorted,
+/// validated list of [VibeMacosVirtualDisplayInfo].
+List<VibeMacosVirtualDisplayInfo> parseMacosVirtualDisplays(
+  Map<String, dynamic>? platformAdditions,
+) {
+  final raw = platformAdditions?[kPlatformAdditionsMacosVirtualDisplays];
+  if (raw is! List) return const <VibeMacosVirtualDisplayInfo>[];
+
+  final result = <VibeMacosVirtualDisplayInfo>[];
+  for (final item in raw) {
+    if (item is! Map) continue;
+    final slot = _parseIntField(item['slot']);
+    if (slot == null || slot < 0) continue;
+
+    final displayId = _parseIntField(item['display_id']) ?? 0;
+    final rawName = (item['name'] ?? '').toString().trim();
+    final name = rawName.isNotEmpty
+        ? rawName
+        : (displayId > 0 ? displayId.toString() : '');
+    if (displayId <= 0 && name.isEmpty) continue;
+
+    final headless = item['headless'] == true;
+    final width = _parseIntField(item['width']) ?? 0;
+    final height = _parseIntField(item['height']) ?? 0;
+    final hidpi = item['hidpi'] == true;
+
+    result.add(VibeMacosVirtualDisplayInfo(
+      slot: slot,
+      displayId: displayId,
+      name: name,
+      headless: headless,
+      width: width,
+      height: height,
+      hidpi: hidpi,
+    ));
+  }
+
+  result.sort((a, b) {
+    final bySlot = a.slot.compareTo(b.slot);
+    if (bySlot != 0) return bySlot;
+    return a.displayId.compareTo(b.displayId);
+  });
+  return List<VibeMacosVirtualDisplayInfo>.unmodifiable(result);
+}
+
+/// Parses `platform_additions['macos_virtual_display_max_count']`, falling back
+/// to [kDefaultMacosVirtualDisplayMaxCount] (`3`) and clamping into a safe range.
+int parseMacosVirtualDisplayMaxCount(Map<String, dynamic>? platformAdditions) {
+  final raw = _parseIntField(
+    platformAdditions?[kPlatformAdditionsMacosVirtualDisplayMaxCount],
+  );
+  if (raw == null || raw <= 0) {
+    return kDefaultMacosVirtualDisplayMaxCount;
+  }
+  return raw.clamp(1, _kMaxSupportedMacosVirtualDisplayCount);
+}
+
+/// Matches a remote [display] to its macOS virtual display metadata, if any.
+VibeMacosVirtualDisplayInfo? findVirtualDisplayForDisplay(
+  Display display,
+  List<VibeMacosVirtualDisplayInfo> virtualDisplays,
+) {
+  if (virtualDisplays.isEmpty) return null;
+  final displayName = display.name.trim();
+  if (displayName.isEmpty) return null;
+
+  for (final v in virtualDisplays) {
+    if (v.name.isNotEmpty && displayName == v.name) {
+      return v;
+    }
+    if (v.displayId > 0 && displayName == v.displayId.toString()) {
+      return v;
+    }
+  }
+  return null;
+}
+
+/// Preset specification for creating a macOS HiDPI extended virtual display.
+class VibeVirtualDisplayPreset {
+  const VibeVirtualDisplayPreset({
+    required this.width,
+    required this.height,
+    this.hidpi = true,
+    this.isMatchLocal = false,
+  });
+
+  final int width;
+  final int height;
+  final bool hidpi;
+  final bool isMatchLocal;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is VibeVirtualDisplayPreset &&
+          other.width == width &&
+          other.height == height &&
+          other.hidpi == hidpi &&
+          other.isMatchLocal == isMatchLocal;
+
+  @override
+  int get hashCode => Object.hash(width, height, hidpi, isMatchLocal);
+
+  @override
+  String toString() =>
+      'VibeVirtualDisplayPreset(${width}x$height, hidpi: $hidpi, '
+      'isMatchLocal: $isMatchLocal)';
+}
+
+/// Builds deduplicated HiDPI creation presets for macOS extended virtual
+/// displays, placing the even-rounded local controller logical size first when
+/// valid (`>= 800×600`).
+List<VibeVirtualDisplayPreset> buildMacosVirtualDisplayPresets(
+  Resolution? localLogical,
+) {
+  final presets = <VibeVirtualDisplayPreset>[];
+  final seen = <(int, int)>{};
+
+  if (localLogical != null &&
+      localLogical.width >= 800 &&
+      localLogical.height >= 600) {
+    final evenW = (localLogical.width ~/ 2) * 2;
+    final evenH = (localLogical.height ~/ 2) * 2;
+    if (evenW >= 800 && evenH >= 600) {
+      presets.add(VibeVirtualDisplayPreset(
+        width: evenW,
+        height: evenH,
+        hidpi: true,
+        isMatchLocal: true,
+      ));
+      seen.add((evenW, evenH));
+    }
+  }
+
+  const standard = <(int, int)>[
+    (1920, 1080),
+    (2560, 1440),
+    (1440, 900),
+  ];
+  for (final (w, h) in standard) {
+    if (seen.add((w, h))) {
+      presets.add(VibeVirtualDisplayPreset(
+        width: w,
+        height: h,
+        hidpi: true,
+        isMatchLocal: false,
+      ));
+    }
+  }
+
+  return List<VibeVirtualDisplayPreset>.unmodifiable(presets);
+}
+
+/// Encodes the JSON payload for `bind.sessionSetCommon` with key
+/// [kSessionCommonCreateVirtualDisplay].
+String encodeCreateVirtualDisplayPayload({
+  int slot = 0,
+  required int width,
+  required int height,
+  bool hidpi = true,
+}) {
+  return jsonEncode(<String, dynamic>{
+    'display': slot,
+    'width': width,
+    'height': height,
+    'hidpi': hidpi,
+  });
+}
+
+/// Collects all matching identifiers (`name` and `displayId`) for currently
+/// active virtual displays so newly created displays can be detected reliably.
+Set<String> collectVirtualDisplayKeys(
+  List<VibeMacosVirtualDisplayInfo> virtualDisplays,
+) {
+  final keys = <String>{};
+  for (final v in virtualDisplays) {
+    if (v.name.isNotEmpty) keys.add(v.name);
+    if (v.displayId > 0) keys.add(v.displayId.toString());
+  }
+  return keys;
+}
+
+/// Selects the best surviving display index to switch to *before* removing a
+/// virtual display, avoiding the disruptive `display_is_plugged_out_msg` popup.
+///
+/// Returns `null` when the currently active display is not being removed (or
+/// when viewing all displays / no surviving display exists).
+int? pickFallbackDisplayAfterVirtualRemove({
+  required int? removingSlot,
+  required int currentDisplay,
+  required List<Display> displays,
+  required List<VibeMacosVirtualDisplayInfo> virtualDisplays,
+  bool removeAll = false,
+}) {
+  if (displays.isEmpty ||
+      currentDisplay < 0 ||
+      currentDisplay >= displays.length) {
+    return null;
+  }
+
+  bool isBeingRemoved(int index) {
+    final info = findVirtualDisplayForDisplay(displays[index], virtualDisplays);
+    if (info == null || info.headless) return false;
+    if (removeAll) return true;
+    return removingSlot != null && info.slot == removingSlot;
+  }
+
+  if (!isBeingRemoved(currentDisplay)) {
+    return null;
+  }
+
+  final surviving = <int>[
+    for (int i = 0; i < displays.length; i++)
+      if (!isBeingRemoved(i)) i,
+  ];
+  if (surviving.isEmpty) return null;
+
+  final primaryIndex = resolvePrimaryDisplayIndex(displays);
+  if (surviving.contains(primaryIndex) &&
+      findVirtualDisplayForDisplay(displays[primaryIndex], virtualDisplays) ==
+          null) {
+    return primaryIndex;
+  }
+
+  for (final idx in surviving) {
+    if (findVirtualDisplayForDisplay(displays[idx], virtualDisplays) == null) {
+      return idx;
+    }
+  }
+
+  if (surviving.contains(primaryIndex)) {
+    return primaryIndex;
+  }
+  return surviving.first;
+}
+
+/// Finds the display index of a newly added virtual display whose key
+/// (`name` / `displayId`) was absent from [previousVirtualKeys].
+///
+/// Prefers newly created manual (`headless == false`) extended displays so
+/// auto-switching lands cleanly on the user's new virtual display tab.
+int? findNewlyAddedVirtualDisplayIndex({
+  required List<Display> displays,
+  required List<VibeMacosVirtualDisplayInfo> virtualDisplays,
+  required Set<String> previousVirtualKeys,
+}) {
+  if (displays.isEmpty || virtualDisplays.isEmpty) return null;
+
+  bool isKnown(VibeMacosVirtualDisplayInfo v) =>
+      (v.name.isNotEmpty && previousVirtualKeys.contains(v.name)) ||
+      (v.displayId > 0 && previousVirtualKeys.contains(v.displayId.toString()));
+
+  int? fallbackHeadlessIdx;
+  for (int i = 0; i < displays.length; i++) {
+    final v = findVirtualDisplayForDisplay(displays[i], virtualDisplays);
+    if (v == null || isKnown(v)) continue;
+    if (!v.headless) {
+      return i;
+    }
+    fallbackHeadlessIdx ??= i;
+  }
+  return fallbackHeadlessIdx;
+}
+
+/// Remaps [currentDisplay] across an [oldDisplays] -> [newDisplays] update by
+/// matching stable [Display.name] identity (e.g. macOS `CGDirectDisplayID`).
+///
+/// Returns the new index in [newDisplays] when the previously active display is
+/// still present (whether unchanged or shifted due to an earlier display being
+/// added/removed), or `null` when [currentDisplay] is `kAllDisplayValue`, out
+/// of bounds, lacks a stable `name`, or is no longer present in [newDisplays].
+int? remapDisplayIndexByName({
+  required int currentDisplay,
+  required List<Display> oldDisplays,
+  required List<Display> newDisplays,
+}) {
+  if (currentDisplay == kAllDisplayValue ||
+      currentDisplay < 0 ||
+      currentDisplay >= oldDisplays.length ||
+      newDisplays.isEmpty) {
+    return null;
+  }
+  final prevName = oldDisplays[currentDisplay].name.trim();
+  if (prevName.isEmpty) {
+    return null;
+  }
+  for (int i = 0; i < newDisplays.length; i++) {
+    if (newDisplays[i].name.trim() == prevName) {
+      return i;
+    }
+  }
+  return null;
+}

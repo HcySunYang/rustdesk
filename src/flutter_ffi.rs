@@ -3102,9 +3102,43 @@ pub fn main_set_common(_key: String, _value: String) {
 
 pub fn session_set_common(session_id: SessionID, key: String, value: String) {
     if let Some(s) = sessions::get_session_by_session_id(&session_id) {
-        if key == "continue-insecure-connection"
-        {
+        if key == "continue-insecure-connection" {
             s.continue_insecure_connection(value == "Y");
+            return;
+        }
+        if key == "vibe-virtual-display-create" {
+            #[derive(serde::Deserialize)]
+            struct VirtualDisplayCreatePayload {
+                #[serde(default)]
+                display: i32,
+                #[serde(default)]
+                width: u32,
+                #[serde(default)]
+                height: u32,
+                #[serde(default = "default_true")]
+                hidpi: bool,
+            }
+            fn default_true() -> bool {
+                true
+            }
+            match serde_json::from_str::<VirtualDisplayCreatePayload>(&value) {
+                Ok(payload) => {
+                    s.toggle_virtual_display_with_mode(
+                        payload.display,
+                        true,
+                        payload.width,
+                        payload.height,
+                        payload.hidpi,
+                    );
+                }
+                Err(e) => {
+                    log::warn!(
+                        "Invalid vibe-virtual-display-create payload '{}': {}",
+                        value,
+                        e
+                    );
+                }
+            }
             return;
         }
     }

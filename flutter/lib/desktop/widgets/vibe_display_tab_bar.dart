@@ -17,7 +17,7 @@ import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
 /// Live session adapter connecting [RemotePage]'s [FFI] state to [VibeDisplayTabBar].
-class VibeRemoteDisplayTabBar extends StatelessWidget {
+class VibeRemoteDisplayTabBar extends StatefulWidget {
   const VibeRemoteDisplayTabBar({
     super.key,
     required this.id,
@@ -44,6 +44,35 @@ class VibeRemoteDisplayTabBar extends StatelessWidget {
   final VoidCallback? onResumeEscapedInput;
   final VoidCallback? onHudTap;
   final bool diagnosticsOpen;
+
+  @override
+  State<VibeRemoteDisplayTabBar> createState() =>
+      _VibeRemoteDisplayTabBarState();
+}
+
+class _VibeRemoteDisplayTabBarState extends State<VibeRemoteDisplayTabBar> {
+  Set<String>? _pendingAutoSwitchPrevVirtualKeys;
+  Timer? _pendingAutoSwitchTimer;
+
+  @override
+  void didUpdateWidget(covariant VibeRemoteDisplayTabBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.id != widget.id || oldWidget.ffi != widget.ffi) {
+      _cancelPendingAutoSwitch();
+    }
+  }
+
+  @override
+  void dispose() {
+    _cancelPendingAutoSwitch();
+    super.dispose();
+  }
+
+  void _cancelPendingAutoSwitch() {
+    _pendingAutoSwitchTimer?.cancel();
+    _pendingAutoSwitchTimer = null;
+    _pendingAutoSwitchPrevVirtualKeys = null;
+  }
 
   Resolution? _resolveLocalLogical(BuildContext context) {
     final flutterView = View.maybeOf(context);
@@ -76,27 +105,28 @@ class VibeRemoteDisplayTabBar extends StatelessWidget {
   }
 
   void _handleSwitchDisplay(int displayIndex) {
-    final pi = ffi.ffiModel.pi;
-    final privacyMode = PrivacyModeState.find(id).value;
+    final pi = widget.ffi.ffiModel.pi;
+    final privacyMode = PrivacyModeState.find(widget.id).value;
     if (privacyMode.isNotEmpty &&
         !allowDisplaySwitchInPrivacyMode(pi, privacyMode)) {
       return;
     }
     if (displayIndex == pi.currentDisplay) return;
-    openMonitorInTheSameTab(displayIndex, ffi, pi, updateCursorPos: false);
+    openMonitorInTheSameTab(displayIndex, widget.ffi, pi,
+        updateCursorPos: false);
   }
 
   void _handleDetachDisplay(int displayIndex) {
-    final pi = ffi.ffiModel.pi;
-    final privacyMode = PrivacyModeState.find(id).value;
+    final pi = widget.ffi.ffiModel.pi;
+    final privacyMode = PrivacyModeState.find(widget.id).value;
     if (!pi.isSupportMultiDisplay || pi.displays.length <= 1) return;
     if (privacyMode.isNotEmpty &&
         !allowDisplaySwitchInPrivacyMode(pi, privacyMode)) {
       return;
     }
     final peerSessionCount = bind.peerGetSessionsCount(
-      id: ffi.id,
-      connType: ffi.connType.index,
+      id: widget.ffi.id,
+      connType: widget.ffi.connType.index,
     );
     final switchBack = pickAdjacentDisplayAfterDetach(
       detachedDisplay: displayIndex,
@@ -105,32 +135,95 @@ class VibeRemoteDisplayTabBar extends StatelessWidget {
       peerSessionCount: peerSessionCount,
     );
     if (switchBack != null) {
-      openMonitorInTheSameTab(switchBack, ffi, pi, updateCursorPos: false);
+      openMonitorInTheSameTab(switchBack, widget.ffi, pi,
+          updateCursorPos: false);
     }
-    openMonitorInNewTabOrWindow(displayIndex, ffi.id, pi);
+    openMonitorInNewTabOrWindow(displayIndex, widget.ffi.id, pi);
   }
 
   void _handleChangeResolution(int width, int height) {
-    final pi = ffi.ffiModel.pi;
+    final pi = widget.ffi.ffiModel.pi;
     if (pi.currentDisplay == kAllDisplayValue) return;
     unawaited(bind.sessionChangeResolution(
-      sessionId: ffi.sessionId,
+      sessionId: widget.ffi.sessionId,
       display: pi.currentDisplay,
       width: width,
       height: height,
     ));
   }
 
-  void _handleVirtualDisplayPressed() {
-    showToast(VibeL10n.current.displayVirtualComingSoonToast);
+  void _handleCreateVirtualDisplay(int width, int height, bool hidpi) {
+    final pi = widget.ffi.ffiModel.pi;
+    final existingVirtual = parseMacosVirtualDisplays(pi.platformAdditions);
+    _pendingAutoSwitchTimer?.cancel();
+    _pendingAutoSwitchPrevVirtualKeys =
+        collectVirtualDisplayKeys(existingVirtual);
+    _pendingAutoSwitchTimer = Timer(const Duration(seconds: 5), () {
+      _pendingAutoSwitchPrevVirtualKeys = null;
+      _pendingAutoSwitchTimer = null;
+    });
+
+    unawaited(bind.sessionSetCommon(
+      sessionId: widget.ffi.sessionId,
+      key: kSessionCommonCreateVirtualDisplay,
+      value: encodeCreateVirtualDisplayPayload(
+        width: width,
+        height: height,
+        hidpi: hidpi,
+      ),
+    ));
+    showToast(VibeL10n.current.displayVirtualCreatingToast);
+  }
+
+  void _handleRemoveVirtualDisplay(int slot) {
+    final pi = widget.ffi.ffiModel.pi;
+    final displays = pi.displays.toList(growable: false);
+    final virtualDisplays = parseMacosVirtualDisplays(pi.platformAdditions);
+    final fallback = pickFallbackDisplayAfterVirtualRemove(
+      removingSlot: slot,
+      currentDisplay: pi.currentDisplay,
+      displays: displays,
+      virtualDisplays: virtualDisplays,
+    );
+    if (fallback != null && fallback != pi.currentDisplay) {
+      openMonitorInTheSameTab(fallback, widget.ffi, pi, updateCursorPos: false);
+    }
+    unawaited(bind.sessionToggleVirtualDisplay(
+      sessionId: widget.ffi.sessionId,
+      index: slot,
+      on: false,
+    ));
+    showToast(VibeL10n.current.displayVirtualRemovingToast);
+  }
+
+  void _handleRemoveAllVirtualDisplays() {
+    final pi = widget.ffi.ffiModel.pi;
+    final displays = pi.displays.toList(growable: false);
+    final virtualDisplays = parseMacosVirtualDisplays(pi.platformAdditions);
+    final fallback = pickFallbackDisplayAfterVirtualRemove(
+      removingSlot: null,
+      currentDisplay: pi.currentDisplay,
+      displays: displays,
+      virtualDisplays: virtualDisplays,
+      removeAll: true,
+    );
+    if (fallback != null && fallback != pi.currentDisplay) {
+      openMonitorInTheSameTab(fallback, widget.ffi, pi, updateCursorPos: false);
+    }
+    unawaited(bind.sessionToggleVirtualDisplay(
+      sessionId: widget.ffi.sessionId,
+      index: kAllVirtualDisplay,
+      on: false,
+    ));
+    showToast(VibeL10n.current.displayVirtualRemovingToast);
   }
 
   @override
   Widget build(BuildContext context) {
     final ffiModel = Provider.of<FfiModel>(context);
     final pi = ffiModel.pi;
-    final currentDisplayState = CurrentDisplayState.find(id);
-    final privacyModeState = PrivacyModeState.find(id);
+    final currentDisplayState = CurrentDisplayState.find(widget.id);
+    final privacyModeState = PrivacyModeState.find(widget.id);
 
     return Obx(() {
       final displays = pi.displays.toList(growable: false);
@@ -140,20 +233,21 @@ class VibeRemoteDisplayTabBar extends StatelessWidget {
           allowDisplaySwitchInPrivacyMode(pi, privacyMode);
       final canDetach = pi.isSupportMultiDisplay && displays.length > 1;
 
-      final prevHint = switchPrevShortcutHintOverride != null
-          ? (switchPrevShortcutHintOverride!.trim().isEmpty
+      final prevHint = widget.switchPrevShortcutHintOverride != null
+          ? (widget.switchPrevShortcutHintOverride!.trim().isEmpty
               ? null
-              : switchPrevShortcutHintOverride!.trim())
+              : widget.switchPrevShortcutHintOverride!.trim())
           : _safeShortcutHint(kShortcutActionSwitchDisplayPrev);
-      final nextHint = switchNextShortcutHintOverride != null
-          ? (switchNextShortcutHintOverride!.trim().isEmpty
+      final nextHint = widget.switchNextShortcutHintOverride != null
+          ? (widget.switchNextShortcutHintOverride!.trim().isEmpty
               ? null
-              : switchNextShortcutHintOverride!.trim())
+              : widget.switchNextShortcutHintOverride!.trim())
           : _safeShortcutHint(kShortcutActionSwitchDisplayNext);
 
-      final activeDisplay = (currentDisplay >= 0 && currentDisplay < displays.length)
-          ? displays[currentDisplay]
-          : null;
+      final activeDisplay =
+          (currentDisplay >= 0 && currentDisplay < displays.length)
+              ? displays[currentDisplay]
+              : null;
       final activeDisplayPhysicalHiDpi = activeDisplay == null
           ? null
           : resolveDisplayPhysicalHiDpi(
@@ -163,6 +257,27 @@ class VibeRemoteDisplayTabBar extends StatelessWidget {
             );
       final supportVirtualDisplay =
           pi.platformAdditions[kPlatformAdditionsSupportVirtualDisplay] == true;
+      final macosVirtualDisplays =
+          parseMacosVirtualDisplays(pi.platformAdditions);
+      final maxVirtualDisplays =
+          parseMacosVirtualDisplayMaxCount(pi.platformAdditions);
+      final canManageVirtualDisplays = ffiModel.keyboard && !ffiModel.viewOnly;
+
+      final pendingPrevKeys = _pendingAutoSwitchPrevVirtualKeys;
+      if (pendingPrevKeys != null) {
+        final newDisplayIdx = findNewlyAddedVirtualDisplayIndex(
+          displays: displays,
+          virtualDisplays: macosVirtualDisplays,
+          previousVirtualKeys: pendingPrevKeys,
+        );
+        if (newDisplayIdx != null) {
+          _cancelPendingAutoSwitch();
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            _handleSwitchDisplay(newDisplayIdx);
+          });
+        }
+      }
 
       return VibeDisplayTabBar(
         displays: displays,
@@ -177,20 +292,25 @@ class VibeRemoteDisplayTabBar extends StatelessWidget {
         localLogicalResolution: _resolveLocalLogical(context),
         activeDisplayPhysicalHiDpi: activeDisplayPhysicalHiDpi,
         showVirtualDisplayButton: supportVirtualDisplay,
-        qualityMonitorModel: ffi.qualityMonitorModel,
+        macosVirtualDisplays: macosVirtualDisplays,
+        maxVirtualDisplays: maxVirtualDisplays,
+        canManageVirtualDisplays: canManageVirtualDisplays,
+        qualityMonitorModel: widget.ffi.qualityMonitorModel,
         switchPrevShortcutHint: prevHint,
         switchNextShortcutHint: nextHint,
         onSwitchDisplay: _handleSwitchDisplay,
         onDetachDisplay: _handleDetachDisplay,
         onChangeResolution: _handleChangeResolution,
-        onVirtualDisplayPressed: _handleVirtualDisplayPressed,
-        showOrbRecallButton: showOrbRecallButton,
-        orbShortcutHint: orbShortcutHint,
-        onRecallOrb: onRecallOrb,
-        inputEscaped: inputEscaped,
-        onResumeEscapedInput: onResumeEscapedInput,
-        onHudTap: onHudTap,
-        diagnosticsOpen: diagnosticsOpen,
+        onCreateVirtualDisplay: _handleCreateVirtualDisplay,
+        onRemoveVirtualDisplay: _handleRemoveVirtualDisplay,
+        onRemoveAllVirtualDisplays: _handleRemoveAllVirtualDisplays,
+        showOrbRecallButton: widget.showOrbRecallButton,
+        orbShortcutHint: widget.orbShortcutHint,
+        onRecallOrb: widget.onRecallOrb,
+        inputEscaped: widget.inputEscaped,
+        onResumeEscapedInput: widget.onResumeEscapedInput,
+        onHudTap: widget.onHudTap,
+        diagnosticsOpen: widget.diagnosticsOpen,
       );
     });
   }
@@ -216,6 +336,9 @@ class VibeDisplayTabBar extends StatelessWidget {
     this.localLogicalResolution,
     this.activeDisplayPhysicalHiDpi,
     this.showVirtualDisplayButton = false,
+    this.macosVirtualDisplays = const <VibeMacosVirtualDisplayInfo>[],
+    this.maxVirtualDisplays = kDefaultMacosVirtualDisplayMaxCount,
+    this.canManageVirtualDisplays = true,
     this.qualityMonitorModel,
     this.switchPrevShortcutHint,
     this.switchNextShortcutHint,
@@ -223,6 +346,9 @@ class VibeDisplayTabBar extends StatelessWidget {
     this.onDetachDisplay,
     this.onChangeResolution,
     this.onVirtualDisplayPressed,
+    this.onCreateVirtualDisplay,
+    this.onRemoveVirtualDisplay,
+    this.onRemoveAllVirtualDisplays,
     this.showOrbRecallButton = false,
     this.orbShortcutHint,
     this.onRecallOrb,
@@ -244,6 +370,9 @@ class VibeDisplayTabBar extends StatelessWidget {
   final Resolution? localLogicalResolution;
   final bool? activeDisplayPhysicalHiDpi;
   final bool showVirtualDisplayButton;
+  final List<VibeMacosVirtualDisplayInfo> macosVirtualDisplays;
+  final int maxVirtualDisplays;
+  final bool canManageVirtualDisplays;
   final QualityMonitorModel? qualityMonitorModel;
   final String? switchPrevShortcutHint;
   final String? switchNextShortcutHint;
@@ -251,6 +380,10 @@ class VibeDisplayTabBar extends StatelessWidget {
   final ValueChanged<int>? onDetachDisplay;
   final void Function(int width, int height)? onChangeResolution;
   final VoidCallback? onVirtualDisplayPressed;
+  final void Function(int width, int height, bool hidpi)?
+      onCreateVirtualDisplay;
+  final ValueChanged<int>? onRemoveVirtualDisplay;
+  final VoidCallback? onRemoveAllVirtualDisplays;
   final bool showOrbRecallButton;
   final String? orbShortcutHint;
   final VoidCallback? onRecallOrb;
@@ -262,6 +395,10 @@ class VibeDisplayTabBar extends StatelessWidget {
   static const Key barKey = Key('vibe_display_tab_bar');
   static const Key allDisplaysTabKey = Key('vibe_display_tab_all');
   static const Key addVirtualDisplayKey = Key('vibe_display_add_virtual');
+  static const Key addVirtualLocalKey = Key('vibe_virtual_add_local');
+  static const Key removeAllVirtualKey = Key('vibe_virtual_remove_all');
+  static const Key virtualLimitReachedKey = Key('vibe_virtual_limit_reached');
+  static const Key virtualHeadlessHintKey = Key('vibe_virtual_headless_hint');
   static const Key hidpiCapsuleKey = Key('vibe_hidpi_capsule');
   static const Key hidpiMatchLocalKey = Key('vibe_hidpi_match_local');
   static const Key hidpiRestoreOriginalKey = Key('vibe_hidpi_restore_original');
@@ -271,6 +408,14 @@ class VibeDisplayTabBar extends StatelessWidget {
 
   static Key displayTabKey(int index) => Key('vibe_display_tab_$index');
   static Key detachButtonKey(int index) => Key('vibe_display_detach_$index');
+  static Key addVirtualPresetKey(int width, int height) =>
+      Key('vibe_virtual_add_${width}x$height');
+  static Key removeVirtualSlotKey(int slot) =>
+      Key('vibe_virtual_remove_slot_$slot');
+  static Key removeVirtualTabKey(int slot) =>
+      Key('vibe_virtual_tab_remove_$slot');
+  static Key virtualTabBadgeKey(int index) =>
+      Key('vibe_virtual_tab_badge_$index');
 
   Display? get _activeDisplay {
     if (currentDisplay == kAllDisplayValue) return null;
@@ -347,22 +492,38 @@ class VibeDisplayTabBar extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
                         for (int i = 0; i < displays.length; i++) ...[
-                          _DisplayTabPill(
-                            key: displayTabKey(i),
-                            index: i,
-                            display: displays[i],
-                            isPrimary: i == primaryIndex,
-                            selected: currentDisplay == i,
-                            canSwitch: canSwitchDisplay,
-                            canDetach: canDetachTab,
-                            shortcutHint: shortcutHint,
-                            onTap: canSwitchDisplay
-                                ? () => onSwitchDisplay?.call(i)
-                                : null,
-                            onDetach: canDetachTab
-                                ? () => onDetachDisplay?.call(i)
-                                : null,
-                          ),
+                          () {
+                            final virtualInfo = findVirtualDisplayForDisplay(
+                              displays[i],
+                              macosVirtualDisplays,
+                            );
+                            final canRemoveVirtualTab = virtualInfo != null &&
+                                !virtualInfo.headless &&
+                                displays.length > 1 &&
+                                canManageVirtualDisplays &&
+                                onRemoveVirtualDisplay != null;
+                            return _DisplayTabPill(
+                              key: displayTabKey(i),
+                              index: i,
+                              display: displays[i],
+                              isPrimary: i == primaryIndex,
+                              selected: currentDisplay == i,
+                              canSwitch: canSwitchDisplay,
+                              canDetach: canDetachTab,
+                              shortcutHint: shortcutHint,
+                              virtualDisplayInfo: virtualInfo,
+                              onTap: canSwitchDisplay
+                                  ? () => onSwitchDisplay?.call(i)
+                                  : null,
+                              onDetach: canDetachTab
+                                  ? () => onDetachDisplay?.call(i)
+                                  : null,
+                              onRemoveVirtual: canRemoveVirtualTab
+                                  ? () =>
+                                      onRemoveVirtualDisplay!(virtualInfo.slot)
+                                  : null,
+                            );
+                          }(),
                           const SizedBox(width: 6),
                         ],
                         if (showAllPill) ...[
@@ -378,9 +539,17 @@ class VibeDisplayTabBar extends StatelessWidget {
                           const SizedBox(width: 6),
                         ],
                         if (showVirtualDisplayButton)
-                          _AddVirtualDisplayPill(
+                          _AddVirtualDisplayMenuPill(
                             key: addVirtualDisplayKey,
-                            onPressed: onVirtualDisplayPressed,
+                            localLogicalResolution: localLogicalResolution,
+                            macosVirtualDisplays: macosVirtualDisplays,
+                            maxVirtualDisplays: maxVirtualDisplays,
+                            canManageVirtualDisplays: canManageVirtualDisplays,
+                            onLegacyPressed: onVirtualDisplayPressed,
+                            onCreateVirtualDisplay: onCreateVirtualDisplay,
+                            onRemoveVirtualDisplay: onRemoveVirtualDisplay,
+                            onRemoveAllVirtualDisplays:
+                                onRemoveAllVirtualDisplays,
                           ),
                       ],
                     ),
@@ -446,8 +615,10 @@ class _DisplayTabPill extends StatefulWidget {
     required this.canSwitch,
     required this.canDetach,
     required this.shortcutHint,
+    this.virtualDisplayInfo,
     required this.onTap,
     required this.onDetach,
+    this.onRemoveVirtual,
   });
 
   final int index;
@@ -457,8 +628,10 @@ class _DisplayTabPill extends StatefulWidget {
   final bool canSwitch;
   final bool canDetach;
   final String? shortcutHint;
+  final VibeMacosVirtualDisplayInfo? virtualDisplayInfo;
   final VoidCallback? onTap;
   final VoidCallback? onDetach;
+  final VoidCallback? onRemoveVirtual;
 
   @override
   State<_DisplayTabPill> createState() => _DisplayTabPillState();
@@ -467,6 +640,7 @@ class _DisplayTabPill extends StatefulWidget {
 class _DisplayTabPillState extends State<_DisplayTabPill> {
   bool _hovered = false;
   bool _detachHovered = false;
+  bool _removeHovered = false;
   Offset? _dragOriginGlobal;
   Offset? _dragStartGlobal;
   Offset _dragCurrentGlobal = Offset.zero;
@@ -589,7 +763,12 @@ class _DisplayTabPillState extends State<_DisplayTabPill> {
     );
     final logicalRes = logicalResolutionOfDisplay(widget.display);
     final resLabel = formatResolutionLabel(logicalRes.width, logicalRes.height);
+    final virtualInfo = widget.virtualDisplayInfo;
     final showDetach = widget.canDetach && (widget.selected || _hovered);
+    final showRemoveVirtual = virtualInfo != null &&
+        !virtualInfo.headless &&
+        widget.onRemoveVirtual != null &&
+        (widget.selected || _hovered);
 
     final Color bgColor;
     final Color borderColor;
@@ -625,7 +804,7 @@ class _DisplayTabPillState extends State<_DisplayTabPill> {
       height: 26,
       padding: EdgeInsets.only(
         left: 9,
-        right: showDetach ? 5 : 9,
+        right: (showDetach || showRemoveVirtual) ? 5 : 9,
       ),
       decoration: BoxDecoration(
         color: bgColor,
@@ -678,6 +857,30 @@ class _DisplayTabPillState extends State<_DisplayTabPill> {
               height: 1.1,
             ),
           ),
+          if (virtualInfo != null) ...[
+            const SizedBox(width: 5),
+            Container(
+              key: VibeDisplayTabBar.virtualTabBadgeKey(widget.index),
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+              decoration: BoxDecoration(
+                color: virtualInfo.headless ? glass.mintSoft : glass.brandSoft,
+                borderRadius: BorderRadius.circular(glass.pillRadius),
+              ),
+              child: Text(
+                virtualInfo.headless
+                    ? l10n.displayVirtualHeadlessBadge
+                    : l10n.displayVirtualBadge,
+                style: TextStyle(
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w600,
+                  color: virtualInfo.headless
+                      ? glass.mint
+                      : glass.brandOrbitStart,
+                  height: 1.1,
+                ),
+              ),
+            ),
+          ],
           if (resLabel.isNotEmpty) ...[
             const SizedBox(width: 5),
             Text(
@@ -719,6 +922,40 @@ class _DisplayTabPillState extends State<_DisplayTabPill> {
                       color: _detachHovered
                           ? glass.brandOrbitStart
                           : glass.textSecondary,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+          if (showRemoveVirtual) ...[
+            const SizedBox(width: 2),
+            Tooltip(
+              message: l10n.displayVirtualRemoveTooltip,
+              waitDuration: const Duration(milliseconds: 350),
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                onEnter: (_) => setState(() => _removeHovered = true),
+                onExit: (_) => setState(() => _removeHovered = false),
+                child: GestureDetector(
+                  key: VibeDisplayTabBar.removeVirtualTabKey(virtualInfo.slot),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onRemoveVirtual,
+                  child: Container(
+                    width: 18,
+                    height: 18,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: _removeHovered
+                          ? glass.amber.withAlpha(glass.isDark ? 75 : 38)
+                          : Colors.transparent,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 12,
+                      color:
+                          _removeHovered ? glass.amber : glass.textSecondary,
                     ),
                   ),
                 ),
@@ -930,24 +1167,69 @@ class _AllDisplaysPillState extends State<_AllDisplaysPill> {
   }
 }
 
-class _AddVirtualDisplayPill extends StatefulWidget {
-  const _AddVirtualDisplayPill({
-    super.key,
-    required this.onPressed,
-  });
+enum _VirtualDisplayMenuActionType { create, removeSlot, removeAll }
 
-  final VoidCallback? onPressed;
+class _VirtualDisplayMenuAction {
+  const _VirtualDisplayMenuAction.create({
+    required this.width,
+    required this.height,
+    required this.hidpi,
+  })  : type = _VirtualDisplayMenuActionType.create,
+        slot = 0;
 
-  @override
-  State<_AddVirtualDisplayPill> createState() => _AddVirtualDisplayPillState();
+  const _VirtualDisplayMenuAction.removeSlot(this.slot)
+      : type = _VirtualDisplayMenuActionType.removeSlot,
+        width = 0,
+        height = 0,
+        hidpi = false;
+
+  const _VirtualDisplayMenuAction.removeAll()
+      : type = _VirtualDisplayMenuActionType.removeAll,
+        slot = kAllVirtualDisplay,
+        width = 0,
+        height = 0,
+        hidpi = false;
+
+  final _VirtualDisplayMenuActionType type;
+  final int slot;
+  final int width;
+  final int height;
+  final bool hidpi;
 }
 
-class _AddVirtualDisplayPillState extends State<_AddVirtualDisplayPill> {
-  bool _hovered = false;
+class _AddVirtualDisplayMenuPill extends StatefulWidget {
+  const _AddVirtualDisplayMenuPill({
+    super.key,
+    required this.localLogicalResolution,
+    required this.macosVirtualDisplays,
+    required this.maxVirtualDisplays,
+    required this.canManageVirtualDisplays,
+    this.onLegacyPressed,
+    this.onCreateVirtualDisplay,
+    this.onRemoveVirtualDisplay,
+    this.onRemoveAllVirtualDisplays,
+  });
+
+  final Resolution? localLogicalResolution;
+  final List<VibeMacosVirtualDisplayInfo> macosVirtualDisplays;
+  final int maxVirtualDisplays;
+  final bool canManageVirtualDisplays;
+  final VoidCallback? onLegacyPressed;
+  final void Function(int width, int height, bool hidpi)?
+      onCreateVirtualDisplay;
+  final ValueChanged<int>? onRemoveVirtualDisplay;
+  final VoidCallback? onRemoveAllVirtualDisplays;
 
   @override
-  Widget build(BuildContext context) {
-    final glass = VibeGlassTheme.of(context);
+  State<_AddVirtualDisplayMenuPill> createState() =>
+      _AddVirtualDisplayMenuPillState();
+}
+
+class _AddVirtualDisplayMenuPillState
+    extends State<_AddVirtualDisplayMenuPill> {
+  bool _hovered = false;
+
+  Widget _buildPillButton(VibeGlassTheme glass) {
     final bgColor = _hovered
         ? (glass.isDark
             ? const Color.fromRGBO(36, 46, 70, 0.86)
@@ -956,38 +1238,368 @@ class _AddVirtualDisplayPillState extends State<_AddVirtualDisplayPill> {
             ? const Color.fromRGBO(24, 32, 50, 0.65)
             : const Color.fromRGBO(255, 255, 255, 0.64));
 
+    return Container(
+      width: 26,
+      height: 26,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(glass.pillRadius),
+        border: Border.all(
+          color: _hovered
+              ? glass.brandOrbitStart.withAlpha(glass.isDark ? 120 : 90)
+              : (glass.isDark
+                  ? glass.glassBorderInner
+                  : glass.glassBorderOuter),
+          width: 0.9,
+        ),
+      ),
+      child: Icon(
+        Icons.add_rounded,
+        size: 14.5,
+        color: _hovered ? glass.textPrimary : glass.textSecondary,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
+    final pill = _buildPillButton(glass);
+
+    if (widget.onCreateVirtualDisplay == null) {
+      return Tooltip(
+        message: l10n.displayAddVirtualTooltip,
+        waitDuration: const Duration(milliseconds: 350),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onLegacyPressed,
+            child: pill,
+          ),
+        ),
+      );
+    }
+
     return Tooltip(
-      message: context.vibeL10n.displayAddVirtualTooltip,
+      message: l10n.displayAddVirtualTooltip,
       waitDuration: const Duration(milliseconds: 350),
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: widget.onPressed,
-          child: Container(
-            width: 26,
-            height: 26,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: bgColor,
-              borderRadius: BorderRadius.circular(glass.pillRadius),
-              border: Border.all(
-                color: _hovered
-                    ? glass.brandOrbitStart.withAlpha(glass.isDark ? 120 : 90)
-                    : (glass.isDark
-                        ? glass.glassBorderInner
-                        : glass.glassBorderOuter),
-                width: 0.9,
-              ),
-            ),
-            child: Icon(
-              Icons.add_rounded,
-              size: 14.5,
-              color: _hovered ? glass.textPrimary : glass.textSecondary,
+        child: PopupMenuButton<_VirtualDisplayMenuAction>(
+          tooltip: '',
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 250, maxWidth: 340),
+          offset: const Offset(0, 32),
+          color: glass.isDark
+              ? const Color(0xFF1A2236)
+              : const Color(0xFFFBFCFF),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(
+              color: glass.isDark
+                  ? glass.glassBorderInner
+                  : glass.glassBorderOuter,
             ),
           ),
+          onSelected: (action) {
+            switch (action.type) {
+              case _VirtualDisplayMenuActionType.create:
+                widget.onCreateVirtualDisplay?.call(
+                  action.width,
+                  action.height,
+                  action.hidpi,
+                );
+              case _VirtualDisplayMenuActionType.removeSlot:
+                widget.onRemoveVirtualDisplay?.call(action.slot);
+              case _VirtualDisplayMenuActionType.removeAll:
+                widget.onRemoveAllVirtualDisplays?.call();
+            }
+          },
+          itemBuilder: (ctx) {
+            final menuL10n = ctx.vibeL10n;
+            final manualDisplays = widget.macosVirtualDisplays
+                .where((v) => !v.headless)
+                .toList(growable: false);
+            final hasHeadless =
+                widget.macosVirtualDisplays.any((v) => v.headless);
+            final limitReached =
+                manualDisplays.length >= widget.maxVirtualDisplays;
+            final canCreate =
+                widget.canManageVirtualDisplays && !limitReached;
+            final presets =
+                buildMacosVirtualDisplayPresets(widget.localLogicalResolution);
+
+            final items = <PopupMenuEntry<_VirtualDisplayMenuAction>>[
+              PopupMenuItem<_VirtualDisplayMenuAction>(
+                enabled: false,
+                height: 28,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.monitor_rounded,
+                      size: 13.5,
+                      color: glass.brandOrbitStart,
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        menuL10n.displayVirtualMenuHeader,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: glass.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ];
+
+            for (final preset in presets) {
+              final resLabel =
+                  formatResolutionLabel(preset.width, preset.height);
+              items.add(
+                PopupMenuItem<_VirtualDisplayMenuAction>(
+                  key: preset.isMatchLocal
+                      ? VibeDisplayTabBar.addVirtualLocalKey
+                      : VibeDisplayTabBar.addVirtualPresetKey(
+                          preset.width,
+                          preset.height,
+                        ),
+                  enabled: canCreate,
+                  height: 36,
+                  value: _VirtualDisplayMenuAction.create(
+                    width: preset.width,
+                    height: preset.height,
+                    hidpi: preset.hidpi,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        preset.isMatchLocal
+                            ? Icons.fit_screen_rounded
+                            : Icons.add_to_queue_rounded,
+                        size: 15,
+                        color: canCreate
+                            ? (preset.isMatchLocal
+                                ? glass.brandOrbitStart
+                                : glass.textSecondary)
+                            : glass.textMuted,
+                      ),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          preset.isMatchLocal
+                              ? menuL10n.displayVirtualMatchLocal(resLabel)
+                              : menuL10n.displayVirtualPresetHiDpi(resLabel),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: preset.isMatchLocal
+                                ? FontWeight.w600
+                                : FontWeight.w500,
+                            color: canCreate
+                                ? glass.textPrimary
+                                : glass.textMuted,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            if (limitReached) {
+              items.add(
+                PopupMenuItem<_VirtualDisplayMenuAction>(
+                  key: VibeDisplayTabBar.virtualLimitReachedKey,
+                  enabled: false,
+                  height: 32,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.info_outline_rounded,
+                        size: 14,
+                        color: glass.amber,
+                      ),
+                      const SizedBox(width: 7),
+                      Flexible(
+                        child: Text(
+                          menuL10n.displayVirtualLimitReached(
+                            widget.maxVirtualDisplays,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                            color: glass.amber,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            if (manualDisplays.isNotEmpty) {
+              items.add(const PopupMenuDivider(height: 10));
+              items.add(
+                PopupMenuItem<_VirtualDisplayMenuAction>(
+                  enabled: false,
+                  height: 26,
+                  child: Text(
+                    menuL10n.displayVirtualActiveSection(
+                      manualDisplays.length,
+                      widget.maxVirtualDisplays,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: glass.textMuted,
+                    ),
+                  ),
+                ),
+              );
+              for (final v in manualDisplays) {
+                final resLabel = formatResolutionLabel(v.width, v.height);
+                final displayRes =
+                    resLabel.isNotEmpty ? resLabel : v.matchKey;
+                final canRemove = widget.canManageVirtualDisplays &&
+                    widget.onRemoveVirtualDisplay != null;
+                items.add(
+                  PopupMenuItem<_VirtualDisplayMenuAction>(
+                    key: VibeDisplayTabBar.removeVirtualSlotKey(v.slot),
+                    enabled: canRemove,
+                    height: 34,
+                    value: _VirtualDisplayMenuAction.removeSlot(v.slot),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.remove_circle_outline_rounded,
+                          size: 15,
+                          color: canRemove
+                              ? glass.textSecondary
+                              : glass.textMuted,
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            menuL10n.displayVirtualRemoveItem(
+                              v.slot,
+                              displayRes,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                              color: canRemove
+                                  ? glass.textPrimary
+                                  : glass.textMuted,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }
+              if (widget.onRemoveAllVirtualDisplays != null) {
+                items.add(
+                  PopupMenuItem<_VirtualDisplayMenuAction>(
+                    key: VibeDisplayTabBar.removeAllVirtualKey,
+                    enabled: widget.canManageVirtualDisplays,
+                    height: 34,
+                    value: const _VirtualDisplayMenuAction.removeAll(),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.delete_sweep_rounded,
+                          size: 15,
+                          color: widget.canManageVirtualDisplays
+                              ? glass.amber
+                              : glass.textMuted,
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            menuL10n.displayVirtualRemoveAll,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: widget.canManageVirtualDisplays
+                                  ? glass.amber
+                                  : glass.textMuted,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }
+            }
+
+            if (hasHeadless) {
+              items.add(const PopupMenuDivider(height: 10));
+              items.add(
+                PopupMenuItem<_VirtualDisplayMenuAction>(
+                  key: VibeDisplayTabBar.virtualHeadlessHintKey,
+                  enabled: false,
+                  height: 36,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.desktop_mac_rounded,
+                        size: 14,
+                        color: glass.mint,
+                      ),
+                      const SizedBox(width: 7),
+                      Flexible(
+                        child: Text(
+                          menuL10n.displayVirtualHeadlessHint,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: glass.textMuted,
+                            height: 1.25,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+
+            return items;
+          },
+          child: pill,
         ),
       ),
     );

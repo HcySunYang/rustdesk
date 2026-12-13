@@ -41,6 +41,14 @@ fn build_mac() {
         .file(vt_file)
         .compile("macos_vt_zerocopy");
     println!("cargo:rerun-if-changed={}", vt_file);
+
+    let vd_file = "src/platform/macos_virtual_display.mm";
+    cc::Build::new()
+        .flag("-std=c++17")
+        .flag("-fobjc-arc")
+        .file(vd_file)
+        .compile("macos_virtual_display");
+    println!("cargo:rerun-if-changed={}", vd_file);
 }
 
 #[cfg(all(windows, feature = "inline"))]

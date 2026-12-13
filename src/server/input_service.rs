@@ -978,6 +978,10 @@ pub fn fix_key_down_timeout_at_exit() {
     }
     EXITING.store(true, Ordering::SeqCst);
     fix_key_down_timeout(true);
+    #[cfg(target_os = "macos")]
+    {
+        let _ = crate::virtual_display_manager::reset_all();
+    }
     log::info!("fix_key_down_timeout_at_exit");
 }
 

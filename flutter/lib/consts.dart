@@ -32,6 +32,11 @@ const String kPlatformAdditionsDisplayHiDpiFlags = "display_hidpi_flags";
 const String kPlatformAdditionsCursorPixelScale = "cursor_pixel_scale";
 const String kPlatformAdditionsSupportVirtualDisplay =
     "support_virtual_display";
+const String kPlatformAdditionsMacosVirtualDisplays = "macos_virtual_displays";
+const String kPlatformAdditionsMacosVirtualDisplayMaxCount =
+    "macos_virtual_display_max_count";
+const String kSessionCommonCreateVirtualDisplay =
+    "vibe-virtual-display-create";
 const String kPlatformAdditionsSupportedPrivacyModeImpl =
     "supported_privacy_mode_impl";
 

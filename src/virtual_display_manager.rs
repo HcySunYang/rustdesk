@@ -1,20 +1,31 @@
+#[cfg(windows)]
 use base::platform::windows::is_windows_version_or_greater;
-use hbb_common::{bail, ResultType};
+#[cfg(windows)]
+use hbb_common::bail;
+use hbb_common::ResultType;
 
 // This string is defined here.
 //  https://github.com/rustdesk-org/RustDeskIddDriver/blob/b370aad3f50028b039aad211df60c8051c4a64d6/RustDeskIddDriver/RustDeskIddDriver.inf#LL73C1-L73C40
+#[cfg(windows)]
 pub const RUSTDESK_IDD_DEVICE_STRING: &'static str = "RustDeskIddDriver Device\0";
+#[cfg(windows)]
 pub const AMYUNI_IDD_DEVICE_STRING: &'static str = "USB Mobile Monitor Virtual Display\0";
 
+#[cfg(windows)]
 const IDD_IMPL: &str = IDD_IMPL_AMYUNI;
+#[cfg(windows)]
 const IDD_IMPL_RUSTDESK: &str = "rustdesk_idd";
+#[cfg(windows)]
 const IDD_IMPL_AMYUNI: &str = "amyuni_idd";
+#[cfg(windows)]
 const IDD_PLUG_OUT_ALL_INDEX: i32 = -1;
 
+#[cfg(windows)]
 pub fn is_amyuni_idd() -> bool {
     IDD_IMPL == IDD_IMPL_AMYUNI
 }
 
+#[cfg(windows)]
 pub fn get_cur_device_string() -> &'static str {
     match IDD_IMPL {
         IDD_IMPL_RUSTDESK => RUSTDESK_IDD_DEVICE_STRING,
@@ -28,47 +39,64 @@ pub fn is_virtual_display_supported() -> bool {
     {
         is_windows_version_or_greater(10, 0, 19041, 0, 0)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::is_supported()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         false
     }
 }
 
 pub fn plug_in_headless() -> ResultType<()> {
+    #[cfg(windows)]
     match IDD_IMPL {
         IDD_IMPL_RUSTDESK => rustdesk_idd::plug_in_headless(),
         IDD_IMPL_AMYUNI => amyuni_idd::plug_in_headless(),
         _ => bail!("Unsupported virtual display implementation."),
     }
+    #[cfg(target_os = "macos")]
+    {
+        macos::plug_in_headless(None, None).map(|_| ())
+    }
 }
 
 pub fn get_platform_additions() -> serde_json::Map<String, serde_json::Value> {
-    let mut map = serde_json::Map::new();
-    if !crate::platform::windows::is_self_service_running() {
-        return map;
-    }
-    map.insert("idd_impl".into(), serde_json::json!(IDD_IMPL));
-    match IDD_IMPL {
-        IDD_IMPL_RUSTDESK => {
-            let virtual_displays = rustdesk_idd::get_virtual_displays();
-            if !virtual_displays.is_empty() {
-                map.insert(
-                    "rustdesk_virtual_displays".into(),
-                    serde_json::json!(virtual_displays),
-                );
-            }
+    #[cfg(windows)]
+    {
+        let mut map = serde_json::Map::new();
+        if !crate::platform::windows::is_self_service_running() {
+            return map;
         }
-        IDD_IMPL_AMYUNI => {
-            let c = amyuni_idd::get_monitor_count();
-            if c > 0 {
-                map.insert("amyuni_virtual_displays".into(), serde_json::json!(c));
+        map.insert("idd_impl".into(), serde_json::json!(IDD_IMPL));
+        match IDD_IMPL {
+            IDD_IMPL_RUSTDESK => {
+                let virtual_displays = rustdesk_idd::get_virtual_displays();
+                if !virtual_displays.is_empty() {
+                    map.insert(
+                        "rustdesk_virtual_displays".into(),
+                        serde_json::json!(virtual_displays),
+                    );
+                }
             }
+            IDD_IMPL_AMYUNI => {
+                let c = amyuni_idd::get_monitor_count();
+                if c > 0 {
+                    map.insert("amyuni_virtual_displays".into(), serde_json::json!(c));
+                }
+            }
+            _ => {}
         }
-        _ => {}
+        map
     }
-    map
+    #[cfg(target_os = "macos")]
+    {
+        macos::get_platform_additions()
+    }
 }
 
+#[cfg(windows)]
 #[inline]
 pub fn plug_in_monitor(idx: u32, modes: Vec<virtual_display::MonitorMode>) -> ResultType<()> {
     match IDD_IMPL {
@@ -78,6 +106,7 @@ pub fn plug_in_monitor(idx: u32, modes: Vec<virtual_display::MonitorMode>) -> Re
     }
 }
 
+#[cfg(windows)]
 pub fn plug_out_monitor(index: i32, force_all: bool, force_one: bool) -> ResultType<()> {
     match IDD_IMPL {
         IDD_IMPL_RUSTDESK => {
@@ -93,6 +122,7 @@ pub fn plug_out_monitor(index: i32, force_all: bool, force_one: bool) -> ResultT
     }
 }
 
+#[cfg(windows)]
 pub fn plug_in_peer_request(modes: Vec<Vec<virtual_display::MonitorMode>>) -> ResultType<Vec<u32>> {
     match IDD_IMPL {
         IDD_IMPL_RUSTDESK => rustdesk_idd::plug_in_peer_request(modes),
@@ -104,6 +134,7 @@ pub fn plug_in_peer_request(modes: Vec<Vec<virtual_display::MonitorMode>>) -> Re
     }
 }
 
+#[cfg(windows)]
 pub fn plug_out_monitor_indices(
     indices: &[u32],
     force_all: bool,
@@ -122,13 +153,24 @@ pub fn plug_out_monitor_indices(
 }
 
 pub fn reset_all() -> ResultType<()> {
+    #[cfg(windows)]
     match IDD_IMPL {
         IDD_IMPL_RUSTDESK => rustdesk_idd::reset_all(),
         IDD_IMPL_AMYUNI => amyuni_idd::reset_all(),
         _ => bail!("Unsupported virtual display implementation."),
     }
+    #[cfg(target_os = "macos")]
+    {
+        macos::reset_all()
+    }
 }
 
+#[cfg(target_os = "macos")]
+pub fn reset_all_silent() {
+    macos::reset_all_silent();
+}
+
+#[cfg(windows)]
 pub mod rustdesk_idd {
     use super::windows;
     use hbb_common::{allow_err, bail, lazy_static, log, ResultType};
@@ -382,6 +424,7 @@ pub mod rustdesk_idd {
     }
 }
 
+#[cfg(windows)]
 pub mod amyuni_idd {
     use super::windows;
     use crate::platform::{reg_display_settings, win_device};
@@ -992,6 +1035,7 @@ pub mod amyuni_idd {
     }
 }
 
+#[cfg(windows)]
 mod windows {
     use std::ptr::null_mut;
     use winapi::{
@@ -1176,5 +1220,971 @@ mod windows {
         }
 
         display_drivers
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub mod macos {
+    use hbb_common::{anyhow::anyhow, bail, lazy_static, log, ResultType};
+    use std::{
+        collections::{BTreeMap, HashSet},
+        sync::{Mutex, Once},
+    };
+
+    pub const MACOS_MAX_MANUAL_VIRTUAL_DISPLAYS: u32 = 3;
+    pub const HEADLESS_SLOT: u32 = 0;
+    pub const DEFAULT_WIDTH: u32 = 1920;
+    pub const DEFAULT_HEIGHT: u32 = 1080;
+    pub const MIN_WIDTH: u32 = 800;
+    pub const MIN_HEIGHT: u32 = 600;
+    pub const MAX_WIDTH: u32 = 5120;
+    pub const MAX_HEIGHT: u32 = 2880;
+    pub const MAX_HIDPI_PIXEL_WIDTH: u32 = 6144;
+    pub const MAX_HIDPI_PIXEL_HEIGHT: u32 = 3456;
+    pub const DEFAULT_REFRESH_RATE: f64 = 60.0;
+    pub const PLUG_OUT_ALL_SLOT: i32 = -1;
+
+    #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+    pub struct ManagedVirtualDisplay {
+        pub slot: u32,
+        pub display_id: u32,
+        pub name: String,
+        pub headless: bool,
+        pub width: u32,
+        pub height: u32,
+        pub hidpi: bool,
+    }
+
+    pub fn normalize_virtual_display_mode(
+        width: u32,
+        height: u32,
+        hidpi: bool,
+    ) -> (u32, u32, bool) {
+        let (raw_w, raw_h) = if width == 0 || height == 0 {
+            (DEFAULT_WIDTH, DEFAULT_HEIGHT)
+        } else {
+            (width, height)
+        };
+        let w = raw_w.clamp(MIN_WIDTH, MAX_WIDTH) & !1;
+        let h = raw_h.clamp(MIN_HEIGHT, MAX_HEIGHT) & !1;
+        let effective_hidpi = hidpi
+            && w.saturating_mul(2) <= MAX_HIDPI_PIXEL_WIDTH
+            && h.saturating_mul(2) <= MAX_HIDPI_PIXEL_HEIGHT;
+        (w, h, effective_hidpi)
+    }
+
+    pub trait MacVirtualDisplayBackend: Send + Sync {
+        fn is_supported(&self) -> bool;
+        fn create(
+            &self,
+            slot: u32,
+            width: u32,
+            height: u32,
+            hidpi: bool,
+            refresh_rate: f64,
+            wait_online: bool,
+        ) -> Option<u32>;
+        fn update_resolution(
+            &self,
+            display_id: u32,
+            width: u32,
+            height: u32,
+            hidpi: bool,
+            refresh_rate: f64,
+        ) -> bool;
+        fn destroy(&self, display_id: u32) -> bool;
+        fn destroy_all(&self) -> u32;
+        fn destroy_all_silent(&self);
+        fn register_hooks(&self) {}
+    }
+
+    pub struct RealMacVirtualDisplayBackend;
+
+    impl MacVirtualDisplayBackend for RealMacVirtualDisplayBackend {
+        fn is_supported(&self) -> bool {
+            crate::platform::macos::virtual_display_is_supported()
+        }
+
+        fn create(
+            &self,
+            slot: u32,
+            width: u32,
+            height: u32,
+            hidpi: bool,
+            refresh_rate: f64,
+            wait_online: bool,
+        ) -> Option<u32> {
+            crate::platform::macos::virtual_display_create(
+                slot,
+                width,
+                height,
+                hidpi,
+                refresh_rate,
+                wait_online,
+            )
+        }
+
+        fn update_resolution(
+            &self,
+            display_id: u32,
+            width: u32,
+            height: u32,
+            hidpi: bool,
+            refresh_rate: f64,
+        ) -> bool {
+            crate::platform::macos::virtual_display_update_resolution(
+                display_id,
+                width,
+                height,
+                hidpi,
+                refresh_rate,
+            )
+        }
+
+        fn destroy(&self, display_id: u32) -> bool {
+            crate::platform::macos::virtual_display_destroy(display_id)
+        }
+
+        fn destroy_all(&self) -> u32 {
+            crate::platform::macos::virtual_display_destroy_all()
+        }
+
+        fn destroy_all_silent(&self) {
+            crate::platform::macos::virtual_display_destroy_all_silent();
+        }
+
+        fn register_hooks(&self) {
+            static HOOKS_ONCE: Once = Once::new();
+            HOOKS_ONCE.call_once(|| {
+                crate::platform::macos::virtual_display_set_termination_callback(Some(
+                    on_native_display_terminated,
+                ));
+                shutdown_hooks::add_shutdown_hook(macos_virtual_display_shutdown_hook);
+            });
+        }
+    }
+
+    extern "C" fn on_native_display_terminated(display_id: u32) {
+        if on_display_terminated(display_id) {
+            log::warn!(
+                "macOS virtual display {} was terminated unexpectedly; notifying display service",
+                display_id
+            );
+            crate::server::display_service::notify_displays_changed();
+        }
+    }
+
+    extern "C" fn macos_virtual_display_shutdown_hook() {
+        reset_all_silent();
+    }
+
+    #[derive(Default)]
+    struct ManagerState {
+        displays: BTreeMap<u32, ManagedVirtualDisplay>,
+        pending_slots: HashSet<u32>,
+        generation: u64,
+    }
+
+    pub struct MacVirtualDisplayManager<B: MacVirtualDisplayBackend> {
+        state: Mutex<ManagerState>,
+        backend: B,
+    }
+
+    impl<B: MacVirtualDisplayBackend> MacVirtualDisplayManager<B> {
+        pub fn new(backend: B) -> Self {
+            Self {
+                state: Mutex::new(ManagerState::default()),
+                backend,
+            }
+        }
+
+        pub fn is_supported(&self) -> bool {
+            self.backend.is_supported()
+        }
+
+        pub fn plug_in_headless(
+            &self,
+            preferred_w: Option<u32>,
+            preferred_h: Option<u32>,
+        ) -> ResultType<u32> {
+            if !self.backend.is_supported() {
+                bail!("Virtual display is not supported on this macOS version");
+            }
+            let start_gen = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(existing) = state.displays.get(&HEADLESS_SLOT) {
+                    return Ok(existing.display_id);
+                }
+                if !state.pending_slots.insert(HEADLESS_SLOT) {
+                    bail!("Headless virtual display creation already in progress");
+                }
+                state.generation
+            };
+
+            self.backend.register_hooks();
+            let (w, h, hidpi) = normalize_virtual_display_mode(
+                preferred_w.unwrap_or(0),
+                preferred_h.unwrap_or(0),
+                true,
+            );
+            let created = self
+                .backend
+                .create(HEADLESS_SLOT, w, h, hidpi, DEFAULT_REFRESH_RATE, true);
+
+            let mut stale_to_destroy = None;
+            let result = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.pending_slots.remove(&HEADLESS_SLOT);
+                match created {
+                    Some(display_id) if display_id != 0 => {
+                        if state.generation != start_gen {
+                            stale_to_destroy = Some(display_id);
+                            Err(anyhow!("Virtual display creation cancelled by reset"))
+                        } else {
+                            let entry = ManagedVirtualDisplay {
+                                slot: HEADLESS_SLOT,
+                                display_id,
+                                name: display_id.to_string(),
+                                headless: true,
+                                width: w,
+                                height: h,
+                                hidpi,
+                            };
+                            state.displays.insert(HEADLESS_SLOT, entry);
+                            Ok(display_id)
+                        }
+                    }
+                    _ => Err(anyhow!("Failed to create macOS headless virtual display")),
+                }
+            };
+            if let Some(id) = stale_to_destroy {
+                let _ = self.backend.destroy(id);
+            }
+            result
+        }
+
+        pub fn plug_in_manual(
+            &self,
+            requested_slot: i32,
+            width: u32,
+            height: u32,
+            hidpi: bool,
+        ) -> ResultType<ManagedVirtualDisplay> {
+            if !self.backend.is_supported() {
+                bail!("Virtual display is not supported on this macOS version");
+            }
+
+            let (slot, start_gen) = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let active_manual = state
+                    .displays
+                    .keys()
+                    .filter(|&&s| s != HEADLESS_SLOT)
+                    .count()
+                    + state
+                        .pending_slots
+                        .iter()
+                        .filter(|&&s| s != HEADLESS_SLOT)
+                        .count();
+                if active_manual >= MACOS_MAX_MANUAL_VIRTUAL_DISPLAYS as usize {
+                    bail!(
+                        "Maximum of {} virtual displays reached",
+                        MACOS_MAX_MANUAL_VIRTUAL_DISPLAYS
+                    );
+                }
+
+                let slot = if requested_slot == 0 {
+                    (1..=MACOS_MAX_MANUAL_VIRTUAL_DISPLAYS)
+                        .find(|s| {
+                            !state.displays.contains_key(s) && !state.pending_slots.contains(s)
+                        })
+                        .ok_or_else(|| {
+                            anyhow!(
+                                "Maximum of {} virtual displays reached",
+                                MACOS_MAX_MANUAL_VIRTUAL_DISPLAYS
+                            )
+                        })?
+                } else if (1..=(MACOS_MAX_MANUAL_VIRTUAL_DISPLAYS as i32))
+                    .contains(&requested_slot)
+                {
+                    let s = requested_slot as u32;
+                    if state.displays.contains_key(&s) || state.pending_slots.contains(&s) {
+                        bail!("Virtual display slot {} is already active", s);
+                    }
+                    s
+                } else {
+                    bail!("Invalid virtual display slot {}", requested_slot);
+                };
+
+                state.pending_slots.insert(slot);
+                (slot, state.generation)
+            };
+
+            self.backend.register_hooks();
+            let (w, h, effective_hidpi) = normalize_virtual_display_mode(width, height, hidpi);
+            let created = self.backend.create(
+                slot,
+                w,
+                h,
+                effective_hidpi,
+                DEFAULT_REFRESH_RATE,
+                true,
+            );
+
+            let mut stale_to_destroy = None;
+            let result = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.pending_slots.remove(&slot);
+                match created {
+                    Some(display_id) if display_id != 0 => {
+                        if state.generation != start_gen {
+                            stale_to_destroy = Some(display_id);
+                            Err(anyhow!("Virtual display creation cancelled by reset"))
+                        } else {
+                            let entry = ManagedVirtualDisplay {
+                                slot,
+                                display_id,
+                                name: display_id.to_string(),
+                                headless: false,
+                                width: w,
+                                height: h,
+                                hidpi: effective_hidpi,
+                            };
+                            state.displays.insert(slot, entry.clone());
+                            Ok(entry)
+                        }
+                    }
+                    _ => Err(anyhow!(
+                        "Failed to create macOS virtual display on slot {}",
+                        slot
+                    )),
+                }
+            };
+            if let Some(id) = stale_to_destroy {
+                let _ = self.backend.destroy(id);
+            }
+            result
+        }
+
+        pub fn plug_out_slot(&self, slot: i32, has_physical_displays: bool) -> ResultType<bool> {
+            let removed_ids: Vec<u32> = if slot == PLUG_OUT_ALL_SLOT {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let slots_to_remove: Vec<u32> = state
+                    .displays
+                    .keys()
+                    .copied()
+                    .filter(|&s| s != HEADLESS_SLOT || has_physical_displays)
+                    .collect();
+                slots_to_remove
+                    .into_iter()
+                    .filter_map(|s| state.displays.remove(&s).map(|d| d.display_id))
+                    .collect()
+            } else if slot == HEADLESS_SLOT as i32 {
+                if !has_physical_displays {
+                    bail!("Cannot remove headless virtual display when no physical display is connected");
+                }
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                state
+                    .displays
+                    .remove(&HEADLESS_SLOT)
+                    .map(|d| vec![d.display_id])
+                    .unwrap_or_default()
+            } else if (1..=(MACOS_MAX_MANUAL_VIRTUAL_DISPLAYS as i32)).contains(&slot) {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                state
+                    .displays
+                    .remove(&(slot as u32))
+                    .map(|d| vec![d.display_id])
+                    .unwrap_or_default()
+            } else {
+                bail!("Invalid virtual display slot {}", slot);
+            };
+
+            if removed_ids.is_empty() {
+                return Ok(false);
+            }
+            for id in removed_ids {
+                let _ = self.backend.destroy(id);
+            }
+            Ok(true)
+        }
+
+        pub fn change_resolution(
+            &self,
+            display_name: &str,
+            width: u32,
+            height: u32,
+        ) -> Option<ResultType<()>> {
+            let display_id = display_name.parse::<u32>().ok()?;
+            let (slot, prev_hidpi) = {
+                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                state
+                    .displays
+                    .values()
+                    .find(|d| d.display_id == display_id)
+                    .map(|d| (d.slot, d.hidpi))?
+            };
+
+            let (w, h, effective_hidpi) = normalize_virtual_display_mode(width, height, prev_hidpi);
+            if !self.backend.update_resolution(
+                display_id,
+                w,
+                h,
+                effective_hidpi,
+                DEFAULT_REFRESH_RATE,
+            ) {
+                return Some(Err(anyhow!(
+                    "Failed to update macOS virtual display {} resolution to {}x{}",
+                    display_id,
+                    w,
+                    h
+                )));
+            }
+
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = state.displays.get_mut(&slot) {
+                if entry.display_id == display_id {
+                    entry.width = w;
+                    entry.height = h;
+                    entry.hidpi = effective_hidpi;
+                }
+            }
+            Some(Ok(()))
+        }
+
+        pub fn is_virtual_display(&self, display_name: &str) -> bool {
+            let Ok(id) = display_name.parse::<u32>() else {
+                return false;
+            };
+            self.is_virtual_display_id(id)
+        }
+
+        pub fn is_virtual_display_id(&self, id: u32) -> bool {
+            if id == 0 {
+                return false;
+            }
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.displays.values().any(|d| d.display_id == id)
+        }
+
+        pub fn active_displays(&self) -> Vec<ManagedVirtualDisplay> {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.displays.values().cloned().collect()
+        }
+
+        pub fn has_any_active(&self) -> bool {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            !state.displays.is_empty()
+        }
+
+        pub fn on_display_terminated(&self, display_id: u32) -> bool {
+            if display_id == 0 {
+                return false;
+            }
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let slot = state
+                .displays
+                .iter()
+                .find_map(|(&slot, d)| (d.display_id == display_id).then_some(slot));
+            if let Some(slot) = slot {
+                state.displays.remove(&slot);
+                true
+            } else {
+                false
+            }
+        }
+
+        pub fn reset_all(&self) -> ResultType<()> {
+            let removed_ids: Vec<u32> = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.generation = state.generation.wrapping_add(1);
+                let ids = state.displays.values().map(|d| d.display_id).collect();
+                state.displays.clear();
+                ids
+            };
+            for id in removed_ids {
+                let _ = self.backend.destroy(id);
+            }
+            let _ = self.backend.destroy_all();
+            Ok(())
+        }
+
+        pub fn reset_all_silent(&self) {
+            if let Ok(mut state) = self.state.try_lock() {
+                state.generation = state.generation.wrapping_add(1);
+                state.displays.clear();
+            }
+            self.backend.destroy_all_silent();
+        }
+
+        pub fn get_platform_additions(&self) -> serde_json::Map<String, serde_json::Value> {
+            let mut map = serde_json::Map::new();
+            let supported = self.backend.is_supported();
+            map.insert(
+                "support_virtual_display".into(),
+                serde_json::json!(supported),
+            );
+            if supported {
+                map.insert(
+                    "macos_virtual_displays".into(),
+                    serde_json::json!(self.active_displays()),
+                );
+                map.insert(
+                    "macos_virtual_display_max_count".into(),
+                    serde_json::json!(MACOS_MAX_MANUAL_VIRTUAL_DISPLAYS),
+                );
+            }
+            map
+        }
+    }
+
+    impl<B: MacVirtualDisplayBackend> Drop for MacVirtualDisplayManager<B> {
+        fn drop(&mut self) {
+            let ids: Vec<u32> = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.generation = state.generation.wrapping_add(1);
+                let ids = state.displays.values().map(|d| d.display_id).collect();
+                state.displays.clear();
+                ids
+            };
+            for id in ids {
+                let _ = self.backend.destroy(id);
+            }
+        }
+    }
+
+    lazy_static::lazy_static! {
+        static ref MACOS_VIRTUAL_DISPLAY_MANAGER: MacVirtualDisplayManager<RealMacVirtualDisplayBackend> =
+            MacVirtualDisplayManager::new(RealMacVirtualDisplayBackend);
+    }
+
+    pub fn is_supported() -> bool {
+        MACOS_VIRTUAL_DISPLAY_MANAGER.is_supported()
+    }
+
+    pub fn plug_in_headless(
+        preferred_w: Option<u32>,
+        preferred_h: Option<u32>,
+    ) -> ResultType<u32> {
+        MACOS_VIRTUAL_DISPLAY_MANAGER.plug_in_headless(preferred_w, preferred_h)
+    }
+
+    pub fn plug_in_manual(
+        requested_slot: i32,
+        width: u32,
+        height: u32,
+        hidpi: bool,
+    ) -> ResultType<ManagedVirtualDisplay> {
+        MACOS_VIRTUAL_DISPLAY_MANAGER.plug_in_manual(requested_slot, width, height, hidpi)
+    }
+
+    pub fn plug_out_slot(slot: i32, has_physical_displays: bool) -> ResultType<bool> {
+        MACOS_VIRTUAL_DISPLAY_MANAGER.plug_out_slot(slot, has_physical_displays)
+    }
+
+    pub fn change_resolution(
+        display_name: &str,
+        width: u32,
+        height: u32,
+    ) -> Option<ResultType<()>> {
+        MACOS_VIRTUAL_DISPLAY_MANAGER.change_resolution(display_name, width, height)
+    }
+
+    pub fn is_virtual_display(display_name: &str) -> bool {
+        MACOS_VIRTUAL_DISPLAY_MANAGER.is_virtual_display(display_name)
+    }
+
+    pub fn is_virtual_display_id(id: u32) -> bool {
+        MACOS_VIRTUAL_DISPLAY_MANAGER.is_virtual_display_id(id)
+    }
+
+    pub fn active_displays() -> Vec<ManagedVirtualDisplay> {
+        MACOS_VIRTUAL_DISPLAY_MANAGER.active_displays()
+    }
+
+    pub fn has_any_active() -> bool {
+        MACOS_VIRTUAL_DISPLAY_MANAGER.has_any_active()
+    }
+
+    pub fn on_display_terminated(display_id: u32) -> bool {
+        MACOS_VIRTUAL_DISPLAY_MANAGER.on_display_terminated(display_id)
+    }
+
+    pub fn reset_all() -> ResultType<()> {
+        MACOS_VIRTUAL_DISPLAY_MANAGER.reset_all()
+    }
+
+    pub fn reset_all_silent() {
+        MACOS_VIRTUAL_DISPLAY_MANAGER.reset_all_silent();
+    }
+
+    pub fn get_platform_additions() -> serde_json::Map<String, serde_json::Value> {
+        MACOS_VIRTUAL_DISPLAY_MANAGER.get_platform_additions()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::sync::{
+            atomic::{AtomicBool, AtomicU32, Ordering},
+            Arc,
+        };
+
+        #[derive(Default)]
+        struct MockState {
+            supported: bool,
+            fail_create: bool,
+            fail_update: bool,
+            next_id: u32,
+            live_ids: HashSet<u32>,
+            created_calls: Vec<(u32, u32, u32, bool)>,
+            updated_calls: Vec<(u32, u32, u32, bool)>,
+            destroyed_ids: Vec<u32>,
+            destroy_all_count: u32,
+            destroy_all_silent_count: u32,
+            hooks_registered: u32,
+        }
+
+        #[derive(Clone)]
+        struct MockBackend {
+            inner: Arc<Mutex<MockState>>,
+        }
+
+        impl MockBackend {
+            fn new(supported: bool) -> Self {
+                Self {
+                    inner: Arc::new(Mutex::new(MockState {
+                        supported,
+                        next_id: 100,
+                        ..Default::default()
+                    })),
+                }
+            }
+        }
+
+        impl MacVirtualDisplayBackend for MockBackend {
+            fn is_supported(&self) -> bool {
+                self.inner.lock().unwrap().supported
+            }
+
+            fn create(
+                &self,
+                slot: u32,
+                width: u32,
+                height: u32,
+                hidpi: bool,
+                _refresh_rate: f64,
+                _wait_online: bool,
+            ) -> Option<u32> {
+                let mut s = self.inner.lock().unwrap();
+                s.created_calls.push((slot, width, height, hidpi));
+                if s.fail_create {
+                    return None;
+                }
+                let id = s.next_id;
+                s.next_id += 1;
+                s.live_ids.insert(id);
+                Some(id)
+            }
+
+            fn update_resolution(
+                &self,
+                display_id: u32,
+                width: u32,
+                height: u32,
+                hidpi: bool,
+                _refresh_rate: f64,
+            ) -> bool {
+                let mut s = self.inner.lock().unwrap();
+                s.updated_calls.push((display_id, width, height, hidpi));
+                !s.fail_update && s.live_ids.contains(&display_id)
+            }
+
+            fn destroy(&self, display_id: u32) -> bool {
+                let mut s = self.inner.lock().unwrap();
+                s.destroyed_ids.push(display_id);
+                s.live_ids.remove(&display_id)
+            }
+
+            fn destroy_all(&self) -> u32 {
+                let mut s = self.inner.lock().unwrap();
+                s.destroy_all_count += 1;
+                let count = s.live_ids.len() as u32;
+                s.live_ids.clear();
+                count
+            }
+
+            fn destroy_all_silent(&self) {
+                let mut s = self.inner.lock().unwrap();
+                s.destroy_all_silent_count += 1;
+                s.live_ids.clear();
+            }
+
+            fn register_hooks(&self) {
+                self.inner.lock().unwrap().hooks_registered += 1;
+            }
+        }
+
+        #[test]
+        fn normalize_mode_defaults_clamps_evens_and_hidpi_ceiling() {
+            assert_eq!(normalize_virtual_display_mode(0, 0, true), (1920, 1080, true));
+            assert_eq!(normalize_virtual_display_mode(0, 1440, false), (1920, 1080, false));
+            assert_eq!(normalize_virtual_display_mode(400, 300, true), (800, 600, true));
+            assert_eq!(
+                normalize_virtual_display_mode(1921, 1081, true),
+                (1920, 1080, true)
+            );
+            // 3072x1728 * 2 == 6144x3456 fits ceiling.
+            assert_eq!(
+                normalize_virtual_display_mode(3072, 1728, true),
+                (3072, 1728, true)
+            );
+            // 3074x1728 * 2 > 6144 downgrades HiDPI to false.
+            assert_eq!(
+                normalize_virtual_display_mode(3074, 1728, true),
+                (3074, 1728, false)
+            );
+            // 5120x2880 stays clamped at 1x.
+            assert_eq!(
+                normalize_virtual_display_mode(9999, 9999, true),
+                (5120, 2880, false)
+            );
+        }
+
+        #[test]
+        fn manual_slot_allocation_reuse_limit_and_validation() {
+            let backend = MockBackend::new(true);
+            let mgr = MacVirtualDisplayManager::new(backend.clone());
+
+            let d1 = mgr.plug_in_manual(0, 1920, 1080, true).unwrap();
+            assert_eq!(d1.slot, 1);
+            assert_eq!(d1.display_id, 100);
+            assert_eq!(d1.name, "100");
+            assert!(!d1.headless);
+
+            let d2 = mgr.plug_in_manual(0, 2560, 1440, true).unwrap();
+            assert_eq!(d2.slot, 2);
+            assert_eq!(d2.display_id, 101);
+
+            // Duplicate slot rejected.
+            assert!(mgr.plug_in_manual(2, 1920, 1080, true).is_err());
+            // Out-of-range slots rejected.
+            assert!(mgr.plug_in_manual(-1, 1920, 1080, true).is_err());
+            assert!(mgr.plug_in_manual(4, 1920, 1080, true).is_err());
+
+            let d3 = mgr.plug_in_manual(3, 1680, 1050, false).unwrap();
+            assert_eq!(d3.slot, 3);
+
+            // 4th manual display exceeds max limit of 3.
+            assert!(mgr.plug_in_manual(0, 1920, 1080, true).is_err());
+
+            // Plug out slot 2, then auto-allocate must reuse slot 2.
+            assert!(mgr.plug_out_slot(2, true).unwrap());
+            assert!(!mgr.plug_out_slot(2, true).unwrap());
+            assert!(!mgr.is_virtual_display("101"));
+            assert!(mgr.is_virtual_display("100"));
+
+            let d2_new = mgr.plug_in_manual(0, 1440, 900, true).unwrap();
+            assert_eq!(d2_new.slot, 2);
+            assert_eq!(d2_new.display_id, 103);
+        }
+
+        #[test]
+        fn headless_creation_idempotency_and_plug_out_all_protection() {
+            let backend = MockBackend::new(true);
+            let mgr = MacVirtualDisplayManager::new(backend.clone());
+
+            let id = mgr.plug_in_headless(Some(2560), Some(1440)).unwrap();
+            assert_eq!(id, 100);
+            // Second call is idempotent and does not invoke backend.create again.
+            let id2 = mgr.plug_in_headless(Some(1920), Some(1080)).unwrap();
+            assert_eq!(id2, 100);
+            assert_eq!(backend.inner.lock().unwrap().created_calls.len(), 1);
+
+            // Headless does not count toward the 3 manual display slots.
+            assert_eq!(mgr.plug_in_manual(0, 1920, 1080, true).unwrap().slot, 1);
+            assert_eq!(mgr.plug_in_manual(0, 1920, 1080, true).unwrap().slot, 2);
+            assert_eq!(mgr.plug_in_manual(0, 1920, 1080, true).unwrap().slot, 3);
+
+            // Direct removal of slot 0 rejected when no physical display exists.
+            assert!(mgr.plug_out_slot(0, false).is_err());
+
+            // plug_out(-1, has_physical_displays = false) removes manual slots but keeps headless.
+            assert!(mgr.plug_out_slot(PLUG_OUT_ALL_SLOT, false).unwrap());
+            let remaining = mgr.active_displays();
+            assert_eq!(remaining.len(), 1);
+            assert_eq!(remaining[0].slot, HEADLESS_SLOT);
+            assert!(remaining[0].headless);
+
+            // plug_out(-1, has_physical_displays = true) removes headless as well.
+            assert!(mgr.plug_out_slot(PLUG_OUT_ALL_SLOT, true).unwrap());
+            assert!(!mgr.has_any_active());
+        }
+
+        #[test]
+        fn change_resolution_updates_managed_virtual_display_and_ignores_physical() {
+            let backend = MockBackend::new(true);
+            let mgr = MacVirtualDisplayManager::new(backend.clone());
+            let d = mgr.plug_in_manual(0, 1920, 1080, true).unwrap();
+
+            // Non-virtual display returns None.
+            assert!(mgr.change_resolution("99999", 2560, 1440).is_none());
+            assert!(mgr.change_resolution("not-a-number", 2560, 1440).is_none());
+
+            // Managed virtual display returns Some(Ok(())) and updates tracked dimensions.
+            mgr.change_resolution(&d.name, 2560, 1440).unwrap().unwrap();
+            let active = mgr.active_displays();
+            assert_eq!(active[0].width, 2560);
+            assert_eq!(active[0].height, 1440);
+            assert!(active[0].hidpi);
+
+            // Resolution exceeding HiDPI ceiling downgrades hidpi to false.
+            mgr.change_resolution(&d.name, 5120, 2880).unwrap().unwrap();
+            let active = mgr.active_displays();
+            assert_eq!(active[0].width, 5120);
+            assert_eq!(active[0].height, 2880);
+            assert!(!active[0].hidpi);
+
+            // Backend update failure returns Some(Err(_)) without mutating tracked state.
+            backend.inner.lock().unwrap().fail_update = true;
+            assert!(mgr.change_resolution(&d.name, 1920, 1080).unwrap().is_err());
+            assert_eq!(mgr.active_displays()[0].width, 5120);
+        }
+
+        #[test]
+        fn unexpected_termination_prunes_display_and_frees_slot() {
+            let backend = MockBackend::new(true);
+            let mgr = MacVirtualDisplayManager::new(backend.clone());
+            let d1 = mgr.plug_in_manual(1, 1920, 1080, true).unwrap();
+            assert!(mgr.is_virtual_display_id(d1.display_id));
+
+            assert!(!mgr.on_display_terminated(999));
+            assert!(mgr.on_display_terminated(d1.display_id));
+            assert!(!mgr.on_display_terminated(d1.display_id));
+            assert!(!mgr.is_virtual_display_id(d1.display_id));
+            assert!(!mgr.has_any_active());
+
+            // Slot 1 can be allocated again immediately.
+            let d1_again = mgr.plug_in_manual(1, 1920, 1080, true).unwrap();
+            assert_eq!(d1_again.slot, 1);
+        }
+
+        #[test]
+        fn reset_all_reset_all_silent_and_drop_cleanup() {
+            let backend = MockBackend::new(true);
+            {
+                let mgr = MacVirtualDisplayManager::new(backend.clone());
+                let _ = mgr.plug_in_headless(None, None).unwrap();
+                let _ = mgr.plug_in_manual(0, 1920, 1080, true).unwrap();
+                mgr.reset_all().unwrap();
+                assert!(!mgr.has_any_active());
+                assert_eq!(backend.inner.lock().unwrap().destroy_all_count, 1);
+
+                let _ = mgr.plug_in_manual(0, 1920, 1080, true).unwrap();
+                mgr.reset_all_silent();
+                assert!(!mgr.has_any_active());
+                assert_eq!(backend.inner.lock().unwrap().destroy_all_silent_count, 1);
+
+                // Leave one active to verify Drop destroys it.
+                let _ = mgr.plug_in_manual(0, 1920, 1080, true).unwrap();
+                assert_eq!(backend.inner.lock().unwrap().live_ids.len(), 1);
+            }
+            assert!(backend.inner.lock().unwrap().live_ids.is_empty());
+        }
+
+        #[test]
+        fn platform_additions_json_supported_and_unsupported() {
+            let unsupported_mgr = MacVirtualDisplayManager::new(MockBackend::new(false));
+            let map = unsupported_mgr.get_platform_additions();
+            assert_eq!(map.get("support_virtual_display"), Some(&serde_json::json!(false)));
+            assert!(!map.contains_key("macos_virtual_displays"));
+            assert!(!map.contains_key("macos_virtual_display_max_count"));
+            assert!(unsupported_mgr.plug_in_headless(None, None).is_err());
+            assert!(unsupported_mgr.plug_in_manual(0, 1920, 1080, true).is_err());
+
+            let supported_mgr = MacVirtualDisplayManager::new(MockBackend::new(true));
+            let empty_map = supported_mgr.get_platform_additions();
+            assert_eq!(
+                empty_map.get("support_virtual_display"),
+                Some(&serde_json::json!(true))
+            );
+            assert_eq!(
+                empty_map.get("macos_virtual_displays"),
+                Some(&serde_json::json!([]))
+            );
+            assert_eq!(
+                empty_map.get("macos_virtual_display_max_count"),
+                Some(&serde_json::json!(3))
+            );
+
+            let _ = supported_mgr.plug_in_manual(1, 2560, 1440, true).unwrap();
+            let populated = supported_mgr.get_platform_additions();
+            let arr = populated["macos_virtual_displays"].as_array().unwrap();
+            assert_eq!(arr.len(), 1);
+            assert_eq!(arr[0]["slot"], serde_json::json!(1));
+            assert_eq!(arr[0]["display_id"], serde_json::json!(100));
+            assert_eq!(arr[0]["name"], serde_json::json!("100"));
+            assert_eq!(arr[0]["headless"], serde_json::json!(false));
+            assert_eq!(arr[0]["width"], serde_json::json!(2560));
+            assert_eq!(arr[0]["height"], serde_json::json!(1440));
+            assert_eq!(arr[0]["hidpi"], serde_json::json!(true));
+        }
+
+        #[test]
+        fn reset_during_inflight_create_destroys_stale_display() {
+            struct RacingBackend {
+                created_id: AtomicU32,
+                destroyed_stale: AtomicBool,
+                on_create: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+            }
+
+            impl MacVirtualDisplayBackend for RacingBackend {
+                fn is_supported(&self) -> bool {
+                    true
+                }
+                fn create(
+                    &self,
+                    _slot: u32,
+                    _width: u32,
+                    _height: u32,
+                    _hidpi: bool,
+                    _refresh_rate: f64,
+                    _wait_online: bool,
+                ) -> Option<u32> {
+                    if let Some(cb) = self.on_create.lock().unwrap().take() {
+                        cb();
+                    }
+                    let id = self.created_id.fetch_add(1, Ordering::SeqCst);
+                    Some(id)
+                }
+                fn update_resolution(&self, _: u32, _: u32, _: u32, _: bool, _: f64) -> bool {
+                    true
+                }
+                fn destroy(&self, display_id: u32) -> bool {
+                    if display_id == 500 {
+                        self.destroyed_stale.store(true, Ordering::SeqCst);
+                    }
+                    true
+                }
+                fn destroy_all(&self) -> u32 {
+                    0
+                }
+                fn destroy_all_silent(&self) {}
+            }
+
+            let mgr = Arc::new(MacVirtualDisplayManager::new(RacingBackend {
+                created_id: AtomicU32::new(500),
+                destroyed_stale: AtomicBool::new(false),
+                on_create: Mutex::new(None),
+            }));
+            let mgr_clone = mgr.clone();
+            *mgr.backend.on_create.lock().unwrap() = Some(Box::new(move || {
+                let _ = mgr_clone.reset_all();
+            }));
+
+            assert!(mgr.plug_in_manual(0, 1920, 1080, true).is_err());
+            assert!(mgr.backend.destroyed_stale.load(Ordering::SeqCst));
+            assert!(!mgr.has_any_active());
+        }
     }
 }

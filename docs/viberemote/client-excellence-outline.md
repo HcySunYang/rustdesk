@@ -32,7 +32,7 @@
 | **`C4`** | 采集 / 编码热循环真正零拷贝与 `Balanced` 码率上限解锁 | **Wave 2 · P0** | `C1` | Senior Core Engineer | 否（按需） | `[x]` (`DONE`) |
 | **`C5`** | Mac 原生操控手感超越包（连续触控板/捏合 + `CapsLock` + Retina 60Hz 光标 + 自动 HiDPI） | **Wave 3 · P0** | `C1` | Senior Core + Client Engineer | 否（涉 `rdev::grab` 可选审） | `[x]` (`DONE`) |
 | **`C6`** | 原生桌面工作流升级（桌面直拖文件 + 菜单栏 `NSStatusItem` 快连 + 唤醒秒连 + 多屏窗位记忆） | **Wave 3 · P1** | `C1` | Senior Client + Core Engineer | 否（按需） | `[x]` (`DONE`) |
-| **`C7`** | macOS `CGVirtualDisplay` 动态虚拟扩展屏（合盖/无头被控 + `+` 扩展屏 · 收编原 `1.11`） | **Wave 3 · P1** | `C1`, `C5` | Senior Core + Client Engineer | **是（必审）** | `[ ]` |
+| **`C7`** | macOS `CGVirtualDisplay` 动态虚拟扩展屏（合盖/无头被控 + `+` 扩展屏 · 收编原 `1.11`） | **Wave 3 · P1** | `C1`, `C5` | Senior Core + Client Engineer | **是（必审）** | `[x]` (`DONE`) |
 
 > **并行建议**：完成 `C1` 后，`C2 → C3`（传输与中继线）、`C4`（采集编码线）、`C5`（输入/光标/HiDPI 线）与 `C6`（桌面工作流线）文件边界基本正交，可按需分批推进；`C7` 在 `C5` 固化 HiDPI 与坐标契约后落地。
 
@@ -192,7 +192,7 @@
 
 ---
 
-## Task `C7` · macOS `CGVirtualDisplay` 动态虚拟扩展屏（Wave 3 · 收编原 `1.11`）
+## Task `C7` · macOS `CGVirtualDisplay` 动态虚拟扩展屏（Wave 3 · 收编原 `1.11` · `DONE`）
 
 - **优先级**：P1（合盖/无头被控与虚拟多屏终局）｜ **前置依赖**：`C1`, `C5` ｜ **建议角色**：`VibeRemote Senior Core Engineer` + `VibeRemote Senior Client Engineer` ｜ **🛑 必须经过 `VibeRemote Architect` 独立评审**
 - **参考规格**：[client-excellence-spec.md §3.7](./client-excellence-spec.md)
@@ -206,7 +206,7 @@
   3. **100% 生命周期自动清理**：正常关闭、异常断连、`SIGTERM` 与 `atexit` 静默兜底均销毁全部虚拟屏且零污染 `CHANGED_RESOLUTIONS`；
   4. **点亮顶栏 `+` 虚拟屏入口**：向控端透出 `support_virtual_display = true`，点亮 `VibeDisplayTabBar` `+` 按钮完成创建/删除交互（双语 + 零 `BackdropFilter`）。
 - **验收标准（DoD）**：
-  - [ ] Rust 单测覆盖虚拟屏管理器状态机（上限校验、重复创建、异常断连/`Drop`/静默退出清理、与物理屏 `CHANGED_RESOLUTIONS` 隔离）；`cargo test --offline --lib`、`cargo check --offline --bin service` 全绿；
-  - [ ] Flutter Widget 测覆盖 `+` 按钮在支持/不支持宿主机下的显隐与创建/删除虚拟屏流程及双防回退门禁；`./scripts/build-macos-dev.sh --release --test` Release 编签全绿；
-  - [ ] 通过 **VibeRemote Architect** 1+1 独立评审（重点核验私有 API 运行时回退安全、CoreGraphics 内存安全与异常退出零幽灵屏，0 P0 / 0 P1）；
+  - [x] Rust 单测覆盖虚拟屏管理器状态机（上限校验、重复创建、异常断连/`Drop`/静默退出清理、与物理屏 `CHANGED_RESOLUTIONS` 隔离）；`cargo test --offline --lib`、`cargo check --offline --bin service` 全绿；
+  - [x] Flutter Widget 测覆盖 `+` 按钮在支持/不支持宿主机下的显隐与创建/删除虚拟屏流程及双防回退门禁；`./scripts/build-macos-dev.sh --release --test` Release 编签全绿；
+  - [x] 通过 **VibeRemote Architect** 1+1 独立评审（重点核验私有 API 运行时回退安全、CoreGraphics 内存安全与异常退出零幽灵屏，0 P0 / 0 P1）；
   - [ ] **双 Mac 真机实测清单（未验证边界）**：合盖 MacBook（无外接屏）远控自动建虚拟屏正常操作并断连自动销毁、点击顶栏 `+` 扩展虚拟屏拖入浏览器、与物理主屏隐私黑屏叠加及强杀进程后零残留虚拟屏。

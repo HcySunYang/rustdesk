@@ -28,6 +28,19 @@ abstract interface class VibeRemoteStrings {
   String displayAllTooltip(int count);
   String get displayAllLabel;
   String get displayAddVirtualTooltip;
+  String get displayVirtualBadge;
+  String get displayVirtualHeadlessBadge;
+  String get displayVirtualMenuHeader;
+  String displayVirtualMatchLocal(String res);
+  String displayVirtualPresetHiDpi(String res);
+  String displayVirtualLimitReached(int maxCount);
+  String displayVirtualActiveSection(int count, int maxCount);
+  String displayVirtualRemoveItem(int slot, String res);
+  String get displayVirtualRemoveAll;
+  String get displayVirtualRemoveTooltip;
+  String get displayVirtualCreatingToast;
+  String get displayVirtualRemovingToast;
+  String get displayVirtualHeadlessHint;
   String get displayHiDpiTooltip;
   String displayHiDpiMatched(String targetLabel);
   String displayHiDpiMatch(String targetLabel);
@@ -590,7 +603,35 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get displayAllLabel => '全部';
   @override
-  String get displayAddVirtualTooltip => '新建虚拟扩展屏（Phase 1.5 敬请期待）';
+  String get displayAddVirtualTooltip => '新建 / 管理虚拟扩展屏';
+  @override
+  String get displayVirtualBadge => '虚拟';
+  @override
+  String get displayVirtualHeadlessBadge => '无头';
+  @override
+  String get displayVirtualMenuHeader => '扩展虚拟屏';
+  @override
+  String displayVirtualMatchLocal(String res) => '按本机规格创建 HiDPI ($res)';
+  @override
+  String displayVirtualPresetHiDpi(String res) => '创建 $res HiDPI 扩展屏';
+  @override
+  String displayVirtualLimitReached(int maxCount) => '已达上限（最多 $maxCount 块扩展屏）';
+  @override
+  String displayVirtualActiveSection(int count, int maxCount) =>
+      '当前虚拟扩展屏 ($count/$maxCount)';
+  @override
+  String displayVirtualRemoveItem(int slot, String res) =>
+      '移除虚拟屏 $slot ($res)';
+  @override
+  String get displayVirtualRemoveAll => '移除全部虚拟扩展屏';
+  @override
+  String get displayVirtualRemoveTooltip => '移除虚拟屏';
+  @override
+  String get displayVirtualCreatingToast => '正在创建虚拟扩展屏…';
+  @override
+  String get displayVirtualRemovingToast => '正在移除虚拟扩展屏…';
+  @override
+  String get displayVirtualHeadlessHint => '当前为合盖/无头自动虚拟屏，断连后自动销毁';
   @override
   String get displayHiDpiTooltip => '分辨率与 HiDPI 匹配（断开自动恢复原分辨率）';
   @override
@@ -1666,8 +1707,37 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   @override
   String get displayAllLabel => 'All';
   @override
-  String get displayAddVirtualTooltip =>
-      'Add virtual display (Coming in Phase 1.5)';
+  String get displayAddVirtualTooltip => 'Add / manage virtual displays';
+  @override
+  String get displayVirtualBadge => 'Virtual';
+  @override
+  String get displayVirtualHeadlessBadge => 'Headless';
+  @override
+  String get displayVirtualMenuHeader => 'Virtual Extended Displays';
+  @override
+  String displayVirtualMatchLocal(String res) => 'Add Local HiDPI ($res)';
+  @override
+  String displayVirtualPresetHiDpi(String res) => 'Add $res HiDPI Display';
+  @override
+  String displayVirtualLimitReached(int maxCount) =>
+      'Limit reached (max $maxCount extended)';
+  @override
+  String displayVirtualActiveSection(int count, int maxCount) =>
+      'Active Extended Displays ($count/$maxCount)';
+  @override
+  String displayVirtualRemoveItem(int slot, String res) =>
+      'Remove Virtual Display $slot ($res)';
+  @override
+  String get displayVirtualRemoveAll => 'Remove All Extended Displays';
+  @override
+  String get displayVirtualRemoveTooltip => 'Remove virtual display';
+  @override
+  String get displayVirtualCreatingToast => 'Creating virtual display…';
+  @override
+  String get displayVirtualRemovingToast => 'Removing virtual display…';
+  @override
+  String get displayVirtualHeadlessHint =>
+      'Auto headless virtual display · destroyed on disconnect';
   @override
   String get displayHiDpiTooltip =>
       'Resolution & HiDPI match (restores original on disconnect)';
