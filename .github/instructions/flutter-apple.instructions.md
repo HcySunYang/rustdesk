@@ -24,6 +24,9 @@ applyTo: "flutter/**"
 - **iOS Prompt 直发框**：保持零污染——支持原生 iOS 键盘与系统语音听写输入整段文本，发送动作采用可预期的剪贴板注入 + 远程 `Cmd+V`（可选自动回车），失败时给出明确提示，不静默吞错。
 - **零敏感信息硬编码**：服务器域名、公钥、Apple Team ID、生产凭据绝不硬编码进被 Git 跟踪的 Dart / Swift / Plist / xcconfig 文件，均通过构建期注入或本地 ignored 配置加载。
 
-## 4. 测试与验证
+## 4. 测试、渲染防劣化与验证
 - Dart 单元测试必须放在 `flutter/test/*_test.dart`（CI 只扫描该目录，避免 `@TestOn('browser')`）。
+- **渲染与交互防劣化（遵循 `docs/viberemote/anti-regression-benchmark-spec.md`）**：
+  - 远控视频画布之上的任何常驻浮层（顶栏、HUD、悬浮球、重连胶囊、投放层）严禁使用每帧重算的 `BackdropFilter`；高频状态（60Hz 光标、1Hz HUD）必须严格隔离在最小 `Consumer` 子树内，禁止触发视频画布重建。
+  - 涉及远控画布渲染、缩放滤镜、`MainFlutterWindow.swift` 原生视频层或高频触控/光标路径的改动，交付前必须核验渲染回归单测并按 **`L3` 60 秒真机跑分卡**（`render_interval_ms`、`1% Low FPS`、卡顿次数）与锁定基线对比零劣化；若当下无双机条件须明示为未验证边界并在发版前补测。
 - 提交/汇报前运行针对性的 `flutter analyze` 与 `flutter test`，明确区分单元测试、本机 macOS 实测与 iOS 真机/TestFlight 待验证项。

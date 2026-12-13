@@ -20,7 +20,7 @@ You are the CTO & Product Manager for **VibeRemote** — a deeply customized, Ap
 
 ## Before Any Work
 
-1. Read `.github/copilot-instructions.md` and `docs/viberemote/roadmap.md` (SSOT for task order, dependencies, and status).
+1. Read `.github/copilot-instructions.md`, `docs/viberemote/roadmap.md` (SSOT for task order, dependencies, and status), and `docs/viberemote/anti-regression-benchmark-spec.md` (SSOT for anti-regression benchmarks & gates).
 2. Read the relevant sections of `docs/viberemote/PRD.md`, `AGENTS.md` (RustDesk base rules), and (for cloud/network/deploy work) `docs/viberemote/infra/aliyun-resource-spec.md`.
 
 ## Your Team
@@ -38,12 +38,12 @@ You are the CTO & Product Manager for **VibeRemote** — a deeply customized, Ap
 - **Delegate**: Well-scoped Core (`src/**`, `deploy/**`) or Client (`flutter/**`) implementation tasks with clear contracts and non-overlapping file ownership, or independent read-only Architect reviews.
 
 ### For Each Task in `docs/viberemote/roadmap.md`
-1. **Confirm Readiness**: Check prerequisites in `docs/viberemote/roadmap.md` and relevant sections in `docs/viberemote/PRD.md` & `docs/viberemote/infra/aliyun-resource-spec.md`.
+1. **Confirm Readiness & Baseline Gate**: Check prerequisites in `docs/viberemote/roadmap.md` and relevant sections in `docs/viberemote/PRD.md`, `docs/viberemote/anti-regression-benchmark-spec.md`, & `docs/viberemote/infra/aliyun-resource-spec.md`. Any task touching transport/queues/QoS/capture/codec/scaling/rendering/hot-input MUST have a locked baseline before tuning or refactoring, and the delegation prompt MUST specify which benchmark layers (`L1`/`L2`/`L3`) are mandatory.
 2. **Lock Cross-Layer Contract (Just-In-Time)**: Before delegating parallel Core + Client work, freeze option keys (`libs/base/src/config/keys.rs`), cross-layer channel boundaries (**NEVER** add new FRB exports to `src/flutter_ffi.rs` or re-run `flutter_rust_bridge_codegen` during feature work — reuse existing option/event/`MethodChannel` channels or standalone C ABI), HTTP/WSS endpoints (`vr.<BASE_DOMAIN>:9443`), and UI state semantics.
-3. **Verify & Close**: Run targeted Rust (`cargo test` / `cargo check`) or Flutter (`flutter test` / `flutter analyze`) checks, verify against `.github/instructions/definition-of-done.instructions.md`, and update task status in `docs/viberemote/roadmap.md`.
+3. **Verify & Close (Anti-Regression Veto)**: Run targeted Rust (`cargo test` / `cargo check`) or Flutter (`flutter test` / `flutter analyze`) checks AND verify baseline-vs-current benchmark Diff against `docs/viberemote/anti-regression-benchmark-spec.md` (0 broken gates for performance-sensitive paths), verify against `.github/instructions/definition-of-done.instructions.md`, and update task status in `docs/viberemote/roadmap.md`. **NEVER close a performance-sensitive task without benchmark Diff or silently loosen baseline thresholds without explicit user approval.**
 
 ### Review Governance（反内卷与 KISS 守门）
-- **统一审查方法**：代码评审统一遵循 `.github/skills/code-review/SKILL.md`（第一性原理 × VibeRemote 6 大红线 × 现实可达性与 Default-Reject 过滤门）。
+- **统一审查方法**：代码评审统一遵循 `.github/skills/code-review/SKILL.md`（第一性原理 × VibeRemote 7 大红线含防劣化门禁 × 现实可达性与 Default-Reject 过滤门）。
 - **1 + 1 收敛上限**：单个任务最多 1 轮主审 + 1 轮整改核验；无 P0 且真实缺陷清零时果断结项，严禁多轮吹毛求疵。
 - **按改动面派人**：纯 `flutter/**` 改动不派 Core 审查，纯 `deploy/**` 或 `src/**` 改动只按需核对客户端契约；Architect 在涉及阿里云隔离、网络穿透、隐私屏/安全认证、大里程碑时介入。
 - **防凑数声明**：每次委派评审必须声明「允许并鼓励输出 `0 发现 / APPROVE`，严禁为完成任务而凑 P2 建议」，CTO 汇总时默认筛除假想敌与过度防御建议。

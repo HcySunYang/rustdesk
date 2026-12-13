@@ -1,12 +1,12 @@
 ---
 name: code-review
-description: "VibeRemote（RustDesk Fork · Apple 生态）Rust/Tokio/macOS 原生、Flutter macOS/iOS 与阿里云三项目零侵入部署代码审查。Use when: 审查代码 / review code / PR review / review changes / 找 bug / 安全审查 / YangLao 与 SunnyNest 零侵入隔离 / 公开 Fork 防泄密 / 隐私屏与锁屏 / HiDPI 恢复 / 全屏快捷键透传 / 视频 QoS / 上线前审查。第一性原理 + VibeRemote 6 大红线。"
+description: "VibeRemote（RustDesk Fork · Apple 生态）Rust/Tokio/macOS 原生、Flutter macOS/iOS 与阿里云三项目零侵入部署代码审查。Use when: 审查代码 / review code / PR review / review changes / 找 bug / 安全审查 / 防劣化跑分门禁 / YangLao 与 SunnyNest 零侵入隔离 / 公开 Fork 防泄密 / 隐私屏与锁屏 / HiDPI 恢复 / 全屏快捷键透传 / 视频 QoS / 上线前审查。第一性原理 + VibeRemote 7 大红线。"
 ---
 
 # Code Review · VibeRemote（`vr`）
 
 > 第一性原理 **×** 本项目不变量。既问「这行代码为何存在、是否最简单正确、何时失败」，
-> 又核对「有没有踩 VibeRemote 的 6 大工程与隔离红线」。
+> 又核对「有没有踩 VibeRemote 的 7 大工程、隔离与防劣化红线」。
 
 ## 核心理念
 
@@ -16,10 +16,10 @@ description: "VibeRemote（RustDesk Fork · Apple 生态）Rust/Tokio/macOS 原�
 
 ## Step 0 · 定位范围与必读上下文
 
-1. 明确改动范围（`git diff` / 目标文件），读对应 [PRD](../../../docs/viberemote/PRD.md)、[Roadmap](../../../docs/viberemote/roadmap.md)、[安全规范](../../instructions/security.instructions.md) 与 [DoD](../../instructions/definition-of-done.instructions.md)。
+1. 明确改动范围（`git diff` / 目标文件），读对应 [PRD](../../../docs/viberemote/PRD.md)、[Roadmap](../../../docs/viberemote/roadmap.md)、[防劣化跑分基准](../../../docs/viberemote/anti-regression-benchmark-spec.md)、[安全规范](../../instructions/security.instructions.md) 与 [DoD](../../instructions/definition-of-done.instructions.md)。
 2. 涉 `deploy/**` 或服务端时必读 [阿里云隔离 Spec](../../../docs/viberemote/infra/aliyun-resource-spec.md)；涉 `src/**` 时必读 [Rust & macOS 规范](../../instructions/rust-macos.instructions.md) 与根目录 [AGENTS.md](../../../AGENTS.md)；涉 `flutter/**` 时必读 [Flutter Apple 规范](../../instructions/flutter-apple.instructions.md)。
 
-## Step 1 · VibeRemote 6 大红线（最先查）
+## Step 1 · VibeRemote 7 大红线（最先查）
 
 ### 1. 阿里云共享宿主机双项目零侵入硬隔离（第一 P0 红线）
 - 任何脚本、Compose、Dockerfile、Nginx 配置或命令是否**零引用** `/opt/yanglao`、`/opt/cit`、`yanglao/*`、`cit/*`、`yanglao_prod`、`cit_prod`、`albumstudio_app`、`cit_app`、Redis DB `5`、Docker 子网 `172.28.0.0/16` & `172.30.0.0/16`、宿主机端口 **`80`/`443`/`8443`**？
@@ -49,13 +49,21 @@ description: "VibeRemote（RustDesk Fork · Apple 生态）Rust/Tokio/macOS 原�
 - 离开远控页、切屏、进出小窗/PiP 时，定时器、手势监听、焦点恢复（`macos_full_screen_focus_recovery.dart`）与端口转发会话是否清理干净？
 - iOS 鼠标指针模式、屏幕触控模式与外接 Magic Keyboard 是否互不冲突？Prompt 直发输入框失败时是否明确提示而不静默吞错？
 
+### 7. 性能、画质与流畅度防劣化红线（命中性能敏感面时 P1 阻断）
+- 对照 [anti-regression-benchmark-spec.md](../../../docs/viberemote/anti-regression-benchmark-spec.md) §2.1，凡改动触及传输/KCP/FEC/队列/拥塞控制、采集/编解码/码控/色度/缩放、远控画布渲染或高频输入路径：
+  - 是否附带对应层级（`L1` / `L2` / `L3`）与锁定基线的数值 Diff？**缺基线对比数据直接标 P1**；
+  - 是否触发 4 条防劣化硬门禁（流畅度 `P99/Max Freeze/1% Low FPS` 劣化 `>10%`、`Wire/Video > 1.35×` 防风暴、IDE 文字区 `RGB 边缘 SSIM` / `Cb/Cr PSNR` 退化、`VRI1 P99` 劣化）？**破线即 P1 `REQUEST_CHANGES`**；
+  - 是否存在**静默放宽门禁阈值、删减压测 Profile、或未经用户批准覆盖基线**的反模式？发现直接阻断；
+  - 是否重演 `025302011` 类“局部抬码率/改码控或外部节流导致传输端突发重传风暴”的跨层隐性劣化？
+- **反内卷豁免**：纯文案、静态页面排版、配置开关显隐等非性能面改动不适用本条，严禁借此凑数。
+
 ## Step 2 · 现实可达性与反内卷过滤门（出报告前必筛）
 
 候选问题写入报告前必须通过 4 道过滤门，未通过直接丢弃不凑数：
 1. **真实路径核实**：必须能在真实 macOS/iOS、真实 Rust 后端与真实网络下触发；仅靠人工造悖论 Mock 触发者剔除。
 2. **明确后果分级**：
    - 🔴 **P0**：触碰 `YangLao`/`CIT` 线上隔离、泄露真实私钥/IP 到公开 Fork、越权接入、本地 Mac 黑屏锁死、主链路必现崩溃。
-   - 🟡 **P1**：正常使用或弱网/企业网下稳定复现的功能缺陷、断连未还原分辨率、快捷键卡死、跨层 FFI 契约错配。
+   - 🟡 **P1**：正常使用或弱网/企业网下稳定复现的功能缺陷、断连未还原分辨率、快捷键卡死、跨层 FFI 契约错配、**性能敏感面改动缺失跑分对比或触碰防劣化硬门禁 / 私自放宽基线**。
    - 🟠 **P2**：真实可感知的体验退化或明确可维护性隐患。
 3. **Auto-Drop 黑名单（无越权/黑屏/崩溃时直接丢弃）**：
    - 未触碰的原有上游历史代码（只审本次 diff 引入的问题）；

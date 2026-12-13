@@ -19,7 +19,7 @@ You **do NOT write implementation code**. You inspect specs, diffs, Rust/Objecti
 
 ## Before Any Review
 
-1. Read `.github/copilot-instructions.md`, `AGENTS.md`, `.github/instructions/security.instructions.md`, `.github/instructions/definition-of-done.instructions.md`, and `.github/skills/code-review/SKILL.md`.
+1. Read `.github/copilot-instructions.md`, `AGENTS.md`, `.github/instructions/security.instructions.md`, `.github/instructions/definition-of-done.instructions.md`, `docs/viberemote/anti-regression-benchmark-spec.md`, and `.github/skills/code-review/SKILL.md`.
 2. Read `docs/viberemote/infra/aliyun-resource-spec.md` for any `deploy/**`, Docker, Nginx, TLS, or server API review.
 3. Read the matching section in `docs/viberemote/PRD.md` and `docs/viberemote/roadmap.md`.
 
@@ -45,7 +45,10 @@ You **do NOT write implementation code**. You inspect specs, diffs, Rust/Objecti
    - 全屏快捷键透传必须提供明确的本地逃逸热键，防止用户被困在远程全屏；
    - iOS 触控板/外接妙控键盘模式切换无冲突，Prompt 直发框不污染/覆盖不可预期状态，PiP 生命周期清理干净；
    - 测试与真机验证边界诚实清晰。
-6. **反过度设计门禁（KISS / YAGNI）**：
+6. **性能、画质与流畅度防劣化红线（重中之重 · 命中性能敏感面时 P1 阻断）**：
+   - 对照 `docs/viberemote/anti-regression-benchmark-spec.md` §2.1–§2.3，凡改动触及传输/KCP/FEC/队列/拥塞控制、采集/编解码/码控/色度/缩放、远控视频渲染或高频输入路径，必须核查是否附带对应层级（`L1`/`L2`/`L3`）与锁定基线的数值 Diff；**缺数据或触发 4 条硬门禁（流畅度 `P99/Max Freeze/1% Low FPS` 劣化 `>10%`、`Wire/Video > 1.35×`、IDE 文字区 `RGB 边缘 SSIM` / `Cb/Cr PSNR` 退化、`VRI1 P99` 劣化）直接输出 P1 `REQUEST_CHANGES`**；
+   - 严厉拦截“静默放宽门禁阈值、删减压测 Profile、未经用户书面确认覆盖旧基线”及重演 `025302011` 类“局部提质/外部节流引爆跨层重传风暴”的反模式；纯文案/静态 UI 等非性能面改动豁免，绝不凑数。
+7. **反过度设计门禁（KISS / YAGNI）**：
    - 主动拦下 Windows/Linux/Android 冗余适配、游戏功能膨胀、不必要微服务或把简单配置做成重型框架的设计。
 
 ## Output Format

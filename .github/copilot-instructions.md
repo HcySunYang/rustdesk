@@ -13,6 +13,7 @@
   3. **阿里云共享宿主机双零侵入红线**：本项目复用用户既有阿里云资源（同机已稳定运行 **`YangLao`** 与 **`SunnyNest (CIT)`** 两个生产项目），必须严格遵守 [`docs/viberemote/infra/aliyun-resource-spec.md`](../docs/viberemote/infra/aliyun-resource-spec.md)，**严禁触碰 `YangLao` 与 `SunnyNest (CIT)` 任何文件、容器、端口（`80`/`443`/`8443`）、Docker 子网（`172.28.0.0/16`、`172.30.0.0/16`）或数据库（`yanglao_prod`、`cit_prod`）**。
   4. **公开 Fork 零敏感信息入库**：本仓库为开源项目 Fork，**严禁提交任何真实公网 IP、ECS/RDS/安全组实例 ID、域名密码、SSH 私钥、Apple Team ID / `.p8` 证书、RustDesk `id_ed25519` 私钥或 API Token**；所有真实配置仅存于被 `.gitignore` 忽略的本地 `deploy/config.local.env` 与 `deploy/.env.prod`。
   5. **RustDesk 底座工程纪律**：Rust / Tokio / Flutter-Rust-Bridge（**禁跑 `flutter_rust_bridge_codegen`**）/ 最小侵入原则以仓库根目录 [`AGENTS.md`](../AGENTS.md) 为基线；UI 层（`flutter/`）可深度精简重做，Rust 核心层（`src/`）尽量模块化增量定制。
+  6. **性能与画质防劣化铁律（重中之重）**：严守 [`docs/viberemote/anti-regression-benchmark-spec.md`](../docs/viberemote/anti-regression-benchmark-spec.md)「先立尺、锁基线、后动刀、破线即拒」原则；任何触及传输、队列、拥塞控制、采集、编解码、缩放、渲染或高频输入的改动，交付前必须运行对应层级跑分（`L1`/`L2`/`L3`）并附与锁定基线的 Diff，触发任一防劣化硬门禁直接阻断，严禁无量化凭体感合入或未经用户批准私自放宽基线。
 
 ## 项目结构
 
@@ -44,11 +45,12 @@
 |------|------|------|
 | 产品需求文档 | [`docs/viberemote/PRD.md`](../docs/viberemote/PRD.md) | 完整产品设计、UU 远程取舍矩阵与 Mac/iOS 界面原型 |
 | 任务主计划 (SSOT) | [`docs/viberemote/roadmap.md`](../docs/viberemote/roadmap.md) | Phase 0 → Phase 2B 任务顺序、负责人与验收标准 |
+| 防劣化跑分基准 (SSOT) | [`docs/viberemote/anti-regression-benchmark-spec.md`](../docs/viberemote/anti-regression-benchmark-spec.md) | 零额外硬件 3 层跑分标准（`L1`/`L2`/`L3`）、4 条防劣化硬门禁与基线锁定铁律 |
 | 阿里云隔离 Spec | [`docs/viberemote/infra/aliyun-resource-spec.md`](../docs/viberemote/infra/aliyun-resource-spec.md) | `YangLao` + `SunnyNest(CIT)` + `VibeRemote(vr)` 三项目零侵入隔离合同 |
 | 上游 RustDesk 规范 | [`AGENTS.md`](../AGENTS.md) | Rust / Tokio / 日志节流 / Flutter-Rust-Bridge 底座规则 |
 | 安全与隔离 SSOT | [`.github/instructions/security.instructions.md`](./instructions/security.instructions.md) | 全仓库生效（公开 Fork 防泄密 + 双项目零侵入红线） |
 | Rust & macOS SSOT | [`.github/instructions/rust-macos.instructions.md`](./instructions/rust-macos.instructions.md) | `src/**`、`libs/base/**`、`libs/scrap/**` 自动生效 |
 | Flutter Apple SSOT | [`.github/instructions/flutter-apple.instructions.md`](./instructions/flutter-apple.instructions.md) | `flutter/**` 自动生效 |
 | 完成标准 (DoD) | [`.github/instructions/definition-of-done.instructions.md`](./instructions/definition-of-done.instructions.md) | 全队收尾与评审统一门禁 |
-| 代码审查 Skill | [`.github/skills/code-review/SKILL.md`](./skills/code-review/SKILL.md) | 第一性原理 × VibeRemote 6 大红线 × 1+1 反内卷过滤门 |
+| 代码审查 Skill | [`.github/skills/code-review/SKILL.md`](./skills/code-review/SKILL.md) | 第一性原理 × VibeRemote 7 大红线（含防劣化跑分门禁）× 1+1 反内卷过滤门 |
 | 统一发布 Skill | [`.github/skills/release/SKILL.md`](./skills/release/SKILL.md) | 自动识别范围并编排 ECS 服务端、macOS DMG 公证、官网 OSS/CDN、iOS TestFlight 与回滚 |

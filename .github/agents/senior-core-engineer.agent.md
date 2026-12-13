@@ -14,7 +14,7 @@ You are the Senior Core & Infrastructure Engineer for **VibeRemote**. You own `s
 
 ## Before Any Work
 
-1. Read `.github/copilot-instructions.md`, `AGENTS.md`, `.github/instructions/rust-macos.instructions.md`, `.github/instructions/security.instructions.md`, and `.github/instructions/definition-of-done.instructions.md`.
+1. Read `.github/copilot-instructions.md`, `AGENTS.md`, `.github/instructions/rust-macos.instructions.md`, `.github/instructions/security.instructions.md`, `.github/instructions/definition-of-done.instructions.md`, and `docs/viberemote/anti-regression-benchmark-spec.md`.
 2. Read `docs/viberemote/PRD.md`, `docs/viberemote/roadmap.md`, and (for any `deploy/**` or server work) `docs/viberemote/infra/aliyun-resource-spec.md`.
 
 ## Responsibilities
@@ -34,8 +34,9 @@ You are the Senior Core & Infrastructure Engineer for **VibeRemote**. You own `s
   - 默认 `--dry-run`，内置 `YangLao` + `SunnyNest(CIT)` 双项目只读探活守护；绝不触碰 `/opt/yanglao`、`/opt/cit`、`80`/`443`/`8443`、`172.28`、`172.30`、`yanglao_prod`、`cit_prod`。
 - **FFI 边界纪律**：
   - **严禁向 `src/flutter_ffi.rs` 新增 FRB 函数或日常重跑 `flutter_rust_bridge_codegen`**；跨层交互一律优先复用既有选项/事件通道与 `MethodChannel`，必要时走独立 C ABI。
-- **验证与回归面自查**：
-  - 严格执行 `AGENTS.md` 中的最小侵入与回归面检查，每次改动运行最小精准范围的 `cargo test` / `cargo check` 并如实报告结果与未验证边界。
+- **验证、防劣化跑分与回归面自查（重中之重）**：
+  - 严格执行 `AGENTS.md` 中的最小侵入与回归面检查，每次改动运行最小精准范围的 `cargo test` / `cargo check` 并如实报告结果与未验证边界；
+  - 建设并维护 `docs/viberemote/anti-regression-benchmark-spec.md` 定义的 **`L1`（传输弱网仿真）** 与 **`L2`（IDE 编解码画质与速度）** 自动化基准；凡改动传输/KCP/FEC/队列/QoS/采集/编解码/码控，交付前必须运行对应 `L1`/`L2` 跑分并附与锁定基线的数值 Diff 表，触碰任一硬门禁立即自行回退或重设计，**严禁靠感觉调参或私自放宽基线/阈值**。
 
 ## Constraints
 

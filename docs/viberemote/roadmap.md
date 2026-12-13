@@ -3,7 +3,7 @@
 > **唯一真相源**：任务顺序、前置依赖、负责角色、状态与完成摘要仅在本文件维护。
 > **状态图例**：`[ ]` 待开始 · `[~]` 进行中 · `[x]` 已完成 · `[!]` 阻塞
 > **当前聚焦范围（`2026-12-05` 用户决策）**：当前仅聚焦 **macOS 端**（Phase 0 + Phase 1A + Phase 1B 全部代码与首版 Developer ID 签名公证 `.dmg` 已交付，进入双 Mac 真机实测打磨）；**iOS / iPadOS（Phase 2A / 2B，`2.1`–`2.6b`）暂缓**，待后续按需重启。
-> **参考规格**：[PRD.md](./PRD.md) · [p2p-traversal-spec.md](./p2p-traversal-spec.md) · [low-latency-spec.md](./low-latency-spec.md) · [low-latency-outline.md](./low-latency-outline.md) · [client-excellence-spec.md](./client-excellence-spec.md) · [client-excellence-outline.md](./client-excellence-outline.md) · [user-system-spec.md](./user-system-spec.md) · [auto-update-spec.md](./auto-update-spec.md) · [i18n-spec.md](./i18n-spec.md) · [legacy-ui-cleanup-spec.md](./design/legacy-ui-cleanup-spec.md) · [aliyun-resource-spec.md](./infra/aliyun-resource-spec.md) · [portal-launch-spec.md](./infra/portal-launch-spec.md) · [macos-ui-spec.md](./design/macos-ui-spec.md) · [portal-ui-spec.md](./design/portal-ui-spec.md) · [**AI Agent 20 步执行手册 (execution-plan.md)**](./execution-plan.md)
+> **参考规格**：[PRD.md](./PRD.md) · [anti-regression-benchmark-spec.md](./anti-regression-benchmark-spec.md) · [anti-regression-benchmark-outline.md](./anti-regression-benchmark-outline.md) · [p2p-traversal-spec.md](./p2p-traversal-spec.md) · [low-latency-spec.md](./low-latency-spec.md) · [low-latency-outline.md](./low-latency-outline.md) · [client-excellence-spec.md](./client-excellence-spec.md) · [client-excellence-outline.md](./client-excellence-outline.md) · [uu-gap-diagnosis-and-roadmap.md](./uu-gap-diagnosis-and-roadmap.md) · [user-system-spec.md](./user-system-spec.md) · [auto-update-spec.md](./auto-update-spec.md) · [i18n-spec.md](./i18n-spec.md) · [legacy-ui-cleanup-spec.md](./design/legacy-ui-cleanup-spec.md) · [aliyun-resource-spec.md](./infra/aliyun-resource-spec.md) · [portal-launch-spec.md](./infra/portal-launch-spec.md) · [macos-ui-spec.md](./design/macos-ui-spec.md) · [portal-ui-spec.md](./design/portal-ui-spec.md) · [**AI Agent 20 步执行手册 (execution-plan.md)**](./execution-plan.md)
 
 ---
 
@@ -148,6 +148,21 @@
 | 任务 ID | 任务名称 | 负责角色 | 前置依赖 | 状态 | 核心交付与验收标准 |
 |---------|----------|----------|----------|------|--------------------|
 | `1.11` | macOS `CGVirtualDisplay` 动态创建虚拟扩展屏（→ 已合并至 `C7`） | Senior Core Engineer + Client Engineer | `C1`, `C5` | `[x]` | 已完整收编至 Phase 1J `C7` 并完成交付验收（规格见 [client-excellence-spec.md §3.7](./client-excellence-spec.md)，验收留证见上方 `C7` 行） |
+
+---
+
+## Phase 1K · 防劣化跑分基线与突破架构天花板路线（[anti-regression-benchmark-spec.md](./anti-regression-benchmark-spec.md) V1.0 · [anti-regression-benchmark-outline.md](./anti-regression-benchmark-outline.md) · [uu-gap-diagnosis-and-roadmap.md](./uu-gap-diagnosis-and-roadmap.md) V1.1 · 规划中）
+
+> **立项背景（`2026-12-13` `v1.5.28+96` 全链复盘）**：`P1–P3` + `S1–S5` + `C1–C7` 已释放 RustDesk 既有底座绝大部分工程红利；`025302011` 止血提交进一步证实当前在 KCP 有序字节流、`3 Mbps / 146 ms` 单点中继、`4:2:0 Video Range` 编码、串行 `video_service` 与 `FlutterTexture` 合成上已触及结构性天花板。**重中之重**：严格遵循「先立尺、锁基线、后动刀、破线即拒」铁律，先以 **`E0a`（`B1`–`B4` 零新硬件防劣化 3 层跑分底座 + 6 段耗时观测，配套 Prompt：`.github/prompts/claim-benchmark-task.prompt.md` / `.github/prompts/review-benchmark-task.prompt.md`）** 锁定 `v1.5.28+96` 基准分数，再按实测数据逐项立项 `E1`–`E4`；**`E0b`（独立海外备选中继）**按需可选，不阻塞后续任何阶段。
+
+| 任务 ID | 任务名称 | 负责角色 | 前置依赖 | 状态 | 核心交付与验收标准 |
+|---------|----------|----------|----------|------|--------------------|
+| `E0a` | **零额外硬件 3 层防劣化跑分底座 + Glass-to-Glass 6 段延迟观测（强制先行）** | Senior Core Engineer + Client Engineer + Architect | `C7` | `[ ]` | 严格落地 [anti-regression-benchmark-spec.md](./anti-regression-benchmark-spec.md)：① `L1` 单机传输弱网仿真（扩展 `kcp_stream.rs` `proxied_pair`，固化 `P0–P3` 4 Profile，输出 P50/P95/P99/Max、`>50/>150ms` 卡顿率、`Max Freeze`、`Wire/Video` 膨胀比、`VRI1` P99）；② `L2` 单机 IDE 编解码画质与速度跑分（扩展 `macos_vt_tests.rs`，`2560×1600` 静态/滚屏/切窗合成序列，输出 `Y-PSNR/SSIM` + 文字区 RGB 边缘 SSIM & `Cb/Cr PSNR` + 突发比 + 编解码 P50/P95/P99）；③ `L3` 客户端 60 秒真机跑分统计卡（含 6 段耗时 `capture/encode/tx_queue/net_rtt/decode/render_interval` + 脱敏导出）与固定节奏本地 HTML 测试页；跑出并锁定 `v1.5.28+96` 首份基线 JSON（0 新服务器、0 触碰杭州 ECS） |
+| `E0b` | 独立海外高带宽按量备选中继验证（按需可选 · 不阻塞 `E1–E4`） | Senior Core Engineer | `C7` | `[ ]` | 未来具备条件时于独立新节点（东京/香港按量 50–200 Mbps，0 触碰杭州 ECS）跑通无状态 `hbbr`，验证解除 3 Mbps/146ms 与 `1×` 降采硬锁 |
+| `E1` | 编码画质与文字锐度跃迁（`420f` Full Range + HEVC 10-bit/4:2:2 + 静态补清 + 点对点窗口对齐） | Senior Core Engineer + Client Engineer | `E0a` | `[ ]` | 硬件 4:2:0 切换至 `420f` Full Range 找回 14% 暗部灰阶；按 Apple Silicon 媒体引擎能力分级协商 `Main10` 与 `Main42210`（M2+ Pro/Max 色度水平分辨率翻倍）；支持画面静止 `150–250 ms` 单帧高质/无损补清与精准 `1:1` 物理像素窗口吸附，老设备与旧对端 100% 优雅回退；**必须通过 `L2` 画质/耗时 + `L1` 防脉冲门禁零劣化验收** |
+| `E2` | macOS 客户端原生 `CAMetalLayer` 直出画布（NV12/P010 零转换 + Display P3 + CAS 锐化） | Senior Client Engineer + Core Engineer + Architect | `E0a` | `[ ]` | 远控视频层改由原生 Metal `NSView` 承载、Flutter 仅作透明 UI 浮层；`MacVtDecoder` 直出 `NV12/P010` `IOSurface` 省 62% 显存带宽、砍掉 1–2 帧 Flutter 合成延迟（16–33 ms），Shader 内精准还原 Display P3 色彩并提供可选 AMD FidelityFX CAS 文字锐化与回退开关；**必须通过 `L3` 渲染间隔与 `1% Low FPS` 零劣化验收** |
+| `E3` | 被控端真异步采集/编码流水线 + `120 fps` ProMotion 档位 | Senior Core Engineer + Client Engineer | `E0a`, `E2` | `[ ]` | 移除 `MacVtEncoder` 每帧同步 `VTCompressionSessionCompleteFrames` 与 `video_service` 发送停等，实现采集/编码/发送流水线重叠与低延迟有界队列；LAN/低延迟直连开放 `120 fps` ProMotion 档位，弱网/中继自动降档；**必须通过 `L1`/`L2`/`L3` 帧抖动与卡顿率零劣化验收** |
+| `E4` | 帧级 UDP 视频传输通道（首选自研 `VRV1` 替代 KCP 承载视频 · 彻底消除 HOL 阻塞） | Senior Core Engineer + Architect | `E0a` | `[ ]` | 保留可靠通道承载控制/文件/终端与 `VRI1` 承载输入，复用现有直连 `UdpSocket` + `FastInputKeyMaterial` + `fec.rs` + `PacketPacer` 落地 `VRV1` 帧级视频通道（帧分片 + 发端 Pacing + 帧级前瞻 FEC + 短窗 NACK + 超时丢旧帧/PLI + 50–100ms 延迟梯度拥塞控制），保留 KCP 回退开关；**必须以 `L1` 弱网仿真（`P1/P2/P3`）全面胜过 KCP 基线且 0 破线为强制验收标准** |
 
 ---
 

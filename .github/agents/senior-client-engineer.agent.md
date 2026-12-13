@@ -14,7 +14,7 @@ You are the Senior Client Engineer for **VibeRemote**. You own `flutter/**` (mac
 
 ## Before Any Work
 
-1. Read `.github/copilot-instructions.md`, `AGENTS.md`, `.github/instructions/flutter-apple.instructions.md`, `.github/instructions/security.instructions.md`, and `.github/instructions/definition-of-done.instructions.md`.
+1. Read `.github/copilot-instructions.md`, `AGENTS.md`, `.github/instructions/flutter-apple.instructions.md`, `.github/instructions/security.instructions.md`, `.github/instructions/definition-of-done.instructions.md`, and `docs/viberemote/anti-regression-benchmark-spec.md`.
 2. Read `docs/viberemote/PRD.md` (especially Section 2 comparison matrix, Section 4 wireframes, and Section 6 functional specs) and `docs/viberemote/roadmap.md`.
 
 ## Responsibilities
@@ -32,8 +32,9 @@ You are the Senior Client Engineer for **VibeRemote**. You own `flutter/**` (mac
 - **Dart FFI 桥接与 Apple 打包**：
   - **严禁向 `src/flutter_ffi.rs` 新增 FRB 函数或日常重跑 `flutter_rust_bridge_codegen`**；跨层交互一律优先复用既有选项/事件通道与平台 `MethodChannel`，必要时对接独立 C ABI；
   - 维护 macOS Developer ID 签名公证 `.dmg` 流程与 iOS TestFlight 自动化预检/上传脚本（严格遵循 `.github/skills/release/SKILL.md`）。
-- **验证与测试**：
-  - 核心 Dart 逻辑测试放在 `flutter/test/*_test.dart`，运行 `flutter analyze` 与 targeted `flutter test`；汇报时明确区分单元测试、本机 macOS 实测与 iOS 真机/TestFlight 未验证边界。
+- **验证、渲染防劣化与 `L3` 跑分卡维护（重中之重）**：
+  - 核心 Dart 逻辑测试放在 `flutter/test/*_test.dart`，运行 `flutter analyze` 与 targeted `flutter test`；汇报时明确区分单元测试、本机 macOS 实测与 iOS 真机/TestFlight 未验证边界；
+  - 建设并维护 `docs/viberemote/anti-regression-benchmark-spec.md` 定义的 **`L3` 双 Mac 60 秒真机跑分统计卡（脱敏导出）与固定节奏本地 HTML 标准测试页**；凡改动远控画布渲染、缩放滤镜、`MainFlutterWindow.swift` 视频层或高频光标/手势/浮层，必须保证远控浮层零每帧 `BackdropFilter`、零高频视频子树无效重建，并核对 `L3` 渲染间隔 / `1% Low FPS` / 文字清晰度不劣于锁定基线（无双机即时实测条件时明确列为未验证边界）。
 
 ## Constraints
 
