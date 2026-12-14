@@ -12,6 +12,9 @@ mod verified_dmg_tests;
 #[cfg(test)]
 #[path = "macos_vt_tests.rs"]
 pub(crate) mod vt_zerocopy_tests;
+#[cfg(test)]
+#[path = "bench_l2_codec.rs"]
+mod bench_l2_codec;
 
 use super::{validate_install_app_name, CursorData, ResultType};
 use cocoa::{

@@ -29,7 +29,7 @@
 | 任务 ID | 任务名称 | 波次 / 优先级 | 前置依赖 | 负责角色 | Architect 必审 | 状态 |
 |---|---|---|---|---|---|---|
 | **`B1`** | `L1` 单机「传输层弱网仿真跑分」底座（`P0–P3` 确定性 UDP 回环仿真器 + 真实视频突发流 + `VRI1` 隔离 + 结构化 JSON） | **Wave 1 · P0** | 无 | Senior Core Engineer | **是（必审）** | `[x]` |
-| **`B2`** | `L2` 单机「IDE 代码画质 × VideoToolbox 编解码速度跑分」底座（`2560×1600` 静态/滚屏/切窗 + ROI 文字边缘 SSIM / `Cb/Cr PSNR` + 突发比 + JSON） | **Wave 1 · P0** | 无 | Senior Core Engineer | 否（按需） | `[ ]` |
+| **`B2`** | `L2` 单机「IDE 代码画质 × VideoToolbox 编解码速度跑分」底座（`2560×1600` 静态/滚屏/切窗 + ROI 文字边缘 SSIM / `Cb/Cr PSNR` + 突发比 + JSON） | **Wave 1 · P0** | 无 | Senior Core Engineer | 否（按需） | `[x]` |
 | **`B3`** | `L3` 双 Mac 标准化「60 秒真机打卡」+ Glass-to-Glass 6 段延迟遥测 + 固定节奏本地 HTML 标准测试页 | **Wave 2 · P0** | 无 | Senior Core + Client Engineer | **是（必审）** | `[ ]` |
 | **`B4`** | 4 条防劣化硬门禁自动对比校验器 + 一键跑分脚本 + `v1.5.28+96` 首份锁定基线落盘 | **Wave 3 · P0** | `B1`, `B2`（`B3` 实机基线可随后补录） | Senior Core Engineer | **是（必审）** | `[ ]` |
 
@@ -90,10 +90,14 @@
      - 常规 `cargo test` 跑低分辨率/少帧数快速自检（验证 PSNR/SSIM/ROI 算法正确性：原图对比自身 `SSIM >= 0.999`、人为加模糊后 `roi_rgb_edge_ssim` 与 `cb/cr PSNR` 显著下降）；
      - 完整 `2560×1600` 3 场景 VideoToolbox 实跑通过 `#[ignore]` 入口 + `VR_BENCH_OUT=/path/to/l2.json` 触发（同时支持覆盖默认 `Balanced` 12 Mbps 滑块等标准档位）。
 - **验收标准（DoD）**：
-  - [ ] 0 修改生产编码/解码参数与行为，0 新增外部大资源或重型依赖；
-  - [ ] 指标算法自测严格通过（恒等帧 SSIM≈1.0、高斯/盒式模糊帧与色度降采帧均能被 `roi_rgb_edge_ssim` / `roi_cb_psnr_db` 灵敏捕获）；
-  - [ ] 在本机 Apple Silicon Mac 上实跑完整 `L2`（`--release -- --ignored --nocapture`）成功产出 3 场景完整 JSON，无内存泄漏（`IOSurface`/`CVPixelBuffer` 正确 `CFRelease`）；
-  - [ ] `cargo test --offline --lib`、`cargo test --offline -p scrap --lib` 全绿。
+  - [x] 0 修改生产编码/解码参数与行为，0 新增外部大资源或重型依赖（仅新增 `#[cfg(test)]` 独立模块 `src/platform/bench_l2_codec.rs` 并在 `src/platform/macos.rs` 追加 3 行测试挂载，0 改动 `libs/hbb_common`/`libs/scrap`/`src/flutter_ffi.rs`/`deploy/`）；
+  - [x] 指标算法与条带拼装自测严格通过（`5/5` 快捷单测：恒等帧 `Y/Cb/Cr PSNR == 99.99 dB` & `SSIM >= 0.9999`、`3×3` 盒式模糊帧 `roi_rgb_edge_ssim` 显著下降且降幅大于全局 `y_ssim`、`4:2:0` BT.709 Video Range 色度降采使 1px 语法高亮细字 `roi_cb/cr_psnr_db < 42 dB` 同时纯色块 `> 42 dB` 校验矩阵无偏移、半开 `[t, t+100)` 6 帧突发比与切窗恢复帧数单测、实机 `320×200` VT 硬件往返与 JSON 脱敏断言、`ScrollIdeStrip` 4 种分辨率/对齐步长/奇偶色度接缝 NV12 比特级一致性断言、`aggregate_scenario_trials` 奇偶轮次中位数/极差与 fail-closed 单测）；
+  - [x] **Phase 1（严格 `60.0 fps` 纯编码）/ Phase 2（离线无争抢解码与质检）解耦 + `VR_BENCH_TRIALS`（默认 `3` 轮中位数 + `trial_dispersion`）实跑验证**（闭合专家审查 `P1-1`，RAII `OwnedIoSurface`/`IoSurfaceLockGuard`/`CvPixelBufferReadGuard` 零泄漏）：
+    - 全部 9 组 `Profile × Scenario` 实测 `achieved_encode_fps` 严格收敛于 **`59.66–60.06 fps`**（彻底根治同步质检阻塞导致的 `32–37 fps` 节拍击穿与编解码媒体引擎争抢）；
+    - **`H264_Balanced_12Mbps`** 在全部单轮（`6/6`）与多轮实跑中均 **100% 比特级确定性**（`S0/S1/S2` `Y-PSNR 32.09/38.30/30.87 dB`、`ROI-SSIM 0.8688/0.9021/0.8545`、`Burst 3.08/1.33/3.31×`、`Rec 1`，跨轮 `Δ=0.000`）；
+    - **`H265` 色度天花板跨模态稳定**：`roi_cb_psnr_db` / `roi_cr_psnr_db` 在 `H265_Balanced`（`~27.1–28.8 / 25.2–26.4 dB`）与 `H265_Best_30Mbps`（`~28.2–29.3 / 26.1–26.8 dB`）间跨模态漂移 `<= 0.31 dB`（稳守 `0.5 dB` 内），忠实暴露 `4:2:0` 1px 彩字色度天花板；
+    - **Apple Silicon `AppleAVE` HEVC `RealTime` 原生双复杂度档位实证**：即使在严格 `60.00 fps` 且编解码完全解耦条件下，Apple Silicon 硬件 HEVC（未改 `kVTCompressionPropertyKey_RealTime = true`）在连续热态 6×单轮 + 3 轮 Run 1 下均稳定落入 **Mode A**（`encode_ms.p50 ~5.33–5.43 ms`：`H265_Balanced` `Y-PSNR 27.21/31.05/26.39 dB`、`ROI-SSIM 0.7946/0.8676/0.7585`、`Burst 2.60/1.43/2.72×`、`Rec 9`；`H265_Best` `Y-PSNR 40.25/43.31/38.64 dB`、`ROI-SSIM 0.9187/0.9264/0.9075`、`Burst 1.38/0.89/2.64×`、`Rec 5`），但在不同功耗/热态/XPC 调度下仍会原生切换至 **Mode B**（`encode_ms.p50 ~9.14–9.22 ms`，`Y-PSNR` 高出 `+3.5–7.3 dB`、`ROI-SSIM` 高出 `+0.0016–0.075`）；现已通过默认 `VR_BENCH_TRIALS=3` 中位数聚合、`trial_dispersion`（含 `encode_ms_p50` 档位指纹与各门禁指标 `[min..max]`）及 `[DISPERSION WARN]` 完整透出，供 `B4` 门禁对比器做档位感知校验；
+  - [x] `cargo test --offline --lib`（`503/503`）、`cargo test --offline -p scrap --lib`（`21/21`）、`cargo check --offline --bin service` & `--features flutter --lib` 全绿。
 
 ---
 
@@ -150,8 +154,9 @@
        4. 快输入隔离门禁：`L1` `vri1_p99_ms > base_rtt_ms + 20` 或较基线增幅 `> 15%` → **FAIL**；
      - 输出清晰的 Markdown Diff 表（基线值 / 当前值 / 变化% / `PASS` 或 `FAIL` 原因），任一门禁失败返回非零退出码；
      - **防静默放宽校验**：若 `current` 缺失基线中存在的必测 Profile 或场景，直接判 **FAIL**（防删减场景绕过门禁）；
-     - **基线历史债务与混沌离散度语义拆清（`B4` 立项时须经用户确认口径，严禁静默放宽 Spec §2.2 阈值）**：
-       - **相对防劣化门禁**：对基线自身 `trial_dispersion` 宽度显著超过 `10%` 的历史混沌 Profile（如 `v1.5.28+96` `L1 P1–P3` 浅队列风暴区），显式标注 `CHAOTIC_BASELINE_NOISE` 并结合基线离散区间做可信防劣化判定，待 `E4` 消除重传风暴后自然收紧至严格 `<= 10%`；
+     - **基线历史债务、混沌离散度与硬件档位语义拆清（`B4` 立项时须经用户确认口径，严禁静默放宽 Spec §2.2 阈值）**：
+       - **相对防劣化门禁（`L1` 混沌区）**：对基线自身 `trial_dispersion` 宽度显著超过 `10%` 的历史混沌 Profile（如 `v1.5.28+96` `L1 P1–P3` 浅队列风暴区），显式标注 `CHAOTIC_BASELINE_NOISE` 并结合基线离散区间做可信防劣化判定，待 `E4` 消除重传风暴后自然收紧至严格 `<= 10%`；
+       - **`L2` Apple Silicon HEVC `RealTime` 双复杂度档位识别**：对 `H264_Balanced_12Mbps` 与全 Profile `roi_cb_psnr_db` / `roi_cr_psnr_db` 严格执行 `0.5 dB` / `0.005 SSIM` / `20% Burst` 硬门禁；对 `H265` 的 `Y-PSNR` / `ROI-SSIM` / `Burst`，结合 `encode_ms.p50` 与 `trial_dispersion.encode_ms_p50` 显式识别 Mode A（`~5.3 ms`）vs Mode B（`~9.1 ms`）跨档位偏移并输出 `HEVC_REALTIME_TIER_SHIFT` 告警提示重跑或同档对比，严禁把跨档位红利误判为 PASS 或将档位跳变误作门禁失效；
        - **目标绝对红线（Gate 2 `1.35×` / Gate 4 `base_rtt + 20ms`）**：当锁定基线本身已违背绝对红线（历史架构债务，如 `v1.5.28+96` `P1–P3` `Ratio ~4.8–8.9×`、`VRI1 P99 > base_rtt + 20ms`）时，对比器显式输出 `DEBT_BASELINE_EXCEEDS_TARGET` 债务标记并**强制禁止相对基线继续恶化**，避免把既有历史缺陷误判为工具故障或诱导放宽绝对红线。
   2. **一键本地跑分脚本（`scripts/run-anti-regression-bench.sh`）**：
      - 支持 `--l1`、`--l2`、`--all`、`--compare <baseline.json>`、`--write-baseline <out.json>`（默认仅运行与对比，**不自动覆盖已锁定基线**）；
