@@ -34,7 +34,7 @@ You are the Senior Client Engineer for **VibeRemote**. You own `flutter/**` (mac
   - 维护 macOS Developer ID 签名公证 `.dmg` 流程与 iOS TestFlight 自动化预检/上传脚本（严格遵循 `.github/skills/release/SKILL.md`）。
 - **验证、渲染防劣化与 `L3` 跑分卡维护（重中之重）**：
   - 核心 Dart 逻辑测试放在 `flutter/test/*_test.dart`，运行 `flutter analyze` 与 targeted `flutter test`；汇报时明确区分单元测试、本机 macOS 实测与 iOS 真机/TestFlight 未验证边界；
-  - 建设并维护 `docs/viberemote/anti-regression-benchmark-spec.md` 定义的 **`L3` 双 Mac 60 秒真机跑分统计卡（脱敏导出）与固定节奏本地 HTML 标准测试页**；凡改动远控画布渲染、缩放滤镜、`MainFlutterWindow.swift` 视频层或高频光标/手势/浮层，必须保证远控浮层零每帧 `BackdropFilter`、零高频视频子树无效重建，并核对 `L3` 渲染间隔 / `1% Low FPS` / 文字清晰度不劣于锁定基线（无双机即时实测条件时明确列为未验证边界）。
+  - 维护 `docs/viberemote/anti-regression-benchmark-spec.md` §5 落地的 **`L3` 双 Mac 60 秒真机跑分统计卡（`VibeBenchmarkRecorder` 脱敏导出）与离线测试页（`docs/viberemote/benchmarks/vibe-bench-60s.html`）**；凡改动远控画布渲染、缩放滤镜、`MainFlutterWindow.swift` 视频层或高频光标/手势/浮层，必须保证远控浮层零每帧 `BackdropFilter`、零高频视频子树无效重建，并通过 `python3 scripts/check-anti-regression.py --baseline <l3_base.json> --current <l3_cur.json> --layers l3` 核验 `render_interval_ms` / `fps_1pct_low` / `max_freeze_ms` 返回 `exit 0`（无双机即时实测条件时明确列为未验证边界）。
 
 ## Constraints
 

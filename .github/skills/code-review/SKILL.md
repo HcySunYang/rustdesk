@@ -50,10 +50,10 @@ description: "VibeRemote（RustDesk Fork · Apple 生态）Rust/Tokio/macOS 原�
 - iOS 鼠标指针模式、屏幕触控模式与外接 Magic Keyboard 是否互不冲突？Prompt 直发输入框失败时是否明确提示而不静默吞错？
 
 ### 7. 性能、画质与流畅度防劣化红线（命中性能敏感面时 P1 阻断）
-- 对照 [anti-regression-benchmark-spec.md](../../../docs/viberemote/anti-regression-benchmark-spec.md) §2.1，凡改动触及传输/KCP/FEC/队列/拥塞控制、采集/编解码/码控/色度/缩放、远控画布渲染或高频输入路径：
-  - 是否附带对应层级（`L1` / `L2` / `L3`）与锁定基线的数值 Diff？**缺基线对比数据直接标 P1**；
-  - 是否触发 4 条防劣化硬门禁（流畅度 `P99/Max Freeze/1% Low FPS` 劣化 `>10%`、`Wire/Video > 1.35×` 防风暴、IDE 文字区 `RGB 边缘 SSIM` / `Cb/Cr PSNR` 退化、`VRI1 P99` 劣化）？**破线即 P1 `REQUEST_CHANGES`**；
-  - 是否存在**静默放宽门禁阈值、删减压测 Profile、或未经用户批准覆盖基线**的反模式？发现直接阻断；
+- 对照 [anti-regression-benchmark-spec.md](../../../docs/viberemote/anti-regression-benchmark-spec.md) §2 & §5，凡改动触及传输/KCP/FEC/队列/拥塞控制、采集/编解码/码控/色度/缩放、远控画布渲染或高频输入路径：
+  - 是否执行了 `./scripts/run-anti-regression-bench.sh --l1|--l2|--all --compare <最新 docs/viberemote/benchmarks/baseline-v*.json>`（`L3` 对应 `python3 scripts/check-anti-regression.py --layers l3`）并附完整 Markdown Diff 与退出码？**缺基线对比数据直接标 P1**；
+  - 退出码是否严格为 **`0`（`ALL GATES PASS`）**？**`exit 1`（破 4 条硬门禁）或把未同档重跑的 `exit 2`（`HEVC_REALTIME_TIER_SHIFT`）当成 PASS 放行，直接标 P1 `REQUEST_CHANGES`**；
+  - `git diff` 是否存在**私自调松 `scripts/check-anti-regression.py` 阈值、删减压测 Profile、或未经用户批准运行 `--write-baseline` 覆盖 `baseline-v*.json`**？发现直接阻断；
   - 是否重演 `025302011` 类“局部抬码率/改码控或外部节流导致传输端突发重传风暴”的跨层隐性劣化？
 - **反内卷豁免**：纯文案、静态页面排版、配置开关显隐等非性能面改动不适用本条，严禁借此凑数。
 

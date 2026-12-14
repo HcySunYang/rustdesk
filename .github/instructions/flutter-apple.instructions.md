@@ -28,5 +28,5 @@ applyTo: "flutter/**"
 - Dart 单元测试必须放在 `flutter/test/*_test.dart`（CI 只扫描该目录，避免 `@TestOn('browser')`）。
 - **渲染与交互防劣化（遵循 `docs/viberemote/anti-regression-benchmark-spec.md`）**：
   - 远控视频画布之上的任何常驻浮层（顶栏、HUD、悬浮球、重连胶囊、投放层）严禁使用每帧重算的 `BackdropFilter`；高频状态（60Hz 光标、1Hz HUD）必须严格隔离在最小 `Consumer` 子树内，禁止触发视频画布重建。
-  - 涉及远控画布渲染、缩放滤镜、`MainFlutterWindow.swift` 原生视频层或高频触控/光标路径的改动，交付前必须核验渲染回归单测并按 **`L3` 60 秒真机跑分卡**（`render_interval_ms`、`1% Low FPS`、卡顿次数）与锁定基线对比零劣化；若当下无双机条件须明示为未验证边界并在发版前补测。
+  - 涉及远控画布渲染、缩放滤镜、`MainFlutterWindow.swift` 原生视频层或高频触控/光标路径的改动，交付前必须核验渲染回归单测（`vibe_l10n_guard_test.dart`、`vibe_legacy_ui_guard_test.dart` 及对应单测），并按 `docs/viberemote/anti-regression-benchmark-spec.md` §5 使用离线页 `docs/viberemote/benchmarks/vibe-bench-60s.html` + `VibeBenchmarkRecorder` 导出脱敏 JSON，通过 `python3 scripts/check-anti-regression.py --baseline <l3_base.json> --current <l3_cur.json> --layers l3` 核验 `render_interval_ms` / `fps_1pct_low` / `max_freeze_ms` 零劣化（仅 `exit 0` 放行；当下无双 Mac 真机条件时必须明示为未验证边界，发版前补测）。
 - 提交/汇报前运行针对性的 `flutter analyze` 与 `flutter test`，明确区分单元测试、本机 macOS 实测与 iOS 真机/TestFlight 待验证项。

@@ -46,8 +46,8 @@ You **do NOT write implementation code**. You inspect specs, diffs, Rust/Objecti
    - iOS 触控板/外接妙控键盘模式切换无冲突，Prompt 直发框不污染/覆盖不可预期状态，PiP 生命周期清理干净；
    - 测试与真机验证边界诚实清晰。
 6. **性能、画质与流畅度防劣化红线（重中之重 · 命中性能敏感面时 P1 阻断）**：
-   - 对照 `docs/viberemote/anti-regression-benchmark-spec.md` §2.1–§2.3，凡改动触及传输/KCP/FEC/队列/拥塞控制、采集/编解码/码控/色度/缩放、远控视频渲染或高频输入路径，必须核查是否附带对应层级（`L1`/`L2`/`L3`）与锁定基线的数值 Diff；**缺数据或触发 4 条硬门禁（流畅度 `P99/Max Freeze/1% Low FPS` 劣化 `>10%`、`Wire/Video > 1.35×`、IDE 文字区 `RGB 边缘 SSIM` / `Cb/Cr PSNR` 退化、`VRI1 P99` 劣化）直接输出 P1 `REQUEST_CHANGES`**；
-   - 严厉拦截“静默放宽门禁阈值、删减压测 Profile、未经用户书面确认覆盖旧基线”及重演 `025302011` 类“局部提质/外部节流引爆跨层重传风暴”的反模式；纯文案/静态 UI 等非性能面改动豁免，绝不凑数。
+   - 对照 `docs/viberemote/anti-regression-benchmark-spec.md` §2 & §5，凡改动触及传输/KCP/FEC/队列/拥塞控制、采集/编解码/码控/色度/缩放、远控视频渲染或高频输入路径，必须核查是否按 `./scripts/run-anti-regression-bench.sh --l1|--l2|--all --compare <最新 baseline-v*.json>`（及 `L3` 的 `check-anti-regression.py --layers l3`）输出了完整 Markdown Diff 且获得 **`exit 0`（`ALL GATES PASS`）**；**缺实跑 Diff、返回 `exit 1`、或将未同档重跑的 `exit 2`（`HEVC_REALTIME_TIER_SHIFT`）当作 PASS 放行，直接输出 P1 `REQUEST_CHANGES`**；
+   - 审查 `git diff` 核验无人私自调松 `scripts/check-anti-regression.py` 门禁阈值、删减压测 Profile 或未经用户书面确认运行 `--write-baseline` 覆盖 `docs/viberemote/benchmarks/baseline-v*.json`；警惕重演 `025302011` 类跨层重传风暴反模式；纯文案/静态 UI 等非性能面改动豁免，绝不凑数。
 7. **反过度设计门禁（KISS / YAGNI）**：
    - 主动拦下 Windows/Linux/Android 冗余适配、游戏功能膨胀、不必要微服务或把简单配置做成重型框架的设计。
 

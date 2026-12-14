@@ -30,7 +30,10 @@ applyTo: "src/**,libs/base/**,libs/scrap/**"
 - 网络回退逻辑（P2P → Relay / WSS `9443`）须避免长时间卡死在对称 NAT 打洞阶段，并向上层透出准确的路径类型（`P2P` / `Relay` / `WSS`）、RTT、帧延迟、丢包率与会话累计字节数，供 HUD 与流量统计展示。
 
 ## 5. 性能与画质防劣化门禁（核心热路径强制）
-- 严格遵循 [`docs/viberemote/anti-regression-benchmark-spec.md`](../../docs/viberemote/anti-regression-benchmark-spec.md)：
-  - 修改传输、KCP、FEC、队列、拥塞控制或快输入（`kcp_stream.rs`、`vibe_p2p/**`、`video_qos.rs`、`connection.rs`、`io_loop.rs`）前须先确认基线，交付前必跑 **`L1` 弱网仿真跑分**并附基线 Diff，严守 `P99` / `Max Freeze` 劣化 `<= 10%`、`Wire/Video <= 1.35×` 与 `VRI1 P99` 门禁。
-  - 修改采集、编解码、色度/色彩或码控（`video_service.rs`、`static_refresh.rs`、`macos_vt*`、`macos_sck*`、`libs/scrap/**`）交付前必跑 **`L2` IDE 编解码画质与速度跑分**（改变帧体积/码率突发时同步跑 `L1`），严守文字区 `RGB 边缘 SSIM` / `Cb/Cr PSNR` 与突发可控门禁。
-  - 严禁靠直觉盲调参数、严禁为“让结果变绿”而私自放宽门禁阈值或删减压测 Profile；破线即回退或重设计。
+- 严格遵循 [`docs/viberemote/anti-regression-benchmark-spec.md`](../../docs/viberemote/anti-regression-benchmark-spec.md) §2 & §5，对比 `docs/viberemote/benchmarks/` 下最新锁定基线（当前为 `docs/viberemote/benchmarks/baseline-v1.5.28+96.json`）：
+  - 修改传输、KCP、FEC、队列、拥塞控制或快输入（`kcp_stream.rs`、`vibe_p2p/**`、`video_qos.rs`、`connection.rs`、`io_loop.rs`）交付前必跑：
+    `./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json`
+  - 修改采集、编解码、色度/色彩或码控（`video_service.rs`、`static_refresh.rs`、`macos_vt*`、`macos_sck*`、`libs/scrap/**`）交付前必跑 `--l2`（改变帧体积/码率突发时跑 `--all`）：
+    `./scripts/run-anti-regression-bench.sh --l2|--all --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json`
+  - **三态退出码协议**：仅 `exit 0` 可交付；`exit 1`（硬门禁失败）立即回退或重设计；`exit 2`（`HEVC_REALTIME_TIER_SHIFT` 硬件跨档）绝不当成 PASS，待稳态重跑 1–2 次取同档结果。
+  - **严禁**未经用户明确批准执行 `--write-baseline` / `--force-overwrite-baseline`、修改 `scripts/check-anti-regression.py` 阈值或删减压测 Profile。

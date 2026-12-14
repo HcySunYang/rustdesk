@@ -1,6 +1,6 @@
 # VibeRemote · 性能与画质防劣化跑分基准规范（Anti-Regression Benchmark Spec · SSOT）
 
-> **文档状态**：`V1.0（2026-12-13 制定 · 以 v1.5.28+96 / commit 025302011 为首份锁定基线锚点）`  
+> **文档状态**：`V1.1（2026-12-14 · E0a B1–B4 已全部落地，首份锁定基线 docs/viberemote/benchmarks/baseline-v1.5.28+96.json 已就绪）`  
 > **定位**：VibeRemote 全团队唯一防劣化真相源（SSOT）。在触碰任何传输、队列、拥塞控制、采集、编解码、缩放、渲染或高频输入路径前，必须先立尺、锁基线、跑对比、破线即拒。  
 > **关联基线**：[PRD.md](./PRD.md) · [roadmap.md](./roadmap.md) · [**anti-regression-benchmark-outline.md（Agent 执行大纲 `B1`–`B4`）**](./anti-regression-benchmark-outline.md) · [uu-gap-diagnosis-and-roadmap.md](./uu-gap-diagnosis-and-roadmap.md) · [definition-of-done.instructions.md](../../.github/instructions/definition-of-done.instructions.md) · [code-review/SKILL.md](../../.github/skills/code-review/SKILL.md)
 > **Agent 快捷入口**：领取任务 [claim-benchmark-task.prompt.md](../../.github/prompts/claim-benchmark-task.prompt.md) · 独立审查 [review-benchmark-task.prompt.md](../../.github/prompts/review-benchmark-task.prompt.md)
@@ -121,5 +121,38 @@
 ## 4. 与 Phase 1K 的衔接（`E0a` 硬前置，与海外中继彻底解耦）
 
 为避免“没有海外中继就无法推进”的僵局，Phase 1K 将原 `E0` 明确拆分为两项独立任务：
-- **`E0a`（必选 · 零新硬件 · `E1–E4` 强制前置）**：落地 `L1` 传输弱网仿真 + `L2` IDE 编解码画质跑分 + `L3` 客户端 60 秒 6 段延迟统计卡与本地 HTML 测试页，并基于 `v1.5.28+96` 跑出首份锁定基线。
+- **`E0a`（必选 · 零新硬件 · `E1–E4` 强制前置 · `[x]` 已完成）**：已落地 `L1` 传输弱网仿真 + `L2` IDE 编解码画质跑分 + `L3` 客户端 60 秒 6 段延迟统计卡与本地 HTML 测试页 + 4 条硬门禁自动校验器与一键脚本，并锁定 `docs/viberemote/benchmarks/baseline-v1.5.28+96.json`。
 - **`E0b`（按需可选 · 独立海外高带宽按量备选中继）**：仅在未来有条件采购独立东京/香港轻量节点时执行，**不阻塞 `E0a` 及 `E1–E4` 的研发与防劣化验证**。
+
+---
+
+## 5. 可执行命令与退出码协议（Agent Harness SSOT）
+
+> **当前有效锁定基线**：`docs/viberemote/benchmarks/baseline-v1.5.28+96.json`（后续升级后始终对比 `docs/viberemote/benchmarks/` 下最新版本的 `baseline-v*.json`）。
+
+### 5.1 标准一键跑分与自动门禁命令
+
+| 改动命中的性能敏感面 | 必须执行的命令 |
+|---|---|
+| 传输 / KCP / FEC / 队列 / 拥塞控制 / `VRI1` 快输入（§2.1 第 1 行） | `./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` |
+| 采集 / 编解码 / 色彩空间 / VideoToolbox / 码控 / 缩放（§2.1 第 2 行） | `./scripts/run-anti-regression-bench.sh --l2 --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` |
+| 同时影响帧体积/码率脉冲的编码改动，或重大里程碑合入前 | `./scripts/run-anti-regression-bench.sh --all --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` |
+| 单独对比既有 JSON 产物（统一包或单层 `L1`/`L2`/`L3` 均支持） | `python3 scripts/check-anti-regression.py --baseline <base.json> --current <cur.json> [--layers l1,l2,l3] [--strict]` |
+| 双 Mac 真机 60 秒打卡（`L3` · 远控画布/Metal 渲染/高频交互/发版前） | 被控端离线打开 `docs/viberemote/benchmarks/vibe-bench-60s.html` + 控端「链路诊断」卡片运行「60 秒防劣化跑分」并导出脱敏 JSON，再执行 `python3 scripts/check-anti-regression.py --baseline <l3_base.json> --current <l3_cur.json> --layers l3` |
+| 校验脚本与门禁自身单测 / 脱敏审计 | `python3 -m unittest scripts/test_check_anti_regression.py -v`、`python3 scripts/check-anti-regression.py --audit-sanitization <file.json>` |
+
+> 留存当前实跑 JSON 便于二次核查时可追加 `--out /tmp/vr-bench-cur.json`（临时文件任务结束清理，**严禁把未批准的跑分文件落入仓库**）。
+
+### 5.2 三态退出码硬性处置协议（全队 Agent 必须遵守）
+
+| 退出码 | 判定 | Agent 必须采取的动作 |
+|---:|---|---|
+| **`0`** | **`ALL GATES PASS`** | 4 条防劣化硬门禁全部通过；在交付报告中贴出关键 Markdown Diff 表即可推进审查/结项。 |
+| **`1`** | **`GATE FAILURE`** | **硬阻断（严禁合入/结项）**；查看 `FAIL` 行立即回退或重新设计，严禁修改 `scripts/check-anti-regression.py` 阈值或删减 Profile 绕过。 |
+| **`2`** | **`INCONCLUSIVE (HEVC_REALTIME_TIER_SHIFT)`** | Apple Silicon `AppleAVE` HEVC 在 Mode A（`~5.3 ms`）与 Mode B（`~9.1 ms`）间发生了原生硬件切档；**严禁将其当成 PASS 放行，也不要误判为代码回归**——等待数秒待热态/XPC 稳定后重跑 1–2 次 `--l2 --compare` 做同档对比；若持续跨档必须在报告中作为未闭环项显式上报。 |
+
+### 5.3 历史债务、混沌噪声与基线更新红线
+
+- **`DEBT_BASELINE_EXCEEDS_TARGET`** / **`CHAOTIC_BASELINE_NOISE`**：用于忠实标示 `v1.5.28+96` 锁定基线在 `L1 P1–P3` 上既有的 KCP 浅队列风暴债务与混沌离散度——默认模式下强制禁止相对基线继续恶化（且 `P2` 含任一标记时**绝不豁免** `L2 burst_100ms_ratio > +20%`），`E4` 治理达标后自动收紧消失；如需查看距最终目标红线（`1.35×` / `RTT+20ms`）的绝对差距，追加 `--strict`。
+- **严禁私自改写基线**：任何 Agent 未经用户**明确书面批准**，严禁执行 `--write-baseline` 或 `--force-overwrite-baseline`，严禁直接手工编辑 `docs/viberemote/benchmarks/baseline-*.json`。经批准更新基线时按新版本另存文件（如 `baseline-v1.5.29.json`），且须先过 `exit 0` 门禁与 `--audit-sanitization` 零泄密核验。
+

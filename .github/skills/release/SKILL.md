@@ -34,7 +34,7 @@ argument-hint: "留空自动判定，或指定目标（如 '发吧'、'仅发服
    - **必须先提问确认（列出 3–5 行清单，等用户回复后再跑 `--apply`）**：
      - 存在多项未发布的改动，无法确定是否全部一起发（例如：既有客户端提交又有服务端提交，或只想先发本地 DMG 不更新官网）；
      - 无法确定版本号递增策略（默认 patch `+1`；涉及大功能里程碑时确认是否升 minor）；
-     - 工作区有未测试/未过审的高风险改动（如 `deploy/api` 安全鉴权或隔离脚本变更尚未跑测试/评审）；
+     - 工作区有未测试/未过审的高风险改动（如 `deploy/api` 安全鉴权或隔离脚本变更尚未跑测试/评审，或本次改动命中 [`anti-regression-benchmark-spec.md`](../../../docs/viberemote/anti-regression-benchmark-spec.md) §2.1 性能敏感面却尚未通过 `./scripts/run-anti-regression-bench.sh --l1|--l2|--all --compare <最新 baseline-v*.json>` 返回 `exit 0`）；
      - 涉及敏感运维动作（ECS 带宽/规格变更、回滚、首次云端置备）。
 
 ---

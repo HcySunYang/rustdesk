@@ -23,7 +23,7 @@ description: "VibeRemote 全队统一的完成标准与验收门禁。任何任�
 ## 4. 测试与防劣化验证门禁
 - [ ] Rust 改动：运行最小覆盖范围的 `cargo check` / `cargo test` 并通过。
 - [ ] Flutter 改动：运行 `flutter analyze` 与对应 `flutter test`（测试置于 `flutter/test/*_test.dart`）并通过。
-- [ ] **性能与画质防劣化门禁（命中性能敏感面时强制）**：凡触及传输/队列/拥塞控制/FEC、采集/编解码/码控/缩放、视频渲染或高频输入路径，必须对照 `docs/viberemote/anti-regression-benchmark-spec.md` 运行对应层级跑分（`L1`/`L2`/`L3`）并附与锁定基线的 Diff，确认 4 条硬门禁（流畅度 / 防重传风暴 / 代码文字画质 / 快输入隔离）0 破线；严禁私自放宽基线或仅凭“单测通过/肉眼感觉”结项（非性能面改动可豁免）。
+- [ ] **性能与画质防劣化门禁（命中性能敏感面时强制）**：凡触及传输/队列/拥塞控制/FEC、采集/编解码/码控/缩放、视频渲染或高频输入路径，必须按 `docs/viberemote/anti-regression-benchmark-spec.md` §5 执行 `./scripts/run-anti-regression-bench.sh --l1|--l2|--all --compare <最新 baseline-*.json>`（当前锁定 `docs/viberemote/benchmarks/baseline-v1.5.28+96.json`；`L3` 实机改动对照 `vibe-bench-60s.html` + `python3 scripts/check-anti-regression.py --layers l3`）并附 Markdown Diff 表与退出码：仅 **`exit 0`（`ALL GATES PASS`）** 可结项，**`exit 1`** 硬阻断，**`exit 2`（`HEVC_REALTIME_TIER_SHIFT`）** 须待热态平稳后重跑同档对比（绝不视作 PASS）；未经用户明确批准严禁运行 `--write-baseline` 或改动门禁阈值（非性能面改动可豁免）。
 - [ ] 清晰汇报实际执行的命令、通过结果、**回归面**、**防劣化跑分 Diff（若适用）**以及**未验证边界**（如微软中国公司网实测、双屏真机、iPhone/iPad TestFlight 真机与 PiP 行为），绝不夸大验证覆盖。
 
 ## 5. 评审与操作红线
