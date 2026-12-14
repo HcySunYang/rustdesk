@@ -31,7 +31,7 @@
 | **`B1`** | `L1` 单机「传输层弱网仿真跑分」底座（`P0–P3` 确定性 UDP 回环仿真器 + 真实视频突发流 + `VRI1` 隔离 + 结构化 JSON） | **Wave 1 · P0** | 无 | Senior Core Engineer | **是（必审）** | `[x]` |
 | **`B2`** | `L2` 单机「IDE 代码画质 × VideoToolbox 编解码速度跑分」底座（`2560×1600` 静态/滚屏/切窗 + ROI 文字边缘 SSIM / `Cb/Cr PSNR` + 突发比 + JSON） | **Wave 1 · P0** | 无 | Senior Core Engineer | 否（按需） | `[x]` |
 | **`B3`** | `L3` 双 Mac 标准化「60 秒真机打卡」+ Glass-to-Glass 6 段延迟遥测 + 固定节奏本地 HTML 标准测试页 | **Wave 2 · P0** | 无 | Senior Core + Client Engineer | **是（必审）** | `[x]` |
-| **`B4`** | 4 条防劣化硬门禁自动对比校验器 + 一键跑分脚本 + `v1.5.28+96` 首份锁定基线落盘 | **Wave 3 · P0** | `B1`, `B2`（`B3` 实机基线可随后补录） | Senior Core Engineer | **是（必审）** | `[ ]` |
+| **`B4`** | 4 条防劣化硬门禁自动对比校验器 + 一键跑分脚本 + `v1.5.28+96` 首份锁定基线落盘 | **Wave 3 · P0** | `B1`, `B2`（`B3` 实机基线可随后补录） | Senior Core Engineer | **是（必审）** | `[x]` |
 
 > **并行建议**：`B1`（传输仿真）、`B2`（编解码画质）与 `B3`（6 段遥测 + 60 秒统计卡 + HTML 测试页）文件边界正交，可任意独立或并行领取；`B4` 依赖 `B1`/`B2` 输出的固定 JSON Schema 收口门禁工具并生成首份 `v1.5.28+96` 锁定基线。
 
@@ -164,7 +164,7 @@
   3. **锁定 `v1.5.28+96` 首份基线文件**：
      - 在本机实跑 `./scripts/run-anti-regression-bench.sh --all --write-baseline docs/viberemote/benchmarks/baseline-v1.5.28+96.json`（含完整 `L1` + `L2` 数据，`L3` 预留 `null` / 待双机补录字段），并通过自对比 `--compare` 验证 `ALL GATES PASS (0% delta)`。
 - **验收标准（DoD）**：
-  - [ ] 对比器单测全覆盖：4 条门禁各自的正例（通过）与边界负例（破线必 FAIL）+ 缺 Profile/缺场景防绕过负例 + 除零/缺失字段安全处理；
-  - [ ] 脚本通过 `bash -n` 与 `shellcheck`；
-  - [ ] `docs/viberemote/benchmarks/baseline-v1.5.28+96.json` 实跑生成、合法 JSON、0 敏感信息残留，且 `--compare` 自检全绿；
-  - [ ] 通过 **VibeRemote Architect** 1+1 独立评审（0 P0 / 0 P1），并在 `roadmap.md` 将 `E0a` 标记 `[x]`（标明 `L3` 双 Mac 实机基线补录边界）。
+  - [x] 对比器单测全覆盖（`scripts/check-anti-regression.py` + `scripts/test_check_anti_regression.py`，纯 Python 3 标准库）：`16/16` 单测全绿，覆盖 4 条门禁正例与边界负例（含 IEEE-754 `EPS=1e-9` 边界）、`CHAOTIC_BASELINE_NOISE`、`DEBT_BASELINE_EXCEEDS_TARGET`、`BURST_WAIVED_BY_L1_P2`（严格要求 `L1 P2_ScrollBurst` 无债务且无混沌噪声干净通过方可豁免）、`HEVC_REALTIME_TIER_SHIFT` exit `2`（同时 `H264` 与全 Profile `Cb/Cr PSNR` 保持硬门禁 exit `1` 优先）、缺层/缺 Profile/缺场景/篡改参数防绕过、除零/`NaN`/`Infinity`/`bool` 安全与脱敏扫描；
+  - [x] 一键跑分脚本 `scripts/run-anti-regression-bench.sh` 通过 `bash -n`、`shellcheck`（0 错误 0 警告）及 `--all --dry-run` 预检，默认拒绝覆盖已锁定基线（需显式 `--force-overwrite-baseline`），写盘前强制执行 `--audit-sanitization`；
+  - [x] `docs/viberemote/benchmarks/baseline-v1.5.28+96.json` 于本机 `Apple M4 Pro`（`macOS 27.2.1`、`arm64`、Release、`trials=3`）实跑生成、合法 Schema v1 JSON、脱敏审计 0 泄密（6 组 `H265` 场景全部干净锁定 `Mode A` `5.369–5.399 ms`），自对比 `--compare` 返回 `0 / ALL GATES PASS`（`PASS=57 | FAIL=0 | INCONCLUSIVE=0 | DEBT=6 | CHAOTIC_NOISE=3`），`--strict` 精准检出 6 项 `L1 P1–P3` 历史债务（exit `1`）；
+  - [x] 通过 **VibeRemote Architect** 1+1 独立评审与终审 **`APPROVE（0 P0 / 0 P1 / 0 P2）`**（已闭合主审 `P1-1` 收紧 `BURST_WAIVED_BY_L1_P2` 须 `P2_ScrollBurst` 无 `DEBT`/`CHAOTIC_BASELINE_NOISE` 干净通过），并在 `roadmap.md` 将 `E0a` 标记 `[x]`（标明 `L3` 双 Mac 实机基线待补录边界）。
