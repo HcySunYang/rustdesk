@@ -28,7 +28,7 @@
 
 | 任务 ID | 任务名称 | 波次 / 优先级 | 前置依赖 | 负责角色 | Architect 必审 | 状态 |
 |---|---|---|---|---|---|---|
-| **`B1`** | `L1` 单机「传输层弱网仿真跑分」底座（`P0–P3` 确定性 UDP 回环仿真器 + 真实视频突发流 + `VRI1` 隔离 + 结构化 JSON） | **Wave 1 · P0** | 无 | Senior Core Engineer | **是（必审）** | `[ ]` |
+| **`B1`** | `L1` 单机「传输层弱网仿真跑分」底座（`P0–P3` 确定性 UDP 回环仿真器 + 真实视频突发流 + `VRI1` 隔离 + 结构化 JSON） | **Wave 1 · P0** | 无 | Senior Core Engineer | **是（必审）** | `[x]` |
 | **`B2`** | `L2` 单机「IDE 代码画质 × VideoToolbox 编解码速度跑分」底座（`2560×1600` 静态/滚屏/切窗 + ROI 文字边缘 SSIM / `Cb/Cr PSNR` + 突发比 + JSON） | **Wave 1 · P0** | 无 | Senior Core Engineer | 否（按需） | `[ ]` |
 | **`B3`** | `L3` 双 Mac 标准化「60 秒真机打卡」+ Glass-to-Glass 6 段延迟遥测 + 固定节奏本地 HTML 标准测试页 | **Wave 2 · P0** | 无 | Senior Core + Client Engineer | **是（必审）** | `[ ]` |
 | **`B4`** | 4 条防劣化硬门禁自动对比校验器 + 一键跑分脚本 + `v1.5.28+96` 首份锁定基线落盘 | **Wave 3 · P0** | `B1`, `B2`（`B3` 实机基线可随后补录） | Senior Core Engineer | **是（必审）** | `[ ]` |
@@ -59,11 +59,11 @@
      - 每个 Profile 输出稳定 Schema JSON：`frame_latency_ms { p50, p95, p99, max }`、`hitch_gt50ms_pct`、`hitch_gt150ms_pct`、`max_freeze_ms`、`goodput_mbps`、`wire_to_video_ratio`、`vri1_p99_ms`、`frames_sent`、`frames_received`；
      - 常规 `cargo test` 下保持快速确定性冒烟自检（验证仿真器自身行为与 0 panic）；完整多 Profile 跑分通过显式 `#[ignore]` 入口 + 环境变量（如 `VR_BENCH_OUT=/path/to/l1.json`）触发，既不拖慢日常 CI 单测，又可由 `B4` 脚本稳定调用。
 - **验收标准（DoD）**：
-  - [ ] 0 修改生产传输参数与业务逻辑（`git diff` 仅限测试/基准模块，或极薄 `#[cfg(test)]` 可见性暴露）；
-  - [ ] 单元测试覆盖：仿真器浅队列 tail-drop 准确生效、Gilbert-Elliott 突发连丢确定性可复现（同种子多次运行结果一致）、`Wire/Video` 计算准确、4 个 Profile 完整跑通并输出合法脱敏 JSON；
-  - [ ] 实跑完整 `L1` 跑分（`--release -- --ignored --nocapture`），验证 `P0` 低延迟健康、`P2` 能真实暴露当前 KCP 滚屏抖动基线且无挂死/超时；
-  - [ ] `cargo test --offline --lib`、`cargo check --offline --bin service` & `--features flutter --lib` 全绿；
-  - [ ] 通过 **VibeRemote Architect** 1+1 独立评审（0 P0 / 0 P1）。
+  - [x] 0 修改生产传输参数与业务逻辑（`git diff` 仅限测试/基准模块，仅 `src/vibe_p2p/mod.rs` 增 2 行 `#[cfg(test)] mod bench_l1_transport;`）；
+  - [x] 单元测试覆盖：仿真器浅队列 tail-drop 准确生效、Gilbert-Elliott 突发连丢确定性可复现（同种子多次运行结果一致）、`VRI1` 互质周期（`17_000 µs`）全相位均匀扫描、`Wire/Video` 与部分交付右删失/尾部冻结单调性、多轮中位数聚合与零样本 `Option<f64>` fail-closed、`P0_LAN` 端到端脱敏 JSON（`8/8` 快捷单测通过）；
+  - [x] 实跑完整 `L1` 跑分（`--release -- --ignored --nocapture`，默认 `VR_BENCH_TRIALS=3` 中位数 + `trial_dispersion`，独立 `SimProxy` 线程 + KCP 3 轮 `VRW1` RTT 预热 + `end_at` 精确时间窗对齐）：`P0_LAN` 稳定低延迟收敛（`360/360`, `P99 ~18.6–18.9ms`, `Freeze ~39.5–40.9ms`, `Ratio ~1.11–1.12×`, `VRI1 P99 ~16.1–16.4ms`，单轮偶发 220 KB IDR 串行化擦边 KCP `30ms rx_minrto` 触发虚假重传与 `10:1` FEC）；`P1–P3` 在当前 `v1.5.28+96` 无 pacing `nc=1` KCP 灌入 `48–64 KB` 浅队列下忠实暴露真实混沌重传风暴（每轮约 `2 万` 队列尾丢）：`P1` 跨轮中位数 `P99` 可在 `~5.8–8.7s`（单轮 `~3.4–12.4s`）、`Max Freeze` 在 `~1.2–2.6s` 间大幅漂移，`P2`/`P3` 局部交付与 `Ratio` 可交错，而 `Ratio`（`~4.8–8.9×`）与 `VRI1 P99`（`~114–223ms`）相对稳定但已超出 Spec §2.2 绝对目标红线（`1.35×` 与 `base_rtt + 20ms`），上述基线历史债务与混沌离散度均已由 `trial_dispersion` 完整透出；
+  - [x] `cargo test --offline --lib`（`498/498`）、`cargo check --offline --bin service` & `--features flutter --lib` 全绿；
+  - [x] 通过 **VibeRemote Architect** 独立评审并闭合外部专家审查全部发现（Round 1 `P1-1`/`P1-2`/`P2-1` 与 Round 2 文档口径 `P2-1`，0 P0 / 0 P1 / 0 P2）。
 
 ---
 
@@ -149,7 +149,10 @@
        3. 代码文字画质门禁：`L2` `roi_rgb_edge_ssim` 降幅 `> 0.005`、或 `y_psnr_db`/`roi_cb_psnr_db`/`roi_cr_psnr_db` 降幅 `> 0.5 dB`、或 `burst_100ms_ratio` 增幅 `> 20%`（未过 `L1 P2` 验证时）→ **FAIL**；
        4. 快输入隔离门禁：`L1` `vri1_p99_ms > base_rtt_ms + 20` 或较基线增幅 `> 15%` → **FAIL**；
      - 输出清晰的 Markdown Diff 表（基线值 / 当前值 / 变化% / `PASS` 或 `FAIL` 原因），任一门禁失败返回非零退出码；
-     - **防静默放宽校验**：若 `current` 缺失基线中存在的必测 Profile 或场景，直接判 **FAIL**（防删减场景绕过门禁）。
+     - **防静默放宽校验**：若 `current` 缺失基线中存在的必测 Profile 或场景，直接判 **FAIL**（防删减场景绕过门禁）；
+     - **基线历史债务与混沌离散度语义拆清（`B4` 立项时须经用户确认口径，严禁静默放宽 Spec §2.2 阈值）**：
+       - **相对防劣化门禁**：对基线自身 `trial_dispersion` 宽度显著超过 `10%` 的历史混沌 Profile（如 `v1.5.28+96` `L1 P1–P3` 浅队列风暴区），显式标注 `CHAOTIC_BASELINE_NOISE` 并结合基线离散区间做可信防劣化判定，待 `E4` 消除重传风暴后自然收紧至严格 `<= 10%`；
+       - **目标绝对红线（Gate 2 `1.35×` / Gate 4 `base_rtt + 20ms`）**：当锁定基线本身已违背绝对红线（历史架构债务，如 `v1.5.28+96` `P1–P3` `Ratio ~4.8–8.9×`、`VRI1 P99 > base_rtt + 20ms`）时，对比器显式输出 `DEBT_BASELINE_EXCEEDS_TARGET` 债务标记并**强制禁止相对基线继续恶化**，避免把既有历史缺陷误判为工具故障或诱导放宽绝对红线。
   2. **一键本地跑分脚本（`scripts/run-anti-regression-bench.sh`）**：
      - 支持 `--l1`、`--l2`、`--all`、`--compare <baseline.json>`、`--write-baseline <out.json>`（默认仅运行与对比，**不自动覆盖已锁定基线**）；
      - 严格记录脱敏环境元信息（`git_commit_short`、`app_version`、`chip_model` 如 `Apple Silicon`、`macos_version`，**0 主机名 / 0 用户名 / 0 IP / 0 绝对路径**）。

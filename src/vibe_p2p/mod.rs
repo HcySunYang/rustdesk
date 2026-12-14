@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod bench_l1_transport;
 pub mod diag;
 pub mod fast_input;
 pub mod fec;
