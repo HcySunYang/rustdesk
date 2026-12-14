@@ -765,6 +765,9 @@ fn run(vs: VideoService) -> ResultType<()> {
         capture_height,
     );
     let (mut second_instant, mut send_counter) = (Instant::now(), 0);
+    let mut capture_ring = crate::vibe_p2p::telemetry::StageRing::<128>::new();
+    let mut encode_ring = crate::vibe_p2p::telemetry::StageRing::<128>::new();
+    let mut last_telemetry_publish = Instant::now();
 
     while sp.ok() {
         #[cfg(windows)]
@@ -807,6 +810,9 @@ fn run(vs: VideoService) -> ResultType<()> {
                         capture_width,
                         capture_height,
                     )?;
+                    if let Some(us) = result.encode_us {
+                        encode_ring.push_us(us);
+                    }
                     if !result.send_conn_ids.is_empty() {
                         frame_controller.set_send(now, result.send_conn_ids);
                         send_counter += 1;
@@ -867,10 +873,12 @@ fn run(vs: VideoService) -> ResultType<()> {
 
         let time = now - start;
         let ms = (time.as_secs() * 1000 + time.subsec_millis() as u64) as i64;
+        let capture_begin = Instant::now();
         let res = match c.frame(spf) {
             Ok(frame) => {
                 repeat_encode_counter = 0;
                 if frame.valid() {
+                    capture_ring.push_duration(capture_begin.elapsed());
                     let screenshot_key = (vs.source, display_idx);
                     let screenshot = SCREENSHOTS.lock().unwrap().remove(&screenshot_key);
                     #[cfg_attr(target_os = "macos", allow(unused_mut))]
@@ -970,6 +978,9 @@ fn run(vs: VideoService) -> ResultType<()> {
                         capture_width,
                         capture_height,
                     )?;
+                    if let Some(us) = result.encode_us {
+                        encode_ring.push_us(us);
+                    }
                     static_refresh.on_frame_encoded(&result);
                     frame_controller.set_send(now, result.send_conn_ids);
                     send_counter += 1;
@@ -1023,7 +1034,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                     // yun.len() > 0 means the frame is not texture.
                     if repeat_encode_counter < repeat_encode_max {
                         repeat_encode_counter += 1;
-                        let send_conn_ids = handle_one_frame(
+                        let result = handle_one_frame(
                             display_idx,
                             &sp,
                             EncodeInput::YUV(&yuv),
@@ -1035,8 +1046,11 @@ fn run(vs: VideoService) -> ResultType<()> {
                             &mut encoder_warmed_up,
                             capture_width,
                             capture_height,
-                        )?
-                        .send_conn_ids;
+                        )?;
+                        if let Some(us) = result.encode_us {
+                            encode_ring.push_us(us);
+                        }
+                        let send_conn_ids = result.send_conn_ids;
                         static_refresh.on_encoded(!send_conn_ids.is_empty());
                         frame_controller.set_send(now, send_conn_ids);
                         send_counter += 1;
@@ -1109,6 +1123,24 @@ fn run(vs: VideoService) -> ResultType<()> {
             }
         }
         DISPLAY_CONN_IDS.lock().unwrap().remove(&display_idx);
+
+        if vs.source.is_monitor() && last_telemetry_publish.elapsed() >= Duration::from_millis(500) {
+            last_telemetry_publish = Instant::now();
+            if !capture_ring.is_empty() || !encode_ring.is_empty() {
+                let capture = capture_ring.take_p50_p95_us();
+                let encode = encode_ring.take_p50_p95_us();
+                crate::vibe_p2p::telemetry::publish_server_display_stages(
+                    display_idx,
+                    crate::vibe_p2p::telemetry::ServerDisplayStageSummary {
+                        capture_wait_p50_us: capture.map(|(p50, _)| p50),
+                        capture_wait_p95_us: capture.map(|(_, p95)| p95),
+                        encode_p50_us: encode.map(|(p50, _)| p50),
+                        encode_p95_us: encode.map(|(_, p95)| p95),
+                        published_at: last_telemetry_publish,
+                    },
+                );
+            }
+        }
 
         let elapsed = now.elapsed();
         // may need to enable frame(timeout)
@@ -1404,8 +1436,10 @@ fn handle_one_frame(
 
     let mut send_conn_ids: HashSet<i32> = Default::default();
     let mut vpx_no_output = false;
+    let mut encode_us = None;
     let first = *first_frame;
     *first_frame = false;
+    let encode_begin = Instant::now();
     match encoder.encode_to_message(frame, ms) {
         Ok(mut vf) => {
             *encode_fail_counter = 0;
@@ -1413,8 +1447,12 @@ fn handle_one_frame(
                 return Ok(static_refresh::FrameEncodeResult {
                     send_conn_ids,
                     vpx_no_output: false,
+                    encode_us: None,
                 });
             }
+            encode_us = Some(crate::vibe_p2p::telemetry::duration_to_us(
+                encode_begin.elapsed(),
+            ));
             *encoder_warmed_up = true;
             vf.display = display as _;
             let mut msg = Message::new();
@@ -1461,6 +1499,7 @@ fn handle_one_frame(
     Ok(static_refresh::FrameEncodeResult {
         send_conn_ids,
         vpx_no_output,
+        encode_us,
     })
 }
 

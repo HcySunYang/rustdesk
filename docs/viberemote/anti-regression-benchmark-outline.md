@@ -30,7 +30,7 @@
 |---|---|---|---|---|---|---|
 | **`B1`** | `L1` 单机「传输层弱网仿真跑分」底座（`P0–P3` 确定性 UDP 回环仿真器 + 真实视频突发流 + `VRI1` 隔离 + 结构化 JSON） | **Wave 1 · P0** | 无 | Senior Core Engineer | **是（必审）** | `[x]` |
 | **`B2`** | `L2` 单机「IDE 代码画质 × VideoToolbox 编解码速度跑分」底座（`2560×1600` 静态/滚屏/切窗 + ROI 文字边缘 SSIM / `Cb/Cr PSNR` + 突发比 + JSON） | **Wave 1 · P0** | 无 | Senior Core Engineer | 否（按需） | `[x]` |
-| **`B3`** | `L3` 双 Mac 标准化「60 秒真机打卡」+ Glass-to-Glass 6 段延迟遥测 + 固定节奏本地 HTML 标准测试页 | **Wave 2 · P0** | 无 | Senior Core + Client Engineer | **是（必审）** | `[ ]` |
+| **`B3`** | `L3` 双 Mac 标准化「60 秒真机打卡」+ Glass-to-Glass 6 段延迟遥测 + 固定节奏本地 HTML 标准测试页 | **Wave 2 · P0** | 无 | Senior Core + Client Engineer | **是（必审）** | `[x]` |
 | **`B4`** | 4 条防劣化硬门禁自动对比校验器 + 一键跑分脚本 + `v1.5.28+96` 首份锁定基线落盘 | **Wave 3 · P0** | `B1`, `B2`（`B3` 实机基线可随后补录） | Senior Core Engineer | **是（必审）** | `[ ]` |
 
 > **并行建议**：`B1`（传输仿真）、`B2`（编解码画质）与 `B3`（6 段遥测 + 60 秒统计卡 + HTML 测试页）文件边界正交，可任意独立或并行领取；`B4` 依赖 `B1`/`B2` 输出的固定 JSON Schema 收口门禁工具并生成首份 `v1.5.28+96` 锁定基线。
@@ -129,10 +129,10 @@
   3. **固定节奏本地 HTML 标准测试页（`B3-ui`）**：
      - 落地单文件零外链、离线浏览器直接打开即跑的 `docs/viberemote/benchmarks/vibe-bench-60s.html`（严格对齐 Spec §1 4 段 60 秒自动节奏：`0–15s` 暗色 IDE 细字静态 → `15–35s` `requestAnimationFrame` `1200 px/s` 恒速滚屏 + 60fps 移动条 + 毫秒表 → `35–50s` 周期性高亮/输入提示 → `50–60s` 3 次全屏明暗突变，支持一键开始/重置，零外网请求、零敏感信息）。
 - **验收标准（DoD）**：
-  - [ ] Rust 单测覆盖 6 段环形 P50/P95 计算（含空样本/极值边界）、`update_quality_status` 增量合并不抹空旧字段、老对端缺失服务端字段优雅展示 `None`；`cargo test --offline --lib`、`cargo check --offline --bin service` & `--features flutter --lib` 全绿；
-  - [ ] Flutter 单测/Widget 测覆盖 `VibeBenchmarkRecorder` 60 秒聚合（`1% Low FPS`、卡顿计数、`Max Freeze`）、退出页面/断连自动取消清理定时器、导出报告脱敏断言（绝不泄露 IP/Peer ID/域名）、以及 `vibe_l10n_guard_test.dart` & `vibe_legacy_ui_guard_test.dart` 双门禁全绿；
-  - [ ] `flutter analyze --no-pub` 新增/修改 Vibe 文件 0 issues；`flutter test --no-pub` 全绿；
-  - [ ] 通过 **VibeRemote Architect** 1+1 独立评审（0 P0 / 0 P1）；
+  - [x] Rust 单测覆盖 6 段环形 P50/P95 计算（含空样本/极值边界）、静态空闲唤醒仅记真实延迟增量 `excess_us = dt - pts_dt`（防 15s 静态等待污染 `max_freeze_ms`）、`TestDelay` 可选字段 `5..10` 向后兼容与回显清零、`update_quality_status` 增量合并不抹空旧字段、老对端缺失服务端字段优雅展示 `None`；`cargo test --offline --lib`（`509/509`）、`cargo test --offline --features flutter --lib client::io_loop::tests`（`9/9`）、`cargo check --offline --bin service` & `--features flutter --lib` 全绿；
+  - [x] Flutter 单测/Widget 测覆盖 `VibeBenchmarkRecorder` 60 秒聚合（`1% Low FPS`、卡顿计数、`Max Freeze`、实时 1Hz 丢包优先于冻结快照）、退出页面/断连自动取消清理定时器、导出报告严格白名单+正则脱敏断言（0 IP/Peer ID/域名/路径/Token）、以及 `vibe_l10n_guard_test.dart` & `vibe_legacy_ui_guard_test.dart` 双门禁全绿；
+  - [x] `flutter analyze --no-pub` 新增/修改 Vibe 文件 0 issues（`remote_page.dart`/`model.dart` 0 errors / 0 warnings）；全量 `flutter test --no-pub`（`542 passed, 2 skipped, 0 failed`）全绿；`docs/viberemote/benchmarks/vibe-bench-60s.html` 离线零外链核验通过；
+  - [x] 通过 **VibeRemote Architect** 1+1 独立评审与外部专家审查闭环（闭合 Architect `P1-1` 关诊断卡片后快照冻结/丢包优先级，以及外部专家 `P1-1` 静态唤醒大帧超 100ms 仅记 `excess_us` 增量防 `Max Freeze` 500× 跳变，0 P0 / 0 P1 / 0 P2）；
   - [ ] **双 Mac 真机实测清单（未验证边界）**：家里 Mac ↔ 微软中国公司 Mac 打开 `vibe-bench-60s.html` 实跑 1 次完整 60 秒打卡，验证 P2P 与杭州中继两种链路下的 6 段延迟真实占比与复制卡格式。
 
 ---

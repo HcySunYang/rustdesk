@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common/vibe_benchmark_recorder.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
@@ -29,6 +30,9 @@ class VibeP2pDiagnosticsCard extends StatefulWidget {
     this.onToggleTempForceRelay,
     this.onQuickSwitchRelay,
     this.onCopyReport,
+    this.benchmarkRecorder,
+    this.onStartBenchmark,
+    this.onCopyBenchmarkReport,
   });
 
   final VibeP2pDiagnosticsSnapshot snapshot;
@@ -42,6 +46,9 @@ class VibeP2pDiagnosticsCard extends StatefulWidget {
   final Future<void> Function(bool enabled)? onToggleTempForceRelay;
   final Future<void> Function()? onQuickSwitchRelay;
   final Future<void> Function(String sanitizedReport)? onCopyReport;
+  final VibeBenchmarkRecorder? benchmarkRecorder;
+  final VoidCallback? onStartBenchmark;
+  final Future<void> Function(String card)? onCopyBenchmarkReport;
 
   static const Key cardKey = Key('vibe_p2p_diag_card');
   static const Key closeButtonKey = Key('vibe_p2p_diag_close');
@@ -70,6 +77,12 @@ class VibeP2pDiagnosticsCard extends StatefulWidget {
   static const Key tempForceRelaySwitchKey =
       Key('vibe_p2p_diag_temp_force_relay');
   static const Key copyReportButtonKey = Key('vibe_p2p_diag_copy_report');
+  static const Key benchmarkSectionKey = Key('vibe_p2p_diag_benchmark_section');
+  static const Key benchmarkStartButtonKey =
+      Key('vibe_p2p_diag_benchmark_start');
+  static const Key benchmarkCancelButtonKey =
+      Key('vibe_p2p_diag_benchmark_cancel');
+  static const Key benchmarkCopyButtonKey = Key('vibe_p2p_diag_benchmark_copy');
 
   @override
   State<VibeP2pDiagnosticsCard> createState() => _VibeP2pDiagnosticsCardState();
@@ -77,15 +90,64 @@ class VibeP2pDiagnosticsCard extends StatefulWidget {
 
 class _VibeP2pDiagnosticsCardState extends State<VibeP2pDiagnosticsCard> {
   bool _copied = false;
+  bool _benchmarkCopied = false;
   bool _togglingForceRelay = false;
   bool _switchingRelay = false;
   bool _probingBackupRelay = false;
   Timer? _copiedResetTimer;
+  Timer? _benchmarkCopiedResetTimer;
+  late VibeP2pDiagnosticsSnapshot _latestSnapshot;
+  String _latestTransportLabel = '-';
+
+  @override
+  void initState() {
+    super.initState();
+    _latestSnapshot = widget.snapshot;
+  }
+
+  @override
+  void didUpdateWidget(covariant VibeP2pDiagnosticsCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _latestSnapshot = widget.snapshot;
+  }
 
   @override
   void dispose() {
     _copiedResetTimer?.cancel();
+    _benchmarkCopiedResetTimer?.cancel();
     super.dispose();
+  }
+
+  void _handleStartBenchmark(String transportLabel) {
+    _latestSnapshot = widget.snapshot;
+    _latestTransportLabel = transportLabel;
+    if (widget.onStartBenchmark != null) {
+      widget.onStartBenchmark!();
+      return;
+    }
+    widget.benchmarkRecorder?.start(
+      qualityMonitorModel: widget.qualityMonitorModel,
+      snapshotProvider: () => _latestSnapshot,
+      transportLabelProvider: () => _latestTransportLabel,
+    );
+  }
+
+  Future<void> _handleCopyBenchmarkReport(
+    VibeStrings l10n,
+    VibeBenchmarkReport report,
+  ) async {
+    final card = report.toSanitizedMarkdownCard(l10n);
+    if (widget.onCopyBenchmarkReport != null) {
+      await widget.onCopyBenchmarkReport!(card);
+    } else {
+      await Clipboard.setData(ClipboardData(text: card));
+    }
+    if (!mounted) return;
+    setState(() => _benchmarkCopied = true);
+    _benchmarkCopiedResetTimer?.cancel();
+    _benchmarkCopiedResetTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _benchmarkCopied = false);
+    });
   }
 
   Future<void> _handleCopyReport(
@@ -284,6 +346,20 @@ class _VibeP2pDiagnosticsCardState extends State<VibeP2pDiagnosticsCard> {
                                         l10n,
                                         sectionBg,
                                       ),
+                                      if (widget.benchmarkRecorder != null) ...[
+                                        const SizedBox(height: 12),
+                                        _buildSectionTitle(
+                                          glass,
+                                          l10n.benchmarkSectionTitle,
+                                        ),
+                                        const SizedBox(height: 6),
+                                        _buildBenchmarkSection(
+                                          glass,
+                                          l10n,
+                                          sectionBg,
+                                          transportLabel,
+                                        ),
+                                      ],
                                       const SizedBox(height: 12),
                                       _buildSectionTitle(
                                         glass,
@@ -1401,6 +1477,289 @@ class _VibeP2pDiagnosticsCardState extends State<VibeP2pDiagnosticsCard> {
     );
   }
 
+  Widget _buildBenchmarkSection(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    Color sectionBg,
+    String transportLabel,
+  ) {
+    final recorder = widget.benchmarkRecorder!;
+    final data = widget.qualityMonitorModel.data;
+    final tileSurface = glass.isDark
+        ? const Color.fromRGBO(255, 255, 255, 0.035)
+        : const Color.fromRGBO(255, 255, 255, 0.86);
+
+    final liveRttMs = data.netRttP50Ms ?? data.delayMs?.toDouble();
+    final liveStages = <(String, double?)>[
+      (l10n.benchmarkStageCapShort, data.captureWaitP50Ms),
+      (l10n.benchmarkStageEncShort, data.encodeP50Ms),
+      (l10n.benchmarkStageTxQShort, data.txQueueP50Ms),
+      (l10n.benchmarkStageRttShort, liveRttMs),
+      (l10n.benchmarkStageDecShort, data.decodeP50Ms),
+      (l10n.benchmarkStageRndShort, data.renderIntervalP50Ms),
+    ];
+
+    String fmtLiveMs(double? value) {
+      if (value == null || !value.isFinite) return '-';
+      return value >= 100
+          ? value.toStringAsFixed(0)
+          : value.toStringAsFixed(1);
+    }
+
+    String fmtStageSummary(VibeStageLatencySummary? summary) {
+      if (summary == null) return '-';
+      return '${summary.p50.toStringAsFixed(1)} / ${summary.p95.toStringAsFixed(1)}';
+    }
+
+    return ListenableBuilder(
+      listenable: recorder,
+      builder: (context, _) {
+        final report = recorder.report;
+        return Container(
+          key: VibeP2pDiagnosticsCard.benchmarkSectionKey,
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: sectionBg,
+            borderRadius: BorderRadius.circular(13),
+            border: Border.all(color: glass.divider),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  for (var i = 0; i < liveStages.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 4),
+                    Expanded(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: tileSurface,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: glass.divider, width: 0.8),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              liveStages[i].$1,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w600,
+                                color: glass.textMuted,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              fmtLiveMs(liveStages[i].$2),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: glass.monoStyle(
+                                fontSize: 10,
+                                color: liveStages[i].$2 != null
+                                    ? glass.textPrimary
+                                    : glass.textMuted,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 9),
+              if (recorder.isIdle)
+                SizedBox(
+                  width: double.infinity,
+                  child: _ActionButton(
+                    key: VibeP2pDiagnosticsCard.benchmarkStartButtonKey,
+                    label: l10n.benchmarkStartButton,
+                    icon: Icons.speed_rounded,
+                    primary: true,
+                    onPressed: () => _handleStartBenchmark(transportLabel),
+                  ),
+                )
+              else if (recorder.isRecording) ...[
+                Row(
+                  children: [
+                    Container(
+                      width: 7,
+                      height: 7,
+                      decoration: BoxDecoration(
+                        color: glass.mint,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        l10n.benchmarkRecordingProgress(
+                          recorder.elapsedSeconds,
+                          recorder.durationSeconds,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: glass.monoStyle(
+                          fontSize: 11,
+                          color: glass.textPrimary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      '${(recorder.progress * 100).round()}%',
+                      style: glass.monoStyle(
+                        fontSize: 10.5,
+                        color: glass.textSecondary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(3),
+                  child: LinearProgressIndicator(
+                    value: recorder.progress,
+                    minHeight: 4.5,
+                    backgroundColor: glass.divider,
+                    valueColor: AlwaysStoppedAnimation<Color>(
+                      glass.brandOrbitStart,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: _ActionButton(
+                    key: VibeP2pDiagnosticsCard.benchmarkCancelButtonKey,
+                    label: l10n.benchmarkCancelButton,
+                    icon: Icons.stop_rounded,
+                    accentColor: glass.coral,
+                    onPressed: recorder.cancel,
+                  ),
+                ),
+              ] else if (report != null) ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: _TelemetryTile(
+                        label: l10n.benchmarkMetricFpsAvgLow,
+                        value:
+                            '${report.fluidity.fpsAvg.toStringAsFixed(1)} / ${report.fluidity.fps1PctLow.toStringAsFixed(1)}',
+                        background: tileSurface,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: _TelemetryTile(
+                        label: l10n.benchmarkMetricMaxFreeze,
+                        value:
+                            '${report.fluidity.maxFreezeMs.toStringAsFixed(1)} ms',
+                        background: tileSurface,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: _TelemetryTile(
+                        label: l10n.benchmarkMetricHitches,
+                        value:
+                            '${report.fluidity.hitchGt50ms} / ${report.fluidity.hitchGt150ms}',
+                        background: tileSurface,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: tileSurface,
+                    borderRadius: BorderRadius.circular(9),
+                    border: Border.all(color: glass.divider, width: 0.8),
+                  ),
+                  child: Wrap(
+                    spacing: 10,
+                    runSpacing: 4,
+                    children: [
+                      _BenchmarkStageChip(
+                        label: l10n.benchmarkStageCapShort,
+                        value: fmtStageSummary(report.stagesMs.captureWaitMs),
+                      ),
+                      _BenchmarkStageChip(
+                        label: l10n.benchmarkStageEncShort,
+                        value: fmtStageSummary(report.stagesMs.encodeMs),
+                      ),
+                      _BenchmarkStageChip(
+                        label: l10n.benchmarkStageTxQShort,
+                        value: fmtStageSummary(report.stagesMs.txQueueMs),
+                      ),
+                      _BenchmarkStageChip(
+                        label: l10n.benchmarkStageRttShort,
+                        value: fmtStageSummary(report.stagesMs.netRttMs),
+                      ),
+                      _BenchmarkStageChip(
+                        label: l10n.benchmarkStageDecShort,
+                        value: fmtStageSummary(report.stagesMs.decodeMs),
+                      ),
+                      _BenchmarkStageChip(
+                        label: l10n.benchmarkStageRndShort,
+                        value:
+                            fmtStageSummary(report.stagesMs.renderIntervalMs),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      flex: 3,
+                      child: _ActionButton(
+                        key: VibeP2pDiagnosticsCard.benchmarkCopyButtonKey,
+                        label: _benchmarkCopied
+                            ? l10n.benchmarkCopiedButton
+                            : l10n.benchmarkCopyButton,
+                        icon: _benchmarkCopied
+                            ? Icons.check_rounded
+                            : Icons.copy_all_rounded,
+                        primary: !_benchmarkCopied,
+                        accentColor: _benchmarkCopied ? glass.mint : null,
+                        onPressed: () => unawaited(
+                          _handleCopyBenchmarkReport(l10n, report),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 7),
+                    Expanded(
+                      flex: 2,
+                      child: _ActionButton(
+                        key: VibeP2pDiagnosticsCard.benchmarkStartButtonKey,
+                        label: l10n.benchmarkRunAgainButton,
+                        icon: Icons.replay_rounded,
+                        onPressed: () => _handleStartBenchmark(transportLabel),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   Widget _buildActionsSection(
     VibeGlassTheme glass,
     VibeStrings l10n,
@@ -1992,6 +2351,43 @@ class _TelemetryTile extends StatelessWidget {
       return Tooltip(message: tooltip!, child: tile);
     }
     return tile;
+  }
+}
+
+class _BenchmarkStageChip extends StatelessWidget {
+  const _BenchmarkStageChip({
+    required this.label,
+    required this.value,
+  });
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    return RichText(
+      text: TextSpan(
+        children: [
+          TextSpan(
+            text: '$label ',
+            style: TextStyle(
+              fontSize: 9.5,
+              fontWeight: FontWeight.w600,
+              color: glass.textMuted,
+            ),
+          ),
+          TextSpan(
+            text: value,
+            style: glass.monoStyle(
+              fontSize: 10,
+              color: value == '-' ? glass.textMuted : glass.textPrimary,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

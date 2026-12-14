@@ -4309,6 +4309,28 @@ class QualityMonitorData {
   String? qosDegradedReason;
   String activeRelayMode = '';
 
+  // L3 6-stage Glass-to-Glass latency & render fluidity telemetry (1Hz periodic)
+  double? captureWaitP50Ms;
+  double? captureWaitP95Ms;
+  double? encodeP50Ms;
+  double? encodeP95Ms;
+  double? txQueueP50Ms;
+  double? txQueueP95Ms;
+  double? netRttP50Ms;
+  double? netRttP95Ms;
+  double? decodeP50Ms;
+  double? decodeP95Ms;
+  double? renderIntervalP50Ms;
+  double? renderIntervalP95Ms;
+  double? renderIntervalP99Ms;
+  double? renderIntervalMaxMs;
+  int? renderFrames;
+  int? renderHitchGt50ms;
+  int? renderHitchGt150ms;
+  int? droppedFrames;
+  int? idrFrames;
+  int? fecRecoveredTotal;
+
   int get totalBytes => rxBytesTotal + txBytesTotal;
 
   void reset() {
@@ -4327,6 +4349,26 @@ class QualityMonitorData {
     qosDegraded = false;
     qosDegradedReason = null;
     activeRelayMode = '';
+    captureWaitP50Ms = null;
+    captureWaitP95Ms = null;
+    encodeP50Ms = null;
+    encodeP95Ms = null;
+    txQueueP50Ms = null;
+    txQueueP95Ms = null;
+    netRttP50Ms = null;
+    netRttP95Ms = null;
+    decodeP50Ms = null;
+    decodeP95Ms = null;
+    renderIntervalP50Ms = null;
+    renderIntervalP95Ms = null;
+    renderIntervalP99Ms = null;
+    renderIntervalMaxMs = null;
+    renderFrames = null;
+    renderHitchGt50ms = null;
+    renderHitchGt150ms = null;
+    droppedFrames = null;
+    idrFrames = null;
+    fecRecoveredTotal = null;
   }
 }
 
@@ -4337,6 +4379,8 @@ class QualityMonitorModel with ChangeNotifier {
   var _show = false;
   bool _p2pUpgrading = false;
   final _data = QualityMonitorData();
+  final List<void Function(QualityMonitorData data)> _periodicSampleListeners =
+      [];
 
   /// Optional callback fired when Stage 2 Make-Before-Break hot-swap commits
   /// a direct P2P transport.
@@ -4345,6 +4389,41 @@ class QualityMonitorModel with ChangeNotifier {
   /// Optional callback fired ONLY on `false -> true` transition of UDP QoS
   /// degradation while on direct P2P.
   void Function(String? reason)? onQosDegraded;
+
+  void addPeriodicSampleListener(
+    void Function(QualityMonitorData data) listener,
+  ) {
+    if (!_periodicSampleListeners.contains(listener)) {
+      _periodicSampleListeners.add(listener);
+    }
+  }
+
+  void removePeriodicSampleListener(
+    void Function(QualityMonitorData data) listener,
+  ) {
+    _periodicSampleListeners.remove(listener);
+  }
+
+  static double? _parseNonNegativeDouble(dynamic value) {
+    if (value == null) return null;
+    if (value is num) {
+      final d = value.toDouble();
+      return (d.isFinite && d >= 0) ? d : null;
+    }
+    final raw = value.toString().trim();
+    if (raw.isEmpty) return null;
+    final parsed = double.tryParse(raw);
+    return (parsed != null && parsed.isFinite && parsed >= 0) ? parsed : null;
+  }
+
+  static int? _parseNonNegativeInt(dynamic value) {
+    if (value == null) return null;
+    if (value is int) return value >= 0 ? value : null;
+    final raw = value.toString().trim();
+    if (raw.isEmpty) return null;
+    final parsed = int.tryParse(raw);
+    return (parsed != null && parsed >= 0) ? parsed : null;
+  }
 
   bool get show => _show;
   bool get isP2pUpgrading => _p2pUpgrading;
@@ -4519,6 +4598,8 @@ class QualityMonitorModel with ChangeNotifier {
           }
         }
       }
+      final isPeriodicSample =
+          (evt['speed_bps'] ?? '').toString().trim().isNotEmpty;
       if (evt.containsKey('packet_loss_pct')) {
         final raw = (evt['packet_loss_pct'] ?? '').toString().trim();
         if (raw.isNotEmpty) {
@@ -4531,12 +4612,41 @@ class QualityMonitorModel with ChangeNotifier {
           // Only clear packet_loss_pct on periodic status_timer samples (which
           // populate speed_bps), not on handle_test_delay incremental updates
           // that serialize unset Option fields as empty strings.
-          final isPeriodicSample =
-              (evt['speed_bps'] ?? '').toString().trim().isNotEmpty;
           if (isPeriodicSample) {
             _data.packetLossPct = null;
           }
         }
+      }
+      if (isPeriodicSample) {
+        _data.captureWaitP50Ms =
+            _parseNonNegativeDouble(evt['capture_wait_p50_ms']);
+        _data.captureWaitP95Ms =
+            _parseNonNegativeDouble(evt['capture_wait_p95_ms']);
+        _data.encodeP50Ms = _parseNonNegativeDouble(evt['encode_p50_ms']);
+        _data.encodeP95Ms = _parseNonNegativeDouble(evt['encode_p95_ms']);
+        _data.txQueueP50Ms = _parseNonNegativeDouble(evt['tx_queue_p50_ms']);
+        _data.txQueueP95Ms = _parseNonNegativeDouble(evt['tx_queue_p95_ms']);
+        _data.netRttP50Ms = _parseNonNegativeDouble(evt['net_rtt_p50_ms']);
+        _data.netRttP95Ms = _parseNonNegativeDouble(evt['net_rtt_p95_ms']);
+        _data.decodeP50Ms = _parseNonNegativeDouble(evt['decode_p50_ms']);
+        _data.decodeP95Ms = _parseNonNegativeDouble(evt['decode_p95_ms']);
+        _data.renderIntervalP50Ms =
+            _parseNonNegativeDouble(evt['render_interval_p50_ms']);
+        _data.renderIntervalP95Ms =
+            _parseNonNegativeDouble(evt['render_interval_p95_ms']);
+        _data.renderIntervalP99Ms =
+            _parseNonNegativeDouble(evt['render_interval_p99_ms']);
+        _data.renderIntervalMaxMs =
+            _parseNonNegativeDouble(evt['render_interval_max_ms']);
+        _data.renderFrames = _parseNonNegativeInt(evt['render_frames']);
+        _data.renderHitchGt50ms =
+            _parseNonNegativeInt(evt['render_hitch_gt50ms']);
+        _data.renderHitchGt150ms =
+            _parseNonNegativeInt(evt['render_hitch_gt150ms']);
+        _data.droppedFrames = _parseNonNegativeInt(evt['dropped_frames']);
+        _data.idrFrames = _parseNonNegativeInt(evt['idr_frames']);
+        _data.fecRecoveredTotal =
+            _parseNonNegativeInt(evt['fec_recovered_total']);
       }
       final wasQosDegraded = _data.qosDegraded;
 
@@ -4630,6 +4740,15 @@ class QualityMonitorModel with ChangeNotifier {
       }
 
       notifyListeners();
+
+      if (isPeriodicSample && _periodicSampleListeners.isNotEmpty) {
+        final listeners = List<void Function(QualityMonitorData)>.of(
+          _periodicSampleListeners,
+        );
+        for (final listener in listeners) {
+          listener(_data);
+        }
+      }
     } catch (e) {
       //
     }

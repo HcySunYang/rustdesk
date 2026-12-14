@@ -823,6 +823,8 @@ impl Connection {
             active_kcp.as_mut().and_then(|k| k.take_fast_input_rx());
         let mut next_test_delay_id: i64 = 1;
         let mut vri1_path_rtt = Vri1PathRttTracker::default();
+        let mut tx_queue_ring = crate::vibe_p2p::telemetry::StageRing::<128>::new();
+        let mut last_video_display: Option<usize> = None;
 
         async fn recv_hot_swap(
             rx: &mut Option<mpsc::Receiver<crate::vibe_p2p::upgrade::HotSwapInbound>>,
@@ -1000,27 +1002,40 @@ impl Connection {
                     if conn.last_test_delay.is_none() && !(conn.port_forward_socket.is_some() && conn.authorized) {
                         conn.last_test_delay = Some(now);
                         let mut msg_out = Message::new();
-                        if is_vibe_p2p {
+                        let tx_queue = tx_queue_ring.take_p50_p95_us();
+                        let display_stages = last_video_display.and_then(|d| {
+                            crate::vibe_p2p::telemetry::get_fresh_server_display_stages(
+                                d,
+                                crate::vibe_p2p::telemetry::SERVER_STAGE_MAX_AGE,
+                            )
+                        });
+                        let mut td = if is_vibe_p2p {
                             let probe_id = next_test_delay_id;
                             next_test_delay_id = next_test_delay_id.wrapping_add(1);
                             if next_test_delay_id <= 0 {
                                 next_test_delay_id = 1;
                             }
                             conn.pending_test_delay_id = Some(probe_id);
-                            msg_out.set_test_delay(TestDelay {
+                            TestDelay {
                                 time: probe_id,
                                 last_delay: hud_delay,
                                 target_bitrate,
                                 ..Default::default()
-                            });
+                            }
                         } else {
                             conn.pending_test_delay_id = None;
-                            msg_out.set_test_delay(TestDelay {
+                            TestDelay {
                                 last_delay: hud_delay,
                                 target_bitrate,
                                 ..Default::default()
-                            });
-                        }
+                            }
+                        };
+                        crate::vibe_p2p::telemetry::attach_server_stages_to_test_delay(
+                            &mut td,
+                            display_stages,
+                            tx_queue,
+                        );
+                        msg_out.set_test_delay(td);
                         conn.send(msg_out.into()).await;
                     }
                     if conn.is_authed_remote_conn() || conn.view_camera {
@@ -1527,8 +1542,10 @@ impl Connection {
                                 .await
                                 {
                                     Ok(true) => {
-                                        if !conn.video_ack_required {
-                                            if let Some(message::Union::VideoFrame(vf)) = &value.union {
+                                        if let Some(message::Union::VideoFrame(vf)) = &value.union {
+                                            tx_queue_ring.push_duration(instant.elapsed());
+                                            last_video_display = usize::try_from(vf.display).ok();
+                                            if !conn.video_ack_required {
                                                 video_service::notify_video_frame_fetched(
                                                     vf.display as usize,
                                                     id,

@@ -996,6 +996,112 @@ impl InvokeUiSession for FlutterHandler {
                     "active_relay_mode",
                     &status.active_relay_mode.map_or(NULL, |it| it),
                 ),
+                (
+                    "capture_wait_p50_ms",
+                    &status
+                        .capture_wait_p50_ms
+                        .map_or(NULL, |it| format!("{:.2}", it)),
+                ),
+                (
+                    "capture_wait_p95_ms",
+                    &status
+                        .capture_wait_p95_ms
+                        .map_or(NULL, |it| format!("{:.2}", it)),
+                ),
+                (
+                    "encode_p50_ms",
+                    &status.encode_p50_ms.map_or(NULL, |it| format!("{:.2}", it)),
+                ),
+                (
+                    "encode_p95_ms",
+                    &status.encode_p95_ms.map_or(NULL, |it| format!("{:.2}", it)),
+                ),
+                (
+                    "tx_queue_p50_ms",
+                    &status
+                        .tx_queue_p50_ms
+                        .map_or(NULL, |it| format!("{:.2}", it)),
+                ),
+                (
+                    "tx_queue_p95_ms",
+                    &status
+                        .tx_queue_p95_ms
+                        .map_or(NULL, |it| format!("{:.2}", it)),
+                ),
+                (
+                    "net_rtt_p50_ms",
+                    &status
+                        .net_rtt_p50_ms
+                        .map_or(NULL, |it| format!("{:.2}", it)),
+                ),
+                (
+                    "net_rtt_p95_ms",
+                    &status
+                        .net_rtt_p95_ms
+                        .map_or(NULL, |it| format!("{:.2}", it)),
+                ),
+                (
+                    "decode_p50_ms",
+                    &status.decode_p50_ms.map_or(NULL, |it| format!("{:.2}", it)),
+                ),
+                (
+                    "decode_p95_ms",
+                    &status.decode_p95_ms.map_or(NULL, |it| format!("{:.2}", it)),
+                ),
+                (
+                    "render_interval_p50_ms",
+                    &status
+                        .render_interval_p50_ms
+                        .map_or(NULL, |it| format!("{:.2}", it)),
+                ),
+                (
+                    "render_interval_p95_ms",
+                    &status
+                        .render_interval_p95_ms
+                        .map_or(NULL, |it| format!("{:.2}", it)),
+                ),
+                (
+                    "render_interval_p99_ms",
+                    &status
+                        .render_interval_p99_ms
+                        .map_or(NULL, |it| format!("{:.2}", it)),
+                ),
+                (
+                    "render_interval_max_ms",
+                    &status
+                        .render_interval_max_ms
+                        .map_or(NULL, |it| format!("{:.2}", it)),
+                ),
+                (
+                    "render_frames",
+                    &status.render_frames.map_or(NULL, |it| it.to_string()),
+                ),
+                (
+                    "render_hitch_gt50ms",
+                    &status
+                        .render_hitch_gt50ms
+                        .map_or(NULL, |it| it.to_string()),
+                ),
+                (
+                    "render_hitch_gt150ms",
+                    &status
+                        .render_hitch_gt150ms
+                        .map_or(NULL, |it| it.to_string()),
+                ),
+                (
+                    "dropped_frames",
+                    &status.dropped_frames.map_or(NULL, |it| it.to_string()),
+                ),
+                (
+                    "idr_frames",
+                    &status.idr_frames.map_or(NULL, |it| it.to_string()),
+                ),
+                (
+                    "fec_recovered_total",
+                    &status
+                        .fec_recovered_total
+                        .map_or(NULL, |it| it.to_string()),
+                ),
             ],
             &[],
         );

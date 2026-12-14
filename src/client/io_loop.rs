@@ -79,7 +79,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering},
-        Arc, RwLock,
+        Arc, Mutex, RwLock,
     },
 };
 
@@ -185,6 +185,8 @@ pub struct Remote<T: InvokeUiSession> {
     cursor_dedupe: CursorDedupe,
     trusted_device: crate::trusted_devices::client::Session,
     relay_rtt_ms: Arc<AtomicU32>,
+    net_rtt_ring: crate::vibe_p2p::telemetry::StageRing<128>,
+    last_server_stages: Option<(crate::vibe_p2p::telemetry::ServerStagesMs, std::time::Instant)>,
     round: u32,
     base_send_timeout_ms: u64,
     hot_swap_ready_tx: Option<
@@ -251,6 +253,8 @@ impl<T: InvokeUiSession> Remote<T> {
             cursor_dedupe: Default::default(),
             trusted_device: Default::default(),
             relay_rtt_ms: Arc::new(AtomicU32::new(0)),
+            net_rtt_ring: crate::vibe_p2p::telemetry::StageRing::new(),
+            last_server_stages: None,
             round: 0,
             base_send_timeout_ms: 0,
             hot_swap_ready_tx: None,
@@ -259,6 +263,8 @@ impl<T: InvokeUiSession> Remote<T> {
 
     pub async fn io_loop(&mut self, key: &str, token: &str, round: u32) {
         self.round = round;
+        self.net_rtt_ring.clear();
+        self.last_server_stages = None;
         #[cfg(target_os = "windows")]
         let _file_clip_context_holder = {
             // `is_port_forward()` will not reach here, but we still check it for clarity.
@@ -607,11 +613,19 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         Some(fast_msg) = recv_fast_input(&mut fast_input_rx) => {
-                            if let Some(message::Union::TestDelay(t)) = fast_msg.union {
+                            if let Some(message::Union::TestDelay(mut t)) = fast_msg.union {
                                 last_recv_time = Instant::now();
                                 if !t.from_client {
                                     if t.last_delay > 0 {
                                         self.relay_rtt_ms.store(t.last_delay, Ordering::Relaxed);
+                                        self.net_rtt_ring
+                                            .push_us(t.last_delay.saturating_mul(1000));
+                                    }
+                                    if let Some(stages) =
+                                        crate::vibe_p2p::telemetry::extract_server_stages_from_test_delay(&t)
+                                    {
+                                        self.last_server_stages =
+                                            Some((stages, std::time::Instant::now()));
                                     }
                                     self.handler.update_quality_status(QualityStatus {
                                         delay: Some(t.last_delay as _),
@@ -619,6 +633,9 @@ impl<T: InvokeUiSession> Remote<T> {
                                         ..Default::default()
                                     });
                                     let is_vri1_bare_path_probe = t.time < 0;
+                                    crate::vibe_p2p::telemetry::clear_server_stages_on_test_delay(
+                                        &mut t,
+                                    );
                                     let mut msg_out = Message::new();
                                     msg_out.set_test_delay(t);
                                     if kcp
@@ -824,6 +841,38 @@ impl<T: InvokeUiSession> Remote<T> {
                                 } else {
                                     (None, None)
                                 };
+                            let net_rtt = self.net_rtt_ring.take_p50_p95_us();
+                            let net_rtt_p50_ms = net_rtt.map(|(p50, _)| {
+                                crate::vibe_p2p::telemetry::us_to_ms_f32(p50)
+                            });
+                            let net_rtt_p95_ms = net_rtt.map(|(_, p95)| {
+                                crate::vibe_p2p::telemetry::us_to_ms_f32(p95)
+                            });
+                            let server_stages = self.last_server_stages.and_then(|(s, at)| {
+                                (at.elapsed() <= crate::vibe_p2p::telemetry::SERVER_STAGE_MAX_AGE)
+                                    .then_some(s)
+                            });
+                            let mut video_snapshots =
+                                [crate::vibe_p2p::telemetry::ClientVideoIntervalSnapshot::default();
+                                    crate::vibe_p2p::telemetry::MAX_TELEMETRY_DISPLAYS];
+                            let mut video_snapshot_len = 0usize;
+                            for (_, v) in self.video_threads.iter() {
+                                let snap = v
+                                    .video_telemetry
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .drain_interval();
+                                if video_snapshot_len < video_snapshots.len() {
+                                    video_snapshots[video_snapshot_len] = snap;
+                                    video_snapshot_len += 1;
+                                }
+                            }
+                            let client_video =
+                                crate::vibe_p2p::telemetry::aggregate_client_video_snapshots(
+                                    &video_snapshots[..video_snapshot_len],
+                                );
+                            let fec_recovered_total =
+                                fec_stats.as_ref().map(|s| s.fec_recovered_total);
                             self.handler.update_quality_status(QualityStatus {
                                 speed: Some(speed),
                                 fps,
@@ -836,6 +885,28 @@ impl<T: InvokeUiSession> Remote<T> {
                                 packet_loss_pct,
                                 qos_degraded,
                                 qos_degraded_reason,
+                                capture_wait_p50_ms: server_stages
+                                    .and_then(|s| s.capture_wait_p50_ms),
+                                capture_wait_p95_ms: server_stages
+                                    .and_then(|s| s.capture_wait_p95_ms),
+                                encode_p50_ms: server_stages.and_then(|s| s.encode_p50_ms),
+                                encode_p95_ms: server_stages.and_then(|s| s.encode_p95_ms),
+                                tx_queue_p50_ms: server_stages.and_then(|s| s.tx_queue_p50_ms),
+                                tx_queue_p95_ms: server_stages.and_then(|s| s.tx_queue_p95_ms),
+                                net_rtt_p50_ms,
+                                net_rtt_p95_ms,
+                                decode_p50_ms: client_video.decode_p50_ms,
+                                decode_p95_ms: client_video.decode_p95_ms,
+                                render_interval_p50_ms: client_video.render_interval_p50_ms,
+                                render_interval_p95_ms: client_video.render_interval_p95_ms,
+                                render_interval_p99_ms: client_video.render_interval_p99_ms,
+                                render_interval_max_ms: client_video.render_interval_max_ms,
+                                render_frames: client_video.render_frames,
+                                render_hitch_gt50ms: client_video.render_hitch_gt50ms,
+                                render_hitch_gt150ms: client_video.render_hitch_gt150ms,
+                                dropped_frames: client_video.dropped_frames,
+                                idr_frames: client_video.idr_frames,
+                                fec_recovered_total,
                                 ..Default::default()
                             });
                         }
@@ -3089,16 +3160,24 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                     _ => {}
                 },
-                Some(message::Union::TestDelay(t)) => {
+                Some(message::Union::TestDelay(mut t)) => {
                     if !t.from_client {
                         if t.last_delay > 0 {
                             self.relay_rtt_ms.store(t.last_delay, Ordering::Relaxed);
+                            self.net_rtt_ring
+                                .push_us(t.last_delay.saturating_mul(1000));
+                        }
+                        if let Some(stages) =
+                            crate::vibe_p2p::telemetry::extract_server_stages_from_test_delay(&t)
+                        {
+                            self.last_server_stages = Some((stages, std::time::Instant::now()));
                         }
                         self.handler.update_quality_status(QualityStatus {
                             delay: Some(t.last_delay as _),
                             target_bitrate: Some(t.target_bitrate as _),
                             ..Default::default()
                         });
+                        crate::vibe_p2p::telemetry::clear_server_stages_on_test_delay(&mut t);
                         let mut msg_out = Message::new();
                         msg_out.set_test_delay(t);
                         if !self.send_peer_msg(peer, &msg_out, false).await {
@@ -3536,6 +3615,9 @@ impl<T: InvokeUiSession> Remote<T> {
         let decode_time_us = Arc::new(AtomicU64::new(0));
         let decode_frames = Arc::new(AtomicU32::new(0));
         let discard_queue = Arc::new(RwLock::new(false));
+        let video_telemetry = Arc::new(Mutex::new(
+            crate::vibe_p2p::telemetry::ClientVideoTelemetryWindow::new(),
+        ));
         let video_thread = VideoThread {
             video_queue: video_queue.clone(),
             video_sender,
@@ -3543,6 +3625,7 @@ impl<T: InvokeUiSession> Remote<T> {
             frame_count: frame_count.clone(),
             decode_time_us: decode_time_us.clone(),
             decode_frames: decode_frames.clone(),
+            video_telemetry: video_telemetry.clone(),
             fps_control: Default::default(),
             discard_queue: discard_queue.clone(),
         };
@@ -3557,6 +3640,7 @@ impl<T: InvokeUiSession> Remote<T> {
             discard_queue,
             decode_time_us,
             decode_frames,
+            video_telemetry,
             move |display: usize,
                   data: &mut scrap::ImageRgb,
                   _texture: *mut c_void,
@@ -3823,15 +3907,30 @@ fn enqueue_video_frame_for_thread(
     now: Instant,
 ) -> bool {
     if video_frame_is_key(&vf) {
+        let mut dropped = 0u32;
         let video_queue = thread.video_queue.write().unwrap();
-        while video_queue.pop().is_some() {}
+        while video_queue.pop().is_some() {
+            dropped = dropped.saturating_add(1);
+        }
         let _ = video_queue.push(vf);
         drop(video_queue);
+        if dropped > 0 {
+            thread
+                .video_telemetry
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record_dropped_frame(dropped);
+        }
         thread.video_sender.send(MediaData::VideoQueue).ok();
         false
     } else {
         let evicted = thread.video_queue.read().unwrap().force_push(vf).is_some();
         if evicted {
+            thread
+                .video_telemetry
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record_dropped_frame(1);
             *thread.discard_queue.write().unwrap() = true;
             thread.fps_control.should_request_overflow_refresh(now)
         } else {
@@ -3848,6 +3947,7 @@ struct VideoThread {
     frame_count: Arc<RwLock<usize>>,
     decode_time_us: Arc<AtomicU64>,
     decode_frames: Arc<AtomicU32>,
+    video_telemetry: Arc<Mutex<crate::vibe_p2p::telemetry::ClientVideoTelemetryWindow>>,
     discard_queue: Arc<RwLock<bool>>,
     fps_control: FpsControl,
 }
@@ -3940,6 +4040,7 @@ mod tests {
                 frame_count: Default::default(),
                 decode_time_us: Default::default(),
                 decode_frames: Default::default(),
+                video_telemetry: Default::default(),
                 discard_queue: Default::default(),
                 fps_control: Default::default(),
             },
@@ -4057,6 +4158,52 @@ mod tests {
             "handle_msg_from_peer must return false when echoing TestDelay times out"
         );
         assert_eq!(remote.relay_rtt_ms.load(Ordering::Relaxed), 42);
+    }
+
+    #[tokio::test]
+    async fn test_delay_extracts_server_stages_records_rtt_and_clears_echo() {
+        let (mut remote, mut peer, mut far) = remote_and_peer().await;
+        remote.is_connected = true;
+
+        let mut incoming = Message::new();
+        incoming.set_test_delay(TestDelay {
+            time: 77,
+            from_client: false,
+            last_delay: 35,
+            target_bitrate: 12_000,
+            capture_wait_p50_us: Some(1_100),
+            capture_wait_p95_us: Some(2_400),
+            encode_p50_us: Some(4_500),
+            encode_p95_us: Some(8_100),
+            tx_queue_p50_us: Some(1_800),
+            tx_queue_p95_us: Some(5_200),
+            ..Default::default()
+        });
+        let bytes = incoming.write_to_bytes().unwrap();
+
+        assert!(remote.handle_msg_from_peer(&bytes, &mut peer).await);
+        assert_eq!(remote.net_rtt_ring.take_p50_p95_us(), Some((35_000, 35_000)));
+        let (stages, _) = remote
+            .last_server_stages
+            .expect("server stages must be cached from TestDelay");
+        assert_eq!(stages.capture_wait_p50_ms, Some(1.1));
+        assert_eq!(stages.encode_p95_ms, Some(8.1));
+        assert_eq!(stages.tx_queue_p95_ms, Some(5.2));
+
+        let echoed_bytes = timeout(1000, far.next())
+            .await
+            .expect("echoed TestDelay should arrive")
+            .expect("stream open")
+            .expect("valid frame");
+        let echoed_msg = Message::parse_from_bytes(&echoed_bytes).unwrap();
+        let echoed_td = echoed_msg.test_delay();
+        assert_eq!(echoed_td.time, 77);
+        assert_eq!(echoed_td.last_delay, 35);
+        assert_eq!(
+            crate::vibe_p2p::telemetry::extract_server_stages_from_test_delay(echoed_td),
+            None,
+            "fields 5..10 must be cleared before echoing TestDelay back to server"
+        );
     }
 
     #[tokio::test]
@@ -4191,6 +4338,7 @@ mod video_queue_tests {
             frame_count: Default::default(),
             decode_time_us: Default::default(),
             decode_frames: Default::default(),
+            video_telemetry: Default::default(),
             discard_queue: Default::default(),
             fps_control: Default::default(),
         };
@@ -4252,6 +4400,9 @@ mod video_queue_tests {
         }
         assert_eq!(decoded_tags, vec![99]);
         assert!(!*thread.discard_queue.read().unwrap());
+        // 1 + 5 + 1 = 7 evicted P-frames + 32 obsolete P-frames drained by keyframe = 39 dropped.
+        let telemetry_snap = thread.video_telemetry.lock().unwrap().drain_interval();
+        assert_eq!(telemetry_snap.dropped_frames, 39);
     }
 
     #[test]
@@ -4270,6 +4421,7 @@ mod video_queue_tests {
                 frame_count: Default::default(),
                 decode_time_us: Default::default(),
                 decode_frames: Default::default(),
+                video_telemetry: Default::default(),
                 discard_queue: Default::default(),
                 fps_control: Default::default(),
             };

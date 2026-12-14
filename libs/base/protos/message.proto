@@ -714,6 +714,12 @@ message TestDelay {
   bool from_client = 2;
   uint32 last_delay = 3;
   uint32 target_bitrate = 4;
+  optional uint32 capture_wait_p50_us = 5;
+  optional uint32 capture_wait_p95_us = 6;
+  optional uint32 encode_p50_us = 7;
+  optional uint32 encode_p95_us = 8;
+  optional uint32 tx_queue_p50_us = 9;
+  optional uint32 tx_queue_p95_us = 10;
 }
 
 message PublicKey {

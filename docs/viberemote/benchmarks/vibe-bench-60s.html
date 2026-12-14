@@ -1,0 +1,1168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>VibeRemote L3 · 60s Anti-Regression Benchmark</title>
+<style>
+  :root {
+    --font-mono: 'SF Mono', Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+    --font-ui: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif;
+    --bg: #1E1E1E;
+    --bg-panel: #252526;
+    --bg-header: #181818;
+    --bg-surface: #2A2D2E;
+    --border: #333333;
+    --text: #D4D4D4;
+    --text-muted: #858585;
+    --accent: #3794FF;
+    --mint: #4EC9B0;
+    --amber: #DCDCAA;
+    --coral: #F44747;
+    --kw: #569CD6;
+    --ctrl: #C586C0;
+    --str: #CE9178;
+    --cmt: #6A9955;
+    --num: #B5CEA8;
+    --type: #4EC9B0;
+    --fn: #DCDCAA;
+    --err: #F44747;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-ui);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .app {
+    display: flex;
+    flex-direction: column;
+    width: 100vw;
+    height: 100vh;
+  }
+
+  /* Top Control Bar */
+  .topbar {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 14px;
+    background: var(--bg-header);
+    border-bottom: 1px solid var(--border);
+    min-height: 48px;
+  }
+
+  .brand {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--mint);
+    letter-spacing: 0.3px;
+    white-space: nowrap;
+  }
+
+  .btn {
+    appearance: none;
+    border: 1px solid var(--border);
+    background: var(--bg-surface);
+    color: var(--text);
+    font-family: var(--font-ui);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 5px 12px;
+    border-radius: 6px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .btn:hover {
+    border-color: var(--accent);
+  }
+
+  .btn-primary {
+    background: #0E639C;
+    border-color: #1177BB;
+    color: #FFFFFF;
+  }
+
+  .btn-primary:hover {
+    background: #1177BB;
+  }
+
+  .btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .phase-badge {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: #2D2D30;
+    border: 1px solid #454545;
+    color: #E0E0E0;
+    white-space: nowrap;
+  }
+
+  .phase-badge.p1 { color: #4EC9B0; border-color: #2A6F62; background: #1B2F2C; }
+  .phase-badge.p2 { color: #569CD6; border-color: #2A5880; background: #1A2836; }
+  .phase-badge.p3 { color: #DCDCAA; border-color: #706B3A; background: #2D2B1B; }
+  .phase-badge.p4 { color: #F44747; border-color: #7A2B2B; background: #331B1B; }
+  .phase-badge.done { color: #6A9955; border-color: #3E6031; background: #1D2B19; }
+
+  .progress-wrap {
+    flex: 1 1 220px;
+    min-width: 120px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .progress-track {
+    position: relative;
+    height: 7px;
+    background: #2C2C2C;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    overflow: hidden;
+  }
+
+  .progress-fill {
+    height: 100%;
+    width: 0%;
+    background: linear-gradient(90deg, #4EC9B0 0%, #569CD6 40%, #DCDCAA 75%, #F44747 100%);
+  }
+
+  .progress-ticks {
+    position: relative;
+    height: 12px;
+    font-family: var(--font-mono);
+    font-size: 9px;
+    color: var(--text-muted);
+  }
+
+  .tick-label {
+    position: absolute;
+    top: 0;
+    transform: translateX(-50%);
+  }
+
+  .clock {
+    font-family: var(--font-mono);
+    font-size: 14px;
+    font-weight: 700;
+    color: #FFFFFF;
+    min-width: 96px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .hint-bar {
+    flex: 0 0 auto;
+    padding: 4px 14px;
+    font-size: 11px;
+    color: var(--text-muted);
+    background: #1B1B1C;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  /* Main Stage */
+  .stage {
+    flex: 1 1 auto;
+    position: relative;
+    overflow: hidden;
+    background: var(--bg);
+  }
+
+  .phase-view {
+    position: absolute;
+    inset: 0;
+    display: none;
+    overflow: hidden;
+  }
+
+  .phase-view.active {
+    display: flex;
+  }
+
+  /* Shared IDE Styling */
+  .ide-shell {
+    display: flex;
+    width: 100%;
+    height: 100%;
+    background: #1E1E1E;
+    color: #D4D4D4;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
+  .ide-sidebar {
+    flex: 0 0 220px;
+    background: #252526;
+    border-right: 1px solid #333333;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .pane-title {
+    padding: 6px 10px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.7px;
+    text-transform: uppercase;
+    color: #BBBBBB;
+    background: #252526;
+    border-bottom: 1px solid #333333;
+  }
+
+  .tree-list {
+    padding: 6px 0;
+    font-size: 11px;
+    line-height: 1.7;
+  }
+
+  .tree-item {
+    padding: 1px 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .tree-item.selected {
+    background: #37373D;
+    color: #FFFFFF;
+  }
+
+  .roi-box {
+    margin: auto 10px 10px 10px;
+    padding: 8px;
+    background: #1A1A1A;
+    border: 1px solid #3C3C3C;
+  }
+
+  .roi-title {
+    font-size: 10px;
+    color: #4EC9B0;
+    font-weight: 700;
+    margin-bottom: 5px;
+    border-bottom: 1px solid #333333;
+    padding-bottom: 3px;
+  }
+
+  .roi-line {
+    font-family: var(--font-mono);
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  .roi-grid {
+    margin-top: 6px;
+    height: 24px;
+    border: 1px solid #555555;
+    background-image:
+      linear-gradient(to right, #3A3A3A 1px, transparent 1px),
+      linear-gradient(to bottom, #3A3A3A 1px, transparent 1px);
+    background-size: 6px 6px;
+  }
+
+  .ide-editors {
+    flex: 1 1 auto;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    overflow: hidden;
+  }
+
+  .editor-pane {
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid #333333;
+    overflow: hidden;
+  }
+
+  .editor-pane:last-child {
+    border-right: none;
+  }
+
+  .editor-tab {
+    padding: 5px 12px;
+    font-size: 11px;
+    background: #2D2D2D;
+    border-bottom: 1px solid #333333;
+    display: flex;
+    justify-content: space-between;
+    color: #E0E0E0;
+  }
+
+  .code-block {
+    flex: 1 1 auto;
+    padding: 6px 0;
+    overflow: hidden;
+  }
+
+  .code-line {
+    display: flex;
+    padding: 0 10px 0 0;
+    white-space: pre;
+    height: 19px;
+    align-items: center;
+  }
+
+  .ln {
+    flex: 0 0 42px;
+    text-align: right;
+    padding-right: 10px;
+    color: #6E7681;
+    border-right: 1px solid #2A2A2A;
+    margin-right: 10px;
+    user-select: none;
+  }
+
+  .kw { color: var(--kw); }
+  .ctrl { color: var(--ctrl); }
+  .str { color: var(--str); }
+  .cmt { color: var(--cmt); }
+  .num { color: var(--num); }
+  .ty { color: var(--type); }
+  .fn { color: var(--fn); }
+  .err { color: var(--err); }
+
+  /* Phase 2: Constant-Speed Scroll */
+  .scroll-phase {
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    background: #1E1E1E;
+  }
+
+  .motion-strip {
+    flex: 0 0 54px;
+    background: #161617;
+    border-bottom: 1px solid #333333;
+    padding: 6px 14px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .motion-meta {
+    display: flex;
+    justify-content: space-between;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: #CCCCCC;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .motion-bar-track {
+    position: relative;
+    height: 18px;
+    background: #252526;
+    border: 1px solid #3C3C3C;
+    overflow: hidden;
+    background-image: repeating-linear-gradient(
+      to right,
+      transparent 0,
+      transparent 39px,
+      #333333 39px,
+      #333333 40px
+    );
+  }
+
+  .motion-bar-puck {
+    position: absolute;
+    top: 1px;
+    bottom: 1px;
+    width: 36px;
+    background: linear-gradient(90deg, #4EC9B0, #569CD6);
+    will-change: transform;
+  }
+
+  .scroll-viewport {
+    flex: 1 1 auto;
+    overflow: hidden;
+    position: relative;
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+
+  .scroll-track {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    will-change: transform;
+  }
+
+  .scroll-grid-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    border-bottom: 1px solid #242424;
+  }
+
+  /* Phase 3: Periodic Interactive Input */
+  .input-phase {
+    width: 100%;
+    height: 100%;
+    display: grid;
+    grid-template-columns: 1.15fr 0.85fr;
+    background: #1E1E1E;
+    font-family: var(--font-mono);
+  }
+
+  .sim-editor {
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid #333333;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .sim-body {
+    flex: 1 1 auto;
+    padding: 12px 14px;
+    font-size: 13px;
+    line-height: 1.65;
+    white-space: pre-wrap;
+    overflow: hidden;
+    position: relative;
+  }
+
+  .sim-caret {
+    display: inline-block;
+    width: 2px;
+    height: 15px;
+    background: #4EC9B0;
+    vertical-align: -2px;
+    margin-left: 1px;
+  }
+
+  .sim-pointer {
+    position: absolute;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: 2px solid #F44747;
+    background: rgba(244, 71, 71, 0.22);
+    pointer-events: none;
+    will-change: transform;
+  }
+
+  .live-input-pane {
+    display: flex;
+    flex-direction: column;
+    background: #222224;
+  }
+
+  .live-stats {
+    padding: 8px 12px;
+    border-bottom: 1px solid #333333;
+    font-size: 11px;
+    color: #CCCCCC;
+    display: flex;
+    justify-content: space-between;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .live-textarea {
+    flex: 1 1 auto;
+    width: 100%;
+    border: none;
+    outline: none;
+    resize: none;
+    background: #1B1B1D;
+    color: #E8E8E8;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    line-height: 1.6;
+    padding: 12px;
+  }
+
+  /* Phase 4: Fullscreen Light/Dark Cuts */
+  .cut-phase {
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    font-family: var(--font-mono);
+  }
+
+  .cut-phase.light-theme {
+    background: #FFFFFF;
+    color: #1E1E1E;
+  }
+
+  .cut-phase.dark-theme {
+    background: #1E1E1E;
+    color: #D4D4D4;
+  }
+
+  .cut-banner {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 16px;
+    font-size: 12px;
+    font-weight: 700;
+    border-bottom: 1px solid #888888;
+  }
+
+  .cut-phase.light-theme .cut-banner {
+    background: #F3F3F3;
+    border-color: #D4D4D4;
+    color: #111111;
+  }
+
+  .cut-phase.dark-theme .cut-banner {
+    background: #252526;
+    border-color: #333333;
+    color: #E6E6E6;
+  }
+
+  .cut-body {
+    flex: 1 1 auto;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    overflow: hidden;
+  }
+
+  .cut-col {
+    padding: 12px 14px;
+    overflow: hidden;
+    border-right: 1px solid #D4D4D4;
+  }
+
+  .cut-phase.dark-theme .cut-col {
+    border-right-color: #333333;
+  }
+
+  .cut-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 11px;
+  }
+
+  .cut-table th, .cut-table td {
+    text-align: left;
+    padding: 4px 7px;
+    border: 1px solid #D4D4D4;
+    white-space: nowrap;
+  }
+
+  .cut-phase.dark-theme .cut-table th,
+  .cut-phase.dark-theme .cut-table td {
+    border-color: #333333;
+  }
+
+  .cut-phase.light-theme .cut-table th {
+    background: #F5F5F5;
+    color: #222222;
+  }
+
+  .cut-phase.dark-theme .cut-table th {
+    background: #252526;
+    color: #DDDDDD;
+  }
+
+  .cut-phase.light-theme .kw { color: #0000FF; }
+  .cut-phase.light-theme .ctrl { color: #AF00DB; }
+  .cut-phase.light-theme .str { color: #A31515; }
+  .cut-phase.light-theme .cmt { color: #008000; }
+  .cut-phase.light-theme .num { color: #098658; }
+  .cut-phase.light-theme .ty { color: #267F99; }
+  .cut-phase.light-theme .fn { color: #795E26; }
+  .cut-phase.light-theme .err { color: #CD3131; }
+  .cut-phase.light-theme .ln { color: #6E7681; border-right-color: #E0E0E0; }
+
+  .done-overlay {
+    position: absolute;
+    right: 18px;
+    bottom: 18px;
+    padding: 12px 16px;
+    background: #1B2B1B;
+    border: 1px solid #4E8A42;
+    border-radius: 8px;
+    color: #DDF7D8;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    display: none;
+    z-index: 10;
+  }
+
+  .done-overlay.visible {
+    display: block;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <span class="brand">VibeRemote L3 · 60s</span>
+    <button id="btn-start" class="btn btn-primary" type="button">Start 60s Run</button>
+    <button id="btn-reset" class="btn" type="button">Reset</button>
+    <span id="phase-badge" class="phase-badge">READY · 0–60s</span>
+    <div class="progress-wrap">
+      <div class="progress-track">
+        <div id="progress-fill" class="progress-fill"></div>
+      </div>
+      <div class="progress-ticks">
+        <span class="tick-label" style="left: 0%;">0s</span>
+        <span class="tick-label" style="left: 25%;">15s Scroll</span>
+        <span class="tick-label" style="left: 58.3%;">35s Input</span>
+        <span class="tick-label" style="left: 83.3%;">50s Cuts</span>
+        <span class="tick-label" style="left: 100%;">60s</span>
+      </div>
+    </div>
+    <div id="clock" class="clock">00:00.000</div>
+  </header>
+
+  <div class="hint-bar">
+    <span>Open fullscreen on remote Mac → Click "Start 60s Benchmark" in VibeRemote Diagnostics Card → Click "Start 60s Run" here.</span>
+    <span>Offline · Zero External Requests · Fixed 1200 px/s Delta-Time Rhythm</span>
+  </div>
+
+  <main class="stage">
+    <!-- Phase 1: 0-15s Completely Static Dark IDE -->
+    <section id="view-p1" class="phase-view active">
+      <div class="ide-shell">
+        <aside class="ide-sidebar">
+          <div class="pane-title">Explorer · Workspace</div>
+          <div class="tree-list">
+            <div class="tree-item">src/</div>
+            <div class="tree-item selected">  server/video_service.rs</div>
+            <div class="tree-item">  server/video_qos.rs</div>
+            <div class="tree-item">  server/connection.rs</div>
+            <div class="tree-item">  client/io_loop.rs</div>
+            <div class="tree-item">  kcp_stream.rs</div>
+            <div class="tree-item">flutter/lib/</div>
+            <div class="tree-item">  common/vibe_benchmark_recorder.dart</div>
+            <div class="tree-item">  desktop/pages/remote_page.dart</div>
+            <div class="tree-item">  desktop/widgets/vibe_network_hud.dart</div>
+            <div class="tree-item">  models/model.dart</div>
+          </div>
+          <div class="roi-box">
+            <div class="roi-title">1px Fine-Text &amp; Chroma Sharpness ROI</div>
+            <div class="roi-line" style="font-size: 10px;">
+              <span class="err">err</span> <span class="kw">fn</span> <span class="ty">IOSurface</span> <span class="str">"4:4:4"</span> <span class="cmt">// 10px</span>
+            </div>
+            <div class="roi-line" style="font-size: 11px;">
+              <span class="err">0xFF</span> <span class="kw">let</span> <span class="fn">encode</span>(<span class="num">16.67</span>) <span class="cmt">// 11px</span>
+            </div>
+            <div class="roi-line" style="font-size: 12px;">
+              <span class="ctrl">match</span> <span class="ty">Frame</span>::<span class="err">Idr</span>(<span class="num">60</span>) <span class="str">"sharp"</span>
+            </div>
+            <div class="roi-line" style="font-size: 13px;">
+              <span class="err">RGB</span> <span class="kw">Cb</span> <span class="ty">Cr</span> <span class="str">1px</span> <span class="cmt">grid</span>
+            </div>
+            <div class="roi-grid" aria-hidden="true"></div>
+          </div>
+        </aside>
+        <div class="ide-editors">
+          <div class="editor-pane">
+            <div class="editor-tab">
+              <span>video_service.rs · Rust</span>
+              <span style="color:#4EC9B0;">STATIC 0–15s (0 animations)</span>
+            </div>
+            <div id="p1-code-left" class="code-block"></div>
+          </div>
+          <div class="editor-pane">
+            <div class="editor-tab">
+              <span>vibe_benchmark_recorder.dart · Dart</span>
+              <span style="color:#858585;">UTF-8 · LF · 1px Grid</span>
+            </div>
+            <div id="p1-code-right" class="code-block"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Phase 2: 15-35s Constant-Speed 1200 px/s Scroll -->
+    <section id="view-p2" class="phase-view scroll-phase">
+      <div class="motion-strip">
+        <div class="motion-meta">
+          <span>PHASE 2 · CONSTANT-SPEED SCROLL (1200 px/s · dt-driven for 60Hz/120Hz parity)</span>
+          <span id="p2-metrics">rAF frames: 0 | dt: 0.0 ms | offset: 0 px</span>
+        </div>
+        <div id="motion-track" class="motion-bar-track">
+          <div id="motion-puck" class="motion-bar-puck"></div>
+        </div>
+      </div>
+      <div id="scroll-viewport" class="scroll-viewport">
+        <div id="scroll-track" class="scroll-track"></div>
+      </div>
+    </section>
+
+    <!-- Phase 3: 35-50s Periodic Interactive Input -->
+    <section id="view-p3" class="phase-view input-phase">
+      <div class="sim-editor">
+        <div class="editor-tab">
+          <span>Simulated Deterministic Typing &amp; Pointer Burst (35–50s)</span>
+          <span id="p3-sim-meta" style="color:#DCDCAA;">chars: 0 | step: 0</span>
+        </div>
+        <div id="sim-body" class="sim-body">
+          <span id="sim-text"></span><span class="sim-caret"></span>
+          <div id="sim-pointer" class="sim-pointer"></div>
+        </div>
+      </div>
+      <div class="live-input-pane">
+        <div class="editor-tab">
+          <span>Interactive Feel Scratchpad (Optional Manual Typing / Mouse Sweep)</span>
+          <span style="color:#4EC9B0;">LIVE</span>
+        </div>
+        <div id="live-stats" class="live-stats">
+          <span>keys: 0</span>
+          <span>mouse: (0, 0)</span>
+          <span>moves: 0</span>
+        </div>
+        <textarea id="live-textarea" class="live-textarea" spellcheck="false"
+          placeholder="Optional: type or move the remote mouse here during 35–50s to verify tactile responsiveness while deterministic bursts run on the left..."></textarea>
+      </div>
+    </section>
+
+    <!-- Phase 4: 50-60s 3x Fullscreen Light/Dark Cuts -->
+    <section id="view-p4" class="phase-view cut-phase light-theme">
+      <div class="cut-banner">
+        <span id="p4-cut-title">PHASE 4 · FULLSCREEN CUT 1 / 3 · LIGHT DEVTOOLS (#FFFFFF)</span>
+        <span id="p4-cut-clock">50.000s</span>
+      </div>
+      <div class="cut-body">
+        <div class="cut-col">
+          <table class="cut-table">
+            <thead>
+              <tr>
+                <th>Stage</th>
+                <th>Target</th>
+                <th>Budget (ms)</th>
+                <th>Status</th>
+                <th>Notes</th>
+              </tr>
+            </thead>
+            <tbody id="p4-table-body"></tbody>
+          </table>
+        </div>
+        <div class="cut-col">
+          <div id="p4-code" class="code-block"></div>
+        </div>
+      </div>
+    </section>
+
+    <div id="done-overlay" class="done-overlay">
+      60.000s Benchmark Completed · Copy Sanitized Card in VibeRemote Diagnostics
+    </div>
+  </main>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var TOTAL_DURATION_MS = 60000;
+  var P1_END_MS = 15000;
+  var P2_END_MS = 35000;
+  var P3_END_MS = 50000;
+  var SCROLL_SPEED_PX_PER_SEC = 1200;
+
+  var RUST_LINES = [
+    '<span class="kw">pub struct</span> <span class="ty">StageRingBuffer</span>&lt;<span class="kw">const</span> <span class="num">N</span>: <span class="ty">usize</span>&gt; {',
+    '    slots: [<span class="ty">u32</span>; <span class="num">N</span>], <span class="cmt">// zero heap alloc per frame</span>',
+    '    head: <span class="ty">usize</span>, count: <span class="ty">usize</span>,',
+    '}',
+    '<span class="kw">impl</span>&lt;<span class="kw">const</span> <span class="num">N</span>: <span class="ty">usize</span>&gt; <span class="ty">StageRingBuffer</span>&lt;<span class="num">N</span>&gt; {',
+    '    <span class="kw">pub fn</span> <span class="fn">push_micros</span>(&amp;<span class="kw">mut</span> <span class="kw">self</span>, us: <span class="ty">u32</span>) {',
+    '        <span class="kw">self</span>.slots[<span class="kw">self</span>.head] = us;',
+    '        <span class="kw">self</span>.head = (<span class="kw">self</span>.head + <span class="num">1</span>) % <span class="num">N</span>;',
+    '        <span class="ctrl">if</span> <span class="kw">self</span>.count &lt; <span class="num">N</span> { <span class="kw">self</span>.count += <span class="num">1</span>; }',
+    '    }',
+    '    <span class="kw">pub fn</span> <span class="fn">percentiles_ms</span>(&amp;<span class="kw">self</span>) -&gt; <span class="ty">Option</span>&lt;(<span class="ty">f64</span>, <span class="ty">f64</span>)&gt; {',
+    '        <span class="ctrl">if</span> <span class="kw">self</span>.count == <span class="num">0</span> { <span class="ctrl">return</span> <span class="ty">None</span>; }',
+    '        <span class="kw">let mut</span> buf = [<span class="num">0u32</span>; <span class="num">N</span>];',
+    '        buf[..<span class="kw">self</span>.count].<span class="fn">copy_from_slice</span>(&amp;<span class="kw">self</span>.slots[..<span class="kw">self</span>.count]);',
+    '        buf[..<span class="kw">self</span>.count].<span class="fn">sort_unstable</span>();',
+    '        <span class="kw">let</span> p50 = buf[(<span class="kw">self</span>.count - <span class="num">1</span>) / <span class="num">2</span>] <span class="kw">as</span> <span class="ty">f64</span> / <span class="num">1000.0</span>;',
+    '        <span class="kw">let</span> p95 = buf[((<span class="kw">self</span>.count - <span class="num">1</span>) * <span class="num">95</span>) / <span class="num">100</span>] <span class="kw">as</span> <span class="ty">f64</span> / <span class="num">1000.0</span>;',
+    '        <span class="ty">Some</span>((p50, p95)) <span class="cmt">// red/blue/cyan 1px fine tokens</span>',
+    '    }',
+    '}',
+    '<span class="kw">fn</span> <span class="fn">check_anti_regression_gate</span>(p99_ms: <span class="ty">f64</span>, ratio: <span class="ty">f64</span>) -&gt; <span class="ty">Result</span>&lt;(), <span class="err">GateErr</span>&gt; {',
+    '    <span class="ctrl">if</span> ratio &gt; <span class="num">1.35</span> { <span class="ctrl">return</span> <span class="err">Err</span>(<span class="err">GateErr</span>::StormDetected); }',
+    '    <span class="ctrl">if</span> p99_ms &gt; <span class="num">50.0</span> { <span class="ctrl">return</span> <span class="err">Err</span>(<span class="err">GateErr</span>::StutterBudget); }',
+    '    <span class="ty">Ok</span>(()) <span class="str">"P0..P3 deterministic baseline verified"</span>',
+    '}'
+  ];
+
+  var DART_LINES = [
+    '<span class="kw">class</span> <span class="ty">VibeBenchmarkRecorder</span> <span class="kw">with</span> <span class="ty">ChangeNotifier</span> {',
+    '  <span class="kw">final</span> <span class="ty">int</span> durationSeconds; <span class="cmt">// fixed 60s window</span>',
+    '  <span class="ty">VibeBenchmarkPhase</span> _phase = <span class="ty">VibeBenchmarkPhase</span>.idle;',
+    '  <span class="kw">double</span> <span class="fn">compute1PctLow</span>(<span class="ty">List</span>&lt;<span class="ty">double</span>&gt; p99Ms, <span class="ty">double</span> avgFps) {',
+    '    <span class="ctrl">if</span> (p99Ms.isEmpty) <span class="ctrl">return</span> <span class="num">0.0</span>;',
+    '    p99Ms.<span class="fn">sort</span>();',
+    '    <span class="kw">final</span> worst = <span class="fn">percentile</span>(p99Ms, <span class="num">0.95</span>);',
+    '    <span class="ctrl">return</span> worst &gt; <span class="num">0</span> ? <span class="fn">min</span>(avgFps, <span class="num">1000.0</span> / worst) : <span class="num">0.0</span>;',
+    '  }',
+    '  <span class="ty">String</span> <span class="fn">sanitizeExport</span>(<span class="ty">String</span> raw) {',
+    '    <span class="cmt">// ZERO IPv4/IPv6, ZERO Peer ID, ZERO domains/paths</span>',
+    '    <span class="ctrl">return</span> <span class="fn">scrubAllIdentifiers</span>(raw, <span class="str">"[REDACTED]"</span>);',
+    '  }',
+    '  <span class="kw">void</span> <span class="fn">onFrameTimings</span>(<span class="ty">List</span>&lt;<span class="ty">FrameTiming</span>&gt; timings) {',
+    '    <span class="cmt">// O(1) ring buffer push; NEVER notifyListeners()</span>',
+    '    <span class="ctrl">for</span> (<span class="kw">final</span> t <span class="kw">in</span> timings) {',
+    '      _buildRing.<span class="fn">push</span>(t.buildDuration.inMicroseconds / <span class="num">1000.0</span>);',
+    '      _rasterRing.<span class="fn">push</span>(t.rasterDuration.inMicroseconds / <span class="num">1000.0</span>);',
+    '    }',
+    '  }',
+    '  <span class="ty">Map</span>&lt;<span class="ty">String</span>, <span class="ty">dynamic</span>&gt; <span class="fn">toJsonSchemaV1</span>() =&gt; {',
+    '    <span class="str">"schema_version"</span>: <span class="num">1</span>, <span class="str">"layer"</span>: <span class="str">"L3"</span>,',
+    '    <span class="str">"fluidity"</span>: {<span class="str">"hitch_gt50ms"</span>: <span class="num">0</span>, <span class="str">"hitch_gt150ms"</span>: <span class="num">0</span>},',
+    '  }; <span class="err">// guard: zero BackdropFilter over 60fps canvas</span>',
+    '}'
+  ];
+
+  var SIM_TYPING_SCRIPT = [
+    '// Phase 3 (35-50s): Deterministic Interactive Input & Caret Burst',
+    'const pipeline = {',
+    '  captureWaitMs: { p50: 2.10, p95: 4.80 },',
+    '  encodeMs:      { p50: 5.30, p95: 7.90 },',
+    '  txQueueMs:     { p50: 0.85, p95: 3.40 },',
+    '  netRttMs:      { p50: 18.0, p95: 24.5 },',
+    '  decodeMs:      { p50: 2.40, p95: 4.10 },',
+    '  renderIntMs:   { p50: 16.67, p95: 18.20 },',
+    '};',
+    'function verifyInteractiveLatency(inputRttMs, baseRttMs) {',
+    '  const budget = baseRttMs + 20.0;',
+    '  return inputRttMs <= budget ? "PASS" : "REGRESSION";',
+    '}',
+    'console.log("VibeCoding typing burst complete:", verifyInteractiveLatency(26, 18));'
+  ].join('\n');
+
+  var CUT_ROWS = [
+    ['capture_wait_ms', 'ScreenCaptureKit', '< 4.0', 'TRACKED', 'IOSurface zero-copy wait'],
+    ['encode_ms', 'VideoToolbox HW', '< 8.0', 'TRACKED', 'HEVC/H264 real-time encode'],
+    ['tx_queue_ms', 'Outbound Queue', '< 5.0', 'TRACKED', 'Pre-socket pacing & flush'],
+    ['net_rtt_ms', 'P2P / Relay', 'Link RTT', 'TRACKED', 'TestDelay + VRI1 probe'],
+    ['decode_ms', 'Client HW Decode', '< 4.5', 'TRACKED', 'Metal/VT frame decode'],
+    ['render_interval_ms', 'Canvas Present', '16.67', 'TRACKED', '60fps cadence & hitches'],
+    ['idr_recovery', 'Cut 1 -> 2 -> 3', '< 3 frames', 'WATCH', 'Light <-> Dark inversion'],
+    ['chroma_edges', '1px Fine Text', 'SSIM >= base', 'WATCH', 'Red/Blue/Cyan glyph crispness']
+  ];
+
+  var btnStart = document.getElementById('btn-start');
+  var btnReset = document.getElementById('btn-reset');
+  var phaseBadge = document.getElementById('phase-badge');
+  var progressFill = document.getElementById('progress-fill');
+  var clockEl = document.getElementById('clock');
+  var doneOverlay = document.getElementById('done-overlay');
+
+  var viewP1 = document.getElementById('view-p1');
+  var viewP2 = document.getElementById('view-p2');
+  var viewP3 = document.getElementById('view-p3');
+  var viewP4 = document.getElementById('view-p4');
+
+  var p2Metrics = document.getElementById('p2-metrics');
+  var motionTrack = document.getElementById('motion-track');
+  var motionPuck = document.getElementById('motion-puck');
+  var scrollTrack = document.getElementById('scroll-track');
+
+  var simText = document.getElementById('sim-text');
+  var simPointer = document.getElementById('sim-pointer');
+  var simBody = document.getElementById('sim-body');
+  var p3SimMeta = document.getElementById('p3-sim-meta');
+  var liveStats = document.getElementById('live-stats');
+  var liveTextarea = document.getElementById('live-textarea');
+
+  var p4CutTitle = document.getElementById('p4-cut-title');
+  var p4CutClock = document.getElementById('p4-cut-clock');
+
+  function renderCodePane(container, lines, repeatCount) {
+    var html = [];
+    var lineNo = 1;
+    for (var r = 0; r < repeatCount; r++) {
+      for (var i = 0; i < lines.length; i++) {
+        html.push('<div class="code-line"><span class="ln">' + lineNo + '</span><span>' + lines[i] + '</span></div>');
+        lineNo++;
+      }
+    }
+    container.innerHTML = html.join('');
+  }
+
+  function buildStaticContent() {
+    renderCodePane(document.getElementById('p1-code-left'), RUST_LINES, 3);
+    renderCodePane(document.getElementById('p1-code-right'), DART_LINES, 3);
+    renderCodePane(document.getElementById('p4-code'), RUST_LINES, 2);
+
+    var tbody = document.getElementById('p4-table-body');
+    var trHtml = [];
+    for (var r = 0; r < 2; r++) {
+      for (var i = 0; i < CUT_ROWS.length; i++) {
+        var row = CUT_ROWS[i];
+        trHtml.push(
+          '<tr>' +
+          '<td><strong>' + row[0] + '</strong></td>' +
+          '<td>' + row[1] + '</td>' +
+          '<td>' + row[2] + '</td>' +
+          '<td>' + row[3] + '</td>' +
+          '<td>' + row[4] + '</td>' +
+          '</tr>'
+        );
+      }
+    }
+    tbody.innerHTML = trHtml.join('');
+
+    // Build seamless looping scroll content (2 identical halves)
+    var halfRows = [];
+    var totalLines = 150;
+    for (var idx = 0; idx < totalLines; idx++) {
+      var l = RUST_LINES[idx % RUST_LINES.length];
+      var rt = DART_LINES[idx % DART_LINES.length];
+      halfRows.push(
+        '<div class="scroll-grid-row">' +
+        '<div class="code-line"><span class="ln">' + (idx + 1) + '</span><span>' + l + '</span></div>' +
+        '<div class="code-line"><span class="ln">' + (idx + 1) + '</span><span>' + rt + '</span></div>' +
+        '</div>'
+      );
+    }
+    var halfHtml = halfRows.join('');
+    scrollTrack.innerHTML = halfHtml + halfHtml;
+  }
+
+  function formatClock(ms) {
+    var clamped = Math.max(0, Math.min(TOTAL_DURATION_MS, ms));
+    var totalSec = Math.floor(clamped / 1000);
+    var mins = Math.floor(totalSec / 60);
+    var secs = totalSec % 60;
+    var millis = Math.floor(clamped % 1000);
+    return (
+      String(mins).padStart(2, '0') + ':' +
+      String(secs).padStart(2, '0') + '.' +
+      String(millis).padStart(3, '0')
+    );
+  }
+
+  var running = false;
+  var startPerfMs = 0;
+  var lastFrameMs = 0;
+  var p1TimeoutId = null;
+  var rafId = null;
+  var currentPhase = 0;
+  var scrollOffsetPx = 0;
+  var loopHeightPx = 150 * 20;
+  var p2FrameCount = 0;
+  var lastCutIndex = -1;
+  var manualKeyCount = 0;
+  var manualMoveCount = 0;
+  var manualMouseX = 0;
+  var manualMouseY = 0;
+
+  function setActiveView(phaseNum) {
+    if (currentPhase === phaseNum) return;
+    currentPhase = phaseNum;
+    viewP1.classList.toggle('active', phaseNum === 1);
+    viewP2.classList.toggle('active', phaseNum === 2);
+    viewP3.classList.toggle('active', phaseNum === 3);
+    viewP4.classList.toggle('active', phaseNum === 4);
+
+    if (phaseNum === 2) {
+      var measured = scrollTrack.scrollHeight / 2;
+      if (measured > 100) loopHeightPx = measured;
+    }
+  }
+
+  function updateManualStats() {
+    liveStats.innerHTML =
+      '<span>keys: ' + manualKeyCount + '</span>' +
+      '<span>mouse: (' + manualMouseX + ', ' + manualMouseY + ')</span>' +
+      '<span>moves: ' + manualMoveCount + '</span>';
+  }
+
+  liveTextarea.addEventListener('keydown', function () {
+    manualKeyCount++;
+    updateManualStats();
+  });
+
+  viewP3.addEventListener('mousemove', function (e) {
+    manualMoveCount++;
+    manualMouseX = Math.round(e.clientX);
+    manualMouseY = Math.round(e.clientY);
+    updateManualStats();
+  });
+
+  function stopTimers() {
+    if (p1TimeoutId !== null) {
+      clearTimeout(p1TimeoutId);
+      p1TimeoutId = null;
+    }
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  }
+
+  function resetState() {
+    stopTimers();
+    running = false;
+    currentPhase = 0;
+    scrollOffsetPx = 0;
+    p2FrameCount = 0;
+    lastCutIndex = -1;
+    manualKeyCount = 0;
+    manualMoveCount = 0;
+    btnStart.disabled = false;
+    phaseBadge.className = 'phase-badge';
+    phaseBadge.textContent = 'READY · 0–60s';
+    progressFill.style.width = '0%';
+    clockEl.textContent = '00:00.000';
+    doneOverlay.classList.remove('visible');
+    scrollTrack.style.transform = 'translate3d(0, 0, 0)';
+    motionPuck.style.transform = 'translate3d(0, 0, 0)';
+    simText.textContent = '';
+    liveTextarea.value = '';
+    updateManualStats();
+    setActiveView(1);
+  }
+
+  function finishRun() {
+    stopTimers();
+    running = false;
+    btnStart.disabled = false;
+    phaseBadge.className = 'phase-badge done';
+    phaseBadge.textContent = 'DONE · 60.0s';
+    progressFill.style.width = '100%';
+    clockEl.textContent = '01:00.000';
+    p4CutClock.textContent = '60.000s';
+    doneOverlay.classList.add('visible');
+  }
+
+  function onAnimationFrame(nowMs) {
+    if (!running) return;
+    var elapsed = nowMs - startPerfMs;
+    if (elapsed >= TOTAL_DURATION_MS) {
+      finishRun();
+      return;
+    }
+
+    var dtMs = lastFrameMs > 0 ? Math.min(100, Math.max(0, nowMs - lastFrameMs)) : 16.67;
+    lastFrameMs = nowMs;
+
+    progressFill.style.width = ((elapsed / TOTAL_DURATION_MS) * 100).toFixed(2) + '%';
+    clockEl.textContent = formatClock(elapsed);
+
+    if (elapsed < P2_END_MS) {
+      // Phase 2: 15-35s Constant-Speed Scroll (1200 px/s, delta-time driven)
+      if (currentPhase !== 2) {
+        setActiveView(2);
+        phaseBadge.className = 'phase-badge p2';
+        phaseBadge.textContent = 'PHASE 2 · 15–35s SCROLL';
+      }
+      p2FrameCount++;
+      var dtSec = dtMs / 1000.0;
+      scrollOffsetPx = (scrollOffsetPx + SCROLL_SPEED_PX_PER_SEC * dtSec) % loopHeightPx;
+      scrollTrack.style.transform = 'translate3d(0, ' + (-scrollOffsetPx).toFixed(2) + 'px, 0)';
+
+      // Linear 60fps reference motion bar (smooth ping-pong every 2.0s)
+      var trackWidth = Math.max(40, motionTrack.clientWidth - 38);
+      var cycle = ((elapsed - P1_END_MS) % 2000) / 1000.0; // 0..2
+      var ratio = cycle <= 1.0 ? cycle : (2.0 - cycle);
+      motionPuck.style.transform = 'translate3d(' + (ratio * trackWidth).toFixed(1) + 'px, 0, 0)';
+
+      p2Metrics.textContent =
+        'rAF frames: ' + p2FrameCount +
+        ' | dt: ' + dtMs.toFixed(1) + ' ms' +
+        ' | offset: ' + Math.round(scrollOffsetPx) + ' px';
+    } else if (elapsed < P3_END_MS) {
+      // Phase 3: 35-50s Periodic Interactive Input
+      if (currentPhase !== 3) {
+        setActiveView(3);
+        phaseBadge.className = 'phase-badge p3';
+        phaseBadge.textContent = 'PHASE 3 · 35–50s INPUT';
+      }
+      var p3Elapsed = elapsed - P2_END_MS;
+      var totalChars = SIM_TYPING_SCRIPT.length;
+      // Deterministic typing burst every 55ms, looping cleanly with short pauses
+      var step = Math.floor(p3Elapsed / 55);
+      var visibleChars = step % (totalChars + 24);
+      var shown = Math.min(totalChars, visibleChars);
+      simText.textContent = SIM_TYPING_SCRIPT.slice(0, shown);
+
+      // Deterministic moving highlight pointer across editor pane
+      var bodyW = Math.max(120, simBody.clientWidth - 40);
+      var bodyH = Math.max(120, simBody.clientHeight - 40);
+      var angle = (p3Elapsed / 1000.0) * 2.1;
+      var px = 20 + (0.5 + 0.42 * Math.cos(angle)) * bodyW;
+      var py = 20 + (0.5 + 0.38 * Math.sin(angle * 1.37)) * bodyH;
+      simPointer.style.transform = 'translate3d(' + px.toFixed(1) + 'px, ' + py.toFixed(1) + 'px, 0)';
+      p3SimMeta.textContent = 'chars: ' + shown + '/' + totalChars + ' | step: ' + step;
+    } else {
+      // Phase 4: 50-60s 3x Fullscreen Light/Dark Cuts (50.0s, 53.3s, 56.6s)
+      if (currentPhase !== 4) {
+        setActiveView(4);
+        phaseBadge.className = 'phase-badge p4';
+        phaseBadge.textContent = 'PHASE 4 · 50–60s CUTS (3x)';
+      }
+      var p4Sec = (elapsed - P3_END_MS) / 1000.0;
+      var cutIdx = p4Sec < 3.333 ? 0 : (p4Sec < 6.666 ? 1 : 2);
+      if (cutIdx !== lastCutIndex) {
+        lastCutIndex = cutIdx;
+        var isLight = (cutIdx % 2 === 0);
+        viewP4.classList.toggle('light-theme', isLight);
+        viewP4.classList.toggle('dark-theme', !isLight);
+        p4CutTitle.textContent =
+          'PHASE 4 · FULLSCREEN CUT ' + (cutIdx + 1) + ' / 3 · ' +
+          (isLight ? 'LIGHT DEVTOOLS (#FFFFFF)' : 'DARK IDE (#1E1E1E)');
+      }
+      p4CutClock.textContent = (elapsed / 1000.0).toFixed(3) + 's';
+    }
+
+    rafId = requestAnimationFrame(onAnimationFrame);
+  }
+
+  function startRun() {
+    if (running) return;
+    resetState();
+    running = true;
+    btnStart.disabled = true;
+    startPerfMs = performance.now();
+
+    // Phase 1 (0-15s): Keep the entire DOM 100% static with ZERO rAF repaints
+    // so static bitrate and 1px fine-text sharpness are measured honestly.
+    setActiveView(1);
+    phaseBadge.className = 'phase-badge p1';
+    phaseBadge.textContent = 'PHASE 1 · 0–15s STATIC IDE';
+    progressFill.style.width = '0%';
+    clockEl.textContent = '00:00.000';
+
+    p1TimeoutId = setTimeout(function () {
+      if (!running) return;
+      p1TimeoutId = null;
+      lastFrameMs = performance.now();
+      rafId = requestAnimationFrame(onAnimationFrame);
+    }, P1_END_MS);
+  }
+
+  btnStart.addEventListener('click', startRun);
+  btnReset.addEventListener('click', resetState);
+
+  buildStaticContent();
+  resetState();
+})();
+</script>
+</body>
+</html>

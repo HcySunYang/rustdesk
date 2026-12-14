@@ -140,6 +140,28 @@ abstract interface class VibeRemoteStrings {
   String p2pDiagLossTooltip(String rawPct, String effectivePct);
   String p2pDiagFecRecovered(int count);
   String get p2pDiagFastInputBadge;
+  String get benchmarkSectionTitle;
+  String get benchmarkStartButton;
+  String get benchmarkCancelButton;
+  String get benchmarkRunAgainButton;
+  String get benchmarkCopyButton;
+  String get benchmarkCopiedButton;
+  String get benchmarkCopiedToast;
+  String benchmarkRecordingProgress(int elapsedSec, int totalSec);
+  String get benchmarkStageCapShort;
+  String get benchmarkStageEncShort;
+  String get benchmarkStageTxQShort;
+  String get benchmarkStageRttShort;
+  String get benchmarkStageDecShort;
+  String get benchmarkStageRndShort;
+  String get benchmarkMetricFpsAvgLow;
+  String get benchmarkMetricMaxFreeze;
+  String get benchmarkMetricHitches;
+  String get benchmarkCardHeader;
+  String get benchmarkCardLinkHeading;
+  String get benchmarkCardStagesHeading;
+  String get benchmarkCardFluidityHeading;
+  String get benchmarkCardStageCol;
   String get p2pStageStage1;
   String get p2pStageStage2;
   String get p2pStageSteady;
@@ -829,6 +851,51 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   String p2pDiagFecRecovered(int count) => '已 0-RTT 恢复 $count 包';
   @override
   String get p2pDiagFastInputBadge => '独立输入通道';
+  @override
+  String get benchmarkSectionTitle => '60 秒防劣化跑分';
+  @override
+  String get benchmarkStartButton => '开始 60 秒跑分';
+  @override
+  String get benchmarkCancelButton => '取消采集';
+  @override
+  String get benchmarkRunAgainButton => '重新跑分';
+  @override
+  String get benchmarkCopyButton => '复制脱敏跑分卡';
+  @override
+  String get benchmarkCopiedButton => '已复制跑分卡';
+  @override
+  String get benchmarkCopiedToast => '脱敏 60 秒跑分卡已复制到剪贴板';
+  @override
+  String benchmarkRecordingProgress(int elapsedSec, int totalSec) =>
+      '采集中 ${elapsedSec}s / ${totalSec}s';
+  @override
+  String get benchmarkStageCapShort => '采集';
+  @override
+  String get benchmarkStageEncShort => '编码';
+  @override
+  String get benchmarkStageTxQShort => '队列';
+  @override
+  String get benchmarkStageRttShort => '网络';
+  @override
+  String get benchmarkStageDecShort => '解码';
+  @override
+  String get benchmarkStageRndShort => '渲染';
+  @override
+  String get benchmarkMetricFpsAvgLow => '均帧 / 1% Low';
+  @override
+  String get benchmarkMetricMaxFreeze => '最长冻结';
+  @override
+  String get benchmarkMetricHitches => '卡顿 >50 / >150ms';
+  @override
+  String get benchmarkCardHeader => 'VibeRemote L3 60秒防劣化跑分卡（已脱敏）';
+  @override
+  String get benchmarkCardLinkHeading => '链路快照';
+  @override
+  String get benchmarkCardStagesHeading => '6 段端到端延迟 (ms)';
+  @override
+  String get benchmarkCardFluidityHeading => '流畅度指标';
+  @override
+  String get benchmarkCardStageCol => '阶段';
   @override
   String get p2pStageStage1 => 'Stage 1 快速竞速';
   @override
@@ -1956,6 +2023,52 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String p2pDiagFecRecovered(int count) => '$count pkt recovered';
   @override
   String get p2pDiagFastInputBadge => 'Fast Input';
+  @override
+  String get benchmarkSectionTitle => '60s Anti-Regression Benchmark';
+  @override
+  String get benchmarkStartButton => 'Start 60s Benchmark';
+  @override
+  String get benchmarkCancelButton => 'Cancel';
+  @override
+  String get benchmarkRunAgainButton => 'Run Again';
+  @override
+  String get benchmarkCopyButton => 'Copy Sanitized Card';
+  @override
+  String get benchmarkCopiedButton => 'Benchmark Card Copied';
+  @override
+  String get benchmarkCopiedToast => 'Sanitized 60s benchmark card copied';
+  @override
+  String benchmarkRecordingProgress(int elapsedSec, int totalSec) =>
+      'Recording ${elapsedSec}s / ${totalSec}s';
+  @override
+  String get benchmarkStageCapShort => 'Cap';
+  @override
+  String get benchmarkStageEncShort => 'Enc';
+  @override
+  String get benchmarkStageTxQShort => 'TxQ';
+  @override
+  String get benchmarkStageRttShort => 'RTT';
+  @override
+  String get benchmarkStageDecShort => 'Dec';
+  @override
+  String get benchmarkStageRndShort => 'Rnd';
+  @override
+  String get benchmarkMetricFpsAvgLow => 'Avg / 1% Low FPS';
+  @override
+  String get benchmarkMetricMaxFreeze => 'Max Freeze';
+  @override
+  String get benchmarkMetricHitches => 'Hitches >50 / >150ms';
+  @override
+  String get benchmarkCardHeader =>
+      'VibeRemote L3 60s Anti-Regression Benchmark (Sanitized)';
+  @override
+  String get benchmarkCardLinkHeading => 'Link Snapshot';
+  @override
+  String get benchmarkCardStagesHeading => '6-Stage Latency (ms)';
+  @override
+  String get benchmarkCardFluidityHeading => 'Fluidity';
+  @override
+  String get benchmarkCardStageCol => 'Stage';
   @override
   String get p2pStageStage1 => 'Stage 1 Fast Race';
   @override

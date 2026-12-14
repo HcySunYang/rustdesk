@@ -4882,6 +4882,7 @@ pub fn start_video_thread<F, T>(
     discard_queue: Arc<RwLock<bool>>,
     decode_time_us: Arc<AtomicU64>,
     decode_frames: Arc<AtomicU32>,
+    video_telemetry: Arc<Mutex<crate::vibe_p2p::telemetry::ClientVideoTelemetryWindow>>,
     video_callback: F,
 ) where
     F: 'static + FnMut(usize, &mut scrap::ImageRgb, *mut c_void, bool) + Send,
@@ -4912,6 +4913,8 @@ pub fn start_video_thread<F, T>(
                         let display = vf.display as usize;
                         let start = std::time::Instant::now();
                         let format = CodecFormat::from(&vf);
+                        let is_keyframe = crate::client::io_loop::video_frame_is_key(&vf);
+                        let pts_ms = crate::vibe_p2p::telemetry::extract_video_frame_pts_ms(&vf);
                         if video_handler.is_none() {
                             let mut handler = VideoHandler::new(format, display);
                             let record_state = session.lc.read().unwrap().record_state;
@@ -4926,8 +4929,12 @@ pub fn start_video_thread<F, T>(
                             let mut pixelbuffer = true;
                             let mut tmp_chroma = None;
                             let format_changed = handler.decoder.format() != format;
+                            let decode_begin = std::time::Instant::now();
                             match handler.handle_frame(vf, &mut pixelbuffer, &mut tmp_chroma) {
                                 Ok(true) => {
+                                    let decode_us = crate::vibe_p2p::telemetry::duration_to_us(
+                                        decode_begin.elapsed(),
+                                    );
                                     #[cfg(target_os = "macos")]
                                     {
                                         last_need_keyframe_refresh = None;
@@ -4938,6 +4945,15 @@ pub fn start_video_thread<F, T>(
                                         handler.texture.texture,
                                         pixelbuffer,
                                     );
+                                    video_telemetry
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .record_decoded_frame(
+                                            decode_us,
+                                            std::time::Instant::now(),
+                                            pts_ms,
+                                            is_keyframe,
+                                        );
 
                                     // chroma
                                     if tmp_chroma.is_some() && last_chroma != tmp_chroma {

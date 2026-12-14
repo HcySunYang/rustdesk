@@ -22,6 +22,7 @@ import '../../models/input_model.dart';
 import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../common/shared_state.dart';
+import '../../common/vibe_benchmark_recorder.dart';
 import '../../common/vibe_canvas_drop_controller.dart';
 import '../../common/vibe_control_center_state.dart';
 import '../../common/vibe_display_utils.dart';
@@ -154,6 +155,8 @@ class _RemotePageState extends State<RemotePage>
   bool _vibeAutoFallbackTriggeredForEpisode = false;
   final VibeP2pDiagnosticsBridge _vibeDiagnosticsBridge =
       const BindVibeP2pDiagnosticsBridge();
+  final VibeBenchmarkRecorder _vibeBenchmarkRecorder = VibeBenchmarkRecorder();
+  Worker? _vibeReconnectWorker;
   final RxBool _vibeInputEscaped = false.obs;
   final RxInt _vibeActivePortForwardCount = 0.obs;
   final RxBool _vibeDropHovering = false.obs;
@@ -276,6 +279,15 @@ class _RemotePageState extends State<RemotePage>
       _ffi.qualityMonitorModel.onQosDegraded = _onVibeQosDegraded;
       _ffi.qualityMonitorModel.addListener(_onVibeQualityMonitorChanged);
       _ffi.ffiModel.addListener(_onVibeFfiModelChanged);
+      _vibeBenchmarkRecorder.addListener(_syncVibeDiagnosticsPolling);
+      _vibeReconnectWorker = ever(
+        _ffi.ffiModel.vibeReconnectState,
+        (reconnect) {
+          if (reconnect.active && _vibeBenchmarkRecorder.isRecording) {
+            _vibeBenchmarkRecorder.cancel();
+          }
+        },
+      );
       if (_ffi.ffiModel.pi.isSet.value) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           _onVibeFfiModelChanged();
@@ -790,6 +802,21 @@ class _RemotePageState extends State<RemotePage>
     _setMacOSInputPaused(kVibePauseReasonControlCenter, expanded);
   }
 
+  void _syncVibeDiagnosticsPolling() {
+    if (!mounted) return;
+    final shouldPoll =
+        _vibeDiagnosticsOpen.value || _vibeBenchmarkRecorder.isRecording;
+    if (shouldPoll) {
+      _vibeDiagnosticsTimer ??= Timer.periodic(
+        const Duration(seconds: 2),
+        (_) => unawaited(_refreshVibeDiagnosticsSnapshot()),
+      );
+    } else {
+      _vibeDiagnosticsTimer?.cancel();
+      _vibeDiagnosticsTimer = null;
+    }
+  }
+
   void _setVibeDiagnosticsOpen(bool open) {
     if (open && _vibeControlCenterExpanded.value) {
       _setVibeControlCenterExpanded(false);
@@ -797,8 +824,6 @@ class _RemotePageState extends State<RemotePage>
     if (_vibeDiagnosticsOpen.value == open) return;
     _vibeDiagnosticsOpen.value = open;
     _setMacOSInputPaused(kVibePauseReasonDiagnostics, open);
-    _vibeDiagnosticsTimer?.cancel();
-    _vibeDiagnosticsTimer = null;
     _vibeBackupProbeRefreshTimer?.cancel();
     _vibeBackupProbeRefreshTimer = null;
     if (open) {
@@ -808,11 +833,8 @@ class _RemotePageState extends State<RemotePage>
         const Duration(milliseconds: 350),
         () => unawaited(_refreshVibeDiagnosticsSnapshot()),
       );
-      _vibeDiagnosticsTimer = Timer.periodic(
-        const Duration(seconds: 2),
-        (_) => unawaited(_refreshVibeDiagnosticsSnapshot()),
-      );
     }
+    _syncVibeDiagnosticsPolling();
   }
 
   Future<void> _triggerVibeBackupRelayProbe({bool force = false}) async {
@@ -937,6 +959,15 @@ class _RemotePageState extends State<RemotePage>
     } catch (e) {
       debugPrint('Failed to switch to relay from QoS alert: $e');
     }
+  }
+
+  void _handleVibeStartBenchmark() {
+    _vibeBenchmarkRecorder.start(
+      qualityMonitorModel: _ffi.qualityMonitorModel,
+      snapshotProvider: () => _vibeDiagnosticsSnapshot.value,
+      transportLabelProvider: () =>
+          _ffi.qualityMonitorModel.hudTransportLabel(VibeL10n.current),
+    );
   }
 
   void _onVibeQualityMonitorChanged() {
@@ -1553,6 +1584,10 @@ class _RemotePageState extends State<RemotePage>
     _vibeDiagnosticsTimer = null;
     _vibeBackupProbeRefreshTimer?.cancel();
     _vibeBackupProbeRefreshTimer = null;
+    _vibeReconnectWorker?.dispose();
+    _vibeReconnectWorker = null;
+    _vibeBenchmarkRecorder.removeListener(_syncVibeDiagnosticsPolling);
+    _vibeBenchmarkRecorder.dispose();
     _ffi.qualityMonitorModel.onQosDegraded = null;
     _ffi.qualityMonitorModel.removeListener(_onVibeQualityMonitorChanged);
     _ffi.ffiModel.removeListener(_onVibeFfiModelChanged);
@@ -1846,6 +1881,19 @@ class _RemotePageState extends State<RemotePage>
                                   onToggleTempForceRelay:
                                       _handleVibeToggleTempForceRelay,
                                   onQuickSwitchRelay: _switchToRelayFromQos,
+                                  benchmarkRecorder: _vibeBenchmarkRecorder,
+                                  onStartBenchmark: _handleVibeStartBenchmark,
+                                  onCopyBenchmarkReport: (card) async {
+                                    await Clipboard.setData(
+                                      ClipboardData(text: card),
+                                    );
+                                    if (mounted) {
+                                      showToast(
+                                        VibeL10n.current.benchmarkCopiedToast,
+                                        tone: VibeToastTone.success,
+                                      );
+                                    }
+                                  },
                                   onCopyReport: (report) async {
                                     await Clipboard.setData(
                                       ClipboardData(text: report),

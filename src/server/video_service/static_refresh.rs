@@ -83,6 +83,7 @@ fn max_repeat_frames(codec: CodecFormat, quality: f32, backend: HardwareBackend)
 pub(super) struct FrameEncodeResult {
     pub(super) send_conn_ids: HashSet<i32>,
     pub(super) vpx_no_output: bool,
+    pub(super) encode_us: Option<u32>,
 }
 
 pub(super) struct StaticRefresh<'a> {
