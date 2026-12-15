@@ -49,6 +49,14 @@ fn build_mac() {
         .file(vd_file)
         .compile("macos_virtual_display");
     println!("cargo:rerun-if-changed={}", vd_file);
+
+    let kvm_file = "src/platform/macos_kvm.mm";
+    cc::Build::new()
+        .flag("-std=c++17")
+        .flag("-fobjc-arc")
+        .file(kvm_file)
+        .compile("macos_kvm");
+    println!("cargo:rerun-if-changed={}", kvm_file);
 }
 
 #[cfg(all(windows, feature = "inline"))]

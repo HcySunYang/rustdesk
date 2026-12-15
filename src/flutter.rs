@@ -1860,7 +1860,8 @@ pub fn update_text_clipboard_required() {
     let is_required = sessions::get_sessions()
         .iter()
         .filter(|s| s.connection_round_state.lock().unwrap().is_connected())
-        .any(|s| s.is_default() && s.is_text_clipboard_required());
+        .any(|s| s.is_default() && s.is_text_clipboard_required())
+        || crate::vibe_kvm::is_text_clipboard_required();
     #[cfg(target_os = "android")]
     let _ = scrap::android::ffi::call_clipboard_manager_enable_client_clipboard(is_required);
     Client::set_is_text_clipboard_required(is_required);
@@ -1871,7 +1872,8 @@ pub fn update_file_clipboard_required() {
     let is_required = sessions::get_sessions()
         .iter()
         .filter(|s| s.connection_round_state.lock().unwrap().is_connected())
-        .any(|s| s.is_default() && s.is_file_clipboard_required());
+        .any(|s| s.is_default() && s.is_file_clipboard_required())
+        || crate::vibe_kvm::is_file_clipboard_required();
     Client::set_is_file_clipboard_required(is_required);
 }
 
@@ -1923,6 +1925,7 @@ fn send_clipboard_msg_impl(msg: Message, _is_file: bool, except_session_id: Opti
             s.send(Data::Message(msg.clone()));
         }
     }
+    crate::vibe_kvm::forward_clipboard_msg(&msg, _is_file, except_session_id);
 }
 
 // Server Side

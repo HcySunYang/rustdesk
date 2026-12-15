@@ -189,6 +189,81 @@ extern "C" {
     fn MacVirtualDisplayDestroyAllSilent();
     fn MacIsVirtualDisplay(display_id: u32) -> bool;
     fn MacVirtualDisplaySetTerminationCallback(cb: Option<extern "C" fn(u32)>);
+    fn MacKvmHasAccessibilityPermission() -> bool;
+    fn MacKvmTapStart(
+        event_cb: Option<extern "C" fn(*const MacKvmEvent, *mut c_void)>,
+        display_cb: Option<extern "C" fn(*mut c_void)>,
+        user_ctx: *mut c_void,
+    ) -> bool;
+    fn MacKvmTapStop();
+    fn MacKvmTapSetModeRemote(park_x: f64, park_y: f64) -> bool;
+    fn MacKvmTapSetModeLocal(warp_x: f64, warp_y: f64, do_warp: bool);
+    fn MacKvmTapSetToggleHotkey(enabled: bool, keycode: u16, flags_mask: u64);
+    fn MacKvmEmergencyRestoreSilent();
+}
+
+pub const MAC_KVM_EVENT_MOUSE_MOVE: u32 = 1;
+pub const MAC_KVM_EVENT_MOUSE_DOWN: u32 = 2;
+pub const MAC_KVM_EVENT_MOUSE_UP: u32 = 3;
+pub const MAC_KVM_EVENT_SCROLL_WHEEL: u32 = 4;
+pub const MAC_KVM_EVENT_KEY_DOWN: u32 = 5;
+pub const MAC_KVM_EVENT_KEY_UP: u32 = 6;
+pub const MAC_KVM_EVENT_FLAGS_CHANGED: u32 = 7;
+pub const MAC_KVM_EVENT_HARD_ESCAPE: u32 = 8;
+pub const MAC_KVM_EVENT_TOGGLE_HOTKEY: u32 = 9;
+pub const MAC_KVM_EVENT_TAP_DISABLED_FALLBACK: u32 = 10;
+pub const MAC_KVM_EVENT_DISPLAYS_RECONFIGURED: u32 = 11;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MacKvmEvent {
+    pub kind: u32,
+    pub x: i32,
+    pub y: i32,
+    pub dx: i32,
+    pub dy: i32,
+    pub button_number: i32,
+    pub scroll_delta_x: i32,
+    pub scroll_delta_y: i32,
+    pub scroll_is_continuous: u32,
+    pub scroll_phase: u32,
+    pub momentum_phase: u32,
+    pub keycode: u16,
+    pub is_autorepeat: u8,
+    pub _pad: u8,
+    pub flags: u64,
+}
+
+pub fn kvm_has_accessibility_permission() -> bool {
+    unsafe { MacKvmHasAccessibilityPermission() }
+}
+
+pub fn kvm_tap_start(
+    event_cb: extern "C" fn(*const MacKvmEvent, *mut c_void),
+    display_cb: Option<extern "C" fn(*mut c_void)>,
+    user_ctx: *mut c_void,
+) -> bool {
+    unsafe { MacKvmTapStart(Some(event_cb), display_cb, user_ctx) }
+}
+
+pub fn kvm_tap_stop() {
+    unsafe { MacKvmTapStop() }
+}
+
+pub fn kvm_tap_set_mode_remote(park_x: f64, park_y: f64) -> bool {
+    unsafe { MacKvmTapSetModeRemote(park_x, park_y) }
+}
+
+pub fn kvm_tap_set_mode_local(warp_x: f64, warp_y: f64, do_warp: bool) {
+    unsafe { MacKvmTapSetModeLocal(warp_x, warp_y, do_warp) }
+}
+
+pub fn kvm_tap_set_toggle_hotkey(enabled: bool, keycode: u16, flags_mask: u64) {
+    unsafe { MacKvmTapSetToggleHotkey(enabled, keycode, flags_mask) }
+}
+
+pub fn kvm_emergency_restore_silent() {
+    unsafe { MacKvmEmergencyRestoreSilent() }
 }
 
 pub fn virtual_display_is_supported() -> bool {

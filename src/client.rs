@@ -2509,7 +2509,9 @@ impl Client {
         // Disconnected Flutter sessions may keep UI handlers alive, so only connected sessions
         // should block clipboard cleanup.
         #[cfg(feature = "flutter")]
-        if crate::flutter::sessions::has_connected_sessions_running(ConnType::DEFAULT_CONN) {
+        if crate::flutter::sessions::has_connected_sessions_running(ConnType::DEFAULT_CONN)
+            || crate::vibe_kvm::has_connected_session()
+        {
             return;
         }
         #[cfg(not(target_os = "android"))]
@@ -3632,6 +3634,7 @@ pub struct LoginConfigHandler {
     pub enable_trusted_devices: bool,
     pub record_state: bool,
     pub record_permission: bool,
+    pub disable_video: bool,
 }
 
 impl Deref for LoginConfigHandler {
@@ -3645,6 +3648,16 @@ impl Deref for LoginConfigHandler {
 impl LoginConfigHandler {
     pub(crate) fn set_hash(&mut self, hash: Hash) {
         self.hash = hash;
+    }
+
+    /// Configures in-memory options for a headless zero-video Input Share (KVM) session
+    /// without altering the peer's persisted remote-desktop preferences on disk.
+    pub fn enable_kvm_headless_mode(&mut self) {
+        self.disable_video = true;
+        self.config.disable_audio.v = true;
+        self.config.disable_clipboard.v = false;
+        self.config.enable_file_copy_paste.v = true;
+        self.config.view_only.v = false;
     }
 
     pub(crate) fn hot_swap_binding_inputs(&self) -> (u64, String, String) {
@@ -4156,6 +4169,14 @@ impl LoginConfigHandler {
                 return None;
             }
         }
+        if self.disable_video {
+            msg.disable_video = BoolOption::Yes.into();
+            msg.disable_audio = BoolOption::Yes.into();
+            msg.disable_keyboard = BoolOption::No.into();
+            msg.disable_clipboard = BoolOption::No.into();
+            msg.enable_file_transfer = BoolOption::Yes.into();
+            return Some(msg);
+        }
         let public_non_direct = using_public_server && self.direct != Some(true);
         let allow_more = !public_non_direct && !constrained_relay;
         let q = self.image_quality.clone();
@@ -4610,6 +4631,9 @@ impl LoginConfigHandler {
         }
         // no matter if change, for update file time
         self.save_config(config);
+        if self.disable_video {
+            self.enable_kvm_headless_mode();
+        }
         self.supported_encoding = pi.encoding.clone().unwrap_or_default();
         log::info!("peer info supported_encoding:{:?}", self.supported_encoding);
     }
@@ -7156,6 +7180,50 @@ mod auto_login_tests {
             .unwrap();
         assert_eq!(restored.custom_fps, 60);
         assert_eq!(restored.custom_image_quality, 150 << 8);
+    }
+
+    #[test]
+    fn handle_peer_info_preserves_kvm_headless_overrides_in_memory_without_persisting() {
+        struct PeerConfigCleanup(String);
+        impl Drop for PeerConfigCleanup {
+            fn drop(&mut self) {
+                PeerConfig::remove(&self.0);
+            }
+        }
+
+        let peer_id = format!("vibe_kvm_peer_info_test_{}", std::process::id());
+        PeerConfig::remove(&peer_id);
+        let _cleanup = PeerConfigCleanup(peer_id.clone());
+
+        let mut saved = PeerConfig::default();
+        saved.enable_file_copy_paste.v = false;
+        saved.view_only.v = true;
+        saved.disable_clipboard.v = true;
+        saved.disable_audio.v = false;
+        saved.store(&peer_id);
+
+        let mut lc = LoginConfigHandler::default();
+        lc.id = peer_id.clone();
+        lc.enable_kvm_headless_mode();
+
+        let mut pi = PeerInfo::default();
+        pi.username = "tester".to_owned();
+        pi.hostname = "macbook".to_owned();
+        pi.platform = "Mac OS".to_owned();
+        pi.version = "1.5.29".to_owned();
+        lc.handle_peer_info(&pi);
+
+        assert!(lc.disable_video);
+        assert!(lc.enable_file_copy_paste.v);
+        assert!(!lc.disable_clipboard.v);
+        assert!(!lc.view_only.v);
+        assert!(lc.disable_audio.v);
+
+        let reloaded = PeerConfig::load(&peer_id);
+        assert!(!reloaded.enable_file_copy_paste.v);
+        assert!(reloaded.view_only.v);
+        assert!(reloaded.disable_clipboard.v);
+        assert!(!reloaded.disable_audio.v);
     }
 }
 

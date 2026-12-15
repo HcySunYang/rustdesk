@@ -1616,6 +1616,9 @@ impl<T: InvokeUiSession> Session<T> {
 
     #[inline]
     fn try_change_init_resolution(&self, display: i32) {
+        if self.lc.read().unwrap().disable_video {
+            return;
+        }
         let Some((w, h)) = self.lc.read().unwrap().get_custom_resolution(display) else {
             return;
         };
@@ -1796,6 +1799,9 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn printer_request(&self, id: i32, path: String);
     fn handle_screenshot_resp(&self, sid: String, msg: String);
     fn handle_terminal_response(&self, response: TerminalResponse);
+    fn on_kvm_control(&self, _ctrl: KvmControl) {}
+    fn on_kvm_heartbeat_reply(&self, _probe_id: i64) {}
+    fn on_disconnected(&self) {}
 }
 
 impl<T: InvokeUiSession> Deref for Session<T> {

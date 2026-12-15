@@ -2827,6 +2827,16 @@ pub fn main_get_common(key: String) -> String {
         return crate::vibe_config::portal_base_url().unwrap_or_default();
     } else if let Some(peer_id) = key.strip_prefix("vibe-p2p-diag:") {
         return crate::vibe_p2p::diag::get_diagnostic_snapshot_json(peer_id);
+    } else if key == "kvm_get_state" {
+        #[cfg(not(target_os = "ios"))]
+        return crate::vibe_kvm::get_state_json();
+        #[cfg(target_os = "ios")]
+        return "{}".to_owned();
+    } else if key == "kvm_get_local_displays" {
+        #[cfg(not(target_os = "ios"))]
+        return crate::vibe_kvm::get_local_displays_json();
+        #[cfg(target_os = "ios")]
+        return "[]".to_owned();
     } else {
         if key.starts_with("download-data-") {
             let id = key.replace("download-data-", "");
@@ -3049,6 +3059,39 @@ pub fn main_set_common(_key: String, _value: String) {
         let force = matches!(_value.trim(), "force" | "1" | "true");
         let _ = crate::vibe_p2p::diag::trigger_backup_relay_probe(force);
         return;
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    match _key.as_str() {
+        "kvm_start" => {
+            crate::vibe_kvm::cmd_start(&_value);
+            return;
+        }
+        "kvm_stop" => {
+            crate::vibe_kvm::cmd_stop();
+            return;
+        }
+        "kvm_pause" => {
+            crate::vibe_kvm::cmd_pause();
+            return;
+        }
+        "kvm_resume" => {
+            crate::vibe_kvm::cmd_resume();
+            return;
+        }
+        "kvm_switch_focus" => {
+            crate::vibe_kvm::cmd_switch_focus(&_value);
+            return;
+        }
+        "kvm_update_layout" => {
+            crate::vibe_kvm::cmd_update_layout(&_value);
+            return;
+        }
+        "kvm_login_password" => {
+            crate::vibe_kvm::cmd_login_password(&_value);
+            return;
+        }
+        _ => {}
     }
 
     #[cfg(target_os = "macos")]

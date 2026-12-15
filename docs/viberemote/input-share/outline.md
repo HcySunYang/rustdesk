@@ -28,7 +28,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`K0`** | **Figma 先行：键鼠共享全交互视觉画板设计（`K01`–`K03` Light/Dark）与视觉敲定** | **Wave 0 · P0 (硬前置)** | 无 | CTO + Senior Client Engineer | 否（用户视觉签字） | `[~]` |
 | **`K1`** | 零视频轻量会话协议 + 多屏矩形无回中相对移动 + Magic Mouse 滚动校准 | **Wave 1 · P0 (MVP)** | `K0` | Senior Core Engineer | 否（按需） | `[x]` |
-| **`K2`** | 主控端原生 `CGEventTap` 引擎 + 边缘/热键切换状态机 + P0 防锁死逃逸 | **Wave 1 · P0 (MVP)** | `K1` | Senior Core Engineer | **是（必审）** | `[ ]` |
+| **`K2`** | 主控端原生 `CGEventTap` 引擎 + 边缘/热键切换状态机 + P0 防锁死逃逸 | **Wave 1 · P0 (MVP)** | `K1` | Senior Core Engineer | **是（必审）** | `[x]` |
 | **`K3`** | 星港工作台入口 + 多屏拓扑可视化摆位 UI + 菜单栏状态与边缘呼吸光带 | **Wave 2 · P0 (MVP)** | `K0`, `K1`, `K2` | Senior Client Engineer（+ 少量 Core 桥接） | 否（按需） | `[ ]` |
 | **`K4`** | 跨边缘原生文件拖拽（`K1b` · 直拖进 AI Agent Chatbox / IDE / 浏览器 · 双方向） | **Wave 2 · P0** | `K2`, `K3` | Senior Core + Client Engineer | **是（必审）** | `[ ]` |
 | **`K5`** | 雷雳网桥 `bridge0` 极速直连 + Wi-Fi WMM 低抖动 + 休眠唤醒无感重连 | **Wave 3 · P1** | `K2` | Senior Core Engineer | **是（必审）** | `[ ]` |
@@ -112,9 +112,9 @@
      - `kCGEventTapDisabledByTimeout` 自动重启用，连续失败立即退回 `ActiveLocal`；
      - `Drop` + `atexit` 无锁恢复 `CGAssociateMouseAndMouseCursorPosition(true)` + 显示光标 + 销毁 Tap，并向远端补发 `release_device_modifiers()`。
 - **验收标准（DoD）**：
-  - [ ] Rust 单测覆盖状态机全部迁移（`Idle → ActiveLocal ↔ ActiveRemote → Paused`）、硬逃逸热键与 3×`Esc` 检测、心跳超时自动释放、热改摆位即时生效与异常断连清理；
-  - [ ] `cargo test --offline --lib`、`cargo check --offline --bin service` & `--features flutter --lib` 及 `./scripts/build-macos-dev.sh --release --test` 全绿；
-  - [ ] 通过 **VibeRemote Architect** 1+1 独立评审（重点审计防锁死、线程安全与零 FRB/子模块红线，0 P0 / 0 P1）；
+  - [x] Rust 单测覆盖状态机全部迁移（`Idle → ActiveLocal ↔ ActiveRemote → Paused`）、硬逃逸热键与 3×`Esc` 检测、心跳超时自动释放、热改摆位即时生效与异常断连清理；
+  - [x] `cargo test --offline --lib`、`cargo check --offline --bin service` & `--features flutter --lib` 及 `./scripts/build-macos-dev.sh --release --test` 全绿；
+  - [x] 通过 **VibeRemote Architect** 1+1 独立评审（重点审计防锁死、线程安全与零 FRB/子模块红线，0 P0 / 0 P1 / 0 P2 `APPROVE`）；
   - [ ] **双 Mac 真机实测清单（未验证边界）**：Mac mini 双屏滑动切入 MBP 外接屏/内屏与反向切回、Magic Mouse 平滑滚/惯性/横滚/方向一致、`Cmd+C/V` 双向剪贴板与 Finder 文件复制粘贴、中途拔网线/杀进程确认 Mac mini 光标瞬间自动恢复。
 
 ---

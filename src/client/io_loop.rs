@@ -133,6 +133,22 @@ fn should_emit_clip_file_toast(
     true
 }
 
+#[cfg(any(
+    all(
+        feature = "flutter",
+        any(target_os = "windows", feature = "unix-file-copy-paste")
+    ),
+    test
+))]
+#[inline]
+fn should_accept_incoming_cliprdr_format_list(
+    is_headless_kvm: bool,
+    client_conn_id: i32,
+    active_flutter_conn_id: i32,
+) -> bool {
+    is_headless_kvm || client_conn_id == active_flutter_conn_id
+}
+
 #[inline]
 async fn send_msg_counted(
     peer: &mut Stream,
@@ -693,6 +709,8 @@ impl<T: InvokeUiSession> Remote<T> {
                                             break;
                                         }
                                     }
+                                } else {
+                                    self.handler.on_kvm_heartbeat_reply(t.time);
                                 }
                             }
                         }
@@ -1025,6 +1043,10 @@ impl<T: InvokeUiSession> Remote<T> {
             // Linux client cleanup runs synchronously in try_stop_clipboard() before FUSE is
             // unmounted. Keep this async path for other file-clipboard platforms.
             crate::clipboard::try_empty_clipboard_files(ClipboardSide::Client, self.client_conn_id);
+        }
+
+        if _set_disconnected_ok {
+            self.handler.on_disconnected();
         }
     }
 
@@ -1490,10 +1512,13 @@ impl<T: InvokeUiSession> Remote<T> {
                     _ => {}
                 }
                 if self.is_connected
-                    && matches!(
+                    && (matches!(
                         msg.union.as_ref(),
                         Some(message::Union::MouseEvent(_) | message::Union::KeyEvent(_))
-                    )
+                    ) || matches!(
+                        msg.union.as_ref(),
+                        Some(message::Union::TestDelay(t)) if t.from_client
+                    ))
                 {
                     if let Some(sent_bytes) = kcp.and_then(|k| k.try_send_fast_input(&msg)) {
                         self.tx_bytes_total
@@ -3243,6 +3268,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(misc::Union::FollowCurrentDisplay(d_idx)) => {
                         self.handler.set_current_display(d_idx);
                     }
+                    Some(misc::Union::KvmControl(ctrl)) => {
+                        self.handler.on_kvm_control(ctrl);
+                    }
                     _ => {}
                 },
                 Some(message::Union::TestDelay(mut t)) => {
@@ -3268,6 +3296,8 @@ impl<T: InvokeUiSession> Remote<T> {
                         if !self.send_peer_msg(peer, &msg_out, false).await {
                             return false;
                         }
+                    } else {
+                        self.handler.on_kvm_heartbeat_reply(t.time);
                     }
                 }
                 Some(message::Union::AudioFrame(frame)) => {
@@ -3603,9 +3633,14 @@ impl<T: InvokeUiSession> Remote<T> {
         log::debug!("handling cliprdr msg from server peer");
         #[cfg(feature = "flutter")]
         if let Some(base::message_proto::cliprdr::Union::FormatList(_)) = &clip.union {
-            if self.client_conn_id
-                != clipboard::get_client_conn_id(&crate::flutter::get_cur_peer_id()).unwrap_or(0)
-            {
+            let is_headless_kvm = self.handler.lc.read().unwrap().disable_video;
+            let active_flutter_conn_id =
+                clipboard::get_client_conn_id(&crate::flutter::get_cur_peer_id()).unwrap_or(0);
+            if !should_accept_incoming_cliprdr_format_list(
+                is_headless_kvm,
+                self.client_conn_id,
+                active_flutter_conn_id,
+            ) {
                 return true;
             }
         }
@@ -4873,5 +4908,18 @@ mod clip_file_toast_tests {
             "vibe_clip_file_paste_busy",
             t0 + Duration::from_millis(5_000)
         ));
+    }
+
+    #[test]
+    fn headless_kvm_accepts_incoming_cliprdr_format_list_without_active_flutter_window() {
+        // Headless KVM (disable_video == true) accepts FormatList even with no Flutter remote
+        // window open (active_flutter_conn_id == 0) or when another video window is focused.
+        assert!(should_accept_incoming_cliprdr_format_list(true, 1, 0));
+        assert!(should_accept_incoming_cliprdr_format_list(true, 1, 42));
+
+        // Standard multi-window video sessions (disable_video == false) keep exact legacy gating.
+        assert!(should_accept_incoming_cliprdr_format_list(false, 7, 7));
+        assert!(!should_accept_incoming_cliprdr_format_list(false, 7, 0));
+        assert!(!should_accept_incoming_cliprdr_format_list(false, 7, 42));
     }
 }
