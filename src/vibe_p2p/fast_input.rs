@@ -80,7 +80,7 @@ impl FastInputKeyMaterial {
         })
     }
 
-    fn derive_32(&self, domain: &[u8]) -> [u8; 32] {
+    pub(crate) fn derive_32(&self, domain: &[u8]) -> [u8; 32] {
         let mut hasher = Sha256::new();
         hasher.update(domain);
         hasher.update(self.master_key);

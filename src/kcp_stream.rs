@@ -4,6 +4,10 @@ use crate::vibe_p2p::{
         decode_feedback_packet, encode_feedback_packet, is_vrf1_packet, FecDecoder, FecEncoder,
         FecMode, VRF1_FLAG_FEEDBACK, VRF1_HDR_LEN,
     },
+    video_channel::{
+        is_vrv1_packet, VideoChannel, VideoChannelEvent, VideoChannelInbound, VideoSendOutcome,
+        VRV1_MAX_PACKET_LEN,
+    },
 };
 use base::message_proto::Message;
 use hbb_common::{
@@ -44,6 +48,7 @@ pub enum KcpTuningProfile {
 pub struct KcpVibeOptions {
     pub fec_enabled: bool,
     pub fast_input_enabled: bool,
+    pub video_udp_enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -52,6 +57,7 @@ pub struct KcpFecIntervalStats {
     pub raw_loss_pct: Option<f32>,
     pub fec_enabled: bool,
     pub fec_mode: String,
+    pub fec_saturated: bool,
     pub fec_recovered_total: u64,
     pub fast_input_active: bool,
 }
@@ -614,6 +620,9 @@ pub struct KcpStream {
     epoch: Instant,
     fast_input: Arc<Mutex<Option<Arc<FastInputChannel>>>>,
     fast_input_rx: Mutex<Option<mpsc::Receiver<Message>>>,
+    video_channel: Arc<Mutex<Option<Arc<VideoChannel>>>>,
+    video_rx: Mutex<Option<mpsc::Receiver<VideoChannelInbound>>>,
+    video_events_rx: Mutex<Option<mpsc::Receiver<VideoChannelEvent>>>,
 }
 
 const KCP_IO_ERR_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
@@ -727,10 +736,29 @@ impl KcpStream {
 
     /// Consumes interval FEC and loss metrics (post-FEC effective loss + raw pre-FEC loss).
     pub fn take_interval_fec_stats(&self) -> KcpFecIntervalStats {
+        let vrv1 = self
+            .video_channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(ch) = vrv1.filter(|c| c.is_active()) {
+            let snap = ch.take_interval_fec_stats();
+            return KcpFecIntervalStats {
+                effective_loss_pct: snap.effective_loss_pct,
+                raw_loss_pct: snap.raw_loss_pct,
+                fec_enabled: true,
+                fec_mode: snap.fec_mode,
+                fec_saturated: snap.fec_saturated,
+                fec_recovered_total: snap.fec_recovered_total,
+                fast_input_active: self.is_fast_input_active(),
+            };
+        }
+
         let effective_loss_pct = self.loss_counters.take_interval_loss_pct();
         let fec_enabled =
             self.profile == KcpTuningProfile::VibeP2p && self.vibe_options.fec_enabled;
         let fec_mode = self.fec_stats.mode_str(fec_enabled).to_owned();
+        let fec_saturated = fec_enabled && fec_mode == "8:3";
         let raw_bps = self.fec_stats.last_raw_loss_bps.load(Ordering::Relaxed);
         let raw_loss_pct = if !fec_enabled {
             effective_loss_pct
@@ -744,6 +772,7 @@ impl KcpStream {
             raw_loss_pct,
             fec_enabled,
             fec_mode,
+            fec_saturated,
             fec_recovered_total: self.fec_stats.recovered_total.load(Ordering::Relaxed),
             fast_input_active: self.is_fast_input_active(),
         }
@@ -810,6 +839,124 @@ impl KcpStream {
         ch.try_send(&self.udp_socket, msg)
     }
 
+    /// Activates the encrypted `VRV1` frame-level UDP video channel once E2EE handshake succeeds.
+    /// No-op unless `profile == VibeP2p` and peer negotiated `video_frame_udp_v1`.
+    pub fn arm_video_channel(&self, key_mat: &FastInputKeyMaterial, is_initiator: bool) {
+        if self.profile != KcpTuningProfile::VibeP2p || !self.vibe_options.video_udp_enabled {
+            return;
+        }
+        let (channel, rx, ev_rx) =
+            VideoChannel::new(key_mat, is_initiator, self.udp_socket.clone());
+        let prev = {
+            let mut slot = self
+                .video_channel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            slot.replace(channel)
+        };
+        if let Some(old) = prev {
+            old.deactivate();
+        }
+        *self.video_rx.lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
+        *self
+            .video_events_rx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(ev_rx);
+    }
+
+    /// Immediately deactivates `VRV1`, stops its pacer/maintenance tasks, and zeroizes key material.
+    pub fn deactivate_video_channel(&self) {
+        let prev = self
+            .video_channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(ch) = prev {
+            ch.deactivate();
+        }
+        let _ = self.video_rx.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let _ = self
+            .video_events_rx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+    }
+
+    pub fn is_video_channel_active(&self) -> bool {
+        self.video_channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|ch| ch.is_active())
+    }
+
+    pub fn take_video_rx(&self) -> Option<mpsc::Receiver<VideoChannelInbound>> {
+        self.video_rx.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    pub fn take_video_events_rx(&self) -> Option<mpsc::Receiver<VideoChannelEvent>> {
+        self.video_events_rx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
+    pub fn try_send_video_frame(&self, msg: &Message) -> VideoSendOutcome {
+        let Some(ch) = self
+            .video_channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        else {
+            return VideoSendOutcome::Inactive;
+        };
+        ch.try_send_video_frame(msg)
+    }
+
+    pub fn try_send_raw_video_frame(
+        &self,
+        display_id: u16,
+        is_keyframe: bool,
+        payload: Bytes,
+    ) -> bool {
+        let Some(ch) = self
+            .video_channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        else {
+            return false;
+        };
+        ch.try_send_raw_frame(display_id, is_keyframe, payload)
+    }
+
+    pub fn set_video_max_bitrate_kbps(&self, kbps: u32) {
+        let ch = self
+            .video_channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(ch) = ch {
+            ch.set_max_bitrate_kbps(kbps);
+        }
+    }
+
+    pub fn video_queue_depth_bytes(&self) -> usize {
+        self.video_channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map_or(0, |ch| ch.queue_depth_bytes())
+    }
+
+    pub fn video_oldest_queued_ms(&self) -> u32 {
+        self.video_channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map_or(0, |ch| ch.oldest_queued_ms())
+    }
+
     fn create_framed(stream: stream::KcpStream, local_addr: Option<SocketAddr>) -> Stream {
         Stream::Tcp(FramedStream(
             tokio_util::codec::Framed::new(DynTcpStream(Box::new(stream)), BytesCodec::new()),
@@ -869,7 +1016,10 @@ impl KcpStream {
         let send_congestion = Arc::new(KcpSendCongestionStats::default());
         let epoch = Instant::now();
         let fast_input = Arc::new(Mutex::new(None));
-        let fec_active = profile == KcpTuningProfile::VibeP2p && vibe_options.fec_enabled;
+        let video_channel = Arc::new(Mutex::new(None));
+        let fec_active = profile == KcpTuningProfile::VibeP2p
+            && vibe_options.fec_enabled
+            && !vibe_options.video_udp_enabled;
         let deferred_vrf1_init = if let Some(packet) = init_packet {
             if fec_active && is_vrf1_packet(&packet) {
                 Some(packet)
@@ -894,6 +1044,7 @@ impl KcpStream {
             send_congestion.clone(),
             epoch,
             fast_input.clone(),
+            video_channel.clone(),
             deferred_vrf1_init,
         )
         .await;
@@ -915,6 +1066,9 @@ impl KcpStream {
                     epoch,
                     fast_input,
                     fast_input_rx: Mutex::new(None),
+                    video_channel,
+                    video_rx: Mutex::new(None),
+                    video_events_rx: Mutex::new(None),
                 },
                 Self::create_framed(stream, local_addr),
             ))
@@ -969,6 +1123,7 @@ impl KcpStream {
         let send_congestion = Arc::new(KcpSendCongestionStats::default());
         let epoch = Instant::now();
         let fast_input = Arc::new(Mutex::new(None));
+        let video_channel = Arc::new(Mutex::new(None));
         Self::kcp_io(
             udp_socket.clone(),
             input,
@@ -981,6 +1136,7 @@ impl KcpStream {
             send_congestion.clone(),
             epoch,
             fast_input.clone(),
+            video_channel.clone(),
             None,
         )
         .await;
@@ -1002,6 +1158,9 @@ impl KcpStream {
                     epoch,
                     fast_input,
                     fast_input_rx: Mutex::new(None),
+                    video_channel,
+                    video_rx: Mutex::new(None),
+                    video_events_rx: Mutex::new(None),
                 },
                 Self::create_framed(stream, local_addr),
             ))
@@ -1023,6 +1182,7 @@ impl KcpStream {
         send_congestion: Arc<KcpSendCongestionStats>,
         epoch: Instant,
         fast_input: Arc<Mutex<Option<Arc<FastInputChannel>>>>,
+        video_channel: Arc<Mutex<Option<Arc<VideoChannel>>>>,
         deferred_vrf1_init: Option<BytesMut>,
     ) {
         let udp = udp_socket.clone();
@@ -1039,7 +1199,9 @@ impl KcpStream {
             // RTT links). Flush KCP/FEC packets straight to the 4 MB kernel UDP buffer while
             // keeping passive `tx_tracker` congestion telemetry active.
             let pacer_enabled = false;
-            let fec_active = keepalive_enabled && vibe_options.fec_enabled;
+            let video_udp_allowed = keepalive_enabled && vibe_options.video_udp_enabled;
+            let fec_active =
+                keepalive_enabled && vibe_options.fec_enabled && !vibe_options.video_udp_enabled;
             let fast_input_allowed = keepalive_enabled && vibe_options.fast_input_enabled;
 
             let mut fec_encoder = FecEncoder::new();
@@ -1372,6 +1534,20 @@ impl KcpStream {
                                         }
                                         continue;
                                     }
+                                    if is_vrv1_packet(&buf[..size]) {
+                                        if video_udp_allowed && size <= VRV1_MAX_PACKET_LEN {
+                                            let ch = video_channel
+                                                .lock()
+                                                .unwrap_or_else(|e| e.into_inner())
+                                                .clone();
+                                            if let Some(ch) = ch {
+                                                for ctrl_pkt in ch.on_udp_packet(&buf[..size]) {
+                                                    let _ = udp.try_send(&ctrl_pkt);
+                                                }
+                                            }
+                                        }
+                                        continue;
+                                    }
                                     if is_vrf1_packet(&buf[..size]) {
                                         if fec_active {
                                             let now = Instant::now();
@@ -1494,6 +1670,7 @@ impl KcpStream {
 impl Drop for KcpStream {
     fn drop(&mut self) {
         self.deactivate_fast_input();
+        self.deactivate_video_channel();
         if let Some(sender) = self.stop_sender.take() {
             let _ = sender.send(());
         }
@@ -1733,6 +1910,7 @@ mod tests {
         let opts = KcpVibeOptions {
             fec_enabled: true,
             fast_input_enabled: true,
+            video_udp_enabled: false,
         };
         let (accept_res, connect_res) = tokio::join!(
             KcpStream::accept_with_vibe_options(
@@ -1846,6 +2024,7 @@ mod tests {
         let fec_opts = KcpVibeOptions {
             fec_enabled: true,
             fast_input_enabled: false,
+            video_udp_enabled: false,
         };
         let (accept_res, connect_res) = tokio::join!(
             KcpStream::accept_with_vibe_options(
@@ -2150,6 +2329,7 @@ mod tests {
         let fec_opts = KcpVibeOptions {
             fec_enabled: true,
             fast_input_enabled: false,
+            video_udp_enabled: false,
         };
         let (acc_res, con_res) = tokio::join!(
             KcpStream::accept_with_vibe_options(
@@ -2266,6 +2446,7 @@ mod tests {
         let opts = KcpVibeOptions {
             fec_enabled: true,
             fast_input_enabled: true,
+            video_udp_enabled: false,
         };
         let (acc_res, con_res) = tokio::join!(
             KcpStream::accept_with_vibe_options(
@@ -2340,5 +2521,119 @@ mod tests {
 
         drain_client.abort();
         proxy_task.abort();
+    }
+
+    #[tokio::test]
+    async fn vrv1_loopback_delivers_frames_and_respects_legacy_kcp_fallback() {
+        use hbb_common::sodiumoxide::crypto::secretbox;
+
+        // 1. Legacy fallback: video_udp_enabled = false leaves VRV1 inactive even after arming.
+        let (a_leg, b_leg) = connected_pair().await;
+        let leg_opts = KcpVibeOptions {
+            fec_enabled: true,
+            fast_input_enabled: true,
+            video_udp_enabled: false,
+        };
+        let (acc_l, con_l) = tokio::join!(
+            KcpStream::accept_with_vibe_options(
+                b_leg,
+                Duration::from_secs(5),
+                None,
+                KcpTuningProfile::VibeP2p,
+                leg_opts,
+            ),
+            KcpStream::connect_with_vibe_options(
+                a_leg,
+                Duration::from_secs(5),
+                KcpTuningProfile::VibeP2p,
+                leg_opts,
+            ),
+        );
+        let (kcp_s_leg, mut st_s_leg) = acc_l.expect("legacy accept");
+        let (kcp_c_leg, mut st_c_leg) = con_l.expect("legacy connect");
+        let km = FastInputKeyMaterial::from_handshake(
+            &secretbox::Key([0x77; 32]),
+            &[0x12; 32],
+            &[0x34; 32],
+        )
+        .unwrap();
+        kcp_s_leg.arm_video_channel(&km, false);
+        kcp_c_leg.arm_video_channel(&km, true);
+        assert!(!kcp_s_leg.is_video_channel_active());
+        assert!(!kcp_c_leg.is_video_channel_active());
+        assert!(kcp_c_leg.take_video_rx().is_none());
+        assert_eq!(
+            kcp_s_leg.try_send_video_frame(&Message::new()),
+            VideoSendOutcome::Inactive
+        );
+        assert_eq!(kcp_s_leg.video_oldest_queued_ms(), 0);
+        st_s_leg.send_bytes(Bytes::from_static(b"legacy-kcp-ok")).await.unwrap();
+        let got_leg = st_c_leg.next_timeout(2000).await.unwrap().unwrap();
+        assert_eq!(&got_leg[..], b"legacy-kcp-ok");
+        drop((kcp_s_leg, kcp_c_leg, st_s_leg, st_c_leg));
+
+        // 2. VRV1 enabled: delivers large fragmented frames over VRV1 while control stays on KCP.
+        let (a, b) = connected_pair().await;
+        let opts = KcpVibeOptions {
+            fec_enabled: true,
+            fast_input_enabled: true,
+            video_udp_enabled: true,
+        };
+        let (acc, con) = tokio::join!(
+            KcpStream::accept_with_vibe_options(
+                b,
+                Duration::from_secs(5),
+                None,
+                KcpTuningProfile::VibeP2p,
+                opts,
+            ),
+            KcpStream::connect_with_vibe_options(
+                a,
+                Duration::from_secs(5),
+                KcpTuningProfile::VibeP2p,
+                opts,
+            ),
+        );
+        let (kcp_s, mut st_s) = acc.expect("vrv1 server accept");
+        let (kcp_c, mut st_c) = con.expect("vrv1 client connect");
+        kcp_s.arm_video_channel(&km, false);
+        kcp_c.arm_video_channel(&km, true);
+        assert!(kcp_s.is_video_channel_active());
+        assert!(kcp_c.is_video_channel_active());
+        let mut video_rx = kcp_c.take_video_rx().expect("client video_rx");
+
+        let frame_bytes = Bytes::from(
+            (0usize..64 * 1024)
+                .map(|i| (i.wrapping_mul(19) & 0xFF) as u8)
+                .collect::<Vec<u8>>(),
+        );
+        assert!(kcp_s.try_send_raw_video_frame(0, true, frame_bytes.clone()));
+
+        let inbound = tokio::time::timeout(Duration::from_secs(2), video_rx.recv())
+            .await
+            .expect("vrv1 frame timeout")
+            .expect("vrv1 frame recv");
+        match inbound {
+            VideoChannelInbound::Raw {
+                display_id,
+                is_keyframe,
+                payload,
+            } => {
+                assert_eq!(display_id, 0);
+                assert!(is_keyframe);
+                assert_eq!(payload, frame_bytes);
+            }
+            _ => panic!("expected Raw frame"),
+        }
+
+        // Control plane over KCP remains unaffected.
+        st_s.send_bytes(Bytes::from_static(b"ctrl-ok")).await.unwrap();
+        let ctrl = st_c.next_timeout(2000).await.unwrap().unwrap();
+        assert_eq!(&ctrl[..], b"ctrl-ok");
+        assert_eq!(kcp_s.video_oldest_queued_ms(), 0);
+        assert_eq!(
+            kcp_s.try_send_video_frame(&Message::new()),
+            VideoSendOutcome::Inactive
+        );
     }
 }

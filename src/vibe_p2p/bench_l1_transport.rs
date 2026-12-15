@@ -1,6 +1,9 @@
 use crate::{
     kcp_stream::{KcpStream, KcpTuningProfile, KcpVibeOptions},
-    vibe_p2p::fast_input::{is_vri1_packet, FastInputKeyMaterial},
+    vibe_p2p::{
+        fast_input::{is_vri1_packet, FastInputKeyMaterial},
+        video_channel::VideoChannelInbound,
+    },
 };
 use base::message_proto::{message, KeyEvent, Message, MouseEvent, TestDelay};
 use hbb_common::{
@@ -1103,6 +1106,7 @@ async fn run_profile(
     let opts = KcpVibeOptions {
         fec_enabled: true,
         fast_input_enabled: true,
+        video_udp_enabled: true,
     };
 
     let (accept_res, connect_res) = tokio::join!(
@@ -1133,12 +1137,17 @@ async fn run_profile(
     .expect("valid VRI1 key material");
     kcp_client.arm_fast_input(&key_mat, true);
     kcp_server.arm_fast_input(&key_mat, false);
+    kcp_client.arm_video_channel(&key_mat, true);
+    kcp_server.arm_video_channel(&key_mat, false);
     let mut rx_client = kcp_client
         .take_fast_input_rx()
         .expect("client VRI1 receiver");
     let mut rx_server = kcp_server
         .take_fast_input_rx()
         .expect("server VRI1 receiver");
+    let mut video_rx_client = kcp_client
+        .take_video_rx()
+        .expect("client VRV1 receiver");
 
     // Let KCP handshake ACKs clear loopback, then activate link impairment and run 3 small
     // ping/pong warmup rounds so KCP's rx_srtt/rx_rttval/rx_rto converge realistically before
@@ -1329,11 +1338,15 @@ async fn run_profile(
         gen_done_flag.store(true, Ordering::Release);
     });
 
+    let kcp_server_video = kcp_server.clone();
     let sender_task = tokio::spawn(async move {
+        let mut frame_idx: usize = 0;
         while let Some(frame) = frame_rx.recv().await {
-            if stream_server.send_bytes(frame).await.is_err() {
-                break;
+            let is_key = frame_idx == 0 || frame_idx == 240 || frame_idx == 270;
+            while !kcp_server_video.try_send_raw_video_frame(0, is_key, frame.clone()) {
+                time::sleep(Duration::from_millis(1)).await;
             }
+            frame_idx += 1;
         }
         stream_server
     });
@@ -1365,8 +1378,8 @@ async fn run_profile(
             .saturating_duration_since(now)
             .as_millis()
             .clamp(1, 500) as u64;
-        match stream_client.next_timeout(wait_ms).await {
-            Some(Ok(buf)) => {
+        match time::timeout(Duration::from_millis(wait_ms), video_rx_client.recv()).await {
+            Ok(Some(VideoChannelInbound::Raw { payload: buf, .. })) => {
                 let recv_at = Instant::now();
                 let Some((frame_id, _phase, gen_offset_us)) = decode_frame_header(&buf) else {
                     continue;
@@ -1387,8 +1400,9 @@ async fn run_profile(
                 frames_received += 1;
                 video_payload_bytes_received += buf.len() as u64;
             }
-            Some(Err(_)) => break,
-            None => continue,
+            Ok(Some(_)) => continue,
+            Ok(None) => break,
+            Err(_) => continue,
         }
     }
     let end_at = Instant::now();

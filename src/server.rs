@@ -251,6 +251,7 @@ pub async fn create_tcp_connection_with_kcp(
     if stream.is_secured() {
         if let (Some(kcp_ref), Some(key_mat)) = (kcp.as_ref(), fast_input_key.as_ref()) {
             kcp_ref.arm_fast_input(key_mat, false);
+            kcp_ref.arm_video_channel(key_mat, false);
         }
     }
     drop(fast_input_key);

@@ -298,6 +298,7 @@ struct UserData {
     delay: UserDelay,
     record: bool,
     is_relay: bool,
+    vrv1_gcc_active: bool,
     joined_at: Option<Instant>, // set by on_connection_open; the start-up guard's clock
 }
 
@@ -881,6 +882,60 @@ impl VideoQoS {
         }
     }
 
+    /// Consumes a 50–100 ms `VRV1` GCC target bitrate update (`target_kbps`) and translates it
+    /// smoothly into an encoder quality ratio adjustment within the viewer's quality and
+    /// `max_bitrate_kbps` bounds, bypassing the legacy 1s `TestDelay` + 3s cooldown lag.
+    /// Leaves non-VRV1 / Relay `TestDelay` paths 100% untouched.
+    pub fn user_vrv1_target_bitrate_kbps(&mut self, id: i32, target_kbps: u32) {
+        if target_kbps == 0 {
+            return;
+        }
+        let Some(user) = self.users.get_mut(&id) else {
+            return;
+        };
+        user.vrv1_gcc_active = true;
+        if !self.in_vbr_state() {
+            return;
+        }
+        let clamped_target = self
+            .max_bitrate_kbps()
+            .map_or(target_kbps, |cap| target_kbps.min(cap))
+            .clamp(MIN_MAX_BITRATE_KBPS, MAX_MAX_BITRATE_KBPS);
+        let min_ratio = self.min_ratio();
+        let max_ratio = self.latest_quality().ratio() * MAX_BR_MULTIPLE;
+        let current_ratio = self.ratio.clamp(min_ratio, max_ratio);
+
+        let other_congested = self
+            .users
+            .iter()
+            .any(|(&uid, u)| uid != id && u.delay.needs_bitrate_reduction());
+
+        let next_ratio = if self.bitrate_store > 0 {
+            let desired = current_ratio * (clamped_target as f32 / self.bitrate_store as f32);
+            if desired < current_ratio {
+                // Fast downward convergence to drain shallow router queues promptly.
+                (current_ratio * 0.35 + desired * 0.65).clamp(min_ratio, max_ratio)
+            } else if other_congested {
+                current_ratio
+            } else {
+                // Smooth bounded upward recovery.
+                desired.min(current_ratio * 1.15).clamp(min_ratio, max_ratio)
+            }
+        } else {
+            current_ratio
+        };
+
+        self.ratio = next_ratio;
+        self.adjust_ratio_instant = self.now();
+        log::trace!(
+            "qos_trace t={} id={id} vrv1_gcc target_kbps={target_kbps} clamped={clamped_target} br_store={} ratio={:.3}->{:.3}",
+            hbb_common::get_time(),
+            self.bitrate_store,
+            current_ratio,
+            self.ratio,
+        );
+    }
+
     /// Resets degraded transport history for `id` after a Stage 2 P2P hot-swap commit so
     /// stale relay RTT/FPS/ratio penalties never throttle the freshly upgraded P2P path.
     pub fn reset_user_on_hot_swap(&mut self, id: i32) {
@@ -888,6 +943,7 @@ impl VideoQoS {
             return;
         };
         user.is_relay = false;
+        user.vrv1_gcc_active = false;
         user.delay = UserDelay::default();
         // Session is already running; skip the cold-connect 1s startup guard so the new P2P
         // stream ramps smoothly from `init_fps` to full cap within 2 clean replies.
@@ -1070,9 +1126,13 @@ impl VideoQoS {
             .values()
             .filter_map(|u| u.delay.ratio_reduction())
             .reduce(f32::min);
-        if reduction.is_none() && max_delay >= DELAY_THRESHOLD_150MS {
-            // Elevated but unconfirmed: no change, and no cooldown either, so a
-            // confirmation on the next reply is acted on at once.
+        if reduction.is_none()
+            && (max_delay >= DELAY_THRESHOLD_150MS
+                || self.users.values().any(|u| u.vrv1_gcc_active))
+        {
+            // Elevated but unconfirmed, or VRV1 GCC owns upward rate recovery
+            // (legacy KCP TestDelay no longer carries video, so bare RTT must not
+            // blindly ramp ratio above GCC's bottleneck estimate).
             self.reset_send_counters();
             return;
         }
@@ -1874,6 +1934,102 @@ mod tests {
         low_qos.user_image_quality(1, ImageQuality::Low.value());
         low_qos.adjust_fps();
         assert_eq!(low_qos.fps(), 15);
+    }
+
+    #[test]
+    fn vrv1_target_bitrate_adjusts_ratio_smoothly_and_respects_bounds() {
+        let mut qos = VideoQoS::default();
+        qos.new_display("d0".to_owned());
+        qos.set_support_changing_quality("d0", true);
+        qos.on_connection_open(1);
+        qos.user_image_quality(1, ImageQuality::Best.value());
+        qos.user_max_bitrate_kbps(1, Some(20_000));
+        qos.store_bitrate(20_000);
+        let init_ratio = qos.ratio();
+
+        // Immediate cut on GCC overuse (10 Mbps vs 20 Mbps) without waiting 3s TestDelay cooldown.
+        qos.user_vrv1_target_bitrate_kbps(1, 10_000);
+        let after_cut = qos.ratio();
+        assert!(after_cut < init_ratio * 0.85, "expected prompt ratio reduction: {after_cut} vs {init_ratio}");
+        assert!(after_cut >= qos.min_ratio());
+
+        // Recovery respects user max_bitrate_kbps cap and quality ratio cap.
+        qos.store_bitrate(10_000);
+        qos.user_vrv1_target_bitrate_kbps(1, 50_000); // exceeds 20 Mbps cap
+        let after_rec = qos.ratio();
+        assert!(after_rec > after_cut);
+        assert!(after_rec <= init_ratio);
+
+        // Unknown user or zero bitrate is a safe no-op.
+        let before = qos.ratio();
+        qos.user_vrv1_target_bitrate_kbps(999, 5_000);
+        qos.user_vrv1_target_bitrate_kbps(1, 0);
+        assert_eq!(qos.ratio(), before);
+    }
+
+    #[test]
+    fn vrv1_gcc_suppresses_legacy_kcp_test_delay_ratio_ramp_while_preserving_legacy_users() {
+        let mut qos = VideoQoS::default();
+        qos.abr_config = true;
+        qos.new_display("d0".to_owned());
+        qos.set_support_changing_quality("d0", true);
+        qos.on_connection_open(1);
+        qos.user_image_quality(1, ImageQuality::Best.value());
+        qos.user_max_bitrate_kbps(1, Some(20_000));
+        qos.store_bitrate(20_000);
+        let init_ratio = qos.ratio();
+
+        // VRV1 GCC cuts ratio below target_ratio.
+        qos.user_vrv1_target_bitrate_kbps(1, 5_000);
+        let gcc_ratio = qos.ratio();
+        assert!(gcc_ratio < init_ratio * 0.75);
+
+        // Clean KCP TestDelay (< 100ms, no congestion) + dynamic screen must NOT override
+        // VRV1 GCC by bumping ratio upward every 3s.
+        qos.user_network_delay(1, 25);
+        for _ in 0..4 {
+            qos.advance_ms(3_500);
+            qos.update_display_data("d0", 60);
+            assert_eq!(
+                qos.ratio(),
+                gcc_ratio,
+                "legacy KCP TestDelay must not ramp ratio when VRV1 GCC is active"
+            );
+            qos.user_network_delay(1, 25);
+        }
+
+        // Once VRV1 GCC recovers target_bitrate_kbps, ratio recovers smoothly back to target.
+        qos.store_bitrate(5_000);
+        for _ in 0..12 {
+            qos.advance_ms(250);
+            qos.user_vrv1_target_bitrate_kbps(1, 20_000);
+            let cur_ratio = qos.ratio();
+            qos.store_bitrate((20_000.0 * (cur_ratio / init_ratio)) as u32);
+        }
+        assert!(
+            qos.ratio() >= init_ratio * 0.95,
+            "expected VRV1 GCC recovery to restore ratio near {init_ratio}, got {}",
+            qos.ratio()
+        );
+
+        // Non-VRV1 / legacy KCP user still recovers upward via adjust_ratio as before.
+        let mut legacy = VideoQoS::default();
+        legacy.abr_config = true;
+        legacy.new_display("d0".to_owned());
+        legacy.set_support_changing_quality("d0", true);
+        legacy.on_connection_open(2);
+        legacy.user_image_quality(2, ImageQuality::Best.value());
+        legacy.store_bitrate(10_000);
+        legacy.user_network_delay(2, 25);
+        legacy.ratio = init_ratio * 0.5;
+        let depressed = legacy.ratio();
+        legacy.advance_ms(3_500);
+        legacy.update_display_data("d0", 60);
+        assert!(
+            legacy.ratio() > depressed,
+            "non-VRV1 users must still recover via legacy adjust_ratio: {} vs {depressed}",
+            legacy.ratio()
+        );
     }
 
     mod adaptation;

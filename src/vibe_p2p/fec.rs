@@ -142,6 +142,158 @@ fn invert_gf_matrix(mut mat: [[u8; MAX_FEC_PARITY_SHARDS]; MAX_FEC_PARITY_SHARDS
     Some(inv)
 }
 
+/// Encodes `parity_count` (`1..=MAX_FEC_PARITY_SHARDS`) Cauchy RS parity shards over
+/// `data_shards` (`1..=MAX_FEC_DATA_SHARDS`). Each data shard is virtually prefixed with its
+/// 2-byte big-endian length so variable-length tail shards recover losslessly.
+pub(crate) fn rs_encode_block(data_shards: &[&[u8]], parity_count: usize) -> Vec<Vec<u8>> {
+    let actual_k = data_shards.len();
+    if actual_k == 0
+        || actual_k > MAX_FEC_DATA_SHARDS
+        || parity_count == 0
+        || parity_count > MAX_FEC_PARITY_SHARDS
+    {
+        return Vec::new();
+    }
+    let max_len = data_shards.iter().map(|s| s.len()).max().unwrap_or(0);
+    if max_len == 0 || max_len > MAX_FEC_PAYLOAD_LEN {
+        return Vec::new();
+    }
+    let virtual_len = 2 + max_len;
+    let mut parity_vecs = vec![vec![0u8; virtual_len]; parity_count];
+    let mut virtual_shard = vec![0u8; virtual_len];
+
+    for (d_idx, payload) in data_shards.iter().enumerate() {
+        let len_bytes = (payload.len() as u16).to_be_bytes();
+        virtual_shard[0] = len_bytes[0];
+        virtual_shard[1] = len_bytes[1];
+        virtual_shard[2..2 + payload.len()].copy_from_slice(payload);
+        for b in &mut virtual_shard[2 + payload.len()..] {
+            *b = 0;
+        }
+        for (p_idx, parity) in parity_vecs.iter_mut().enumerate() {
+            let coeff = cauchy_coeff(p_idx, d_idx);
+            gf_mul_add_slice(parity, &virtual_shard, coeff);
+        }
+    }
+    parity_vecs
+}
+
+/// Recovers all missing data shards in a Cauchy RS block of `actual_k` (`1..=MAX_FEC_DATA_SHARDS`)
+/// shards from `received_data` and `received_parity` (`(parity_idx, parity_bytes)`).
+/// Returns `Some(Vec<(data_idx, recovered_bytes)>)` on atomic success, or `None` if unrecoverable.
+pub(crate) fn rs_recover_block(
+    actual_k: usize,
+    received_data: &[Option<&[u8]>],
+    received_parity: &[(usize, &[u8])],
+    max_payload_len: usize,
+) -> Option<Vec<(usize, Vec<u8>)>> {
+    if actual_k == 0
+        || actual_k > MAX_FEC_DATA_SHARDS
+        || received_data.len() != actual_k
+        || max_payload_len == 0
+        || max_payload_len > MAX_FEC_PAYLOAD_LEN
+    {
+        return None;
+    }
+
+    let mut missing_indices = [0usize; MAX_FEC_PARITY_SHARDS];
+    let mut missing_count = 0usize;
+    for (d, slot) in received_data.iter().enumerate() {
+        if slot.is_none() {
+            if missing_count >= MAX_FEC_PARITY_SHARDS {
+                return None;
+            }
+            missing_indices[missing_count] = d;
+            missing_count += 1;
+        }
+    }
+    if missing_count == 0 {
+        return Some(Vec::new());
+    }
+    if received_parity.len() < missing_count {
+        return None;
+    }
+
+    let mut chosen_parities = [0usize; MAX_FEC_PARITY_SHARDS];
+    let mut chosen_slices: [&[u8]; MAX_FEC_PARITY_SHARDS] = [&[]; MAX_FEC_PARITY_SHARDS];
+    let mut shard_len = 0usize;
+    let mut p_pos = 0usize;
+    let mut seen_p_mask = 0u8;
+    for &(p_idx, p_bytes) in received_parity {
+        if p_idx >= MAX_FEC_PARITY_SHARDS || (seen_p_mask & (1u8 << p_idx)) != 0 {
+            continue;
+        }
+        if p_bytes.len() < 3 || p_bytes.len() > 2 + max_payload_len {
+            return None;
+        }
+        if shard_len == 0 {
+            shard_len = p_bytes.len();
+        } else if p_bytes.len() != shard_len {
+            return None;
+        }
+        seen_p_mask |= 1u8 << p_idx;
+        chosen_parities[p_pos] = p_idx;
+        chosen_slices[p_pos] = p_bytes;
+        p_pos += 1;
+        if p_pos == missing_count {
+            break;
+        }
+    }
+    if p_pos != missing_count || shard_len < 3 {
+        return None;
+    }
+
+    let mut submat = [[0u8; MAX_FEC_PARITY_SHARDS]; MAX_FEC_PARITY_SHARDS];
+    for row in 0..missing_count {
+        for col in 0..missing_count {
+            submat[row][col] = cauchy_coeff(chosen_parities[row], missing_indices[col]);
+        }
+    }
+    let inv = invert_gf_matrix(submat, missing_count)?;
+
+    let mut rhs: Vec<Vec<u8>> = Vec::with_capacity(missing_count);
+    for row in 0..missing_count {
+        rhs.push(chosen_slices[row].to_vec());
+    }
+
+    let mut virtual_buf = vec![0u8; shard_len];
+    for (d, slot) in received_data.iter().enumerate() {
+        if let Some(data_bytes) = slot {
+            if 2 + data_bytes.len() > shard_len {
+                return None;
+            }
+            let len_bytes = (data_bytes.len() as u16).to_be_bytes();
+            virtual_buf[0] = len_bytes[0];
+            virtual_buf[1] = len_bytes[1];
+            virtual_buf[2..2 + data_bytes.len()].copy_from_slice(data_bytes);
+            for b in &mut virtual_buf[2 + data_bytes.len()..] {
+                *b = 0;
+            }
+            for row in 0..missing_count {
+                let coeff = cauchy_coeff(chosen_parities[row], d);
+                gf_mul_add_slice(&mut rhs[row], &virtual_buf, coeff);
+            }
+        }
+    }
+
+    let mut solved = Vec::with_capacity(missing_count);
+    let mut recovered_vec = vec![0u8; shard_len];
+    for col in 0..missing_count {
+        for b in &mut recovered_vec {
+            *b = 0;
+        }
+        for row in 0..missing_count {
+            gf_mul_add_slice(&mut recovered_vec, &rhs[row], inv[col][row]);
+        }
+        let payload_len = u16::from_be_bytes([recovered_vec[0], recovered_vec[1]]) as usize;
+        if payload_len == 0 || payload_len > max_payload_len || 2 + payload_len > shard_len {
+            return None;
+        }
+        solved.push((missing_indices[col], recovered_vec[2..2 + payload_len].to_vec()));
+    }
+    Some(solved)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FecMode {
     Bypass,

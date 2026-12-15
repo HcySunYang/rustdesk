@@ -510,8 +510,16 @@ pub(crate) fn record_remote_nat_profile_from_payload(
 
 pub const CAP_KCP_FEC_V1: &str = "kcp_fec_v1";
 pub const CAP_INPUT_FASTPATH_V1: &str = "input_fastpath_v1";
+pub const CAP_VIDEO_FRAME_UDP_V1: &str = "video_frame_udp_v1";
 
-pub(crate) fn vibe_p2p_capabilities_with_options(allow_fast_input: bool) -> Vec<String> {
+pub(crate) fn is_vibe_video_udp_enabled() -> bool {
+    Config::get_option(base::config::keys::OPTION_VIBE_VIDEO_UDP) != "N"
+}
+
+pub(crate) fn vibe_p2p_capabilities_with_flags(
+    allow_fast_input: bool,
+    allow_video_udp: bool,
+) -> Vec<String> {
     let mut caps = vec![
         "webrtc_ice_v1".to_owned(),
         "kcp_punch_v1".to_owned(),
@@ -521,19 +529,49 @@ pub(crate) fn vibe_p2p_capabilities_with_options(allow_fast_input: bool) -> Vec<
     ];
     if allow_fast_input {
         caps.push(CAP_INPUT_FASTPATH_V1.to_owned());
+        if allow_video_udp {
+            caps.push(CAP_VIDEO_FRAME_UDP_V1.to_owned());
+        }
     }
     caps
+}
+
+pub(crate) fn vibe_p2p_capabilities_with_options(allow_fast_input: bool) -> Vec<String> {
+    vibe_p2p_capabilities_with_flags(allow_fast_input, is_vibe_video_udp_enabled())
 }
 
 pub(crate) fn vibe_p2p_capabilities() -> Vec<String> {
     vibe_p2p_capabilities_with_options(true)
 }
 
-pub(crate) fn negotiate_kcp_vibe_options(peer_caps: &[String]) -> KcpVibeOptions {
+pub(crate) fn negotiate_kcp_vibe_options_with_local_video_udp(
+    peer_caps: &[String],
+    local_video_udp_enabled: bool,
+) -> KcpVibeOptions {
     KcpVibeOptions {
         fec_enabled: peer_caps.iter().any(|c| c == CAP_KCP_FEC_V1),
         fast_input_enabled: peer_caps.iter().any(|c| c == CAP_INPUT_FASTPATH_V1),
+        video_udp_enabled: local_video_udp_enabled
+            && peer_caps.iter().any(|c| c == CAP_VIDEO_FRAME_UDP_V1),
     }
+}
+
+pub(crate) fn negotiate_kcp_vibe_options(peer_caps: &[String]) -> KcpVibeOptions {
+    negotiate_kcp_vibe_options_with_local_video_udp(peer_caps, is_vibe_video_udp_enabled())
+}
+
+pub(crate) fn negotiate_stage1_controller_vibe_options_with_local_video_udp(
+    peer_caps: &[String],
+    allow_fast_input: bool,
+    local_video_udp_enabled: bool,
+) -> KcpVibeOptions {
+    let mut opts =
+        negotiate_kcp_vibe_options_with_local_video_udp(peer_caps, local_video_udp_enabled);
+    if !allow_fast_input {
+        opts.fast_input_enabled = false;
+        opts.video_udp_enabled = false;
+    }
+    opts
 }
 
 pub(crate) fn build_nat_profile_payload_with_options(
@@ -2501,10 +2539,11 @@ async fn race_l0_to_l3_inner(
     };
 
     // Assemble concurrent Stage 1 racing futures (L0, L1, L2, L3)
-    let mut vibe_options = negotiate_kcp_vibe_options(&answer.nat_profile.capabilities);
-    if !allow_fast_input {
-        vibe_options.fast_input_enabled = false;
-    }
+    let vibe_options = negotiate_stage1_controller_vibe_options_with_local_video_udp(
+        &answer.nat_profile.capabilities,
+        allow_fast_input,
+        is_vibe_video_udp_enabled(),
+    );
     let mut race_futs: Vec<BoxFuture<'_, ResultType<P2pTransportWinner>>> = Vec::new();
     let secret_vec = punch_secret.to_vec();
 
@@ -3838,13 +3877,26 @@ mod tests {
 
     #[test]
     fn capability_negotiation_and_legacy_punch_payload_backwards_compat() {
-        let caps = vibe_p2p_capabilities();
+        let caps = vibe_p2p_capabilities_with_flags(true, true);
         assert!(caps.iter().any(|c| c == CAP_KCP_FEC_V1));
         assert!(caps.iter().any(|c| c == CAP_INPUT_FASTPATH_V1));
+        assert!(caps.iter().any(|c| c == CAP_VIDEO_FRAME_UDP_V1));
 
-        let full = negotiate_kcp_vibe_options(&caps);
+        let full = negotiate_kcp_vibe_options_with_local_video_udp(&caps, true);
         assert!(full.fec_enabled);
         assert!(full.fast_input_enabled);
+        assert!(full.video_udp_enabled);
+
+        // Escape switch (`vibe-video-udp = N`): neither advertises nor negotiates VRV1.
+        let caps_no_vrv1 = vibe_p2p_capabilities_with_flags(true, false);
+        assert!(caps_no_vrv1.iter().any(|c| c == CAP_INPUT_FASTPATH_V1));
+        assert!(!caps_no_vrv1.iter().any(|c| c == CAP_VIDEO_FRAME_UDP_V1));
+        let disabled_local = negotiate_kcp_vibe_options_with_local_video_udp(&caps, false);
+        assert!(disabled_local.fec_enabled);
+        assert!(disabled_local.fast_input_enabled);
+        assert!(!disabled_local.video_udp_enabled);
+        let disabled_remote = negotiate_kcp_vibe_options_with_local_video_udp(&caps_no_vrv1, true);
+        assert!(!disabled_remote.video_udp_enabled);
 
         let legacy = negotiate_kcp_vibe_options(&[
             "webrtc_ice_v1".to_owned(),
@@ -3853,6 +3905,7 @@ mod tests {
         ]);
         assert!(!legacy.fec_enabled);
         assert!(!legacy.fast_input_enabled);
+        assert!(!legacy.video_udp_enabled);
 
         // Old peer JSON omitting `capabilities` deserializes cleanly to empty Vec
         let old_plan: PunchPlanPayload = serde_json::from_value(serde_json::json!({
@@ -3884,5 +3937,21 @@ mod tests {
         let negotiated_non_desktop = negotiate_kcp_vibe_options(&non_desktop.capabilities);
         assert!(negotiated_non_desktop.fec_enabled);
         assert!(!negotiated_non_desktop.fast_input_enabled);
+        assert!(!negotiated_non_desktop.video_udp_enabled);
+
+        // Stage 1 controller negotiating against a full-capability controlled answer in a
+        // non-desktop session (`allow_fast_input = false`) must clear BOTH fast_input and
+        // video_udp so VRF1 KCP FEC stays symmetric with the controlled side.
+        let ctrl_non_desktop =
+            negotiate_stage1_controller_vibe_options_with_local_video_udp(&caps, false, true);
+        assert!(ctrl_non_desktop.fec_enabled);
+        assert!(!ctrl_non_desktop.fast_input_enabled);
+        assert!(!ctrl_non_desktop.video_udp_enabled);
+
+        let ctrl_desktop =
+            negotiate_stage1_controller_vibe_options_with_local_video_udp(&caps, true, true);
+        assert!(ctrl_desktop.fec_enabled);
+        assert!(ctrl_desktop.fast_input_enabled);
+        assert!(ctrl_desktop.video_udp_enabled);
     }
 }

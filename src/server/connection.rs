@@ -821,6 +821,9 @@ impl Connection {
         let mut active_kcp: Option<crate::kcp_stream::KcpStream> = initial_kcp;
         let mut fast_input_rx: Option<mpsc::Receiver<Message>> =
             active_kcp.as_mut().and_then(|k| k.take_fast_input_rx());
+        let mut video_events_rx: Option<
+            mpsc::Receiver<crate::vibe_p2p::video_channel::VideoChannelEvent>,
+        > = active_kcp.as_mut().and_then(|k| k.take_video_events_rx());
         let mut next_test_delay_id: i64 = 1;
         let mut vri1_path_rtt = Vri1PathRttTracker::default();
         let mut tx_queue_ring = crate::vibe_p2p::telemetry::StageRing::<128>::new();
@@ -841,6 +844,20 @@ impl Connection {
             match rx.as_mut() {
                 Some(rx) => rx.recv().await,
                 None => std::future::pending().await,
+            }
+        }
+
+        async fn recv_video_event(
+            rx: &mut Option<mpsc::Receiver<crate::vibe_p2p::video_channel::VideoChannelEvent>>,
+        ) -> crate::vibe_p2p::video_channel::VideoChannelEvent {
+            loop {
+                match rx.as_mut() {
+                    Some(inner) => match inner.recv().await {
+                        Some(ev) => return ev,
+                        None => *rx = None,
+                    },
+                    None => return std::future::pending().await,
+                }
             }
         }
 
@@ -866,8 +883,10 @@ impl Connection {
                     let old_kcp = std::mem::replace(&mut active_kcp, swap.kcp);
                     if let Some(ref old) = old_kcp {
                         old.deactivate_fast_input();
+                        old.deactivate_video_channel();
                     }
                     fast_input_rx = active_kcp.as_mut().and_then(|k| k.take_fast_input_rx());
+                    video_events_rx = active_kcp.as_mut().and_then(|k| k.take_video_events_rx());
                     conn.is_relay = false;
                     video_queue.set_relay_mode(false);
                     conn.pending_test_delay_id = None;
@@ -882,10 +901,14 @@ impl Connection {
                         conn.session_last_recv_time.as_ref(),
                     );
                     if conn.is_authed_remote_conn() || conn.view_camera {
-                        let target_bitrate = {
+                        let (target_bitrate, max_bitrate_cap) = {
                             let mut qos = video_service::VIDEO_QOS.lock().unwrap();
                             qos.reset_user_on_hot_swap(id);
-                            qos.bitrate()
+                            (
+                                qos.bitrate(),
+                                qos.max_bitrate_kbps()
+                                    .unwrap_or(super::video_qos::MAX_MAX_BITRATE_KBPS),
+                            )
                         };
                         #[cfg(target_os = "macos")]
                         if conn.is_authed_remote_conn() {
@@ -893,6 +916,7 @@ impl Connection {
                         }
                         if let Some(ref kcp) = active_kcp {
                             kcp.set_pacing_bitrate_kbps(target_bitrate);
+                            kcp.set_video_max_bitrate_kbps(max_bitrate_cap);
                         }
                     }
                     crate::vibe_p2p::upgrade::delayed_drop_transport(old_stream, old_kcp);
@@ -927,6 +951,30 @@ impl Connection {
                     .await
                     {
                         break;
+                    }
+                }
+                video_ev = recv_video_event(&mut video_events_rx) => {
+                    match video_ev {
+                        crate::vibe_p2p::video_channel::VideoChannelEvent::Pli { display_id } => {
+                            if conn.is_authed_remote_conn() || conn.view_camera {
+                                conn.refresh_video_display(Some(display_id as usize));
+                            }
+                        }
+                        crate::vibe_p2p::video_channel::VideoChannelEvent::GccBitrateUpdate {
+                            target_bitrate_kbps,
+                        } => {
+                            if conn.is_authed_remote_conn() || conn.view_camera {
+                                let max_cap = {
+                                    let mut qos = video_service::VIDEO_QOS.lock().unwrap();
+                                    qos.user_vrv1_target_bitrate_kbps(id, target_bitrate_kbps);
+                                    qos.max_bitrate_kbps()
+                                        .unwrap_or(super::video_qos::MAX_MAX_BITRATE_KBPS)
+                                };
+                                if let Some(ref kcp) = active_kcp {
+                                    kcp.set_video_max_bitrate_kbps(max_cap);
+                                }
+                            }
+                        }
                     }
                 }
                 res = conn.stream.next() => {
@@ -965,10 +1013,30 @@ impl Connection {
                     let fast_active = active_kcp
                         .as_ref()
                         .is_some_and(|k| k.is_fast_input_active());
+                    let video_udp_active = active_kcp
+                        .as_ref()
+                        .is_some_and(|k| k.is_video_channel_active());
 
                     // Feed real KCP send-queue backlog (`waitsnd` + oldest unacked age + post-FEC
-                    // residual retransmits) into VideoQoS and keep the token-bucket pacer synced.
-                    let target_bitrate = if is_vibe_p2p && (conn.is_authed_remote_conn() || conn.view_camera) {
+                    // residual retransmits) into VideoQoS on legacy KCP video streams; when VRV1
+                    // is active, GCC drives VideoQoS every 50-100ms and we only sync the user's
+                    // configured max-bitrate cap.
+                    let target_bitrate = if video_udp_active
+                        && (conn.is_authed_remote_conn() || conn.view_camera)
+                    {
+                        let (bitrate, max_cap) = {
+                            let qos = video_service::VIDEO_QOS.lock().unwrap();
+                            (
+                                qos.bitrate(),
+                                qos.max_bitrate_kbps()
+                                    .unwrap_or(super::video_qos::MAX_MAX_BITRATE_KBPS),
+                            )
+                        };
+                        if let Some(ref kcp) = active_kcp {
+                            kcp.set_video_max_bitrate_kbps(max_cap);
+                        }
+                        bitrate
+                    } else if is_vibe_p2p && (conn.is_authed_remote_conn() || conn.view_camera) {
                         let snap = active_kcp
                             .as_ref()
                             .map(|k| k.take_send_congestion_snapshot())
@@ -1531,19 +1599,26 @@ impl Connection {
                                 conn.refresh_video_display(Some(display));
                             }
                             if let Some((instant, value)) = next_item {
-                                match send_video_frame_while_reading(
-                                    &mut conn,
-                                    &value as &Message,
-                                    &mut fast_input_rx,
-                                    &active_kcp,
-                                    &mut last_recv_time,
-                                    &mut vri1_path_rtt,
-                                )
-                                .await
-                                {
-                                    Ok(true) => {
+                                use crate::vibe_p2p::video_channel::VideoSendOutcome;
+                                let vrv1_outcome =
+                                    if matches!(value.union, Some(message::Union::VideoFrame(_))) {
+                                        active_kcp
+                                            .as_ref()
+                                            .map(|k| k.try_send_video_frame(&value as &Message))
+                                            .unwrap_or(VideoSendOutcome::Inactive)
+                                    } else {
+                                        VideoSendOutcome::Inactive
+                                    };
+                                match vrv1_outcome {
+                                    VideoSendOutcome::Queued(_) => {
                                         if let Some(message::Union::VideoFrame(vf)) = &value.union {
-                                            tx_queue_ring.push_duration(instant.elapsed());
+                                            let vrv1_queued_ms = active_kcp
+                                                .as_ref()
+                                                .map_or(0, |k| k.video_oldest_queued_ms());
+                                            tx_queue_ring.push_duration(
+                                                instant.elapsed()
+                                                    + Duration::from_millis(vrv1_queued_ms as u64),
+                                            );
                                             last_video_display = usize::try_from(vf.display).ok();
                                             if !conn.video_ack_required {
                                                 video_service::notify_video_frame_fetched(
@@ -1554,10 +1629,56 @@ impl Connection {
                                             }
                                         }
                                     }
-                                    Ok(false) => break,
-                                    Err(err) => {
-                                        conn.on_close(&err.to_string(), false).await;
-                                        break;
+                                    VideoSendOutcome::Congested => {
+                                        if let Some(message::Union::VideoFrame(vf)) = &value.union {
+                                            let display = vf.display as usize;
+                                            if !conn.video_ack_required {
+                                                video_service::notify_video_frame_fetched(
+                                                    display,
+                                                    id,
+                                                    Some(instant.into()),
+                                                );
+                                            }
+                                            if video_queue
+                                                .on_external_video_drop(display, Instant::now())
+                                            {
+                                                conn.refresh_video_display(Some(display));
+                                            }
+                                        }
+                                    }
+                                    VideoSendOutcome::Oversize | VideoSendOutcome::Inactive => {
+                                        let send_res = send_video_frame_while_reading(
+                                            &mut conn,
+                                            &value as &Message,
+                                            &mut fast_input_rx,
+                                            &active_kcp,
+                                            &mut last_recv_time,
+                                            &mut vri1_path_rtt,
+                                        )
+                                        .await;
+                                        match send_res {
+                                            Ok(true) => {
+                                                if let Some(message::Union::VideoFrame(vf)) =
+                                                    &value.union
+                                                {
+                                                    tx_queue_ring.push_duration(instant.elapsed());
+                                                    last_video_display =
+                                                        usize::try_from(vf.display).ok();
+                                                    if !conn.video_ack_required {
+                                                        video_service::notify_video_frame_fetched(
+                                                            vf.display as usize,
+                                                            id,
+                                                            Some(instant.into()),
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                            Ok(false) => break,
+                                            Err(err) => {
+                                                conn.on_close(&err.to_string(), false).await;
+                                                break;
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -8185,6 +8306,20 @@ impl VideoOutboundQueue {
             .count()
     }
 
+    fn on_external_video_drop(&mut self, display: usize, now: Instant) -> bool {
+        self.awaiting_keyframe.insert(display);
+        let allowed = self
+            .last_refresh_requested
+            .get(&display)
+            .map_or(true, |prev| {
+                now.saturating_duration_since(*prev) >= VIDEO_DROP_REFRESH_MIN_INTERVAL
+            });
+        if allowed {
+            self.last_refresh_requested.insert(display, now);
+        }
+        allowed
+    }
+
     fn record_throttled_refresh(
         &mut self,
         display: usize,
@@ -8506,6 +8641,9 @@ async fn handle_inbound_stream_bytes(
             if let Some(ref k) = active_kcp {
                 if k.is_fast_input_active() {
                     k.deactivate_fast_input();
+                }
+                if k.is_video_channel_active() {
+                    k.deactivate_video_channel();
                 }
             }
             *fast_input_rx = None;

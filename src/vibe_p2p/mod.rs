@@ -10,6 +10,7 @@ pub mod signaling;
 pub mod telemetry;
 pub mod upgrade;
 pub mod upnp;
+pub mod video_channel;
 
 use base::config::keys;
 use hbb_common::{

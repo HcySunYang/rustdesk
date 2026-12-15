@@ -149,6 +149,7 @@ pub const OPTION_ENABLE_IPV6_PUNCH: &str = "enable-ipv6-punch";
 pub const OPTION_ENABLE_PORT_FORWARD_MUX: &str = "enable-port-forward-mux";
 pub const OPTION_ENABLE_WEBRTC: &str = "enable-webrtc";
 pub const OPTION_ENABLE_VIBE_P2P: &str = "enable-vibe-p2p";
+pub const OPTION_VIBE_VIDEO_UDP: &str = "vibe-video-udp";
 pub const OPTION_VIBE_BACKUP_RELAY_SERVER: &str = "vibe-backup-relay-server";
 pub const OPTION_VIBE_AUTO_RELAY_ON_QOS: &str = "vibe-auto-relay-on-qos";
 pub const OPTION_RELAY_FALLBACK_DELAY: &str = "relay-fallback-delay";
@@ -370,6 +371,7 @@ pub const KEYS_SETTINGS: &[&str] = &[
     OPTION_ALLOW_KEEP_AWAKE_WHEN_IDLE,
     OPTION_ALLOW_AUTO_UPDATE,
     OPTION_ALLOW_KCP_CC,
+    OPTION_VIBE_VIDEO_UDP,
     OPTION_ALLOW_WEBRTC_CC,
     OPTION_ALLOW_DRM_CAPTURE,
 ];

@@ -464,6 +464,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 if conn_type != ConnType::DEFAULT_CONN {
                     if let Some(ref k) = kcp {
                         k.deactivate_fast_input();
+                        k.deactivate_video_channel();
                     }
                 }
                 let mut fast_input_rx: Option<mpsc::Receiver<Message>> =
@@ -472,6 +473,13 @@ impl<T: InvokeUiSession> Remote<T> {
                     } else {
                         None
                     };
+                let mut video_rx: Option<
+                    mpsc::Receiver<crate::vibe_p2p::video_channel::VideoChannelInbound>,
+                > = if conn_type == ConnType::DEFAULT_CONN {
+                    kcp.as_mut().and_then(|k| k.take_video_rx())
+                } else {
+                    None
+                };
 
                 async fn recv_upgrade_event(
                     rx: &mut Option<mpsc::Receiver<crate::vibe_p2p::upgrade::UpgradeEvent>>,
@@ -488,6 +496,22 @@ impl<T: InvokeUiSession> Remote<T> {
                     match rx.as_mut() {
                         Some(rx) => rx.recv().await,
                         None => std::future::pending().await,
+                    }
+                }
+
+                async fn recv_video_udp(
+                    rx: &mut Option<
+                        mpsc::Receiver<crate::vibe_p2p::video_channel::VideoChannelInbound>,
+                    >,
+                ) -> crate::vibe_p2p::video_channel::VideoChannelInbound {
+                    loop {
+                        match rx.as_mut() {
+                            Some(inner) => match inner.recv().await {
+                                Some(item) => return item,
+                                None => *rx = None,
+                            },
+                            None => return std::future::pending().await,
+                        }
                     }
                 }
 
@@ -512,9 +536,15 @@ impl<T: InvokeUiSession> Remote<T> {
                                     let old_kcp = std::mem::replace(&mut kcp, upgraded.kcp);
                                     if let Some(ref old) = old_kcp {
                                         old.deactivate_fast_input();
+                                        old.deactivate_video_channel();
                                     }
                                     fast_input_rx = if conn_type == ConnType::DEFAULT_CONN {
                                         kcp.as_mut().and_then(|k| k.take_fast_input_rx())
+                                    } else {
+                                        None
+                                    };
+                                    video_rx = if conn_type == ConnType::DEFAULT_CONN {
+                                        kcp.as_mut().and_then(|k| k.take_video_rx())
                                     } else {
                                         None
                                     };
@@ -610,6 +640,21 @@ impl<T: InvokeUiSession> Remote<T> {
                             } else {
                                 self.report_peer_eof();
                                 break;
+                            }
+                        }
+                        video_in = recv_video_udp(&mut video_rx), if self.is_connected => {
+                            if let crate::vibe_p2p::video_channel::VideoChannelInbound::Proto(bytes) = video_in {
+                                last_recv_time = Instant::now();
+                                if !received {
+                                    received = true;
+                                    self.handler.update_received(true);
+                                }
+                                self.data_count.fetch_add(bytes.len(), Ordering::Relaxed);
+                                self.rx_bytes_total
+                                    .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+                                if !self.handle_vrv1_video_bytes(&bytes, &mut peer).await {
+                                    break;
+                                }
                             }
                         }
                         Some(fast_msg) = recv_fast_input(&mut fast_input_rx) => {
@@ -806,7 +851,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                                 .as_ref()
                                                 .and_then(|s| s.raw_loss_pct),
                                             fec_saturated: fec_stats.as_ref().is_some_and(|s| {
-                                                s.fec_enabled && s.fec_mode == "8:3"
+                                                s.fec_enabled && s.fec_saturated
                                             }),
                                             speed_bps,
                                             frame_delay_ms,
@@ -2346,6 +2391,46 @@ impl<T: InvokeUiSession> Remote<T> {
                 .on_error("Remote terminal is not supported by the remote side");
         }
         return false;
+    }
+
+    async fn handle_vrv1_video_bytes(&mut self, data: &[u8], peer: &mut Stream) -> bool {
+        if !self.is_connected {
+            return true;
+        }
+        let Ok(msg_in) = Message::parse_from_bytes(data) else {
+            return true;
+        };
+        let Some(message::Union::VideoFrame(vf)) = msg_in.union else {
+            return true;
+        };
+        if !self.first_frame {
+            self.first_frame = true;
+            self.handler.close_success();
+            self.handler.adapt_size();
+            if !self.send_toggle_virtual_display_msg(peer).await
+                || !self.send_toggle_privacy_mode_msg(peer).await
+            {
+                return false;
+            }
+        }
+        self.video_format = CodecFormat::from(&vf);
+
+        let display = vf.display as usize;
+        if !self.video_threads.contains_key(&display) {
+            self.new_video_thread(display);
+        }
+        let Some(thread) = self.video_threads.get_mut(&display) else {
+            return true;
+        };
+        if enqueue_video_frame_for_thread_with_cap(
+            thread,
+            vf,
+            Instant::now(),
+            Some(VRV1_CLIENT_QUEUE_CAP),
+        ) {
+            self.handler.refresh_video(display as _);
+        }
+        true
     }
 
     async fn handle_msg_from_peer(&mut self, data: &[u8], peer: &mut Stream) -> bool {
@@ -3899,12 +3984,23 @@ pub(crate) fn video_frame_is_key(vf: &VideoFrame) -> bool {
     }
 }
 
+const VRV1_CLIENT_QUEUE_CAP: usize = 6;
+
 /// Enqueues an incoming video frame onto `thread`'s bounded decode queue without blocking.
 /// Returns `true` when an overflow occurred and a throttled `refresh_video` should be sent.
 fn enqueue_video_frame_for_thread(
     thread: &mut VideoThread,
     vf: VideoFrame,
     now: Instant,
+) -> bool {
+    enqueue_video_frame_for_thread_with_cap(thread, vf, now, None)
+}
+
+fn enqueue_video_frame_for_thread_with_cap(
+    thread: &mut VideoThread,
+    vf: VideoFrame,
+    now: Instant,
+    max_len: Option<usize>,
 ) -> bool {
     if video_frame_is_key(&vf) {
         let mut dropped = 0u32;
@@ -3924,7 +4020,23 @@ fn enqueue_video_frame_for_thread(
         thread.video_sender.send(MediaData::VideoQueue).ok();
         false
     } else {
-        let evicted = thread.video_queue.read().unwrap().force_push(vf).is_some();
+        let evicted = if let Some(cap) = max_len {
+            let video_queue = thread.video_queue.write().unwrap();
+            let mut overflowed = false;
+            while video_queue.len() >= cap {
+                if video_queue.pop().is_some() {
+                    overflowed = true;
+                } else {
+                    break;
+                }
+            }
+            if video_queue.force_push(vf).is_some() {
+                overflowed = true;
+            }
+            overflowed
+        } else {
+            thread.video_queue.read().unwrap().force_push(vf).is_some()
+        };
         if evicted {
             thread
                 .video_telemetry
@@ -4307,6 +4419,97 @@ mod tests {
         assert!(!remote.report_peer_read_error("connection reset by peer"));
         assert!(!remote.report_peer_eof());
     }
+
+    #[tokio::test]
+    async fn vrv1_early_frame_before_login_does_not_skip_privacy_mode() {
+        let (mut remote, mut peer, mut far) = remote_and_peer().await;
+        {
+            let mut lc = remote.handler.lc.write().unwrap();
+            lc.config.privacy_mode.v = true;
+            assert_eq!(lc.version, 0);
+        }
+        let (video_sender, _video_receiver) = std::sync::mpsc::channel();
+        remote.video_threads.insert(
+            0,
+            VideoThread {
+                video_queue: Arc::new(RwLock::new(ArrayQueue::new(client::VIDEO_QUEUE_SIZE))),
+                video_sender,
+                decode_fps: Arc::new(RwLock::new(Some(60))),
+                frame_count: Default::default(),
+                decode_time_us: Default::default(),
+                decode_frames: Default::default(),
+                video_telemetry: Default::default(),
+                discard_queue: Default::default(),
+                fps_control: Default::default(),
+            },
+        );
+
+        let mut vf = VideoFrame::new();
+        vf.display = 0;
+        vf.set_h265s(EncodedVideoFrames {
+            frames: vec![EncodedVideoFrame {
+                data: vec![1u8; 32].into(),
+                key: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let mut msg = Message::new();
+        msg.set_video_frame(vf);
+        let vrv1_bytes = msg.write_to_bytes().unwrap();
+
+        let (vtx, mut vrx) =
+            mpsc::channel::<crate::vibe_p2p::video_channel::VideoChannelInbound>(4);
+        vtx.send(crate::vibe_p2p::video_channel::VideoChannelInbound::Proto(
+            vrv1_bytes.clone().into(),
+        ))
+        .await
+        .unwrap();
+
+        // While `!remote.is_connected` (before KCP LoginResponse/PeerInfo), the select guard
+        // must keep the early VRV1 IDR buffered, and handle_vrv1_video_bytes must not flip
+        // `first_frame` or silently skip TogglePrivacyMode while lc.version == 0.
+        assert!(!remote.is_connected);
+        let consumed_early = tokio::select! {
+            biased;
+            _ = vrx.recv(), if remote.is_connected => true,
+            _ = tokio::task::yield_now() => false,
+        };
+        assert!(!consumed_early, "early VRV1 frame must stay buffered until is_connected");
+        assert!(remote.handle_vrv1_video_bytes(&vrv1_bytes, &mut peer).await);
+        assert!(!remote.first_frame);
+        assert!(!arrives(&mut far).await);
+
+        // Simulate LoginResponse(PeerInfo) populating lc.version and setting is_connected = true.
+        remote.handler.lc.write().unwrap().version = hbb_common::get_version_number("1.5.3");
+        remote.is_connected = true;
+
+        let buffered = tokio::select! {
+            biased;
+            item = vrx.recv(), if remote.is_connected => item,
+            _ = tokio::task::yield_now() => None,
+        };
+        let Some(crate::vibe_p2p::video_channel::VideoChannelInbound::Proto(bytes)) = buffered
+        else {
+            panic!("buffered VRV1 frame must drain immediately once is_connected == true");
+        };
+        assert!(remote.handle_vrv1_video_bytes(&bytes, &mut peer).await);
+        assert!(remote.first_frame);
+
+        let raw = hbb_common::timeout(300, far.next())
+            .await
+            .expect("timed out waiting for TogglePrivacyMode")
+            .expect("peer stream closed")
+            .expect("peer stream read error");
+        let sent = Message::parse_from_bytes(&raw).unwrap();
+        match sent.union {
+            Some(message::Union::Misc(misc)) => match misc.union {
+                Some(misc::Union::TogglePrivacyMode(tpm)) => assert!(tpm.on),
+                other => panic!("expected TogglePrivacyMode, got {other:?}"),
+            },
+            other => panic!("expected Misc::TogglePrivacyMode, got {other:?}"),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4502,6 +4705,43 @@ mod video_queue_tests {
             );
             assert!(!video_frame_is_key(&delta_vf));
         }
+    }
+
+    #[test]
+    fn vrv1_queue_cap_bounds_depth_without_changing_kcp_queue_size() {
+        assert_eq!(client::VIDEO_QUEUE_SIZE, 32);
+        let (video_sender, _video_receiver) = std::sync::mpsc::channel::<MediaData>();
+        let mut thread = VideoThread {
+            video_queue: Arc::new(RwLock::new(ArrayQueue::new(client::VIDEO_QUEUE_SIZE))),
+            video_sender,
+            decode_fps: Default::default(),
+            frame_count: Default::default(),
+            decode_time_us: Default::default(),
+            decode_frames: Default::default(),
+            video_telemetry: Default::default(),
+            discard_queue: Default::default(),
+            fps_control: Default::default(),
+        };
+        let t0 = Instant::now();
+        for i in 0..VRV1_CLIENT_QUEUE_CAP {
+            assert!(!enqueue_video_frame_for_thread_with_cap(
+                &mut thread,
+                make_vf(false, i as u8),
+                t0,
+                Some(VRV1_CLIENT_QUEUE_CAP),
+            ));
+        }
+        assert_eq!(thread.video_queue.read().unwrap().len(), VRV1_CLIENT_QUEUE_CAP);
+
+        // Next delta frame overflows the VRV1 low-latency cap (6) and requests refresh.
+        assert!(enqueue_video_frame_for_thread_with_cap(
+            &mut thread,
+            make_vf(false, 99),
+            t0 + Duration::from_millis(5),
+            Some(VRV1_CLIENT_QUEUE_CAP),
+        ));
+        assert_eq!(thread.video_queue.read().unwrap().len(), VRV1_CLIENT_QUEUE_CAP);
+        assert!(*thread.discard_queue.read().unwrap());
     }
 }
 

@@ -730,6 +730,7 @@ impl Client {
                     if let (Some(kcp), Some(key_mat)) = (res.kcp.as_ref(), fast_input_key.as_ref())
                     {
                         kcp.arm_fast_input(key_mat, true);
+                        kcp.arm_video_channel(key_mat, true);
                     }
                 }
                 drop(fast_input_key);
