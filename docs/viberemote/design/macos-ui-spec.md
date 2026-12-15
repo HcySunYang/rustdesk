@@ -112,6 +112,13 @@
 | **`L03-Dark` · 文件操作弹层、液态玻璃上下文菜单与终端通知条（Dark）** | `1440 × 960` | `66:1528` | [打开 L03-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=66-1528) |
 | **`L04` · 远控轻聊天浮窗与 Zero Legacy UI 验收总览（Light）** | `1440 × 900` | `72:1103` | [打开 L04](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=72-1103) |
 | **`L04-Dark` · 远控轻聊天浮窗与 Zero Legacy UI 验收总览（Dark）** | `1440 × 900` | `72:1468` | [打开 L04-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=72-1468) |
+| **Section 04 · Input Share 跨 Mac 键鼠共享（`K01`–`K03` · `Phase 1L`）** | `3120 × 3020` | `81:1109` | [打开 Section 04](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=81-1109) |
+| **`K01` · 星港工作台入口、菜单栏常驻与权限引导（Light）** | `1440 × 900` | `82:1253` | [打开 K01](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=82-1253) |
+| **`K01-Dark` · 星港工作台入口、菜单栏常驻与权限引导（Dark）** | `1440 × 900` | `82:1507` | [打开 K01-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=82-1507) |
+| **`K02` · 双机多屏拓扑摆位与偏好弹层（Light）** | `1440 × 900` | `83:1253` | [打开 K02](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=83-1253) |
+| **`K02-Dark` · 双机多屏拓扑摆位与偏好弹层（Dark）** | `1440 × 900` | `83:1438` | [打开 K02-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=83-1438) |
+| **`K03` · 桌面边缘呼吸光带、焦点胶囊与跨边文件拖拽（Light）** | `1440 × 900` | `84:1253` | [打开 K03](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=84-1253) |
+| **`K03-Dark` · 桌面边缘呼吸光带、焦点胶囊与跨边文件拖拽（Dark）** | `1440 × 900` | `84:1356` | [打开 K03-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=84-1356) |
 
 ---
 
