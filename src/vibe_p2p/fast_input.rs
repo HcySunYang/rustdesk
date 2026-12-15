@@ -180,7 +180,9 @@ pub fn classify_fast_input(msg: &Message) -> Option<(u8, bool)> {
     match msg.union.as_ref()? {
         message::Union::MouseEvent(me) => {
             let mouse_type = me.mask & crate::common::input::MOUSE_TYPE_MASK;
-            if mouse_type == crate::common::input::MOUSE_TYPE_MOVE {
+            if mouse_type == crate::common::input::MOUSE_TYPE_MOVE
+                || mouse_type == crate::common::input::MOUSE_TYPE_KVM_RELATIVE
+            {
                 Some((VRI1_KIND_MOUSE_MOVE, false))
             } else {
                 let is_release = mouse_type == crate::common::input::MOUSE_TYPE_UP;
@@ -1206,5 +1208,17 @@ mod tests {
             .seal_payload(VRI1_KIND_TEST_DELAY, &TestDelay::new().write_to_bytes().unwrap())
             .unwrap();
         assert!(ch_s.on_udp_packet(&pkt).is_none());
+    }
+
+    #[test]
+    fn classify_fast_input_routes_kvm_relative_to_mouse_move() {
+        let mut msg = Message::new();
+        msg.set_mouse_event(MouseEvent {
+            mask: crate::common::input::MOUSE_TYPE_KVM_RELATIVE,
+            x: 12,
+            y: -8,
+            ..Default::default()
+        });
+        assert_eq!(classify_fast_input(&msg), Some((VRI1_KIND_MOUSE_MOVE, false)));
     }
 }

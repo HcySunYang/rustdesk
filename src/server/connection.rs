@@ -459,6 +459,8 @@ pub struct Connection {
     // by peer
     disable_audio: bool,
     // by peer
+    disable_video: bool,
+    // by peer
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
     enable_file_transfer: bool,
     // by peer
@@ -687,6 +689,7 @@ impl Connection {
             multi_ui_session: false,
             ip: "".to_owned(),
             disable_audio: false,
+            disable_video: false,
             #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
             enable_file_transfer: false,
             disable_clipboard: false,
@@ -900,7 +903,7 @@ impl Connection {
                         &mut last_recv_time,
                         conn.session_last_recv_time.as_ref(),
                     );
-                    if conn.is_authed_remote_conn() || conn.view_camera {
+                    if (conn.is_authed_remote_conn() && !conn.disable_video) || conn.view_camera {
                         let (target_bitrate, max_bitrate_cap) = {
                             let mut qos = video_service::VIDEO_QOS.lock().unwrap();
                             qos.reset_user_on_hot_swap(id);
@@ -920,7 +923,9 @@ impl Connection {
                         }
                     }
                     crate::vibe_p2p::upgrade::delayed_drop_transport(old_stream, old_kcp);
-                    conn.refresh_video_display(None);
+                    if !conn.disable_video {
+                        conn.refresh_video_display(None);
+                    }
                     log::info!(
                         "#{} vibe_p2p controlled hot-swap committed epoch={}",
                         id,
@@ -956,14 +961,18 @@ impl Connection {
                 video_ev = recv_video_event(&mut video_events_rx) => {
                     match video_ev {
                         crate::vibe_p2p::video_channel::VideoChannelEvent::Pli { display_id } => {
-                            if conn.is_authed_remote_conn() || conn.view_camera {
+                            if (conn.is_authed_remote_conn() && !conn.disable_video)
+                                || conn.view_camera
+                            {
                                 conn.refresh_video_display(Some(display_id as usize));
                             }
                         }
                         crate::vibe_p2p::video_channel::VideoChannelEvent::GccBitrateUpdate {
                             target_bitrate_kbps,
                         } => {
-                            if conn.is_authed_remote_conn() || conn.view_camera {
+                            if (conn.is_authed_remote_conn() && !conn.disable_video)
+                                || conn.view_camera
+                            {
                                 let max_cap = {
                                     let mut qos = video_service::VIDEO_QOS.lock().unwrap();
                                     qos.user_vrv1_target_bitrate_kbps(id, target_bitrate_kbps);
@@ -1022,7 +1031,8 @@ impl Connection {
                     // is active, GCC drives VideoQoS every 50-100ms and we only sync the user's
                     // configured max-bitrate cap.
                     let target_bitrate = if video_udp_active
-                        && (conn.is_authed_remote_conn() || conn.view_camera)
+                        && ((conn.is_authed_remote_conn() && !conn.disable_video)
+                            || conn.view_camera)
                     {
                         let (bitrate, max_cap) = {
                             let qos = video_service::VIDEO_QOS.lock().unwrap();
@@ -1036,7 +1046,10 @@ impl Connection {
                             kcp.set_video_max_bitrate_kbps(max_cap);
                         }
                         bitrate
-                    } else if is_vibe_p2p && (conn.is_authed_remote_conn() || conn.view_camera) {
+                    } else if is_vibe_p2p
+                        && ((conn.is_authed_remote_conn() && !conn.disable_video)
+                            || conn.view_camera)
+                    {
                         let snap = active_kcp
                             .as_ref()
                             .map(|k| k.take_send_congestion_snapshot())
@@ -1106,7 +1119,7 @@ impl Connection {
                         msg_out.set_test_delay(td);
                         conn.send(msg_out.into()).await;
                     }
-                    if conn.is_authed_remote_conn() || conn.view_camera {
+                    if (conn.is_authed_remote_conn() && !conn.disable_video) || conn.view_camera {
                         if let Some(last_test_delay) = conn.last_test_delay {
                             video_service::VIDEO_QOS.lock().unwrap().user_delay_response_elapsed(id, last_test_delay.elapsed().as_millis());
                         }
@@ -1143,7 +1156,7 @@ impl Connection {
                     }
                     raii::AuthedConnID::check_wake_lock_on_setting_changed();
                     #[cfg(target_os = "macos")]
-                    if conn.is_authed_remote_conn() {
+                    if conn.is_authed_remote_conn() && !conn.disable_video {
                         sync_macos_retina_capture_state(true);
                     }
                     if let Some((instant, minute)) = conn.auto_disconnect_timer.as_ref() {
@@ -1155,7 +1168,9 @@ impl Connection {
                     }
                     conn.file_remove_log_control.on_timer().drain(..).map(|x| conn.send_to_cm(x)).count();
                     #[cfg(feature = "hwcodec")]
-                    conn.update_supported_encoding();
+                    if !conn.disable_video {
+                        conn.update_supported_encoding();
+                    }
                 }
                 Some(data) = rx_from_cm.recv() => {
                     match data {
@@ -1527,9 +1542,19 @@ impl Connection {
                             }
                         }
                         Some(message::Union::PeerInfo(_pi)) => {
-                            conn.refresh_video_display(None);
-                            #[cfg(target_os = "macos")]
-                            conn.retina.set_displays(&_pi.displays);
+                            if conn.disable_video {
+                                let snapshot_msg =
+                                    crate::vibe_kvm::host::on_displays_changed(conn.inner.id());
+                                if let Err(err) = conn.stream.send(&snapshot_msg).await {
+                                    conn.on_close(&err.to_string(), false).await;
+                                    break;
+                                }
+                                continue;
+                            } else {
+                                conn.refresh_video_display(None);
+                                #[cfg(target_os = "macos")]
+                                conn.retina.set_displays(&_pi.displays);
+                            }
                         }
                         Some(message::Union::CursorPosition(pos)) => {
                             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2411,14 +2436,24 @@ impl Connection {
         } else {
             (0, AuthConnType::Remote)
         };
+        if auth_conn_type == AuthConnType::Remote {
+            if let Some(o) = self.options_in_login.as_ref().or(self.lr.option.as_ref()) {
+                if o.disable_video.enum_value() == Ok(BoolOption::Yes) {
+                    self.disable_video = true;
+                }
+            }
+        }
+        let register_video_qos = (auth_conn_type == AuthConnType::Remote && !self.disable_video)
+            || auth_conn_type == AuthConnType::ViewCamera;
         self.authed_conn_id = Some(self::raii::AuthedConnID::new(
             self.inner.id(),
             auth_conn_type,
+            register_video_qos,
             self.session_key(),
             self.tx_from_authed.clone(),
             self.lr.clone(),
         ));
-        if auth_conn_type == AuthConnType::Remote || auth_conn_type == AuthConnType::ViewCamera {
+        if register_video_qos {
             video_service::VIDEO_QOS
                 .lock()
                 .unwrap()
@@ -2674,6 +2709,20 @@ impl Connection {
             }
             res.set_peer_info(pi);
             self.update_codec_on_login();
+        } else if self.disable_video {
+            let logical_displays = crate::vibe_kvm::host::query_logical_displays();
+            let (display_infos, primary_display_idx) =
+                crate::vibe_kvm::host::logical_displays_to_display_infos(&logical_displays);
+            crate::vibe_kvm::host::register_connection(
+                self.inner.id(),
+                self.inner.clone(),
+                logical_displays,
+            );
+            self.display_idx = primary_display_idx;
+            pi.displays = display_infos;
+            pi.current_display = self.display_idx as _;
+            res.set_peer_info(pi);
+            sub_service = true;
         } else {
             let supported_encoding = scrap::codec::Encoder::supported_encoding();
             self.last_supported_encoding = Some(supported_encoding.clone());
@@ -2866,13 +2915,14 @@ impl Connection {
             self.services_subed = true;
             if let Some(s) = self.server.upgrade() {
                 let mut noperms = Vec::new();
-                if !self.peer_keyboard_enabled() && !self.show_remote_cursor {
+                if self.disable_video || (!self.peer_keyboard_enabled() && !self.show_remote_cursor)
+                {
                     noperms.push(NAME_CURSOR);
                 }
-                if !self.show_remote_cursor {
+                if self.disable_video || !self.show_remote_cursor {
                     noperms.push(NAME_POS);
                 }
-                if !self.follow_remote_window {
+                if self.disable_video || !self.follow_remote_window {
                     noperms.push(NAME_WINDOW_FOCUS);
                 }
                 if !self.can_sub_clipboard_service() {
@@ -2889,8 +2939,12 @@ impl Connection {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 let _h = try_start_record_cursor_pos();
                 self.auto_disconnect_timer = Self::get_auto_disconenct_timer();
-                s.try_add_monitor_service(self.display_idx);
-                s.add_monitor_connection(self.inner.clone(), &noperms, self.display_idx);
+                if self.disable_video {
+                    s.add_kvm_monitor_connection(self.inner.clone(), &noperms);
+                } else {
+                    s.try_add_monitor_service(self.display_idx);
+                    s.add_monitor_connection(self.inner.clone(), &noperms, self.display_idx);
+                }
             }
         }
     }
@@ -2959,7 +3013,7 @@ impl Connection {
     }
 
     fn audio_enabled(&self) -> bool {
-        self.audio && !self.disable_audio
+        self.audio && !self.disable_audio && !self.disable_video
     }
 
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -3361,6 +3415,7 @@ impl Connection {
         self.file_transfer = None;
         self.view_camera = false;
         self.terminal = false;
+        self.disable_video = false;
         self.port_forward_address.clear();
         self.terminal_persistent = false;
     }
@@ -3775,10 +3830,12 @@ impl Connection {
                         self.last_test_delay = None;
                         self.pending_test_delay_id = None;
                         let new_delay = tm.elapsed().as_millis() as u32;
-                        video_service::VIDEO_QOS
-                            .lock()
-                            .unwrap()
-                            .user_network_delay(self.inner.id(), new_delay);
+                        if !self.disable_video {
+                            video_service::VIDEO_QOS
+                                .lock()
+                                .unwrap()
+                                .user_network_delay(self.inner.id(), new_delay);
+                        }
                         self.network_delay = new_delay;
                     }
                 }
@@ -4547,13 +4604,17 @@ impl Connection {
                 },
                 Some(message::Union::Misc(misc)) => match misc.union {
                     Some(misc::Union::SwitchDisplay(s)) => {
-                        self.handle_switch_display(s).await;
+                        if !self.disable_video {
+                            self.handle_switch_display(s).await;
+                        }
                     }
                     Some(misc::Union::CaptureDisplays(displays)) => {
-                        let add = displays.add.iter().map(|d| *d as usize).collect::<Vec<_>>();
-                        let sub = displays.sub.iter().map(|d| *d as usize).collect::<Vec<_>>();
-                        let set = displays.set.iter().map(|d| *d as usize).collect::<Vec<_>>();
-                        self.capture_displays(&add, &sub, &set).await;
+                        if !self.disable_video {
+                            let add = displays.add.iter().map(|d| *d as usize).collect::<Vec<_>>();
+                            let sub = displays.sub.iter().map(|d| *d as usize).collect::<Vec<_>>();
+                            let set = displays.set.iter().map(|d| *d as usize).collect::<Vec<_>>();
+                            self.capture_displays(&add, &sub, &set).await;
+                        }
                     }
                     #[cfg(any(windows, target_os = "macos"))]
                     Some(misc::Union::ToggleVirtualDisplay(t)) => {
@@ -4579,7 +4640,7 @@ impl Connection {
                         }
                     }
                     Some(misc::Union::RefreshVideo(r)) => {
-                        if self.should_handle_render_broadcast_message() {
+                        if !self.disable_video && self.should_handle_render_broadcast_message() {
                             if r {
                                 // Refresh all videos.
                                 // Compatibility with old versions and sciter(remote).
@@ -4589,16 +4650,18 @@ impl Connection {
                         }
                     }
                     Some(misc::Union::RefreshVideoDisplay(display)) => {
-                        if self.should_handle_render_broadcast_message() {
+                        if !self.disable_video && self.should_handle_render_broadcast_message() {
                             self.refresh_video_display(Some(display as usize));
                             self.update_auto_disconnect_timer();
                         }
                     }
                     Some(misc::Union::VideoReceived(_)) => {
-                        video_service::notify_video_frame_fetched_by_conn_id(
-                            self.inner.id,
-                            Some(Instant::now().into()),
-                        );
+                        if !self.disable_video {
+                            video_service::notify_video_frame_fetched_by_conn_id(
+                                self.inner.id,
+                                Some(Instant::now().into()),
+                            );
+                        }
                     }
                     Some(misc::Union::RestartRemoteDevice(_)) => {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -4672,14 +4735,22 @@ impl Connection {
                             self.change_resolution(Some(dr.display as _), &dr.resolution);
                         }
                     }
-                    Some(misc::Union::AutoAdjustFps(fps)) => video_service::VIDEO_QOS
-                        .lock()
-                        .unwrap()
-                        .user_auto_adjust_fps(self.inner.id(), fps),
-                    Some(misc::Union::ClientRecordStatus(status)) => video_service::VIDEO_QOS
-                        .lock()
-                        .unwrap()
-                        .user_record(self.inner.id(), status),
+                    Some(misc::Union::AutoAdjustFps(fps)) => {
+                        if !self.disable_video {
+                            video_service::VIDEO_QOS
+                                .lock()
+                                .unwrap()
+                                .user_auto_adjust_fps(self.inner.id(), fps);
+                        }
+                    }
+                    Some(misc::Union::ClientRecordStatus(status)) => {
+                        if !self.disable_video {
+                            video_service::VIDEO_QOS
+                                .lock()
+                                .unwrap()
+                                .user_record(self.inner.id(), status);
+                        }
+                    }
                     #[cfg(windows)]
                     Some(misc::Union::SelectedSid(sid)) => {
                         if let Some(current_process_sid) =
@@ -4721,12 +4792,46 @@ impl Connection {
                     // Only to a connection the cursor service would send the shape to.
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     Some(misc::Union::RequestCursorData(id)) => {
-                        if self.is_remote()
+                        if !self.disable_video
+                            && self.is_remote()
                             && (self.peer_keyboard_enabled() || self.show_remote_cursor)
                         {
                             if let Some(msg) = input_service::cursor_data_message(id) {
                                 self.send((*msg).clone()).await;
                             }
+                        }
+                    }
+                    Some(misc::Union::KvmControl(ctrl)) => {
+                        match ctrl.union {
+                            Some(kvm_control::Union::EnterRemote(enter)) => {
+                                if self.disable_video && self.peer_keyboard_enabled() {
+                                    crate::vibe_kvm::host::handle_enter_remote(
+                                        self.inner.id(),
+                                        self.inner.clone(),
+                                        &enter,
+                                    );
+                                }
+                                self.update_auto_disconnect_timer();
+                            }
+                            Some(kvm_control::Union::LeaveRemote(true)) => {
+                                crate::vibe_kvm::host::handle_leave_remote(self.inner.id());
+                                if self.peer_keyboard_enabled() {
+                                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                                    input_service::release_device_modifiers();
+                                }
+                            }
+                            Some(kvm_control::Union::DisplaysSnapshot(_))
+                            | Some(kvm_control::Union::EdgeReturn(_))
+                            | Some(kvm_control::Union::DragStart(_))
+                            | Some(kvm_control::Union::DragChunk(_))
+                            | Some(kvm_control::Union::DragCancel(_))
+                            | Some(kvm_control::Union::DragReadyId(_)) => {
+                                log::trace!(
+                                    "#{} KvmControl variant received on controlled side",
+                                    self.inner.id()
+                                );
+                            }
+                            _ => {}
                         }
                     }
                     _ => {}
@@ -4758,14 +4863,16 @@ impl Connection {
                     // TODO: Maybe we can do a voice call from cm directly.
                 }
                 Some(message::Union::ScreenshotRequest(request)) => {
-                    if let Some(tx) = self.inner.tx.clone() {
-                        crate::video_service::set_take_screenshot(
-                            self.video_source(),
-                            request.display as _,
-                            request.sid.clone(),
-                            tx,
-                        );
-                        self.refresh_video_display(Some(request.display as usize));
+                    if !self.disable_video {
+                        if let Some(tx) = self.inner.tx.clone() {
+                            crate::video_service::set_take_screenshot(
+                                self.video_source(),
+                                request.display as _,
+                                request.sid.clone(),
+                                tx,
+                            );
+                            self.refresh_video_display(Some(request.display as usize));
+                        }
                     }
                 }
                 Some(message::Union::PortForwardChannel(ch)) => self.handle_port_forward_channel(ch),
@@ -5720,42 +5827,75 @@ impl Connection {
 
     async fn update_options(&mut self, o: &OptionMessage) {
         log::info!("Option update: {:?}", o);
+        if let Ok(q) = o.disable_video.enum_value() {
+            if q != BoolOption::NotSet {
+                let next = q == BoolOption::Yes;
+                if next && !self.disable_video {
+                    self.disable_video = true;
+                    if let Some(authed) = self.authed_conn_id.as_mut() {
+                        authed.unregister_video_qos();
+                    }
+                    if let Some(s) = self.server.upgrade() {
+                        s.write()
+                            .unwrap()
+                            .unsubscribe_video_and_audio(self.inner.id());
+                    }
+                    let logical_displays = crate::vibe_kvm::host::query_logical_displays();
+                    crate::vibe_kvm::host::register_connection(
+                        self.inner.id(),
+                        self.inner.clone(),
+                        logical_displays,
+                    );
+                } else if !next && self.disable_video {
+                    self.disable_video = false;
+                    if let Some(authed) = self.authed_conn_id.as_mut() {
+                        authed.ensure_video_qos_registered();
+                    }
+                    crate::vibe_kvm::host::unregister_connection(self.inner.id());
+                }
+            }
+        }
         #[allow(unused_mut)]
         let mut retina_option_updated = false;
-        if let Some(image_quality) = Self::extract_image_quality(o) {
-            video_service::VIDEO_QOS
-                .lock()
-                .unwrap()
-                .user_image_quality(self.inner.id(), image_quality);
-            retina_option_updated = true;
-        }
-        if o.custom_fps > 0 {
-            video_service::VIDEO_QOS
-                .lock()
-                .unwrap()
-                .user_custom_fps(self.inner.id(), o.custom_fps as _);
-        }
-        if let Some(kbps) = o.max_bitrate_kbps {
-            video_service::VIDEO_QOS
-                .lock()
-                .unwrap()
-                .user_max_bitrate_kbps(self.inner.id(), (kbps > 0).then_some(kbps));
-        }
-        if let Some(mode) = o.capture_scale_mode {
-            if mode <= 2 {
+        if !self.disable_video {
+            if let Some(image_quality) = Self::extract_image_quality(o) {
                 video_service::VIDEO_QOS
                     .lock()
                     .unwrap()
-                    .user_capture_scale_mode(self.inner.id(), mode);
+                    .user_image_quality(self.inner.id(), image_quality);
                 retina_option_updated = true;
             }
-        }
-        #[cfg(target_os = "macos")]
-        if retina_option_updated && self.authed_conn_type() == Some(AuthConnType::Remote) {
-            sync_macos_retina_capture_state(true);
-        }
-        if let Some(q) = o.supported_decoding.clone().take() {
-            scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Update(self.inner.id(), q));
+            if o.custom_fps > 0 {
+                video_service::VIDEO_QOS
+                    .lock()
+                    .unwrap()
+                    .user_custom_fps(self.inner.id(), o.custom_fps as _);
+            }
+            if let Some(kbps) = o.max_bitrate_kbps {
+                video_service::VIDEO_QOS
+                    .lock()
+                    .unwrap()
+                    .user_max_bitrate_kbps(self.inner.id(), (kbps > 0).then_some(kbps));
+            }
+            if let Some(mode) = o.capture_scale_mode {
+                if mode <= 2 {
+                    video_service::VIDEO_QOS
+                        .lock()
+                        .unwrap()
+                        .user_capture_scale_mode(self.inner.id(), mode);
+                    retina_option_updated = true;
+                }
+            }
+            #[cfg(target_os = "macos")]
+            if retina_option_updated && self.authed_conn_type() == Some(AuthConnType::Remote) {
+                sync_macos_retina_capture_state(true);
+            }
+            if let Some(q) = o.supported_decoding.clone().take() {
+                scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Update(
+                    self.inner.id(),
+                    q,
+                ));
+            }
         }
         if let Ok(q) = o.lock_after_session_end.enum_value() {
             if q != BoolOption::NotSet {
@@ -5766,17 +5906,19 @@ impl Connection {
         if let Ok(q) = o.show_remote_cursor.enum_value() {
             if q != BoolOption::NotSet {
                 self.show_remote_cursor = q == BoolOption::Yes;
-                if let Some(s) = self.server.upgrade() {
-                    s.write().unwrap().subscribe(
-                        NAME_CURSOR,
-                        self.inner.clone(),
-                        self.peer_keyboard_enabled() || self.show_remote_cursor,
-                    );
-                    s.write().unwrap().subscribe(
-                        NAME_POS,
-                        self.inner.clone(),
-                        self.show_remote_cursor,
-                    );
+                if !self.disable_video {
+                    if let Some(s) = self.server.upgrade() {
+                        s.write().unwrap().subscribe(
+                            NAME_CURSOR,
+                            self.inner.clone(),
+                            self.peer_keyboard_enabled() || self.show_remote_cursor,
+                        );
+                        s.write().unwrap().subscribe(
+                            NAME_POS,
+                            self.inner.clone(),
+                            self.show_remote_cursor,
+                        );
+                    }
                 }
             }
         }
@@ -5789,12 +5931,14 @@ impl Connection {
         if let Ok(q) = o.follow_remote_window.enum_value() {
             if q != BoolOption::NotSet {
                 self.follow_remote_window = q == BoolOption::Yes;
-                if let Some(s) = self.server.upgrade() {
-                    s.write().unwrap().subscribe(
-                        NAME_WINDOW_FOCUS,
-                        self.inner.clone(),
-                        self.follow_remote_window,
-                    );
+                if !self.disable_video {
+                    if let Some(s) = self.server.upgrade() {
+                        s.write().unwrap().subscribe(
+                            NAME_WINDOW_FOCUS,
+                            self.inner.clone(),
+                            self.follow_remote_window,
+                        );
+                    }
                 }
             }
         }
@@ -5869,11 +6013,13 @@ impl Connection {
                         self.inner.clone(),
                         self.can_sub_file_clipboard_service(),
                     );
-                    s.write().unwrap().subscribe(
-                        NAME_CURSOR,
-                        self.inner.clone(),
-                        self.peer_keyboard_enabled() || self.show_remote_cursor,
-                    );
+                    if !self.disable_video {
+                        s.write().unwrap().subscribe(
+                            NAME_CURSOR,
+                            self.inner.clone(),
+                            self.peer_keyboard_enabled() || self.show_remote_cursor,
+                        );
+                    }
                 }
             }
         }
@@ -6183,6 +6329,12 @@ impl Connection {
             return;
         }
         self.closed = true;
+        if crate::vibe_kvm::host::unregister_connection(self.inner.id())
+            && self.peer_keyboard_enabled()
+        {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            input_service::release_device_modifiers();
+        }
         #[cfg(windows)]
         self.privacy_preparation.take();
         // If voice A,B -> C, and A,B has voice call
@@ -6782,7 +6934,7 @@ impl Connection {
     async fn update_scoped_login_options(&mut self) {
         let Some(option) = self.options_in_login.take() else {
             #[cfg(target_os = "macos")]
-            if self.authed_conn_type() == Some(AuthConnType::Remote) {
+            if self.authed_conn_type() == Some(AuthConnType::Remote) && !self.disable_video {
                 sync_macos_retina_capture_state(true);
             }
             return;
@@ -6806,7 +6958,7 @@ impl Connection {
             self.update_options(&option).await;
         }
         #[cfg(target_os = "macos")]
-        if conn_type == AuthConnType::Remote {
+        if conn_type == AuthConnType::Remote && !self.disable_video {
             sync_macos_retina_capture_state(true);
         }
     }
@@ -6914,6 +7066,7 @@ impl Connection {
             && Self::is_bool_option_not_set(option.disable_camera)
             && Self::is_bool_option_not_set(option.terminal_persistent)
             && Self::is_bool_option_not_set(option.show_my_cursor)
+            && Self::is_bool_option_not_set(option.disable_video)
     }
 
     fn is_connection_housekeeping_message(msg: &Message) -> bool {
@@ -7059,7 +7212,8 @@ impl Connection {
             && Self::is_bool_option_not_set(option.follow_remote_window)
             && Self::is_bool_option_not_set(option.disable_camera)
             && Self::is_bool_option_not_set(option.terminal_persistent)
-            && Self::is_bool_option_not_set(option.show_my_cursor))
+            && Self::is_bool_option_not_set(option.show_my_cursor)
+            && Self::is_bool_option_not_set(option.disable_video))
     }
 
     fn option_has_non_terminal_login_field(option: &OptionMessage) -> bool {
@@ -7083,6 +7237,7 @@ impl Connection {
             || !Self::is_bool_option_not_set(option.follow_remote_window)
             || !Self::is_bool_option_not_set(option.disable_camera)
             || !Self::is_bool_option_not_set(option.show_my_cursor)
+            || !Self::is_bool_option_not_set(option.disable_video)
     }
 
     fn option_has_any_field(option: &OptionMessage) -> bool {
@@ -7134,6 +7289,7 @@ impl Connection {
             Some(misc::Union::MessageQuery(_)) => "misc.message_query",
             Some(misc::Union::FollowCurrentDisplay(_)) => "misc.follow_current_display",
             Some(misc::Union::SwitchSidesRequest(_)) => "misc.switch_sides_request",
+            Some(misc::Union::KvmControl(_)) => "misc.kvm_control",
             Some(_) => "misc.other",
             None => "misc.empty",
         }
@@ -7748,6 +7904,7 @@ impl Retina {
         if evt_type == crate::input::MOUSE_TYPE_WHEEL
             || evt_type == crate::input::MOUSE_TYPE_TRACKPAD
             || evt_type == crate::input::MOUSE_TYPE_MOVE_RELATIVE
+            || evt_type == crate::input::MOUSE_TYPE_KVM_RELATIVE
         {
             return;
         }
@@ -7849,7 +8006,7 @@ pub mod raii {
         }
     }
 
-    pub struct AuthedConnID(i32, AuthConnType);
+    pub struct AuthedConnID(i32, AuthConnType, bool);
 
     impl AuthedConnID {
         pub(super) fn is_newer_session_remote(c: &AuthedConn, id: i32, key: &SessionKey) -> bool {
@@ -7870,6 +8027,7 @@ pub mod raii {
         pub fn new(
             conn_id: i32,
             conn_type: AuthConnType,
+            register_video_qos: bool,
             session_key: SessionKey,
             sender: mpsc::UnboundedSender<Data>,
             lr: LoginRequest,
@@ -7890,13 +8048,38 @@ pub mod raii {
             _ONCE.call_once(|| {
                 shutdown_hooks::add_shutdown_hook(connection_shutdown_hook);
             });
-            if conn_type == AuthConnType::Remote || conn_type == AuthConnType::ViewCamera {
+            if register_video_qos {
                 video_service::VIDEO_QOS
                     .lock()
                     .unwrap()
                     .on_connection_open(conn_id);
             }
-            Self(conn_id, conn_type)
+            Self(conn_id, conn_type, register_video_qos)
+        }
+
+        pub fn unregister_video_qos(&mut self) {
+            if self.2 {
+                self.2 = false;
+                scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Remove(self.0));
+                video_service::VIDEO_QOS
+                    .lock()
+                    .unwrap()
+                    .on_connection_close(self.0);
+                #[cfg(target_os = "macos")]
+                super::sync_macos_retina_capture_state(true);
+            }
+        }
+
+        pub fn ensure_video_qos_registered(&mut self) {
+            if !self.2
+                && (self.1 == AuthConnType::Remote || self.1 == AuthConnType::ViewCamera)
+            {
+                self.2 = true;
+                video_service::VIDEO_QOS
+                    .lock()
+                    .unwrap()
+                    .on_connection_open(self.0);
+            }
         }
 
         fn check_wake_lock() {
@@ -8018,15 +8201,7 @@ pub mod raii {
 
     impl Drop for AuthedConnID {
         fn drop(&mut self) {
-            if self.1 == AuthConnType::Remote || self.1 == AuthConnType::ViewCamera {
-                scrap::codec::Encoder::update(scrap::codec::EncodingUpdate::Remove(self.0));
-                video_service::VIDEO_QOS
-                    .lock()
-                    .unwrap()
-                    .on_connection_close(self.0);
-                #[cfg(target_os = "macos")]
-                super::sync_macos_retina_capture_state(true);
-            }
+            self.unregister_video_qos();
             // Clear per-connection state to avoid stale behavior if conn ids are reused.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             clear_relative_mouse_active(self.0);
@@ -9923,6 +10098,160 @@ mod test {
         }
         assert!(!Connection::is_view_camera_scoped_option(&vdim_only));
         assert!(!Connection::is_terminal_scoped_option(&vdim_only));
+    }
+
+    #[test]
+    fn disable_video_option_scope_checks() {
+        let mut decoding_only = OptionMessage::new();
+        decoding_only.supported_decoding = Some(SupportedDecoding::new()).into();
+        assert!(Connection::is_supported_decoding_only_option(&decoding_only));
+
+        let mut decoding_with_dv = decoding_only.clone();
+        decoding_with_dv.disable_video = BoolOption::Yes.into();
+        assert!(!Connection::is_supported_decoding_only_option(
+            &decoding_with_dv
+        ));
+
+        let mut dv_only = OptionMessage::new();
+        dv_only.disable_video = BoolOption::Yes.into();
+        assert!(Connection::option_has_any_field(&dv_only));
+
+        let (scoped, violation) = Connection::scoped_login_option(AuthConnType::Remote, &dv_only);
+        assert_eq!(violation, None);
+        assert_eq!(
+            scoped.unwrap().disable_video.enum_value(),
+            Ok(BoolOption::Yes)
+        );
+
+        for limited in [
+            AuthConnType::ViewCamera,
+            AuthConnType::Terminal,
+            AuthConnType::FileTransfer,
+            AuthConnType::PortForward,
+        ] {
+            let (scoped, violation) = Connection::scoped_login_option(limited, &dv_only);
+            assert!(scoped.is_none(), "{limited:?} must strip disable_video");
+            assert_eq!(
+                violation,
+                Some("login.option"),
+                "{limited:?} must report scope violation"
+            );
+        }
+        assert!(!Connection::is_view_camera_scoped_option(&dv_only));
+        assert!(!Connection::is_terminal_scoped_option(&dv_only));
+    }
+
+    #[test]
+    fn kvm_monitor_connection_subscribes_zero_video_services() {
+        let server_ptr = crate::server::new_for_test();
+        let video_name = video_service::get_service_name(VideoSource::Monitor, 0);
+        let disp_svc = EmptyExtraFieldService::new(display_service::NAME.to_owned(), false);
+        let clip_svc = EmptyExtraFieldService::new(clipboard_service::NAME.to_owned(), false);
+        let vid_svc = EmptyExtraFieldService::new(video_name.clone(), false);
+        let audio_svc = EmptyExtraFieldService::new(audio_service::NAME.to_owned(), false);
+        {
+            let mut s = server_ptr.write().unwrap();
+            s.add_service(Box::new(disp_svc.sp.clone()));
+            s.add_service(Box::new(clip_svc.sp.clone()));
+            s.add_service(Box::new(vid_svc.sp.clone()));
+            s.add_service(Box::new(audio_svc.sp.clone()));
+
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let conn = ConnInner::new(777, Some(tx), None);
+            let noperms = vec![audio_service::NAME];
+            s.add_kvm_monitor_connection(conn, &noperms);
+        }
+        assert!(disp_svc.sp.is_subed(777));
+        assert!(clip_svc.sp.is_subed(777));
+        assert!(!vid_svc.sp.is_subed(777));
+        assert!(!audio_svc.sp.is_subed(777));
+    }
+
+    #[test]
+    fn disable_video_authed_conn_does_not_cap_concurrent_60fps_video_qos() {
+        let video_conn_id = 910_101;
+        let kvm_conn_id = 910_102;
+        let runtime_kvm_id = 910_103;
+        let (tx1, _rx1) = mpsc::unbounded_channel();
+        let (tx2, _rx2) = mpsc::unbounded_channel();
+        let (tx3, _rx3) = mpsc::unbounded_channel();
+
+        let key = |peer: &str, sid: u64| SessionKey {
+            peer_id: peer.to_owned(),
+            name: peer.to_owned(),
+            session_id: sid,
+        };
+        let _video_guard = raii::AuthedConnID::new(
+            video_conn_id,
+            AuthConnType::Remote,
+            true,
+            key("peer-video", 1),
+            tx1,
+            LoginRequest::new(),
+        );
+        {
+            let mut qos = video_service::VIDEO_QOS.lock().unwrap();
+            qos.user_custom_fps(video_conn_id, 60);
+        }
+        // Wait past VideoQoS's 1s per-viewer startup stability guard.
+        std::thread::sleep(Duration::from_millis(1050));
+        let fps_before = {
+            let mut qos = video_service::VIDEO_QOS.lock().unwrap();
+            for _ in 0..18 {
+                qos.user_network_delay(video_conn_id, 10);
+            }
+            qos.fps()
+        };
+        assert_eq!(
+            fps_before, 60,
+            "60fps video viewer should reach 60fps before KVM joins"
+        );
+
+        // Opening a disable_video=Yes KVM connection (register_video_qos = false) must NOT
+        // insert a default 30fps phantom entry into VIDEO_QOS.
+        let _kvm_guard = raii::AuthedConnID::new(
+            kvm_conn_id,
+            AuthConnType::Remote,
+            false,
+            key("peer-kvm", 2),
+            tx2,
+            LoginRequest::new(),
+        );
+        let fps_with_kvm = {
+            let mut qos = video_service::VIDEO_QOS.lock().unwrap();
+            qos.user_network_delay(video_conn_id, 10);
+            qos.fps()
+        };
+        assert_eq!(
+            fps_with_kvm, 60,
+            "disable_video=Yes KVM session must not cap concurrent 60fps viewer to 30fps"
+        );
+
+        // A runtime switch (false -> true) calls unregister_video_qos() and restores 60fps.
+        let mut runtime_guard = raii::AuthedConnID::new(
+            runtime_kvm_id,
+            AuthConnType::Remote,
+            true,
+            key("peer-runtime-kvm", 3),
+            tx3,
+            LoginRequest::new(),
+        );
+        let fps_capped = {
+            let mut qos = video_service::VIDEO_QOS.lock().unwrap();
+            qos.user_network_delay(video_conn_id, 10);
+            qos.fps()
+        };
+        assert_eq!(fps_capped, 30);
+        runtime_guard.unregister_video_qos();
+        let fps_restored = {
+            let mut qos = video_service::VIDEO_QOS.lock().unwrap();
+            qos.user_network_delay(video_conn_id, 10);
+            qos.fps()
+        };
+        assert_eq!(
+            fps_restored, 60,
+            "unregister_video_qos should restore concurrent 60fps viewer"
+        );
     }
 
     #[cfg(target_os = "macos")]

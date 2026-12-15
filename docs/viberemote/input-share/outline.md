@@ -27,7 +27,7 @@
 | 任务 ID | 任务名称 | 波次 / 优先级 | 前置依赖 | 负责角色 | Architect 必审 | 状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`K0`** | **Figma 先行：键鼠共享全交互视觉画板设计（`K01`–`K03` Light/Dark）与视觉敲定** | **Wave 0 · P0 (硬前置)** | 无 | CTO + Senior Client Engineer | 否（用户视觉签字） | `[~]` |
-| **`K1`** | 零视频轻量会话协议 + 多屏矩形无回中相对移动 + Magic Mouse 滚动校准 | **Wave 1 · P0 (MVP)** | `K0` | Senior Core Engineer | 否（按需） | `[ ]` |
+| **`K1`** | 零视频轻量会话协议 + 多屏矩形无回中相对移动 + Magic Mouse 滚动校准 | **Wave 1 · P0 (MVP)** | `K0` | Senior Core Engineer | 否（按需） | `[x]` |
 | **`K2`** | 主控端原生 `CGEventTap` 引擎 + 边缘/热键切换状态机 + P0 防锁死逃逸 | **Wave 1 · P0 (MVP)** | `K1` | Senior Core Engineer | **是（必审）** | `[ ]` |
 | **`K3`** | 星港工作台入口 + 多屏拓扑可视化摆位 UI + 菜单栏状态与边缘呼吸光带 | **Wave 2 · P0 (MVP)** | `K0`, `K1`, `K2` | Senior Client Engineer（+ 少量 Core 桥接） | 否（按需） | `[ ]` |
 | **`K4`** | 跨边缘原生文件拖拽（`K1b` · 直拖进 AI Agent Chatbox / IDE / 浏览器 · 双方向） | **Wave 2 · P0** | `K2`, `K3` | Senior Core + Client Engineer | **是（必审）** | `[ ]` |
@@ -81,10 +81,10 @@
   4. **被控端桌面级无回中移动 + `KvmEdgeReturn`**：收到 `MOUSE_TYPE_KVM_RELATIVE` 时绕开 `enigo` FPS 回中逻辑，直接基于多屏真实矩形集合移动光标（使用 `CGEventPost` + `ENIGO_INPUT_EXTRA_VALUE`），撞回目标返回边时发送 `KvmControl::EdgeReturn`；
   5. **Magic Mouse 滚动符号校准**：补齐端到端符号约定单测，确保主控端原始 `CGEvent` `PointDelta` + `ScrollPhase` + `MomentumPhase` 经 `MOUSE_TYPE_TRACKPAD` 注入被控端后方向 100% 一致且不丢惯性。
 - **验收标准（DoD）**：
-  - [ ] Rust 单测覆盖：`geometry.rs`（单屏/双屏/L 型/负坐标/内缝屏蔽/四角死区/比例往返）、`disable_video = Yes` 作用域校验与零视频订阅、旧端忽略未知字段兼容、`MOUSE_TYPE_KVM_RELATIVE` 不触发回中、Magic Mouse 滚动符号校准；
-  - [ ] `cargo test --offline -p base`、`cargo test --offline -p enigo --lib`、`cargo test --offline --lib`、`cargo check --offline --bin service` & `--features flutter --lib` 全绿；
-  - [ ] 因触及 `connection.rs`，运行 `./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` 返回 **`exit 0`**；
-  - [ ] `git submodule status` 核验 `libs/hbb_common` 0 改动，`src/flutter_ffi.rs` 0 新增 FRB 导出。
+  - [x] Rust 单测覆盖：`geometry.rs`（单屏/双屏/L 型/负坐标/内缝屏蔽/四角死区/比例往返/闲置间隙防误触）、`disable_video = Yes` 作用域校验与零视频订阅、旧端忽略未知字段兼容、`MOUSE_TYPE_KVM_RELATIVE` 不触发回中、Magic Mouse 滚动符号校准；
+  - [x] `cargo test --offline -p base`、`cargo test --offline -p enigo --lib`、`cargo test --offline --lib`、`cargo check --offline --bin service` & `--features flutter --lib` 全绿；
+  - [x] 因触及 `connection.rs`，运行 `./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` 返回 **`exit 0`**；
+  - [x] `git submodule status` 核验 `libs/hbb_common` 0 改动，`src/flutter_ffi.rs` 0 新增 FRB 导出。
 
 ---
 

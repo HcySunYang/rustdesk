@@ -51,6 +51,7 @@ pub mod core_main;
 mod custom_server;
 mod vibe_auth;
 mod vibe_config;
+pub mod vibe_kvm;
 mod vibe_p2p;
 mod vibe_updater;
 mod lang;

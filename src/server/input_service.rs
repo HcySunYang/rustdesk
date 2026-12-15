@@ -1306,7 +1306,11 @@ pub fn handle_mouse_(
         // incorrect cursor/whiteboard updates. We check both is_relative_mouse_active(conn)
         // (connection already in relative mode from prior events) and evt_type (current
         // event is relative) to guard against the first relative event before the flag is set.
-        if _show_cursor && !is_relative_mouse_active(conn) && evt_type != MOUSE_TYPE_MOVE_RELATIVE {
+        if _show_cursor
+            && !is_relative_mouse_active(conn)
+            && evt_type != MOUSE_TYPE_MOVE_RELATIVE
+            && evt_type != MOUSE_TYPE_KVM_RELATIVE
+        {
             handle_mouse_show_cursor_(evt, conn, _username, _argb);
         }
     }
@@ -1325,6 +1329,7 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
     crate::platform::windows::try_change_desktop();
     let buttons = evt.mask >> 3;
     let evt_type = evt.mask & MOUSE_TYPE_MASK;
+    let mut pending_kvm_return: Option<(super::ConnInner, Message)> = None;
     let mut en = ENIGO.lock().unwrap();
     #[cfg(target_os = "macos")]
     en.set_ignore_flags(enigo_ignore_flags());
@@ -1410,6 +1415,39 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
                 };
             }
         }
+        MOUSE_TYPE_KVM_RELATIVE => {
+            const MAX_RELATIVE_MOUSE_DELTA: i32 = 10000;
+            let dx = evt
+                .x
+                .clamp(-MAX_RELATIVE_MOUSE_DELTA, MAX_RELATIVE_MOUSE_DELTA);
+            let dy = evt
+                .y
+                .clamp(-MAX_RELATIVE_MOUSE_DELTA, MAX_RELATIVE_MOUSE_DELTA);
+            let (cur_x, cur_y) = crate::get_cursor_pos().unwrap_or((0, 0));
+            #[cfg(target_os = "macos")]
+            let is_left_dragging = en.is_left_button_pressed();
+            #[cfg(not(target_os = "macos"))]
+            let is_left_dragging = false;
+            let ((nx, ny), edge_return) = crate::vibe_kvm::host::step_relative_move(
+                conn,
+                cur_x,
+                cur_y,
+                dx,
+                dy,
+                is_left_dragging,
+            );
+            #[cfg(target_os = "macos")]
+            en.mouse_move_to_with_delta(nx, ny, dx, dy);
+            #[cfg(not(target_os = "macos"))]
+            en.mouse_move_to(nx, ny);
+            *LATEST_PEER_INPUT_CURSOR.lock().unwrap() = Input {
+                conn,
+                time: get_time(),
+                x: nx,
+                y: ny,
+            };
+            pending_kvm_return = edge_return;
+        }
         MOUSE_TYPE_DOWN => match buttons {
             MOUSE_BUTTON_LEFT => {
                 allow_err!(en.mouse_down(MouseButton::Left));
@@ -1447,54 +1485,35 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
             _ => {}
         },
         MOUSE_TYPE_WHEEL | MOUSE_TYPE_TRACKPAD => {
-            #[allow(unused_mut)]
-            let mut x = -evt.x;
-            #[allow(unused_mut)]
-            let mut y = evt.y;
-            #[cfg(not(windows))]
-            {
-                y = -y;
-            }
-
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-            let is_track_pad = evt_type == MOUSE_TYPE_TRACKPAD;
-
             #[cfg(target_os = "macos")]
             {
-                // TODO: support track pad on win.
-
-                // fix shift + scroll(down/up)
-                if !is_track_pad
-                    && evt
-                        .modifiers
-                        .contains(&EnumOrUnknown::new(ControlKey::Shift))
+                if let Some((x, y, is_track_pad, scroll_phase, momentum_phase)) =
+                    macos_scroll_event_to_enigo_args(evt)
                 {
-                    x = y;
-                    y = 0;
-                }
-
-                let phase_code = if is_track_pad {
-                    (evt.mask >> MOUSE_SCROLL_PHASE_SHIFT) & MOUSE_SCROLL_PHASE_MASK
-                } else {
-                    MOUSE_SCROLL_PHASE_UNSPECIFIED
-                };
-                if x != 0
-                    || y != 0
-                    || (is_track_pad && phase_code != MOUSE_SCROLL_PHASE_UNSPECIFIED)
-                {
-                    let (scroll_phase, momentum_phase) = encode_scroll_phases(phase_code);
                     en.mouse_scroll_xy(x, y, is_track_pad, scroll_phase, momentum_phase);
                 }
             }
 
-            #[cfg(windows)]
-            if !is_track_pad {
-                x *= WHEEL_DELTA as i32;
-                y *= WHEEL_DELTA as i32;
-            }
-
             #[cfg(not(target_os = "macos"))]
             {
+                #[allow(unused_mut)]
+                let mut x = evt.x.saturating_neg();
+                #[allow(unused_mut)]
+                let mut y = evt.y;
+                #[cfg(not(windows))]
+                {
+                    y = y.saturating_neg();
+                }
+
+                #[cfg(windows)]
+                {
+                    let is_track_pad = evt_type == MOUSE_TYPE_TRACKPAD;
+                    if !is_track_pad {
+                        x *= WHEEL_DELTA as i32;
+                        y *= WHEEL_DELTA as i32;
+                    }
+                }
+
                 if y != 0 {
                     en.mouse_scroll_y(y);
                 }
@@ -1508,6 +1527,10 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
     #[cfg(not(target_os = "macos"))]
     for key in to_release {
         en.key_up(key.clone());
+    }
+    drop(en);
+    if let Some((mut sender, msg)) = pending_kvm_return {
+        sender.send(Arc::new(msg));
     }
 }
 
@@ -1555,6 +1578,39 @@ pub fn handle_mouse_show_cursor_(evt: &MouseEvent, conn: i32, username: String, 
         }
         _ => {}
     }
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn macos_scroll_event_to_enigo_args(
+    evt: &MouseEvent,
+) -> Option<(i32, i32, bool, u32, u32)> {
+    let evt_type = evt.mask & MOUSE_TYPE_MASK;
+    if evt_type != MOUSE_TYPE_WHEEL && evt_type != MOUSE_TYPE_TRACKPAD {
+        return None;
+    }
+    let mut x = evt.x.saturating_neg();
+    let mut y = evt.y.saturating_neg();
+    let is_track_pad = evt_type == MOUSE_TYPE_TRACKPAD;
+
+    if !is_track_pad
+        && evt
+            .modifiers
+            .contains(&EnumOrUnknown::new(ControlKey::Shift))
+    {
+        x = y;
+        y = 0;
+    }
+
+    let phase_code = if is_track_pad {
+        (evt.mask >> MOUSE_SCROLL_PHASE_SHIFT) & MOUSE_SCROLL_PHASE_MASK
+    } else {
+        MOUSE_SCROLL_PHASE_UNSPECIFIED
+    };
+    if x == 0 && y == 0 && !(is_track_pad && phase_code != MOUSE_SCROLL_PHASE_UNSPECIFIED) {
+        return None;
+    }
+    let (scroll_phase, momentum_phase) = encode_scroll_phases(phase_code);
+    Some((x, y, is_track_pad, scroll_phase, momentum_phase))
 }
 
 #[cfg(any(target_os = "macos", test))]

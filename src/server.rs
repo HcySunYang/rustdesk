@@ -564,6 +564,39 @@ impl Server {
         self.connections.insert(conn.id(), conn);
     }
 
+    pub fn add_kvm_monitor_connection(
+        &mut self,
+        conn: ConnInner,
+        noperms: &Vec<&'static str>,
+    ) {
+        for s in self.services.values() {
+            let name = s.name();
+            if Self::is_video_service_name(&name) {
+                continue;
+            }
+            if !noperms.contains(&(&name as _)) {
+                s.on_subscribe(conn.clone());
+            }
+        }
+        self.connections.insert(conn.id(), conn);
+    }
+
+    pub fn unsubscribe_video_and_audio(&mut self, conn_id: i32) {
+        for s in self.services.values() {
+            let name = s.name();
+            if Self::is_video_service_name(&name)
+                || name == audio_service::NAME
+                || name == input_service::NAME_CURSOR
+                || name == input_service::NAME_POS
+                || name == input_service::NAME_WINDOW_FOCUS
+            {
+                s.on_unsubscribe(conn_id);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        self.update_enable_retina();
+    }
+
     pub fn remove_connection(&mut self, conn: &ConnInner) {
         for s in self.services.values() {
             s.on_unsubscribe(conn.id());

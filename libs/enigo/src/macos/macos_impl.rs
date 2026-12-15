@@ -506,6 +506,22 @@ impl Enigo {
         }
     }
 
+    /// Move the mouse cursor directly to logical coordinates `(x, y)` while preserving
+    /// relative `(dx, dy)` delta metadata, pressed drag button state, and `ENIGO_INPUT_EXTRA_VALUE`.
+    pub fn mouse_move_to_with_delta(&mut self, x: i32, y: i32, dx: i32, dy: i32) {
+        self.mouse_move_to_impl(x, y, Some((dx, dy)));
+    }
+
+    /// Returns true if the primary (left) mouse button is currently pressed.
+    pub fn is_left_button_pressed(&self) -> bool {
+        (Self::pressed_buttons() & 1) != 0
+    }
+
+    /// Normalizes a macOS scroll delta into CoreGraphics's negated, clamped range.
+    pub fn normalize_scroll_delta(delta: i32) -> i32 {
+        normalize_scroll_delta(delta)
+    }
+
     /// Internal implementation for mouse movement with optional delta values.
     ///
     /// The `delta` parameter is crucial for browser Pointer Lock API support.
