@@ -4,6 +4,7 @@ import CoreVideo
 import Darwin
 import FlutterMacOS
 import Network
+import QuartzCore
 import UserNotifications
 import desktop_multi_window
 // import bitsdojo_window_macos
@@ -293,9 +294,12 @@ private final class VibePipWindowSnapshot: NSObject {
 private final class VibeStatusBarController: NSObject {
     private let statusItem: NSStatusItem
     private var currentAllowIncoming = true
+    private var latestTrayPayload: [String: Any] = [:]
+    private var latestKvmPayload: [String: Any] = [:]
 
     var onConnect: ((String, String) -> Void)?
     var onToggleIncoming: ((Bool) -> Void)?
+    var onKvmAction: ((String) -> Void)?
     var onOpenWorkbench: (() -> Void)?
     var onCheckForUpdates: (() -> Void)?
     var onQuit: (() -> Void)?
@@ -366,6 +370,18 @@ private final class VibeStatusBarController: NSObject {
 
     func update(payload: [String: Any]) {
         assert(Thread.isMainThread, "VibeStatusBarController.update must run on main thread")
+        latestTrayPayload = payload
+        rebuildMenu()
+    }
+
+    func updateKvm(payload: [String: Any]) {
+        assert(Thread.isMainThread, "VibeStatusBarController.updateKvm must run on main thread")
+        latestKvmPayload = payload
+        rebuildMenu()
+    }
+
+    private func rebuildMenu() {
+        let payload = latestTrayPayload
         let allowIncoming = (payload["allowIncoming"] as? Bool) ?? true
         let svcStatus = (payload["svcStatus"] as? String) ?? "connecting"
         let activeIncomingCount = max(
@@ -376,8 +392,21 @@ private final class VibeStatusBarController: NSObject {
         let labels = (payload["labels"] as? [String: String]) ?? [:]
         currentAllowIncoming = allowIncoming
 
+        let kvmActive = (latestKvmPayload["active"] as? Bool) ?? false
+        let kvmStatus = (latestKvmPayload["status"] as? String) ?? "idle"
+        let kvmShortPeer = (latestKvmPayload["shortPeerName"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "Mac"
+        let kvmLabels = (latestKvmPayload["labels"] as? [String: String]) ?? [:]
+
         func label(_ key: String, fallback: String) -> String {
             if let value = labels[key], !value.isEmpty {
+                return value
+            }
+            return fallback
+        }
+
+        func kvmLabel(_ key: String, fallback: String) -> String {
+            if let value = kvmLabels[key], !value.isEmpty {
                 return value
             }
             return fallback
@@ -399,11 +428,27 @@ private final class VibeStatusBarController: NSObject {
         let svcStatusLabel = label("svcStatusLabel", fallback: defaultSvcLabel)
 
         if let button = statusItem.button {
-            button.title = activeIncomingCount > 0 ? " \(activeIncomingCount)" : ""
-            let fallbackTooltip = activeIncomingCount > 0
-                ? "VibeRemote · \(activeIncomingCount) active"
-                : "VibeRemote"
-            button.toolTip = label("tooltip", fallback: fallbackTooltip)
+            if kvmActive {
+                switch kvmStatus {
+                case "active_remote":
+                    button.title = " → \(kvmShortPeer)"
+                case "paused":
+                    button.title = " ⏸"
+                case "connecting":
+                    button.title = " ↻"
+                default:
+                    button.title = activeIncomingCount > 0 ? " \(activeIncomingCount)" : " •"
+                }
+                let kvmHeader = kvmLabel("header", fallback: "VibeRemote · Input Share")
+                let routeSummary = kvmLabel("routeSummary", fallback: "")
+                button.toolTip = routeSummary.isEmpty ? kvmHeader : "\(kvmHeader) · \(routeSummary)"
+            } else {
+                button.title = activeIncomingCount > 0 ? " \(activeIncomingCount)" : ""
+                let fallbackTooltip = activeIncomingCount > 0
+                    ? "VibeRemote · \(activeIncomingCount) active"
+                    : "VibeRemote"
+                button.toolTip = label("tooltip", fallback: fallbackTooltip)
+            }
         }
 
         let onlineDevices: [[String: Any]] = Array(
@@ -418,6 +463,76 @@ private final class VibeStatusBarController: NSObject {
 
         let menu = NSMenu()
         menu.autoenablesItems = false
+
+        if kvmActive {
+            let kvmHeaderItem = NSMenuItem(
+                title: kvmLabel("header", fallback: "Input Share Active"),
+                action: nil,
+                keyEquivalent: ""
+            )
+            kvmHeaderItem.isEnabled = false
+            menu.addItem(kvmHeaderItem)
+
+            let routeSummary = kvmLabel("routeSummary", fallback: "")
+            if !routeSummary.isEmpty {
+                let routeItem = NSMenuItem(
+                    title: "  \(routeSummary)",
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                routeItem.isEnabled = false
+                menu.addItem(routeItem)
+            }
+
+            if kvmStatus == "active_local" || kvmStatus == "active_remote" {
+                let switchItem = NSMenuItem(
+                    title: kvmLabel("switchFocus", fallback: "Switch Focus"),
+                    action: #selector(handleKvmMenuItem(_:)),
+                    keyEquivalent: ""
+                )
+                switchItem.target = self
+                switchItem.representedObject = "switchFocus"
+                menu.addItem(switchItem)
+
+                let pauseItem = NSMenuItem(
+                    title: kvmLabel("pause", fallback: "Pause Input Share"),
+                    action: #selector(handleKvmMenuItem(_:)),
+                    keyEquivalent: ""
+                )
+                pauseItem.target = self
+                pauseItem.representedObject = "pause"
+                menu.addItem(pauseItem)
+            } else if kvmStatus == "paused" {
+                let resumeItem = NSMenuItem(
+                    title: kvmLabel("resume", fallback: "Resume Input Share"),
+                    action: #selector(handleKvmMenuItem(_:)),
+                    keyEquivalent: ""
+                )
+                resumeItem.target = self
+                resumeItem.representedObject = "resume"
+                menu.addItem(resumeItem)
+            }
+
+            let setupItem = NSMenuItem(
+                title: kvmLabel("openSetup", fallback: "Display Layout & Preferences…"),
+                action: #selector(handleKvmMenuItem(_:)),
+                keyEquivalent: ""
+            )
+            setupItem.target = self
+            setupItem.representedObject = "openSetup"
+            menu.addItem(setupItem)
+
+            let stopItem = NSMenuItem(
+                title: kvmLabel("disconnect", fallback: "Disconnect Input Share"),
+                action: #selector(handleKvmMenuItem(_:)),
+                keyEquivalent: ""
+            )
+            stopItem.target = self
+            stopItem.representedObject = "stop"
+            menu.addItem(stopItem)
+
+            menu.addItem(NSMenuItem.separator())
+        }
 
         let headerItem = NSMenuItem(
             title: "VibeRemote · \(svcStatusLabel)",
@@ -572,6 +687,13 @@ private final class VibeStatusBarController: NSObject {
         onToggleIncoming?(!currentAllowIncoming)
     }
 
+    @objc private func handleKvmMenuItem(_ sender: NSMenuItem) {
+        guard let action = sender.representedObject as? String, !action.isEmpty else {
+            return
+        }
+        onKvmAction?(action)
+    }
+
     @objc private func handleOpenWorkbench(_ sender: NSMenuItem) {
         onOpenWorkbench?()
     }
@@ -678,15 +800,474 @@ private final class VibeWakeNetworkObserver {
     }
 }
 
+/// Pure native `NSWindow` overlay rendering the 3px breathing edge glow strip
+/// and 1.2s auto-fading focus-switch capsule (`K03`). Uses CoreAnimation GPU
+/// compositing with zero `BackdropFilter` / `NSVisualEffectView` and full
+/// click-through (`ignoresMouseEvents = true`).
+private final class VibeKvmEdgeOverlayController {
+    private var glowWindow: NSWindow?
+    private var glowGradientLayer: CAGradientLayer?
+    private var glowGeneration: UInt64 = 0
+
+    private var capsuleWindow: NSWindow?
+    private var capsuleHideWorkItem: DispatchWorkItem?
+    private var capsuleGeneration: UInt64 = 0
+
+    func showEdgeGlow(payload: [String: Any]) {
+        assert(Thread.isMainThread, "showEdgeGlow must run on main thread")
+        let displayId = (payload["displayId"] as? NSNumber)?.uint32Value ?? 0
+        let edge = ((payload["edge"] as? String) ?? "right").lowercased()
+        let isDark = (payload["isDark"] as? Bool) ?? false
+        let isThunderbolt = (payload["isThunderbolt"] as? Bool) ?? false
+        let deadzonePx = max(0.0, (payload["deadzonePx"] as? NSNumber)?.doubleValue ?? 60.0)
+
+        guard let screen = resolveScreen(displayId: displayId) else {
+            return
+        }
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? screen.frame.height
+        let activeStart = (payload["activeStart"] as? NSNumber)?.doubleValue
+        let activeEnd = (payload["activeEnd"] as? NSNumber)?.doubleValue
+
+        let glowFrame = computeGlowFrame(
+            screen: screen,
+            primaryHeight: primaryHeight,
+            edge: edge,
+            activeStart: activeStart,
+            activeEnd: activeEnd,
+            deadzonePx: deadzonePx
+        )
+
+        glowGeneration &+= 1
+        let window = ensureGlowWindow(frame: glowFrame)
+        window.setFrame(glowFrame, display: true)
+
+        let startColor: NSColor
+        let endColor: NSColor
+        if isThunderbolt {
+            startColor = NSColor(srgbRed: 0x06 / 255.0, green: 0xB6 / 255.0, blue: 0xD4 / 255.0, alpha: 1.0)
+            endColor = NSColor(srgbRed: 0x38 / 255.0, green: 0xBD / 255.0, blue: 0xF8 / 255.0, alpha: 1.0)
+        } else if isDark {
+            startColor = NSColor(srgbRed: 0x81 / 255.0, green: 0x8C / 255.0, blue: 0xF8 / 255.0, alpha: 1.0)
+            endColor = NSColor(srgbRed: 0x2D / 255.0, green: 0xD4 / 255.0, blue: 0xBF / 255.0, alpha: 1.0)
+        } else {
+            startColor = NSColor(srgbRed: 0x63 / 255.0, green: 0x66 / 255.0, blue: 0xF1 / 255.0, alpha: 1.0)
+            endColor = NSColor(srgbRed: 0x38 / 255.0, green: 0xBD / 255.0, blue: 0xF8 / 255.0, alpha: 1.0)
+        }
+
+        if let grad = glowGradientLayer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            grad.frame = NSRect(origin: .zero, size: glowFrame.size)
+            grad.colors = [startColor.cgColor, endColor.cgColor]
+            let isVertical = (edge == "left" || edge == "right")
+            grad.startPoint = isVertical ? CGPoint(x: 0.5, y: 0.0) : CGPoint(x: 0.0, y: 0.5)
+            grad.endPoint = isVertical ? CGPoint(x: 0.5, y: 1.0) : CGPoint(x: 1.0, y: 0.5)
+            grad.cornerRadius = 1.5
+            CATransaction.commit()
+
+            grad.removeAnimation(forKey: "vibeKvmBreath")
+            let breath = CABasicAnimation(keyPath: "opacity")
+            breath.fromValue = 0.35
+            breath.toValue = 0.78
+            breath.duration = 1.5
+            breath.autoreverses = true
+            breath.repeatCount = .infinity
+            breath.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            grad.opacity = 0.78
+            grad.add(breath, forKey: "vibeKvmBreath")
+        }
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.0
+            window.animator().alphaValue = 1.0
+        }
+        window.orderFrontRegardless()
+
+        let showCapsule = (payload["showCapsule"] as? Bool) ?? false
+        if showCapsule,
+           let capsuleText = (payload["capsuleText"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !capsuleText.isEmpty {
+            let tone = (payload["capsuleTone"] as? String) ?? "remote"
+            let durationMs = max(
+                600,
+                (payload["capsuleDurationMs"] as? NSNumber)?.intValue ?? 1200
+            )
+            presentCapsule(
+                text: capsuleText,
+                tone: tone,
+                isDark: isDark,
+                screen: screen,
+                edge: edge,
+                anchorFrame: glowFrame,
+                durationMs: durationMs
+            )
+        }
+    }
+
+    func hideEdgeGlow(payload: [String: Any]) {
+        assert(Thread.isMainThread, "hideEdgeGlow must run on main thread")
+        glowGeneration &+= 1
+        let expectedGen = glowGeneration
+
+        if let window = glowWindow, window.isVisible {
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.18
+                window.animator().alphaValue = 0.0
+            }, completionHandler: { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self = self, self.glowGeneration == expectedGen else {
+                        return
+                    }
+                    self.glowGradientLayer?.removeAnimation(forKey: "vibeKvmBreath")
+                    self.glowWindow?.orderOut(nil)
+                }
+            })
+        } else {
+            glowGradientLayer?.removeAnimation(forKey: "vibeKvmBreath")
+            glowWindow?.orderOut(nil)
+        }
+
+        if let capsuleText = (payload["capsuleText"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !capsuleText.isEmpty {
+            let displayId = (payload["displayId"] as? NSNumber)?.uint32Value ?? 0
+            let edge = ((payload["edge"] as? String) ?? "right").lowercased()
+            let isDark = (payload["isDark"] as? Bool) ?? false
+            let tone = (payload["capsuleTone"] as? String) ?? "local"
+            let durationMs = max(
+                600,
+                (payload["capsuleDurationMs"] as? NSNumber)?.intValue ?? 1200
+            )
+            if let screen = resolveScreen(displayId: displayId) {
+                let anchor: NSRect
+                if let gf = glowWindow?.frame, gf.intersects(screen.frame) {
+                    anchor = gf
+                } else {
+                    anchor = screen.visibleFrame
+                }
+                presentCapsule(
+                    text: capsuleText,
+                    tone: tone,
+                    isDark: isDark,
+                    screen: screen,
+                    edge: edge,
+                    anchorFrame: anchor,
+                    durationMs: durationMs
+                )
+            }
+        }
+    }
+
+    func invalidate() {
+        glowGeneration &+= 1
+        capsuleGeneration &+= 1
+        capsuleHideWorkItem?.cancel()
+        capsuleHideWorkItem = nil
+        glowGradientLayer?.removeAllAnimations()
+        glowWindow?.orderOut(nil)
+        glowWindow = nil
+        glowGradientLayer = nil
+        capsuleWindow?.orderOut(nil)
+        capsuleWindow = nil
+    }
+
+    private func resolveScreen(displayId: UInt32) -> NSScreen? {
+        if displayId != 0 {
+            for screen in NSScreen.screens {
+                if let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+                   num.uint32Value == displayId {
+                    return screen
+                }
+            }
+        }
+        return NSScreen.main ?? NSScreen.screens.first
+    }
+
+    private func computeGlowFrame(
+        screen: NSScreen,
+        primaryHeight: CGFloat,
+        edge: String,
+        activeStart: Double?,
+        activeEnd: Double?,
+        deadzonePx: Double
+    ) -> NSRect {
+        let thickness: CGFloat = 3.0
+        let sf = screen.frame
+        let isVertical = (edge == "left" || edge == "right")
+
+        if isVertical {
+            let cocoaBottom: CGFloat
+            let spanHeight: CGFloat
+            if let cgTop = activeStart, let cgBottom = activeEnd, cgBottom > cgTop {
+                let rawBottom = primaryHeight - CGFloat(cgBottom)
+                let rawTop = primaryHeight - CGFloat(cgTop)
+                let clampedBottom = max(sf.minY, min(sf.maxY, rawBottom))
+                let clampedTop = max(clampedBottom + 12.0, min(sf.maxY, rawTop))
+                cocoaBottom = clampedBottom
+                spanHeight = max(12.0, clampedTop - clampedBottom)
+            } else {
+                let dz = min(CGFloat(deadzonePx), sf.height / 6.0)
+                cocoaBottom = sf.minY + dz
+                spanHeight = max(12.0, sf.height - dz * 2.0)
+            }
+            let x = (edge == "left") ? sf.minX : (sf.maxX - thickness)
+            return NSRect(x: x, y: cocoaBottom, width: thickness, height: spanHeight)
+        } else {
+            let xStart: CGFloat
+            let spanWidth: CGFloat
+            if let cgLeft = activeStart, let cgRight = activeEnd, cgRight > cgLeft {
+                let clampedLeft = max(sf.minX, min(sf.maxX, CGFloat(cgLeft)))
+                let clampedRight = max(clampedLeft + 12.0, min(sf.maxX, CGFloat(cgRight)))
+                xStart = clampedLeft
+                spanWidth = max(12.0, clampedRight - clampedLeft)
+            } else {
+                let dz = min(CGFloat(deadzonePx), sf.width / 6.0)
+                xStart = sf.minX + dz
+                spanWidth = max(12.0, sf.width - dz * 2.0)
+            }
+            let y = (edge == "top") ? (sf.maxY - thickness) : sf.minY
+            return NSRect(x: xStart, y: y, width: spanWidth, height: thickness)
+        }
+    }
+
+    private func ensureGlowWindow(frame: NSRect) -> NSWindow {
+        if let existing = glowWindow {
+            return existing
+        }
+        let window = NSWindow(
+            contentRect: frame,
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.ignoresMouseEvents = true
+        window.level = .screenSaver
+        window.collectionBehavior = [
+            .canJoinAllSpaces,
+            .fullScreenAuxiliary,
+            .stationary,
+            .ignoresCycle,
+        ]
+        window.isReleasedWhenClosed = false
+
+        let contentView = NSView(frame: NSRect(origin: .zero, size: frame.size))
+        contentView.wantsLayer = true
+        let grad = CAGradientLayer()
+        grad.frame = contentView.bounds
+        contentView.layer?.addSublayer(grad)
+        window.contentView = contentView
+
+        self.glowWindow = window
+        self.glowGradientLayer = grad
+        return window
+    }
+
+    private func presentCapsule(
+        text: String,
+        tone: String,
+        isDark: Bool,
+        screen: NSScreen,
+        edge: String,
+        anchorFrame: NSRect,
+        durationMs: Int
+    ) {
+        capsuleHideWorkItem?.cancel()
+        capsuleGeneration &+= 1
+        let expectedGen = capsuleGeneration
+
+        let accent: NSColor
+        let bgColor: NSColor
+        let textColor: NSColor
+
+        switch tone {
+        case "thunderbolt":
+            accent = NSColor(srgbRed: 0x06 / 255.0, green: 0xB6 / 255.0, blue: 0xD4 / 255.0, alpha: 1.0)
+            bgColor = isDark
+                ? NSColor(srgbRed: 14 / 255.0, green: 34 / 255.0, blue: 48 / 255.0, alpha: 0.92)
+                : NSColor(srgbRed: 236 / 255.0, green: 254 / 255.0, blue: 255 / 255.0, alpha: 0.94)
+            textColor = isDark
+                ? NSColor(srgbRed: 0xE0 / 255.0, green: 0xF2 / 255.0, blue: 0xFE / 255.0, alpha: 1.0)
+                : NSColor(srgbRed: 0x0E / 255.0, green: 0x74 / 255.0, blue: 0x90 / 255.0, alpha: 1.0)
+        case "local":
+            accent = isDark
+                ? NSColor(srgbRed: 0x34 / 255.0, green: 0xD3 / 255.0, blue: 0x99 / 255.0, alpha: 1.0)
+                : NSColor(srgbRed: 0x10 / 255.0, green: 0xB9 / 255.0, blue: 0x81 / 255.0, alpha: 1.0)
+            bgColor = isDark
+                ? NSColor(srgbRed: 16 / 255.0, green: 42 / 255.0, blue: 38 / 255.0, alpha: 0.92)
+                : NSColor(srgbRed: 230 / 255.0, green: 251 / 255.0, blue: 243 / 255.0, alpha: 0.95)
+            textColor = isDark
+                ? NSColor(srgbRed: 0xD1 / 255.0, green: 0xFA / 255.0, blue: 0xE5 / 255.0, alpha: 1.0)
+                : NSColor(srgbRed: 0x04 / 255.0, green: 0x78 / 255.0, blue: 0x57 / 255.0, alpha: 1.0)
+        case "relay_warn":
+            accent = isDark
+                ? NSColor(srgbRed: 0xFB / 255.0, green: 0xBF / 255.0, blue: 0x24 / 255.0, alpha: 1.0)
+                : NSColor(srgbRed: 0xF5 / 255.0, green: 0x9E / 255.0, blue: 0x0B / 255.0, alpha: 1.0)
+            bgColor = isDark
+                ? NSColor(srgbRed: 48 / 255.0, green: 36 / 255.0, blue: 14 / 255.0, alpha: 0.94)
+                : NSColor(srgbRed: 255 / 255.0, green: 251 / 255.0, blue: 235 / 255.0, alpha: 0.96)
+            textColor = isDark
+                ? NSColor(srgbRed: 0xFE / 255.0, green: 0xF3 / 255.0, blue: 0xC7 / 255.0, alpha: 1.0)
+                : NSColor(srgbRed: 0xB4 / 255.0, green: 0x53 / 255.0, blue: 0x09 / 255.0, alpha: 1.0)
+        case "escape":
+            accent = isDark
+                ? NSColor(srgbRed: 0xFD / 255.0, green: 0xA4 / 255.0, blue: 0xAF / 255.0, alpha: 1.0)
+                : NSColor(srgbRed: 0xFB / 255.0, green: 0x71 / 255.0, blue: 0x85 / 255.0, alpha: 1.0)
+            bgColor = isDark
+                ? NSColor(srgbRed: 54 / 255.0, green: 22 / 255.0, blue: 32 / 255.0, alpha: 0.94)
+                : NSColor(srgbRed: 255 / 255.0, green: 241 / 255.0, blue: 242 / 255.0, alpha: 0.96)
+            textColor = isDark
+                ? NSColor(srgbRed: 0xFF / 255.0, green: 0xE4 / 255.0, blue: 0xE6 / 255.0, alpha: 1.0)
+                : NSColor(srgbRed: 0xBE / 255.0, green: 0x12 / 255.0, blue: 0x3C / 255.0, alpha: 1.0)
+        default: // "remote"
+            accent = isDark
+                ? NSColor(srgbRed: 0x81 / 255.0, green: 0x8C / 255.0, blue: 0xF8 / 255.0, alpha: 1.0)
+                : NSColor(srgbRed: 0x63 / 255.0, green: 0x66 / 255.0, blue: 0xF1 / 255.0, alpha: 1.0)
+            bgColor = isDark
+                ? NSColor(srgbRed: 24 / 255.0, green: 32 / 255.0, blue: 52 / 255.0, alpha: 0.92)
+                : NSColor(srgbRed: 255 / 255.0, green: 255 / 255.0, blue: 255 / 255.0, alpha: 0.94)
+            textColor = isDark
+                ? NSColor(srgbRed: 0xF1 / 255.0, green: 0xF5 / 255.0, blue: 0xF9 / 255.0, alpha: 1.0)
+                : NSColor(srgbRed: 0x0F / 255.0, green: 0x17 / 255.0, blue: 0x2A / 255.0, alpha: 1.0)
+        }
+
+        let font = NSFont.systemFont(ofSize: 12.0, weight: .semibold)
+        let textSize = (text as NSString).size(withAttributes: [.font: font])
+        let capsuleH: CGFloat = 30.0
+        let capsuleW = min(440.0, max(136.0, ceil(textSize.width) + 40.0))
+
+        let vf = screen.visibleFrame
+        let margin: CGFloat = 16.0
+        var originX: CGFloat
+        var originY: CGFloat
+        switch edge {
+        case "left":
+            originX = vf.minX + margin
+            originY = anchorFrame.midY - capsuleH / 2.0
+        case "right":
+            originX = vf.maxX - margin - capsuleW
+            originY = anchorFrame.midY - capsuleH / 2.0
+        case "top":
+            originX = anchorFrame.midX - capsuleW / 2.0
+            originY = vf.maxY - margin - capsuleH
+        case "bottom":
+            originX = anchorFrame.midX - capsuleW / 2.0
+            originY = vf.minY + margin
+        default:
+            originX = vf.maxX - margin - capsuleW
+            originY = vf.midY - capsuleH / 2.0
+        }
+        originX = max(vf.minX + 12.0, min(vf.maxX - capsuleW - 12.0, originX))
+        originY = max(vf.minY + 12.0, min(vf.maxY - capsuleH - 12.0, originY))
+        let capsuleFrame = NSRect(x: originX, y: originY, width: capsuleW, height: capsuleH)
+
+        let window: NSWindow
+        if let existing = capsuleWindow {
+            window = existing
+            window.setFrame(capsuleFrame, display: true)
+        } else {
+            let created = NSWindow(
+                contentRect: capsuleFrame,
+                styleMask: .borderless,
+                backing: .buffered,
+                defer: false
+            )
+            created.isOpaque = false
+            created.backgroundColor = .clear
+            created.hasShadow = true
+            created.ignoresMouseEvents = true
+            created.level = .screenSaver
+            created.collectionBehavior = [
+                .canJoinAllSpaces,
+                .fullScreenAuxiliary,
+                .stationary,
+                .ignoresCycle,
+            ]
+            created.isReleasedWhenClosed = false
+            self.capsuleWindow = created
+            window = created
+        }
+
+        let container = NSView(frame: NSRect(origin: .zero, size: capsuleFrame.size))
+        container.wantsLayer = true
+        container.layer?.backgroundColor = bgColor.cgColor
+        container.layer?.cornerRadius = capsuleH / 2.0
+        container.layer?.borderWidth = 1.0
+        container.layer?.borderColor = accent.withAlphaComponent(isDark ? 0.65 : 0.55).cgColor
+
+        let dotSize: CGFloat = 7.0
+        let dotView = NSView(
+            frame: NSRect(
+                x: 13.0,
+                y: (capsuleH - dotSize) / 2.0,
+                width: dotSize,
+                height: dotSize
+            )
+        )
+        dotView.wantsLayer = true
+        dotView.layer?.backgroundColor = accent.cgColor
+        dotView.layer?.cornerRadius = dotSize / 2.0
+        container.addSubview(dotView)
+
+        let labelField = NSTextField(labelWithString: text)
+        labelField.font = font
+        labelField.textColor = textColor
+        labelField.lineBreakMode = .byTruncatingTail
+        labelField.alignment = .left
+        labelField.frame = NSRect(
+            x: 26.0,
+            y: (capsuleH - ceil(textSize.height)) / 2.0 - 0.5,
+            width: capsuleW - 36.0,
+            height: ceil(textSize.height) + 2.0
+        )
+        container.addSubview(labelField)
+
+        window.contentView = container
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.0
+            window.animator().alphaValue = 1.0
+        }
+        window.orderFrontRegardless()
+
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.capsuleGeneration == expectedGen,
+                  let win = self.capsuleWindow else {
+                return
+            }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.22
+                win.animator().alphaValue = 0.0
+            }, completionHandler: { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self = self, self.capsuleGeneration == expectedGen else {
+                        return
+                    }
+                    self.capsuleWindow?.orderOut(nil)
+                }
+            })
+        }
+        capsuleHideWorkItem = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + Double(durationMs) / 1000.0,
+            execute: work
+        )
+    }
+}
+
 class MainFlutterWindow: NSWindow {
     private(set) var mainHostChannel: FlutterMethodChannel?
     private var pendingHostMethod: String?
     private var pendingHostEvents: [[String: Any]] = []
     private var statusBarController: VibeStatusBarController?
+    private var kvmEdgeOverlayController: VibeKvmEdgeOverlayController?
     private var wakeNetworkObserver: VibeWakeNetworkObserver?
 
     deinit {
         wakeNetworkObserver?.stop()
+        kvmEdgeOverlayController?.invalidate()
         statusBarController?.invalidate()
     }
 
@@ -779,6 +1360,15 @@ class MainFlutterWindow: NSWindow {
                     activateWindow: false
                 )
             }
+            statusBar.onKvmAction = { [weak self] action in
+                let shouldActivate = (action == "openSetup")
+                self?.dispatchHostEvent(
+                    "vibeKvmTrayAction",
+                    arguments: ["action": action],
+                    activateWindow: shouldActivate,
+                    activateApp: shouldActivate
+                )
+            }
             statusBar.onOpenWorkbench = { [weak self] in
                 self?.openWorkbenchWindow()
             }
@@ -789,6 +1379,7 @@ class MainFlutterWindow: NSWindow {
                 NSApp.terminate(nil)
             }
             self.statusBarController = statusBar
+            self.kvmEdgeOverlayController = VibeKvmEdgeOverlayController()
 
             self.wakeNetworkObserver = VibeWakeNetworkObserver { [weak self] reason in
                 self?.mainHostChannel?.invokeMethod(
@@ -1571,6 +2162,39 @@ class MainFlutterWindow: NSWindow {
                     }
                     self.runOnMainThread {
                         self.statusBarController?.update(payload: payload)
+                        result(true)
+                    }
+
+                case "kvmUpdateStatusBar":
+                    guard isMainWindow,
+                          let payload = call.arguments as? [String: Any] else {
+                        result(false)
+                        break
+                    }
+                    self.runOnMainThread {
+                        self.statusBarController?.updateKvm(payload: payload)
+                        result(true)
+                    }
+
+                case "kvmShowEdgeGlow":
+                    guard isMainWindow,
+                          let payload = call.arguments as? [String: Any] else {
+                        result(false)
+                        break
+                    }
+                    self.runOnMainThread {
+                        self.kvmEdgeOverlayController?.showEdgeGlow(payload: payload)
+                        result(true)
+                    }
+
+                case "kvmHideEdgeGlow":
+                    guard isMainWindow else {
+                        result(false)
+                        break
+                    }
+                    let payload = (call.arguments as? [String: Any]) ?? [:]
+                    self.runOnMainThread {
+                        self.kvmEdgeOverlayController?.hideEdgeGlow(payload: payload)
                         result(true)
                     }
 

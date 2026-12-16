@@ -1,0 +1,785 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
+import 'package:flutter_hbb/desktop/pages/vibe_devices_controller.dart';
+import 'package:flutter_hbb/desktop/pages/vibe_home_workbench.dart';
+import 'package:flutter_hbb/desktop/pages/vibe_kvm_controller.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_kvm_setup_dialog.dart';
+import 'package:flutter_hbb/models/state_model.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class _FakeKvmBridge implements VibeKvmBridge {
+  _FakeKvmBridge({
+    this.localDisplaysJson = '[]',
+  });
+
+  @override
+  bool get isSupported => true;
+
+  String initialStateJson = '{}';
+  String localDisplaysJson;
+  final Map<String, String> options = {};
+  final Map<String, String> localOptions = {};
+  final List<(String, String)> commands = [];
+  final List<Map<String, dynamic>> statusBarUpdates = [];
+  final List<Map<String, dynamic>> showGlowCalls = [];
+  final List<Map<String, dynamic>> hideGlowCalls = [];
+
+  void Function(Map<String, dynamic> evt)? stateListener;
+
+  @override
+  Future<String> getStateJson() async => initialStateJson;
+
+  @override
+  Future<String> getLocalDisplaysJson() async => localDisplaysJson;
+
+  @override
+  Future<String> getOption(String key) async => options[key] ?? '';
+
+  @override
+  Future<void> setOption(String key, String value) async {
+    options[key] = value;
+  }
+
+  @override
+  String getLocalOption(String key) => localOptions[key] ?? '';
+
+  @override
+  Future<void> setLocalOption(String key, String value) async {
+    localOptions[key] = value;
+  }
+
+  @override
+  Future<void> sendCommand(String key, String value) async {
+    commands.add((key, value));
+  }
+
+  @override
+  void registerStateListener(void Function(Map<String, dynamic> evt) onEvent) {
+    stateListener = onEvent;
+  }
+
+  @override
+  void unregisterStateListener() {
+    stateListener = null;
+  }
+
+  @override
+  Future<void> updateNativeStatusBar(Map<String, dynamic> payload) async {
+    statusBarUpdates.add(payload);
+  }
+
+  @override
+  Future<void> showNativeEdgeGlow(Map<String, dynamic> payload) async {
+    showGlowCalls.add(payload);
+  }
+
+  @override
+  Future<void> hideNativeEdgeGlow(Map<String, dynamic> payload) async {
+    hideGlowCalls.add(payload);
+  }
+}
+
+const List<VibeKvmDisplay> _dualLocalDisplays = [
+  VibeKvmDisplay(
+    displayId: 1,
+    x: 0,
+    y: 0,
+    width: 2560,
+    height: 1440,
+    isPrimary: true,
+  ),
+  VibeKvmDisplay(
+    displayId: 2,
+    x: 2560,
+    y: 0,
+    width: 2560,
+    height: 1440,
+    isPrimary: false,
+  ),
+];
+
+const List<VibeKvmDisplay> _dualRemoteDisplays = [
+  VibeKvmDisplay(
+    displayId: 10,
+    x: 0,
+    y: 0,
+    width: 3840,
+    height: 2160,
+    isPrimary: true,
+  ),
+  VibeKvmDisplay(
+    displayId: 11,
+    x: 3840,
+    y: 520,
+    width: 1728,
+    height: 1117,
+    isPrimary: false,
+  ),
+];
+
+VibeDeviceItem _macDevice({
+  String id = '111222333',
+  String alias = 'Work MacBook Pro',
+}) {
+  return VibeDeviceItem(
+    id: id,
+    alias: alias,
+    hostname: 'work-mbp',
+    username: 'dev',
+    platform: 'Mac OS',
+    os: 'macOS 15.3',
+    cpu: 'Apple M3 Max',
+    memory: '64 GB',
+    version: '1.5.3',
+    inAddressBook: true,
+    online: true,
+    lastHeartbeatAt: 1700000060,
+    presenceSource: VibePresenceSource.vrApi,
+    vrApiBacked: true,
+  );
+}
+
+VibeDeviceItem _iosDevice() {
+  return const VibeDeviceItem(
+    id: '444555666',
+    alias: 'My iPhone',
+    hostname: 'iphone',
+    platform: 'iOS',
+    os: 'iOS 18',
+    online: true,
+  );
+}
+
+void main() {
+  tearDown(() {
+    VibeL10n.setTestLocale(null);
+  });
+
+  group('VibeKvm geometry & hotkey validation', () {
+    test('blocks internal seam between side-by-side local displays', () {
+      // Display 1 right edge borders Display 2 -> blocked.
+      expect(
+        isVibeKvmDisplayEdgeOpen(
+          _dualLocalDisplays,
+          _dualLocalDisplays[0],
+          VibeKvmEdge.right,
+        ),
+        isFalse,
+      );
+      // Display 2 left edge borders Display 1 -> blocked.
+      expect(
+        isVibeKvmDisplayEdgeOpen(
+          _dualLocalDisplays,
+          _dualLocalDisplays[1],
+          VibeKvmEdge.left,
+        ),
+        isFalse,
+      );
+      // Outer edges remain open.
+      expect(
+        isVibeKvmDisplayEdgeOpen(
+          _dualLocalDisplays,
+          _dualLocalDisplays[0],
+          VibeKvmEdge.left,
+        ),
+        isTrue,
+      );
+      expect(
+        isVibeKvmDisplayEdgeOpen(
+          _dualLocalDisplays,
+          _dualLocalDisplays[1],
+          VibeKvmEdge.right,
+        ),
+        isTrue,
+      );
+    });
+
+    test('clamps corner deadzone safely on small displays', () {
+      const smallDisplay = [
+        VibeKvmDisplay(
+          displayId: 7,
+          x: 0,
+          y: 0,
+          width: 300,
+          height: 180,
+          isPrimary: true,
+        ),
+      ];
+      final seg = computeVibeKvmOpenEdgeSegment(
+        smallDisplay,
+        targetDisplayId: 7,
+        edge: VibeKvmEdge.right,
+        cornerDeadzonePx: 60,
+      );
+      expect(seg, isNotNull);
+      expect(seg!.effectiveDeadzonePx, 30); // min(60, 180 ~/ 6)
+      expect(seg.activeStart, 30);
+      expect(seg.activeEnd, 150);
+    });
+
+    test('rejects Ctrl+Opt+Cmd+Esc and bare Esc as toggle hotkeys', () {
+      const hardEscape = VibeKvmHotkey(
+        keycode: kMacVkEscape,
+        control: true,
+        option: true,
+        command: true,
+      );
+      const hardEscapeWithShift = VibeKvmHotkey(
+        keycode: kMacVkEscape,
+        control: true,
+        option: true,
+        command: true,
+        shift: true,
+      );
+      const bareEscape = VibeKvmHotkey(keycode: kMacVkEscape);
+      const validHotkey = VibeKvmHotkey(
+        keycode: 124,
+        control: true,
+        option: true,
+      );
+
+      expect(hardEscape.isForbiddenEscape, isTrue);
+      expect(hardEscapeWithShift.isForbiddenEscape, isTrue);
+      expect(bareEscape.isForbiddenEscape, isTrue);
+      expect(validHotkey.isForbiddenEscape, isFalse);
+
+      // Sanitization strips forbidden escape from layout config.
+      final sanitized = const VibeKvmLayoutConfig(
+        toggleHotkey: hardEscape,
+      ).sanitized();
+      expect(sanitized.toggleHotkey, isNull);
+    });
+  });
+
+  group('VibeKvmController state transitions & native sync', () {
+    test('drives status bar, edge glow, hard escape capsule, and one-shot relay warning',
+        () async {
+      VibeL10n.setTestLocale(VibeLocale.zhCn);
+      final bridge = _FakeKvmBridge(
+        localDisplaysJson: jsonEncode(
+          _dualLocalDisplays.map((d) => d.toJson()).toList(),
+        ),
+      );
+      final controller = VibeKvmController(
+        bridge: bridge,
+        isDarkThemeProvider: () => false,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.initialize();
+      expect(controller.localDisplays, hasLength(2));
+      expect(controller.state.status, VibeKvmStatus.idle);
+      expect(bridge.statusBarUpdates, isNotEmpty);
+
+      // Save layout persists via kvm_update_layout + updates options.
+      const customLayout = VibeKvmLayoutConfig(
+        targetDisplayId: 2,
+        edge: VibeKvmEdge.right,
+        cornerDeadzonePx: 60,
+        toggleHotkey: kDefaultVibeKvmToggleHotkey,
+      );
+      await controller.saveLayout(
+        '111222333',
+        customLayout,
+        preferThunderboltBridge: true,
+        dragDropEnabled: false,
+      );
+      expect(controller.hasSavedLayout('111222333'), isTrue);
+      expect(bridge.options[kOptionVibeKvmDragDrop], 'N');
+      expect(
+        bridge.commands.any((c) => c.$1 == 'kvm_update_layout'),
+        isTrue,
+      );
+
+      // Simulate active_local -> active_remote on high-latency relay (>60ms).
+      bridge.stateListener!({
+        'name': 'kvm_state',
+        'status': 'active_local',
+        'peer_id': '111222333',
+        'peer_name': 'Company MacBook Pro',
+        'focus': 'local',
+        'route': 'relay',
+        'rtt_ms': 146,
+        'local_displays': _dualLocalDisplays.map((d) => d.toJson()).toList(),
+        'remote_displays': _dualRemoteDisplays.map((d) => d.toJson()).toList(),
+        'layout': customLayout.toJson(),
+      });
+      expect(controller.state.status, VibeKvmStatus.activeLocal);
+      expect(controller.remoteDisplaysForPeer('111222333'), hasLength(2));
+
+      // First switch to remote emits one-shot relay_warn capsule.
+      bridge.stateListener!({
+        'name': 'kvm_state',
+        'status': 'active_remote',
+        'peer_id': '111222333',
+        'peer_name': 'Company MacBook Pro',
+        'focus': 'remote',
+        'route': 'relay',
+        'rtt_ms': 146,
+        'local_displays': _dualLocalDisplays.map((d) => d.toJson()).toList(),
+        'remote_displays': _dualRemoteDisplays.map((d) => d.toJson()).toList(),
+        'layout': customLayout.toJson(),
+      });
+      expect(bridge.showGlowCalls, hasLength(1));
+      expect(bridge.showGlowCalls.last['capsuleTone'], 'relay_warn');
+      expect(bridge.showGlowCalls.last['displayId'], 2);
+      expect(bridge.showGlowCalls.last['edge'], 'right');
+      expect(bridge.statusBarUpdates.last['shortPeerName'], 'MBP');
+      expect(bridge.statusBarUpdates.last['status'], 'active_remote');
+
+      // Hard escape back to local emits coral escape capsule.
+      bridge.stateListener!({
+        'name': 'kvm_state',
+        'status': 'active_local',
+        'peer_id': '111222333',
+        'peer_name': 'Company MacBook Pro',
+        'focus': 'local',
+        'route': 'relay',
+        'rtt_ms': 146,
+        'local_displays': _dualLocalDisplays.map((d) => d.toJson()).toList(),
+        'remote_displays': _dualRemoteDisplays.map((d) => d.toJson()).toList(),
+        'layout': customLayout.toJson(),
+        'last_focus_reason': 'hard_escape',
+      });
+      expect(bridge.hideGlowCalls, hasLength(1));
+      expect(bridge.hideGlowCalls.last['capsuleTone'], 'escape');
+
+      // Second switch to remote on same session uses normal remote tone (no repeat relay warning).
+      bridge.stateListener!({
+        'name': 'kvm_state',
+        'status': 'active_remote',
+        'peer_id': '111222333',
+        'peer_name': 'Company MacBook Pro',
+        'focus': 'remote',
+        'route': 'relay',
+        'rtt_ms': 146,
+        'local_displays': _dualLocalDisplays.map((d) => d.toJson()).toList(),
+        'remote_displays': _dualRemoteDisplays.map((d) => d.toJson()).toList(),
+        'layout': customLayout.toJson(),
+      });
+      expect(bridge.showGlowCalls, hasLength(2));
+      expect(bridge.showGlowCalls.last['capsuleTone'], 'remote');
+    });
+
+    test(
+        'reloads saved peer layouts from LocalConfig even when daemon Config options are empty',
+        () async {
+      final bridge = _FakeKvmBridge(
+        localDisplaysJson: jsonEncode(
+          _dualLocalDisplays.map((d) => d.toJson()).toList(),
+        ),
+      );
+      const savedLayout = VibeKvmLayoutConfig(
+        targetDisplayId: 1,
+        edge: VibeKvmEdge.left,
+        scrollInvert: true,
+        scrollMultiplier: 0.25,
+        toggleHotkey: VibeKvmHotkey(keycode: 37, control: true, option: true),
+      );
+      bridge.localOptions[kOptionVibeKvmConfigJson] = jsonEncode({
+        '111222333': savedLayout.toJson(),
+      });
+      // Daemon-synced Config options intentionally empty.
+      bridge.options[kOptionVibeKvmConfigJson] = '';
+
+      final controller = VibeKvmController(bridge: bridge);
+      addTearDown(controller.dispose);
+      await controller.initialize();
+
+      expect(controller.hasSavedLayout('111222333'), isTrue);
+      final restored = controller.layoutForPeer('111222333');
+      expect(restored.targetDisplayId, 1);
+      expect(restored.edge, VibeKvmEdge.left);
+      expect(restored.scrollInvert, isTrue);
+      expect(restored.scrollMultiplier, closeTo(0.25, 0.001));
+      expect(restored.toggleHotkey?.keycode, 37);
+    });
+  });
+
+  group('VibeKvmSetupDialog widget tests', () {
+    Future<VibeKvmSetupResult?> openDialog(
+      WidgetTester tester, {
+      required ThemeData theme,
+      required VibeLocale locale,
+      bool isLiveSession = false,
+    }) async {
+      VibeL10n.setTestLocale(locale);
+      tester.view.physicalSize = const Size(1280, 820);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      VibeKvmSetupResult? captured;
+      await tester.pumpWidget(
+        VibeL10nScope(
+          locale: locale,
+          child: MaterialApp(
+            theme: theme,
+            home: Builder(
+              builder: (ctx) => Scaffold(
+                body: Center(
+                  child: ElevatedButton(
+                    onPressed: () async {
+                      captured = await showVibeKvmSetupDialog(
+                        ctx,
+                        peerId: '111222333',
+                        peerName: 'Work MacBook Pro',
+                        localDisplays: _dualLocalDisplays,
+                        remoteDisplays: _dualRemoteDisplays,
+                        initialLayout: const VibeKvmLayoutConfig(
+                          targetDisplayId: 2,
+                          edge: VibeKvmEdge.right,
+                          toggleHotkey: kDefaultVibeKvmToggleHotkey,
+                        ),
+                        initialPreferThunderbolt: true,
+                        initialDragDropEnabled: true,
+                        isLiveSession: isLiveSession,
+                      );
+                    },
+                    child: const Text('Open'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      return captured;
+    }
+
+    testWidgets(
+        'supports two-way dropdown/edge sync, blocks internal seam, and snaps on drag',
+        (tester) async {
+      VibeKvmSetupResult? result;
+      VibeL10n.setTestLocale(VibeLocale.zhCn);
+      tester.view.physicalSize = const Size(1280, 820);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        VibeL10nScope(
+          locale: VibeLocale.zhCn,
+          child: MaterialApp(
+            theme: MyTheme.lightTheme,
+            home: Builder(
+              builder: (ctx) => Scaffold(
+                body: Center(
+                  child: ElevatedButton(
+                    onPressed: () async {
+                      result = await showVibeKvmSetupDialog(
+                        ctx,
+                        peerId: '111222333',
+                        peerName: 'Work MacBook Pro',
+                        localDisplays: _dualLocalDisplays,
+                        remoteDisplays: _dualRemoteDisplays,
+                        initialLayout: const VibeKvmLayoutConfig(
+                          targetDisplayId: 2,
+                          edge: VibeKvmEdge.right,
+                          toggleHotkey: kDefaultVibeKvmToggleHotkey,
+                        ),
+                        initialPreferThunderbolt: true,
+                        initialDragDropEnabled: true,
+                      );
+                    },
+                    child: const Text('Open'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('vibe-kvm-setup-dialog')), findsOneWidget);
+
+      // Display 2 left edge is an internal seam -> tapping it should NOT change edge.
+      await tester.tap(find.byKey(const ValueKey('vibe-kvm-edge-left')));
+      await tester.pumpAndSettle();
+
+      // Switch exit display to Display 1 by clicking its tile on the canvas;
+      // its right edge is blocked so it auto-adjusts to an open edge.
+      await tester.tap(find.byKey(const ValueKey('vibe-kvm-local-display-1')));
+      await tester.pumpAndSettle();
+
+      // Now select Top edge on Display 1.
+      await tester.tap(find.byKey(const ValueKey('vibe-kvm-edge-top')));
+      await tester.pumpAndSettle();
+
+      // Drag remote display group far to the left so it snaps to Display 1's Left edge.
+      final remoteGroup = find.byKey(const ValueKey('vibe-kvm-remote-drag-group'));
+      await tester.drag(remoteGroup, const Offset(-320, 40));
+      await tester.pumpAndSettle();
+
+      // Save and start.
+      await tester.tap(find.byKey(const ValueKey('vibe-kvm-setup-save-and-start')));
+      await tester.pumpAndSettle();
+
+      expect(result, isNotNull);
+      expect(result!.startOrApplyLive, isTrue);
+      expect(result!.layout.targetDisplayId, 1);
+      expect(result!.layout.edge, VibeKvmEdge.left);
+    });
+
+    testWidgets('rejects hard escape combo Ctrl+Opt+Cmd+Esc in hotkey recorder',
+        (tester) async {
+      await openDialog(
+        tester,
+        theme: MyTheme.darkTheme,
+        locale: VibeLocale.en,
+        isLiveSession: true,
+      );
+      expect(find.byKey(const ValueKey('vibe-kvm-setup-dialog')), findsOneWidget);
+
+      // Enter recording mode.
+      await tester.tap(find.byKey(const ValueKey('vibe-kvm-hotkey-recorder')));
+      await tester.pumpAndSettle();
+
+      // Press Ctrl + Opt + Cmd + Esc.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('vibe-kvm-hotkey-error')), findsOneWidget);
+
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.escape);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+
+      // Zero RenderFlex overflow exceptions in Dark + English long text.
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'clamps contract-valid scrollMultiplier values [0.25, 4.0] cleanly when expanding advanced tuning',
+        (tester) async {
+      for (final mult in const [0.25, 4.0]) {
+        VibeL10n.setTestLocale(VibeLocale.en);
+        tester.view.physicalSize = const Size(1280, 820);
+        tester.view.devicePixelRatio = 1.0;
+
+        await tester.pumpWidget(
+          VibeL10nScope(
+            locale: VibeLocale.en,
+            child: MaterialApp(
+              theme: MyTheme.lightTheme,
+              home: Scaffold(
+                body: VibeKvmSetupDialog(
+                  key: ValueKey('vibe-kvm-adv-clamp-$mult'),
+                  peerId: '111222333',
+                  peerName: 'Work MacBook Pro',
+                  localDisplays: _dualLocalDisplays,
+                  remoteDisplays: _dualRemoteDisplays,
+                  initialLayout: VibeKvmLayoutConfig(
+                    targetDisplayId: 2,
+                    edge: VibeKvmEdge.right,
+                    scrollMultiplier: mult,
+                  ),
+                  initialPreferThunderbolt: true,
+                  initialDragDropEnabled: true,
+                ),
+              ),
+            ),
+          ),
+        );
+
+        final toggleFinder =
+            find.byKey(const ValueKey('vibe-kvm-advanced-toggle'));
+        await tester.ensureVisible(toggleFinder);
+        await tester.pumpAndSettle();
+        await tester.tap(toggleFinder);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('vibe-kvm-adv-scroll-speed')),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      }
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+  });
+
+  group('VibeHomeWorkbenchView Input Share entry & permission dialog', () {
+    testWidgets('shows Input Share controls on macOS cards and hides on iOS cards',
+        (tester) async {
+      VibeL10n.setTestLocale(VibeLocale.en);
+      tester.view.physicalSize = const Size(1160, 760);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final mac = _macDevice();
+      final phone = _iosDevice();
+      var primaryTapped = false;
+      var configTapped = false;
+
+      await tester.pumpWidget(
+        VibeL10nScope(
+          locale: VibeLocale.en,
+          child: MaterialApp(
+            theme: MyTheme.lightTheme,
+            home: VibeHomeWorkbenchView(
+              devices: [mac, phone],
+              serverTime: 1700000080,
+              isLoading: false,
+              isRefreshing: false,
+              myId: '999888777',
+              gatewayHost: 'vr.example.test:9443',
+              svcStatus: SvcStatus.ready,
+              svcStopped: false,
+              wssEnabled: true,
+              isLoggedIn: true,
+              userName: 'dev',
+              apiServerConfigured: true,
+              hasWhitelist: true,
+              hasPermanentPassword: true,
+              permissions: const VibePermissionSnapshot(
+                screenRecording: false,
+                accessibility: true,
+                inputMonitoring: true,
+              ),
+              activeNav: VibeHomeNavTab.devices,
+              themeMode: ThemeMode.light,
+              onSelectNav: (_) {},
+              onToggleService: (_) {},
+              onRefreshDevices: () {},
+              onConnect: (_, __) {},
+              onCopyMyId: () {},
+              onLogin: () {},
+              onLogout: () {},
+              onRequestPermission: (_) {},
+              onCycleThemeMode: () {},
+              settingsBuilder: (_) => const SizedBox(),
+              kvmSupported: true,
+              kvmState: const VibeKvmState(
+                status: VibeKvmStatus.activeRemote,
+                peerId: '111222333',
+                peerName: 'Work MacBook Pro',
+                focus: VibeKvmFocus.remote,
+                route: 'thunderbolt',
+                rttMs: 0,
+              ),
+              onKvmPrimaryAction: (_) => primaryTapped = true,
+              onKvmConfigure: (_) => configTapped = true,
+              onKvmTogglePause: () {},
+              onKvmStop: () {},
+            ),
+          ),
+        ),
+      );
+
+      expect(find.byKey(ValueKey('vibe-kvm-banner-active-${mac.id}')), findsOneWidget);
+      expect(find.byKey(ValueKey('vibe-action-kvm-${mac.id}')), findsOneWidget);
+      // Mobile device card must NOT show macOS Input Share controls.
+      expect(find.byKey(ValueKey('vibe-action-kvm-${phone.id}')), findsNothing);
+
+      await tester.tap(find.byKey(ValueKey('vibe-action-kvm-${mac.id}')));
+      await tester.tap(find.byKey(ValueKey('vibe-kvm-layout-${mac.id}')));
+      await tester.pump();
+      expect(primaryTapped, isTrue);
+      expect(configTapped, isTrue);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'permission dialog checks Accessibility & Input Monitoring without falsely requiring Screen Recording',
+        (tester) async {
+      VibeL10n.setTestLocale(VibeLocale.zhCn);
+      var currentPerms = const VibePermissionSnapshot(
+        screenRecording: false,
+        accessibility: false,
+        inputMonitoring: false,
+      );
+      bool? dialogResult;
+
+      await tester.pumpWidget(
+        VibeL10nScope(
+          locale: VibeLocale.zhCn,
+          child: MaterialApp(
+            theme: MyTheme.lightTheme,
+            home: Builder(
+              builder: (ctx) => Scaffold(
+                body: ElevatedButton(
+                  onPressed: () async {
+                    dialogResult = await showVibeKvmPermissionDialog(
+                      ctx,
+                      probePermissions: () => currentPerms,
+                      onRequestPermission: (kind) async {
+                        if (kind == VibePermissionKind.accessibility) {
+                          currentPerms = VibePermissionSnapshot(
+                            screenRecording: false,
+                            accessibility: true,
+                            inputMonitoring: currentPerms.inputMonitoring,
+                          );
+                        } else if (kind == VibePermissionKind.inputMonitoring) {
+                          currentPerms = VibePermissionSnapshot(
+                            screenRecording: false,
+                            accessibility: currentPerms.accessibility,
+                            inputMonitoring: true,
+                          );
+                        }
+                      },
+                    );
+                  },
+                  child: const Text('CheckPerms'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('CheckPerms'));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('vibe-kvm-permission-dialog')), findsOneWidget);
+      expect(find.byKey(const ValueKey('vibe-kvm-perm-accessibility')), findsOneWidget);
+      expect(find.byKey(const ValueKey('vibe-kvm-perm-input-monitoring')), findsOneWidget);
+      expect(
+        find.text(VibeL10n.zhCn.kvmPermZeroScreenRecordingNote),
+        findsOneWidget,
+      );
+
+      // Authorize Accessibility & Input Monitoring (leaving screenRecording == false!)
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('vibe-kvm-perm-accessibility')),
+          matching: find.text(VibeL10n.zhCn.kvmPermOpenSettings),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const ValueKey('vibe-kvm-perm-input-monitoring')),
+          matching: find.text(VibeL10n.zhCn.kvmPermOpenSettings),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Re-check succeeds even with screenRecording == false.
+      await tester.tap(find.byKey(const ValueKey('vibe-kvm-perm-recheck')));
+      await tester.pumpAndSettle();
+      expect(dialogResult, isTrue);
+    });
+  });
+}

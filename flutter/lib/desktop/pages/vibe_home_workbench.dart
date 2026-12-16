@@ -4,9 +4,10 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common.dart' hide Dialog;
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/vibe_auth_service.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
@@ -15,10 +16,12 @@ import 'package:flutter_hbb/common/vibe_update_controller.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_devices_controller.dart';
+import 'package:flutter_hbb/desktop/pages/vibe_kvm_controller.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_account_center_modal.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_auth_modal.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_contact_modal.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_kvm_setup_dialog.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_local_settings_panel.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_update_dialog.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -106,6 +109,7 @@ class VibeHomeWorkbench extends StatefulWidget {
     this.permissionProbe,
     this.permissionRequester,
     this.updateController,
+    this.kvmController,
     this.bindNativeMenuChannel = true,
   });
 
@@ -117,6 +121,7 @@ class VibeHomeWorkbench extends StatefulWidget {
   final VibePermissionProbe? permissionProbe;
   final VibePermissionRequester? permissionRequester;
   final VibeUpdateController? updateController;
+  final VibeKvmController? kvmController;
   final bool bindNativeMenuChannel;
 
   @override
@@ -131,6 +136,8 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
   late final VibeDevicesController _devicesController;
   late final VibeUpdateController _updateController;
   late final bool _ownsUpdateController;
+  late final VibeKvmController _kvmController;
+  late final bool _ownsKvmController;
   late final RxBool _svcStopped;
 
   Timer? _statusTimer;
@@ -148,6 +155,8 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
   bool _queryingPermanentPassword = false;
   bool _watchingInputMonitoring = false;
   bool _updateDialogOpen = false;
+  bool _kvmSetupDialogOpen = false;
+  bool _kvmPasswordDialogOpen = false;
   bool _boundNativeMenuChannel = false;
   SvcStatus _lastSvcStatus = SvcStatus.connecting;
   VibeTrayMenuSnapshot? _lastTraySnapshot;
@@ -166,6 +175,11 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     _updateController = widget.updateController ?? VibeUpdateController();
     _updateController.addListener(_onUpdateChanged);
     unawaited(_updateController.initialize());
+
+    _ownsKvmController = widget.kvmController == null;
+    _kvmController = widget.kvmController ?? VibeKvmController();
+    _kvmController.addListener(_onKvmChanged);
+    unawaited(_kvmController.initialize());
 
     _devicesController = VibeDevicesController.live(
       onUnauthorized: _handleAuthExpired,
@@ -237,6 +251,10 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     if (_ownsUpdateController) {
       _updateController.dispose();
     }
+    _kvmController.removeListener(_onKvmChanged);
+    if (_ownsKvmController) {
+      _kvmController.dispose();
+    }
     _devicesController.removeListener(_onDevicesChanged);
     _devicesController.dispose();
     super.dispose();
@@ -246,6 +264,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
   void didChangeDependencies() {
     super.didChangeDependencies();
     _syncNativeStatusBarMenu(localeOverride: context.vibeLocale);
+    _kvmController.syncNativePresentation();
   }
 
   int get _activeIncomingSessionCount {
@@ -280,6 +299,269 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
 
   void _onUpdateChanged() {
     if (mounted) setState(() {});
+  }
+
+  void _onKvmChanged() {
+    if (!mounted) return;
+    if (_kvmController.state.needsPassword && !_kvmPasswordDialogOpen) {
+      unawaited(_showKvmPasswordDialog());
+    }
+    setState(() {});
+  }
+
+  Future<bool> _ensureKvmControllerPermissions() async {
+    final latest = _probePermissions();
+    if (latest != _permissions && mounted) {
+      setState(() => _permissions = latest);
+    }
+    if (latest.accessibility && latest.inputMonitoring) {
+      return true;
+    }
+    if (!mounted) return false;
+    final granted = await showVibeKvmPermissionDialog(
+      context,
+      probePermissions: () => _probePermissions(),
+      onRequestPermission: (kind) async {
+        await _requestPermission(kind);
+      },
+    );
+    if (!mounted) return false;
+    final rechecked = _probePermissions();
+    if (rechecked != _permissions) {
+      setState(() => _permissions = rechecked);
+    }
+    return granted == true &&
+        rechecked.accessibility &&
+        rechecked.inputMonitoring;
+  }
+
+  Future<void> _handleKvmPrimaryAction(VibeDeviceItem device) async {
+    final kvm = _kvmController.state;
+    if (kvm.isRunningForPeer(device.id)) {
+      switch (kvm.status) {
+        case VibeKvmStatus.connecting:
+          await _kvmController.stopSharing();
+          return;
+        case VibeKvmStatus.paused:
+          await _kvmController.resumeSharing();
+          return;
+        case VibeKvmStatus.activeLocal:
+        case VibeKvmStatus.activeRemote:
+          await _kvmController.switchFocus();
+          return;
+        case VibeKvmStatus.idle:
+        case VibeKvmStatus.error:
+          break;
+      }
+    }
+
+    final permitted = await _ensureKvmControllerPermissions();
+    if (!permitted || !mounted) return;
+
+    if (!_kvmController.hasSavedLayout(device.id)) {
+      await _handleKvmConfigure(device);
+      return;
+    }
+
+    await _kvmController.startSharing(
+      peerId: device.id,
+      peerName: device.displayTitle,
+    );
+  }
+
+  Future<void> _handleKvmConfigure(VibeDeviceItem device) async {
+    if (!mounted || _kvmSetupDialogOpen) return;
+    _kvmSetupDialogOpen = true;
+    try {
+      final displays = await _kvmController.refreshLocalDisplays();
+      if (!mounted) return;
+      final isLive = _kvmController.state.isRunningForPeer(device.id);
+      final result = await showVibeKvmSetupDialog(
+        context,
+        peerId: device.id,
+        peerName: device.displayTitle,
+        localDisplays: displays,
+        remoteDisplays: _kvmController.remoteDisplaysForPeer(device.id),
+        initialLayout: _kvmController.layoutForPeer(device.id),
+        initialPreferThunderbolt: _kvmController.preferThunderboltBridge,
+        initialDragDropEnabled: _kvmController.dragDropEnabled,
+        isLiveSession: isLive,
+        onRedetectDisplays: _kvmController.refreshLocalDisplays,
+      );
+      if (result == null || !mounted) return;
+
+      await _kvmController.saveLayout(
+        device.id,
+        result.layout,
+        preferThunderboltBridge: result.preferThunderboltBridge,
+        dragDropEnabled: result.dragDropEnabled,
+      );
+      if (!mounted) return;
+
+      if (result.startOrApplyLive && !isLive) {
+        final permitted = await _ensureKvmControllerPermissions();
+        if (!permitted || !mounted) return;
+        await _kvmController.startSharing(
+          peerId: device.id,
+          peerName: device.displayTitle,
+          layout: result.layout,
+        );
+      } else {
+        showToast(
+          isLive
+              ? context.vibeL10n.kvmToastLayoutApplied
+              : context.vibeL10n.kvmToastLayoutSaved,
+        );
+      }
+    } finally {
+      _kvmSetupDialogOpen = false;
+    }
+  }
+
+  Future<void> _handleKvmConfigureActivePeer() async {
+    final activeId = _kvmController.state.peerId;
+    if (activeId.isEmpty || !mounted) return;
+    final matched = _devicesController.devices.firstWhereOrNull(
+      (d) => trimID(d.id) == trimID(activeId),
+    );
+    final device = matched ??
+        VibeDeviceItem(
+          id: activeId,
+          alias: _kvmController.state.peerName,
+          platform: kPeerPlatformMacOS,
+          online: true,
+        );
+    await _handleKvmConfigure(device);
+  }
+
+  Future<void> _showKvmPasswordDialog() async {
+    if (!mounted || _kvmPasswordDialogOpen) return;
+    _kvmPasswordDialogOpen = true;
+    final peerName = _kvmController.state.peerName.isNotEmpty
+        ? _kvmController.state.peerName
+        : _kvmController.state.peerId;
+    final pwController = TextEditingController();
+    var remember = true;
+    try {
+      final submitted = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) {
+          final glass = VibeGlassTheme.of(ctx);
+          final l10n = ctx.vibeL10n;
+          return StatefulBuilder(
+            builder: (ctx, setDialogState) {
+              return Dialog(
+                backgroundColor: Colors.transparent,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 400),
+                  child: Container(
+                    padding: const EdgeInsets.all(20),
+                    decoration: BoxDecoration(
+                      color: glass.isDark
+                          ? const Color.fromRGBO(28, 38, 60, 0.96)
+                          : const Color.fromRGBO(255, 255, 255, 0.96),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(
+                        color: glass.isDark
+                            ? glass.glassBorderInner
+                            : glass.glassBorderOuter,
+                      ),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          l10n.kvmPasswordDialogTitle(peerName),
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w700,
+                            color: glass.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          l10n.kvmPasswordDialogSubtitle,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: glass.textSecondary,
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        TextField(
+                          controller: pwController,
+                          obscureText: true,
+                          autofocus: true,
+                          decoration: InputDecoration(
+                            hintText: l10n.kvmPasswordHint,
+                          ),
+                          onSubmitted: (_) {
+                            if (pwController.text.isNotEmpty) {
+                              Navigator.of(ctx).pop(true);
+                            }
+                          },
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Checkbox(
+                              value: remember,
+                              onChanged: (v) =>
+                                  setDialogState(() => remember = v ?? true),
+                            ),
+                            Expanded(
+                              child: Text(
+                                l10n.kvmPasswordRemember,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: glass.textSecondary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            VibeGlassDialogButton(
+                              label: l10n.commonCancel,
+                              variant: VibeGlassButtonVariant.secondary,
+                              onPressed: () => Navigator.of(ctx).pop(false),
+                            ),
+                            const SizedBox(width: 8),
+                            VibeGlassDialogButton(
+                              label: l10n.kvmPasswordSubmit,
+                              variant: VibeGlassButtonVariant.primary,
+                              onPressed: () {
+                                if (pwController.text.isEmpty) return;
+                                Navigator.of(ctx).pop(true);
+                              },
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          );
+        },
+      );
+      if (submitted == true && pwController.text.isNotEmpty) {
+        await _kvmController.submitPassword(
+          pwController.text,
+          remember: remember,
+        );
+      } else {
+        await _kvmController.stopSharing();
+      }
+    } finally {
+      pwController.dispose();
+      _kvmPasswordDialogOpen = false;
+    }
   }
 
   Future<void> _drainPendingMacHostMethod() async {
@@ -362,6 +644,33 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
         setState(() {
           _activeNav = VibeHomeNavTab.devices;
         });
+      }
+      return;
+    }
+    if (method == 'vibeKvmTrayAction') {
+      if (arguments is! Map) return;
+      final action = arguments['action']?.toString() ?? '';
+      switch (action) {
+        case 'switchFocus':
+          await _kvmController.switchFocus();
+          return;
+        case 'pause':
+          await _kvmController.pauseSharing();
+          return;
+        case 'resume':
+          await _kvmController.resumeSharing();
+          return;
+        case 'stop':
+          await _kvmController.stopSharing();
+          return;
+        case 'openSetup':
+          await ensureMainWindowRegisteredForNativeWake();
+          if (!mounted) return;
+          if (_activeNav != VibeHomeNavTab.devices) {
+            setState(() => _activeNav = VibeHomeNavTab.devices);
+          }
+          await _handleKvmConfigureActivePeer();
+          return;
       }
       return;
     }
@@ -768,6 +1077,19 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       onOpenContact: () => showVibeContactModal(context),
       onRequestPermission: _requestPermission,
       onCycleThemeMode: _handleCycleThemeMode,
+      kvmState: _kvmController.state,
+      kvmSupported: _kvmController.isSupported,
+      onKvmPrimaryAction: _handleKvmPrimaryAction,
+      onKvmConfigure: _handleKvmConfigure,
+      onKvmTogglePause: () {
+        if (_kvmController.state.status == VibeKvmStatus.paused) {
+          unawaited(_kvmController.resumeSharing());
+        } else {
+          unawaited(_kvmController.pauseSharing());
+        }
+      },
+      onKvmStop: () => unawaited(_kvmController.stopSharing()),
+      onKvmDismissError: _kvmController.dismissError,
       updateState:
           _updateController.isSupported ? _updateController.state : null,
       showSettingsUpdateDot: _updateController.showSidebarDot,
@@ -870,6 +1192,13 @@ class VibeHomeWorkbenchView extends StatefulWidget {
     this.onStartWindowDrag,
     this.onEndWindowDrag,
     this.onToggleMaximize,
+    this.kvmState = const VibeKvmState(),
+    this.kvmSupported = false,
+    this.onKvmPrimaryAction,
+    this.onKvmConfigure,
+    this.onKvmTogglePause,
+    this.onKvmStop,
+    this.onKvmDismissError,
     this.updateState,
     this.showSettingsUpdateDot = false,
     this.showUpdateBanner = false,
@@ -919,6 +1248,13 @@ class VibeHomeWorkbenchView extends StatefulWidget {
   final VoidCallback? onStartWindowDrag;
   final VoidCallback? onEndWindowDrag;
   final VoidCallback? onToggleMaximize;
+  final VibeKvmState kvmState;
+  final bool kvmSupported;
+  final ValueChanged<VibeDeviceItem>? onKvmPrimaryAction;
+  final ValueChanged<VibeDeviceItem>? onKvmConfigure;
+  final VoidCallback? onKvmTogglePause;
+  final VoidCallback? onKvmStop;
+  final VoidCallback? onKvmDismissError;
   final VibeUpdateState? updateState;
   final bool showSettingsUpdateDot;
   final bool showUpdateBanner;
@@ -2025,6 +2361,17 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                       shortcutIndex: shortcutMap[device.id],
                       onConnect: (action) =>
                           widget.onConnect(device.id, action),
+                      kvmState: widget.kvmState,
+                      kvmSupported: widget.kvmSupported,
+                      onKvmPrimaryAction: widget.onKvmPrimaryAction != null
+                          ? () => widget.onKvmPrimaryAction!(device)
+                          : null,
+                      onKvmConfigure: widget.onKvmConfigure != null
+                          ? () => widget.onKvmConfigure!(device)
+                          : null,
+                      onKvmTogglePause: widget.onKvmTogglePause,
+                      onKvmStop: widget.onKvmStop,
+                      onKvmDismissError: widget.onKvmDismissError,
                     );
                   },
                 ),
@@ -2840,18 +3187,57 @@ class _PermissionRowState extends State<_PermissionRow> {
   }
 }
 
+bool _isMacOsKvmEligibleDevice(VibeDeviceItem device) {
+  if (device.formFactor == VibeDeviceFormFactor.mobile) return false;
+  final plat = device.platform.trim().toLowerCase();
+  final os = device.os.trim().toLowerCase();
+  final combined = '$plat $os';
+  if (combined.contains('windows') ||
+      combined.contains('linux') ||
+      combined.contains('android') ||
+      combined.contains('ios')) {
+    return false;
+  }
+  return true;
+}
+
 class _VibeDeviceCard extends StatelessWidget {
   const _VibeDeviceCard({
     required this.device,
     required this.serverTime,
     required this.shortcutIndex,
     required this.onConnect,
+    this.kvmState = const VibeKvmState(),
+    this.kvmSupported = false,
+    this.onKvmPrimaryAction,
+    this.onKvmConfigure,
+    this.onKvmTogglePause,
+    this.onKvmStop,
+    this.onKvmDismissError,
   });
 
   final VibeDeviceItem device;
   final int serverTime;
   final int? shortcutIndex;
   final ValueChanged<VibeConnectAction> onConnect;
+  final VibeKvmState kvmState;
+  final bool kvmSupported;
+  final VoidCallback? onKvmPrimaryAction;
+  final VoidCallback? onKvmConfigure;
+  final VoidCallback? onKvmTogglePause;
+  final VoidCallback? onKvmStop;
+  final VoidCallback? onKvmDismissError;
+
+  bool get _showKvmControls =>
+      kvmSupported && _isMacOsKvmEligibleDevice(device);
+
+  bool get _isKvmForThisCard => _showKvmControls && kvmState.isForPeer(device.id);
+
+  bool get _isKvmRunningForThisCard =>
+      _isKvmForThisCard && kvmState.isRunning;
+
+  bool get _isKvmErrorForThisCard =>
+      _isKvmForThisCard && kvmState.status == VibeKvmStatus.error;
 
   @override
   Widget build(BuildContext context) {
@@ -2862,9 +3248,24 @@ class _VibeDeviceCard extends StatelessWidget {
     final secondaryStatusLine = _buildSecondaryStatusLine(heartbeat, l10n);
     final rightCaption = _buildRightCaption(l10n);
 
+    Color? activeCardBorder;
+    if (_isKvmRunningForThisCard) {
+      if (kvmState.status == VibeKvmStatus.paused) {
+        activeCardBorder = glass.amber.withAlpha(glass.isDark ? 160 : 140);
+      } else if (kvmState.isThunderbolt) {
+        activeCardBorder = glass.brandOrbitEnd.withAlpha(glass.isDark ? 180 : 165);
+      } else if (kvmState.status == VibeKvmStatus.connecting) {
+        activeCardBorder =
+            glass.brandOrbitStart.withAlpha(glass.isDark ? 150 : 120);
+      } else {
+        activeCardBorder = glass.mint.withAlpha(glass.isDark ? 170 : 150);
+      }
+    }
+
     return VibeGlassCard(
       key: ValueKey('vibe-device-card-${device.id}'),
       hoverable: true,
+      borderColor: activeCardBorder,
       padding: const EdgeInsets.all(18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2942,45 +3343,48 @@ class _VibeDeviceCard extends StatelessWidget {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: device.online ? glass.mintSoft : glass.divider,
-                      borderRadius: BorderRadius.circular(glass.pillRadius),
-                      border: Border.all(
-                        color: (device.online ? glass.mint : glass.textMuted)
-                            .withAlpha(device.online ? 85 : 55),
-                        width: 1,
+                  if (_isKvmRunningForThisCard && kvmState.isConnected)
+                    _buildKvmFocusHeaderPill(glass, l10n)
+                  else
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 11, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: device.online ? glass.mintSoft : glass.divider,
+                        borderRadius: BorderRadius.circular(glass.pillRadius),
+                        border: Border.all(
+                          color: (device.online ? glass.mint : glass.textMuted)
+                              .withAlpha(device.online ? 85 : 55),
+                          width: 1,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                              color:
+                                  device.online ? glass.mint : glass.textMuted,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            device.online
+                                ? l10n.deviceStatusOnline
+                                : l10n.deviceStatusOffline,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color:
+                                  device.online ? glass.mint : glass.textMuted,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 7,
-                          height: 7,
-                          decoration: BoxDecoration(
-                            color:
-                                device.online ? glass.mint : glass.textMuted,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          device.online
-                              ? l10n.deviceStatusOnline
-                              : l10n.deviceStatusOffline,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color:
-                                device.online ? glass.mint : glass.textMuted,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
                   if (rightCaption.isNotEmpty) ...[
                     const SizedBox(height: 6),
                     Text(
@@ -2995,6 +3399,10 @@ class _VibeDeviceCard extends StatelessWidget {
               ),
             ],
           ),
+          if (_isKvmRunningForThisCard || _isKvmErrorForThisCard) ...[
+            const SizedBox(height: 12),
+            _buildKvmStatusBanner(context, glass, l10n),
+          ],
           const SizedBox(height: 14),
           Divider(height: 1, color: glass.divider),
           const SizedBox(height: 13),
@@ -3012,6 +3420,8 @@ class _VibeDeviceCard extends StatelessWidget {
                       icon: Icons.play_arrow_rounded,
                       onPressed: () => onConnect(VibeConnectAction.desktop),
                     ),
+                    if (_showKvmControls)
+                      _buildKvmActionControl(context, glass, l10n),
                     VibeGlassCapsule(
                       key: ValueKey('vibe-action-file-${device.id}'),
                       label: l10n.workbenchActionFileTransfer,
@@ -3040,6 +3450,333 @@ class _VibeDeviceCard extends StatelessWidget {
                 VibeKeycap(text: l10n.workbenchShortcutKeycap(shortcutIndex!)),
               ],
             ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildKvmFocusHeaderPill(VibeGlassTheme glass, VibeStrings l10n) {
+    final isRemote = kvmState.isActiveRemote;
+    final focusName =
+        isRemote ? device.displayTitle : l10n.kvmLocalDeviceName;
+    final accent = kvmState.isThunderbolt
+        ? glass.brandOrbitEnd
+        : (isRemote ? glass.brandOrbitStart : glass.mint);
+    final bg = kvmState.isThunderbolt
+        ? glass.brandSoft
+        : (isRemote ? glass.brandSoft : glass.mintSoft);
+    return Container(
+      key: ValueKey('vibe-kvm-focus-pill-${device.id}'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(glass.pillRadius),
+        border: Border.all(
+          color: accent.withAlpha(glass.isDark ? 120 : 85),
+          width: 1,
+        ),
+      ),
+      child: Text(
+        l10n.kvmFocusBadge(focusName),
+        style: TextStyle(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w700,
+          color: accent,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildKvmStatusBanner(
+    BuildContext context,
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+  ) {
+    if (_isKvmErrorForThisCard) {
+      return Container(
+        key: ValueKey('vibe-kvm-banner-error-${device.id}'),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: glass.coralSoft,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: glass.coral.withAlpha(110), width: 1),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.error_outline_rounded, size: 15, color: glass.coral),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                formatVibeKvmErrorMessage(l10n, kvmState),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: glass.coral,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            _BannerActionChip(
+              key: ValueKey('vibe-kvm-retry-${device.id}'),
+              label: l10n.kvmActionRetry,
+              textColor: glass.brandOrbitStart,
+              bgColor: glass.brandSoft,
+              onTap: onKvmPrimaryAction,
+            ),
+            const SizedBox(width: 6),
+            _BannerActionChip(
+              key: ValueKey('vibe-kvm-dismiss-${device.id}'),
+              label: l10n.kvmActionDismiss,
+              textColor: glass.textSecondary,
+              bgColor: glass.glassElevated,
+              onTap: onKvmDismissError,
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (kvmState.status == VibeKvmStatus.connecting) {
+      return Container(
+        key: ValueKey('vibe-kvm-banner-connecting-${device.id}'),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: glass.brandSoft,
+          borderRadius: BorderRadius.circular(12),
+          border:
+              Border.all(color: glass.brandOrbitStart.withAlpha(85), width: 1),
+        ),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 13,
+              height: 13,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.8,
+                valueColor: AlwaysStoppedAnimation<Color>(glass.brandOrbitStart),
+              ),
+            ),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Text(
+                l10n.kvmStatusConnectingLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: glass.brandOrbitStart,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            _BannerActionChip(
+              key: ValueKey('vibe-kvm-cancel-${device.id}'),
+              label: l10n.kvmActionCancelConnect,
+              textColor: glass.coral,
+              bgColor: glass.coralSoft,
+              onTap: onKvmStop,
+            ),
+          ],
+        ),
+      );
+    }
+
+    final isPaused = kvmState.status == VibeKvmStatus.paused;
+    final isTb = kvmState.isThunderbolt && !isPaused;
+    final routeLabel = formatVibeKvmRouteLabel(l10n, kvmState.route, kvmState.rttMs);
+    final accent = isPaused
+        ? glass.amber
+        : (isTb ? glass.brandOrbitEnd : glass.mint);
+    final bg = isPaused
+        ? glass.amberSoft
+        : (isTb ? glass.brandSoft : glass.mintSoft);
+
+    final statusParts = <String>[
+      isPaused
+          ? l10n.kvmStatusPausedLabel
+          : (isTb ? l10n.kvmStatusThunderboltDirect : l10n.kvmStatusActiveLabel),
+      if (routeLabel.isNotEmpty) routeLabel,
+      if (!isPaused) l10n.kvmStatusZeroVideo,
+    ];
+
+    return Container(
+      key: ValueKey('vibe-kvm-banner-active-${device.id}'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: accent.withAlpha(glass.isDark ? 115 : 85),
+          width: 1,
+        ),
+      ),
+      child: Row(
+        children: [
+          if (isPaused)
+            Icon(Icons.pause_circle_outline_rounded, size: 15, color: accent)
+          else if (isTb)
+            Icon(Icons.bolt_rounded, size: 15, color: accent)
+          else
+            Container(
+              width: 7,
+              height: 7,
+              decoration: BoxDecoration(color: accent, shape: BoxShape.circle),
+            ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              statusParts.join(' · '),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: accent,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          _BannerActionChip(
+            key: ValueKey('vibe-kvm-layout-${device.id}'),
+            label: l10n.kvmActionLayout,
+            textColor: glass.textPrimary,
+            bgColor: glass.glassElevated,
+            onTap: onKvmConfigure,
+          ),
+          const SizedBox(width: 6),
+          _BannerActionChip(
+            key: ValueKey('vibe-kvm-pause-${device.id}'),
+            label: isPaused ? l10n.kvmActionResume : l10n.kvmActionPause,
+            textColor: glass.textPrimary,
+            bgColor: glass.glassElevated,
+            onTap: onKvmTogglePause,
+          ),
+          const SizedBox(width: 6),
+          _BannerActionChip(
+            key: ValueKey('vibe-kvm-stop-${device.id}'),
+            label: l10n.kvmActionDisconnect,
+            textColor: glass.coral,
+            bgColor: glass.coralSoft,
+            onTap: onKvmStop,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildKvmActionControl(
+    BuildContext context,
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+  ) {
+    if (_isKvmRunningForThisCard) {
+      if (kvmState.status == VibeKvmStatus.connecting) {
+        return VibeGlassCapsule(
+          key: ValueKey('vibe-action-kvm-${device.id}'),
+          label: l10n.kvmActionConnecting,
+          icon: Icons.sync_rounded,
+          textColor: glass.brandOrbitStart,
+          backgroundColor: glass.brandSoft,
+          borderColor: glass.brandOrbitStart.withAlpha(90),
+          onPressed: onKvmPrimaryAction,
+        );
+      }
+      if (kvmState.status == VibeKvmStatus.paused) {
+        return VibeGlassCapsule(
+          key: ValueKey('vibe-action-kvm-${device.id}'),
+          label: l10n.kvmActionResume,
+          icon: Icons.play_arrow_rounded,
+          textColor: glass.amber,
+          backgroundColor: glass.amberSoft,
+          borderColor: glass.amber.withAlpha(100),
+          onPressed: onKvmPrimaryAction,
+        );
+      }
+      final hotkeyText = kvmState.layout.toggleHotkey?.compactLabel ?? '';
+      final label = kvmState.isThunderbolt
+          ? l10n.kvmActionThunderboltSharing
+          : (hotkeyText.isNotEmpty
+              ? l10n.kvmActionSharingSwitchFocusWithHotkey(hotkeyText)
+              : l10n.kvmActionSharingSwitchFocus);
+      return VibeOrbitButton(
+        key: ValueKey('vibe-action-kvm-${device.id}'),
+        label: label,
+        icon: kvmState.isThunderbolt
+            ? Icons.bolt_rounded
+            : Icons.keyboard_alt_outlined,
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+        onPressed: onKvmPrimaryAction,
+      );
+    }
+
+    // Idle state: split liquid-glass capsule [⌨️ Share Input | ▾]
+    return Container(
+      decoration: BoxDecoration(
+        color: glass.brandSoft,
+        borderRadius: BorderRadius.circular(glass.pillRadius),
+        border: Border.all(
+          color: glass.brandOrbitStart.withAlpha(glass.isDark ? 100 : 75),
+          width: 1,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              key: ValueKey('vibe-action-kvm-${device.id}'),
+              onTap: onKvmPrimaryAction,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.keyboard_alt_outlined,
+                      size: 15,
+                      color: glass.brandOrbitStart,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      l10n.kvmActionShareInput,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: glass.brandOrbitStart,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Container(
+            width: 1,
+            height: 16,
+            color: glass.brandOrbitStart.withAlpha(55),
+          ),
+          Tooltip(
+            message: l10n.kvmActionConfigureTooltip,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                key: ValueKey('vibe-action-kvm-config-${device.id}'),
+                onTap: onKvmConfigure,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(6, 8, 9, 8),
+                  child: Icon(
+                    Icons.tune_rounded,
+                    size: 14,
+                    color: glass.brandOrbitStart,
+                  ),
+                ),
+              ),
+            ),
           ),
         ],
       ),
@@ -3080,6 +3817,324 @@ class _VibeDeviceCard extends StatelessWidget {
       return l10n.workbenchDeviceTagRecent;
     }
     return '';
+  }
+}
+
+class _BannerActionChip extends StatelessWidget {
+  const _BannerActionChip({
+    super.key,
+    required this.label,
+    required this.textColor,
+    required this.bgColor,
+    this.onTap,
+  });
+
+  final String label;
+  final Color textColor;
+  final Color bgColor;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: onTap != null
+          ? SystemMouseCursors.click
+          : SystemMouseCursors.basic,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+          decoration: BoxDecoration(
+            color: bgColor,
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: textColor,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Precise Input Share permission guidance modal (`K01` bottom-right).
+/// Checks Accessibility & Input Monitoring only — never falsely asks for
+/// Screen Recording permission since KVM runs a zero-video lightweight session.
+Future<bool?> showVibeKvmPermissionDialog(
+  BuildContext context, {
+  required VibePermissionProbe probePermissions,
+  required VibePermissionRequester onRequestPermission,
+}) {
+  return showDialog<bool>(
+    context: context,
+    builder: (ctx) => _VibeKvmPermissionDialog(
+      probePermissions: probePermissions,
+      onRequestPermission: onRequestPermission,
+    ),
+  );
+}
+
+class _VibeKvmPermissionDialog extends StatefulWidget {
+  const _VibeKvmPermissionDialog({
+    required this.probePermissions,
+    required this.onRequestPermission,
+  });
+
+  final VibePermissionProbe probePermissions;
+  final VibePermissionRequester onRequestPermission;
+
+  @override
+  State<_VibeKvmPermissionDialog> createState() =>
+      _VibeKvmPermissionDialogState();
+}
+
+class _VibeKvmPermissionDialogState extends State<_VibeKvmPermissionDialog> {
+  late VibePermissionSnapshot _perms;
+
+  @override
+  void initState() {
+    super.initState();
+    _perms = widget.probePermissions();
+  }
+
+  Future<void> _authorize(VibePermissionKind kind) async {
+    await widget.onRequestPermission(kind);
+    if (!mounted) return;
+    setState(() => _perms = widget.probePermissions());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
+
+    return Dialog(
+      key: const ValueKey('vibe-kvm-permission-dialog'),
+      backgroundColor: Colors.transparent,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color: glass.isDark
+                ? const Color.fromRGBO(26, 35, 56, 0.96)
+                : const Color.fromRGBO(255, 255, 255, 0.97),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: glass.isDark
+                  ? glass.glassBorderInner
+                  : glass.glassBorderOuter,
+            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.verified_user_outlined,
+                    size: 19,
+                    color: glass.mint,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      l10n.kvmPermDialogTitle,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: glass.textPrimary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                l10n.kvmPermDialogSubtitle,
+                style: TextStyle(fontSize: 12.5, color: glass.textSecondary),
+              ),
+              const SizedBox(height: 14),
+              _KvmPermissionItemRow(
+                rowKey: const ValueKey('vibe-kvm-perm-accessibility'),
+                title: l10n.kvmPermAccessibilityTitle,
+                subtitle: l10n.kvmPermAccessibilityDesc,
+                granted: _perms.accessibility,
+                actionLabel: l10n.kvmPermOpenSettings,
+                grantedLabel: l10n.kvmPermGrantedBadge,
+                onTap: () => _authorize(VibePermissionKind.accessibility),
+              ),
+              const SizedBox(height: 8),
+              _KvmPermissionItemRow(
+                rowKey: const ValueKey('vibe-kvm-perm-input-monitoring'),
+                title: l10n.kvmPermInputMonitoringTitle,
+                subtitle: l10n.kvmPermInputMonitoringDesc,
+                granted: _perms.inputMonitoring,
+                actionLabel: l10n.kvmPermOpenSettings,
+                grantedLabel: l10n.kvmPermGrantedBadge,
+                onTap: () => _authorize(VibePermissionKind.inputMonitoring),
+              ),
+              const SizedBox(height: 8),
+              _KvmPermissionItemRow(
+                rowKey: const ValueKey('vibe-kvm-perm-local-network'),
+                title: l10n.kvmPermLocalNetworkTitle,
+                subtitle: l10n.kvmPermLocalNetworkDesc,
+                granted: false,
+                informational: true,
+                actionLabel: l10n.kvmPermOpenSettings,
+                grantedLabel: l10n.kvmPermGrantedBadge,
+                onTap: () => launchUrl(Uri.parse(
+                    'x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork')),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+                decoration: BoxDecoration(
+                  color: glass.mintSoft,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: glass.mint.withAlpha(75), width: 1),
+                ),
+                child: Text(
+                  l10n.kvmPermZeroScreenRecordingNote,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: glass.mint,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  VibeGlassDialogButton(
+                    label: l10n.commonCancel,
+                    variant: VibeGlassButtonVariant.secondary,
+                    onPressed: () => Navigator.of(context).pop(false),
+                  ),
+                  const SizedBox(width: 8),
+                  VibeGlassDialogButton(
+                    key: const ValueKey('vibe-kvm-perm-recheck'),
+                    label: l10n.kvmPermRecheckAndContinue,
+                    variant: VibeGlassButtonVariant.primary,
+                    onPressed: () {
+                      final refreshed = widget.probePermissions();
+                      setState(() => _perms = refreshed);
+                      if (refreshed.accessibility &&
+                          refreshed.inputMonitoring) {
+                        Navigator.of(context).pop(true);
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _KvmPermissionItemRow extends StatelessWidget {
+  const _KvmPermissionItemRow({
+    required this.rowKey,
+    required this.title,
+    required this.subtitle,
+    required this.granted,
+    this.informational = false,
+    required this.actionLabel,
+    required this.grantedLabel,
+    required this.onTap,
+  });
+
+  final Key rowKey;
+  final String title;
+  final String subtitle;
+  final bool granted;
+  final bool informational;
+  final String actionLabel;
+  final String grantedLabel;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    final accent = granted
+        ? glass.mint
+        : (informational ? glass.amber : glass.coral);
+    final pillBg = granted
+        ? glass.mintSoft
+        : (informational ? glass.amberSoft : glass.coralSoft);
+
+    return Container(
+      key: rowKey,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: glass.isDark
+            ? const Color.fromRGBO(255, 255, 255, 0.04)
+            : const Color.fromRGBO(243, 246, 252, 0.92),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: glass.divider, width: 1),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: glass.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: TextStyle(fontSize: 11, color: glass.textMuted),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          MouseRegion(
+            cursor: granted
+                ? SystemMouseCursors.basic
+                : SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: granted ? null : onTap,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: pillBg,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: accent.withAlpha(85), width: 1),
+                ),
+                child: Text(
+                  granted ? grantedLabel : actionLabel,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: accent,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

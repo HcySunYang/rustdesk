@@ -233,6 +233,7 @@ const leaked = '未翻译字面量';
       const tablePaths = [
         'common/vibe_l10n/vibe_strings_workbench.dart',
         'common/vibe_l10n/vibe_strings_remote.dart',
+        'common/vibe_l10n/vibe_strings_kvm.dart',
       ];
 
       final violations = <String>[];

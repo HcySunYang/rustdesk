@@ -29,7 +29,7 @@
 | **`K0`** | **Figma 先行：键鼠共享全交互视觉画板设计（`K01`–`K03` Light/Dark）与视觉敲定** | **Wave 0 · P0 (硬前置)** | 无 | CTO + Senior Client Engineer | 否（用户视觉签字） | `[~]` |
 | **`K1`** | 零视频轻量会话协议 + 多屏矩形无回中相对移动 + Magic Mouse 滚动校准 | **Wave 1 · P0 (MVP)** | `K0` | Senior Core Engineer | 否（按需） | `[x]` |
 | **`K2`** | 主控端原生 `CGEventTap` 引擎 + 边缘/热键切换状态机 + P0 防锁死逃逸 | **Wave 1 · P0 (MVP)** | `K1` | Senior Core Engineer | **是（必审）** | `[x]` |
-| **`K3`** | 星港工作台入口 + 多屏拓扑可视化摆位 UI + 菜单栏状态与边缘呼吸光带 | **Wave 2 · P0 (MVP)** | `K0`, `K1`, `K2` | Senior Client Engineer（+ 少量 Core 桥接） | 否（按需） | `[ ]` |
+| **`K3`** | 星港工作台入口 + 多屏拓扑可视化摆位 UI + 菜单栏状态与边缘呼吸光带 | **Wave 2 · P0 (MVP)** | `K0`, `K1`, `K2` | Senior Client Engineer（+ 少量 Core 桥接） | 否（按需） | `[x]` |
 | **`K4`** | 跨边缘原生文件拖拽（`K1b` · 直拖进 AI Agent Chatbox / IDE / 浏览器 · 双方向） | **Wave 2 · P0** | `K2`, `K3` | Senior Core + Client Engineer | **是（必审）** | `[ ]` |
 | **`K5`** | 雷雳网桥 `bridge0` 极速直连 + Wi-Fi WMM 低抖动 + 休眠唤醒无感重连 | **Wave 3 · P1** | `K2` | Senior Core Engineer | **是（必审）** | `[ ]` |
 | **`K6`** | 操控精修（滚轮/死区/延迟微调面板）+ 大文件拖拽进度浮条 + 双 Mac 全链路验收 | **Wave 3 · P1** | `K3`, `K4`, `K5` | Senior Client + Core Engineer | 否（按需） | `[ ]` |
@@ -136,9 +136,9 @@
      - 复用既有 `NSStatusItem`（不新增第二个图标），在共享态展示 `→ MBP` / `⏸` / `↻` 与顶部「键鼠共享」菜单区；
      - 在 `viberemote/host` 注册 `kvmUpdateStatusBar` / `kvmShowEdgeGlow` / `kvmHideEdgeGlow`，以纯原生 `NSWindow`（`ignoresMouseEvents = true`，0 `BackdropFilter`）渲染 `3px` 呼吸边线与 `1.2s` 淡出焦点切换轻胶囊（含中继 `>60ms` 温和提示）。
 - **验收标准（DoD）**：
-  - [ ] Flutter 单测/Widget 测覆盖 `VibeKvmController` 状态迁移、双屏拓扑拖拽与下拉联动、逃逸热键防冲突校验、Light/Dark 与中/英长文本零溢出；
-  - [ ] `flutter analyze --no-pub` 0 新增 issues、`flutter test --no-pub`（含 `vibe_l10n_guard_test.dart` 与 `vibe_legacy_ui_guard_test.dart`）全绿；
-  - [ ] `./scripts/build-macos-dev.sh --release --skip-cargo --test` 产出 `VibeRemote.app` 且 `codesign --verify --deep --strict` 通过；
+  - [x] Flutter 单测/Widget 测覆盖 `VibeKvmController` 状态迁移、双屏拓扑拖拽与下拉联动、逃逸热键防冲突校验、Light/Dark 与中/英长文本零溢出；
+  - [x] `flutter analyze --no-pub` 0 新增 issues、`flutter test --no-pub`（含 `vibe_l10n_guard_test.dart` 与 `vibe_legacy_ui_guard_test.dart`）全绿；
+  - [x] `./scripts/build-macos-dev.sh --release --test` 产出 `VibeRemote.app` 且 `codesign --verify --deep --strict` 与 `--version` 通过；
   - [ ] **双 Mac 真机实测清单（MVP `K1a` 整体验收）**：从星港工作台一键开启键鼠共享、拖动双屏调整上下左右实时生效、观察菜单栏与边缘呼吸光带、无录屏紫点、完整替代硬件扩展坞。
 
 ---

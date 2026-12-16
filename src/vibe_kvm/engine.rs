@@ -16,7 +16,7 @@ use base::{
         KvmEnterRemote, Message, Misc, MouseEvent, TestDelay,
     },
 };
-use hbb_common::config::Config;
+use hbb_common::config::{Config, LocalConfig};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -298,8 +298,16 @@ pub fn serialize_peer_layouts_json(map: &HashMap<String, KvmLayoutConfig>) -> St
     serde_json::to_string(map).unwrap_or_default()
 }
 
+fn read_raw_peer_layouts_json() -> String {
+    let local = LocalConfig::get_option(keys::OPTION_VIBE_KVM_CONFIG_JSON);
+    if !local.trim().is_empty() {
+        return local;
+    }
+    Config::get_option(keys::OPTION_VIBE_KVM_CONFIG_JSON)
+}
+
 pub fn load_layout_for_peer(peer_id: &str) -> KvmLayoutConfig {
-    let raw = Config::get_option(keys::OPTION_VIBE_KVM_CONFIG_JSON);
+    let raw = read_raw_peer_layouts_json();
     let mut map = parse_peer_layouts_json(&raw);
     map.remove(peer_id).unwrap_or_default().sanitized()
 }
@@ -308,10 +316,10 @@ pub fn save_layout_for_peer(peer_id: &str, layout: &KvmLayoutConfig) {
     if peer_id.trim().is_empty() {
         return;
     }
-    let raw = Config::get_option(keys::OPTION_VIBE_KVM_CONFIG_JSON);
+    let raw = read_raw_peer_layouts_json();
     let mut map = parse_peer_layouts_json(&raw);
     map.insert(peer_id.to_owned(), layout.clone().sanitized());
-    Config::set_option(
+    LocalConfig::set_option(
         keys::OPTION_VIBE_KVM_CONFIG_JSON.to_owned(),
         serialize_peer_layouts_json(&map),
     );
@@ -355,6 +363,8 @@ pub struct KvmStateSnapshot {
     pub error_code: Option<String>,
     pub error_message: Option<String>,
     pub needs_password: bool,
+    #[serde(default)]
+    pub last_focus_reason: Option<String>,
 }
 
 impl KvmStateSnapshot {
@@ -716,6 +726,7 @@ pub struct KvmStateMachine {
     error_code: Option<String>,
     error_message: Option<String>,
     needs_password: bool,
+    last_focus_reason: Option<String>,
 
     pointer: KvmPointerState,
     last_local_pos: Option<(i32, i32)>,
@@ -750,6 +761,7 @@ impl KvmStateMachine {
             error_code: None,
             error_message: None,
             needs_password: false,
+            last_focus_reason: None,
             pointer: KvmPointerState::default(),
             last_local_pos: None,
             pressed_keys: BTreeSet::new(),
@@ -801,6 +813,7 @@ impl KvmStateMachine {
             error_code: self.error_code.clone(),
             error_message: self.error_message.clone(),
             needs_password: self.needs_password,
+            last_focus_reason: self.last_focus_reason.clone(),
         }
     }
 
@@ -869,6 +882,7 @@ impl KvmStateMachine {
         self.error_code = None;
         self.error_message = None;
         self.needs_password = false;
+        self.last_focus_reason = None;
         self.pointer.reset();
         self.last_local_pos = None;
         self.clear_heartbeat();
@@ -891,6 +905,7 @@ impl KvmStateMachine {
         self.needs_password = false;
         self.error_code = None;
         self.error_message = None;
+        self.last_focus_reason = None;
         self.pointer.reset();
         self.last_local_pos = None;
         self.status = KvmStatus::ActiveLocal;
@@ -1050,6 +1065,7 @@ impl KvmStateMachine {
                 let mut actions = Vec::new();
                 self.leave_remote_internal(true, None, &mut actions);
                 self.status = KvmStatus::ActiveLocal;
+                self.last_focus_reason = Some("manual".to_owned());
                 actions.push(KvmAction::EmitState);
                 actions
             }
@@ -1064,6 +1080,7 @@ impl KvmStateMachine {
         let mut actions = Vec::new();
         self.leave_remote_internal(true, None, &mut actions);
         self.status = KvmStatus::ActiveLocal;
+        self.last_focus_reason = Some("hard_escape".to_owned());
         actions.push(KvmAction::EmitState);
         actions
     }
@@ -1082,6 +1099,7 @@ impl KvmStateMachine {
         }
         self.error_code = Some("tap_disabled".to_owned());
         self.error_message = Some("CGEventTap disabled by system; returned to local".to_owned());
+        self.last_focus_reason = Some("tap_disabled".to_owned());
         actions.push(KvmAction::EmitState);
         actions
     }
@@ -1108,6 +1126,7 @@ impl KvmStateMachine {
         let mut actions = Vec::new();
         self.leave_remote_internal(true, warp, &mut actions);
         self.status = KvmStatus::ActiveLocal;
+        self.last_focus_reason = Some("edge".to_owned());
         actions.push(KvmAction::EmitState);
         actions
     }
@@ -1137,6 +1156,7 @@ impl KvmStateMachine {
                 self.status = KvmStatus::ActiveLocal;
                 self.error_code = Some("heartbeat_timeout".to_owned());
                 self.error_message = Some("Remote peer heartbeat timed out".to_owned());
+                self.last_focus_reason = Some("heartbeat_timeout".to_owned());
                 actions.push(KvmAction::EmitState);
                 return actions;
             }
@@ -1250,6 +1270,7 @@ impl KvmStateMachine {
             self.status = KvmStatus::Idle;
             self.error_code = Some("disconnected".to_owned());
             self.error_message = reason;
+            self.last_focus_reason = Some("disconnected".to_owned());
         }
         self.needs_password = false;
         self.route.clear();
@@ -1282,6 +1303,7 @@ impl KvmStateMachine {
         self.error_code = None;
         self.error_message = None;
         self.needs_password = false;
+        self.last_focus_reason = None;
         self.pointer.reset();
         self.last_local_pos = None;
         self.clear_heartbeat();
@@ -1297,6 +1319,7 @@ impl KvmStateMachine {
         self.status = KvmStatus::ActiveRemote;
         self.error_code = None;
         self.error_message = None;
+        self.last_focus_reason = None;
         self.pointer.reset();
         self.last_local_pos = None;
         self.pressed_keys.clear();
@@ -1882,6 +1905,10 @@ mod tests {
         sm.on_remote_key_down(8); // 'C'
         let esc = sm.on_hard_escape();
         assert_eq!(sm.status(), KvmStatus::ActiveLocal);
+        assert_eq!(
+            sm.snapshot().last_focus_reason.as_deref(),
+            Some("hard_escape")
+        );
         let msgs = extract_peer_messages(&esc);
         assert_eq!(msgs.len(), 3); // KeyUp(8), KeyUp(VK_SHIFT), LeaveRemote
     }
