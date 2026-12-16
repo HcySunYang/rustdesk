@@ -298,7 +298,7 @@ struct UserData {
     delay: UserDelay,
     record: bool,
     is_relay: bool,
-    vrv1_gcc_active: bool,
+    vrv1_target_bitrate_kbps: Option<u32>,
     joined_at: Option<Instant>, // set by on_connection_open; the start-up guard's clock
 }
 
@@ -893,7 +893,21 @@ impl VideoQoS {
         let Some(user) = self.users.get_mut(&id) else {
             return;
         };
-        user.vrv1_gcc_active = true;
+        user.vrv1_target_bitrate_kbps = Some(target_kbps);
+        let effective_target = self
+            .active_vrv1_target_bitrate_kbps()
+            .unwrap_or(target_kbps);
+        self.apply_vrv1_target_bitrate(Some(id), effective_target);
+    }
+
+    fn active_vrv1_target_bitrate_kbps(&self) -> Option<u32> {
+        self.users
+            .values()
+            .filter_map(|u| u.vrv1_target_bitrate_kbps)
+            .min()
+    }
+
+    fn apply_vrv1_target_bitrate(&mut self, trigger_id: Option<i32>, target_kbps: u32) {
         if !self.in_vbr_state() {
             return;
         }
@@ -908,7 +922,7 @@ impl VideoQoS {
         let other_congested = self
             .users
             .iter()
-            .any(|(&uid, u)| uid != id && u.delay.needs_bitrate_reduction());
+            .any(|(&uid, u)| Some(uid) != trigger_id && u.delay.needs_bitrate_reduction());
 
         let next_ratio = if self.bitrate_store > 0 {
             let desired = current_ratio * (clamped_target as f32 / self.bitrate_store as f32);
@@ -919,7 +933,7 @@ impl VideoQoS {
                 current_ratio
             } else {
                 // Smooth bounded upward recovery.
-                desired.min(current_ratio * 1.15).clamp(min_ratio, max_ratio)
+                desired.min(current_ratio * 1.25).clamp(min_ratio, max_ratio)
             }
         } else {
             current_ratio
@@ -928,8 +942,9 @@ impl VideoQoS {
         self.ratio = next_ratio;
         self.adjust_ratio_instant = self.now();
         log::trace!(
-            "qos_trace t={} id={id} vrv1_gcc target_kbps={target_kbps} clamped={clamped_target} br_store={} ratio={:.3}->{:.3}",
+            "qos_trace t={} id={:?} vrv1_gcc target_kbps={target_kbps} clamped={clamped_target} br_store={} ratio={:.3}->{:.3}",
             hbb_common::get_time(),
+            trigger_id,
             self.bitrate_store,
             current_ratio,
             self.ratio,
@@ -943,7 +958,7 @@ impl VideoQoS {
             return;
         };
         user.is_relay = false;
-        user.vrv1_gcc_active = false;
+        user.vrv1_target_bitrate_kbps = None;
         user.delay = UserDelay::default();
         // Session is already running; skip the cold-connect 1s startup guard so the new P2P
         // stream ramps smoothly from `init_fps` to full cap within 2 clean replies.
@@ -1033,6 +1048,28 @@ impl VideoQoS {
         self.adjust_fps();
         let abr_enabled = self.in_vbr_state();
         if abr_enabled {
+            if let Some(vrv1_target) = self.active_vrv1_target_bitrate_kbps() {
+                if !self
+                    .users
+                    .values()
+                    .any(|u| u.delay.needs_bitrate_reduction())
+                {
+                    let max_ratio = self.latest_quality().ratio() * MAX_BR_MULTIPLE;
+                    let clamped_target = self
+                        .max_bitrate_kbps()
+                        .map_or(vrv1_target, |cap| vrv1_target.min(cap))
+                        .clamp(MIN_MAX_BITRATE_KBPS, MAX_MAX_BITRATE_KBPS);
+                    // Continue converging ratio toward GCC's latest target even when GCC is
+                    // steady and stops emitting delta updates, so encoder ratio never stays
+                    // stranded below GCC's recovered target bitrate.
+                    if self.bitrate_store > 0
+                        && self.bitrate_store + (self.bitrate_store / 20).max(100) < clamped_target
+                        && self.ratio < max_ratio * 0.99
+                    {
+                        self.apply_vrv1_target_bitrate(None, vrv1_target);
+                    }
+                }
+            }
             if self.since(self.adjust_ratio_instant).as_secs() >= ADJUST_RATIO_INTERVAL as u64 {
                 let dynamic_screen = self
                     .displays
@@ -1128,7 +1165,7 @@ impl VideoQoS {
             .reduce(f32::min);
         if reduction.is_none()
             && (max_delay >= DELAY_THRESHOLD_150MS
-                || self.users.values().any(|u| u.vrv1_gcc_active))
+                || self.active_vrv1_target_bitrate_kbps().is_some())
         {
             // Elevated but unconfirmed, or VRV1 GCC owns upward rate recovery
             // (legacy KCP TestDelay no longer carries video, so bare RTT must not
@@ -2029,6 +2066,55 @@ mod tests {
             legacy.ratio() > depressed,
             "non-VRV1 users must still recover via legacy adjust_ratio: {} vs {depressed}",
             legacy.ratio()
+        );
+    }
+
+    #[test]
+    fn vrv1_steady_recovered_target_converges_ratio_and_clears_sustained_low_bitrate() {
+        let mut qos = VideoQoS::default();
+        qos.abr_config = true;
+        qos.new_display("d0".to_owned());
+        qos.set_support_changing_quality("d0", true);
+        qos.on_connection_open(1);
+        qos.user_image_quality(1, ImageQuality::Best.value());
+        qos.user_max_bitrate_kbps(1, Some(12_000));
+        qos.store_bitrate(12_000);
+        let init_ratio = qos.ratio();
+
+        // Transient GCC dip pushes bitrate down to 1 Mbps and enters sustained_low_bitrate.
+        for _ in 0..4 {
+            qos.user_vrv1_target_bitrate_kbps(1, 1_000);
+            let cur_ratio = qos.ratio();
+            qos.store_bitrate(((12_000.0 * (cur_ratio / init_ratio)) as u32).max(1_000));
+        }
+        assert!(qos.bitrate() < 2_500);
+        for _ in 0..6 {
+            qos.advance_ms(1_000);
+            qos.update_display_data("d0", 30);
+        }
+        assert!(qos.sustained_low_bitrate);
+
+        // GCC recovers to 12 Mbps and emits only ONCE (then goes steady with diff == 0).
+        qos.user_vrv1_target_bitrate_kbps(1, 12_000);
+        let after_single_emit = qos.ratio();
+        qos.store_bitrate(((12_000.0 * (after_single_emit / init_ratio)) as u32).max(1_000));
+
+        // Subsequent 1s display ticks must keep converging ratio to init_ratio and clear
+        // sustained_low_bitrate without needing additional GCC delta events.
+        for _ in 0..20 {
+            qos.advance_ms(1_000);
+            qos.update_display_data("d0", 30);
+            let cur_ratio = qos.ratio();
+            qos.store_bitrate(((12_000.0 * (cur_ratio / init_ratio)) as u32).max(1_000));
+        }
+        assert!(
+            qos.ratio() >= init_ratio * 0.98,
+            "expected steady VRV1 target to converge ratio back to {init_ratio}, got {}",
+            qos.ratio()
+        );
+        assert!(
+            !qos.sustained_low_bitrate,
+            "sustained_low_bitrate must clear once ratio converges back to recovered VRV1 target"
         );
     }
 

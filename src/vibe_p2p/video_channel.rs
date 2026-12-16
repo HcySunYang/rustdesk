@@ -59,7 +59,7 @@ const MAX_FRAME_FRAG_CNT: usize = 4096;
 const MAX_TX_QUEUE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TX_QUEUE_FRAMES: usize = 512;
 const PROTO_MAX_TX_QUEUE_BYTES: usize = 1024 * 1024;
-const PROTO_MAX_TX_QUEUE_FRAMES: usize = 8;
+const PROTO_MAX_TX_QUEUE_FRAMES: usize = 16;
 const RETX_MAX_BYTES: usize = 4 * 1024 * 1024;
 const RETX_MAX_AGE: Duration = Duration::from_millis(600);
 const MAX_NACK_ENTRIES_PER_PKT: usize = 32;
@@ -685,6 +685,7 @@ pub(crate) struct GccController {
     srtt_ms: f64,
     srtt_initialized: bool,
     acked_bitrate_kbps: f64,
+    ambient_delay_ms: f64,
     in_slow_start: bool,
     drain_until: Option<Instant>,
     last_increase_at: Instant,
@@ -707,6 +708,7 @@ impl GccController {
             srtt_ms: 40.0,
             srtt_initialized: false,
             acked_bitrate_kbps: 0.0,
+            ambient_delay_ms: 0.0,
             in_slow_start: true,
             drain_until: None,
             last_increase_at: now,
@@ -790,34 +792,71 @@ impl GccController {
             }
         }
 
+        let queue_delay_ms = fb.queue_delay_us as f64 / 1000.0;
+        let trend_ms_per_sec = fb.trend_slope_q16 as f64 / 65_536.0;
+
+        let is_sparse_app_limited = !pacer_has_backlog
+            || (fb.recv_bitrate_kbps > 0
+                && fb.recv_bitrate_kbps < (self.target_bitrate_kbps / 4).max(1_000)
+                && trend_ms_per_sec <= 12.0
+                && fb.raw_loss_bps < 200);
+
         if fb.rx_pkts_in_window >= 6 && fb.recv_bitrate_kbps > 0 {
             let sample = fb.recv_bitrate_kbps as f64;
-            if self.acked_bitrate_kbps <= 0.0 {
+            if pacer_has_backlog {
+                // Prevent sparse app-limited windows from poisoning `acked_bitrate_kbps` down
+                // to ~1 Mbps when a single small frame briefly latched `had_backlog_since_twcc`.
+                let min_credible = (self.target_bitrate_kbps as f64) * 0.45;
+                if self.acked_bitrate_kbps <= 0.0 {
+                    self.acked_bitrate_kbps = sample;
+                } else if sample >= min_credible || sample >= self.acked_bitrate_kbps {
+                    self.acked_bitrate_kbps = self.acked_bitrate_kbps * 0.45 + sample * 0.55;
+                } else {
+                    self.acked_bitrate_kbps = self.acked_bitrate_kbps * 0.85 + sample * 0.15;
+                }
+            } else if sample > self.acked_bitrate_kbps {
                 self.acked_bitrate_kbps = sample;
-            } else {
-                self.acked_bitrate_kbps = self.acked_bitrate_kbps * 0.45 + sample * 0.55;
             }
         }
 
         self.update_fec_mode(fb.raw_loss_bps);
 
-        let queue_delay_ms = fb.queue_delay_us as f64 / 1000.0;
-        let trend_ms_per_sec = fb.trend_slope_q16 as f64 / 65_536.0;
+        // Learn empty-queue ambient Wi-Fi / WAN jitter floor ONLY when app-limited (never during
+        // active network-limited streaming so genuine bufferbloat can never hide behind it).
+        if queue_delay_ms < self.ambient_delay_ms {
+            self.ambient_delay_ms = self.ambient_delay_ms * 0.50 + queue_delay_ms * 0.50;
+        } else if is_sparse_app_limited && fb.raw_loss_bps < 100 && trend_ms_per_sec < 12.0 {
+            self.ambient_delay_ms = (self.ambient_delay_ms * 0.75 + queue_delay_ms * 0.25).min(25.0);
+        }
+        let excess_delay_ms = (queue_delay_ms - self.ambient_delay_ms).max(0.0);
 
-        // Require 2 consecutive 12-pkt reports on the 24-pkt sliding OWD average (>= 5.0ms) or a
-        // sharp spike (>= 7.5ms) so shallow 48KB router queues react within ~15-25ms (zero tail
-        // drops + VRI1 <= RTT+20ms) without false-tripping on empty-queue +/-30ms link jitter.
-        let mild_elevated =
-            (queue_delay_ms >= 4.2 && trend_ms_per_sec > 8.0) || queue_delay_ms >= 5.0;
+        // Scale FLAT/non-trending delay tolerance gently with RTT so real 150ms+ Wi-Fi/WAN
+        // jitter (+/-8-15ms) never false-trips overuse at 0% loss, while keeping RISING-trend
+        // (actively filling shallow 48KB router queue) detection tight at 4.2ms / 8.0ms so
+        // VRI1 fast-input P99 stays <= RTT+20ms with zero queue-tail drops.
+        let rtt_jitter_margin = ((self.srtt_ms - 50.0).max(0.0) * 0.06).min(7.5);
+        let rising_mild_thresh = 4.2;
+        let rising_spike_thresh = 8.0;
+        let flat_mild_thresh = 6.0 + rtt_jitter_margin;
+        let flat_spike_thresh = 13.5 + rtt_jitter_margin;
+        let hold_pacer_thresh = 3.8 + rtt_jitter_margin * 0.5;
+        let clean_recovery_thresh = 3.5 + rtt_jitter_margin * 0.6;
+
+        let mild_elevated = !is_sparse_app_limited
+            && ((excess_delay_ms >= rising_mild_thresh && trend_ms_per_sec > 10.0)
+                || excess_delay_ms >= flat_mild_thresh);
         if mild_elevated {
             self.overuse_streak = self.overuse_streak.saturating_add(1);
         } else {
             self.overuse_streak = 0;
         }
-        let delay_overuse = self.overuse_streak >= 2 || queue_delay_ms >= 7.5;
+        let delay_overuse = !is_sparse_app_limited
+            && (self.overuse_streak >= 2
+                || (excess_delay_ms >= rising_spike_thresh && trend_ms_per_sec > 10.0)
+                || excess_delay_ms >= flat_spike_thresh);
         // Loss-based guard uses smoothed EWMA so a single 3-4 packet Gilbert-Elliott burst in a
         // 12-packet window (2500 bps) never falsely crushes bitrate when OWD is flat.
-        let loss_overuse = (self.raw_loss_ewma_bps > 900.0 && queue_delay_ms >= 7.5)
+        let loss_overuse = (self.raw_loss_ewma_bps > 900.0 && excess_delay_ms >= rising_spike_thresh)
             || self.raw_loss_ewma_bps > 1800.0;
 
         if delay_overuse || loss_overuse {
@@ -829,12 +868,16 @@ impl GccController {
                 } else {
                     self.target_bitrate_kbps as f64
                 };
-                let cut_factor = if queue_delay_ms >= 15.0 || loss_overuse {
+                let cut_factor = if excess_delay_ms >= 15.0 || loss_overuse {
                     0.85
                 } else {
                     0.90
                 };
+                // Bound single-step drop to at most 35% of current target so a stale/sparse
+                // acked_bitrate sample can never collapse 8+ Mbps straight to 1 Mbps in one tick.
+                let step_floor = (self.target_bitrate_kbps as f64) * 0.65;
                 let cut_target = (ref_kbps * cut_factor)
+                    .max(step_floor)
                     .clamp(GCC_MIN_BITRATE_KBPS as f64, self.max_bitrate_kbps as f64)
                     as u32;
                 self.target_bitrate_kbps = cut_target.min(self.target_bitrate_kbps);
@@ -844,7 +887,8 @@ impl GccController {
             self.pacing_rate_kbps = ((self.target_bitrate_kbps as f64) * 0.85)
                 .clamp(GCC_MIN_BITRATE_KBPS as f64, self.max_bitrate_kbps as f64)
                 as u32;
-        } else if mild_elevated || queue_delay_ms >= 3.2 {
+        } else if mild_elevated || (!is_sparse_app_limited && excess_delay_ms >= hold_pacer_thresh)
+        {
             // Mild queue present: bleed off gently below bottleneck rate without losing goodput.
             self.pacing_rate_kbps = ((self.target_bitrate_kbps as f64) * 0.94)
                 .clamp(GCC_MIN_BITRATE_KBPS as f64, self.max_bitrate_kbps as f64)
@@ -861,9 +905,9 @@ impl GccController {
                 // backlog during the interval); when app-limited after a congestion cut, allow
                 // gentle cooldown-paced recovery up to `recovery_ceiling` without inflating a
                 // fresh uncongested static screen above `GCC_INITIAL_BITRATE_KBPS`.
-                if pacer_has_backlog {
+                if !is_sparse_app_limited {
                     if self.in_slow_start
-                        && queue_delay_ms < 3.5
+                        && excess_delay_ms < hold_pacer_thresh
                         && fb.raw_loss_bps < 100
                         && (self.srtt_ms < 20.0 || self.target_bitrate_kbps < 10_000)
                     {
@@ -891,7 +935,7 @@ impl GccController {
                             self.last_increase_at = now;
                         }
                     }
-                } else if queue_delay_ms < 2.5 && fb.raw_loss_bps < 100 {
+                } else if excess_delay_ms < clean_recovery_thresh && fb.raw_loss_bps < 100 {
                     let acked_ceiling = if self.acked_bitrate_kbps > 0.0 {
                         ((self.acked_bitrate_kbps * 1.45) as u32).min(self.max_bitrate_kbps)
                     } else {
@@ -4219,5 +4263,88 @@ mod tests {
             gcc.target_bitrate_kbps()
         );
         assert!(gcc.pacing_rate_kbps() < gcc.target_bitrate_kbps());
+    }
+
+    #[test]
+    fn vrv1_gcc_wifi_156ms_jitter_and_app_limited_typing_do_not_collapse_bitrate() {
+        let now = Instant::now();
+        let mut gcc = GccController::new(now, 30_000);
+        let mut t = now;
+        let mut ts_us = 0u32;
+
+        // 1. Real 156ms RTT Wi-Fi IDE typing / reading (0% loss, sparse 300-1200 kbps windows,
+        // correlated 6-14ms empty-queue Wi-Fi OWD wander, occasionally latching pacer_has_backlog).
+        for i in 0..24u32 {
+            t += Duration::from_millis(100);
+            ts_us = ts_us.wrapping_add(100_000);
+            let wifi_jitter_us = 6_000 + ((i % 5) * 2_000); // 6ms..14ms
+            let fb = TwccFeedback {
+                echo_tx_ts_us: ts_us,
+                echo_hold_us: 1_000,
+                queue_delay_us: wifi_jitter_us,
+                trend_slope_q16: 0,
+                raw_loss_bps: 0,
+                recv_bitrate_kbps: if i % 3 == 0 { 1_100 } else { 350 },
+                rx_pkts_in_window: 12,
+                fec_recovered_delta: 0,
+            };
+            gcc.on_twcc(t, ts_us.wrapping_add(157_000), fb, i % 3 == 0);
+        }
+        assert!(
+            gcc.target_bitrate_kbps() >= GCC_INITIAL_BITRATE_KBPS,
+            "156ms Wi-Fi jitter on app-limited IDE traffic must never crush bitrate below {} kbps, got {}",
+            GCC_INITIAL_BITRATE_KBPS,
+            gcc.target_bitrate_kbps()
+        );
+
+        // 2. Active scrolling on the same healthy 156ms Wi-Fi link with 0% loss and 8-12ms
+        // ambient Wi-Fi OWD must ramp upward instead of collapsing to 1 Mbps.
+        for i in 0..16u32 {
+            t += Duration::from_millis(160);
+            ts_us = ts_us.wrapping_add(160_000);
+            let wifi_owd_us = 8_000 + ((i % 3) * 2_000); // 8ms..12ms flat jitter
+            let fb = TwccFeedback {
+                echo_tx_ts_us: ts_us,
+                echo_hold_us: 1_000,
+                queue_delay_us: wifi_owd_us,
+                trend_slope_q16: 0,
+                raw_loss_bps: 0,
+                recv_bitrate_kbps: 10_000,
+                rx_pkts_in_window: 12,
+                fec_recovered_delta: 0,
+            };
+            gcc.on_twcc(t, ts_us.wrapping_add(157_000), fb, true);
+        }
+        let ramped = gcc.target_bitrate_kbps();
+        assert!(
+            ramped > GCC_INITIAL_BITRATE_KBPS,
+            "healthy 156ms Wi-Fi scrolling must probe above {} kbps, got {}",
+            GCC_INITIAL_BITRATE_KBPS,
+            ramped
+        );
+
+        // 3. Genuine rising queue congestion (+28ms OWD, +90 ms/s slope) still cuts cleanly
+        // without collapsing >35% in a single tick.
+        t += Duration::from_millis(160);
+        ts_us = ts_us.wrapping_add(160_000);
+        let real_overuse = TwccFeedback {
+            echo_tx_ts_us: ts_us,
+            echo_hold_us: 1_000,
+            queue_delay_us: 35_000,
+            trend_slope_q16: (90.0 * 65_536.0) as i32,
+            raw_loss_bps: 0,
+            recv_bitrate_kbps: 6_000,
+            rx_pkts_in_window: 12,
+            fec_recovered_delta: 0,
+        };
+        let upd = gcc.on_twcc(t, ts_us.wrapping_add(190_000), real_overuse, true);
+        assert!(upd.is_some());
+        assert!(gcc.target_bitrate_kbps() < ramped);
+        assert!(
+            gcc.target_bitrate_kbps() >= ((ramped as f64) * 0.64) as u32,
+            "single overuse cut must be bounded: {} -> {}",
+            ramped,
+            gcc.target_bitrate_kbps()
+        );
     }
 }
