@@ -57,6 +57,14 @@ fn build_mac() {
         .file(kvm_file)
         .compile("macos_kvm");
     println!("cargo:rerun-if-changed={}", kvm_file);
+
+    let kvm_drag_file = "src/platform/macos_kvm_drag.mm";
+    cc::Build::new()
+        .flag("-std=c++17")
+        .flag("-fobjc-arc")
+        .file(kvm_drag_file)
+        .compile("macos_kvm_drag");
+    println!("cargo:rerun-if-changed={}", kvm_drag_file);
 }
 
 #[cfg(all(windows, feature = "inline"))]
@@ -163,6 +171,8 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=IOSurface");
         println!("cargo:rustc-link-lib=framework=CoreGraphics");
         println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=framework=AppKit");
+        println!("cargo:rustc-link-lib=framework=UniformTypeIdentifiers");
         println!("cargo:rustc-link-lib=framework=SystemConfiguration");
         println!("cargo:rustc-link-lib=framework=Network");
         println!("cargo:rustc-link-lib=framework=IOKit");

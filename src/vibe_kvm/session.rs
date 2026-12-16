@@ -1,7 +1,14 @@
 use super::{
+    drag::{
+        default_drop_cache_root, is_drag_drop_enabled_in_config, make_drag_cancel_msg,
+        make_drag_ready_msg, make_drag_start_msg, notify_drag_tx_cancelled,
+        register_drag_tx_window, scan_source_paths, stream_outgoing_plan_with_window,
+        sweep_expired_drop_dirs, IncomingDragSession, KvmDragProgressJson, OutgoingDragPlan,
+        DROP_RETENTION_DURATION, MAX_INFLIGHT_DRAG_CHUNKS,
+    },
     engine::{
-        load_layout_for_peer, save_layout_for_peer, FocusTarget, KvmAction, KvmDisplayJson,
-        KvmLayoutConfig, KvmStateMachine, KvmStatus,
+        load_layout_for_peer, opposite_edge, save_layout_for_peer, FocusTarget, KvmAction,
+        KvmDisplayJson, KvmLayoutConfig, KvmStateMachine, KvmStatus, VK_ESCAPE,
     },
     geometry::DisplayRect,
     host::query_logical_displays,
@@ -10,27 +17,35 @@ use crate::{
     client::{Data, Interface, QualityStatus},
     ui_session_interface::{io_loop, InvokeUiSession, Session},
 };
-use base::message_proto::{
-    kvm_control, message, CursorData, CursorPosition, DisplayInfo, FileEntry, KvmControl, Message,
-    PeerInfo, SwitchDisplay, TerminalResponse, WindowsSession,
+use base::{
+    config::keys,
+    message_proto::{
+        kvm_control, message, CursorData, CursorPosition, DisplayInfo, FileEntry, KvmControl,
+        Message, PeerInfo, SwitchDisplay, TerminalResponse, WindowsSession,
+    },
 };
-use hbb_common::{log, rendezvous_proto::ConnType};
+use hbb_common::{config::LocalConfig, log, rendezvous_proto::ConnType};
 use serde::Deserialize;
 use std::{
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, RecvTimeoutError, SyncSender, TrySendError},
-        Arc, OnceLock, RwLock,
+        Arc, Mutex, OnceLock, RwLock,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 const MANAGER_CHANNEL_CAP: usize = 2048;
+const MAX_PENDING_CTRL_DRAG_CHUNKS: usize = 1024;
 const ACTIVE_REMOTE_TICK_POLL: Duration = Duration::from_millis(50);
 const IDLE_TICK_POLL: Duration = Duration::from_millis(250);
 
 static SESSION_GEN_COUNTER: AtomicU64 = AtomicU64::new(1);
+static ACTIVE_SESSION_GEN: AtomicU64 = AtomicU64::new(0);
+static CTRL_DRAG_ENABLED: AtomicBool = AtomicBool::new(true);
+static PENDING_CTRL_DRAG_CHUNKS: AtomicUsize = AtomicUsize::new(0);
 static MANAGER_TX: OnceLock<SyncSender<ManagerMsg>> = OnceLock::new();
+static CTRL_DRAG_IO_TX: OnceLock<mpsc::Sender<CtrlDragIoCmd>> = OnceLock::new();
 
 // Lock-free fallback flags so critical native notifications are never lost even if the
 // bounded channel is momentarily saturated with mouse-move deltas.
@@ -39,11 +54,53 @@ static PENDING_TAP_FALLBACK: AtomicBool = AtomicBool::new(false);
 static PENDING_TOGGLE_HOTKEY: AtomicBool = AtomicBool::new(false);
 static PENDING_DISPLAY_RECONFIG: AtomicBool = AtomicBool::new(false);
 
+#[derive(Debug, Clone)]
+struct CtrlIncomingTrack {
+    drag_id: String,
+    eager_transfer: bool,
+    completed: bool,
+    delivered: bool,
+    native_started: bool,
+    launch_pos: Option<(f64, f64)>,
+}
+
+enum CtrlDragIoCmd {
+    ReturnReady {
+        gen: u64,
+        pos: (f64, f64),
+    },
+    Start {
+        gen: u64,
+        start: base::message_proto::KvmDragStart,
+    },
+    Chunk {
+        gen: u64,
+        chunk: base::message_proto::KvmDragChunk,
+    },
+    Cancel {
+        gen: u64,
+        drag_id: Option<String>,
+        reason: String,
+        send_peer_cancel: bool,
+        emit_progress: bool,
+    },
+    #[cfg(any(target_os = "macos", test))]
+    PromiseRequested {
+        drag_id: String,
+    },
+    #[cfg(any(target_os = "macos", test))]
+    DragEnded {
+        drag_id: String,
+        delivered: bool,
+    },
+}
+
 lazy_static::lazy_static! {
     static ref ACTIVE_SESSION: RwLock<Option<(u64, Arc<Session<KvmUiHandler>>)>> = RwLock::new(None);
     static ref LATEST_STATE_JSON: RwLock<String> = RwLock::new(
         KvmStateMachine::new(Vec::new()).snapshot().to_json_string()
     );
+    static ref CTRL_INCOMING_TRACK: Mutex<Option<CtrlIncomingTrack>> = Mutex::new(None);
 }
 
 #[cfg(target_os = "macos")]
@@ -104,6 +161,35 @@ extern "C" fn on_native_display_reconfig(_user_ctx: *mut std::ffi::c_void) {
     }
 }
 
+#[cfg(target_os = "macos")]
+extern "C" fn on_controller_promise_requested(
+    drag_id_ptr: *const std::os::raw::c_char,
+    _user_ctx: *mut std::ffi::c_void,
+) {
+    if drag_id_ptr.is_null() {
+        return;
+    }
+    let drag_id = unsafe { std::ffi::CStr::from_ptr(drag_id_ptr) }
+        .to_string_lossy()
+        .into_owned();
+    let _ = ensure_ctrl_drag_io_worker().send(CtrlDragIoCmd::PromiseRequested { drag_id });
+}
+
+#[cfg(target_os = "macos")]
+extern "C" fn on_controller_drag_ended(
+    drag_id_ptr: *const std::os::raw::c_char,
+    delivered: bool,
+    _user_ctx: *mut std::ffi::c_void,
+) {
+    if drag_id_ptr.is_null() {
+        return;
+    }
+    let drag_id = unsafe { std::ffi::CStr::from_ptr(drag_id_ptr) }
+        .to_string_lossy()
+        .into_owned();
+    let _ = ensure_ctrl_drag_io_worker().send(CtrlDragIoCmd::DragEnded { drag_id, delivered });
+}
+
 #[derive(Debug, Clone)]
 enum SessionEvent {
     PeerConnected {
@@ -161,6 +247,19 @@ enum ManagerMsg {
         password: String,
         remember: bool,
     },
+    CancelDrag(String),
+    SetDragDropEnabled(bool),
+    DragProgress {
+        gen: u64,
+        progress: KvmDragProgressJson,
+    },
+    OutgoingDragDone {
+        gen: u64,
+        drag_id: String,
+        ok: bool,
+        error_code: Option<String>,
+    },
+    RefreshPasteboardBaseline,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -415,10 +514,43 @@ impl InvokeUiSession for KvmUiHandler {
     fn handle_terminal_response(&self, _response: TerminalResponse) {}
 
     fn on_kvm_control(&self, ctrl: KvmControl) {
-        self.emit(SessionEvent::KvmControl {
-            gen: self.session_gen,
-            ctrl,
-        });
+        match ctrl.union {
+            Some(kvm_control::Union::DragStart(start)) => {
+                enqueue_ctrl_drag_start(self.session_gen, start);
+            }
+            Some(kvm_control::Union::DragChunk(chunk)) => {
+                enqueue_ctrl_drag_chunk(self.session_gen, chunk);
+            }
+            Some(kvm_control::Union::DragCancel(cancel)) => {
+                let reason = if cancel.reason.is_empty() {
+                    "drag_cancelled".to_owned()
+                } else {
+                    cancel.reason.clone()
+                };
+                let target_id = if cancel.drag_id.is_empty() {
+                    None
+                } else {
+                    Some(cancel.drag_id.clone())
+                };
+                enqueue_ctrl_drag_cancel(self.session_gen, target_id, &reason, false, true);
+                // Also notify vibe-kvm-engine (non-blocking) to cancel any matching outgoing drag
+                // or surface Direction-2 scan errors reported with empty drag_id.
+                if let Some(tx) = MANAGER_TX.get() {
+                    let mut fwd = KvmControl::new();
+                    fwd.union = Some(kvm_control::Union::DragCancel(cancel));
+                    let _ = tx.try_send(ManagerMsg::Session(SessionEvent::KvmControl {
+                        gen: self.session_gen,
+                        ctrl: fwd,
+                    }));
+                }
+            }
+            _ => {
+                self.emit(SessionEvent::KvmControl {
+                    gen: self.session_gen,
+                    ctrl,
+                });
+            }
+        }
     }
 
     fn on_kvm_heartbeat_reply(&self, probe_id: i64) {
@@ -517,12 +649,1040 @@ fn publish_state(sm: &KvmStateMachine) {
     }
 }
 
-fn send_to_active_session(active_gen: u64, msg: Message) {
+fn try_send_to_active_session(active_gen: u64, msg: Message) -> bool {
     let guard = ACTIVE_SESSION.read().unwrap_or_else(|e| e.into_inner());
     if let Some((gen, sess)) = guard.as_ref() {
         if *gen == active_gen {
             sess.send(Data::Message(msg));
+            return true;
         }
+    }
+    false
+}
+
+fn send_to_active_session(active_gen: u64, msg: Message) {
+    let _ = try_send_to_active_session(active_gen, msg);
+}
+
+#[cfg(target_os = "macos")]
+fn controller_pasteboard_change_count() -> i64 {
+    crate::platform::macos::kvm_drag_get_pasteboard_change_count()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn controller_pasteboard_change_count() -> i64 {
+    0
+}
+
+struct ControllerOutgoingDrag {
+    drag_id: String,
+    plan: Option<OutgoingDragPlan>,
+    cancel_flag: Arc<AtomicBool>,
+    eager_transfer: bool,
+    peer_ready: bool,
+    file_count: u32,
+    primary_file_name: String,
+    total_bytes: u64,
+}
+
+struct ControllerIncomingDrag {
+    session: IncomingDragSession,
+    delivered: bool,
+    last_progress_emit: Instant,
+    return_pos: Option<(f64, f64)>,
+    return_ready_at: Option<Instant>,
+    native_started: bool,
+    pending_top_paths: Option<Vec<std::path::PathBuf>>,
+}
+
+struct ControllerDragState {
+    enabled: bool,
+    baseline_change_count: i64,
+    outgoing: Option<ControllerOutgoingDrag>,
+}
+
+impl ControllerDragState {
+    fn new() -> Self {
+        let enabled = is_drag_drop_enabled_in_config();
+        CTRL_DRAG_ENABLED.store(enabled, Ordering::Release);
+        Self {
+            enabled,
+            baseline_change_count: controller_pasteboard_change_count(),
+            outgoing: None,
+        }
+    }
+
+    fn refresh_baseline(&mut self) {
+        self.baseline_change_count = controller_pasteboard_change_count();
+    }
+}
+
+fn set_active_gen(active_gen: &mut u64, next: u64) {
+    *active_gen = next;
+    ACTIVE_SESSION_GEN.store(next, Ordering::Release);
+}
+
+fn notify_manager_drag_progress(gen: u64, progress: KvmDragProgressJson) {
+    if let Some(tx) = MANAGER_TX.get() {
+        let _ = tx.try_send(ManagerMsg::DragProgress { gen, progress });
+    }
+}
+
+fn notify_manager_refresh_baseline() {
+    if let Some(tx) = MANAGER_TX.get() {
+        let _ = tx.try_send(ManagerMsg::RefreshPasteboardBaseline);
+    }
+}
+
+fn clear_ctrl_incoming_track(expected_id: Option<&str>) {
+    let mut track = CTRL_INCOMING_TRACK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let should_clear = match expected_id {
+        Some(exp) => track.as_ref().is_some_and(|t| t.drag_id == exp),
+        None => true,
+    };
+    if should_clear {
+        *track = None;
+    }
+}
+
+fn ensure_ctrl_drag_io_worker() -> &'static mpsc::Sender<CtrlDragIoCmd> {
+    CTRL_DRAG_IO_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<CtrlDragIoCmd>();
+        let spawn_res = std::thread::Builder::new()
+            .name("vibe-kvm-ctrl-drag-io".to_owned())
+            .spawn(move || run_ctrl_drag_io_loop(rx));
+        if let Err(err) = spawn_res {
+            log::error!("Failed to spawn vibe-kvm-ctrl-drag-io thread: {err}");
+        }
+        tx
+    })
+}
+
+fn enqueue_ctrl_drag_start(gen: u64, start: base::message_proto::KvmDragStart) {
+    let _ = ensure_ctrl_drag_io_worker().send(CtrlDragIoCmd::Start { gen, start });
+}
+
+fn enqueue_ctrl_drag_chunk(gen: u64, chunk: base::message_proto::KvmDragChunk) {
+    let prev = PENDING_CTRL_DRAG_CHUNKS.fetch_add(1, Ordering::AcqRel);
+    if prev >= MAX_PENDING_CTRL_DRAG_CHUNKS {
+        PENDING_CTRL_DRAG_CHUNKS.fetch_sub(1, Ordering::AcqRel);
+        let drag_id = chunk.drag_id.clone();
+        clear_ctrl_incoming_track(Some(&drag_id));
+        let _ = ensure_ctrl_drag_io_worker().send(CtrlDragIoCmd::Cancel {
+            gen,
+            drag_id: Some(drag_id),
+            reason: "drag_failed".to_owned(),
+            send_peer_cancel: true,
+            emit_progress: true,
+        });
+        return;
+    }
+    if ensure_ctrl_drag_io_worker()
+        .send(CtrlDragIoCmd::Chunk { gen, chunk })
+        .is_err()
+    {
+        PENDING_CTRL_DRAG_CHUNKS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn enqueue_ctrl_drag_cancel(
+    gen: u64,
+    drag_id: Option<String>,
+    reason: &str,
+    send_peer_cancel: bool,
+    emit_progress: bool,
+) {
+    clear_ctrl_incoming_track(drag_id.as_deref());
+    if let Some(tx) = CTRL_DRAG_IO_TX.get() {
+        let _ = tx.send(CtrlDragIoCmd::Cancel {
+            gen,
+            drag_id,
+            reason: reason.to_owned(),
+            send_peer_cancel,
+            emit_progress,
+        });
+    }
+}
+
+fn try_launch_controller_incoming_native(
+    active: &mut Option<(u64, ControllerIncomingDrag)>,
+    prefer_exact_return_pos: bool,
+) {
+    let Some((gen, ref mut inc)) = active.as_mut() else {
+        return;
+    };
+    if inc.native_started {
+        return;
+    }
+    // Wait until vibe-kvm-engine confirms EdgeReturn completed MacKvmTapSetModeLocal
+    // (g_mode = 0, mouse re-associated, cursor warped to exact edge coordinate) so
+    // NSDraggingSession never anchors at the hidden remote-mode park point.
+    let Some(return_pos) = inc.return_pos else {
+        return;
+    };
+    let gen = *gen;
+    let drag_id = inc.session.drag_id().to_owned();
+    let eager = inc.session.eager_transfer();
+
+    if !eager {
+        let promise_metas = inc.session.promise_metas_json();
+        let prog = inc.session.progress("dragging", None);
+        inc.native_started = true;
+        {
+            let mut track = CTRL_INCOMING_TRACK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(ref mut t) = *track {
+                if t.drag_id == drag_id {
+                    t.native_started = true;
+                    t.launch_pos = Some(return_pos);
+                }
+            }
+        }
+        notify_manager_drag_progress(gen, prog);
+        notify_manager_refresh_baseline();
+        #[cfg(target_os = "macos")]
+        {
+            let started = crate::platform::macos::kvm_drag_start_promise_session(
+                &drag_id,
+                return_pos.0,
+                return_pos.1,
+                &promise_metas,
+                false,
+                Some(on_controller_promise_requested),
+                Some(on_controller_drag_ended),
+                std::ptr::null_mut(),
+            );
+            if !started {
+                if let Some((_, failed)) = active.take() {
+                    clear_ctrl_incoming_track(Some(&drag_id));
+                    let prog = failed.session.progress("error", Some("drag_failed"));
+                    cleanup_controller_incoming(failed, false, "drag_failed");
+                    send_to_active_session(gen, make_drag_cancel_msg(&drag_id, "drag_failed"));
+                    notify_manager_drag_progress(gen, prog);
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = promise_metas;
+        return;
+    }
+
+    let Some(top_paths) = inc.pending_top_paths.take() else {
+        return;
+    };
+    let use_live_cursor = !prefer_exact_return_pos
+        && inc
+            .return_ready_at
+            .is_some_and(|at| at.elapsed() >= Duration::from_millis(50));
+    let pos = if use_live_cursor {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            crate::get_cursor_pos()
+                .map(|(x, y)| (x as f64, y as f64))
+                .unwrap_or(return_pos)
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            return_pos
+        }
+    } else {
+        return_pos
+    };
+
+    let prog = inc.session.progress("dragging", None);
+    inc.native_started = true;
+    {
+        let mut track = CTRL_INCOMING_TRACK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(ref mut t) = *track {
+            if t.drag_id == drag_id {
+                t.native_started = true;
+                t.launch_pos = Some(pos);
+            }
+        }
+    }
+    notify_manager_drag_progress(gen, prog);
+    notify_manager_refresh_baseline();
+    send_to_active_session(gen, make_drag_ready_msg(&drag_id));
+    #[cfg(target_os = "macos")]
+    {
+        let started = crate::platform::macos::kvm_drag_start_session(
+            &drag_id,
+            pos.0,
+            pos.1,
+            &top_paths,
+            false,
+            Some(on_controller_drag_ended),
+            std::ptr::null_mut(),
+        );
+        if !started {
+            if let Some((_, failed)) = active.take() {
+                clear_ctrl_incoming_track(Some(&drag_id));
+                let prog = failed.session.progress("error", Some("drag_failed"));
+                cleanup_controller_incoming(failed, false, "drag_failed");
+                send_to_active_session(gen, make_drag_cancel_msg(&drag_id, "drag_failed"));
+                notify_manager_drag_progress(gen, prog);
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (pos, top_paths);
+}
+
+fn run_ctrl_drag_io_loop(rx: mpsc::Receiver<CtrlDragIoCmd>) {
+    let mut active: Option<(u64, ControllerIncomingDrag)> = None;
+    let mut pending_return_ready: Option<(u64, (f64, f64), Instant)> = None;
+
+    while let Ok(cmd) = rx.recv() {
+        match cmd {
+            CtrlDragIoCmd::ReturnReady { gen, pos } => {
+                if gen != ACTIVE_SESSION_GEN.load(Ordering::Acquire) {
+                    continue;
+                }
+                let now = Instant::now();
+                if let Some((g, ref mut inc)) = active.as_mut() {
+                    if *g == gen {
+                        inc.return_pos = Some(pos);
+                        inc.return_ready_at = Some(now);
+                        try_launch_controller_incoming_native(&mut active, true);
+                        continue;
+                    }
+                }
+                pending_return_ready = Some((gen, pos, now));
+            }
+            CtrlDragIoCmd::Start { gen, start } => {
+                if gen != ACTIVE_SESSION_GEN.load(Ordering::Acquire) {
+                    continue;
+                }
+                let (return_pos, return_ready_at) = match pending_return_ready.take() {
+                    Some((g, pos, at)) if g == gen => (Some(pos), Some(at)),
+                    _ => (None, None),
+                };
+
+                let cache_root = default_drop_cache_root();
+                let _ = sweep_expired_drop_dirs(
+                    &cache_root,
+                    DROP_RETENTION_DURATION,
+                    SystemTime::now(),
+                );
+
+                if !CTRL_DRAG_ENABLED.load(Ordering::Acquire) {
+                    send_to_active_session(
+                        gen,
+                        make_drag_cancel_msg(&start.drag_id, "drag_permission_denied"),
+                    );
+                    continue;
+                }
+
+                if let Some((_, prev)) = active.take() {
+                    cleanup_controller_incoming(prev, true, "drag_cancelled");
+                    notify_manager_refresh_baseline();
+                }
+
+                let incoming = match IncomingDragSession::new(&cache_root, &start) {
+                    Ok(s) => s,
+                    Err(err) => {
+                        log::trace!(
+                            "KVM controller DragStart rejected err={}",
+                            err.error_code()
+                        );
+                        clear_ctrl_incoming_track(Some(&start.drag_id));
+                        send_to_active_session(
+                            gen,
+                            make_drag_cancel_msg(&start.drag_id, err.error_code()),
+                        );
+                        notify_manager_drag_progress(
+                            gen,
+                            KvmDragProgressJson {
+                                drag_id: start.drag_id,
+                                direction: "incoming".to_owned(),
+                                phase: "error".to_owned(),
+                                file_count: start.files.len() as u32,
+                                primary_file_name: String::new(),
+                                bytes_transferred: 0,
+                                total_bytes: 0,
+                                speed_bps: 0,
+                                eager_transfer: start.eager_transfer,
+                                error_code: Some(err.error_code().to_owned()),
+                            },
+                        );
+                        continue;
+                    }
+                };
+
+                let drag_id = incoming.drag_id().to_owned();
+                let eager = incoming.eager_transfer();
+                let already_done = incoming.is_completed();
+                let init_phase = if eager && !already_done {
+                    "transferring"
+                } else {
+                    "preparing"
+                };
+                let init_progress = incoming.progress(init_phase, None);
+                let pending_top_paths = if eager && already_done {
+                    Some(incoming.top_level_paths().to_vec())
+                } else {
+                    None
+                };
+
+                *CTRL_INCOMING_TRACK
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(CtrlIncomingTrack {
+                    drag_id: drag_id.clone(),
+                    eager_transfer: eager,
+                    completed: already_done,
+                    delivered: false,
+                    native_started: false,
+                    launch_pos: None,
+                });
+                active = Some((
+                    gen,
+                    ControllerIncomingDrag {
+                        session: incoming,
+                        delivered: false,
+                        last_progress_emit: Instant::now(),
+                        return_pos,
+                        return_ready_at,
+                        native_started: false,
+                        pending_top_paths,
+                    },
+                ));
+                notify_manager_drag_progress(gen, init_progress);
+                try_launch_controller_incoming_native(&mut active, true);
+            }
+            CtrlDragIoCmd::Chunk { gen, chunk } => {
+                PENDING_CTRL_DRAG_CHUNKS.fetch_sub(1, Ordering::AcqRel);
+                if gen != ACTIVE_SESSION_GEN.load(Ordering::Acquire) {
+                    continue;
+                }
+                let matches = active
+                    .as_ref()
+                    .is_some_and(|(g, inc)| *g == gen && inc.session.drag_id() == chunk.drag_id);
+                if !matches {
+                    continue;
+                }
+                let Some((_, ref mut inc)) = active else {
+                    continue;
+                };
+                let drag_id = inc.session.drag_id().to_owned();
+                let eager = inc.session.eager_transfer();
+                let now = Instant::now();
+
+                match inc.session.apply_chunk(&chunk) {
+                    Err(err) => {
+                        log::trace!(
+                            "KVM controller DragChunk failed err={}",
+                            err.error_code()
+                        );
+                        if let Some((_, failed)) = active.take() {
+                            clear_ctrl_incoming_track(Some(&drag_id));
+                            let prog = failed.session.progress("error", Some(err.error_code()));
+                            cleanup_controller_incoming(failed, true, err.error_code());
+                            notify_manager_refresh_baseline();
+                            send_to_active_session(
+                                gen,
+                                make_drag_cancel_msg(&drag_id, err.error_code()),
+                            );
+                            notify_manager_drag_progress(gen, prog);
+                        }
+                    }
+                    Ok(res) => {
+                        if !eager {
+                            if let Some((file_index, path)) = res.completed_file {
+                                #[cfg(target_os = "macos")]
+                                crate::platform::macos::kvm_drag_fulfill_promise_file(
+                                    &drag_id,
+                                    file_index,
+                                    Some(&path),
+                                    true,
+                                    "",
+                                );
+                                #[cfg(not(target_os = "macos"))]
+                                let _ = (file_index, path);
+                            }
+                        }
+
+                        if let Some(top_paths) = res.all_completed {
+                            {
+                                let mut track = CTRL_INCOMING_TRACK
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner());
+                                if let Some(ref mut t) = *track {
+                                    if t.drag_id == drag_id {
+                                        t.completed = true;
+                                    }
+                                }
+                            }
+                            if eager {
+                                inc.pending_top_paths = Some(top_paths);
+                                try_launch_controller_incoming_native(&mut active, false);
+                            } else if inc.delivered {
+                                if let Some((_, mut done_inc)) = active.take() {
+                                    clear_ctrl_incoming_track(Some(&drag_id));
+                                    let prog = done_inc.session.progress("completed", None);
+                                    done_inc.session.finish_and_schedule_cleanup(true);
+                                    notify_manager_drag_progress(gen, prog);
+                                }
+                            } else {
+                                let prog = inc.session.progress("dragging", None);
+                                notify_manager_drag_progress(gen, prog);
+                            }
+                        } else if now.saturating_duration_since(inc.last_progress_emit)
+                            >= Duration::from_millis(100)
+                        {
+                            inc.last_progress_emit = now;
+                            let prog = inc.session.progress("transferring", None);
+                            notify_manager_drag_progress(gen, prog);
+                        }
+                    }
+                }
+            }
+            CtrlDragIoCmd::Cancel {
+                gen,
+                drag_id,
+                reason,
+                send_peer_cancel,
+                emit_progress,
+            } => {
+                if drag_id.is_none()
+                    && pending_return_ready
+                        .as_ref()
+                        .is_some_and(|(g, _, _)| gen == 0 || *g == gen)
+                {
+                    pending_return_ready = None;
+                }
+                let matches = active.as_ref().is_some_and(|(g, inc)| {
+                    (gen == 0 || *g == gen)
+                        && drag_id
+                            .as_deref()
+                            .map_or(true, |id| inc.session.drag_id() == id)
+                });
+                if matches {
+                    if let Some((g, inc)) = active.take() {
+                        let id = inc.session.drag_id().to_owned();
+                        clear_ctrl_incoming_track(Some(&id));
+                        if emit_progress {
+                            let phase = if reason == "drag_cancelled" {
+                                "cancelled"
+                            } else {
+                                "error"
+                            };
+                            notify_manager_drag_progress(
+                                g,
+                                inc.session.progress(phase, Some(&reason)),
+                            );
+                        }
+                        cleanup_controller_incoming(inc, true, &reason);
+                        notify_manager_refresh_baseline();
+                        if send_peer_cancel {
+                            send_to_active_session(g, make_drag_cancel_msg(&id, &reason));
+                        }
+                    }
+                }
+            }
+            #[cfg(any(target_os = "macos", test))]
+            CtrlDragIoCmd::PromiseRequested { drag_id } => {
+                if let Some((g, ref inc)) = active {
+                    if g == ACTIVE_SESSION_GEN.load(Ordering::Acquire)
+                        && inc.session.drag_id() == drag_id
+                    {
+                        send_to_active_session(g, make_drag_ready_msg(&drag_id));
+                        let prog = inc.session.progress("transferring", None);
+                        notify_manager_drag_progress(g, prog);
+                    }
+                }
+            }
+            #[cfg(any(target_os = "macos", test))]
+            CtrlDragIoCmd::DragEnded { drag_id, delivered } => {
+                notify_manager_refresh_baseline();
+                let matches = active
+                    .as_ref()
+                    .is_some_and(|(_, inc)| inc.session.drag_id() == drag_id);
+                if !matches {
+                    continue;
+                }
+                if !delivered {
+                    if let Some((g, inc)) = active.take() {
+                        clear_ctrl_incoming_track(Some(&drag_id));
+                        let already_done = inc.session.is_completed();
+                        let prog = inc
+                            .session
+                            .progress("cancelled", Some("drag_cancelled"));
+                        cleanup_controller_incoming(inc, false, "drag_cancelled");
+                        if !already_done {
+                            send_to_active_session(
+                                g,
+                                make_drag_cancel_msg(&drag_id, "drag_cancelled"),
+                            );
+                        }
+                        notify_manager_drag_progress(g, prog);
+                    }
+                } else if active
+                    .as_ref()
+                    .is_some_and(|(_, inc)| inc.session.is_completed())
+                {
+                    if let Some((g, mut inc)) = active.take() {
+                        clear_ctrl_incoming_track(Some(&drag_id));
+                        let prog = inc.session.progress("completed", None);
+                        inc.session.finish_and_schedule_cleanup(true);
+                        notify_manager_drag_progress(g, prog);
+                    }
+                } else if let Some((_, ref mut inc)) = active {
+                    inc.delivered = true;
+                    let mut track = CTRL_INCOMING_TRACK
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if let Some(ref mut t) = *track {
+                        if t.drag_id == drag_id {
+                            t.delivered = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn emit_drag_progress(
+    sm: &mut KvmStateMachine,
+    active_gen: u64,
+    progress: Option<KvmDragProgressJson>,
+) {
+    let actions = sm.set_drag_progress(progress);
+    execute_actions(actions, active_gen, sm);
+}
+
+fn spawn_controller_outgoing_sender(
+    active_gen: u64,
+    plan: OutgoingDragPlan,
+    cancel_flag: Arc<AtomicBool>,
+) {
+    let drag_id = plan.drag_id.clone();
+    let _ = std::thread::Builder::new()
+        .name("vibe-kvm-drag-tx".to_owned())
+        .spawn(move || {
+            let (tx_window, _tx_guard) =
+                register_drag_tx_window(&plan.drag_id, MAX_INFLIGHT_DRAG_CHUNKS);
+            let res = stream_outgoing_plan_with_window(
+                &plan,
+                &cancel_flag,
+                Some(&tx_window),
+                |msg| try_send_to_active_session(active_gen, msg),
+                |progress| {
+                    if let Some(tx) = MANAGER_TX.get() {
+                        let _ = tx.try_send(ManagerMsg::DragProgress {
+                            gen: active_gen,
+                            progress,
+                        });
+                    }
+                },
+            );
+            let (ok, error_code) = match res {
+                Ok(()) => (true, None),
+                Err(err) => (false, Some(err.error_code().to_owned())),
+            };
+            if let Some(tx) = MANAGER_TX.get() {
+                let _ = tx.send(ManagerMsg::OutgoingDragDone {
+                    gen: active_gen,
+                    drag_id,
+                    ok,
+                    error_code,
+                });
+            }
+        });
+}
+
+fn cleanup_controller_incoming(
+    mut inc: ControllerIncomingDrag,
+    cancel_native: bool,
+    error_msg: &str,
+) {
+    let drag_id = inc.session.drag_id().to_owned();
+    let indices = if !inc.session.eager_transfer() {
+        inc.session.file_indices()
+    } else {
+        Vec::new()
+    };
+    inc.session.cancel_and_cleanup();
+    #[cfg(target_os = "macos")]
+    {
+        for idx in indices {
+            crate::platform::macos::kvm_drag_fulfill_promise_file(
+                &drag_id,
+                idx,
+                None,
+                false,
+                error_msg,
+            );
+        }
+        if cancel_native {
+            crate::platform::macos::kvm_drag_cancel_session(&drag_id);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (drag_id, indices, cancel_native, error_msg);
+}
+
+fn cancel_all_drags(
+    drag_state: &mut ControllerDragState,
+    sm: &mut KvmStateMachine,
+    active_gen: u64,
+    send_peer_cancel: bool,
+    target_drag_id: Option<&str>,
+    reason: &str,
+    emit_progress_status: bool,
+) {
+    let mut cancelled_progress: Option<KvmDragProgressJson> = None;
+
+    if let Some(ref out) = drag_state.outgoing {
+        if target_drag_id.map_or(true, |id| id == out.drag_id) {
+            if let Some(out) = drag_state.outgoing.take() {
+                out.cancel_flag.store(true, Ordering::Release);
+                notify_drag_tx_cancelled(&out.drag_id);
+                if send_peer_cancel {
+                    send_to_active_session(active_gen, make_drag_cancel_msg(&out.drag_id, reason));
+                }
+                if emit_progress_status {
+                    let phase = if reason == "drag_cancelled" {
+                        "cancelled"
+                    } else {
+                        "error"
+                    };
+                    cancelled_progress = Some(KvmDragProgressJson {
+                        drag_id: out.drag_id,
+                        direction: "outgoing".to_owned(),
+                        phase: phase.to_owned(),
+                        file_count: out.file_count,
+                        primary_file_name: out.primary_file_name,
+                        bytes_transferred: 0,
+                        total_bytes: out.total_bytes,
+                        speed_bps: 0,
+                        eager_transfer: out.eager_transfer,
+                        error_code: Some(reason.to_owned()),
+                    });
+                }
+            }
+        }
+    }
+
+    enqueue_ctrl_drag_cancel(
+        active_gen,
+        target_drag_id.map(str::to_owned),
+        reason,
+        send_peer_cancel,
+        emit_progress_status,
+    );
+
+    if let Some(prog) = cancelled_progress {
+        emit_drag_progress(sm, active_gen, Some(prog));
+    }
+}
+
+/// Handles `KvmControl::EdgeReturn` on `vibe-kvm-engine` (P1-1 & P1-2):
+/// - Cancels any in-progress pre-drop outgoing drag (e.g. Direction-1 eager retreat before peer
+///   launches `NSDraggingSession`), while preserving already-dropped background Promise uploads;
+/// - Executes `on_peer_edge_return` (`MacKvmTapSetModeLocal` -> `g_mode = 0` + cursor warp) FIRST;
+/// - Only after local mode & warp complete, notifies `vibe-kvm-ctrl-drag-io` via `ReturnReady`
+///   with the exact warped edge coordinate so Direction-2 `NSDraggingSession` never races ahead.
+fn handle_controller_peer_edge_return(
+    ret: &base::message_proto::KvmEdgeReturn,
+    sm: &mut KvmStateMachine,
+    drag_state: &mut ControllerDragState,
+    active_gen: u64,
+) {
+    if sm.status() == KvmStatus::ActiveRemote {
+        cancel_outgoing_drag_on_focus_leave(drag_state, sm, active_gen);
+    }
+    let return_warp = if ret.dragging_files {
+        sm.compute_return_warp_for_peer_edge(ret)
+    } else {
+        None
+    };
+    let actions = sm.on_peer_edge_return(ret);
+    execute_actions(actions, active_gen, sm);
+    if ret.dragging_files {
+        let pos = return_warp
+            .or_else(|| {
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                {
+                    crate::get_cursor_pos().map(|(x, y)| (x as f64, y as f64))
+                }
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                {
+                    None
+                }
+            })
+            .unwrap_or((0.0, 0.0));
+        let _ = ensure_ctrl_drag_io_worker().send(CtrlDragIoCmd::ReturnReady {
+            gen: active_gen,
+            pos,
+        });
+    }
+}
+
+/// Handles local physical LeftMouseUp in `ActiveLocal` (P1-2):
+/// Resets pointer/baseline and immediately cancels any incomplete Direction-2 eager incoming drag
+/// so releasing the mouse before transfer finishes never launches a ghost `NSDraggingSession`.
+fn handle_controller_local_left_mouse_up(
+    sm: &mut KvmStateMachine,
+    drag_state: &mut ControllerDragState,
+    active_gen: u64,
+) {
+    sm.on_local_pointer_reset();
+    drag_state.refresh_baseline();
+
+    let incomplete_eager_id = {
+        let mut track = CTRL_INCOMING_TRACK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if track
+            .as_ref()
+            .is_some_and(|t| t.eager_transfer && !t.completed)
+        {
+            track.take().map(|t| t.drag_id)
+        } else {
+            None
+        }
+    };
+    if let Some(drag_id) = incomplete_eager_id {
+        enqueue_ctrl_drag_cancel(
+            active_gen,
+            Some(drag_id.clone()),
+            "drag_cancelled",
+            true,
+            true,
+        );
+        emit_drag_progress(
+            sm,
+            active_gen,
+            Some(KvmDragProgressJson {
+                drag_id,
+                direction: "incoming".to_owned(),
+                phase: "cancelled".to_owned(),
+                file_count: 0,
+                primary_file_name: String::new(),
+                bytes_transferred: 0,
+                total_bytes: 0,
+                speed_bps: 0,
+                eager_transfer: true,
+                error_code: Some("drag_cancelled".to_owned()),
+            }),
+        );
+    }
+}
+
+/// Handles LeftMouseUp while `ActiveRemote` for Direction-1 eager outgoing drags (P1-3):
+/// - If peer already acknowledged `DragReadyId` (`peer_ready == true`): marks completed & clears state.
+/// - If peer is NOT yet ready (user released before remote drag launched): cancels immediately so
+///   the remote host never synthesizes a dangling LeftMouseDown.
+fn handle_controller_remote_left_mouse_up(
+    drag_state: &mut ControllerDragState,
+    sm: &mut KvmStateMachine,
+    active_gen: u64,
+) {
+    if !drag_state
+        .outgoing
+        .as_ref()
+        .is_some_and(|o| o.eager_transfer)
+    {
+        return;
+    }
+    let Some(out) = drag_state.outgoing.take() else {
+        return;
+    };
+    if out.peer_ready {
+        emit_drag_progress(
+            sm,
+            active_gen,
+            Some(KvmDragProgressJson {
+                drag_id: out.drag_id,
+                direction: "outgoing".to_owned(),
+                phase: "completed".to_owned(),
+                file_count: out.file_count,
+                primary_file_name: out.primary_file_name,
+                bytes_transferred: out.total_bytes,
+                total_bytes: out.total_bytes,
+                speed_bps: 0,
+                eager_transfer: true,
+                error_code: None,
+            }),
+        );
+    } else {
+        out.cancel_flag.store(true, Ordering::Release);
+        notify_drag_tx_cancelled(&out.drag_id);
+        send_to_active_session(
+            active_gen,
+            make_drag_cancel_msg(&out.drag_id, "drag_cancelled"),
+        );
+        emit_drag_progress(
+            sm,
+            active_gen,
+            Some(KvmDragProgressJson {
+                drag_id: out.drag_id,
+                direction: "outgoing".to_owned(),
+                phase: "cancelled".to_owned(),
+                file_count: out.file_count,
+                primary_file_name: out.primary_file_name,
+                bytes_transferred: 0,
+                total_bytes: out.total_bytes,
+                speed_bps: 0,
+                eager_transfer: true,
+                error_code: Some("drag_cancelled".to_owned()),
+            }),
+        );
+    }
+}
+
+/// Cancels any active outgoing eager drag (or un-dropped promise drag) when focus leaves remote
+/// via toggle hotkey, manual focus switch, or layout update — or when `Esc` is pressed in remote.
+/// Never aborts an already-dropped streaming Promise background transfer (`!eager && plan.is_none()`).
+fn cancel_outgoing_drag_on_focus_leave(
+    drag_state: &mut ControllerDragState,
+    sm: &mut KvmStateMachine,
+    active_gen: u64,
+) {
+    let target_id = drag_state
+        .outgoing
+        .as_ref()
+        .filter(|o| o.eager_transfer || o.plan.is_some())
+        .map(|o| o.drag_id.clone());
+    if let Some(drag_id) = target_id {
+        cancel_all_drags(
+            drag_state,
+            sm,
+            active_gen,
+            true,
+            Some(&drag_id),
+            "drag_cancelled",
+            true,
+        );
+    }
+}
+
+fn handle_controller_remote_escape_key(
+    drag_state: &mut ControllerDragState,
+    sm: &mut KvmStateMachine,
+    active_gen: u64,
+) {
+    cancel_outgoing_drag_on_focus_leave(drag_state, sm, active_gen);
+}
+
+#[cfg(target_os = "macos")]
+fn handle_controller_local_left_drag(
+    ev: crate::platform::macos::MacKvmEvent,
+    now: Instant,
+    sm: &mut KvmStateMachine,
+    drag_state: &mut ControllerDragState,
+    active_gen: u64,
+) {
+    // P1-2: Never re-enter remote or probe KvmDrop paths while an undelivered incoming drag is active.
+    let has_undelivered_incoming = CTRL_INCOMING_TRACK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|t| !t.delivered);
+    if !drag_state.enabled || has_undelivered_incoming {
+        return;
+    }
+    let Some(axis_ratio) = sm.on_local_mouse_drag(ev.x, ev.y, ev.dx, ev.dy, now) else {
+        return;
+    };
+    let cur_cc = crate::platform::macos::kvm_drag_get_pasteboard_change_count();
+    if cur_cc == drag_state.baseline_change_count {
+        // Local window drag / text selection: leave 100% undisturbed.
+        return;
+    }
+    let drop_root = default_drop_cache_root();
+    let paths: Vec<std::path::PathBuf> = crate::platform::macos::kvm_drag_probe_file_urls()
+        .into_iter()
+        .filter(|p| !p.starts_with(&drop_root))
+        .collect();
+    if paths.is_empty() {
+        return;
+    }
+    drag_state.baseline_change_count = cur_cc;
+    crate::platform::macos::kvm_drag_send_cancel_esc();
+
+    cancel_all_drags(
+        drag_state,
+        sm,
+        active_gen,
+        true,
+        None,
+        "drag_cancelled",
+        false,
+    );
+
+    let plan = match scan_source_paths(&paths) {
+        Ok(p) => p,
+        Err(err) => {
+            log::trace!(
+                "KVM Direction-1 drag scan rejected err={}",
+                err.error_code()
+            );
+            emit_drag_progress(
+                sm,
+                active_gen,
+                Some(KvmDragProgressJson {
+                    drag_id: String::new(),
+                    direction: "outgoing".to_owned(),
+                    phase: "error".to_owned(),
+                    file_count: paths.len() as u32,
+                    primary_file_name: String::new(),
+                    bytes_transferred: 0,
+                    total_bytes: 0,
+                    speed_bps: 0,
+                    eager_transfer: false,
+                    error_code: Some(err.error_code().to_owned()),
+                }),
+            );
+            return;
+        }
+    };
+
+    let enter_actions = sm.enter_remote_with_drag(axis_ratio, now);
+    execute_actions(enter_actions, active_gen, sm);
+    if sm.status() != KvmStatus::ActiveRemote {
+        return;
+    }
+
+    let remote_entry = opposite_edge(sm.layout().edge);
+    send_to_active_session(
+        active_gen,
+        make_drag_start_msg(&plan, remote_entry, axis_ratio),
+    );
+
+    let initial_phase = if plan.eager_transfer {
+        "transferring"
+    } else {
+        "dragging"
+    };
+    emit_drag_progress(
+        sm,
+        active_gen,
+        Some(plan.progress(initial_phase, 0, 0, None)),
+    );
+
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let eager = plan.eager_transfer;
+    let out = ControllerOutgoingDrag {
+        drag_id: plan.drag_id.clone(),
+        plan: if eager { None } else { Some(plan.clone()) },
+        cancel_flag: cancel_flag.clone(),
+        eager_transfer: eager,
+        peer_ready: false,
+        file_count: plan.top_level_count,
+        primary_file_name: plan.primary_file_name.clone(),
+        total_bytes: plan.total_bytes,
+    };
+    drag_state.outgoing = Some(out);
+
+    if eager {
+        spawn_controller_outgoing_sender(active_gen, plan, cancel_flag);
     }
 }
 
@@ -662,16 +1822,42 @@ fn spawn_headless_kvm_session(req: &StartRequest, session_gen: u64) {
     }
 }
 
-fn drain_critical_native_flags(sm: &mut KvmStateMachine, active_gen: u64) {
+fn drain_critical_native_flags(
+    sm: &mut KvmStateMachine,
+    drag_state: &mut ControllerDragState,
+    active_gen: u64,
+) {
     if PENDING_HARD_ESCAPE.swap(false, Ordering::AcqRel) {
+        cancel_all_drags(
+            drag_state,
+            sm,
+            active_gen,
+            true,
+            None,
+            "drag_cancelled",
+            true,
+        );
         let actions = sm.on_hard_escape();
         execute_actions(actions, active_gen, sm);
     }
     if PENDING_TAP_FALLBACK.swap(false, Ordering::AcqRel) {
+        cancel_all_drags(
+            drag_state,
+            sm,
+            active_gen,
+            true,
+            None,
+            "drag_cancelled",
+            true,
+        );
         let actions = sm.on_tap_disabled_fallback();
         execute_actions(actions, active_gen, sm);
     }
     if PENDING_TOGGLE_HOTKEY.swap(false, Ordering::AcqRel) {
+        let was_remote = sm.status() == KvmStatus::ActiveRemote;
+        if was_remote {
+            cancel_outgoing_drag_on_focus_leave(drag_state, sm, active_gen);
+        }
         let actions = sm.on_toggle_hotkey(Instant::now());
         execute_actions(actions, active_gen, sm);
     }
@@ -683,13 +1869,20 @@ fn drain_critical_native_flags(sm: &mut KvmStateMachine, active_gen: u64) {
 }
 
 fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
+    let _ = sweep_expired_drop_dirs(
+        &default_drop_cache_root(),
+        DROP_RETENTION_DURATION,
+        SystemTime::now(),
+    );
     let mut sm = KvmStateMachine::new(query_logical_displays());
     let mut tap = NativeTapGuard::new();
+    let mut drag_state = ControllerDragState::new();
     let mut active_gen: u64 = 0;
+    ACTIVE_SESSION_GEN.store(0, Ordering::Release);
     publish_state(&sm);
 
     loop {
-        drain_critical_native_flags(&mut sm, active_gen);
+        drain_critical_native_flags(&mut sm, &mut drag_state, active_gen);
 
         let poll = if sm.status() == KvmStatus::ActiveRemote {
             ACTIVE_REMOTE_TICK_POLL
@@ -708,51 +1901,120 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
             match m {
                 #[cfg(target_os = "macos")]
                 ManagerMsg::Native(ev) => {
-                    let actions = match ev.kind {
-                        crate::platform::macos::MAC_KVM_EVENT_MOUSE_MOVE => {
-                            if sm.status() == KvmStatus::ActiveRemote {
-                                sm.on_remote_mouse_move(ev.dx, ev.dy)
-                            } else {
-                                sm.on_local_mouse_move(ev.x, ev.y, ev.dx, ev.dy, now)
+                    match ev.kind {
+                        crate::platform::macos::MAC_KVM_EVENT_LOCAL_LEFT_DOWN => {
+                            sm.on_local_pointer_reset();
+                            drag_state.refresh_baseline();
+                        }
+                        crate::platform::macos::MAC_KVM_EVENT_LOCAL_LEFT_UP => {
+                            handle_controller_local_left_mouse_up(
+                                &mut sm,
+                                &mut drag_state,
+                                active_gen,
+                            );
+                        }
+                        crate::platform::macos::MAC_KVM_EVENT_LOCAL_LEFT_DRAG => {
+                            handle_controller_local_left_drag(
+                                ev,
+                                now,
+                                &mut sm,
+                                &mut drag_state,
+                                active_gen,
+                            );
+                        }
+                        _ => {
+                            if ev.kind == crate::platform::macos::MAC_KVM_EVENT_KEY_DOWN
+                                && ev.keycode == VK_ESCAPE
+                            {
+                                handle_controller_remote_escape_key(
+                                    &mut drag_state,
+                                    &mut sm,
+                                    active_gen,
+                                );
+                            } else if matches!(
+                                ev.kind,
+                                crate::platform::macos::MAC_KVM_EVENT_HARD_ESCAPE
+                                    | crate::platform::macos::MAC_KVM_EVENT_TAP_DISABLED_FALLBACK
+                            ) {
+                                cancel_all_drags(
+                                    &mut drag_state,
+                                    &mut sm,
+                                    active_gen,
+                                    true,
+                                    None,
+                                    "drag_cancelled",
+                                    true,
+                                );
+                            }
+                            let was_remote = sm.status() == KvmStatus::ActiveRemote;
+                            if ev.kind == crate::platform::macos::MAC_KVM_EVENT_TOGGLE_HOTKEY
+                                && was_remote
+                            {
+                                cancel_outgoing_drag_on_focus_leave(
+                                    &mut drag_state,
+                                    &mut sm,
+                                    active_gen,
+                                );
+                            }
+                            let actions = match ev.kind {
+                                crate::platform::macos::MAC_KVM_EVENT_MOUSE_MOVE => {
+                                    if sm.status() == KvmStatus::ActiveRemote {
+                                        sm.on_remote_mouse_move(ev.dx, ev.dy)
+                                    } else {
+                                        sm.on_local_mouse_move(ev.x, ev.y, ev.dx, ev.dy, now)
+                                    }
+                                }
+                                crate::platform::macos::MAC_KVM_EVENT_MOUSE_DOWN => {
+                                    sm.on_remote_mouse_button(ev.button_number, true, ev.flags)
+                                }
+                                crate::platform::macos::MAC_KVM_EVENT_MOUSE_UP => {
+                                    sm.on_remote_mouse_button(ev.button_number, false, ev.flags)
+                                }
+                                crate::platform::macos::MAC_KVM_EVENT_SCROLL_WHEEL => {
+                                    sm.on_remote_scroll(super::scroll::RawMacScrollEvent {
+                                        point_delta_x: ev.scroll_delta_x,
+                                        point_delta_y: ev.scroll_delta_y,
+                                        is_continuous: ev.scroll_is_continuous != 0,
+                                        scroll_phase: ev.scroll_phase,
+                                        momentum_phase: ev.momentum_phase,
+                                    })
+                                }
+                                crate::platform::macos::MAC_KVM_EVENT_KEY_DOWN => {
+                                    sm.on_remote_key_down(ev.keycode)
+                                }
+                                crate::platform::macos::MAC_KVM_EVENT_KEY_UP => {
+                                    sm.on_remote_key_up(ev.keycode)
+                                }
+                                crate::platform::macos::MAC_KVM_EVENT_FLAGS_CHANGED => {
+                                    sm.on_remote_flags_changed(ev.keycode, ev.flags, now)
+                                }
+                                crate::platform::macos::MAC_KVM_EVENT_HARD_ESCAPE => {
+                                    sm.on_hard_escape()
+                                }
+                                crate::platform::macos::MAC_KVM_EVENT_TOGGLE_HOTKEY => {
+                                    sm.on_toggle_hotkey(now)
+                                }
+                                crate::platform::macos::MAC_KVM_EVENT_TAP_DISABLED_FALLBACK => {
+                                    sm.on_tap_disabled_fallback()
+                                }
+                                crate::platform::macos::MAC_KVM_EVENT_DISPLAYS_RECONFIGURED => {
+                                    sm.set_local_displays(query_logical_displays())
+                                }
+                                _ => Vec::new(),
+                            };
+                            execute_actions(actions, active_gen, &mut sm);
+                            if ev.kind == crate::platform::macos::MAC_KVM_EVENT_MOUSE_UP
+                                && ev.button_number == 0
+                                && was_remote
+                            {
+                                handle_controller_remote_left_mouse_up(
+                                    &mut drag_state,
+                                    &mut sm,
+                                    active_gen,
+                                );
                             }
                         }
-                        crate::platform::macos::MAC_KVM_EVENT_MOUSE_DOWN => {
-                            sm.on_remote_mouse_button(ev.button_number, true, ev.flags)
-                        }
-                        crate::platform::macos::MAC_KVM_EVENT_MOUSE_UP => {
-                            sm.on_remote_mouse_button(ev.button_number, false, ev.flags)
-                        }
-                        crate::platform::macos::MAC_KVM_EVENT_SCROLL_WHEEL => {
-                            sm.on_remote_scroll(super::scroll::RawMacScrollEvent {
-                                point_delta_x: ev.scroll_delta_x,
-                                point_delta_y: ev.scroll_delta_y,
-                                is_continuous: ev.scroll_is_continuous != 0,
-                                scroll_phase: ev.scroll_phase,
-                                momentum_phase: ev.momentum_phase,
-                            })
-                        }
-                        crate::platform::macos::MAC_KVM_EVENT_KEY_DOWN => {
-                            sm.on_remote_key_down(ev.keycode)
-                        }
-                        crate::platform::macos::MAC_KVM_EVENT_KEY_UP => {
-                            sm.on_remote_key_up(ev.keycode)
-                        }
-                        crate::platform::macos::MAC_KVM_EVENT_FLAGS_CHANGED => {
-                            sm.on_remote_flags_changed(ev.keycode, ev.flags, now)
-                        }
-                        crate::platform::macos::MAC_KVM_EVENT_HARD_ESCAPE => sm.on_hard_escape(),
-                        crate::platform::macos::MAC_KVM_EVENT_TOGGLE_HOTKEY => {
-                            sm.on_toggle_hotkey(now)
-                        }
-                        crate::platform::macos::MAC_KVM_EVENT_TAP_DISABLED_FALLBACK => {
-                            sm.on_tap_disabled_fallback()
-                        }
-                        crate::platform::macos::MAC_KVM_EVENT_DISPLAYS_RECONFIGURED => {
-                            sm.set_local_displays(query_logical_displays())
-                        }
-                        _ => Vec::new(),
-                    };
-                    execute_actions(actions, active_gen, &mut sm);
+                    }
                 }
                 ManagerMsg::Session(sev) => match sev {
                     SessionEvent::PeerConnected {
@@ -760,6 +2022,7 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                         peer_name,
                         remote_displays,
                     } if gen == active_gen => {
+                        drag_state.refresh_baseline();
                         let actions = sm.on_connected(peer_name, remote_displays);
                         execute_actions(actions, active_gen, &mut sm);
                     }
@@ -771,18 +2034,121 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                         execute_actions(actions, active_gen, &mut sm);
                     }
                     SessionEvent::KvmControl { gen, ctrl } if gen == active_gen => {
-                        let actions = match ctrl.union {
+                        match ctrl.union {
                             Some(kvm_control::Union::EdgeReturn(ref ret)) => {
-                                sm.on_peer_edge_return(ret)
+                                handle_controller_peer_edge_return(
+                                    ret,
+                                    &mut sm,
+                                    &mut drag_state,
+                                    active_gen,
+                                );
                             }
                             Some(kvm_control::Union::DisplaysSnapshot(ref snap)) => {
                                 let rects: Vec<DisplayRect> =
                                     snap.displays.iter().map(DisplayRect::from).collect();
-                                sm.set_remote_displays(rects, now)
+                                let actions = sm.set_remote_displays(rects, now);
+                                execute_actions(actions, active_gen, &mut sm);
                             }
-                            _ => Vec::new(),
-                        };
-                        execute_actions(actions, active_gen, &mut sm);
+                            Some(kvm_control::Union::DragCancel(cancel)) => {
+                                let reason = if cancel.reason.is_empty() {
+                                    "drag_cancelled"
+                                } else {
+                                    cancel.reason.as_str()
+                                };
+                                if cancel.drag_id.is_empty() && reason != "drag_cancelled" {
+                                    emit_drag_progress(
+                                        &mut sm,
+                                        active_gen,
+                                        Some(KvmDragProgressJson {
+                                            drag_id: String::new(),
+                                            direction: "incoming".to_owned(),
+                                            phase: "error".to_owned(),
+                                            file_count: 0,
+                                            primary_file_name: String::new(),
+                                            bytes_transferred: 0,
+                                            total_bytes: 0,
+                                            speed_bps: 0,
+                                            eager_transfer: false,
+                                            error_code: Some(reason.to_owned()),
+                                        }),
+                                    );
+                                } else {
+                                    let target = if cancel.drag_id.is_empty() {
+                                        None
+                                    } else {
+                                        Some(cancel.drag_id.as_str())
+                                    };
+                                    cancel_all_drags(
+                                        &mut drag_state,
+                                        &mut sm,
+                                        active_gen,
+                                        false,
+                                        target,
+                                        reason,
+                                        true,
+                                    );
+                                }
+                            }
+                            Some(kvm_control::Union::DragReadyId(drag_id)) => {
+                                let ready_plan = drag_state
+                                    .outgoing
+                                    .as_mut()
+                                    .filter(|o| o.drag_id == drag_id)
+                                    .map(|o| {
+                                        if o.eager_transfer {
+                                            o.peer_ready = true;
+                                        }
+                                        (
+                                            o.plan.take(),
+                                            o.cancel_flag.clone(),
+                                            o.eager_transfer,
+                                            o.file_count,
+                                            o.primary_file_name.clone(),
+                                            o.total_bytes,
+                                        )
+                                    });
+                                if let Some((
+                                    pending_plan,
+                                    cancel_flag,
+                                    eager,
+                                    file_count,
+                                    primary_file_name,
+                                    total_bytes,
+                                )) = ready_plan
+                                {
+                                    if let Some(plan) = pending_plan {
+                                        emit_drag_progress(
+                                            &mut sm,
+                                            active_gen,
+                                            Some(plan.progress("transferring", 0, 0, None)),
+                                        );
+                                        spawn_controller_outgoing_sender(
+                                            active_gen,
+                                            plan,
+                                            cancel_flag,
+                                        );
+                                    } else if eager {
+                                        emit_drag_progress(
+                                            &mut sm,
+                                            active_gen,
+                                            Some(KvmDragProgressJson {
+                                                drag_id,
+                                                direction: "outgoing".to_owned(),
+                                                phase: "dragging".to_owned(),
+                                                file_count,
+                                                primary_file_name,
+                                                bytes_transferred: total_bytes,
+                                                total_bytes,
+                                                speed_bps: 0,
+                                                eager_transfer: true,
+                                                error_code: None,
+                                            }),
+                                        );
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                     SessionEvent::HeartbeatReply { gen, probe_id } if gen == active_gen => {
                         let actions = sm.on_heartbeat_reply(probe_id, now);
@@ -801,13 +2167,34 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                         execute_actions(actions, active_gen, &mut sm);
                     }
                     SessionEvent::SessionError { gen, message } if gen == active_gen => {
+                        cancel_all_drags(
+                            &mut drag_state,
+                            &mut sm,
+                            active_gen,
+                            false,
+                            None,
+                            "drag_cancelled",
+                            false,
+                        );
                         let actions = sm.on_error("session_error", message);
                         execute_actions(actions, active_gen, &mut sm);
                         tap.stop();
                         close_active_session(Some(active_gen));
-                        active_gen = SESSION_GEN_COUNTER.fetch_add(1, Ordering::Relaxed);
+                        set_active_gen(
+                            &mut active_gen,
+                            SESSION_GEN_COUNTER.fetch_add(1, Ordering::Relaxed),
+                        );
                     }
                     SessionEvent::Disconnected { gen } if gen == active_gen => {
+                        cancel_all_drags(
+                            &mut drag_state,
+                            &mut sm,
+                            active_gen,
+                            false,
+                            None,
+                            "drag_cancelled",
+                            false,
+                        );
                         let actions = sm.on_disconnected(None);
                         execute_actions(actions, active_gen, &mut sm);
                         tap.stop();
@@ -823,6 +2210,15 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                         continue;
                     }
 
+                    cancel_all_drags(
+                        &mut drag_state,
+                        &mut sm,
+                        active_gen,
+                        true,
+                        None,
+                        "drag_cancelled",
+                        false,
+                    );
                     close_active_session(None);
 
                     #[cfg(target_os = "macos")]
@@ -845,6 +2241,17 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                         continue;
                     }
 
+                    drag_state.enabled = is_drag_drop_enabled_in_config();
+                    CTRL_DRAG_ENABLED.store(drag_state.enabled, Ordering::Release);
+                    #[cfg(target_os = "macos")]
+                    crate::platform::macos::kvm_tap_set_drag_drop_enabled(drag_state.enabled);
+                    drag_state.refresh_baseline();
+                    let _ = sweep_expired_drop_dirs(
+                        &default_drop_cache_root(),
+                        DROP_RETENTION_DURATION,
+                        SystemTime::now(),
+                    );
+
                     let layout = match req.layout.clone() {
                         Some(l) => {
                             let s = l.sanitized();
@@ -854,7 +2261,10 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                         None => load_layout_for_peer(&peer_id),
                     };
                     let local_displays = query_logical_displays();
-                    active_gen = SESSION_GEN_COUNTER.fetch_add(1, Ordering::Relaxed);
+                    set_active_gen(
+                        &mut active_gen,
+                        SESSION_GEN_COUNTER.fetch_add(1, Ordering::Relaxed),
+                    );
                     let actions = sm.start_connecting(
                         peer_id.clone(),
                         req.peer_name.clone(),
@@ -867,21 +2277,47 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                     spawn_headless_kvm_session(&clean_req, active_gen);
                 }
                 ManagerMsg::Stop => {
+                    cancel_all_drags(
+                        &mut drag_state,
+                        &mut sm,
+                        active_gen,
+                        true,
+                        None,
+                        "drag_cancelled",
+                        false,
+                    );
                     let actions = sm.stop();
                     execute_actions(actions, active_gen, &mut sm);
-                    active_gen = SESSION_GEN_COUNTER.fetch_add(1, Ordering::Relaxed);
+                    set_active_gen(
+                        &mut active_gen,
+                        SESSION_GEN_COUNTER.fetch_add(1, Ordering::Relaxed),
+                    );
                     tap.stop();
                     close_active_session(None);
                 }
                 ManagerMsg::Pause => {
+                    cancel_all_drags(
+                        &mut drag_state,
+                        &mut sm,
+                        active_gen,
+                        true,
+                        None,
+                        "drag_cancelled",
+                        true,
+                    );
                     let actions = sm.pause();
                     execute_actions(actions, active_gen, &mut sm);
                 }
                 ManagerMsg::Resume => {
+                    drag_state.refresh_baseline();
                     let actions = sm.resume();
                     execute_actions(actions, active_gen, &mut sm);
                 }
                 ManagerMsg::SwitchFocus(target) => {
+                    let was_remote = sm.status() == KvmStatus::ActiveRemote;
+                    if was_remote && matches!(target, FocusTarget::Toggle | FocusTarget::Local) {
+                        cancel_outgoing_drag_on_focus_leave(&mut drag_state, &mut sm, active_gen);
+                    }
                     let actions = sm.switch_focus(target, now);
                     execute_actions(actions, active_gen, &mut sm);
                 }
@@ -894,7 +2330,15 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                         save_layout_for_peer(&target_peer, &sanitized);
                     }
                     if target_peer.is_empty() || target_peer == sm.peer_id() {
+                        let was_remote = sm.status() == KvmStatus::ActiveRemote;
                         let actions = sm.update_layout(sanitized);
+                        if was_remote && sm.status() != KvmStatus::ActiveRemote {
+                            cancel_outgoing_drag_on_focus_leave(
+                                &mut drag_state,
+                                &mut sm,
+                                active_gen,
+                            );
+                        }
                         execute_actions(actions, active_gen, &mut sm);
                     }
                 }
@@ -912,13 +2356,133 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                         execute_actions(actions, active_gen, &mut sm);
                     }
                 }
+                ManagerMsg::CancelDrag(raw_id) => {
+                    let trimmed = raw_id.trim();
+                    let target = if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed)
+                    };
+                    cancel_all_drags(
+                        &mut drag_state,
+                        &mut sm,
+                        active_gen,
+                        true,
+                        target,
+                        "drag_cancelled",
+                        true,
+                    );
+                }
+                ManagerMsg::SetDragDropEnabled(enabled) => {
+                    drag_state.enabled = enabled;
+                    CTRL_DRAG_ENABLED.store(enabled, Ordering::Release);
+                    #[cfg(target_os = "macos")]
+                    crate::platform::macos::kvm_tap_set_drag_drop_enabled(enabled);
+                    if !enabled {
+                        cancel_all_drags(
+                            &mut drag_state,
+                            &mut sm,
+                            active_gen,
+                            true,
+                            None,
+                            "drag_cancelled",
+                            true,
+                        );
+                    }
+                }
+                ManagerMsg::DragProgress { gen, progress } if gen == active_gen => {
+                    if progress.direction == "incoming"
+                        || drag_state
+                            .outgoing
+                            .as_ref()
+                            .is_some_and(|o| o.drag_id == progress.drag_id)
+                    {
+                        emit_drag_progress(&mut sm, active_gen, Some(progress));
+                    }
+                }
+                ManagerMsg::RefreshPasteboardBaseline => {
+                    drag_state.refresh_baseline();
+                }
+                ManagerMsg::OutgoingDragDone {
+                    gen,
+                    drag_id,
+                    ok,
+                    error_code,
+                } if gen == active_gen => {
+                    let matches = drag_state
+                        .outgoing
+                        .as_ref()
+                        .is_some_and(|o| o.drag_id == drag_id);
+                    if matches {
+                        if let Some(out) = drag_state.outgoing.take() {
+                            if !ok {
+                                let code = error_code.unwrap_or_else(|| "drag_failed".to_owned());
+                                let phase = if code == "drag_cancelled" {
+                                    "cancelled"
+                                } else {
+                                    "error"
+                                };
+                                emit_drag_progress(
+                                    &mut sm,
+                                    active_gen,
+                                    Some(KvmDragProgressJson {
+                                        drag_id: out.drag_id,
+                                        direction: "outgoing".to_owned(),
+                                        phase: phase.to_owned(),
+                                        file_count: out.file_count,
+                                        primary_file_name: out.primary_file_name,
+                                        bytes_transferred: 0,
+                                        total_bytes: out.total_bytes,
+                                        speed_bps: 0,
+                                        eager_transfer: out.eager_transfer,
+                                        error_code: Some(code),
+                                    }),
+                                );
+                            } else if !out.eager_transfer {
+                                emit_drag_progress(
+                                    &mut sm,
+                                    active_gen,
+                                    Some(KvmDragProgressJson {
+                                        drag_id: out.drag_id,
+                                        direction: "outgoing".to_owned(),
+                                        phase: "completed".to_owned(),
+                                        file_count: out.file_count,
+                                        primary_file_name: out.primary_file_name,
+                                        bytes_transferred: out.total_bytes,
+                                        total_bytes: out.total_bytes,
+                                        speed_bps: 0,
+                                        eager_transfer: false,
+                                        error_code: None,
+                                    }),
+                                );
+                            } else {
+                                // Keep outgoing record alive until DragReadyId or next drag/cancel
+                                // so `Esc` / `kvm_cancel_drag` can still cancel the active drag on peer.
+                                drag_state.outgoing = Some(out);
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
         }
 
-        drain_critical_native_flags(&mut sm, active_gen);
+        drain_critical_native_flags(&mut sm, &mut drag_state, active_gen);
+        let was_remote = sm.status() == KvmStatus::ActiveRemote;
         let tick_actions = sm.on_tick(Instant::now());
         if !tick_actions.is_empty() {
             execute_actions(tick_actions, active_gen, &mut sm);
+            if was_remote && sm.status() != KvmStatus::ActiveRemote {
+                cancel_all_drags(
+                    &mut drag_state,
+                    &mut sm,
+                    active_gen,
+                    false,
+                    None,
+                    "drag_cancelled",
+                    true,
+                );
+            }
         }
     }
 }
@@ -1024,6 +2588,29 @@ pub fn cmd_login_password(raw: &str) {
             password: payload.password,
             remember: payload.remember,
         });
+    }
+}
+
+pub fn cmd_cancel_drag(raw: &str) {
+    if let Some(tx) = MANAGER_TX.get() {
+        let _ = tx.send(ManagerMsg::CancelDrag(raw.trim().to_owned()));
+    } else {
+        #[cfg(target_os = "macos")]
+        crate::platform::macos::kvm_drag_cancel_session(raw.trim());
+    }
+}
+
+pub fn cmd_set_drag_drop(raw: &str) {
+    let enabled = raw.trim() != "N";
+    CTRL_DRAG_ENABLED.store(enabled, Ordering::Release);
+    LocalConfig::set_option(
+        keys::OPTION_VIBE_KVM_DRAG_DROP.to_owned(),
+        if enabled { "Y" } else { "N" }.to_owned(),
+    );
+    #[cfg(target_os = "macos")]
+    crate::platform::macos::kvm_tap_set_drag_drop_enabled(enabled);
+    if let Some(tx) = MANAGER_TX.get() {
+        let _ = tx.send(ManagerMsg::SetDragDropEnabled(enabled));
     }
 }
 
@@ -1190,5 +2777,660 @@ mod tests {
             }
             other => panic!("expected fatal SessionError, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn eager_outgoing_drag_completes_on_left_mouse_up_and_cancels_on_early_release() {
+        let mut sm = KvmStateMachine::new(Vec::new());
+        let mut drag_state = ControllerDragState::new();
+
+        // Case 1: peer_ready == true + LeftMouseUp => completed & cleared so later Esc does not misfire.
+        let cancel_ok = Arc::new(AtomicBool::new(false));
+        drag_state.outgoing = Some(ControllerOutgoingDrag {
+            drag_id: "eager_ready_0001".to_owned(),
+            plan: None,
+            cancel_flag: cancel_ok.clone(),
+            eager_transfer: true,
+            peer_ready: true,
+            file_count: 1,
+            primary_file_name: "shot.png".to_owned(),
+            total_bytes: 2048,
+        });
+        handle_controller_remote_left_mouse_up(&mut drag_state, &mut sm, 0);
+        assert!(drag_state.outgoing.is_none());
+        assert!(!cancel_ok.load(Ordering::Acquire));
+        let prog = sm.snapshot().drag_progress.expect("expected completed progress");
+        assert_eq!(prog.phase, "completed");
+        assert_eq!(prog.bytes_transferred, 2048);
+        assert!(prog.error_code.is_none());
+
+        // Case 2: peer_ready == false + early LeftMouseUp => cancelled immediately + cancel_flag set.
+        let cancel_early = Arc::new(AtomicBool::new(false));
+        drag_state.outgoing = Some(ControllerOutgoingDrag {
+            drag_id: "eager_early_0002".to_owned(),
+            plan: None,
+            cancel_flag: cancel_early.clone(),
+            eager_transfer: true,
+            peer_ready: false,
+            file_count: 1,
+            primary_file_name: "big40mb.zip".to_owned(),
+            total_bytes: 40 * 1024 * 1024,
+        });
+        handle_controller_remote_left_mouse_up(&mut drag_state, &mut sm, 0);
+        assert!(drag_state.outgoing.is_none());
+        assert!(cancel_early.load(Ordering::Acquire));
+        let prog2 = sm.snapshot().drag_progress.expect("expected cancelled progress");
+        assert_eq!(prog2.phase, "cancelled");
+        assert_eq!(prog2.error_code.as_deref(), Some("drag_cancelled"));
+
+        // Case 3: Focus leave while eager drag active cancels & clears outgoing drag.
+        let cancel_leave = Arc::new(AtomicBool::new(false));
+        drag_state.outgoing = Some(ControllerOutgoingDrag {
+            drag_id: "eager_leave_0003".to_owned(),
+            plan: None,
+            cancel_flag: cancel_leave.clone(),
+            eager_transfer: true,
+            peer_ready: true,
+            file_count: 1,
+            primary_file_name: "doc.pdf".to_owned(),
+            total_bytes: 1024,
+        });
+        cancel_outgoing_drag_on_focus_leave(&mut drag_state, &mut sm, 0);
+        assert!(drag_state.outgoing.is_none());
+        assert!(cancel_leave.load(Ordering::Acquire));
+    }
+
+    lazy_static::lazy_static! {
+        static ref CTRL_DRAG_TEST_LOCK: Mutex<()> = Mutex::new(());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn controller_local_drag_ignored_while_incoming_drag_active() {
+        let _guard = CTRL_DRAG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let displays = vec![DisplayRect {
+            display_id: 1,
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            is_primary: true,
+        }];
+        let mut sm = KvmStateMachine::new(displays.clone());
+        let _ = sm.start_connecting(
+            "peer1".to_owned(),
+            "MBP".to_owned(),
+            KvmLayoutConfig::default(),
+            displays,
+        );
+        let _ = sm.on_connected("MBP".to_owned(), Vec::new());
+        assert_eq!(sm.status(), KvmStatus::ActiveLocal);
+
+        *CTRL_INCOMING_TRACK.lock().unwrap() = Some(CtrlIncomingTrack {
+            drag_id: "ctrl_in_guard_01".to_owned(),
+            eager_transfer: true,
+            completed: false,
+            delivered: false,
+            native_started: false,
+            launch_pos: None,
+        });
+
+        let mut drag_state = ControllerDragState::new();
+        drag_state.enabled = true;
+        drag_state.baseline_change_count = -1;
+
+        let ev = crate::platform::macos::MacKvmEvent {
+            kind: crate::platform::macos::MAC_KVM_EVENT_LOCAL_LEFT_DRAG,
+            x: 1919,
+            y: 540,
+            dx: 25,
+            dy: 0,
+            ..Default::default()
+        };
+        handle_controller_local_left_drag(ev, Instant::now(), &mut sm, &mut drag_state, 0);
+
+        // Must stay ActiveLocal and preserve the active incoming drag without self-interception.
+        assert_eq!(sm.status(), KvmStatus::ActiveLocal);
+        assert!(CTRL_INCOMING_TRACK.lock().unwrap().is_some());
+        assert!(drag_state.outgoing.is_none());
+
+        *CTRL_INCOMING_TRACK.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn ctrl_drag_io_worker_offloads_start_and_chunks_fifo_and_enforces_overflow_cap() {
+        let _guard = CTRL_DRAG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let test_gen = 880_001u64;
+        ACTIVE_SESSION_GEN.store(test_gen, Ordering::Release);
+        CTRL_DRAG_ENABLED.store(true, Ordering::Release);
+        *CTRL_INCOMING_TRACK.lock().unwrap() = None;
+
+        // 1) Route DragStart + 2 FIFO DragChunks via KvmUiHandler::on_kvm_control (never touches MANAGER_TX).
+        let drag_id = format!("ctrl_io_{}", uuid::Uuid::new_v4().simple());
+        let drop_dir = default_drop_cache_root().join(&drag_id);
+        let handler = KvmUiHandler::new(test_gen);
+
+        let mut start_ctrl = KvmControl::new();
+        start_ctrl.union = Some(kvm_control::Union::DragStart(
+            base::message_proto::KvmDragStart {
+                drag_id: drag_id.clone(),
+                files: vec![base::message_proto::KvmDragFileMeta {
+                    file_index: 0,
+                    sanitized_name: "streamed.txt".to_owned(),
+                    size_bytes: 11,
+                    is_dir: false,
+                    ..Default::default()
+                }],
+                eager_transfer: true,
+                ..Default::default()
+            },
+        ));
+        handler.on_kvm_control(start_ctrl);
+
+        let mut ch1_ctrl = KvmControl::new();
+        ch1_ctrl.union = Some(kvm_control::Union::DragChunk(
+            base::message_proto::KvmDragChunk {
+                drag_id: drag_id.clone(),
+                file_index: 0,
+                offset: 0,
+                data: b"hello ".to_vec().into(),
+                eof: false,
+                ..Default::default()
+            },
+        ));
+        handler.on_kvm_control(ch1_ctrl);
+
+        let mut ch2_ctrl = KvmControl::new();
+        ch2_ctrl.union = Some(kvm_control::Union::DragChunk(
+            base::message_proto::KvmDragChunk {
+                drag_id: drag_id.clone(),
+                file_index: 0,
+                offset: 6,
+                data: b"world".to_vec().into(),
+                eof: true,
+                ..Default::default()
+            },
+        ));
+        handler.on_kvm_control(ch2_ctrl);
+
+        let staged = drop_dir.join("streamed.txt");
+        for _ in 0..100 {
+            let done = CTRL_INCOMING_TRACK
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|t| t.drag_id == drag_id && t.completed);
+            if done && staged.is_file() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(std::fs::read(&staged).unwrap(), b"hello world");
+        assert!(CTRL_INCOMING_TRACK
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|t| t.drag_id == drag_id && t.completed));
+
+        // 2) Overflow cap MAX_PENDING_CTRL_DRAG_CHUNKS immediately cancels the drag without bloating queue.
+        PENDING_CTRL_DRAG_CHUNKS.store(MAX_PENDING_CTRL_DRAG_CHUNKS, Ordering::Release);
+        enqueue_ctrl_drag_chunk(
+            test_gen,
+            base::message_proto::KvmDragChunk {
+                drag_id: drag_id.clone(),
+                file_index: 0,
+                offset: 0,
+                data: b"x".to_vec().into(),
+                eof: false,
+                ..Default::default()
+            },
+        );
+        // Reset synthetic pending counter before waiting for worker cleanup.
+        PENDING_CTRL_DRAG_CHUNKS.store(0, Ordering::Release);
+        for _ in 0..100 {
+            if !drop_dir.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!drop_dir.exists(), "overflow cancel must delete staged dir");
+        assert!(CTRL_INCOMING_TRACK.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn local_left_mouse_up_cancels_incomplete_eager_incoming_only() {
+        let _guard = CTRL_DRAG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sm = KvmStateMachine::new(Vec::new());
+        let mut drag_state = ControllerDragState::new();
+
+        // 1) Incomplete Direction-2 eager incoming drag => LOCAL_LEFT_UP cancels it immediately.
+        *CTRL_INCOMING_TRACK.lock().unwrap() = Some(CtrlIncomingTrack {
+            drag_id: "eager_in_early_01".to_owned(),
+            eager_transfer: true,
+            completed: false,
+            delivered: false,
+            native_started: false,
+            launch_pos: None,
+        });
+        handle_controller_local_left_mouse_up(&mut sm, &mut drag_state, 0);
+        assert!(CTRL_INCOMING_TRACK.lock().unwrap().is_none());
+        let prog = sm.snapshot().drag_progress.expect("expected cancelled progress");
+        assert_eq!(prog.drag_id, "eager_in_early_01");
+        assert_eq!(prog.direction, "incoming");
+        assert_eq!(prog.phase, "cancelled");
+        assert_eq!(prog.error_code.as_deref(), Some("drag_cancelled"));
+
+        // 2) Already-completed eager incoming drag (NSDraggingSession running) => MUST NOT cancel.
+        *CTRL_INCOMING_TRACK.lock().unwrap() = Some(CtrlIncomingTrack {
+            drag_id: "eager_in_done_02".to_owned(),
+            eager_transfer: true,
+            completed: true,
+            delivered: false,
+            native_started: true,
+            launch_pos: Some((1917.0, 540.0)),
+        });
+        handle_controller_local_left_mouse_up(&mut sm, &mut drag_state, 0);
+        assert!(CTRL_INCOMING_TRACK
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|t| t.drag_id == "eager_in_done_02"));
+
+        // 3) Promise incoming drag (eager_transfer == false) => MUST NOT cancel on LOCAL_LEFT_UP.
+        *CTRL_INCOMING_TRACK.lock().unwrap() = Some(CtrlIncomingTrack {
+            drag_id: "prom_in_active_03".to_owned(),
+            eager_transfer: false,
+            completed: false,
+            delivered: false,
+            native_started: true,
+            launch_pos: Some((1917.0, 540.0)),
+        });
+        handle_controller_local_left_mouse_up(&mut sm, &mut drag_state, 0);
+        assert!(CTRL_INCOMING_TRACK
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|t| t.drag_id == "prom_in_active_03"));
+
+        *CTRL_INCOMING_TRACK.lock().unwrap() = None;
+    }
+
+    #[test]
+    fn remote_escape_preserves_already_dropped_promise_transfer_but_cancels_pre_drop_drags() {
+        let mut sm = KvmStateMachine::new(Vec::new());
+        let mut drag_state = ControllerDragState::new();
+
+        // 1) Already-dropped streaming Promise outgoing drag (eager == false, plan == None):
+        //    pressing Esc in remote Vim/Cursor must NOT kill the background upload.
+        let promise_cancel = Arc::new(AtomicBool::new(false));
+        drag_state.outgoing = Some(ControllerOutgoingDrag {
+            drag_id: "promise_stream_01".to_owned(),
+            plan: None,
+            cancel_flag: promise_cancel.clone(),
+            eager_transfer: false,
+            peer_ready: false,
+            file_count: 1,
+            primary_file_name: "video.mov".to_owned(),
+            total_bytes: 120 * 1024 * 1024,
+        });
+        handle_controller_remote_escape_key(&mut drag_state, &mut sm, 0);
+        assert!(drag_state.outgoing.is_some());
+        assert!(!promise_cancel.load(Ordering::Acquire));
+
+        // Explicit kvm_cancel_drag MUST still cancel it immediately.
+        cancel_all_drags(
+            &mut drag_state,
+            &mut sm,
+            0,
+            false,
+            Some("promise_stream_01"),
+            "drag_cancelled",
+            true,
+        );
+        assert!(drag_state.outgoing.is_none());
+        assert!(promise_cancel.load(Ordering::Acquire));
+
+        // 2) Pre-drop Promise outgoing drag (plan == Some(_)): Esc MUST cancel it.
+        let tmp = std::env::temp_dir().join(format!(
+            "vibe_kvm_esc_promise_{}.bin",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::write(&tmp, b"abc").unwrap();
+        let plan = scan_source_paths(&[tmp.clone()]).unwrap();
+        let pre_drop_cancel = Arc::new(AtomicBool::new(false));
+        drag_state.outgoing = Some(ControllerOutgoingDrag {
+            drag_id: plan.drag_id.clone(),
+            plan: Some(plan),
+            cancel_flag: pre_drop_cancel.clone(),
+            eager_transfer: false,
+            peer_ready: false,
+            file_count: 1,
+            primary_file_name: "a.bin".to_owned(),
+            total_bytes: 3,
+        });
+        handle_controller_remote_escape_key(&mut drag_state, &mut sm, 0);
+        assert!(drag_state.outgoing.is_none());
+        assert!(pre_drop_cancel.load(Ordering::Acquire));
+
+        // 3) Eager outgoing drag: Esc MUST cancel it.
+        let eager_cancel = Arc::new(AtomicBool::new(false));
+        drag_state.outgoing = Some(ControllerOutgoingDrag {
+            drag_id: "eager_esc_00001".to_owned(),
+            plan: None,
+            cancel_flag: eager_cancel.clone(),
+            eager_transfer: true,
+            peer_ready: true,
+            file_count: 1,
+            primary_file_name: "pic.png".to_owned(),
+            total_bytes: 4096,
+        });
+        handle_controller_remote_escape_key(&mut drag_state, &mut sm, 0);
+        assert!(drag_state.outgoing.is_none());
+        assert!(eager_cancel.load(Ordering::Acquire));
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn ctrl_drag_io_holds_native_launch_until_return_ready_and_uses_exact_edge_pos() {
+        let _guard = CTRL_DRAG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let test_gen = 880_002u64;
+        ACTIVE_SESSION_GEN.store(test_gen, Ordering::Release);
+        CTRL_DRAG_ENABLED.store(true, Ordering::Release);
+        *CTRL_INCOMING_TRACK.lock().unwrap() = None;
+
+        // Case A: Eager Start + Chunk arrive BEFORE ReturnReady (cross-thread race).
+        // Files stage in parallel, but native launch MUST stay gated until ReturnReady arrives.
+        let drag_eager = format!("ctrl_rr_e_{}", uuid::Uuid::new_v4().simple());
+        let drop_eager = default_drop_cache_root().join(&drag_eager);
+        let handler = KvmUiHandler::new(test_gen);
+
+        let mut start_ctrl = KvmControl::new();
+        start_ctrl.union = Some(kvm_control::Union::DragStart(
+            base::message_proto::KvmDragStart {
+                drag_id: drag_eager.clone(),
+                files: vec![base::message_proto::KvmDragFileMeta {
+                    file_index: 0,
+                    sanitized_name: "shot.png".to_owned(),
+                    size_bytes: 5,
+                    is_dir: false,
+                    ..Default::default()
+                }],
+                eager_transfer: true,
+                ..Default::default()
+            },
+        ));
+        handler.on_kvm_control(start_ctrl);
+
+        let mut ch_ctrl = KvmControl::new();
+        ch_ctrl.union = Some(kvm_control::Union::DragChunk(
+            base::message_proto::KvmDragChunk {
+                drag_id: drag_eager.clone(),
+                file_index: 0,
+                offset: 0,
+                data: b"12345".to_vec().into(),
+                eof: true,
+                ..Default::default()
+            },
+        ));
+        handler.on_kvm_control(ch_ctrl);
+
+        for _ in 0..100 {
+            if CTRL_INCOMING_TRACK
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|t| t.drag_id == drag_eager && t.completed)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        {
+            let track = CTRL_INCOMING_TRACK.lock().unwrap();
+            let t = track.as_ref().expect("expected active track");
+            assert!(t.completed);
+            assert!(
+                !t.native_started,
+                "native NSDraggingSession must NOT launch before EdgeReturn ReturnReady"
+            );
+            assert!(t.launch_pos.is_none());
+        }
+
+        // Now vibe-kvm-engine finishes EdgeReturn + MacKvmTapSetModeLocal and sends ReturnReady.
+        let _ = ensure_ctrl_drag_io_worker().send(CtrlDragIoCmd::ReturnReady {
+            gen: test_gen,
+            pos: (1917.0, 540.0),
+        });
+        for _ in 0..100 {
+            if CTRL_INCOMING_TRACK
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|t| t.drag_id == drag_eager && t.native_started)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        {
+            let track = CTRL_INCOMING_TRACK.lock().unwrap();
+            let t = track.as_ref().expect("expected launched track");
+            assert!(t.native_started);
+            assert_eq!(t.launch_pos, Some((1917.0, 540.0)));
+        }
+        enqueue_ctrl_drag_cancel(test_gen, Some(drag_eager), "drag_cancelled", false, false);
+        for _ in 0..100 {
+            if !drop_eager.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // Case B: Promise Start arrives BEFORE ReturnReady => waits for ReturnReady, then launches at exact pos.
+        let drag_prom = format!("ctrl_rr_p_{}", uuid::Uuid::new_v4().simple());
+        let drop_prom = default_drop_cache_root().join(&drag_prom);
+        let mut prom_start = KvmControl::new();
+        prom_start.union = Some(kvm_control::Union::DragStart(
+            base::message_proto::KvmDragStart {
+                drag_id: drag_prom.clone(),
+                files: vec![base::message_proto::KvmDragFileMeta {
+                    file_index: 0,
+                    sanitized_name: "movie.mov".to_owned(),
+                    size_bytes: 80 * 1024 * 1024,
+                    is_dir: false,
+                    ..Default::default()
+                }],
+                eager_transfer: false,
+                ..Default::default()
+            },
+        ));
+        handler.on_kvm_control(prom_start);
+
+        for _ in 0..100 {
+            if CTRL_INCOMING_TRACK
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|t| t.drag_id == drag_prom)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !CTRL_INCOMING_TRACK
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .native_started
+        );
+        let _ = ensure_ctrl_drag_io_worker().send(CtrlDragIoCmd::ReturnReady {
+            gen: test_gen,
+            pos: (2.0, 320.0),
+        });
+        for _ in 0..100 {
+            if CTRL_INCOMING_TRACK
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|t| t.drag_id == drag_prom && t.native_started)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            CTRL_INCOMING_TRACK
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .launch_pos,
+            Some((2.0, 320.0))
+        );
+        enqueue_ctrl_drag_cancel(test_gen, Some(drag_prom), "drag_cancelled", false, false);
+        for _ in 0..100 {
+            if !drop_prom.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // Case C: ReturnReady arrives BEFORE Promise Start => launches immediately upon Start with zero extra delay.
+        let drag_fast = format!("ctrl_rr_f_{}", uuid::Uuid::new_v4().simple());
+        let drop_fast = default_drop_cache_root().join(&drag_fast);
+        let _ = ensure_ctrl_drag_io_worker().send(CtrlDragIoCmd::ReturnReady {
+            gen: test_gen,
+            pos: (1917.0, 410.0),
+        });
+        let mut fast_start = KvmControl::new();
+        fast_start.union = Some(kvm_control::Union::DragStart(
+            base::message_proto::KvmDragStart {
+                drag_id: drag_fast.clone(),
+                files: vec![base::message_proto::KvmDragFileMeta {
+                    file_index: 0,
+                    sanitized_name: "archive.dmg".to_owned(),
+                    size_bytes: 90 * 1024 * 1024,
+                    is_dir: false,
+                    ..Default::default()
+                }],
+                eager_transfer: false,
+                ..Default::default()
+            },
+        ));
+        handler.on_kvm_control(fast_start);
+        for _ in 0..100 {
+            if CTRL_INCOMING_TRACK
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|t| t.drag_id == drag_fast && t.native_started)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            CTRL_INCOMING_TRACK
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .launch_pos,
+            Some((1917.0, 410.0))
+        );
+        enqueue_ctrl_drag_cancel(test_gen, Some(drag_fast), "drag_cancelled", false, false);
+        for _ in 0..100 {
+            if !drop_fast.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn edge_return_cancels_inflight_eager_outgoing_drag_but_preserves_dropped_promise() {
+        let displays = vec![DisplayRect {
+            display_id: 1,
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            is_primary: true,
+        }];
+        let ret = base::message_proto::KvmEdgeReturn {
+            return_edge: base::message_proto::KvmEdge::KVM_EDGE_LEFT.into(),
+            axis_ratio: 0.5,
+            dragging_files: false,
+            ..Default::default()
+        };
+
+        // Case 1: In-flight Direction-1 eager drag when user retreats back across return edge =>
+        // must cancel outgoing drag, set cancel_flag, clear drag_state.outgoing, and emit "cancelled".
+        let mut sm = KvmStateMachine::new(displays.clone());
+        let _ = sm.start_connecting(
+            "peer1".to_owned(),
+            "MBP".to_owned(),
+            KvmLayoutConfig::default(),
+            displays.clone(),
+        );
+        let _ = sm.on_connected("MBP".to_owned(), Vec::new());
+        let _ = sm.enter_remote_with_drag(0.5, Instant::now());
+        assert_eq!(sm.status(), KvmStatus::ActiveRemote);
+
+        let mut drag_state = ControllerDragState::new();
+        let eager_cancel = Arc::new(AtomicBool::new(false));
+        drag_state.outgoing = Some(ControllerOutgoingDrag {
+            drag_id: "dir1_retreat_01".to_owned(),
+            plan: None,
+            cancel_flag: eager_cancel.clone(),
+            eager_transfer: true,
+            peer_ready: false,
+            file_count: 1,
+            primary_file_name: "deck.pdf".to_owned(),
+            total_bytes: 25 * 1024 * 1024,
+        });
+
+        handle_controller_peer_edge_return(&ret, &mut sm, &mut drag_state, 0);
+        assert_eq!(sm.status(), KvmStatus::ActiveLocal);
+        assert!(drag_state.outgoing.is_none());
+        assert!(eager_cancel.load(Ordering::Acquire));
+        let prog = sm.snapshot().drag_progress.expect("expected cancelled progress");
+        assert_eq!(prog.drag_id, "dir1_retreat_01");
+        assert_eq!(prog.phase, "cancelled");
+        assert_eq!(prog.error_code.as_deref(), Some("drag_cancelled"));
+
+        // Case 2: Already-dropped >50 MiB Promise upload (eager == false, plan == None) =>
+        // returning to local desktop via EdgeReturn MUST preserve the background upload.
+        let mut sm2 = KvmStateMachine::new(displays.clone());
+        let _ = sm2.start_connecting(
+            "peer1".to_owned(),
+            "MBP".to_owned(),
+            KvmLayoutConfig::default(),
+            displays,
+        );
+        let _ = sm2.on_connected("MBP".to_owned(), Vec::new());
+        let _ = sm2.switch_focus(FocusTarget::Remote, Instant::now());
+        assert_eq!(sm2.status(), KvmStatus::ActiveRemote);
+
+        let mut drag_state2 = ControllerDragState::new();
+        let prom_cancel = Arc::new(AtomicBool::new(false));
+        drag_state2.outgoing = Some(ControllerOutgoingDrag {
+            drag_id: "dir1_prom_bg_02".to_owned(),
+            plan: None,
+            cancel_flag: prom_cancel.clone(),
+            eager_transfer: false,
+            peer_ready: false,
+            file_count: 1,
+            primary_file_name: "iso.dmg".to_owned(),
+            total_bytes: 180 * 1024 * 1024,
+        });
+
+        handle_controller_peer_edge_return(&ret, &mut sm2, &mut drag_state2, 0);
+        assert_eq!(sm2.status(), KvmStatus::ActiveLocal);
+        assert!(drag_state2.outgoing.is_some());
+        assert!(!prom_cancel.load(Ordering::Acquire));
     }
 }

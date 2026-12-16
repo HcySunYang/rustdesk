@@ -199,7 +199,40 @@ extern "C" {
     fn MacKvmTapSetModeRemote(park_x: f64, park_y: f64) -> bool;
     fn MacKvmTapSetModeLocal(warp_x: f64, warp_y: f64, do_warp: bool);
     fn MacKvmTapSetToggleHotkey(enabled: bool, keycode: u16, flags_mask: u64);
+    fn MacKvmTapSetDragDropEnabled(enabled: bool);
     fn MacKvmEmergencyRestoreSilent();
+    fn MacKvmDragGetPasteboardChangeCount() -> i64;
+    fn MacKvmDragCopyPasteboardFileUrlsJson() -> *mut std::os::raw::c_char;
+    fn MacKvmDragFreeString(ptr: *mut std::os::raw::c_char);
+    fn MacKvmDragSendCancelEsc();
+    fn MacKvmDragSynthesizeLeftMouseButton(cg_x: f64, cg_y: f64, down: bool);
+    fn MacKvmDragStartSession(
+        drag_id: *const std::os::raw::c_char,
+        cg_x: f64,
+        cg_y: f64,
+        paths_json: *const std::os::raw::c_char,
+        synthesize_mouse_down: bool,
+        end_cb: Option<extern "C" fn(*const std::os::raw::c_char, bool, *mut c_void)>,
+        user_ctx: *mut c_void,
+    ) -> bool;
+    fn MacKvmDragStartPromiseSession(
+        drag_id: *const std::os::raw::c_char,
+        cg_x: f64,
+        cg_y: f64,
+        metas_json: *const std::os::raw::c_char,
+        synthesize_mouse_down: bool,
+        req_cb: Option<extern "C" fn(*const std::os::raw::c_char, *mut c_void)>,
+        end_cb: Option<extern "C" fn(*const std::os::raw::c_char, bool, *mut c_void)>,
+        user_ctx: *mut c_void,
+    ) -> bool;
+    fn MacKvmDragFulfillPromiseFile(
+        drag_id: *const std::os::raw::c_char,
+        file_index: u32,
+        staged_path: *const std::os::raw::c_char,
+        ok: bool,
+        error_msg: *const std::os::raw::c_char,
+    );
+    fn MacKvmDragCancelSession(drag_id: *const std::os::raw::c_char);
 }
 
 pub const MAC_KVM_EVENT_MOUSE_MOVE: u32 = 1;
@@ -213,6 +246,9 @@ pub const MAC_KVM_EVENT_HARD_ESCAPE: u32 = 8;
 pub const MAC_KVM_EVENT_TOGGLE_HOTKEY: u32 = 9;
 pub const MAC_KVM_EVENT_TAP_DISABLED_FALLBACK: u32 = 10;
 pub const MAC_KVM_EVENT_DISPLAYS_RECONFIGURED: u32 = 11;
+pub const MAC_KVM_EVENT_LOCAL_LEFT_DOWN: u32 = 12;
+pub const MAC_KVM_EVENT_LOCAL_LEFT_UP: u32 = 13;
+pub const MAC_KVM_EVENT_LOCAL_LEFT_DRAG: u32 = 14;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -262,8 +298,176 @@ pub fn kvm_tap_set_toggle_hotkey(enabled: bool, keycode: u16, flags_mask: u64) {
     unsafe { MacKvmTapSetToggleHotkey(enabled, keycode, flags_mask) }
 }
 
+pub fn kvm_tap_set_drag_drop_enabled(enabled: bool) {
+    unsafe { MacKvmTapSetDragDropEnabled(enabled) }
+}
+
 pub fn kvm_emergency_restore_silent() {
     unsafe { MacKvmEmergencyRestoreSilent() }
+}
+
+pub fn kvm_drag_get_pasteboard_change_count() -> i64 {
+    unsafe { MacKvmDragGetPasteboardChangeCount() }
+}
+
+pub fn kvm_drag_probe_file_urls() -> Vec<std::path::PathBuf> {
+    let ptr = unsafe { MacKvmDragCopyPasteboardFileUrlsJson() };
+    if ptr.is_null() {
+        return Vec::new();
+    }
+    let json_str = unsafe { std::ffi::CStr::from_ptr(ptr) }
+        .to_string_lossy()
+        .into_owned();
+    unsafe { MacKvmDragFreeString(ptr) };
+    serde_json::from_str::<Vec<String>>(&json_str)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .collect()
+}
+
+pub fn kvm_drag_send_cancel_esc() {
+    unsafe { MacKvmDragSendCancelEsc() }
+}
+
+pub fn kvm_drag_synthesize_left_mouse_button(cg_x: f64, cg_y: f64, down: bool) {
+    unsafe { MacKvmDragSynthesizeLeftMouseButton(cg_x, cg_y, down) }
+}
+
+pub fn kvm_drag_start_session(
+    drag_id: &str,
+    cg_x: f64,
+    cg_y: f64,
+    paths: &[std::path::PathBuf],
+    synthesize_mouse_down: bool,
+    end_cb: Option<extern "C" fn(*const std::os::raw::c_char, bool, *mut c_void)>,
+    user_ctx: *mut c_void,
+) -> bool {
+    let Ok(c_id) = std::ffi::CString::new(drag_id) else {
+        return false;
+    };
+    let path_strings: Vec<String> = paths
+        .iter()
+        .filter_map(|p| p.to_str().map(str::to_owned))
+        .collect();
+    if path_strings.is_empty() {
+        return false;
+    }
+    let Ok(json) = serde_json::to_string(&path_strings) else {
+        return false;
+    };
+    let Ok(c_json) = std::ffi::CString::new(json) else {
+        return false;
+    };
+    unsafe {
+        MacKvmDragStartSession(
+            c_id.as_ptr(),
+            cg_x,
+            cg_y,
+            c_json.as_ptr(),
+            synthesize_mouse_down,
+            end_cb,
+            user_ctx,
+        )
+    }
+}
+
+pub fn kvm_drag_start_promise_session(
+    drag_id: &str,
+    cg_x: f64,
+    cg_y: f64,
+    metas_json: &str,
+    synthesize_mouse_down: bool,
+    req_cb: Option<extern "C" fn(*const std::os::raw::c_char, *mut c_void)>,
+    end_cb: Option<extern "C" fn(*const std::os::raw::c_char, bool, *mut c_void)>,
+    user_ctx: *mut c_void,
+) -> bool {
+    let Ok(c_id) = std::ffi::CString::new(drag_id) else {
+        return false;
+    };
+    let Ok(c_json) = std::ffi::CString::new(metas_json) else {
+        return false;
+    };
+    unsafe {
+        MacKvmDragStartPromiseSession(
+            c_id.as_ptr(),
+            cg_x,
+            cg_y,
+            c_json.as_ptr(),
+            synthesize_mouse_down,
+            req_cb,
+            end_cb,
+            user_ctx,
+        )
+    }
+}
+
+pub fn kvm_drag_fulfill_promise_file(
+    drag_id: &str,
+    file_index: u32,
+    staged_path: Option<&std::path::Path>,
+    ok: bool,
+    error_msg: &str,
+) {
+    let Ok(c_id) = std::ffi::CString::new(drag_id) else {
+        return;
+    };
+    let c_staged = staged_path
+        .and_then(|p| p.to_str())
+        .and_then(|s| std::ffi::CString::new(s).ok());
+    let c_err = std::ffi::CString::new(error_msg).ok();
+    unsafe {
+        MacKvmDragFulfillPromiseFile(
+            c_id.as_ptr(),
+            file_index,
+            c_staged.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            ok,
+            c_err.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+        );
+    }
+}
+
+pub fn kvm_drag_cancel_session(drag_id: &str) {
+    let c_id = if drag_id.is_empty() {
+        None
+    } else {
+        std::ffi::CString::new(drag_id).ok()
+    };
+    unsafe {
+        MacKvmDragCancelSession(c_id.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()));
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn vibe_macos_kvm_drag_start_session(
+    drag_id: *const std::os::raw::c_char,
+    cg_x: f64,
+    cg_y: f64,
+    paths_json: *const std::os::raw::c_char,
+    synthesize_mouse_down: bool,
+) -> bool {
+    if drag_id.is_null() || paths_json.is_null() {
+        return false;
+    }
+    unsafe {
+        MacKvmDragStartSession(
+            drag_id,
+            cg_x,
+            cg_y,
+            paths_json,
+            synthesize_mouse_down,
+            None,
+            std::ptr::null_mut(),
+        )
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn vibe_macos_kvm_drag_cancel_session(drag_id: *const std::os::raw::c_char) {
+    unsafe {
+        MacKvmDragCancelSession(drag_id);
+    }
 }
 
 pub fn virtual_display_is_supported() -> bool {

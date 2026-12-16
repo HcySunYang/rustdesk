@@ -2198,6 +2198,85 @@ class MainFlutterWindow: NSWindow {
                         result(true)
                     }
 
+                case "kvmTriggerLocalDragSession":
+                    guard isMainWindow,
+                          let payload = call.arguments as? [String: Any],
+                          let rawDragId = payload["dragId"] as? String else {
+                        result(false)
+                        break
+                    }
+                    let dragId = rawDragId.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !dragId.isEmpty,
+                          let xNum = payload["x"] as? NSNumber,
+                          let yNum = payload["y"] as? NSNumber,
+                          let rawPaths = payload["paths"] as? [String] else {
+                        result(false)
+                        break
+                    }
+                    let x = xNum.doubleValue
+                    let y = yNum.doubleValue
+                    let paths = rawPaths.filter { !$0.isEmpty }
+                    guard x.isFinite && y.isFinite,
+                          !paths.isEmpty,
+                          let pathsData = try? JSONSerialization.data(
+                              withJSONObject: paths,
+                              options: []
+                          ),
+                          let pathsJson = String(data: pathsData, encoding: .utf8) else {
+                        result(false)
+                        break
+                    }
+                    let synthesizeMouseDown = (payload["synthesizeMouseDown"] as? Bool) ?? false
+                    typealias StartDragFn = @convention(c) (
+                        UnsafePointer<CChar>?,
+                        Double,
+                        Double,
+                        UnsafePointer<CChar>?,
+                        Bool
+                    ) -> Bool
+                    self.runOnMainThread {
+                        guard let sym = dlsym(
+                            UnsafeMutableRawPointer(bitPattern: -2),
+                            "vibe_macos_kvm_drag_start_session"
+                        ) else {
+                            NSLog("[VibeRemote] vibe_macos_kvm_drag_start_session symbol not found")
+                            result(false)
+                            return
+                        }
+                        let startFn = unsafeBitCast(sym, to: StartDragFn.self)
+                        let started = dragId.withCString { dragIdPtr in
+                            pathsJson.withCString { pathsPtr in
+                                startFn(dragIdPtr, x, y, pathsPtr, synthesizeMouseDown)
+                            }
+                        }
+                        result(started)
+                    }
+
+                case "kvmCancelLocalDragSession":
+                    guard isMainWindow else {
+                        result(false)
+                        break
+                    }
+                    let dragId = ((call.arguments as? [String: Any])?["dragId"] as? String)
+                        ?? (call.arguments as? String)
+                        ?? ""
+                    typealias CancelDragFn = @convention(c) (UnsafePointer<CChar>?) -> Void
+                    self.runOnMainThread {
+                        guard let sym = dlsym(
+                            UnsafeMutableRawPointer(bitPattern: -2),
+                            "vibe_macos_kvm_drag_cancel_session"
+                        ) else {
+                            NSLog("[VibeRemote] vibe_macos_kvm_drag_cancel_session symbol not found")
+                            result(false)
+                            return
+                        }
+                        let cancelFn = unsafeBitCast(sym, to: CancelDragFn.self)
+                        dragId.withCString { dragIdPtr in
+                            cancelFn(dragIdPtr)
+                        }
+                        result(true)
+                    }
+
                 case "vibeShowUpdateNotification":
                     let args = call.arguments as? [String: Any]
                     let version = args?["version"] as? String ?? ""

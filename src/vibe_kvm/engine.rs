@@ -1,3 +1,4 @@
+pub use super::drag::KvmDragProgressJson;
 use super::{
     geometry::{
         ratio_to_entry_pos, DisplayRect, EdgeTriggerConfig, KvmPointerState,
@@ -365,6 +366,8 @@ pub struct KvmStateSnapshot {
     pub needs_password: bool,
     #[serde(default)]
     pub last_focus_reason: Option<String>,
+    #[serde(default)]
+    pub drag_progress: Option<KvmDragProgressJson>,
 }
 
 impl KvmStateSnapshot {
@@ -594,13 +597,31 @@ pub fn make_enter_remote_msg(
     corner_deadzone_px: u32,
     edge_push_threshold_px: u32,
 ) -> Message {
+    make_enter_remote_msg_with_drag(
+        entry_edge,
+        axis_ratio,
+        return_edge,
+        corner_deadzone_px,
+        edge_push_threshold_px,
+        false,
+    )
+}
+
+pub fn make_enter_remote_msg_with_drag(
+    entry_edge: KvmEdge,
+    axis_ratio: f32,
+    return_edge: KvmEdge,
+    corner_deadzone_px: u32,
+    edge_push_threshold_px: u32,
+    dragging_files: bool,
+) -> Message {
     let enter = KvmEnterRemote {
         entry_edge: entry_edge.into(),
         axis_ratio: axis_ratio.clamp(0.0, 1.0),
         return_edge: return_edge.into(),
         corner_deadzone_px,
         edge_push_threshold_px,
-        dragging_files: false,
+        dragging_files,
         ..Default::default()
     };
     let mut ctrl = KvmControl::new();
@@ -727,6 +748,7 @@ pub struct KvmStateMachine {
     error_message: Option<String>,
     needs_password: bool,
     last_focus_reason: Option<String>,
+    drag_progress: Option<KvmDragProgressJson>,
 
     pointer: KvmPointerState,
     last_local_pos: Option<(i32, i32)>,
@@ -762,6 +784,7 @@ impl KvmStateMachine {
             error_message: None,
             needs_password: false,
             last_focus_reason: None,
+            drag_progress: None,
             pointer: KvmPointerState::default(),
             last_local_pos: None,
             pressed_keys: BTreeSet::new(),
@@ -784,6 +807,19 @@ impl KvmStateMachine {
 
     pub fn layout(&self) -> &KvmLayoutConfig {
         &self.layout
+    }
+
+    pub fn local_displays(&self) -> &[DisplayRect] {
+        &self.local_displays
+    }
+
+    pub fn set_drag_progress(&mut self, progress: Option<KvmDragProgressJson>) -> Vec<KvmAction> {
+        if self.drag_progress != progress {
+            self.drag_progress = progress;
+            vec![KvmAction::EmitState]
+        } else {
+            Vec::new()
+        }
     }
 
     pub fn snapshot(&self) -> KvmStateSnapshot {
@@ -814,6 +850,7 @@ impl KvmStateMachine {
             error_message: self.error_message.clone(),
             needs_password: self.needs_password,
             last_focus_reason: self.last_focus_reason.clone(),
+            drag_progress: self.drag_progress.clone(),
         }
     }
 
@@ -883,6 +920,7 @@ impl KvmStateMachine {
         self.error_message = None;
         self.needs_password = false;
         self.last_focus_reason = None;
+        self.drag_progress = None;
         self.pointer.reset();
         self.last_local_pos = None;
         self.clear_heartbeat();
@@ -953,11 +991,63 @@ impl KvmStateMachine {
             return Vec::new();
         }
         if let Some(trig) = outcome.edge_trigger {
-            self.enter_remote_internal(trig.axis_ratio, now)
+            self.enter_remote_internal(trig.axis_ratio, now, false)
         } else {
             self.last_local_pos = Some((x, y));
             Vec::new()
         }
+    }
+
+    pub fn on_local_pointer_reset(&mut self) {
+        self.pointer.reset();
+        self.last_local_pos = None;
+    }
+
+    /// Evaluates open-edge crossing during local left-mouse dragging WITHOUT switching focus yet,
+    /// allowing the caller to probe `NSPasteboardNameDrag` before disturbing local window drags.
+    pub fn on_local_mouse_drag(
+        &mut self,
+        x: i32,
+        y: i32,
+        dx: i32,
+        dy: i32,
+        now: Instant,
+    ) -> Option<f32> {
+        if self.status != KvmStatus::ActiveLocal {
+            return None;
+        }
+        let Some(trigger_cfg) = self.layout.edge_trigger_config() else {
+            self.pointer.reset();
+            self.last_local_pos = None;
+            return None;
+        };
+        let Some((prev_x, prev_y)) = self.last_local_pos else {
+            self.last_local_pos = Some((x, y));
+            return None;
+        };
+        let outcome = self.pointer.step_relative_move(
+            prev_x,
+            prev_y,
+            dx,
+            dy,
+            &self.local_displays,
+            Some(&trigger_cfg),
+            now,
+        );
+        if (x - outcome.new_x).abs() > 8 || (y - outcome.new_y).abs() > 8 {
+            self.pointer.reset();
+            self.last_local_pos = Some((x, y));
+            return None;
+        }
+        self.last_local_pos = Some((x, y));
+        outcome.edge_trigger.map(|trig| trig.axis_ratio)
+    }
+
+    pub fn enter_remote_with_drag(&mut self, axis_ratio: f32, now: Instant) -> Vec<KvmAction> {
+        if self.status != KvmStatus::ActiveLocal {
+            return Vec::new();
+        }
+        self.enter_remote_internal(axis_ratio, now, true)
     }
 
     pub fn on_remote_mouse_move(&mut self, dx: i32, dy: i32) -> Vec<KvmAction> {
@@ -1059,7 +1149,7 @@ impl KvmStateMachine {
     pub fn switch_focus(&mut self, target: FocusTarget, now: Instant) -> Vec<KvmAction> {
         match (self.status, target) {
             (KvmStatus::ActiveLocal, FocusTarget::Toggle | FocusTarget::Remote) => {
-                self.enter_remote_internal(0.5, now)
+                self.enter_remote_internal(0.5, now, false)
             }
             (KvmStatus::ActiveRemote, FocusTarget::Toggle | FocusTarget::Local) => {
                 let mut actions = Vec::new();
@@ -1104,10 +1194,7 @@ impl KvmStateMachine {
         actions
     }
 
-    pub fn on_peer_edge_return(&mut self, ret: &KvmEdgeReturn) -> Vec<KvmAction> {
-        if self.status != KvmStatus::ActiveRemote {
-            return Vec::new();
-        }
+    pub fn compute_return_warp_for_peer_edge(&self, ret: &KvmEdgeReturn) -> Option<(f64, f64)> {
         let remote_ret_edge = ret
             .return_edge
             .enum_value()
@@ -1116,13 +1203,20 @@ impl KvmStateMachine {
             KvmEdge::KVM_EDGE_UNSPECIFIED => self.layout.edge,
             edge => edge,
         };
-        let warp = compute_return_warp_point(
+        compute_return_warp_point(
             &self.local_displays,
             self.layout.target_display_id,
             local_edge,
             self.layout.corner_deadzone_px,
             ret.axis_ratio,
-        );
+        )
+    }
+
+    pub fn on_peer_edge_return(&mut self, ret: &KvmEdgeReturn) -> Vec<KvmAction> {
+        if self.status != KvmStatus::ActiveRemote {
+            return Vec::new();
+        }
+        let warp = self.compute_return_warp_for_peer_edge(ret);
         let mut actions = Vec::new();
         self.leave_remote_internal(true, warp, &mut actions);
         self.status = KvmStatus::ActiveLocal;
@@ -1275,6 +1369,7 @@ impl KvmStateMachine {
         self.needs_password = false;
         self.route.clear();
         self.rtt_ms = None;
+        self.drag_progress = None;
         self.pointer.reset();
         self.last_local_pos = None;
         self.clear_heartbeat();
@@ -1304,6 +1399,7 @@ impl KvmStateMachine {
         self.error_message = None;
         self.needs_password = false;
         self.last_focus_reason = None;
+        self.drag_progress = None;
         self.pointer.reset();
         self.last_local_pos = None;
         self.clear_heartbeat();
@@ -1312,7 +1408,12 @@ impl KvmStateMachine {
         actions
     }
 
-    fn enter_remote_internal(&mut self, axis_ratio: f32, now: Instant) -> Vec<KvmAction> {
+    fn enter_remote_internal(
+        &mut self,
+        axis_ratio: f32,
+        now: Instant,
+        dragging_files: bool,
+    ) -> Vec<KvmAction> {
         let remote_entry = opposite_edge(self.layout.edge);
         let (park_x, park_y) =
             compute_park_point(&self.local_displays, self.layout.target_display_id);
@@ -1324,17 +1425,21 @@ impl KvmStateMachine {
         self.last_local_pos = None;
         self.pressed_keys.clear();
         self.pressed_buttons.clear();
+        if dragging_files {
+            self.pressed_buttons.insert(0);
+        }
         self.last_capslock_tap = None;
         self.last_peer_activity = Some(now);
         self.last_heartbeat_sent = None;
         self.in_flight_probes.clear();
 
-        let enter_msg = make_enter_remote_msg(
+        let enter_msg = make_enter_remote_msg_with_drag(
             remote_entry,
             axis_ratio,
             remote_entry,
             self.layout.corner_deadzone_px,
             self.layout.edge_push_threshold_px,
+            dragging_files,
         );
         vec![
             KvmAction::SendPeerMessage(enter_msg),
@@ -2190,5 +2295,65 @@ mod tests {
             .on_local_mouse_move(1919, 20, 20, 0, t0 + Duration::from_millis(80))
             .is_empty());
         assert_eq!(sm.status(), KvmStatus::ActiveLocal);
+    }
+
+    #[test]
+    fn local_mouse_drag_enter_remote_records_left_button_and_drag_progress_snapshot() {
+        let t0 = Instant::now();
+        let mut sm = single_1080p_active_local_sm();
+
+        assert!(sm.on_local_mouse_drag(1919, 540, 0, 0, t0).is_none());
+        let ratio = sm
+            .on_local_mouse_drag(1919, 540, 16, 0, t0 + Duration::from_millis(10))
+            .expect("expected edge crossing during local drag");
+        assert!((ratio - 0.5).abs() < 0.01);
+        // Must still be ActiveLocal until caller probes NSPasteboardNameDrag.
+        assert_eq!(sm.status(), KvmStatus::ActiveLocal);
+
+        let enter_actions = sm.enter_remote_with_drag(ratio, t0 + Duration::from_millis(10));
+        assert_eq!(sm.status(), KvmStatus::ActiveRemote);
+        let sent = extract_peer_messages(&enter_actions);
+        assert_eq!(sent.len(), 1);
+        match &sent[0].union {
+            Some(message::Union::Misc(misc)) => match &misc.union {
+                Some(base::message_proto::misc::Union::KvmControl(ctrl)) => match &ctrl.union {
+                    Some(kvm_control::Union::EnterRemote(enter)) => {
+                        assert!(enter.dragging_files);
+                    }
+                    other => panic!("expected EnterRemote, got {other:?}"),
+                },
+                other => panic!("expected KvmControl, got {other:?}"),
+            },
+            other => panic!("expected Misc, got {other:?}"),
+        }
+
+        // Snapshot includes KvmDragProgressJson schema fields.
+        let _ = sm.set_drag_progress(Some(KvmDragProgressJson {
+            drag_id: "drag_12345678".to_owned(),
+            direction: "outgoing".to_owned(),
+            phase: "transferring".to_owned(),
+            file_count: 2,
+            primary_file_name: "demo.png".to_owned(),
+            bytes_transferred: 1024,
+            total_bytes: 2048,
+            speed_bps: 4096,
+            eager_transfer: true,
+            error_code: None,
+        }));
+        let json = sm.snapshot().to_json_string();
+        assert!(json.contains("\"drag_progress\""));
+        assert!(json.contains("\"drag_id\":\"drag_12345678\""));
+        assert!(json.contains("\"primary_file_name\":\"demo.png\""));
+
+        // Hard escape must flush held Left button (0) + LeaveRemote(true).
+        let esc_actions = sm.on_hard_escape();
+        let esc_sent = extract_peer_messages(&esc_actions);
+        assert_eq!(esc_sent.len(), 2);
+        match &esc_sent[0].union {
+            Some(message::Union::MouseEvent(me)) => {
+                assert_eq!(me.mask, MOUSE_TYPE_UP | (MOUSE_BUTTON_LEFT << 3));
+            }
+            other => panic!("expected MouseUp(left), got {other:?}"),
+        }
     }
 }

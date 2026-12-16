@@ -46,6 +46,9 @@ enum MacKvmEventKind : uint32_t {
     MAC_KVM_EVENT_TOGGLE_HOTKEY = 9,
     MAC_KVM_EVENT_TAP_DISABLED_FALLBACK = 10,
     MAC_KVM_EVENT_DISPLAYS_RECONFIGURED = 11,
+    MAC_KVM_EVENT_LOCAL_LEFT_DOWN = 12,
+    MAC_KVM_EVENT_LOCAL_LEFT_UP = 13,
+    MAC_KVM_EVENT_LOCAL_LEFT_DRAG = 14,
 };
 
 struct MacKvmEvent {
@@ -81,6 +84,7 @@ std::atomic<CFRunLoopRef> g_run_loop{nullptr};
 std::atomic<bool> g_toggle_enabled{false};
 std::atomic<uint16_t> g_toggle_keycode{0};
 std::atomic<uint64_t> g_toggle_flags_mask{0};
+std::atomic<bool> g_drag_drop_enabled{true};
 
 std::atomic<MacKvmEventCallback> g_event_cb{nullptr};
 std::atomic<MacKvmDisplayCallback> g_display_cb{nullptr};
@@ -334,13 +338,29 @@ CGEventRef KvmEventTapCallback(
     const int32_t mode = g_mode.load(std::memory_order_acquire);
 
     if (mode == 0) {
-        // ActiveLocal: zero interference with local input; observe plain pointer moves only.
-        // Never trigger edge switching during local *MouseDragged (window snap/text select/scrollbar),
-        // which would warp the local cursor mid-drag and swallow the matching MouseUp.
+        // ActiveLocal: zero interference with local input; always pass events through untouched.
         if (type == kCGEventMouseMoved) {
             const CGPoint loc = CGEventGetLocation(event);
             MacKvmEvent ev{};
             ev.kind = MAC_KVM_EVENT_MOUSE_MOVE;
+            ev.x = ClampFloorCoord(loc.x);
+            ev.y = ClampFloorCoord(loc.y);
+            ev.dx = ClampI64ToI32(CGEventGetIntegerValueField(event, kCGMouseEventDeltaX));
+            ev.dy = ClampI64ToI32(CGEventGetIntegerValueField(event, kCGMouseEventDeltaY));
+            EmitEvent(ev);
+        } else if (type == kCGEventLeftMouseDown) {
+            MacKvmEvent ev{};
+            ev.kind = MAC_KVM_EVENT_LOCAL_LEFT_DOWN;
+            EmitEvent(ev);
+        } else if (type == kCGEventLeftMouseUp) {
+            MacKvmEvent ev{};
+            ev.kind = MAC_KVM_EVENT_LOCAL_LEFT_UP;
+            EmitEvent(ev);
+        } else if (type == kCGEventLeftMouseDragged &&
+                   g_drag_drop_enabled.load(std::memory_order_acquire)) {
+            const CGPoint loc = CGEventGetLocation(event);
+            MacKvmEvent ev{};
+            ev.kind = MAC_KVM_EVENT_LOCAL_LEFT_DRAG;
             ev.x = ClampFloorCoord(loc.x);
             ev.y = ClampFloorCoord(loc.y);
             ev.dx = ClampI64ToI32(CGEventGetIntegerValueField(event, kCGMouseEventDeltaX));
@@ -685,6 +705,10 @@ extern "C" void MacKvmTapSetToggleHotkey(bool enabled, uint16_t keycode, uint64_
     g_toggle_keycode.store(keycode, std::memory_order_relaxed);
     g_toggle_flags_mask.store(flags_mask & kRelevantModifierFlags, std::memory_order_relaxed);
     g_toggle_enabled.store(true, std::memory_order_release);
+}
+
+extern "C" void MacKvmTapSetDragDropEnabled(bool enabled) {
+    g_drag_drop_enabled.store(enabled, std::memory_order_release);
 }
 
 // P0 Layer 4: Strictly lock-free, atexit-safe emergency local cursor restoration.

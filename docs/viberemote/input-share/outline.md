@@ -30,7 +30,7 @@
 | **`K1`** | 零视频轻量会话协议 + 多屏矩形无回中相对移动 + Magic Mouse 滚动校准 | **Wave 1 · P0 (MVP)** | `K0` | Senior Core Engineer | 否（按需） | `[x]` |
 | **`K2`** | 主控端原生 `CGEventTap` 引擎 + 边缘/热键切换状态机 + P0 防锁死逃逸 | **Wave 1 · P0 (MVP)** | `K1` | Senior Core Engineer | **是（必审）** | `[x]` |
 | **`K3`** | 星港工作台入口 + 多屏拓扑可视化摆位 UI + 菜单栏状态与边缘呼吸光带 | **Wave 2 · P0 (MVP)** | `K0`, `K1`, `K2` | Senior Client Engineer（+ 少量 Core 桥接） | 否（按需） | `[x]` |
-| **`K4`** | 跨边缘原生文件拖拽（`K1b` · 直拖进 AI Agent Chatbox / IDE / 浏览器 · 双方向） | **Wave 2 · P0** | `K2`, `K3` | Senior Core + Client Engineer | **是（必审）** | `[ ]` |
+| **`K4`** | 跨边缘原生文件拖拽（`K1b` · 直拖进 AI Agent Chatbox / IDE / 浏览器 · 双方向） | **Wave 2 · P0** | `K2`, `K3` | Senior Core + Client Engineer | **是（必审）** | `[x]` |
 | **`K5`** | 雷雳网桥 `bridge0` 极速直连 + Wi-Fi WMM 低抖动 + 休眠唤醒无感重连 | **Wave 3 · P1** | `K2` | Senior Core Engineer | **是（必审）** | `[ ]` |
 | **`K6`** | 操控精修（滚轮/死区/延迟微调面板）+ 大文件拖拽进度浮条 + 双 Mac 全链路验收 | **Wave 3 · P1** | `K3`, `K4`, `K5` | Senior Client + Core Engineer | 否（按需） | `[ ]` |
 
@@ -163,9 +163,9 @@
      - 与后续 `LeftMouseDragged` / `LeftMouseUp` 精确衔接；支持反悔退回原边或按 `Esc` 立即发 `KvmDragCancel` 清理浮窗与临时文件；
   4. **单主控双方向支持**：同时打通 `Mac mini → MBP`（主控端源、被控端目标）与 `MBP → Mac mini`（`ActiveRemote` 期间 Magic Mouse 拖起 MBP 文件撞返回边，经 `KvmEdgeReturn(dragging_files=true)` 反向发起）。
 - **验收标准（DoD）**：
-  - [ ] Rust 单测覆盖路径穿越/绝对路径/symlink/空名/NUL/超数量/超容量拒绝、分块重组与 SHA 完整性、取消清理与延迟过期清扫；
-  - [ ] `cargo test --offline --lib`、`flutter analyze --no-pub`、`flutter test --no-pub`、`./scripts/build-macos-dev.sh --release --test` 全绿；
-  - [ ] 通过 **VibeRemote Architect** 1+1 独立评审（重点审计文件路径安全、防 DoS、临时文件权限与 `NSDraggingSession` 清理，0 P0 / 0 P1）；
+  - [x] Rust 单测覆盖路径穿越/绝对路径/symlink/空名/NUL/超数量/超容量拒绝、分块重组与 SHA 完整性、取消清理与延迟过期清扫；
+  - [x] `cargo test --offline --lib`、`flutter analyze --no-pub`、`flutter test --no-pub`、`./scripts/build-macos-dev.sh --release --test` 全绿；
+  - [x] 通过 **VibeRemote Architect** 1+1 独立评审（重点审计文件路径安全、防 DoS、临时文件权限与 `NSDraggingSession` 清理，0 P0 / 0 P1 / 0 P2 `APPROVE`）；
   - [ ] **双 Mac 真机实测清单（未验证边界）**：从 Mac mini Finder 直接拖截图/代码/PDF/多选文件过边缘扔进 MBP 的 Cursor / VS Code / Chrome AI Agent Chatbox / Finder；反向从 MBP 拖回 Mac mini；中途按 `Esc` 反悔取消不留残留文件与浮窗。
 
 ---

@@ -1526,7 +1526,9 @@ impl<T: InvokeUiSession> Remote<T> {
                         return true;
                     }
                 }
-                if !self.send_peer_msg(peer, &msg, true).await {
+                let sent_ok = self.send_peer_msg(peer, &msg, true).await;
+                crate::vibe_kvm::drag::notify_drag_chunk_written(&msg, sent_ok);
+                if !sent_ok {
                     return false;
                 }
             }

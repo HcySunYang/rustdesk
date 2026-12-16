@@ -396,6 +396,156 @@ class VibeKvmLayoutConfig {
       );
 }
 
+enum VibeKvmDragDirection {
+  outgoing,
+  incoming;
+
+  static VibeKvmDragDirection fromWire(String? raw) {
+    return raw?.trim().toLowerCase() == 'incoming'
+        ? VibeKvmDragDirection.incoming
+        : VibeKvmDragDirection.outgoing;
+  }
+
+  String get wireValue =>
+      this == VibeKvmDragDirection.incoming ? 'incoming' : 'outgoing';
+}
+
+enum VibeKvmDragPhase {
+  preparing,
+  transferring,
+  dragging,
+  completed,
+  cancelled,
+  error;
+
+  static VibeKvmDragPhase fromWire(String? raw) {
+    return switch (raw?.trim().toLowerCase()) {
+      'preparing' => VibeKvmDragPhase.preparing,
+      'transferring' => VibeKvmDragPhase.transferring,
+      'dragging' => VibeKvmDragPhase.dragging,
+      'completed' => VibeKvmDragPhase.completed,
+      'cancelled' => VibeKvmDragPhase.cancelled,
+      'error' => VibeKvmDragPhase.error,
+      _ => VibeKvmDragPhase.preparing,
+    };
+  }
+
+  String get wireValue => switch (this) {
+        VibeKvmDragPhase.preparing => 'preparing',
+        VibeKvmDragPhase.transferring => 'transferring',
+        VibeKvmDragPhase.dragging => 'dragging',
+        VibeKvmDragPhase.completed => 'completed',
+        VibeKvmDragPhase.cancelled => 'cancelled',
+        VibeKvmDragPhase.error => 'error',
+      };
+
+  bool get isActive =>
+      this == VibeKvmDragPhase.preparing ||
+      this == VibeKvmDragPhase.transferring ||
+      this == VibeKvmDragPhase.dragging;
+
+  bool get isTerminal =>
+      this == VibeKvmDragPhase.completed ||
+      this == VibeKvmDragPhase.cancelled ||
+      this == VibeKvmDragPhase.error;
+}
+
+@immutable
+class VibeKvmDragProgress {
+  const VibeKvmDragProgress({
+    required this.dragId,
+    this.direction = VibeKvmDragDirection.outgoing,
+    this.phase = VibeKvmDragPhase.preparing,
+    this.fileCount = 0,
+    this.primaryFileName = '',
+    this.bytesTransferred = 0,
+    this.totalBytes = 0,
+    this.speedBps = 0,
+    this.eagerTransfer = true,
+    this.errorCode,
+  });
+
+  factory VibeKvmDragProgress.fromJson(Map<String, dynamic> json) {
+    return VibeKvmDragProgress(
+      dragId: (json['drag_id']?.toString() ?? '').trim(),
+      direction: VibeKvmDragDirection.fromWire(json['direction']?.toString()),
+      phase: VibeKvmDragPhase.fromWire(json['phase']?.toString()),
+      fileCount: math.max(0, (json['file_count'] as num?)?.toInt() ?? 0),
+      primaryFileName: (json['primary_file_name']?.toString() ?? '').trim(),
+      bytesTransferred:
+          math.max(0, (json['bytes_transferred'] as num?)?.toInt() ?? 0),
+      totalBytes: math.max(0, (json['total_bytes'] as num?)?.toInt() ?? 0),
+      speedBps: math.max(0, (json['speed_bps'] as num?)?.toInt() ?? 0),
+      eagerTransfer: json['eager_transfer'] != false,
+      errorCode: _nonEmptyString(json['error_code']),
+    );
+  }
+
+  final String dragId;
+  final VibeKvmDragDirection direction;
+  final VibeKvmDragPhase phase;
+  final int fileCount;
+  final String primaryFileName;
+  final int bytesTransferred;
+  final int totalBytes;
+  final int speedBps;
+  final bool eagerTransfer;
+  final String? errorCode;
+
+  double get fraction {
+    if (totalBytes <= 0) {
+      return phase == VibeKvmDragPhase.completed ? 1.0 : 0.0;
+    }
+    return (bytesTransferred / totalBytes).clamp(0.0, 1.0);
+  }
+
+  bool get isActive => phase.isActive;
+  bool get isTerminal => phase.isTerminal;
+
+  Map<String, dynamic> toJson() => {
+        'drag_id': dragId,
+        'direction': direction.wireValue,
+        'phase': phase.wireValue,
+        'file_count': fileCount,
+        'primary_file_name': primaryFileName,
+        'bytes_transferred': bytesTransferred,
+        'total_bytes': totalBytes,
+        'speed_bps': speedBps,
+        'eager_transfer': eagerTransfer,
+        'error_code': errorCode,
+      };
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is VibeKvmDragProgress &&
+        other.dragId == dragId &&
+        other.direction == direction &&
+        other.phase == phase &&
+        other.fileCount == fileCount &&
+        other.primaryFileName == primaryFileName &&
+        other.bytesTransferred == bytesTransferred &&
+        other.totalBytes == totalBytes &&
+        other.speedBps == speedBps &&
+        other.eagerTransfer == eagerTransfer &&
+        other.errorCode == errorCode;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        dragId,
+        direction,
+        phase,
+        fileCount,
+        primaryFileName,
+        bytesTransferred,
+        totalBytes,
+        speedBps,
+        eagerTransfer,
+        errorCode,
+      );
+}
+
 @immutable
 class VibeKvmState {
   const VibeKvmState({
@@ -408,6 +558,7 @@ class VibeKvmState {
     this.localDisplays = const [],
     this.remoteDisplays = const [],
     this.layout = const VibeKvmLayoutConfig(),
+    this.dragProgress,
     this.errorCode,
     this.errorMessage,
     this.needsPassword = false,
@@ -429,6 +580,13 @@ class VibeKvmState {
         ? VibeKvmLayoutConfig.fromJson(Map<String, dynamic>.from(rawLayout))
         : const VibeKvmLayoutConfig();
 
+    final rawDragProgress = json['drag_progress'];
+    final dragProgress = rawDragProgress is Map
+        ? VibeKvmDragProgress.fromJson(
+            Map<String, dynamic>.from(rawDragProgress),
+          )
+        : null;
+
     final status = VibeKvmStatus.fromWire(json['status']?.toString());
     return VibeKvmState(
       status: status,
@@ -442,6 +600,7 @@ class VibeKvmState {
       localDisplays: parseDisplays(json['local_displays']),
       remoteDisplays: parseDisplays(json['remote_displays']),
       layout: layout,
+      dragProgress: dragProgress,
       errorCode: _nonEmptyString(json['error_code']),
       errorMessage: _nonEmptyString(json['error_message']),
       needsPassword: json['needs_password'] == true,
@@ -458,6 +617,7 @@ class VibeKvmState {
   final List<VibeKvmDisplay> localDisplays;
   final List<VibeKvmDisplay> remoteDisplays;
   final VibeKvmLayoutConfig layout;
+  final VibeKvmDragProgress? dragProgress;
   final String? errorCode;
   final String? errorMessage;
   final bool needsPassword;
@@ -498,6 +658,8 @@ class VibeKvmState {
     List<VibeKvmDisplay>? localDisplays,
     List<VibeKvmDisplay>? remoteDisplays,
     VibeKvmLayoutConfig? layout,
+    VibeKvmDragProgress? dragProgress,
+    bool clearDragProgress = false,
     String? errorCode,
     bool clearError = false,
     String? errorMessage,
@@ -515,6 +677,9 @@ class VibeKvmState {
       localDisplays: localDisplays ?? this.localDisplays,
       remoteDisplays: remoteDisplays ?? this.remoteDisplays,
       layout: layout ?? this.layout,
+      dragProgress: clearDragProgress
+          ? null
+          : (dragProgress ?? this.dragProgress),
       errorCode: clearError ? null : (errorCode ?? this.errorCode),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       needsPassword: needsPassword ?? this.needsPassword,
@@ -537,6 +702,7 @@ class VibeKvmState {
         listEquals(other.localDisplays, localDisplays) &&
         listEquals(other.remoteDisplays, remoteDisplays) &&
         other.layout == layout &&
+        other.dragProgress == dragProgress &&
         other.errorCode == errorCode &&
         other.errorMessage == errorMessage &&
         other.needsPassword == needsPassword &&
@@ -554,6 +720,7 @@ class VibeKvmState {
         Object.hashAll(localDisplays),
         Object.hashAll(remoteDisplays),
         layout,
+        dragProgress,
         errorCode,
         errorMessage,
         needsPassword,
@@ -768,6 +935,20 @@ String formatVibeKvmErrorMessage(VibeStrings l10n, VibeKvmState state) {
   };
 }
 
+/// Maps K4 cross-edge native file drag error codes to localized bilingual strings.
+String formatVibeKvmDragError(VibeStrings l10n, String? errorCode) {
+  return switch (errorCode?.trim()) {
+    'drag_too_many_files' => l10n.kvmDragErrorTooManyFiles,
+    'drag_size_exceeded' => l10n.kvmDragErrorSizeExceeded,
+    'drag_folder_too_large' => l10n.kvmDragErrorFolderTooLarge,
+    'drag_symlink_rejected' => l10n.kvmDragErrorSymlinkRejected,
+    'drag_permission_denied' => l10n.kvmDragErrorPermissionDenied,
+    'drag_cancelled' => l10n.kvmDragErrorCancelled,
+    'drag_failed' => l10n.kvmDragErrorFailed,
+    _ => l10n.kvmDragErrorFailed,
+  };
+}
+
 /// Injectable platform bridge so [VibeKvmController] is 100% unit-testable
 /// without native FFI or AppKit MethodChannels.
 abstract interface class VibeKvmBridge {
@@ -784,6 +965,8 @@ abstract interface class VibeKvmBridge {
   Future<void> updateNativeStatusBar(Map<String, dynamic> payload);
   Future<void> showNativeEdgeGlow(Map<String, dynamic> payload);
   Future<void> hideNativeEdgeGlow(Map<String, dynamic> payload);
+  Future<bool> triggerNativeDragSession(Map<String, dynamic> payload);
+  Future<void> cancelNativeDragSession([String dragId = '']);
 }
 
 /// Production bridge using existing `bind.mainGetCommon` / `bind.mainSetCommon`
@@ -908,6 +1091,31 @@ class RustVibeKvmBridge implements VibeKvmBridge {
       await _macHostChannel.invokeMethod<dynamic>('kvmHideEdgeGlow', payload);
     } catch (_) {}
   }
+
+  @override
+  Future<bool> triggerNativeDragSession(Map<String, dynamic> payload) async {
+    if (!isSupported) return false;
+    try {
+      final ok = await _macHostChannel.invokeMethod<dynamic>(
+        'kvmTriggerLocalDragSession',
+        payload,
+      );
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> cancelNativeDragSession([String dragId = '']) async {
+    if (!isSupported) return;
+    try {
+      await _macHostChannel.invokeMethod<dynamic>(
+        'kvmCancelLocalDragSession',
+        {'dragId': dragId},
+      );
+    } catch (_) {}
+  }
 }
 
 /// Live state controller for cross-Mac Input Share (K3).
@@ -1016,6 +1224,12 @@ class VibeKvmController extends ChangeNotifier {
 
     final rawDrag = await _bridge.getOption(kOptionVibeKvmDragDrop);
     _dragDropEnabled = rawDrag.trim().isEmpty || rawDrag.trim() != 'N';
+    if (rawDrag.trim().isNotEmpty) {
+      await _bridge.sendCommand(
+        'kvm_set_drag_drop',
+        _dragDropEnabled ? 'Y' : 'N',
+      );
+    }
 
     final rawCache =
         _bridge.getLocalOption(kLocalOptionVibeKvmRemoteDisplaysCache);
@@ -1101,10 +1315,9 @@ class VibeKvmController extends ChangeNotifier {
     }
     if (dragDropEnabled != null && dragDropEnabled != _dragDropEnabled) {
       _dragDropEnabled = dragDropEnabled;
-      await _bridge.setOption(
-        kOptionVibeKvmDragDrop,
-        dragDropEnabled ? 'Y' : 'N',
-      );
+      final wireVal = dragDropEnabled ? 'Y' : 'N';
+      await _bridge.setOption(kOptionVibeKvmDragDrop, wireVal);
+      await _bridge.sendCommand('kvm_set_drag_drop', wireVal);
     }
 
     await _bridge.sendCommand(
@@ -1150,6 +1363,10 @@ class VibeKvmController extends ChangeNotifier {
 
   Future<void> switchFocus([String target = 'toggle']) async {
     await _bridge.sendCommand('kvm_switch_focus', target);
+  }
+
+  Future<void> cancelDrag([String dragId = '']) async {
+    await _bridge.sendCommand('kvm_cancel_drag', dragId.trim());
   }
 
   Future<void> submitPassword(String password, {bool remember = true}) async {

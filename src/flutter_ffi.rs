@@ -3091,6 +3091,14 @@ pub fn main_set_common(_key: String, _value: String) {
             crate::vibe_kvm::cmd_login_password(&_value);
             return;
         }
+        "kvm_cancel_drag" => {
+            crate::vibe_kvm::cmd_cancel_drag(&_value);
+            return;
+        }
+        "kvm_set_drag_drop" => {
+            crate::vibe_kvm::cmd_set_drag_drop(&_value);
+            return;
+        }
         _ => {}
     }
 

@@ -27,6 +27,8 @@ class _FakeKvmBridge implements VibeKvmBridge {
   final List<Map<String, dynamic>> statusBarUpdates = [];
   final List<Map<String, dynamic>> showGlowCalls = [];
   final List<Map<String, dynamic>> hideGlowCalls = [];
+  final List<Map<String, dynamic>> triggerDragCalls = [];
+  final List<String> cancelDragCalls = [];
 
   void Function(Map<String, dynamic> evt)? stateListener;
 
@@ -80,6 +82,17 @@ class _FakeKvmBridge implements VibeKvmBridge {
   @override
   Future<void> hideNativeEdgeGlow(Map<String, dynamic> payload) async {
     hideGlowCalls.add(payload);
+  }
+
+  @override
+  Future<bool> triggerNativeDragSession(Map<String, dynamic> payload) async {
+    triggerDragCalls.add(payload);
+    return true;
+  }
+
+  @override
+  Future<void> cancelNativeDragSession([String dragId = '']) async {
+    cancelDragCalls.add(dragId);
   }
 }
 
@@ -397,6 +410,218 @@ void main() {
       expect(restored.scrollInvert, isTrue);
       expect(restored.scrollMultiplier, closeTo(0.25, 0.001));
       expect(restored.toggleHotkey?.keycode, 37);
+    });
+  });
+
+  group('VibeKvm K4 drag progress, commands & bilingual error mapping', () {
+    test('parses drag_progress fields, clamps fraction, distinguishes active/terminal, and handles null',
+        () {
+      // Null drag_progress in state JSON.
+      final withoutDrag = VibeKvmState.fromJson({
+        'status': 'active_remote',
+        'peer_id': '111222333',
+        'drag_progress': null,
+      });
+      expect(withoutDrag.dragProgress, isNull);
+
+      // Full active transferring payload.
+      final transferring = VibeKvmState.fromJson({
+        'status': 'active_remote',
+        'peer_id': '111222333',
+        'drag_progress': {
+          'drag_id': 'drag-uuid-001',
+          'direction': 'outgoing',
+          'phase': 'transferring',
+          'file_count': 3,
+          'primary_file_name': 'screenshot.png',
+          'bytes_transferred': 102400,
+          'total_bytes': 204800,
+          'speed_bps': 28000000,
+          'eager_transfer': true,
+          'error_code': null,
+        },
+      });
+      final dp = transferring.dragProgress;
+      expect(dp, isNotNull);
+      expect(dp!.dragId, 'drag-uuid-001');
+      expect(dp.direction, VibeKvmDragDirection.outgoing);
+      expect(dp.phase, VibeKvmDragPhase.transferring);
+      expect(dp.fileCount, 3);
+      expect(dp.primaryFileName, 'screenshot.png');
+      expect(dp.bytesTransferred, 102400);
+      expect(dp.totalBytes, 204800);
+      expect(dp.speedBps, 28000000);
+      expect(dp.eagerTransfer, isTrue);
+      expect(dp.errorCode, isNull);
+      expect(dp.fraction, closeTo(0.5, 0.0001));
+      expect(dp.isActive, isTrue);
+      expect(dp.isTerminal, isFalse);
+
+      // Incoming + overflow bytes clamped to 1.0 + non-eager.
+      final overflow = VibeKvmDragProgress.fromJson({
+        'drag_id': 'drag-uuid-002',
+        'direction': 'incoming',
+        'phase': 'dragging',
+        'file_count': 1,
+        'primary_file_name': 'archive.tar.gz',
+        'bytes_transferred': 500000,
+        'total_bytes': 200000,
+        'speed_bps': 1000000,
+        'eager_transfer': false,
+      });
+      expect(overflow.direction, VibeKvmDragDirection.incoming);
+      expect(overflow.eagerTransfer, isFalse);
+      expect(overflow.fraction, 1.0);
+      expect(overflow.isActive, isTrue);
+      expect(overflow.isTerminal, isFalse);
+
+      // Zero total_bytes: 0.0 while preparing, 1.0 when completed.
+      final preparingZero = VibeKvmDragProgress.fromJson({
+        'drag_id': 'drag-uuid-003',
+        'phase': 'preparing',
+        'bytes_transferred': -50,
+        'total_bytes': 0,
+      });
+      expect(preparingZero.bytesTransferred, 0);
+      expect(preparingZero.fraction, 0.0);
+      expect(preparingZero.isActive, isTrue);
+      expect(preparingZero.isTerminal, isFalse);
+
+      final completedZero = VibeKvmDragProgress.fromJson({
+        'drag_id': 'drag-uuid-004',
+        'phase': 'completed',
+        'bytes_transferred': 0,
+        'total_bytes': 0,
+      });
+      expect(completedZero.fraction, 1.0);
+      expect(completedZero.isActive, isFalse);
+      expect(completedZero.isTerminal, isTrue);
+
+      // Cancelled & error terminal phases.
+      final cancelled = VibeKvmDragProgress.fromJson({
+        'drag_id': 'drag-uuid-005',
+        'phase': 'cancelled',
+        'error_code': 'drag_cancelled',
+      });
+      expect(cancelled.isActive, isFalse);
+      expect(cancelled.isTerminal, isTrue);
+      expect(cancelled.errorCode, 'drag_cancelled');
+
+      final errored = VibeKvmDragProgress.fromJson({
+        'drag_id': 'drag-uuid-006',
+        'phase': 'error',
+        'error_code': 'drag_size_exceeded',
+      });
+      expect(errored.isActive, isFalse);
+      expect(errored.isTerminal, isTrue);
+      expect(errored.errorCode, 'drag_size_exceeded');
+
+      // copyWith(clearDragProgress: true) clears dragProgress cleanly.
+      final cleared = transferring.copyWith(clearDragProgress: true);
+      expect(cleared.dragProgress, isNull);
+      expect(cleared == transferring, isFalse);
+    });
+
+    test('cancelDrag dispatches kvm_cancel_drag with explicit or empty dragId',
+        () async {
+      final bridge = _FakeKvmBridge();
+      final controller = VibeKvmController(bridge: bridge);
+      addTearDown(controller.dispose);
+      await controller.initialize();
+
+      await controller.cancelDrag('drag-uuid-123');
+      await controller.cancelDrag();
+
+      expect(
+        bridge.commands,
+        containsAllInOrder([
+          ('kvm_cancel_drag', 'drag-uuid-123'),
+          ('kvm_cancel_drag', ''),
+        ]),
+      );
+    });
+
+    test(
+        'saveLayout(dragDropEnabled: false/true) persists option and dispatches kvm_set_drag_drop live command',
+        () async {
+      final bridge = _FakeKvmBridge();
+      final controller = VibeKvmController(bridge: bridge);
+      addTearDown(controller.dispose);
+      await controller.initialize();
+
+      const layout = VibeKvmLayoutConfig(
+        targetDisplayId: 1,
+        edge: VibeKvmEdge.right,
+      );
+      await controller.saveLayout(
+        '111222333',
+        layout,
+        dragDropEnabled: false,
+      );
+      expect(controller.dragDropEnabled, isFalse);
+      expect(bridge.options[kOptionVibeKvmDragDrop], 'N');
+      expect(bridge.commands, contains(('kvm_set_drag_drop', 'N')));
+
+      await controller.saveLayout(
+        '111222333',
+        layout,
+        dragDropEnabled: true,
+      );
+      expect(controller.dragDropEnabled, isTrue);
+      expect(bridge.options[kOptionVibeKvmDragDrop], 'Y');
+      expect(bridge.commands, contains(('kvm_set_drag_drop', 'Y')));
+    });
+
+    test('initialize syncs persisted kOptionVibeKvmDragDrop value to Rust live',
+        () async {
+      final bridge = _FakeKvmBridge();
+      bridge.options[kOptionVibeKvmDragDrop] = 'N';
+      final controller = VibeKvmController(bridge: bridge);
+      addTearDown(controller.dispose);
+      await controller.initialize();
+
+      expect(controller.dragDropEnabled, isFalse);
+      expect(bridge.commands, contains(('kvm_set_drag_drop', 'N')));
+    });
+
+    test(
+        'formatVibeKvmDragError returns distinct non-empty localized strings for all 7 error codes in ZH and EN',
+        () {
+      const errorCodes = [
+        'drag_too_many_files',
+        'drag_size_exceeded',
+        'drag_folder_too_large',
+        'drag_symlink_rejected',
+        'drag_permission_denied',
+        'drag_cancelled',
+        'drag_failed',
+      ];
+
+      for (final strings in [VibeL10n.zhCn, VibeL10n.en]) {
+        final mapped = errorCodes
+            .map((code) => formatVibeKvmDragError(strings, code))
+            .toList(growable: false);
+        for (final msg in mapped) {
+          expect(msg.trim(), isNotEmpty);
+        }
+        expect(mapped.toSet(), hasLength(errorCodes.length));
+        expect(
+          formatVibeKvmDragError(strings, null),
+          strings.kvmDragErrorFailed,
+        );
+        expect(
+          formatVibeKvmDragError(strings, 'unknown_code'),
+          strings.kvmDragErrorFailed,
+        );
+      }
+
+      // ZH and EN strings differ from each other.
+      for (final code in errorCodes) {
+        expect(
+          formatVibeKvmDragError(VibeL10n.zhCn, code),
+          isNot(equals(formatVibeKvmDragError(VibeL10n.en, code))),
+        );
+      }
     });
   });
 

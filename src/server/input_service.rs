@@ -1329,7 +1329,11 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
     crate::platform::windows::try_change_desktop();
     let buttons = evt.mask >> 3;
     let evt_type = evt.mask & MOUSE_TYPE_MASK;
+    if evt_type == MOUSE_TYPE_DOWN && buttons == MOUSE_BUTTON_LEFT {
+        crate::vibe_kvm::host::refresh_drag_pasteboard_baseline(conn);
+    }
     let mut pending_kvm_return: Option<(super::ConnInner, Message)> = None;
+    let mut pending_kvm_drag_return: Option<crate::vibe_kvm::host::HostDragReturnCandidate> = None;
     let mut en = ENIGO.lock().unwrap();
     #[cfg(target_os = "macos")]
     en.set_ignore_flags(enigo_ignore_flags());
@@ -1428,14 +1432,15 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
             let is_left_dragging = en.is_left_button_pressed();
             #[cfg(not(target_os = "macos"))]
             let is_left_dragging = false;
-            let ((nx, ny), edge_return) = crate::vibe_kvm::host::step_relative_move(
-                conn,
-                cur_x,
-                cur_y,
-                dx,
-                dy,
-                is_left_dragging,
-            );
+            let ((nx, ny), edge_return, host_drag_return) =
+                crate::vibe_kvm::host::step_relative_move_for_input(
+                    conn,
+                    cur_x,
+                    cur_y,
+                    dx,
+                    dy,
+                    is_left_dragging,
+                );
             #[cfg(target_os = "macos")]
             en.mouse_move_to_with_delta(nx, ny, dx, dy);
             #[cfg(not(target_os = "macos"))]
@@ -1447,6 +1452,7 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
                 y: ny,
             };
             pending_kvm_return = edge_return;
+            pending_kvm_drag_return = host_drag_return;
         }
         MOUSE_TYPE_DOWN => match buttons {
             MOUSE_BUTTON_LEFT => {
@@ -1529,8 +1535,14 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
         en.key_up(key.clone());
     }
     drop(en);
+    if evt_type == MOUSE_TYPE_UP && buttons == MOUSE_BUTTON_LEFT {
+        crate::vibe_kvm::host::refresh_drag_pasteboard_baseline(conn);
+    }
     if let Some((mut sender, msg)) = pending_kvm_return {
         sender.send(Arc::new(msg));
+    }
+    if let Some(cand) = pending_kvm_drag_return {
+        crate::vibe_kvm::host::try_complete_host_drag_return(conn, cand);
     }
 }
 

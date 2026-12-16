@@ -139,6 +139,20 @@ abstract interface class VibeKvmStrings {
   String get kvmErrorSessionFailed;
   String get kvmToastLayoutSaved;
   String get kvmToastLayoutApplied;
+
+  // --- Cross-Edge Native File Drag & Drop (K4) ---
+  String get kvmDragPhasePreparing;
+  String get kvmDragPhaseTransferring;
+  String get kvmDragPhaseDragging;
+  String get kvmDragPhaseCompleted;
+  String get kvmDragErrorTooManyFiles;
+  String get kvmDragErrorSizeExceeded;
+  String get kvmDragErrorFolderTooLarge;
+  String get kvmDragErrorSymlinkRejected;
+  String get kvmDragErrorPermissionDenied;
+  String get kvmDragErrorCancelled;
+  String get kvmDragErrorFailed;
+  String get kvmDragCancelAction;
 }
 
 mixin VibeKvmStringsZhCn implements VibeKvmStrings {
@@ -401,6 +415,34 @@ mixin VibeKvmStringsZhCn implements VibeKvmStrings {
   String get kvmToastLayoutSaved => '键鼠共享摆位配置已保存';
   @override
   String get kvmToastLayoutApplied => '摆位与偏好已即时热生效';
+
+  @override
+  String get kvmDragPhasePreparing => '正在准备拖拽文件…';
+  @override
+  String get kvmDragPhaseTransferring => '正在跨机传输文件…';
+  @override
+  String get kvmDragPhaseDragging => '已就绪，移至目标应用松手投递';
+  @override
+  String get kvmDragPhaseCompleted => '文件拖拽投递完成';
+  @override
+  String get kvmDragErrorTooManyFiles =>
+      '单次拖拽文件数量超出上限（最多 64 项），请改用双向文件传输';
+  @override
+  String get kvmDragErrorSizeExceeded => '文件超过单次拖拽大小限制，请使用双向文件传输';
+  @override
+  String get kvmDragErrorFolderTooLarge =>
+      '文件夹体积或文件数超出跨边拖拽上限，请使用双向文件传输';
+  @override
+  String get kvmDragErrorSymlinkRejected => '出于安全限制，跨边拖拽不支持符号链接或非法路径';
+  @override
+  String get kvmDragErrorPermissionDenied =>
+      '无法读取源文件或写入临时目录，请检查磁盘访问权限';
+  @override
+  String get kvmDragErrorCancelled => '已取消跨边缘文件拖拽';
+  @override
+  String get kvmDragErrorFailed => '跨边缘文件拖拽失败，请重试或改用双向文件传输';
+  @override
+  String get kvmDragCancelAction => '取消拖拽';
 }
 
 mixin VibeKvmStringsEn implements VibeKvmStrings {
@@ -685,4 +727,35 @@ mixin VibeKvmStringsEn implements VibeKvmStrings {
   String get kvmToastLayoutSaved => 'Input Share layout saved';
   @override
   String get kvmToastLayoutApplied => 'Layout & preferences applied live';
+
+  @override
+  String get kvmDragPhasePreparing => 'Preparing dragged files…';
+  @override
+  String get kvmDragPhaseTransferring => 'Transferring files across Macs…';
+  @override
+  String get kvmDragPhaseDragging => 'Ready — release over target app to drop';
+  @override
+  String get kvmDragPhaseCompleted => 'File drop completed';
+  @override
+  String get kvmDragErrorTooManyFiles =>
+      'Too many files in one drag (max 64 items). Use File Transfer instead.';
+  @override
+  String get kvmDragErrorSizeExceeded =>
+      'File exceeds single cross-edge drag size limit. Use File Transfer instead.';
+  @override
+  String get kvmDragErrorFolderTooLarge =>
+      'Folder exceeds cross-edge drag limits. Use File Transfer instead.';
+  @override
+  String get kvmDragErrorSymlinkRejected =>
+      'Symbolic links and unsafe paths are blocked during cross-edge drag for security.';
+  @override
+  String get kvmDragErrorPermissionDenied =>
+      'Permission denied reading source file or writing temporary drop cache.';
+  @override
+  String get kvmDragErrorCancelled => 'Cross-edge file drag cancelled.';
+  @override
+  String get kvmDragErrorFailed =>
+      'Cross-edge file drag failed. Please retry or use File Transfer.';
+  @override
+  String get kvmDragCancelAction => 'Cancel Drag';
 }

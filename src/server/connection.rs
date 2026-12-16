@@ -533,6 +533,12 @@ impl ConnInner {
     pub fn new(id: i32, tx: Option<Sender>, tx_video: Option<Sender>) -> Self {
         Self { id, tx, tx_video }
     }
+
+    pub fn send_msg(&self, msg: Message) -> bool {
+        self.tx
+            .as_ref()
+            .is_some_and(|tx| tx.send((Instant::now(), Arc::new(msg))).is_ok())
+    }
 }
 
 impl Subscriber for ConnInner {
@@ -1274,6 +1280,12 @@ impl Connection {
                                 }
                             } else if &name == "file" {
                                 conn.file = enabled;
+                                if conn.disable_video {
+                                    crate::vibe_kvm::host::set_file_transfer_allowed(
+                                        conn.inner.id(),
+                                        conn.file_transfer_enabled(),
+                                    );
+                                }
                                 conn.send_permission(Permission::File, enabled).await;
                                 #[cfg(feature = "unix-file-copy-paste")]
                                 if !enabled {
@@ -1582,7 +1594,9 @@ impl Connection {
                     }
 
                     let msg: &Message = &msg;
-                    if let Err(err) = conn.stream.send(msg).await {
+                    let send_res = conn.stream.send(msg).await;
+                    crate::vibe_kvm::drag::notify_drag_chunk_written(msg, send_res.is_ok());
+                    if let Err(err) = send_res {
                         conn.on_close(&err.to_string(), false).await;
                         break;
                     }
@@ -2718,6 +2732,10 @@ impl Connection {
                 self.inner.clone(),
                 logical_displays,
             );
+            crate::vibe_kvm::host::set_file_transfer_allowed(
+                self.inner.id(),
+                self.file_transfer_enabled(),
+            );
             self.display_idx = primary_display_idx;
             pi.displays = display_infos;
             pi.current_display = self.display_idx as _;
@@ -3016,7 +3034,6 @@ impl Connection {
         self.audio && !self.disable_audio && !self.disable_video
     }
 
-    #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
     fn file_transfer_enabled(&self) -> bool {
         self.file && self.enable_file_transfer
     }
@@ -4810,6 +4827,10 @@ impl Connection {
                                         self.inner.clone(),
                                         &enter,
                                     );
+                                    crate::vibe_kvm::host::set_file_transfer_allowed(
+                                        self.inner.id(),
+                                        self.file_transfer_enabled(),
+                                    );
                                 }
                                 self.update_auto_disconnect_timer();
                             }
@@ -4820,12 +4841,60 @@ impl Connection {
                                     input_service::release_device_modifiers();
                                 }
                             }
+                            Some(kvm_control::Union::DragStart(start)) => {
+                                if self.disable_video
+                                    && self.peer_keyboard_enabled()
+                                    && self.file_transfer_enabled()
+                                {
+                                    crate::vibe_kvm::host::handle_drag_start(
+                                        self.inner.id(),
+                                        self.inner.clone(),
+                                        start,
+                                    );
+                                } else if self.disable_video {
+                                    let cancel = crate::vibe_kvm::drag::make_drag_cancel_msg(
+                                        &start.drag_id,
+                                        "drag_permission_denied",
+                                    );
+                                    self.inner.send(Arc::new(cancel));
+                                }
+                            }
+                            Some(kvm_control::Union::DragChunk(chunk)) => {
+                                if self.disable_video
+                                    && self.peer_keyboard_enabled()
+                                    && self.file_transfer_enabled()
+                                {
+                                    crate::vibe_kvm::host::handle_drag_chunk(
+                                        self.inner.id(),
+                                        chunk,
+                                    );
+                                }
+                            }
+                            Some(kvm_control::Union::DragCancel(cancel)) => {
+                                if self.disable_video
+                                    && self.peer_keyboard_enabled()
+                                    && self.file_transfer_enabled()
+                                {
+                                    crate::vibe_kvm::host::handle_drag_cancel(
+                                        self.inner.id(),
+                                        &cancel.drag_id,
+                                        &cancel.reason,
+                                    );
+                                }
+                            }
+                            Some(kvm_control::Union::DragReadyId(drag_id)) => {
+                                if self.disable_video
+                                    && self.peer_keyboard_enabled()
+                                    && self.file_transfer_enabled()
+                                {
+                                    crate::vibe_kvm::host::handle_drag_ready(
+                                        self.inner.id(),
+                                        &drag_id,
+                                    );
+                                }
+                            }
                             Some(kvm_control::Union::DisplaysSnapshot(_))
-                            | Some(kvm_control::Union::EdgeReturn(_))
-                            | Some(kvm_control::Union::DragStart(_))
-                            | Some(kvm_control::Union::DragChunk(_))
-                            | Some(kvm_control::Union::DragCancel(_))
-                            | Some(kvm_control::Union::DragReadyId(_)) => {
+                            | Some(kvm_control::Union::EdgeReturn(_)) => {
                                 log::trace!(
                                     "#{} KvmControl variant received on controlled side",
                                     self.inner.id()
@@ -5846,6 +5915,10 @@ impl Connection {
                         self.inner.clone(),
                         logical_displays,
                     );
+                    crate::vibe_kvm::host::set_file_transfer_allowed(
+                        self.inner.id(),
+                        self.file_transfer_enabled(),
+                    );
                 } else if !next && self.disable_video {
                     self.disable_video = false;
                     if let Some(authed) = self.authed_conn_id.as_mut() {
@@ -5964,10 +6037,15 @@ impl Connection {
                 }
             }
         }
-        #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
         if let Ok(q) = o.enable_file_transfer.enum_value() {
             if q != BoolOption::NotSet {
                 self.enable_file_transfer = q == BoolOption::Yes;
+                if self.disable_video {
+                    crate::vibe_kvm::host::set_file_transfer_allowed(
+                        self.inner.id(),
+                        self.file_transfer_enabled(),
+                    );
+                }
                 #[cfg(target_os = "windows")]
                 self.send_to_cm(ipc::Data::ClipboardFileEnabled(
                     self.file_transfer_enabled(),
