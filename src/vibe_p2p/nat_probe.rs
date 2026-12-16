@@ -1,4 +1,6 @@
+use base::config::keys;
 use hbb_common::{
+    config::{Config, LocalConfig},
     log,
     rand::{self, RngCore},
     tokio::{
@@ -485,6 +487,129 @@ pub fn is_usable_lan_candidate_on_iface(
     Some(1)
 }
 
+/// Returns true when the raw option string enables Thunderbolt Bridge preference
+/// (enabled by default unless trimmed value is `"N"`, `"n"`, `"false"`, or `"0"`).
+pub fn is_tb_bridge_option_enabled(raw: &str) -> bool {
+    !matches!(raw.trim().to_ascii_lowercase().as_str(), "n" | "false" | "0")
+}
+
+/// Reads `OPTION_VIBE_KVM_PREFER_TB_BRIDGE`, checking `LocalConfig` first then `Config`.
+pub fn prefer_tb_bridge_enabled() -> bool {
+    let local = LocalConfig::get_option(keys::OPTION_VIBE_KVM_PREFER_TB_BRIDGE);
+    let val = if !local.trim().is_empty() {
+        local
+    } else {
+        Config::get_option(keys::OPTION_VIBE_KVM_PREFER_TB_BRIDGE)
+    };
+    is_tb_bridge_option_enabled(&val)
+}
+
+/// Returns true for usable RFC 3927 link-local IPv4 addresses (`169.254.0.0/16`, excluding
+/// `.0.0` network and `.255.255` broadcast) assigned to an active Thunderbolt Bridge.
+pub fn is_thunderbolt_link_local_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 169 && o[1] == 254 && !(o[2] == 0 && o[3] == 0) && !(o[2] == 255 && o[3] == 255)
+}
+
+/// Returns true for IPv4 addresses usable on an active Thunderbolt Bridge:
+/// `169.254.0.0/16` link-local (excluding `.0.0`/`.255.255`) or RFC 1918 LAN (`rank 1`).
+pub fn is_usable_tb_bridge_ipv4(ip: Ipv4Addr) -> bool {
+    is_thunderbolt_link_local_ipv4(ip) || is_usable_lan_or_vpn_ipv4(ip) == Some(1)
+}
+
+/// Evaluates an interface-bound IPv4 candidate with optional active Thunderbolt Bridge whitelist.
+/// Active Thunderbolt Bridge candidates receive rank `0`, strictly outranking RFC 1918 LAN (`1`)
+/// and overlay VPN (`2`).
+pub fn is_usable_lan_candidate_on_iface_with_tb(
+    iface_name: &str,
+    is_point_to_point: bool,
+    ip: Ipv4Addr,
+    prefix_len: u8,
+    is_active_tb_bridge: bool,
+) -> Option<u8> {
+    if is_active_tb_bridge && !is_point_to_point && prefix_len < 32 && is_usable_tb_bridge_ipv4(ip)
+    {
+        return Some(0);
+    }
+    is_usable_lan_candidate_on_iface(iface_name, is_point_to_point, ip, prefix_len)
+}
+
+/// Pure input descriptor for deterministic ranking of interface-bound LAN / TB / VPN candidates.
+#[derive(Debug, Clone, Copy)]
+pub struct LanIfaceCandidateInput<'a> {
+    pub iface_name: &'a str,
+    pub is_up: bool,
+    pub is_loopback: bool,
+    pub is_point_to_point: bool,
+    pub is_active_tb_bridge: bool,
+    pub ip: Ipv4Addr,
+    pub prefix_len: u8,
+}
+
+/// Ranks active physical NICs, active Thunderbolt Bridge, and overlay VPN IPv4 candidates by
+/// `(rank, ip)`, keeping `bridge0` (rank `0`) strictly first, RFC 1918 NICs (rank `1`) next,
+/// and overlay VPN (rank `2`) last.
+pub fn rank_lan_ipv4_candidates(inputs: &[LanIfaceCandidateInput<'_>]) -> Vec<Ipv4Addr> {
+    let mut ranked: Vec<(u8, Ipv4Addr)> = Vec::new();
+    for item in inputs {
+        if !item.is_up || item.is_loopback {
+            continue;
+        }
+        if let Some(rank) = is_usable_lan_candidate_on_iface_with_tb(
+            item.iface_name,
+            item.is_point_to_point,
+            item.ip,
+            item.prefix_len,
+            item.is_active_tb_bridge,
+        ) {
+            ranked.push((rank, item.ip));
+        }
+    }
+    ranked.sort_unstable();
+    ranked.dedup();
+    ranked
+        .into_iter()
+        .take(MAX_LAN_CANDIDATES)
+        .map(|(_, ip)| ip)
+        .collect()
+}
+
+/// Returns true if `addrs` contains an active Thunderbolt Bridge link-local IPv4 candidate.
+pub fn has_active_thunderbolt_bridge_ipv4(addrs: &[Ipv4Addr]) -> bool {
+    addrs.iter().copied().any(is_thunderbolt_link_local_ipv4)
+}
+
+/// Checks whether the local host currently has an active macOS Thunderbolt Bridge interface
+/// with at least one usable IPv4 address (and `OPTION_VIBE_KVM_PREFER_TB_BRIDGE` enabled).
+pub fn has_local_active_thunderbolt_bridge() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        if !prefer_tb_bridge_enabled() {
+            return false;
+        }
+        for iface in default_net::get_interfaces() {
+            if !iface.is_up() || iface.is_loopback() || iface.is_point_to_point() || iface.is_tun()
+            {
+                continue;
+            }
+            if iface.name.starts_with("bridge")
+                && crate::platform::macos::is_active_thunderbolt_bridge(&iface.name)
+                && iface
+                    .ipv4
+                    .iter()
+                    .any(|net| net.prefix_len < 32 && is_usable_tb_bridge_ipv4(net.addr))
+            {
+                return true;
+            }
+        }
+        false
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 /// Formats a sanitized outbound interface overview label (e.g. `"en0 (ethernet)"`, `"en1 (wifi)"`)
 /// containing zero full IP or MAC address data.
 pub fn format_egress_iface_summary(
@@ -516,30 +641,44 @@ pub fn format_egress_iface_summary(
 }
 
 pub fn collect_lan_ipv4s() -> Vec<Ipv4Addr> {
-    let mut ranked: Vec<(u8, Ipv4Addr)> = Vec::new();
     #[cfg(not(target_os = "ios"))]
     {
-        for iface in default_net::get_interfaces() {
+        let tb_enabled = prefer_tb_bridge_enabled();
+        let interfaces = default_net::get_interfaces();
+        let mut inputs: Vec<LanIfaceCandidateInput<'_>> = Vec::new();
+        for iface in &interfaces {
             if !iface.is_up() || iface.is_loopback() {
                 continue;
             }
             let p2p = iface.is_point_to_point() || iface.is_tun();
+            #[cfg(target_os = "macos")]
+            let is_active_tb_bridge = tb_enabled
+                && !p2p
+                && iface.name.starts_with("bridge")
+                && crate::platform::macos::is_active_thunderbolt_bridge(&iface.name);
+            #[cfg(not(target_os = "macos"))]
+            let is_active_tb_bridge = {
+                let _ = tb_enabled;
+                false
+            };
             for net in &iface.ipv4 {
-                if let Some(rank) =
-                    is_usable_lan_candidate_on_iface(&iface.name, p2p, net.addr, net.prefix_len)
-                {
-                    ranked.push((rank, net.addr));
-                }
+                inputs.push(LanIfaceCandidateInput {
+                    iface_name: &iface.name,
+                    is_up: true,
+                    is_loopback: false,
+                    is_point_to_point: p2p,
+                    is_active_tb_bridge,
+                    ip: net.addr,
+                    prefix_len: net.prefix_len,
+                });
             }
         }
+        rank_lan_ipv4_candidates(&inputs)
     }
-    ranked.sort_unstable();
-    ranked.dedup();
-    ranked
-        .into_iter()
-        .take(MAX_LAN_CANDIDATES)
-        .map(|(_, ip)| ip)
-        .collect()
+    #[cfg(target_os = "ios")]
+    {
+        Vec::new()
+    }
 }
 
 /// Collects a sanitized summary of the primary physical outbound interface and up to 4 active
@@ -1643,5 +1782,150 @@ mod tests {
             format_egress_iface_summary("", InterfaceType::Ethernet, false),
             None
         );
+    }
+
+    #[test]
+    fn thunderbolt_bridge_whitelist_priority_and_empty_bridge_rejection() {
+        // Option parser defaults to enabled unless explicitly N / n / false / 0
+        assert!(is_tb_bridge_option_enabled(""));
+        assert!(is_tb_bridge_option_enabled("Y"));
+        assert!(is_tb_bridge_option_enabled("true"));
+        assert!(!is_tb_bridge_option_enabled("N"));
+        assert!(!is_tb_bridge_option_enabled("n"));
+        assert!(!is_tb_bridge_option_enabled("false"));
+        assert!(!is_tb_bridge_option_enabled("0"));
+        assert!(!is_tb_bridge_option_enabled("  N  "));
+
+        // Link-local 169.254.0.0/16 excludes .0.0 and .255.255
+        assert!(is_thunderbolt_link_local_ipv4(Ipv4Addr::new(169, 254, 12, 34)));
+        assert!(!is_thunderbolt_link_local_ipv4(Ipv4Addr::new(169, 254, 0, 0)));
+        assert!(!is_thunderbolt_link_local_ipv4(Ipv4Addr::new(169, 254, 255, 255)));
+        assert!(!is_thunderbolt_link_local_ipv4(Ipv4Addr::new(192, 168, 1, 10)));
+
+        // Active TB bridge gets rank 0 for both 169.254/16 and RFC 1918
+        assert_eq!(
+            is_usable_lan_candidate_on_iface_with_tb(
+                "bridge0",
+                false,
+                Ipv4Addr::new(169, 254, 10, 20),
+                16,
+                true
+            ),
+            Some(0)
+        );
+        assert_eq!(
+            is_usable_lan_candidate_on_iface_with_tb(
+                "bridge0",
+                false,
+                Ipv4Addr::new(10, 99, 0, 2),
+                24,
+                true
+            ),
+            Some(0)
+        );
+        // Empty/unplugged bridge0 (is_active_tb_bridge = false) MUST still be rejected!
+        assert_eq!(
+            is_usable_lan_candidate_on_iface_with_tb(
+                "bridge0",
+                false,
+                Ipv4Addr::new(169, 254, 10, 20),
+                16,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            is_usable_lan_candidate_on_iface_with_tb(
+                "bridge0",
+                false,
+                Ipv4Addr::new(192, 168, 2, 3),
+                24,
+                false
+            ),
+            None
+        );
+        // Non-bridge interface with 169.254/16 MUST still be rejected
+        assert_eq!(
+            is_usable_lan_candidate_on_iface_with_tb(
+                "en0",
+                false,
+                Ipv4Addr::new(169, 254, 10, 20),
+                16,
+                false
+            ),
+            None
+        );
+
+        // Full physical NIC ranking: active bridge0 (rank 0) strictly before en0 & en1 (rank 1)
+        // and Tailscale utun (rank 2), while empty bridge1 is dropped.
+        let inputs = [
+            LanIfaceCandidateInput {
+                iface_name: "utun3",
+                is_up: true,
+                is_loopback: false,
+                is_point_to_point: true,
+                is_active_tb_bridge: false,
+                ip: Ipv4Addr::new(100, 64, 1, 5),
+                prefix_len: 32,
+            },
+            LanIfaceCandidateInput {
+                iface_name: "en1",
+                is_up: true,
+                is_loopback: false,
+                is_point_to_point: false,
+                is_active_tb_bridge: false,
+                ip: Ipv4Addr::new(192, 168, 1, 55),
+                prefix_len: 24,
+            },
+            LanIfaceCandidateInput {
+                iface_name: "en0",
+                is_up: true,
+                is_loopback: false,
+                is_point_to_point: false,
+                is_active_tb_bridge: false,
+                ip: Ipv4Addr::new(10, 0, 1, 20),
+                prefix_len: 24,
+            },
+            LanIfaceCandidateInput {
+                iface_name: "bridge1",
+                is_up: true,
+                is_loopback: false,
+                is_point_to_point: false,
+                is_active_tb_bridge: false,
+                ip: Ipv4Addr::new(169, 254, 99, 99),
+                prefix_len: 16,
+            },
+            LanIfaceCandidateInput {
+                iface_name: "bridge0",
+                is_up: true,
+                is_loopback: false,
+                is_point_to_point: false,
+                is_active_tb_bridge: true,
+                ip: Ipv4Addr::new(169, 254, 10, 20),
+                prefix_len: 16,
+            },
+        ];
+        let ranked = rank_lan_ipv4_candidates(&inputs);
+        assert_eq!(
+            ranked,
+            vec![
+                Ipv4Addr::new(169, 254, 10, 20), // rank 0: active Thunderbolt bridge0 FIRST
+                Ipv4Addr::new(10, 0, 1, 20),     // rank 1: physical en0
+                Ipv4Addr::new(192, 168, 1, 55),  // rank 1: physical en1 (non-default Wi-Fi preserved!)
+                Ipv4Addr::new(100, 64, 1, 5),    // rank 2: overlay VPN
+            ]
+        );
+        assert!(has_active_thunderbolt_bridge_ipv4(&ranked));
+        assert!(!has_active_thunderbolt_bridge_ipv4(&ranked[1..]));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_is_active_thunderbolt_bridge_rejects_invalid_and_non_bridge_names() {
+        assert!(!crate::platform::macos::is_active_thunderbolt_bridge(""));
+        assert!(!crate::platform::macos::is_active_thunderbolt_bridge("en0"));
+        assert!(!crate::platform::macos::is_active_thunderbolt_bridge("bridge"));
+        assert!(!crate::platform::macos::is_active_thunderbolt_bridge("bridge0a"));
+        assert!(!crate::platform::macos::is_active_thunderbolt_bridge("bridge999"));
     }
 }

@@ -31,7 +31,7 @@
 | **`K2`** | 主控端原生 `CGEventTap` 引擎 + 边缘/热键切换状态机 + P0 防锁死逃逸 | **Wave 1 · P0 (MVP)** | `K1` | Senior Core Engineer | **是（必审）** | `[x]` |
 | **`K3`** | 星港工作台入口 + 多屏拓扑可视化摆位 UI + 菜单栏状态与边缘呼吸光带 | **Wave 2 · P0 (MVP)** | `K0`, `K1`, `K2` | Senior Client Engineer（+ 少量 Core 桥接） | 否（按需） | `[x]` |
 | **`K4`** | 跨边缘原生文件拖拽（`K1b` · 直拖进 AI Agent Chatbox / IDE / 浏览器 · 双方向） | **Wave 2 · P0** | `K2`, `K3` | Senior Core + Client Engineer | **是（必审）** | `[x]` |
-| **`K5`** | 雷雳网桥 `bridge0` 极速直连 + Wi-Fi WMM 低抖动 + 休眠唤醒无感重连 | **Wave 3 · P1** | `K2` | Senior Core Engineer | **是（必审）** | `[ ]` |
+| **`K5`** | 雷雳网桥 `bridge0` 极速直连 + Wi-Fi WMM 低抖动 + 休眠唤醒无感重连 | **Wave 3 · P1** | `K2` | Senior Core Engineer | **是（必审）** | `[x]` |
 | **`K6`** | 操控精修（滚轮/死区/延迟微调面板）+ 大文件拖拽进度浮条 + 双 Mac 全链路验收 | **Wave 3 · P1** | `K3`, `K4`, `K5` | Senior Client + Core Engineer | 否（按需） | `[ ]` |
 
 > **里程碑划分**：
@@ -181,13 +181,13 @@
   - `src/platform/macos.mm`、`src/vibe_kvm/session.rs`（`NSWorkspace.didWakeNotification`、`NWPathMonitor`）
 - **核心交付清单**：
   1. **活跃雷雳网桥 `bridge0` 白名单与最高优先级**：仅在 macOS 且 `vibe-kvm-prefer-tb-bridge != "N"` 时，识别硬件端口为 Thunderbolt Bridge 且 `IFF_UP | IFF_RUNNING` + 有物理成员活跃的 `bridge0`，放行其 `169.254.0.0/16` link-local 地址作为最高优先 `L0` 候选（严格高于 `en0`/`en1`）；无插线空 `bridge0` 仍保持屏蔽；同时确保 `L0` 全量枚举 `en0`/`en1` 活跃网卡不漏同网段 Wi-Fi；
-  2. **`VRI1` Socket WMM 交互高优**：macOS 下为 `VRI1` UDP Socket 设置 `SO_NET_SERVICE_TYPE = NET_SERVICE_TYPE_VO`（优雅回退 `VI` / `IPTOS_LOWDELAY`），降低双跳企业 Wi-Fi 抖动与省电尖刺；
+  2. **`VRI1` Socket WMM 交互高优**：macOS 下按收发角色为共享 UDP Socket 设置 `SO_NET_SERVICE_TYPE`（主控端 `is_initiator=true` 设 `NET_SERVICE_TYPE_VO`，优雅回退 `VI` / `IPTOS_LOWDELAY`；被控/服务端 `is_initiator=false` 设 `NET_SERVICE_TYPE_VI` 保护共享 `VRV1` 高码率视频流不误入 `AC_VO`），降低双跳企业 Wi-Fi 抖动与省电尖刺；
   3. **休眠/合盖唤醒无感自愈**：对端合盖或网络切换断连时，主控端毫秒级退回 `ActiveLocal` 保障本地不断控，后台以有界指数退避（`1s → 2s → 4s → 8s → 30s`）结合唤醒/`NWPathMonitor` 事件自动静默恢复会话（严禁重试风暴打爆 `vr/api` 限流）。
 - **验收标准（DoD）**：
-  - [ ] Rust 单测覆盖：活跃 `bridge0` 白名单与优先级置顶、无载体空 `bridge0` 拒绝、非 `bridge0` 虚拟网卡继续拒绝、多网卡 `en0+en1` 同时采集、指数退避上限与防抖；
-  - [ ] `cargo test --offline --lib`、`cargo check --offline --bin service` & `--features flutter --lib` 全绿；
-  - [ ] 因触及 `nat_probe.rs` / `fast_input.rs`，必须运行 `./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` 返回 **`exit 0`**；
-  - [ ] 通过 **VibeRemote Architect** 1+1 独立评审（0 P0 / 0 P1）；
+  - [x] Rust 单测覆盖：活跃 `bridge0` 白名单与优先级置顶、无载体空 `bridge0` 拒绝、非 `bridge0` 虚拟网卡继续拒绝、多网卡 `en0+en1` 同时采集、指数退避上限与防抖；
+  - [x] `cargo test --offline --lib`、`cargo check --offline --bin service` & `--features flutter --lib` 全绿；
+  - [x] 因触及 `nat_probe.rs` / `fast_input.rs`，必须运行 `./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` 返回 **`exit 0`**；
+  - [x] 通过 **VibeRemote Architect** 1+1 独立评审（0 P0 / 0 P1 / 0 P2 `APPROVE`）并闭合外部专家 `P1-1`（主控 `VO` / 被控共享视频 `VI` WMM 分流）；
   - [ ] **双 Mac 真机实测清单（未验证边界）**：纯 Wi-Fi 下对比开启 WMM 前后鼠标跟手与长尾 RTT；插上 USB-C/雷雳线确认自动命中 `⚡ 雷雳直连 < 0.5ms` 且拔线自动回落 Wi-Fi；MBP 合盖休眠 1 分钟后掀开盖子自动无感恢复共享。
 
 ---

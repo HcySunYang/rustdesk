@@ -110,6 +110,7 @@ pub fn notify_network_changed() {
     NETWORK_CHANGE_CHANNEL
         .0
         .send_modify(|gen| *gen = gen.wrapping_add(1));
+    crate::vibe_kvm::session::notify_network_or_wake_changed();
 }
 
 pub fn subscribe_network_changes() -> watch::Receiver<u64> {
@@ -1049,6 +1050,8 @@ fn parse_candidate_ipv4(raw: &str) -> Option<Ipv4Addr> {
 }
 
 /// Returns `true` only when both peers plausibly share a direct L0 path:
+/// - Both peers hold an active Thunderbolt Bridge link-local (`169.254.0.0/16`) candidate
+///   (when `OPTION_VIBE_KVM_PREFER_TB_BRIDGE` is enabled); OR
 /// - Both peers hold an overlay VPN (`100.64.0.0/10`, e.g. Tailscale/Headscale) address; OR
 /// - Both peers hold RFC 1918 LAN addresses in the same `/24` (or same `/16` when sharing a
 ///   public egress IP or operating on an isolated intranet without public `external_ipv4s`)
@@ -1057,6 +1060,20 @@ pub(crate) fn has_plausible_lan_or_overlay_path(
     local: &LocalNatProfile,
     remote: &NatProfilePayload,
 ) -> bool {
+    // Rule 0: Direct physical Thunderbolt Bridge cable (`169.254.0.0/16`) works regardless of
+    // WAN egress differences or absent internet.
+    if super::nat_probe::prefer_tb_bridge_enabled() {
+        let local_tb = super::nat_probe::has_active_thunderbolt_bridge_ipv4(&local.lan_ipv4s);
+        let remote_tb = remote
+            .lan_candidates
+            .iter()
+            .filter_map(|raw| parse_candidate_ipv4(raw))
+            .any(super::nat_probe::is_thunderbolt_link_local_ipv4);
+        if local_tb && remote_tb {
+            return true;
+        }
+    }
+
     let mut local_rfc1918 = Vec::new();
     let mut local_overlay = false;
     for &ip in &local.lan_ipv4s {
@@ -1413,7 +1430,7 @@ pub fn spawn_p2p_upgrader(
                     match l0_l3_res {
                         Ok(t) => {
                             candidate_layer = match t.stream_type {
-                                "P2P/LAN" => "L0",
+                                "P2P/TB" | "P2P/LAN" => "L0",
                                 "P2P/IPv6" => "L1",
                                 "P2P/UPnP" => "L2",
                                 _ => "L3",
@@ -2510,6 +2527,20 @@ mod tests {
             vec!["5.6.7.8"],
         );
         assert!(has_plausible_lan_or_overlay_path(&ts_a, &ts_b));
+
+        // 6. Dual Thunderbolt Bridge (169.254/16) across disjoint WAN IPs: YES L0!
+        let tb_a = mk_local(
+            vec![Ipv4Addr::new(169, 254, 10, 20), Ipv4Addr::new(10, 172, 5, 12)],
+            vec![Ipv4Addr::new(1, 2, 3, 4)],
+        );
+        let tb_b = mk_remote(
+            vec!["169.254.10.21:51234", "192.168.1.20:51234"],
+            vec!["5.6.7.8"],
+        );
+        assert!(has_plausible_lan_or_overlay_path(&tb_a, &tb_b));
+
+        // 7. Single-sided Thunderbolt Bridge (only remote has 169.254/16): NOT L0!
+        assert!(!has_plausible_lan_or_overlay_path(&corp, &tb_b));
     }
 
     #[tokio::test]

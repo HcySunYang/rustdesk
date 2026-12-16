@@ -7,8 +7,9 @@ use super::{
         DROP_RETENTION_DURATION, MAX_INFLIGHT_DRAG_CHUNKS,
     },
     engine::{
-        load_layout_for_peer, opposite_edge, save_layout_for_peer, FocusTarget, KvmAction,
-        KvmDisplayJson, KvmLayoutConfig, KvmStateMachine, KvmStatus, VK_ESCAPE,
+        is_fatal_kvm_session_error, load_layout_for_peer, opposite_edge, save_layout_for_peer,
+        FocusTarget, KvmAction, KvmDisplayJson, KvmLayoutConfig, KvmReconnectBackoff,
+        KvmStateMachine, KvmStatus, VK_ESCAPE,
     },
     geometry::DisplayRect,
     host::query_logical_displays,
@@ -260,6 +261,15 @@ enum ManagerMsg {
         error_code: Option<String>,
     },
     RefreshPasteboardBaseline,
+    NetworkOrWakeChanged,
+}
+
+/// Non-blocking wake / network-path change notification hook invoked by `vibe_p2p::upgrade`.
+/// Safe to call before the KVM engine has started (no-op when `MANAGER_TX` is uninitialized).
+pub fn notify_network_or_wake_changed() {
+    if let Some(tx) = MANAGER_TX.get() {
+        let _ = tx.try_send(ManagerMsg::NetworkOrWakeChanged);
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -337,6 +347,10 @@ fn display_infos_to_rects(displays: &[DisplayInfo], primary_idx: usize) -> Vec<D
 fn classify_route(direct: bool, stream_type: &str) -> String {
     if !direct {
         "relay".to_owned()
+    } else if stream_type.contains("TB")
+        || stream_type.to_ascii_lowercase().contains("thunderbolt")
+    {
+        "thunderbolt".to_owned()
     } else if stream_type.contains("LAN") {
         "lan".to_owned()
     } else {
@@ -1874,9 +1888,15 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
         DROP_RETENTION_DURATION,
         SystemTime::now(),
     );
+    crate::vibe_p2p::upgrade::ensure_network_change_monitor_started();
+    let mut net_rx = crate::vibe_p2p::upgrade::subscribe_network_changes();
+    let _ = net_rx.borrow_and_update();
+
     let mut sm = KvmStateMachine::new(query_logical_displays());
     let mut tap = NativeTapGuard::new();
     let mut drag_state = ControllerDragState::new();
+    let mut saved_req: Option<StartRequest> = None;
+    let mut reconnect = KvmReconnectBackoff::new();
     let mut active_gen: u64 = 0;
     ACTIVE_SESSION_GEN.store(0, Ordering::Release);
     publish_state(&sm);
@@ -1884,8 +1904,21 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
     loop {
         drain_critical_native_flags(&mut sm, &mut drag_state, active_gen);
 
+        if net_rx.has_changed().unwrap_or(false) {
+            let _ = net_rx.borrow_and_update();
+            let now = Instant::now();
+            if reconnect.on_wake_or_network_change(now) {
+                log::debug!("vibe_kvm: wake/network change detected; accelerating reconnect");
+            } else if sm.status() == KvmStatus::ActiveRemote {
+                let actions = sm.trigger_proactive_heartbeat(now);
+                execute_actions(actions, active_gen, &mut sm);
+            }
+        }
+
         let poll = if sm.status() == KvmStatus::ActiveRemote {
             ACTIVE_REMOTE_TICK_POLL
+        } else if let Some(rem) = reconnect.remaining(Instant::now()) {
+            rem.min(IDLE_TICK_POLL)
         } else {
             IDLE_TICK_POLL
         };
@@ -2022,6 +2055,7 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                         peer_name,
                         remote_displays,
                     } if gen == active_gen => {
+                        reconnect.mark_connected();
                         drag_state.refresh_baseline();
                         let actions = sm.on_connected(peer_name, remote_displays);
                         execute_actions(actions, active_gen, &mut sm);
@@ -2163,6 +2197,7 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                         execute_actions(actions, active_gen, &mut sm);
                     }
                     SessionEvent::PasswordRequired { gen } if gen == active_gen => {
+                        reconnect.reset();
                         let actions = sm.set_needs_password(true);
                         execute_actions(actions, active_gen, &mut sm);
                     }
@@ -2176,14 +2211,29 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                             "drag_cancelled",
                             false,
                         );
-                        let actions = sm.on_error("session_error", message);
-                        execute_actions(actions, active_gen, &mut sm);
                         tap.stop();
                         close_active_session(Some(active_gen));
                         set_active_gen(
                             &mut active_gen,
                             SESSION_GEN_COUNTER.fetch_add(1, Ordering::Relaxed),
                         );
+                        if reconnect.should_auto_reconnect()
+                            && saved_req.is_some()
+                            && !is_fatal_kvm_session_error(&message)
+                        {
+                            let delay = reconnect.schedule_next(now);
+                            log::info!(
+                                "vibe_kvm: transient session error; scheduling auto-reconnect in {}s",
+                                delay.as_secs()
+                            );
+                            let actions = sm.on_reconnecting(Some(message));
+                            execute_actions(actions, active_gen, &mut sm);
+                        } else {
+                            reconnect.reset();
+                            saved_req = None;
+                            let actions = sm.on_error("session_error", message);
+                            execute_actions(actions, active_gen, &mut sm);
+                        }
                     }
                     SessionEvent::Disconnected { gen } if gen == active_gen => {
                         cancel_all_drags(
@@ -2195,14 +2245,32 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                             "drag_cancelled",
                             false,
                         );
-                        let actions = sm.on_disconnected(None);
-                        execute_actions(actions, active_gen, &mut sm);
                         tap.stop();
                         close_active_session(Some(active_gen));
+                        set_active_gen(
+                            &mut active_gen,
+                            SESSION_GEN_COUNTER.fetch_add(1, Ordering::Relaxed),
+                        );
+                        if reconnect.should_auto_reconnect() && saved_req.is_some() {
+                            let delay = reconnect.schedule_next(now);
+                            log::info!(
+                                "vibe_kvm: peer disconnected unexpectedly; scheduling auto-reconnect in {}s",
+                                delay.as_secs()
+                            );
+                            let actions = sm.on_reconnecting(None);
+                            execute_actions(actions, active_gen, &mut sm);
+                        } else {
+                            reconnect.reset();
+                            saved_req = None;
+                            let actions = sm.on_disconnected(None);
+                            execute_actions(actions, active_gen, &mut sm);
+                        }
                     }
                     _ => {}
                 },
                 ManagerMsg::Start(req) => {
+                    reconnect.reset();
+                    saved_req = None;
                     let peer_id = req.peer_id.trim().to_owned();
                     if peer_id.is_empty() {
                         let actions = sm.on_error("invalid_peer_id", "Peer ID is empty".to_owned());
@@ -2274,9 +2342,13 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                     execute_actions(actions, active_gen, &mut sm);
 
                     let clean_req = StartRequest { peer_id, ..req };
+                    saved_req = Some(clean_req.clone());
+                    reconnect.mark_dialing();
                     spawn_headless_kvm_session(&clean_req, active_gen);
                 }
                 ManagerMsg::Stop => {
+                    reconnect.reset();
+                    saved_req = None;
                     cancel_all_drags(
                         &mut drag_state,
                         &mut sm,
@@ -2343,6 +2415,11 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                     }
                 }
                 ManagerMsg::LoginPassword { password, remember } => {
+                    if remember {
+                        if let Some(ref mut req) = saved_req {
+                            req.password = password.clone();
+                        }
+                    }
                     let sess_opt = {
                         let guard = ACTIVE_SESSION.read().unwrap_or_else(|e| e.into_inner());
                         guard
@@ -2402,6 +2479,17 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                 }
                 ManagerMsg::RefreshPasteboardBaseline => {
                     drag_state.refresh_baseline();
+                }
+                ManagerMsg::NetworkOrWakeChanged => {
+                    let _ = net_rx.borrow_and_update();
+                    if reconnect.on_wake_or_network_change(now) {
+                        log::debug!(
+                            "vibe_kvm: wake/network change accelerated background reconnect"
+                        );
+                    } else if sm.status() == KvmStatus::ActiveRemote {
+                        let actions = sm.trigger_proactive_heartbeat(now);
+                        execute_actions(actions, active_gen, &mut sm);
+                    }
                 }
                 ManagerMsg::OutgoingDragDone {
                     gen,
@@ -2468,6 +2556,53 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
         }
 
         drain_critical_native_flags(&mut sm, &mut drag_state, active_gen);
+        let tick_now = Instant::now();
+        if reconnect.take_due(tick_now) {
+            if let Some(req) = saved_req.clone() {
+                #[cfg(target_os = "macos")]
+                let perm_ok = crate::platform::macos::kvm_has_accessibility_permission();
+                #[cfg(not(target_os = "macos"))]
+                let perm_ok = true;
+
+                if !perm_ok {
+                    reconnect.reset();
+                    saved_req = None;
+                    tap.stop();
+                    let actions = sm.on_error(
+                        "accessibility_permission_required",
+                        "Accessibility permission is required for Input Share".to_owned(),
+                    );
+                    execute_actions(actions, active_gen, &mut sm);
+                } else if !tap.start() {
+                    reconnect.reset();
+                    saved_req = None;
+                    let actions = sm.on_error(
+                        "event_tap_failed",
+                        "Failed to start macOS CGEventTap".to_owned(),
+                    );
+                    execute_actions(actions, active_gen, &mut sm);
+                } else {
+                    drag_state.enabled = is_drag_drop_enabled_in_config();
+                    CTRL_DRAG_ENABLED.store(drag_state.enabled, Ordering::Release);
+                    #[cfg(target_os = "macos")]
+                    crate::platform::macos::kvm_tap_set_drag_drop_enabled(drag_state.enabled);
+                    drag_state.refresh_baseline();
+                    let local_displays = query_logical_displays();
+                    let disp_actions = sm.set_local_displays(local_displays);
+                    execute_actions(disp_actions, active_gen, &mut sm);
+
+                    close_active_session(None);
+                    set_active_gen(
+                        &mut active_gen,
+                        SESSION_GEN_COUNTER.fetch_add(1, Ordering::Relaxed),
+                    );
+                    log::info!("vibe_kvm: executing scheduled background auto-reconnect");
+                    spawn_headless_kvm_session(&req, active_gen);
+                }
+            } else {
+                reconnect.reset();
+            }
+        }
         let was_remote = sm.status() == KvmStatus::ActiveRemote;
         let tick_actions = sm.on_tick(Instant::now());
         if !tick_actions.is_empty() {
@@ -3432,5 +3567,16 @@ mod tests {
         assert_eq!(sm2.status(), KvmStatus::ActiveLocal);
         assert!(drag_state2.outgoing.is_some());
         assert!(!prom_cancel.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn classify_route_identifies_thunderbolt_lan_p2p_and_relay() {
+        assert_eq!(classify_route(false, "P2P/TB"), "relay");
+        assert_eq!(classify_route(false, "Relay"), "relay");
+        assert_eq!(classify_route(true, "P2P/TB"), "thunderbolt");
+        assert_eq!(classify_route(true, "Thunderbolt"), "thunderbolt");
+        assert_eq!(classify_route(true, "P2P/LAN"), "lan");
+        assert_eq!(classify_route(true, "P2P/IPv6"), "p2p");
+        assert_eq!(classify_route(true, "P2P/WebRTC"), "p2p");
     }
 }

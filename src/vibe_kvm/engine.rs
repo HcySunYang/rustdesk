@@ -62,6 +62,151 @@ pub const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(500);
 pub const HEARTBEAT_TIMEOUT: Duration = Duration::from_millis(1500);
 pub const CAPSLOCK_DEDUP_WINDOW: Duration = Duration::from_millis(150);
 
+pub const RECONNECT_BACKOFF_SECS: [u64; 6] = [1, 2, 4, 8, 16, 30];
+pub const WAKE_RECONNECT_DEBOUNCE: Duration = Duration::from_millis(500);
+pub const WAKE_RECONNECT_MIN_GAP: Duration = Duration::from_millis(1500);
+
+/// Pure, deterministic exponential backoff and wake/network acceleration controller for
+/// background KVM auto-reconnect (`1s -> 2s -> 4s -> 8s -> 16s -> 30s`, capped at `30s`).
+#[derive(Debug, Default, Clone)]
+pub struct KvmReconnectBackoff {
+    step: usize,
+    next_attempt_at: Option<Instant>,
+    last_wake_accel_at: Option<Instant>,
+    in_flight: bool,
+    ever_connected: bool,
+}
+
+impl KvmReconnectBackoff {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        self.step = 0;
+        self.next_attempt_at = None;
+        self.last_wake_accel_at = None;
+        self.in_flight = false;
+        self.ever_connected = false;
+    }
+
+    pub fn mark_dialing(&mut self) {
+        self.in_flight = true;
+        self.next_attempt_at = None;
+    }
+
+    pub fn mark_connected(&mut self) {
+        self.step = 0;
+        self.next_attempt_at = None;
+        self.last_wake_accel_at = None;
+        self.in_flight = false;
+        self.ever_connected = true;
+    }
+
+    /// Returns `true` once the session has successfully connected at least once (and has not been
+    /// explicitly stopped or terminated by a fatal local/auth error).
+    pub fn should_auto_reconnect(&self) -> bool {
+        self.ever_connected
+    }
+
+    pub fn is_waiting(&self) -> bool {
+        self.next_attempt_at.is_some() && !self.in_flight
+    }
+
+    pub fn is_in_flight(&self) -> bool {
+        self.in_flight
+    }
+
+    /// Schedules the next background reconnect attempt according to `RECONNECT_BACKOFF_SECS`
+    /// (`1s -> 2s -> 4s -> 8s -> 16s -> 30s`) and returns the scheduled delay.
+    pub fn schedule_next(&mut self, now: Instant) -> Duration {
+        let secs = RECONNECT_BACKOFF_SECS[self.step.min(RECONNECT_BACKOFF_SECS.len() - 1)];
+        let delay = Duration::from_secs(secs);
+        self.step = (self.step + 1).min(RECONNECT_BACKOFF_SECS.len() - 1);
+        self.next_attempt_at = Some(now + delay);
+        self.in_flight = false;
+        delay
+    }
+
+    pub fn remaining(&self, now: Instant) -> Option<Duration> {
+        if self.in_flight {
+            return None;
+        }
+        self.next_attempt_at.map(|at| at.saturating_duration_since(now))
+    }
+
+    pub fn is_due(&self, now: Instant) -> bool {
+        !self.in_flight && self.next_attempt_at.is_some_and(|at| now >= at)
+    }
+
+    /// Atomically consumes a due reconnect deadline and marks a single-flight attempt in progress.
+    pub fn take_due(&mut self, now: Instant) -> bool {
+        if !self.is_due(now) {
+            return false;
+        }
+        self.next_attempt_at = None;
+        self.in_flight = true;
+        true
+    }
+
+    /// Accelerates a waiting backoff reconnect on wake / `NWPathMonitor` network change with
+    /// `500ms` debounce and a `1500ms` minimum gap throttle to prevent reconnect storms.
+    /// Resets the backoff step to `0` (`1s`) for fast post-wake recovery.
+    pub fn on_wake_or_network_change(&mut self, now: Instant) -> bool {
+        let Some(existing) = self.next_attempt_at else {
+            return false;
+        };
+        if !self.ever_connected || self.in_flight {
+            return false;
+        }
+        if let Some(prev) = self.last_wake_accel_at {
+            if now.saturating_duration_since(prev) < WAKE_RECONNECT_MIN_GAP {
+                return false;
+            }
+        }
+        self.last_wake_accel_at = Some(now);
+        self.step = 0;
+        let accelerated = now + WAKE_RECONNECT_DEBOUNCE;
+        self.next_attempt_at = Some(existing.min(accelerated));
+        true
+    }
+}
+
+/// Returns `true` when a `SessionEvent::SessionError` message represents an explicit auth,
+/// permission, rejection, or configuration failure that must NOT trigger silent auto-reconnect.
+pub fn is_fatal_kvm_session_error(message: &str) -> bool {
+    let lower = message.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    const FATAL_PATTERNS: &[&str] = &[
+        "password",
+        "permission",
+        "denied",
+        "not allowed",
+        "unauthorized",
+        "forbidden",
+        "rejected",
+        "dismissed",
+        "closed manually",
+        "closed by the peer",
+        "whitelist",
+        "verification",
+        "2fa",
+        "two-factor",
+        "invalid id",
+        "id does not exist",
+        "doesn't exist",
+        "do not connect to yourself",
+        "key mismatch",
+        "invalid key",
+        "public key",
+        "no displays",
+        "accessibility",
+    ];
+    FATAL_PATTERNS.iter().any(|p| lower.contains(p))
+}
+
 pub const MIN_CORNER_DEADZONE_PX: u32 = 0;
 pub const MAX_CORNER_DEADZONE_PX: u32 = 300;
 pub const MIN_EDGE_PUSH_THRESHOLD_PX: u32 = 1;
@@ -1378,6 +1523,58 @@ impl KvmStateMachine {
         actions
     }
 
+    /// Transitions an active (or already reconnecting) session safely back to local control
+    /// (`SetNativeModeLocal`) and enters `KvmStatus::Connecting` (`reconnecting`) while awaiting
+    /// background exponential-backoff auto-reconnect after sleep / lid-close / network drop.
+    pub fn on_reconnecting(&mut self, reason: Option<String>) -> Vec<KvmAction> {
+        let mut actions = Vec::new();
+        if self.status == KvmStatus::ActiveRemote {
+            self.leave_remote_internal(false, None, &mut actions);
+        } else {
+            actions.push(KvmAction::SetNativeModeLocal {
+                warp_x: 0.0,
+                warp_y: 0.0,
+                do_warp: false,
+            });
+        }
+        self.status = KvmStatus::Connecting;
+        self.error_code = Some("reconnecting".to_owned());
+        self.error_message = reason;
+        self.last_focus_reason = Some("reconnecting".to_owned());
+        self.needs_password = false;
+        self.route.clear();
+        self.rtt_ms = None;
+        self.drag_progress = None;
+        self.pointer.reset();
+        self.last_local_pos = None;
+        self.clear_heartbeat();
+        actions.push(KvmAction::SetNativeToggleHotkey(None));
+        actions.push(KvmAction::EmitState);
+        actions
+    }
+
+    /// Sends an immediate heartbeat probe when `ActiveRemote` receives a wake / network-change
+    /// notification (throttled to at most once per 100ms).
+    pub fn trigger_proactive_heartbeat(&mut self, now: Instant) -> Vec<KvmAction> {
+        if self.status != KvmStatus::ActiveRemote {
+            return Vec::new();
+        }
+        if let Some(prev) = self.last_heartbeat_sent {
+            if now.saturating_duration_since(prev) < Duration::from_millis(100) {
+                return Vec::new();
+            }
+        }
+        let probe_id = self.next_probe_id;
+        self.next_probe_id = self.next_probe_id.saturating_add(1).max(1);
+        self.last_heartbeat_sent = Some(now);
+        self.in_flight_probes
+            .retain(|_, t| now.saturating_duration_since(*t) <= Duration::from_secs(5));
+        self.in_flight_probes.insert(probe_id, now);
+        vec![KvmAction::SendPeerMessage(make_heartbeat_probe_msg(
+            probe_id,
+        ))]
+    }
+
     pub fn stop(&mut self) -> Vec<KvmAction> {
         let mut actions = Vec::new();
         if self.status == KvmStatus::ActiveRemote {
@@ -2355,5 +2552,128 @@ mod tests {
             }
             other => panic!("expected MouseUp(left), got {other:?}"),
         }
+    }
+
+    #[test]
+    fn reconnect_backoff_schedule_single_flight_and_wake_throttle() {
+        let t0 = Instant::now();
+        let mut backoff = KvmReconnectBackoff::new();
+        assert!(!backoff.should_auto_reconnect());
+        assert!(!backoff.is_waiting());
+
+        // Initial connect failure before ever reaching PeerConnected does NOT auto-reconnect.
+        backoff.mark_dialing();
+        assert!(!backoff.should_auto_reconnect());
+
+        // Once connected, unexpected disconnect enters 1 -> 2 -> 4 -> 8 -> 16 -> 30 -> 30s schedule.
+        backoff.mark_connected();
+        assert!(backoff.should_auto_reconnect());
+
+        let expected_secs = [1u64, 2, 4, 8, 16, 30, 30];
+        let mut cur = t0;
+        for &secs in &expected_secs {
+            let delay = backoff.schedule_next(cur);
+            assert_eq!(delay, Duration::from_secs(secs));
+            assert!(backoff.is_waiting());
+            assert!(!backoff.take_due(cur + Duration::from_millis(secs * 1000 - 1)));
+            assert!(backoff.take_due(cur + Duration::from_secs(secs)));
+            // Single-flight: second take_due while in_flight MUST return false.
+            assert!(backoff.is_in_flight());
+            assert!(!backoff.take_due(cur + Duration::from_secs(secs + 5)));
+            cur += Duration::from_secs(secs);
+        }
+
+        // Schedule a 30s backoff, then trigger wake/network change -> accelerates to 500ms & resets step.
+        assert_eq!(backoff.schedule_next(cur), Duration::from_secs(30));
+        let wake_t = cur + Duration::from_secs(1);
+        assert!(backoff.on_wake_or_network_change(wake_t));
+        assert_eq!(backoff.remaining(wake_t), Some(WAKE_RECONNECT_DEBOUNCE));
+
+        // Rapid duplicate wake/network notifications within 1.5s are throttled/coalesced.
+        assert!(!backoff.on_wake_or_network_change(wake_t + Duration::from_millis(100)));
+        assert!(!backoff.on_wake_or_network_change(wake_t + Duration::from_millis(1400)));
+
+        // Reconnect attempt fires at wake_t + 500ms; if it fails, next backoff starts fresh at 1s!
+        assert!(backoff.take_due(wake_t + WAKE_RECONNECT_DEBOUNCE));
+        let after_fail = wake_t + WAKE_RECONNECT_DEBOUNCE + Duration::from_millis(200);
+        assert_eq!(backoff.schedule_next(after_fail), Duration::from_secs(1));
+
+        // Explicit Stop / fatal error resets completely.
+        backoff.reset();
+        assert!(!backoff.should_auto_reconnect());
+        assert!(!backoff.is_waiting());
+        assert!(!backoff.is_in_flight());
+    }
+
+    #[test]
+    fn fatal_vs_transient_kvm_session_error_classification() {
+        for fatal in [
+            "Wrong Password",
+            "Connection rejected by peer",
+            "Permission denied",
+            "Access not allowed by whitelist",
+            "Invalid ID",
+            "ID does not exist",
+            "Do not connect to yourself",
+            "Public key mismatch",
+            "2FA verification failed",
+            "Error: No displays",
+        ] {
+            assert!(
+                is_fatal_kvm_session_error(fatal),
+                "expected `{fatal}` to be classified as fatal"
+            );
+        }
+
+        for transient in [
+            "Connection Error: Timeout",
+            "Connection Error: Reset by the peer",
+            "Remote desktop is offline",
+            "Broken pipe",
+            "Deadline has elapsed",
+            "Network is unreachable",
+            "",
+        ] {
+            assert!(
+                !is_fatal_kvm_session_error(transient),
+                "expected `{transient}` to be classified as transient"
+            );
+        }
+    }
+
+    #[test]
+    fn on_reconnecting_restores_local_control_and_recovers_to_active_local() {
+        let t0 = Instant::now();
+        let mut sm = single_1080p_active_local_sm();
+        let _ = sm.set_route("thunderbolt".to_owned());
+        let _ = sm.set_rtt_ms(1);
+        let _ = sm.switch_focus(FocusTarget::Remote, t0);
+        assert_eq!(sm.status(), KvmStatus::ActiveRemote);
+
+        let recon_actions = sm.on_reconnecting(Some("Connection Error: Timeout".to_owned()));
+        assert!(recon_actions
+            .iter()
+            .any(|a| matches!(a, KvmAction::SetNativeModeLocal { do_warp: false, .. })));
+        assert!(recon_actions
+            .iter()
+            .any(|a| matches!(a, KvmAction::SetNativeToggleHotkey(None))));
+        assert!(recon_actions.iter().any(|a| matches!(a, KvmAction::EmitState)));
+
+        let snap = sm.snapshot();
+        assert_eq!(snap.status, KvmStatus::Connecting);
+        assert_eq!(snap.focus, KvmFocus::Local);
+        assert_eq!(snap.error_code.as_deref(), Some("reconnecting"));
+        assert_eq!(snap.last_focus_reason.as_deref(), Some("reconnecting"));
+        assert!(snap.route.is_empty());
+        assert_eq!(snap.rtt_ms, None);
+
+        // Seamless recovery when peer wakes up and reconnects:
+        let ok_actions = sm.on_connected("MBP".to_owned(), Vec::new());
+        assert!(ok_actions.iter().any(|a| matches!(a, KvmAction::EmitState)));
+        let snap2 = sm.snapshot();
+        assert_eq!(snap2.status, KvmStatus::ActiveLocal);
+        assert_eq!(snap2.error_code, None);
+        assert_eq!(snap2.error_message, None);
+        assert_eq!(snap2.last_focus_reason, None);
     }
 }

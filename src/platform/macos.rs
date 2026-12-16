@@ -233,6 +233,14 @@ extern "C" {
         error_msg: *const std::os::raw::c_char,
     );
     fn MacKvmDragCancelSession(drag_id: *const std::os::raw::c_char);
+    fn MacIsActiveThunderboltBridge(iface_name: *const std::os::raw::c_char) -> bool;
+}
+
+pub fn is_active_thunderbolt_bridge(iface_name: &str) -> bool {
+    let Ok(c_name) = std::ffi::CString::new(iface_name) else {
+        return false;
+    };
+    unsafe { MacIsActiveThunderboltBridge(c_name.as_ptr()) }
 }
 
 pub const MAC_KVM_EVENT_MOUSE_MOVE: u32 = 1;

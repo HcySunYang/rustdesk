@@ -2309,6 +2309,30 @@ async fn race_udp_candidates(
     Ok(winner)
 }
 
+pub(crate) fn split_l0_tb_and_lan_candidates(
+    raw_candidates: &[String],
+    allow_tb: bool,
+) -> (Vec<SocketAddr>, Vec<SocketAddr>) {
+    let mut tb_addrs = Vec::new();
+    let mut lan_addrs = Vec::new();
+    for raw in raw_candidates {
+        let Ok(addr) = raw.parse::<SocketAddr>() else {
+            continue;
+        };
+        if addr.port() == 0 {
+            continue;
+        }
+        if let IpAddr::V4(v4) = addr.ip() {
+            if allow_tb && super::nat_probe::is_thunderbolt_link_local_ipv4(v4) {
+                tb_addrs.push(addr);
+            } else if super::nat_probe::is_usable_lan_or_vpn_ipv4(v4).is_some() {
+                lan_addrs.push(addr);
+            }
+        }
+    }
+    (tb_addrs, lan_addrs)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn race_l0_to_l3_inner(
     peer_id: &str,
@@ -2547,26 +2571,71 @@ async fn race_l0_to_l3_inner(
     let mut race_futs: Vec<BoxFuture<'_, ResultType<P2pTransportWinner>>> = Vec::new();
     let secret_vec = punch_secret.to_vec();
 
-    // L0 LAN / Overlay VPN
-    let lan_addrs: Vec<SocketAddr> = answer
-        .lan_candidates
-        .iter()
-        .filter_map(|s| s.parse::<SocketAddr>().ok())
-        .filter(|a| {
-            a.port() > 0
-                && match a.ip() {
-                    IpAddr::V4(v4) => super::nat_probe::is_usable_lan_or_vpn_ipv4(v4).is_some(),
-                    IpAddr::V6(_) => false,
+    // L0 Thunderbolt Bridge (`bridge0` 169.254/16) & LAN / Overlay VPN
+    let (raw_tb_addrs, lan_addrs) = split_l0_tb_and_lan_candidates(&answer.lan_candidates, true);
+    let tb_addrs = if !raw_tb_addrs.is_empty() && super::nat_probe::prefer_tb_bridge_enabled() {
+        let local_has_tb =
+            super::nat_probe::has_active_thunderbolt_bridge_ipv4(&local_profile.lan_ipv4s)
+                || tokio::task::spawn_blocking(
+                    super::nat_probe::has_local_active_thunderbolt_bridge,
+                )
+                .await
+                .unwrap_or(false);
+        if local_has_tb {
+            raw_tb_addrs
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+    let has_tb_candidates = !tb_addrs.is_empty();
+    let has_lan_candidates = !lan_addrs.is_empty() || has_tb_candidates;
+    if has_tb_candidates {
+        let diag_peer = diag_peer_id.to_owned();
+        let secret_tb = secret_vec.clone();
+        let tid_tb = trace_id.clone();
+        race_futs.push(
+            async move {
+                let t0 = Instant::now();
+                let res =
+                    race_udp_candidates(tb_addrs, secret_tb, tid_tb, "P2P/TB", vibe_options).await;
+                let elapsed = t0.elapsed().as_millis() as u64;
+                match &res {
+                    Ok(_) => super::diag::record_attempt(
+                        &diag_peer,
+                        stage_label,
+                        "L0",
+                        "succeeded",
+                        elapsed,
+                        "ok",
+                    ),
+                    Err(_) => super::diag::record_attempt(
+                        &diag_peer,
+                        stage_label,
+                        "L0",
+                        "timeout",
+                        elapsed,
+                        "tb_punch_timeout",
+                    ),
                 }
-        })
-        .collect();
-    let has_lan_candidates = !lan_addrs.is_empty();
-    if has_lan_candidates {
+                res
+            }
+            .boxed(),
+        );
+    }
+    if !lan_addrs.is_empty() {
         let diag_peer = diag_peer_id.to_owned();
         let secret_lan = secret_vec.clone();
         let tid_lan = trace_id.clone();
         race_futs.push(
             async move {
+                // Give Thunderbolt Bridge (~0.3ms) a 25ms head start so it wins cleanly as
+                // `P2P/TB` without Wi-Fi/Ethernet racing ahead, while still succeeding within
+                // ~30ms if the cable is unplugged or unreachable.
+                if has_tb_candidates {
+                    time::sleep(Duration::from_millis(25)).await;
+                }
                 let t0 = Instant::now();
                 let res =
                     race_udp_candidates(lan_addrs, secret_lan, tid_lan, "P2P/LAN", vibe_options)
@@ -2594,7 +2663,7 @@ async fn race_l0_to_l3_inner(
             }
             .boxed(),
         );
-    } else {
+    } else if !has_tb_candidates {
         super::diag::record_attempt(diag_peer_id, stage_label, "L0", "skipped", 0, "no_lan_match");
     }
 
@@ -3953,5 +4022,34 @@ mod tests {
         assert!(ctrl_desktop.fec_enabled);
         assert!(ctrl_desktop.fast_input_enabled);
         assert!(ctrl_desktop.video_udp_enabled);
+    }
+
+    #[test]
+    fn split_l0_tb_and_lan_candidates_separates_thunderbolt_and_lan_cleanly() {
+        let raw = vec![
+            "169.254.12.34:51234".to_owned(),
+            "169.254.0.0:51234".to_owned(),     // network addr -> rejected
+            "169.254.255.255:51234".to_owned(), // broadcast -> rejected
+            "192.168.1.20:51234".to_owned(),
+            "10.0.1.5:51234".to_owned(),
+            "100.64.1.9:51234".to_owned(),
+            "169.254.20.30:0".to_owned(),       // port 0 -> rejected
+            "8.8.8.8:51234".to_owned(),         // public IP -> rejected
+        ];
+
+        let (tb, lan) = split_l0_tb_and_lan_candidates(&raw, true);
+        assert_eq!(tb, vec!["169.254.12.34:51234".parse::<SocketAddr>().unwrap()]);
+        assert_eq!(
+            lan,
+            vec![
+                "192.168.1.20:51234".parse::<SocketAddr>().unwrap(),
+                "10.0.1.5:51234".parse::<SocketAddr>().unwrap(),
+                "100.64.1.9:51234".parse::<SocketAddr>().unwrap(),
+            ]
+        );
+
+        let (tb_off, lan_off) = split_l0_tb_and_lan_candidates(&raw, false);
+        assert!(tb_off.is_empty());
+        assert_eq!(lan_off, lan);
     }
 }

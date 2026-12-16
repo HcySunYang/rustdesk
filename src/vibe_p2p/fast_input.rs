@@ -615,6 +615,104 @@ pub enum ReceiveFastInputOutcome {
     },
 }
 
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WmmQosApplied {
+    NetServiceTypeVo,
+    NetServiceTypeVi,
+    IpTosLowDelay,
+    Ipv6TclassLowDelay,
+    Failed,
+    Unsupported,
+}
+
+#[cfg(target_os = "macos")]
+const MACOS_SO_NET_SERVICE_TYPE: hbb_common::libc::c_int = 0x1116;
+#[cfg(target_os = "macos")]
+const MACOS_NET_SERVICE_TYPE_VI: hbb_common::libc::c_int = 3;
+#[cfg(target_os = "macos")]
+const MACOS_NET_SERVICE_TYPE_VO: hbb_common::libc::c_int = 4;
+#[cfg(target_os = "macos")]
+const MACOS_IPTOS_LOWDELAY: hbb_common::libc::c_int = 0x10;
+
+/// Applies Wi-Fi WMM interactive priority to a `VRI1` UDP socket on macOS.
+/// - When `prefer_voice == true` (controlling side `is_initiator == true`, outbound traffic is
+///   low-rate interactive `VRI1` input + KCP ACKs), requests `NET_SERVICE_TYPE_VO` (`AC_VO`),
+///   falling back to `NET_SERVICE_TYPE_VI`, then `IP_TOS` / `IPV6_TCLASS = IPTOS_LOWDELAY`.
+/// - When `prefer_voice == false` (controlled/server side `is_initiator == false`, which shares
+///   the same UDP fd with high-bitrate `VRV1` video frames & KCP streams in normal remote desktop),
+///   requests `NET_SERVICE_TYPE_VI` (`AC_VI`) directly so video frames keep full TXOP / A-MPDU
+///   aggregation and never trip enterprise Wi-Fi AP `AC_VO` voice policers.
+/// No-op on non-macOS targets.
+pub fn apply_interactive_wmm_qos(udp: &UdpSocket, prefer_voice: bool) -> WmmQosApplied {
+    #[cfg(target_os = "macos")]
+    {
+        use hbb_common::libc;
+        use std::{net::SocketAddr, os::unix::io::AsRawFd};
+
+        let fd = udp.as_raw_fd();
+        let set_int_opt = |level: libc::c_int, optname: libc::c_int, val: libc::c_int| -> bool {
+            unsafe {
+                libc::setsockopt(
+                    fd,
+                    level,
+                    optname,
+                    &val as *const libc::c_int as *const libc::c_void,
+                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                ) == 0
+            }
+        };
+
+        if prefer_voice
+            && set_int_opt(
+                libc::SOL_SOCKET,
+                MACOS_SO_NET_SERVICE_TYPE,
+                MACOS_NET_SERVICE_TYPE_VO,
+            )
+        {
+            log::debug!("vri1: applied macOS WMM QoS SO_NET_SERVICE_TYPE=VO (controller)");
+            return WmmQosApplied::NetServiceTypeVo;
+        }
+        if set_int_opt(
+            libc::SOL_SOCKET,
+            MACOS_SO_NET_SERVICE_TYPE,
+            MACOS_NET_SERVICE_TYPE_VI,
+        ) {
+            log::debug!(
+                "vri1: applied macOS WMM QoS SO_NET_SERVICE_TYPE=VI ({})",
+                if prefer_voice {
+                    "VO fallback"
+                } else {
+                    "controlled/shared video socket"
+                }
+            );
+            return WmmQosApplied::NetServiceTypeVi;
+        }
+        match udp.local_addr() {
+            Ok(SocketAddr::V4(_)) => {
+                if set_int_opt(libc::IPPROTO_IP, libc::IP_TOS, MACOS_IPTOS_LOWDELAY) {
+                    log::debug!("vri1: applied macOS IP_TOS=IPTOS_LOWDELAY fallback");
+                    return WmmQosApplied::IpTosLowDelay;
+                }
+            }
+            Ok(SocketAddr::V6(_)) => {
+                if set_int_opt(libc::IPPROTO_IPV6, libc::IPV6_TCLASS, MACOS_IPTOS_LOWDELAY) {
+                    log::debug!("vri1: applied macOS IPV6_TCLASS=IPTOS_LOWDELAY fallback");
+                    return WmmQosApplied::Ipv6TclassLowDelay;
+                }
+            }
+            Err(_) => {}
+        }
+        log::debug!("vri1: failed to apply macOS WMM interactive QoS socket options");
+        WmmQosApplied::Failed
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (udp, prefer_voice);
+        WmmQosApplied::Unsupported
+    }
+}
+
 pub struct FastInputChannel {
     tx: Mutex<FastInputTx>,
     rx: Mutex<FastInputRx>,
@@ -630,6 +728,7 @@ impl FastInputChannel {
         is_initiator: bool,
         udp: Arc<UdpSocket>,
     ) -> (Arc<Self>, mpsc::Receiver<Message>) {
+        let _ = apply_interactive_wmm_qos(&udp, is_initiator);
         let (retry_tx, retry_rx) = mpsc::channel(RETRY_CMD_CHANNEL_CAP);
         let (inbound_tx, inbound_rx) = mpsc::channel(INBOUND_MSG_CHANNEL_CAP);
         let retry_handle = tokio::spawn(run_retry_task(udp, retry_rx));
@@ -1220,5 +1319,84 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(classify_fast_input(&msg), Some((VRI1_KIND_MOUSE_MOVE, false)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn apply_interactive_wmm_qos_sets_net_service_type_on_macos_udp_sockets() {
+        use hbb_common::libc;
+        use std::os::unix::io::AsRawFd;
+
+        let read_service_type = |sock: &UdpSocket, label: &str| -> libc::c_int {
+            let mut val: libc::c_int = -1;
+            let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+            let rc = unsafe {
+                libc::getsockopt(
+                    sock.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    MACOS_SO_NET_SERVICE_TYPE,
+                    &mut val as *mut libc::c_int as *mut libc::c_void,
+                    &mut len,
+                )
+            };
+            assert_eq!(rc, 0, "getsockopt(SO_NET_SERVICE_TYPE) failed on {label}");
+            val
+        };
+
+        for bind_addr in ["127.0.0.1:0", "[::1]:0"] {
+            // Controlling side (`prefer_voice = true`): requests VO (or falls back to VI).
+            let ctrl_sock = match UdpSocket::bind(bind_addr).await {
+                Ok(s) => s,
+                Err(_) if bind_addr.starts_with('[') => continue,
+                Err(e) => panic!("failed to bind {bind_addr}: {e}"),
+            };
+            let applied_ctrl = apply_interactive_wmm_qos(&ctrl_sock, true);
+            assert!(
+                matches!(
+                    applied_ctrl,
+                    WmmQosApplied::NetServiceTypeVo | WmmQosApplied::NetServiceTypeVi
+                ),
+                "expected VO or VI WMM QoS on macOS controller socket {bind_addr}, got {applied_ctrl:?}"
+            );
+            let expected_ctrl = match applied_ctrl {
+                WmmQosApplied::NetServiceTypeVo => MACOS_NET_SERVICE_TYPE_VO,
+                WmmQosApplied::NetServiceTypeVi => MACOS_NET_SERVICE_TYPE_VI,
+                _ => unreachable!(),
+            };
+            assert_eq!(read_service_type(&ctrl_sock, bind_addr), expected_ctrl);
+
+            // Controlled/server side (`prefer_voice = false`): MUST use VI, never VO, so shared
+            // VRV1 video frames are not misclassified into the WMM AC_VO voice queue.
+            let srv_sock = UdpSocket::bind(bind_addr)
+                .await
+                .unwrap_or_else(|e| panic!("failed to bind server {bind_addr}: {e}"));
+            let applied_srv = apply_interactive_wmm_qos(&srv_sock, false);
+            assert_eq!(
+                applied_srv,
+                WmmQosApplied::NetServiceTypeVi,
+                "expected VI (never VO) on controlled/server socket {bind_addr}, got {applied_srv:?}"
+            );
+            assert_eq!(
+                read_service_type(&srv_sock, bind_addr),
+                MACOS_NET_SERVICE_TYPE_VI
+            );
+        }
+
+        // End-to-end role check through FastInputChannel::new.
+        let mat = test_key_material(0x5A);
+        let init_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let resp_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let (ch_init, _rx_init) = FastInputChannel::new(&mat, true, init_sock.clone());
+        let (ch_resp, _rx_resp) = FastInputChannel::new(&mat, false, resp_sock.clone());
+        assert_eq!(
+            read_service_type(&init_sock, "FastInputChannel initiator"),
+            MACOS_NET_SERVICE_TYPE_VO
+        );
+        assert_eq!(
+            read_service_type(&resp_sock, "FastInputChannel responder"),
+            MACOS_NET_SERVICE_TYPE_VI
+        );
+        ch_init.deactivate();
+        ch_resp.deactivate();
     }
 }

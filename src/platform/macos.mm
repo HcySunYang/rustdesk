@@ -13,6 +13,11 @@
 #include <dispatch/dispatch.h>
 
 #include <CoreGraphics/CoreGraphics.h>
+#include <net/if.h>
+#include <net/if_media.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -1577,18 +1582,131 @@ static void StartDynamicStoreMonitor() {
         3,
         &kCFTypeArrayCallBacks
     );
+    CFStringRef patterns[1] = {
+        CFSTR("State:/Network/Interface/bridge[0-9]+/(IPv4|Link)"),
+    };
+    CFArrayRef patternArray = CFArrayCreate(
+        kCFAllocatorDefault,
+        reinterpret_cast<const void**>(patterns),
+        1,
+        &kCFTypeArrayCallBacks
+    );
     if (keyArray != nullptr) {
-        if (SCDynamicStoreSetNotificationKeys(store, keyArray, nullptr)) {
+        if (SCDynamicStoreSetNotificationKeys(store, keyArray, patternArray)) {
             dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
             if (SCDynamicStoreSetDispatchQueue(store, queue)) {
                 g_networkStore = store;
+                if (patternArray != nullptr) {
+                    CFRelease(patternArray);
+                }
                 CFRelease(keyArray);
                 return;
             }
         }
         CFRelease(keyArray);
     }
+    if (patternArray != nullptr) {
+        CFRelease(patternArray);
+    }
     CFRelease(store);
+}
+
+static bool IsThunderboltBridgeDisplayName(CFStringRef displayName) {
+    if (displayName == nullptr) {
+        return false;
+    }
+    if (CFStringFind(displayName, CFSTR("Thunderbolt"), kCFCompareCaseInsensitive).location !=
+        kCFNotFound) {
+        return true;
+    }
+    if (CFStringFind(displayName, CFSTR("雷雳"), 0).location != kCFNotFound) {
+        return true;
+    }
+    if (CFStringFind(displayName, CFSTR("雷電"), 0).location != kCFNotFound) {
+        return true;
+    }
+    return false;
+}
+
+extern "C" bool MacIsActiveThunderboltBridge(const char* iface_name) {
+    if (iface_name == nullptr) {
+        return false;
+    }
+    const size_t len = std::strlen(iface_name);
+    if (len < 7 || len >= IFNAMSIZ || std::strncmp(iface_name, "bridge", 6) != 0) {
+        return false;
+    }
+    for (size_t i = 6; i < len; ++i) {
+        if (iface_name[i] < '0' || iface_name[i] > '9') {
+            return false;
+        }
+    }
+
+    CFStringRef targetBsd = CFStringCreateWithCString(
+        kCFAllocatorDefault,
+        iface_name,
+        kCFStringEncodingUTF8
+    );
+    if (targetBsd == nullptr) {
+        return false;
+    }
+    bool isThunderboltBridge = false;
+    CFArrayRef interfaces = SCNetworkInterfaceCopyAll();
+    if (interfaces != nullptr) {
+        CFIndex count = CFArrayGetCount(interfaces);
+        for (CFIndex i = 0; i < count; ++i) {
+            SCNetworkInterfaceRef iface =
+                reinterpret_cast<SCNetworkInterfaceRef>(CFArrayGetValueAtIndex(interfaces, i));
+            if (iface == nullptr) {
+                continue;
+            }
+            CFStringRef bsdName = SCNetworkInterfaceGetBSDName(iface);
+            if (bsdName == nullptr || CFStringCompare(bsdName, targetBsd, 0) != kCFCompareEqualTo) {
+                continue;
+            }
+            CFStringRef ifaceType = SCNetworkInterfaceGetInterfaceType(iface);
+            bool isBridgeType =
+                (ifaceType != nullptr &&
+                 CFStringCompare(ifaceType, CFSTR("Bridge"), 0) == kCFCompareEqualTo);
+            CFStringRef displayName = SCNetworkInterfaceGetLocalizedDisplayName(iface);
+            if (isBridgeType && IsThunderboltBridgeDisplayName(displayName)) {
+                isThunderboltBridge = true;
+            }
+            break;
+        }
+        CFRelease(interfaces);
+    }
+    CFRelease(targetBsd);
+
+    if (!isThunderboltBridge) {
+        return false;
+    }
+
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) {
+        return false;
+    }
+
+    struct ifreq ifr;
+    std::memset(&ifr, 0, sizeof(ifr));
+    std::strncpy(ifr.ifr_name, iface_name, IFNAMSIZ - 1);
+    bool upAndRunning =
+        (ioctl(fd, SIOCGIFFLAGS, &ifr) == 0) &&
+        ((ifr.ifr_flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING));
+
+    bool activeCarrier = false;
+    if (upAndRunning) {
+        struct ifmediareq ifmr;
+        std::memset(&ifmr, 0, sizeof(ifmr));
+        std::strncpy(ifmr.ifm_name, iface_name, IFNAMSIZ - 1);
+        if (ioctl(fd, SIOCGIFMEDIA, &ifmr) == 0) {
+            activeCarrier =
+                ((ifmr.ifm_status & (IFM_AVALID | IFM_ACTIVE)) == (IFM_AVALID | IFM_ACTIVE));
+        }
+    }
+
+    close(fd);
+    return upAndRunning && activeCarrier;
 }
 
 static void StartNWPathMonitor() {
