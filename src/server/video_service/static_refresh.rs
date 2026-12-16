@@ -13,7 +13,9 @@ use std::{
 };
 
 const INITIAL_REPEAT_INTERVAL: Duration = Duration::from_millis(100);
+const VT_INITIAL_REPEAT_INTERVAL: Duration = Duration::from_millis(33);
 const MAX_REPEAT_FPS: u32 = 30;
+const VT_MAX_REPEAT_FPS: u32 = 60;
 const MAX_REPEAT_FAILURES: usize = 3;
 const MAX_REPEAT_NO_OUTPUTS: usize = 100;
 const STATIC_REFRESH_EARLY_STOP_BYTES: usize = 2048;
@@ -211,7 +213,17 @@ impl<'a> StaticRefresh<'a> {
         encoder: &mut Encoder,
         frame_controller: &mut VideoFrameController,
     ) -> ResultType<()> {
-        let spf = spf.max(Duration::from_secs(1) / MAX_REPEAT_FPS);
+        let max_repeat_fps = if self.hardware_backend == HardwareBackend::VideoToolbox {
+            VT_MAX_REPEAT_FPS
+        } else {
+            MAX_REPEAT_FPS
+        };
+        let initial_repeat_interval = if self.hardware_backend == HardwareBackend::VideoToolbox {
+            VT_INITIAL_REPEAT_INTERVAL
+        } else {
+            INITIAL_REPEAT_INTERVAL
+        };
+        let spf = spf.max(Duration::from_secs(1) / max_repeat_fps);
         self.repeat_output_limit = self.repeat_output_limit.max(max_repeat_frames(
             self.codec_format,
             quality,
@@ -235,7 +247,7 @@ impl<'a> StaticRefresh<'a> {
                 let interval = if matches!(self.codec_format, CodecFormat::VP8 | CodecFormat::VP9)
                     || (self.repeat_output_counter == 0 && self.repeat_no_outputs == 0)
                 {
-                    INITIAL_REPEAT_INTERVAL.max(spf)
+                    initial_repeat_interval.max(spf)
                 } else {
                     spf
                 };
@@ -1018,6 +1030,41 @@ mod tests {
                 assert_output_budget(&mut refresh, &sp, quality, limit);
             }
         }
+    }
+
+    #[test]
+    fn videotoolbox_static_refresh_starts_at_33ms_and_refines_at_60fps() {
+        let sp = GenericService::new("test".to_owned(), true);
+        let recorder = Arc::new(Mutex::new(None));
+        let mut refresh = new_refresh(
+            VideoSource::Monitor,
+            CodecFormat::H265,
+            &sp,
+            &recorder,
+            0,
+            1920,
+            1080,
+        );
+        refresh.hardware_backend = HardwareBackend::VideoToolbox;
+
+        let calls = Rc::new(Cell::new(0));
+        refresh.on_frame(&EncodeInput::YUV(&[1]));
+        refresh.on_encoded(true);
+
+        // Before 33ms, no refinement frame fires.
+        refresh.elapsed_since_encode = Duration::from_millis(20);
+        attempt(&mut refresh, &calls, &[1], Duration::from_millis(16));
+        assert_eq!(calls.get(), 0);
+
+        // At 33ms (vs 100ms on non-VideoToolbox backends), first sharpening frame fires promptly.
+        refresh.elapsed_since_encode = Duration::from_millis(33);
+        attempt(&mut refresh, &calls, &[1], Duration::from_millis(16));
+        assert_eq!(calls.get(), 1);
+
+        // Subsequent sharpening frames can refine at 60fps (~16.7ms).
+        refresh.elapsed_since_encode = Duration::from_secs(1) / 60;
+        attempt(&mut refresh, &calls, &[1], Duration::from_millis(16));
+        assert_eq!(calls.get(), 2);
     }
 }
 

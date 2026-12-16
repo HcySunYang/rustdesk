@@ -907,6 +907,17 @@ impl VideoQoS {
             .min()
     }
 
+    fn vrv1_max_ratio(&self) -> f32 {
+        match self.latest_quality() {
+            // Under VRV1 (native sender pacer + 50-100ms GCC), release the legacy KCP-era
+            // Balanced (~5.4 Mbps) brake so Balanced smoothly scales up to
+            // `min(gcc_target, max_bitrate_kbps)` (e.g. full 12 Mbps default slider) for crisp
+            // window-switch / scene-cut frames. Non-VRV1 / Relay paths remain untouched.
+            Quality::Balanced => BR_BEST * MAX_BR_MULTIPLE,
+            other => other.ratio() * MAX_BR_MULTIPLE,
+        }
+    }
+
     fn apply_vrv1_target_bitrate(&mut self, trigger_id: Option<i32>, target_kbps: u32) {
         if !self.in_vbr_state() {
             return;
@@ -916,7 +927,7 @@ impl VideoQoS {
             .map_or(target_kbps, |cap| target_kbps.min(cap))
             .clamp(MIN_MAX_BITRATE_KBPS, MAX_MAX_BITRATE_KBPS);
         let min_ratio = self.min_ratio();
-        let max_ratio = self.latest_quality().ratio() * MAX_BR_MULTIPLE;
+        let max_ratio = self.vrv1_max_ratio();
         let current_ratio = self.ratio.clamp(min_ratio, max_ratio);
 
         let other_congested = self
@@ -1054,7 +1065,7 @@ impl VideoQoS {
                     .values()
                     .any(|u| u.delay.needs_bitrate_reduction())
                 {
-                    let max_ratio = self.latest_quality().ratio() * MAX_BR_MULTIPLE;
+                    let max_ratio = self.vrv1_max_ratio();
                     let clamped_target = self
                         .max_bitrate_kbps()
                         .map_or(vrv1_target, |cap| vrv1_target.min(cap))
@@ -2115,6 +2126,55 @@ mod tests {
         assert!(
             !qos.sustained_low_bitrate,
             "sustained_low_bitrate must clear once ratio converges back to recovered VRV1 target"
+        );
+    }
+
+    #[test]
+    fn vrv1_balanced_unlocks_ratio_up_to_br_best_within_slider_cap() {
+        let mut qos = VideoQoS::default();
+        qos.abr_config = true;
+        qos.new_display("d0".to_owned());
+        qos.set_support_changing_quality("d0", true);
+        qos.on_connection_open(1);
+        qos.user_image_quality(1, ImageQuality::Balanced.value());
+        qos.user_max_bitrate_kbps(1, Some(12_000));
+        // Under Balanced (0.67) + 12 Mbps slider, MacVtEncoder starts near ~5.4 Mbps.
+        qos.store_bitrate(5_419);
+        assert!((qos.ratio() - BR_BALANCED).abs() < 1e-4);
+
+        // VRV1 GCC reports 12 Mbps -> Balanced unlocks smoothly above BR_BALANCED up to BR_BEST
+        // so the encoder actually delivers the full 12 Mbps slider on window switches.
+        qos.user_vrv1_target_bitrate_kbps(1, 12_000);
+        for _ in 0..8 {
+            let cur_ratio = qos.ratio();
+            let sim_br = (5_419.0 * (cur_ratio / BR_BALANCED)).round() as u32;
+            qos.store_bitrate(sim_br.min(12_000));
+            qos.advance_ms(1_000);
+            qos.update_display_data("d0", 30);
+        }
+        assert!(
+            qos.ratio() > BR_BALANCED * 1.5,
+            "expected VRV1 Balanced to unlock above BR_BALANCED ({BR_BALANCED}), got {}",
+            qos.ratio()
+        );
+        assert!(qos.ratio() <= BR_BEST + 1e-4);
+
+        // Legacy non-VRV1 Balanced stays strictly bounded at BR_BALANCED.
+        let mut legacy = VideoQoS::default();
+        legacy.abr_config = true;
+        legacy.new_display("d0".to_owned());
+        legacy.set_support_changing_quality("d0", true);
+        legacy.on_connection_open(2);
+        legacy.user_image_quality(2, ImageQuality::Balanced.value());
+        legacy.user_max_bitrate_kbps(2, Some(12_000));
+        legacy.store_bitrate(5_419);
+        legacy.user_network_delay(2, 20);
+        legacy.advance_ms(3_500);
+        legacy.update_display_data("d0", 60);
+        assert!(
+            legacy.ratio() <= BR_BALANCED + 1e-4,
+            "legacy Balanced must remain capped at BR_BALANCED, got {}",
+            legacy.ratio()
         );
     }
 

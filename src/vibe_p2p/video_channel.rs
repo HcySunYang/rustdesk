@@ -71,7 +71,7 @@ const PACER_MIN_BURST_BYTES: f64 = 2_400.0; // <= 2 * 1200B on 8 Mbps links for 
 const PACER_MAX_BURST_BYTES: f64 = 24_000.0; // scales up on 20-100 Mbps links so 1-2ms OS timers never cap throughput
 const PACER_MIN_WAIT: Duration = Duration::from_millis(1);
 pub const GCC_MIN_BITRATE_KBPS: u32 = 1_000;
-pub const GCC_INITIAL_BITRATE_KBPS: u32 = 8_000;
+pub const GCC_INITIAL_BITRATE_KBPS: u32 = 12_000;
 pub const GCC_DEFAULT_MAX_BITRATE_KBPS: u32 = 100_000;
 const TWCC_PACKET_INTERVAL: u16 = 12;
 const TWCC_OWD_SLIDING_WINDOW: usize = 24;
@@ -691,6 +691,7 @@ pub(crate) struct GccController {
     last_increase_at: Instant,
     last_emitted_bitrate_kbps: u32,
     last_emitted_at: Instant,
+    emitted_once: bool,
     raw_loss_ewma_bps: f64,
     fec_mode: FecMode,
     fec_clean_streak: u8,
@@ -714,6 +715,7 @@ impl GccController {
             last_increase_at: now,
             last_emitted_bitrate_kbps: init,
             last_emitted_at: now,
+            emitted_once: false,
             raw_loss_ewma_bps: 0.0,
             fec_mode: FecMode::Bypass,
             fec_clean_streak: 0,
@@ -873,9 +875,10 @@ impl GccController {
                 } else {
                     0.90
                 };
-                // Bound single-step drop to at most 35% of current target so a stale/sparse
-                // acked_bitrate sample can never collapse 8+ Mbps straight to 1 Mbps in one tick.
-                let step_floor = (self.target_bitrate_kbps as f64) * 0.65;
+                // Bound single-step drop to at most 50% of current target so a stale/sparse
+                // acked_bitrate sample can never collapse 12+ Mbps straight to 1 Mbps in one tick,
+                // while genuine high-rate overuse still cuts cleanly below delivery rate.
+                let step_floor = (self.target_bitrate_kbps as f64) * 0.50;
                 let cut_target = (ref_kbps * cut_factor)
                     .max(step_floor)
                     .clamp(GCC_MIN_BITRATE_KBPS as f64, self.max_bitrate_kbps as f64)
@@ -909,7 +912,7 @@ impl GccController {
                     if self.in_slow_start
                         && excess_delay_ms < hold_pacer_thresh
                         && fb.raw_loss_bps < 100
-                        && (self.srtt_ms < 20.0 || self.target_bitrate_kbps < 10_000)
+                        && (self.srtt_ms < 20.0 || self.target_bitrate_kbps < 16_000)
                     {
                         let ss_interval =
                             Duration::from_millis((self.srtt_ms * 0.90).clamp(6.0, 130.0) as u64);
@@ -957,11 +960,19 @@ impl GccController {
                         }
                     }
                 }
-                let pace_mult = if self.srtt_ms < 15.0 { 1.15 } else { 1.00 };
+                // Give clean empty-queue links 1.20x pacing headroom so single scene-cut / window-switch
+                // bursts drain promptly; immediately drops back to 0.94x / 0.85x as soon as queue forms.
+                let pace_mult = if self.srtt_ms < 15.0 {
+                    1.20
+                } else if excess_delay_ms < 2.0 && fb.raw_loss_bps < 50 {
+                    1.20
+                } else {
+                    1.05
+                };
                 self.pacing_rate_kbps = ((self.target_bitrate_kbps as f64) * pace_mult)
                     .clamp(
                         GCC_MIN_BITRATE_KBPS as f64,
-                        (self.max_bitrate_kbps as f64) * 1.15,
+                        (self.max_bitrate_kbps as f64) * 1.20,
                     ) as u32;
             }
         }
@@ -972,7 +983,8 @@ impl GccController {
         let rel_changed = diff.saturating_mul(20) >= self.last_emitted_bitrate_kbps.max(1);
         let time_due =
             diff > 0 && now.saturating_duration_since(self.last_emitted_at) >= Duration::from_millis(150);
-        if rel_changed || time_due {
+        if !self.emitted_once || rel_changed || time_due {
+            self.emitted_once = true;
             self.last_emitted_bitrate_kbps = self.target_bitrate_kbps;
             self.last_emitted_at = now;
             Some(self.target_bitrate_kbps)
@@ -4341,7 +4353,7 @@ mod tests {
         assert!(upd.is_some());
         assert!(gcc.target_bitrate_kbps() < ramped);
         assert!(
-            gcc.target_bitrate_kbps() >= ((ramped as f64) * 0.64) as u32,
+            gcc.target_bitrate_kbps() >= ((ramped as f64) * 0.49) as u32,
             "single overuse cut must be bounded: {} -> {}",
             ramped,
             gcc.target_bitrate_kbps()
