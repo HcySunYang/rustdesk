@@ -203,6 +203,8 @@ pub fn is_fatal_kvm_session_error(message: &str) -> bool {
         "public key",
         "no displays",
         "accessibility",
+        "peer_unsupported",
+        "not supported",
     ];
     FATAL_PATTERNS.iter().any(|p| lower.contains(p))
 }

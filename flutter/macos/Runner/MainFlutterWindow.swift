@@ -1257,16 +1257,377 @@ private final class VibeKvmEdgeOverlayController {
     }
 }
 
+/// Pure native non-activating `280 x 56 px` `NSPanel` overlay for K6 large-file
+/// cross-edge drag progress (`K03`). Zero `NSVisualEffectView` / `BackdropFilter`;
+/// reuses its subviews cleanly across 10Hz updates and supports clicking cancel
+/// without activating the app or stealing focus.
+private final class VibeKvmDragProgressOverlayController: NSObject {
+    private static let panelWidth: CGFloat = 280.0
+    private static let panelHeight: CGFloat = 56.0
+    private static let edgeMargin: CGFloat = 16.0
+    private static let trackWidth: CGFloat = 256.0
+    private static let trackHeight: CGFloat = 4.0
+
+    var onCancel: ((String) -> Void)?
+
+    private var panel: NSPanel?
+    private var containerView: NSView?
+    private var titleField: NSTextField?
+    private var cancelButton: NSButton?
+    private var progressTrackLayer: CALayer?
+    private var progressFillLayer: CAGradientLayer?
+    private var subtitleField: NSTextField?
+    private var percentField: NSTextField?
+
+    private var currentDragId: String = ""
+    private var generation: UInt64 = 0
+    private var autoHideWorkItem: DispatchWorkItem?
+
+    func update(payload: [String: Any]) {
+        assert(Thread.isMainThread, "VibeKvmDragProgressOverlayController.update must run on main thread")
+        autoHideWorkItem?.cancel()
+        autoHideWorkItem = nil
+        generation &+= 1
+        let expectedGen = generation
+
+        let dragId = ((payload["dragId"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = ((payload["title"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let subtitle = ((payload["subtitle"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let percentText = ((payload["percentText"] as? String) ?? "0%")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawFraction = (payload["fraction"] as? NSNumber)?.doubleValue ?? 0.0
+        let fraction = max(0.0, min(1.0, rawFraction.isFinite ? rawFraction : 0.0))
+        let phase = ((payload["phase"] as? String) ?? "transferring").lowercased()
+        let isDark = (payload["isDark"] as? Bool) ?? false
+        let isThunderbolt = (payload["isThunderbolt"] as? Bool) ?? false
+        let displayId = (payload["displayId"] as? NSNumber)?.uint32Value ?? 0
+        let cancelTooltip = ((payload["cancelTooltip"] as? String) ?? "Cancel transfer")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let autoHideDelayMs = max(0, (payload["autoHideDelayMs"] as? NSNumber)?.intValue ?? 0)
+
+        currentDragId = dragId
+
+        guard let screen = resolveScreen(displayId: displayId) else {
+            return
+        }
+        let targetFrame = computeFrame(for: screen)
+        let win = ensurePanel(frame: targetFrame)
+        if !NSEqualRects(win.frame, targetFrame) {
+            win.setFrame(targetFrame, display: true)
+        }
+
+        let isCompleted = (phase == "completed")
+
+        let bgColor = isDark
+            ? NSColor(srgbRed: 22.0 / 255.0, green: 30.0 / 255.0, blue: 48.0 / 255.0, alpha: 0.94)
+            : NSColor(srgbRed: 252.0 / 255.0, green: 253.0 / 255.0, blue: 255.0 / 255.0, alpha: 0.95)
+        let borderColor: NSColor
+        if isCompleted {
+            borderColor = NSColor(
+                srgbRed: 0x10 / 255.0,
+                green: 0xB9 / 255.0,
+                blue: 0x81 / 255.0,
+                alpha: isDark ? 0.60 : 0.50
+            )
+        } else if isThunderbolt {
+            borderColor = NSColor(
+                srgbRed: 0x06 / 255.0,
+                green: 0xB6 / 255.0,
+                blue: 0xD4 / 255.0,
+                alpha: isDark ? 0.60 : 0.48
+            )
+        } else {
+            borderColor = isDark
+                ? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.16)
+                : NSColor(srgbRed: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0, alpha: 0.12)
+        }
+
+        let primaryTextColor = isDark
+            ? NSColor(srgbRed: 0xF1 / 255.0, green: 0xF5 / 255.0, blue: 0xF9 / 255.0, alpha: 1.0)
+            : NSColor(srgbRed: 0x0F / 255.0, green: 0x17 / 255.0, blue: 0x2A / 255.0, alpha: 1.0)
+        let secondaryTextColor = isDark
+            ? NSColor(srgbRed: 0x94 / 255.0, green: 0xA3 / 255.0, blue: 0xB8 / 255.0, alpha: 1.0)
+            : NSColor(srgbRed: 0x47 / 255.0, green: 0x55 / 255.0, blue: 0x69 / 255.0, alpha: 1.0)
+        let trackBgColor = isDark
+            ? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.12)
+            : NSColor(srgbRed: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0, alpha: 0.10)
+
+        let gradStart: NSColor
+        let gradEnd: NSColor
+        if isCompleted {
+            gradStart = NSColor(srgbRed: 0x10 / 255.0, green: 0xB9 / 255.0, blue: 0x81 / 255.0, alpha: 1.0)
+            gradEnd = NSColor(srgbRed: 0x34 / 255.0, green: 0xD3 / 255.0, blue: 0x99 / 255.0, alpha: 1.0)
+        } else if isThunderbolt {
+            gradStart = NSColor(srgbRed: 0x06 / 255.0, green: 0xB6 / 255.0, blue: 0xD4 / 255.0, alpha: 1.0)
+            gradEnd = NSColor(srgbRed: 0x38 / 255.0, green: 0xBD / 255.0, blue: 0xF8 / 255.0, alpha: 1.0)
+        } else if isDark {
+            gradStart = NSColor(srgbRed: 0x81 / 255.0, green: 0x8C / 255.0, blue: 0xF8 / 255.0, alpha: 1.0)
+            gradEnd = NSColor(srgbRed: 0x2D / 255.0, green: 0xD4 / 255.0, blue: 0xBF / 255.0, alpha: 1.0)
+        } else {
+            gradStart = NSColor(srgbRed: 0x63 / 255.0, green: 0x66 / 255.0, blue: 0xF1 / 255.0, alpha: 1.0)
+            gradEnd = NSColor(srgbRed: 0x38 / 255.0, green: 0xBD / 255.0, blue: 0xF8 / 255.0, alpha: 1.0)
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        containerView?.layer?.backgroundColor = bgColor.cgColor
+        containerView?.layer?.borderColor = borderColor.cgColor
+        progressTrackLayer?.backgroundColor = trackBgColor.cgColor
+        if let fill = progressFillLayer {
+            let fillWidth = fraction > 0.0
+                ? max(4.0, Self.trackWidth * CGFloat(fraction))
+                : 0.0
+            fill.frame = NSRect(x: 0.0, y: 0.0, width: fillWidth, height: Self.trackHeight)
+            fill.colors = [gradStart.cgColor, gradEnd.cgColor]
+        }
+        CATransaction.commit()
+
+        if let tf = titleField {
+            tf.stringValue = title
+            tf.textColor = primaryTextColor
+            tf.frame = NSRect(
+                x: 12.0,
+                y: 33.0,
+                width: isCompleted ? 256.0 : 224.0,
+                height: 16.0
+            )
+        }
+        if let btn = cancelButton {
+            btn.isHidden = isCompleted
+            btn.toolTip = cancelTooltip
+            btn.contentTintColor = secondaryTextColor
+            btn.layer?.backgroundColor = (
+                isDark
+                    ? NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.10)
+                    : NSColor(srgbRed: 15.0 / 255.0, green: 23.0 / 255.0, blue: 42.0 / 255.0, alpha: 0.06)
+            ).cgColor
+        }
+        if let sf = subtitleField {
+            sf.stringValue = subtitle
+            sf.textColor = isCompleted ? gradStart : secondaryTextColor
+        }
+        if let pf = percentField {
+            pf.stringValue = percentText
+            pf.textColor = isCompleted ? gradStart : primaryTextColor
+        }
+
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.0
+            win.animator().alphaValue = 1.0
+        }
+        win.orderFrontRegardless()
+
+        if isCompleted && autoHideDelayMs > 0 {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self,
+                      self.generation == expectedGen,
+                      let panel = self.panel else {
+                    return
+                }
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = 0.22
+                    panel.animator().alphaValue = 0.0
+                }, completionHandler: { [weak self] in
+                    DispatchQueue.main.async {
+                        guard let self = self, self.generation == expectedGen else {
+                            return
+                        }
+                        self.panel?.orderOut(nil)
+                    }
+                })
+            }
+            autoHideWorkItem = work
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + Double(autoHideDelayMs) / 1000.0,
+                execute: work
+            )
+        }
+    }
+
+    func hide() {
+        assert(Thread.isMainThread, "VibeKvmDragProgressOverlayController.hide must run on main thread")
+        autoHideWorkItem?.cancel()
+        autoHideWorkItem = nil
+        generation &+= 1
+        let expectedGen = generation
+
+        if let panel = self.panel, panel.isVisible {
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.18
+                panel.animator().alphaValue = 0.0
+            }, completionHandler: { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self = self, self.generation == expectedGen else {
+                        return
+                    }
+                    self.panel?.orderOut(nil)
+                }
+            })
+        } else {
+            panel?.orderOut(nil)
+        }
+    }
+
+    func invalidate() {
+        generation &+= 1
+        autoHideWorkItem?.cancel()
+        autoHideWorkItem = nil
+        panel?.orderOut(nil)
+        panel = nil
+        containerView = nil
+        titleField = nil
+        cancelButton = nil
+        progressTrackLayer = nil
+        progressFillLayer = nil
+        subtitleField = nil
+        percentField = nil
+    }
+
+    @objc private func handleCancelClicked(_ sender: Any?) {
+        onCancel?(currentDragId)
+    }
+
+    private func resolveScreen(displayId: UInt32) -> NSScreen? {
+        if displayId != 0 {
+            for screen in NSScreen.screens {
+                if let num = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+                   num.uint32Value == displayId {
+                    return screen
+                }
+            }
+        }
+        return NSScreen.main ?? NSScreen.screens.first
+    }
+
+    private func computeFrame(for screen: NSScreen) -> NSRect {
+        let vf = screen.visibleFrame
+        let x = max(vf.minX + Self.edgeMargin, vf.maxX - Self.panelWidth - Self.edgeMargin)
+        let y = max(vf.minY + Self.edgeMargin, vf.maxY - Self.panelHeight - Self.edgeMargin)
+        return NSRect(x: x, y: y, width: Self.panelWidth, height: Self.panelHeight)
+    }
+
+    private func ensurePanel(frame: NSRect) -> NSPanel {
+        if let existing = panel {
+            return existing
+        }
+        let created = NSPanel(
+            contentRect: frame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        created.isFloatingPanel = true
+        created.becomesKeyOnlyIfNeeded = true
+        created.hidesOnDeactivate = false
+        created.isOpaque = false
+        created.backgroundColor = .clear
+        created.hasShadow = true
+        created.level = .screenSaver
+        created.collectionBehavior = [
+            .canJoinAllSpaces,
+            .fullScreenAuxiliary,
+            .stationary,
+            .ignoresCycle,
+        ]
+        created.isReleasedWhenClosed = false
+
+        let container = NSView(
+            frame: NSRect(x: 0.0, y: 0.0, width: Self.panelWidth, height: Self.panelHeight)
+        )
+        container.wantsLayer = true
+        container.layer?.cornerRadius = 14.0
+        container.layer?.borderWidth = 1.0
+        container.layer?.masksToBounds = true
+
+        let title = NSTextField(labelWithString: "")
+        title.font = NSFont.systemFont(ofSize: 12.0, weight: .semibold)
+        title.lineBreakMode = .byTruncatingMiddle
+        title.alignment = .left
+        title.frame = NSRect(x: 12.0, y: 33.0, width: 224.0, height: 16.0)
+        container.addSubview(title)
+
+        let cancelBtn = NSButton(
+            frame: NSRect(x: 248.0, y: 30.0, width: 22.0, height: 22.0)
+        )
+        cancelBtn.isBordered = false
+        cancelBtn.bezelStyle = .regularSquare
+        cancelBtn.setButtonType(.momentaryChange)
+        cancelBtn.refusesFirstResponder = true
+        cancelBtn.wantsLayer = true
+        cancelBtn.layer?.cornerRadius = 11.0
+        cancelBtn.target = self
+        cancelBtn.action = #selector(handleCancelClicked(_:))
+        if #available(macOS 11.0, *),
+           let img = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Cancel transfer") {
+            let cfg = NSImage.SymbolConfiguration(pointSize: 10.0, weight: .semibold)
+            cancelBtn.image = img.withSymbolConfiguration(cfg) ?? img
+            cancelBtn.imagePosition = .imageOnly
+        } else {
+            cancelBtn.title = "✕"
+            cancelBtn.font = NSFont.systemFont(ofSize: 11.0, weight: .semibold)
+        }
+        container.addSubview(cancelBtn)
+
+        let track = CALayer()
+        track.frame = NSRect(
+            x: 12.0,
+            y: 23.0,
+            width: Self.trackWidth,
+            height: Self.trackHeight
+        )
+        track.cornerRadius = Self.trackHeight / 2.0
+        track.masksToBounds = true
+
+        let fill = CAGradientLayer()
+        fill.frame = NSRect(x: 0.0, y: 0.0, width: 0.0, height: Self.trackHeight)
+        fill.startPoint = CGPoint(x: 0.0, y: 0.5)
+        fill.endPoint = CGPoint(x: 1.0, y: 0.5)
+        fill.cornerRadius = Self.trackHeight / 2.0
+        track.addSublayer(fill)
+        container.layer?.addSublayer(track)
+
+        let subtitle = NSTextField(labelWithString: "")
+        subtitle.font = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        subtitle.lineBreakMode = .byTruncatingTail
+        subtitle.alignment = .left
+        subtitle.frame = NSRect(x: 12.0, y: 6.0, width: 208.0, height: 14.0)
+        container.addSubview(subtitle)
+
+        let percent = NSTextField(labelWithString: "0%")
+        percent.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        percent.lineBreakMode = .byClipping
+        percent.alignment = .right
+        percent.frame = NSRect(x: 226.0, y: 6.0, width: 42.0, height: 14.0)
+        container.addSubview(percent)
+
+        created.contentView = container
+        self.panel = created
+        self.containerView = container
+        self.titleField = title
+        self.cancelButton = cancelBtn
+        self.progressTrackLayer = track
+        self.progressFillLayer = fill
+        self.subtitleField = subtitle
+        self.percentField = percent
+        return created
+    }
+}
+
 class MainFlutterWindow: NSWindow {
     private(set) var mainHostChannel: FlutterMethodChannel?
     private var pendingHostMethod: String?
     private var pendingHostEvents: [[String: Any]] = []
     private var statusBarController: VibeStatusBarController?
     private var kvmEdgeOverlayController: VibeKvmEdgeOverlayController?
+    private var kvmDragProgressOverlayController: VibeKvmDragProgressOverlayController?
     private var wakeNetworkObserver: VibeWakeNetworkObserver?
 
     deinit {
         wakeNetworkObserver?.stop()
+        kvmDragProgressOverlayController?.invalidate()
         kvmEdgeOverlayController?.invalidate()
         statusBarController?.invalidate()
     }
@@ -1380,6 +1741,16 @@ class MainFlutterWindow: NSWindow {
             }
             self.statusBarController = statusBar
             self.kvmEdgeOverlayController = VibeKvmEdgeOverlayController()
+            let dragOverlay = VibeKvmDragProgressOverlayController()
+            dragOverlay.onCancel = { [weak self] dragId in
+                self?.dispatchHostEvent(
+                    "vibeKvmDragCancel",
+                    arguments: ["dragId": dragId],
+                    activateWindow: false,
+                    activateApp: false
+                )
+            }
+            self.kvmDragProgressOverlayController = dragOverlay
 
             self.wakeNetworkObserver = VibeWakeNetworkObserver { [weak self] reason in
                 self?.mainHostChannel?.invokeMethod(
@@ -2195,6 +2566,27 @@ class MainFlutterWindow: NSWindow {
                     let payload = (call.arguments as? [String: Any]) ?? [:]
                     self.runOnMainThread {
                         self.kvmEdgeOverlayController?.hideEdgeGlow(payload: payload)
+                        result(true)
+                    }
+
+                case "kvmUpdateDragProgress":
+                    guard isMainWindow,
+                          let payload = call.arguments as? [String: Any] else {
+                        result(false)
+                        break
+                    }
+                    self.runOnMainThread {
+                        self.kvmDragProgressOverlayController?.update(payload: payload)
+                        result(true)
+                    }
+
+                case "kvmHideDragProgress":
+                    guard isMainWindow else {
+                        result(false)
+                        break
+                    }
+                    self.runOnMainThread {
+                        self.kvmDragProgressOverlayController?.hide()
                         result(true)
                     }
 

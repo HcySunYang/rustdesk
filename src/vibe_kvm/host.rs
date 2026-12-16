@@ -798,6 +798,26 @@ pub fn on_displays_changed(conn_id: i32) -> Message {
     make_displays_snapshot_msg(&displays)
 }
 
+pub(crate) fn resolve_enter_remote_edge_params(
+    corner_deadzone_px: u32,
+    edge_push_threshold_px: u32,
+) -> (u32, u32) {
+    let deadzone = if corner_deadzone_px == 0 && edge_push_threshold_px == 0 {
+        DEFAULT_CORNER_DEADZONE_PX
+    } else {
+        corner_deadzone_px.min(super::engine::MAX_CORNER_DEADZONE_PX)
+    };
+    let push_threshold = if edge_push_threshold_px == 0 {
+        DEFAULT_EDGE_PUSH_THRESHOLD_PX
+    } else {
+        edge_push_threshold_px.clamp(
+            super::engine::MIN_EDGE_PUSH_THRESHOLD_PX,
+            super::engine::MAX_EDGE_PUSH_THRESHOLD_PX,
+        )
+    };
+    (deadzone, push_threshold)
+}
+
 /// Activates controlled-side KVM focus for `conn_id`, computes the entry coordinate on the
 /// mapped logical display edge, warps the cursor there, and arms return-edge detection.
 pub fn handle_enter_remote(
@@ -818,16 +838,10 @@ pub fn handle_enter_remote(
         KvmEdge::KVM_EDGE_UNSPECIFIED => entry_edge,
         edge => edge,
     };
-    let deadzone = if enter.corner_deadzone_px == 0 {
-        DEFAULT_CORNER_DEADZONE_PX
-    } else {
-        enter.corner_deadzone_px
-    };
-    let push_threshold = if enter.edge_push_threshold_px == 0 {
-        DEFAULT_EDGE_PUSH_THRESHOLD_PX
-    } else {
-        enter.edge_push_threshold_px
-    };
+    let (deadzone, push_threshold) = resolve_enter_remote_edge_params(
+        enter.corner_deadzone_px,
+        enter.edge_push_threshold_px,
+    );
     let entry_pos = ratio_to_entry_pos(&displays, None, entry_edge, deadzone, enter.axis_ratio);
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2081,5 +2095,18 @@ mod tests {
         );
 
         let _ = unregister_connection(conn_id);
+    }
+
+    #[test]
+    fn resolve_enter_remote_edge_params_supports_zero_deadzone_and_clamps() {
+        assert_eq!(resolve_enter_remote_edge_params(0, 0), (60, 12));
+        assert_eq!(resolve_enter_remote_edge_params(0, 12), (0, 12));
+        assert_eq!(
+            resolve_enter_remote_edge_params(999, 999),
+            (
+                super::super::engine::MAX_CORNER_DEADZONE_PX,
+                super::super::engine::MAX_EDGE_PUSH_THRESHOLD_PX,
+            )
+        );
     }
 }

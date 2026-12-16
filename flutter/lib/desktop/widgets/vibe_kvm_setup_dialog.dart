@@ -952,6 +952,73 @@ class _VibeKvmSetupDialogState extends State<VibeKvmSetupDialog> {
     );
   }
 
+  Widget _buildAdvancedSliderRow({
+    required VibeGlassTheme glass,
+    required Key sliderKey,
+    required String label,
+    required double value,
+    required double min,
+    required double max,
+    required int divisions,
+    required String valueText,
+    required ValueChanged<double> onChanged,
+    bool emphasizeValue = false,
+  }) {
+    return Row(
+      children: [
+        ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 96, maxWidth: 132),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12,
+              color: glass.textPrimary,
+            ),
+          ),
+        ),
+        const SizedBox(width: 4),
+        Expanded(
+          child: SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 3,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6.5),
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 13),
+            ),
+            child: Slider(
+              key: sliderKey,
+              value: value.clamp(min, max).toDouble(),
+              min: min,
+              max: max,
+              divisions: divisions,
+              activeColor: glass.brandOrbitStart,
+              inactiveColor: glass.divider,
+              onChanged: onChanged,
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+        SizedBox(
+          width: 56,
+          child: Text(
+            valueText,
+            textAlign: TextAlign.right,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: glass.monoStyle(
+              fontSize: 11.5,
+              fontWeight: emphasizeValue ? FontWeight.w600 : FontWeight.w500,
+              color: emphasizeValue
+                  ? glass.brandOrbitStart
+                  : glass.textSecondary,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildAdvancedSection(
     BuildContext context,
     VibeGlassTheme glass,
@@ -959,6 +1026,9 @@ class _VibeKvmSetupDialogState extends State<VibeKvmSetupDialog> {
     Color cardBg,
     Color borderColor,
   ) {
+    final summaryText =
+        '${_layout.scrollMultiplier.toStringAsFixed(1)}x · ${_layout.edgePushThresholdPx} px · ${_layout.dwellMs} ms · ${_layout.cornerDeadzonePx} px';
+
     return Container(
       decoration: BoxDecoration(
         color: cardBg,
@@ -987,6 +1057,8 @@ class _VibeKvmSetupDialogState extends State<VibeKvmSetupDialog> {
                   Expanded(
                     child: Text(
                       l10n.kvmAdvancedSectionTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,
@@ -994,11 +1066,18 @@ class _VibeKvmSetupDialogState extends State<VibeKvmSetupDialog> {
                       ),
                     ),
                   ),
-                  Text(
-                    '${_layout.scrollMultiplier.toStringAsFixed(1)}x · ${_layout.dwellMs} ms · ${_layout.cornerDeadzonePx} px',
-                    style: glass.monoStyle(
-                      fontSize: 11,
-                      color: glass.textMuted,
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: Text(
+                      summaryText,
+                      key: const ValueKey('vibe-kvm-adv-summary'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.right,
+                      style: glass.monoStyle(
+                        fontSize: 11,
+                        color: glass.textMuted,
+                      ),
                     ),
                   ),
                 ],
@@ -1009,112 +1088,189 @@ class _VibeKvmSetupDialogState extends State<VibeKvmSetupDialog> {
             Divider(height: 1, color: glass.divider),
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
-              child: Wrap(
-                spacing: 18,
-                runSpacing: 10,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        l10n.kvmAdvancedScrollInvert,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: glass.textPrimary,
-                        ),
+              child: LayoutBuilder(
+                builder: (ctx, box) {
+                  final twoCols = box.maxWidth >= 560;
+                  final scrollSpeedRow = _buildAdvancedSliderRow(
+                    glass: glass,
+                    sliderKey: const ValueKey('vibe-kvm-adv-scroll-speed'),
+                    label: l10n.kvmAdvancedScrollSpeed,
+                    value: _layout.scrollMultiplier.clamp(0.5, 2.0).toDouble(),
+                    min: 0.5,
+                    max: 2.0,
+                    divisions: 15,
+                    valueText: '${_layout.scrollMultiplier.toStringAsFixed(1)}x',
+                    emphasizeValue: true,
+                    onChanged: (v) => setState(
+                      () => _layout = _layout.copyWith(
+                        scrollMultiplier: (v * 10).round() / 10.0,
                       ),
-                      const SizedBox(width: 8),
-                      SizedBox(
-                        width: 40,
-                        height: 24,
-                        child: FittedBox(
-                          fit: BoxFit.contain,
-                          child: Switch(
-                            key: const ValueKey('vibe-kvm-adv-scroll-invert'),
-                            value: _layout.scrollInvert,
-                            activeThumbColor: Colors.white,
-                            activeTrackColor: glass.brandOrbitStart,
-                            onChanged: (v) => setState(
-                              () => _layout = _layout.copyWith(scrollInvert: v),
+                    ),
+                  );
+                  final edgePushRow = _buildAdvancedSliderRow(
+                    glass: glass,
+                    sliderKey: const ValueKey('vibe-kvm-adv-edge-push-px'),
+                    label: l10n.kvmAdvancedEdgePushPx,
+                    value: _layout.edgePushThresholdPx.toDouble().clamp(4, 48),
+                    min: 4,
+                    max: 48,
+                    divisions: 11,
+                    valueText: '${_layout.edgePushThresholdPx} px',
+                    onChanged: (v) => setState(
+                      () => _layout = _layout.copyWith(
+                        edgePushThresholdPx: ((v / 4).round() * 4).clamp(4, 48),
+                      ),
+                    ),
+                  );
+                  final dwellRow = _buildAdvancedSliderRow(
+                    glass: glass,
+                    sliderKey: const ValueKey('vibe-kvm-adv-dwell-ms'),
+                    label: l10n.kvmAdvancedDwellMs,
+                    value: _layout.dwellMs.toDouble().clamp(0, 200),
+                    min: 0,
+                    max: 200,
+                    divisions: 20,
+                    valueText: '${_layout.dwellMs} ms',
+                    onChanged: (v) => setState(
+                      () => _layout = _layout.copyWith(
+                        dwellMs: ((v / 10).round() * 10).clamp(0, 200),
+                      ),
+                    ),
+                  );
+                  final cornerDeadzoneRow = _buildAdvancedSliderRow(
+                    glass: glass,
+                    sliderKey: const ValueKey('vibe-kvm-adv-corner-deadzone-px'),
+                    label: l10n.kvmAdvancedCornerDeadzonePx,
+                    value: _layout.cornerDeadzonePx.toDouble().clamp(0, 120),
+                    min: 0,
+                    max: 120,
+                    divisions: 12,
+                    valueText: '${_layout.cornerDeadzonePx} px',
+                    onChanged: (v) => setState(() {
+                      final nextPx = ((v / 10).round() * 10).clamp(0, 120);
+                      if (nextPx > 0) {
+                        _lastNonZeroDeadzonePx = nextPx;
+                      }
+                      _layout = _layout.copyWith(cornerDeadzonePx: nextPx);
+                    }),
+                  );
+
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Wrap(
+                        spacing: 16,
+                        runSpacing: 8,
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                l10n.kvmAdvancedScrollInvert,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w500,
+                                  color: glass.textPrimary,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              SizedBox(
+                                width: 40,
+                                height: 24,
+                                child: FittedBox(
+                                  fit: BoxFit.contain,
+                                  child: Switch(
+                                    key: const ValueKey(
+                                      'vibe-kvm-adv-scroll-invert',
+                                    ),
+                                    value: _layout.scrollInvert,
+                                    activeThumbColor: Colors.white,
+                                    activeTrackColor: glass.brandOrbitStart,
+                                    onChanged: (v) => setState(
+                                      () => _layout = _layout.copyWith(
+                                        scrollInvert: v,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          InkWell(
+                            key: const ValueKey('vibe-kvm-adv-reset'),
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () => setState(() {
+                              _lastNonZeroDeadzonePx =
+                                  kDefaultVibeKvmCornerDeadzonePx;
+                              _layout = _layout.copyWith(
+                                scrollInvert: false,
+                                scrollMultiplier: 1.0,
+                                edgePushThresholdPx:
+                                    kDefaultVibeKvmEdgePushThresholdPx,
+                                dwellMs: kDefaultVibeKvmDwellMs,
+                                cornerDeadzonePx:
+                                    kDefaultVibeKvmCornerDeadzonePx,
+                              );
+                            }),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.restart_alt_rounded,
+                                    size: 14,
+                                    color: glass.brandOrbitStart,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    l10n.kvmAdvancedResetDefaults,
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: glass.brandOrbitStart,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                        ),
+                        ],
                       ),
+                      const SizedBox(height: 8),
+                      if (twoCols) ...[
+                        Row(
+                          children: [
+                            Expanded(child: scrollSpeedRow),
+                            const SizedBox(width: 18),
+                            Expanded(child: edgePushRow),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Row(
+                          children: [
+                            Expanded(child: dwellRow),
+                            const SizedBox(width: 18),
+                            Expanded(child: cornerDeadzoneRow),
+                          ],
+                        ),
+                      ] else ...[
+                        scrollSpeedRow,
+                        const SizedBox(height: 4),
+                        edgePushRow,
+                        const SizedBox(height: 4),
+                        dwellRow,
+                        const SizedBox(height: 4),
+                        cornerDeadzoneRow,
+                      ],
                     ],
-                  ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        l10n.kvmAdvancedScrollSpeed,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: glass.textPrimary,
-                        ),
-                      ),
-                      SizedBox(
-                        width: 130,
-                        child: Slider(
-                          key: const ValueKey('vibe-kvm-adv-scroll-speed'),
-                          value: _layout.scrollMultiplier.clamp(0.5, 3.0).toDouble(),
-                          min: 0.5,
-                          max: 3.0,
-                          divisions: 10,
-                          activeColor: glass.brandOrbitStart,
-                          onChanged: (v) => setState(
-                            () => _layout = _layout.copyWith(
-                              scrollMultiplier: (v * 4).round() / 4.0,
-                            ),
-                          ),
-                        ),
-                      ),
-                      Text(
-                        '${_layout.scrollMultiplier.toStringAsFixed(2)}x',
-                        style: glass.monoStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: glass.brandOrbitStart,
-                        ),
-                      ),
-                    ],
-                  ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        l10n.kvmAdvancedDwellMs,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: glass.textPrimary,
-                        ),
-                      ),
-                      SizedBox(
-                        width: 110,
-                        child: Slider(
-                          key: const ValueKey('vibe-kvm-adv-dwell-ms'),
-                          value: _layout.dwellMs.toDouble().clamp(0, 300),
-                          min: 0,
-                          max: 300,
-                          divisions: 30,
-                          activeColor: glass.brandOrbitStart,
-                          onChanged: (v) => setState(
-                            () => _layout = _layout.copyWith(
-                              dwellMs: v.round(),
-                            ),
-                          ),
-                        ),
-                      ),
-                      Text(
-                        '${_layout.dwellMs} ms',
-                        style: glass.monoStyle(
-                          fontSize: 11.5,
-                          color: glass.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
+                  );
+                },
               ),
             ),
           ],

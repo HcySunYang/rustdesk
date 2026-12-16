@@ -2430,6 +2430,10 @@ impl<T: InvokeUiSession> Remote<T> {
         let Some(message::Union::VideoFrame(vf)) = msg_in.union else {
             return true;
         };
+        if self.handler.lc.read().unwrap().disable_video {
+            self.handler.on_kvm_peer_unsupported();
+            return false;
+        }
         if !self.first_frame {
             self.first_frame = true;
             self.handler.close_success();
@@ -2464,6 +2468,10 @@ impl<T: InvokeUiSession> Remote<T> {
         if let Ok(msg_in) = Message::parse_from_bytes(&data) {
             match msg_in.union {
                 Some(message::Union::VideoFrame(vf)) => {
+                    if self.handler.lc.read().unwrap().disable_video {
+                        self.handler.on_kvm_peer_unsupported();
+                        return false;
+                    }
                     if !self.first_frame {
                         self.first_frame = true;
                         self.handler.close_success();

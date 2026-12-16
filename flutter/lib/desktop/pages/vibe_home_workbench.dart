@@ -177,7 +177,8 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     unawaited(_updateController.initialize());
 
     _ownsKvmController = widget.kvmController == null;
-    _kvmController = widget.kvmController ?? VibeKvmController();
+    _kvmController = widget.kvmController ??
+        VibeKvmController(onDragFeedback: _handleKvmDragFeedback);
     _kvmController.addListener(_onKvmChanged);
     unawaited(_kvmController.initialize());
 
@@ -307,6 +308,11 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       unawaited(_showKvmPasswordDialog());
     }
     setState(() {});
+  }
+
+  void _handleKvmDragFeedback(String message, {required bool isError}) {
+    if (!mounted || message.trim().isEmpty) return;
+    showToast(message);
   }
 
   Future<bool> _ensureKvmControllerPermissions() async {
@@ -672,6 +678,12 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
           await _handleKvmConfigureActivePeer();
           return;
       }
+      return;
+    }
+    if (method == 'vibeKvmDragCancel') {
+      final dragId =
+          (arguments is Map ? arguments['dragId']?.toString() : null) ?? '';
+      await _kvmController.cancelDrag(dragId);
       return;
     }
     if (method == 'vibeOpenSettings') {

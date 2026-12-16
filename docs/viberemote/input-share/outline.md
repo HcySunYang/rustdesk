@@ -32,7 +32,7 @@
 | **`K3`** | 星港工作台入口 + 多屏拓扑可视化摆位 UI + 菜单栏状态与边缘呼吸光带 | **Wave 2 · P0 (MVP)** | `K0`, `K1`, `K2` | Senior Client Engineer（+ 少量 Core 桥接） | 否（按需） | `[x]` |
 | **`K4`** | 跨边缘原生文件拖拽（`K1b` · 直拖进 AI Agent Chatbox / IDE / 浏览器 · 双方向） | **Wave 2 · P0** | `K2`, `K3` | Senior Core + Client Engineer | **是（必审）** | `[x]` |
 | **`K5`** | 雷雳网桥 `bridge0` 极速直连 + Wi-Fi WMM 低抖动 + 休眠唤醒无感重连 | **Wave 3 · P1** | `K2` | Senior Core Engineer | **是（必审）** | `[x]` |
-| **`K6`** | 操控精修（滚轮/死区/延迟微调面板）+ 大文件拖拽进度浮条 + 双 Mac 全链路验收 | **Wave 3 · P1** | `K3`, `K4`, `K5` | Senior Client + Core Engineer | 否（按需） | `[ ]` |
+| **`K6`** | 操控精修（滚轮/死区/延迟微调面板）+ 大文件拖拽进度浮条 + 双 Mac 全链路验收 | **Wave 3 · P1** | `K3`, `K4`, `K5` | Senior Client + Core Engineer | 否（按需） | `[x]` |
 
 > **里程碑划分**：
 > - **Milestone `K0`（Figma 先行门禁）**：在既有 Figma 文件 `WGLm5izQ0rOEUII8ELFRd2` 完成 `K01`–`K03`（Light/Dark）全套视觉与交互画板，经截图走查并获用户明确敲定后，再进入编码阶段；
@@ -204,6 +204,6 @@
   2. **大文件跨边拖拽/粘贴非抢焦进度浮条**：右上角 `280 × 56 px` 原生/轻量 `VibeGlass` 浮条（0 `BackdropFilter`），展示文件名、进度条、速率（含 `雷雳 / LAN` 标注）与一键取消（调用 `kvm_cancel_drag`）；
   3. **全链路回归与收尾核验**：核对全部双语键、Light/Dark、异常断连、旧端降级提示，并整理最终双 Mac 真机实测验收清单。
 - **验收标准（DoD）**：
-  - [ ] Rust 与 Flutter 全量目标测试、`flutter analyze --no-pub`、双防回退守卫与 `./scripts/build-macos-dev.sh --release --test` 全绿；
-  - [ ] 0 `libs/hbb_common` 改动、0 FRB 导出新增、0 `deploy/` 改动、0 敏感信息残留；
-  - [ ] **双 Mac 真机总验收清单**：记录 Wi-Fi 直连 RTT、雷雳线直连 RTT、`100MB+` 文件跨边拖拽进度与取消、2 屏 + 2 屏任意摆位与 Magic Mouse 长时段工作稳定性结论。
+  - [x] Rust 与 Flutter 全量目标测试、`flutter analyze --no-pub`、双防回退守卫、`L1` 防劣化跑分（`exit 0`）与 `VibeRemote.app` Release 编签校验全绿；
+  - [x] 0 `libs/hbb_common` 改动、0 FRB 导出新增、0 `deploy/` 改动、0 敏感信息残留；
+  - [ ] **双 Mac 真机总验收清单（未验证边界）**：记录 Wi-Fi 直连 RTT、雷雳线直连 RTT、`100MB+` 文件跨边拖拽进度浮条与非抢焦取消、旧版 `<=1.5.28` 对端降级提示、2 屏 + 2 屏任意摆位与 Magic Mouse 长时段工作稳定性结论。

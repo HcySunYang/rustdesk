@@ -37,6 +37,9 @@ const int kDefaultVibeKvmCornerDeadzonePx = 60;
 const int kDefaultVibeKvmEdgePushThresholdPx = 12;
 const int kDefaultVibeKvmDwellMs = 70;
 
+/// Threshold (50 MiB) above which cross-edge drag progress overlay appears immediately.
+const int kVibeKvmLargeDragBytes = 50 * 1024 * 1024;
+
 enum VibeKvmStatus {
   idle,
   connecting,
@@ -929,6 +932,7 @@ String formatVibeKvmErrorMessage(VibeStrings l10n, VibeKvmState state) {
     'disconnected' => l10n.kvmErrorDisconnected,
     'heartbeat_timeout' => l10n.kvmErrorHeartbeatTimeout,
     'tap_disabled' => l10n.kvmErrorTapDisabled,
+    'peer_unsupported' => l10n.kvmErrorPeerUnsupported,
     _ => (state.errorMessage?.trim().isNotEmpty ?? false)
         ? state.errorMessage!.trim()
         : l10n.kvmErrorSessionFailed,
@@ -949,6 +953,92 @@ String formatVibeKvmDragError(VibeStrings l10n, String? errorCode) {
   };
 }
 
+/// Formats bytes-per-second throughput for the K6 large-file drag overlay.
+String formatVibeKvmTransferSpeed(int speedBps) {
+  if (speedBps <= 0) return '';
+  const int mib = 1024 * 1024;
+  if (speedBps < mib) {
+    return '${(speedBps / 1024).round()} KB/s';
+  }
+  if (speedBps < 100 * mib) {
+    return '${(speedBps / mib).toStringAsFixed(1)} MB/s';
+  }
+  return '${(speedBps / mib).round()} MB/s';
+}
+
+String _formatVibeKvmSingleBytes(int bytes) {
+  const int kib = 1024;
+  const int mib = 1024 * 1024;
+  const int gib = 1024 * 1024 * 1024;
+  if (bytes >= gib) {
+    final gb = bytes / gib;
+    return gb >= 10
+        ? '${gb.toStringAsFixed(1)} GB'
+        : '${gb.toStringAsFixed(2)} GB';
+  }
+  if (bytes >= mib) {
+    final mb = bytes / mib;
+    return mb >= 10 ? '${mb.round()} MB' : '${mb.toStringAsFixed(1)} MB';
+  }
+  if (bytes >= kib) {
+    return '${(bytes / kib).round()} KB';
+  }
+  return '$bytes B';
+}
+
+/// Formats compact byte transfer progress (e.g. `124 / 320 MB`, `512 KB / 1.2 MB`).
+String formatVibeKvmByteProgress(int transferred, int total) {
+  if (total <= 0) return '';
+  final safeTransferred = transferred.clamp(0, total);
+  const int kib = 1024;
+  const int mib = 1024 * 1024;
+  const int gib = 1024 * 1024 * 1024;
+
+  if (total >= gib && safeTransferred >= gib) {
+    final tGb = safeTransferred / gib;
+    final totGb = total / gib;
+    final fmtT =
+        tGb >= 10 ? tGb.toStringAsFixed(1) : tGb.toStringAsFixed(2);
+    final fmtTot =
+        totGb >= 10 ? totGb.toStringAsFixed(1) : totGb.toStringAsFixed(2);
+    return '$fmtT / $fmtTot GB';
+  }
+  if (total >= mib && total < gib && safeTransferred >= mib) {
+    final tMb = safeTransferred / mib;
+    final totMb = total / mib;
+    final fmtT = totMb >= 10 ? '${tMb.round()}' : tMb.toStringAsFixed(1);
+    final fmtTot = totMb >= 10 ? '${totMb.round()}' : totMb.toStringAsFixed(1);
+    return '$fmtT / $fmtTot MB';
+  }
+  if (total >= kib && total < mib && safeTransferred >= kib) {
+    return '${(safeTransferred / kib).round()} / ${(total / kib).round()} KB';
+  }
+  return '${_formatVibeKvmSingleBytes(safeTransferred)} / ${_formatVibeKvmSingleBytes(total)}';
+}
+
+/// Formats localized route badge for the drag progress floating bar.
+String formatVibeKvmRouteTag(VibeStrings l10n, String route) {
+  return switch (route.trim().toLowerCase()) {
+    'thunderbolt' => l10n.kvmDragRouteTagThunderbolt,
+    'lan' => l10n.kvmDragRouteTagLan,
+    'p2p' => l10n.kvmDragRouteTagP2p,
+    'relay' => l10n.kvmDragRouteTagRelay,
+    _ => '',
+  };
+}
+
+/// Formats the title line for the drag progress floating bar.
+String formatVibeKvmDragTitle(VibeStrings l10n, VibeKvmDragProgress dp) {
+  final primary = dp.primaryFileName.trim();
+  if (primary.isEmpty) {
+    return l10n.kvmDragPhaseTransferring;
+  }
+  if (dp.fileCount > 1) {
+    return l10n.kvmDragMultiFileTitle(primary, dp.fileCount);
+  }
+  return primary;
+}
+
 /// Injectable platform bridge so [VibeKvmController] is 100% unit-testable
 /// without native FFI or AppKit MethodChannels.
 abstract interface class VibeKvmBridge {
@@ -967,6 +1057,8 @@ abstract interface class VibeKvmBridge {
   Future<void> hideNativeEdgeGlow(Map<String, dynamic> payload);
   Future<bool> triggerNativeDragSession(Map<String, dynamic> payload);
   Future<void> cancelNativeDragSession([String dragId = '']);
+  Future<void> updateNativeDragProgress(Map<String, dynamic> payload);
+  Future<void> hideNativeDragProgress();
 }
 
 /// Production bridge using existing `bind.mainGetCommon` / `bind.mainSetCommon`
@@ -1116,22 +1208,49 @@ class RustVibeKvmBridge implements VibeKvmBridge {
       );
     } catch (_) {}
   }
+
+  @override
+  Future<void> updateNativeDragProgress(Map<String, dynamic> payload) async {
+    if (!isSupported) return;
+    try {
+      await _macHostChannel.invokeMethod<dynamic>(
+        'kvmUpdateDragProgress',
+        payload,
+      );
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> hideNativeDragProgress() async {
+    if (!isSupported) return;
+    try {
+      await _macHostChannel.invokeMethod<dynamic>('kvmHideDragProgress');
+    } catch (_) {}
+  }
 }
 
-/// Live state controller for cross-Mac Input Share (K3).
+/// Live state controller for cross-Mac Input Share (K3 / K4 / K6).
 ///
 /// Subscribes to Rust `kvm_state` global events, persists per-peer layouts in
 /// `vibe-kvm-config-json`, caches last-seen remote display topologies, and
-/// drives the native macOS menu bar KVM section + 3px edge breathing glow.
+/// drives the native macOS menu bar KVM section, 3px edge breathing glow, and
+/// non-activating 280x56 large-file drag progress floating bar.
 class VibeKvmController extends ChangeNotifier {
   VibeKvmController({
     VibeKvmBridge? bridge,
     bool Function()? isDarkThemeProvider,
+    Duration slowDragOverlayDelay = const Duration(milliseconds: 350),
+    this.onDragFeedback,
   })  : _bridge = bridge ?? RustVibeKvmBridge(),
-        _isDarkThemeProvider = isDarkThemeProvider;
+        _isDarkThemeProvider = isDarkThemeProvider,
+        _slowDragOverlayDelay = slowDragOverlayDelay;
 
   final VibeKvmBridge _bridge;
   final bool Function()? _isDarkThemeProvider;
+  final Duration _slowDragOverlayDelay;
+
+  /// Optional callback invoked once per drag error to show a bilingual toast.
+  void Function(String message, {required bool isError})? onDragFeedback;
 
   VibeKvmState _state = const VibeKvmState();
   List<VibeKvmDisplay> _localDisplays = const [];
@@ -1144,6 +1263,11 @@ class VibeKvmController extends ChangeNotifier {
   bool _relayWarnShownForSession = false;
   Map<String, dynamic>? _lastStatusBarPayload;
   String _lastGlowSignature = '';
+  Timer? _slowDragOverlayTimer;
+  String _slowDragTimerDragId = '';
+  bool _dragOverlayVisible = false;
+  String _dragOverlayDragId = '';
+  String _lastNotifiedDragErrorKey = '';
 
   bool get isSupported => _bridge.isSupported;
   VibeKvmState get state => _state;
@@ -1398,6 +1522,9 @@ class VibeKvmController extends ChangeNotifier {
     if (_state.isActiveRemote) {
       _pushEdgeGlow(showCapsule: false);
     }
+    if (_dragOverlayVisible && _state.dragProgress != null) {
+      _pushDragProgressOverlay(_state.dragProgress!);
+    }
   }
 
   void _handleRawStateEvent(Map<String, dynamic> evt) {
@@ -1441,11 +1568,171 @@ class VibeKvmController extends ChangeNotifier {
     } else if (next.isActiveRemote) {
       _pushEdgeGlow(showCapsule: false);
     }
+    _syncNativeDragProgress(
+      prev,
+      next,
+      emitErrorFeedback: !isInitialHydration,
+    );
     _syncNativeStatusBar();
 
     if (!_disposed) {
       notifyListeners();
     }
+  }
+
+  void _cancelSlowDragTimer() {
+    _slowDragOverlayTimer?.cancel();
+    _slowDragOverlayTimer = null;
+    _slowDragTimerDragId = '';
+  }
+
+  void _hideDragProgressOverlayIfVisible() {
+    if (!_dragOverlayVisible) return;
+    _dragOverlayVisible = false;
+    _dragOverlayDragId = '';
+    unawaited(_bridge.hideNativeDragProgress());
+  }
+
+  void _syncNativeDragProgress(
+    VibeKvmState prev,
+    VibeKvmState next, {
+    required bool emitErrorFeedback,
+  }) {
+    if (!isSupported || _disposed) return;
+    final dp = next.dragProgress;
+    if (dp == null) {
+      _lastNotifiedDragErrorKey = '';
+      _cancelSlowDragTimer();
+      _hideDragProgressOverlayIfVisible();
+      return;
+    }
+
+    if (dp.phase != VibeKvmDragPhase.error) {
+      _lastNotifiedDragErrorKey = '';
+    }
+
+    switch (dp.phase) {
+      case VibeKvmDragPhase.preparing:
+        if (_slowDragTimerDragId.isNotEmpty &&
+            _slowDragTimerDragId != dp.dragId) {
+          _cancelSlowDragTimer();
+        }
+        if (_dragOverlayVisible && _dragOverlayDragId != dp.dragId) {
+          _hideDragProgressOverlayIfVisible();
+        }
+      case VibeKvmDragPhase.transferring:
+        final showImmediately =
+            !dp.eagerTransfer || dp.totalBytes >= kVibeKvmLargeDragBytes;
+        if (showImmediately) {
+          _cancelSlowDragTimer();
+          _dragOverlayVisible = true;
+          _dragOverlayDragId = dp.dragId;
+          _pushDragProgressOverlay(dp);
+        } else if (_dragOverlayVisible && _dragOverlayDragId == dp.dragId) {
+          _pushDragProgressOverlay(dp);
+        } else {
+          if (_dragOverlayVisible && _dragOverlayDragId != dp.dragId) {
+            _hideDragProgressOverlayIfVisible();
+          }
+          if (_slowDragOverlayTimer == null ||
+              _slowDragTimerDragId != dp.dragId) {
+            _cancelSlowDragTimer();
+            final targetDragId = dp.dragId;
+            _slowDragTimerDragId = targetDragId;
+            _slowDragOverlayTimer = Timer(_slowDragOverlayDelay, () {
+              _slowDragOverlayTimer = null;
+              _slowDragTimerDragId = '';
+              if (_disposed) return;
+              final current = _state.dragProgress;
+              if (current == null ||
+                  current.dragId != targetDragId ||
+                  current.phase != VibeKvmDragPhase.transferring) {
+                return;
+              }
+              _dragOverlayVisible = true;
+              _dragOverlayDragId = current.dragId;
+              _pushDragProgressOverlay(current);
+            });
+          }
+        }
+      case VibeKvmDragPhase.dragging:
+        _cancelSlowDragTimer();
+        _hideDragProgressOverlayIfVisible();
+      case VibeKvmDragPhase.completed:
+        _cancelSlowDragTimer();
+        if (_dragOverlayVisible) {
+          _pushDragProgressOverlay(dp, autoHideDelayMs: 1500);
+          _dragOverlayVisible = false;
+          _dragOverlayDragId = '';
+        }
+      case VibeKvmDragPhase.cancelled:
+        _cancelSlowDragTimer();
+        _hideDragProgressOverlayIfVisible();
+      case VibeKvmDragPhase.error:
+        _cancelSlowDragTimer();
+        _hideDragProgressOverlayIfVisible();
+        if (emitErrorFeedback) {
+          final errKey = '${dp.dragId}|${dp.errorCode ?? ''}';
+          if (errKey != _lastNotifiedDragErrorKey) {
+            _lastNotifiedDragErrorKey = errKey;
+            final errorText =
+                formatVibeKvmDragError(VibeL10n.current, dp.errorCode);
+            onDragFeedback?.call(errorText, isError: true);
+          }
+        }
+    }
+  }
+
+  void _pushDragProgressOverlay(
+    VibeKvmDragProgress dp, {
+    int autoHideDelayMs = 0,
+  }) {
+    final l10n = VibeL10n.current;
+    final isCompleted = dp.phase == VibeKvmDragPhase.completed;
+    final fraction = isCompleted ? 1.0 : dp.fraction;
+
+    String subtitle;
+    if (isCompleted) {
+      subtitle = l10n.kvmDragStatusCompleted;
+    } else {
+      final speedText = formatVibeKvmTransferSpeed(dp.speedBps);
+      final bytesText =
+          formatVibeKvmByteProgress(dp.bytesTransferred, dp.totalBytes);
+      final primaryMetric = speedText.isNotEmpty ? speedText : bytesText;
+      final routeTag = formatVibeKvmRouteTag(l10n, _state.route);
+      final parts = <String>[
+        if (primaryMetric.isNotEmpty) primaryMetric,
+        if (routeTag.isNotEmpty) routeTag,
+      ];
+      subtitle =
+          parts.isNotEmpty ? parts.join(' · ') : l10n.kvmDragPhaseTransferring;
+    }
+
+    final seg = computeVibeKvmOpenEdgeSegment(
+      localDisplays,
+      targetDisplayId: _state.layout.targetDisplayId,
+      edge: _state.layout.edge,
+      cornerDeadzonePx: _state.layout.cornerDeadzonePx,
+    );
+    final targetDisplayId =
+        seg?.display.displayId ?? _state.layout.targetDisplayId ?? 0;
+
+    unawaited(
+      _bridge.updateNativeDragProgress({
+        'dragId': dp.dragId,
+        'title': formatVibeKvmDragTitle(l10n, dp),
+        'subtitle': subtitle,
+        'percentText': '${(fraction * 100).round()}%',
+        'fraction': fraction,
+        'phase': dp.phase.wireValue,
+        'isDark': _isDarkTheme(),
+        'isThunderbolt': _state.isThunderbolt,
+        'displayId': targetDisplayId,
+        'cancelTooltip': l10n.kvmDragProgressCancelTooltip,
+        'autoHideDelayMs':
+            isCompleted ? (autoHideDelayMs > 0 ? autoHideDelayMs : 1500) : 0,
+      }),
+    );
   }
 
   void _persistRemoteDisplaysCache() {
@@ -1666,6 +1953,8 @@ class VibeKvmController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _cancelSlowDragTimer();
+    _hideDragProgressOverlayIfVisible();
     if (_initialized && isSupported) {
       _bridge.unregisterStateListener();
     }

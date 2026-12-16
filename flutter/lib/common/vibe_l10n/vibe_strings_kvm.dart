@@ -103,8 +103,10 @@ abstract interface class VibeKvmStrings {
   String get kvmAdvancedSectionTitle;
   String get kvmAdvancedScrollInvert;
   String get kvmAdvancedScrollSpeed;
+  String get kvmAdvancedEdgePushPx;
   String get kvmAdvancedDwellMs;
   String get kvmAdvancedCornerDeadzonePx;
+  String get kvmAdvancedResetDefaults;
 
   String get kvmSetupHotApplyHint;
   String get kvmSetupSaveOnly;
@@ -136,11 +138,12 @@ abstract interface class VibeKvmStrings {
   String get kvmErrorDisconnected;
   String get kvmErrorHeartbeatTimeout;
   String get kvmErrorTapDisabled;
+  String get kvmErrorPeerUnsupported;
   String get kvmErrorSessionFailed;
   String get kvmToastLayoutSaved;
   String get kvmToastLayoutApplied;
 
-  // --- Cross-Edge Native File Drag & Drop (K4) ---
+  // --- Cross-Edge Native File Drag & Drop (K4 / K6) ---
   String get kvmDragPhasePreparing;
   String get kvmDragPhaseTransferring;
   String get kvmDragPhaseDragging;
@@ -153,6 +156,13 @@ abstract interface class VibeKvmStrings {
   String get kvmDragErrorCancelled;
   String get kvmDragErrorFailed;
   String get kvmDragCancelAction;
+  String get kvmDragRouteTagThunderbolt;
+  String get kvmDragRouteTagLan;
+  String get kvmDragRouteTagP2p;
+  String get kvmDragRouteTagRelay;
+  String kvmDragMultiFileTitle(String primaryName, int count);
+  String get kvmDragStatusCompleted;
+  String get kvmDragProgressCancelTooltip;
 }
 
 mixin VibeKvmStringsZhCn implements VibeKvmStrings {
@@ -351,9 +361,13 @@ mixin VibeKvmStringsZhCn implements VibeKvmStrings {
   @override
   String get kvmAdvancedScrollSpeed => '滚动速度';
   @override
+  String get kvmAdvancedEdgePushPx => '边缘外推阈值';
+  @override
   String get kvmAdvancedDwellMs => '边缘触发停留';
   @override
   String get kvmAdvancedCornerDeadzonePx => '四角死区';
+  @override
+  String get kvmAdvancedResetDefaults => '恢复默认手感';
 
   @override
   String get kvmSetupHotApplyHint => '所有摆位与偏好修改均支持运行期即时热生效，无需断线重连。';
@@ -410,6 +424,8 @@ mixin VibeKvmStringsZhCn implements VibeKvmStrings {
   @override
   String get kvmErrorTapDisabled => '系统临时暂停了事件监听，已自动交还本机控制权';
   @override
+  String get kvmErrorPeerUnsupported => '对端版本过低，请将两台设备均更新至最新版本';
+  @override
   String get kvmErrorSessionFailed => '键鼠共享建连失败，请确认对端在线且版本兼容';
   @override
   String get kvmToastLayoutSaved => '键鼠共享摆位配置已保存';
@@ -443,6 +459,21 @@ mixin VibeKvmStringsZhCn implements VibeKvmStrings {
   String get kvmDragErrorFailed => '跨边缘文件拖拽失败，请重试或改用双向文件传输';
   @override
   String get kvmDragCancelAction => '取消拖拽';
+  @override
+  String get kvmDragRouteTagThunderbolt => '⚡ 雷雳';
+  @override
+  String get kvmDragRouteTagLan => 'LAN';
+  @override
+  String get kvmDragRouteTagP2p => 'P2P';
+  @override
+  String get kvmDragRouteTagRelay => '中继';
+  @override
+  String kvmDragMultiFileTitle(String primaryName, int count) =>
+      '$primaryName 等 $count 项';
+  @override
+  String get kvmDragStatusCompleted => '传输完成';
+  @override
+  String get kvmDragProgressCancelTooltip => '取消传输';
 }
 
 mixin VibeKvmStringsEn implements VibeKvmStrings {
@@ -656,9 +687,13 @@ mixin VibeKvmStringsEn implements VibeKvmStrings {
   @override
   String get kvmAdvancedScrollSpeed => 'Scroll speed';
   @override
+  String get kvmAdvancedEdgePushPx => 'Edge Push Threshold';
+  @override
   String get kvmAdvancedDwellMs => 'Edge dwell';
   @override
   String get kvmAdvancedCornerDeadzonePx => 'Corner deadzone';
+  @override
+  String get kvmAdvancedResetDefaults => 'Reset Defaults';
 
   @override
   String get kvmSetupHotApplyHint =>
@@ -721,6 +756,9 @@ mixin VibeKvmStringsEn implements VibeKvmStrings {
   String get kvmErrorTapDisabled =>
       'macOS temporarily disabled the event tap. Control returned to This Mac.';
   @override
+  String get kvmErrorPeerUnsupported =>
+      'The remote Mac is running an older version. Please update VibeRemote on both Macs to the latest version.';
+  @override
   String get kvmErrorSessionFailed =>
       'Failed to start Input Share. Ensure the remote Mac is online and up to date.';
   @override
@@ -758,4 +796,19 @@ mixin VibeKvmStringsEn implements VibeKvmStrings {
       'Cross-edge file drag failed. Please retry or use File Transfer.';
   @override
   String get kvmDragCancelAction => 'Cancel Drag';
+  @override
+  String get kvmDragRouteTagThunderbolt => '⚡ TB';
+  @override
+  String get kvmDragRouteTagLan => 'LAN';
+  @override
+  String get kvmDragRouteTagP2p => 'P2P';
+  @override
+  String get kvmDragRouteTagRelay => 'Relay';
+  @override
+  String kvmDragMultiFileTitle(String primaryName, int count) =>
+      '$primaryName + ${count - 1} more';
+  @override
+  String get kvmDragStatusCompleted => 'Transfer complete';
+  @override
+  String get kvmDragProgressCancelTooltip => 'Cancel transfer';
 }

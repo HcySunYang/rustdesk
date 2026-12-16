@@ -29,6 +29,8 @@ class _FakeKvmBridge implements VibeKvmBridge {
   final List<Map<String, dynamic>> hideGlowCalls = [];
   final List<Map<String, dynamic>> triggerDragCalls = [];
   final List<String> cancelDragCalls = [];
+  final List<Map<String, dynamic>> updateDragProgressCalls = [];
+  int hideDragProgressCalls = 0;
 
   void Function(Map<String, dynamic> evt)? stateListener;
 
@@ -93,6 +95,16 @@ class _FakeKvmBridge implements VibeKvmBridge {
   @override
   Future<void> cancelNativeDragSession([String dragId = '']) async {
     cancelDragCalls.add(dragId);
+  }
+
+  @override
+  Future<void> updateNativeDragProgress(Map<String, dynamic> payload) async {
+    updateDragProgressCalls.add(payload);
+  }
+
+  @override
+  Future<void> hideNativeDragProgress() async {
+    hideDragProgressCalls += 1;
   }
 }
 
@@ -625,6 +637,320 @@ void main() {
     });
   });
 
+  group('VibeKvm K6 formatting helpers & drag progress overlay orchestration', () {
+    test('formatVibeKvmTransferSpeed, ByteProgress, RouteTag, DragTitle & peer_unsupported',
+        () {
+      // Speed formatting
+      expect(formatVibeKvmTransferSpeed(0), '');
+      expect(formatVibeKvmTransferSpeed(-10), '');
+      expect(formatVibeKvmTransferSpeed(512 * 1024), '512 KB/s');
+      expect(
+        formatVibeKvmTransferSpeed((28.4 * 1024 * 1024).round()),
+        '28.4 MB/s',
+      );
+      expect(formatVibeKvmTransferSpeed(840 * 1024 * 1024), '840 MB/s');
+
+      // Byte progress formatting
+      expect(formatVibeKvmByteProgress(0, 0), '');
+      expect(
+        formatVibeKvmByteProgress(124 * 1024 * 1024, 320 * 1024 * 1024),
+        '124 / 320 MB',
+      );
+      expect(
+        formatVibeKvmByteProgress(512 * 1024, (1.2 * 1024 * 1024).round()),
+        '512 KB / 1.2 MB',
+      );
+
+      // Route tags
+      expect(formatVibeKvmRouteTag(VibeL10n.zhCn, 'thunderbolt'), '⚡ 雷雳');
+      expect(formatVibeKvmRouteTag(VibeL10n.en, 'thunderbolt'), '⚡ TB');
+      expect(formatVibeKvmRouteTag(VibeL10n.zhCn, 'lan'), 'LAN');
+      expect(formatVibeKvmRouteTag(VibeL10n.en, 'p2p'), 'P2P');
+      expect(formatVibeKvmRouteTag(VibeL10n.zhCn, 'relay'), '中继');
+      expect(formatVibeKvmRouteTag(VibeL10n.en, 'relay'), 'Relay');
+      expect(formatVibeKvmRouteTag(VibeL10n.en, ''), '');
+
+      // Drag title formatting
+      const single = VibeKvmDragProgress(
+        dragId: 'd1',
+        fileCount: 1,
+        primaryFileName: 'demo.mov',
+      );
+      expect(formatVibeKvmDragTitle(VibeL10n.zhCn, single), 'demo.mov');
+      const multi = VibeKvmDragProgress(
+        dragId: 'd2',
+        fileCount: 4,
+        primaryFileName: 'shot.png',
+      );
+      expect(formatVibeKvmDragTitle(VibeL10n.zhCn, multi), 'shot.png 等 4 项');
+      expect(formatVibeKvmDragTitle(VibeL10n.en, multi), 'shot.png + 3 more');
+      const empty = VibeKvmDragProgress(dragId: 'd3', fileCount: 1);
+      expect(
+        formatVibeKvmDragTitle(VibeL10n.en, empty),
+        VibeL10n.en.kvmDragPhaseTransferring,
+      );
+
+      // peer_unsupported maps to distinct localized ZH & EN messages
+      const unsupportedState = VibeKvmState(
+        status: VibeKvmStatus.error,
+        errorCode: 'peer_unsupported',
+      );
+      final zhErr = formatVibeKvmErrorMessage(VibeL10n.zhCn, unsupportedState);
+      final enErr = formatVibeKvmErrorMessage(VibeL10n.en, unsupportedState);
+      expect(zhErr, VibeL10n.zhCn.kvmErrorPeerUnsupported);
+      expect(enErr, VibeL10n.en.kvmErrorPeerUnsupported);
+      expect(zhErr, isNot(equals(enErr)));
+    });
+
+    test(
+        'large (>=50MB) or non-eager drag shows overlay immediately with speed + route tag and auto-hides on completed',
+        () async {
+      VibeL10n.setTestLocale(VibeLocale.zhCn);
+      final bridge = _FakeKvmBridge(
+        localDisplaysJson: jsonEncode(
+          _dualLocalDisplays.map((d) => d.toJson()).toList(),
+        ),
+      );
+      final controller = VibeKvmController(
+        bridge: bridge,
+        isDarkThemeProvider: () => true,
+        slowDragOverlayDelay: const Duration(milliseconds: 40),
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+
+      // Non-eager Promise drag starts in `dragging` before drop -> must NOT flash 0% bar.
+      bridge.stateListener!({
+        'status': 'active_remote',
+        'peer_id': '111222333',
+        'peer_name': 'Work MacBook Pro',
+        'route': 'thunderbolt',
+        'rtt_ms': 0,
+        'drag_progress': {
+          'drag_id': 'drag-tb-1',
+          'phase': 'dragging',
+          'file_count': 1,
+          'primary_file_name': 'archive.zip',
+          'bytes_transferred': 0,
+          'total_bytes': 120 * 1024 * 1024,
+          'speed_bps': 0,
+          'eager_transfer': false,
+        },
+      });
+      expect(bridge.updateDragProgressCalls, isEmpty);
+
+      // User drops -> `transferring` starts -> immediately pushes overlay with Thunderbolt tag.
+      bridge.stateListener!({
+        'status': 'active_remote',
+        'peer_id': '111222333',
+        'peer_name': 'Work MacBook Pro',
+        'route': 'thunderbolt',
+        'rtt_ms': 0,
+        'drag_progress': {
+          'drag_id': 'drag-tb-1',
+          'phase': 'transferring',
+          'file_count': 1,
+          'primary_file_name': 'archive.zip',
+          'bytes_transferred': 60 * 1024 * 1024,
+          'total_bytes': 120 * 1024 * 1024,
+          'speed_bps': 840 * 1024 * 1024,
+          'eager_transfer': false,
+        },
+      });
+      expect(bridge.updateDragProgressCalls, hasLength(1));
+      final payload = bridge.updateDragProgressCalls.last;
+      expect(payload['dragId'], 'drag-tb-1');
+      expect(payload['title'], 'archive.zip');
+      expect(payload['subtitle'], '840 MB/s · ⚡ 雷雳');
+      expect(payload['percentText'], '50%');
+      expect(payload['fraction'], closeTo(0.5, 0.001));
+      expect(payload['phase'], 'transferring');
+      expect(payload['isDark'], isTrue);
+      expect(payload['isThunderbolt'], isTrue);
+      expect(payload['autoHideDelayMs'], 0);
+
+      // Completed sends final 100% payload with 1500ms autoHideDelayMs.
+      bridge.stateListener!({
+        'status': 'active_remote',
+        'peer_id': '111222333',
+        'peer_name': 'Work MacBook Pro',
+        'route': 'thunderbolt',
+        'rtt_ms': 0,
+        'drag_progress': {
+          'drag_id': 'drag-tb-1',
+          'phase': 'completed',
+          'file_count': 1,
+          'primary_file_name': 'archive.zip',
+          'bytes_transferred': 120 * 1024 * 1024,
+          'total_bytes': 120 * 1024 * 1024,
+          'speed_bps': 840 * 1024 * 1024,
+          'eager_transfer': false,
+        },
+      });
+      expect(bridge.updateDragProgressCalls, hasLength(2));
+      final done = bridge.updateDragProgressCalls.last;
+      expect(done['phase'], 'completed');
+      expect(done['fraction'], 1.0);
+      expect(done['percentText'], '100%');
+      expect(done['subtitle'], VibeL10n.zhCn.kvmDragStatusCompleted);
+      expect(done['autoHideDelayMs'], 1500);
+    });
+
+    test(
+        'fast small eager transfer never flashes overlay; slow small eager transfer shows overlay and hides on cancel',
+        () async {
+      VibeL10n.setTestLocale(VibeLocale.en);
+      final bridge = _FakeKvmBridge();
+      final controller = VibeKvmController(
+        bridge: bridge,
+        isDarkThemeProvider: () => false,
+        slowDragOverlayDelay: const Duration(milliseconds: 50),
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+
+      // 1) Fast small eager transfer completes before 50ms -> ZERO overlay calls.
+      bridge.stateListener!({
+        'status': 'active_remote',
+        'peer_id': '111222333',
+        'route': 'lan',
+        'drag_progress': {
+          'drag_id': 'fast-small',
+          'phase': 'transferring',
+          'file_count': 1,
+          'primary_file_name': 'note.md',
+          'bytes_transferred': 1024,
+          'total_bytes': 4096,
+          'speed_bps': 10 * 1024 * 1024,
+          'eager_transfer': true,
+        },
+      });
+      expect(bridge.updateDragProgressCalls, isEmpty);
+
+      bridge.stateListener!({
+        'status': 'active_remote',
+        'peer_id': '111222333',
+        'route': 'lan',
+        'drag_progress': {
+          'drag_id': 'fast-small',
+          'phase': 'dragging',
+          'file_count': 1,
+          'primary_file_name': 'note.md',
+          'bytes_transferred': 4096,
+          'total_bytes': 4096,
+          'eager_transfer': true,
+        },
+      });
+      bridge.stateListener!({
+        'status': 'active_remote',
+        'peer_id': '111222333',
+        'route': 'lan',
+        'drag_progress': {
+          'drag_id': 'fast-small',
+          'phase': 'completed',
+          'file_count': 1,
+          'primary_file_name': 'note.md',
+          'bytes_transferred': 4096,
+          'total_bytes': 4096,
+          'eager_transfer': true,
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(bridge.updateDragProgressCalls, isEmpty);
+      expect(bridge.hideDragProgressCalls, 0);
+
+      // 2) Slow small eager transfer stays in transferring past 50ms -> shows overlay, then hides on cancel.
+      bridge.stateListener!({
+        'status': 'active_remote',
+        'peer_id': '111222333',
+        'route': 'lan',
+        'drag_progress': {
+          'drag_id': 'slow-small',
+          'phase': 'transferring',
+          'file_count': 2,
+          'primary_file_name': 'design.fig',
+          'bytes_transferred': 5 * 1024 * 1024,
+          'total_bytes': 20 * 1024 * 1024,
+          'speed_bps': 28 * 1024 * 1024,
+          'eager_transfer': true,
+        },
+      });
+      expect(bridge.updateDragProgressCalls, isEmpty);
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(bridge.updateDragProgressCalls, hasLength(1));
+      expect(bridge.updateDragProgressCalls.last['title'], 'design.fig + 1 more');
+      expect(bridge.updateDragProgressCalls.last['subtitle'], '28.0 MB/s · LAN');
+
+      bridge.stateListener!({
+        'status': 'active_remote',
+        'peer_id': '111222333',
+        'route': 'lan',
+        'drag_progress': {
+          'drag_id': 'slow-small',
+          'phase': 'cancelled',
+          'file_count': 2,
+          'primary_file_name': 'design.fig',
+          'eager_transfer': true,
+        },
+      });
+      expect(bridge.hideDragProgressCalls, 1);
+    });
+
+    test(
+        'error phase hides visible drag overlay and invokes onDragFeedback once with localized error',
+        () async {
+      VibeL10n.setTestLocale(VibeLocale.zhCn);
+      final bridge = _FakeKvmBridge();
+      final feedbackCalls = <(String, bool)>[];
+      final controller = VibeKvmController(
+        bridge: bridge,
+        onDragFeedback: (msg, {required bool isError}) {
+          feedbackCalls.add((msg, isError));
+        },
+      );
+      addTearDown(controller.dispose);
+      await controller.initialize();
+
+      // Start large drag so overlay is shown.
+      bridge.stateListener!({
+        'status': 'active_local',
+        'peer_id': '111222333',
+        'route': 'lan',
+        'drag_progress': {
+          'drag_id': 'err-drag-1',
+          'phase': 'transferring',
+          'file_count': 1,
+          'primary_file_name': 'huge.dmg',
+          'bytes_transferred': 10 * 1024 * 1024,
+          'total_bytes': 100 * 1024 * 1024,
+          'eager_transfer': false,
+        },
+      });
+      expect(bridge.updateDragProgressCalls, hasLength(1));
+
+      // Emit error twice with same dragId+errorCode -> deduplicated to 1 toast, overlay hidden once, glow untouched.
+      for (var i = 0; i < 2; i++) {
+        bridge.stateListener!({
+          'status': 'active_local',
+          'peer_id': '111222333',
+          'route': 'lan',
+          'drag_progress': {
+            'drag_id': 'err-drag-1',
+            'phase': 'error',
+            'file_count': 1,
+            'primary_file_name': 'huge.dmg',
+            'error_code': 'drag_size_exceeded',
+          },
+        });
+      }
+      expect(bridge.hideDragProgressCalls, 1);
+      expect(bridge.hideGlowCalls, isEmpty);
+      expect(feedbackCalls, hasLength(1));
+      expect(feedbackCalls.single.$1, VibeL10n.zhCn.kvmDragErrorSizeExceeded);
+      expect(feedbackCalls.single.$2, isTrue);
+    });
+  });
+
   group('VibeKvmSetupDialog widget tests', () {
     Future<VibeKvmSetupResult?> openDialog(
       WidgetTester tester, {
@@ -837,6 +1163,204 @@ void main() {
         );
         expect(tester.takeException(), isNull);
       }
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    testWidgets(
+        'K6 advanced tuning renders all 5 controls, syncs corner deadzone switch, resets defaults, clamps out-of-range values, and submits cleanly in ZH/EN & Light/Dark',
+        (tester) async {
+      // 1) Out-of-range persisted values clamp cleanly without Slider assertions.
+      for (final (locale, theme) in [
+        (VibeLocale.zhCn, MyTheme.lightTheme),
+        (VibeLocale.en, MyTheme.darkTheme),
+      ]) {
+        VibeL10n.setTestLocale(locale);
+        tester.view.physicalSize = const Size(1280, 860);
+        tester.view.devicePixelRatio = 1.0;
+
+        await tester.pumpWidget(
+          VibeL10nScope(
+            locale: locale,
+            child: MaterialApp(
+              theme: theme,
+              home: Scaffold(
+                body: VibeKvmSetupDialog(
+                  key: ValueKey('vibe-kvm-k6-clamp-${locale.name}'),
+                  peerId: '111222333',
+                  peerName: 'Work MacBook Pro',
+                  localDisplays: _dualLocalDisplays,
+                  remoteDisplays: _dualRemoteDisplays,
+                  initialLayout: const VibeKvmLayoutConfig(
+                    targetDisplayId: 2,
+                    edge: VibeKvmEdge.right,
+                    scrollMultiplier: 0.25,
+                    edgePushThresholdPx: 1,
+                    dwellMs: 500,
+                    cornerDeadzonePx: 250,
+                  ),
+                  initialPreferThunderbolt: true,
+                  initialDragDropEnabled: true,
+                ),
+              ),
+            ),
+          ),
+        );
+
+        final toggleFinder =
+            find.byKey(const ValueKey('vibe-kvm-advanced-toggle'));
+        await tester.ensureVisible(toggleFinder);
+        await tester.pumpAndSettle();
+        await tester.tap(toggleFinder);
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('vibe-kvm-adv-scroll-invert')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('vibe-kvm-adv-scroll-speed')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('vibe-kvm-adv-edge-push-px')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('vibe-kvm-adv-dwell-ms')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('vibe-kvm-adv-corner-deadzone-px')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('vibe-kvm-adv-reset')),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      }
+
+      // 2) Full interactive check: adjust controls, sync deadzone switch, reset, modify again, submit.
+      VibeKvmSetupResult? captured;
+      VibeL10n.setTestLocale(VibeLocale.zhCn);
+      tester.view.physicalSize = const Size(1280, 860);
+      tester.view.devicePixelRatio = 1.0;
+
+      await tester.pumpWidget(
+        VibeL10nScope(
+          locale: VibeLocale.zhCn,
+          child: MaterialApp(
+            theme: MyTheme.lightTheme,
+            home: Builder(
+              builder: (ctx) => Scaffold(
+                body: Center(
+                  child: ElevatedButton(
+                    onPressed: () async {
+                      captured = await showVibeKvmSetupDialog(
+                        ctx,
+                        peerId: '111222333',
+                        peerName: 'Work MacBook Pro',
+                        localDisplays: _dualLocalDisplays,
+                        remoteDisplays: _dualRemoteDisplays,
+                        initialLayout: const VibeKvmLayoutConfig(
+                          targetDisplayId: 2,
+                          edge: VibeKvmEdge.right,
+                          scrollInvert: true,
+                          scrollMultiplier: 1.8,
+                          edgePushThresholdPx: 32,
+                          dwellMs: 150,
+                          cornerDeadzonePx: 90,
+                        ),
+                        initialPreferThunderbolt: true,
+                        initialDragDropEnabled: true,
+                      );
+                    },
+                    child: const Text('OpenK6'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('OpenK6'));
+      await tester.pumpAndSettle();
+
+      // Summary badge shows all 4 metrics.
+      expect(
+        find.text('1.8x · 32 px · 150 ms · 90 px'),
+        findsOneWidget,
+      );
+
+      final toggle = find.byKey(const ValueKey('vibe-kvm-advanced-toggle'));
+      await tester.ensureVisible(toggle);
+      await tester.pumpAndSettle();
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+
+      // Drag corner deadzone slider all the way left to 0 -> preferences switch turns OFF.
+      final deadzoneSlider =
+          find.byKey(const ValueKey('vibe-kvm-adv-corner-deadzone-px'));
+      await tester.ensureVisible(deadzoneSlider);
+      await tester.pumpAndSettle();
+      await tester.drag(deadzoneSlider, const Offset(-300, 0));
+      await tester.pumpAndSettle();
+
+      final prefDeadzoneSwitch = tester.widget<Switch>(
+        find.byKey(const ValueKey('vibe-kvm-pref-corner-deadzone')),
+      );
+      expect(prefDeadzoneSwitch.value, isFalse);
+
+      // Tap Reset Defaults -> restores all 5 advanced fields and turns deadzone switch back ON.
+      final resetBtn = find.byKey(const ValueKey('vibe-kvm-adv-reset'));
+      await tester.ensureVisible(resetBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(resetBtn);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text(
+          '1.0x · $kDefaultVibeKvmEdgePushThresholdPx px · $kDefaultVibeKvmDwellMs ms · $kDefaultVibeKvmCornerDeadzonePx px',
+        ),
+        findsOneWidget,
+      );
+      final restoredSwitch = tester.widget<Switch>(
+        find.byKey(const ValueKey('vibe-kvm-pref-corner-deadzone')),
+      );
+      expect(restoredSwitch.value, isTrue);
+
+      // Toggle scroll invert ON and drag all 4 sliders to their max, then submit.
+      await tester.tap(find.byKey(const ValueKey('vibe-kvm-adv-scroll-invert')));
+      await tester.pumpAndSettle();
+      await tester.drag(
+        find.byKey(const ValueKey('vibe-kvm-adv-scroll-speed')),
+        const Offset(300, 0),
+      );
+      await tester.drag(
+        find.byKey(const ValueKey('vibe-kvm-adv-edge-push-px')),
+        const Offset(300, 0),
+      );
+      await tester.drag(
+        find.byKey(const ValueKey('vibe-kvm-adv-dwell-ms')),
+        const Offset(300, 0),
+      );
+      await tester.drag(deadzoneSlider, const Offset(300, 0));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('vibe-kvm-setup-save-only')));
+      await tester.pumpAndSettle();
+
+      expect(captured, isNotNull);
+      expect(captured!.startOrApplyLive, isFalse);
+      expect(captured!.layout.scrollInvert, isTrue);
+      expect(captured!.layout.scrollMultiplier, closeTo(2.0, 0.001));
+      expect(captured!.layout.edgePushThresholdPx, 48);
+      expect(captured!.layout.dwellMs, 200);
+      expect(captured!.layout.cornerDeadzonePx, 120);
+      expect(tester.takeException(), isNull);
+
       tester.view.resetPhysicalSize();
       tester.view.resetDevicePixelRatio();
     });

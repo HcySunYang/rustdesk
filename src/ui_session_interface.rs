@@ -1801,6 +1801,7 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn handle_terminal_response(&self, response: TerminalResponse);
     fn on_kvm_control(&self, _ctrl: KvmControl) {}
     fn on_kvm_heartbeat_reply(&self, _probe_id: i64) {}
+    fn on_kvm_peer_unsupported(&self) {}
     fn on_disconnected(&self) {}
 }
 

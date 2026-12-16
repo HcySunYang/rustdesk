@@ -225,6 +225,10 @@ enum SessionEvent {
         gen: u64,
         message: String,
     },
+    PeerUnsupported {
+        gen: u64,
+        peer_version: String,
+    },
     Disconnected {
         gen: u64,
     },
@@ -358,6 +362,14 @@ fn classify_route(direct: bool, stream_type: &str) -> String {
     }
 }
 
+pub(crate) fn is_peer_version_kvm_supported(peer_version: &str) -> bool {
+    let trimmed = peer_version.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    hbb_common::get_version_number(trimmed) >= hbb_common::get_version_number("1.5.29")
+}
+
 fn classify_msgbox_event(
     session_gen: u64,
     msgtype: &str,
@@ -409,6 +421,13 @@ impl InvokeUiSession for KvmUiHandler {
 
     fn set_peer_info(&self, peer_info: &PeerInfo) {
         *self.peer_info.write().unwrap_or_else(|e| e.into_inner()) = peer_info.clone();
+        if !is_peer_version_kvm_supported(&peer_info.version) {
+            self.emit(SessionEvent::PeerUnsupported {
+                gen: self.session_gen,
+                peer_version: peer_info.version.clone(),
+            });
+            return;
+        }
         let peer_name = if !peer_info.hostname.is_empty() {
             peer_info.hostname.clone()
         } else {
@@ -571,6 +590,19 @@ impl InvokeUiSession for KvmUiHandler {
         self.emit(SessionEvent::HeartbeatReply {
             gen: self.session_gen,
             probe_id,
+        });
+    }
+
+    fn on_kvm_peer_unsupported(&self) {
+        let peer_version = self
+            .peer_info
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .version
+            .clone();
+        self.emit(SessionEvent::PeerUnsupported {
+            gen: self.session_gen,
+            peer_version,
         });
     }
 
@@ -2235,6 +2267,37 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                             execute_actions(actions, active_gen, &mut sm);
                         }
                     }
+                    SessionEvent::PeerUnsupported { gen, peer_version } if gen == active_gen => {
+                        cancel_all_drags(
+                            &mut drag_state,
+                            &mut sm,
+                            active_gen,
+                            false,
+                            None,
+                            "drag_cancelled",
+                            false,
+                        );
+                        tap.stop();
+                        close_active_session(Some(active_gen));
+                        set_active_gen(
+                            &mut active_gen,
+                            SESSION_GEN_COUNTER.fetch_add(1, Ordering::Relaxed),
+                        );
+                        reconnect.reset();
+                        saved_req = None;
+                        let version_trimmed = peer_version.trim();
+                        let diag = if version_trimmed.is_empty() {
+                            "Peer does not support Input Share (requires VibeRemote >= 1.5.29)"
+                                .to_owned()
+                        } else {
+                            format!(
+                                "Peer version {version_trimmed} does not support Input Share (requires VibeRemote >= 1.5.29)"
+                            )
+                        };
+                        log::warn!("vibe_kvm: {diag}");
+                        let actions = sm.on_error("peer_unsupported", diag);
+                        execute_actions(actions, active_gen, &mut sm);
+                    }
                     SessionEvent::Disconnected { gen } if gen == active_gen => {
                         cancel_all_drags(
                             &mut drag_state,
@@ -3578,5 +3641,18 @@ mod tests {
         assert_eq!(classify_route(true, "P2P/LAN"), "lan");
         assert_eq!(classify_route(true, "P2P/IPv6"), "p2p");
         assert_eq!(classify_route(true, "P2P/WebRTC"), "p2p");
+    }
+
+    #[test]
+    fn peer_version_kvm_support_and_fatal_unsupported_classification() {
+        assert!(!is_peer_version_kvm_supported("1.5.28"));
+        assert!(is_peer_version_kvm_supported("1.5.29"));
+        assert!(is_peer_version_kvm_supported("1.5.30"));
+        assert!(is_peer_version_kvm_supported(""));
+        assert!(is_peer_version_kvm_supported("   "));
+        assert!(is_fatal_kvm_session_error("peer_unsupported"));
+        assert!(is_fatal_kvm_session_error(
+            "Peer does not support Input Share (not supported)"
+        ));
     }
 }
