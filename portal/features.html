@@ -6,7 +6,7 @@
     <title>全部能力 — VibeRemote</title>
     <meta
       name="description"
-      content="VibeRemote macOS 全部已实装能力：液态玻璃悬浮控制中心、均衡流畅与 4:4:4 真彩清晰、5K 清晰度缩放、多屏与巡航小窗、快捷键透传与双向剪贴板、文件快传、工位隐私防窥与进阶开发工具。"
+      content="VibeRemote macOS 全部已实装能力：液态玻璃悬浮控制中心、均衡流畅与 4:4:4 真彩清晰、跨 Mac 键鼠共享与跨边缘直拖文件、5K 清晰度缩放、多屏与巡航小窗、快捷键透传与双向剪贴板、文件快传、工位隐私防窥与进阶开发工具。"
     />
     <meta name="theme-color" content="#f4f7fc" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#0b101d" media="(prefers-color-scheme: dark)" />
@@ -62,12 +62,13 @@
       <section class="sub-hero">
         <div class="container">
           <span class="sub-hero__badge">ALL CAPABILITIES · MACOS&nbsp;<span data-release-version>v1.5.33</span></span>
-          <h1 class="sub-hero__title">为高效 Mac 远程办公打磨的全部能力</h1>
-          <p class="sub-hero__desc">无论是文档表格、设计创作还是代码开发，六大模块全部实装，每一项都有清晰开关。</p>
+          <h1 class="sub-hero__title">为高效 Mac 远程办公与多机协作打磨的全部能力</h1>
+          <p class="sub-hero__desc">无论是文档表格、设计创作还是代码开发，七大模块全部实装，每一项都有清晰开关。</p>
 
           <nav class="anchor-tabs" aria-label="能力模块导航">
             <a href="#control-center" class="anchor-tab is-active" data-anchor-tab aria-current="true">悬浮控制中心</a>
             <a href="#pipeline" class="anchor-tab" data-anchor-tab>画质与缩放</a>
+            <a href="#input-share" class="anchor-tab" data-anchor-tab>跨 Mac 键鼠共享</a>
             <a href="#shortcuts" class="anchor-tab" data-anchor-tab>快捷键与剪贴板</a>
             <a href="#files" class="anchor-tab" data-anchor-tab>文件快传</a>
             <a href="#workbench" class="anchor-tab" data-anchor-tab>设备工作台</a>
@@ -76,7 +77,7 @@
         </div>
       </section>
 
-      <section class="container pillar-list" aria-label="六大能力详解">
+      <section class="container pillar-list" aria-label="七大能力详解">
         <article id="control-center" class="pillar-card">
           <div class="pillar-card__copy">
             <span class="pillar-card__num">01 · 星核悬浮控制中心（Ctrl+Opt+G）</span>
@@ -123,9 +124,56 @@
           </div>
         </article>
 
-        <article id="shortcuts" class="pillar-card">
+        <article id="input-share" class="pillar-card">
           <div class="pillar-card__copy">
-            <span class="pillar-card__num">03 · 外设、系统快捷键与双向富剪贴板</span>
+            <span class="pillar-card__num">03 · 跨 Mac 键鼠共享（零视频软件 KVM）</span>
+            <h2 class="pillar-card__title">两台 Mac 共用一套键鼠，划过屏幕边缘即切控并直拖文件</h2>
+            <ul class="pillar-points">
+              <li>零视频采集建立轻量会话，直接操作眼前的两台物理 Mac，支持双机多屏拓扑拖拽摆位、自定义切出边缘与四角防误触死区</li>
+              <li>完整保留 Magic Mouse 与触控板原生平滑滚动和惯性回弹，支持双方向图文/Finder 剪贴板及拖文件跨边缘直接松手投递到对端 App</li>
+              <li>插上雷雳 / USB-C 线自动优先直连，切入对端自动隐藏并锁定本机光标，内置 ⌃⌥⌘Esc 与连按 3 次 Esc 本地硬逃逸防锁死</li>
+            </ul>
+            <div class="pillar-chips">
+              <span class="pillar-chip">零视频轻量直连</span>
+              <span class="pillar-chip">多屏拖拽摆位</span>
+              <span class="pillar-chip">跨边缘直拖文件</span>
+              <span class="pillar-chip">雷雳优先直连</span>
+              <span class="pillar-chip">⌃⌥⌘Esc 硬逃逸</span>
+            </div>
+          </div>
+          <div class="pillar-card__media">
+            <div class="pillar-spec-box">
+              <span class="pillar-spec-box__badge">双机多屏拓扑 · 零视频软件 KVM</span>
+              <div class="kvm-topo" aria-hidden="true">
+                <div class="kvm-topo__group">
+                  <div class="kvm-topo__screens">
+                    <span class="kvm-topo__screen">屏 1</span>
+                    <span class="kvm-topo__screen kvm-topo__screen--edge">屏 2</span>
+                  </div>
+                  <span class="kvm-topo__label">本机 Mac</span>
+                </div>
+                <div class="kvm-topo__bridge">
+                  <span class="kvm-topo__aurora"></span>
+                  <span class="kvm-topo__badge">⇄ 3px 光带</span>
+                </div>
+                <div class="kvm-topo__group">
+                  <div class="kvm-topo__screens">
+                    <span class="kvm-topo__screen kvm-topo__screen--remote">外接屏</span>
+                    <span class="kvm-topo__screen kvm-topo__screen--remote">内屏</span>
+                  </div>
+                  <span class="kvm-topo__label">对端 MacBook</span>
+                </div>
+              </div>
+              <div class="pillar-spec-row">边缘与热键：自定义屏边 + 60px 四角死区 · 3px 极光光带提示焦点</div>
+              <div class="pillar-spec-row">跨边拖文件：原生图标跟随光标，松手直投对端 Chatbox / IDE / Finder</div>
+              <div class="pillar-spec-row">链路与兜底：雷雳网桥 / 局域网优先 · ⌃⌥⌘Esc 或 3×Esc 秒还本机</div>
+            </div>
+          </div>
+        </article>
+
+        <article id="shortcuts" class="pillar-card pillar-card--flip">
+          <div class="pillar-card__copy">
+            <span class="pillar-card__num">04 · 外设、系统快捷键与双向富剪贴板</span>
             <h2 class="pillar-card__title">完整保留 Mac 操控手感，文本截图文件跨机直接粘贴</h2>
             <ul class="pillar-points">
               <li>独立开关透传 Cmd+Tab、Cmd+Space、Cmd+~ 与 Ctrl+方向键，附带 Ctrl+Opt+Esc 本地逃逸安全阀</li>
@@ -150,9 +198,9 @@
           </div>
         </article>
 
-        <article id="files" class="pillar-card pillar-card--flip">
+        <article id="files" class="pillar-card">
           <div class="pillar-card__copy">
-            <span class="pillar-card__num">04 · 对称双栏文件快传</span>
+            <span class="pillar-card__num">05 · 对称双栏文件快传</span>
             <h2 class="pillar-card__title">像用本地访达一样拖拽传输，端到端加密且断点续传</h2>
             <ul class="pillar-points">
               <li>左右对称双栏液态玻璃界面，直接从 macOS Finder 拖入文件即可高速传输</li>
@@ -172,9 +220,9 @@
           </div>
         </article>
 
-        <article id="workbench" class="pillar-card">
+        <article id="workbench" class="pillar-card pillar-card--flip">
           <div class="pillar-card__copy">
-            <span class="pillar-card__num">05 · 我的设备工作台与 Apple 原生品质</span>
+            <span class="pillar-card__num">06 · 我的设备工作台与 Apple 原生品质</span>
             <h2 class="pillar-card__title">打开即见名下所有 Mac，权限自检与自动更新一步到位</h2>
             <ul class="pillar-points">
               <li>同账号受信任设备登录即见状态卡片，支持 ⌘1..9 快捷键秒连，告别反复手输 ID 与密码</li>
@@ -195,9 +243,9 @@
           </div>
         </article>
 
-        <article id="privacy" class="pillar-card pillar-card--flip">
+        <article id="privacy" class="pillar-card">
           <div class="pillar-card__copy">
-            <span class="pillar-card__num">06 · 工位隐私防窥与专业进阶工具</span>
+            <span class="pillar-card__num">07 · 工位隐私防窥与专业进阶工具</span>
             <h2 class="pillar-card__title">公司工位安心留守，也为研发与运维备齐终端与端口转发</h2>
             <ul class="pillar-points">
               <li>连入可自动开启隐私黑屏并静音被控端扬声器，断开先恢复显示与音量再自动锁屏，支持待机防休眠</li>

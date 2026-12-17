@@ -24,13 +24,35 @@ function initHeroDeck(): void {
   );
   if (!deck || pills.length === 0 || cards.length === 0) return;
 
+  const mobileQuery = window.matchMedia('(max-width: 768px)');
   const total = pills.length;
   let current = Number(deck.dataset.active ?? 1);
   if (!Number.isInteger(current) || current < 0 || current >= total) {
     current = 1;
   }
+  let scrollRafId = 0;
 
-  const setActive = (next: number, focusPill = false): void => {
+  const scrollToCard = (index: number, smooth: boolean): void => {
+    if (!mobileQuery.matches) return;
+    const card = cards.find((el) => Number(el.dataset.card) === index);
+    if (!card) return;
+    const targetLeft = Math.max(
+      0,
+      card.offsetLeft - (deck.clientWidth - card.clientWidth) / 2,
+    );
+    const reduceMotion = window.matchMedia(
+      '(prefers-reduced-motion: reduce)',
+    ).matches;
+    deck.scrollTo({
+      left: targetLeft,
+      behavior: smooth && !reduceMotion ? 'smooth' : 'auto',
+    });
+  };
+
+  const setActive = (
+    next: number,
+    options: { focusPill?: boolean; scrollCarousel?: boolean; smooth?: boolean } = {},
+  ): void => {
     const normalized = ((next % total) + total) % total;
     current = normalized;
     deck.dataset.active = String(normalized);
@@ -40,7 +62,7 @@ function initHeroDeck(): void {
       const active = idx === normalized;
       pill.classList.toggle('is-active', active);
       pill.setAttribute('aria-pressed', String(active));
-      if (active && focusPill) {
+      if (active && options.focusPill) {
         pill.focus();
       }
     });
@@ -55,40 +77,103 @@ function initHeroDeck(): void {
         card.removeAttribute('aria-current');
       }
     });
+
+    if (options.scrollCarousel) {
+      scrollToCard(normalized, options.smooth ?? true);
+    }
   };
+
+  const syncFromMobileScroll = (): void => {
+    scrollRafId = 0;
+    if (!mobileQuery.matches) return;
+    const deckCenter = deck.scrollLeft + deck.clientWidth / 2;
+    let closestIdx = current;
+    let closestDist = Number.POSITIVE_INFINITY;
+
+    cards.forEach((card) => {
+      const cardCenter = card.offsetLeft + card.clientWidth / 2;
+      const dist = Math.abs(cardCenter - deckCenter);
+      if (dist < closestDist) {
+        closestDist = dist;
+        closestIdx = Number(card.dataset.card);
+      }
+    });
+
+    if (closestIdx !== current) {
+      setActive(closestIdx);
+    }
+  };
+
+  deck.addEventListener(
+    'scroll',
+    () => {
+      if (!mobileQuery.matches || scrollRafId !== 0) return;
+      scrollRafId = window.requestAnimationFrame(syncFromMobileScroll);
+    },
+    { passive: true },
+  );
 
   pills.forEach((pill) => {
     pill.addEventListener('click', () => {
-      setActive(Number(pill.dataset.deckPill));
+      setActive(Number(pill.dataset.deckPill), {
+        scrollCarousel: true,
+        smooth: true,
+      });
     });
     pill.addEventListener('keydown', (event) => {
       if (event.key === 'ArrowRight') {
         event.preventDefault();
-        setActive(current + 1, true);
+        setActive(current + 1, {
+          focusPill: true,
+          scrollCarousel: true,
+          smooth: true,
+        });
       } else if (event.key === 'ArrowLeft') {
         event.preventDefault();
-        setActive(current - 1, true);
+        setActive(current - 1, {
+          focusPill: true,
+          scrollCarousel: true,
+          smooth: true,
+        });
       }
     });
   });
 
   cards.forEach((card) => {
     card.addEventListener('click', () => {
-      setActive(Number(card.dataset.card));
+      setActive(Number(card.dataset.card), {
+        scrollCarousel: true,
+        smooth: true,
+      });
     });
     card.addEventListener('keydown', (event) => {
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
-        setActive(Number(card.dataset.card));
+        setActive(Number(card.dataset.card), {
+          scrollCarousel: true,
+          smooth: true,
+        });
       } else if (event.key === 'ArrowRight') {
         event.preventDefault();
-        setActive(current + 1);
+        setActive(current + 1, { scrollCarousel: true, smooth: true });
       } else if (event.key === 'ArrowLeft') {
         event.preventDefault();
-        setActive(current - 1);
+        setActive(current - 1, { scrollCarousel: true, smooth: true });
       }
     });
   });
+
+  const centerActiveOnMobile = (): void => {
+    if (!mobileQuery.matches) return;
+    window.requestAnimationFrame(() => {
+      scrollToCard(current, false);
+    });
+  };
+
+  centerActiveOnMobile();
+  if (typeof mobileQuery.addEventListener === 'function') {
+    mobileQuery.addEventListener('change', centerActiveOnMobile);
+  }
 }
 
 function initExperienceStage(): void {
@@ -188,8 +273,8 @@ function initExperienceStage(): void {
       const idx = Number(step.dataset.expStep);
       if (!Number.isInteger(idx) || idx < 0 || idx >= total) return;
 
+      // Mobile renders 4 self-contained story cards (all panels visible); tapping header is a no-op.
       if (!desktopQuery.matches) {
-        setActive(idx, 1);
         return;
       }
 
@@ -216,16 +301,26 @@ function initExperienceStage(): void {
     });
   });
 
+  const applyViewportMode = (): void => {
+    if (desktopQuery.matches) {
+      activeIndex = -1;
+      syncFromScroll();
+    } else {
+      // Reveal all 4 paired panels to assistive technology on mobile vertical cards.
+      panels.forEach((panel) => panel.setAttribute('aria-hidden', 'false'));
+      steps.forEach((step) => step.removeAttribute('aria-pressed'));
+    }
+  };
+
   window.addEventListener('wheel', clearClickLock, { passive: true });
   window.addEventListener('touchstart', clearClickLock, { passive: true });
   window.addEventListener('scroll', scheduleSync, { passive: true });
   window.addEventListener('resize', scheduleSync, { passive: true });
-
-  if (desktopQuery.matches) {
-    syncFromScroll();
-  } else {
-    setActive(0, 1);
+  if (typeof desktopQuery.addEventListener === 'function') {
+    desktopQuery.addEventListener('change', applyViewportMode);
   }
+
+  applyViewportMode();
 }
 
 function isPlainShortString(value: unknown, maxLength: number): value is string {

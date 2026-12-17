@@ -6,7 +6,7 @@
     <title>VibeRemote — 远控 Mac，像坐在本机前</title>
     <meta
       name="description"
-      content="macOS 专属远程桌面：高清流畅画面与 4:4:4 真彩清晰、液态玻璃悬浮控制中心、多屏协同与巡航小窗、双向文件与剪贴板同步、工位黑屏静音防窥。"
+      content="macOS 专属远程桌面与跨 Mac 键鼠共享：高清流畅画面与 4:4:4 真彩清晰、液态玻璃悬浮控制中心、多屏协同与巡航小窗、跨边缘拖拽文件、雷雳优先直连与工位黑屏静音防窥。"
     />
     <meta
       name="theme-color"
@@ -24,7 +24,7 @@
     <meta property="og:title" content="VibeRemote — 远控 Mac，像坐在本机前" />
     <meta
       property="og:description"
-      content="高清流畅画面、悬浮控制中心、多屏与巡航小窗、工位隐私防窥，为高效 Mac 远程办公打造。"
+      content="高清流畅远程桌面、跨 Mac 键鼠共享与跨边拖文件、悬浮控制中心、多屏与巡航小窗、工位隐私防窥，为高效 Mac 办公打造。"
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
@@ -140,7 +140,7 @@
             <h1 id="hero-title" class="hero__title">
               <span class="hero__title-part">远控 Mac，</span><span class="hero__title-part">像坐在本机前</span>
             </h1>
-            <p class="hero__subtitle">高清流畅画面 · 悬浮控制中心 · 多屏与巡航小窗 · 工位隐私防窥</p>
+            <p class="hero__subtitle">高清流畅远程桌面 · 跨 Mac 键鼠共享 · 悬浮控制中心 · 多屏与巡航小窗 · 工位隐私防窥</p>
 
             <div class="hero__actions">
               <a
@@ -492,16 +492,19 @@
           <div class="bento-grid">
             <article class="bento-card">
               <div class="bento-visual" aria-hidden="true">
-                <div class="keycap-row">
-                  <span class="keycap">⌘ Tab</span>
-                  <span class="keycap">⌃ ← →</span>
-                  <span class="keycap">⌃⌥ Esc</span>
+                <div class="kvm-mini">
+                  <span class="kvm-mini__screen">本机 Mac</span>
+                  <span class="kvm-mini__edge">
+                    <span class="kvm-mini__bar"></span>
+                    <span class="kvm-mini__arrow">⇄</span>
+                  </span>
+                  <span class="kvm-mini__screen kvm-mini__screen--remote">对端 Mac</span>
                 </div>
-                <span class="bento-micro-note">7 组远控热键均可自定义</span>
+                <span class="bento-micro-note">零视频直连 · 跨边拖文件 · ⌃⌥⌘Esc 硬逃逸</span>
               </div>
               <div>
-                <h3 class="bento-card__title">原生 Mac 快捷键透传</h3>
-                <p class="bento-card__desc">保留本机切应用与切桌面习惯，随时一键逃逸回本地。</p>
+                <h3 class="bento-card__title">跨 Mac 键鼠共享</h3>
+                <p class="bento-card__desc">鼠标划过屏幕边缘即控另一台 Mac，支持跨边拖文件与雷雳线直连。</p>
               </div>
             </article>
 
@@ -539,6 +542,21 @@
 
             <article class="bento-card">
               <div class="bento-visual" aria-hidden="true">
+                <div class="keycap-row">
+                  <span class="keycap">⌘ Tab</span>
+                  <span class="keycap">⌃ ← →</span>
+                  <span class="keycap">⌃⌥ Esc</span>
+                </div>
+                <span class="bento-micro-note">7 组远控热键均可自定义</span>
+              </div>
+              <div>
+                <h3 class="bento-card__title">原生 Mac 快捷键透传</h3>
+                <p class="bento-card__desc">保留本机切应用与切桌面习惯，随时一键逃逸回本地。</p>
+              </div>
+            </article>
+
+            <article class="bento-card">
+              <div class="bento-visual" aria-hidden="true">
                 <div class="bitrate-track"><span></span></div>
                 <span class="bitrate-label">1–100 Mbps 上限 · 实时与满载预估</span>
               </div>
@@ -554,22 +572,11 @@
                   <span class="mint-pill__dot"></span>
                   Notarized Developer ID
                 </span>
-                <span class="bento-micro-note">NaCl 端到端加密 · 升级不掉系统权限</span>
-              </div>
-              <div>
-                <h3 class="bento-card__title">Apple 官方公证与安全</h3>
-                <p class="bento-card__desc">内置 SHA-256 自动更新，同账号受信任设备免密直连。</p>
-              </div>
-            </article>
-
-            <article class="bento-card">
-              <div class="bento-visual" aria-hidden="true">
                 <span class="tunnel-pill">辅助终端 · 一键端口转发</span>
-                <span class="bento-micro-note">零广告弹窗 · 不做游戏冗余 · 约 35 MB</span>
               </div>
               <div>
-                <h3 class="bento-card__title">纯净克制 · 兼顾专业进阶</h3>
-                <p class="bento-card__desc">日常办公简洁好上手，也为开发者备齐终端与端口转发。</p>
+                <h3 class="bento-card__title">官方公证 · 兼顾进阶工具</h3>
+                <p class="bento-card__desc">约 35 MB 纯净应用，端到端加密自动更新，内建终端与端口转发。</p>
               </div>
             </article>
           </div>

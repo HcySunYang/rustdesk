@@ -1,7 +1,7 @@
 # Product Marketing Context — VibeRemote
 
-**Document version:** v3
-**Last updated:** 2026-12-11
+**Document version:** v4
+**Last updated:** 2026-12-17
 
 ## Product Overview
 
@@ -76,6 +76,7 @@
 3. **开发提效三件套内建于工作台**：设备卡片一键进入桌面、双向文件传输、多页签独立远程终端，以及一键端口转发（`3000` / `5173` / `8080` 与自定义端口直通本机 `127.0.0.1`）。
 4. **全场景 P2P 打洞 + 弱网抗丢包传输**：内置 `L0–L5` 多级打洞（LAN / IPv6 / UPnP / WebRTC ICE / 端口预测 / 单侧对称 NAT 生日攻击）+ 代理 Fake-IP 绕过 + 后台无感热切，配合自适应 KCP-UDP FEC 前向纠错与独立加密高优输入通道（键鼠不受视频帧丢包队头阻塞），同时提供常驻网络 HUD 与链路诊断卡片。
 5. **工位安全闭环 + 透明码率流量**：连入可自动黑屏并静音被控端扬声器，断开严格先恢复 Gamma 与音量再自动锁屏，进程异常退出自动兜底还原；`1–100 Mbps` 自定义码率上限 + 实时流量与满载预估透明显示。
+6. **跨 Mac 键鼠共享（零视频软件 KVM）**：面向桌面上并排摆放的两台物理 Mac，零视频采集直连（不触发录屏权限与紫色录屏图标），支持双机多屏拓扑拖拽摆位与自定义切出边缘、3px 极光呼吸光带提示焦点、Magic Mouse 原生平滑滚动与惯性回弹、双方向跨边缘直接拖拽文件扔进对端 App/Chatbox、雷雳 / USB-C 网桥自动优先直连与 Wi-Fi WMM 低抖动优先，切入远端自动隐藏并锁定本机光标，内置 `⌃⌥⌘Esc` 与连按 3 次 `Esc` 四重防锁死兜底。
 
 **Why developers choose VibeRemote:** 放弃 Windows / Linux / Android 妥协和游戏串流噱头，把 35 MB 的客户端体积和全部工程精力都花在「两台 Mac 之间清晰、跟手、安全地写代码与调页面」这一件事上。
 
@@ -194,11 +195,12 @@
 ## Proof Points
 
 **Verifiable Product Facts (zero fabrication):**
-- **客户端版本与形态**：`v1.5.24`，Apple Silicon（M1–M4）原生构建，`.dmg` 安装包约 `35 MB`，要求 `macOS 12.3+`。
+- **客户端版本与形态**：`v1.5.33`，Apple Silicon（M1–M4）原生构建，`.dmg` 安装包约 `35 MB`，要求 `macOS 12.3+`。
 - **签名与分发信任**：Apple Developer ID 签名并通过 Apple 官方公证（`Notarized Developer ID`），应用内自动更新执行 SHA-256 + `codesign` + `spctl` 校验，覆盖升级保留系统权限不重弹。
 - **视频与渲染管线**：VP9 I444 4:4:4 真彩模式 + 静态高清补帧（静止降帧停编）；VideoToolbox ↔ Metal 零拷贝硬件直渲；5K/6K Retina 智能采集缩放；`1–100 Mbps` 自定义码率与实时流量统计。
 - **操控与开发者工作流**：多屏页签 + 拖出独立窗 + HiDPI 自动匹配与还原；`⌥G` 置顶小窗；`⌃⌥G` 悬浮控制中心；`Cmd+Tab` / `Cmd+Space` / `Cmd+~` / `Ctrl+方向键` 系统快捷键透传 + `⌃⌥Esc` 本地逃逸 + 7 组自定义热键；一键端口转发（`3000`/`5173`/`8080` + 自定义）；多页签独立远程终端；双栏拖拽文件快传 + 双向图片/文件剪贴板。
-- **网络与安全**：NaCl 端到端加密 + TLS 1.3 WSS；`L0–L5` 多级 P2P 打洞（含单侧对称 NAT 生日攻击与 Fake-IP 绕过）+ 后台无感热切；自适应 KCP-UDP FEC 抗丢包 + 独立加密高优输入通道；工位黑屏防窥 + 自动静音 + 断开先复位再锁屏；简体中文 / English 双语与浅色/深色系统跟随。
+- **跨 Mac 键鼠共享（软件 KVM）**：零视频轻量会话（无需录屏权限）；双机多屏拓扑拖拽摆位与自定义切出边 + 四角防误触死区；3px 极光呼吸光带与焦点切换轻胶囊；Magic Mouse 原生像素级平滑滚动与惯性；双方向跨边缘原生文件拖拽（`<=50 MB` 直投 / `>50 MB` 延迟拉取进度浮条）与双向图文/Finder 文件剪贴板；雷雳 `bridge0` 优先直连 + Wi-Fi WMM 低抖动 + 休眠唤醒自愈；切入对端隐藏并锁定本机光标，四重本地防锁死逃逸（`⌃⌥⌘Esc` + 600ms 连按 3 次 `Esc` + 心跳超时 + `Drop`/`atexit`）。
+- **网络与安全**：NaCl 端到端加密 + TLS 1.3 WSS；`L0–L5` 多级 P2P 打洞（含单侧对称 NAT 生日攻击与 Fake-IP 绕过）+ 后台无感热切；`VRV1` 帧级 UDP 视频传输 + 自适应 FEC 抗丢包 + 独立加密高优输入通道；工位黑屏防窥 + 自动静音 + 断开先复位再锁屏；简体中文 / English 双语与浅色/深色系统跟随。
 
 **Explicitly NOT claimed (until verified / shipped):**
 - 无虚构下载量、日活、评分或企业背书 Logo。
@@ -227,6 +229,7 @@
 
 ## Changelog
 *Newest first. One line per revision: what changed and why.*
+- v4 (2026-12-17) — Added shipped Mac-to-Mac Input Share (Software KVM: zero-video session, multi-display drag layout, cross-edge file drag-and-drop, Thunderbolt bridge direct link, 4-layer anti-lockout) and synced client proof points to v1.5.33.
 - v3 (2026-12-11) — Broadened portal external messaging from developer-only to all Mac remote office & pro workflows; replaced Hero/Stage mockups with sanitized real screenshots showcasing the floating Control Center.
 - v2 (2026-12-11) — Adopted 4-page portal architecture (`/`, `/features`, `/network`, `/faq`), visual-first low-copy homepage rule, and expanded Hero/showcase to cover full 6-dimension shipped capabilities.
 - v1 (2026-12-11) — Initial product marketing context grounded in `PRD.md`, `roadmap.md` (through Phase 1I S5), and existing `portal/` audit.

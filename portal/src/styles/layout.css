@@ -1499,7 +1499,7 @@ html.is-mobile-ua .btn-copy-link {
 @media (max-width: 900px) {
   .section,
   .experience {
-    padding: 64px 0;
+    padding: 56px 0;
   }
 
   .exp-runway {
@@ -1513,57 +1513,115 @@ html.is-mobile-ua .btn-copy-link {
     display: block;
   }
 
+  /* Interleave step headers and visual panels into 4 self-contained story cards */
   .exp-grid {
-    grid-template-columns: 1fr;
-    gap: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
   }
 
-  .exp-step {
+  .exp-steps,
+  .exp-stage-wrap,
+  .exp-stage {
+    display: contents;
+  }
+
+  .exp-step[data-exp-step="0"] { order: 1; }
+  .exp-panel[data-panel="0"] { order: 2; }
+  .exp-step[data-exp-step="1"] { order: 3; }
+  .exp-panel[data-panel="1"] { order: 4; }
+  .exp-step[data-exp-step="2"] { order: 5; }
+  .exp-panel[data-panel="2"] { order: 6; }
+  .exp-step[data-exp-step="3"] { order: 7; }
+  .exp-panel[data-panel="3"] { order: 8; }
+
+  .exp-step,
+  .exp-step.is-active,
+  .exp-step:hover {
     min-height: auto;
-    padding: 18px 20px 18px 24px;
+    padding: 18px 18px 14px;
+    border-radius: 20px 20px 0 0;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-default);
+    border-bottom: 0;
+    box-shadow: none;
+    cursor: default;
   }
 
   .exp-step::before,
   .exp-step::after {
-    top: 18px;
-    bottom: 18px;
-  }
-
-  .exp-step.is-active::after {
-    transform: scaleY(1);
+    display: none;
   }
 
   .exp-step__title {
-    font-size: 18px;
+    font-size: 17.5px;
     margin-bottom: 4px;
+    color: var(--text-primary);
   }
 
   .exp-step__desc {
-    font-size: 14px;
+    font-size: 13.5px;
+    line-height: 1.55;
   }
 
-  .exp-stage-wrap {
-    position: static;
-  }
-
-  .exp-stage {
-    min-height: 360px;
-    max-height: none;
-    aspect-ratio: auto;
-  }
-
-  .exp-panel {
-    position: relative;
-    display: none;
-    padding: 20px;
-  }
-
+  .exp-panel,
   .exp-panel.is-active {
-    display: flex;
+    position: static;
+    display: block;
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+    padding: 0;
+    margin-bottom: 20px;
+    border-radius: 0 0 20px 20px;
+    border: 1px solid var(--border-default);
+    border-top: 0;
+    overflow: hidden;
+    background: #0b1120;
+    box-shadow: var(--shadow-card);
+  }
+
+  .exp-panel[data-panel="3"] {
+    margin-bottom: 0;
   }
 
   .multiscreen-showcase {
+    display: block;
     height: auto;
+    border-radius: 0;
+    border: 0;
+    box-shadow: none;
+    background: #0b1120;
+  }
+
+  .multiscreen-showcase img {
+    width: 100%;
+    height: auto;
+    max-height: none;
+    display: block;
+    object-fit: contain;
+  }
+
+  .showcase-pills {
+    position: static;
+    padding: 10px 14px;
+    background: #0f172a;
+    border-top: 1px solid rgba(148, 163, 184, 0.14);
+    gap: 6px;
+  }
+
+  .showcase-pill {
+    font-size: 11px;
+    padding: 4px 10px;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .exp-panel .stage-card {
+    border-radius: 0;
+    border: 0;
+    box-shadow: none;
+    padding: 18px 16px;
   }
 }
 

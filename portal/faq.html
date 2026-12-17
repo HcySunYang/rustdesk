@@ -6,7 +6,7 @@
     <title>常见问题 — VibeRemote</title>
     <meta
       name="description"
-      content="VibeRemote 常见问题：Apple Silicon 芯片与 macOS 12.3+ 要求、内测邀请码获取方式、iOS 规划、企业网 P2P 打洞与断网恢复说明。"
+      content="VibeRemote 常见问题：Apple Silicon 芯片与 macOS 12.3+ 要求、内测邀请码获取方式、跨 Mac 键鼠共享与硬逃逸、iOS 规划、企业网 P2P 打洞与断网恢复说明。"
     />
     <meta name="theme-color" content="#f4f7fc" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#0b101d" media="(prefers-color-scheme: dark)" />
@@ -111,10 +111,14 @@
               <h3>按量中继会不会很费流量？</h3>
               <p>P2P 直连命中时中继流量为零；走中继时画面静止自动停编，也可在控制中心用 1–100 Mbps 滑块封顶并实时查看本次已用流量。</p>
             </div>
+            <div class="faq-item">
+              <h3>跨 Mac 键鼠共享需要录屏权限或单独买对拷线吗？</h3>
+              <p>都不需要。键鼠共享走零视频轻量通道，不申请录屏权限，同 Wi-Fi / 局域网即可直接互通；手边有雷雳或 USB-C 线时插上会自动优先走雷雳网桥直连。</p>
+            </div>
           </article>
 
           <article class="faq-group">
-            <span class="faq-group__badge">隐私与快捷键</span>
+            <span class="faq-group__badge">隐私、快捷键与键鼠共享</span>
             <div class="faq-item">
               <h3>开启隐私黑屏或改 HiDPI 分辨率，断网会卡死吗？</h3>
               <p>不会。Gamma、扬声器静音与显示器原分辨率/刷新率均存快照，正常断开、锁屏或进程异常退出均自动还原。</p>
@@ -122,6 +126,10 @@
             <div class="faq-item">
               <h3>全屏快捷键透传会和常用办公或开发软件冲突吗？</h3>
               <p>系统键透传支持独立开关；7 组远控功能热键全部可在控制中心自定义（切屏热键支持清空），随时按 Ctrl+Opt+Esc 可释放抓键并退出全屏。</p>
+            </div>
+            <div class="faq-item">
+              <h3>键鼠共享切到另一台 Mac 后，断网或卡住会锁死本机鼠标吗？</h3>
+              <p>不会。除心跳超时与进程退出自动恢复本机光标外，随时按 ⌃⌥⌘Esc 或 600ms 内连按 3 次 Esc 都会在底层事件拦截入口立刻交还本机控制权。</p>
             </div>
           </article>
         </div>
