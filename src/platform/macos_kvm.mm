@@ -8,14 +8,18 @@
 #import <Carbon/Carbon.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <dlfcn.h>
+#import <mach/mach_time.h>
 #import <pthread.h>
+#import <sys/sysctl.h>
 #import <time.h>
 
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -41,6 +45,44 @@ static constexpr uint64_t kRelevantModifierFlags =
 static constexpr CGEventField kScrollPhaseField = static_cast<CGEventField>(99);
 static constexpr CGEventField kMomentumPhaseField = static_cast<CGEventField>(123);
 
+// Private WindowServer / DockSwipe CGEvent types & fields (consistent across macOS 10.11–27).
+static constexpr uint32_t kCgsEventGesture = 29;
+static constexpr uint32_t kCgsEventDockControl = 30;
+static constexpr CGEventField kCgsEventTypeField = static_cast<CGEventField>(55);
+static constexpr CGEventField kCgEventGestureMagicField = static_cast<CGEventField>(41);
+static constexpr CGEventField kCgEventGestureHidTypeField = static_cast<CGEventField>(110);
+static constexpr CGEventField kCgEventGestureScrollYField = static_cast<CGEventField>(119);
+static constexpr CGEventField kCgEventGestureSwipeMotionField = static_cast<CGEventField>(123);
+static constexpr CGEventField kCgEventGestureSwipeProgressField = static_cast<CGEventField>(124);
+static constexpr CGEventField kCgEventGestureSwipeVelXField = static_cast<CGEventField>(129);
+static constexpr CGEventField kCgEventGestureSwipeVelYField = static_cast<CGEventField>(130);
+static constexpr CGEventField kCgEventGesturePhaseField = static_cast<CGEventField>(132);
+static constexpr CGEventField kCgEventGesturePhaseAliasField = static_cast<CGEventField>(134);
+static constexpr CGEventField kCgEventGestureProgressBitsField = static_cast<CGEventField>(135);
+static constexpr CGEventField kCgEventGestureInvertedField = static_cast<CGEventField>(136);
+static constexpr CGEventField kCgEventGestureZoomDeltaXField = static_cast<CGEventField>(139);
+static constexpr CGEventField kCgEventGestureMotionAliasField = static_cast<CGEventField>(165);
+static constexpr uint16_t kCgEventRawIoHidPayloadTag = 4205;
+
+// IOHIDEvent types, fields, and phases (Apple open-source IOHIDEventTypes.h).
+static constexpr uint32_t kIoHidEventTypeVelocity = 9;
+static constexpr uint32_t kIoHidEventTypeDockSwipe = 23;
+static constexpr uint32_t kIoHidFieldDockSwipeMotion = (kIoHidEventTypeDockSwipe << 16) + 1;
+static constexpr uint32_t kIoHidFieldDockSwipeProgress = (kIoHidEventTypeDockSwipe << 16) + 2;
+static constexpr uint32_t kIoHidFieldDockSwipeFlavor = (kIoHidEventTypeDockSwipe << 16) + 5;
+static constexpr uint32_t kIoHidFieldVelocityX = (kIoHidEventTypeVelocity << 16) + 0;
+static constexpr uint32_t kIoHidFieldVelocityY = (kIoHidEventTypeVelocity << 16) + 1;
+static constexpr uint32_t kIoHidFieldVelocityZ = (kIoHidEventTypeVelocity << 16) + 2;
+static constexpr uint16_t kIoHidGestureFlavorDockPrimary = 3;
+static constexpr uint32_t kIoHidGestureMotionHorizontal = 1;
+static constexpr uint32_t kIoHidGestureMotionVertical = 2;
+static constexpr uint32_t kIoHidPhaseBegan = 1;
+static constexpr uint32_t kIoHidPhaseChanged = 2;
+static constexpr uint32_t kIoHidPhaseEnded = 4;
+static constexpr uint32_t kIoHidPhaseCancelled = 8;
+static constexpr uint32_t kIoHidPhaseMayBegin = 128;
+static constexpr uint8_t kDockSwipeInvertedUnknown = 0xFFu;
+
 enum MacKvmEventKind : uint32_t {
     MAC_KVM_EVENT_MOUSE_MOVE = 1,
     MAC_KVM_EVENT_MOUSE_DOWN = 2,
@@ -56,6 +98,7 @@ enum MacKvmEventKind : uint32_t {
     MAC_KVM_EVENT_LOCAL_LEFT_DOWN = 12,
     MAC_KVM_EVENT_LOCAL_LEFT_UP = 13,
     MAC_KVM_EVENT_LOCAL_LEFT_DRAG = 14,
+    MAC_KVM_EVENT_DOCK_SWIPE = 15,
 };
 
 struct MacKvmEvent {
@@ -74,7 +117,15 @@ struct MacKvmEvent {
     uint8_t is_autorepeat;
     uint8_t _pad;
     uint64_t flags;
+    uint32_t gesture_motion;
+    uint32_t gesture_phase;
+    float gesture_progress;
+    float gesture_velocity_x;
+    float gesture_velocity_y;
+    uint8_t gesture_inverted;
+    uint8_t _pad2[3];
 };
+static_assert(sizeof(MacKvmEvent) == 80, "MacKvmEvent layout must match Rust FFI struct");
 
 typedef void (*MacKvmEventCallback)(const MacKvmEvent *event, void *user_ctx);
 typedef void (*MacKvmDisplayCallback)(void *user_ctx);
@@ -86,7 +137,9 @@ std::atomic<int32_t> g_mode{0};
 // Strictly balances CGDisplayHideCursor / CGDisplayShowCursor.
 std::atomic<bool> g_cursor_hidden{false};
 std::atomic<CFMachPortRef> g_event_tap{nullptr};
+std::atomic<CFMachPortRef> g_gesture_tap{nullptr};
 std::atomic<CFRunLoopRef> g_run_loop{nullptr};
+std::atomic<int32_t> g_synthetic_gesture_passthrough{0};
 
 // Lock-free park anchor and warp-delta compensation state for ActiveRemote.
 std::atomic<bool> g_has_park{false};
@@ -114,6 +167,98 @@ int g_esc_count = 0;
 uint64_t g_tap_disable_timestamps_ns[kTapDisableThreshold] = {0, 0, 0};
 int g_tap_disable_count = 0;
 uint64_t g_last_rehide_ns = 0;
+bool g_suppressing_dock_swipe = false;
+bool g_local_dock_swipe_active = false;
+
+// Dynamically resolved CoreGraphics / SkyLight / IOKit HIDEvent symbols.
+// Resolved once outside the tap callback via EnsureGestureSymbolsResolved().
+using CgEventCopyIoHidEventFn = CFTypeRef (*)(CGEventRef);
+using SlEventSetIoHidEventFn = void (*)(CGEventRef, CFTypeRef);
+using IoHidEventCreateFn = CFTypeRef (*)(CFAllocatorRef, uint32_t, uint64_t, uint32_t);
+using IoHidEventGetTypeFn = uint32_t (*)(CFTypeRef);
+using IoHidEventGetPhaseFn = uint32_t (*)(CFTypeRef);
+using IoHidEventGetIntFn = int64_t (*)(CFTypeRef, uint32_t);
+using IoHidEventSetIntFn = void (*)(CFTypeRef, uint32_t, int64_t);
+using IoHidEventGetDoubleFn = double (*)(CFTypeRef, uint32_t);
+using IoHidEventSetDoubleFn = void (*)(CFTypeRef, uint32_t, double);
+using IoHidEventGetEventFn = CFTypeRef (*)(CFTypeRef, uint32_t);
+using IoHidEventAppendEventFn = void (*)(CFTypeRef, CFTypeRef, uint32_t);
+
+struct GestureSymbols {
+    CgEventCopyIoHidEventFn cg_copy_iohid = nullptr;
+    SlEventSetIoHidEventFn sl_set_iohid = nullptr;
+    IoHidEventCreateFn iohid_create = nullptr;
+    IoHidEventGetTypeFn iohid_get_type = nullptr;
+    IoHidEventGetPhaseFn iohid_get_phase = nullptr;
+    IoHidEventGetIntFn iohid_get_int = nullptr;
+    IoHidEventSetIntFn iohid_set_int = nullptr;
+    IoHidEventGetDoubleFn iohid_get_double = nullptr;
+    IoHidEventSetDoubleFn iohid_set_double = nullptr;
+    IoHidEventGetEventFn iohid_get_event = nullptr;
+    IoHidEventAppendEventFn iohid_append_event = nullptr;
+};
+
+GestureSymbols g_gesture_syms{};
+
+void EnsureGestureSymbolsResolved() {
+    static std::once_flag once;
+    std::call_once(once, []() {
+        g_gesture_syms.cg_copy_iohid = reinterpret_cast<CgEventCopyIoHidEventFn>(
+            dlsym(RTLD_DEFAULT, "CGEventCopyIOHIDEvent"));
+        g_gesture_syms.iohid_create = reinterpret_cast<IoHidEventCreateFn>(
+            dlsym(RTLD_DEFAULT, "IOHIDEventCreate"));
+        g_gesture_syms.iohid_get_type = reinterpret_cast<IoHidEventGetTypeFn>(
+            dlsym(RTLD_DEFAULT, "IOHIDEventGetType"));
+        g_gesture_syms.iohid_get_phase = reinterpret_cast<IoHidEventGetPhaseFn>(
+            dlsym(RTLD_DEFAULT, "IOHIDEventGetPhase"));
+        g_gesture_syms.iohid_get_int = reinterpret_cast<IoHidEventGetIntFn>(
+            dlsym(RTLD_DEFAULT, "IOHIDEventGetIntegerValue"));
+        g_gesture_syms.iohid_set_int = reinterpret_cast<IoHidEventSetIntFn>(
+            dlsym(RTLD_DEFAULT, "IOHIDEventSetIntegerValue"));
+        g_gesture_syms.iohid_get_double = reinterpret_cast<IoHidEventGetDoubleFn>(
+            dlsym(RTLD_DEFAULT, "IOHIDEventGetDoubleValue"));
+        g_gesture_syms.iohid_set_double = reinterpret_cast<IoHidEventSetDoubleFn>(
+            dlsym(RTLD_DEFAULT, "IOHIDEventSetDoubleValue"));
+        g_gesture_syms.iohid_get_event = reinterpret_cast<IoHidEventGetEventFn>(
+            dlsym(RTLD_DEFAULT, "IOHIDEventGetEvent"));
+        g_gesture_syms.iohid_append_event = reinterpret_cast<IoHidEventAppendEventFn>(
+            dlsym(RTLD_DEFAULT, "IOHIDEventAppendEvent"));
+
+        void *skylight = dlopen(
+            "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY);
+        if (skylight != nullptr) {
+            g_gesture_syms.sl_set_iohid = reinterpret_cast<SlEventSetIoHidEventFn>(
+                dlsym(skylight, "SLEventSetIOHIDEvent"));
+        }
+    });
+}
+
+uint32_t QueryOsMajorVersion() {
+    static std::atomic<uint32_t> cached{0};
+    uint32_t val = cached.load(std::memory_order_acquire);
+    if (val != 0) {
+        return val;
+    }
+    char ver[32] = {0};
+    size_t sz = sizeof(ver);
+    int major = 0;
+    if (sysctlbyname("kern.osproductversion", ver, &sz, nullptr, 0) == 0 &&
+        std::sscanf(ver, "%d", &major) == 1 && major > 0) {
+        val = static_cast<uint32_t>(major);
+        cached.store(val, std::memory_order_release);
+        return val;
+    }
+    return 15;
+}
+
+// Controlled-side synthetic DockSwipe injection state (NEVER touched by tap callbacks or atexit).
+std::mutex g_inject_dock_swipe_mutex;
+bool g_inject_active = false;
+uint32_t g_inject_motion = kIoHidGestureMotionHorizontal;
+bool g_inject_has_changed = false;
+double g_inject_last_progress = 0.0;
+double g_inject_last_delta = 0.0;
+uint32_t g_inject_os_major = 15;
 
 // Lock-free modifier & toggle-key suppression state (mutated on CFRunLoop thread and
 // reset atomically on RestoreCursorToLocalInline / start / stop).
@@ -611,6 +756,473 @@ CGEventRef KvmEventTapCallback(
     return nullptr;
 }
 
+inline bool ConsumeSyntheticGesturePassthrough() {
+    int32_t cur = g_synthetic_gesture_passthrough.load(std::memory_order_acquire);
+    while (cur > 0) {
+        if (g_synthetic_gesture_passthrough.compare_exchange_weak(
+                cur, cur - 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline void EmitDockSwipeEvent(
+    uint32_t motion,
+    uint32_t phase,
+    double progress,
+    double vel_x,
+    double vel_y,
+    uint8_t inverted) {
+    MacKvmEvent ev{};
+    ev.kind = MAC_KVM_EVENT_DOCK_SWIPE;
+    ev.gesture_motion = motion;
+    ev.gesture_phase = phase;
+    ev.gesture_progress = static_cast<float>(std::isfinite(progress) ? progress : 0.0);
+    ev.gesture_velocity_x = static_cast<float>(std::isfinite(vel_x) ? vel_x : 0.0);
+    ev.gesture_velocity_y = static_cast<float>(std::isfinite(vel_y) ? vel_y : 0.0);
+    ev.gesture_inverted = inverted;
+    EmitEvent(ev);
+}
+
+// Dedicated session-level gesture tap for DockControl (30) + companion Gesture (29).
+// Strictly lock-free, zero-ObjC, zero-logging. Passes everything untouched in ActiveLocal.
+CGEventRef KvmGestureTapCallback(
+    CGEventTapProxy /*proxy*/,
+    CGEventType type,
+    CGEventRef event,
+    void * /*refcon*/) {
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        g_suppressing_dock_swipe = false;
+        g_local_dock_swipe_active = false;
+        CFMachPortRef gtap = g_gesture_tap.load(std::memory_order_acquire);
+        if (gtap != nullptr) {
+            CGEventTapEnable(gtap, true);
+        }
+        return event;
+    }
+
+    if (event == nullptr) {
+        return event;
+    }
+
+    int64_t et_field = CGEventGetIntegerValueField(event, kCgsEventTypeField);
+    const uint32_t et = (et_field > 0)
+        ? static_cast<uint32_t>(et_field)
+        : static_cast<uint32_t>(type);
+
+    if (CGEventGetIntegerValueField(event, kCGEventSourceUserData) == kEnigoInputExtraValue) {
+        if (et == kCgsEventGesture || et == kCgsEventDockControl) {
+            ConsumeSyntheticGesturePassthrough();
+        }
+        return event;
+    }
+
+    if ((et == kCgsEventGesture || et == kCgsEventDockControl) &&
+        ConsumeSyntheticGesturePassthrough()) {
+        return event;
+    }
+
+    int64_t hid_type = CGEventGetIntegerValueField(event, kCgEventGestureHidTypeField);
+    int64_t motion = CGEventGetIntegerValueField(event, kCgEventGestureSwipeMotionField);
+    int64_t phase = CGEventGetIntegerValueField(event, kCgEventGesturePhaseField);
+    double progress = CGEventGetDoubleValueField(event, kCgEventGestureSwipeProgressField);
+    double vel_x = CGEventGetDoubleValueField(event, kCgEventGestureSwipeVelXField);
+    double vel_y = CGEventGetDoubleValueField(event, kCgEventGestureSwipeVelYField);
+    uint8_t inverted = kDockSwipeInvertedUnknown;
+
+    const bool has_cg_fields = (hid_type == kIoHidEventTypeDockSwipe);
+    if (has_cg_fields) {
+        const int64_t inv_raw = CGEventGetIntegerValueField(event, kCgEventGestureInvertedField);
+        if (inv_raw == 0 || inv_raw == 1) {
+            inverted = static_cast<uint8_t>(inv_raw);
+        }
+    }
+
+    // Fallback to attached IOHIDEvent when CGEvent fields are absent (macOS 27+) or
+    // when terminal velocity lives only on the child kIOHIDEventTypeVelocity event.
+    const bool need_iohid_full = (!has_cg_fields && (et == kCgsEventDockControl || et == kCgsEventGesture));
+    const bool need_iohid_vel = (has_cg_fields &&
+        (phase == kIoHidPhaseEnded || phase == kIoHidPhaseCancelled) &&
+        vel_x == 0.0 && vel_y == 0.0);
+    if ((need_iohid_full || need_iohid_vel) &&
+        g_gesture_syms.cg_copy_iohid != nullptr &&
+        g_gesture_syms.iohid_get_type != nullptr) {
+        CFTypeRef hid = g_gesture_syms.cg_copy_iohid(event);
+        if (hid != nullptr) {
+            if (g_gesture_syms.iohid_get_type(hid) == kIoHidEventTypeDockSwipe) {
+                if (need_iohid_full) {
+                    hid_type = kIoHidEventTypeDockSwipe;
+                    if (g_gesture_syms.iohid_get_phase != nullptr) {
+                        phase = static_cast<int64_t>(g_gesture_syms.iohid_get_phase(hid));
+                    }
+                    if (g_gesture_syms.iohid_get_int != nullptr) {
+                        motion = g_gesture_syms.iohid_get_int(hid, kIoHidFieldDockSwipeMotion);
+                    }
+                    if (g_gesture_syms.iohid_get_double != nullptr) {
+                        progress = g_gesture_syms.iohid_get_double(hid, kIoHidFieldDockSwipeProgress);
+                    }
+                }
+                if (vel_x == 0.0 && vel_y == 0.0 &&
+                    g_gesture_syms.iohid_get_event != nullptr &&
+                    g_gesture_syms.iohid_get_double != nullptr) {
+                    CFTypeRef vel_child = g_gesture_syms.iohid_get_event(hid, kIoHidEventTypeVelocity);
+                    if (vel_child != nullptr) {
+                        vel_x = g_gesture_syms.iohid_get_double(vel_child, kIoHidFieldVelocityX);
+                        vel_y = g_gesture_syms.iohid_get_double(vel_child, kIoHidFieldVelocityY);
+                        // On macOS <= 26, CGEvent field 124 (progress) is already converted to
+                        // logical Space direction when field 136 (inverted) == 1, whereas raw
+                        // IOHIDEvent VelocityX stays in physical finger direction.
+                        if (!need_iohid_full &&
+                            QueryOsMajorVersion() < 27 &&
+                            motion == kIoHidGestureMotionHorizontal &&
+                            inverted == 1) {
+                            vel_x = -vel_x;
+                        }
+                    }
+                }
+            }
+            CFRelease(hid);
+        }
+    }
+
+    const bool is_dock_swipe =
+        (et == kCgsEventDockControl || et == kCgsEventGesture) &&
+        (hid_type == kIoHidEventTypeDockSwipe) &&
+        (motion == kIoHidGestureMotionHorizontal || motion == kIoHidGestureMotionVertical);
+
+    if (!is_dock_swipe) {
+        // Suppress companion type-29 marker ONLY while actively suppressing a DockSwipe.
+        if (et == kCgsEventGesture && g_suppressing_dock_swipe) {
+            return nullptr;
+        }
+        return event;
+    }
+
+    const int32_t mode = g_mode.load(std::memory_order_acquire);
+    const uint32_t u_motion = static_cast<uint32_t>(motion);
+    const uint32_t u_phase = static_cast<uint32_t>(phase);
+
+    if (mode == 0) {
+        // ActiveLocal: self-heal any stale remote suppression on a brand-new local swipe,
+        // and only suppress orphan tail frames from an interrupted remote swipe.
+        if (g_suppressing_dock_swipe) {
+            if (u_phase == kIoHidPhaseMayBegin || u_phase == kIoHidPhaseBegan) {
+                g_suppressing_dock_swipe = false;
+            } else {
+                if (u_phase == kIoHidPhaseEnded || u_phase == kIoHidPhaseCancelled) {
+                    g_suppressing_dock_swipe = false;
+                }
+                return nullptr;
+            }
+        }
+        if (u_phase == kIoHidPhaseBegan || u_phase == kIoHidPhaseChanged) {
+            g_local_dock_swipe_active = true;
+        } else if (u_phase == kIoHidPhaseEnded || u_phase == kIoHidPhaseCancelled) {
+            g_local_dock_swipe_active = false;
+        }
+        return event;
+    }
+
+    // ActiveRemote: if a local Dock swipe began before focus switched to remote, let its
+    // remaining Changed/Ended/Cancelled frames finish locally so local Dock never stalls.
+    if (g_local_dock_swipe_active) {
+        if (u_phase == kIoHidPhaseChanged) {
+            return event;
+        }
+        if (u_phase == kIoHidPhaseEnded || u_phase == kIoHidPhaseCancelled) {
+            g_local_dock_swipe_active = false;
+            return event;
+        }
+        if (u_phase == kIoHidPhaseMayBegin || u_phase == kIoHidPhaseBegan) {
+            g_local_dock_swipe_active = false;
+        }
+    }
+
+    // ActiveRemote: suppress local Dock transition and forward to controlled Mac.
+    if (u_phase == kIoHidPhaseMayBegin) {
+        return nullptr;
+    }
+    if (u_phase == kIoHidPhaseBegan) {
+        g_suppressing_dock_swipe = true;
+        EmitDockSwipeEvent(u_motion, kIoHidPhaseBegan, progress, vel_x, vel_y, inverted);
+        return nullptr;
+    }
+    if (u_phase == kIoHidPhaseChanged) {
+        if (!g_suppressing_dock_swipe) {
+            g_suppressing_dock_swipe = true;
+            EmitDockSwipeEvent(u_motion, kIoHidPhaseBegan, 0.0, 0.0, 0.0, inverted);
+        }
+        EmitDockSwipeEvent(u_motion, kIoHidPhaseChanged, progress, vel_x, vel_y, inverted);
+        return nullptr;
+    }
+    if (u_phase == kIoHidPhaseEnded || u_phase == kIoHidPhaseCancelled) {
+        if (!g_suppressing_dock_swipe) {
+            if (u_phase == kIoHidPhaseEnded &&
+                (progress != 0.0 || vel_x != 0.0 || vel_y != 0.0)) {
+                EmitDockSwipeEvent(u_motion, kIoHidPhaseBegan, 0.0, 0.0, 0.0, inverted);
+                EmitDockSwipeEvent(u_motion, kIoHidPhaseEnded, progress, vel_x, vel_y, inverted);
+            }
+            return nullptr;
+        }
+        g_suppressing_dock_swipe = false;
+        EmitDockSwipeEvent(u_motion, u_phase, progress, vel_x, vel_y, inverted);
+        return nullptr;
+    }
+
+    return g_suppressing_dock_swipe ? nullptr : event;
+}
+
+#pragma pack(push, 1)
+struct RawIoHidEventBase {
+    uint32_t size;
+    uint32_t type;
+    uint32_t options;
+    uint8_t depth;
+    uint8_t reserved[3];
+};
+
+struct RawIoHidFluidGestureData {
+    RawIoHidEventBase base;
+    int32_t position_x;
+    int32_t position_y;
+    int32_t position_z;
+    uint32_t swipe_mask;
+    uint16_t gesture_motion;
+    uint16_t gesture_flavor;
+    int32_t swipe_progress;
+};
+
+struct RawIoHidVelocityData {
+    RawIoHidEventBase base;
+    int32_t velocity_x;
+    int32_t velocity_y;
+    int32_t velocity_z;
+};
+
+struct RawIoHidQueueHeader {
+    uint64_t timestamp;
+    uint64_t sender_id;
+    uint32_t options;
+    uint32_t attribute_length;
+    uint32_t event_count;
+};
+#pragma pack(pop)
+
+static_assert(sizeof(RawIoHidEventBase) == 16, "unexpected IOHID event base layout");
+static_assert(sizeof(RawIoHidFluidGestureData) == 40, "unexpected IOHID fluid gesture layout");
+static_assert(sizeof(RawIoHidVelocityData) == 28, "unexpected IOHID velocity layout");
+static_assert(sizeof(RawIoHidQueueHeader) == 28, "unexpected IOHID queue header layout");
+
+inline int32_t DoubleToFixed1616(double v) {
+    if (!std::isfinite(v)) {
+        return 0;
+    }
+    const double scaled = v * 65536.0;
+    if (scaled >= static_cast<double>(INT32_MAX)) {
+        return INT32_MAX;
+    }
+    if (scaled <= static_cast<double>(INT32_MIN)) {
+        return INT32_MIN;
+    }
+    int32_t fixed = static_cast<int32_t>(scaled);
+    if (fixed == 0 && v != 0.0) {
+        return v > 0.0 ? 1 : -1;
+    }
+    return fixed;
+}
+
+inline double AxisDenormalFloat(uint32_t motion) {
+    if (motion == kIoHidGestureMotionHorizontal) {
+        return 1.401298464324817e-45;  // IEEE-754 float bits 0x1
+    }
+    if (motion == kIoHidGestureMotionVertical) {
+        return 2.802596928649634e-45;  // IEEE-754 float bits 0x2
+    }
+    return 4.203895392974451e-45;      // IEEE-754 float bits 0x3
+}
+
+// Fallback serializer for macOS 27+ if SLEventSetIOHIDEvent is unavailable.
+CGEventRef AugmentDockSwipeWithRawField4205(
+    CGEventRef base_event,
+    uint32_t motion,
+    uint32_t phase,
+    double progress,
+    double vel_x,
+    double vel_y) {
+    if (base_event == nullptr) {
+        return nullptr;
+    }
+    CFDataRef data = CGEventCreateData(kCFAllocatorDefault, base_event);
+    if (data == nullptr) {
+        return nullptr;
+    }
+    const uint8_t *bytes = CFDataGetBytePtr(data);
+    const CFIndex len = CFDataGetLength(data);
+    if (len < 4 || bytes[0] != 0 || bytes[1] != 0 || bytes[2] != 0 || bytes[3] != 2) {
+        CFRelease(data);
+        return nullptr;
+    }
+
+    const bool include_vel =
+        (phase == kIoHidPhaseEnded || phase == kIoHidPhaseCancelled || vel_x != 0.0 || vel_y != 0.0);
+    const size_t payload_len = sizeof(RawIoHidQueueHeader) + sizeof(RawIoHidFluidGestureData) +
+        (include_vel ? sizeof(RawIoHidVelocityData) : 0);
+    const size_t total_len = static_cast<size_t>(len) + 4 + payload_len;
+    uint8_t *buf = static_cast<uint8_t *>(std::calloc(1, total_len));
+    if (buf == nullptr) {
+        CFRelease(data);
+        return nullptr;
+    }
+
+    std::memcpy(buf, bytes, static_cast<size_t>(len));
+    buf[len] = static_cast<uint8_t>((payload_len >> 8) & 0xFFu);
+    buf[len + 1] = static_cast<uint8_t>(payload_len & 0xFFu);
+    buf[len + 2] = static_cast<uint8_t>((kCgEventRawIoHidPayloadTag >> 8) & 0xFFu);
+    buf[len + 3] = static_cast<uint8_t>(kCgEventRawIoHidPayloadTag & 0xFFu);
+
+    uint8_t *p = buf + len + 4;
+    auto *hdr = reinterpret_cast<RawIoHidQueueHeader *>(p);
+    hdr->timestamp = mach_absolute_time();
+    hdr->options = (phase & 0xFFu) << 24;
+    hdr->event_count = include_vel ? 2u : 1u;
+
+    auto *fluid = reinterpret_cast<RawIoHidFluidGestureData *>(p + sizeof(RawIoHidQueueHeader));
+    fluid->base.size = sizeof(RawIoHidFluidGestureData);
+    fluid->base.type = kIoHidEventTypeDockSwipe;
+    fluid->base.options = (phase & 0xFFu) << 24;
+    fluid->gesture_motion = static_cast<uint16_t>(motion);
+    fluid->gesture_flavor = kIoHidGestureFlavorDockPrimary;
+    fluid->swipe_progress = DoubleToFixed1616(progress);
+
+    if (include_vel) {
+        auto *vel = reinterpret_cast<RawIoHidVelocityData *>(
+            p + sizeof(RawIoHidQueueHeader) + sizeof(RawIoHidFluidGestureData));
+        vel->base.size = sizeof(RawIoHidVelocityData);
+        vel->base.type = kIoHidEventTypeVelocity;
+        vel->base.depth = 1;
+        vel->velocity_x = DoubleToFixed1616(vel_x);
+        vel->velocity_y = DoubleToFixed1616(vel_y);
+    }
+
+    CFRelease(data);
+    CFDataRef augmented_data =
+        CFDataCreate(kCFAllocatorDefault, buf, static_cast<CFIndex>(total_len));
+    std::free(buf);
+    if (augmented_data == nullptr) {
+        return nullptr;
+    }
+    CGEventRef result = CGEventCreateFromData(kCFAllocatorDefault, augmented_data);
+    CFRelease(augmented_data);
+    return result;
+}
+
+void PostSingleDockSwipeStep(
+    uint32_t motion,
+    uint32_t phase,
+    double progress,
+    double vel_x,
+    double vel_y,
+    uint32_t os_major) {
+    EnsureGestureSymbolsResolved();
+
+    CGEventRef e30 = CGEventCreate(nullptr);
+    if (e30 == nullptr) {
+        return;
+    }
+    CGEventRef e29 = CGEventCreate(nullptr);
+    if (e29 == nullptr) {
+        CFRelease(e30);
+        return;
+    }
+
+    static constexpr int64_t kLegacyMagicField41 = 33231;
+
+    CGEventSetIntegerValueField(e29, kCgsEventTypeField, kCgsEventGesture);
+    CGEventSetIntegerValueField(e29, kCgEventGestureMagicField, kLegacyMagicField41);
+    CGEventSetIntegerValueField(e29, kCGEventSourceUserData, kEnigoInputExtraValue);
+
+    CGEventSetIntegerValueField(e30, kCgsEventTypeField, kCgsEventDockControl);
+    CGEventSetIntegerValueField(e30, kCgEventGestureHidTypeField, kIoHidEventTypeDockSwipe);
+    CGEventSetIntegerValueField(e30, kCgEventGesturePhaseField, phase);
+    CGEventSetIntegerValueField(e30, kCgEventGesturePhaseAliasField, phase);
+    CGEventSetDoubleValueField(e30, kCgEventGestureSwipeProgressField, progress);
+    CGEventSetIntegerValueField(e30, kCgEventGestureSwipeMotionField, motion);
+    CGEventSetIntegerValueField(e30, kCgEventGestureMotionAliasField, motion);
+    CGEventSetIntegerValueField(e30, kCgEventGestureInvertedField, 0);
+    CGEventSetIntegerValueField(e30, kCgEventGestureMagicField, kLegacyMagicField41);
+
+    const float progress_f32 = static_cast<float>(progress);
+    uint32_t progress_u32 = 0;
+    std::memcpy(&progress_u32, &progress_f32, sizeof(progress_f32));
+    CGEventSetIntegerValueField(
+        e30, kCgEventGestureProgressBitsField, static_cast<int64_t>(progress_u32));
+
+    const double wf = AxisDenormalFloat(motion);
+    CGEventSetDoubleValueField(e30, kCgEventGestureScrollYField, wf);
+    CGEventSetDoubleValueField(e30, kCgEventGestureZoomDeltaXField, wf);
+
+    if (phase == kIoHidPhaseEnded || phase == kIoHidPhaseCancelled) {
+        CGEventSetDoubleValueField(e30, kCgEventGestureSwipeVelXField, vel_x);
+        CGEventSetDoubleValueField(e30, kCgEventGestureSwipeVelYField, vel_y);
+    }
+
+    if (os_major >= 27) {
+        bool attached_iohid = false;
+        if (g_gesture_syms.sl_set_iohid != nullptr &&
+            g_gesture_syms.iohid_create != nullptr &&
+            g_gesture_syms.iohid_set_int != nullptr &&
+            g_gesture_syms.iohid_set_double != nullptr) {
+            const uint64_t ts = mach_absolute_time();
+            const uint32_t opts = (phase & 0xFFu) << 24;
+            CFTypeRef hid = g_gesture_syms.iohid_create(
+                kCFAllocatorDefault, kIoHidEventTypeDockSwipe, ts, opts);
+            if (hid != nullptr) {
+                g_gesture_syms.iohid_set_int(hid, kIoHidFieldDockSwipeMotion, motion);
+                g_gesture_syms.iohid_set_int(
+                    hid, kIoHidFieldDockSwipeFlavor, kIoHidGestureFlavorDockPrimary);
+                g_gesture_syms.iohid_set_double(hid, kIoHidFieldDockSwipeProgress, progress);
+
+                if ((phase == kIoHidPhaseEnded || phase == kIoHidPhaseCancelled ||
+                     vel_x != 0.0 || vel_y != 0.0) &&
+                    g_gesture_syms.iohid_append_event != nullptr) {
+                    CFTypeRef vel = g_gesture_syms.iohid_create(
+                        kCFAllocatorDefault, kIoHidEventTypeVelocity, ts, 0);
+                    if (vel != nullptr) {
+                        g_gesture_syms.iohid_set_double(vel, kIoHidFieldVelocityX, vel_x);
+                        g_gesture_syms.iohid_set_double(vel, kIoHidFieldVelocityY, vel_y);
+                        g_gesture_syms.iohid_set_double(vel, kIoHidFieldVelocityZ, 0.0);
+                        g_gesture_syms.iohid_append_event(hid, vel, 0);
+                        CFRelease(vel);
+                    }
+                }
+                g_gesture_syms.sl_set_iohid(e30, hid);
+                CFRelease(hid);
+                attached_iohid = true;
+            }
+        }
+        if (!attached_iohid) {
+            CGEventRef augmented = AugmentDockSwipeWithRawField4205(
+                e30, motion, phase, progress, vel_x, vel_y);
+            if (augmented != nullptr) {
+                CFRelease(e30);
+                e30 = augmented;
+            }
+        }
+    }
+
+    CGEventSetIntegerValueField(e30, kCGEventSourceUserData, kEnigoInputExtraValue);
+
+    if (g_gesture_tap.load(std::memory_order_acquire) != nullptr) {
+        g_synthetic_gesture_passthrough.fetch_add(2, std::memory_order_acq_rel);
+    }
+    CGEventPost(kCGSessionEventTap, e30);
+    CGEventPost(kCGSessionEventTap, e29);
+
+    CFRelease(e30);
+    CFRelease(e29);
+}
+
 struct TapStartupState {
     std::mutex mu;
     std::condition_variable cv;
@@ -630,6 +1242,10 @@ void StopTapLocked() {
     g_display_cb.store(nullptr, std::memory_order_release);
     g_user_ctx.store(nullptr, std::memory_order_release);
 
+    CFMachPortRef gtap = g_gesture_tap.load(std::memory_order_acquire);
+    if (gtap != nullptr) {
+        CGEventTapEnable(gtap, false);
+    }
     CFMachPortRef tap = g_event_tap.load(std::memory_order_acquire);
     if (tap != nullptr) {
         CGEventTapEnable(tap, false);
@@ -642,6 +1258,7 @@ void StopTapLocked() {
     if (g_tap_thread.joinable()) {
         g_tap_thread.join();
     }
+    g_synthetic_gesture_passthrough.store(0, std::memory_order_release);
 }
 
 }  // namespace
@@ -660,7 +1277,10 @@ extern "C" bool MacKvmTapStart(
     g_mode.store(0, std::memory_order_seq_cst);
     g_has_park.store(false, std::memory_order_release);
     g_pending_warp_budget.store(0, std::memory_order_release);
+    g_synthetic_gesture_passthrough.store(0, std::memory_order_release);
     EnableBackgroundCursorControl();
+    EnsureGestureSymbolsResolved();
+    QueryOsMajorVersion();
     g_event_cb.store(event_cb, std::memory_order_release);
     g_display_cb.store(display_cb, std::memory_order_release);
     g_user_ctx.store(user_ctx, std::memory_order_release);
@@ -673,6 +1293,8 @@ extern "C" bool MacKvmTapStart(
         g_esc_count = 0;
         g_tap_disable_count = 0;
         g_last_rehide_ns = 0;
+        g_suppressing_dock_swipe = false;
+        g_local_dock_swipe_active = false;
         g_local_down_mods.store(0, std::memory_order_relaxed);
         g_suppressed_toggle_keycode.store(kNoSuppressedKeycode, std::memory_order_relaxed);
 
@@ -725,6 +1347,33 @@ extern "C" bool MacKvmTapStart(
         CFRunLoopAddSource(rl, source, kCFRunLoopCommonModes);
         CGEventTapEnable(tap, true);
 
+        // Attach a lightweight session-level gesture tap for DockControl (30) + Gesture (29)
+        // so Magic Mouse two-finger swipes (Spaces / full-screen switching) are intercepted in
+        // ActiveRemote without interfering with the HID tap or ActiveLocal gestures.
+        const CGEventMask gesture_mask =
+            (1ULL << kCgsEventGesture) | (1ULL << kCgsEventDockControl);
+        CFMachPortRef gesture_tap = CGEventTapCreate(
+            kCGSessionEventTap,
+            kCGHeadInsertEventTap,
+            kCGEventTapOptionDefault,
+            gesture_mask,
+            KvmGestureTapCallback,
+            nullptr);
+        CFRunLoopSourceRef gesture_source = nullptr;
+        if (gesture_tap != nullptr) {
+            gesture_source =
+                CFMachPortCreateRunLoopSource(kCFAllocatorDefault, gesture_tap, 0);
+            if (gesture_source != nullptr) {
+                CFRunLoopAddSource(rl, gesture_source, kCFRunLoopCommonModes);
+                CGEventTapEnable(gesture_tap, true);
+                g_gesture_tap.store(gesture_tap, std::memory_order_release);
+            } else {
+                CFMachPortInvalidate(gesture_tap);
+                CFRelease(gesture_tap);
+                gesture_tap = nullptr;
+            }
+        }
+
         g_event_tap.store(tap, std::memory_order_release);
         g_run_loop.store(rl, std::memory_order_release);
 
@@ -751,7 +1400,16 @@ extern "C" bool MacKvmTapStart(
         }
 
         g_run_loop.store(nullptr, std::memory_order_release);
+        g_gesture_tap.store(nullptr, std::memory_order_release);
         g_event_tap.store(nullptr, std::memory_order_release);
+
+        if (gesture_tap != nullptr) {
+            CGEventTapEnable(gesture_tap, false);
+            CFRunLoopRemoveSource(rl, gesture_source, kCFRunLoopCommonModes);
+            CFMachPortInvalidate(gesture_tap);
+            CFRelease(gesture_source);
+            CFRelease(gesture_tap);
+        }
 
         CGEventTapEnable(tap, false);
         CFRunLoopRemoveSource(rl, source, kCFRunLoopCommonModes);
@@ -843,6 +1501,10 @@ extern "C" bool MacKvmTapSetModeRemote(double park_x, double park_y) {
     // Disassociate AFTER warping and hiding so WindowServer freezes the cursor at park.
     CGAssociateMouseAndMouseCursorPosition(false);
 
+    // Clear any stale synthetic gesture passthrough balance from prior local-mode injections
+    // so hardware Magic Mouse / Trackpad DockSwipes in ActiveRemote are never leaked locally.
+    g_synthetic_gesture_passthrough.store(0, std::memory_order_release);
+
     // Publish ActiveRemote LAST so any concurrent Layer-1 hard escape always sees
     // the disassociated + hidden cursor state and restores it symmetrically.
     g_mode.store(1, std::memory_order_seq_cst);
@@ -884,6 +1546,10 @@ extern "C" void MacKvmEmergencyRestoreSilent() {
     g_mode.store(0, std::memory_order_seq_cst);
     g_has_park.store(false, std::memory_order_release);
     g_pending_warp_budget.store(0, std::memory_order_release);
+    CFMachPortRef gtap = g_gesture_tap.load(std::memory_order_acquire);
+    if (gtap != nullptr) {
+        CGEventTapEnable(gtap, false);
+    }
     CFMachPortRef tap = g_event_tap.load(std::memory_order_acquire);
     if (tap != nullptr) {
         CGEventTapEnable(tap, false);
@@ -891,5 +1557,138 @@ extern "C" void MacKvmEmergencyRestoreSilent() {
     CGAssociateMouseAndMouseCursorPosition(true);
     if (g_cursor_hidden.exchange(false, std::memory_order_seq_cst)) {
         CGDisplayShowCursor(CGMainDisplayID());
+    }
+}
+
+extern "C" uint32_t MacKvmGetOsMajorVersion() {
+    return QueryOsMajorVersion();
+}
+
+extern "C" bool MacKvmIsNaturalScrollingEnabled() {
+    Boolean key_exists = false;
+    const Boolean val = CFPreferencesGetAppBooleanValue(
+        CFSTR("com.apple.swipescrolldirection"),
+        kCFPreferencesAnyApplication,
+        &key_exists);
+    return key_exists ? (val != false) : true;
+}
+
+extern "C" void MacKvmInjectDockSwipe(
+    uint32_t motion,
+    uint32_t phase,
+    float progress_f,
+    float vel_x_f,
+    float vel_y_f) {
+    if (motion != kIoHidGestureMotionHorizontal && motion != kIoHidGestureMotionVertical) {
+        return;
+    }
+    double progress = std::isfinite(progress_f) ? static_cast<double>(progress_f) : 0.0;
+    double vel_x = std::isfinite(vel_x_f) ? static_cast<double>(vel_x_f) : 0.0;
+    double vel_y = std::isfinite(vel_y_f) ? static_cast<double>(vel_y_f) : 0.0;
+    const uint32_t os_major = QueryOsMajorVersion();
+
+    std::lock_guard<std::mutex> lock(g_inject_dock_swipe_mutex);
+
+    if (phase == kIoHidPhaseBegan) {
+        if (g_inject_active) {
+            PostSingleDockSwipeStep(
+                g_inject_motion, kIoHidPhaseCancelled, 0.0, 0.0, 0.0, g_inject_os_major);
+        }
+        g_inject_active = true;
+        g_inject_motion = motion;
+        g_inject_has_changed = false;
+        g_inject_last_progress = progress;
+        g_inject_last_delta = progress;
+        g_inject_os_major = os_major;
+        PostSingleDockSwipeStep(motion, kIoHidPhaseBegan, progress, 0.0, 0.0, os_major);
+        return;
+    }
+
+    if (phase == kIoHidPhaseChanged) {
+        if (!g_inject_active) {
+            g_inject_active = true;
+            g_inject_motion = motion;
+            g_inject_has_changed = false;
+            g_inject_last_progress = 0.0;
+            g_inject_last_delta = 0.0;
+            g_inject_os_major = os_major;
+            PostSingleDockSwipeStep(motion, kIoHidPhaseBegan, 0.0, 0.0, 0.0, os_major);
+        }
+        g_inject_last_delta = progress - g_inject_last_progress;
+        g_inject_last_progress = progress;
+        g_inject_has_changed = true;
+        PostSingleDockSwipeStep(motion, kIoHidPhaseChanged, progress, 0.0, 0.0, os_major);
+        return;
+    }
+
+    if (phase == kIoHidPhaseEnded) {
+        const double primary_vel = (motion == kIoHidGestureMotionHorizontal) ? vel_x : vel_y;
+        if (!g_inject_active) {
+            if (progress == 0.0 && primary_vel == 0.0) {
+                return;
+            }
+            g_inject_active = true;
+            g_inject_motion = motion;
+            g_inject_has_changed = false;
+            g_inject_last_progress = 0.0;
+            g_inject_last_delta = 0.0;
+            g_inject_os_major = os_major;
+            PostSingleDockSwipeStep(motion, kIoHidPhaseBegan, 0.0, 0.0, 0.0, os_major);
+        }
+
+        // Magic Mouse fast flicks can arrive as Began -> Ended with zero Changed frames.
+        // Inject one Changed frame so Dock always sees a complete Began -> Changed -> Ended transition.
+        if (!g_inject_has_changed) {
+            double synth_progress = 0.0;
+            if (std::fabs(progress) >= 0.05) {
+                synth_progress = progress;
+            } else if (primary_vel != 0.0) {
+                synth_progress = std::copysign(1.0, primary_vel);
+            } else if (progress != 0.0) {
+                synth_progress = std::copysign(1.0, progress);
+            }
+            if (synth_progress != 0.0) {
+                PostSingleDockSwipeStep(
+                    motion, kIoHidPhaseChanged, synth_progress, 0.0, 0.0, os_major);
+                progress = synth_progress;
+                g_inject_last_delta = synth_progress;
+                g_inject_last_progress = synth_progress;
+            }
+        }
+
+        if (primary_vel == 0.0 && progress != 0.0) {
+            const double fallback_vel = (g_inject_last_delta != 0.0)
+                ? (g_inject_last_delta * 100.0)
+                : std::copysign(400.0, progress);
+            if (motion == kIoHidGestureMotionHorizontal) {
+                vel_x = fallback_vel;
+            } else {
+                vel_y = fallback_vel;
+            }
+        }
+
+        PostSingleDockSwipeStep(motion, kIoHidPhaseEnded, progress, vel_x, vel_y, os_major);
+        g_inject_active = false;
+        g_inject_has_changed = false;
+        return;
+    }
+
+    if (phase == kIoHidPhaseCancelled) {
+        if (g_inject_active) {
+            PostSingleDockSwipeStep(
+                g_inject_motion, kIoHidPhaseCancelled, 0.0, 0.0, 0.0, g_inject_os_major);
+            g_inject_active = false;
+            g_inject_has_changed = false;
+        }
+    }
+}
+
+extern "C" void MacKvmCancelActiveDockSwipe() {
+    std::lock_guard<std::mutex> lock(g_inject_dock_swipe_mutex);
+    if (g_inject_active) {
+        PostSingleDockSwipeStep(
+            g_inject_motion, kIoHidPhaseCancelled, 0.0, 0.0, 0.0, g_inject_os_major);
+        g_inject_active = false;
+        g_inject_has_changed = false;
     }
 }

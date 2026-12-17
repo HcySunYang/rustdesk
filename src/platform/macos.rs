@@ -201,6 +201,16 @@ extern "C" {
     fn MacKvmTapSetToggleHotkey(enabled: bool, keycode: u16, flags_mask: u64);
     fn MacKvmTapSetDragDropEnabled(enabled: bool);
     fn MacKvmEmergencyRestoreSilent();
+    fn MacKvmGetOsMajorVersion() -> u32;
+    fn MacKvmIsNaturalScrollingEnabled() -> bool;
+    fn MacKvmInjectDockSwipe(
+        motion: u32,
+        phase: u32,
+        progress: f32,
+        vel_x: f32,
+        vel_y: f32,
+    );
+    fn MacKvmCancelActiveDockSwipe();
     fn MacKvmDragGetPasteboardChangeCount() -> i64;
     fn MacKvmDragCopyPasteboardFileUrlsJson() -> *mut std::os::raw::c_char;
     fn MacKvmDragFreeString(ptr: *mut std::os::raw::c_char);
@@ -257,6 +267,7 @@ pub const MAC_KVM_EVENT_DISPLAYS_RECONFIGURED: u32 = 11;
 pub const MAC_KVM_EVENT_LOCAL_LEFT_DOWN: u32 = 12;
 pub const MAC_KVM_EVENT_LOCAL_LEFT_UP: u32 = 13;
 pub const MAC_KVM_EVENT_LOCAL_LEFT_DRAG: u32 = 14;
+pub const MAC_KVM_EVENT_DOCK_SWIPE: u32 = 15;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -276,7 +287,16 @@ pub struct MacKvmEvent {
     pub is_autorepeat: u8,
     pub _pad: u8,
     pub flags: u64,
+    pub gesture_motion: u32,
+    pub gesture_phase: u32,
+    pub gesture_progress: f32,
+    pub gesture_velocity_x: f32,
+    pub gesture_velocity_y: f32,
+    pub gesture_inverted: u8,
+    pub _pad2: [u8; 3],
 }
+
+const _: () = assert!(std::mem::size_of::<MacKvmEvent>() == 80);
 
 pub fn kvm_has_accessibility_permission() -> bool {
     unsafe { MacKvmHasAccessibilityPermission() }
@@ -312,6 +332,28 @@ pub fn kvm_tap_set_drag_drop_enabled(enabled: bool) {
 
 pub fn kvm_emergency_restore_silent() {
     unsafe { MacKvmEmergencyRestoreSilent() }
+}
+
+pub fn kvm_os_major_version() -> u32 {
+    unsafe { MacKvmGetOsMajorVersion() }
+}
+
+pub fn kvm_is_natural_scrolling_enabled() -> bool {
+    unsafe { MacKvmIsNaturalScrollingEnabled() }
+}
+
+pub fn kvm_inject_dock_swipe(
+    motion: u32,
+    phase: u32,
+    progress: f32,
+    vel_x: f32,
+    vel_y: f32,
+) {
+    unsafe { MacKvmInjectDockSwipe(motion, phase, progress, vel_x, vel_y) }
+}
+
+pub fn kvm_cancel_active_dock_swipe() {
+    unsafe { MacKvmCancelActiveDockSwipe() }
 }
 
 pub fn kvm_drag_get_pasteboard_change_count() -> i64 {

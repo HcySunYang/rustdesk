@@ -11,11 +11,15 @@ use super::{
         ratio_to_entry_pos, DisplayRect, EdgeReturnTrigger, EdgeTriggerConfig, KvmPointerState,
         DEFAULT_CORNER_DEADZONE_PX, DEFAULT_EDGE_DWELL_MS, DEFAULT_EDGE_PUSH_THRESHOLD_PX,
     },
+    scroll::{
+        denormalize_dock_swipe_for_os, KVM_DOCK_SWIPE_PHASE_BEGAN, KVM_DOCK_SWIPE_PHASE_CANCELLED,
+        KVM_DOCK_SWIPE_PHASE_CHANGED, KVM_DOCK_SWIPE_PHASE_ENDED,
+    },
 };
 use crate::server::ConnInner;
 use base::message_proto::{
-    kvm_control, DisplayInfo, KvmControl, KvmDisplayRect, KvmDisplaysSnapshot, KvmDragChunk,
-    KvmDragStart, KvmEdge, KvmEdgeReturn, KvmEnterRemote, Message, Misc,
+    kvm_control, DisplayInfo, KvmControl, KvmDisplayRect, KvmDisplaysSnapshot, KvmDockSwipe,
+    KvmDragChunk, KvmDragStart, KvmEdge, KvmEdgeReturn, KvmEnterRemote, Message, Misc,
 };
 use hbb_common::log;
 use std::{
@@ -106,6 +110,7 @@ struct HostKvmSession {
     drag_pasteboard_baseline: i64,
     active_incoming_drag_id: Option<String>,
     outgoing_drag: Option<HostOutgoingDrag>,
+    active_dock_swipe: bool,
 }
 
 lazy_static::lazy_static! {
@@ -745,6 +750,7 @@ pub fn register_connection(conn_id: i32, sender: ConnInner, displays: Vec<Displa
                 drag_pasteboard_baseline: baseline,
                 active_incoming_drag_id: None,
                 outgoing_drag: None,
+                active_dock_swipe: false,
             },
         );
         ACTIVE_HOST_KVM_COUNT.store(map.len(), Ordering::Release);
@@ -771,6 +777,10 @@ pub fn unregister_connection(conn_id: i32) -> bool {
     };
     if let Some(session) = removed {
         let was_active = session.active_return_edge.is_some();
+        if session.active_dock_swipe {
+            #[cfg(target_os = "macos")]
+            crate::platform::macos::kvm_cancel_active_dock_swipe();
+        }
         if let Some(out) = session.outgoing_drag {
             out.cancel_flag.store(true, Ordering::Release);
             notify_drag_tx_cancelled(&out.drag_id);
@@ -862,6 +872,7 @@ pub fn handle_enter_remote(
             drag_pasteboard_baseline: baseline,
             active_incoming_drag_id: None,
             outgoing_drag: None,
+            active_dock_swipe: false,
         });
         session.sender = sender;
         session.displays = displays;
@@ -910,17 +921,22 @@ pub fn handle_leave_remote(conn_id: i32) {
     // Direction-2 outgoing_drag MUST survive Controller's LeaveRemote(true) reply that arrives
     // 1 RTT after KvmEdgeReturn(dragging_files=true); it is cleaned up by handle_drag_cancel,
     // unregister_connection, completion, or replacement by a new drag.
-    let cancel_incoming_id = {
+    let (cancel_incoming_id, cancel_dock_swipe) = {
         let mut map = HOST_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(session) = map.get_mut(&conn_id) {
             session.active_return_edge = None;
             session.pointer.reset();
             session.last_cursor = None;
-            session.active_incoming_drag_id.take()
+            let was_swiping = std::mem::replace(&mut session.active_dock_swipe, false);
+            (session.active_incoming_drag_id.take(), was_swiping)
         } else {
-            None
+            (None, false)
         }
     };
+    if cancel_dock_swipe {
+        #[cfg(target_os = "macos")]
+        crate::platform::macos::kvm_cancel_active_dock_swipe();
+    }
     if let Some(id) = cancel_incoming_id {
         if let Some(tx) = HOST_DRAG_IO_TX.get() {
             let _ = tx.send(HostDragIoCmd::Cancel {
@@ -931,6 +947,52 @@ pub fn handle_leave_remote(conn_id: i32) {
         }
     }
     log::trace!("#{} KVM LeaveRemote", conn_id);
+}
+
+/// Injects a canonical `KvmDockSwipe` (Magic Mouse two-finger horizontal Space switch or
+/// Trackpad vertical Mission Control / App Exposé gesture) on the controlled Mac.
+pub fn handle_dock_swipe(conn_id: i32, swipe: &KvmDockSwipe) {
+    let is_active = {
+        let mut map = HOST_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(session) = map.get_mut(&conn_id) {
+            if session.active_return_edge.is_none() {
+                false
+            } else {
+                match swipe.phase {
+                    KVM_DOCK_SWIPE_PHASE_BEGAN | KVM_DOCK_SWIPE_PHASE_CHANGED => {
+                        session.active_dock_swipe = true;
+                    }
+                    KVM_DOCK_SWIPE_PHASE_ENDED | KVM_DOCK_SWIPE_PHASE_CANCELLED => {
+                        session.active_dock_swipe = false;
+                    }
+                    _ => {}
+                }
+                true
+            }
+        } else {
+            false
+        }
+    };
+    if !is_active {
+        return;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let os_major = crate::platform::macos::kvm_os_major_version();
+        let nat = crate::platform::macos::kvm_is_natural_scrolling_enabled();
+        if let Some(native) = denormalize_dock_swipe_for_os(swipe, os_major, nat) {
+            crate::platform::macos::kvm_inject_dock_swipe(
+                native.motion,
+                native.phase,
+                native.progress,
+                native.velocity_x,
+                native.velocity_y,
+            );
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = denormalize_dock_swipe_for_os(swipe, 0, true);
 }
 
 fn spawn_host_outgoing_drag_sender(

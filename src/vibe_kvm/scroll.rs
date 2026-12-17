@@ -5,10 +5,24 @@ use crate::common::input::{
     MOUSE_SCROLL_PHASE_SHIFT, MOUSE_SCROLL_PHASE_UNSPECIFIED, MOUSE_TYPE_TRACKPAD,
     MOUSE_TYPE_WHEEL,
 };
-use base::message_proto::MouseEvent;
+use base::message_proto::{kvm_control, KvmControl, KvmDockSwipe, Message, Misc, MouseEvent};
 
 /// Matches `enigo`'s macOS `MAX_SCROLL_DELTA` and prevents `-i32::MIN` overflow.
 pub const MAX_KVM_SCROLL_DELTA: i32 = 4096;
+
+pub const KVM_DOCK_SWIPE_MOTION_HORIZONTAL: u32 = 1;
+pub const KVM_DOCK_SWIPE_MOTION_VERTICAL: u32 = 2;
+
+pub const KVM_DOCK_SWIPE_PHASE_BEGAN: u32 = 1;
+pub const KVM_DOCK_SWIPE_PHASE_CHANGED: u32 = 2;
+pub const KVM_DOCK_SWIPE_PHASE_ENDED: u32 = 4;
+pub const KVM_DOCK_SWIPE_PHASE_CANCELLED: u32 = 8;
+
+/// Sentinel indicating the CGEvent did not expose `invertedFromDevice` (field 136).
+pub const KVM_DOCK_SWIPE_INVERTED_UNKNOWN: u8 = 0xFF;
+
+const MAX_DOCK_SWIPE_PROGRESS: f32 = 20.0;
+const MAX_DOCK_SWIPE_VELOCITY: f32 = 20_000.0;
 
 pub const CG_SCROLL_PHASE_NONE: u32 = 0;
 pub const CG_SCROLL_PHASE_BEGAN: u32 = 1;
@@ -102,6 +116,151 @@ pub fn encode_macos_scroll_event(raw: RawMacScrollEvent) -> Option<MouseEvent> {
             ..Default::default()
         })
     }
+}
+
+/// Raw macOS DockSwipe gesture sample captured from `kCGSessionEventTap`
+/// (Magic Mouse two-finger horizontal swipe for Spaces / full-screen apps, or
+/// Trackpad 3/4-finger horizontal/vertical dock swipes).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RawMacDockSwipeEvent {
+    pub motion: u32,
+    pub phase: u32,
+    pub progress: f32,
+    pub velocity_x: f32,
+    pub velocity_y: f32,
+    /// `0` = not inverted, `1` = inverted from device (field 136), `0xFF` = unknown.
+    pub inverted_from_device: u8,
+}
+
+/// Canonical wire-level DockSwipe gesture independent of sender/receiver macOS version
+/// and natural-scrolling preference:
+/// - Horizontal (`motion == 1`): `+` moves toward the Space on the right, `-` toward the left.
+/// - Vertical (`motion == 2`): `+` opens Mission Control (up), `-` opens App Exposé (down).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CanonicalDockSwipe {
+    pub motion: u32,
+    pub phase: u32,
+    pub progress: f32,
+    pub velocity_x: f32,
+    pub velocity_y: f32,
+}
+
+#[inline]
+fn sanitize_float(v: f32, max_abs: f32) -> f32 {
+    if !v.is_finite() {
+        return 0.0;
+    }
+    let clamped = v.clamp(-max_abs, max_abs);
+    if clamped == 0.0 {
+        0.0
+    } else {
+        clamped
+    }
+}
+
+#[inline]
+pub fn is_valid_dock_swipe_motion(motion: u32) -> bool {
+    matches!(
+        motion,
+        KVM_DOCK_SWIPE_MOTION_HORIZONTAL | KVM_DOCK_SWIPE_MOTION_VERTICAL
+    )
+}
+
+#[inline]
+pub fn is_valid_dock_swipe_phase(phase: u32) -> bool {
+    matches!(
+        phase,
+        KVM_DOCK_SWIPE_PHASE_BEGAN
+            | KVM_DOCK_SWIPE_PHASE_CHANGED
+            | KVM_DOCK_SWIPE_PHASE_ENDED
+            | KVM_DOCK_SWIPE_PHASE_CANCELLED
+    )
+}
+
+/// Normalizes a raw macOS DockSwipe event from the controller Mac into canonical sign:
+/// - macOS >= 27: raw `IOHIDEvent` horizontal progress/velocity `< 0` moves to the right Space
+///   when natural scrolling is enabled (`> 0` when disabled), because WindowServer applies the
+///   user's scroll direction after event creation.
+/// - macOS <= 26 (Sonoma / Sequoia / Tahoe): WindowServer already expresses `field 124/129`
+///   in logical Space direction (`+` = right Space, `-` = left Space), matching synthetic
+///   injection with `field 136 (invertedFromDevice) = 0`.
+pub fn normalize_dock_swipe_to_canonical(
+    raw: RawMacDockSwipeEvent,
+    os_major: u32,
+    natural_scrolling: bool,
+) -> Option<CanonicalDockSwipe> {
+    if !is_valid_dock_swipe_motion(raw.motion) || !is_valid_dock_swipe_phase(raw.phase) {
+        return None;
+    }
+    let mut progress = sanitize_float(raw.progress, MAX_DOCK_SWIPE_PROGRESS);
+    let mut velocity_x = sanitize_float(raw.velocity_x, MAX_DOCK_SWIPE_VELOCITY);
+    let velocity_y = sanitize_float(raw.velocity_y, MAX_DOCK_SWIPE_VELOCITY);
+
+    if raw.motion == KVM_DOCK_SWIPE_MOTION_HORIZONTAL && os_major >= 27 && natural_scrolling {
+        progress = -progress;
+        velocity_x = -velocity_x;
+    }
+
+    Some(CanonicalDockSwipe {
+        motion: raw.motion,
+        phase: raw.phase,
+        progress: if progress == 0.0 { 0.0 } else { progress },
+        velocity_x: if velocity_x == 0.0 { 0.0 } else { velocity_x },
+        velocity_y,
+    })
+}
+
+/// Converts a canonical `KvmDockSwipe` received on the controlled Mac into the target OS's
+/// native sign expected by `MacKvmInjectDockSwipe`:
+/// - macOS >= 27: WindowServer applies `target_natural_scrolling` to the attached `IOHIDEvent`,
+///   so horizontal values are negated when `target_natural_scrolling == true`.
+/// - macOS <= 26: synthetic CGEvent sets `field 136 (invertedFromDevice) = 0`, so canonical
+///   `+` maps directly to right Space / Mission Control.
+pub fn denormalize_dock_swipe_for_os(
+    swipe: &KvmDockSwipe,
+    target_os_major: u32,
+    target_natural_scrolling: bool,
+) -> Option<CanonicalDockSwipe> {
+    if !is_valid_dock_swipe_motion(swipe.motion) || !is_valid_dock_swipe_phase(swipe.phase) {
+        return None;
+    }
+    let mut progress = sanitize_float(swipe.progress, MAX_DOCK_SWIPE_PROGRESS);
+    let mut velocity_x = sanitize_float(swipe.velocity_x, MAX_DOCK_SWIPE_VELOCITY);
+    let velocity_y = sanitize_float(swipe.velocity_y, MAX_DOCK_SWIPE_VELOCITY);
+
+    if swipe.motion == KVM_DOCK_SWIPE_MOTION_HORIZONTAL
+        && target_os_major >= 27
+        && target_natural_scrolling
+    {
+        progress = -progress;
+        velocity_x = -velocity_x;
+    }
+
+    Some(CanonicalDockSwipe {
+        motion: swipe.motion,
+        phase: swipe.phase,
+        progress: if progress == 0.0 { 0.0 } else { progress },
+        velocity_x: if velocity_x == 0.0 { 0.0 } else { velocity_x },
+        velocity_y,
+    })
+}
+
+pub fn make_dock_swipe_msg(swipe: CanonicalDockSwipe) -> Message {
+    let proto = KvmDockSwipe {
+        motion: swipe.motion,
+        phase: swipe.phase,
+        progress: swipe.progress,
+        velocity_x: swipe.velocity_x,
+        velocity_y: swipe.velocity_y,
+        ..Default::default()
+    };
+    let mut ctrl = KvmControl::new();
+    ctrl.union = Some(kvm_control::Union::DockSwipe(proto));
+    let mut misc = Misc::new();
+    misc.set_kvm_control(ctrl);
+    let mut msg = Message::new();
+    msg.set_misc(misc);
+    msg
 }
 
 #[cfg(test)]
@@ -217,5 +376,122 @@ mod tests {
             res,
             (-MAX_KVM_SCROLL_DELTA, MAX_KVM_SCROLL_DELTA, true, 2, 0)
         );
+    }
+
+    #[test]
+    fn dock_swipe_cross_os_horizontal_sign_round_trip() {
+        // Every sender OS/natural-scrolling combination representing "move to right Space":
+        let sender_cases = [
+            // (os_major, natural_scrolling, inverted_field, raw_progress, raw_vel_x)
+            (27, true, KVM_DOCK_SWIPE_INVERTED_UNKNOWN, -0.75, -400.0),
+            (27, false, KVM_DOCK_SWIPE_INVERTED_UNKNOWN, 0.75, 400.0),
+            (26, true, 1, 0.75, 400.0),
+            (26, false, 0, 0.75, 400.0),
+            (15, true, 1, 0.75, 400.0),
+            (15, false, 0, 0.75, 400.0),
+            (15, true, KVM_DOCK_SWIPE_INVERTED_UNKNOWN, 0.75, 400.0),
+        ];
+
+        for (src_os, src_nat, inv, raw_p, raw_vx) in sender_cases {
+            let canon = normalize_dock_swipe_to_canonical(
+                RawMacDockSwipeEvent {
+                    motion: KVM_DOCK_SWIPE_MOTION_HORIZONTAL,
+                    phase: KVM_DOCK_SWIPE_PHASE_ENDED,
+                    progress: raw_p,
+                    velocity_x: raw_vx,
+                    velocity_y: 0.0,
+                    inverted_from_device: inv,
+                },
+                src_os,
+                src_nat,
+            )
+            .expect("valid horizontal swipe");
+            assert_eq!(canon.progress, 0.75, "src=({src_os},{src_nat},{inv})");
+            assert_eq!(canon.velocity_x, 400.0, "src=({src_os},{src_nat},{inv})");
+
+            let proto = KvmDockSwipe {
+                motion: canon.motion,
+                phase: canon.phase,
+                progress: canon.progress,
+                velocity_x: canon.velocity_x,
+                velocity_y: canon.velocity_y,
+                ..Default::default()
+            };
+
+            // Same-OS identity invariant: denormalize(normalize(x, os, nat), os, nat) == x.
+            let same_os = denormalize_dock_swipe_for_os(&proto, src_os, src_nat).unwrap();
+            assert_eq!(same_os.progress, raw_p, "same-OS identity ({src_os},{src_nat})");
+            assert_eq!(same_os.velocity_x, raw_vx, "same-OS identity ({src_os},{src_nat})");
+
+            // Target macOS 27 (natural scrolling ON -> negative native, OFF -> positive native)
+            let dst27_nat = denormalize_dock_swipe_for_os(&proto, 27, true).unwrap();
+            assert_eq!(dst27_nat.progress, -0.75);
+            assert_eq!(dst27_nat.velocity_x, -400.0);
+
+            let dst27_non = denormalize_dock_swipe_for_os(&proto, 27, false).unwrap();
+            assert_eq!(dst27_non.progress, 0.75);
+            assert_eq!(dst27_non.velocity_x, 400.0);
+
+            // Target macOS <= 26 (always field 136 = 0 -> positive native)
+            let dst15 = denormalize_dock_swipe_for_os(&proto, 15, true).unwrap();
+            assert_eq!(dst15.progress, 0.75);
+            assert_eq!(dst15.velocity_x, 400.0);
+
+            let dst26_nat = denormalize_dock_swipe_for_os(&proto, 26, true).unwrap();
+            assert_eq!(dst26_nat.progress, 0.75);
+            assert_eq!(dst26_nat.velocity_x, 400.0);
+
+            let dst26_non = denormalize_dock_swipe_for_os(&proto, 26, false).unwrap();
+            assert_eq!(dst26_non.progress, 0.75);
+            assert_eq!(dst26_non.velocity_x, 400.0);
+        }
+    }
+
+    #[test]
+    fn dock_swipe_rejects_invalid_and_sanitizes_non_finite() {
+        assert!(normalize_dock_swipe_to_canonical(
+            RawMacDockSwipeEvent {
+                motion: 99,
+                phase: KVM_DOCK_SWIPE_PHASE_BEGAN,
+                progress: 0.0,
+                velocity_x: 0.0,
+                velocity_y: 0.0,
+                inverted_from_device: 0,
+            },
+            27,
+            true,
+        )
+        .is_none());
+
+        assert!(normalize_dock_swipe_to_canonical(
+            RawMacDockSwipeEvent {
+                motion: KVM_DOCK_SWIPE_MOTION_HORIZONTAL,
+                phase: 128,
+                progress: 0.0,
+                velocity_x: 0.0,
+                velocity_y: 0.0,
+                inverted_from_device: 0,
+            },
+            27,
+            true,
+        )
+        .is_none());
+
+        let sanitized = normalize_dock_swipe_to_canonical(
+            RawMacDockSwipeEvent {
+                motion: KVM_DOCK_SWIPE_MOTION_VERTICAL,
+                phase: KVM_DOCK_SWIPE_PHASE_CHANGED,
+                progress: f32::NAN,
+                velocity_x: f32::INFINITY,
+                velocity_y: -999_999.0,
+                inverted_from_device: 1,
+            },
+            27,
+            true,
+        )
+        .unwrap();
+        assert_eq!(sanitized.progress, 0.0);
+        assert_eq!(sanitized.velocity_x, 0.0);
+        assert_eq!(sanitized.velocity_y, -MAX_DOCK_SWIPE_VELOCITY);
     }
 }

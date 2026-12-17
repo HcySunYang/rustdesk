@@ -907,6 +907,14 @@ message KvmDragCancel {
   string reason = 2;
 }
 
+message KvmDockSwipe {
+  uint32 motion = 1;
+  uint32 phase = 2;
+  float progress = 3;
+  float velocity_x = 4;
+  float velocity_y = 5;
+}
+
 message KvmControl {
   oneof union {
     KvmEnterRemote enter_remote = 1;
@@ -917,6 +925,7 @@ message KvmControl {
     KvmDragChunk drag_chunk = 6;
     KvmDragCancel drag_cancel = 7;
     string drag_ready_id = 8;
+    KvmDockSwipe dock_swipe = 9;
   }
 }
 

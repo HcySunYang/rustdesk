@@ -4893,6 +4893,14 @@ impl Connection {
                                     );
                                 }
                             }
+                            Some(kvm_control::Union::DockSwipe(swipe)) => {
+                                if self.disable_video && self.peer_keyboard_enabled() {
+                                    crate::vibe_kvm::host::handle_dock_swipe(
+                                        self.inner.id(),
+                                        &swipe,
+                                    );
+                                }
+                            }
                             Some(kvm_control::Union::DisplaysSnapshot(_))
                             | Some(kvm_control::Union::EdgeReturn(_)) => {
                                 log::trace!(

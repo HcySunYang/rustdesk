@@ -2044,6 +2044,20 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                                         momentum_phase: ev.momentum_phase,
                                     })
                                 }
+                                crate::platform::macos::MAC_KVM_EVENT_DOCK_SWIPE => {
+                                    sm.on_remote_dock_swipe(
+                                        super::scroll::RawMacDockSwipeEvent {
+                                            motion: ev.gesture_motion,
+                                            phase: ev.gesture_phase,
+                                            progress: ev.gesture_progress,
+                                            velocity_x: ev.gesture_velocity_x,
+                                            velocity_y: ev.gesture_velocity_y,
+                                            inverted_from_device: ev.gesture_inverted,
+                                        },
+                                        crate::platform::macos::kvm_os_major_version(),
+                                        crate::platform::macos::kvm_is_natural_scrolling_enabled(),
+                                    )
+                                }
                                 crate::platform::macos::MAC_KVM_EVENT_KEY_DOWN => {
                                     sm.on_remote_key_down(ev.keycode)
                                 }

@@ -45,7 +45,7 @@
 ### 2.2 明确非目标（V1 Non-Goals）
 - ❌ V1 不做自动对称双向抢焦点（`[D2]` 已拍板单向主控 + 双向剪贴板/文件 + 双向跨边拖放 + 支持从任一端发起切换主从）。
 - ❌ V1 不做 1 拖 N 多机串联（优先把双 Mac 做到极致稳定，架构预留 peer 标识便于后续扩展）。
-- ❌ V1 不拦截 macOS 私有四指/双指多点触控系统手势（如 Mission Control、通知中心双指轻扫），聚焦单指连续像素滚动、惯性、横滚与全按键/快捷键透传。
+- ✅ 支持 macOS Magic Mouse 双指左右滑动切换全屏应用/桌面（Spaces）及触控板三/四指 DockSwipe 水平/垂直手势透传（`KvmControl.dock_swipe`）；暂不拦截通知中心边缘轻扫、捏合等其余私有手势。
 - ❌ 不考虑 Windows / Linux / Android 端键鼠共享。
 
 ---
@@ -136,6 +136,14 @@ message KvmDragCancel {
   string reason = 2;
 }
 
+message KvmDockSwipe {
+  uint32 motion = 1;       // 1 = 水平切屏 (Spaces / 全屏应用), 2 = 垂直 (Mission Control / App Exposé)
+  uint32 phase = 2;        // 1 = began, 2 = changed, 4 = ended, 8 = cancelled
+  float progress = 3;      // 归一化累计进度 (+ = 向右切屏/向上, - = 向左切屏/向下)
+  float velocity_x = 4;    // 归一化退出速度 X
+  float velocity_y = 5;    // 归一化退出速度 Y
+}
+
 message KvmControl {
   oneof union {
     KvmEnterRemote enter_remote = 1;
@@ -146,6 +154,7 @@ message KvmControl {
     KvmDragChunk drag_chunk = 6;
     KvmDragCancel drag_cancel = 7;
     string drag_ready_id = 8;
+    KvmDockSwipe dock_swipe = 9;
   }
 }
 

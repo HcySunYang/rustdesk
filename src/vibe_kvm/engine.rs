@@ -4,7 +4,11 @@ use super::{
         ratio_to_entry_pos, DisplayRect, EdgeTriggerConfig, KvmPointerState,
         DEFAULT_CORNER_DEADZONE_PX, DEFAULT_EDGE_DWELL_MS, DEFAULT_EDGE_PUSH_THRESHOLD_PX,
     },
-    scroll::{encode_macos_scroll_event, RawMacScrollEvent},
+    scroll::{
+        encode_macos_scroll_event, make_dock_swipe_msg, normalize_dock_swipe_to_canonical,
+        CanonicalDockSwipe, RawMacDockSwipeEvent, RawMacScrollEvent, KVM_DOCK_SWIPE_PHASE_BEGAN,
+        KVM_DOCK_SWIPE_PHASE_CANCELLED, KVM_DOCK_SWIPE_PHASE_CHANGED, KVM_DOCK_SWIPE_PHASE_ENDED,
+    },
 };
 use crate::common::input::{
     MOUSE_BUTTON_BACK, MOUSE_BUTTON_FORWARD, MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT,
@@ -901,6 +905,7 @@ pub struct KvmStateMachine {
     last_local_pos: Option<(i32, i32)>,
     pressed_keys: BTreeSet<u16>,
     pressed_buttons: BTreeSet<i32>,
+    active_remote_dock_swipe_motion: Option<u32>,
     last_capslock_tap: Option<Instant>,
 
     // Layer 2 heartbeat watchdog state (active while status == ActiveRemote).
@@ -936,6 +941,7 @@ impl KvmStateMachine {
             last_local_pos: None,
             pressed_keys: BTreeSet::new(),
             pressed_buttons: BTreeSet::new(),
+            active_remote_dock_swipe_motion: None,
             last_capslock_tap: None,
             next_probe_id: 1,
             in_flight_probes: HashMap::new(),
@@ -1233,6 +1239,31 @@ impl KvmStateMachine {
         encode_kvm_scroll(raw, self.layout.scroll_invert, self.layout.scroll_multiplier)
             .map(|m| vec![KvmAction::SendPeerMessage(m)])
             .unwrap_or_default()
+    }
+
+    pub fn on_remote_dock_swipe(
+        &mut self,
+        raw: RawMacDockSwipeEvent,
+        os_major: u32,
+        natural_scrolling: bool,
+    ) -> Vec<KvmAction> {
+        if self.status != KvmStatus::ActiveRemote {
+            return Vec::new();
+        }
+        let Some(canon) = normalize_dock_swipe_to_canonical(raw, os_major, natural_scrolling)
+        else {
+            return Vec::new();
+        };
+        match canon.phase {
+            KVM_DOCK_SWIPE_PHASE_BEGAN | KVM_DOCK_SWIPE_PHASE_CHANGED => {
+                self.active_remote_dock_swipe_motion = Some(canon.motion);
+            }
+            KVM_DOCK_SWIPE_PHASE_ENDED | KVM_DOCK_SWIPE_PHASE_CANCELLED => {
+                self.active_remote_dock_swipe_motion = None;
+            }
+            _ => {}
+        }
+        vec![KvmAction::SendPeerMessage(make_dock_swipe_msg(canon))]
     }
 
     pub fn on_remote_key_down(&mut self, keycode: u16) -> Vec<KvmAction> {
@@ -1624,6 +1655,7 @@ impl KvmStateMachine {
         self.last_local_pos = None;
         self.pressed_keys.clear();
         self.pressed_buttons.clear();
+        self.active_remote_dock_swipe_motion = None;
         if dragging_files {
             self.pressed_buttons.insert(0);
         }
@@ -1666,7 +1698,19 @@ impl KvmStateMachine {
         self.pressed_keys.clear();
         let held_buttons: Vec<i32> = self.pressed_buttons.iter().copied().collect();
         self.pressed_buttons.clear();
+        let active_swipe_motion = self.active_remote_dock_swipe_motion.take();
         if send_peer_leave {
+            if let Some(motion) = active_swipe_motion {
+                actions.push(KvmAction::SendPeerMessage(make_dock_swipe_msg(
+                    CanonicalDockSwipe {
+                        motion,
+                        phase: KVM_DOCK_SWIPE_PHASE_CANCELLED,
+                        progress: 0.0,
+                        velocity_x: 0.0,
+                        velocity_y: 0.0,
+                    },
+                )));
+            }
             for btn in held_buttons {
                 if let Some(msg) = encode_mouse_button(btn, false, 0) {
                     actions.push(KvmAction::SendPeerMessage(msg));
@@ -2677,5 +2721,102 @@ mod tests {
         assert_eq!(snap2.error_code, None);
         assert_eq!(snap2.error_message, None);
         assert_eq!(snap2.last_focus_reason, None);
+    }
+
+    #[test]
+    fn remote_dock_swipe_forwards_only_in_remote_and_cancels_on_escape() {
+        use crate::vibe_kvm::scroll::{
+            KVM_DOCK_SWIPE_INVERTED_UNKNOWN, KVM_DOCK_SWIPE_MOTION_HORIZONTAL,
+        };
+
+        let t0 = Instant::now();
+        let mut sm = single_1080p_active_local_sm();
+
+        // Ignored while in ActiveLocal.
+        assert!(sm
+            .on_remote_dock_swipe(
+                RawMacDockSwipeEvent {
+                    motion: KVM_DOCK_SWIPE_MOTION_HORIZONTAL,
+                    phase: KVM_DOCK_SWIPE_PHASE_BEGAN,
+                    progress: 0.0,
+                    velocity_x: 0.0,
+                    velocity_y: 0.0,
+                    inverted_from_device: KVM_DOCK_SWIPE_INVERTED_UNKNOWN,
+                },
+                27,
+                true,
+            )
+            .is_empty());
+
+        // Enter remote and start a two-finger Magic Mouse swipe toward the right Space.
+        let _ = sm.switch_focus(FocusTarget::Remote, t0);
+        let began_actions = sm.on_remote_dock_swipe(
+            RawMacDockSwipeEvent {
+                motion: KVM_DOCK_SWIPE_MOTION_HORIZONTAL,
+                phase: KVM_DOCK_SWIPE_PHASE_BEGAN,
+                progress: 0.0,
+                velocity_x: 0.0,
+                velocity_y: 0.0,
+                inverted_from_device: KVM_DOCK_SWIPE_INVERTED_UNKNOWN,
+            },
+            27,
+            true,
+        );
+        let changed_actions = sm.on_remote_dock_swipe(
+            RawMacDockSwipeEvent {
+                motion: KVM_DOCK_SWIPE_MOTION_HORIZONTAL,
+                phase: KVM_DOCK_SWIPE_PHASE_CHANGED,
+                progress: -0.45,
+                velocity_x: 0.0,
+                velocity_y: 0.0,
+                inverted_from_device: KVM_DOCK_SWIPE_INVERTED_UNKNOWN,
+            },
+            27,
+            true,
+        );
+        assert_eq!(began_actions.len(), 1);
+        let changed_sent = extract_peer_messages(&changed_actions);
+        assert_eq!(changed_sent.len(), 1);
+        match &changed_sent[0].union {
+            Some(message::Union::Misc(misc)) => match &misc.union {
+                Some(base::message_proto::misc::Union::KvmControl(ctrl)) => match &ctrl.union {
+                    Some(kvm_control::Union::DockSwipe(ds)) => {
+                        assert_eq!(ds.motion, KVM_DOCK_SWIPE_MOTION_HORIZONTAL);
+                        assert_eq!(ds.phase, KVM_DOCK_SWIPE_PHASE_CHANGED);
+                        assert!((ds.progress - 0.45).abs() < 1e-4);
+                    }
+                    other => panic!("expected DockSwipe, got {other:?}"),
+                },
+                other => panic!("expected KvmControl, got {other:?}"),
+            },
+            other => panic!("expected Misc, got {other:?}"),
+        }
+
+        // Escaping mid-swipe must send a Cancelled DockSwipe BEFORE LeaveRemote(true).
+        let esc_actions = sm.on_hard_escape();
+        let esc_sent = extract_peer_messages(&esc_actions);
+        assert_eq!(esc_sent.len(), 2);
+        match &esc_sent[0].union {
+            Some(message::Union::Misc(misc)) => match &misc.union {
+                Some(base::message_proto::misc::Union::KvmControl(ctrl)) => match &ctrl.union {
+                    Some(kvm_control::Union::DockSwipe(ds)) => {
+                        assert_eq!(ds.motion, KVM_DOCK_SWIPE_MOTION_HORIZONTAL);
+                        assert_eq!(ds.phase, KVM_DOCK_SWIPE_PHASE_CANCELLED);
+                    }
+                    other => panic!("expected Cancelled DockSwipe, got {other:?}"),
+                },
+                other => panic!("expected KvmControl, got {other:?}"),
+            },
+            other => panic!("expected Misc, got {other:?}"),
+        }
+        assert!(matches!(
+            &esc_sent[1].union,
+            Some(message::Union::Misc(m))
+                if matches!(
+                    &m.union,
+                    Some(base::message_proto::misc::Union::KvmControl(c))
+                        if matches!(c.union, Some(kvm_control::Union::LeaveRemote(true)))
+                )
+        ));
     }
 }
