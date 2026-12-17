@@ -32,8 +32,135 @@ const RUSTDESK_CLIPBOARD_OWNER_FORMAT: &'static str = "dyn.com.rustdesk.owner";
 const CLIPBOARD_FORMAT_EXCEL_XML_SPREADSHEET: &'static str = "XML Spreadsheet";
 
 #[cfg(not(target_os = "android"))]
+#[cfg(target_os = "macos")]
+type ArboardLockState = MacosClipboardLockState;
+#[cfg(not(target_os = "android"))]
+#[cfg(not(target_os = "macos"))]
+type ArboardLockState = ();
+
+#[cfg(all(not(target_os = "android"), any(target_os = "macos", test)))]
+const MACOS_ANTI_CLOBBER_WINDOW: Duration = Duration::from_secs(5);
+#[cfg(all(not(target_os = "android"), any(target_os = "macos", test)))]
+const MACOS_ANTI_CLOBBER_MAX_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(all(not(target_os = "android"), any(target_os = "macos", test)))]
+const MACOS_ANTI_CLOBBER_MAX_CC_DELTA: i64 = 2;
+
+#[cfg(all(not(target_os = "android"), any(target_os = "macos", test)))]
+fn clipboard_data_approx_bytes(data: &[ClipboardData]) -> usize {
+    data.iter().fold(0usize, |acc, item| {
+        let len = match item {
+            ClipboardData::Text(s) | ClipboardData::Html(s) | ClipboardData::Rtf(s) => s.len(),
+            ClipboardData::Image(img) => match img {
+                arboard::ImageData::Rgba(r) => r.bytes.len(),
+                arboard::ImageData::Png(p) => p.len(),
+                arboard::ImageData::Svg(s) => s.len(),
+            },
+            ClipboardData::Special((k, v)) => k.len().saturating_add(v.len()),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            ClipboardData::FileUrl(urls) => urls.iter().map(String::len).sum(),
+            ClipboardData::Unsupported | ClipboardData::None => 0,
+        };
+        acc.saturating_add(len)
+    })
+}
+
+#[cfg(all(not(target_os = "android"), any(target_os = "macos", test)))]
+#[derive(Default)]
+struct MacosClipboardLockState {
+    remote_sync_guard: Option<MacosRemoteSyncGuard>,
+}
+
+#[cfg(all(not(target_os = "android"), any(target_os = "macos", test)))]
+struct MacosRemoteSyncGuard {
+    written_change_count: i64,
+    written_at: std::time::Instant,
+    data: Vec<ClipboardData>,
+}
+
+#[cfg(all(not(target_os = "android"), any(target_os = "macos", test)))]
+impl MacosClipboardLockState {
+    fn record_remote_write(
+        &mut self,
+        written_change_count: i64,
+        written_at: std::time::Instant,
+        data: Vec<ClipboardData>,
+    ) {
+        if clipboard_data_approx_bytes(&data) <= MACOS_ANTI_CLOBBER_MAX_BYTES {
+            self.remote_sync_guard = Some(MacosRemoteSyncGuard {
+                written_change_count,
+                written_at,
+                data,
+            });
+        } else {
+            self.remote_sync_guard = None;
+        }
+    }
+
+    #[cfg(feature = "unix-file-copy-paste")]
+    fn clear(&mut self) {
+        self.remote_sync_guard = None;
+    }
+
+    /// Consumes the cached VibeRemote payload if macOS Universal Clipboard just overwrote our
+    /// freshly synced local-only pasteboard before any intervening local copy or file clipboard write.
+    fn take_anti_clobber_restore(
+        &mut self,
+        cur_change_count: i64,
+        last_file_pasteboard_cc: i64,
+        now: std::time::Instant,
+    ) -> Option<Vec<ClipboardData>> {
+        let should_restore = match &self.remote_sync_guard {
+            Some(guard) => {
+                let fresh =
+                    now.saturating_duration_since(guard.written_at) <= MACOS_ANTI_CLOBBER_WINDOW;
+                let superseded_by_file = last_file_pasteboard_cc > guard.written_change_count;
+                let expected_delta = cur_change_count > guard.written_change_count
+                    && cur_change_count
+                        <= guard
+                            .written_change_count
+                            .saturating_add(MACOS_ANTI_CLOBBER_MAX_CC_DELTA);
+                fresh && !superseded_by_file && expected_delta
+            }
+            None => return None,
+        };
+        if should_restore {
+            self.remote_sync_guard.take().map(|g| g.data)
+        } else {
+            let expired_or_stale = match &self.remote_sync_guard {
+                Some(guard) => {
+                    now.saturating_duration_since(guard.written_at) > MACOS_ANTI_CLOBBER_WINDOW
+                        || last_file_pasteboard_cc > guard.written_change_count
+                        || cur_change_count
+                            > guard
+                                .written_change_count
+                                .saturating_add(MACOS_ANTI_CLOBBER_MAX_CC_DELTA)
+                }
+                None => false,
+            };
+            if expired_or_stale {
+                self.remote_sync_guard = None;
+            }
+            None
+        }
+    }
+
+    fn observe_non_remote(&mut self, cur_change_count: i64, now: std::time::Instant) {
+        let should_clear = match &self.remote_sync_guard {
+            Some(guard) => {
+                cur_change_count != guard.written_change_count
+                    || now.saturating_duration_since(guard.written_at) > MACOS_ANTI_CLOBBER_WINDOW
+            }
+            None => false,
+        };
+        if should_clear {
+            self.remote_sync_guard = None;
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
 lazy_static::lazy_static! {
-    static ref ARBOARD_MTX: Arc<Mutex<()>> = Arc::new(Mutex::new(()));
+    static ref ARBOARD_MTX: Arc<Mutex<ArboardLockState>> = Arc::new(Mutex::new(Default::default()));
     // For updating in server and getting content in cm.
     // Clipboard on Linux is "server--clients" mode.
     // The clipboard content is owned by the server and passed to the clients when requested.
@@ -286,7 +413,11 @@ fn do_update_clipboard_(mut to_update_data: Vec<ClipboardData>, side: ClipboardS
     }
     if let Some(ctx) = ctx.as_mut() {
         to_update_data = append_owner_marker(to_update_data, side);
-        if let Err(e) = ctx.set(&to_update_data) {
+        #[cfg(target_os = "macos")]
+        let set_res = ctx.set_remote_synced_macos(to_update_data);
+        #[cfg(not(target_os = "macos"))]
+        let set_res = ctx.set(&to_update_data);
+        if let Err(e) = set_res {
             log::debug!("Failed to set clipboard: {}", e);
         } else {
             log::debug!("{} updated on {}", CLIPBOARD_NAME, side);
@@ -425,7 +556,36 @@ impl ClipboardContext {
         side: ClipboardSide,
         force: bool,
     ) -> ResultType<Vec<ClipboardData>> {
-        let _lock = ARBOARD_MTX.lock().unwrap();
+        #[allow(unused_mut)]
+        let mut lock = ARBOARD_MTX.lock().unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            let now = std::time::Instant::now();
+            let cur_cc = crate::platform::macos::clipboard_change_count();
+            if crate::platform::macos::clipboard_is_remote_universal() {
+                #[cfg(feature = "unix-file-copy-paste")]
+                let last_file_cc =
+                    clipboard::platform::unix::macos::pasteboard_context::last_file_pasteboard_change_count();
+                #[cfg(not(feature = "unix-file-copy-paste"))]
+                let last_file_cc = -1;
+                if let Some(restored) =
+                    lock.take_anti_clobber_restore(cur_cc, last_file_cc, now)
+                {
+                    if let Err(e) = crate::platform::macos::clipboard_set_formats_local_only(&restored)
+                    {
+                        log::debug!("Failed to restore clipboard after Universal Clipboard clobber: {}", e);
+                    } else {
+                        log::debug!(
+                            "Restored local-only synced clipboard after Universal Clipboard overwrite"
+                        );
+                    }
+                } else {
+                    log::trace!("Skip reading macOS Universal Clipboard remote item");
+                }
+                return Ok(vec![]);
+            }
+            lock.observe_non_remote(cur_cc, now);
+        }
         let data = self.get_formats(formats)?;
         if data.is_empty() {
             return Ok(data);
@@ -470,9 +630,18 @@ impl ClipboardContext {
         }))
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn set(&mut self, data: &[ClipboardData]) -> ResultType<()> {
         let _lock = ARBOARD_MTX.lock().unwrap();
         self.inner.set_formats(data)?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set_remote_synced_macos(&mut self, data: Vec<ClipboardData>) -> ResultType<()> {
+        let mut lock = ARBOARD_MTX.lock().unwrap();
+        let written_cc = crate::platform::macos::clipboard_set_formats_local_only(&data)?;
+        lock.record_remote_write(written_cc, std::time::Instant::now(), data);
         Ok(())
     }
 
@@ -528,7 +697,12 @@ impl ClipboardContext {
 
     #[cfg(feature = "unix-file-copy-paste")]
     fn try_empty_clipboard_files(&mut self, side: ClipboardSide) {
-        let _lock = ARBOARD_MTX.lock().unwrap();
+        #[allow(unused_mut)]
+        let mut lock = ARBOARD_MTX.lock().unwrap();
+        #[cfg(target_os = "macos")]
+        if crate::platform::macos::clipboard_is_remote_universal() {
+            return;
+        }
         if let Ok(data) = self.get_formats(&[ClipboardFormat::FileUrl]) {
             let urls = Self::get_file_urls_set_by_rustdesk(data, side);
             if !urls.is_empty() {
@@ -549,15 +723,22 @@ impl ClipboardContext {
                     ""
                 }
                 .to_string();
-                self.inner
-                    .set_formats(&[
-                        ClipboardData::Text(clear_holder_text),
-                        ClipboardData::Special((
-                            RUSTDESK_CLIPBOARD_OWNER_FORMAT.to_owned(),
-                            side.get_owner_data(),
-                        )),
-                    ])
-                    .ok();
+                let placeholder = [
+                    ClipboardData::Text(clear_holder_text),
+                    ClipboardData::Special((
+                        RUSTDESK_CLIPBOARD_OWNER_FORMAT.to_owned(),
+                        side.get_owner_data(),
+                    )),
+                ];
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = crate::platform::macos::clipboard_set_formats_local_only(&placeholder);
+                    lock.clear();
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    self.inner.set_formats(&placeholder).ok();
+                }
             }
         }
     }
@@ -891,6 +1072,75 @@ mod rgba_tests {
         let kept_png = dedup_macos_clipboard_images(png_only);
         assert_eq!(kept_png.len(), 1);
         assert!(matches!(&kept_png[0], ClipboardData::Image(ImageData::Png(_))));
+    }
+
+    #[test]
+    fn macos_anti_clobber_restores_once_on_universal_clipboard_overwrite() {
+        use super::{MacosClipboardLockState, RUSTDESK_CLIPBOARD_OWNER_FORMAT};
+        use std::time::{Duration, Instant};
+
+        let mut state = MacosClipboardLockState::default();
+        let t0 = Instant::now();
+        let payload = vec![
+            ClipboardData::Text("synced".into()),
+            ClipboardData::Special((RUSTDESK_CLIPBOARD_OWNER_FORMAT.into(), vec![0b01])),
+        ];
+        state.record_remote_write(100, t0, payload);
+
+        // Observing our own write's changeCount must not clear the anti-clobber guard.
+        state.observe_non_remote(100, t0 + Duration::from_millis(50));
+
+        // Delayed Universal Clipboard broadcast arrives (+1 changeCount) within the window.
+        let restored = state.take_anti_clobber_restore(101, -1, t0 + Duration::from_millis(500));
+        assert!(matches!(
+            restored.as_deref(),
+            Some([ClipboardData::Text(t), ClipboardData::Special(_)]) if t == "synced"
+        ));
+
+        // Guard is single-shot: a later remote clipboard (e.g. from iPhone) is left untouched.
+        assert!(state
+            .take_anti_clobber_restore(103, -1, t0 + Duration::from_secs(2))
+            .is_none());
+    }
+
+    #[test]
+    fn macos_anti_clobber_skips_when_superseded_or_expired() {
+        use super::{MacosClipboardLockState, MACOS_ANTI_CLOBBER_WINDOW};
+        use std::time::{Duration, Instant};
+
+        let t0 = Instant::now();
+
+        // 1) Local non-remote copy after our write must invalidate the guard.
+        let mut state = MacosClipboardLockState::default();
+        state.record_remote_write(100, t0, vec![ClipboardData::Text("old".into())]);
+        state.observe_non_remote(101, t0 + Duration::from_millis(100));
+        assert!(state
+            .take_anti_clobber_restore(102, -1, t0 + Duration::from_millis(300))
+            .is_none());
+
+        // 2) File clipboard write after our text write must invalidate the guard.
+        let mut state = MacosClipboardLockState::default();
+        state.record_remote_write(100, t0, vec![ClipboardData::Text("old".into())]);
+        assert!(state
+            .take_anti_clobber_restore(102, 101, t0 + Duration::from_millis(300))
+            .is_none());
+
+        // 3) Expired window must not overwrite a later remote clipboard.
+        let mut state = MacosClipboardLockState::default();
+        state.record_remote_write(100, t0, vec![ClipboardData::Text("old".into())]);
+        assert!(state
+            .take_anti_clobber_restore(
+                101,
+                -1,
+                t0 + MACOS_ANTI_CLOBBER_WINDOW + Duration::from_millis(1)
+            )
+            .is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_unique_pasteboard_local_only_and_remote_marker_detection() {
+        assert!(crate::platform::macos::clipboard_test_unique_pasteboard_round_trip());
     }
 }
 

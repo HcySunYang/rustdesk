@@ -11,18 +11,25 @@ use crate::{
 };
 use hbb_common::{allow_err, bail, log, ResultType};
 use objc2::{msg_send_id, rc::autoreleasepool, rc::Id, runtime::ProtocolObject, ClassType};
-use objc2_app_kit::{NSPasteboard, NSPasteboardTypeFileURL};
+use objc2_app_kit::{NSPasteboard, NSPasteboardContentsOptions, NSPasteboardTypeFileURL};
 use objc2_foundation::{NSArray, NSString};
 use std::{
     io,
     path::Path,
     sync::{
+        atomic::{AtomicI64, Ordering},
         mpsc::{channel, Receiver, RecvTimeoutError, Sender},
         Arc, Mutex,
     },
     thread,
     time::Duration,
 };
+
+static LAST_FILE_PASTEBOARD_CHANGE_COUNT: AtomicI64 = AtomicI64::new(-1);
+
+pub fn last_file_pasteboard_change_count() -> i64 {
+    LAST_FILE_PASTEBOARD_CHANGE_COUNT.load(Ordering::Acquire)
+}
 
 lazy_static::lazy_static! {
     static ref PASTE_OBSERVER_INFO: Arc<Mutex<Option<PasteObserverInfo>>> = Default::default();
@@ -293,7 +300,9 @@ impl PasteboardContext {
             )]);
             let item = objc2_app_kit::NSPasteboardItem::new();
             item.setDataProvider_forTypes(&ProtocolObject::from_id(provider), &types);
-            self.pasteboard.clearContents();
+            let change_count = self.pasteboard.prepareForNewContentsWithOptions(
+                NSPasteboardContentsOptions::NSPasteboardContentsCurrentHostOnly,
+            );
             if !self
                 .pasteboard
                 .writeObjects(&Id::cast(NSArray::from_vec(vec![item])))
@@ -302,6 +311,7 @@ impl PasteboardContext {
                     description: "failed to write objects".to_string(),
                 });
             }
+            LAST_FILE_PASTEBOARD_CHANGE_COUNT.store(change_count as i64, Ordering::Release);
         }
         Ok(())
     }

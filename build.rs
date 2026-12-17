@@ -65,6 +65,14 @@ fn build_mac() {
         .file(kvm_drag_file)
         .compile("macos_kvm_drag");
     println!("cargo:rerun-if-changed={}", kvm_drag_file);
+
+    let clipboard_file = "src/platform/macos_clipboard.mm";
+    cc::Build::new()
+        .flag("-std=c++17")
+        .flag("-fobjc-arc")
+        .file(clipboard_file)
+        .compile("macos_clipboard");
+    println!("cargo:rerun-if-changed={}", clipboard_file);
 }
 
 #[cfg(all(windows, feature = "inline"))]

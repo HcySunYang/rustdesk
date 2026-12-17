@@ -244,6 +244,145 @@ extern "C" {
     );
     fn MacKvmDragCancelSession(drag_id: *const std::os::raw::c_char);
     fn MacIsActiveThunderboltBridge(iface_name: *const std::os::raw::c_char) -> bool;
+    fn MacClipboardChangeCount() -> i64;
+    fn MacClipboardIsRemoteUniversal() -> bool;
+    fn MacClipboardSetFormatsLocalOnly(
+        entries: *const MacClipboardEntry,
+        count: usize,
+        out_change_count: *mut i64,
+    ) -> bool;
+    #[cfg(test)]
+    fn MacClipboardTestUniquePasteboardRoundTrip() -> bool;
+}
+
+#[repr(C)]
+struct MacClipboardEntry {
+    kind: u32,
+    data_ptr: *const u8,
+    data_len: usize,
+    name_ptr: *const u8,
+    name_len: usize,
+    width: usize,
+    height: usize,
+}
+
+const MAC_CLIP_TEXT: u32 = 1;
+const MAC_CLIP_RTF: u32 = 2;
+const MAC_CLIP_HTML: u32 = 3;
+const MAC_CLIP_IMAGE_PNG: u32 = 4;
+const MAC_CLIP_IMAGE_RGBA: u32 = 5;
+const MAC_CLIP_IMAGE_SVG: u32 = 6;
+const MAC_CLIP_FILE_URL: u32 = 7;
+const MAC_CLIP_SPECIAL: u32 = 8;
+
+pub fn clipboard_change_count() -> i64 {
+    unsafe { MacClipboardChangeCount() }
+}
+
+pub fn clipboard_is_remote_universal() -> bool {
+    unsafe { MacClipboardIsRemoteUniversal() }
+}
+
+pub fn clipboard_set_formats_local_only(data: &[arboard::ClipboardData]) -> ResultType<i64> {
+    let mut entries = Vec::with_capacity(data.len());
+    for item in data {
+        match item {
+            arboard::ClipboardData::Text(text) => entries.push(MacClipboardEntry {
+                kind: MAC_CLIP_TEXT,
+                data_ptr: text.as_ptr(),
+                data_len: text.len(),
+                name_ptr: std::ptr::null(),
+                name_len: 0,
+                width: 0,
+                height: 0,
+            }),
+            arboard::ClipboardData::Rtf(rtf) => entries.push(MacClipboardEntry {
+                kind: MAC_CLIP_RTF,
+                data_ptr: rtf.as_ptr(),
+                data_len: rtf.len(),
+                name_ptr: std::ptr::null(),
+                name_len: 0,
+                width: 0,
+                height: 0,
+            }),
+            arboard::ClipboardData::Html(html) => entries.push(MacClipboardEntry {
+                kind: MAC_CLIP_HTML,
+                data_ptr: html.as_ptr(),
+                data_len: html.len(),
+                name_ptr: std::ptr::null(),
+                name_len: 0,
+                width: 0,
+                height: 0,
+            }),
+            arboard::ClipboardData::Image(img) => match img {
+                arboard::ImageData::Png(png) => entries.push(MacClipboardEntry {
+                    kind: MAC_CLIP_IMAGE_PNG,
+                    data_ptr: png.as_ptr(),
+                    data_len: png.len(),
+                    name_ptr: std::ptr::null(),
+                    name_len: 0,
+                    width: 0,
+                    height: 0,
+                }),
+                arboard::ImageData::Rgba(rgba) => entries.push(MacClipboardEntry {
+                    kind: MAC_CLIP_IMAGE_RGBA,
+                    data_ptr: rgba.bytes.as_ptr(),
+                    data_len: rgba.bytes.len(),
+                    name_ptr: std::ptr::null(),
+                    name_len: 0,
+                    width: rgba.width,
+                    height: rgba.height,
+                }),
+                arboard::ImageData::Svg(svg) => entries.push(MacClipboardEntry {
+                    kind: MAC_CLIP_IMAGE_SVG,
+                    data_ptr: svg.as_ptr(),
+                    data_len: svg.len(),
+                    name_ptr: std::ptr::null(),
+                    name_len: 0,
+                    width: 0,
+                    height: 0,
+                }),
+            },
+            arboard::ClipboardData::FileUrl(urls) => {
+                for url in urls {
+                    entries.push(MacClipboardEntry {
+                        kind: MAC_CLIP_FILE_URL,
+                        data_ptr: url.as_ptr(),
+                        data_len: url.len(),
+                        name_ptr: std::ptr::null(),
+                        name_len: 0,
+                        width: 0,
+                        height: 0,
+                    });
+                }
+            }
+            arboard::ClipboardData::Special((name, bytes)) => entries.push(MacClipboardEntry {
+                kind: MAC_CLIP_SPECIAL,
+                data_ptr: bytes.as_ptr(),
+                data_len: bytes.len(),
+                name_ptr: name.as_ptr(),
+                name_len: name.len(),
+                width: 0,
+                height: 0,
+            }),
+            arboard::ClipboardData::Unsupported | arboard::ClipboardData::None => {}
+        }
+    }
+
+    let mut change_count: i64 = 0;
+    let ok = unsafe {
+        MacClipboardSetFormatsLocalOnly(entries.as_ptr(), entries.len(), &mut change_count)
+    };
+    if ok {
+        Ok(change_count)
+    } else {
+        bail!("NSPasteboard writeObjects with CurrentHostOnly returned false");
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn clipboard_test_unique_pasteboard_round_trip() -> bool {
+    unsafe { MacClipboardTestUniquePasteboardRoundTrip() }
 }
 
 pub fn is_active_thunderbolt_bridge(iface_name: &str) -> bool {

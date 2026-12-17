@@ -47,7 +47,7 @@
             <a href="/network.html" class="nav-mobile-link">网络</a>
             <a href="/faq.html" class="nav-mobile-link is-active">问答</a>
           </div>
-          <a href="/releases/VibeRemote-1.5.35-arm64.dmg" download data-download-link class="nav-cta" aria-label="下载 macOS 版">
+          <a href="/releases/VibeRemote-1.5.36-arm64.dmg" download data-download-link class="nav-cta" aria-label="下载 macOS 版">
             <svg class="icon-apple" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">
               <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.78-.96 2.84 1.04.08 2.08-.52 2.72-1.3" />
             </svg>
@@ -130,6 +130,10 @@
             <div class="faq-item">
               <h3>键鼠共享支持 Apple Magic Mouse 的平滑滚动和双指切屏吗？</h3>
               <p>支持。键鼠共享直接还原 macOS 原生像素平滑滚动、惯性回弹与一致的自然滚动方向，不退化为机械滚轮；对端软件全屏时，双指左右滑动可直接切换对端桌面（Spaces）且不会误切本机屏幕，跨 macOS 15 至 27 自动对齐手势方向。</p>
+            </div>
+            <div class="faq-item">
+              <h3>两台同一 Apple ID 的 Mac 开键鼠共享，需要关闭通用剪贴板吗？</h3>
+              <p>不需要。VibeRemote 写入同步剪贴板时原生标记仅限本机（CurrentHostOnly），且跳过远端通用剪贴板探测并自动防迟到覆盖；同机与跨机复制粘贴均不会频繁弹出「Pasting from…」连接窗，也不影响从 iPhone 等其他设备继续使用通用剪贴板。</p>
             </div>
             <div class="faq-item">
               <h3>键鼠共享切到另一台 Mac 后，断网或卡住会锁死本机鼠标吗？</h3>
