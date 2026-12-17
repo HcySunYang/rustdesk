@@ -1,11 +1,13 @@
 // Native macOS CGEventTap engine for VibeRemote Input Share (Software KVM).
-// Strictly public CoreGraphics / ApplicationServices APIs only.
+// Uses public CoreGraphics / ApplicationServices APIs plus runtime-resolved
+// SetsCursorInBackground so macOS honors background cursor hide/disassociation.
 // Hot-path callback and MacKvmEmergencyRestoreSilent are strictly lock-free,
 // non-blocking, zero-allocation, zero-ObjC, and zero-logging.
 
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <dlfcn.h>
 #import <pthread.h>
 #import <time.h>
 
@@ -13,6 +15,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -22,7 +25,11 @@ static constexpr int64_t kEnigoInputExtraValue = 100;
 static constexpr uint16_t kMacVkEscape = 53;
 static constexpr uint64_t kTripleEscWindowNs = 600ULL * 1000ULL * 1000ULL;
 static constexpr uint64_t kTapDisableWindowNs = 2000ULL * 1000ULL * 1000ULL;
+static constexpr uint64_t kDriftRehideIntervalNs = 100ULL * 1000ULL * 1000ULL;
 static constexpr int kTapDisableThreshold = 3;
+static constexpr double kParkDriftTolerancePx = 1.5;
+static constexpr int32_t kLargeWarpDeltaThresholdPx = 64;
+static constexpr int32_t kWarpCompBudget = 5;
 
 static constexpr uint64_t kHardEscapeRequiredFlags =
     kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand;
@@ -81,6 +88,14 @@ std::atomic<bool> g_cursor_hidden{false};
 std::atomic<CFMachPortRef> g_event_tap{nullptr};
 std::atomic<CFRunLoopRef> g_run_loop{nullptr};
 
+// Lock-free park anchor and warp-delta compensation state for ActiveRemote.
+std::atomic<bool> g_has_park{false};
+std::atomic<double> g_park_x{0.0};
+std::atomic<double> g_park_y{0.0};
+std::atomic<int32_t> g_pending_warp_dx{0};
+std::atomic<int32_t> g_pending_warp_dy{0};
+std::atomic<int32_t> g_pending_warp_budget{0};
+
 std::atomic<bool> g_toggle_enabled{false};
 std::atomic<uint16_t> g_toggle_keycode{0};
 std::atomic<uint64_t> g_toggle_flags_mask{0};
@@ -98,6 +113,7 @@ int g_esc_count = 0;
 
 uint64_t g_tap_disable_timestamps_ns[kTapDisableThreshold] = {0, 0, 0};
 int g_tap_disable_count = 0;
+uint64_t g_last_rehide_ns = 0;
 
 // Lock-free modifier & toggle-key suppression state (mutated on CFRunLoop thread and
 // reset atomically on RestoreCursorToLocalInline / start / stop).
@@ -114,6 +130,32 @@ inline uint64_t MonotonicNowNs() {
     return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 }
 
+// Allows macOS WindowServer to honor CGDisplayHideCursor and
+// CGAssociateMouseAndMouseCursorPosition(false) while VibeRemote is in the background
+// (the normal state when sliding out of an IDE or browser). Resolved via dlsym to avoid
+// any link-time dependency; NEVER called inside KvmEventTapCallback or atexit.
+void EnableBackgroundCursorControl() {
+    using CgsDefaultConnFn = uint32_t (*)();
+    using CgsSetConnPropFn = CGError (*)(uint32_t, uint32_t, CFStringRef, CFTypeRef);
+    static CgsDefaultConnFn fn_conn = nullptr;
+    static CgsSetConnPropFn fn_set_prop = nullptr;
+    static std::once_flag once;
+    std::call_once(once, []() {
+        fn_conn = reinterpret_cast<CgsDefaultConnFn>(
+            dlsym(RTLD_DEFAULT, "_CGSDefaultConnection"));
+        if (fn_conn == nullptr) {
+            fn_conn = reinterpret_cast<CgsDefaultConnFn>(
+                dlsym(RTLD_DEFAULT, "CGSMainConnectionID"));
+        }
+        fn_set_prop = reinterpret_cast<CgsSetConnPropFn>(
+            dlsym(RTLD_DEFAULT, "CGSSetConnectionProperty"));
+    });
+    if (fn_conn != nullptr && fn_set_prop != nullptr) {
+        const uint32_t cid = fn_conn();
+        fn_set_prop(cid, cid, CFSTR("SetsCursorInBackground"), kCFBooleanTrue);
+    }
+}
+
 inline void EmitEvent(const MacKvmEvent &ev) {
     MacKvmEventCallback cb = g_event_cb.load(std::memory_order_acquire);
     if (cb != nullptr) {
@@ -122,12 +164,14 @@ inline void EmitEvent(const MacKvmEvent &ev) {
 }
 
 inline void RestoreCursorToLocalInline() {
-    g_mode.store(0, std::memory_order_release);
+    g_mode.store(0, std::memory_order_seq_cst);
+    g_has_park.store(false, std::memory_order_release);
+    g_pending_warp_budget.store(0, std::memory_order_release);
     g_local_down_mods.store(0, std::memory_order_relaxed);
     g_suppressed_toggle_keycode.store(kNoSuppressedKeycode, std::memory_order_relaxed);
     CGAssociateMouseAndMouseCursorPosition(true);
-    if (g_cursor_hidden.exchange(false, std::memory_order_acq_rel)) {
-        CGDisplayShowCursor(kCGNullDirectDisplay);
+    if (g_cursor_hidden.exchange(false, std::memory_order_seq_cst)) {
+        CGDisplayShowCursor(CGMainDisplayID());
     }
 }
 
@@ -403,8 +447,82 @@ CGEventRef KvmEventTapCallback(
             ev.kind = MAC_KVM_EVENT_MOUSE_MOVE;
             ev.x = ClampFloorCoord(loc.x);
             ev.y = ClampFloorCoord(loc.y);
-            ev.dx = ClampI64ToI32(CGEventGetIntegerValueField(event, kCGMouseEventDeltaX));
-            ev.dy = ClampI64ToI32(CGEventGetIntegerValueField(event, kCGMouseEventDeltaY));
+            int32_t raw_dx =
+                ClampI64ToI32(CGEventGetIntegerValueField(event, kCGMouseEventDeltaX));
+            int32_t raw_dy =
+                ClampI64ToI32(CGEventGetIntegerValueField(event, kCGMouseEventDeltaY));
+
+            const int32_t warp_budget = g_pending_warp_budget.load(std::memory_order_acquire);
+            if (warp_budget > 0) {
+                const int32_t wdx = g_pending_warp_dx.load(std::memory_order_relaxed);
+                const int32_t wdy = g_pending_warp_dy.load(std::memory_order_relaxed);
+                const int64_t warp_mag =
+                    std::llabs(static_cast<int64_t>(wdx)) +
+                    std::llabs(static_cast<int64_t>(wdy));
+                const int64_t adj_dx = static_cast<int64_t>(raw_dx) - static_cast<int64_t>(wdx);
+                const int64_t adj_dy = static_cast<int64_t>(raw_dy) - static_cast<int64_t>(wdy);
+                const int64_t adj_mag = std::llabs(adj_dx) + std::llabs(adj_dy);
+                const int64_t raw_mag =
+                    std::llabs(static_cast<int64_t>(raw_dx)) +
+                    std::llabs(static_cast<int64_t>(raw_dy));
+                if (warp_mag >= kLargeWarpDeltaThresholdPx &&
+                    raw_mag >= (warp_mag / 2) &&
+                    adj_mag < (warp_mag / 2)) {
+                    raw_dx = ClampI64ToI32(adj_dx);
+                    raw_dy = ClampI64ToI32(adj_dy);
+                    g_pending_warp_budget.store(0, std::memory_order_release);
+                } else {
+                    g_pending_warp_budget.store(warp_budget - 1, std::memory_order_release);
+                }
+            }
+
+            // Self-healing cursor pin: if WindowServer, Dock, Menu Bar, or another
+            // foreground app broke mouse-cursor disassociation while in ActiveRemote,
+            // re-pin the local cursor back to the park anchor and re-disassociate.
+            if (g_has_park.load(std::memory_order_acquire) &&
+                g_mode.load(std::memory_order_seq_cst) == 1) {
+                const double px = g_park_x.load(std::memory_order_relaxed);
+                const double py = g_park_y.load(std::memory_order_relaxed);
+                if (std::fabs(loc.x - px) > kParkDriftTolerancePx ||
+                    std::fabs(loc.y - py) > kParkDriftTolerancePx) {
+                    const int32_t pin_dx = ClampI64ToI32(
+                        static_cast<int64_t>(std::llround(px - loc.x)));
+                    const int32_t pin_dy = ClampI64ToI32(
+                        static_cast<int64_t>(std::llround(py - loc.y)));
+                    CGWarpMouseCursorPosition(CGPointMake(px, py));
+                    CGAssociateMouseAndMouseCursorPosition(false);
+                    if (g_mode.load(std::memory_order_seq_cst) != 1) {
+                        CGAssociateMouseAndMouseCursorPosition(true);
+                    } else {
+                        const int64_t pin_mag =
+                            std::llabs(static_cast<int64_t>(pin_dx)) +
+                            std::llabs(static_cast<int64_t>(pin_dy));
+                        if (pin_mag >= kLargeWarpDeltaThresholdPx) {
+                            g_pending_warp_dx.store(pin_dx, std::memory_order_relaxed);
+                            g_pending_warp_dy.store(pin_dy, std::memory_order_relaxed);
+                            g_pending_warp_budget.store(kWarpCompBudget, std::memory_order_release);
+                        }
+                        const uint64_t now_ns = MonotonicNowNs();
+                        if ((now_ns - g_last_rehide_ns) >= kDriftRehideIntervalNs &&
+                            g_cursor_hidden.exchange(false, std::memory_order_seq_cst)) {
+                            g_last_rehide_ns = now_ns;
+                            const CGDirectDisplayID main_id = CGMainDisplayID();
+                            CGDisplayShowCursor(main_id);
+                            if (g_mode.load(std::memory_order_seq_cst) == 1) {
+                                CGDisplayHideCursor(main_id);
+                                g_cursor_hidden.store(true, std::memory_order_seq_cst);
+                                if (g_mode.load(std::memory_order_seq_cst) != 1 &&
+                                    g_cursor_hidden.exchange(false, std::memory_order_seq_cst)) {
+                                    CGDisplayShowCursor(main_id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            ev.dx = raw_dx;
+            ev.dy = raw_dy;
             should_emit = (ev.dx != 0 || ev.dy != 0);
             break;
         }
@@ -539,7 +657,10 @@ extern "C" bool MacKvmTapStart(
     std::lock_guard<std::mutex> lock(g_lifecycle_mutex);
     StopTapLocked();
 
-    g_mode.store(0, std::memory_order_release);
+    g_mode.store(0, std::memory_order_seq_cst);
+    g_has_park.store(false, std::memory_order_release);
+    g_pending_warp_budget.store(0, std::memory_order_release);
+    EnableBackgroundCursorControl();
     g_event_cb.store(event_cb, std::memory_order_release);
     g_display_cb.store(display_cb, std::memory_order_release);
     g_user_ctx.store(user_ctx, std::memory_order_release);
@@ -551,6 +672,7 @@ extern "C" bool MacKvmTapStart(
 
         g_esc_count = 0;
         g_tap_disable_count = 0;
+        g_last_rehide_ns = 0;
         g_local_down_mods.store(0, std::memory_order_relaxed);
         g_suppressed_toggle_keycode.store(kNoSuppressedKeycode, std::memory_order_relaxed);
 
@@ -672,28 +794,73 @@ extern "C" bool MacKvmTapSetModeRemote(double park_x, double park_y) {
     if (tap == nullptr || !CGEventTapIsEnabled(tap)) {
         return false;
     }
-    if (std::isfinite(park_x) && std::isfinite(park_y)) {
+
+    EnableBackgroundCursorControl();
+
+    const bool has_park = std::isfinite(park_x) && std::isfinite(park_y);
+    int32_t init_warp_dx = 0;
+    int32_t init_warp_dy = 0;
+    if (has_park) {
+        CGEventRef cur_ev = CGEventCreate(nullptr);
+        if (cur_ev != nullptr) {
+            const CGPoint cur = CGEventGetLocation(cur_ev);
+            CFRelease(cur_ev);
+            init_warp_dx = ClampI64ToI32(static_cast<int64_t>(std::llround(park_x - cur.x)));
+            init_warp_dy = ClampI64ToI32(static_cast<int64_t>(std::llround(park_y - cur.y)));
+        }
+        g_park_x.store(park_x, std::memory_order_relaxed);
+        g_park_y.store(park_y, std::memory_order_relaxed);
+        g_has_park.store(true, std::memory_order_release);
         CGWarpMouseCursorPosition(CGPointMake(park_x, park_y));
+        // Notify Dock / Menu Bar that the pointer moved off the edge without re-entering
+        // our HID tap (tagged with kEnigoInputExtraValue and posted below kCGHIDEventTap).
+        CGEventRef park_move = CGEventCreateMouseEvent(
+            nullptr, kCGEventMouseMoved, CGPointMake(park_x, park_y), kCGMouseButtonLeft);
+        if (park_move != nullptr) {
+            CGEventSetIntegerValueField(
+                park_move, kCGEventSourceUserData, kEnigoInputExtraValue);
+            CGEventPost(kCGSessionEventTap, park_move);
+            CFRelease(park_move);
+        }
+    } else {
+        g_has_park.store(false, std::memory_order_release);
     }
+
+    const int64_t init_warp_mag =
+        std::llabs(static_cast<int64_t>(init_warp_dx)) +
+        std::llabs(static_cast<int64_t>(init_warp_dy));
+    if (init_warp_mag >= kLargeWarpDeltaThresholdPx) {
+        g_pending_warp_dx.store(init_warp_dx, std::memory_order_relaxed);
+        g_pending_warp_dy.store(init_warp_dy, std::memory_order_relaxed);
+        g_pending_warp_budget.store(kWarpCompBudget, std::memory_order_release);
+    } else {
+        g_pending_warp_budget.store(0, std::memory_order_release);
+    }
+
+    if (!g_cursor_hidden.exchange(true, std::memory_order_seq_cst)) {
+        CGDisplayHideCursor(CGMainDisplayID());
+    }
+    // Disassociate AFTER warping and hiding so WindowServer freezes the cursor at park.
     CGAssociateMouseAndMouseCursorPosition(false);
-    if (!g_cursor_hidden.exchange(true, std::memory_order_acq_rel)) {
-        CGDisplayHideCursor(kCGNullDirectDisplay);
-    }
+
     // Publish ActiveRemote LAST so any concurrent Layer-1 hard escape always sees
     // the disassociated + hidden cursor state and restores it symmetrically.
-    g_mode.store(1, std::memory_order_release);
+    g_mode.store(1, std::memory_order_seq_cst);
     return true;
 }
 
 extern "C" void MacKvmTapSetModeLocal(double warp_x, double warp_y, bool do_warp) {
-    g_mode.store(0, std::memory_order_release);
+    g_mode.store(0, std::memory_order_seq_cst);
+    g_has_park.store(false, std::memory_order_release);
+    g_pending_warp_budget.store(0, std::memory_order_release);
+    EnableBackgroundCursorControl();
     // Warp BEFORE re-associating and showing cursor for zero-flicker return.
     if (do_warp && std::isfinite(warp_x) && std::isfinite(warp_y)) {
         CGWarpMouseCursorPosition(CGPointMake(warp_x, warp_y));
     }
     CGAssociateMouseAndMouseCursorPosition(true);
-    if (g_cursor_hidden.exchange(false, std::memory_order_acq_rel)) {
-        CGDisplayShowCursor(kCGNullDirectDisplay);
+    if (g_cursor_hidden.exchange(false, std::memory_order_seq_cst)) {
+        CGDisplayShowCursor(CGMainDisplayID());
     }
 }
 
@@ -714,13 +881,15 @@ extern "C" void MacKvmTapSetDragDropEnabled(bool enabled) {
 // P0 Layer 4: Strictly lock-free, atexit-safe emergency local cursor restoration.
 // NO locks, NO ObjC messaging, NO logging, NO dispatch_sync.
 extern "C" void MacKvmEmergencyRestoreSilent() {
-    g_mode.store(0, std::memory_order_release);
+    g_mode.store(0, std::memory_order_seq_cst);
+    g_has_park.store(false, std::memory_order_release);
+    g_pending_warp_budget.store(0, std::memory_order_release);
     CFMachPortRef tap = g_event_tap.load(std::memory_order_acquire);
     if (tap != nullptr) {
         CGEventTapEnable(tap, false);
     }
     CGAssociateMouseAndMouseCursorPosition(true);
-    if (g_cursor_hidden.exchange(false, std::memory_order_acq_rel)) {
-        CGDisplayShowCursor(kCGNullDirectDisplay);
+    if (g_cursor_hidden.exchange(false, std::memory_order_seq_cst)) {
+        CGDisplayShowCursor(CGMainDisplayID());
     }
 }
