@@ -26,7 +26,9 @@
 
 // Matches libs/enigo/src/macos/macos_impl.rs and src/platform/macos.mm.
 static constexpr int64_t kEnigoInputExtraValue = 100;
+static constexpr uint16_t kMacVkQ = 12;
 static constexpr uint16_t kMacVkEscape = 53;
+static constexpr uint32_t kDeskSyncHotkeySlotCount = 2;
 static constexpr uint64_t kTripleEscWindowNs = 600ULL * 1000ULL * 1000ULL;
 static constexpr uint64_t kTapDisableWindowNs = 2000ULL * 1000ULL * 1000ULL;
 static constexpr uint64_t kDriftRehideIntervalNs = 100ULL * 1000ULL * 1000ULL;
@@ -99,6 +101,7 @@ enum MacKvmEventKind : uint32_t {
     MAC_KVM_EVENT_LOCAL_LEFT_UP = 13,
     MAC_KVM_EVENT_LOCAL_LEFT_DRAG = 14,
     MAC_KVM_EVENT_DOCK_SWIPE = 15,
+    MAC_KVM_EVENT_DESK_SYNC_HOTKEY = 16,
 };
 
 struct MacKvmEvent {
@@ -152,6 +155,9 @@ std::atomic<int32_t> g_pending_warp_budget{0};
 std::atomic<bool> g_toggle_enabled{false};
 std::atomic<uint16_t> g_toggle_keycode{0};
 std::atomic<uint64_t> g_toggle_flags_mask{0};
+std::atomic<bool> g_desk_sync_hk_enabled[kDeskSyncHotkeySlotCount] = {false, false};
+std::atomic<uint16_t> g_desk_sync_hk_keycode[kDeskSyncHotkeySlotCount] = {0, 0};
+std::atomic<uint64_t> g_desk_sync_hk_flags[kDeskSyncHotkeySlotCount] = {0, 0};
 std::atomic<bool> g_drag_drop_enabled{true};
 
 std::atomic<MacKvmEventCallback> g_event_cb{nullptr};
@@ -263,6 +269,7 @@ uint32_t g_inject_os_major = 15;
 // Lock-free modifier & toggle-key suppression state (mutated on CFRunLoop thread and
 // reset atomically on RestoreCursorToLocalInline / start / stop).
 std::atomic<uint16_t> g_suppressed_toggle_keycode{kNoSuppressedKeycode};
+std::atomic<uint16_t> g_suppressed_desk_sync_keycode{kNoSuppressedKeycode};
 std::atomic<uint64_t> g_local_down_mods{0};
 
 // Lifecycle synchronization (ONLY used by MacKvmTapStart / MacKvmTapStop,
@@ -314,6 +321,7 @@ inline void RestoreCursorToLocalInline() {
     g_pending_warp_budget.store(0, std::memory_order_release);
     g_local_down_mods.store(0, std::memory_order_relaxed);
     g_suppressed_toggle_keycode.store(kNoSuppressedKeycode, std::memory_order_relaxed);
+    g_suppressed_desk_sync_keycode.store(kNoSuppressedKeycode, std::memory_order_relaxed);
     CGAssociateMouseAndMouseCursorPosition(true);
     if (g_cursor_hidden.exchange(false, std::memory_order_seq_cst)) {
         CGDisplayShowCursor(CGMainDisplayID());
@@ -331,6 +339,23 @@ inline bool IsForbiddenToggleHotkey(uint16_t keycode, uint64_t flags_mask) {
     }
     if ((relevant & kHardEscapeRequiredFlags) == kHardEscapeRequiredFlags) {
         // Ctrl+Opt+Cmd+Esc is reserved for hard escape.
+        return true;
+    }
+    return false;
+}
+
+inline bool IsForbiddenDeskSyncHotkey(uint16_t keycode, uint64_t flags_mask) {
+    if (IsForbiddenToggleHotkey(keycode, flags_mask)) {
+        return true;
+    }
+    const uint64_t relevant = flags_mask & kRelevantModifierFlags;
+    // Require at least one of Control / Option / Command so plain typing never triggers Desk Sync.
+    if ((relevant & kHardEscapeRequiredFlags) == 0) {
+        return true;
+    }
+    // Hard-reject Ctrl+Cmd+Q (macOS native Lock Screen shortcut).
+    if (keycode == kMacVkQ &&
+        relevant == (kCGEventFlagMaskControl | kCGEventFlagMaskCommand)) {
         return true;
     }
     return false;
@@ -509,10 +534,36 @@ CGEventRef KvmEventTapCallback(
             }
         }
 
-        // If user released the toggle hotkey's modifiers before releasing the main key and
-        // OS key-repeat fires for that suppressed key, keep swallowing repeats until KeyUp.
+        // Desk Sync global hotkeys (lock_desk / meeting_mode): lock-free match in active tap
+        // so pressing Ctrl+Opt+L or Ctrl+Opt+M while controlling a peer never leaks into the
+        // remote Mac IDE and triggers local Desk Sync directly.
+        {
+            const uint64_t relevant = flags & kRelevantModifierFlags;
+            for (uint32_t slot = 0; slot < kDeskSyncHotkeySlotCount; ++slot) {
+                if (g_desk_sync_hk_enabled[slot].load(std::memory_order_acquire)) {
+                    const uint16_t dk = g_desk_sync_hk_keycode[slot].load(std::memory_order_relaxed);
+                    const uint64_t dm = g_desk_sync_hk_flags[slot].load(std::memory_order_relaxed);
+                    if (keycode == dk && relevant == dm) {
+                        if (!is_autorepeat) {
+                            g_suppressed_desk_sync_keycode.store(keycode, std::memory_order_relaxed);
+                            MacKvmEvent ev{};
+                            ev.kind = MAC_KVM_EVENT_DESK_SYNC_HOTKEY;
+                            ev.button_number = static_cast<int32_t>(slot);
+                            ev.keycode = keycode;
+                            ev.flags = flags;
+                            EmitEvent(ev);
+                        }
+                        return nullptr;
+                    }
+                }
+            }
+        }
+
+        // If user released the toggle or Desk Sync hotkey's modifiers before releasing the main
+        // key and OS key-repeat fires for that suppressed key, keep swallowing repeats until KeyUp.
         if (is_autorepeat &&
-            keycode == g_suppressed_toggle_keycode.load(std::memory_order_relaxed)) {
+            (keycode == g_suppressed_toggle_keycode.load(std::memory_order_relaxed) ||
+             keycode == g_suppressed_desk_sync_keycode.load(std::memory_order_relaxed))) {
             return nullptr;
         }
     } else if (type == kCGEventKeyUp) {
@@ -520,6 +571,10 @@ CGEventRef KvmEventTapCallback(
             static_cast<uint16_t>(CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode));
         if (keycode == g_suppressed_toggle_keycode.load(std::memory_order_relaxed)) {
             g_suppressed_toggle_keycode.store(kNoSuppressedKeycode, std::memory_order_relaxed);
+            return nullptr;
+        }
+        if (keycode == g_suppressed_desk_sync_keycode.load(std::memory_order_relaxed)) {
+            g_suppressed_desk_sync_keycode.store(kNoSuppressedKeycode, std::memory_order_relaxed);
             return nullptr;
         }
     }
@@ -1534,6 +1589,23 @@ extern "C" void MacKvmTapSetToggleHotkey(bool enabled, uint16_t keycode, uint64_
     g_toggle_keycode.store(keycode, std::memory_order_relaxed);
     g_toggle_flags_mask.store(flags_mask & kRelevantModifierFlags, std::memory_order_relaxed);
     g_toggle_enabled.store(true, std::memory_order_release);
+}
+
+extern "C" void MacKvmTapSetDeskSyncHotkey(
+    uint32_t slot,
+    bool enabled,
+    uint16_t keycode,
+    uint64_t flags_mask) {
+    if (slot >= kDeskSyncHotkeySlotCount) {
+        return;
+    }
+    if (!enabled || IsForbiddenDeskSyncHotkey(keycode, flags_mask)) {
+        g_desk_sync_hk_enabled[slot].store(false, std::memory_order_release);
+        return;
+    }
+    g_desk_sync_hk_keycode[slot].store(keycode, std::memory_order_relaxed);
+    g_desk_sync_hk_flags[slot].store(flags_mask & kRelevantModifierFlags, std::memory_order_relaxed);
+    g_desk_sync_hk_enabled[slot].store(true, std::memory_order_release);
 }
 
 extern "C" void MacKvmTapSetDragDropEnabled(bool enabled) {

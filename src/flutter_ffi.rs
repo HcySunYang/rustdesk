@@ -2837,6 +2837,11 @@ pub fn main_get_common(key: String) -> String {
         return crate::vibe_kvm::get_local_displays_json();
         #[cfg(target_os = "ios")]
         return "[]".to_owned();
+    } else if key == "desk_sync_get_state" {
+        #[cfg(target_os = "macos")]
+        return crate::vibe_desk_sync::get_state_json();
+        #[cfg(not(target_os = "macos"))]
+        return "{}".to_owned();
     } else {
         if key.starts_with("download-data-") {
             let id = key.replace("download-data-", "");
@@ -3097,6 +3102,27 @@ pub fn main_set_common(_key: String, _value: String) {
         }
         "kvm_set_drag_drop" => {
             crate::vibe_kvm::cmd_set_drag_drop(&_value);
+            return;
+        }
+        _ => {}
+    }
+
+    #[cfg(target_os = "macos")]
+    match _key.as_str() {
+        "desk_sync_update_config" => {
+            crate::vibe_desk_sync::cmd_update_config(&_value);
+            return;
+        }
+        "desk_sync_trigger" => {
+            crate::vibe_desk_sync::cmd_trigger(&_value);
+            return;
+        }
+        "desk_sync_check_shortcuts" => {
+            crate::vibe_desk_sync::cmd_check_shortcuts();
+            return;
+        }
+        "desk_sync_install_shortcut" => {
+            crate::vibe_desk_sync::cmd_install_shortcut(&_value);
             return;
         }
         _ => {}

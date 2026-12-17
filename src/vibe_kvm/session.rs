@@ -29,7 +29,7 @@ use hbb_common::{config::LocalConfig, log, rendezvous_proto::ConnType};
 use serde::Deserialize;
 use std::{
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, RecvTimeoutError, SyncSender, TrySendError},
         Arc, Mutex, OnceLock, RwLock,
     },
@@ -54,6 +54,10 @@ static PENDING_HARD_ESCAPE: AtomicBool = AtomicBool::new(false);
 static PENDING_TAP_FALLBACK: AtomicBool = AtomicBool::new(false);
 static PENDING_TOGGLE_HOTKEY: AtomicBool = AtomicBool::new(false);
 static PENDING_DISPLAY_RECONFIG: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "macos")]
+static PENDING_DESK_SYNC_HOTKEY_MASK: AtomicU32 = AtomicU32::new(0);
+#[cfg(target_os = "macos")]
+static PENDING_FORCE_LOCAL: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone)]
 struct CtrlIncomingTrack {
@@ -140,6 +144,12 @@ extern "C" fn on_native_kvm_event(
                 }
                 crate::platform::macos::MAC_KVM_EVENT_DISPLAYS_RECONFIGURED => {
                     PENDING_DISPLAY_RECONFIG.store(true, Ordering::Release);
+                }
+                crate::platform::macos::MAC_KVM_EVENT_DESK_SYNC_HOTKEY => {
+                    let slot = ev.button_number as u32;
+                    if slot < 32 {
+                        PENDING_DESK_SYNC_HOTKEY_MASK.fetch_or(1u32 << slot, Ordering::Release);
+                    }
                 }
                 _ => {}
             }
@@ -266,6 +276,8 @@ enum ManagerMsg {
     },
     RefreshPasteboardBaseline,
     NetworkOrWakeChanged,
+    #[cfg(target_os = "macos")]
+    ForceLocalFocusForLock(SyncSender<()>),
 }
 
 /// Non-blocking wake / network-path change notification hook invoked by `vibe_p2p::upgrade`.
@@ -577,6 +589,14 @@ impl InvokeUiSession for KvmUiHandler {
                     }));
                 }
             }
+            Some(kvm_control::Union::DeskSync(payload)) => {
+                #[cfg(target_os = "macos")]
+                if is_session_gen_active(self.session_gen) {
+                    crate::vibe_desk_sync::on_controller_desk_sync_payload(payload);
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = payload;
+            }
             _ => {
                 self.emit(SessionEvent::KvmControl {
                     gen: self.session_gen,
@@ -635,6 +655,9 @@ impl NativeTapGuard {
                 Some(on_native_display_reconfig),
                 std::ptr::null_mut(),
             );
+            if ok {
+                crate::vibe_desk_sync::apply_kvm_tap_hotkeys();
+            }
             self.active = ok;
             ok
         }
@@ -766,6 +789,12 @@ impl ControllerDragState {
 fn set_active_gen(active_gen: &mut u64, next: u64) {
     *active_gen = next;
     ACTIVE_SESSION_GEN.store(next, Ordering::Release);
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[inline]
+fn is_session_gen_active(session_gen: u64) -> bool {
+    session_gen != 0 && session_gen == ACTIVE_SESSION_GEN.load(Ordering::Acquire)
 }
 
 fn notify_manager_drag_progress(gen: u64, progress: KvmDragProgressJson) {
@@ -1912,6 +1941,24 @@ fn drain_critical_native_flags(
         let actions = sm.set_local_displays(displays);
         execute_actions(actions, active_gen, sm);
     }
+    #[cfg(target_os = "macos")]
+    {
+        if PENDING_FORCE_LOCAL.swap(false, Ordering::AcqRel)
+            && sm.status() == KvmStatus::ActiveRemote
+        {
+            cancel_outgoing_drag_on_focus_leave(drag_state, sm, active_gen);
+            let actions = sm.switch_focus(FocusTarget::Local, Instant::now());
+            execute_actions(actions, active_gen, sm);
+        }
+        let mask = PENDING_DESK_SYNC_HOTKEY_MASK.swap(0, Ordering::AcqRel);
+        if mask != 0 {
+            for slot in 0..2u32 {
+                if (mask & (1u32 << slot)) != 0 {
+                    crate::vibe_desk_sync::on_kvm_desk_sync_hotkey(slot);
+                }
+            }
+        }
+    }
 }
 
 fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
@@ -1986,6 +2033,9 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                                 &mut drag_state,
                                 active_gen,
                             );
+                        }
+                        crate::platform::macos::MAC_KVM_EVENT_DESK_SYNC_HOTKEY => {
+                            crate::vibe_desk_sync::on_kvm_desk_sync_hotkey(ev.button_number as u32);
                         }
                         _ => {
                             if ev.kind == crate::platform::macos::MAC_KVM_EVENT_KEY_DOWN
@@ -2103,8 +2153,12 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                     } if gen == active_gen => {
                         reconnect.mark_connected();
                         drag_state.refresh_baseline();
+                        #[cfg(target_os = "macos")]
+                        let ds_peer_name = peer_name.clone();
                         let actions = sm.on_connected(peer_name, remote_displays);
                         execute_actions(actions, active_gen, &mut sm);
+                        #[cfg(target_os = "macos")]
+                        crate::vibe_desk_sync::on_controller_peer_connected(ds_peer_name);
                     }
                     SessionEvent::RemoteDisplaysUpdated {
                         gen,
@@ -2248,6 +2302,8 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                         execute_actions(actions, active_gen, &mut sm);
                     }
                     SessionEvent::SessionError { gen, message } if gen == active_gen => {
+                        #[cfg(target_os = "macos")]
+                        crate::vibe_desk_sync::on_controller_peer_disconnected();
                         cancel_all_drags(
                             &mut drag_state,
                             &mut sm,
@@ -2282,6 +2338,8 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                         }
                     }
                     SessionEvent::PeerUnsupported { gen, peer_version } if gen == active_gen => {
+                        #[cfg(target_os = "macos")]
+                        crate::vibe_desk_sync::on_controller_peer_disconnected();
                         cancel_all_drags(
                             &mut drag_state,
                             &mut sm,
@@ -2313,6 +2371,8 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                         execute_actions(actions, active_gen, &mut sm);
                     }
                     SessionEvent::Disconnected { gen } if gen == active_gen => {
+                        #[cfg(target_os = "macos")]
+                        crate::vibe_desk_sync::on_controller_peer_disconnected();
                         cancel_all_drags(
                             &mut drag_state,
                             &mut sm,
@@ -2424,6 +2484,8 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                     spawn_headless_kvm_session(&clean_req, active_gen);
                 }
                 ManagerMsg::Stop => {
+                    #[cfg(target_os = "macos")]
+                    crate::vibe_desk_sync::on_controller_peer_disconnected();
                     reconnect.reset();
                     saved_req = None;
                     cancel_all_drags(
@@ -2567,6 +2629,15 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                         let actions = sm.trigger_proactive_heartbeat(now);
                         execute_actions(actions, active_gen, &mut sm);
                     }
+                }
+                #[cfg(target_os = "macos")]
+                ManagerMsg::ForceLocalFocusForLock(reply_tx) => {
+                    if sm.status() == KvmStatus::ActiveRemote {
+                        cancel_outgoing_drag_on_focus_leave(&mut drag_state, &mut sm, active_gen);
+                        let actions = sm.switch_focus(FocusTarget::Local, now);
+                        execute_actions(actions, active_gen, &mut sm);
+                    }
+                    let _ = reply_tx.send(());
                 }
                 ManagerMsg::OutgoingDragDone {
                     gen,
@@ -2824,6 +2895,40 @@ pub fn cmd_set_drag_drop(raw: &str) {
     if let Some(tx) = MANAGER_TX.get() {
         let _ = tx.send(ManagerMsg::SetDragDropEnabled(enabled));
     }
+}
+
+#[cfg(target_os = "macos")]
+pub fn send_desk_sync_message(msg: Message) -> bool {
+    let active_gen = ACTIVE_SESSION_GEN.load(Ordering::Acquire);
+    if active_gen == 0 {
+        return false;
+    }
+    try_send_to_active_session(active_gen, msg)
+}
+
+/// Deterministically forces `ActiveRemote -> ActiveLocal` (restoring cursor association, stopping
+/// `CGEventTap` swallowing, and sending `LeaveRemote`) before executing a local lock screen.
+#[cfg(target_os = "macos")]
+pub fn ensure_local_focus_for_desk_sync() {
+    let Some(tx) = MANAGER_TX.get() else {
+        return;
+    };
+    let (reply_tx, reply_rx) = mpsc::sync_channel::<()>(1);
+    if tx
+        .try_send(ManagerMsg::ForceLocalFocusForLock(reply_tx))
+        .is_ok()
+    {
+        if reply_rx
+            .recv_timeout(Duration::from_millis(120))
+            .is_ok()
+        {
+            return;
+        }
+    } else {
+        PENDING_FORCE_LOCAL.store(true, Ordering::Release);
+    }
+    // Safety fallback: never allow lock screen to proceed while cursor is hidden or input swallowed.
+    crate::platform::macos::kvm_tap_set_mode_local(0.0, 0.0, false);
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -3668,5 +3773,34 @@ mod tests {
         assert!(is_fatal_kvm_session_error(
             "Peer does not support Input Share (not supported)"
         ));
+    }
+
+    #[test]
+    fn on_kvm_control_desk_sync_drops_stale_session_gen() {
+        let _guard = CTRL_DRAG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let active_gen = 880_010u64;
+        let stale_gen = 880_009u64;
+        ACTIVE_SESSION_GEN.store(active_gen, Ordering::Release);
+
+        assert!(is_session_gen_active(active_gen));
+        assert!(!is_session_gen_active(stale_gen));
+        assert!(!is_session_gen_active(0));
+
+        // Stale handler receives a DeskSync payload after target switch -> dropped at gen gate.
+        let stale_handler = KvmUiHandler::new(stale_gen);
+        let mut ctrl = KvmControl::new();
+        let mut payload = base::message_proto::DeskSyncPayload::new();
+        payload.event_id = 42;
+        payload.action = base::message_proto::DeskSyncAction::DESK_SYNC_LOCK_DESK.into();
+        ctrl.union = Some(kvm_control::Union::DeskSync(payload));
+        stale_handler.on_kvm_control(ctrl.clone());
+
+        // Session stopped (`ACTIVE_SESSION_GEN == 0`) -> previously active handler is also stale.
+        ACTIVE_SESSION_GEN.store(0, Ordering::Release);
+        assert!(!is_session_gen_active(active_gen));
+        assert!(!is_session_gen_active(0));
+        KvmUiHandler::new(active_gen).on_kvm_control(ctrl);
     }
 }

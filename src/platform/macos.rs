@@ -199,6 +199,7 @@ extern "C" {
     fn MacKvmTapSetModeRemote(park_x: f64, park_y: f64) -> bool;
     fn MacKvmTapSetModeLocal(warp_x: f64, warp_y: f64, do_warp: bool);
     fn MacKvmTapSetToggleHotkey(enabled: bool, keycode: u16, flags_mask: u64);
+    fn MacKvmTapSetDeskSyncHotkey(slot: u32, enabled: bool, keycode: u16, flags_mask: u64);
     fn MacKvmTapSetDragDropEnabled(enabled: bool);
     fn MacKvmEmergencyRestoreSilent();
     fn MacKvmGetOsMajorVersion() -> u32;
@@ -407,6 +408,10 @@ pub const MAC_KVM_EVENT_LOCAL_LEFT_DOWN: u32 = 12;
 pub const MAC_KVM_EVENT_LOCAL_LEFT_UP: u32 = 13;
 pub const MAC_KVM_EVENT_LOCAL_LEFT_DRAG: u32 = 14;
 pub const MAC_KVM_EVENT_DOCK_SWIPE: u32 = 15;
+pub const MAC_KVM_EVENT_DESK_SYNC_HOTKEY: u32 = 16;
+
+pub const MAC_KVM_DESK_SYNC_SLOT_LOCK: u32 = 0;
+pub const MAC_KVM_DESK_SYNC_SLOT_MEETING: u32 = 1;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -463,6 +468,10 @@ pub fn kvm_tap_set_mode_local(warp_x: f64, warp_y: f64, do_warp: bool) {
 
 pub fn kvm_tap_set_toggle_hotkey(enabled: bool, keycode: u16, flags_mask: u64) {
     unsafe { MacKvmTapSetToggleHotkey(enabled, keycode, flags_mask) }
+}
+
+pub fn kvm_tap_set_desk_sync_hotkey(slot: u32, enabled: bool, keycode: u16, flags_mask: u64) {
+    unsafe { MacKvmTapSetDeskSyncHotkey(slot, enabled, keycode, flags_mask) }
 }
 
 pub fn kvm_tap_set_drag_drop_enabled(enabled: bool) {

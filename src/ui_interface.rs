@@ -1421,6 +1421,12 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
 
     loop {
         if let Ok(mut c) = ipc::connect(1000, "").await {
+            #[cfg(target_os = "macos")]
+            if !is_cm && !crate::common::is_server_running() {
+                if let Some(sub) = crate::vibe_desk_sync::build_gui_ipc_subscribe_payload() {
+                    c.send(&ipc::Data::DeskSync(sub)).await.ok();
+                }
+            }
             let mut timer = crate::rustdesk_interval(time::interval(time::Duration::from_secs(1)));
             loop {
                 tokio::select! {
@@ -1428,6 +1434,10 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                         match res {
                             Err(err) => {
                                 log::error!("ipc connection closed: {}", err);
+                                #[cfg(target_os = "macos")]
+                                if !is_cm {
+                                    crate::vibe_desk_sync::on_gui_server_ipc_disconnected();
+                                }
                                 if is_cm {
                                     crate::ui_cm_interface::quit_cm();
                                 }
@@ -1478,6 +1488,12 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                             }
                             Ok(Some(ipc::Data::ControlPermissionsRemoteModify(v))) => {
                                 *IS_REMOTE_MODIFY_ENABLED_BY_CONTROL_PERMISSIONS.lock().unwrap() = v;
+                            }
+                            #[cfg(target_os = "macos")]
+                            Ok(Some(ipc::Data::DeskSync(raw))) => {
+                                if !is_cm {
+                                    crate::vibe_desk_sync::handle_ipc_message_on_gui(&raw);
+                                }
                             }
                             #[cfg(target_os = "windows")]
                             Ok(Some(ipc::Data::FileTransferEnabledState(v))) => {

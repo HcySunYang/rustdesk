@@ -2901,6 +2901,14 @@ impl Connection {
             if !wait_session_id_confirm {
                 self.try_sub_monitor_services();
             }
+            #[cfg(target_os = "macos")]
+            if self.disable_video && self.peer_keyboard_enabled() {
+                crate::vibe_desk_sync::on_host_peer_connected(
+                    self.inner.id(),
+                    self.inner.clone(),
+                    &self.lr.my_name,
+                );
+            }
         }
         true
     }
@@ -4901,6 +4909,19 @@ impl Connection {
                                     );
                                 }
                             }
+                            Some(kvm_control::Union::DeskSync(payload)) => {
+                                #[cfg(target_os = "macos")]
+                                if self.disable_video && self.peer_keyboard_enabled() {
+                                    crate::vibe_desk_sync::handle_host_desk_sync_payload(
+                                        self.inner.id(),
+                                        self.inner.clone(),
+                                        &self.lr.my_name,
+                                        payload,
+                                    );
+                                }
+                                #[cfg(not(target_os = "macos"))]
+                                let _ = payload;
+                            }
                             Some(kvm_control::Union::DisplaysSnapshot(_))
                             | Some(kvm_control::Union::EdgeReturn(_)) => {
                                 log::trace!(
@@ -5927,12 +5948,22 @@ impl Connection {
                         self.inner.id(),
                         self.file_transfer_enabled(),
                     );
+                    #[cfg(target_os = "macos")]
+                    if self.peer_keyboard_enabled() {
+                        crate::vibe_desk_sync::on_host_peer_connected(
+                            self.inner.id(),
+                            self.inner.clone(),
+                            &self.lr.my_name,
+                        );
+                    }
                 } else if !next && self.disable_video {
                     self.disable_video = false;
                     if let Some(authed) = self.authed_conn_id.as_mut() {
                         authed.ensure_video_qos_registered();
                     }
                     crate::vibe_kvm::host::unregister_connection(self.inner.id());
+                    #[cfg(target_os = "macos")]
+                    crate::vibe_desk_sync::on_host_peer_disconnected(self.inner.id());
                 }
             }
         }
@@ -6421,6 +6452,8 @@ impl Connection {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             input_service::release_device_modifiers();
         }
+        #[cfg(target_os = "macos")]
+        crate::vibe_desk_sync::on_host_peer_disconnected(self.inner.id());
         #[cfg(windows)]
         self.privacy_preparation.take();
         // If voice A,B -> C, and A,B has voice call

@@ -30,7 +30,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`D0`** | **Figma 先行：联动作息全交互视觉画板设计（`D01`–`D02` Light/Dark）与视觉敲定** | **Wave 0 · P0 (硬前置)** | 无 | CTO + Senior Client Engineer | 否（用户视觉签字） | `[x]` |
 | **`D1`** | macOS 原生作息原语（`dlopen` 真锁屏 / IOKit 亮屏 / 锁屏监听 / 电源查询）+ 多源音频静音位掩码仲裁器 | **Wave 1 · P0 (核心)** | `D0` | Senior Core Engineer | **是（必审）** | `[x]` |
-| **`D2`** | `KvmControl.desk_sync` 双向协议、三重防环路协调器、双进程 IPC 与 `ActiveRemote` 安全联动 | **Wave 1 · P0 (核心)** | `D1` | Senior Core Engineer | **是（必审）** | `[ ]` |
+| **`D2`** | `KvmControl.desk_sync` 双向协议、三重防环路协调器、双进程 IPC 与 `ActiveRemote` 安全联动 | **Wave 1 · P0 (核心)** | `D1` | Senior Core Engineer | **是（必审）** | `[x]` |
 | **`D3`** | 苹果官方 `Shortcuts` 勿扰执行器 + 预签名 `.shortcut` 一键导入脚手架 + 会议模式防忘关定时器 | **Wave 2 · P0** | `D2` | Senior Core + Client Engineer | 否（按需） | `[ ]` |
 | **`D4`** | 菜单栏「联动作息」快捷区、工作台设置卡、`Carbon` 零权限全局热键、3 秒勿扰引导与顶部轻胶囊 | **Wave 2 · P0** | `D0`, `D2`, `D3` | Senior Client Engineer（+ 少量 Swift） | 否（按需） | `[ ]` |
 | **`D5`** | 同步午休立即熄屏 + 插电护电保活门禁 + 可选有线 WoL 兜底 + 双 Mac 全链路验收 | **Wave 3 · P1** | `D1`, `D2`, `D4` | Senior Core + Client Engineer | 否（按需） | `[ ]` |
@@ -99,10 +99,10 @@
      - `src/ipc.rs` 新增 `Data::DeskSync(String)` 贯通被控端 GUI ↔ `--server` 进程（单发送权防重复广播）；
      - `src/flutter_ffi.rs` 在 `main_get_common`/`main_set_common` 挂载 `desk_sync_*` 薄钩子并经 `push_global_event("desk_sync_state", ...)` 推送快照（0 新增 FRB）。
 - **验收标准（DoD）**：
-  - [ ] Rust 单测覆盖三重防环路、先发等 ACK 与 180ms 超时、同步方向门禁、旧端忽略 field 10 兼容、`ActiveRemote` 锁屏前强制切回本地；
-  - [ ] `cargo test --offline -p base`、`cargo test --offline --lib`、`cargo check --offline --bin service` & `--features flutter --lib` 全绿；
-  - [ ] 因触及 `connection.rs`，运行 `./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` 返回 **`exit 0`**；
-  - [ ] 通过 **VibeRemote Architect** 1+1 评审（0 P0 / 0 P1 / 0 P2 `APPROVE`）。
+  - [x] Rust 单测覆盖三重防环路、先发等 ACK 与 180ms 超时、同步方向门禁、旧端忽略 field 10 兼容、`ActiveRemote` 锁屏前强制切回本地、双进程单权威交接与 `session_gen` 代际门禁（`base` `25/25`、`vibe_desk_sync` `26/26`、`--lib` `635/635`）；
+  - [x] `cargo test --offline -p base`、`cargo test --offline --lib`、`cargo check --offline --bin service` & `--features flutter --lib` 全绿；
+  - [x] 因触及 `connection.rs`，运行 `./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` 返回 **`exit 0`**（`ALL GATES PASS`，PASS=`12`/FAIL=`0`）；
+  - [x] 通过 **VibeRemote Architect** 1+1 评审（第 1 轮闭合 `P1-1` 双进程单权威/跨进程静音交接与 `P2-1` `session_gen` 校验，终审 `APPROVE` 0 P0 / 0 P1 / 0 P2）。
 
 ---
 

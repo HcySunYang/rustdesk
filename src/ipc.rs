@@ -523,6 +523,8 @@ pub enum Data {
     SocksWs(Option<Box<(Option<config::Socks5Server>, String)>>),
     #[cfg(target_os = "macos")]
     HasNoActiveConns(Option<bool>),
+    #[cfg(target_os = "macos")]
+    DeskSync(String),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Whiteboard((String, crate::whiteboard::CustomEvent)),
     ControlPermissionsRemoteModify(Option<bool>),
@@ -659,8 +661,38 @@ pub(crate) async fn start_with_listener(postfix: &str, mut incoming: Incoming) {
                         }
                     }
                     tokio::spawn(async move {
+                        #[cfg(target_os = "macos")]
+                        let mut desk_sync_rx: Option<
+                            tokio::sync::broadcast::Receiver<String>,
+                        > = None;
                         loop {
-                            match stream.next().await {
+                            #[cfg(target_os = "macos")]
+                            let next_res = tokio::select! {
+                                res = stream.next() => res,
+                                recv_res = async {
+                                    match desk_sync_rx.as_mut() {
+                                        Some(rx) => rx.recv().await,
+                                        None => std::future::pending().await,
+                                    }
+                                }, if desk_sync_rx.is_some() => {
+                                    match recv_res {
+                                        Ok(payload) => {
+                                            if stream.send(&Data::DeskSync(payload)).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                                            desk_sync_rx = None;
+                                        }
+                                    }
+                                    continue;
+                                }
+                            };
+                            #[cfg(not(target_os = "macos"))]
+                            let next_res = stream.next().await;
+
+                            match next_res {
                                 Err(err) => {
                                     log::trace!("ipc '{}' connection closed: {}", postfix, err);
                                     break;
@@ -697,6 +729,25 @@ pub(crate) async fn start_with_listener(postfix: &str, mut incoming: Incoming) {
                                             break;
                                         }
                                         continue;
+                                    }
+                                    #[cfg(target_os = "macos")]
+                                    if postfix.is_empty() {
+                                        if let Data::DeskSync(raw) = data {
+                                            let (new_rx, reply) =
+                                                crate::vibe_desk_sync::handle_ipc_message_on_server(
+                                                    &raw,
+                                                    desk_sync_rx.is_some(),
+                                                );
+                                            if let Some(rx) = new_rx {
+                                                desk_sync_rx = Some(rx);
+                                            }
+                                            if let Some(payload) = reply {
+                                                allow_err!(
+                                                    stream.send(&Data::DeskSync(payload)).await
+                                                );
+                                            }
+                                            continue;
+                                        }
                                     }
                                     handle(data, &mut stream).await;
                                 }

@@ -851,7 +851,10 @@ pub async fn start_server(is_server: bool, no_server: bool) {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         wait_initial_config_sync().await;
         #[cfg(target_os = "macos")]
-        crate::server::raii::AuthedConnID::check_wake_lock_on_setting_changed();
+        {
+            crate::server::raii::AuthedConnID::check_wake_lock_on_setting_changed();
+            crate::vibe_desk_sync::ensure_started();
+        }
         allow_err!(crate::trusted_devices::initialize());
         #[cfg(target_os = "windows")]
         crate::platform::try_kill_broker();
