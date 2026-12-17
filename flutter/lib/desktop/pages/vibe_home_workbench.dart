@@ -1491,7 +1491,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
 
         return Container(
           height: 52,
-          padding: const EdgeInsets.only(left: 78, right: 16),
+          padding: const EdgeInsets.only(left: 88, right: 16),
           decoration: BoxDecoration(
             color: glass.isDark
                 ? const Color.fromRGBO(16, 22, 36, 0.56)

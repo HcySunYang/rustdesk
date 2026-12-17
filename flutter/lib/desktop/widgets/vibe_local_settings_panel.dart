@@ -40,6 +40,7 @@ class VibeLocalSettingsSnapshot {
     this.autoMatchHiDpi = false,
     this.capsLockPassthrough = true,
     this.rememberLastDisplay = true,
+    this.confirmClosingRemoteWindow = true,
     this.hasPermanentPassword = false,
     this.isAppInstalled = true,
     this.daemonInstalled = false,
@@ -65,6 +66,7 @@ class VibeLocalSettingsSnapshot {
   final bool autoMatchHiDpi;
   final bool capsLockPassthrough;
   final bool rememberLastDisplay;
+  final bool confirmClosingRemoteWindow;
   final bool hasPermanentPassword;
   final bool isAppInstalled;
   final bool daemonInstalled;
@@ -90,6 +92,7 @@ class VibeLocalSettingsSnapshot {
     bool? autoMatchHiDpi,
     bool? capsLockPassthrough,
     bool? rememberLastDisplay,
+    bool? confirmClosingRemoteWindow,
     bool? hasPermanentPassword,
     bool? isAppInstalled,
     bool? daemonInstalled,
@@ -116,6 +119,8 @@ class VibeLocalSettingsSnapshot {
       autoMatchHiDpi: autoMatchHiDpi ?? this.autoMatchHiDpi,
       capsLockPassthrough: capsLockPassthrough ?? this.capsLockPassthrough,
       rememberLastDisplay: rememberLastDisplay ?? this.rememberLastDisplay,
+      confirmClosingRemoteWindow:
+          confirmClosingRemoteWindow ?? this.confirmClosingRemoteWindow,
       hasPermanentPassword: hasPermanentPassword ?? this.hasPermanentPassword,
       isAppInstalled: isAppInstalled ?? this.isAppInstalled,
       daemonInstalled: daemonInstalled ?? this.daemonInstalled,
@@ -186,6 +191,7 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
   bool _autoMatchHiDpi = false;
   bool _capsLockPassthrough = true;
   bool _rememberLastDisplay = true;
+  bool _confirmClosingRemoteWindow = true;
 
   @override
   void initState() {
@@ -433,6 +439,13 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
     final autoMatchHiDpi = VibeAutoMatchHiDpi.load();
     final capsLockPassthrough = VibeCapsLockPassthrough.load();
     final rememberLastDisplay = VibeRememberLastDisplayPreference.load();
+    bool confirmClosingRemoteWindow = _confirmClosingRemoteWindow;
+    try {
+      confirmClosingRemoteWindow = option2bool(
+        kOptionEnableConfirmClosingTabs,
+        bind.mainGetLocalOption(key: kOptionEnableConfirmClosingTabs),
+      );
+    } catch (_) {}
 
     if (!mounted) return;
     setState(() {
@@ -456,6 +469,7 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
       _autoMatchHiDpi = autoMatchHiDpi;
       _capsLockPassthrough = capsLockPassthrough;
       _rememberLastDisplay = rememberLastDisplay;
+      _confirmClosingRemoteWindow = confirmClosingRemoteWindow;
     });
   }
 
@@ -624,6 +638,22 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
     }
   }
 
+  Future<void> _handleToggleConfirmClosingRemoteWindow(bool enabled) async {
+    final prev = _confirmClosingRemoteWindow;
+    setState(() => _confirmClosingRemoteWindow = enabled);
+    try {
+      await bind.mainSetLocalOption(
+        key: kOptionEnableConfirmClosingTabs,
+        value: bool2option(kOptionEnableConfirmClosingTabs, enabled),
+      );
+    } catch (e) {
+      debugPrint('Failed to persist $kOptionEnableConfirmClosingTabs: $e');
+      if (mounted) {
+        setState(() => _confirmClosingRemoteWindow = prev);
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final updateController = widget.updateController;
@@ -646,6 +676,7 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
           autoMatchHiDpi: _autoMatchHiDpi,
           capsLockPassthrough: _capsLockPassthrough,
           rememberLastDisplay: _rememberLastDisplay,
+          confirmClosingRemoteWindow: _confirmClosingRemoteWindow,
           hasPermanentPassword: _hasPermanentPassword,
           isAppInstalled: _isAppInstalled,
           daemonInstalled: _daemonInstalled,
@@ -688,6 +719,8 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
         onToggleAutoMatchHiDpi: _handleToggleAutoMatchHiDpi,
         onToggleCapsLockPassthrough: _handleToggleCapsLockPassthrough,
         onToggleRememberLastDisplay: _handleToggleRememberLastDisplay,
+        onToggleConfirmClosingRemoteWindow:
+            _handleToggleConfirmClosingRemoteWindow,
         onOpenHotkeyEditor: _openHotkeyEditor,
         onRequestPermission: widget.onRequestPermission,
         onOpenContact: widget.onOpenContact,
@@ -729,6 +762,7 @@ class VibeLocalSettingsView extends StatefulWidget {
     this.onToggleAutoMatchHiDpi,
     this.onToggleCapsLockPassthrough,
     this.onToggleRememberLastDisplay,
+    this.onToggleConfirmClosingRemoteWindow,
     this.onOpenContact,
     this.updateState,
     this.onCheckForUpdates,
@@ -756,6 +790,7 @@ class VibeLocalSettingsView extends StatefulWidget {
   final ValueChanged<bool>? onToggleAutoMatchHiDpi;
   final ValueChanged<bool>? onToggleCapsLockPassthrough;
   final ValueChanged<bool>? onToggleRememberLastDisplay;
+  final ValueChanged<bool>? onToggleConfirmClosingRemoteWindow;
   final VoidCallback? onOpenContact;
   final VibeUpdateState? updateState;
   final VoidCallback? onCheckForUpdates;
@@ -781,6 +816,8 @@ class VibeLocalSettingsView extends StatefulWidget {
       Key('vibe_local_settings_capslock_passthrough');
   static const Key rememberLastDisplaySwitchKey =
       Key('vibe_local_settings_remember_last_display');
+  static const Key confirmClosingRemoteWindowSwitchKey =
+      Key('vibe_local_settings_confirm_closing_remote_window');
   static const Key daemonCardKey = Key('vibe_local_settings_daemon_card');
   static const Key daemonStatusBadgeKey =
       Key('vibe_local_settings_daemon_status_badge');
@@ -1485,6 +1522,16 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
             value: snap.rememberLastDisplay,
             activeColor: glass.brandOrbitStart,
             onChanged: widget.onToggleRememberLastDisplay ?? (_) {},
+          ),
+          Divider(height: 14, color: glass.divider),
+          _SettingSwitchRow(
+            switchKey:
+                VibeLocalSettingsView.confirmClosingRemoteWindowSwitchKey,
+            title: l10n.settingsConfirmCloseRemoteTitle,
+            subtitle: l10n.settingsConfirmCloseRemoteSubtitle,
+            value: snap.confirmClosingRemoteWindow,
+            activeColor: glass.brandOrbitStart,
+            onChanged: widget.onToggleConfirmClosingRemoteWindow ?? (_) {},
           ),
         ],
       ),

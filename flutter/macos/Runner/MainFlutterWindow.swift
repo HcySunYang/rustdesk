@@ -1616,6 +1616,255 @@ private final class VibeKvmDragProgressOverlayController: NSObject {
     }
 }
 
+/// Aligns macOS standard window buttons (close / minimize / zoom) vertically
+/// and horizontally with VibeRemote's custom Liquid Glass titlebar heights
+/// (`52pt` workbench, `54pt` file transfer, `48pt` port forward / terminal,
+/// `40pt` connection manager, `28pt` remote desktop).
+private final class VibeTrafficLightAligner {
+    private weak var window: NSWindow?
+    private weak var observedCloseButton: NSView?
+    private weak var observedTitlebarContainer: NSView?
+    private var titleBarHeight: CGFloat
+    private var leftInset: CGFloat
+    private var miniSpacing: CGFloat?
+    private var zoomSpacing: CGFloat?
+    private var isAdjusting = false
+    private var pendingAsyncApply = false
+    private var windowObservers: [NSObjectProtocol] = []
+    private var viewObservers: [NSObjectProtocol] = []
+    private let onWindowClose: (NSWindow) -> Void
+
+    init(
+        window: NSWindow,
+        titleBarHeight: CGFloat,
+        leftInset: CGFloat,
+        onWindowClose: @escaping (NSWindow) -> Void
+    ) {
+        self.window = window
+        self.titleBarHeight = titleBarHeight
+        self.leftInset = leftInset
+        self.onWindowClose = onWindowClose
+        installWindowObservers(for: window)
+        ensureViewObservers()
+        apply()
+    }
+
+    deinit {
+        invalidate()
+    }
+
+    func update(titleBarHeight: CGFloat, leftInset: CGFloat) {
+        self.titleBarHeight = titleBarHeight
+        self.leftInset = leftInset
+        ensureViewObservers()
+        apply()
+        scheduleAsyncApply()
+    }
+
+    private func scheduleAsyncApply() {
+        guard !pendingAsyncApply else { return }
+        pendingAsyncApply = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.pendingAsyncApply = false
+            self.apply()
+        }
+    }
+
+    func invalidate() {
+        pendingAsyncApply = false
+        let nc = NotificationCenter.default
+        for observer in windowObservers {
+            nc.removeObserver(observer)
+        }
+        windowObservers.removeAll()
+        for observer in viewObservers {
+            nc.removeObserver(observer)
+        }
+        viewObservers.removeAll()
+        observedCloseButton = nil
+        observedTitlebarContainer = nil
+    }
+
+    private func installWindowObservers(for window: NSWindow) {
+        let nc = NotificationCenter.default
+        let syncEvents: [Notification.Name] = [
+            NSWindow.didResizeNotification,
+            NSWindow.didEndLiveResizeNotification,
+            NSWindow.didDeminiaturizeNotification,
+            NSWindow.didChangeScreenNotification,
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didBecomeMainNotification,
+        ]
+        for name in syncEvents {
+            windowObservers.append(
+                nc.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    self?.apply()
+                }
+            )
+        }
+        windowObservers.append(
+            nc.addObserver(
+                forName: NSWindow.didExitFullScreenNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                guard let self = self else { return }
+                self.ensureViewObservers()
+                self.apply()
+                DispatchQueue.main.async { [weak self] in
+                    self?.ensureViewObservers()
+                    self?.apply()
+                }
+            }
+        )
+        windowObservers.append(
+            nc.addObserver(
+                forName: NSWindow.willCloseNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] notification in
+                guard let self = self else { return }
+                self.invalidate()
+                if let closingWindow = notification.object as? NSWindow {
+                    self.onWindowClose(closingWindow)
+                }
+            }
+        )
+    }
+
+    private func ensureViewObservers() {
+        guard let window = window,
+              let close = window.standardWindowButton(.closeButton),
+              let titlebarView = close.superview,
+              let titlebarContainer = titlebarView.superview else {
+            return
+        }
+        if observedCloseButton === close && observedTitlebarContainer === titlebarContainer {
+            return
+        }
+        let nc = NotificationCenter.default
+        for observer in viewObservers {
+            nc.removeObserver(observer)
+        }
+        viewObservers.removeAll()
+
+        close.postsFrameChangedNotifications = true
+        titlebarContainer.postsFrameChangedNotifications = true
+        observedCloseButton = close
+        observedTitlebarContainer = titlebarContainer
+
+        viewObservers.append(
+            nc.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: close,
+                queue: .main
+            ) { [weak self] _ in
+                guard let self = self, !self.isAdjusting else { return }
+                self.apply()
+                self.scheduleAsyncApply()
+            }
+        )
+        viewObservers.append(
+            nc.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: titlebarContainer,
+                queue: .main
+            ) { [weak self] _ in
+                guard let self = self, !self.isAdjusting else { return }
+                self.apply()
+                self.scheduleAsyncApply()
+            }
+        )
+    }
+
+    func apply() {
+        guard !isAdjusting, let window = window else { return }
+        guard !window.styleMask.contains(.fullScreen),
+              window.styleMask.contains(.fullSizeContentView),
+              window.titleVisibility == .hidden else {
+            return
+        }
+        guard let close = window.standardWindowButton(.closeButton),
+              let mini = window.standardWindowButton(.miniaturizeButton),
+              let zoom = window.standardWindowButton(.zoomButton),
+              !close.isHidden,
+              let titlebarView = close.superview,
+              let titlebarContainer = titlebarView.superview,
+              let themeFrame = titlebarContainer.superview,
+              titlebarContainer.window === window else {
+            return
+        }
+
+        ensureViewObservers()
+
+        if miniSpacing == nil {
+            let dm = mini.frame.minX - close.frame.minX
+            let dz = zoom.frame.minX - close.frame.minX
+            if dm > 0 && dz > dm {
+                miniSpacing = dm
+                zoomSpacing = dz
+            }
+        }
+        let dm = miniSpacing ?? 20.0
+        let dz = zoomSpacing ?? 40.0
+
+        isAdjusting = true
+        defer { isAdjusting = false }
+
+        let targetContainerHeight = max(titleBarHeight, close.frame.height + 12.0)
+        let targetContainerY = themeFrame.bounds.height - targetContainerHeight
+        let targetContainerW = themeFrame.bounds.width
+
+        var changed = false
+        let cf = titlebarContainer.frame
+        if abs(cf.origin.x) > 0.25 ||
+           abs(cf.origin.y - targetContainerY) > 0.25 ||
+           abs(cf.size.width - targetContainerW) > 0.25 ||
+           abs(cf.size.height - targetContainerHeight) > 0.25 {
+            titlebarContainer.frame = NSRect(
+                x: 0.0,
+                y: targetContainerY,
+                width: targetContainerW,
+                height: targetContainerHeight
+            )
+            changed = true
+        }
+        let tf = titlebarView.frame
+        if abs(tf.origin.x) > 0.25 ||
+           abs(tf.origin.y) > 0.25 ||
+           abs(tf.size.width - targetContainerW) > 0.25 ||
+           abs(tf.size.height - targetContainerHeight) > 0.25 {
+            titlebarView.frame = titlebarContainer.bounds
+            changed = true
+        }
+
+        let centerYInTitlebar = targetContainerHeight - (titleBarHeight / 2.0)
+        let targets: [(NSButton, CGFloat)] = [
+            (close, leftInset),
+            (mini, leftInset + dm),
+            (zoom, leftInset + dz),
+        ]
+        for (button, targetX) in targets {
+            let targetY = round(centerYInTitlebar - button.frame.height / 2.0)
+            if abs(button.frame.origin.x - targetX) > 0.25 ||
+               abs(button.frame.origin.y - targetY) > 0.25 {
+                var frame = button.frame
+                frame.origin.x = targetX
+                frame.origin.y = targetY
+                button.frame = frame
+                changed = true
+            }
+        }
+
+        if changed {
+            titlebarView.updateTrackingAreas()
+            titlebarContainer.updateTrackingAreas()
+            themeFrame.updateTrackingAreas()
+        }
+    }
+}
+
 class MainFlutterWindow: NSWindow {
     private(set) var mainHostChannel: FlutterMethodChannel?
     private var pendingHostMethod: String?
@@ -1633,6 +1882,10 @@ class MainFlutterWindow: NSWindow {
     }
 
     private static let vibePipSnapshots = NSMapTable<NSWindow, VibePipWindowSnapshot>(
+        keyOptions: [.weakMemory, .objectPointerPersonality],
+        valueOptions: .strongMemory
+    )
+    private static let trafficLightAligners = NSMapTable<NSWindow, VibeTrafficLightAligner>(
         keyOptions: [.weakMemory, .objectPointerPersonality],
         valueOptions: .strongMemory
     )
@@ -1690,11 +1943,34 @@ class MainFlutterWindow: NSWindow {
         }
     }
 
+    private func configureTrafficLightAlignment(
+        for window: NSWindow,
+        titleBarHeight: CGFloat,
+        leftInset: CGFloat
+    ) {
+        assert(Thread.isMainThread, "configureTrafficLightAlignment must run on the main thread")
+        if let existing = MainFlutterWindow.trafficLightAligners.object(forKey: window) {
+            existing.update(titleBarHeight: titleBarHeight, leftInset: leftInset)
+            return
+        }
+        let aligner = VibeTrafficLightAligner(
+            window: window,
+            titleBarHeight: titleBarHeight,
+            leftInset: leftInset
+        ) { closingWindow in
+            MainFlutterWindow.trafficLightAligners.removeObject(forKey: closingWindow)
+        }
+        MainFlutterWindow.trafficLightAligners.setObject(aligner, forKey: window)
+    }
+
     override func awakeFromNib() {
         rustdesk_core_main();
         registerZeroCopyTextureCallbackWithCore()
         _ = MainFlutterWindow.fullscreenObserver
         applyVibeWindowBackground(self)
+        self.titleVisibility = .hidden
+        self.titlebarAppearsTransparent = true
+        self.styleMask.insert(.fullSizeContentView)
         let flutterViewController = FlutterViewController.init()
         let windowFrame = self.frame
         self.contentViewController = flutterViewController
@@ -1704,6 +1980,11 @@ class MainFlutterWindow: NSWindow {
         setMethodHandler(registrar: registrar, isMainWindow: true)
         let isConnectionManagerProcess =
             ProcessInfo.processInfo.arguments.dropFirst().contains("--cm")
+        configureTrafficLightAlignment(
+            for: self,
+            titleBarHeight: isConnectionManagerProcess ? 40.0 : 52.0,
+            leftInset: isConnectionManagerProcess ? 14.0 : 16.0
+        )
         if !isConnectionManagerProcess {
             let statusBar = VibeStatusBarController()
             statusBar.onConnect = { [weak self] id, action in
@@ -2088,6 +2369,7 @@ class MainFlutterWindow: NSWindow {
         }
         window.setFrame(restoredFrame, display: true, animate: false)
         window.makeKeyAndOrderFront(nil)
+        MainFlutterWindow.trafficLightAligners.object(forKey: window)?.apply()
         return true
     }
 
@@ -2353,6 +2635,35 @@ class MainFlutterWindow: NSWindow {
                     self.setWindowInterfaceMode(window: window,themeName: themeName ?? "light")
                     result(nil)
                     break;
+                case "setMacOSTitleBarMetrics":
+                    let args = call.arguments as? [String: Any]
+                    let rawHeight = (args?["height"] as? NSNumber)?.doubleValue ?? 52.0
+                    let rawLeftInset = (args?["leftInset"] as? NSNumber)?.doubleValue
+                    guard rawHeight.isFinite, rawHeight >= 24.0, rawHeight <= 96.0 else {
+                        result(false)
+                        break
+                    }
+                    let resolvedLeftInset: CGFloat
+                    if let rawLeftInset = rawLeftInset,
+                       rawLeftInset.isFinite,
+                       rawLeftInset >= 6.0,
+                       rawLeftInset <= 40.0 {
+                        resolvedLeftInset = CGFloat(rawLeftInset)
+                    } else {
+                        resolvedLeftInset = rawHeight <= 32.0 ? 10.0 : (rawHeight <= 44.0 ? 14.0 : 16.0)
+                    }
+                    self.runOnMainThread {
+                        guard let window = registrar.view?.window else {
+                            result(false)
+                            return
+                        }
+                        self.configureTrafficLightAlignment(
+                            for: window,
+                            titleBarHeight: CGFloat(rawHeight),
+                            leftInset: resolvedLeftInset
+                        )
+                        result(true)
+                    }
                 case "terminate":
                     NSApplication.shared.terminate(self)
                     result(nil)

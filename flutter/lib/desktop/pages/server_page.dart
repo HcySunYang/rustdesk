@@ -362,7 +362,7 @@ class ConnectionManagerState extends State<ConnectionManager>
           bind.mainGetLocalOption(key: kOptionEnableConfirmClosingTabs))) {
         res = true;
       } else {
-        res = await closeConfirmDialog();
+        res = await closeConfirmDialog(activeCount: connLength);
       }
       if (res) {
         // After the dialog, never before it: an external close while it is open must not

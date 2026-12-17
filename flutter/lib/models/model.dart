@@ -145,8 +145,21 @@ class FfiModel with ChangeNotifier {
   DateTime? _offlineReconnectStartTime;
   DateTime? _lastWakeReconnectAt;
   bool _vibeSilentReconnectInProgress = false;
+  bool _sessionDisconnected = false;
   final Rx<VibeReconnectState> vibeReconnectState =
       VibeReconnectState.idle.obs;
+
+  /// True while the session has entered the remote desktop (`PeerInfo` received)
+  /// and is neither reconnecting nor terminated with a connection error.
+  bool get isActiveSession =>
+      _pi.isSet.value &&
+      !vibeReconnectState.value.active &&
+      !_sessionDisconnected;
+
+  @visibleForTesting
+  void markSessionDisconnected() {
+    _sessionDisconnected = true;
+  }
   bool _androidDocumentPickerActive = false;
   bool _androidDocumentPickerInterruptedConnection = false;
   bool _viewOnly = false;
@@ -304,6 +317,7 @@ class FfiModel with ChangeNotifier {
     _vibeCountdownTimer = null;
     _reconnectAttempt = 0;
     _vibeSilentReconnectInProgress = false;
+    _sessionDisconnected = false;
     vibeReconnectState.value = VibeReconnectState.idle;
     _androidDocumentPickerActive = false;
     _androidDocumentPickerInterruptedConnection = false;
@@ -1000,6 +1014,7 @@ class FfiModel with ChangeNotifier {
       enterUserLoginAndPasswordDialog(
           sessionId, dialogManager, 'terminal-admin-login-tip');
     } else if (type == 'restarting') {
+      _sessionDisconnected = true;
       // Treat restart messages as reconnect control events. Rust still sends
       // title/text for legacy UI and translation reuse; Flutter keeps the last
       // frame briefly, then shows the Connecting overlay.
@@ -1032,6 +1047,7 @@ class FfiModel with ChangeNotifier {
     } else if (type == 'elevation-error') {
       showElevationError(sessionId, type, title, text, dialogManager);
     } else if (type == 'relay-hint' || type == 'relay-hint2') {
+      _sessionDisconnected = true;
       showRelayHintDialog(sessionId, type, title, text, dialogManager, peerId);
     } else if (text == kMsgboxTextWaitingForImage) {
       showConnectedWaitingForImage(dialogManager, sessionId, type, title, text);
@@ -1112,6 +1128,7 @@ class FfiModel with ChangeNotifier {
     _vibeCountdownTimer = null;
     _reconnects = 1;
     _reconnectAttempt = 0;
+    _sessionDisconnected = false;
     vibeReconnectState.value = VibeReconnectState.idle;
     _offlineReconnectStartTime = null;
     resetRestartReconnectState();
@@ -1218,6 +1235,12 @@ class FfiModel with ChangeNotifier {
   showMsgBox(SessionID sessionId, String type, String title, String text,
       String link, bool hasRetry, OverlayDialogManager dialogManager,
       {bool? hasCancel}) async {
+    if (title == 'Connection Error' ||
+        title == 'Login Error' ||
+        type == 'error' ||
+        type == 'restarting') {
+      _sessionDisconnected = true;
+    }
     final noteAllowed = parent.target != null &&
         allowAskForNoteAtEndOfConnection(parent.target, false) &&
         (title == "Connection Error" || type == "restarting");
@@ -1312,6 +1335,7 @@ class FfiModel with ChangeNotifier {
   void reconnect(OverlayDialogManager dialogManager, SessionID sessionId,
       bool forceRelay,
       {bool silent = false, String triggerReason = ''}) {
+    _sessionDisconnected = true;
     _timer?.cancel();
     _timer = null;
     _vibeCountdownTimer?.cancel();
@@ -1814,6 +1838,9 @@ class FfiModel with ChangeNotifier {
       }
     }
 
+    if (!isCache) {
+      _sessionDisconnected = false;
+    }
     _pi.isSet.value = true;
     if ((parent.target?.canvasModel.extraTopInset ?? 0) > 0) {
       parent.target?.canvasModel.updateViewStyle();

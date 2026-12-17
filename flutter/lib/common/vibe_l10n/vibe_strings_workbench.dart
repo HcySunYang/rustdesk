@@ -393,6 +393,8 @@ abstract interface class VibeWorkbenchStrings {
   // --- C6: Remember Last Display & Native Menu Bar Tray ---
   String get settingsRememberLastDisplayTitle;
   String get settingsRememberLastDisplaySubtitle;
+  String get settingsConfirmCloseRemoteTitle;
+  String get settingsConfirmCloseRemoteSubtitle;
   String get traySvcReady;
   String get traySvcConnecting;
   String get traySvcNotReady;
@@ -1200,6 +1202,11 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   @override
   String get settingsRememberLastDisplaySubtitle =>
       '重连多屏 Mac 时自动切回上次查看的屏幕（独立分屏窗口保持各自屏幕）';
+  @override
+  String get settingsConfirmCloseRemoteTitle => '关闭远控窗口前确认';
+  @override
+  String get settingsConfirmCloseRemoteSubtitle =>
+      '进入远程桌面后，点击窗口关闭按钮时弹出断开确认提示，防止误关';
   @override
   String get traySvcReady => '服务就绪';
   @override
@@ -2122,6 +2129,12 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
   @override
   String get settingsRememberLastDisplaySubtitle =>
       'Automatically restore your last viewed screen when reconnecting (detached display windows keep their own screen)';
+  @override
+  String get settingsConfirmCloseRemoteTitle =>
+      'Confirm before closing remote window';
+  @override
+  String get settingsConfirmCloseRemoteSubtitle =>
+      'Ask for confirmation when closing an active remote desktop window to prevent accidental disconnects';
   @override
   String get traySvcReady => 'Ready';
   @override

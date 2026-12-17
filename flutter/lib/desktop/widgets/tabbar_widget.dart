@@ -10,6 +10,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/vibe_control_center_state.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_form_dialogs.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
 import 'package:flutter_hbb/desktop/pages/view_camera_page.dart';
@@ -903,7 +904,10 @@ Future<bool> toggleMaximize(bool isMainWindow) async {
   }
 }
 
-Future<bool> closeConfirmDialog() async {
+Future<bool> closeConfirmDialog({
+  int activeCount = 2,
+  String? targetLabel,
+}) async {
   var confirm = true;
   final res = await gFFI.dialogManager.show<bool>((setState, close, context) {
     submit() {
@@ -914,17 +918,25 @@ Future<bool> closeConfirmDialog() async {
     }
 
     if (isMacOS) {
+      final l10n = context.vibeL10n;
+      final isSingle = activeCount <= 1;
       return VibeGlassConfirmDialog(
-        title: translate("Warning"),
-        message: translate("Disconnect all devices?"),
+        title: isSingle
+            ? l10n.remoteCloseConfirmTitleSingle
+            : l10n.remoteCloseConfirmTitleMultiple(activeCount),
+        message: isSingle
+            ? l10n.remoteCloseConfirmMessageSingle
+            : l10n.remoteCloseConfirmMessageMultiple,
         icon: Icons.warning_amber_rounded,
         tone: VibeGlassBadgeTone.amber,
-        checkboxLabel: translate("Confirm before closing multiple tabs"),
+        targetBadge: isSingle ? targetLabel : null,
+        checkboxLabel: l10n.remoteCloseConfirmCheckbox,
         checkboxValue: confirm,
         onCheckboxChanged: (v) => setState(() => confirm = v),
-        cancelLabel: translate("Cancel"),
-        confirmLabel: translate("OK"),
+        cancelLabel: l10n.commonCancel,
+        confirmLabel: l10n.remoteCloseConfirmAction,
         confirmVariant: VibeGlassButtonVariant.danger,
+        confirmKey: const ValueKey('vibe-close-confirm-disconnect-btn'),
         onCancel: close,
         onConfirm: submit,
       );

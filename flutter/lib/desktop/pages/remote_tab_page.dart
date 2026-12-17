@@ -17,6 +17,7 @@ import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_file_transfer_view.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_subwindow_titlebar.dart';
 import 'package:flutter_hbb/desktop/widgets/material_mod_popup_menu.dart'
     as mod_menu;
@@ -36,6 +37,22 @@ class _MenuTheme {
   static const double dividerHeight = 12.0;
 }
 
+/// Pure predicate deciding whether closing the Remote Desktop window should
+/// display a disconnect confirmation prompt.
+bool shouldConfirmRemoteWindowClose({
+  required int tabCount,
+  required bool isSingleTabConnected,
+  required bool confirmOptionEnabled,
+}) {
+  if (tabCount <= 0 || !confirmOptionEnabled) {
+    return false;
+  }
+  if (tabCount == 1) {
+    return isSingleTabConnected;
+  }
+  return true;
+}
+
 class ConnectionTabPage extends StatefulWidget {
   final Map<String, dynamic> params;
 
@@ -53,6 +70,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
   static const IconData unselectedIcon = Icons.desktop_windows_outlined;
 
   String? peerId;
+  bool _closeConfirmInFlight = false;
 
   var connectionMap = RxList<Widget>.empty(growable: true);
 
@@ -508,46 +526,75 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
     return widget.params["windowId"];
   }
 
+  String _resolveCloseConfirmPeerLabel(TabInfo tab) {
+    String alias = '';
+    try {
+      alias = bind.mainGetPeerOptionSync(id: tab.key, key: 'alias');
+    } catch (_) {}
+    String hostname = '';
+    if (tab.page is RemotePage) {
+      hostname = (tab.page as RemotePage).ffi.ffiModel.pi.hostname;
+    }
+    return resolveFriendlyDeviceName(
+      peerId: tab.key,
+      alias: alias,
+      hostname: hostname,
+    );
+  }
+
   Future<bool> handleWindowCloseButton() async {
-    final connLength = tabController.length;
+    if (_closeConfirmInFlight) {
+      return false;
+    }
+    final tabs = tabController.state.value.tabs;
+    final connLength = tabs.length;
+    if (connLength == 0) {
+      return true;
+    }
     if (connLength == 1) {
       if (await desktopTryShowTabAuditDialogCloseCancelled(
-        id: tabController.state.value.tabs[0].key,
+        id: tabs[0].key,
         tabController: tabController,
       )) {
         return false;
       }
     }
-    if (connLength <= 1) {
-      if (stateGlobal.vibePipMode.isTrue ||
-          VibePipController.windowInstance.isActive) {
-        await VibePipController.windowInstance.exit(
-          restoreFullscreen: false,
-          force: true,
-        );
-      }
-      tabController.clear();
-      return true;
-    } else {
+    final isSingleTabConnected = connLength == 1 &&
+        tabs[0].page is RemotePage &&
+        (tabs[0].page as RemotePage).ffi.ffiModel.isActiveSession;
+    final confirmOptionEnabled = option2bool(
+      kOptionEnableConfirmClosingTabs,
+      bind.mainGetLocalOption(key: kOptionEnableConfirmClosingTabs),
+    );
+    if (shouldConfirmRemoteWindowClose(
+      tabCount: connLength,
+      isSingleTabConnected: isSingleTabConnected,
+      confirmOptionEnabled: confirmOptionEnabled,
+    )) {
+      _closeConfirmInFlight = true;
       final bool res;
-      if (!option2bool(kOptionEnableConfirmClosingTabs,
-          bind.mainGetLocalOption(key: kOptionEnableConfirmClosingTabs))) {
-        res = true;
-      } else {
-        res = await closeConfirmDialog();
+      try {
+        res = await closeConfirmDialog(
+          activeCount: connLength,
+          targetLabel:
+              connLength == 1 ? _resolveCloseConfirmPeerLabel(tabs[0]) : null,
+        );
+      } finally {
+        _closeConfirmInFlight = false;
       }
-      if (res) {
-        if (stateGlobal.vibePipMode.isTrue ||
-            VibePipController.windowInstance.isActive) {
-          await VibePipController.windowInstance.exit(
-            restoreFullscreen: false,
-            force: true,
-          );
-        }
-        tabController.clear();
+      if (!res) {
+        return false;
       }
-      return res;
     }
+    if (stateGlobal.vibePipMode.isTrue ||
+        VibePipController.windowInstance.isActive) {
+      await VibePipController.windowInstance.exit(
+        restoreFullscreen: false,
+        force: true,
+      );
+    }
+    tabController.clear();
+    return true;
   }
 
   _update_remote_count() =>

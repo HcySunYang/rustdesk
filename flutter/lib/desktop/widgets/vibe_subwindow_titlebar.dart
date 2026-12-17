@@ -72,7 +72,7 @@ class VibeSubWindowTitleBar extends StatelessWidget {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.only(left: 78, right: 14),
+              padding: const EdgeInsets.only(left: 88, right: 14),
               child: Row(
                 children: [
                   const VibeBotBadge(size: 22),

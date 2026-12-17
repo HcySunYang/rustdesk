@@ -156,7 +156,7 @@ class _VibeCmWindowBodyState extends State<VibeCmWindowBody> {
   ) {
     return Container(
       height: 40,
-      padding: const EdgeInsets.only(left: 78, right: 8),
+      padding: const EdgeInsets.only(left: 86, right: 8),
       decoration: BoxDecoration(
         color: glass.isDark
             ? const Color.fromRGBO(22, 31, 51, 0.82)

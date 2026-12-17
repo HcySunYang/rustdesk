@@ -572,6 +572,14 @@ abstract interface class VibeRemoteStrings {
   String get reconnectRetryNow;
   String get reconnectSwitchRelay;
   String get reconnectCloseTooltip;
+
+  // Remote Window Close Confirmation
+  String get remoteCloseConfirmTitleSingle;
+  String get remoteCloseConfirmMessageSingle;
+  String remoteCloseConfirmTitleMultiple(int count);
+  String get remoteCloseConfirmMessageMultiple;
+  String get remoteCloseConfirmCheckbox;
+  String get remoteCloseConfirmAction;
 }
 
 mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
@@ -1716,6 +1724,20 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   String get reconnectSwitchRelay => '切中继';
   @override
   String get reconnectCloseTooltip => '断开并关闭';
+
+  // Remote Window Close Confirmation
+  @override
+  String get remoteCloseConfirmTitleSingle => '断开远程连接？';
+  @override
+  String get remoteCloseConfirmMessageSingle => '关闭此窗口将断开当前正在连接的远程桌面。';
+  @override
+  String remoteCloseConfirmTitleMultiple(int count) => '断开全部 $count 个远程连接？';
+  @override
+  String get remoteCloseConfirmMessageMultiple => '关闭此窗口将断开窗口内全部正在连接的远程会话。';
+  @override
+  String get remoteCloseConfirmCheckbox => '关闭窗口前再次确认';
+  @override
+  String get remoteCloseConfirmAction => '断开连接';
 }
 
 mixin VibeRemoteStringsEn implements VibeRemoteStrings {
@@ -2948,4 +2970,21 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String get reconnectSwitchRelay => 'Relay';
   @override
   String get reconnectCloseTooltip => 'Disconnect and close';
+
+  // Remote Window Close Confirmation
+  @override
+  String get remoteCloseConfirmTitleSingle => 'Disconnect remote session?';
+  @override
+  String get remoteCloseConfirmMessageSingle =>
+      'Closing this window will disconnect your active remote desktop session.';
+  @override
+  String remoteCloseConfirmTitleMultiple(int count) =>
+      'Disconnect all $count remote sessions?';
+  @override
+  String get remoteCloseConfirmMessageMultiple =>
+      'Closing this window will disconnect all active sessions in this window.';
+  @override
+  String get remoteCloseConfirmCheckbox => 'Confirm before closing window';
+  @override
+  String get remoteCloseConfirmAction => 'Disconnect';
 }

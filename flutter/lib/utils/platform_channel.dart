@@ -53,6 +53,24 @@ class RdPlatformChannel {
     );
   }
 
+  /// Align macOS native traffic light buttons (`close` / `miniaturize` / `zoom`)
+  /// vertically with the window's custom titlebar height and horizontal inset.
+  Future<void> setMacOSTitleBarMetrics({
+    required double height,
+    double? leftInset,
+  }) async {
+    if (!isMacOS || isWeb) return;
+    try {
+      await _hostMethodChannel.invokeMethod(
+        'setMacOSTitleBarMetrics',
+        <String, dynamic>{
+          'height': height,
+          if (leftInset != null) 'leftInset': leftInset,
+        },
+      );
+    } catch (_) {}
+  }
+
   /// Enter macOS always-on-top Picture-in-Picture cruise window mode.
   Future<bool> enterVibePipMode({
     double width = 460.0,

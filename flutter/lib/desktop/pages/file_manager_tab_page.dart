@@ -179,7 +179,7 @@ class _FileManagerTabPageState extends State<FileManagerTabPage> {
           bind.mainGetLocalOption(key: kOptionEnableConfirmClosingTabs))) {
         res = true;
       } else {
-        res = await closeConfirmDialog();
+        res = await closeConfirmDialog(activeCount: connLength);
       }
       if (res) {
         tabController.clear();

@@ -17,8 +17,10 @@ import 'package:flutter_hbb/desktop/screen/desktop_port_forward_screen.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_remote_screen.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_terminal_screen.dart';
 import 'package:flutter_hbb/desktop/widgets/refresh_wrapper.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_subwindow_titlebar.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
+import 'package:flutter_hbb/utils/platform_channel.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
@@ -159,6 +161,10 @@ void runMainApp(bool startService) async {
   WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
       isMainWindow: true, alwaysOnTop: alwaysOnTop);
   windowManager.waitUntilReadyToShow(windowOptions, () async {
+    if (isMacOS) {
+      await RdPlatformChannel.instance
+          .setMacOSTitleBarMetrics(height: 52.0, leftInset: 16.0);
+    }
     // Restore the location of the main window before window hide or show.
     await restoreWindowPosition(WindowType.Main);
     // Check the startup argument, if we successfully handle the argument, we keep the main window hidden.
@@ -284,6 +290,19 @@ void runMultiWindow(
       // no such appType
       exit(0);
   }
+  if (isMacOS) {
+    final (double barHeight, double leftInset) = switch (appType) {
+      kAppTypeDesktopFileTransfer => (54.0, 16.0),
+      kAppTypeDesktopPortForward ||
+      kAppTypeDesktopTerminal =>
+        (kVibeSubWindowTitleBarHeight, 16.0),
+      _ => (kDesktopRemoteTabBarHeight, 10.0),
+    };
+    await RdPlatformChannel.instance.setMacOSTitleBarMetrics(
+      height: barHeight,
+      leftInset: leftInset,
+    );
+  }
   // show window from hidden status
   WindowController.fromWindowId(kWindowId!).show();
 }
@@ -314,6 +333,10 @@ showCmWindow({bool isStartup = false}) async {
     WindowOptions windowOptions = getHiddenTitleBarWindowOptions(
         size: kConnectionManagerWindowSizeClosedChat, alwaysOnTop: true);
     await windowManager.waitUntilReadyToShow(windowOptions, null);
+    if (isMacOS) {
+      await RdPlatformChannel.instance
+          .setMacOSTitleBarMetrics(height: 40.0, leftInset: 14.0);
+    }
     bind.mainHideDock();
     await Future.wait([
       windowManager.show(),
@@ -346,6 +369,10 @@ hideCmWindow({bool isStartup = false}) async {
         size: kConnectionManagerWindowSizeClosedChat);
     windowManager.setOpacity(0);
     await windowManager.waitUntilReadyToShow(windowOptions, null);
+    if (isMacOS) {
+      await RdPlatformChannel.instance
+          .setMacOSTitleBarMetrics(height: 40.0, leftInset: 14.0);
+    }
     bind.mainHideDock();
     if (!isMacOS) {
       await windowManager.minimize();

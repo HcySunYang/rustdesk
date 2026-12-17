@@ -328,7 +328,7 @@ class VibeFileTransferTitleBar extends StatelessWidget {
 
       return Container(
         height: 54,
-        padding: const EdgeInsets.only(left: 78, right: 16),
+        padding: const EdgeInsets.only(left: 88, right: 16),
         decoration: BoxDecoration(
           color: glass.isDark
               ? const Color.fromRGBO(22, 31, 51, 0.78)

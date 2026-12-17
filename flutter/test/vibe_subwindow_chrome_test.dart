@@ -1,10 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
+import 'package:flutter_hbb/common/vibe_reconnect_state.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/desktop/pages/remote_tab_page.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_subwindow_titlebar.dart';
+import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:uuid/uuid.dart';
 
 Widget _wrapWithGlass(Widget child) {
   return MaterialApp(
@@ -15,9 +20,17 @@ Widget _wrapWithGlass(Widget child) {
   );
 }
 
+class _StubFfi implements FFI {
+  @override
+  final SessionID sessionId = const Uuid().v4obj();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   testWidgets(
-      'VibeSubWindowTitleBar reserves 78px traffic-light zone, switches tabs, and exposes full-width drag surface',
+      'VibeSubWindowTitleBar reserves 88px traffic-light zone, switches tabs, and exposes full-width drag surface',
       (tester) async {
     tester.view.physicalSize = const Size(900, 600);
     tester.view.devicePixelRatio = 1.0;
@@ -51,9 +64,9 @@ void main() {
     );
     await tester.pump();
 
-    // Traffic-light safe zone: brand title starts past 78px.
+    // Traffic-light safe zone: brand badge & title start past 88px.
     final titleLeft = tester.getTopLeft(find.text('远程终端')).dx;
-    expect(titleLeft, greaterThanOrEqualTo(78.0));
+    expect(titleLeft, greaterThanOrEqualTo(88.0));
 
     // Full-width drag GestureDetector spans the entire 900px titlebar width.
     final dragDetector = find
@@ -129,5 +142,89 @@ void main() {
         .first;
     expect(tester.getSize(dragDetector).width, equals(1000.0));
     await tester.pump(const Duration(milliseconds: 150));
+  });
+
+  test('shouldConfirmRemoteWindowClose prompts for active single/multi remote sessions and skips when disconnected or disabled',
+      () {
+    expect(
+      shouldConfirmRemoteWindowClose(
+        tabCount: 1,
+        isSingleTabConnected: true,
+        confirmOptionEnabled: true,
+      ),
+      isTrue,
+    );
+    expect(
+      shouldConfirmRemoteWindowClose(
+        tabCount: 1,
+        isSingleTabConnected: false,
+        confirmOptionEnabled: true,
+      ),
+      isFalse,
+    );
+    expect(
+      shouldConfirmRemoteWindowClose(
+        tabCount: 2,
+        isSingleTabConnected: false,
+        confirmOptionEnabled: true,
+      ),
+      isTrue,
+    );
+    expect(
+      shouldConfirmRemoteWindowClose(
+        tabCount: 0,
+        isSingleTabConnected: false,
+        confirmOptionEnabled: true,
+      ),
+      isFalse,
+    );
+    expect(
+      shouldConfirmRemoteWindowClose(
+        tabCount: 1,
+        isSingleTabConnected: true,
+        confirmOptionEnabled: false,
+      ),
+      isFalse,
+    );
+    expect(
+      shouldConfirmRemoteWindowClose(
+        tabCount: 2,
+        isSingleTabConnected: false,
+        confirmOptionEnabled: false,
+      ),
+      isFalse,
+    );
+  });
+
+  test('FfiModel.isActiveSession becomes false during reconnect or fatal disconnect and recovers on live connect',
+      () {
+    final model = FfiModel(WeakReference(_StubFfi()));
+    expect(model.isActiveSession, isFalse);
+
+    model.pi.isSet.value = true;
+    expect(model.isActiveSession, isTrue);
+
+    model.vibeReconnectState.value = const VibeReconnectState(
+      active: true,
+      countdownSeconds: 2,
+    );
+    expect(model.isActiveSession, isFalse);
+
+    model.resetReconnectOnConnected();
+    expect(model.isActiveSession, isTrue);
+
+    model.markSessionDisconnected();
+    expect(model.isActiveSession, isFalse);
+
+    model.clear();
+    expect(model.isActiveSession, isFalse);
+    model.pi.isSet.value = true;
+    expect(model.isActiveSession, isTrue);
+
+    model.markSessionDisconnected();
+    expect(model.isActiveSession, isFalse);
+
+    model.resetReconnectOnConnected();
+    expect(model.isActiveSession, isTrue);
   });
 }

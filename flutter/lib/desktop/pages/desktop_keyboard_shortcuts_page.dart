@@ -17,6 +17,8 @@
 // `common/widgets/keyboard_shortcuts/page_body.dart` and is shared with the
 // mobile shell at `mobile/pages/mobile_keyboard_shortcuts_page.dart`.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
@@ -25,6 +27,8 @@ import '../../common/vibe_glass/vibe_glass_theme.dart';
 import '../../common/vibe_glass/vibe_glass_widgets.dart';
 import '../../common/vibe_l10n/vibe_l10n.dart';
 import '../../common/widgets/keyboard_shortcuts/page_body.dart';
+import '../../consts.dart';
+import '../../utils/platform_channel.dart';
 
 class DesktopKeyboardShortcutsPage extends StatefulWidget {
   const DesktopKeyboardShortcutsPage({Key? key}) : super(key: key);
@@ -39,6 +43,28 @@ class _DesktopKeyboardShortcutsPageState
   final GlobalKey<KeyboardShortcutsPageBodyState> _bodyKey = GlobalKey();
 
   @override
+  void initState() {
+    super.initState();
+    if (isMacOS && desktopType == DesktopType.remote) {
+      unawaited(RdPlatformChannel.instance.setMacOSTitleBarMetrics(
+        height: 52.0,
+        leftInset: 16.0,
+      ));
+    }
+  }
+
+  @override
+  void dispose() {
+    if (isMacOS && desktopType == DesktopType.remote) {
+      unawaited(RdPlatformChannel.instance.setMacOSTitleBarMetrics(
+        height: kDesktopRemoteTabBarHeight,
+        leftInset: 10.0,
+      ));
+    }
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     if (isMacOS) {
       final glass = VibeGlassTheme.of(context);
@@ -49,7 +75,7 @@ class _DesktopKeyboardShortcutsPageState
             children: [
               Container(
                 height: 52,
-                padding: const EdgeInsets.only(left: 78, right: 16),
+                padding: const EdgeInsets.only(left: 88, right: 16),
                 decoration: BoxDecoration(
                   color: glass.isDark
                       ? const Color.fromRGBO(22, 31, 51, 0.82)
