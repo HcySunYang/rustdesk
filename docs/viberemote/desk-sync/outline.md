@@ -29,7 +29,7 @@
 | 任务 ID | 任务名称 | 波次 / 优先级 | 前置依赖 | 负责角色 | Architect 必审 | 状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`D0`** | **Figma 先行：联动作息全交互视觉画板设计（`D01`–`D02` Light/Dark）与视觉敲定** | **Wave 0 · P0 (硬前置)** | 无 | CTO + Senior Client Engineer | 否（用户视觉签字） | `[x]` |
-| **`D1`** | macOS 原生作息原语（`dlopen` 真锁屏 / IOKit 亮屏 / 锁屏监听 / 电源查询）+ 多源音频静音位掩码仲裁器 | **Wave 1 · P0 (核心)** | `D0` | Senior Core Engineer | **是（必审）** | `[ ]` |
+| **`D1`** | macOS 原生作息原语（`dlopen` 真锁屏 / IOKit 亮屏 / 锁屏监听 / 电源查询）+ 多源音频静音位掩码仲裁器 | **Wave 1 · P0 (核心)** | `D0` | Senior Core Engineer | **是（必审）** | `[x]` |
 | **`D2`** | `KvmControl.desk_sync` 双向协议、三重防环路协调器、双进程 IPC 与 `ActiveRemote` 安全联动 | **Wave 1 · P0 (核心)** | `D1` | Senior Core Engineer | **是（必审）** | `[ ]` |
 | **`D3`** | 苹果官方 `Shortcuts` 勿扰执行器 + 预签名 `.shortcut` 一键导入脚手架 + 会议模式防忘关定时器 | **Wave 2 · P0** | `D2` | Senior Core + Client Engineer | 否（按需） | `[ ]` |
 | **`D4`** | 菜单栏「联动作息」快捷区、工作台设置卡、`Carbon` 零权限全局热键、3 秒勿扰引导与顶部轻胶囊 | **Wave 2 · P0** | `D0`, `D2`, `D3` | Senior Client Engineer（+ 少量 Swift） | 否（按需） | `[ ]` |
@@ -72,9 +72,9 @@
      - `MacDeskSyncStartObserver(cb)`：`NSDistributedNotificationCenter` 监听 `screenIsLocked` / `screenIsUnlocked` / `_NSDoNotDisturb*` + `CGSessionCopyCurrentDictionary()` 初态读取；
      - `MacDeskSyncIsOnAcPower()` / `MacDeskSyncBatteryPercent()` + 有界 `IOPMAssertionTypePreventUserIdleSystemSleep` 创建/释放原语。
 - **验收标准（DoD）**：
-  - [ ] Rust 单测覆盖三源静音交叉获取/释放、`was_muted==1` 保护、隐私屏+锁屏无缝衔接、静态 `atexit` 恢复与 `privacy_mode::macos` 全量既有单测通过；
-  - [ ] Release 产物 `nm -u` 确认零私有符号硬链接（`SACLockScreenImmediate` 未出现在未定义符号表）；
-  - [ ] `cargo test --offline --lib`、`cargo check --offline --bin service` & `--features flutter --lib` 全绿，并通过 **VibeRemote Architect** 1+1 评审（0 P0 / 0 P1 / 0 P2 `APPROVE`）。
+  - [x] Rust 单测覆盖三源静音交叉获取/释放、`was_muted==1` 保护、隐私屏+锁屏无缝衔接、静态 `atexit` 恢复与 `privacy_mode::macos` 全量既有单测通过（`vibe_desk_sync` `12/12`、`privacy_mode::macos` `11/11`、`--lib` `620/620`）；
+  - [x] Release 产物 `nm -u` / `otool -L` 确认零私有符号硬链接（`SACLockScreenImmediate` 与 `PrivateFrameworks`/`login.framework` 均 `0` 匹配）；
+  - [x] `cargo test --offline --lib`、`cargo check --offline --bin service` & `--features flutter --lib` 全绿，并闭合 Architect `P1-1`（显式 `DeliverImmediately` 挂起策略）通过 **VibeRemote Architect** 1+1 评审（0 P0 / 0 P1 / 0 P2 `APPROVE`）。
 
 ---
 

@@ -73,6 +73,14 @@ fn build_mac() {
         .file(clipboard_file)
         .compile("macos_clipboard");
     println!("cargo:rerun-if-changed={}", clipboard_file);
+
+    let desk_sync_file = "src/platform/macos_desk_sync.mm";
+    cc::Build::new()
+        .flag("-std=c++17")
+        .flag("-fobjc-arc")
+        .file(desk_sync_file)
+        .compile("macos_desk_sync");
+    println!("cargo:rerun-if-changed={}", desk_sync_file);
 }
 
 #[cfg(all(windows, feature = "inline"))]
