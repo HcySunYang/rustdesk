@@ -119,6 +119,11 @@
 | **`K02-Dark` · 双机多屏拓扑摆位与偏好弹层（Dark）** | `1440 × 900` | `83:1438` | [打开 K02-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=83-1438) |
 | **`K03` · 桌面边缘呼吸光带、焦点胶囊与跨边文件拖拽（Light）** | `1440 × 900` | `84:1253` | [打开 K03](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=84-1253) |
 | **`K03-Dark` · 桌面边缘呼吸光带、焦点胶囊与跨边文件拖拽（Dark）** | `1440 × 900` | `84:1356` | [打开 K03-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=84-1356) |
+| **Section 05 · Desk Sync 跨 Mac 联动作息（`D01`–`D02` · `Phase 1M`）** | `3120 × 2060` | `90:1253` | [打开 Section 05](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=90-1253) |
+| **`D01` · 菜单栏联动作息快捷区 & 桌面轻胶囊（Light）** | `1440 × 900` | `92:1393` | [打开 D01](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=92-1393) |
+| **`D01-Dark` · 菜单栏联动作息快捷区 & 桌面轻胶囊（Dark）** | `1440 × 900` | `92:1626` | [打开 D01-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=92-1626) |
+| **`D02` · 联动作息偏好设置卡 & 3 秒系统勿扰引导（Light）** | `1440 × 900` | `93:1341` | [打开 D02](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=93-1341) |
+| **`D02-Dark` · 联动作息偏好设置卡 & 3 秒系统勿扰引导（Dark）** | `1440 × 900` | `93:1529` | [打开 D02-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=93-1529) |
 
 ---
 
