@@ -5,12 +5,14 @@ use super::{
         DeskSyncTriggerRequest, DESK_SYNC_EVENT_NAME, MAX_MEETING_MINS,
     },
     native::DeskSyncOsEvent,
+    wol::{WolMac, WOL_RECONNECT_WAKE_WINDOW},
 };
 use base::message_proto::{
     kvm_control, DeskSyncAction, DeskSyncPayload, KvmControl, Message, Misc,
 };
 use std::{
     collections::VecDeque,
+    fmt,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -64,6 +66,7 @@ pub enum LocalActionRoute {
 pub struct ProcessOwnershipContext {
     pub is_server_running_in_process: bool,
     pub has_controller_peer: bool,
+    pub has_reconnecting_controller_peer: bool,
     pub has_in_process_host_peer: bool,
     pub separate_server_has_host_peer: bool,
     pub separate_server_ipc_connected: bool,
@@ -72,11 +75,14 @@ pub struct ProcessOwnershipContext {
 impl ProcessOwnershipContext {
     /// Single-sender rule for OS distributed notifications (`ScreenLocked`, `ScreenUnlocked`,
     /// `DndEnabled`, `DndDisabled`):
-    /// - If this process owns an outbound controller peer or an in-process host peer, it sends.
+    /// - If this process owns an outbound controller peer (connected or auto-reconnecting so
+    ///   unlock can dispatch WoL fallback) or an in-process host peer, it sends.
     /// - When a standalone `--server` is connected over IPC while this GUI has no outbound
     ///   controller peer, `--server` is the sole sender so peers never receive duplicates.
     pub fn should_send_on_os_event(&self) -> bool {
-        self.has_controller_peer || self.has_in_process_host_peer
+        self.has_controller_peer
+            || self.has_reconnecting_controller_peer
+            || self.has_in_process_host_peer
     }
 
     /// Whether this GUI process should mirror standalone `--server`'s snapshot as the sole local
@@ -84,16 +90,19 @@ impl ProcessOwnershipContext {
     pub fn should_mirror_separate_server(&self) -> bool {
         !self.is_server_running_in_process
             && !self.has_controller_peer
+            && !self.has_reconnecting_controller_peer
             && self.separate_server_ipc_connected
     }
 
     /// Single-sender rule for user-initiated menu/hotkey actions:
-    /// - Whenever GUI has no outbound controller peer and is connected over IPC to standalone
-    ///   `--server`, forward all triggers over `ipc::Data::DeskSync` regardless of `has_host_peer`
-    ///   so `--server` remains the sole owner of `meeting_active`, `AudioMuteArbiter`, and
-    ///   suppression windows across host-peer connect/disconnect transitions.
+    /// - Whenever GUI has no outbound controller peer (nor an auto-reconnecting controller peer)
+    ///   and is connected over IPC to standalone `--server`, forward all triggers over
+    ///   `ipc::Data::DeskSync` regardless of `has_host_peer` so `--server` remains the sole owner
+    ///   of `meeting_active`, `AudioMuteArbiter`, and suppression windows across host-peer
+    ///   connect/disconnect transitions.
     pub fn route_user_trigger(&self) -> LocalActionRoute {
         if self.has_controller_peer
+            || self.has_reconnecting_controller_peer
             || self.has_in_process_host_peer
             || self.is_server_running_in_process
         {
@@ -146,7 +155,7 @@ pub fn allocate_event_id() -> u64 {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum CoordinatorEffect {
     SendPayload(DeskSyncPayload),
     SendAck {
@@ -167,7 +176,79 @@ pub enum CoordinatorEffect {
         enabled: bool,
         ack_target: Option<(u64, Option<i32>)>,
     },
+    ArmKeepAwake {
+        grace_secs: u32,
+    },
+    CancelKeepAwake,
+    StorePeerWolMac {
+        peer_id: String,
+        mac: Option<WolMac>,
+    },
+    SendWolFallback {
+        peer_id: String,
+    },
     PublishState,
+}
+
+impl fmt::Debug for CoordinatorEffect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SendPayload(p) => f
+                .debug_struct("SendPayload")
+                .field("event_id", &p.event_id)
+                .field("action", &p.action)
+                .field("hops", &p.hops)
+                .finish(),
+            Self::SendAck {
+                ack_event_id,
+                result_code,
+                reply_conn_id,
+            } => f
+                .debug_struct("SendAck")
+                .field("ack_event_id", ack_event_id)
+                .field("result_code", result_code)
+                .field("reply_conn_id", reply_conn_id)
+                .finish(),
+            Self::ExecuteLocalLock {
+                mute_audio,
+                turn_off_privacy,
+                sleep_display,
+                keep_awake_grace_secs,
+            } => f
+                .debug_struct("ExecuteLocalLock")
+                .field("mute_audio", mute_audio)
+                .field("turn_off_privacy", turn_off_privacy)
+                .field("sleep_display", sleep_display)
+                .field("keep_awake_grace_secs", keep_awake_grace_secs)
+                .finish(),
+            Self::ExecuteWakeDisplay => f.write_str("ExecuteWakeDisplay"),
+            Self::SetMeetingMute(v) => f.debug_tuple("SetMeetingMute").field(v).finish(),
+            Self::ReleaseLockSyncMute => f.write_str("ReleaseLockSyncMute"),
+            Self::SetFocusDnd {
+                enabled,
+                ack_target,
+            } => f
+                .debug_struct("SetFocusDnd")
+                .field("enabled", enabled)
+                .field("ack_target", ack_target)
+                .finish(),
+            Self::ArmKeepAwake { grace_secs } => f
+                .debug_struct("ArmKeepAwake")
+                .field("grace_secs", grace_secs)
+                .finish(),
+            Self::CancelKeepAwake => f.write_str("CancelKeepAwake"),
+            Self::StorePeerWolMac { mac, .. } => f
+                .debug_struct("StorePeerWolMac")
+                .field("peer_id", &"[REDACTED]")
+                .field("has_mac", &mac.is_some())
+                .finish(),
+            Self::SendWolFallback { .. } => f
+                .debug_struct("SendWolFallback")
+                .field("peer_id", &"[REDACTED]")
+                .finish(),
+            Self::PublishState => f.write_str("PublishState"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -247,11 +328,15 @@ impl ActiveMeetingTimer {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DeskSyncCoordinator {
     config: DeskSyncConfig,
     local_peer_id: String,
+    local_wol_mac: Option<WolMac>,
+    last_peer_id: String,
+    last_peer_name: String,
     peer_connected: bool,
+    peer_reconnecting: bool,
     peer_name: String,
     peer_supports_desk_sync: bool,
     peer_dnd_ready: bool,
@@ -283,6 +368,23 @@ pub struct DeskSyncCoordinator {
 
     // Anti-forget auto-end timer for Meeting Mode (initiator countdown / receiver +15s safety net):
     meeting_timer: Option<ActiveMeetingTimer>,
+
+    // Post-WoL reconnect window during which reconnecting auto-emits DESK_SYNC_WAKE_READY:
+    pending_wake_on_reconnect_until: Option<Instant>,
+}
+
+impl fmt::Debug for DeskSyncCoordinator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeskSyncCoordinator")
+            .field("enabled", &self.config.enabled)
+            .field("direction", &self.config.direction)
+            .field("peer_connected", &self.peer_connected)
+            .field("peer_reconnecting", &self.peer_reconnecting)
+            .field("has_local_wol_mac", &self.local_wol_mac.is_some())
+            .field("meeting_active", &self.meeting_active)
+            .field("keep_awake_active", &self.keep_awake_active)
+            .finish()
+    }
 }
 
 impl DeskSyncCoordinator {
@@ -290,7 +392,11 @@ impl DeskSyncCoordinator {
         Self {
             config: config.sanitized(),
             local_peer_id,
+            local_wol_mac: None,
+            last_peer_id: String::new(),
+            last_peer_name: String::new(),
             peer_connected: false,
+            peer_reconnecting: false,
             peer_name: String::new(),
             peer_supports_desk_sync: false,
             peer_dnd_ready: false,
@@ -315,6 +421,7 @@ impl DeskSyncCoordinator {
             completed_focus_gen: 0,
             pending_lock: None,
             meeting_timer: None,
+            pending_wake_on_reconnect_until: None,
         }
     }
 
@@ -322,9 +429,75 @@ impl DeskSyncCoordinator {
         &self.config
     }
 
+    pub fn set_local_wol_mac_silent(&mut self, mac: Option<WolMac>) {
+        self.local_wol_mac = mac;
+    }
+
+    pub fn set_local_wol_mac(&mut self, mac: Option<WolMac>) -> Vec<CoordinatorEffect> {
+        if self.local_wol_mac == mac {
+            return Vec::new();
+        }
+        self.local_wol_mac = mac;
+        if self.peer_connected && self.config.wol_enabled {
+            vec![
+                CoordinatorEffect::SendPayload(self.build_capabilities_payload()),
+                CoordinatorEffect::PublishState,
+            ]
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn set_keep_awake_status(&mut self, active: bool, remaining_secs: u32) -> bool {
+        if self.keep_awake_active == active && self.keep_awake_remaining_secs == remaining_secs {
+            return false;
+        }
+        self.keep_awake_active = active;
+        self.keep_awake_remaining_secs = remaining_secs;
+        true
+    }
+
+    /// Records that a WoL Magic Packet burst was actually dispatched on a matching local LAN
+    /// subnet, arming the post-WoL reconnect `WAKE_READY` window and surfacing `"wol_sent"` with
+    /// the remembered peer name.
+    pub fn on_wol_dispatched(&mut self, now: Instant) {
+        self.pending_wake_on_reconnect_until = Some(now + WOL_RECONNECT_WAKE_WINDOW);
+        let peer_name = if !self.peer_name.is_empty() {
+            Some(self.peer_name.clone())
+        } else if !self.last_peer_name.is_empty() {
+            Some(self.last_peer_name.clone())
+        } else {
+            None
+        };
+        self.last_event_summary = Some(DeskSyncEventSummary::now("wol_sent", peer_name, None, None));
+    }
+
+    pub fn clear_pending_wol_wake(&mut self) {
+        self.pending_wake_on_reconnect_until = None;
+    }
+
     pub fn update_config(&mut self, config: DeskSyncConfig) -> Vec<CoordinatorEffect> {
-        self.config = config.sanitized();
-        vec![CoordinatorEffect::PublishState]
+        let clean = config.sanitized();
+        let wol_changed = self.config.wol_enabled != clean.wol_enabled;
+        let disabled_now = !clean.enabled;
+        self.config = clean;
+
+        let mut effects = Vec::new();
+        if disabled_now {
+            self.keep_awake_active = false;
+            self.keep_awake_remaining_secs = 0;
+            self.pending_wake_on_reconnect_until = None;
+            effects.push(CoordinatorEffect::CancelKeepAwake);
+        } else if !self.config.wol_enabled {
+            self.pending_wake_on_reconnect_until = None;
+        }
+        if wol_changed && self.peer_connected {
+            effects.push(CoordinatorEffect::SendPayload(
+                self.build_capabilities_payload(),
+            ));
+        }
+        effects.push(CoordinatorEffect::PublishState);
+        effects
     }
 
     pub fn set_audio_muted_owners(&mut self, owners: u8) {
@@ -455,6 +628,9 @@ impl DeskSyncCoordinator {
         if self.local_shortcuts_on_ready && self.local_shortcuts_off_ready {
             flags |= CAP_SHORTCUTS_DND_READY;
         }
+        if self.config.wol_enabled && self.local_wol_mac.is_some() {
+            flags |= CAP_ETHERNET_WOL_AVAILABLE;
+        }
         flags
     }
 
@@ -465,6 +641,11 @@ impl DeskSyncCoordinator {
         payload.action = DeskSyncAction::DESK_SYNC_CAPABILITIES.into();
         payload.hops = 0;
         payload.capability_flags = self.local_capability_flags();
+        if self.config.wol_enabled {
+            if let Some(mac) = self.local_wol_mac {
+                payload.wol_mac_bytes = mac.as_bytes().to_vec().into();
+            }
+        }
         payload.current_meeting_active = self.meeting_active;
         payload.current_dnd_active = self.dnd_active;
         payload
@@ -481,9 +662,29 @@ impl DeskSyncCoordinator {
         payload
     }
 
-    pub fn on_peer_connected(&mut self, peer_name: String) -> Vec<CoordinatorEffect> {
+    pub fn on_peer_connected(
+        &mut self,
+        peer_id: String,
+        peer_name: String,
+        now: Instant,
+    ) -> Vec<CoordinatorEffect> {
         self.peer_connected = true;
+        self.peer_reconnecting = false;
+        let trimmed_id = peer_id.trim();
+        if !trimmed_id.is_empty() {
+            if !self.last_peer_id.is_empty() && trimmed_id != self.last_peer_id {
+                self.pending_wake_on_reconnect_until = None;
+            }
+            self.last_peer_id = trimmed_id.to_owned();
+        }
+        if self
+            .pending_wake_on_reconnect_until
+            .is_some_and(|dl| now > dl)
+        {
+            self.pending_wake_on_reconnect_until = None;
+        }
         if !peer_name.is_empty() {
+            self.last_peer_name = peer_name.clone();
             self.peer_name = peer_name;
         }
         self.peer_supports_desk_sync = false;
@@ -491,6 +692,10 @@ impl DeskSyncCoordinator {
         self.peer_capability_flags = 0;
         self.peer_meeting_active = false;
         self.peer_dnd_active = false;
+
+        // Defer any post-WoL `DESK_SYNC_WAKE_READY` until the peer completes the
+        // `DESK_SYNC_CAPABILITIES` handshake (`peer_supports_desk_sync == true`) so Flutter
+        // never misclassifies the wake toast as a legacy peer.
         vec![
             CoordinatorEffect::SendPayload(self.build_capabilities_payload()),
             CoordinatorEffect::PublishState,
@@ -501,12 +706,23 @@ impl DeskSyncCoordinator {
         if peer_name.is_empty() || self.peer_name == peer_name {
             return false;
         }
+        self.last_peer_name = peer_name.clone();
         self.peer_name = peer_name;
         true
     }
 
-    pub fn on_peer_disconnected(&mut self, now: Instant) -> Vec<CoordinatorEffect> {
+    pub fn on_peer_disconnected(
+        &mut self,
+        now: Instant,
+        reconnecting: bool,
+    ) -> Vec<CoordinatorEffect> {
         self.peer_connected = false;
+        self.peer_reconnecting = reconnecting;
+        if !reconnecting {
+            self.pending_wake_on_reconnect_until = None;
+            self.last_peer_id.clear();
+            self.last_peer_name.clear();
+        }
         self.peer_name.clear();
         self.peer_supports_desk_sync = false;
         self.peer_dnd_ready = false;
@@ -780,6 +996,20 @@ impl DeskSyncCoordinator {
                         CoordinatorEffect::SendPayload(payload),
                         CoordinatorEffect::PublishState,
                     ]
+                } else if !self.peer_connected
+                    && self.peer_reconnecting
+                    && self.config.enabled
+                    && self.config.direction.can_send()
+                    && self.config.wol_enabled
+                    && !self.last_peer_id.is_empty()
+                {
+                    self.pending_wake_on_reconnect_until = Some(now + WOL_RECONNECT_WAKE_WINDOW);
+                    vec![
+                        CoordinatorEffect::SendWolFallback {
+                            peer_id: self.last_peer_id.clone(),
+                        },
+                        CoordinatorEffect::PublishState,
+                    ]
                 } else {
                     vec![CoordinatorEffect::PublishState]
                 }
@@ -886,46 +1116,71 @@ impl DeskSyncCoordinator {
             DeskSyncOsEvent::ScreenLocked => {
                 self.local_screen_locked = true;
                 let mut effects = Vec::new();
-                if !self.is_lock_suppressed(now)
-                    && allow_outbound
-                    && self.can_send_to_peer()
-                    && self.config.sync_lock
-                {
-                    let mut payload = DeskSyncPayload::new();
-                    payload.event_id = allocate_event_id();
-                    payload.origin_peer_id = self.local_peer_id.clone();
-                    payload.action = DeskSyncAction::DESK_SYNC_LOCK_DESK.into();
-                    payload.mute_audio = self.config.mute_on_lock;
-                    payload.turn_off_privacy = self.config.turn_off_privacy_on_lock;
-                    payload.sleep_display = false;
-                    payload.keep_awake_grace_secs =
-                        self.config.keep_awake_lock_mins.saturating_mul(60);
-                    payload.hops = 0;
-                    self.set_last_event("lock_desk_synced", None, None);
-                    effects.push(CoordinatorEffect::SendPayload(payload));
+                if !self.is_lock_suppressed(now) {
+                    if allow_outbound && self.can_send_to_peer() && self.config.sync_lock {
+                        let mut payload = DeskSyncPayload::new();
+                        payload.event_id = allocate_event_id();
+                        payload.origin_peer_id = self.local_peer_id.clone();
+                        payload.action = DeskSyncAction::DESK_SYNC_LOCK_DESK.into();
+                        payload.mute_audio = self.config.mute_on_lock;
+                        payload.turn_off_privacy = self.config.turn_off_privacy_on_lock;
+                        payload.sleep_display = false;
+                        payload.keep_awake_grace_secs =
+                            self.config.keep_awake_lock_mins.saturating_mul(60);
+                        payload.hops = 0;
+                        self.set_last_event("lock_desk_synced", None, None);
+                        effects.push(CoordinatorEffect::SendPayload(payload));
+                    }
+                    if self.peer_connected
+                        && self.config.enabled
+                        && self.config.sync_lock
+                        && self.config.keep_awake_lock_mins > 0
+                    {
+                        effects.push(CoordinatorEffect::ArmKeepAwake {
+                            grace_secs: self.config.keep_awake_lock_mins.saturating_mul(60),
+                        });
+                    }
                 }
                 effects.push(CoordinatorEffect::PublishState);
                 effects
             }
             DeskSyncOsEvent::ScreenUnlocked => {
                 self.local_screen_locked = false;
-                // Unconditionally release MUTE_OWNER_LOCK_SYNC on local unlock regardless of
-                // enabled / direction / suppression so speakers can NEVER be left stuck muted.
-                let mut effects = vec![CoordinatorEffect::ReleaseLockSyncMute];
+                // Unconditionally release MUTE_OWNER_LOCK_SYNC and cancel keep-awake on local
+                // unlock regardless of enabled / direction / suppression so speakers and power
+                // assertions can NEVER be left stuck active.
                 self.audio_muted_owners &= !MUTE_OWNER_LOCK_SYNC;
+                self.keep_awake_active = false;
+                self.keep_awake_remaining_secs = 0;
+                let mut effects = vec![
+                    CoordinatorEffect::ReleaseLockSyncMute,
+                    CoordinatorEffect::CancelKeepAwake,
+                ];
 
                 if !self.is_unlock_suppressed(now)
                     && allow_outbound
-                    && self.can_send_to_peer()
+                    && self.config.enabled
+                    && self.config.direction.can_send()
                     && self.config.sync_wake_on_unlock
                 {
-                    let mut payload = DeskSyncPayload::new();
-                    payload.event_id = allocate_event_id();
-                    payload.origin_peer_id = self.local_peer_id.clone();
-                    payload.action = DeskSyncAction::DESK_SYNC_WAKE_READY.into();
-                    payload.hops = 0;
-                    self.set_last_event("wake_ready_sent", None, None);
-                    effects.push(CoordinatorEffect::SendPayload(payload));
+                    if self.peer_connected {
+                        let mut payload = DeskSyncPayload::new();
+                        payload.event_id = allocate_event_id();
+                        payload.origin_peer_id = self.local_peer_id.clone();
+                        payload.action = DeskSyncAction::DESK_SYNC_WAKE_READY.into();
+                        payload.hops = 0;
+                        self.set_last_event("wake_ready_sent", None, None);
+                        effects.push(CoordinatorEffect::SendPayload(payload));
+                    } else if self.peer_reconnecting
+                        && self.config.wol_enabled
+                        && !self.last_peer_id.is_empty()
+                    {
+                        self.pending_wake_on_reconnect_until =
+                            Some(now + WOL_RECONNECT_WAKE_WINDOW);
+                        effects.push(CoordinatorEffect::SendWolFallback {
+                            peer_id: self.last_peer_id.clone(),
+                        });
+                    }
                 }
                 effects.push(CoordinatorEffect::PublishState);
                 effects
@@ -991,8 +1246,50 @@ impl DeskSyncCoordinator {
                 self.peer_dnd_ready = (payload.capability_flags & CAP_SHORTCUTS_DND_READY) != 0;
                 self.peer_meeting_active = payload.current_meeting_active;
                 self.peer_dnd_active = payload.current_dnd_active;
+                let origin = payload.origin_peer_id.trim();
+                if !origin.is_empty() {
+                    if !self.last_peer_id.is_empty() && origin != self.last_peer_id {
+                        self.pending_wake_on_reconnect_until = None;
+                    }
+                    self.last_peer_id = origin.to_owned();
+                }
+                let mut effects = Vec::new();
+                if self.config.wol_enabled {
+                    let target_peer_id = if !origin.is_empty() {
+                        origin.to_owned()
+                    } else {
+                        self.last_peer_id.clone()
+                    };
+                    if !target_peer_id.is_empty() {
+                        let mac = if (payload.capability_flags & CAP_ETHERNET_WOL_AVAILABLE) != 0 {
+                            WolMac::from_bytes(payload.wol_mac_bytes.as_ref())
+                        } else {
+                            None
+                        };
+                        effects.push(CoordinatorEffect::StorePeerWolMac {
+                            peer_id: target_peer_id,
+                            mac,
+                        });
+                    }
+                }
+                if self
+                    .pending_wake_on_reconnect_until
+                    .take()
+                    .is_some_and(|dl| now <= dl)
+                    && self.can_send_to_peer()
+                    && self.config.sync_wake_on_unlock
+                {
+                    let mut wake = DeskSyncPayload::new();
+                    wake.event_id = allocate_event_id();
+                    wake.origin_peer_id = self.local_peer_id.clone();
+                    wake.action = DeskSyncAction::DESK_SYNC_WAKE_READY.into();
+                    wake.hops = 0;
+                    self.set_last_event("wake_ready_sent", None, None);
+                    effects.push(CoordinatorEffect::SendPayload(wake));
+                }
                 // Deliberately do NOT overwrite local meeting_active / dnd_active / audio mute.
-                vec![CoordinatorEffect::PublishState]
+                effects.push(CoordinatorEffect::PublishState);
+                effects
             }
 
             DeskSyncAction::DESK_SYNC_ACK => {
@@ -1047,6 +1344,17 @@ impl DeskSyncCoordinator {
                     None,
                 );
 
+                let local_grace = if is_lunch {
+                    self.config.keep_awake_lunch_mins.saturating_mul(60)
+                } else {
+                    self.config.keep_awake_lock_mins.saturating_mul(60)
+                };
+                let keep_awake_grace_secs = if local_grace == 0 {
+                    0
+                } else {
+                    payload.keep_awake_grace_secs.min(local_grace)
+                };
+
                 // Send ACK BEFORE executing local lock so initiator unblocks in < 5ms.
                 // Never forward/broadcast to any peer (hops >= 1 terminal rule).
                 vec![
@@ -1060,7 +1368,7 @@ impl DeskSyncCoordinator {
                         turn_off_privacy: payload.turn_off_privacy
                             && self.config.turn_off_privacy_on_lock,
                         sleep_display: payload.sleep_display || is_lunch,
-                        keep_awake_grace_secs: payload.keep_awake_grace_secs,
+                        keep_awake_grace_secs,
                     },
                     CoordinatorEffect::PublishState,
                 ]
@@ -1216,7 +1524,7 @@ mod tests {
 
     fn test_coordinator() -> DeskSyncCoordinator {
         let mut c = DeskSyncCoordinator::new(DeskSyncConfig::default(), "local-id".to_owned(), false);
-        let _ = c.on_peer_connected("Studio Mac".to_owned());
+        let _ = c.on_peer_connected("remote-id".to_owned(), "Studio Mac".to_owned(), Instant::now());
         c
     }
 
@@ -1497,7 +1805,7 @@ mod tests {
         let mut disabled_cfg = DeskSyncConfig::default();
         disabled_cfg.enabled = false;
         let mut c = DeskSyncCoordinator::new(disabled_cfg, "local".to_owned(), false);
-        let _ = c.on_peer_connected("Peer".to_owned());
+        let _ = c.on_peer_connected("peer-1".to_owned(), "Peer".to_owned(), t0);
 
         let os_lock = c.handle_os_event(DeskSyncOsEvent::ScreenLocked, t0, true);
         assert!(!os_lock
@@ -1616,7 +1924,7 @@ mod tests {
         assert!(c.snapshot().meeting_active);
 
         // Connecting sends CAPABILITIES advertising our current meeting_active=true.
-        let connect_fx = c.on_peer_connected("Office Mac".to_owned());
+        let connect_fx = c.on_peer_connected("peer-office".to_owned(), "Office Mac".to_owned(), t0);
         let cap_out = connect_fx
             .iter()
             .find_map(|e| match e {
@@ -1665,6 +1973,7 @@ mod tests {
             let gui_with_separate_server = ProcessOwnershipContext {
                 is_server_running_in_process: false,
                 has_controller_peer: false,
+                has_reconnecting_controller_peer: false,
                 has_in_process_host_peer: false,
                 separate_server_has_host_peer: has_host_peer,
                 separate_server_ipc_connected: true,
@@ -1681,6 +1990,7 @@ mod tests {
         let standalone_server = ProcessOwnershipContext {
             is_server_running_in_process: true,
             has_controller_peer: false,
+            has_reconnecting_controller_peer: false,
             has_in_process_host_peer: true,
             separate_server_has_host_peer: false,
             separate_server_ipc_connected: false,
@@ -1697,6 +2007,7 @@ mod tests {
         let controller_gui = ProcessOwnershipContext {
             is_server_running_in_process: false,
             has_controller_peer: true,
+            has_reconnecting_controller_peer: false,
             has_in_process_host_peer: false,
             separate_server_has_host_peer: false,
             separate_server_ipc_connected: true,
@@ -1708,10 +2019,28 @@ mod tests {
             LocalActionRoute::ExecuteInProcess
         );
 
+        // Controller Mac GUI while auto-reconnecting to a sleeping wired peer:
+        // GUI must keep OS unlock & manual wake authority so WoL fallback can fire.
+        let reconnecting_controller_gui = ProcessOwnershipContext {
+            is_server_running_in_process: false,
+            has_controller_peer: false,
+            has_reconnecting_controller_peer: true,
+            has_in_process_host_peer: false,
+            separate_server_has_host_peer: false,
+            separate_server_ipc_connected: true,
+        };
+        assert!(reconnecting_controller_gui.should_send_on_os_event());
+        assert!(!reconnecting_controller_gui.should_mirror_separate_server());
+        assert_eq!(
+            reconnecting_controller_gui.route_user_trigger(),
+            LocalActionRoute::ExecuteInProcess
+        );
+
         // IPC disconnected (or standalone single Mac with no --server): falls back to in-process.
         let ipc_disconnected = ProcessOwnershipContext {
             is_server_running_in_process: false,
             has_controller_peer: false,
+            has_reconnecting_controller_peer: false,
             has_in_process_host_peer: false,
             separate_server_has_host_peer: false,
             separate_server_ipc_connected: false,
@@ -1956,7 +2285,7 @@ mod tests {
         assert_eq!(c.snapshot().meeting_remaining_secs, 60);
 
         // Simulate mid-meeting network disconnect: receiver safety net MUST stay armed!
-        let _ = c.on_peer_disconnected(t0 + Duration::from_secs(10));
+        let _ = c.on_peer_disconnected(t0 + Duration::from_secs(10), false);
         assert!(c.snapshot().meeting_active);
         assert!(c.next_deadline().is_some());
 
@@ -2142,8 +2471,8 @@ mod tests {
         let mut cfg = DeskSyncConfig::default();
         cfg.meeting_default_mins = 30;
         let mut c = DeskSyncCoordinator::new(cfg, "local".to_owned(), false);
-        let _ = c.on_peer_connected("Peer Mac".to_owned());
         let t0 = Instant::now();
+        let _ = c.on_peer_connected("peer-mac".to_owned(), "Peer Mac".to_owned(), t0);
 
         // 1. Default toggle (auto_end_override = false) honors meeting_default_mins (30m = 1800s).
         let _ = c.trigger_local(
@@ -2183,5 +2512,311 @@ mod tests {
         let parsed: DeskSyncTriggerRequest =
             serde_json::from_str(r#"{"action":"meeting_toggle","auto_end_secs":0}"#).unwrap();
         assert!(!parsed.auto_end_override);
+    }
+
+    #[test]
+    fn remote_lunch_break_enforces_local_keep_awake_opt_out_and_ceiling() {
+        let t0 = Instant::now();
+
+        // 1) Local user opted out (keep_awake_lunch_mins = 0) -> effective grace MUST be 0,
+        // while sleep_display remains true for lunch break.
+        let mut opt_out_cfg = DeskSyncConfig::default();
+        opt_out_cfg.keep_awake_lunch_mins = 0;
+        let mut c1 = DeskSyncCoordinator::new(opt_out_cfg, "local".to_owned(), false);
+        let _ = c1.on_peer_connected("peer-1".to_owned(), "Studio".to_owned(), t0);
+
+        let mut lunch = make_remote_payload(DeskSyncAction::DESK_SYNC_LUNCH_BREAK, 900, 0);
+        lunch.sleep_display = true;
+        lunch.keep_awake_grace_secs = 7200;
+        let fx1 = c1.handle_remote_payload(lunch, Some(3), t0);
+        assert!(fx1.iter().any(|e| matches!(
+            e,
+            CoordinatorEffect::ExecuteLocalLock {
+                sleep_display: true,
+                keep_awake_grace_secs: 0,
+                ..
+            }
+        )));
+
+        // 2) Local ceiling is 45 mins (2700s), remote asks 7200s -> capped to 2700s.
+        let mut cap_cfg = DeskSyncConfig::default();
+        cap_cfg.keep_awake_lunch_mins = 45;
+        let mut c2 = DeskSyncCoordinator::new(cap_cfg, "local".to_owned(), false);
+        let _ = c2.on_peer_connected("peer-1".to_owned(), "Studio".to_owned(), t0);
+
+        let mut lunch2 = make_remote_payload(DeskSyncAction::DESK_SYNC_LUNCH_BREAK, 901, 0);
+        lunch2.sleep_display = true;
+        lunch2.keep_awake_grace_secs = 7200;
+        let fx2 = c2.handle_remote_payload(lunch2, Some(3), t0);
+        assert!(fx2.iter().any(|e| matches!(
+            e,
+            CoordinatorEffect::ExecuteLocalLock {
+                sleep_display: true,
+                keep_awake_grace_secs: 2700,
+                ..
+            }
+        )));
+    }
+
+    #[test]
+    fn native_screen_lock_arms_keep_awake_and_unlock_always_cancels() {
+        let mut c = test_coordinator();
+        let t0 = Instant::now();
+
+        let lock_fx = c.handle_os_event(DeskSyncOsEvent::ScreenLocked, t0, true);
+        assert!(lock_fx.iter().any(|e| matches!(
+            e,
+            CoordinatorEffect::ArmKeepAwake { grace_secs: 1800 }
+        )));
+
+        let unlock_fx = c.handle_os_event(DeskSyncOsEvent::ScreenUnlocked, t0 + Duration::from_secs(5), true);
+        assert!(unlock_fx
+            .iter()
+            .any(|e| matches!(e, CoordinatorEffect::CancelKeepAwake)));
+        assert!(unlock_fx
+            .iter()
+            .any(|e| matches!(e, CoordinatorEffect::ReleaseLockSyncMute)));
+
+        // Disabling Desk Sync also cancels keep-awake cleanly.
+        let mut disabled = c.config().clone();
+        disabled.enabled = false;
+        let disable_fx = c.update_config(disabled);
+        assert!(disable_fx
+            .iter()
+            .any(|e| matches!(e, CoordinatorEffect::CancelKeepAwake)));
+    }
+
+    #[test]
+    fn wol_fallback_triggers_only_when_reconnecting_and_enabled_and_auto_wakes_within_45s() {
+        let t0 = Instant::now();
+        let mut cfg = DeskSyncConfig::default();
+        cfg.wol_enabled = true;
+        let mut c = DeskSyncCoordinator::new(cfg, "local-id".to_owned(), false);
+        let _ = c.on_peer_connected("peer-wired".to_owned(), "Mac mini".to_owned(), t0);
+
+        // Transient disconnect -> reconnecting = true preserves last_peer_id.
+        let _ = c.on_peer_disconnected(t0 + Duration::from_secs(5), true);
+
+        // Local unlock while reconnecting triggers SendWolFallback without prematurely flashing
+        // `"wol_sent"` until the runtime confirms a real LAN burst was dispatched.
+        let unlock_fx =
+            c.handle_os_event(DeskSyncOsEvent::ScreenUnlocked, t0 + Duration::from_secs(10), true);
+        assert!(unlock_fx.iter().any(|e| matches!(
+            e,
+            CoordinatorEffect::SendWolFallback { peer_id } if peer_id == "peer-wired"
+        )));
+        assert_ne!(
+            c.snapshot()
+                .last_event_summary
+                .as_ref()
+                .map(|s| s.code.as_str()),
+            Some("wol_sent")
+        );
+
+        // Once runtime dispatches the burst, `on_wol_dispatched` records `"wol_sent"` with the
+        // remembered peer name (`"Mac mini"`).
+        c.on_wol_dispatched(t0 + Duration::from_secs(10));
+        let wol_summary = c.snapshot().last_event_summary.expect("wol_sent summary");
+        assert_eq!(wol_summary.code, "wol_sent");
+        assert_eq!(wol_summary.peer_name.as_deref(), Some("Mac mini"));
+
+        // Reconnect within 45s window (at +40s after unlock):
+        // Step 1: `on_peer_connected` sends CAPABILITIES only and MUST NOT prematurely emit
+        // `wake_ready_sent` while `peer_supports_desk_sync == false`.
+        let reconn_fx = c.on_peer_connected(
+            "peer-wired".to_owned(),
+            "Mac mini".to_owned(),
+            t0 + Duration::from_secs(50),
+        );
+        let actions: Vec<_> = reconn_fx
+            .iter()
+            .filter_map(|e| match e {
+                CoordinatorEffect::SendPayload(p) => p.action.enum_value().ok(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(actions, vec![DeskSyncAction::DESK_SYNC_CAPABILITIES]);
+        assert!(!c.snapshot().peer_supports_desk_sync);
+        assert_eq!(
+            c.snapshot()
+                .last_event_summary
+                .as_ref()
+                .map(|s| s.code.as_str()),
+            Some("wol_sent")
+        );
+
+        // Step 2: Once peer completes `DESK_SYNC_CAPABILITIES`, `peer_supports_desk_sync` is
+        // `true`, `DESK_SYNC_WAKE_READY` is sent, and `wake_ready_sent` is published cleanly.
+        let mut peer_caps = DeskSyncPayload::new();
+        peer_caps.event_id = 7001;
+        peer_caps.origin_peer_id = "peer-wired".to_owned();
+        peer_caps.action = DeskSyncAction::DESK_SYNC_CAPABILITIES.into();
+        peer_caps.capability_flags = CAP_LOCK_SCREEN | CAP_WAKE_DISPLAY | CAP_AUDIO_MUTE;
+        let caps_fx = c.handle_remote_payload(peer_caps.clone(), None, t0 + Duration::from_secs(50));
+        let caps_actions: Vec<_> = caps_fx
+            .iter()
+            .filter_map(|e| match e {
+                CoordinatorEffect::SendPayload(p) => p.action.enum_value().ok(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(caps_actions, vec![DeskSyncAction::DESK_SYNC_WAKE_READY]);
+        let post_caps_snap = c.snapshot();
+        assert!(post_caps_snap.peer_connected);
+        assert!(post_caps_snap.peer_supports_desk_sync);
+        let wake_summary = post_caps_snap
+            .last_event_summary
+            .expect("wake_ready_sent summary");
+        assert_eq!(wake_summary.code, "wake_ready_sent");
+        assert_eq!(wake_summary.peer_name.as_deref(), Some("Mac mini"));
+
+        // Reconnecting to a DIFFERENT peer_id during the 45s WoL window must clear the pending
+        // wake so we never accidentally wake an unrelated Mac.
+        let _ = c.on_peer_disconnected(t0 + Duration::from_secs(52), true);
+        let _ = c.handle_os_event(DeskSyncOsEvent::ScreenUnlocked, t0 + Duration::from_secs(53), true);
+        let _ = c.on_peer_connected(
+            "peer-other".to_owned(),
+            "Other Mac".to_owned(),
+            t0 + Duration::from_secs(55),
+        );
+        let mut other_caps = peer_caps.clone();
+        other_caps.event_id = 7002;
+        other_caps.origin_peer_id = "peer-other".to_owned();
+        let other_caps_fx = c.handle_remote_payload(other_caps, None, t0 + Duration::from_secs(55));
+        assert!(
+            !other_caps_fx.iter().any(|e| matches!(
+                e,
+                CoordinatorEffect::SendPayload(p)
+                    if p.action.enum_value() == Ok(DeskSyncAction::DESK_SYNC_WAKE_READY)
+            )),
+            "switching to another peer_id must clear pending WoL wake"
+        );
+
+        // Trigger WoL again, then reconnect AFTER 45s window -> only CAPABILITIES, NO WAKE_READY.
+        let _ = c.on_peer_connected("peer-wired".to_owned(), "Mac mini".to_owned(), t0 + Duration::from_secs(58));
+        let _ = c.on_peer_disconnected(t0 + Duration::from_secs(60), true);
+        let trig_fx = c.trigger_local(
+            DeskSyncTriggerRequest {
+                action: DeskSyncTriggerAction::WakeReady,
+                auto_end_secs: 0,
+                auto_end_override: false,
+            },
+            t0 + Duration::from_secs(65),
+        );
+        assert!(trig_fx.iter().any(|e| matches!(
+            e,
+            CoordinatorEffect::SendWolFallback { peer_id } if peer_id == "peer-wired"
+        )));
+        let late_reconn_fx = c.on_peer_connected(
+            "peer-wired".to_owned(),
+            "Mac mini".to_owned(),
+            t0 + Duration::from_secs(65 + 46),
+        );
+        let late_actions: Vec<_> = late_reconn_fx
+            .iter()
+            .filter_map(|e| match e {
+                CoordinatorEffect::SendPayload(p) => p.action.enum_value().ok(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(late_actions, vec![DeskSyncAction::DESK_SYNC_CAPABILITIES]);
+        let mut late_caps = peer_caps;
+        late_caps.event_id = 7003;
+        let late_caps_fx = c.handle_remote_payload(late_caps, None, t0 + Duration::from_secs(65 + 46));
+        assert!(
+            !late_caps_fx.iter().any(|e| matches!(
+                e,
+                CoordinatorEffect::SendPayload(p)
+                    if p.action.enum_value() == Ok(DeskSyncAction::DESK_SYNC_WAKE_READY)
+            )),
+            "expired >45s WoL window must not emit WAKE_READY after CAPABILITIES"
+        );
+
+        // Explicit disconnect (reconnecting = false) clears last_peer_id -> unlock does NOT send WoL.
+        let _ = c.on_peer_disconnected(t0 + Duration::from_secs(120), false);
+        let no_wol_fx = c.handle_os_event(
+            DeskSyncOsEvent::ScreenUnlocked,
+            t0 + Duration::from_secs(125),
+            true,
+        );
+        assert!(!no_wol_fx
+            .iter()
+            .any(|e| matches!(e, CoordinatorEffect::SendWolFallback { .. })));
+
+        // Reconnecting with wol_enabled = false MUST NOT emit SendWolFallback.
+        let mut no_wol_cfg = DeskSyncConfig::default();
+        no_wol_cfg.wol_enabled = false;
+        let mut c_off = DeskSyncCoordinator::new(no_wol_cfg, "local-id".to_owned(), false);
+        let _ = c_off.on_peer_connected("peer-wired".to_owned(), "Mac mini".to_owned(), t0);
+        let _ = c_off.on_peer_disconnected(t0 + Duration::from_secs(1), true);
+        let off_fx = c_off.handle_os_event(
+            DeskSyncOsEvent::ScreenUnlocked,
+            t0 + Duration::from_secs(2),
+            true,
+        );
+        assert!(!off_fx
+            .iter()
+            .any(|e| matches!(e, CoordinatorEffect::SendWolFallback { .. })));
+    }
+
+    #[test]
+    fn capabilities_attaches_wol_mac_only_when_enabled_and_stores_remote_mac() {
+        let t0 = Instant::now();
+        let local_mac = WolMac::from_bytes(&[0x02, 0x10, 0x20, 0x30, 0x40, 0x50]).unwrap();
+        let remote_mac = WolMac::from_bytes(&[0x02, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE]).unwrap();
+
+        let mut c = DeskSyncCoordinator::new(DeskSyncConfig::default(), "local-id".to_owned(), false);
+        c.set_local_wol_mac_silent(Some(local_mac));
+
+        // wol_enabled = false by default -> NO bit 4 and empty wol_mac_bytes.
+        let cap_off = c.build_capabilities_payload();
+        assert_eq!(cap_off.capability_flags & CAP_ETHERNET_WOL_AVAILABLE, 0);
+        assert!(cap_off.wol_mac_bytes.is_empty());
+
+        // Enable wol_enabled while connected -> emits CAPABILITIES with bit 4 & 6B MAC.
+        let _ = c.on_peer_connected("peer-2".to_owned(), "Mac Studio".to_owned(), t0);
+        let mut cfg_on = c.config().clone();
+        cfg_on.wol_enabled = true;
+        let up_fx = c.update_config(cfg_on);
+        let cap_on = up_fx
+            .iter()
+            .find_map(|e| match e {
+                CoordinatorEffect::SendPayload(p) => Some(p),
+                _ => None,
+            })
+            .expect("expected updated CAPABILITIES on wol_enabled toggle");
+        assert_ne!(cap_on.capability_flags & CAP_ETHERNET_WOL_AVAILABLE, 0);
+        assert_eq!(cap_on.wol_mac_bytes.as_ref(), local_mac.as_bytes());
+
+        // Remote CAPABILITIES with bit 4 + valid 6B MAC -> emits StorePeerWolMac(Some).
+        let mut peer_cap = DeskSyncPayload::new();
+        peer_cap.event_id = 777;
+        peer_cap.origin_peer_id = "peer-2".to_owned();
+        peer_cap.action = DeskSyncAction::DESK_SYNC_CAPABILITIES.into();
+        peer_cap.capability_flags = CAP_LOCK_SCREEN | CAP_ETHERNET_WOL_AVAILABLE;
+        peer_cap.wol_mac_bytes = remote_mac.as_bytes().to_vec().into();
+        let store_fx = c.handle_remote_payload(peer_cap, None, t0);
+        assert!(store_fx.iter().any(|e| matches!(
+            e,
+            CoordinatorEffect::StorePeerWolMac {
+                peer_id,
+                mac: Some(m),
+            } if peer_id == "peer-2" && *m == remote_mac
+        )));
+
+        // Remote CAPABILITIES without bit 4 -> emits StorePeerWolMac(None) to evict stale entry.
+        let mut peer_cap_off = DeskSyncPayload::new();
+        peer_cap_off.event_id = 778;
+        peer_cap_off.origin_peer_id = "peer-2".to_owned();
+        peer_cap_off.action = DeskSyncAction::DESK_SYNC_CAPABILITIES.into();
+        peer_cap_off.capability_flags = CAP_LOCK_SCREEN;
+        let evict_fx = c.handle_remote_payload(peer_cap_off, None, t0);
+        assert!(evict_fx.iter().any(|e| matches!(
+            e,
+            CoordinatorEffect::StorePeerWolMac {
+                peer_id,
+                mac: None,
+            } if peer_id == "peer-2"
+        )));
     }
 }

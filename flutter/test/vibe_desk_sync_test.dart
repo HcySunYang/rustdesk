@@ -445,6 +445,32 @@ void main() {
           reason: 'ended code=$endedCode',
         );
       }
+
+      // 8. Wired Wake-on-LAN fallback capsule & keep-awake snapshot hydration
+      final wolState = VibeDeskSyncState.fromJson({
+        ..._sampleSnapshot(
+          peerConnected: false,
+          peerName: 'Mac mini',
+          lastEventSummary: {
+            'code': 'wol_sent',
+            'timestamp_ms': 1008,
+            'peer_name': 'Mac mini',
+          },
+          configOverride: {'wol_enabled': true},
+        ),
+        'keep_awake_active': true,
+        'keep_awake_remaining_secs': 1740,
+      });
+      expect(wolState.keepAwakeActive, isTrue);
+      expect(wolState.keepAwakeRemainingSecs, 1740);
+      expect(wolState.config.wolEnabled, isTrue);
+      final zhWol = formatDeskSyncCapsule(zh, wolState)!;
+      final enWol = formatDeskSyncCapsule(en, wolState)!;
+      expect(zhWol.tone, 'success');
+      expect(enWol.tone, 'success');
+      expect(zhWol.text, contains('Mac mini'));
+      expect(enWol.text, contains('Wake-on-LAN'));
+      expect(enWol.text, contains('Mac mini'));
     });
   });
 

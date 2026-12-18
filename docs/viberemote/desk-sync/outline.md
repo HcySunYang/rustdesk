@@ -33,7 +33,7 @@
 | **`D2`** | `KvmControl.desk_sync` 双向协议、三重防环路协调器、双进程 IPC 与 `ActiveRemote` 安全联动 | **Wave 1 · P0 (核心)** | `D1` | Senior Core Engineer | **是（必审）** | `[x]` |
 | **`D3`** | 苹果官方 `Shortcuts` 勿扰执行器 + 预签名 `.shortcut` 一键导入脚手架 + 会议模式防忘关定时器 | **Wave 2 · P0** | `D2` | Senior Core + Client Engineer | 否（按需） | `[x]` |
 | **`D4`** | 菜单栏「联动作息」快捷区、工作台设置卡、`Carbon` 零权限全局热键、3 秒勿扰引导与顶部轻胶囊 | **Wave 2 · P0** | `D0`, `D2`, `D3` | Senior Client Engineer（+ 少量 Swift） | 否（按需） | `[x]` |
-| **`D5`** | 同步午休立即熄屏 + 插电护电保活门禁 + 可选有线 WoL 兜底 + 双 Mac 全链路验收 | **Wave 3 · P1** | `D1`, `D2`, `D4` | Senior Core + Client Engineer | 否（按需） | `[ ]` |
+| **`D5`** | 同步午休立即熄屏 + 插电护电保活门禁 + 可选有线 WoL 兜底 + 双 Mac 全链路验收 | **Wave 3 · P1** | `D1`, `D2`, `D4` | Senior Core + Client Engineer | 否（按需） | `[x]` |
 
 ---
 
@@ -161,6 +161,6 @@
   3. **全链路回归与双 Mac 真机实测验收清单**：
      - 输出完整真机打卡清单（锁一台锁全桌 / 隐私屏退屏静音零闪响 / 指纹解锁秒亮旁机 / `⌃⌥M` 双机静音+勿扰与定时退出 / 原本静音不误开声 / 同步午休立即熄屏 / 拔电护电不阻睡）。
 - **验收标准（DoD）**：
-  - [ ] `cargo test --offline --lib`、`flutter analyze --no-pub`、`flutter test --no-pub`、`./scripts/build-macos-dev.sh --release --test` 全绿；
-  - [ ] `git submodule status` 洁净、`libs/hbb_common` 0 改动、`src/flutter_ffi.rs` 0 新增 FRB、`deploy/` 0 改动、0 敏感信息泄露；
-  - [ ] **双 Mac 真机实测清单（未验证边界）**：在 Mac mini + MacBook Pro 上逐项打卡验证全部 3 大日常场景。
+  - [x] `cargo test --offline --lib`（Release `712/712` 含 `vibe_desk_sync` `57/57`、`privacy_mode::macos` `11/11`、`-p clipboard` `23/23`）、`cargo check --offline --bin service` & `--features flutter --lib`、`flutter analyze --no-pub`（0 新增 issues）、`flutter test --no-pub`（`575 passed, 2 skipped, 0 failed` 含双防回退门禁）、`./scripts/build-macos-dev.sh --release --test`（`VibeRemote.app` `78.4 MB`、`codesign --verify --deep --strict`、`--version=1.5.36`、`nm -u`/`otool -L` 0 私有符号）全绿；
+  - [x] `git submodule status` 洁净、`libs/hbb_common` 0 改动、`src/flutter_ffi.rs` 0 新增 FRB、`src/server/connection.rs` 0 改动、`deploy/` 0 改动、0 敏感信息泄露；
+  - [ ] **双 Mac 真机实测清单（未验证边界 · 待真机打卡）**：在 Mac mini + MacBook Pro 上逐项打卡验证全部 3 大日常场景（见交付报告打卡表）。

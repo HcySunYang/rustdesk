@@ -4,6 +4,7 @@
 #import <IOKit/ps/IOPSKeys.h>
 #import <IOKit/ps/IOPowerSources.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
+#import <SystemConfiguration/SystemConfiguration.h>
 
 #include <algorithm>
 #include <atomic>
@@ -431,4 +432,54 @@ extern "C" void MacDeskSyncReleaseAllKeepAwakeSilent() {
             IOPMAssertionRelease(static_cast<IOPMAssertionID>(id));
         }
     }
+}
+
+extern "C" bool MacDeskSyncIsWiredEthernetIface(const char *bsd_name) {
+    if (bsd_name == nullptr || bsd_name[0] == '\0') {
+        return false;
+    }
+    bool isWiredEthernet = false;
+    @autoreleasepool {
+        @try {
+            CFStringRef targetBsd = CFStringCreateWithCString(
+                kCFAllocatorDefault,
+                bsd_name,
+                kCFStringEncodingUTF8
+            );
+            if (targetBsd == nullptr) {
+                return false;
+            }
+            CFArrayRef interfaces = SCNetworkInterfaceCopyAll();
+            if (interfaces != nullptr) {
+                const CFIndex count = CFArrayGetCount(interfaces);
+                for (CFIndex i = 0; i < count; ++i) {
+                    SCNetworkInterfaceRef iface =
+                        static_cast<SCNetworkInterfaceRef>(CFArrayGetValueAtIndex(interfaces, i));
+                    if (iface == nullptr) {
+                        continue;
+                    }
+                    CFStringRef ifaceBsd = SCNetworkInterfaceGetBSDName(iface);
+                    if (ifaceBsd == nullptr ||
+                        CFStringCompare(ifaceBsd, targetBsd, 0) != kCFCompareEqualTo) {
+                        continue;
+                    }
+                    CFStringRef ifaceType = SCNetworkInterfaceGetInterfaceType(iface);
+                    if (ifaceType != nullptr &&
+                        CFStringCompare(
+                            ifaceType,
+                            kSCNetworkInterfaceTypeEthernet,
+                            0
+                        ) == kCFCompareEqualTo) {
+                        isWiredEthernet = true;
+                    }
+                    break;
+                }
+                CFRelease(interfaces);
+            }
+            CFRelease(targetBsd);
+        } @catch (NSException *) {
+            isWiredEthernet = false;
+        }
+    }
+    return isWiredEthernet;
 }

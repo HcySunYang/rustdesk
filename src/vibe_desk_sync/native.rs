@@ -1,6 +1,8 @@
 use hbb_common::lazy_static;
 use std::{
+    ffi::CString,
     mem,
+    os::raw::c_char,
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{Arc, Mutex, Once},
 };
@@ -43,6 +45,7 @@ extern "C" {
     fn MacDeskSyncCreateKeepAwakeAssertion() -> u32;
     fn MacDeskSyncReleaseKeepAwakeAssertion(assertion_id: u32) -> bool;
     fn MacDeskSyncReleaseAllKeepAwakeSilent();
+    fn MacDeskSyncIsWiredEthernetIface(bsd_name: *const c_char) -> bool;
 }
 
 lazy_static::lazy_static! {
@@ -113,11 +116,22 @@ pub fn battery_percent() -> Option<u8> {
     }
 }
 
+pub fn is_wired_ethernet_iface(bsd_name: &str) -> bool {
+    let trimmed = bsd_name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Ok(c_name) = CString::new(trimmed) else {
+        return false;
+    };
+    unsafe { MacDeskSyncIsWiredEthernetIface(c_name.as_ptr()) }
+}
+
 extern "C" fn desk_sync_keep_awake_shutdown_hook() {
     release_all_keep_awake_silent();
 }
 
-fn ensure_keep_awake_shutdown_hook() {
+pub fn ensure_keep_awake_shutdown_hook() {
     static HOOK_ONCE: Once = Once::new();
     HOOK_ONCE.call_once(|| {
         shutdown_hooks::add_shutdown_hook(desk_sync_keep_awake_shutdown_hook);
@@ -129,19 +143,30 @@ pub fn release_all_keep_awake_silent() {
     unsafe { MacDeskSyncReleaseAllKeepAwakeSilent() };
 }
 
+pub fn acquire_keep_awake_assertion() -> Option<u32> {
+    ensure_keep_awake_shutdown_hook();
+    let assertion_id = unsafe { MacDeskSyncCreateKeepAwakeAssertion() };
+    if assertion_id == 0 {
+        None
+    } else {
+        Some(assertion_id)
+    }
+}
+
+pub fn release_keep_awake_assertion(assertion_id: u32) -> bool {
+    if assertion_id == 0 {
+        return false;
+    }
+    unsafe { MacDeskSyncReleaseKeepAwakeAssertion(assertion_id) }
+}
+
 pub struct KeepAwakeGuard {
     assertion_id: u32,
 }
 
 impl KeepAwakeGuard {
     pub fn acquire() -> Option<Self> {
-        ensure_keep_awake_shutdown_hook();
-        let assertion_id = unsafe { MacDeskSyncCreateKeepAwakeAssertion() };
-        if assertion_id == 0 {
-            None
-        } else {
-            Some(Self { assertion_id })
-        }
+        acquire_keep_awake_assertion().map(|assertion_id| Self { assertion_id })
     }
 
     pub fn assertion_id(&self) -> u32 {
@@ -153,9 +178,7 @@ impl Drop for KeepAwakeGuard {
     fn drop(&mut self) {
         let id = mem::replace(&mut self.assertion_id, 0);
         if id != 0 {
-            unsafe {
-                let _ = MacDeskSyncReleaseKeepAwakeAssertion(id);
-            }
+            let _ = release_keep_awake_assertion(id);
         }
     }
 }

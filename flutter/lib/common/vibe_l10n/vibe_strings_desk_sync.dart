@@ -32,6 +32,7 @@ abstract interface class VibeDeskSyncStrings {
   String get deskSyncCapsuleLunchLocal;
   String deskSyncCapsuleWakeSent(String peerName);
   String get deskSyncCapsuleWakeReceived;
+  String deskSyncCapsuleWolSent(String peerName);
   String deskSyncCapsuleMeetingOnDual(String durationSuffix);
   String deskSyncCapsuleMeetingOnLocal(String durationSuffix);
   String get deskSyncCapsuleMeetingOnPeerNoDnd;
@@ -184,6 +185,9 @@ mixin VibeDeskSyncStringsZhCn implements VibeDeskSyncStrings {
       '☀️ 已唤醒 $peerName 亮屏就绪';
   @override
   String get deskSyncCapsuleWakeReceived => '☀️ 已唤醒本机亮屏就绪';
+  @override
+  String deskSyncCapsuleWolSent(String peerName) =>
+      '☀️ 已发送有线唤醒包 · 等待 $peerName 重连亮屏';
   @override
   String deskSyncCapsuleMeetingOnDual(String durationSuffix) =>
       durationSuffix.isEmpty
@@ -431,6 +435,9 @@ mixin VibeDeskSyncStringsEn implements VibeDeskSyncStrings {
       '☀️ Woke $peerName display';
   @override
   String get deskSyncCapsuleWakeReceived => '☀️ Woke this Mac display';
+  @override
+  String deskSyncCapsuleWolSent(String peerName) =>
+      '☀️ Sent Wake-on-LAN packet · Waiting for $peerName to reconnect';
   @override
   String deskSyncCapsuleMeetingOnDual(String durationSuffix) =>
       durationSuffix.isEmpty

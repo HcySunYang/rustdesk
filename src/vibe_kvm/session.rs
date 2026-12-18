@@ -2154,11 +2154,19 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                         reconnect.mark_connected();
                         drag_state.refresh_baseline();
                         #[cfg(target_os = "macos")]
+                        let ds_peer_id = saved_req
+                            .as_ref()
+                            .map(|r| r.peer_id.clone())
+                            .unwrap_or_default();
+                        #[cfg(target_os = "macos")]
                         let ds_peer_name = peer_name.clone();
                         let actions = sm.on_connected(peer_name, remote_displays);
                         execute_actions(actions, active_gen, &mut sm);
                         #[cfg(target_os = "macos")]
-                        crate::vibe_desk_sync::on_controller_peer_connected(ds_peer_name);
+                        crate::vibe_desk_sync::on_controller_peer_connected(
+                            ds_peer_id,
+                            ds_peer_name,
+                        );
                     }
                     SessionEvent::RemoteDisplaysUpdated {
                         gen,
@@ -2297,13 +2305,18 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                         execute_actions(actions, active_gen, &mut sm);
                     }
                     SessionEvent::PasswordRequired { gen } if gen == active_gen => {
+                        #[cfg(target_os = "macos")]
+                        crate::vibe_desk_sync::on_controller_peer_disconnected(false);
                         reconnect.reset();
                         let actions = sm.set_needs_password(true);
                         execute_actions(actions, active_gen, &mut sm);
                     }
                     SessionEvent::SessionError { gen, message } if gen == active_gen => {
+                        let will_reconnect = reconnect.should_auto_reconnect()
+                            && saved_req.is_some()
+                            && !is_fatal_kvm_session_error(&message);
                         #[cfg(target_os = "macos")]
-                        crate::vibe_desk_sync::on_controller_peer_disconnected();
+                        crate::vibe_desk_sync::on_controller_peer_disconnected(will_reconnect);
                         cancel_all_drags(
                             &mut drag_state,
                             &mut sm,
@@ -2319,10 +2332,7 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                             &mut active_gen,
                             SESSION_GEN_COUNTER.fetch_add(1, Ordering::Relaxed),
                         );
-                        if reconnect.should_auto_reconnect()
-                            && saved_req.is_some()
-                            && !is_fatal_kvm_session_error(&message)
-                        {
+                        if will_reconnect {
                             let delay = reconnect.schedule_next(now);
                             log::info!(
                                 "vibe_kvm: transient session error; scheduling auto-reconnect in {}s",
@@ -2339,7 +2349,7 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                     }
                     SessionEvent::PeerUnsupported { gen, peer_version } if gen == active_gen => {
                         #[cfg(target_os = "macos")]
-                        crate::vibe_desk_sync::on_controller_peer_disconnected();
+                        crate::vibe_desk_sync::on_controller_peer_disconnected(false);
                         cancel_all_drags(
                             &mut drag_state,
                             &mut sm,
@@ -2371,8 +2381,10 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                         execute_actions(actions, active_gen, &mut sm);
                     }
                     SessionEvent::Disconnected { gen } if gen == active_gen => {
+                        let will_reconnect =
+                            reconnect.should_auto_reconnect() && saved_req.is_some();
                         #[cfg(target_os = "macos")]
-                        crate::vibe_desk_sync::on_controller_peer_disconnected();
+                        crate::vibe_desk_sync::on_controller_peer_disconnected(will_reconnect);
                         cancel_all_drags(
                             &mut drag_state,
                             &mut sm,
@@ -2388,7 +2400,7 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                             &mut active_gen,
                             SESSION_GEN_COUNTER.fetch_add(1, Ordering::Relaxed),
                         );
-                        if reconnect.should_auto_reconnect() && saved_req.is_some() {
+                        if will_reconnect {
                             let delay = reconnect.schedule_next(now);
                             log::info!(
                                 "vibe_kvm: peer disconnected unexpectedly; scheduling auto-reconnect in {}s",
@@ -2485,7 +2497,7 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                 }
                 ManagerMsg::Stop => {
                     #[cfg(target_os = "macos")]
-                    crate::vibe_desk_sync::on_controller_peer_disconnected();
+                    crate::vibe_desk_sync::on_controller_peer_disconnected(false);
                     reconnect.reset();
                     saved_req = None;
                     cancel_all_drags(
@@ -2713,6 +2725,8 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                 let perm_ok = true;
 
                 if !perm_ok {
+                    #[cfg(target_os = "macos")]
+                    crate::vibe_desk_sync::on_controller_peer_disconnected(false);
                     reconnect.reset();
                     saved_req = None;
                     tap.stop();
@@ -2722,6 +2736,8 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                     );
                     execute_actions(actions, active_gen, &mut sm);
                 } else if !tap.start() {
+                    #[cfg(target_os = "macos")]
+                    crate::vibe_desk_sync::on_controller_peer_disconnected(false);
                     reconnect.reset();
                     saved_req = None;
                     let actions = sm.on_error(

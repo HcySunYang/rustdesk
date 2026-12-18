@@ -730,6 +730,12 @@ VibeDeskSyncCapsuleSpec? formatDeskSyncCapsule(
         tone: 'success',
         durationMs: 1600,
       );
+    case 'wol_sent':
+      return VibeDeskSyncCapsuleSpec(
+        text: l10n.deskSyncCapsuleWolSent(peerLabel),
+        tone: 'success',
+        durationMs: 2000,
+      );
     case 'meeting_on_synced':
       if (isLegacyPeer) {
         return VibeDeskSyncCapsuleSpec(

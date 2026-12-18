@@ -3,6 +3,8 @@ pub mod config;
 pub mod coordinator;
 pub mod focus;
 pub mod native;
+pub mod power;
+pub mod wol;
 
 use audio_arbiter::{
     active_mute_owners, acquire_mute, is_mute_owner_active, lock_screen_with_privacy_handoff,
@@ -25,6 +27,7 @@ use focus::{
 use crate::server::ConnInner;
 use hbb_common::{config::Config, log, tokio::sync::broadcast, ResultType};
 use native::DeskSyncOsEvent;
+use power::{PowerWatchdog, RealMacPowerBackend};
 use std::{
     collections::HashMap,
     sync::{
@@ -42,6 +45,7 @@ const SERVER_IPC_BROADCAST_CAP: usize = 32;
 const SERVER_MEETING_HANDOFF_TIMEOUT: Duration = Duration::from_millis(500);
 
 static CONTROLLER_CONNECTED: AtomicBool = AtomicBool::new(false);
+static CONTROLLER_RECONNECTING: AtomicBool = AtomicBool::new(false);
 static HOST_PEER_COUNT: AtomicUsize = AtomicUsize::new(0);
 static SERVER_IPC_CONNECTED: AtomicBool = AtomicBool::new(false);
 static SERVER_HAS_HOST_PEER: AtomicBool = AtomicBool::new(false);
@@ -71,9 +75,12 @@ lazy_static::lazy_static! {
 
 enum RuntimeMsg {
     ControllerConnected {
+        peer_id: String,
         peer_name: String,
     },
-    ControllerDisconnected,
+    ControllerDisconnected {
+        reconnecting: bool,
+    },
     HostConnected {
         conn_id: i32,
         sender: ConnInner,
@@ -171,6 +178,7 @@ where
 fn current_ownership_context() -> ProcessOwnershipContext {
     let is_server_running_in_process = crate::common::is_server_running();
     let has_controller_peer = CONTROLLER_CONNECTED.load(Ordering::Acquire);
+    let has_reconnecting_controller_peer = CONTROLLER_RECONNECTING.load(Ordering::Acquire);
     let has_in_process_host_peer = HOST_PEER_COUNT.load(Ordering::Acquire) > 0;
     let separate_server_ipc_connected =
         !is_server_running_in_process && SERVER_IPC_CONNECTED.load(Ordering::Acquire);
@@ -179,6 +187,7 @@ fn current_ownership_context() -> ProcessOwnershipContext {
     ProcessOwnershipContext {
         is_server_running_in_process,
         has_controller_peer,
+        has_reconnecting_controller_peer,
         has_in_process_host_peer,
         separate_server_has_host_peer,
         separate_server_ipc_connected,
@@ -394,6 +403,7 @@ fn execute_effects(
     host_peers: &HashMap<i32, (ConnInner, String)>,
     pending_server_handoff: &mut Option<PendingServerMeetingHandoff>,
     focus_executor: &ShortcutsFocusExecutor,
+    power_watchdog: &mut PowerWatchdog<RealMacPowerBackend>,
 ) {
     let mut should_publish = false;
     for effect in effects {
@@ -417,8 +427,8 @@ fn execute_effects(
             CoordinatorEffect::ExecuteLocalLock {
                 mute_audio,
                 turn_off_privacy,
-                sleep_display: _,
-                keep_awake_grace_secs: _,
+                sleep_display,
+                keep_awake_grace_secs,
             } => {
                 let locked = execute_local_lock_sequence(
                     &GLOBAL_AUDIO_MUTE_ARBITER,
@@ -428,6 +438,24 @@ fn execute_effects(
                     crate::privacy_mode::macos::turn_off_before_lock_any,
                     native::lock_screen_immediate,
                 );
+                if locked {
+                    let now_after = Instant::now();
+                    if sleep_display {
+                        power_watchdog.schedule_display_sleep(now_after);
+                    }
+                    if keep_awake_grace_secs > 0 {
+                        let decision =
+                            power_watchdog.arm_keep_awake(keep_awake_grace_secs, now_after);
+                        let (active, rem) = power_watchdog.status(now_after);
+                        let _ = coordinator.set_keep_awake_status(active, rem);
+                        log::info!(
+                            "Desk Sync lock keep-awake decision={decision:?} active={active}"
+                        );
+                    } else {
+                        let _ = power_watchdog.release_keep_awake();
+                        let _ = coordinator.set_keep_awake_status(false, 0);
+                    }
+                }
                 log::info!("Desk Sync executed local lock (ok={locked})");
                 should_publish = true;
             }
@@ -489,6 +517,56 @@ fn execute_effects(
                     }
                 }
             }
+            CoordinatorEffect::ArmKeepAwake { grace_secs } => {
+                let now_arm = Instant::now();
+                let decision = power_watchdog.arm_keep_awake(grace_secs, now_arm);
+                let (active, rem) = power_watchdog.status(now_arm);
+                let _ = coordinator.set_keep_awake_status(active, rem);
+                log::info!("Desk Sync keep-awake armed decision={decision:?} active={active}");
+                should_publish = true;
+            }
+            CoordinatorEffect::CancelKeepAwake => {
+                let watchdog_changed = power_watchdog.on_screen_unlocked();
+                let status_changed = coordinator.set_keep_awake_status(false, 0);
+                if watchdog_changed || status_changed {
+                    should_publish = true;
+                }
+            }
+            CoordinatorEffect::StorePeerWolMac { peer_id, mac } => {
+                let mut cache = wol::WolCache::load_from_local_config();
+                match mac {
+                    Some(valid_mac) => {
+                        let subnets = wol::discover_local_subnet_broadcasts();
+                        cache.upsert(&peer_id, valid_mac, subnets);
+                        cache.save_to_local_config();
+                    }
+                    None => {
+                        if cache.remove(&peer_id) {
+                            cache.save_to_local_config();
+                        }
+                    }
+                }
+            }
+            CoordinatorEffect::SendWolFallback { peer_id } => {
+                let cache = wol::WolCache::load_from_local_config();
+                let dispatched = if let Some((mac, cached_subnets)) = cache.get(&peer_id) {
+                    let current_local = wol::discover_local_subnet_broadcasts();
+                    let targets =
+                        wol::resolve_wol_broadcast_targets(&cached_subnets, &current_local);
+                    let ok = wol::send_wol_burst_async(mac, targets);
+                    log::info!("Desk Sync WoL fallback dispatched={ok}");
+                    ok
+                } else {
+                    log::info!("Desk Sync WoL fallback skipped (no cached wired Ethernet MAC)");
+                    false
+                };
+                if dispatched {
+                    coordinator.on_wol_dispatched(Instant::now());
+                    should_publish = true;
+                } else {
+                    coordinator.clear_pending_wol_wake();
+                }
+            }
             CoordinatorEffect::PublishState => {
                 should_publish = true;
             }
@@ -503,13 +581,18 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>, worker_tx: Sender<RuntimeMsg>
     let initial_cfg = DeskSyncConfig::load_from_local_config();
     apply_hotkeys_to_kvm_tap(&initial_cfg);
 
+    let initial_wol_enabled = initial_cfg.wol_enabled;
     let mut coordinator = DeskSyncCoordinator::new(
         initial_cfg,
         Config::get_id(),
         native::is_screen_locked(),
     );
+    if initial_wol_enabled {
+        coordinator.set_local_wol_mac_silent(wol::discover_local_wired_ethernet_mac());
+    }
     let mut host_peers: HashMap<i32, (ConnInner, String)> = HashMap::new();
     let mut pending_server_handoff: Option<PendingServerMeetingHandoff> = None;
+    let mut power_watchdog = PowerWatchdog::new(RealMacPowerBackend);
 
     let focus_tx = worker_tx.clone();
     let focus_executor = ShortcutsFocusExecutor::new(Arc::new(MacShortcutsBackend), move |ev| {
@@ -525,6 +608,7 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>, worker_tx: Sender<RuntimeMsg>
             &host_peers,
             &mut pending_server_handoff,
             &focus_executor,
+            &mut power_watchdog,
         );
     } else {
         publish_snapshot(&mut coordinator);
@@ -533,13 +617,14 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>, worker_tx: Sender<RuntimeMsg>
 
     loop {
         let now = Instant::now();
-        let next_dl = match (
+        let next_dl = [
             coordinator.next_deadline(),
             pending_server_handoff.as_ref().map(|h| h.deadline),
-        ) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+            power_watchdog.next_deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         let wait = next_dl
             .map(|dl| dl.saturating_duration_since(now))
             .unwrap_or(WORKER_IDLE_POLL);
@@ -553,7 +638,7 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>, worker_tx: Sender<RuntimeMsg>
         let now = Instant::now();
         if let Some(m) = msg {
             match m {
-                RuntimeMsg::ControllerConnected { peer_name } => {
+                RuntimeMsg::ControllerConnected { peer_id, peer_name } => {
                     if !crate::common::is_server_running()
                         && SERVER_IPC_CONNECTED.load(Ordering::Acquire)
                     {
@@ -582,18 +667,25 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>, worker_tx: Sender<RuntimeMsg>
                             });
                         }
                     }
+                    CONTROLLER_RECONNECTING.store(false, Ordering::Release);
                     CONTROLLER_CONNECTED.store(true, Ordering::Release);
-                    let fx = coordinator.on_peer_connected(peer_name);
+                    if coordinator.config().wol_enabled {
+                        coordinator
+                            .set_local_wol_mac_silent(wol::discover_local_wired_ethernet_mac());
+                    }
+                    let fx = coordinator.on_peer_connected(peer_id, peer_name, now);
                     execute_effects(
                         fx,
                         &mut coordinator,
                         &host_peers,
                         &mut pending_server_handoff,
                         &focus_executor,
+                        &mut power_watchdog,
                     );
                 }
-                RuntimeMsg::ControllerDisconnected => {
+                RuntimeMsg::ControllerDisconnected { reconnecting } => {
                     CONTROLLER_CONNECTED.store(false, Ordering::Release);
+                    CONTROLLER_RECONNECTING.store(reconnecting, Ordering::Release);
                     pending_server_handoff = None;
                     if host_peers.is_empty() {
                         // When authority returns to standalone `--server` (which never entered
@@ -608,19 +700,21 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>, worker_tx: Sender<RuntimeMsg>
                                     &host_peers,
                                     &mut pending_server_handoff,
                                     &focus_executor,
+                                    &mut power_watchdog,
                                 );
                             }
                             if is_mute_owner_active(MUTE_OWNER_MEETING) {
                                 let _ = release_mute(MUTE_OWNER_MEETING, false);
                             }
                         }
-                        let fx = coordinator.on_peer_disconnected(now);
+                        let fx = coordinator.on_peer_disconnected(now, reconnecting);
                         execute_effects(
                             fx,
                             &mut coordinator,
                             &host_peers,
                             &mut pending_server_handoff,
                             &focus_executor,
+                            &mut power_watchdog,
                         );
                     } else {
                         publish_snapshot(&mut coordinator);
@@ -633,26 +727,32 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>, worker_tx: Sender<RuntimeMsg>
                 } => {
                     host_peers.insert(conn_id, (sender.clone(), peer_name.clone()));
                     HOST_PEER_COUNT.store(host_peers.len(), Ordering::Release);
-                    let fx = coordinator.on_peer_connected(peer_name);
+                    if coordinator.config().wol_enabled {
+                        coordinator
+                            .set_local_wol_mac_silent(wol::discover_local_wired_ethernet_mac());
+                    }
+                    let fx = coordinator.on_peer_connected(String::new(), peer_name, now);
                     execute_effects(
                         fx,
                         &mut coordinator,
                         &host_peers,
                         &mut pending_server_handoff,
                         &focus_executor,
+                        &mut power_watchdog,
                     );
                 }
                 RuntimeMsg::HostDisconnected { conn_id } => {
                     host_peers.remove(&conn_id);
                     HOST_PEER_COUNT.store(host_peers.len(), Ordering::Release);
                     if host_peers.is_empty() && !CONTROLLER_CONNECTED.load(Ordering::Acquire) {
-                        let fx = coordinator.on_peer_disconnected(now);
+                        let fx = coordinator.on_peer_disconnected(now, false);
                         execute_effects(
                             fx,
                             &mut coordinator,
                             &host_peers,
                             &mut pending_server_handoff,
                             &focus_executor,
+                            &mut power_watchdog,
                         );
                     } else {
                         publish_snapshot(&mut coordinator);
@@ -687,6 +787,7 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>, worker_tx: Sender<RuntimeMsg>
                         &host_peers,
                         &mut pending_server_handoff,
                         &focus_executor,
+                        &mut power_watchdog,
                     );
                 }
                 RuntimeMsg::OsEvent(ev) => {
@@ -698,6 +799,7 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>, worker_tx: Sender<RuntimeMsg>
                         &host_peers,
                         &mut pending_server_handoff,
                         &focus_executor,
+                        &mut power_watchdog,
                     );
                 }
                 RuntimeMsg::Trigger(req) => {
@@ -708,6 +810,7 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>, worker_tx: Sender<RuntimeMsg>
                         &host_peers,
                         &mut pending_server_handoff,
                         &focus_executor,
+                        &mut power_watchdog,
                     );
                 }
                 RuntimeMsg::UpdateConfig { config, persist } => {
@@ -716,6 +819,13 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>, worker_tx: Sender<RuntimeMsg>
                         clean.save_to_local_config();
                     }
                     apply_hotkeys_to_kvm_tap(&clean);
+                    if !clean.wol_enabled {
+                        wol::WolCache::clear_local_config();
+                        coordinator.set_local_wol_mac_silent(None);
+                    } else {
+                        coordinator
+                            .set_local_wol_mac_silent(wol::discover_local_wired_ethernet_mac());
+                    }
                     let fx = coordinator.update_config(clean);
                     execute_effects(
                         fx,
@@ -723,6 +833,7 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>, worker_tx: Sender<RuntimeMsg>
                         &host_peers,
                         &mut pending_server_handoff,
                         &focus_executor,
+                        &mut power_watchdog,
                     );
                 }
                 RuntimeMsg::CheckShortcuts => {
@@ -735,6 +846,7 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>, worker_tx: Sender<RuntimeMsg>
                             &host_peers,
                             &mut pending_server_handoff,
                             &focus_executor,
+                            &mut power_watchdog,
                         );
                     } else {
                         focus_executor.request_check_shortcuts();
@@ -763,6 +875,7 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>, worker_tx: Sender<RuntimeMsg>
                             &host_peers,
                             &mut pending_server_handoff,
                             &focus_executor,
+                            &mut power_watchdog,
                         );
                     }
                     FocusExecutorEvent::DndCompleted {
@@ -781,6 +894,7 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>, worker_tx: Sender<RuntimeMsg>
                                 &host_peers,
                                 &mut pending_server_handoff,
                                 &focus_executor,
+                                &mut power_watchdog,
                             );
                         }
                         coordinator.on_focus_completed(
@@ -840,6 +954,7 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>, worker_tx: Sender<RuntimeMsg>
                                             &host_peers,
                                             &mut pending_server_handoff,
                                             &focus_executor,
+                                            &mut power_watchdog,
                                         );
                                     }
                                     continue;
@@ -867,6 +982,11 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>, worker_tx: Sender<RuntimeMsg>
             publish_snapshot(&mut coordinator);
         }
 
+        let power_outcome = power_watchdog.on_tick(now_tick);
+        let power_snap_changed = coordinator.set_keep_awake_status(
+            power_outcome.keep_awake_active,
+            power_outcome.keep_awake_remaining_secs,
+        );
         let tick_fx = coordinator.on_tick(now_tick);
         if !tick_fx.is_empty() {
             execute_effects(
@@ -875,23 +995,27 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>, worker_tx: Sender<RuntimeMsg>
                 &host_peers,
                 &mut pending_server_handoff,
                 &focus_executor,
+                &mut power_watchdog,
             );
+        } else if power_outcome.status_changed || power_snap_changed {
+            publish_snapshot(&mut coordinator);
         }
     }
 }
 
 // --- Controller-side hooks (`src/vibe_kvm/session.rs`) ---
 
-pub fn on_controller_peer_connected(peer_name: String) {
+pub fn on_controller_peer_connected(peer_id: String, peer_name: String) {
     ensure_started();
-    let _ = ensure_worker().send(RuntimeMsg::ControllerConnected { peer_name });
+    let _ = ensure_worker().send(RuntimeMsg::ControllerConnected { peer_id, peer_name });
 }
 
-pub fn on_controller_peer_disconnected() {
+pub fn on_controller_peer_disconnected(reconnecting: bool) {
     if let Some(tx) = WORKER_TX.get() {
-        let _ = tx.send(RuntimeMsg::ControllerDisconnected);
+        let _ = tx.send(RuntimeMsg::ControllerDisconnected { reconnecting });
     } else {
         CONTROLLER_CONNECTED.store(false, Ordering::Release);
+        CONTROLLER_RECONNECTING.store(reconnecting, Ordering::Release);
     }
 }
 
@@ -1348,7 +1472,11 @@ mod tests {
         // 1) ServerState with has_host_peer = true & meeting_active = true.
         let mut server_coord =
             DeskSyncCoordinator::new(DeskSyncConfig::default(), "server-id".to_owned(), false);
-        let _ = server_coord.on_peer_connected("Mac Studio".to_owned());
+        let _ = server_coord.on_peer_connected(
+            "peer-studio".to_owned(),
+            "Mac Studio".to_owned(),
+            Instant::now(),
+        );
         let _ = server_coord.trigger_local(
             DeskSyncTriggerRequest {
                 action: DeskSyncTriggerAction::MeetingOn,
@@ -1378,7 +1506,7 @@ mod tests {
 
         // 2) Host peer disconnects on --server while meeting remains active (has_host_peer = false).
         // Routing MUST stay pinned to --server, and LATEST_STATE_JSON MUST drop stale peer_connected.
-        let _ = server_coord.on_peer_disconnected(Instant::now());
+        let _ = server_coord.on_peer_disconnected(Instant::now(), false);
         let env_idle_meeting = DeskSyncIpcEnvelope::ServerState(DeskSyncServerIpcState {
             has_host_peer: false,
             snapshot: server_coord.snapshot(),
