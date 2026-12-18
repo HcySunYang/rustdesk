@@ -107,6 +107,7 @@ pub fn ensure_network_change_monitor_started() {
 /// debounced listeners on live runtimes perform single-flight NAT + UPnP refresh.
 pub fn notify_network_changed() {
     super::global_nat_cache().mark_stale();
+    super::tailscale::global_tailscale_cache().mark_stale();
     NETWORK_CHANGE_CHANNEL
         .0
         .send_modify(|gen| *gen = gen.wrapping_add(1));
@@ -1049,16 +1050,71 @@ fn parse_candidate_ipv4(raw: &str) -> Option<Ipv4Addr> {
     }
 }
 
+fn is_tailscale_overlay_plausible(
+    remote_overlay_ips: &[Ipv4Addr],
+    ts_config: &super::tailscale::VibeTailscaleConfig,
+    ts_snapshot: Option<&super::tailscale::TailscaleStatusSnapshot>,
+) -> bool {
+    let policy = ts_config.policy_enum();
+    if policy == super::tailscale::VibeTailscalePolicy::Off {
+        return false;
+    }
+    let Some(snap) = ts_snapshot else {
+        return true;
+    };
+    if snap.detection_tier == super::tailscale::DetectionTier::NotInstalled || !snap.running {
+        return false;
+    }
+    if snap.detection_tier == super::tailscale::DetectionTier::InterfaceOnly {
+        return policy == super::tailscale::VibeTailscalePolicy::StrictTailscale;
+    }
+
+    for &ip in remote_overlay_ips {
+        let Some(peer) = super::tailscale::lookup_peer_by_ip(snap, IpAddr::V4(ip)) else {
+            continue;
+        };
+        if !peer.online {
+            continue;
+        }
+        match super::tailscale::classify_peer_info(peer) {
+            super::tailscale::TailscalePeerPath::Direct => return true,
+            super::tailscale::TailscalePeerPath::PeerRelay => {
+                if policy == super::tailscale::VibeTailscalePolicy::StrictTailscale
+                    || (policy == super::tailscale::VibeTailscalePolicy::Auto
+                        && ts_config.allow_peer_relay)
+                {
+                    return true;
+                }
+            }
+            super::tailscale::TailscalePeerPath::Derp => {
+                if matches!(
+                    policy,
+                    super::tailscale::VibeTailscalePolicy::StrictTailscale
+                        | super::tailscale::VibeTailscalePolicy::Auto
+                ) {
+                    return true;
+                }
+            }
+            super::tailscale::TailscalePeerPath::Offline
+            | super::tailscale::TailscalePeerPath::Unknown => {}
+        }
+    }
+    false
+}
+
 /// Returns `true` only when both peers plausibly share a direct L0 path:
 /// - Both peers hold an active Thunderbolt Bridge link-local (`169.254.0.0/16`) candidate
 ///   (when `OPTION_VIBE_KVM_PREFER_TB_BRIDGE` is enabled); OR
-/// - Both peers hold an overlay VPN (`100.64.0.0/10`, e.g. Tailscale/Headscale) address; OR
+/// - Both peers hold an overlay VPN (`100.64.0.0/10`, e.g. Tailscale/Headscale) address AND
+///   the local Tailscale policy & snapshot permit trying that overlay path; OR
 /// - Both peers hold RFC 1918 LAN addresses in the same `/24` (or same `/16` when sharing a
 ///   public egress IP or operating on an isolated intranet without public `external_ipv4s`)
 ///   AND do not have known disjoint public WAN egress pools.
-pub(crate) fn has_plausible_lan_or_overlay_path(
+pub(crate) fn has_plausible_lan_or_overlay_path_with_tailscale(
     local: &LocalNatProfile,
     remote: &NatProfilePayload,
+    ts_config: &super::tailscale::VibeTailscaleConfig,
+    ts_snapshot: Option<&super::tailscale::TailscaleStatusSnapshot>,
 ) -> bool {
     // Rule 0: Direct physical Thunderbolt Bridge cable (`169.254.0.0/16`) works regardless of
     // WAN egress differences or absent internet.
@@ -1085,19 +1141,24 @@ pub(crate) fn has_plausible_lan_or_overlay_path(
     }
 
     let mut remote_rfc1918 = Vec::new();
-    let mut remote_overlay = false;
+    let mut remote_overlay_ips = Vec::new();
     for raw in &remote.lan_candidates {
         if let Some(ip) = parse_candidate_ipv4(raw) {
             match is_usable_lan_or_vpn_ipv4(ip) {
                 Some(1) => remote_rfc1918.push(ip),
-                Some(2) => remote_overlay = true,
+                Some(2) => remote_overlay_ips.push(ip),
                 _ => {}
             }
         }
     }
 
-    // Rule 1: Both peers have 100.64.0.0/10 overlay VPN addresses (routable across any WAN NAT).
-    if local_overlay && remote_overlay {
+    // Rule 1: Both peers have 100.64.0.0/10 overlay VPN addresses, gated by Tailscale policy
+    // and live peer path status so `off`, `NotInstalled`, or `direct_only + Derp` never falsely
+    // force `has_lan = true`.
+    if local_overlay
+        && !remote_overlay_ips.is_empty()
+        && is_tailscale_overlay_plausible(&remote_overlay_ips, ts_config, ts_snapshot)
+    {
         return true;
     }
 
@@ -1137,6 +1198,19 @@ pub(crate) fn has_plausible_lan_or_overlay_path(
         }
     }
     false
+}
+
+#[cfg(test)]
+pub(crate) fn has_plausible_lan_or_overlay_path(
+    local: &LocalNatProfile,
+    remote: &NatProfilePayload,
+) -> bool {
+    has_plausible_lan_or_overlay_path_with_tailscale(
+        local,
+        remote,
+        &super::tailscale::VibeTailscaleConfig::default(),
+        None,
+    )
 }
 
 fn is_physically_unreachable(
@@ -1361,7 +1435,39 @@ pub fn spawn_p2p_upgrader(
                 UdpNatType::from_wire(&remote_profile.udp_nat, remote_profile.port_stride);
             let has_ipv6 = !local_profile.ipv6_addrs.is_empty() && remote_profile.ipv6_ready;
             let has_upnp = remote_profile.upnp_mapped.is_some();
-            let has_lan = has_plausible_lan_or_overlay_path(&local_profile, &remote_profile);
+            let ts_config = super::tailscale::load_config();
+            let both_have_overlay = local_profile
+                .lan_ipv4s
+                .iter()
+                .any(|ip| is_usable_lan_or_vpn_ipv4(*ip) == Some(2))
+                && remote_profile
+                    .lan_candidates
+                    .iter()
+                    .filter_map(|raw| parse_candidate_ipv4(raw))
+                    .any(|ip| is_usable_lan_or_vpn_ipv4(ip) == Some(2));
+            let ts_snapshot = if both_have_overlay
+                && ts_config.policy_enum() != super::tailscale::VibeTailscalePolicy::Off
+            {
+                let Some(snap) = run_cancellable_by_temp_force_relay(
+                    &peer_id,
+                    &mut temp_relay_rx,
+                    super::tailscale::global_tailscale_cache().get_or_probe(),
+                )
+                .await
+                else {
+                    let _ = event_tx.send(UpgradeEvent::State("idle")).await;
+                    continue;
+                };
+                Some(snap)
+            } else {
+                None
+            };
+            let has_lan = has_plausible_lan_or_overlay_path_with_tailscale(
+                &local_profile,
+                &remote_profile,
+                &ts_config,
+                ts_snapshot.as_ref(),
+            );
             let unreachable = is_physically_unreachable(
                 local_profile.udp_nat,
                 remote_nat,
@@ -1430,7 +1536,9 @@ pub fn spawn_p2p_upgrader(
                     match l0_l3_res {
                         Ok(t) => {
                             candidate_layer = match t.stream_type {
-                                "P2P/TB" | "P2P/LAN" => "L0",
+                                "P2P/TB" | "P2P/LAN" | "P2P/TS" | "P2P/TS-Relay" | "TS/DERP" => {
+                                    "L0"
+                                }
                                 "P2P/IPv6" => "L1",
                                 "P2P/UPnP" => "L2",
                                 _ => "L3",
@@ -2541,6 +2649,149 @@ mod tests {
 
         // 7. Single-sided Thunderbolt Bridge (only remote has 169.254/16): NOT L0!
         assert!(!has_plausible_lan_or_overlay_path(&corp, &tb_b));
+    }
+
+    #[test]
+    fn has_plausible_lan_or_overlay_path_with_tailscale_gates_overlay_by_policy_and_status() {
+        let local_ts = LocalNatProfile {
+            udp_nat: UdpNatType::EdmRand,
+            external_ipv4: Some(Ipv4Addr::new(198, 51, 100, 1)),
+            external_ipv4s: vec![Ipv4Addr::new(198, 51, 100, 1)],
+            ipv6_addrs: Vec::new(),
+            lan_ipv4s: vec![
+                Ipv4Addr::new(10, 172, 5, 12),
+                Ipv4Addr::new(100, 64, 0, 10),
+            ],
+            upnp_available: false,
+            probed_at: Instant::now(),
+            ..Default::default()
+        };
+        let remote_ts = NatProfilePayload {
+            udp_nat: "edm_rand".to_owned(),
+            port_stride: None,
+            ipv6_ready: false,
+            upnp_mapped: None,
+            lan_candidates: vec!["192.168.1.20:0".to_owned(), "100.64.0.20:0".to_owned()],
+            external_ipv4s: vec!["203.0.113.5".to_owned()],
+            capabilities: vec!["hot_swap_v1".to_owned()],
+        };
+
+        let make_snap = |tier, cur_addr: &str, relay: &str, online: bool| {
+            super::super::tailscale::TailscaleStatusSnapshot {
+                installed: tier != super::super::tailscale::DetectionTier::NotInstalled,
+                running: tier != super::super::tailscale::DetectionTier::NotInstalled,
+                backend_state: "Running".to_owned(),
+                detection_tier: tier,
+                self_id: "nSelf".to_owned(),
+                self_dns_name: "self.tailnet-example.ts.net.".to_owned(),
+                self_ips: vec![IpAddr::V4(Ipv4Addr::new(100, 64, 0, 10))],
+                tailnet_name: "tailnet-example.ts.net".to_owned(),
+                magic_dns_suffix: "tailnet-example.ts.net".to_owned(),
+                peers: vec![super::super::tailscale::TailscalePeerInfo {
+                    id: "nPeer".to_owned(),
+                    host_name: "work-mac".to_owned(),
+                    dns_name: "work-mac.tailnet-example.ts.net.".to_owned(),
+                    tailscale_ips: vec![IpAddr::V4(Ipv4Addr::new(100, 64, 0, 20))],
+                    online,
+                    active: true,
+                    cur_addr: cur_addr.to_owned(),
+                    peer_relay: String::new(),
+                    relay: relay.to_owned(),
+                    os: "macOS".to_owned(),
+                }],
+                probed_at: Instant::now(),
+            }
+        };
+
+        let auto_cfg = super::super::tailscale::VibeTailscaleConfig::default();
+        let off_cfg = super::super::tailscale::VibeTailscaleConfig {
+            policy: "off".to_owned(),
+            ..Default::default()
+        };
+        let direct_only_cfg = super::super::tailscale::VibeTailscaleConfig {
+            policy: "direct_only".to_owned(),
+            ..Default::default()
+        };
+        let strict_cfg = super::super::tailscale::VibeTailscaleConfig {
+            policy: "strict_tailscale".to_owned(),
+            ..Default::default()
+        };
+
+        let snap_direct = make_snap(
+            super::super::tailscale::DetectionTier::LocalApiStandalone,
+            "203.0.113.5:41641",
+            "hkg",
+            true,
+        );
+        let snap_derp = make_snap(
+            super::super::tailscale::DetectionTier::LocalApiStandalone,
+            "",
+            "hkg",
+            true,
+        );
+        let snap_not_installed = super::super::tailscale::TailscaleStatusSnapshot::not_installed();
+        let snap_iface_only = super::super::tailscale::TailscaleStatusSnapshot::interface_only(
+            vec![IpAddr::V4(Ipv4Addr::new(100, 64, 0, 10))],
+        );
+
+        // Policy Off -> overlay does NOT trigger has_lan.
+        assert!(!has_plausible_lan_or_overlay_path_with_tailscale(
+            &local_ts,
+            &remote_ts,
+            &off_cfg,
+            Some(&snap_direct),
+        ));
+        // NotInstalled -> overlay does NOT trigger has_lan.
+        assert!(!has_plausible_lan_or_overlay_path_with_tailscale(
+            &local_ts,
+            &remote_ts,
+            &auto_cfg,
+            Some(&snap_not_installed),
+        ));
+        // DirectOnly + confirmed DERP -> overlay does NOT trigger has_lan.
+        assert!(!has_plausible_lan_or_overlay_path_with_tailscale(
+            &local_ts,
+            &remote_ts,
+            &direct_only_cfg,
+            Some(&snap_derp),
+        ));
+        // DirectOnly + Direct -> plausible!
+        assert!(has_plausible_lan_or_overlay_path_with_tailscale(
+            &local_ts,
+            &remote_ts,
+            &direct_only_cfg,
+            Some(&snap_direct),
+        ));
+        // InterfaceOnly -> denied under Auto, allowed under StrictTailscale.
+        assert!(!has_plausible_lan_or_overlay_path_with_tailscale(
+            &local_ts,
+            &remote_ts,
+            &auto_cfg,
+            Some(&snap_iface_only),
+        ));
+        assert!(has_plausible_lan_or_overlay_path_with_tailscale(
+            &local_ts,
+            &remote_ts,
+            &strict_cfg,
+            Some(&snap_iface_only),
+        ));
+
+        // Physical same-LAN stays true even when Tailscale policy == Off!
+        let same_lan_remote = NatProfilePayload {
+            udp_nat: "eim".to_owned(),
+            port_stride: None,
+            ipv6_ready: false,
+            upnp_mapped: None,
+            lan_candidates: vec!["10.172.5.99:0".to_owned()],
+            external_ipv4s: vec!["198.51.100.1".to_owned()],
+            capabilities: vec![],
+        };
+        assert!(has_plausible_lan_or_overlay_path_with_tailscale(
+            &local_ts,
+            &same_lan_remote,
+            &off_cfg,
+            Some(&snap_not_installed),
+        ));
     }
 
     #[tokio::test]

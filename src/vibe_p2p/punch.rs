@@ -2309,12 +2309,15 @@ async fn race_udp_candidates(
     Ok(winner)
 }
 
-pub(crate) fn split_l0_tb_and_lan_candidates(
-    raw_candidates: &[String],
-    allow_tb: bool,
-) -> (Vec<SocketAddr>, Vec<SocketAddr>) {
-    let mut tb_addrs = Vec::new();
-    let mut lan_addrs = Vec::new();
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct L0Candidates {
+    pub tb_addrs: Vec<SocketAddr>,
+    pub lan_addrs: Vec<SocketAddr>,
+    pub overlay_addrs: Vec<SocketAddr>,
+}
+
+pub(crate) fn split_l0_candidates(raw_candidates: &[String], allow_tb: bool) -> L0Candidates {
+    let mut out = L0Candidates::default();
     for raw in raw_candidates {
         let Ok(addr) = raw.parse::<SocketAddr>() else {
             continue;
@@ -2324,13 +2327,26 @@ pub(crate) fn split_l0_tb_and_lan_candidates(
         }
         if let IpAddr::V4(v4) = addr.ip() {
             if allow_tb && super::nat_probe::is_thunderbolt_link_local_ipv4(v4) {
-                tb_addrs.push(addr);
-            } else if super::nat_probe::is_usable_lan_or_vpn_ipv4(v4).is_some() {
-                lan_addrs.push(addr);
+                out.tb_addrs.push(addr);
+            } else {
+                match super::nat_probe::is_usable_lan_or_vpn_ipv4(v4) {
+                    Some(1) => out.lan_addrs.push(addr),
+                    Some(2) => out.overlay_addrs.push(addr),
+                    _ => {}
+                }
             }
         }
     }
-    (tb_addrs, lan_addrs)
+    out
+}
+
+#[cfg(test)]
+pub(crate) fn split_l0_tb_and_lan_candidates(
+    raw_candidates: &[String],
+    allow_tb: bool,
+) -> (Vec<SocketAddr>, Vec<SocketAddr>) {
+    let split = split_l0_candidates(raw_candidates, allow_tb);
+    (split.tb_addrs, split.lan_addrs)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2571,8 +2587,13 @@ async fn race_l0_to_l3_inner(
     let mut race_futs: Vec<BoxFuture<'_, ResultType<P2pTransportWinner>>> = Vec::new();
     let secret_vec = punch_secret.to_vec();
 
-    // L0 Thunderbolt Bridge (`bridge0` 169.254/16) & LAN / Overlay VPN
-    let (raw_tb_addrs, lan_addrs) = split_l0_tb_and_lan_candidates(&answer.lan_candidates, true);
+    // L0 Thunderbolt Bridge (`bridge0` 169.254/16), physical RFC 1918 LAN, and adjudicated
+    // Tailscale overlay (`100.64.0.0/10` — strictly isolated from blind L0-LAN so DERP never
+    // hijacks native L1-L5 racing).
+    let l0 = split_l0_candidates(&answer.lan_candidates, true);
+    let raw_tb_addrs = l0.tb_addrs;
+    let lan_addrs = l0.lan_addrs;
+    let overlay_addrs = l0.overlay_addrs;
     let tb_addrs = if !raw_tb_addrs.is_empty() && super::nat_probe::prefer_tb_bridge_enabled() {
         let local_has_tb =
             super::nat_probe::has_active_thunderbolt_bridge_ipv4(&local_profile.lan_ipv4s)
@@ -2591,6 +2612,9 @@ async fn race_l0_to_l3_inner(
     };
     let has_tb_candidates = !tb_addrs.is_empty();
     let has_lan_candidates = !lan_addrs.is_empty() || has_tb_candidates;
+    let ts_config = super::tailscale::load_config();
+    let has_overlay_race = !overlay_addrs.is_empty()
+        && ts_config.policy_enum() != super::tailscale::VibeTailscalePolicy::Off;
     if has_tb_candidates {
         let diag_peer = diag_peer_id.to_owned();
         let secret_tb = secret_vec.clone();
@@ -2663,7 +2687,134 @@ async fn race_l0_to_l3_inner(
             }
             .boxed(),
         );
-    } else if !has_tb_candidates {
+    }
+    if has_overlay_race {
+        let diag_peer = diag_peer_id.to_owned();
+        let secret_ts = secret_vec.clone();
+        let tid_ts = trace_id.clone();
+        race_futs.push(
+            async move {
+                if has_lan_candidates {
+                    time::sleep(Duration::from_millis(40)).await;
+                }
+                let t0 = Instant::now();
+                let snapshot = super::tailscale::global_tailscale_cache()
+                    .get_or_probe()
+                    .await;
+                let mut adjudicated: Vec<(SocketAddr, &'static str)> = Vec::new();
+                let mut wake_candidates: Vec<SocketAddr> = Vec::new();
+
+                for addr in overlay_addrs.into_iter().take(MAX_UDP_CANDIDATES_PER_LAYER) {
+                    let (peer_path, online) =
+                        match super::tailscale::lookup_peer_by_ip(&snapshot, addr.ip()) {
+                            Some(info) => {
+                                (super::tailscale::classify_peer_info(info), info.online)
+                            }
+                            None => (super::tailscale::TailscalePeerPath::Unknown, false),
+                        };
+                    match super::tailscale::decide_l0_overlay_action(
+                        &ts_config,
+                        snapshot.detection_tier,
+                        peer_path,
+                        online,
+                        None,
+                    ) {
+                        super::tailscale::L0OverlayDecision::Allow { stream_type } => {
+                            adjudicated.push((addr, stream_type));
+                        }
+                        super::tailscale::L0OverlayDecision::WakeDiscoThenDecide => {
+                            wake_candidates.push(addr);
+                        }
+                        super::tailscale::L0OverlayDecision::Deny => {}
+                    }
+                }
+
+                if adjudicated.is_empty() && !wake_candidates.is_empty() {
+                    let wake_deadline = time::Instant::now() + super::tailscale::DISCO_WAKE_BUDGET;
+                    for addr in wake_candidates {
+                        let rem = wake_deadline.saturating_duration_since(time::Instant::now());
+                        if rem.is_zero() {
+                            break;
+                        }
+                        let wake = super::tailscale::global_tailscale_cache()
+                            .wake_peer_disco(addr.ip(), rem)
+                            .await;
+                        if let Some(stream_type) =
+                            super::tailscale::decide_post_wake_l0_overlay(&ts_config, &wake)
+                        {
+                            adjudicated.push((addr, stream_type));
+                            break;
+                        }
+                    }
+                }
+
+                if adjudicated.is_empty() {
+                    super::diag::record_attempt(
+                        &diag_peer,
+                        stage_label,
+                        "L0",
+                        "skipped",
+                        t0.elapsed().as_millis() as u64,
+                        "tailscale_overlay_denied",
+                    );
+                    bail!("tailscale overlay candidates denied by policy/path arbitration");
+                }
+
+                let mut dial_futs: Vec<BoxFuture<'_, ResultType<P2pTransportWinner>>> = Vec::new();
+                for (target, stream_type) in adjudicated {
+                    let sec = secret_ts.clone();
+                    let tid = tid_ts.clone();
+                    dial_futs.push(
+                        async move {
+                            let sock = dial_authenticated_udp_punch(
+                                target,
+                                &sec,
+                                &tid,
+                                STAGE1_UDP_PUNCH_TIMEOUT,
+                            )
+                            .await?;
+                            let (kcp, stream) = KcpStream::connect_with_vibe_options(
+                                sock,
+                                KCP_HANDSHAKE_TIMEOUT,
+                                KcpTuningProfile::VibeP2p,
+                                vibe_options,
+                            )
+                            .await?;
+                            Ok(P2pTransportWinner {
+                                stream,
+                                kcp: Some(kcp),
+                                stream_type,
+                            })
+                        }
+                        .boxed(),
+                    );
+                }
+                let res = select_ok(dial_futs).await.map(|(winner, _)| winner);
+                let elapsed = t0.elapsed().as_millis() as u64;
+                match &res {
+                    Ok(_) => super::diag::record_attempt(
+                        &diag_peer,
+                        stage_label,
+                        "L0",
+                        "succeeded",
+                        elapsed,
+                        "ok",
+                    ),
+                    Err(_) => super::diag::record_attempt(
+                        &diag_peer,
+                        stage_label,
+                        "L0",
+                        "timeout",
+                        elapsed,
+                        "tailscale_punch_timeout",
+                    ),
+                }
+                res
+            }
+            .boxed(),
+        );
+    }
+    if !has_lan_candidates && !has_overlay_race {
         super::diag::record_attempt(diag_peer_id, stage_label, "L0", "skipped", 0, "no_lan_match");
     }
 
@@ -4032,24 +4183,34 @@ mod tests {
             "169.254.255.255:51234".to_owned(), // broadcast -> rejected
             "192.168.1.20:51234".to_owned(),
             "10.0.1.5:51234".to_owned(),
-            "100.64.1.9:51234".to_owned(),
+            "100.64.0.20:51234".to_owned(),     // Tailscale overlay -> isolated from blind L0-LAN!
             "169.254.20.30:0".to_owned(),       // port 0 -> rejected
             "8.8.8.8:51234".to_owned(),         // public IP -> rejected
         ];
 
-        let (tb, lan) = split_l0_tb_and_lan_candidates(&raw, true);
-        assert_eq!(tb, vec!["169.254.12.34:51234".parse::<SocketAddr>().unwrap()]);
+        let split = split_l0_candidates(&raw, true);
         assert_eq!(
-            lan,
+            split.tb_addrs,
+            vec!["169.254.12.34:51234".parse::<SocketAddr>().unwrap()]
+        );
+        assert_eq!(
+            split.lan_addrs,
             vec![
                 "192.168.1.20:51234".parse::<SocketAddr>().unwrap(),
                 "10.0.1.5:51234".parse::<SocketAddr>().unwrap(),
-                "100.64.1.9:51234".parse::<SocketAddr>().unwrap(),
             ]
         );
+        assert_eq!(
+            split.overlay_addrs,
+            vec!["100.64.0.20:51234".parse::<SocketAddr>().unwrap()]
+        );
+
+        let (tb, lan) = split_l0_tb_and_lan_candidates(&raw, true);
+        assert_eq!(tb, split.tb_addrs);
+        assert_eq!(lan, split.lan_addrs);
 
         let (tb_off, lan_off) = split_l0_tb_and_lan_candidates(&raw, false);
         assert!(tb_off.is_empty());
-        assert_eq!(lan_off, lan);
+        assert_eq!(lan_off, split.lan_addrs);
     }
 }

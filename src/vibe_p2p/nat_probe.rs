@@ -546,10 +546,13 @@ pub struct LanIfaceCandidateInput<'a> {
     pub prefix_len: u8,
 }
 
-/// Ranks active physical NICs, active Thunderbolt Bridge, and overlay VPN IPv4 candidates by
-/// `(rank, ip)`, keeping `bridge0` (rank `0`) strictly first, RFC 1918 NICs (rank `1`) next,
-/// and overlay VPN (rank `2`) last.
-pub fn rank_lan_ipv4_candidates(inputs: &[LanIfaceCandidateInput<'_>]) -> Vec<Ipv4Addr> {
+/// Ranks active physical NICs, active Thunderbolt Bridge, and optionally overlay VPN (`100.64/10`)
+/// IPv4 candidates by `(rank, ip)`, keeping `bridge0` (rank `0`) strictly first, RFC 1918 NICs
+/// (rank `1`) next, and overlay VPN (rank `2`, when `include_overlay_vpn` is true) last.
+pub fn rank_lan_ipv4_candidates_with_overlay(
+    inputs: &[LanIfaceCandidateInput<'_>],
+    include_overlay_vpn: bool,
+) -> Vec<Ipv4Addr> {
     let mut ranked: Vec<(u8, Ipv4Addr)> = Vec::new();
     for item in inputs {
         if !item.is_up || item.is_loopback {
@@ -562,6 +565,9 @@ pub fn rank_lan_ipv4_candidates(inputs: &[LanIfaceCandidateInput<'_>]) -> Vec<Ip
             item.prefix_len,
             item.is_active_tb_bridge,
         ) {
+            if rank == 2 && !include_overlay_vpn {
+                continue;
+            }
             ranked.push((rank, item.ip));
         }
     }
@@ -572,6 +578,13 @@ pub fn rank_lan_ipv4_candidates(inputs: &[LanIfaceCandidateInput<'_>]) -> Vec<Ip
         .take(MAX_LAN_CANDIDATES)
         .map(|(_, ip)| ip)
         .collect()
+}
+
+/// Ranks active physical NICs, active Thunderbolt Bridge, and overlay VPN IPv4 candidates by
+/// `(rank, ip)`, keeping `bridge0` (rank `0`) strictly first, RFC 1918 NICs (rank `1`) next,
+/// and overlay VPN (rank `2`) last.
+pub fn rank_lan_ipv4_candidates(inputs: &[LanIfaceCandidateInput<'_>]) -> Vec<Ipv4Addr> {
+    rank_lan_ipv4_candidates_with_overlay(inputs, true)
 }
 
 /// Returns true if `addrs` contains an active Thunderbolt Bridge link-local IPv4 candidate.
@@ -673,7 +686,9 @@ pub fn collect_lan_ipv4s() -> Vec<Ipv4Addr> {
                 });
             }
         }
-        rank_lan_ipv4_candidates(&inputs)
+        let include_overlay_vpn = super::tailscale::config::load_config().policy_enum()
+            != super::tailscale::config::VibeTailscalePolicy::Off;
+        rank_lan_ipv4_candidates_with_overlay(&inputs, include_overlay_vpn)
     }
     #[cfg(target_os = "ios")]
     {
@@ -1917,6 +1932,16 @@ mod tests {
         );
         assert!(has_active_thunderbolt_bridge_ipv4(&ranked));
         assert!(!has_active_thunderbolt_bridge_ipv4(&ranked[1..]));
+
+        let without_overlay = rank_lan_ipv4_candidates_with_overlay(&inputs, false);
+        assert_eq!(
+            without_overlay,
+            vec![
+                Ipv4Addr::new(169, 254, 10, 20),
+                Ipv4Addr::new(10, 0, 1, 20),
+                Ipv4Addr::new(192, 168, 1, 55),
+            ]
+        );
     }
 
     #[cfg(target_os = "macos")]

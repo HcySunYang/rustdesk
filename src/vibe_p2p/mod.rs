@@ -7,6 +7,7 @@ pub mod nat_probe;
 pub mod punch;
 pub mod qos;
 pub mod signaling;
+pub mod tailscale;
 pub mod telemetry;
 pub mod upgrade;
 pub mod upnp;

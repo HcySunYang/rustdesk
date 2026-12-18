@@ -29,7 +29,7 @@
 | 任务 ID | 任务名称 | 波次 / 优先级 | 前置依赖 | 负责角色 | Architect 必审 | 状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`T0`** | **Figma 先行：Tailscale 复用全交互视觉画板设计（`T01`–`T02` Light/Dark）与视觉敲定** | **Wave 0 · P0（硬前置）** | 无 | CTO + Senior Client Engineer | 否（用户视觉签字） | `[x]` |
-| **`T1`** | macOS 三层只读 Tailscale 探测器（LocalAPI / CLI / `utun`）+ Direct/DERP 精准判别 + 现网 `L0` 剥离防 DERP 抢跑 | **Wave 1 · P0（核心）** | `T0` | Senior Core Engineer | **是（必审）** | `[ ]` |
+| **`T1`** | macOS 三层只读 Tailscale 探测器（LocalAPI / CLI / `utun`）+ Direct/DERP 精准判别 + 现网 `L0` 剥离防 DERP 抢跑 | **Wave 1 · P0（核心）** | `T0` | Senior Core Engineer | **是（必审）** | `[x]` |
 | **`T2`** | `VRTS1` 零服务端 Tailscale 专属 UDP 监听、公钥钉扎（Pinned Ed25519 / TOFU）与 `KcpStream (mtu=1160)` 直连引擎 | **Wave 1 · P0（核心）** | `T1` | Senior Core Engineer | **是（必审）** | `[ ]` |
 | **`T3`** | `Client::_start` 零服务端快路径整合、Stage 2 `VRP2` 双向热切（`hbbr ↔ Tailscale Direct`）与跨层零 FRB 状态接口 | **Wave 2 · P0** | `T2` | Senior Core Engineer | 否（按需） | `[ ]` |
 | **`T4`** | Flutter 全量 UI 落地：HUD 3 态徽标、星港设备卡 Tailnet 标识、本机设置卡、诊断专节、TOFU 安全弹窗与 `VibeL10n` 双语 | **Wave 2 · P0** | `T0`, `T3` | Senior Client Engineer | 否（按需） | `[ ]` |
@@ -64,10 +64,10 @@
      - 实现按对端 IP 判别 `TailscalePeerPath::{Direct, PeerRelay, Derp, Offline, Unknown}` 及有界 `<= 1.2s` `disco` 唤醒探测；
   3. **根治现网 Gap 1（DERP 抢跑）**：在 `nat_probe.rs` 与 `punch.rs` 中将 Tailscale `utun` IP 从盲目 `L0-LAN` 剥离交由 `tailscale` 模块按策略裁决（`policy == off` 或处于 `DERP` 且为 `auto`/`direct_only` 时，绝不混入 `L0-LAN` 抢跑 `L1–L5`）。
 - **验收标准（DoD）**：
-  - [ ] Rust 单测覆盖 LocalAPI 响应解析、超大响应/非法端口拒绝、三层降级链、策略矩阵与 `L0` 防 DERP 抢跑；
-  - [ ] `cargo test --offline -p base`、`cargo test --offline --lib`、`cargo check --offline --bin service` & `--features flutter --lib` 全绿；
-  - [ ] `./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` 返回 **`exit 0`**；
-  - [ ] 通过 **VibeRemote Architect** 1+1 评审（0 P0 / 0 P1）。
+  - [x] Rust 单测覆盖 LocalAPI 响应解析、超大响应/非法端口拒绝、三层降级链、策略矩阵与 `L0` 防 DERP 抢跑；
+  - [x] `cargo test --offline -p base`、`cargo test --offline --lib`、`cargo check --offline --bin service` & `--features flutter --lib` 全绿；
+  - [x] `./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` 返回 **`exit 0`**；
+  - [x] 通过 **VibeRemote Architect** 1+1 评审（0 P0 / 0 P1）。
 
 ---
 
