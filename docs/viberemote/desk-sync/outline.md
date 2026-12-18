@@ -32,7 +32,7 @@
 | **`D1`** | macOS 原生作息原语（`dlopen` 真锁屏 / IOKit 亮屏 / 锁屏监听 / 电源查询）+ 多源音频静音位掩码仲裁器 | **Wave 1 · P0 (核心)** | `D0` | Senior Core Engineer | **是（必审）** | `[x]` |
 | **`D2`** | `KvmControl.desk_sync` 双向协议、三重防环路协调器、双进程 IPC 与 `ActiveRemote` 安全联动 | **Wave 1 · P0 (核心)** | `D1` | Senior Core Engineer | **是（必审）** | `[x]` |
 | **`D3`** | 苹果官方 `Shortcuts` 勿扰执行器 + 预签名 `.shortcut` 一键导入脚手架 + 会议模式防忘关定时器 | **Wave 2 · P0** | `D2` | Senior Core + Client Engineer | 否（按需） | `[x]` |
-| **`D4`** | 菜单栏「联动作息」快捷区、工作台设置卡、`Carbon` 零权限全局热键、3 秒勿扰引导与顶部轻胶囊 | **Wave 2 · P0** | `D0`, `D2`, `D3` | Senior Client Engineer（+ 少量 Swift） | 否（按需） | `[ ]` |
+| **`D4`** | 菜单栏「联动作息」快捷区、工作台设置卡、`Carbon` 零权限全局热键、3 秒勿扰引导与顶部轻胶囊 | **Wave 2 · P0** | `D0`, `D2`, `D3` | Senior Client Engineer（+ 少量 Swift） | 否（按需） | `[x]` |
 | **`D5`** | 同步午休立即熄屏 + 插电护电保活门禁 + 可选有线 WoL 兜底 + 双 Mac 全链路验收 | **Wave 3 · P1** | `D1`, `D2`, `D4` | Senior Core + Client Engineer | 否（按需） | `[ ]` |
 
 ---
@@ -143,8 +143,8 @@
      - 在 `vibe_local_settings_panel.dart` 落地「联动作息」配置卡（并在 `vibe_kvm_setup_dialog.dart` 放直达入口）；
      - 新增 `flutter/lib/desktop/widgets/vibe_desk_sync_shortcut_dialog.dart`（窗口回焦自动重检就绪状态）。
 - **验收标准（DoD）**：
-  - [ ] Flutter 单测/Widget 测覆盖控制器状态迁移、热键防冲突校验、快捷指令未就绪/已就绪切换、Light/Dark 与英文长文本无溢出；
-  - [ ] `flutter analyze --no-pub` 0 新增 issues、`flutter test --no-pub`（含 `vibe_l10n_guard_test.dart` 与 `vibe_legacy_ui_guard_test.dart`）全绿。
+  - [x] Flutter 单测/Widget 测覆盖控制器状态迁移、录键双层暂停/恢复 Carbon + KVM HID EventTap 热键、停用态菜单栏收敛、热键防冲突校验、真实 Rust 事件码与旧端降级胶囊、快捷指令未就绪/已就绪切换、Light/Dark 与英文长文本无溢出（`vibe_desk_sync_test.dart` `11/11`、`vibe_desk_sync` Rust `40/40`、`vibe_l10n_guard_test.dart` & `vibe_legacy_ui_guard_test.dart` 全绿）；
+  - [x] `flutter analyze --no-pub` 0 新增 issues、`flutter test --no-pub`（`575 passed, 2 skipped, 0 failed`）、`cargo test --offline --lib vibe_desk_sync`（`40/40`）与 Release `VibeRemote.app`（`MainFlutterWindow.swift` `Carbon.HIToolbox` 编译、`codesign --verify --deep --strict`、`--version=1.5.36`）全绿，并已闭合两轮专家审查全部 `P1`/`P2`。
 
 ---
 

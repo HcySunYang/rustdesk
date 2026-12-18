@@ -60,6 +60,8 @@ const Set<String> _zeroBackdropFilterFiles = {
   'lib/desktop/widgets/vibe_canvas_drop_overlay.dart',
   'lib/desktop/widgets/vibe_reconnect_capsule.dart',
   'lib/desktop/widgets/vibe_kvm_setup_dialog.dart',
+  'lib/desktop/widgets/vibe_desk_sync_shortcut_dialog.dart',
+  'lib/desktop/widgets/vibe_desk_sync_settings_card.dart',
 };
 
 /// Minimal explicit allowlist (`relativePath -> Set<ruleId>`).

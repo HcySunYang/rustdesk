@@ -46,6 +46,7 @@ static HOST_PEER_COUNT: AtomicUsize = AtomicUsize::new(0);
 static SERVER_IPC_CONNECTED: AtomicBool = AtomicBool::new(false);
 static SERVER_HAS_HOST_PEER: AtomicBool = AtomicBool::new(false);
 static CUSTOM_FOCUS_HOOK_INSTALLED: AtomicBool = AtomicBool::new(false);
+static HOTKEY_RECORDING_SUSPENDED: AtomicBool = AtomicBool::new(false);
 #[cfg(not(test))]
 static OBSERVER_STARTED: Once = Once::new();
 
@@ -103,6 +104,7 @@ enum RuntimeMsg {
     FocusExecutor(FocusExecutorEvent),
     ReleaseIdleMeeting,
     RefreshFromServerMirror,
+    ReapplyKvmTapHotkeys,
 }
 
 struct PendingServerMeetingHandoff {
@@ -194,8 +196,22 @@ fn push_state_to_flutter(json: String) {
     }
 }
 
+fn parse_suspend_flag(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "y" | "yes"
+    )
+}
+
+fn should_enable_kvm_tap_hotkeys(cfg_enabled: bool, recording_suspended: bool) -> bool {
+    cfg_enabled && !recording_suspended
+}
+
 fn apply_hotkeys_to_kvm_tap(cfg: &DeskSyncConfig) {
-    if !cfg.enabled {
+    if !should_enable_kvm_tap_hotkeys(
+        cfg.enabled,
+        HOTKEY_RECORDING_SUSPENDED.load(Ordering::Acquire),
+    ) {
         crate::platform::macos::kvm_tap_set_desk_sync_hotkey(
             crate::platform::macos::MAC_KVM_DESK_SYNC_SLOT_LOCK,
             false,
@@ -833,6 +849,9 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>, worker_tx: Sender<RuntimeMsg>
                     }
                     publish_snapshot(&mut coordinator);
                 }
+                RuntimeMsg::ReapplyKvmTapHotkeys => {
+                    apply_hotkeys_to_kvm_tap(coordinator.config());
+                }
             }
         }
 
@@ -887,6 +906,9 @@ pub fn on_controller_desk_sync_payload(payload: DeskSyncPayload) {
 }
 
 pub fn on_kvm_desk_sync_hotkey(slot: u32) {
+    if HOTKEY_RECORDING_SUSPENDED.load(Ordering::Acquire) {
+        return;
+    }
     let action = match slot {
         crate::platform::macos::MAC_KVM_DESK_SYNC_SLOT_LOCK => DeskSyncTriggerAction::LockDesk,
         crate::platform::macos::MAC_KVM_DESK_SYNC_SLOT_MEETING => {
@@ -897,6 +919,7 @@ pub fn on_kvm_desk_sync_hotkey(slot: u32) {
     dispatch_user_trigger(DeskSyncTriggerRequest {
         action,
         auto_end_secs: 0,
+        auto_end_override: false,
     });
 }
 
@@ -1123,6 +1146,7 @@ pub fn cmd_trigger(raw: &str) {
         Ok::<_, serde_json::Error>(DeskSyncTriggerRequest {
             action,
             auto_end_secs: 0,
+            auto_end_override: false,
         })
     });
     match req {
@@ -1146,6 +1170,32 @@ pub fn cmd_install_shortcut(raw: &str) {
         return;
     }
     let _ = ensure_worker().send(RuntimeMsg::InstallShortcut(trimmed));
+}
+
+/// Temporarily disables or re-enables `macos_kvm.mm` HID EventTap interception of Desk Sync
+/// hotkeys while the Flutter settings recorder is actively capturing a new shortcut.
+pub fn cmd_set_hotkey_recording_suspended(raw: &str) {
+    let suspended = parse_suspend_flag(raw);
+    HOTKEY_RECORDING_SUSPENDED.store(suspended, Ordering::Release);
+    if suspended {
+        crate::platform::macos::kvm_tap_set_desk_sync_hotkey(
+            crate::platform::macos::MAC_KVM_DESK_SYNC_SLOT_LOCK,
+            false,
+            0,
+            0,
+        );
+        crate::platform::macos::kvm_tap_set_desk_sync_hotkey(
+            crate::platform::macos::MAC_KVM_DESK_SYNC_SLOT_MEETING,
+            false,
+            0,
+            0,
+        );
+    } else {
+        apply_kvm_tap_hotkeys();
+        if let Some(tx) = WORKER_TX.get() {
+            let _ = tx.send(RuntimeMsg::ReapplyKvmTapHotkeys);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1274,6 +1324,7 @@ mod tests {
         let env = DeskSyncIpcEnvelope::Trigger(DeskSyncTriggerRequest {
             action: DeskSyncTriggerAction::MeetingToggle,
             auto_end_secs: 1800,
+            auto_end_override: false,
         });
         let raw = env.to_json().unwrap();
         let data = crate::ipc::Data::DeskSync(raw.clone());
@@ -1302,6 +1353,7 @@ mod tests {
             DeskSyncTriggerRequest {
                 action: DeskSyncTriggerAction::MeetingOn,
                 auto_end_secs: 900,
+                auto_end_override: false,
             },
             Instant::now(),
         );
@@ -1360,5 +1412,25 @@ mod tests {
         .unwrap();
         assert!(!snap3.peer_connected);
         assert!(!snap3.meeting_active);
+    }
+
+    #[test]
+    fn hotkey_recording_suspend_flag_gates_kvm_tap_hotkeys() {
+        assert!(parse_suspend_flag("1"));
+        assert!(parse_suspend_flag("true"));
+        assert!(parse_suspend_flag("YES"));
+        assert!(!parse_suspend_flag("0"));
+        assert!(!parse_suspend_flag("false"));
+        assert!(!parse_suspend_flag(""));
+
+        assert!(should_enable_kvm_tap_hotkeys(true, false));
+        assert!(!should_enable_kvm_tap_hotkeys(true, true));
+        assert!(!should_enable_kvm_tap_hotkeys(false, false));
+        assert!(!should_enable_kvm_tap_hotkeys(false, true));
+
+        cmd_set_hotkey_recording_suspended("1");
+        assert!(HOTKEY_RECORDING_SUSPENDED.load(Ordering::Acquire));
+        cmd_set_hotkey_recording_suspended("0");
+        assert!(!HOTKEY_RECORDING_SUSPENDED.load(Ordering::Acquire));
     }
 }

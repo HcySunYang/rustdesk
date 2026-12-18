@@ -794,7 +794,7 @@ impl DeskSyncCoordinator {
                     _ => unreachable!(),
                 };
                 let auto_end_secs = if target_enabled {
-                    let raw = if req.auto_end_secs > 0 {
+                    let raw = if req.auto_end_override || req.auto_end_secs > 0 {
                         req.auto_end_secs
                     } else {
                         self.config.meeting_default_mins.saturating_mul(60)
@@ -1414,6 +1414,7 @@ mod tests {
             DeskSyncTriggerRequest {
                 action: DeskSyncTriggerAction::LockDesk,
                 auto_end_secs: 0,
+                auto_end_override: false,
             },
             t0,
         );
@@ -1464,6 +1465,7 @@ mod tests {
             DeskSyncTriggerRequest {
                 action: DeskSyncTriggerAction::LunchBreak,
                 auto_end_secs: 0,
+                auto_end_override: false,
             },
             t0,
         );
@@ -1607,6 +1609,7 @@ mod tests {
             DeskSyncTriggerRequest {
                 action: DeskSyncTriggerAction::MeetingOn,
                 auto_end_secs: 1800,
+                auto_end_override: false,
             },
             t0,
         );
@@ -1744,6 +1747,7 @@ mod tests {
             DeskSyncTriggerRequest {
                 action: DeskSyncTriggerAction::MeetingOn,
                 auto_end_secs: 1800,
+                auto_end_override: false,
             },
             t0,
         );
@@ -1889,6 +1893,7 @@ mod tests {
             DeskSyncTriggerRequest {
                 action: DeskSyncTriggerAction::MeetingOn,
                 auto_end_secs: 90,
+                auto_end_override: false,
             },
             t0,
         );
@@ -2025,6 +2030,7 @@ mod tests {
             DeskSyncTriggerRequest {
                 action: DeskSyncTriggerAction::MeetingOn,
                 auto_end_secs: 0,
+                auto_end_override: false,
             },
             t0,
         );
@@ -2100,6 +2106,7 @@ mod tests {
             DeskSyncTriggerRequest {
                 action: DeskSyncTriggerAction::MeetingOn,
                 auto_end_secs: 1800,
+                auto_end_override: false,
             },
             t0,
         );
@@ -2128,5 +2135,53 @@ mod tests {
         assert!(gui
             .exit_local_meeting_on_authority_return(t0 + Duration::from_secs(11))
             .is_empty());
+    }
+
+    #[test]
+    fn meeting_on_explicit_manual_override_bypasses_meeting_default_mins() {
+        let mut cfg = DeskSyncConfig::default();
+        cfg.meeting_default_mins = 30;
+        let mut c = DeskSyncCoordinator::new(cfg, "local".to_owned(), false);
+        let _ = c.on_peer_connected("Peer Mac".to_owned());
+        let t0 = Instant::now();
+
+        // 1. Default toggle (auto_end_override = false) honors meeting_default_mins (30m = 1800s).
+        let _ = c.trigger_local(
+            DeskSyncTriggerRequest {
+                action: DeskSyncTriggerAction::MeetingToggle,
+                auto_end_secs: 0,
+                auto_end_override: false,
+            },
+            t0,
+        );
+        assert!(c.snapshot().meeting_active);
+        assert_eq!(c.snapshot().meeting_remaining_secs, 1800);
+        assert!(c.next_deadline().is_some());
+
+        // 2. Explicit menu "Until Turned Off" (auto_end_secs = 0, auto_end_override = true)
+        // stays untimed and broadcasts auto_end_secs = 0 even when meeting_default_mins = 30.
+        let fx = c.trigger_local(
+            DeskSyncTriggerRequest {
+                action: DeskSyncTriggerAction::MeetingOn,
+                auto_end_secs: 0,
+                auto_end_override: true,
+            },
+            t0 + Duration::from_secs(1),
+        );
+        assert!(c.snapshot().meeting_active);
+        assert_eq!(c.snapshot().meeting_remaining_secs, 0);
+        assert!(c.next_deadline().is_none());
+        assert!(fx.iter().any(|e| matches!(
+            e,
+            CoordinatorEffect::SendPayload(p)
+                if p.action.enum_value() == Ok(DeskSyncAction::DESK_SYNC_MEETING_MODE)
+                    && p.enabled
+                    && p.auto_end_secs == 0
+        )));
+
+        // Legacy JSON without `auto_end_override` deserializes with `auto_end_override == false`.
+        let parsed: DeskSyncTriggerRequest =
+            serde_json::from_str(r#"{"action":"meeting_toggle","auto_end_secs":0}"#).unwrap();
+        assert!(!parsed.auto_end_override);
     }
 }

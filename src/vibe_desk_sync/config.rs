@@ -338,6 +338,8 @@ pub struct DeskSyncTriggerRequest {
     pub action: DeskSyncTriggerAction,
     #[serde(default)]
     pub auto_end_secs: u32,
+    #[serde(default)]
+    pub auto_end_override: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

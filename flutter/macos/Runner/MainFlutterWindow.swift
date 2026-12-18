@@ -1,5 +1,6 @@
 import Cocoa
 import AVFoundation
+import Carbon.HIToolbox
 import CoreVideo
 import Darwin
 import FlutterMacOS
@@ -296,10 +297,12 @@ private final class VibeStatusBarController: NSObject {
     private var currentAllowIncoming = true
     private var latestTrayPayload: [String: Any] = [:]
     private var latestKvmPayload: [String: Any] = [:]
+    private var latestDeskSyncPayload: [String: Any] = [:]
 
     var onConnect: ((String, String) -> Void)?
     var onToggleIncoming: ((Bool) -> Void)?
     var onKvmAction: ((String) -> Void)?
+    var onDeskSyncAction: ((String, Int) -> Void)?
     var onOpenWorkbench: (() -> Void)?
     var onCheckForUpdates: (() -> Void)?
     var onQuit: (() -> Void)?
@@ -380,6 +383,12 @@ private final class VibeStatusBarController: NSObject {
         rebuildMenu()
     }
 
+    func updateDeskSync(payload: [String: Any]) {
+        assert(Thread.isMainThread, "VibeStatusBarController.updateDeskSync must run on main thread")
+        latestDeskSyncPayload = payload
+        rebuildMenu()
+    }
+
     private func rebuildMenu() {
         let payload = latestTrayPayload
         let allowIncoming = (payload["allowIncoming"] as? Bool) ?? true
@@ -398,6 +407,12 @@ private final class VibeStatusBarController: NSObject {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? "Mac"
         let kvmLabels = (latestKvmPayload["labels"] as? [String: String]) ?? [:]
 
+        let hasDeskSyncPayload = !latestDeskSyncPayload.isEmpty
+        let deskEnabled = (latestDeskSyncPayload["enabled"] as? Bool) ?? true
+        let deskPeerConnected = (latestDeskSyncPayload["peerConnected"] as? Bool) ?? false
+        let deskMeetingActive = (latestDeskSyncPayload["meetingActive"] as? Bool) ?? false
+        let deskLabels = (latestDeskSyncPayload["labels"] as? [String: String]) ?? [:]
+
         func label(_ key: String, fallback: String) -> String {
             if let value = labels[key], !value.isEmpty {
                 return value
@@ -407,6 +422,13 @@ private final class VibeStatusBarController: NSObject {
 
         func kvmLabel(_ key: String, fallback: String) -> String {
             if let value = kvmLabels[key], !value.isEmpty {
+                return value
+            }
+            return fallback
+        }
+
+        func deskLabel(_ key: String, fallback: String) -> String {
+            if let value = deskLabels[key], !value.isEmpty {
                 return value
             }
             return fallback
@@ -428,7 +450,25 @@ private final class VibeStatusBarController: NSObject {
         let svcStatusLabel = label("svcStatusLabel", fallback: defaultSvcLabel)
 
         if let button = statusItem.button {
-            if kvmActive {
+            if deskMeetingActive {
+                if kvmActive && kvmStatus == "active_remote" {
+                    button.title = " 🔕 → \(kvmShortPeer)"
+                } else if kvmActive && kvmStatus == "paused" {
+                    button.title = " 🔕 ⏸"
+                } else if kvmActive && kvmStatus == "connecting" {
+                    button.title = " 🔕 ↻"
+                } else {
+                    let rawMeetingTitle = deskLabel(
+                        "statusBarMeetingTitle",
+                        fallback: " 🔕 Meeting"
+                    )
+                    button.title = rawMeetingTitle.hasPrefix(" ")
+                        ? rawMeetingTitle
+                        : " \(rawMeetingTitle)"
+                }
+                let deskHeader = deskLabel("header", fallback: "VibeRemote · Desk Sync")
+                button.toolTip = deskHeader
+            } else if kvmActive {
                 switch kvmStatus {
                 case "active_remote":
                     button.title = " → \(kvmShortPeer)"
@@ -530,6 +570,207 @@ private final class VibeStatusBarController: NSObject {
             stopItem.target = self
             stopItem.representedObject = "stop"
             menu.addItem(stopItem)
+
+            menu.addItem(NSMenuItem.separator())
+        }
+
+        if hasDeskSyncPayload {
+            if !deskEnabled {
+                let disabledHeaderItem = NSMenuItem(
+                    title: deskLabel(
+                        "disabledHeader",
+                        fallback: deskLabel("header", fallback: "Desk Sync · Disabled")
+                    ),
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                disabledHeaderItem.isEnabled = false
+                menu.addItem(disabledHeaderItem)
+
+                if deskMeetingActive {
+                    let endItem = NSMenuItem(
+                        title: deskLabel("endMeeting", fallback: "End Meeting Mode"),
+                        action: #selector(handleDeskSyncMenuItem(_:)),
+                        keyEquivalent: ""
+                    )
+                    endItem.target = self
+                    endItem.state = .on
+                    endItem.representedObject = [
+                        "action": "meetingOff",
+                        "autoEndSecs": 0,
+                    ]
+                    menu.addItem(endItem)
+                }
+
+                let deskSettingsItem = NSMenuItem(
+                    title: deskLabel("openSettings", fallback: "Desk Sync Preferences…"),
+                    action: #selector(handleDeskSyncMenuItem(_:)),
+                    keyEquivalent: ""
+                )
+                deskSettingsItem.target = self
+                deskSettingsItem.representedObject = [
+                    "action": "openSettings",
+                    "autoEndSecs": 0,
+                ]
+                menu.addItem(deskSettingsItem)
+            } else if deskPeerConnected || deskMeetingActive {
+                let deskHeaderItem = NSMenuItem(
+                    title: deskLabel("header", fallback: "Desk Sync"),
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                deskHeaderItem.isEnabled = false
+                menu.addItem(deskHeaderItem)
+
+                if deskMeetingActive {
+                    let endItem = NSMenuItem(
+                        title: deskLabel("endMeeting", fallback: "End Meeting Mode"),
+                        action: #selector(handleDeskSyncMenuItem(_:)),
+                        keyEquivalent: ""
+                    )
+                    endItem.target = self
+                    endItem.state = .on
+                    endItem.representedObject = [
+                        "action": "meetingOff",
+                        "autoEndSecs": 0,
+                    ]
+                    menu.addItem(endItem)
+
+                    let extendItem = NSMenuItem(
+                        title: deskLabel("extendMeeting15m", fallback: "Extend Meeting +15 min"),
+                        action: #selector(handleDeskSyncMenuItem(_:)),
+                        keyEquivalent: ""
+                    )
+                    extendItem.target = self
+                    extendItem.representedObject = [
+                        "action": "meetingExtend15m",
+                        "autoEndSecs": 0,
+                    ]
+                    menu.addItem(extendItem)
+                } else {
+                    let startItem = NSMenuItem(
+                        title: deskLabel("startMeeting", fallback: "Start Meeting Mode"),
+                        action: #selector(handleDeskSyncMenuItem(_:)),
+                        keyEquivalent: ""
+                    )
+                    startItem.target = self
+                    startItem.representedObject = [
+                        "action": "meetingToggle",
+                        "autoEndSecs": 0,
+                    ]
+                    menu.addItem(startItem)
+
+                    let timedMenuItem = NSMenuItem(
+                        title: deskLabel("timedMeetingMenu", fallback: "Timed Meeting Mode"),
+                        action: nil,
+                        keyEquivalent: ""
+                    )
+                    let timedSubmenu = NSMenu()
+                    timedSubmenu.autoenablesItems = false
+                    let timedEntries: [(String, String, Int)] = [
+                        ("meetingManual", "Until Turned Off", 0),
+                        ("meeting30m", "Auto-End in 30 min", 1800),
+                        ("meeting60m", "Auto-End in 60 min", 3600),
+                    ]
+                    for (labelKey, fallbackTitle, secs) in timedEntries {
+                        let subItem = NSMenuItem(
+                            title: deskLabel(labelKey, fallback: fallbackTitle),
+                            action: #selector(handleDeskSyncMenuItem(_:)),
+                            keyEquivalent: ""
+                        )
+                        subItem.target = self
+                        subItem.representedObject = [
+                            "action": "meetingOn",
+                            "autoEndSecs": secs,
+                        ]
+                        timedSubmenu.addItem(subItem)
+                    }
+                    timedMenuItem.submenu = timedSubmenu
+                    menu.addItem(timedMenuItem)
+                }
+
+                let lockItem = NSMenuItem(
+                    title: deskLabel("lockDesk", fallback: "Lock Desk"),
+                    action: #selector(handleDeskSyncMenuItem(_:)),
+                    keyEquivalent: ""
+                )
+                lockItem.target = self
+                lockItem.representedObject = [
+                    "action": "lockDesk",
+                    "autoEndSecs": 0,
+                ]
+                menu.addItem(lockItem)
+
+                let lunchItem = NSMenuItem(
+                    title: deskLabel("lunchBreak", fallback: "Lunch Break"),
+                    action: #selector(handleDeskSyncMenuItem(_:)),
+                    keyEquivalent: ""
+                )
+                lunchItem.target = self
+                lunchItem.representedObject = [
+                    "action": "lunchBreak",
+                    "autoEndSecs": 0,
+                ]
+                menu.addItem(lunchItem)
+
+                if deskPeerConnected {
+                    let wakeItem = NSMenuItem(
+                        title: deskLabel("wakePeer", fallback: "Wake Linked Mac Display"),
+                        action: #selector(handleDeskSyncMenuItem(_:)),
+                        keyEquivalent: ""
+                    )
+                    wakeItem.target = self
+                    wakeItem.representedObject = [
+                        "action": "wakeReady",
+                        "autoEndSecs": 0,
+                    ]
+                    menu.addItem(wakeItem)
+                }
+
+                let deskSettingsItem = NSMenuItem(
+                    title: deskLabel("openSettings", fallback: "Desk Sync Preferences…"),
+                    action: #selector(handleDeskSyncMenuItem(_:)),
+                    keyEquivalent: ""
+                )
+                deskSettingsItem.target = self
+                deskSettingsItem.representedObject = [
+                    "action": "openSettings",
+                    "autoEndSecs": 0,
+                ]
+                menu.addItem(deskSettingsItem)
+            } else {
+                let standaloneItem = NSMenuItem(
+                    title: deskLabel("standaloneMeeting", fallback: "Meeting Mode (This Mac Only)"),
+                    action: #selector(handleDeskSyncMenuItem(_:)),
+                    keyEquivalent: ""
+                )
+                standaloneItem.target = self
+                standaloneItem.representedObject = [
+                    "action": "meetingToggle",
+                    "autoEndSecs": 0,
+                ]
+                menu.addItem(standaloneItem)
+
+                let hintItem = NSMenuItem(
+                    title: deskLabel("standaloneHint", fallback: "Start Input Share to sync across Macs"),
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                hintItem.isEnabled = false
+                menu.addItem(hintItem)
+
+                let deskSettingsItem = NSMenuItem(
+                    title: deskLabel("openSettings", fallback: "Desk Sync Preferences…"),
+                    action: #selector(handleDeskSyncMenuItem(_:)),
+                    keyEquivalent: ""
+                )
+                deskSettingsItem.target = self
+                deskSettingsItem.representedObject = [
+                    "action": "openSettings",
+                    "autoEndSecs": 0,
+                ]
+                menu.addItem(deskSettingsItem)
+            }
 
             menu.addItem(NSMenuItem.separator())
         }
@@ -692,6 +933,15 @@ private final class VibeStatusBarController: NSObject {
             return
         }
         onKvmAction?(action)
+    }
+
+    @objc private func handleDeskSyncMenuItem(_ sender: NSMenuItem) {
+        guard let info = sender.representedObject as? [String: Any],
+              let action = info["action"] as? String, !action.isEmpty else {
+            return
+        }
+        let autoEndSecs = (info["autoEndSecs"] as? NSNumber)?.intValue ?? 0
+        onDeskSyncAction?(action, autoEndSecs)
     }
 
     @objc private func handleOpenWorkbench(_ sender: NSMenuItem) {
@@ -1865,6 +2115,396 @@ private final class VibeTrafficLightAligner {
     }
 }
 
+/// Zero-TCC-permission global hotkey manager for Desk Sync (`Phase 1M · D4`)
+/// backed by Carbon `RegisterEventHotKey`. Never activates or focuses the app
+/// window when triggered.
+private final class VibeDeskSyncHotkeyManager {
+    private static let signature: OSType = 0x56524453 // 'VRDS'
+    private static let lockDeskId: UInt32 = 1
+    private static let meetingModeId: UInt32 = 2
+
+    private struct SlotBinding: Equatable {
+        let keycode: UInt32
+        let control: Bool
+        let option: Bool
+        let command: Bool
+        let shift: Bool
+
+        var carbonModifiers: UInt32 {
+            var mods: UInt32 = 0
+            if control { mods |= UInt32(controlKey) }
+            if option { mods |= UInt32(optionKey) }
+            if command { mods |= UInt32(cmdKey) }
+            if shift { mods |= UInt32(shiftKey) }
+            return mods
+        }
+    }
+
+    var onHotkeyTriggered: ((String) -> Void)?
+
+    private var eventHandlerRef: EventHandlerRef?
+    private var registeredHotkeys: [UInt32: EventHotKeyRef] = [:]
+
+    deinit {
+        invalidate()
+    }
+
+    func update(payload: [String: Any]) {
+        assert(Thread.isMainThread, "VibeDeskSyncHotkeyManager.update must run on main thread")
+        unregisterAllHotkeys()
+
+        let enabled = (payload["enabled"] as? Bool) ?? false
+        guard enabled else {
+            return
+        }
+
+        let lockBinding = parseValidBinding(payload["lockDesk"] as? [String: Any])
+        var meetingBinding = parseValidBinding(payload["meetingMode"] as? [String: Any])
+        if let lb = lockBinding, let mb = meetingBinding, lb == mb {
+            meetingBinding = nil
+        }
+
+        guard lockBinding != nil || meetingBinding != nil else {
+            return
+        }
+
+        installEventHandlerIfNeeded()
+
+        if let lb = lockBinding {
+            registerSlot(id: Self.lockDeskId, binding: lb)
+        }
+        if let mb = meetingBinding {
+            registerSlot(id: Self.meetingModeId, binding: mb)
+        }
+    }
+
+    func invalidate() {
+        unregisterAllHotkeys()
+        if let handler = eventHandlerRef {
+            RemoveEventHandler(handler)
+            eventHandlerRef = nil
+        }
+    }
+
+    private func parseValidBinding(_ raw: [String: Any]?) -> SlotBinding? {
+        guard let raw = raw,
+              let keycodeNum = raw["keycode"] as? NSNumber else {
+            return nil
+        }
+        let keycodeInt = keycodeNum.intValue
+        guard keycodeInt >= 0 && keycodeInt <= 255 else {
+            return nil
+        }
+        let control = (raw["control"] as? Bool) ?? false
+        let option = (raw["option"] as? Bool) ?? false
+        let command = (raw["command"] as? Bool) ?? false
+        let shift = (raw["shift"] as? Bool) ?? false
+
+        // Reject ⌃⌥⌘Esc and bare Esc (reserved for Input Share hard escape).
+        if keycodeInt == 53 {
+            let isHardEscape = control && option && command
+            let isBareEsc = !control && !option && !command && !shift
+            if isHardEscape || isBareEsc {
+                return nil
+            }
+        }
+        // Reject ⌃⌘Q (macOS native lock screen shortcut).
+        if keycodeInt == 12 && control && command && !option && !shift {
+            return nil
+        }
+        // Require at least one of Control / Option / Command.
+        if !control && !option && !command {
+            return nil
+        }
+
+        return SlotBinding(
+            keycode: UInt32(keycodeInt),
+            control: control,
+            option: option,
+            command: command,
+            shift: shift
+        )
+    }
+
+    private func installEventHandlerIfNeeded() {
+        guard eventHandlerRef == nil else { return }
+        var eventSpec = EventTypeSpec(
+            eventClass: OSType(kEventClassKeyboard),
+            eventKind: UInt32(kEventHotKeyPressed)
+        )
+        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+        let status = InstallEventHandler(
+            GetApplicationEventTarget(),
+            { _, event, userData -> OSStatus in
+                guard let event = event, let userData = userData else {
+                    return OSStatus(eventNotHandledErr)
+                }
+                var hotKeyID = EventHotKeyID()
+                let err = GetEventParameter(
+                    event,
+                    EventParamName(kEventParamDirectObject),
+                    EventParamType(typeEventHotKeyID),
+                    nil,
+                    MemoryLayout<EventHotKeyID>.size,
+                    nil,
+                    &hotKeyID
+                )
+                guard err == noErr, hotKeyID.signature == VibeDeskSyncHotkeyManager.signature else {
+                    return OSStatus(eventNotHandledErr)
+                }
+                let manager = Unmanaged<VibeDeskSyncHotkeyManager>
+                    .fromOpaque(userData)
+                    .takeUnretainedValue()
+                manager.handleCarbonHotKey(id: hotKeyID.id)
+                return noErr
+            },
+            1,
+            &eventSpec,
+            selfPtr,
+            &eventHandlerRef
+        )
+        if status != noErr {
+            NSLog("[VibeRemote] Failed to install Desk Sync Carbon hotkey handler: %d", Int32(status))
+            eventHandlerRef = nil
+        }
+    }
+
+    private func registerSlot(id: UInt32, binding: SlotBinding) {
+        var hotKeyRef: EventHotKeyRef?
+        let hotKeyID = EventHotKeyID(signature: Self.signature, id: id)
+        let status = RegisterEventHotKey(
+            binding.keycode,
+            binding.carbonModifiers,
+            hotKeyID,
+            GetApplicationEventTarget(),
+            0,
+            &hotKeyRef
+        )
+        if status == noErr, let ref = hotKeyRef {
+            registeredHotkeys[id] = ref
+        } else {
+            NSLog("[VibeRemote] Failed to register Desk Sync Carbon hotkey slot %u: %d", id, Int32(status))
+        }
+    }
+
+    private func unregisterAllHotkeys() {
+        for (_, ref) in registeredHotkeys {
+            UnregisterEventHotKey(ref)
+        }
+        registeredHotkeys.removeAll()
+    }
+
+    private func handleCarbonHotKey(id: UInt32) {
+        let slotName: String
+        switch id {
+        case Self.lockDeskId:
+            slotName = "lock_desk"
+        case Self.meetingModeId:
+            slotName = "meeting_mode"
+        default:
+            return
+        }
+        DispatchQueue.main.async { [weak self] in
+            self?.onHotkeyTriggered?(slotName)
+        }
+    }
+}
+
+/// Pure native borderless transparent `NSWindow` rendering top-center `34 px`
+/// Desk Sync status toast capsules (`ui-ux-spec.md §3.4`). Uses CoreAnimation
+/// layers only (0 `NSVisualEffectView`, `ignoresMouseEvents = true`).
+private final class VibeDeskSyncCapsuleOverlayController {
+    private static let capsuleHeight: CGFloat = 34.0
+    private static let cornerRadius: CGFloat = 17.0
+
+    private var capsuleWindow: NSWindow?
+    private var hideWorkItem: DispatchWorkItem?
+    private var generation: UInt64 = 0
+
+    func show(payload: [String: Any]) {
+        assert(Thread.isMainThread, "VibeDeskSyncCapsuleOverlayController.show must run on main thread")
+        guard let rawText = payload["text"] as? String else { return }
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+
+        let tone = ((payload["tone"] as? String) ?? "orbit").lowercased()
+        let isDark = (payload["isDark"] as? Bool) ?? false
+        let durationMs = max(
+            800,
+            (payload["durationMs"] as? NSNumber)?.intValue ?? 1600
+        )
+
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else {
+            return
+        }
+
+        hideWorkItem?.cancel()
+        generation &+= 1
+        let expectedGen = generation
+
+        let accent: NSColor
+        let bgColor: NSColor
+        let textColor: NSColor
+
+        switch tone {
+        case "success":
+            accent = isDark
+                ? NSColor(srgbRed: 0x34 / 255.0, green: 0xD3 / 255.0, blue: 0x99 / 255.0, alpha: 1.0)
+                : NSColor(srgbRed: 0x10 / 255.0, green: 0xB9 / 255.0, blue: 0x81 / 255.0, alpha: 1.0)
+            bgColor = isDark
+                ? NSColor(srgbRed: 16 / 255.0, green: 42 / 255.0, blue: 38 / 255.0, alpha: 0.94)
+                : NSColor(srgbRed: 230 / 255.0, green: 251 / 255.0, blue: 243 / 255.0, alpha: 0.96)
+            textColor = isDark
+                ? NSColor(srgbRed: 0xD1 / 255.0, green: 0xFA / 255.0, blue: 0xE5 / 255.0, alpha: 1.0)
+                : NSColor(srgbRed: 0x04 / 255.0, green: 0x78 / 255.0, blue: 0x57 / 255.0, alpha: 1.0)
+        case "warning":
+            accent = isDark
+                ? NSColor(srgbRed: 0xFB / 255.0, green: 0xBF / 255.0, blue: 0x24 / 255.0, alpha: 1.0)
+                : NSColor(srgbRed: 0xF5 / 255.0, green: 0x9E / 255.0, blue: 0x0B / 255.0, alpha: 1.0)
+            bgColor = isDark
+                ? NSColor(srgbRed: 48 / 255.0, green: 36 / 255.0, blue: 14 / 255.0, alpha: 0.95)
+                : NSColor(srgbRed: 255 / 255.0, green: 251 / 255.0, blue: 235 / 255.0, alpha: 0.97)
+            textColor = isDark
+                ? NSColor(srgbRed: 0xFE / 255.0, green: 0xF3 / 255.0, blue: 0xC7 / 255.0, alpha: 1.0)
+                : NSColor(srgbRed: 0xB4 / 255.0, green: 0x53 / 255.0, blue: 0x09 / 255.0, alpha: 1.0)
+        case "info":
+            accent = isDark
+                ? NSColor(srgbRed: 0x94 / 255.0, green: 0xA3 / 255.0, blue: 0xB8 / 255.0, alpha: 1.0)
+                : NSColor(srgbRed: 0x47 / 255.0, green: 0x55 / 255.0, blue: 0x69 / 255.0, alpha: 1.0)
+            bgColor = isDark
+                ? NSColor(srgbRed: 28 / 255.0, green: 36 / 255.0, blue: 56 / 255.0, alpha: 0.94)
+                : NSColor(srgbRed: 248 / 255.0, green: 250 / 255.0, blue: 252 / 255.0, alpha: 0.96)
+            textColor = isDark
+                ? NSColor(srgbRed: 0xE2 / 255.0, green: 0xE8 / 255.0, blue: 0xF0 / 255.0, alpha: 1.0)
+                : NSColor(srgbRed: 0x1E / 255.0, green: 0x29 / 255.0, blue: 0x3B / 255.0, alpha: 1.0)
+        default: // "orbit"
+            accent = isDark
+                ? NSColor(srgbRed: 0x81 / 255.0, green: 0x8C / 255.0, blue: 0xF8 / 255.0, alpha: 1.0)
+                : NSColor(srgbRed: 0x63 / 255.0, green: 0x66 / 255.0, blue: 0xF1 / 255.0, alpha: 1.0)
+            bgColor = isDark
+                ? NSColor(srgbRed: 24 / 255.0, green: 32 / 255.0, blue: 52 / 255.0, alpha: 0.94)
+                : NSColor(srgbRed: 255 / 255.0, green: 255 / 255.0, blue: 255 / 255.0, alpha: 0.96)
+            textColor = isDark
+                ? NSColor(srgbRed: 0xF1 / 255.0, green: 0xF5 / 255.0, blue: 0xF9 / 255.0, alpha: 1.0)
+                : NSColor(srgbRed: 0x0F / 255.0, green: 0x17 / 255.0, blue: 0x2A / 255.0, alpha: 1.0)
+        }
+
+        let font = NSFont.systemFont(ofSize: 12.5, weight: .semibold)
+        let textSize = (text as NSString).size(withAttributes: [.font: font])
+        let maxW = min(560.0, max(240.0, screen.visibleFrame.width - 48.0))
+        let capsuleW = min(maxW, max(168.0, ceil(textSize.width) + 46.0))
+        let capsuleH = Self.capsuleHeight
+
+        let sf = screen.frame
+        let vf = screen.visibleFrame
+        let rawX = sf.midX - capsuleW / 2.0
+        let originX = max(vf.minX + 16.0, min(vf.maxX - capsuleW - 16.0, rawX))
+        let rawY = min(sf.maxY - 48.0 - capsuleH, vf.maxY - 12.0 - capsuleH)
+        let originY = max(vf.minY + 16.0, min(vf.maxY - capsuleH - 8.0, rawY))
+        let capsuleFrame = NSRect(x: originX, y: originY, width: capsuleW, height: capsuleH)
+
+        let window: NSWindow
+        if let existing = capsuleWindow {
+            window = existing
+            window.setFrame(capsuleFrame, display: true)
+        } else {
+            let created = NSWindow(
+                contentRect: capsuleFrame,
+                styleMask: .borderless,
+                backing: .buffered,
+                defer: false
+            )
+            created.isOpaque = false
+            created.backgroundColor = .clear
+            created.hasShadow = true
+            created.ignoresMouseEvents = true
+            created.level = .screenSaver
+            created.collectionBehavior = [
+                .canJoinAllSpaces,
+                .fullScreenAuxiliary,
+                .stationary,
+                .ignoresCycle,
+            ]
+            created.isReleasedWhenClosed = false
+            self.capsuleWindow = created
+            window = created
+        }
+
+        let container = NSView(frame: NSRect(origin: .zero, size: capsuleFrame.size))
+        container.wantsLayer = true
+        container.layer?.backgroundColor = bgColor.cgColor
+        container.layer?.cornerRadius = Self.cornerRadius
+        container.layer?.borderWidth = 1.0
+        container.layer?.borderColor = accent.withAlphaComponent(isDark ? 0.65 : 0.55).cgColor
+
+        let dotSize: CGFloat = 7.5
+        let dotView = NSView(
+            frame: NSRect(
+                x: 14.0,
+                y: (capsuleH - dotSize) / 2.0,
+                width: dotSize,
+                height: dotSize
+            )
+        )
+        dotView.wantsLayer = true
+        dotView.layer?.backgroundColor = accent.cgColor
+        dotView.layer?.cornerRadius = dotSize / 2.0
+        container.addSubview(dotView)
+
+        let labelField = NSTextField(labelWithString: text)
+        labelField.font = font
+        labelField.textColor = textColor
+        labelField.lineBreakMode = .byTruncatingTail
+        labelField.alignment = .left
+        labelField.frame = NSRect(
+            x: 28.0,
+            y: (capsuleH - ceil(textSize.height)) / 2.0 - 0.5,
+            width: capsuleW - 42.0,
+            height: ceil(textSize.height) + 2.0
+        )
+        container.addSubview(labelField)
+
+        window.contentView = container
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.0
+            window.animator().alphaValue = 1.0
+        }
+        window.orderFrontRegardless()
+
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self,
+                  self.generation == expectedGen,
+                  let win = self.capsuleWindow else {
+                return
+            }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.20
+                win.animator().alphaValue = 0.0
+            }, completionHandler: { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self = self, self.generation == expectedGen else {
+                        return
+                    }
+                    self.capsuleWindow?.orderOut(nil)
+                }
+            })
+        }
+        hideWorkItem = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + Double(durationMs) / 1000.0,
+            execute: work
+        )
+    }
+
+    func invalidate() {
+        generation &+= 1
+        hideWorkItem?.cancel()
+        hideWorkItem = nil
+        capsuleWindow?.orderOut(nil)
+        capsuleWindow = nil
+    }
+}
+
 class MainFlutterWindow: NSWindow {
     private(set) var mainHostChannel: FlutterMethodChannel?
     private var pendingHostMethod: String?
@@ -1872,10 +2512,14 @@ class MainFlutterWindow: NSWindow {
     private var statusBarController: VibeStatusBarController?
     private var kvmEdgeOverlayController: VibeKvmEdgeOverlayController?
     private var kvmDragProgressOverlayController: VibeKvmDragProgressOverlayController?
+    private var deskSyncHotkeyManager: VibeDeskSyncHotkeyManager?
+    private var deskSyncCapsuleController: VibeDeskSyncCapsuleOverlayController?
     private var wakeNetworkObserver: VibeWakeNetworkObserver?
 
     deinit {
         wakeNetworkObserver?.stop()
+        deskSyncHotkeyManager?.invalidate()
+        deskSyncCapsuleController?.invalidate()
         kvmDragProgressOverlayController?.invalidate()
         kvmEdgeOverlayController?.invalidate()
         statusBarController?.invalidate()
@@ -2011,6 +2655,18 @@ class MainFlutterWindow: NSWindow {
                     activateApp: shouldActivate
                 )
             }
+            statusBar.onDeskSyncAction = { [weak self] action, autoEndSecs in
+                let shouldActivate = (action == "openSettings")
+                self?.dispatchHostEvent(
+                    "vibeDeskSyncTrayAction",
+                    arguments: [
+                        "action": action,
+                        "autoEndSecs": autoEndSecs,
+                    ],
+                    activateWindow: shouldActivate,
+                    activateApp: shouldActivate
+                )
+            }
             statusBar.onOpenWorkbench = { [weak self] in
                 self?.openWorkbenchWindow()
             }
@@ -2032,6 +2688,18 @@ class MainFlutterWindow: NSWindow {
                 )
             }
             self.kvmDragProgressOverlayController = dragOverlay
+
+            let hotkeyManager = VibeDeskSyncHotkeyManager()
+            hotkeyManager.onHotkeyTriggered = { [weak self] slotName in
+                self?.dispatchHostEvent(
+                    "vibeDeskSyncHotkeyTriggered",
+                    arguments: ["slot": slotName],
+                    activateWindow: false,
+                    activateApp: false
+                )
+            }
+            self.deskSyncHotkeyManager = hotkeyManager
+            self.deskSyncCapsuleController = VibeDeskSyncCapsuleOverlayController()
 
             self.wakeNetworkObserver = VibeWakeNetworkObserver { [weak self] reason in
                 self?.mainHostChannel?.invokeMethod(
@@ -2856,6 +3524,76 @@ class MainFlutterWindow: NSWindow {
                     self.runOnMainThread {
                         self.statusBarController?.updateKvm(payload: payload)
                         result(true)
+                    }
+
+                case "deskSyncUpdateStatusBar":
+                    guard isMainWindow,
+                          let payload = call.arguments as? [String: Any] else {
+                        result(false)
+                        break
+                    }
+                    self.runOnMainThread {
+                        self.statusBarController?.updateDeskSync(payload: payload)
+                        result(true)
+                    }
+
+                case "deskSyncUpdateHotkeys":
+                    guard isMainWindow,
+                          let payload = call.arguments as? [String: Any] else {
+                        result(false)
+                        break
+                    }
+                    self.runOnMainThread {
+                        self.deskSyncHotkeyManager?.update(payload: payload)
+                        result(true)
+                    }
+
+                case "deskSyncShowToastCapsule":
+                    guard isMainWindow,
+                          let payload = call.arguments as? [String: Any] else {
+                        result(false)
+                        break
+                    }
+                    self.runOnMainThread {
+                        self.deskSyncCapsuleController?.show(payload: payload)
+                        result(true)
+                    }
+
+                case "deskSyncOpenBundledShortcut":
+                    guard isMainWindow else {
+                        result(false)
+                        break
+                    }
+                    let rawKind: String
+                    if let args = call.arguments as? [String: Any],
+                       let kind = args["kind"] as? String {
+                        rawKind = kind
+                    } else if let kind = call.arguments as? String {
+                        rawKind = kind
+                    } else {
+                        rawKind = "on"
+                    }
+                    let fileBase = rawKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "off"
+                        ? "VibeRemote Focus Off"
+                        : "VibeRemote Focus On"
+                    self.runOnMainThread {
+                        var candidateUrl = Bundle.main.url(
+                            forResource: fileBase,
+                            withExtension: "shortcut",
+                            subdirectory: "shortcuts"
+                        )
+                        if candidateUrl == nil,
+                           let fallbackUrl = Bundle.main.resourceURL?
+                               .appendingPathComponent("shortcuts", isDirectory: true)
+                               .appendingPathComponent("\(fileBase).shortcut"),
+                           FileManager.default.fileExists(atPath: fallbackUrl.path) {
+                            candidateUrl = fallbackUrl
+                        }
+                        guard let url = candidateUrl else {
+                            result(false)
+                            return
+                        }
+                        result(NSWorkspace.shared.open(url))
                     }
 
                 case "kvmShowEdgeGlow":

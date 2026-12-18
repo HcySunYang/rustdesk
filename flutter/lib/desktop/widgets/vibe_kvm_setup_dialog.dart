@@ -38,6 +38,7 @@ Future<VibeKvmSetupResult?> showVibeKvmSetupDialog(
   required bool initialDragDropEnabled,
   bool isLiveSession = false,
   Future<List<VibeKvmDisplay>> Function()? onRedetectDisplays,
+  VoidCallback? onOpenDeskSyncSettings,
 }) {
   return showDialog<VibeKvmSetupResult>(
     context: context,
@@ -54,6 +55,7 @@ Future<VibeKvmSetupResult?> showVibeKvmSetupDialog(
       initialDragDropEnabled: initialDragDropEnabled,
       isLiveSession: isLiveSession,
       onRedetectDisplays: onRedetectDisplays,
+      onOpenDeskSyncSettings: onOpenDeskSyncSettings,
     ),
   );
 }
@@ -71,6 +73,7 @@ class VibeKvmSetupDialog extends StatefulWidget {
     required this.initialDragDropEnabled,
     this.isLiveSession = false,
     this.onRedetectDisplays,
+    this.onOpenDeskSyncSettings,
   });
 
   final String peerId;
@@ -82,6 +85,7 @@ class VibeKvmSetupDialog extends StatefulWidget {
   final bool initialDragDropEnabled;
   final bool isLiveSession;
   final Future<List<VibeKvmDisplay>> Function()? onRedetectDisplays;
+  final VoidCallback? onOpenDeskSyncSettings;
 
   @override
   State<VibeKvmSetupDialog> createState() => _VibeKvmSetupDialogState();
@@ -407,6 +411,16 @@ class _VibeKvmSetupDialogState extends State<VibeKvmSetupDialog> {
                           innerCardBg,
                           borderColor,
                         ),
+                        if (widget.onOpenDeskSyncSettings != null) ...[
+                          const SizedBox(height: 12),
+                          _buildDeskSyncQuickLinkBanner(
+                            context,
+                            glass,
+                            l10n,
+                            innerCardBg,
+                            borderColor,
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -416,6 +430,78 @@ class _VibeKvmSetupDialogState extends State<VibeKvmSetupDialog> {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildDeskSyncQuickLinkBanner(
+    BuildContext context,
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    Color cardBg,
+    Color borderColor,
+  ) {
+    return Container(
+      key: const ValueKey('vibe-kvm-desk-sync-quick-link'),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: borderColor, width: 1),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: glass.brandSoft,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            alignment: Alignment.center,
+            child: Icon(
+              Icons.sync_lock_rounded,
+              size: 15,
+              color: glass.brandOrbitStart,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  l10n.deskSyncKvmQuickLinkTitle,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: glass.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  l10n.deskSyncKvmQuickLinkSubtitle,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: glass.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          VibeGlassDialogButton(
+            key: const ValueKey('vibe-kvm-open-desk-sync-btn'),
+            label: l10n.deskSyncKvmQuickLinkAction,
+            variant: VibeGlassButtonVariant.secondary,
+            minHeight: 30,
+            horizontalPadding: 11,
+            onPressed: () {
+              Navigator.of(context).pop();
+              widget.onOpenDeskSyncSettings?.call();
+            },
+          ),
+        ],
       ),
     );
   }

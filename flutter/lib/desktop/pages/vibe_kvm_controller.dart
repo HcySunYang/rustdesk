@@ -2245,6 +2245,10 @@ final Set<LogicalKeyboardKey> _kModifierOnlyKeys = {
 bool isVibeKvmModifierOnlyKey(LogicalKeyboardKey key) =>
     _kModifierOnlyKeys.contains(key);
 
+/// Resolves macOS Carbon `CGKeyCode` from a Flutter [LogicalKeyboardKey].
+int? vibeKvmLogicalKeyToMacKeyCode(LogicalKeyboardKey key) =>
+    _kLogicalKeyToMacVk[key];
+
 /// Resolves macOS Carbon `CGKeyCode` from a Flutter [KeyEvent], preferring
 /// physical key when Option/Alt modifies the logical character on macOS.
 int? vibeKvmMacKeyCodeFromEvent(KeyEvent event) {

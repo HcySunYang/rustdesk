@@ -15,6 +15,7 @@ import 'package:flutter_hbb/common/vibe_tray_menu_state.dart';
 import 'package:flutter_hbb/common/vibe_update_controller.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
+import 'package:flutter_hbb/desktop/pages/vibe_desk_sync_controller.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_devices_controller.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_kvm_controller.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
@@ -110,6 +111,7 @@ class VibeHomeWorkbench extends StatefulWidget {
     this.permissionRequester,
     this.updateController,
     this.kvmController,
+    this.deskSyncController,
     this.bindNativeMenuChannel = true,
   });
 
@@ -122,6 +124,7 @@ class VibeHomeWorkbench extends StatefulWidget {
   final VibePermissionRequester? permissionRequester;
   final VibeUpdateController? updateController;
   final VibeKvmController? kvmController;
+  final VibeDeskSyncController? deskSyncController;
   final bool bindNativeMenuChannel;
 
   @override
@@ -138,6 +141,9 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
   late final bool _ownsUpdateController;
   late final VibeKvmController _kvmController;
   late final bool _ownsKvmController;
+  late final VibeDeskSyncController _deskSyncController;
+  late final bool _ownsDeskSyncController;
+  final GlobalKey _deskSyncSectionKey = GlobalKey();
   late final RxBool _svcStopped;
 
   Timer? _statusTimer;
@@ -181,6 +187,10 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
         VibeKvmController(onDragFeedback: _handleKvmDragFeedback);
     _kvmController.addListener(_onKvmChanged);
     unawaited(_kvmController.initialize());
+
+    _ownsDeskSyncController = widget.deskSyncController == null;
+    _deskSyncController = widget.deskSyncController ?? VibeDeskSyncController();
+    unawaited(_deskSyncController.initialize());
 
     _devicesController = VibeDevicesController.live(
       onUnauthorized: _handleAuthExpired,
@@ -256,6 +266,9 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     if (_ownsKvmController) {
       _kvmController.dispose();
     }
+    if (_ownsDeskSyncController) {
+      _deskSyncController.dispose();
+    }
     _devicesController.removeListener(_onDevicesChanged);
     _devicesController.dispose();
     super.dispose();
@@ -266,6 +279,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     super.didChangeDependencies();
     _syncNativeStatusBarMenu(localeOverride: context.vibeLocale);
     _kvmController.syncNativePresentation();
+    _deskSyncController.syncNativePresentation();
   }
 
   int get _activeIncomingSessionCount {
@@ -393,6 +407,8 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
         initialDragDropEnabled: _kvmController.dragDropEnabled,
         isLiveSession: isLive,
         onRedetectDisplays: _kvmController.refreshLocalDisplays,
+        onOpenDeskSyncSettings:
+            _deskSyncController.isSupported ? _openDeskSyncSettings : null,
       );
       if (result == null || !mounted) return;
 
@@ -686,6 +702,31 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       await _kvmController.cancelDrag(dragId);
       return;
     }
+    if (method == 'vibeDeskSyncHotkeyTriggered') {
+      final slot =
+          (arguments is Map ? arguments['slot']?.toString() : null) ?? '';
+      if (slot.isNotEmpty) {
+        await _deskSyncController.handleNativeHotkey(slot);
+      }
+      return;
+    }
+    if (method == 'vibeDeskSyncTrayAction') {
+      if (arguments is! Map) return;
+      final action = arguments['action']?.toString() ?? '';
+      if (action == 'openSettings') {
+        await ensureMainWindowRegisteredForNativeWake();
+        if (!mounted) return;
+        _openDeskSyncSettings();
+        return;
+      }
+      final autoEndSecs =
+          (arguments['autoEndSecs'] as num?)?.toInt() ?? 0;
+      await _deskSyncController.handleNativeMenuAction(
+        action,
+        autoEndSecs: autoEndSecs,
+      );
+      return;
+    }
     if (method == 'vibeOpenSettings') {
       await ensureMainWindowRegisteredForNativeWake();
       if (!mounted) return;
@@ -767,6 +808,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
         });
       }
       unawaited(_updateController.onAppResumed());
+      unawaited(_deskSyncController.onAppResumed());
       unawaited(_devicesController.refresh(quiet: true));
     }
   }
@@ -788,6 +830,28 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     if (!mounted) return;
     setState(() {
       _activeNav = VibeHomeNavTab.settings;
+    });
+  }
+
+  void _openDeskSyncSettings() {
+    if (!mounted) return;
+    if (_activeNav != VibeHomeNavTab.settings) {
+      setState(() {
+        _activeNav = VibeHomeNavTab.settings;
+      });
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final targetCtx = _deskSyncSectionKey.currentContext;
+      if (targetCtx != null && mounted) {
+        unawaited(
+          Scrollable.ensureVisible(
+            targetCtx,
+            duration: const Duration(milliseconds: 260),
+            curve: Curves.easeOutCubic,
+            alignment: 0.08,
+          ),
+        );
+      }
     });
   }
 
@@ -1136,6 +1200,9 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
             _updateController.isSupported ? _handleManualCheckUpdate : null,
         onOpenUpdateDialog:
             _updateController.isSupported ? _handleOpenUpdateDialog : null,
+        deskSyncController:
+            _deskSyncController.isSupported ? _deskSyncController : null,
+        deskSyncSectionKey: _deskSyncSectionKey,
       ),
       settingsBuilder: (ctx) => VibeLocalSettingsPanel(
         permissions: _permissions,
@@ -1153,6 +1220,9 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
             _updateController.isSupported ? _handleManualCheckUpdate : null,
         onOpenUpdateDialog:
             _updateController.isSupported ? _handleOpenUpdateDialog : null,
+        deskSyncController:
+            _deskSyncController.isSupported ? _deskSyncController : null,
+        deskSyncSectionKey: _deskSyncSectionKey,
       ),
     );
   }

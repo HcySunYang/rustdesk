@@ -3125,6 +3125,10 @@ pub fn main_set_common(_key: String, _value: String) {
             crate::vibe_desk_sync::cmd_install_shortcut(&_value);
             return;
         }
+        "desk_sync_suspend_hotkeys" => {
+            crate::vibe_desk_sync::cmd_set_hotkey_recording_suspended(&_value);
+            return;
+        }
         _ => {}
     }
 

@@ -12,10 +12,12 @@ import 'package:flutter_hbb/common/vibe_update_controller.dart';
 import 'package:flutter_hbb/common/vibe_window_geometry.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
+import 'package:flutter_hbb/desktop/pages/vibe_desk_sync_controller.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_devices_controller.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_home_workbench.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_contact_modal.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_control_center.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_desk_sync_settings_card.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 
@@ -148,6 +150,8 @@ class VibeLocalSettingsPanel extends StatefulWidget {
     this.updateController,
     this.onCheckForUpdates,
     this.onOpenUpdateDialog,
+    this.deskSyncController,
+    this.deskSyncSectionKey,
   });
 
   final VibePermissionSnapshot permissions;
@@ -162,6 +166,8 @@ class VibeLocalSettingsPanel extends StatefulWidget {
   final VibeUpdateController? updateController;
   final VoidCallback? onCheckForUpdates;
   final VoidCallback? onOpenUpdateDialog;
+  final VibeDeskSyncController? deskSyncController;
+  final GlobalKey? deskSyncSectionKey;
 
   @override
   State<VibeLocalSettingsPanel> createState() => _VibeLocalSettingsPanelState();
@@ -727,6 +733,8 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
         updateState: updateState,
         onCheckForUpdates: widget.onCheckForUpdates,
         onOpenUpdateDialog: widget.onOpenUpdateDialog,
+        deskSyncController: widget.deskSyncController,
+        deskSyncSectionKey: widget.deskSyncSectionKey,
       );
     }
 
@@ -770,6 +778,8 @@ class VibeLocalSettingsView extends StatefulWidget {
     this.showDaemonSection = true,
     this.onInstallDaemon,
     this.onUninstallDaemon,
+    this.deskSyncController,
+    this.deskSyncSectionKey,
   });
 
   final VibeLocalSettingsSnapshot snapshot;
@@ -798,6 +808,8 @@ class VibeLocalSettingsView extends StatefulWidget {
   final bool showDaemonSection;
   final VoidCallback? onInstallDaemon;
   final VoidCallback? onUninstallDaemon;
+  final VibeDeskSyncController? deskSyncController;
+  final GlobalKey? deskSyncSectionKey;
 
   static const Key viewKey = Key('vibe_local_settings_view');
   static const Key allowIncomingSwitchKey =
@@ -963,6 +975,15 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               ],
               const SizedBox(height: 12),
               _buildClamshellTip(glass, l10n),
+              if (widget.deskSyncController != null) ...[
+                const SizedBox(height: 12),
+                KeyedSubtree(
+                  key: widget.deskSyncSectionKey,
+                  child: VibeDeskSyncSettingsCard(
+                    controller: widget.deskSyncController!,
+                  ),
+                ),
+              ],
               const SizedBox(height: 12),
               _buildPreferencesCard(glass, l10n, snap),
               const SizedBox(height: 12),
