@@ -762,8 +762,13 @@ if [[ "$SKIP_FLUTTER" -eq 0 ]]; then
   fi
   cp -f "${TARGET_DIR}/service" "${APP_BUNDLE}/Contents/MacOS/service"
   chmod +x "${APP_BUNDLE}/Contents/MacOS/service"
-  # Re-seal ad-hoc signature after bundling service into Contents/MacOS (inside-out, never --deep)
-  # while explicitly preserving the configuration's entitlements plist.
+  if [[ -x "${REPO_ROOT}/scripts/build-desk-sync-shortcuts.sh" ]]; then
+    echo "==> Bundling pre-signed Desk Sync Focus shortcuts into Contents/Resources/shortcuts..."
+    "${REPO_ROOT}/scripts/build-desk-sync-shortcuts.sh" \
+      --output-dir "${APP_BUNDLE}/Contents/Resources/shortcuts"
+  fi
+  # Re-seal ad-hoc signature after bundling service & shortcuts into the app bundle (inside-out,
+  # never --deep) while explicitly preserving the configuration's entitlements plist.
   codesign --force --sign - "${APP_BUNDLE}/Contents/MacOS/service"
   codesign --force --sign - --entitlements "${ENTITLEMENTS_FILE}" "${APP_BUNDLE}"
   echo "==> Built app bundle: ${APP_BUNDLE}"

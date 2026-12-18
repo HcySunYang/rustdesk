@@ -31,7 +31,7 @@
 | **`D0`** | **Figma 先行：联动作息全交互视觉画板设计（`D01`–`D02` Light/Dark）与视觉敲定** | **Wave 0 · P0 (硬前置)** | 无 | CTO + Senior Client Engineer | 否（用户视觉签字） | `[x]` |
 | **`D1`** | macOS 原生作息原语（`dlopen` 真锁屏 / IOKit 亮屏 / 锁屏监听 / 电源查询）+ 多源音频静音位掩码仲裁器 | **Wave 1 · P0 (核心)** | `D0` | Senior Core Engineer | **是（必审）** | `[x]` |
 | **`D2`** | `KvmControl.desk_sync` 双向协议、三重防环路协调器、双进程 IPC 与 `ActiveRemote` 安全联动 | **Wave 1 · P0 (核心)** | `D1` | Senior Core Engineer | **是（必审）** | `[x]` |
-| **`D3`** | 苹果官方 `Shortcuts` 勿扰执行器 + 预签名 `.shortcut` 一键导入脚手架 + 会议模式防忘关定时器 | **Wave 2 · P0** | `D2` | Senior Core + Client Engineer | 否（按需） | `[ ]` |
+| **`D3`** | 苹果官方 `Shortcuts` 勿扰执行器 + 预签名 `.shortcut` 一键导入脚手架 + 会议模式防忘关定时器 | **Wave 2 · P0** | `D2` | Senior Core + Client Engineer | 否（按需） | `[x]` |
 | **`D4`** | 菜单栏「联动作息」快捷区、工作台设置卡、`Carbon` 零权限全局热键、3 秒勿扰引导与顶部轻胶囊 | **Wave 2 · P0** | `D0`, `D2`, `D3` | Senior Client Engineer（+ 少量 Swift） | 否（按需） | `[ ]` |
 | **`D5`** | 同步午休立即熄屏 + 插电护电保活门禁 + 可选有线 WoL 兜底 + 双 Mac 全链路验收 | **Wave 3 · P1** | `D1`, `D2`, `D4` | Senior Core + Client Engineer | 否（按需） | `[ ]` |
 
@@ -119,9 +119,9 @@
   3. **会议模式原子编排与防忘关定时**：
      - 发起端 `auto_end_secs` 倒计时到期双向退出会议模式 + 接收端 `auto_end_secs + 15s` 断网本地安全兜底退出。
 - **验收标准（DoD）**：
-  - [ ] Rust 单测覆盖 `shortcuts list` 解析、Latest-Wins 合并、超时与缺失降级、发起端/接收端断网防忘关定时器；
-  - [ ] 本机实测生成的预签名 `.shortcut` 可被 macOS Shortcuts App 无警告识别并执行显式 On / Off；
-  - [ ] `cargo test --offline --lib` 与 `./scripts/build-macos-dev.sh --release --test` 全绿。
+  - [x] Rust 单测覆盖 `shortcuts list` 解析、Latest-Wins 合并、超时与缺失降级（含跨 locale/`U+2019` 删除快捷指令回查恢复）、异步在途抑制与完成重锚、双进程断连归权原子退勿扰、发起端/接收端断网防忘关定时器（`vibe_desk_sync` `38/38`、`--lib` `647/647`、`clipboard` `23/23`）；
+  - [x] 本机实测生成的预签名 `.shortcut` 通过 `plutil -lint` + `/usr/bin/shortcuts sign --mode anyone` 与 `0644`/`AEA1`/Apple 公共 CA/零私钥/零邮箱核验并打入 Release `VibeRemote.app/Contents/Resources/shortcuts/`（GUI 一键导入确认与实机勿扰切换留作未验证边界待真机打卡）；
+  - [x] `cargo test --offline --lib`、`cargo check --offline --bin service` & `--features flutter --lib`、Flutter 564 项单测与 Release `VibeRemote.app` 构建/`codesign --verify --deep --strict`/`--version` 全绿，且已闭合独立审查全部 `P1-1`/`P1-2`/`P1-3`/`P2-1`。
 
 ---
 

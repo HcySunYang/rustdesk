@@ -2,7 +2,7 @@ use super::{
     audio_arbiter::MUTE_OWNER_LOCK_SYNC,
     config::{
         DeskSyncConfig, DeskSyncEventSummary, DeskSyncStateSnapshot, DeskSyncTriggerAction,
-        DeskSyncTriggerRequest, DESK_SYNC_EVENT_NAME,
+        DeskSyncTriggerRequest, DESK_SYNC_EVENT_NAME, MAX_MEETING_MINS,
     },
     native::DeskSyncOsEvent,
 };
@@ -26,6 +26,7 @@ pub const SUPPRESS_LOCK_WINDOW: Duration = Duration::from_secs(4);
 pub const SUPPRESS_UNLOCK_WINDOW: Duration = Duration::from_secs(2);
 pub const SUPPRESS_FOCUS_WINDOW: Duration = Duration::from_secs(3);
 pub const LOCK_ACK_TIMEOUT: Duration = Duration::from_millis(180);
+pub const MEETING_RECEIVER_GRACE_SECS: u64 = 15;
 
 pub const RESULT_OK: &str = "ok";
 pub const RESULT_DND_SHORTCUT_MISSING: &str = "dnd_shortcut_missing";
@@ -180,6 +181,72 @@ struct PendingLock {
     is_lunch: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MeetingTimerRole {
+    /// Local machine initiated the timed meeting: expires at `auto_end_secs` and exits both peers.
+    Initiator,
+    /// Remote peer initiated the timed meeting: local safety net fires at `auto_end_secs + 15s`
+    /// if the initiator disconnects or fails to deliver `MEETING_MODE(enabled=false)`.
+    ReceiverSafetyNet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ActiveMeetingTimer {
+    role: MeetingTimerRole,
+    display_deadline: Instant,
+    fire_deadline: Instant,
+    next_ui_tick: Instant,
+}
+
+impl ActiveMeetingTimer {
+    fn new(role: MeetingTimerRole, now: Instant, auto_end_secs: u32) -> Option<Self> {
+        let clamped = auto_end_secs.min(MAX_MEETING_MINS.saturating_mul(60));
+        if clamped == 0 {
+            return None;
+        }
+        let display_deadline = now + Duration::from_secs(clamped as u64);
+        let fire_deadline = match role {
+            MeetingTimerRole::Initiator => display_deadline,
+            MeetingTimerRole::ReceiverSafetyNet => {
+                display_deadline + Duration::from_secs(MEETING_RECEIVER_GRACE_SECS)
+            }
+        };
+        let next_ui_tick = Self::compute_next_ui_tick(now, display_deadline, fire_deadline);
+        Some(Self {
+            role,
+            display_deadline,
+            fire_deadline,
+            next_ui_tick,
+        })
+    }
+
+    fn compute_next_ui_tick(
+        now: Instant,
+        display_deadline: Instant,
+        fire_deadline: Instant,
+    ) -> Instant {
+        let rem = display_deadline.saturating_duration_since(now);
+        if rem.is_zero() {
+            return fire_deadline;
+        }
+        let step = if rem > Duration::from_secs(60) {
+            Duration::from_secs(30)
+        } else {
+            Duration::from_secs(5)
+        };
+        (now + step).min(display_deadline).min(fire_deadline)
+    }
+
+    fn remaining_secs(&self, now: Instant) -> u32 {
+        let rem_ms = self.display_deadline.saturating_duration_since(now).as_millis();
+        ((rem_ms + 999) / 1000).min(u32::MAX as u128) as u32
+    }
+
+    fn next_wakeup(&self) -> Instant {
+        self.fire_deadline.min(self.next_ui_tick)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DeskSyncCoordinator {
     config: DeskSyncConfig,
@@ -207,9 +274,15 @@ pub struct DeskSyncCoordinator {
     suppress_lock_until: Option<Instant>,
     suppress_unlock_until: Option<Instant>,
     suppress_focus_until: Option<Instant>,
+    // Async ShortcutsFocusExecutor in-flight tracking (`completed < latest` => in flight):
+    latest_focus_gen: u64,
+    completed_focus_gen: u64,
 
     // Active Lock Desk / Lunch Break 180ms ACK wait state:
     pending_lock: Option<PendingLock>,
+
+    // Anti-forget auto-end timer for Meeting Mode (initiator countdown / receiver +15s safety net):
+    meeting_timer: Option<ActiveMeetingTimer>,
 }
 
 impl DeskSyncCoordinator {
@@ -238,7 +311,10 @@ impl DeskSyncCoordinator {
             suppress_lock_until: None,
             suppress_unlock_until: None,
             suppress_focus_until: None,
+            latest_focus_gen: 0,
+            completed_focus_gen: 0,
             pending_lock: None,
+            meeting_timer: None,
         }
     }
 
@@ -271,25 +347,99 @@ impl DeskSyncCoordinator {
     pub fn set_dnd_active_after_hook(&mut self, enabled: bool, result_code: &str) {
         if result_code == RESULT_OK {
             self.dnd_active = enabled;
+        } else if result_code == RESULT_DND_SHORTCUT_MISSING {
+            if let Some(summary) = self.last_event_summary.as_mut() {
+                if summary.result_code.is_none() {
+                    summary.result_code = Some(RESULT_DND_SHORTCUT_MISSING.to_owned());
+                }
+            }
         }
     }
 
-    /// Clears local meeting state during a dual-process ownership handoff without sending
-    /// peer payloads or toggling Focus DND. Returns `true` if meeting state was active.
+    #[inline]
+    pub fn is_focus_in_flight(&self) -> bool {
+        self.completed_focus_gen < self.latest_focus_gen
+    }
+
+    /// Records that an async Focus DND shortcut invocation with monotonic `generation` has been
+    /// dispatched to `ShortcutsFocusExecutor`, arming echo suppression while it is in flight.
+    pub fn on_focus_dispatched(&mut self, generation: u64, now: Instant) {
+        if generation > self.latest_focus_gen {
+            self.latest_focus_gen = generation;
+        }
+        self.suppress_focus_until = Some(now + SUPPRESS_FOCUS_WINDOW);
+    }
+
+    /// Handles completion of an async Focus DND shortcut invocation.
+    /// - Re-anchors `suppress_focus_until = now + SUPPRESS_FOCUS_WINDOW` whenever `run_shortcut`
+    ///   actually executed, covering macOS `NSDistributedNotificationCenter` delivery latency even
+    ///   when cold-start `shortcuts run` exceeds the initial 3s enqueue window.
+    /// - Updates `dnd_active` ONLY if `generation == latest_focus_gen` (never letting a superseded
+    ///   in-flight job clobber a newer desired state).
+    pub fn on_focus_completed(
+        &mut self,
+        generation: u64,
+        enabled: bool,
+        result_code: &str,
+        executed_shortcut: bool,
+        now: Instant,
+    ) {
+        if generation > self.completed_focus_gen {
+            self.completed_focus_gen = generation;
+        }
+        if executed_shortcut {
+            self.suppress_focus_until = Some(now + SUPPRESS_FOCUS_WINDOW);
+        }
+        if generation == self.latest_focus_gen {
+            self.set_dnd_active_after_hook(enabled, result_code);
+        }
+    }
+
+    /// Clears local meeting state during a dual-process ownership handoff (`--server` -> GUI)
+    /// without sending peer payloads or toggling Focus DND (the adopting process keeps it active).
+    /// Returns `true` if meeting state was active.
     pub fn clear_local_meeting_for_handoff(&mut self) -> bool {
-        if !self.meeting_active && self.meeting_remaining_secs == 0 {
+        if !self.meeting_active && self.meeting_remaining_secs == 0 && self.meeting_timer.is_none()
+        {
             return false;
         }
         self.meeting_active = false;
         self.meeting_remaining_secs = 0;
+        self.meeting_timer = None;
         true
+    }
+
+    /// Tears down an active GUI-owned meeting when controller disconnects and authority returns
+    /// to standalone `--server` (which never entered meeting mode). Atomically clears the timer,
+    /// releases `MUTE_OWNER_MEETING`, and turns off macOS Focus DND so Focus never gets stuck on.
+    pub fn exit_local_meeting_on_authority_return(
+        &mut self,
+        now: Instant,
+    ) -> Vec<CoordinatorEffect> {
+        if !self.clear_local_meeting_for_handoff() {
+            return Vec::new();
+        }
+        self.suppress_focus_until = Some(now + SUPPRESS_FOCUS_WINDOW);
+        vec![
+            CoordinatorEffect::SetMeetingMute(false),
+            CoordinatorEffect::SetFocusDnd {
+                enabled: false,
+                ack_target: None,
+            },
+        ]
     }
 
     /// Adopts an active idle meeting handed off from standalone `--server` once `--server`
     /// confirms release of `MUTE_OWNER_MEETING`, preserving single-writer audio mute ownership.
-    pub fn adopt_handed_off_meeting(&mut self, remaining_secs: u32) -> Vec<CoordinatorEffect> {
+    pub fn adopt_handed_off_meeting(
+        &mut self,
+        remaining_secs: u32,
+        now: Instant,
+    ) -> Vec<CoordinatorEffect> {
+        let clamped = remaining_secs.min(MAX_MEETING_MINS.saturating_mul(60));
         self.meeting_active = true;
-        self.meeting_remaining_secs = remaining_secs;
+        self.meeting_remaining_secs = clamped;
+        self.meeting_timer = ActiveMeetingTimer::new(MeetingTimerRole::Initiator, now, clamped);
         let mut effects = vec![CoordinatorEffect::SetMeetingMute(true)];
         if self.peer_connected {
             effects.push(CoordinatorEffect::SendPayload(
@@ -375,7 +525,12 @@ impl DeskSyncCoordinator {
     }
 
     pub fn next_deadline(&self) -> Option<Instant> {
-        self.pending_lock.as_ref().map(|p| p.deadline)
+        let lock_dl = self.pending_lock.as_ref().map(|p| p.deadline);
+        let meeting_dl = self.meeting_timer.as_ref().map(|t| t.next_wakeup());
+        match (lock_dl, meeting_dl) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     pub fn has_pending_lock(&self) -> bool {
@@ -463,17 +618,71 @@ impl DeskSyncCoordinator {
         ]
     }
 
-    /// Periodic tick driven by `next_deadline()`. Releases pending Lock Desk / Lunch Break
-    /// once the 180ms ACK wait window elapses.
+    /// Periodic tick driven by `next_deadline()`.
+    /// 1. Releases pending Lock Desk / Lunch Break once the 180ms ACK wait window elapses.
+    /// 2. Drives Meeting Mode anti-forget countdowns:
+    ///    - Initiator: auto-exits locally and broadcasts `MEETING_MODE(enabled=false)` at `auto_end_secs`.
+    ///    - Receiver: local offline safety net auto-exits at `auto_end_secs + 15s` if initiator never turned it off.
     pub fn on_tick(&mut self, now: Instant) -> Vec<CoordinatorEffect> {
+        let mut effects = Vec::new();
         if let Some(pending) = &self.pending_lock {
             if now >= pending.deadline {
                 if let Some(pending) = self.pending_lock.take() {
-                    return self.finalize_pending_lock(pending, now, Some("ack_timeout"));
+                    effects.extend(self.finalize_pending_lock(pending, now, Some("ack_timeout")));
                 }
             }
         }
-        Vec::new()
+
+        if let Some(timer) = self.meeting_timer {
+            if now >= timer.fire_deadline {
+                self.meeting_timer = None;
+                self.meeting_active = false;
+                self.meeting_remaining_secs = 0;
+                self.suppress_focus_until = Some(now + SUPPRESS_FOCUS_WINDOW);
+
+                effects.push(CoordinatorEffect::SetMeetingMute(false));
+                effects.push(CoordinatorEffect::SetFocusDnd {
+                    enabled: false,
+                    ack_target: None,
+                });
+
+                let event_code = match timer.role {
+                    MeetingTimerRole::Initiator => {
+                        if self.can_send_to_peer() {
+                            let mut payload = DeskSyncPayload::new();
+                            payload.event_id = allocate_event_id();
+                            payload.origin_peer_id = self.local_peer_id.clone();
+                            payload.action = DeskSyncAction::DESK_SYNC_MEETING_MODE.into();
+                            payload.enabled = false;
+                            payload.auto_end_secs = 0;
+                            payload.hops = 0;
+                            effects.push(CoordinatorEffect::SendPayload(payload));
+                            "meeting_auto_ended_synced"
+                        } else {
+                            "meeting_auto_ended_local"
+                        }
+                    }
+                    MeetingTimerRole::ReceiverSafetyNet => "meeting_auto_ended_safety_net",
+                };
+                self.set_last_event(event_code, None, None);
+                effects.push(CoordinatorEffect::PublishState);
+            } else if now >= timer.next_ui_tick {
+                let new_rem = timer.remaining_secs(now);
+                let mut updated = timer;
+                updated.next_ui_tick = ActiveMeetingTimer::compute_next_ui_tick(
+                    now,
+                    updated.display_deadline,
+                    updated.fire_deadline,
+                );
+                self.meeting_timer = Some(updated);
+                if self.meeting_remaining_secs != new_rem {
+                    self.meeting_remaining_secs = new_rem;
+                    effects.push(CoordinatorEffect::PublishState);
+                }
+            }
+        }
+
+        effects
     }
 
     /// Handles a user-initiated action (menu bar, hotkey, or `desk_sync_trigger`).
@@ -585,11 +794,12 @@ impl DeskSyncCoordinator {
                     _ => unreachable!(),
                 };
                 let auto_end_secs = if target_enabled {
-                    if req.auto_end_secs > 0 {
+                    let raw = if req.auto_end_secs > 0 {
                         req.auto_end_secs
                     } else {
                         self.config.meeting_default_mins.saturating_mul(60)
-                    }
+                    };
+                    raw.min(MAX_MEETING_MINS.saturating_mul(60))
                 } else {
                     0
                 };
@@ -597,6 +807,11 @@ impl DeskSyncCoordinator {
                 self.suppress_focus_until = Some(now + SUPPRESS_FOCUS_WINDOW);
                 self.meeting_active = target_enabled;
                 self.meeting_remaining_secs = auto_end_secs;
+                self.meeting_timer = if target_enabled {
+                    ActiveMeetingTimer::new(MeetingTimerRole::Initiator, now, auto_end_secs)
+                } else {
+                    None
+                };
 
                 let mut effects = vec![
                     CoordinatorEffect::SetMeetingMute(target_enabled),
@@ -716,6 +931,12 @@ impl DeskSyncCoordinator {
                 effects
             }
             DeskSyncOsEvent::DndEnabled | DeskSyncOsEvent::DndDisabled => {
+                // While an async `ShortcutsFocusExecutor` invocation is in flight, ignore
+                // intermediate/superseded macOS DND notifications so they neither clobber
+                // `dnd_active` nor echo stale state back to the peer.
+                if self.is_focus_in_flight() {
+                    return Vec::new();
+                }
                 let enabled = event == DeskSyncOsEvent::DndEnabled;
                 self.dnd_active = enabled;
                 let mut effects = Vec::new();
@@ -883,11 +1104,23 @@ impl DeskSyncCoordinator {
                 }
 
                 self.suppress_focus_until = Some(now + SUPPRESS_FOCUS_WINDOW);
-                self.meeting_active = payload.enabled;
-                self.meeting_remaining_secs = if payload.enabled {
-                    payload.auto_end_secs
+                let clamped_auto_end = if payload.enabled {
+                    payload
+                        .auto_end_secs
+                        .min(MAX_MEETING_MINS.saturating_mul(60))
                 } else {
                     0
+                };
+                self.meeting_active = payload.enabled;
+                self.meeting_remaining_secs = clamped_auto_end;
+                self.meeting_timer = if payload.enabled {
+                    ActiveMeetingTimer::new(
+                        MeetingTimerRole::ReceiverSafetyNet,
+                        now,
+                        clamped_auto_end,
+                    )
+                } else {
+                    None
                 };
                 self.peer_meeting_active = payload.enabled;
                 self.set_last_event(
@@ -1525,7 +1758,7 @@ mod tests {
 
         // Step 2: controller GUI adopts the handed-off meeting after `--server` confirms release.
         let mut gui = test_coordinator();
-        let fx = gui.adopt_handed_off_meeting(1800);
+        let fx = gui.adopt_handed_off_meeting(1800, t0);
         assert!(gui.snapshot().meeting_active);
         assert_eq!(gui.snapshot().meeting_remaining_secs, 1800);
         assert!(fx
@@ -1540,6 +1773,16 @@ mod tests {
         assert!(!fx
             .iter()
             .any(|e| matches!(e, CoordinatorEffect::SetFocusDnd { .. })));
+
+        // Handed-off timer remains armed on GUI and auto-ends at t0 + 1800s.
+        let end_fx = gui.on_tick(t0 + Duration::from_secs(1800));
+        assert!(!gui.snapshot().meeting_active);
+        assert!(end_fx
+            .iter()
+            .any(|e| matches!(e, CoordinatorEffect::SetMeetingMute(false))));
+        assert!(end_fx
+            .iter()
+            .any(|e| matches!(e, CoordinatorEffect::SetFocusDnd { enabled: false, .. })));
     }
 
     #[test]
@@ -1635,5 +1878,255 @@ mod tests {
                 ack_target: Some((501, Some(42))),
             }
         )));
+    }
+
+    #[test]
+    fn meeting_initiator_auto_end_countdown_exits_both_peers_and_suppresses_echo() {
+        let mut c = test_coordinator();
+        let t0 = Instant::now();
+
+        let _ = c.trigger_local(
+            DeskSyncTriggerRequest {
+                action: DeskSyncTriggerAction::MeetingOn,
+                auto_end_secs: 90,
+            },
+            t0,
+        );
+        assert!(c.snapshot().meeting_active);
+        assert_eq!(c.snapshot().meeting_remaining_secs, 90);
+        assert_eq!(c.next_deadline(), Some(t0 + Duration::from_secs(30)));
+
+        // Mid-countdown tick refreshes remaining_secs for UI without ending meeting.
+        let mid_fx = c.on_tick(t0 + Duration::from_secs(30));
+        assert!(c.snapshot().meeting_active);
+        assert_eq!(c.snapshot().meeting_remaining_secs, 60);
+        assert!(mid_fx
+            .iter()
+            .any(|e| matches!(e, CoordinatorEffect::PublishState)));
+        assert!(!mid_fx
+            .iter()
+            .any(|e| matches!(e, CoordinatorEffect::SetMeetingMute(false))));
+
+        // At t0 + 90s: initiator exits locally AND broadcasts MEETING_MODE(enabled=false).
+        let end_fx = c.on_tick(t0 + Duration::from_secs(90));
+        assert!(!c.snapshot().meeting_active);
+        assert_eq!(c.snapshot().meeting_remaining_secs, 0);
+        assert!(c.next_deadline().is_none());
+        assert!(end_fx
+            .iter()
+            .any(|e| matches!(e, CoordinatorEffect::SetMeetingMute(false))));
+        assert!(end_fx.iter().any(|e| matches!(
+            e,
+            CoordinatorEffect::SetFocusDnd {
+                enabled: false,
+                ack_target: None,
+            }
+        )));
+        assert!(end_fx.iter().any(|e| matches!(
+            e,
+            CoordinatorEffect::SendPayload(p)
+                if p.action.enum_value() == Ok(DeskSyncAction::DESK_SYNC_MEETING_MODE)
+                    && !p.enabled
+                    && p.hops == 0
+        )));
+
+        // OS DND Disabled right after auto-end must be suppressed (no duplicate FOCUS_DND echo).
+        let echo_fx =
+            c.handle_os_event(DeskSyncOsEvent::DndDisabled, t0 + Duration::from_secs(91), true);
+        assert!(!echo_fx
+            .iter()
+            .any(|e| matches!(e, CoordinatorEffect::SendPayload(_))));
+    }
+
+    #[test]
+    fn meeting_receiver_offline_safety_net_exits_locally_at_auto_end_plus_15s() {
+        let mut c = test_coordinator();
+        let t0 = Instant::now();
+
+        let mut meet = make_remote_payload(DeskSyncAction::DESK_SYNC_MEETING_MODE, 600, 0);
+        meet.enabled = true;
+        meet.auto_end_secs = 60;
+        let _ = c.handle_remote_payload(meet, Some(7), t0);
+        assert!(c.snapshot().meeting_active);
+        assert_eq!(c.snapshot().meeting_remaining_secs, 60);
+
+        // Simulate mid-meeting network disconnect: receiver safety net MUST stay armed!
+        let _ = c.on_peer_disconnected(t0 + Duration::from_secs(10));
+        assert!(c.snapshot().meeting_active);
+        assert!(c.next_deadline().is_some());
+
+        // At t0 + 60s (nominal end): remaining hits 0, still waiting 15s grace for initiator packet.
+        let _ = c.on_tick(t0 + Duration::from_secs(60));
+        assert!(c.snapshot().meeting_active);
+        assert_eq!(c.snapshot().meeting_remaining_secs, 0);
+
+        // At t0 + 74s: still inside +15s grace window.
+        let _ = c.on_tick(t0 + Duration::from_secs(74));
+        assert!(c.snapshot().meeting_active);
+
+        // At t0 + 75s (auto_end_secs + 15s): offline safety net exits locally WITHOUT sending peer payload.
+        let safety_fx = c.on_tick(t0 + Duration::from_secs(60 + MEETING_RECEIVER_GRACE_SECS));
+        assert!(!c.snapshot().meeting_active);
+        assert_eq!(c.snapshot().meeting_remaining_secs, 0);
+        assert!(c.next_deadline().is_none());
+        assert!(safety_fx
+            .iter()
+            .any(|e| matches!(e, CoordinatorEffect::SetMeetingMute(false))));
+        assert!(safety_fx.iter().any(|e| matches!(
+            e,
+            CoordinatorEffect::SetFocusDnd {
+                enabled: false,
+                ack_target: None,
+            }
+        )));
+        assert!(!safety_fx
+            .iter()
+            .any(|e| matches!(e, CoordinatorEffect::SendPayload(_))));
+        assert_eq!(
+            c.snapshot()
+                .last_event_summary
+                .as_ref()
+                .map(|s| s.code.as_str()),
+            Some("meeting_auto_ended_safety_net")
+        );
+    }
+
+    #[test]
+    fn meeting_receiver_normal_remote_off_cancels_safety_net_timer() {
+        let mut c = test_coordinator();
+        let t0 = Instant::now();
+
+        let mut on = make_remote_payload(DeskSyncAction::DESK_SYNC_MEETING_MODE, 610, 0);
+        on.enabled = true;
+        on.auto_end_secs = 60;
+        let _ = c.handle_remote_payload(on, Some(7), t0);
+        assert!(c.next_deadline().is_some());
+
+        // Initiator cleanly turns meeting off at t0 + 60s.
+        let mut off = make_remote_payload(DeskSyncAction::DESK_SYNC_MEETING_MODE, 611, 0);
+        off.enabled = false;
+        let _ = c.handle_remote_payload(off, Some(7), t0 + Duration::from_secs(60));
+        assert!(!c.snapshot().meeting_active);
+        assert!(c.next_deadline().is_none());
+
+        // At t0 + 75s: no stray safety net effects fire.
+        assert!(c
+            .on_tick(t0 + Duration::from_secs(60 + MEETING_RECEIVER_GRACE_SECS))
+            .is_empty());
+    }
+
+    #[test]
+    fn async_focus_in_flight_and_completion_reanchor_prevent_late_echo_and_inversion() {
+        let mut c = test_coordinator();
+        let t0 = Instant::now();
+
+        // Scenario A: slow cold-start `shortcuts run` takes 3.5s (> 3s initial SUPPRESS_FOCUS_WINDOW).
+        let _ = c.trigger_local(
+            DeskSyncTriggerRequest {
+                action: DeskSyncTriggerAction::MeetingOn,
+                auto_end_secs: 0,
+            },
+            t0,
+        );
+        c.on_focus_dispatched(1, t0);
+        assert!(c.is_focus_in_flight());
+
+        // OS notification arriving at t0 + 3.4s while gen 1 is STILL in flight is ignored.
+        let mid_os =
+            c.handle_os_event(DeskSyncOsEvent::DndEnabled, t0 + Duration::from_millis(3400), true);
+        assert!(mid_os.is_empty());
+
+        // Gen 1 completes at t0 + 3.5s -> re-anchors suppression window to t0 + 6.5s.
+        c.on_focus_completed(1, true, RESULT_OK, true, t0 + Duration::from_millis(3500));
+        assert!(!c.is_focus_in_flight());
+        assert!(c.snapshot().dnd_active);
+
+        // Async OS DND notification delivered 300ms after completion (t0 + 3.8s) MUST NOT echo.
+        let post_os =
+            c.handle_os_event(DeskSyncOsEvent::DndEnabled, t0 + Duration::from_millis(3800), true);
+        assert!(!post_os
+            .iter()
+            .any(|e| matches!(e, CoordinatorEffect::SendPayload(_))));
+
+        // Scenario B: rapid double-toggle (Off gen 2 dispatched while gen 1 was superseded -> gen 3).
+        let t1 = t0 + Duration::from_secs(10);
+        c.on_focus_dispatched(2, t1);
+        c.on_focus_dispatched(3, t1 + Duration::from_millis(400));
+        assert!(c.is_focus_in_flight());
+
+        // Superseded gen 2 finishes at t1 + 3.6s while gen 3 is still in flight:
+        // must NOT clear in-flight, must NOT overwrite dnd_active, and OS callback must NOT echo.
+        c.on_focus_completed(2, true, RESULT_OK, true, t1 + Duration::from_millis(3600));
+        assert!(c.is_focus_in_flight());
+        let stale_os = c.handle_os_event(
+            DeskSyncOsEvent::DndEnabled,
+            t1 + Duration::from_millis(3700),
+            true,
+        );
+        assert!(stale_os.is_empty());
+
+        // Final gen 3 (Off) finishes -> clears in-flight, sets dnd_active = false, re-anchors window.
+        c.on_focus_completed(3, false, RESULT_OK, true, t1 + Duration::from_millis(4100));
+        assert!(!c.is_focus_in_flight());
+        assert!(!c.snapshot().dnd_active);
+        let final_os = c.handle_os_event(
+            DeskSyncOsEvent::DndDisabled,
+            t1 + Duration::from_millis(4300),
+            true,
+        );
+        assert!(!final_os
+            .iter()
+            .any(|e| matches!(e, CoordinatorEffect::SendPayload(_))));
+
+        // After the re-anchored 3s window expires, a real manual toggle in Control Center syncs normally.
+        let manual_os = c.handle_os_event(
+            DeskSyncOsEvent::DndEnabled,
+            t1 + Duration::from_millis(7200),
+            true,
+        );
+        assert!(manual_os.iter().any(|e| matches!(
+            e,
+            CoordinatorEffect::SendPayload(p)
+                if p.action.enum_value() == Ok(DeskSyncAction::DESK_SYNC_FOCUS_DND) && p.enabled
+        )));
+    }
+
+    #[test]
+    fn authority_return_tears_down_gui_meeting_mute_timer_and_focus_dnd_atomically() {
+        let mut gui = test_coordinator();
+        let t0 = Instant::now();
+
+        let _ = gui.trigger_local(
+            DeskSyncTriggerRequest {
+                action: DeskSyncTriggerAction::MeetingOn,
+                auto_end_secs: 1800,
+            },
+            t0,
+        );
+        assert!(gui.snapshot().meeting_active);
+        assert!(gui.next_deadline().is_some());
+
+        // Controller disconnects while standalone `--server` IPC is connected:
+        // authority returns to `--server` (which never started meeting mode), so GUI must
+        // atomically clear timer, unmute, AND turn off macOS Focus DND.
+        let cleanup_fx = gui.exit_local_meeting_on_authority_return(t0 + Duration::from_secs(10));
+        assert!(!gui.snapshot().meeting_active);
+        assert_eq!(gui.snapshot().meeting_remaining_secs, 0);
+        assert!(gui.next_deadline().is_none());
+        assert!(cleanup_fx
+            .iter()
+            .any(|e| matches!(e, CoordinatorEffect::SetMeetingMute(false))));
+        assert!(cleanup_fx.iter().any(|e| matches!(
+            e,
+            CoordinatorEffect::SetFocusDnd {
+                enabled: false,
+                ack_target: None,
+            }
+        )));
+
+        // Calling again when inactive is a clean no-op.
+        assert!(gui
+            .exit_local_meeting_on_authority_return(t0 + Duration::from_secs(11))
+            .is_empty());
     }
 }

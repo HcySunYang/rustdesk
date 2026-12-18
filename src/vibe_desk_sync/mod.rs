@@ -1,6 +1,7 @@
 pub mod audio_arbiter;
 pub mod config;
 pub mod coordinator;
+pub mod focus;
 pub mod native;
 
 use audio_arbiter::{
@@ -16,6 +17,10 @@ use config::{
 use coordinator::{
     can_forward_payload, make_desk_sync_kvm_message, CoordinatorEffect, DeskSyncCoordinator,
     FocusDndHook, LocalActionRoute, ProcessOwnershipContext, StubFocusDndHook, RESULT_OK,
+    RESULT_SUPPRESSED,
+};
+use focus::{
+    FocusExecutorEvent, FocusShortcutKind, MacShortcutsBackend, ShortcutsFocusExecutor,
 };
 use crate::server::ConnInner;
 use hbb_common::{config::Config, log, tokio::sync::broadcast, ResultType};
@@ -40,6 +45,7 @@ static CONTROLLER_CONNECTED: AtomicBool = AtomicBool::new(false);
 static HOST_PEER_COUNT: AtomicUsize = AtomicUsize::new(0);
 static SERVER_IPC_CONNECTED: AtomicBool = AtomicBool::new(false);
 static SERVER_HAS_HOST_PEER: AtomicBool = AtomicBool::new(false);
+static CUSTOM_FOCUS_HOOK_INSTALLED: AtomicBool = AtomicBool::new(false);
 #[cfg(not(test))]
 static OBSERVER_STARTED: Once = Once::new();
 
@@ -94,6 +100,7 @@ enum RuntimeMsg {
     },
     CheckShortcuts,
     InstallShortcut(String),
+    FocusExecutor(FocusExecutorEvent),
     ReleaseIdleMeeting,
     RefreshFromServerMirror,
 }
@@ -104,9 +111,11 @@ struct PendingServerMeetingHandoff {
     deadline: Instant,
 }
 
-/// Allows Task D3 to plug in the Shortcuts-backed Focus DND executor without altering D2 code.
+/// Optional synchronous Focus DND hook override (mainly for tests); production runtime uses the
+/// asynchronous Latest-Wins `ShortcutsFocusExecutor` by default.
 pub fn install_focus_dnd_hook(hook: Arc<dyn FocusDndHook>) {
     *FOCUS_DND_HOOK.write().unwrap_or_else(|e| e.into_inner()) = hook;
+    CUSTOM_FOCUS_HOOK_INSTALLED.store(true, Ordering::Release);
 }
 
 fn current_focus_hook() -> Arc<dyn FocusDndHook> {
@@ -266,9 +275,10 @@ fn ensure_os_observer_started() {
 fn ensure_worker() -> &'static Sender<RuntimeMsg> {
     WORKER_TX.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<RuntimeMsg>();
+        let worker_tx = tx.clone();
         let spawn_res = std::thread::Builder::new()
             .name("vibe-desk-sync".to_owned())
-            .spawn(move || run_worker_loop(rx));
+            .spawn(move || run_worker_loop(rx, worker_tx));
         if let Err(err) = spawn_res {
             log::error!("Failed to spawn vibe-desk-sync worker thread: {err}");
         }
@@ -367,6 +377,7 @@ fn execute_effects(
     coordinator: &mut DeskSyncCoordinator,
     host_peers: &HashMap<i32, (ConnInner, String)>,
     pending_server_handoff: &mut Option<PendingServerMeetingHandoff>,
+    focus_executor: &ShortcutsFocusExecutor,
 ) {
     let mut should_publish = false;
     for effect in effects {
@@ -428,22 +439,39 @@ fn execute_effects(
                 enabled,
                 ack_target,
             } => {
-                let hook = current_focus_hook();
-                let result_code = match hook.set_dnd(enabled) {
-                    Ok(()) => RESULT_OK,
-                    Err(code) => code,
-                };
-                coordinator.set_dnd_active_after_hook(enabled, result_code);
-                if let Some((ack_event_id, reply_conn_id)) = ack_target {
-                    send_ack_to_origin(
-                        coordinator,
-                        ack_event_id,
-                        result_code,
-                        reply_conn_id,
-                        host_peers,
-                    );
+                if CUSTOM_FOCUS_HOOK_INSTALLED.load(Ordering::Acquire) {
+                    let hook = current_focus_hook();
+                    let result_code = match hook.set_dnd(enabled) {
+                        Ok(()) => RESULT_OK,
+                        Err(code) => code,
+                    };
+                    coordinator.set_dnd_active_after_hook(enabled, result_code);
+                    if let Some((ack_event_id, reply_conn_id)) = ack_target {
+                        send_ack_to_origin(
+                            coordinator,
+                            ack_event_id,
+                            result_code,
+                            reply_conn_id,
+                            host_peers,
+                        );
+                    }
+                    should_publish = true;
+                } else {
+                    // Non-blocking Latest-Wins dispatch onto dedicated `vibe-desk-focus` thread so
+                    // `/usr/bin/shortcuts run` never stalls CoreAudio mute or `<50ms` lock sync.
+                    let (gen_id, superseded_ack) =
+                        focus_executor.request_set_dnd(enabled, ack_target);
+                    coordinator.on_focus_dispatched(gen_id, Instant::now());
+                    if let Some((ack_event_id, reply_conn_id)) = superseded_ack {
+                        send_ack_to_origin(
+                            coordinator,
+                            ack_event_id,
+                            RESULT_SUPPRESSED,
+                            reply_conn_id,
+                            host_peers,
+                        );
+                    }
                 }
-                should_publish = true;
             }
             CoordinatorEffect::PublishState => {
                 should_publish = true;
@@ -455,7 +483,7 @@ fn execute_effects(
     }
 }
 
-fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>) {
+fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>, worker_tx: Sender<RuntimeMsg>) {
     let initial_cfg = DeskSyncConfig::load_from_local_config();
     apply_hotkeys_to_kvm_tap(&initial_cfg);
 
@@ -467,14 +495,25 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>) {
     let mut host_peers: HashMap<i32, (ConnInner, String)> = HashMap::new();
     let mut pending_server_handoff: Option<PendingServerMeetingHandoff> = None;
 
-    let (on_ready, off_ready) = current_focus_hook().check_shortcuts_ready();
-    let init_fx = coordinator.set_local_shortcuts_ready(on_ready, off_ready);
-    execute_effects(
-        init_fx,
-        &mut coordinator,
-        &host_peers,
-        &mut pending_server_handoff,
-    );
+    let focus_tx = worker_tx.clone();
+    let focus_executor = ShortcutsFocusExecutor::new(Arc::new(MacShortcutsBackend), move |ev| {
+        let _ = focus_tx.send(RuntimeMsg::FocusExecutor(ev));
+    });
+
+    if CUSTOM_FOCUS_HOOK_INSTALLED.load(Ordering::Acquire) {
+        let (on_ready, off_ready) = current_focus_hook().check_shortcuts_ready();
+        let init_fx = coordinator.set_local_shortcuts_ready(on_ready, off_ready);
+        execute_effects(
+            init_fx,
+            &mut coordinator,
+            &host_peers,
+            &mut pending_server_handoff,
+            &focus_executor,
+        );
+    } else {
+        publish_snapshot(&mut coordinator);
+        focus_executor.request_check_shortcuts();
+    }
 
     loop {
         let now = Instant::now();
@@ -534,16 +573,27 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>) {
                         &mut coordinator,
                         &host_peers,
                         &mut pending_server_handoff,
+                        &focus_executor,
                     );
                 }
                 RuntimeMsg::ControllerDisconnected => {
                     CONTROLLER_CONNECTED.store(false, Ordering::Release);
                     pending_server_handoff = None;
                     if host_peers.is_empty() {
-                        // When authority returns to standalone `--server`, release any GUI-held
-                        // meeting mute synchronously so no orphaned MUTE_OWNER_MEETING remains.
+                        // When authority returns to standalone `--server` (which never entered
+                        // meeting mode), atomically clear the timer, release MUTE_OWNER_MEETING,
+                        // AND turn off macOS Focus DND so Focus can never get stuck on.
                         if current_ownership_context().should_mirror_separate_server() {
-                            let _ = coordinator.clear_local_meeting_for_handoff();
+                            let cleanup_fx = coordinator.exit_local_meeting_on_authority_return(now);
+                            if !cleanup_fx.is_empty() {
+                                execute_effects(
+                                    cleanup_fx,
+                                    &mut coordinator,
+                                    &host_peers,
+                                    &mut pending_server_handoff,
+                                    &focus_executor,
+                                );
+                            }
                             if is_mute_owner_active(MUTE_OWNER_MEETING) {
                                 let _ = release_mute(MUTE_OWNER_MEETING, false);
                             }
@@ -554,6 +604,7 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>) {
                             &mut coordinator,
                             &host_peers,
                             &mut pending_server_handoff,
+                            &focus_executor,
                         );
                     } else {
                         publish_snapshot(&mut coordinator);
@@ -572,6 +623,7 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>) {
                         &mut coordinator,
                         &host_peers,
                         &mut pending_server_handoff,
+                        &focus_executor,
                     );
                 }
                 RuntimeMsg::HostDisconnected { conn_id } => {
@@ -584,6 +636,7 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>) {
                             &mut coordinator,
                             &host_peers,
                             &mut pending_server_handoff,
+                            &focus_executor,
                         );
                     } else {
                         publish_snapshot(&mut coordinator);
@@ -617,6 +670,7 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>) {
                         &mut coordinator,
                         &host_peers,
                         &mut pending_server_handoff,
+                        &focus_executor,
                     );
                 }
                 RuntimeMsg::OsEvent(ev) => {
@@ -627,6 +681,7 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>) {
                         &mut coordinator,
                         &host_peers,
                         &mut pending_server_handoff,
+                        &focus_executor,
                     );
                 }
                 RuntimeMsg::Trigger(req) => {
@@ -636,6 +691,7 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>) {
                         &mut coordinator,
                         &host_peers,
                         &mut pending_server_handoff,
+                        &focus_executor,
                     );
                 }
                 RuntimeMsg::UpdateConfig { config, persist } => {
@@ -650,22 +706,86 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>) {
                         &mut coordinator,
                         &host_peers,
                         &mut pending_server_handoff,
+                        &focus_executor,
                     );
                 }
                 RuntimeMsg::CheckShortcuts => {
-                    let (on_r, off_r) = current_focus_hook().check_shortcuts_ready();
-                    let fx = coordinator.set_local_shortcuts_ready(on_r, off_r);
-                    execute_effects(
-                        fx,
-                        &mut coordinator,
-                        &host_peers,
-                        &mut pending_server_handoff,
-                    );
+                    if CUSTOM_FOCUS_HOOK_INSTALLED.load(Ordering::Acquire) {
+                        let (on_r, off_r) = current_focus_hook().check_shortcuts_ready();
+                        let fx = coordinator.set_local_shortcuts_ready(on_r, off_r);
+                        execute_effects(
+                            fx,
+                            &mut coordinator,
+                            &host_peers,
+                            &mut pending_server_handoff,
+                            &focus_executor,
+                        );
+                    } else {
+                        focus_executor.request_check_shortcuts();
+                    }
                 }
-                RuntimeMsg::InstallShortcut(_which) => {
-                    // D3 hooks bundled pre-signed `.shortcut` import; refresh state cleanly in D2.
+                RuntimeMsg::InstallShortcut(which) => {
+                    if let Some(kind) = FocusShortcutKind::parse(&which) {
+                        if let Err(code) = focus::open_bundled_shortcut(kind) {
+                            log::warn!(
+                                "Desk Sync failed to open bundled shortcut '{}': {code}",
+                                kind.file_name()
+                            );
+                        }
+                    }
                     publish_snapshot(&mut coordinator);
                 }
+                RuntimeMsg::FocusExecutor(ev) => match ev {
+                    FocusExecutorEvent::ShortcutsReady {
+                        on_ready,
+                        off_ready,
+                    } => {
+                        let fx = coordinator.set_local_shortcuts_ready(on_ready, off_ready);
+                        execute_effects(
+                            fx,
+                            &mut coordinator,
+                            &host_peers,
+                            &mut pending_server_handoff,
+                            &focus_executor,
+                        );
+                    }
+                    FocusExecutorEvent::DndCompleted {
+                        enabled,
+                        result_code,
+                        generation,
+                        ack_target,
+                        executed_shortcut,
+                        refreshed_ready,
+                    } => {
+                        if let Some((on_r, off_r)) = refreshed_ready {
+                            let fx = coordinator.set_local_shortcuts_ready(on_r, off_r);
+                            execute_effects(
+                                fx,
+                                &mut coordinator,
+                                &host_peers,
+                                &mut pending_server_handoff,
+                                &focus_executor,
+                            );
+                        }
+                        coordinator.on_focus_completed(
+                            generation,
+                            enabled,
+                            result_code,
+                            executed_shortcut,
+                            now,
+                        );
+                        if let Some((ack_event_id, reply_conn_id)) = ack_target {
+                            send_ack_to_origin(
+                                &coordinator,
+                                ack_event_id,
+                                result_code,
+                                reply_conn_id,
+                                &host_peers,
+                            );
+                        }
+                        publish_snapshot(&mut coordinator);
+                    }
+                },
                 RuntimeMsg::ReleaseIdleMeeting => {
                     if host_peers.is_empty() {
                         let _ = coordinator.clear_local_meeting_for_handoff();
@@ -697,12 +817,13 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>) {
                                         publish_snapshot(&mut coordinator);
                                     } else {
                                         let fx = coordinator
-                                            .adopt_handed_off_meeting(handoff.remaining_secs);
+                                            .adopt_handed_off_meeting(handoff.remaining_secs, now);
                                         execute_effects(
                                             fx,
                                             &mut coordinator,
                                             &host_peers,
                                             &mut pending_server_handoff,
+                                            &focus_executor,
                                         );
                                     }
                                     continue;
@@ -734,6 +855,7 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>) {
                 &mut coordinator,
                 &host_peers,
                 &mut pending_server_handoff,
+                &focus_executor,
             );
         }
     }
