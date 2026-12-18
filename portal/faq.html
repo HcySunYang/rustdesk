@@ -6,7 +6,7 @@
     <title>常见问题 — VibeRemote</title>
     <meta
       name="description"
-      content="VibeRemote 常见问题：Apple Silicon 芯片与 macOS 12.3+ 要求、内测邀请码获取方式、跨 Mac 键鼠共享与硬逃逸、iOS 规划、企业网 P2P 打洞与断网恢复说明。"
+      content="VibeRemote 常见问题：Apple Silicon 芯片与 macOS 12.3+ 要求、内测邀请码、跨 Mac 键鼠共享与硬逃逸、联动作息（一键锁全桌、勿扰快捷指令、护电保活与有线 WoL）及企业网穿透说明。"
     />
     <meta name="theme-color" content="#f4f7fc" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#0b101d" media="(prefers-color-scheme: dark)" />
@@ -118,7 +118,7 @@
           </article>
 
           <article class="faq-group">
-            <span class="faq-group__badge">隐私、快捷键与键鼠共享</span>
+            <span class="faq-group__badge">隐私、键鼠共享与联动作息</span>
             <div class="faq-item">
               <h3>开启隐私黑屏或改 HiDPI 分辨率，断网会卡死吗？</h3>
               <p>不会。Gamma、扬声器静音与显示器原分辨率/刷新率均存快照，正常断开、锁屏或进程异常退出均自动还原。</p>
@@ -138,6 +138,18 @@
             <div class="faq-item">
               <h3>键鼠共享切到另一台 Mac 后，断网或卡住会锁死本机鼠标吗？</h3>
               <p>不会。除心跳超时与进程退出自动恢复本机光标外，随时按 ⌃⌥⌘Esc 或 600ms 内连按 3 次 Esc 都会在底层事件拦截入口立刻交还本机控制权。</p>
+            </div>
+            <div class="faq-item">
+              <h3>「联动作息」同步勿扰需要同一个 Apple ID 或完全磁盘访问权限吗？</h3>
+              <p>不需要。联动作息直接复用键鼠共享的加密长连接，跨不同 Apple ID 或受限企业网同样生效；系统勿扰通过内嵌的苹果官方预签名「快捷指令」一键导入实现，无需完全磁盘访问权限，暂不导入快捷指令时会议模式的双机静音也照常生效。</p>
+            </div>
+            <div class="faq-item">
+              <h3>解锁主力机时会自动输密码解锁旁机吗？开启保活会耗干电池吗？</h3>
+              <p>不会。VibeRemote 绝不存储或回放用户登录密码，解锁本机仅唤醒旁机亮屏就绪（可搭配 Apple Watch 自然解锁）；电源保活仅在插电且电量不低于 20% 时按宽限时长生效（允许屏幕熄灭），拔电或低电量自动释放，有线以太网副机还可选开 WoL 局域网唤醒兜底。</p>
+            </div>
+            <div class="faq-item">
+              <h3>会议模式或锁屏联动会把原本静音的 Mac 误打开声音吗？</h3>
+              <p>不会。三源音频静音仲裁器统一协调隐私屏、锁屏与会议模式，在首次静音前记录扬声器原始状态；联动前本身已静音的 Mac 退出会议或解锁时绝不会误开声，进程异常退出也会静默恢复。</p>
             </div>
           </article>
         </div>

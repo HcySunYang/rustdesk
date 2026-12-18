@@ -590,9 +590,82 @@ function initFeatureAnchorTabs(): void {
   targets.forEach((el) => observer.observe(el));
 }
 
+function initDeskSyncShowcase(): void {
+  const root = document.querySelector<HTMLElement>('[data-desk-sync-showcase]');
+  if (!root) return;
+
+  const menubar = root.querySelector<HTMLElement>('[data-ds-menubar]');
+  const capsule = root.querySelector<HTMLElement>('[data-ds-capsule]');
+  const localState = root.querySelector<HTMLElement>('[data-ds-local]');
+  const remoteState = root.querySelector<HTMLElement>('[data-ds-remote]');
+  const buttons = Array.from(
+    root.querySelectorAll<HTMLButtonElement>('[data-ds-scene]'),
+  );
+  if (buttons.length === 0) return;
+
+  const scenes: Record<
+    string,
+    { menubar: string; capsule: string; tone: string; local: string; remote: string }
+  > = {
+    meeting: {
+      menubar: '🔕 会议中 · 30m',
+      capsule: '🔕 会议模式已开启 · 双机静音 + 勿扰（30m）',
+      tone: 'amber',
+      local: '已静音 · 勿扰开启',
+      remote: '已静音 · 勿扰开启',
+    },
+    lock: {
+      menubar: '🔒 已锁全桌 · 保活 30m',
+      capsule: '🔒 已联动锁定两台 Mac · 插电保活 30m',
+      tone: 'orbit',
+      local: '真锁屏 · 已静音',
+      remote: '退隐私屏 · 静音锁屏',
+    },
+    lunch: {
+      menubar: '🌙 同步午休 · 已熄屏',
+      capsule: '🌙 同步午休已触发 · 双机锁屏并熄屏省电',
+      tone: 'orbit',
+      local: '锁屏 · 300ms 熄屏',
+      remote: '锁屏 · 熄屏 · 护电门禁',
+    },
+    wake: {
+      menubar: '☀️ 已唤醒旁机亮屏',
+      capsule: '☀️ 已唤醒对端 Mac 亮屏就绪（有线支持 WoL）',
+      tone: 'success',
+      local: '指纹解锁 · 恢复声音',
+      remote: '屏幕点亮 · 就绪待解锁',
+    },
+  };
+
+  const applyScene = (key: string): void => {
+    const spec = scenes[key];
+    if (!spec) return;
+    if (menubar) menubar.textContent = spec.menubar;
+    if (capsule) {
+      capsule.textContent = spec.capsule;
+      capsule.dataset.tone = spec.tone;
+    }
+    if (localState) localState.textContent = spec.local;
+    if (remoteState) remoteState.textContent = spec.remote;
+    buttons.forEach((btn) => {
+      const active = btn.dataset.dsScene === key;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+  };
+
+  buttons.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.dsScene;
+      if (key) applyScene(key);
+    });
+  });
+}
+
 initHeroDeck();
 initExperienceStage();
 initMobileCopyLink();
 initContactModal();
 initFeatureAnchorTabs();
+initDeskSyncShowcase();
 void hydrateLatestRelease();

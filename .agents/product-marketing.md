@@ -1,7 +1,7 @@
 # Product Marketing Context — VibeRemote
 
-**Document version:** v4
-**Last updated:** 2026-12-17
+**Document version:** v5
+**Last updated:** 2026-12-18
 
 ## Product Overview
 
@@ -77,6 +77,7 @@
 4. **全场景 P2P 打洞 + 弱网抗丢包传输**：内置 `L0–L5` 多级打洞（LAN / IPv6 / UPnP / WebRTC ICE / 端口预测 / 单侧对称 NAT 生日攻击）+ 代理 Fake-IP 绕过 + 后台无感热切，配合自适应 KCP-UDP FEC 前向纠错与独立加密高优输入通道（键鼠不受视频帧丢包队头阻塞），同时提供常驻网络 HUD 与链路诊断卡片。
 5. **工位安全闭环 + 透明码率流量**：连入可自动黑屏并静音被控端扬声器，断开严格先恢复 Gamma 与音量再自动锁屏，进程异常退出自动兜底还原；`1–100 Mbps` 自定义码率上限 + 实时流量与满载预估透明显示。
 6. **跨 Mac 键鼠共享（零视频软件 KVM）**：面向桌面上并排摆放的两台物理 Mac，零视频采集直连（不触发录屏权限与紫色录屏图标），支持双机多屏拓扑拖拽摆位与自定义切出边缘、3px 极光呼吸光带提示焦点、Magic Mouse 原生像素平滑滚动/惯性回弹及双指左右滑动切换全屏应用与桌面（Spaces，兼容 macOS 15–27 方向自动对齐与中途逃逸防卡死）、双方向跨边缘直接拖拽文件扔进对端 App/Chatbox、雷雳 / USB-C 网桥自动优先直连与 Wi-Fi WMM 低抖动优先，切入远端自动隐藏并锁定本机光标，内置 `⌃⌥⌘Esc` 与连按 3 次 `Esc` 四重防锁死兜底。
+7. **跨 Mac 联动作息（Desk Sync）**：复用键鼠共享端到端加密长连接，提供三大桌面日常联动——① 离座锁屏联动：按原生 `⌃⌘Q`、Touch ID 或全局热键 `⌃⌥L`，毫秒级联动另一台 Mac 退隐私屏、系统静音并触发原生锁屏，解锁主力机即唤醒旁机亮屏就绪；② 同步午休：双机锁屏静音后 `300 ms` 自动立即熄屏（`pmset displaysleepnow`），插电且电量 `>= 20%` 时按宽限时长保活网络（允许熄屏省电），拔电或低电量自动释放绝不耗干电池；③ 一键会议模式（`⌃⌥M`）：双机同步系统静音并通过苹果官方预签名「快捷指令」显式开启/关闭勿扰模式（无需完全磁盘访问权限、跨不同 Apple ID 同样生效），支持 `30m / 60m` 防忘关倒计时（对端附带断网 `+15s` 本地安全兜底）。三源音频静音仲裁器确保原本已静音的 Mac 永不误开声，另可选配物理有线以太网局域网唤醒（WoL）兜底（默认关闭，MAC 仅存本机受限配置且绝不入日志）。
 
 **Why developers choose VibeRemote:** 放弃 Windows / Linux / Android 妥协和游戏串流噱头，把 35 MB 的客户端体积和全部工程精力都花在「两台 Mac 之间清晰、跟手、安全地写代码与调页面」这一件事上。
 
@@ -92,6 +93,8 @@
 | 公司网络限制很严，连得上吗？走中继会不会很慢或费流量？ | 优先通过多级 P2P 打洞直连（命中 P2P 时零中继流量），支持中继秒开后在后台无感热切至 P2P；受限企业网自动回退 TLS 1.3 WSS 穿透，也可按需配置自有高带宽备选中继，并随时在 HUD 查看路由与实时流量。 |
 | 在公司 Mac 开启黑屏防窥或改 HiDPI 分辨率，断网或强退会不会把屏幕搞坏？ | 不会。分辨率切换、隐私黑屏和工位静音都内置状态快照与异常退出兜底恢复机制；断开锁屏严格遵循「先退出黑屏、恢复显示与音量，再锁定屏幕」的顺序。 |
 | 全屏开启快捷键透传后，会不会和 Cursor / VS Code 冲突，或者退不出全屏？ | 系统键透传有独立开关，远控自身的 7 组功能热键全部支持自定义（切屏热键支持清空以避让 IDE），并内置 `⌃⌥Esc` 本地逃逸快捷键，随时释放抓键并退出全屏。 |
+| 「联动作息」同步勿扰需要同一个 Apple ID 或完全磁盘访问权限吗？ | 不需要。双机经加密长连接直接同步，跨不同 Apple ID 或企业网同样生效；系统勿扰通过内置的苹果官方预签名「快捷指令」一键添加实现，不索要完全磁盘访问权限，暂不导入快捷指令时双机静音照常生效。 |
+| 解锁一台 Mac 时会自动输密码解锁旁机吗？电池供电会不会被保活耗干？ | 绝不存储或回放用户登录密码，解锁本机仅唤醒对端屏幕亮屏就绪（可配合 Apple Watch 自然解锁）；电源保活仅在插电且电量不低于 20% 时按宽限时长生效（允许自然熄屏），拔电或低电量立即自动释放。 |
 
 **Anti-persona:**
 - 需要 144Hz 高刷玩 3A 游戏、接手柄或虚拟摇杆的玩家；
@@ -164,7 +167,7 @@
 1. `src/server/video_service/static_refresh.rs`, `flutter/lib/common/vibe_quality.dart`, `src/platform/macos_vt_zerocopy.mm`
 2. `docs/viberemote/PRD.md` §2.1 & §3.2（明确砍掉非 Apple 平台与游戏模块）；`VibeRemote.app` ~35 MB `.dmg` 体积
 3. `flutter/lib/desktop/widgets/vibe_network_hud.dart`, `flutter/lib/desktop/widgets/vibe_p2p_diagnostics_card.dart`
-4. `src/privacy_mode/macos.rs`, `src/platform/macos.mm`, `src/server/display_service.rs`
+4. `src/privacy_mode/macos.rs`, `src/platform/macos.mm`, `src/server/display_service.rs`, `src/vibe_desk_sync/`
 
 ---
 
@@ -200,6 +203,7 @@
 - **视频与渲染管线**：VP9 I444 4:4:4 真彩模式 + 静态高清补帧（静止降帧停编）；VideoToolbox ↔ Metal 零拷贝硬件直渲；5K/6K Retina 智能采集缩放；`1–100 Mbps` 自定义码率与实时流量统计。
 - **操控与开发者工作流**：多屏页签 + 拖出独立窗 + HiDPI 自动匹配与还原；`⌥G` 置顶小窗；`⌃⌥G` 悬浮控制中心；`Cmd+Tab` / `Cmd+Space` / `Cmd+~` / `Ctrl+方向键` 系统快捷键透传 + `⌃⌥Esc` 本地逃逸 + 7 组自定义热键；一键端口转发（`3000`/`5173`/`8080` + 自定义）；多页签独立远程终端；双栏拖拽文件快传 + 双向图片/文件剪贴板。
 - **跨 Mac 键鼠共享（软件 KVM）**：零视频轻量会话（无需录屏权限）；双机多屏拓扑拖拽摆位与自定义切出边 + 四角防误触死区；3px 极光呼吸光带与焦点切换轻胶囊；Magic Mouse 原生像素级平滑滚动、惯性回弹、一致自然方向与双指左右滑动切换全屏应用/桌面（Spaces，同步支持触控板三/四指 DockSwipe 水平/垂直手势，兼容 macOS 15–27 与逃逸自动取消防卡死）；双方向跨边缘原生文件拖拽（`<=50 MB` 直投 / `>50 MB` 延迟拉取进度浮条）与双向图文/Finder 文件剪贴板；雷雳 `bridge0` 优先直连 + Wi-Fi WMM 低抖动 + 休眠唤醒自愈；切入对端隐藏并锁定本机光标，四重本地防锁死逃逸（`⌃⌥⌘Esc` + 600ms 连按 3 次 `Esc` + 心跳超时 + `Drop`/`atexit`）。
+- **跨 Mac 联动作息（Desk Sync）**：复用既有 `NSStatusItem` 菜单栏与 `Carbon` 零权限全局热键（默认 `⌃⌥L` 一键锁全桌、`⌃⌥M` 一键会议模式）及顶部 `34px` 零 `BackdropFilter` 轻胶囊；支持锁一台锁全桌（`dlopen` 运行时真锁屏，0 私有符号硬链接）+ 隐私屏退屏静音无缝衔接零闪响 + 同步午休 `300 ms` 异步立即熄屏（`pmset displaysleepnow`）+ 解锁秒亮旁机（`IOPMAssertionDeclareUserActivity`）；三源音频静音位掩码仲裁器（`PRIVACY | LOCK_SYNC | MEETING`，`was_muted==1` 永不误开声，`Drop`/`atexit` 无锁恢复）；苹果官方预签名 `.shortcut` 一键导入实现幂等勿扰同步（无需完全磁盘访问、跨 Apple ID 生效）+ 发起端定时退出与接收端 `+15s` 断网兜底；插电护电门禁（仅 AC 且电量 `>=20%` 允许 `PreventUserIdleSystemSleep` 宽限保活，拔电/低电量/解锁 100% 释放）；默认关闭的可选物理有线以太网 WoL（3×102B UDP :9 魔术包，同子网交集校验，MAC 仅存 `LocalConfig` 0 日志打印）。
 - **网络与安全**：NaCl 端到端加密 + TLS 1.3 WSS；`L0–L5` 多级 P2P 打洞（含单侧对称 NAT 生日攻击与 Fake-IP 绕过）+ 后台无感热切；`VRV1` 帧级 UDP 视频传输 + 自适应 FEC 抗丢包 + 独立加密高优输入通道；工位黑屏防窥 + 自动静音 + 断开先复位再锁屏；简体中文 / English 双语与浅色/深色系统跟随。
 
 **Explicitly NOT claimed (until verified / shipped):**
@@ -229,6 +233,7 @@
 
 ## Changelog
 *Newest first. One line per revision: what changed and why.*
+- v5 (2026-12-18) — Added shipped Mac-to-Mac Desk Sync (one-key lock all Macs `⌃⌥L`, synced lunch display sleep, Meeting Mode `⌃⌥M` dual mute + Apple-signed Shortcuts DND with auto-end timers, 3-owner audio mute arbiter, AC/battery keep-awake guard, optional wired Ethernet WoL) to differentiation, objections, enforcement, and proof points.
 - v4 (2026-12-17) — Added shipped Mac-to-Mac Input Share (Software KVM: zero-video session, multi-display drag layout, cross-edge file drag-and-drop, Thunderbolt bridge direct link, 4-layer anti-lockout) and synced client proof points to v1.5.33.
 - v3 (2026-12-11) — Broadened portal external messaging from developer-only to all Mac remote office & pro workflows; replaced Hero/Stage mockups with sanitized real screenshots showcasing the floating Control Center.
 - v2 (2026-12-11) — Adopted 4-page portal architecture (`/`, `/features`, `/network`, `/faq`), visual-first low-copy homepage rule, and expanded Hero/showcase to cover full 6-dimension shipped capabilities.
