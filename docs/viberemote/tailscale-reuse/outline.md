@@ -28,7 +28,7 @@
 
 | 任务 ID | 任务名称 | 波次 / 优先级 | 前置依赖 | 负责角色 | Architect 必审 | 状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`T0`** | **Figma 先行：Tailscale 复用全交互视觉画板设计（`T01`–`T02` Light/Dark）与视觉敲定** | **Wave 0 · P0（硬前置）** | 无 | CTO + Senior Client Engineer | 否（用户视觉签字） | `[ ]` |
+| **`T0`** | **Figma 先行：Tailscale 复用全交互视觉画板设计（`T01`–`T02` Light/Dark）与视觉敲定** | **Wave 0 · P0（硬前置）** | 无 | CTO + Senior Client Engineer | 否（用户视觉签字） | `[x]` |
 | **`T1`** | macOS 三层只读 Tailscale 探测器（LocalAPI / CLI / `utun`）+ Direct/DERP 精准判别 + 现网 `L0` 剥离防 DERP 抢跑 | **Wave 1 · P0（核心）** | `T0` | Senior Core Engineer | **是（必审）** | `[ ]` |
 | **`T2`** | `VRTS1` 零服务端 Tailscale 专属 UDP 监听、公钥钉扎（Pinned Ed25519 / TOFU）与 `KcpStream (mtu=1160)` 直连引擎 | **Wave 1 · P0（核心）** | `T1` | Senior Core Engineer | **是（必审）** | `[ ]` |
 | **`T3`** | `Client::_start` 零服务端快路径整合、Stage 2 `VRP2` 双向热切（`hbbr ↔ Tailscale Direct`）与跨层零 FRB 状态接口 | **Wave 2 · P0** | `T2` | Senior Core Engineer | 否（按需） | `[ ]` |

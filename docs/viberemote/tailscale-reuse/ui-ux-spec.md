@@ -136,9 +136,12 @@
 
 ## 4. Figma 设计资产清单（Wave 0 · Task `T0` 交付目标）
 
-延续 `Phase 1L / 1M` 的 **「Figma 先行敲定 → 再编码」** 纪律，在既有设计稿 `WGLm5izQ0rOEUII8ELFRd2` 新增 **`Section 06 · Tailscale Reuse (T01–T02)`**（Light/Dark 共 4 张 `1440×900` 高保真画板）：
+延续 `Phase 1L / 1M` 的 **「Figma 先行敲定 → 再编码」** 纪律，已在既有设计稿 `WGLm5izQ0rOEUII8ELFRd2` 页面 `macOS · VibeGlass UI/UX`（`0:1`）`Section 05` 下方 `120px` 落地 **`Section 06 · Tailscale Reuse (T01–T02)`**（100% 绑定 `VibeGlass Semantic` Light/Dark 双模式变量，已完成 4 张 `1440×900` 截图视觉自检并**已获用户视觉签字定稿**）：
 
-| 画板 ID | 覆盖内容 |
-| :--- | :--- |
-| **`T01` / `T01-Dark`** | 星港工作台「Tailnet 直连」设备卡 + 网关离线可直连态 + 「本机设置 · Tailscale 既有隧道复用」完整卡片（含运行态 / 未安装折叠态 / 严格模式提示） |
-| **`T02` / `T02-Dark`** | 远控顶部 HUD 3 态标本（`P2P · Tailscale` / `Tailscale · PeerRelay` / `Tailscale · DERP`）+ 诊断抽屉「零服务端直连」专节 + 首次直连 TOFU 确认弹窗 & 指纹变更告警弹窗 |
+| 模块 / 画板 ID | 尺寸 | Figma `node-id` | 直达链接 | 覆盖内容 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Section 06 · Tailscale Reuse（`T01`–`T02` · `Phase 1N`）** | `3120 × 2060` | `101:1393` | [打开 Section 06](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=101-1393) | `Section 05` 下方 `120px`（`y=15187`），收录 `T01`–`T02` Light/Dark 共 4 块画板 |
+| **`T01`（Light）** | `1440 × 900` | `101:1394` | [打开 T01](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=101-1394) | 星港工作台「Tailnet 直连」设备卡 + 扫描/同 Tailnet 发现分组 + 网关离线可直连态 + 「本机设置 · Tailscale 既有隧道复用」完整卡片（运行态 / 未安装折叠态 / 严格模式副提示） |
+| **`T01-Dark`（Dark）** | `1440 × 900` | `101:1600` | [打开 T01-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=101-1600) | `T01` 深空磨玻璃暗色模式对照（绑定 `VibeGlass Semantic` Dark `4:2`） |
+| **`T02`（Light）** | `1440 × 900` | `102:1449` | [打开 T02](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=102-1449) | 远控顶部 HUD 3 态标本（`P2P · Tailscale` / `Tailscale · 节点中继` / `Tailscale · DERP`）+ Stage 2 `VRP2` 无感热切 Toast + 诊断抽屉「零服务端直连」专节 + 首次直连 TOFU 确认弹窗 & 公钥指纹变更珊瑚红告警弹窗 |
+| **`T02-Dark`（Dark）** | `1440 × 900` | `102:1625` | [打开 T02-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=102-1625) | `T02` 深空磨玻璃暗色模式对照（含高对比度珊瑚红安全阻断按钮） |

@@ -124,6 +124,11 @@
 | **`D01-Dark` · 菜单栏联动作息快捷区 & 桌面轻胶囊（Dark）** | `1440 × 900` | `92:1626` | [打开 D01-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=92-1626) |
 | **`D02` · 联动作息偏好设置卡 & 3 秒系统勿扰引导（Light）** | `1440 × 900` | `93:1341` | [打开 D02](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=93-1341) |
 | **`D02-Dark` · 联动作息偏好设置卡 & 3 秒系统勿扰引导（Dark）** | `1440 × 900` | `93:1529` | [打开 D02-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=93-1529) |
+| **Section 06 · Tailscale Reuse 既有打洞复用与零服务端直连（`T01`–`T02` · `Phase 1N`）** | `3120 × 2060` | `101:1393` | [打开 Section 06](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=101-1393) |
+| **`T01` · 星港工作台 Tailnet 设备卡 & 本机设置卡（Light）** | `1440 × 900` | `101:1394` | [打开 T01](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=101-1394) |
+| **`T01-Dark` · 星港工作台 Tailnet 设备卡 & 本机设置卡（Dark）** | `1440 × 900` | `101:1600` | [打开 T01-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=101-1600) |
+| **`T02` · 远控 HUD 三态、诊断零服务端专节 & TOFU 安全弹窗（Light）** | `1440 × 900` | `102:1449` | [打开 T02](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=102-1449) |
+| **`T02-Dark` · 远控 HUD 三态、诊断零服务端专节 & TOFU 安全弹窗（Dark）** | `1440 × 900` | `102:1625` | [打开 T02-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=102-1625) |
 
 ---
 
