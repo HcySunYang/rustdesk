@@ -539,6 +539,26 @@ impl Client {
         if config::is_incoming_only() && !is_switch_sides_back(conn_type, &interface).await {
             bail!("Incoming only mode");
         }
+        if let Some(ts_res) = crate::vibe_p2p::tailscale::try_connect_manual_tailscale(
+            peer,
+            conn_type == ConnType::DEFAULT_CONN,
+            conn_type == ConnType::DEFAULT_CONN,
+        )
+        .await
+        {
+            let conn = ts_res?;
+            return Ok((
+                (
+                    conn.stream,
+                    true,
+                    Some(conn.peer_sign_pk.to_vec()),
+                    Some(conn.kcp),
+                    conn.stream_type,
+                ),
+                (0, String::new()),
+                false,
+            ));
+        }
         // to-do: remember the port for each peer, so that we can retry easier
         if hbb_common::is_ip_str(peer) {
             return Ok((
@@ -575,6 +595,45 @@ impl Client {
         } else {
             (peer, "", key, token)
         };
+
+        if conn_type == ConnType::DEFAULT_CONN {
+            crate::vibe_p2p::diag::reset_peer_diag(peer);
+        }
+        let temp_force_relay = crate::vibe_p2p::diag::is_temp_force_relay(peer);
+        let effective_force_relay = interface.is_force_relay() || temp_force_relay;
+        let effective_policy_relay = interface.is_policy_relay() || temp_force_relay;
+
+        let cold_ts_plan = match crate::vibe_p2p::tailscale::try_regular_peer_fast_path(
+            peer,
+            other_server,
+            effective_policy_relay,
+            conn_type == ConnType::DEFAULT_CONN,
+            conn_type == ConnType::DEFAULT_CONN,
+        )
+        .await
+        {
+            crate::vibe_p2p::tailscale::RegularFastPathOutcome::Connected(conn) => {
+                return Ok((
+                    (
+                        conn.stream,
+                        true,
+                        Some(conn.peer_sign_pk.to_vec()),
+                        Some(conn.kcp),
+                        conn.stream_type,
+                    ),
+                    (0, String::new()),
+                    false,
+                ));
+            }
+            crate::vibe_p2p::tailscale::RegularFastPathOutcome::HardError(err) => {
+                return Err(err);
+            }
+            crate::vibe_p2p::tailscale::RegularFastPathOutcome::ContinueWithColdWake(plan) => {
+                Some(plan)
+            }
+            crate::vibe_p2p::tailscale::RegularFastPathOutcome::ContinueNormal => None,
+        };
+
         let (rendezvous_server, servers, contained) = if other_server.is_empty() {
             crate::get_rendezvous_server(1_000).await
         } else {
@@ -591,13 +650,6 @@ impl Client {
                 (check_port(other_server, RENDEZVOUS_PORT), Vec::new(), true)
             }
         };
-
-        if conn_type == ConnType::DEFAULT_CONN {
-            crate::vibe_p2p::diag::reset_peer_diag(peer);
-        }
-        let temp_force_relay = crate::vibe_p2p::diag::is_temp_force_relay(peer);
-        let effective_force_relay = interface.is_force_relay() || temp_force_relay;
-        let effective_policy_relay = interface.is_policy_relay() || temp_force_relay;
 
         // Same relay gate as the v6 socket below: under any forced relay the v6 punch cannot
         // be used, so probing v6 reachability is wasted work on every such connection.
@@ -679,6 +731,30 @@ impl Client {
         let single_legacy_only = effective_force_relay
             || (udp.0.is_none() && !has_webrtc_offerer)
             || !tcp_punch_allowed();
+        let cold_ts_fut = cold_ts_plan.map(|plan| {
+            let allow_fast_input = conn_type == ConnType::DEFAULT_CONN;
+            let record_diag = conn_type == ConnType::DEFAULT_CONN;
+            async move {
+                let conn = crate::vibe_p2p::tailscale::dial_cold_hole_after_disco_wake(
+                    plan,
+                    allow_fast_input,
+                    record_diag,
+                )
+                .await?;
+                Ok((
+                    (
+                        conn.stream,
+                        true,
+                        Some(conn.peer_sign_pk.to_vec()),
+                        Some(conn.kcp),
+                        conn.stream_type,
+                    ),
+                    (0, String::new()),
+                    false,
+                ))
+            }
+            .boxed()
+        });
         if let Some(pk_rx) = pk_rx {
             let mut legacy_others = vec![fut.boxed()];
             if !single_legacy_only {
@@ -726,6 +802,13 @@ impl Client {
                     &mut res.stream,
                 )
                 .await?;
+                crate::vibe_p2p::tailscale::learn_peer_from_nat_profile(
+                    &p2p_peer,
+                    res.stream.is_secured(),
+                    pk.as_deref(),
+                    &res.remote_tailscale_ips,
+                    res.remote_tailscale_port,
+                );
                 if p2p_allow_fast_input && res.stream.is_secured() {
                     if let (Some(kcp), Some(key_mat)) = (res.kcp.as_ref(), fast_input_key.as_ref())
                     {
@@ -744,8 +827,46 @@ impl Client {
                 ))
             }
             .boxed();
+            let combined_p2p_fut = match cold_ts_fut {
+                Some(ts_fut) => async move {
+                    let (winner, _rest) = select_ok(vec![vibe_p2p_fut, ts_fut]).await?;
+                    Ok(winner)
+                }
+                .boxed(),
+                None => vibe_p2p_fut,
+            };
             return race_vibe_p2p_with_legacy(
-                vibe_p2p_fut,
+                combined_p2p_fut,
+                legacy_others,
+                crate::vibe_p2p::stage1_grace_window_ms(),
+                |result| result.0 .1,
+            )
+            .await;
+        }
+        if let Some(ts_fut) = cold_ts_fut {
+            let mut legacy_others = vec![fut.boxed()];
+            if !single_legacy_only {
+                legacy_others.push(
+                    Self::_start_inner(
+                        peer.to_owned(),
+                        key.to_owned(),
+                        token.to_owned(),
+                        conn_type,
+                        interface,
+                        (None, None),
+                        None,
+                        None,
+                        None,
+                        rendezvous_server,
+                        servers,
+                        contained,
+                        None,
+                    )
+                    .boxed(),
+                );
+            }
+            return race_vibe_p2p_with_legacy(
+                ts_fut,
                 legacy_others,
                 crate::vibe_p2p::stage1_grace_window_ms(),
                 |result| result.0 .1,

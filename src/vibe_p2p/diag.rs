@@ -85,6 +85,16 @@ pub struct P2pDiagnosticSnapshot {
     pub fec_recovered_packets: u64,
     pub fast_input_active: bool,
     pub manual_retry_cooldown_ms: u64,
+    #[serde(default)]
+    pub tailscale_detected: bool,
+    #[serde(default)]
+    pub tailscale_peer_path: Option<String>,
+    #[serde(default)]
+    pub tailscale_derp_region: Option<String>,
+    #[serde(default)]
+    pub tailscale_zero_server: bool,
+    #[serde(default)]
+    pub tailscale_policy: String,
     pub attempts: Vec<PunchAttemptRecord>,
     pub updated_at_ms: u64,
 }
@@ -115,6 +125,9 @@ struct PeerDiagState {
     effective_loss_pct: Option<f32>,
     fec_recovered_packets: u64,
     fast_input_active: bool,
+    tailscale_peer_path: Option<String>,
+    tailscale_derp_region: Option<String>,
+    tailscale_zero_server: bool,
     attempts: VecDeque<PunchAttemptRecord>,
     updated_at_ms: u64,
 }
@@ -146,6 +159,9 @@ impl Default for PeerDiagState {
             effective_loss_pct: None,
             fec_recovered_packets: 0,
             fast_input_active: false,
+            tailscale_peer_path: None,
+            tailscale_derp_region: None,
+            tailscale_zero_server: false,
             attempts: VecDeque::new(),
             updated_at_ms: now_ms(),
         }
@@ -953,6 +969,56 @@ pub fn update_fec_stats(
     entry.fast_input_active = fast_input_active;
 }
 
+fn sanitize_ts_peer_path(path: Option<&str>) -> Option<String> {
+    match path?.trim() {
+        "direct" => Some("direct".to_owned()),
+        "peer_relay" => Some("peer_relay".to_owned()),
+        "derp" => Some("derp".to_owned()),
+        "offline" => Some("offline".to_owned()),
+        _ => None,
+    }
+}
+
+fn sanitize_ts_derp_region(region: Option<&str>) -> Option<String> {
+    let clean: String = region?
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(16)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    (!clean.is_empty()).then_some(clean)
+}
+
+pub fn update_tailscale_state(
+    peer_id: &str,
+    peer_path: Option<&str>,
+    derp_region: Option<&str>,
+    zero_server: bool,
+) {
+    let peer_id = peer_id.trim();
+    if peer_id.is_empty() {
+        return;
+    }
+    let mut diags = PEER_DIAGS.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = ensure_peer_entry(&mut diags, peer_id);
+    entry.tailscale_peer_path = sanitize_ts_peer_path(peer_path);
+    entry.tailscale_derp_region = sanitize_ts_derp_region(derp_region);
+    entry.tailscale_zero_server = zero_server;
+}
+
+pub fn is_tailscale_zero_server(peer_id: &str) -> bool {
+    let peer_id = peer_id.trim();
+    if peer_id.is_empty() {
+        return false;
+    }
+    PEER_DIAGS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(peer_id)
+        .is_some_and(|st| st.tailscale_zero_server)
+}
+
 pub fn get_diagnostic_snapshot(peer_id: &str) -> P2pDiagnosticSnapshot {
     let peer_id = peer_id.trim();
     let stored = PEER_DIAGS
@@ -1043,6 +1109,43 @@ pub fn get_diagnostic_snapshot(peer_id: &str) -> P2pDiagnosticSnapshot {
     let qos_switch_cooldown_ms = path_switch_cooldown_remaining_ms(peer_id)
         .max((stored.qos_switch_cooldown_secs as u64).saturating_mul(1000));
 
+    let ts_cfg = super::tailscale::load_config();
+    let ts_snap = super::tailscale::global_tailscale_cache().snapshot_stale_ok();
+    let tailscale_detected = ts_snap.as_ref().is_some_and(|s| s.installed && s.running);
+    let (tailscale_peer_path, tailscale_derp_region) = if stored.tailscale_peer_path.is_some() {
+        (stored.tailscale_peer_path, stored.tailscale_derp_region)
+    } else if let Some(snap) = ts_snap.as_ref().filter(|s| s.running) {
+        let matched = super::tailscale::global_peer_cache()
+            .get(peer_id)
+            .and_then(|entry| {
+                entry
+                    .parsed_tailscale_ips()
+                    .into_iter()
+                    .find_map(|ip| super::tailscale::lookup_peer_by_ip(snap, ip))
+                    .or_else(|| {
+                        entry
+                            .ts_node_id
+                            .as_deref()
+                            .and_then(|nid| super::tailscale::lookup_peer_by_id(snap, nid))
+                    })
+            });
+        match matched {
+            Some(peer) => {
+                let path = super::tailscale::classify_peer_info(peer);
+                let path_str = sanitize_ts_peer_path(Some(path.as_str()));
+                let region = if path == super::tailscale::TailscalePeerPath::Derp {
+                    sanitize_ts_derp_region(Some(&peer.relay))
+                } else {
+                    None
+                };
+                (path_str, region)
+            }
+            None => (None, stored.tailscale_derp_region),
+        }
+    } else {
+        (None, stored.tailscale_derp_region)
+    };
+
     P2pDiagnosticSnapshot {
         peer_id_masked: mask_peer_id(peer_id),
         local_nat,
@@ -1085,6 +1188,11 @@ pub fn get_diagnostic_snapshot(peer_id: &str) -> P2pDiagnosticSnapshot {
         fec_recovered_packets: stored.fec_recovered_packets,
         fast_input_active: stored.fast_input_active,
         manual_retry_cooldown_ms: manual_retry_cooldown_remaining_ms(peer_id),
+        tailscale_detected,
+        tailscale_peer_path,
+        tailscale_derp_region,
+        tailscale_zero_server: stored.tailscale_zero_server,
+        tailscale_policy: ts_cfg.policy,
         attempts: stored.attempts.into_iter().collect(),
         updated_at_ms: stored.updated_at_ms,
     }

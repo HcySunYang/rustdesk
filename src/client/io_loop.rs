@@ -205,6 +205,9 @@ pub struct Remote<T: InvokeUiSession> {
     last_server_stages: Option<(crate::vibe_p2p::telemetry::ServerStagesMs, std::time::Instant)>,
     round: u32,
     base_send_timeout_ms: u64,
+    session_expected_peer_pk: Option<[u8; 32]>,
+    session_is_secured: bool,
+    session_stream_type: &'static str,
     hot_swap_ready_tx: Option<
         hbb_common::tokio::sync::watch::Sender<
             Option<crate::vibe_p2p::upgrade::HotSwapSessionContext>,
@@ -273,6 +276,9 @@ impl<T: InvokeUiSession> Remote<T> {
             last_server_stages: None,
             round: 0,
             base_send_timeout_ms: 0,
+            session_expected_peer_pk: None,
+            session_is_secured: false,
+            session_stream_type: "",
             hot_swap_ready_tx: None,
         }
     }
@@ -413,7 +419,19 @@ impl<T: InvokeUiSession> Remote<T> {
                 let mut last_rx_progress = peer.rx_progress();
                 let mut peer_gone = false;
                 let diag_peer_id = self.handler.get_id();
+                self.session_expected_peer_pk = expected_peer_pk;
+                self.session_is_secured = is_secured;
+                self.session_stream_type = stream_type;
+                crate::vibe_p2p::tailscale::record_transport_hit(&diag_peer_id, stream_type);
                 let mut qos_monitor = crate::vibe_p2p::qos::UdpQosMonitor::new();
+
+                let vibe_p2p_stage2_ready =
+                    crate::vibe_p2p::is_enabled_for_client(self.handler.is_policy_relay());
+                let ts_stage2_ready = !self.handler.is_policy_relay()
+                    && !hbb_common::config::Config::is_proxy()
+                    && crate::vibe_p2p::tailscale::can_attempt_stage2_tailscale_upgrade(
+                        &diag_peer_id,
+                    );
 
                 let mut initial_is_backup_relay = false;
                 if conn_type == ConnType::DEFAULT_CONN {
@@ -433,9 +451,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         "force_relay"
                     } else if direct {
                         "steady"
-                    } else if is_secured
-                        && crate::vibe_p2p::is_enabled_for_client(self.handler.is_policy_relay())
-                    {
+                    } else if is_secured && (vibe_p2p_stage2_ready || ts_stage2_ready) {
                         "stage2"
                     } else {
                         "steady"
@@ -456,7 +472,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 let (mut upgrade_rx, mut upgrader_guard) = if conn_type == ConnType::DEFAULT_CONN
                     && !direct
                     && is_secured
-                    && crate::vibe_p2p::is_enabled_for_client(self.handler.is_policy_relay())
+                    && (vibe_p2p_stage2_ready || ts_stage2_ready)
                 {
                     if let Some(peer_pk) = expected_peer_pk {
                         let (ready_tx, ready_rx) =
@@ -473,6 +489,22 @@ impl<T: InvokeUiSession> Remote<T> {
                     } else {
                         (None, None)
                     }
+                } else if conn_type == ConnType::DEFAULT_CONN
+                    && direct
+                    && is_secured
+                    && crate::vibe_p2p::tailscale::is_tailscale_stream_type(stream_type)
+                {
+                    let (ready_tx, ready_rx) = hbb_common::tokio::sync::watch::channel(None);
+                    self.hot_swap_ready_tx = Some(ready_tx);
+                    let (rx, guard) = crate::vibe_p2p::upgrade::spawn_tailscale_path_monitor(
+                        self.handler.get_id(),
+                        expected_peer_pk,
+                        stream_type,
+                        self.relay_rtt_ms.clone(),
+                        self.handler.is_policy_relay(),
+                        ready_rx,
+                    );
+                    (Some(rx), Some(guard))
                 } else {
                     (None, None)
                 };
@@ -627,8 +659,66 @@ impl<T: InvokeUiSession> Remote<T> {
                                         qos_degraded: Some(false),
                                         ..Default::default()
                                     });
-                                    upgrade_rx = None;
-                                    upgrader_guard = None;
+                                    self.session_stream_type = upgraded.stream_type;
+                                    crate::vibe_p2p::tailscale::record_transport_hit(
+                                        &diag_peer_id,
+                                        upgraded.stream_type,
+                                    );
+                                    if conn_type == ConnType::DEFAULT_CONN
+                                        && crate::vibe_p2p::tailscale::is_tailscale_stream_type(
+                                            upgraded.stream_type,
+                                        )
+                                    {
+                                        let (session_id, salt, challenge) = self
+                                            .handler
+                                            .lc
+                                            .read()
+                                            .unwrap()
+                                            .hot_swap_binding_inputs();
+                                        let (_tx, ready_rx) =
+                                            hbb_common::tokio::sync::watch::channel(Some(
+                                                crate::vibe_p2p::upgrade::HotSwapSessionContext {
+                                                    session_id,
+                                                    salt,
+                                                    challenge,
+                                                },
+                                            ));
+                                        let (rx, guard) =
+                                            crate::vibe_p2p::upgrade::spawn_tailscale_path_monitor(
+                                                self.handler.get_id(),
+                                                expected_peer_pk,
+                                                upgraded.stream_type,
+                                                self.relay_rtt_ms.clone(),
+                                                self.handler.is_policy_relay(),
+                                                ready_rx,
+                                            );
+                                        upgrade_rx = Some(rx);
+                                        upgrader_guard = Some(guard);
+                                    } else {
+                                        upgrade_rx = None;
+                                        upgrader_guard = None;
+                                    }
+                                }
+                                crate::vibe_p2p::upgrade::UpgradeEvent::PathUpdated {
+                                    stream_type: new_stream_type,
+                                } => {
+                                    self.session_stream_type = new_stream_type;
+                                    crate::vibe_p2p::tailscale::record_transport_hit(
+                                        &diag_peer_id,
+                                        new_stream_type,
+                                    );
+                                    crate::vibe_p2p::diag::update_transport(
+                                        &diag_peer_id,
+                                        "steady",
+                                        new_stream_type,
+                                        "none",
+                                        self.handler.is_policy_relay(),
+                                    );
+                                    self.handler.update_quality_status(QualityStatus {
+                                        transport_direct: Some(true),
+                                        transport_stream_type: Some(new_stream_type.to_owned()),
+                                        ..Default::default()
+                                    });
                                 }
                             }
                         }
@@ -977,6 +1067,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
                 drop(upgrader_guard);
                 self.hot_swap_ready_tx = None;
+                self.session_expected_peer_pk = None;
+                self.session_is_secured = false;
+                self.session_stream_type = "";
                 log::debug!("Exit io_loop of id={}", self.handler.get_id());
                 // Stop client audio server.
                 if let Some(s) = self.stop_voice_call_sender.take() {
@@ -2523,6 +2616,17 @@ impl<T: InvokeUiSession> Remote<T> {
                     Some(login_response::Union::PeerInfo(pi)) => {
                         let peer_version = pi.version.clone();
                         let peer_platform = pi.platform.clone();
+                        let is_rs_pk_session = !crate::vibe_p2p::tailscale::is_tailscale_stream_type(
+                            self.session_stream_type,
+                        );
+                        crate::vibe_p2p::tailscale::learn_peer_from_platform_additions(
+                            &self.handler.get_id(),
+                            self.session_is_secured,
+                            self.session_expected_peer_pk,
+                            is_rs_pk_session,
+                            &pi.platform_additions,
+                            &pi.hostname,
+                        );
                         self.set_peer_info(&pi);
                         if self.handler.is_view_camera() {
                             if !self.check_view_camera_support(&peer_version, &peer_platform) {

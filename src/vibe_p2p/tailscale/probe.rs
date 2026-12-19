@@ -363,6 +363,34 @@ pub fn lookup_peer_by_ip(
         .find(|peer| peer.tailscale_ips.contains(&ip))
 }
 
+pub fn lookup_peer_by_id<'a>(
+    snapshot: &'a TailscaleStatusSnapshot,
+    node_id: &str,
+) -> Option<&'a TailscalePeerInfo> {
+    let needle = node_id.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    snapshot
+        .peers
+        .iter()
+        .find(|peer| peer.id.trim() == needle)
+}
+
+pub fn lookup_peer_by_dns_name<'a>(
+    snapshot: &'a TailscaleStatusSnapshot,
+    host: &str,
+) -> Option<&'a TailscalePeerInfo> {
+    let needle = host.trim().trim_end_matches('.');
+    if needle.is_empty() {
+        return None;
+    }
+    snapshot.peers.iter().find(|peer| {
+        let candidate = peer.dns_name.trim().trim_end_matches('.');
+        !candidate.is_empty() && candidate.eq_ignore_ascii_case(needle)
+    })
+}
+
 pub fn parse_ipn_port(raw: &str) -> Option<u16> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 5 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
@@ -1255,6 +1283,29 @@ impl TailscaleStatusCache {
     pub async fn force_refresh(&self) -> TailscaleStatusSnapshot {
         self.mark_stale();
         let _probe_guard = self.probe_lock.lock().await;
+        let started_gen = self.generation.load(Ordering::Acquire);
+        let probed = probe_tailscale_status().await;
+        self.store_if_current(started_gen, probed)
+    }
+
+    pub async fn force_probe_if_stale(&self, max_age: Duration) -> TailscaleStatusSnapshot {
+        {
+            let guard = self.entry.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(snap) = guard.as_ref() {
+                if !self.stale.load(Ordering::Acquire) && snap.probed_at.elapsed() < max_age {
+                    return snap.clone();
+                }
+            }
+        }
+        let _probe_guard = self.probe_lock.lock().await;
+        {
+            let guard = self.entry.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(snap) = guard.as_ref() {
+                if !self.stale.load(Ordering::Acquire) && snap.probed_at.elapsed() < max_age {
+                    return snap.clone();
+                }
+            }
+        }
         let started_gen = self.generation.load(Ordering::Acquire);
         let probed = probe_tailscale_status().await;
         self.store_if_current(started_gen, probed)

@@ -31,7 +31,7 @@
 | **`T0`** | **Figma 先行：Tailscale 复用全交互视觉画板设计（`T01`–`T02` Light/Dark）与视觉敲定** | **Wave 0 · P0（硬前置）** | 无 | CTO + Senior Client Engineer | 否（用户视觉签字） | `[x]` |
 | **`T1`** | macOS 三层只读 Tailscale 探测器（LocalAPI / CLI / `utun`）+ Direct/DERP 精准判别 + 现网 `L0` 剥离防 DERP 抢跑 | **Wave 1 · P0（核心）** | `T0` | Senior Core Engineer | **是（必审）** | `[x]` |
 | **`T2`** | `VRTS1` 零服务端 Tailscale 专属 UDP 监听、公钥钉扎（Pinned Ed25519 / TOFU）与 `KcpStream (mtu=1160)` 直连引擎 | **Wave 1 · P0（核心）** | `T1` | Senior Core Engineer | **是（必审）** | `[x]` |
-| **`T3`** | `Client::_start` 零服务端快路径整合、Stage 2 `VRP2` 双向热切（`hbbr ↔ Tailscale Direct`）与跨层零 FRB 状态接口 | **Wave 2 · P0** | `T2` | Senior Core Engineer | 否（按需） | `[ ]` |
+| **`T3`** | `Client::_start` 零服务端快路径整合、Stage 2 `VRP2` 双向热切（`hbbr ↔ Tailscale Direct`）与跨层零 FRB 状态接口 | **Wave 2 · P0** | `T2` | Senior Core Engineer | 否（按需） | `[x]` |
 | **`T4`** | Flutter 全量 UI 落地：HUD 3 态徽标、星港设备卡 Tailnet 标识、本机设置卡、诊断专节、TOFU 安全弹窗与 `VibeL10n` 双语 | **Wave 2 · P0** | `T0`, `T3` | Senior Client Engineer | 否（按需） | `[ ]` |
 | **`T5`** | 离线扫描同 Tailnet 设备、双 Mac 全链路实测（含零服务端/DERP 防反噬/暴露面/4:4:4 压测）与 `L1` 防劣化门禁收口 | **Wave 3 · P1** | `T3`, `T4` | Senior Core + Client Engineer | 否（按需） | `[ ]` |
 
@@ -104,9 +104,9 @@
   2. 在 `src/vibe_p2p/upgrade.rs` 接入 Stage 2 后台检测：会话在中继态且对端 Tailscale 升级出 `Direct` 时，经 `VRP2` 3-way 无感热切至 `"P2P/TS"`；运行于 `"P2P/TS"` 时每 15s 轻量复查退化态，退入海外 `DERP` 时及时更新 HUD 并按策略决策；
   3. 扩展 `P2pDiagnosticSnapshot`、`update_quality_status`（`"P2P/TS"` / `"P2P/TS-Relay"` / `"TS/DERP"`）与 `main_get/set_common` 零 FRB 薄钩子。
 - **验收标准（DoD）**：
-  - [ ] Rust 单测覆盖热洞 0 服务器直连优先、600ms 超时无缝回退、`strict_tailscale` 不静默回退、Stage 2 `hbbr -> P2P/TS` 闭环热切及 `Input Share` 复用验证；
-  - [ ] `cargo test --offline --lib`、`cargo check --offline --bin service` & `--features flutter --lib` 全绿；
-  - [ ] `./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` 返回 **`exit 0`**。
+  - [x] Rust 单测覆盖热洞 0 服务器直连优先、600ms 超时无缝回退、`strict_tailscale` 不静默回退、Stage 2 `hbbr -> P2P/TS` 闭环热切及 `Input Share` 复用验证；
+  - [x] `cargo test --offline --lib`、`cargo check --offline --bin service` & `--features flutter --lib` 全绿；
+  - [x] `./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` 返回 **`exit 0`**。
 
 ---
 

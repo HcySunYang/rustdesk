@@ -539,6 +539,19 @@ impl TailscalePeerCache {
         removed
     }
 
+    pub fn clear_all(&self) -> usize {
+        let removed = {
+            let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            let len = guard.len();
+            guard.clear();
+            len
+        };
+        if removed > 0 {
+            self.persist_current_state();
+        }
+        removed
+    }
+
     /// Exports a sanitized JSON view with all Tailscale IPs masked and raw public keys omitted
     /// (showing only the short SHA-256 fingerprint).
     #[allow(dead_code)]

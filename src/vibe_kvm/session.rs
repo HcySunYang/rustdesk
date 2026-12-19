@@ -361,7 +361,7 @@ fn display_infos_to_rects(displays: &[DisplayInfo], primary_idx: usize) -> Vec<D
 }
 
 fn classify_route(direct: bool, stream_type: &str) -> String {
-    if !direct {
+    if !direct || stream_type == "TS/DERP" {
         "relay".to_owned()
     } else if stream_type.contains("TB")
         || stream_type.to_ascii_lowercase().contains("thunderbolt")
@@ -3776,6 +3776,9 @@ mod tests {
         assert_eq!(classify_route(true, "P2P/LAN"), "lan");
         assert_eq!(classify_route(true, "P2P/IPv6"), "p2p");
         assert_eq!(classify_route(true, "P2P/WebRTC"), "p2p");
+        assert_eq!(classify_route(true, "P2P/TS"), "p2p");
+        assert_eq!(classify_route(true, "P2P/TS-Relay"), "p2p");
+        assert_eq!(classify_route(true, "TS/DERP"), "relay");
     }
 
     #[test]

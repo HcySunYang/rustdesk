@@ -2285,6 +2285,8 @@ pub struct VibeP2pResult {
     pub kcp: Option<KcpStream>,
     pub stream_type: &'static str,
     pub signed_id_pk: Vec<u8>,
+    pub remote_tailscale_ips: Vec<IpAddr>,
+    pub remote_tailscale_port: Option<u16>,
 }
 
 pub(crate) struct Stage2Transport {
@@ -2297,6 +2299,12 @@ struct P2pTransportWinner {
     stream: Stream,
     kcp: Option<KcpStream>,
     stream_type: &'static str,
+}
+
+struct RaceL0ToL3Output {
+    winner: P2pTransportWinner,
+    remote_tailscale_ips: Vec<IpAddr>,
+    remote_tailscale_port: Option<u16>,
 }
 
 async fn wait_for_signed_id_pk(
@@ -2425,7 +2433,7 @@ async fn race_l0_to_l3_inner(
     webrtc_timeout_ms: u64,
     record_diag: bool,
     allow_fast_input: bool,
-) -> ResultType<P2pTransportWinner> {
+) -> ResultType<RaceL0ToL3Output> {
     let stage_label = if upgrade_mode { "stage2" } else { "stage1" };
     // Non-default companion sessions (file transfer, terminal, port forward) pass `record_diag =
     // false` so empty `diag_peer` makes every `diag::*` call a guaranteed no-op without touching
@@ -3056,12 +3064,25 @@ async fn race_l0_to_l3_inner(
         bail!("no viable P2P candidates");
     }
 
+    let remote_tailscale_ips: Vec<IpAddr> = answer
+        .nat_profile
+        .tailscale_ips
+        .iter()
+        .filter_map(|s| s.trim().parse::<IpAddr>().ok())
+        .filter(|ip| super::tailscale::is_tailscale_ip(*ip))
+        .collect();
+    let remote_tailscale_port = answer.nat_profile.tailscale_port.filter(|&p| p >= 1024);
+
     let race_outcome = select_ok(race_futs).await;
     drop(ice_forward_task);
     drop(remote_ice_task);
 
     let (winner, _unfinished) = race_outcome?;
-    Ok(winner)
+    Ok(RaceL0ToL3Output {
+        winner,
+        remote_tailscale_ips,
+        remote_tailscale_port,
+    })
 }
 
 /// Controlling-side Stage 1 P2P racing (`L0 LAN/VPN`, `L1 IPv6`, `L2 UPnP`, `L3 WebRTC Trickle ICE`).
@@ -3078,7 +3099,7 @@ pub async fn race_l0_to_l3(
     allow_fast_input: bool,
 ) -> ResultType<VibeP2pResult> {
     let started = Instant::now();
-    let winner = race_l0_to_l3_inner(
+    let out = race_l0_to_l3_inner(
         peer_id,
         ws_url,
         access_token,
@@ -3090,6 +3111,7 @@ pub async fn race_l0_to_l3(
         allow_fast_input,
     )
     .await?;
+    let winner = out.winner;
 
     // Keep an RAII guard armed across `wait_for_signed_id_pk` so cancellation or error
     // always invokes `close_detached()` and never leaks the RTCPeerConnection in SESSIONS.
@@ -3124,6 +3146,8 @@ pub async fn race_l0_to_l3(
         kcp: winner.kcp,
         stream_type: winner.stream_type,
         signed_id_pk,
+        remote_tailscale_ips: out.remote_tailscale_ips,
+        remote_tailscale_port: out.remote_tailscale_port,
     })
 }
 
@@ -3137,7 +3161,7 @@ pub(crate) async fn race_l0_to_l3_upgrade(
     timeout_dur: Duration,
 ) -> ResultType<Stage2Transport> {
     let timeout_ms = timeout_dur.as_millis().clamp(1000, 15_000) as u64;
-    let winner = time::timeout(
+    let out = time::timeout(
         timeout_dur,
         race_l0_to_l3_inner(
             peer_id,
@@ -3153,6 +3177,7 @@ pub(crate) async fn race_l0_to_l3_upgrade(
     )
     .await
     .map_err(|_| anyhow!("Stage 2 L0-L3 race timeout"))??;
+    let winner = out.winner;
     Ok(Stage2Transport {
         stream: winner.stream,
         kcp: winner.kcp,

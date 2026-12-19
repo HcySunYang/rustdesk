@@ -2592,6 +2592,11 @@ impl Connection {
             platform_additions.insert("support_view_camera".into(), json!(true));
         }
 
+        #[cfg(not(target_os = "ios"))]
+        crate::vibe_p2p::tailscale::connect::insert_server_tailscale_platform_additions(
+            &mut platform_additions,
+        );
+
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         if !platform_additions.is_empty() {
             pi.platform_additions = serde_json::to_string(&platform_additions).unwrap_or("".into());

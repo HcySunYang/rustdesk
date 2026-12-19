@@ -2827,6 +2827,8 @@ pub fn main_get_common(key: String) -> String {
         return crate::vibe_config::portal_base_url().unwrap_or_default();
     } else if let Some(peer_id) = key.strip_prefix("vibe-p2p-diag:") {
         return crate::vibe_p2p::diag::get_diagnostic_snapshot_json(peer_id);
+    } else if let Some(ts_val) = crate::vibe_p2p::tailscale::handle_get_common(&key) {
+        return ts_val;
     } else if key == "kvm_get_state" {
         #[cfg(not(target_os = "ios"))]
         return crate::vibe_kvm::get_state_json();
@@ -3063,6 +3065,8 @@ pub fn main_set_common(_key: String, _value: String) {
     } else if _key == "vibe-p2p-probe-backup-relay" {
         let force = matches!(_value.trim(), "force" | "1" | "true");
         let _ = crate::vibe_p2p::diag::trigger_backup_relay_probe(force);
+        return;
+    } else if crate::vibe_p2p::tailscale::handle_set_common(&_key, &_value) {
         return;
     }
 

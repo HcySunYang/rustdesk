@@ -32,7 +32,7 @@ use super::{
     direct::{
         complete_controlled_vrts1_session, decode_hello, device_id_hash, encode_accept,
         encode_derp_region, local_vrts_caps, negotiate_tailscale_kcp_options, ts_path_to_wire,
-        VrtsAccept, VRTS_CAP_MANUAL_TOFU, VRTS_HELLO_MIN_LEN,
+        VrtsAccept, VRTS_CAP_MANUAL_TOFU, VRTS_CAP_UPGRADE_MODE, VRTS_HELLO_MIN_LEN,
     },
     probe::{
         classify_peer_info, collect_local_tailscale_utun_ips, global_tailscale_cache,
@@ -222,6 +222,7 @@ struct ListenerDispatchConfig {
     in_flight: Arc<Semaphore>,
     bind_session_socket: SocketBinderFn,
     session_handler: SessionHandlerFn,
+    upgrade_handler: SessionHandlerFn,
 }
 
 struct BoundListenerHandle {
@@ -392,13 +393,23 @@ async fn handle_accepted_vrts1_hello(
 
     match kcp_res {
         Ok((kcp, stream)) => {
-            log::info!(
-                "vibe_p2p controlled accepted transport=P2P/TS fec={} fast_input={} video_udp={}",
-                kcp_opts.fec_enabled,
-                kcp_opts.fast_input_enabled,
-                kcp_opts.video_udp_enabled
-            );
-            (cfg.session_handler)(stream, kcp, client_addr).await;
+            if (client_caps & VRTS_CAP_UPGRADE_MODE) != 0 {
+                log::info!(
+                    "vibe_p2p controlled accepted Stage 2 hot-swap transport=P2P/TS fec={} fast_input={} video_udp={}",
+                    kcp_opts.fec_enabled,
+                    kcp_opts.fast_input_enabled,
+                    kcp_opts.video_udp_enabled
+                );
+                (cfg.upgrade_handler)(stream, kcp, client_addr).await;
+            } else {
+                log::info!(
+                    "vibe_p2p controlled accepted transport=P2P/TS fec={} fast_input={} video_udp={}",
+                    kcp_opts.fec_enabled,
+                    kcp_opts.fast_input_enabled,
+                    kcp_opts.video_udp_enabled
+                );
+                (cfg.session_handler)(stream, kcp, client_addr).await;
+            }
         }
         Err(err) => {
             log::trace!("VRTS1 controlled handshake did not complete: {err}");
@@ -510,6 +521,7 @@ async fn reconcile_listeners<F, Fut>(
     bind_listener: F,
     bind_session: &SocketBinderFn,
     session_handler: &SessionHandlerFn,
+    upgrade_handler: &SessionHandlerFn,
 ) -> Option<u16>
 where
     F: Fn(SocketAddr) -> Fut,
@@ -556,6 +568,7 @@ where
         in_flight: in_flight.clone(),
         bind_session_socket: bind_session.clone(),
         session_handler: session_handler.clone(),
+        upgrade_handler: upgrade_handler.clone(),
     };
 
     for addr in target.addrs {
@@ -635,6 +648,13 @@ pub async fn run_controlled_tailscale_listener(server: ServerPtr) {
             }
         })
     });
+    let upgrade_handler: SessionHandlerFn = Arc::new(|stream, kcp, _client_addr| {
+        Box::pin(async move {
+            if let Err(err) = upgrade::handle_controlled_hot_swap(stream, Some(kcp)).await {
+                log::debug!("VRTS1 Stage 2 hot-swap did not complete: {err}");
+            }
+        })
+    });
 
     let mut active: Vec<BoundListenerHandle> = Vec::new();
     let mut active_key: Option<(String, [u8; 32])> = None;
@@ -669,6 +689,7 @@ pub async fn run_controlled_tailscale_listener(server: ServerPtr) {
             |addr| bind_production_listener_socket(addr.ip(), addr.port()),
             &bind_session,
             &session_handler,
+            &upgrade_handler,
         )
         .await;
         ACTIVE_LISTENING_PORT.store(port.unwrap_or(0), Ordering::Release);
@@ -975,6 +996,7 @@ mod tests {
         let session_handler: SessionHandlerFn = Arc::new(|_stream, _kcp, _addr| {
             Box::pin(async {})
         });
+        let upgrade_handler = session_handler.clone();
         let handle = spawn_bound_listener_loop(
             sock,
             listen_addr,
@@ -985,6 +1007,7 @@ mod tests {
                 in_flight: in_flight.clone(),
                 bind_session_socket: bind_session,
                 session_handler,
+                upgrade_handler,
             },
         );
 
@@ -1121,6 +1144,7 @@ mod tests {
                     &in_flight,
                     bind_loopback_socket_for_test,
                     &bind_session,
+                    &session_handler,
                     &session_handler,
                 )
                 .await;
@@ -1272,6 +1296,7 @@ mod tests {
             bind_loopback_socket_for_test,
             &bind_session,
             &session_handler,
+            &session_handler,
         )
         .await;
         assert_eq!(p1, Some(listen_addr.port()));
@@ -1286,6 +1311,7 @@ mod tests {
             &in_flight,
             bind_loopback_socket_for_test,
             &bind_session,
+            &session_handler,
             &session_handler,
         )
         .await;
@@ -1306,6 +1332,7 @@ mod tests {
             bind_loopback_socket_for_test,
             &bind_session,
             &session_handler,
+            &session_handler,
         )
         .await;
         assert_eq!(p3, Some(listen_addr.port()));
@@ -1321,7 +1348,170 @@ mod tests {
             bind_loopback_socket_for_test,
             &bind_session,
             &session_handler,
+            &session_handler,
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn stage2_vrts1_upgrade_mode_hot_swap_commits_to_registry() {
+        use crate::vibe_p2p::{
+            tailscale::direct::{
+                dial_vrts1_for_hot_swap_for_test, tests::run_test_host_identity_handshake,
+            },
+            upgrade::{
+                compute_hot_swap_bind_key, handle_controlled_hot_swap_with_registry,
+                run_controller_quality_gate_for_relay, run_controller_switch_handshake_checked,
+                secure_connection_with_expected_pk, HotSwapRegistry,
+            },
+        };
+
+        let (host_pk, host_sk) = sign::gen_keypair();
+        let host_id = "900888777";
+        let controller_id = "100200300";
+        let session_id = 42u64;
+        let salt = "test-salt";
+        let challenge = "test-challenge";
+        let bind_key =
+            compute_hot_swap_bind_key(controller_id, host_id, session_id, salt, challenge);
+
+        let registry = Arc::new(HotSwapRegistry::new());
+        let (mut swap_rx, _reg_guard) =
+            registry.register(controller_id.to_owned(), session_id, bind_key);
+
+        let sock = UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .unwrap();
+        let listen_addr = sock.local_addr().unwrap();
+
+        let rate_limiter = Arc::new(StdMutex::new(PerIpRateLimiter::new(100, 64)));
+        let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT_HANDSHAKES));
+        let bind_session: SocketBinderFn = Arc::new(|addr| {
+            Box::pin(async move { bind_loopback_socket_for_test(addr).await })
+        });
+        let session_called = Arc::new(AtomicBool::new(false));
+        let session_called_flag = session_called.clone();
+        let session_handler: SessionHandlerFn = Arc::new(move |_stream, _kcp, _addr| {
+            let flag = session_called_flag.clone();
+            Box::pin(async move {
+                flag.store(true, Ordering::SeqCst);
+            })
+        });
+
+        let reg_for_upgrade = registry.clone();
+        let sk_for_upgrade = host_sk.clone();
+        let upgrade_handler: SessionHandlerFn = Arc::new(move |mut stream, kcp, _addr| {
+            let reg = reg_for_upgrade.clone();
+            let sk = sk_for_upgrade.clone();
+            Box::pin(async move {
+                run_test_host_identity_handshake(&mut stream, &kcp, host_id, &sk)
+                    .await
+                    .expect("test host identity handshake");
+                handle_controlled_hot_swap_with_registry(&reg, stream, Some(kcp), false)
+                    .await
+                    .expect("controlled VRTS1 -> VRP2 hot-swap");
+            })
+        });
+
+        let handle = spawn_bound_listener_loop(
+            sock,
+            listen_addr,
+            ListenerDispatchConfig {
+                local_peer_id: host_id.to_owned(),
+                host_sign_pk: host_pk.0,
+                rate_limiter,
+                in_flight,
+                bind_session_socket: bind_session,
+                session_handler,
+                upgrade_handler,
+            },
+        );
+
+        // Wrong pinned key MUST fail fast before VRP2!
+        let wrong_pk = [0x5Au8; 32];
+        let wrong_err = dial_vrts1_for_hot_swap_for_test(
+            listen_addr,
+            host_id,
+            &wrong_pk,
+            true,
+            Duration::from_secs(2),
+        )
+        .await
+        .err()
+        .expect("wrong pinned pk must fail");
+        assert!(matches!(
+            wrong_err,
+            TailscaleDirectError::PublicKeyChanged { .. }
+        ));
+
+        // Controller dials VRTS1 in upgrade mode -> E2EE -> 3-packet quality gate -> VRP2 3-way commit.
+        let mut ts = dial_vrts1_for_hot_swap_for_test(
+            listen_addr,
+            host_id,
+            &host_pk.0,
+            true,
+            Duration::from_secs(3),
+        )
+        .await
+        .expect("dial_vrts1_for_hot_swap_for_test");
+
+        let fast_key =
+            secure_connection_with_expected_pk(host_id, &host_pk.0, &mut ts.stream)
+                .await
+                .expect("Stage 2 E2EE");
+        assert!(ts.stream.is_secured());
+        let p2p_rtt = run_controller_quality_gate_for_relay(&mut ts.stream, 80, false)
+            .await
+            .expect("Stage 2 quality gate");
+        assert!(p2p_rtt < 500);
+        run_controller_switch_handshake_checked(
+            &mut ts.stream,
+            controller_id,
+            session_id,
+            1,
+            &bind_key,
+            Duration::from_secs(1),
+            || false,
+        )
+        .await
+        .expect("VRP2 3-way commit");
+        if let Some(ref km) = fast_key {
+            ts.kcp.arm_fast_input(km, true);
+            ts.kcp.arm_video_channel(km, true);
+        }
+
+        // Controlled HotSwapRegistry receives committed encrypted transport!
+        let mut inbound = time::timeout(Duration::from_secs(3), swap_rx.recv())
+            .await
+            .expect("swap_rx timeout")
+            .expect("swap_rx closed");
+        assert_eq!(inbound.epoch, 1);
+        assert!(inbound.stream.is_secured());
+        assert!(inbound.kcp.is_some());
+        assert!(
+            !session_called.load(Ordering::SeqCst),
+            "VRTS_CAP_UPGRADE_MODE must dispatch to upgrade_handler, not session_handler"
+        );
+
+        // Verify bidirectional encrypted message exchange over the hot-swapped KcpStream.
+        let mut ping = Message::new();
+        ping.set_test_delay(TestDelay {
+            time: 778899,
+            from_client: true,
+            ..Default::default()
+        });
+        ts.stream.send(&ping).await.expect("client send");
+        let host_rx = time::timeout(Duration::from_secs(2), inbound.stream.next())
+            .await
+            .expect("host recv timeout")
+            .expect("host eof")
+            .expect("host recv err");
+        let parsed = Message::parse_from_bytes(&host_rx).expect("parse TestDelay");
+        assert!(matches!(
+            parsed.union,
+            Some(message::Union::TestDelay(td)) if td.time == 778899
+        ));
+
+        stop_listener_handle(handle).await;
     }
 }

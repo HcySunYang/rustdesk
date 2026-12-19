@@ -69,6 +69,7 @@ pub const VRTS_CAP_VRV1: u32 = 1 << 1;
 pub const VRTS_CAP_VRF1: u32 = 1 << 2;
 pub const VRTS_CAP_HOT_SWAP: u32 = 1 << 3;
 pub const VRTS_CAP_MANUAL_TOFU: u32 = 1 << 4;
+pub const VRTS_CAP_UPGRADE_MODE: u32 = 1 << 5;
 #[allow(dead_code)]
 pub const VRTS_DEFAULT_CAPS: u32 =
     VRTS_CAP_VRI1 | VRTS_CAP_VRV1 | VRTS_CAP_VRF1 | VRTS_CAP_HOT_SWAP;
@@ -477,6 +478,178 @@ pub struct TailscaleDirectConnection {
     pub host_observed_ts_path: TailscalePeerPath,
     pub derp_region: Option<String>,
     pub negotiated_options: KcpVibeOptions,
+}
+
+pub struct TailscaleHotSwapTransport {
+    pub stream: Stream,
+    pub kcp: KcpStream,
+    pub host_observed_ts_path: TailscalePeerPath,
+    pub derp_region: Option<String>,
+}
+
+/// Dials a controlled host over Tailscale in Stage 2 hot-swap mode (`VRTS_CAP_UPGRADE_MODE`),
+/// performing fail-fast Ed25519 PK check on `VRTS1_ACCEPT`, sending `VRTS1_GO`, and establishing
+/// `KcpStream (VibeP2p, mtu = 1160)` for `upgrade.rs` to run E2EE + quality gate + `VRP2` 3-way.
+pub async fn dial_vrts1_for_hot_swap(
+    target: SocketAddr,
+    expected_peer_id: &str,
+    pinned_pk: &[u8; 32],
+    allow_fast_input: bool,
+    handshake_timeout: Duration,
+) -> Result<TailscaleHotSwapTransport, TailscaleDirectError> {
+    dial_vrts1_for_hot_swap_inner(
+        target,
+        expected_peer_id,
+        pinned_pk,
+        allow_fast_input,
+        handshake_timeout,
+        false,
+    )
+    .await
+}
+
+#[cfg(test)]
+pub(crate) async fn dial_vrts1_for_hot_swap_for_test(
+    target: SocketAddr,
+    expected_peer_id: &str,
+    pinned_pk: &[u8; 32],
+    allow_fast_input: bool,
+    handshake_timeout: Duration,
+) -> Result<TailscaleHotSwapTransport, TailscaleDirectError> {
+    dial_vrts1_for_hot_swap_inner(
+        target,
+        expected_peer_id,
+        pinned_pk,
+        allow_fast_input,
+        handshake_timeout,
+        true,
+    )
+    .await
+}
+
+async fn dial_vrts1_for_hot_swap_inner(
+    target: SocketAddr,
+    expected_peer_id: &str,
+    pinned_pk: &[u8; 32],
+    allow_fast_input: bool,
+    handshake_timeout: Duration,
+    allow_non_ts_target: bool,
+) -> Result<TailscaleHotSwapTransport, TailscaleDirectError> {
+    if target.port() < 1024 {
+        return Err(TailscaleDirectError::HandshakeFailed(
+            "target port must be >= 1024".to_owned(),
+        ));
+    }
+    if expected_peer_id.trim().is_empty() {
+        return Err(TailscaleDirectError::HandshakeFailed(
+            "hot-swap requires non-empty expected_peer_id".to_owned(),
+        ));
+    }
+    if pinned_pk.iter().all(|&b| b == 0) {
+        return Err(TailscaleDirectError::IdentityVerificationFailed(
+            "pinned public key is all zeros".to_owned(),
+        ));
+    }
+
+    let client_caps = local_vrts_caps(allow_fast_input, false) | VRTS_CAP_UPGRADE_MODE;
+    let target_device_id_hash = device_id_hash(expected_peer_id);
+    let sock = Arc::new(bind_client_udp_socket_for_target(target, allow_non_ts_target).await?);
+
+    let mut client_nonce = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut client_nonce);
+    let hello_pkt = encode_hello(&VrtsHello {
+        client_nonce,
+        target_device_id_hash,
+        client_caps,
+    });
+
+    let deadline = time::Instant::now() + handshake_timeout;
+    let mut recv_buf = [0u8; 256];
+    let mut retry_tick = time::interval(HELLO_RETRY_INTERVAL);
+    retry_tick.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
+
+    let (accept, session_addr) = loop {
+        let rem = deadline.saturating_duration_since(time::Instant::now());
+        if rem.is_zero() {
+            return Err(TailscaleDirectError::Timeout(
+                "no VRTS1_ACCEPT before hot-swap deadline".to_owned(),
+            ));
+        }
+
+        tokio::select! {
+            _ = retry_tick.tick() => {
+                if let Err(err) = sock.send_to(&hello_pkt, target).await {
+                    log::trace!("VRTS1_HELLO (upgrade) send error: {err}");
+                }
+            }
+            _ = time::sleep(rem) => {
+                return Err(TailscaleDirectError::Timeout(
+                    "no VRTS1_ACCEPT before hot-swap deadline".to_owned(),
+                ));
+            }
+            res = sock.recv_from(&mut recv_buf) => {
+                let Ok((n, from)) = res else {
+                    continue;
+                };
+                if from.ip() != target.ip() {
+                    continue;
+                }
+                let Some(acc) = decode_accept(&recv_buf[..n]) else {
+                    continue;
+                };
+                if acc.session_port < 1024 || from.port() != acc.session_port {
+                    continue;
+                }
+                if !ct_eq(&acc.echo_client_nonce, &client_nonce) {
+                    continue;
+                }
+                break (acc, from);
+            }
+        }
+    };
+
+    if accept.host_sign_pk.iter().all(|&b| b == 0) {
+        return Err(TailscaleDirectError::IdentityVerificationFailed(
+            "host advertised all-zero Ed25519 public key".to_owned(),
+        ));
+    }
+    if !ct_eq(&accept.host_sign_pk, pinned_pk) {
+        return Err(TailscaleDirectError::PublicKeyChanged {
+            peer_id: expected_peer_id.trim().to_owned(),
+            expected_fp: pk_fingerprint_short(pinned_pk),
+            observed_fp: pk_fingerprint_short(&accept.host_sign_pk),
+        });
+    }
+
+    sock.connect(session_addr)
+        .await
+        .map_err(|e| TailscaleDirectError::Io(e.to_string()))?;
+    let go_pkt = encode_go(&VrtsGo {
+        echo_server_nonce: accept.server_nonce,
+    });
+    sock.send(&go_pkt)
+        .await
+        .map_err(|e| TailscaleDirectError::Io(e.to_string()))?;
+    time::sleep(GO_RETRANSMIT_DELAY).await;
+    let _ = sock.send(&go_pkt).await;
+
+    let negotiated_options = negotiate_tailscale_kcp_options(client_caps, accept.server_caps);
+    let kcp_timeout = handshake_timeout.max(KCP_CONNECT_TIMEOUT);
+    let (kcp, stream) = KcpStream::connect_with_vibe_options(
+        sock,
+        kcp_timeout,
+        KcpTuningProfile::VibeP2p,
+        negotiated_options,
+    )
+    .await
+    .map_err(|e| TailscaleDirectError::HandshakeFailed(format!("KCP connect failed: {e}")))?;
+
+    Ok(TailscaleHotSwapTransport {
+        stream,
+        kcp,
+        host_observed_ts_path: ts_path_from_wire(accept.host_observed_ts_path),
+        derp_region: decode_derp_region(&accept.derp_region_code),
+    })
 }
 
 async fn bind_client_udp_socket_for_target(

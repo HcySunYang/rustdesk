@@ -34,7 +34,7 @@ use super::{
     punch::{
         build_nat_profile_payload, ct_eq, global_birthday_cooldown, hmac_sha256,
         race_l0_to_l3_upgrade, run_symmetric_punch_upgrade, select_symmetric_strategy,
-        AbortOnDrop, SymmetricStrategy, WebRtcGuard,
+        AbortOnDrop, Stage2Transport, SymmetricStrategy, WebRtcGuard,
     },
     signaling::{NatProfilePayload, SignalEnvelope, SignalSession},
 };
@@ -65,6 +65,10 @@ const STAGE2_PROFILE_QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 const CONTROLLED_HOT_SWAP_TIMEOUT: Duration = Duration::from_secs(6);
 const STAGE2_E2EE_READ_TIMEOUT: Duration = Duration::from_secs(6);
 const DELAYED_DROP_DURATION: Duration = Duration::from_millis(1_500);
+const STAGE2_TAILSCALE_RECHECK_INTERVAL: Duration = Duration::from_secs(15);
+const STAGE2_TAILSCALE_DIAL_TIMEOUT: Duration = Duration::from_millis(2_500);
+const TAILSCALE_MONITOR_INTERVAL: Duration = Duration::from_secs(15);
+const TAILSCALE_PROBE_STALE_AGE: Duration = Duration::from_secs(14);
 pub(crate) const NETWORK_CHANGE_DEBOUNCE: Duration = Duration::from_secs(2);
 pub(crate) const WAKE_RECONNECT_DEBOUNCE: Duration = Duration::from_millis(400);
 const MAX_CONTROLLED_PROBE_ECHOES: usize = 8;
@@ -985,6 +989,9 @@ pub struct UpgradedTransport {
 pub enum UpgradeEvent {
     State(&'static str),
     Swapped(UpgradedTransport),
+    PathUpdated {
+        stream_type: &'static str,
+    },
 }
 
 /// RAII handle that deterministically aborts the background `P2pUpgrader` task when `io_loop` exits.
@@ -1257,6 +1264,190 @@ fn should_try_stage2_l0_l3(
     )
 }
 
+struct Stage2TailscaleCandidate {
+    transport: Stage2Transport,
+    peer_path: &'static str,
+    derp_region: Option<String>,
+}
+
+/// Zero-server Stage 2 Tailscale probe & `VRTS1` (`VRTS_CAP_UPGRADE_MODE`) dialer.
+/// Works even when `vr/api` signaling is absent/offline.
+async fn try_stage2_tailscale_candidate(
+    peer_id: &str,
+    expected_peer_pk: &[u8; 32],
+    extra_ts_ips: &[IpAddr],
+    extra_ts_port: Option<u16>,
+) -> Option<Stage2TailscaleCandidate> {
+    let ts_cfg = super::tailscale::load_config();
+    if ts_cfg.policy_enum() == super::tailscale::VibeTailscalePolicy::Off {
+        return None;
+    }
+
+    let cached_entry = super::tailscale::global_peer_cache().get(peer_id);
+    let has_any_ip = cached_entry
+        .as_ref()
+        .is_some_and(|e| !e.parsed_tailscale_ips().is_empty())
+        || !extra_ts_ips.is_empty();
+    if !has_any_ip {
+        return None;
+    }
+
+    if super::tailscale::global_tailscale_cache().cached().is_none()
+        && !super::tailscale::has_tailscale_installation_markers()
+    {
+        return None;
+    }
+
+    let snap = super::tailscale::global_tailscale_cache()
+        .force_probe_if_stale(TAILSCALE_PROBE_STALE_AGE)
+        .await;
+    if !snap.installed || !snap.running {
+        return None;
+    }
+
+    let (mut candidate_ips, mut matched_peer) = match cached_entry.as_ref() {
+        Some(entry) => super::tailscale::resolve_peer_candidate_ips(
+            entry,
+            Some(&snap),
+            ts_cfg.prefer_ipv6_fallback,
+        ),
+        None => (Vec::new(), None),
+    };
+    for &ip in extra_ts_ips {
+        if super::tailscale::is_tailscale_ip(ip)
+            && (ip.is_ipv4() || ts_cfg.prefer_ipv6_fallback)
+            && !candidate_ips.contains(&ip)
+        {
+            candidate_ips.push(ip);
+        }
+    }
+    if matched_peer.is_none() {
+        matched_peer = candidate_ips
+            .iter()
+            .find_map(|ip| super::tailscale::lookup_peer_by_ip(&snap, *ip))
+            .cloned();
+    }
+
+    let &primary_ip = candidate_ips.first()?;
+    let listen_port = extra_ts_port
+        .filter(|&p| p >= 1024)
+        .or_else(|| {
+            cached_entry
+                .as_ref()
+                .map(|e| e.listen_port)
+                .filter(|&p| p >= 1024)
+        })
+        .unwrap_or(ts_cfg.listen_port);
+
+    let local_path = matched_peer
+        .as_ref()
+        .map(super::tailscale::classify_peer_info)
+        .unwrap_or(super::tailscale::TailscalePeerPath::Unknown);
+    let peer_online = matched_peer.as_ref().is_some_and(|p| p.online);
+
+    let decision = super::tailscale::decide_l0_overlay_action(
+        &ts_cfg,
+        snap.detection_tier,
+        local_path,
+        peer_online,
+        None,
+    );
+
+    let effective_local_path = match decision {
+        super::tailscale::L0OverlayDecision::Allow { .. } => local_path,
+        super::tailscale::L0OverlayDecision::WakeDiscoThenDecide => {
+            // Only wake when peer is PeerRelay (unmeasured RTT) or cold Derp to see if Direct opens.
+            let wake = super::tailscale::global_tailscale_cache()
+                .wake_peer_disco(primary_ip, super::tailscale::DISCO_WAKE_BUDGET)
+                .await;
+            if super::tailscale::decide_post_wake_l0_overlay(&ts_cfg, &wake).is_none() {
+                return None;
+            }
+            wake.path
+        }
+        super::tailscale::L0OverlayDecision::Deny => return None,
+    };
+
+    // Never hot-swap an active hbbr session into a slow DERP relay unless strict_tailscale.
+    if effective_local_path == super::tailscale::TailscalePeerPath::Derp
+        && ts_cfg.policy_enum() != super::tailscale::VibeTailscalePolicy::StrictTailscale
+    {
+        return None;
+    }
+
+    let started = Instant::now();
+    for ip in candidate_ips {
+        let target = SocketAddr::new(ip, listen_port);
+        match super::tailscale::dial_vrts1_for_hot_swap(
+            target,
+            peer_id,
+            expected_peer_pk,
+            true,
+            STAGE2_TAILSCALE_DIAL_TIMEOUT,
+        )
+        .await
+        {
+            Ok(ts) => {
+                let stream_type = super::tailscale::classify_ts_stream_type(
+                    effective_local_path,
+                    ts.host_observed_ts_path,
+                );
+                let peer_path = super::tailscale::stream_type_to_peer_path_str(stream_type);
+                let derp_region = if stream_type == "TS/DERP" {
+                    matched_peer
+                        .as_ref()
+                        .map(|p| p.relay.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .or(ts.derp_region)
+                } else {
+                    None
+                };
+                super::diag::record_attempt(
+                    peer_id,
+                    "stage2",
+                    "L0-TS",
+                    "succeeded",
+                    started.elapsed().as_millis() as u64,
+                    "ok",
+                );
+                return Some(Stage2TailscaleCandidate {
+                    transport: Stage2Transport {
+                        stream: ts.stream,
+                        kcp: Some(ts.kcp),
+                        stream_type,
+                    },
+                    peer_path,
+                    derp_region,
+                });
+            }
+            Err(super::tailscale::TailscaleDirectError::PublicKeyChanged { .. }) => {
+                super::diag::record_attempt(
+                    peer_id,
+                    "stage2",
+                    "L0-TS",
+                    "failed",
+                    started.elapsed().as_millis() as u64,
+                    "pk_changed_blocked",
+                );
+                return None;
+            }
+            Err(err) => {
+                log::debug!("vibe_p2p Stage 2 Tailscale VRTS1 dial failed: {err}");
+            }
+        }
+    }
+
+    super::diag::record_attempt(
+        peer_id,
+        "stage2",
+        "L0-TS",
+        "failed",
+        started.elapsed().as_millis() as u64,
+        "ts_stage2_dial_failed",
+    );
+    None
+}
+
 /// Spawns the background Stage 2 Make-Before-Break `P2pUpgrader` for an active Relay desktop
 /// session. Returns `(event_rx, guard)` — dropping `guard` aborts the task immediately.
 pub fn spawn_p2p_upgrader(
@@ -1321,6 +1512,8 @@ pub fn spawn_p2p_upgrader(
             compute_hot_swap_bind_key(&my_id, &peer_id, ctx.session_id, &ctx.salt, &ctx.challenge);
         let mut epoch: u32 = 1;
         let mut backoff_idx: usize = 0;
+        let mut next_vibe_p2p_at: Option<time::Instant> = None;
+        let mut vibe_p2p_unreachable = false;
 
         loop {
             if super::diag::is_temp_force_relay(&peer_id) {
@@ -1333,6 +1526,8 @@ pub fn spawn_p2p_upgrader(
                     let _ = temp_relay_rx.borrow_and_update();
                     if !super::diag::is_temp_force_relay(&peer_id) {
                         backoff_idx = 0;
+                        next_vibe_p2p_at = None;
+                        vibe_p2p_unreachable = false;
                         super::diag::set_stage(&peer_id, "stage2");
                         break;
                     }
@@ -1340,48 +1535,131 @@ pub fn spawn_p2p_upgrader(
                 continue;
             }
 
-            let Some(ws_url) = super::resolve_signal_ws_url() else {
-                return;
-            };
+            let ws_url_opt = super::resolve_signal_ws_url();
             let access_token = LocalConfig::get_option("access_token").trim().to_owned();
-            if access_token.is_empty() || !super::is_vibe_p2p_enabled_local() {
+            let has_vibe_p2p_signal = ws_url_opt.is_some()
+                && !access_token.is_empty()
+                && super::is_vibe_p2p_enabled_local();
+            let ts_stage2_enabled =
+                super::tailscale::can_attempt_stage2_tailscale_upgrade(&peer_id);
+
+            if !has_vibe_p2p_signal && !ts_stage2_enabled {
                 return;
             }
 
-            super::diag::set_stage(&peer_id, "stage2");
-            let _ = event_tx.send(UpgradeEvent::State("upgrading")).await;
+            let mut candidate_transport: Option<Stage2Transport> = None;
+            let mut candidate_layer = "L3";
+            let mut candidate_ts_meta: Option<(&'static str, Option<String>)> = None;
+            let mut unreachable = vibe_p2p_unreachable;
+            let mut ran_vibe_p2p_this_round = false;
 
-            let profile_started = Instant::now();
-            let Some(profile_res) = run_cancellable_by_temp_force_relay(
-                &peer_id,
-                &mut temp_relay_rx,
-                query_remote_nat_profile(&peer_id, &ws_url, &access_token, &my_id),
-            )
-            .await
-            else {
-                let _ = event_tx.send(UpgradeEvent::State("idle")).await;
-                continue;
-            };
-            let remote_profile = match profile_res {
-                Ok(p) => p,
-                Err(err) => {
-                    log::debug!("vibe_p2p Stage 2 nat_profile query failed: {err}");
-                    super::diag::record_attempt(
-                        &peer_id,
-                        "stage2",
-                        "L3",
-                        "failed",
-                        profile_started.elapsed().as_millis() as u64,
-                        "signal_offline",
-                    );
+            // Step 0: Zero-Server Tailscale Stage 2 probe & VRTS1 upgrade (works even without vr/api).
+            if ts_stage2_enabled {
+                let Some(ts_res) = run_cancellable_by_temp_force_relay(
+                    &peer_id,
+                    &mut temp_relay_rx,
+                    try_stage2_tailscale_candidate(&peer_id, &expected_peer_pk, &[], None),
+                )
+                .await
+                else {
                     let _ = event_tx.send(UpgradeEvent::State("idle")).await;
-                    if !wait_for_stage2_trigger(
+                    continue;
+                };
+                if let Some(ts_cand) = ts_res {
+                    super::diag::set_stage(&peer_id, "stage2");
+                    let _ = event_tx.send(UpgradeEvent::State("upgrading")).await;
+                    candidate_layer = "L0-TS";
+                    candidate_ts_meta = Some((ts_cand.peer_path, ts_cand.derp_region));
+                    candidate_transport = Some(ts_cand.transport);
+                }
+            }
+
+            let vibe_p2p_due = has_vibe_p2p_signal
+                && !vibe_p2p_unreachable
+                && next_vibe_p2p_at.map_or(true, |at| time::Instant::now() >= at);
+
+            if candidate_transport.is_none() && vibe_p2p_due {
+                ran_vibe_p2p_this_round = true;
+                let Some(ws_url) = ws_url_opt else {
+                    return;
+                };
+
+                super::diag::set_stage(&peer_id, "stage2");
+                let _ = event_tx.send(UpgradeEvent::State("upgrading")).await;
+
+                let profile_started = Instant::now();
+                let Some(profile_res) = run_cancellable_by_temp_force_relay(
+                    &peer_id,
+                    &mut temp_relay_rx,
+                    query_remote_nat_profile(&peer_id, &ws_url, &access_token, &my_id),
+                )
+                .await
+                else {
+                    let _ = event_tx.send(UpgradeEvent::State("idle")).await;
+                    continue;
+                };
+                let remote_profile = match profile_res {
+                    Ok(p) => p,
+                    Err(err) => {
+                        log::debug!("vibe_p2p Stage 2 nat_profile query failed: {err}");
+                        super::diag::record_attempt(
+                            &peer_id,
+                            "stage2",
+                            "L3",
+                            "failed",
+                            profile_started.elapsed().as_millis() as u64,
+                            "signal_offline",
+                        );
+                        next_vibe_p2p_at = Some(advance_vibe_p2p_backoff(
+                            &mut backoff_idx,
+                            time::Instant::now(),
+                        ));
+                        let _ = event_tx.send(UpgradeEvent::State("idle")).await;
+                        if !wait_for_stage2_trigger_with_tailscale(
+                            &peer_id,
+                            &mut net_rx,
+                            &mut retry_rx,
+                            &mut temp_relay_rx,
+                            &mut backoff_idx,
+                            &mut next_vibe_p2p_at,
+                            &mut vibe_p2p_unreachable,
+                            false,
+                            ts_stage2_enabled,
+                        )
+                        .await
+                        {
+                            return;
+                        }
+                        continue;
+                    }
+                };
+
+                super::diag::update_remote_profile(
+                    &peer_id,
+                    Some(&remote_profile.udp_nat),
+                    remote_profile.port_stride,
+                    Some(remote_profile.ipv6_ready),
+                    Some(remote_profile.upnp_mapped.is_some()),
+                    remote_profile.capabilities.clone(),
+                );
+
+                // Backward compatibility: older hosts without `hot_swap_v1` stay cleanly on Relay.
+                if !remote_profile.capabilities.iter().any(|c| c == "hot_swap_v1") {
+                    log::info!("vibe_p2p Stage 2 skipped: remote host lacks hot_swap_v1 capability");
+                    super::diag::update_reachability(&peer_id, true, Some("remote_no_hot_swap"));
+                    super::diag::set_stage(&peer_id, "steady");
+                    vibe_p2p_unreachable = true;
+                    let _ = event_tx.send(UpgradeEvent::State("idle")).await;
+                    if !wait_for_stage2_trigger_with_tailscale(
                         &peer_id,
                         &mut net_rx,
                         &mut retry_rx,
                         &mut temp_relay_rx,
                         &mut backoff_idx,
-                        false,
+                        &mut next_vibe_p2p_at,
+                        &mut vibe_p2p_unreachable,
+                        true,
+                        ts_stage2_enabled,
                     )
                     .await
                     {
@@ -1389,287 +1667,302 @@ pub fn spawn_p2p_upgrader(
                     }
                     continue;
                 }
-            };
 
-            super::diag::update_remote_profile(
-                &peer_id,
-                Some(&remote_profile.udp_nat),
-                remote_profile.port_stride,
-                Some(remote_profile.ipv6_ready),
-                Some(remote_profile.upnp_mapped.is_some()),
-                remote_profile.capabilities.clone(),
-            );
-
-            // Backward compatibility: older hosts without `hot_swap_v1` stay cleanly on Relay.
-            if !remote_profile.capabilities.iter().any(|c| c == "hot_swap_v1") {
-                log::info!("vibe_p2p Stage 2 skipped: remote host lacks hot_swap_v1 capability");
-                super::diag::update_reachability(&peer_id, true, Some("remote_no_hot_swap"));
-                super::diag::set_stage(&peer_id, "steady");
-                let _ = event_tx.send(UpgradeEvent::State("idle")).await;
-                if !wait_for_stage2_trigger(
-                    &peer_id,
-                    &mut net_rx,
-                    &mut retry_rx,
-                    &mut temp_relay_rx,
-                    &mut backoff_idx,
-                    true,
-                )
-                .await
-                {
-                    return;
+                // Only re-probe VRTS1 when signaling brought a genuinely new Tailscale IP or port
+                // not already attempted in Step 0 (prevents duplicate 1.2s disco wake in one round).
+                if ts_stage2_enabled && !remote_profile.tailscale_ips.is_empty() {
+                    let extra_ips: Vec<IpAddr> = remote_profile
+                        .tailscale_ips
+                        .iter()
+                        .filter_map(|s| s.trim().parse::<IpAddr>().ok())
+                        .filter(|ip| super::tailscale::is_tailscale_ip(*ip))
+                        .collect();
+                    let cached_entry = super::tailscale::global_peer_cache().get(&peer_id);
+                    if has_new_remote_tailscale_endpoints(
+                        cached_entry.as_ref(),
+                        &extra_ips,
+                        remote_profile.tailscale_port,
+                    ) {
+                        let Some(ts_res) = run_cancellable_by_temp_force_relay(
+                            &peer_id,
+                            &mut temp_relay_rx,
+                            try_stage2_tailscale_candidate(
+                                &peer_id,
+                                &expected_peer_pk,
+                                &extra_ips,
+                                remote_profile.tailscale_port,
+                            ),
+                        )
+                        .await
+                        else {
+                            let _ = event_tx.send(UpgradeEvent::State("idle")).await;
+                            continue;
+                        };
+                        if let Some(ts_cand) = ts_res {
+                            candidate_layer = "L0-TS";
+                            candidate_ts_meta = Some((ts_cand.peer_path, ts_cand.derp_region));
+                            candidate_transport = Some(ts_cand.transport);
+                        }
+                    }
                 }
-                continue;
-            }
 
-            let Some(local_profile) = run_cancellable_by_temp_force_relay(
-                &peer_id,
-                &mut temp_relay_rx,
-                super::global_nat_cache().get_or_probe(),
-            )
-            .await
-            else {
-                let _ = event_tx.send(UpgradeEvent::State("idle")).await;
-                continue;
-            };
-            let remote_nat =
-                UdpNatType::from_wire(&remote_profile.udp_nat, remote_profile.port_stride);
-            let has_ipv6 = !local_profile.ipv6_addrs.is_empty() && remote_profile.ipv6_ready;
-            let has_upnp = remote_profile.upnp_mapped.is_some();
-            let ts_config = super::tailscale::load_config();
-            let both_have_overlay = local_profile
-                .lan_ipv4s
-                .iter()
-                .any(|ip| is_usable_lan_or_vpn_ipv4(*ip) == Some(2))
-                && remote_profile
-                    .lan_candidates
-                    .iter()
-                    .filter_map(|raw| parse_candidate_ipv4(raw))
-                    .any(|ip| is_usable_lan_or_vpn_ipv4(ip) == Some(2));
-            let ts_snapshot = if both_have_overlay
-                && ts_config.policy_enum() != super::tailscale::VibeTailscalePolicy::Off
-            {
-                let Some(snap) = run_cancellable_by_temp_force_relay(
-                    &peer_id,
-                    &mut temp_relay_rx,
-                    super::tailscale::global_tailscale_cache().get_or_probe(),
-                )
-                .await
-                else {
-                    let _ = event_tx.send(UpgradeEvent::State("idle")).await;
-                    continue;
-                };
-                Some(snap)
-            } else {
-                None
-            };
-            let has_lan = has_plausible_lan_or_overlay_path_with_tailscale(
-                &local_profile,
-                &remote_profile,
-                &ts_config,
-                ts_snapshot.as_ref(),
-            );
-            let unreachable = is_physically_unreachable(
-                local_profile.udp_nat,
-                remote_nat,
-                has_ipv6,
-                has_upnp,
-                has_lan,
-            );
-            if unreachable {
-                let reason = if local_profile.udp_nat == UdpNatType::UdpBlocked
-                    || remote_nat == UdpNatType::UdpBlocked
-                {
-                    "udp_blocked"
-                } else {
-                    "dual_edm_rand_no_ipv6_upnp"
-                };
-                super::diag::update_reachability(&peer_id, true, Some(reason));
-            } else {
-                super::diag::update_reachability(&peer_id, false, None);
-            }
-            log::info!(
-                "vibe_p2p Stage 2 plan: local_nat={} remote_nat={} ipv6={} upnp={} lan={} unreachable={}",
-                local_profile.udp_nat.as_wire_str(),
-                remote_nat.as_wire_str(),
-                has_ipv6,
-                has_upnp,
-                has_lan,
-                unreachable
-            );
-
-            let mut candidate_transport = None;
-            let mut candidate_layer = "L3";
-
-            let symmetric_strategy = select_symmetric_strategy(local_profile.udp_nat, remote_nat);
-            if !unreachable {
-                // Step 1: L0-L3 race (8s for WebRTC/Cone peers; capped to 2.5s when L4/L5
-                // symmetric punch is available so firewalled IPv6 does not stall L5 by 8s).
-                if should_try_stage2_l0_l3(
-                    local_profile.udp_nat,
-                    remote_nat,
-                    has_ipv6,
-                    has_upnp,
-                    has_lan,
-                ) {
-                    let l0_l3_timeout = if symmetric_strategy.is_some() {
-                        STAGE2_L0_L3_FAST_TIMEOUT
-                    } else {
-                        STAGE2_L0_L3_TIMEOUT
-                    };
-                    let Some(l0_l3_res) = run_cancellable_by_temp_force_relay(
+                if candidate_transport.is_none() {
+                    let Some(local_profile) = run_cancellable_by_temp_force_relay(
                         &peer_id,
                         &mut temp_relay_rx,
-                        race_l0_to_l3_upgrade(
-                            &peer_id,
-                            &ws_url,
-                            &access_token,
-                            &my_id,
-                            super::global_nat_cache(),
-                            l0_l3_timeout,
-                        ),
+                        super::global_nat_cache().get_or_probe(),
                     )
                     .await
                     else {
                         let _ = event_tx.send(UpgradeEvent::State("idle")).await;
                         continue;
                     };
-                    match l0_l3_res {
-                        Ok(t) => {
-                            candidate_layer = match t.stream_type {
-                                "P2P/TB" | "P2P/LAN" | "P2P/TS" | "P2P/TS-Relay" | "TS/DERP" => {
-                                    "L0"
-                                }
-                                "P2P/IPv6" => "L1",
-                                "P2P/UPnP" => "L2",
-                                _ => "L3",
-                            };
-                            candidate_transport = Some(t);
-                        }
-                        Err(err) => {
-                            log::debug!("vibe_p2p Stage 2 L0-L3 did not succeed: {err}");
-                        }
-                    }
-                }
-
-                // Step 2: L4 Port Prediction -> L5 Birthday Attack on unilateral symmetric NAT.
-                if candidate_transport.is_none() {
-                    if let Some(strategy) = symmetric_strategy {
-                        let birthday_fallback = match strategy {
-                            SymmetricStrategy::PortPrediction { easy_is_local, .. } => {
-                                let Some(l4_res) = run_cancellable_by_temp_force_relay(
-                                    &peer_id,
-                                    &mut temp_relay_rx,
-                                    run_symmetric_punch_upgrade(
-                                        &peer_id,
-                                        &ws_url,
-                                        &access_token,
-                                        &my_id,
-                                        &local_profile,
-                                        strategy,
-                                    ),
-                                )
-                                .await
-                                else {
-                                    let _ = event_tx.send(UpgradeEvent::State("idle")).await;
-                                    continue;
-                                };
-                                match l4_res {
-                                    Ok(t) => {
-                                        candidate_layer = "L4";
-                                        candidate_transport = Some(t);
-                                        None
-                                    }
-                                    Err(err) => {
-                                        log::debug!("vibe_p2p Stage 2 L4 port_pred failed: {err}");
-                                        Some(SymmetricStrategy::Birthday { easy_is_local })
-                                    }
-                                }
-                            }
-                            SymmetricStrategy::BidirectionalPortPrediction { .. } => {
-                                let Some(l4_res) = run_cancellable_by_temp_force_relay(
-                                    &peer_id,
-                                    &mut temp_relay_rx,
-                                    run_symmetric_punch_upgrade(
-                                        &peer_id,
-                                        &ws_url,
-                                        &access_token,
-                                        &my_id,
-                                        &local_profile,
-                                        strategy,
-                                    ),
-                                )
-                                .await
-                                else {
-                                    let _ = event_tx.send(UpgradeEvent::State("idle")).await;
-                                    continue;
-                                };
-                                match l4_res {
-                                    Ok(t) => {
-                                        candidate_layer = "L4";
-                                        candidate_transport = Some(t);
-                                    }
-                                    Err(err) => {
-                                        log::debug!("vibe_p2p Stage 2 L4 bi_port_pred failed: {err}");
-                                    }
-                                }
-                                None
-                            }
-                            SymmetricStrategy::Birthday { easy_is_local } => {
-                                Some(SymmetricStrategy::Birthday { easy_is_local })
-                            }
+                    let remote_nat =
+                        UdpNatType::from_wire(&remote_profile.udp_nat, remote_profile.port_stride);
+                    let has_ipv6 =
+                        !local_profile.ipv6_addrs.is_empty() && remote_profile.ipv6_ready;
+                    let has_upnp = remote_profile.upnp_mapped.is_some();
+                    let ts_config = super::tailscale::load_config();
+                    let both_have_overlay = local_profile
+                        .lan_ipv4s
+                        .iter()
+                        .any(|ip| is_usable_lan_or_vpn_ipv4(*ip) == Some(2))
+                        && remote_profile
+                            .lan_candidates
+                            .iter()
+                            .filter_map(|raw| parse_candidate_ipv4(raw))
+                            .any(|ip| is_usable_lan_or_vpn_ipv4(ip) == Some(2));
+                    let ts_snapshot = if both_have_overlay
+                        && ts_config.policy_enum() != super::tailscale::VibeTailscalePolicy::Off
+                    {
+                        let Some(snap) = run_cancellable_by_temp_force_relay(
+                            &peer_id,
+                            &mut temp_relay_rx,
+                            super::tailscale::global_tailscale_cache().get_or_probe(),
+                        )
+                        .await
+                        else {
+                            let _ = event_tx.send(UpgradeEvent::State("idle")).await;
+                            continue;
                         };
+                        Some(snap)
+                    } else {
+                        None
+                    };
+                    let has_lan = has_plausible_lan_or_overlay_path_with_tailscale(
+                        &local_profile,
+                        &remote_profile,
+                        &ts_config,
+                        ts_snapshot.as_ref(),
+                    );
+                    unreachable = is_physically_unreachable(
+                        local_profile.udp_nat,
+                        remote_nat,
+                        has_ipv6,
+                        has_upnp,
+                        has_lan,
+                    );
+                    vibe_p2p_unreachable = unreachable;
+                    if unreachable {
+                        let reason = if local_profile.udp_nat == UdpNatType::UdpBlocked
+                            || remote_nat == UdpNatType::UdpBlocked
+                        {
+                            "udp_blocked"
+                        } else {
+                            "dual_edm_rand_no_ipv6_upnp"
+                        };
+                        super::diag::update_reachability(&peer_id, true, Some(reason));
+                    } else {
+                        super::diag::update_reachability(&peer_id, false, None);
+                    }
+                    log::info!(
+                        "vibe_p2p Stage 2 plan: local_nat={} remote_nat={} ipv6={} upnp={} lan={} unreachable={}",
+                        local_profile.udp_nat.as_wire_str(),
+                        remote_nat.as_wire_str(),
+                        has_ipv6,
+                        has_upnp,
+                        has_lan,
+                        unreachable
+                    );
+
+                    let symmetric_strategy =
+                        select_symmetric_strategy(local_profile.udp_nat, remote_nat);
+                    if !unreachable {
+                        if should_try_stage2_l0_l3(
+                            local_profile.udp_nat,
+                            remote_nat,
+                            has_ipv6,
+                            has_upnp,
+                            has_lan,
+                        ) {
+                            let l0_l3_timeout = if symmetric_strategy.is_some() {
+                                STAGE2_L0_L3_FAST_TIMEOUT
+                            } else {
+                                STAGE2_L0_L3_TIMEOUT
+                            };
+                            let Some(l0_l3_res) = run_cancellable_by_temp_force_relay(
+                                &peer_id,
+                                &mut temp_relay_rx,
+                                race_l0_to_l3_upgrade(
+                                    &peer_id,
+                                    &ws_url,
+                                    &access_token,
+                                    &my_id,
+                                    super::global_nat_cache(),
+                                    l0_l3_timeout,
+                                ),
+                            )
+                            .await
+                            else {
+                                let _ = event_tx.send(UpgradeEvent::State("idle")).await;
+                                continue;
+                            };
+                            match l0_l3_res {
+                                Ok(t) => {
+                                    candidate_layer = match t.stream_type {
+                                        "P2P/TB" | "P2P/LAN" | "P2P/TS" | "P2P/TS-Relay"
+                                        | "TS/DERP" => "L0",
+                                        "P2P/IPv6" => "L1",
+                                        "P2P/UPnP" => "L2",
+                                        _ => "L3",
+                                    };
+                                    candidate_transport = Some(t);
+                                }
+                                Err(err) => {
+                                    log::debug!("vibe_p2p Stage 2 L0-L3 did not succeed: {err}");
+                                }
+                            }
+                        }
 
                         if candidate_transport.is_none() {
-                            if let Some(b_strat) = birthday_fallback {
-                                let remote_supports_birthday = remote_profile
-                                    .capabilities
-                                    .iter()
-                                    .any(|c| c == "birthday_v1");
-                                if !remote_supports_birthday {
-                                    super::diag::record_attempt(
-                                        &peer_id,
-                                        "stage2",
-                                        "L5",
-                                        "skipped",
-                                        0,
-                                        "remote_no_birthday",
-                                    );
-                                } else if !global_birthday_cooldown().try_acquire(&peer_id) {
-                                    super::diag::record_attempt(
-                                        &peer_id,
-                                        "stage2",
-                                        "L5",
-                                        "cooldown",
-                                        0,
-                                        "birthday_cooldown",
-                                    );
-                                } else {
-                                    let Some(l5_res) = run_cancellable_by_temp_force_relay(
-                                        &peer_id,
-                                        &mut temp_relay_rx,
-                                        run_symmetric_punch_upgrade(
+                            if let Some(strategy) = symmetric_strategy {
+                                let birthday_fallback = match strategy {
+                                    SymmetricStrategy::PortPrediction { easy_is_local, .. } => {
+                                        let Some(l4_res) = run_cancellable_by_temp_force_relay(
                                             &peer_id,
-                                            &ws_url,
-                                            &access_token,
-                                            &my_id,
-                                            &local_profile,
-                                            b_strat,
-                                        ),
-                                    )
-                                    .await
-                                    else {
-                                        let _ = event_tx.send(UpgradeEvent::State("idle")).await;
-                                        continue;
-                                    };
-                                    match l5_res {
-                                        Ok(t) => {
-                                            candidate_layer = "L5";
-                                            candidate_transport = Some(t);
+                                            &mut temp_relay_rx,
+                                            run_symmetric_punch_upgrade(
+                                                &peer_id,
+                                                &ws_url,
+                                                &access_token,
+                                                &my_id,
+                                                &local_profile,
+                                                strategy,
+                                            ),
+                                        )
+                                        .await
+                                        else {
+                                            let _ =
+                                                event_tx.send(UpgradeEvent::State("idle")).await;
+                                            continue;
+                                        };
+                                        match l4_res {
+                                            Ok(t) => {
+                                                candidate_layer = "L4";
+                                                candidate_transport = Some(t);
+                                                None
+                                            }
+                                            Err(err) => {
+                                                log::debug!(
+                                                    "vibe_p2p Stage 2 L4 port_pred failed: {err}"
+                                                );
+                                                Some(SymmetricStrategy::Birthday { easy_is_local })
+                                            }
                                         }
-                                        Err(err) => {
-                                            log::debug!(
-                                                "vibe_p2p Stage 2 L5 birthday punch failed: {err}"
+                                    }
+                                    SymmetricStrategy::BidirectionalPortPrediction { .. } => {
+                                        let Some(l4_res) = run_cancellable_by_temp_force_relay(
+                                            &peer_id,
+                                            &mut temp_relay_rx,
+                                            run_symmetric_punch_upgrade(
+                                                &peer_id,
+                                                &ws_url,
+                                                &access_token,
+                                                &my_id,
+                                                &local_profile,
+                                                strategy,
+                                            ),
+                                        )
+                                        .await
+                                        else {
+                                            let _ =
+                                                event_tx.send(UpgradeEvent::State("idle")).await;
+                                            continue;
+                                        };
+                                        match l4_res {
+                                            Ok(t) => {
+                                                candidate_layer = "L4";
+                                                candidate_transport = Some(t);
+                                            }
+                                            Err(err) => {
+                                                log::debug!(
+                                                    "vibe_p2p Stage 2 L4 bi_port_pred failed: {err}"
+                                                );
+                                            }
+                                        }
+                                        None
+                                    }
+                                    SymmetricStrategy::Birthday { easy_is_local } => {
+                                        Some(SymmetricStrategy::Birthday { easy_is_local })
+                                    }
+                                };
+
+                                if candidate_transport.is_none() {
+                                    if let Some(b_strat) = birthday_fallback {
+                                        let remote_supports_birthday = remote_profile
+                                            .capabilities
+                                            .iter()
+                                            .any(|c| c == "birthday_v1");
+                                        if !remote_supports_birthday {
+                                            super::diag::record_attempt(
+                                                &peer_id,
+                                                "stage2",
+                                                "L5",
+                                                "skipped",
+                                                0,
+                                                "remote_no_birthday",
                                             );
+                                        } else if !global_birthday_cooldown().try_acquire(&peer_id)
+                                        {
+                                            super::diag::record_attempt(
+                                                &peer_id,
+                                                "stage2",
+                                                "L5",
+                                                "cooldown",
+                                                0,
+                                                "birthday_cooldown",
+                                            );
+                                        } else {
+                                            let Some(l5_res) = run_cancellable_by_temp_force_relay(
+                                                &peer_id,
+                                                &mut temp_relay_rx,
+                                                run_symmetric_punch_upgrade(
+                                                    &peer_id,
+                                                    &ws_url,
+                                                    &access_token,
+                                                    &my_id,
+                                                    &local_profile,
+                                                    b_strat,
+                                                ),
+                                            )
+                                            .await
+                                            else {
+                                                let _ = event_tx
+                                                    .send(UpgradeEvent::State("idle"))
+                                                    .await;
+                                                continue;
+                                            };
+                                            match l5_res {
+                                                Ok(t) => {
+                                                    candidate_layer = "L5";
+                                                    candidate_transport = Some(t);
+                                                }
+                                                Err(err) => {
+                                                    log::debug!(
+                                                        "vibe_p2p Stage 2 L5 birthday punch failed: {err}"
+                                                    );
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1798,6 +2091,14 @@ pub fn spawn_p2p_upgrader(
                             live_relay_rtt,
                             current_epoch
                         );
+                        if let Some((peer_path, derp_region)) = candidate_ts_meta.take() {
+                            super::diag::update_tailscale_state(
+                                &peer_id,
+                                Some(peer_path),
+                                derp_region.as_deref(),
+                                false,
+                            );
+                        }
                         super::diag::set_stage(&peer_id, "steady");
                         let _ = event_tx
                             .send(UpgradeEvent::Swapped(UpgradedTransport {
@@ -1825,18 +2126,467 @@ pub fn spawn_p2p_upgrader(
                 }
             }
 
+            if ran_vibe_p2p_this_round && !unreachable {
+                next_vibe_p2p_at = Some(advance_vibe_p2p_backoff(
+                    &mut backoff_idx,
+                    time::Instant::now(),
+                ));
+            }
+
             let _ = event_tx.send(UpgradeEvent::State("idle")).await;
-            super::diag::set_stage(&peer_id, if unreachable { "steady" } else { "stage2" });
-            if !wait_for_stage2_trigger(
+            super::diag::set_stage(&peer_id, if unreachable && !ts_stage2_enabled { "steady" } else { "stage2" });
+            if !wait_for_stage2_trigger_with_tailscale(
                 &peer_id,
                 &mut net_rx,
                 &mut retry_rx,
                 &mut temp_relay_rx,
                 &mut backoff_idx,
+                &mut next_vibe_p2p_at,
+                &mut vibe_p2p_unreachable,
                 unreachable,
+                ts_stage2_enabled,
             )
             .await
             {
+                return;
+            }
+        }
+    });
+
+    (
+        event_rx,
+        UpgraderGuard {
+            _abort: AbortOnDrop(handle),
+        },
+    )
+}
+
+fn advance_vibe_p2p_backoff(backoff_idx: &mut usize, now: time::Instant) -> time::Instant {
+    let wait_secs = STEADY_BACKOFF_SECS[(*backoff_idx).min(STEADY_BACKOFF_SECS.len() - 1)];
+    *backoff_idx = (*backoff_idx + 1).min(STEADY_BACKOFF_SECS.len() - 1);
+    now + Duration::from_secs(wait_secs)
+}
+
+fn compute_stage2_wait_deadline(
+    now: time::Instant,
+    backoff_idx: &mut usize,
+    next_vibe_p2p_at: &mut Option<time::Instant>,
+    physically_unreachable: bool,
+    ts_stage2_enabled: bool,
+) -> Option<time::Instant> {
+    if physically_unreachable {
+        return ts_stage2_enabled.then_some(now + STAGE2_TAILSCALE_RECHECK_INTERVAL);
+    }
+
+    let valid_vibe_dl = match *next_vibe_p2p_at {
+        Some(v_dl) if v_dl > now => Some(v_dl),
+        Some(_) => {
+            // Never return an already-expired deadline (which would spin in a 0ms tight loop).
+            let refreshed = advance_vibe_p2p_backoff(backoff_idx, now);
+            *next_vibe_p2p_at = Some(refreshed);
+            Some(refreshed)
+        }
+        None if !ts_stage2_enabled => {
+            let refreshed = advance_vibe_p2p_backoff(backoff_idx, now);
+            *next_vibe_p2p_at = Some(refreshed);
+            Some(refreshed)
+        }
+        None => None,
+    };
+
+    if ts_stage2_enabled {
+        let ts_dl = now + STAGE2_TAILSCALE_RECHECK_INTERVAL;
+        Some(match valid_vibe_dl {
+            Some(v_dl) if v_dl < ts_dl => v_dl,
+            _ => ts_dl,
+        })
+    } else {
+        valid_vibe_dl
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn wait_for_stage2_trigger_with_tailscale(
+    peer_id: &str,
+    net_rx: &mut watch::Receiver<u64>,
+    retry_rx: &mut watch::Receiver<(String, u64)>,
+    temp_relay_rx: &mut watch::Receiver<u64>,
+    backoff_idx: &mut usize,
+    next_vibe_p2p_at: &mut Option<time::Instant>,
+    vibe_p2p_unreachable: &mut bool,
+    physically_unreachable: bool,
+    ts_stage2_enabled: bool,
+) -> bool {
+    let deadline = compute_stage2_wait_deadline(
+        time::Instant::now(),
+        backoff_idx,
+        next_vibe_p2p_at,
+        physically_unreachable,
+        ts_stage2_enabled,
+    );
+
+    loop {
+        let sleep_fut = async {
+            match deadline {
+                Some(dl) => time::sleep_until(dl).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+
+        tokio::select! {
+            changed = net_rx.changed() => {
+                if changed.is_err() {
+                    return false;
+                }
+                time::sleep(NETWORK_CHANGE_DEBOUNCE).await;
+                let _ = net_rx.borrow_and_update();
+                *backoff_idx = 0;
+                *next_vibe_p2p_at = None;
+                *vibe_p2p_unreachable = false;
+                return true;
+            }
+            changed = retry_rx.changed() => {
+                if changed.is_err() {
+                    return false;
+                }
+                let target_peer = retry_rx.borrow_and_update().0.clone();
+                if target_peer == peer_id {
+                    *backoff_idx = 0;
+                    *next_vibe_p2p_at = None;
+                    *vibe_p2p_unreachable = false;
+                    return true;
+                }
+            }
+            changed = temp_relay_rx.changed() => {
+                if changed.is_err() {
+                    return false;
+                }
+                let _ = temp_relay_rx.borrow_and_update();
+                if !super::diag::is_temp_force_relay(peer_id) {
+                    *backoff_idx = 0;
+                    *next_vibe_p2p_at = None;
+                    *vibe_p2p_unreachable = false;
+                }
+                return true;
+            }
+            _ = sleep_fut => {
+                return true;
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TailscaleMonitorTransition {
+    pub new_stream_type: &'static str,
+    pub peer_path: &'static str,
+    pub derp_region: Option<String>,
+    pub changed: bool,
+    pub should_probe_native_p2p: bool,
+}
+
+/// Pure decision function for the 15s active-Tailscale degradation & recovery monitor.
+pub(crate) fn evaluate_tailscale_monitor_transition(
+    current_stream_type: &'static str,
+    current_derp_region: Option<&str>,
+    observed_path: super::tailscale::TailscalePeerPath,
+    observed_derp_region: Option<&str>,
+    policy: super::tailscale::VibeTailscalePolicy,
+) -> TailscaleMonitorTransition {
+    let new_stream_type = match observed_path {
+        super::tailscale::TailscalePeerPath::Direct => "P2P/TS",
+        super::tailscale::TailscalePeerPath::PeerRelay => "P2P/TS-Relay",
+        super::tailscale::TailscalePeerPath::Derp => "TS/DERP",
+        super::tailscale::TailscalePeerPath::Offline
+        | super::tailscale::TailscalePeerPath::Unknown => current_stream_type,
+    };
+    let peer_path = super::tailscale::stream_type_to_peer_path_str(new_stream_type);
+    let derp_region = if new_stream_type == "TS/DERP" {
+        observed_derp_region
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase())
+    } else {
+        None
+    };
+
+    let changed = new_stream_type != current_stream_type
+        || derp_region.as_deref() != current_derp_region;
+    let degraded_to_derp =
+        current_stream_type != "TS/DERP" && new_stream_type == "TS/DERP";
+    let should_probe_native_p2p = degraded_to_derp
+        && matches!(
+            policy,
+            super::tailscale::VibeTailscalePolicy::Auto
+                | super::tailscale::VibeTailscalePolicy::DirectOnly
+        );
+
+    TailscaleMonitorTransition {
+        new_stream_type,
+        peer_path,
+        derp_region,
+        changed,
+        should_probe_native_p2p,
+    }
+}
+
+/// Returns `true` only when `remote_profile` provides a Tailscale IP or valid listening port not
+/// already present in `cached_entry`, preventing duplicate `disco` wake probes in the same Stage 2
+/// round after Step 0 already tried the cached endpoints.
+pub(crate) fn has_new_remote_tailscale_endpoints(
+    cached_entry: Option<&super::tailscale::TailscalePeerCacheEntry>,
+    extra_ips: &[IpAddr],
+    extra_port: Option<u16>,
+) -> bool {
+    if extra_ips.is_empty() {
+        return false;
+    }
+    let Some(entry) = cached_entry else {
+        return true;
+    };
+    let cached_ips = entry.parsed_tailscale_ips();
+    if extra_ips.iter().any(|ip| !cached_ips.contains(ip)) {
+        return true;
+    }
+    extra_port
+        .filter(|&p| p >= 1024)
+        .is_some_and(|p| p != entry.listen_port)
+}
+
+/// Never sends manual Tailscale IP / MagicDNS (`*.ts.net`) targets to `vr/api` signaling.
+pub(crate) fn should_probe_native_derp_escape(
+    peer_id: &str,
+    transition: &TailscaleMonitorTransition,
+) -> bool {
+    transition.should_probe_native_p2p
+        && super::tailscale::parse_manual_tailscale_target(peer_id).is_none()
+}
+
+/// Spawns the lightweight 15s degradation & recovery monitor for active Tailscale sessions
+/// (`"P2P/TS"`, `"P2P/TS-Relay"`, `"TS/DERP"`). Automatically aborted on drop when `io_loop` exits.
+pub fn spawn_tailscale_path_monitor(
+    peer_id: String,
+    expected_peer_pk: Option<[u8; 32]>,
+    initial_stream_type: &'static str,
+    relay_rtt_ms: Arc<AtomicU32>,
+    is_policy_relay: bool,
+    ready_rx: watch::Receiver<Option<HotSwapSessionContext>>,
+) -> (mpsc::Receiver<UpgradeEvent>, UpgraderGuard) {
+    ensure_network_change_monitor_started();
+    let (event_tx, event_rx) = mpsc::channel::<UpgradeEvent>(8);
+
+    let handle = tokio::spawn(async move {
+        let mut net_rx = subscribe_network_changes();
+        let _ = net_rx.borrow_and_update();
+
+        let mut current_stream_type = initial_stream_type;
+        let mut current_derp_region: Option<String> = None;
+        let mut degradation_probe_attempted = false;
+        let mut epoch: u32 = 100;
+
+        loop {
+            tokio::select! {
+                _ = time::sleep(TAILSCALE_MONITOR_INTERVAL) => {}
+                changed = net_rx.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    time::sleep(NETWORK_CHANGE_DEBOUNCE).await;
+                    let _ = net_rx.borrow_and_update();
+                }
+            }
+
+            let ts_cfg = super::tailscale::load_config();
+            let snap = super::tailscale::global_tailscale_cache()
+                .force_probe_if_stale(TAILSCALE_PROBE_STALE_AGE)
+                .await;
+            if !snap.installed || !snap.running {
+                continue;
+            }
+
+            let matched_peer = super::tailscale::global_peer_cache()
+                .get(&peer_id)
+                .and_then(|entry| {
+                    super::tailscale::resolve_peer_candidate_ips(
+                        &entry,
+                        Some(&snap),
+                        ts_cfg.prefer_ipv6_fallback,
+                    )
+                    .1
+                })
+                .or_else(|| match super::tailscale::parse_manual_tailscale_target(&peer_id) {
+                    Some(super::tailscale::ManualTailscaleTarget::Ip { ip, .. }) => {
+                        super::tailscale::lookup_peer_by_ip(&snap, ip).cloned()
+                    }
+                    Some(super::tailscale::ManualTailscaleTarget::MagicDns { host, .. }) => {
+                        super::tailscale::lookup_peer_by_dns_name(&snap, &host).cloned()
+                    }
+                    None => None,
+                });
+            let Some(ts_peer) = matched_peer else {
+                continue;
+            };
+
+            let observed_path = super::tailscale::classify_peer_info(&ts_peer);
+            let observed_region = if observed_path == super::tailscale::TailscalePeerPath::Derp {
+                let r = ts_peer.relay.trim();
+                (!r.is_empty()).then_some(r)
+            } else {
+                None
+            };
+
+            let transition = evaluate_tailscale_monitor_transition(
+                current_stream_type,
+                current_derp_region.as_deref(),
+                observed_path,
+                observed_region,
+                ts_cfg.policy_enum(),
+            );
+
+            let zero_server = super::diag::is_tailscale_zero_server(&peer_id);
+            super::diag::update_tailscale_state(
+                &peer_id,
+                Some(transition.peer_path),
+                transition.derp_region.as_deref(),
+                zero_server,
+            );
+
+            if transition.changed {
+                current_stream_type = transition.new_stream_type;
+                current_derp_region = transition.derp_region.clone();
+                if current_stream_type == "P2P/TS" {
+                    degradation_probe_attempted = false;
+                }
+                if event_tx
+                    .send(UpgradeEvent::PathUpdated {
+                        stream_type: transition.new_stream_type,
+                    })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+
+            // One-shot background native L1-L5 hot-swap escape when degraded from P2P/TS into DERP
+            // under `auto` or `direct_only` (strict_tailscale and manual IP/*.ts.net targets stay
+            // 100% zero-server and never leak to vr/api signaling).
+            if should_probe_native_derp_escape(&peer_id, &transition)
+                && !degradation_probe_attempted
+                && !is_policy_relay
+                && !super::diag::is_temp_force_relay(&peer_id)
+                && super::diag::path_switch_cooldown_remaining_ms(&peer_id) == 0
+                && super::is_enabled_for_client(is_policy_relay)
+            {
+                let (Some(peer_pk), Some(ctx)) = (expected_peer_pk, ready_rx.borrow().clone())
+                else {
+                    continue;
+                };
+                let Some(ws_url) = super::resolve_signal_ws_url() else {
+                    continue;
+                };
+                let access_token = LocalConfig::get_option("access_token").trim().to_owned();
+                let my_id = Config::get_id();
+                if access_token.is_empty() || my_id.is_empty() || my_id == peer_id {
+                    continue;
+                }
+
+                degradation_probe_attempted = true;
+                let candidate = match race_l0_to_l3_upgrade(
+                    &peer_id,
+                    &ws_url,
+                    &access_token,
+                    &my_id,
+                    super::global_nat_cache(),
+                    STAGE2_L0_L3_FAST_TIMEOUT,
+                )
+                .await
+                {
+                    Ok(t) if !super::tailscale::is_tailscale_stream_type(t.stream_type) => t,
+                    _ => continue,
+                };
+
+                let mut transport = candidate;
+                let mut webrtc_guard = match &transport.stream {
+                    Stream::WebRTC(ws) => Some(WebRtcGuard::new(ws.clone())),
+                    _ => None,
+                };
+                let Ok(fast_input_key) = secure_connection_with_expected_pk(
+                    &peer_id,
+                    &peer_pk,
+                    &mut transport.stream,
+                )
+                .await
+                else {
+                    continue;
+                };
+                let live_derp_rtt = relay_rtt_ms.load(Ordering::Relaxed);
+                // Strict comparison (`is_backup_relay = true`) ensures we only swap out of
+                // Tailscale DERP when native P2P genuinely beats the live DERP RTT!
+                let Ok(p2p_rtt) = run_controller_quality_gate_for_relay(
+                    &mut transport.stream,
+                    live_derp_rtt,
+                    true,
+                )
+                .await
+                else {
+                    continue;
+                };
+                let bind_key = compute_hot_swap_bind_key(
+                    &my_id,
+                    &peer_id,
+                    ctx.session_id,
+                    &ctx.salt,
+                    &ctx.challenge,
+                );
+                let current_epoch = epoch;
+                epoch = epoch.saturating_add(1);
+                if run_controller_switch_handshake_checked(
+                    &mut transport.stream,
+                    &my_id,
+                    ctx.session_id,
+                    current_epoch,
+                    &bind_key,
+                    SWITCH_ACK_TIMEOUT,
+                    || super::diag::is_temp_force_relay(&peer_id),
+                )
+                .await
+                .is_err()
+                {
+                    continue;
+                }
+
+                if transport.stream.is_secured() {
+                    if let (Some(kcp), Some(key_mat)) =
+                        (transport.kcp.as_ref(), fast_input_key.as_ref())
+                    {
+                        kcp.arm_fast_input(key_mat, true);
+                        kcp.arm_video_channel(key_mat, true);
+                    }
+                }
+                drop(fast_input_key);
+                if let Some(guard) = webrtc_guard.take() {
+                    let _ = guard.into_inner();
+                }
+                log::info!(
+                    "vibe_p2p Tailscale DERP escape hot-swap succeeded transport={} p2p_rtt_ms={} derp_rtt_ms={}",
+                    transport.stream_type,
+                    p2p_rtt,
+                    live_derp_rtt
+                );
+                super::diag::update_tailscale_state(
+                    &peer_id,
+                    Some(transition.peer_path),
+                    transition.derp_region.as_deref(),
+                    false,
+                );
+                let _ = event_tx
+                    .send(UpgradeEvent::Swapped(UpgradedTransport {
+                        stream: transport.stream,
+                        kcp: transport.kcp,
+                        stream_type: transport.stream_type,
+                    }))
+                    .await;
                 return;
             }
         }
@@ -1883,6 +2633,8 @@ where
     }
 }
 
+#[cfg(test)]
+#[allow(dead_code)]
 async fn wait_for_stage2_trigger(
     peer_id: &str,
     net_rx: &mut watch::Receiver<u64>,
@@ -1903,6 +2655,7 @@ async fn wait_for_stage2_trigger(
     .await
 }
 
+#[cfg(test)]
 async fn wait_for_stage2_trigger_with_debounce(
     peer_id: &str,
     net_rx: &mut watch::Receiver<u64>,
@@ -2968,5 +3721,212 @@ mod tests {
             !wait_network_change_debounced(&mut rx, Duration::from_millis(20)).await,
             "closed watch sender must return false"
         );
+    }
+
+    #[test]
+    fn tailscale_monitor_transition_handles_degradation_recovery_and_policies() {
+        use super::super::tailscale::{TailscalePeerPath, VibeTailscalePolicy};
+
+        // 1. P2P/TS -> TS/DERP under `auto`: HUD updates to TS/DERP, region recorded, triggers native P2P probe.
+        let t_auto = evaluate_tailscale_monitor_transition(
+            "P2P/TS",
+            None,
+            TailscalePeerPath::Derp,
+            Some("HKG"),
+            VibeTailscalePolicy::Auto,
+        );
+        assert_eq!(t_auto.new_stream_type, "TS/DERP");
+        assert_eq!(t_auto.peer_path, "derp");
+        assert_eq!(t_auto.derp_region.as_deref(), Some("hkg"));
+        assert!(t_auto.changed);
+        assert!(t_auto.should_probe_native_p2p);
+
+        // 2. P2P/TS -> TS/DERP under `strict_tailscale`: HUD updates, NEVER probes VibeRemote server!
+        let t_strict = evaluate_tailscale_monitor_transition(
+            "P2P/TS",
+            None,
+            TailscalePeerPath::Derp,
+            Some("sin"),
+            VibeTailscalePolicy::StrictTailscale,
+        );
+        assert_eq!(t_strict.new_stream_type, "TS/DERP");
+        assert_eq!(t_strict.derp_region.as_deref(), Some("sin"));
+        assert!(t_strict.changed);
+        assert!(!t_strict.should_probe_native_p2p);
+
+        // 3. Recovery TS/DERP -> P2P/TS: HUD updates back to P2P/TS, derp_region cleared, no native probe.
+        let t_recover = evaluate_tailscale_monitor_transition(
+            "TS/DERP",
+            Some("hkg"),
+            TailscalePeerPath::Direct,
+            None,
+            VibeTailscalePolicy::Auto,
+        );
+        assert_eq!(t_recover.new_stream_type, "P2P/TS");
+        assert_eq!(t_recover.peer_path, "direct");
+        assert_eq!(t_recover.derp_region, None);
+        assert!(t_recover.changed);
+        assert!(!t_recover.should_probe_native_p2p);
+
+        // 4. Steady state P2P/TS -> P2P/TS: changed=false, no noise.
+        let t_steady = evaluate_tailscale_monitor_transition(
+            "P2P/TS",
+            None,
+            TailscalePeerPath::Direct,
+            None,
+            VibeTailscalePolicy::Auto,
+        );
+        assert!(!t_steady.changed);
+        assert!(!t_steady.should_probe_native_p2p);
+
+        // 5. PeerRelay transition updates to P2P/TS-Relay cleanly.
+        let t_pr = evaluate_tailscale_monitor_transition(
+            "TS/DERP",
+            Some("hkg"),
+            TailscalePeerPath::PeerRelay,
+            None,
+            VibeTailscalePolicy::Auto,
+        );
+        assert_eq!(t_pr.new_stream_type, "P2P/TS-Relay");
+        assert_eq!(t_pr.peer_path, "peer_relay");
+        assert_eq!(t_pr.derp_region, None);
+        assert!(t_pr.changed);
+        assert!(!t_pr.should_probe_native_p2p);
+    }
+
+    #[tokio::test]
+    async fn stage2_wait_never_spins_on_expired_backoff_deadline() {
+        // 1. Non-Tailscale user with expired `next_vibe_p2p_at` refreshes into the future and
+        // advances `backoff_idx` instead of waking in 0ms.
+        let now = time::Instant::now();
+        let expired = now.checked_sub(Duration::from_secs(5)).unwrap_or(now);
+        let mut backoff_idx = 1usize;
+        let mut next_at = Some(expired);
+        let dl = compute_stage2_wait_deadline(now, &mut backoff_idx, &mut next_at, false, false)
+            .expect("future backoff deadline");
+        assert_eq!(backoff_idx, 2);
+        assert_eq!(dl, now + Duration::from_secs(STEADY_BACKOFF_SECS[1]));
+        assert_eq!(next_at, Some(dl));
+
+        // 2. Tailscale-enabled user with expired `next_vibe_p2p_at` refreshes `next_vibe_p2p_at`
+        // to the future and caps the sleep deadline to the 15s Tailscale recheck interval.
+        let mut backoff_ts = 0usize;
+        let mut next_at_ts = Some(expired);
+        let dl_ts =
+            compute_stage2_wait_deadline(now, &mut backoff_ts, &mut next_at_ts, false, true)
+                .expect("tailscale recheck deadline");
+        assert_eq!(backoff_ts, 1);
+        assert_eq!(
+            next_at_ts,
+            Some(now + Duration::from_secs(STEADY_BACKOFF_SECS[0]))
+        );
+        assert_eq!(dl_ts, now + STAGE2_TAILSCALE_RECHECK_INTERVAL);
+
+        // 3. End-to-end async check: `wait_for_stage2_trigger_with_tailscale` with an expired
+        // `next_vibe_p2p_at` must NOT return immediately (0ms spin).
+        let (_net_tx, mut net_rx) = watch::channel(0u64);
+        let (_retry_tx, mut retry_rx) = watch::channel((String::new(), 0u64));
+        let (_temp_tx, mut temp_rx) = watch::channel(0u64);
+        let mut live_backoff = 1usize;
+        let mut live_next_at = Some(expired);
+        let mut unreachable = false;
+        let res = time::timeout(
+            Duration::from_millis(80),
+            wait_for_stage2_trigger_with_tailscale(
+                "900200399",
+                &mut net_rx,
+                &mut retry_rx,
+                &mut temp_rx,
+                &mut live_backoff,
+                &mut live_next_at,
+                &mut unreachable,
+                false,
+                false,
+            ),
+        )
+        .await;
+        assert!(
+            res.is_err(),
+            "wait_for_stage2_trigger_with_tailscale must sleep on future backoff, not spin at 0ms"
+        );
+        assert_eq!(live_backoff, 2);
+        assert!(live_next_at.is_some_and(|at| at > now));
+    }
+
+    #[test]
+    fn derp_escape_blocks_manual_targets_and_stage2_skips_duplicate_tailscale_endpoints() {
+        use super::super::tailscale::{
+            TailscalePeerCache, TailscalePeerPath, TrustSource, VibeTailscalePolicy,
+        };
+
+        // P2-1: Manual Tailscale IP / MagicDNS sessions MUST NEVER send their raw target to vr/api.
+        let degraded = evaluate_tailscale_monitor_transition(
+            "P2P/TS",
+            None,
+            TailscalePeerPath::Derp,
+            Some("hkg"),
+            VibeTailscalePolicy::Auto,
+        );
+        assert!(degraded.should_probe_native_p2p);
+        assert!(should_probe_native_derp_escape("900123456", &degraded));
+        assert!(!should_probe_native_derp_escape("100.64.1.20", &degraded));
+        assert!(!should_probe_native_derp_escape(
+            "100.64.1.20:21120",
+            &degraded
+        ));
+        assert!(!should_probe_native_derp_escape(
+            "fd7a:115c:a1e0::20",
+            &degraded
+        ));
+        assert!(!should_probe_native_derp_escape(
+            "work-mac.tailnet-example.ts.net",
+            &degraded
+        ));
+
+        // P2-2: Duplicate Tailscale IP + same port from signaling must NOT trigger a second
+        // 1.2s disco wake in the same Stage 2 round, while a new IP or rotated port MUST.
+        let cache = TailscalePeerCache::new_in_memory();
+        let ip1 = IpAddr::V4(Ipv4Addr::new(100, 64, 9, 10));
+        let ip2 = IpAddr::V4(Ipv4Addr::new(100, 64, 9, 20));
+        cache
+            .upsert_verified(
+                true,
+                "900123456",
+                &[0x33u8; 32],
+                &[ip1],
+                21120,
+                None,
+                "WorkMac",
+                TrustSource::RsPkVerified,
+            )
+            .unwrap();
+        let cached = cache.get("900123456");
+
+        assert!(!has_new_remote_tailscale_endpoints(
+            cached.as_ref(),
+            &[],
+            None
+        ));
+        assert!(!has_new_remote_tailscale_endpoints(
+            cached.as_ref(),
+            &[ip1],
+            Some(21120)
+        ));
+        assert!(!has_new_remote_tailscale_endpoints(
+            cached.as_ref(),
+            &[ip1],
+            None
+        ));
+        assert!(has_new_remote_tailscale_endpoints(
+            cached.as_ref(),
+            &[ip1, ip2],
+            Some(21120)
+        ));
+        assert!(has_new_remote_tailscale_endpoints(
+            cached.as_ref(),
+            &[ip1],
+            Some(21125)
+        ));
+        assert!(has_new_remote_tailscale_endpoints(None, &[ip1], Some(21120)));
     }
 }
