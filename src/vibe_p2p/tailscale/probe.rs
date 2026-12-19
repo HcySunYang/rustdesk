@@ -152,6 +152,24 @@ pub fn collect_local_tailscale_utun_ips() -> Vec<IpAddr> {
     }
 }
 
+/// Fast filesystem-only check for whether Tailscale appears installed on this machine
+/// (zero subprocesses, zero network/interface enumeration). Used by the controlled-side listener
+/// to keep zero background timers on machines without Tailscale while allowing cross-process
+/// config recovery when Tailscale is installed.
+pub fn has_tailscale_installation_markers() -> bool {
+    #[cfg(target_os = "ios")]
+    {
+        false
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        Path::new(STANDALONE_IPNPORT_PATH).is_file()
+            || UNIX_SOCKET_PATHS.iter().any(|p| Path::new(p).exists())
+            || CLI_WHITELIST_PATHS.iter().any(|p| Path::new(p).exists())
+            || Path::new("/Applications/Tailscale.app").exists()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DetectionTier {

@@ -1107,6 +1107,7 @@ async fn run_profile(
         fec_enabled: true,
         fast_input_enabled: true,
         video_udp_enabled: true,
+        mtu_override: None,
     };
 
     let (accept_res, connect_res) = tokio::join!(

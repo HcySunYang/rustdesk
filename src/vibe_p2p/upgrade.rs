@@ -2598,6 +2598,7 @@ mod tests {
             lan_candidates: lan.into_iter().map(str::to_owned).collect(),
             external_ipv4s: ext.into_iter().map(str::to_owned).collect(),
             capabilities: vec!["hot_swap_v1".to_owned()],
+            ..Default::default()
         };
 
         // 1. Corp Mac (10.x, public A) <-> Home Mac (192.168.1.x, public B): NOT LAN!
@@ -2674,6 +2675,7 @@ mod tests {
             lan_candidates: vec!["192.168.1.20:0".to_owned(), "100.64.0.20:0".to_owned()],
             external_ipv4s: vec!["203.0.113.5".to_owned()],
             capabilities: vec!["hot_swap_v1".to_owned()],
+            ..Default::default()
         };
 
         let make_snap = |tier, cur_addr: &str, relay: &str, online: bool| {
@@ -2785,6 +2787,7 @@ mod tests {
             lan_candidates: vec!["10.172.5.99:0".to_owned()],
             external_ipv4s: vec!["198.51.100.1".to_owned()],
             capabilities: vec![],
+            ..Default::default()
         };
         assert!(has_plausible_lan_or_overlay_path_with_tailscale(
             &local_ts,

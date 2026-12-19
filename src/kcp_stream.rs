@@ -49,6 +49,7 @@ pub struct KcpVibeOptions {
     pub fec_enabled: bool,
     pub fast_input_enabled: bool,
     pub video_udp_enabled: bool,
+    pub mtu_override: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -647,7 +648,15 @@ impl KcpStream {
         }
     }
 
-    fn apply_kcp_config_for_profile(endpoint: &mut KcpEndpoint, profile: KcpTuningProfile) {
+    fn effective_vibe_mtu(mtu_override: Option<u16>) -> i32 {
+        mtu_override.map(|m| m.clamp(576, 1200) as i32).unwrap_or(1200)
+    }
+
+    fn apply_kcp_config_for_profile(
+        endpoint: &mut KcpEndpoint,
+        profile: KcpTuningProfile,
+        mtu_override: Option<u16>,
+    ) {
         match profile {
             KcpTuningProfile::Legacy => Self::apply_kcp_config(endpoint),
             KcpTuningProfile::VibeP2p => {
@@ -656,10 +665,11 @@ impl KcpStream {
                 // random UDP loss (~0.4 Mbps + 3s+ queue backlog), whereas `nc=1` + 1024 wnd
                 // sustains 30+ Mbps while `VideoQoS` regulates application bitrate/fps.
                 let nc = if crate::get_kcp_cc_enabled() { 0 } else { 1 };
+                let mtu = Self::effective_vibe_mtu(mtu_override);
                 endpoint.set_kcp_config_factory(Box::new(move |conv| {
                     kcp_sys::ffi_safe::KcpConfig {
                         conv,
-                        mtu: Some(1200),
+                        mtu: Some(mtu),
                         sndwnd: Some(1024),
                         rcvwnd: Some(1024),
                         nodelay: Some(1),
@@ -1001,7 +1011,7 @@ impl KcpStream {
             Self::tune_udp_socket_buffers(&udp_socket);
         }
         let mut endpoint = KcpEndpoint::new();
-        Self::apply_kcp_config_for_profile(&mut endpoint, profile);
+        Self::apply_kcp_config_for_profile(&mut endpoint, profile, vibe_options.mtu_override);
         endpoint.run().await;
 
         let (input, output) = (
@@ -1108,7 +1118,7 @@ impl KcpStream {
             Self::tune_udp_socket_buffers(&udp_socket);
         }
         let mut endpoint = KcpEndpoint::new();
-        Self::apply_kcp_config_for_profile(&mut endpoint, profile);
+        Self::apply_kcp_config_for_profile(&mut endpoint, profile, vibe_options.mtu_override);
         endpoint.run().await;
 
         let (input, output) = (
@@ -1520,6 +1530,12 @@ impl KcpStream {
                                     {
                                         continue;
                                     }
+                                    // Drop trailing VRTS1_GO retransmissions after VRTS1 -> KCP handoff.
+                                    if crate::vibe_p2p::tailscale::direct::is_vrts_go_packet(
+                                        &buf[..size],
+                                    ) {
+                                        continue;
+                                    }
                                     if is_vri1_packet(&buf[..size]) {
                                         if fast_input_allowed && size <= VRI1_MAX_PACKET_LEN {
                                             let ch = fast_input
@@ -1911,6 +1927,7 @@ mod tests {
             fec_enabled: true,
             fast_input_enabled: true,
             video_udp_enabled: false,
+            ..Default::default()
         };
         let (accept_res, connect_res) = tokio::join!(
             KcpStream::accept_with_vibe_options(
@@ -2025,6 +2042,7 @@ mod tests {
             fec_enabled: true,
             fast_input_enabled: false,
             video_udp_enabled: false,
+            ..Default::default()
         };
         let (accept_res, connect_res) = tokio::join!(
             KcpStream::accept_with_vibe_options(
@@ -2330,6 +2348,7 @@ mod tests {
             fec_enabled: true,
             fast_input_enabled: false,
             video_udp_enabled: false,
+            ..Default::default()
         };
         let (acc_res, con_res) = tokio::join!(
             KcpStream::accept_with_vibe_options(
@@ -2447,6 +2466,7 @@ mod tests {
             fec_enabled: true,
             fast_input_enabled: true,
             video_udp_enabled: false,
+            ..Default::default()
         };
         let (acc_res, con_res) = tokio::join!(
             KcpStream::accept_with_vibe_options(
@@ -2533,6 +2553,7 @@ mod tests {
             fec_enabled: true,
             fast_input_enabled: true,
             video_udp_enabled: false,
+            ..Default::default()
         };
         let (acc_l, con_l) = tokio::join!(
             KcpStream::accept_with_vibe_options(
@@ -2578,6 +2599,7 @@ mod tests {
             fec_enabled: true,
             fast_input_enabled: true,
             video_udp_enabled: true,
+            ..Default::default()
         };
         let (acc, con) = tokio::join!(
             KcpStream::accept_with_vibe_options(
@@ -2635,5 +2657,42 @@ mod tests {
             kcp_s.try_send_video_frame(&Message::new()),
             VideoSendOutcome::Inactive
         );
+    }
+
+    #[tokio::test]
+    async fn vibe_p2p_mtu_override_clamps_and_transfers_at_1160() {
+        assert_eq!(KcpStream::effective_vibe_mtu(None), 1200);
+        assert_eq!(KcpStream::effective_vibe_mtu(Some(1160)), 1160);
+        assert_eq!(KcpStream::effective_vibe_mtu(Some(200)), 576);
+        assert_eq!(KcpStream::effective_vibe_mtu(Some(1500)), 1200);
+
+        let (a, b) = connected_pair().await;
+        let opts = KcpVibeOptions {
+            fec_enabled: true,
+            fast_input_enabled: true,
+            video_udp_enabled: true,
+            mtu_override: Some(1160),
+        };
+        let (acc, con) = tokio::join!(
+            KcpStream::accept_with_vibe_options(
+                b,
+                Duration::from_secs(5),
+                None,
+                KcpTuningProfile::VibeP2p,
+                opts,
+            ),
+            KcpStream::connect_with_vibe_options(
+                a,
+                Duration::from_secs(5),
+                KcpTuningProfile::VibeP2p,
+                opts,
+            ),
+        );
+        let (_kcp_s, mut st_s) = acc.expect("mtu=1160 server accept");
+        let (_kcp_c, mut st_c) = con.expect("mtu=1160 client connect");
+        let payload = Bytes::from(vec![0x5Au8; 16 * 1024]);
+        st_s.send_bytes(payload.clone()).await.unwrap();
+        let got = st_c.next_timeout(2_000).await.unwrap().unwrap();
+        assert_eq!(&got[..], &payload[..]);
     }
 }

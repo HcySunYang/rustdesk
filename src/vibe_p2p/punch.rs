@@ -553,6 +553,7 @@ pub(crate) fn negotiate_kcp_vibe_options_with_local_video_udp(
         fast_input_enabled: peer_caps.iter().any(|c| c == CAP_INPUT_FASTPATH_V1),
         video_udp_enabled: local_video_udp_enabled
             && peer_caps.iter().any(|c| c == CAP_VIDEO_FRAME_UDP_V1),
+        mtu_override: None,
     }
 }
 
@@ -574,12 +575,74 @@ pub(crate) fn negotiate_stage1_controller_vibe_options_with_local_video_udp(
     opts
 }
 
+/// Resolves `NatProfilePayload`'s optional Tailscale fields using the controlled server's fresh
+/// cached config and real bound port when running in `--server`, or the local in-process config
+/// when running on the controlling side.
+pub(crate) fn resolve_nat_profile_tailscale_fields(
+    local_cfg: &super::tailscale::VibeTailscaleConfig,
+    server_cfg: Option<&super::tailscale::VibeTailscaleConfig>,
+    active_port: Option<u16>,
+    local_utun_ips: &[IpAddr],
+) -> (Vec<String>, Option<u16>) {
+    let effective_cfg = server_cfg.unwrap_or(local_cfg);
+    if effective_cfg.policy_enum() == super::tailscale::VibeTailscalePolicy::Off
+        || local_utun_ips.is_empty()
+    {
+        return (Vec::new(), None);
+    }
+    let port = if server_cfg.is_some() {
+        // In `--server`, never advertise a stopped/disabled port when the listener is down.
+        let Some(bound) = active_port else {
+            return (Vec::new(), None);
+        };
+        Some(bound)
+    } else {
+        active_port.or(Some(effective_cfg.listen_port))
+    };
+    let ips = local_utun_ips
+        .iter()
+        .filter(|ip| ip.is_ipv4() || effective_cfg.prefer_ipv6_fallback)
+        .map(|ip| ip.to_string())
+        .collect::<Vec<_>>();
+    if ips.is_empty() {
+        (Vec::new(), None)
+    } else {
+        (ips, port)
+    }
+}
+
 pub(crate) fn build_nat_profile_payload_with_options(
     profile: &LocalNatProfile,
     lan_candidates: &[SocketAddr],
     upnp_addr: Option<SocketAddr>,
     allow_fast_input: bool,
 ) -> NatProfilePayload {
+    let local_cfg = super::tailscale::load_config();
+    #[cfg(not(target_os = "ios"))]
+    let (server_cfg, active_port) = (
+        super::tailscale::listener::latest_server_config(),
+        super::tailscale::listener::active_listening_port(),
+    );
+    #[cfg(target_os = "ios")]
+    let (server_cfg, active_port): (Option<super::tailscale::VibeTailscaleConfig>, Option<u16>) =
+        (None, None);
+
+    let effective_policy = server_cfg
+        .as_ref()
+        .unwrap_or(&local_cfg)
+        .policy_enum();
+    let local_utun_ips = if effective_policy != super::tailscale::VibeTailscalePolicy::Off {
+        super::tailscale::collect_local_tailscale_utun_ips()
+    } else {
+        Vec::new()
+    };
+    let (tailscale_ips, tailscale_port) = resolve_nat_profile_tailscale_fields(
+        &local_cfg,
+        server_cfg.as_ref(),
+        active_port,
+        &local_utun_ips,
+    );
+
     NatProfilePayload {
         udp_nat: profile.udp_nat.as_wire_str().to_owned(),
         port_stride: profile.udp_nat.port_stride(),
@@ -591,6 +654,8 @@ pub(crate) fn build_nat_profile_payload_with_options(
         external_ipv4s: profile.external_ipv4s.iter().map(|ip| ip.to_string()).collect(),
         lan_candidates: lan_candidates.iter().map(|a| a.to_string()).collect(),
         capabilities: vibe_p2p_capabilities_with_options(allow_fast_input),
+        tailscale_ips,
+        tailscale_port,
     }
 }
 
@@ -3965,6 +4030,7 @@ mod tests {
             lan_candidates: vec!["192.168.1.20:51234".to_owned()],
             external_ipv4s: vec!["203.0.113.10".to_owned()],
             capabilities: vec!["webrtc_ice_v1".to_owned(), "hot_swap_v1".to_owned()],
+            ..Default::default()
         };
 
         record_remote_nat_profile_from_payload(peer, &payload);
@@ -3978,6 +4044,61 @@ mod tests {
             snap.remote_capabilities,
             vec!["webrtc_ice_v1".to_owned(), "hot_swap_v1".to_owned()]
         );
+    }
+
+    #[test]
+    fn nat_profile_payload_uses_server_cached_config_and_active_port() {
+        let ts_v4 = IpAddr::V4(Ipv4Addr::new(100, 64, 0, 20));
+        let ts_v6: IpAddr = "fd7a:115c:a1e0::20".parse().unwrap();
+        let utun_ips = vec![ts_v4, ts_v6];
+
+        let stale_local_auto = super::super::tailscale::VibeTailscaleConfig::default();
+        let server_off = super::super::tailscale::VibeTailscaleConfig {
+            policy: "off".to_owned(),
+            ..Default::default()
+        };
+        let server_custom_port = super::super::tailscale::VibeTailscaleConfig {
+            policy: "auto".to_owned(),
+            listen_port: 21125,
+            prefer_ipv6_fallback: false,
+            ..Default::default()
+        };
+
+        // 1. In `--server`, server_cfg = Off suppresses broadcast even if stale local_cfg is Auto.
+        let (ips, port) = resolve_nat_profile_tailscale_fields(
+            &stale_local_auto,
+            Some(&server_off),
+            Some(21120),
+            &utun_ips,
+        );
+        assert!(ips.is_empty());
+        assert_eq!(port, None);
+
+        // 2. In `--server`, active_port = None suppresses stale/dead port broadcast.
+        let (ips, port) = resolve_nat_profile_tailscale_fields(
+            &stale_local_auto,
+            Some(&server_custom_port),
+            None,
+            &utun_ips,
+        );
+        assert!(ips.is_empty());
+        assert_eq!(port, None);
+
+        // 3. In `--server`, active_port = Some(21125) broadcasts fresh port & respects prefer_ipv6_fallback=false.
+        let (ips, port) = resolve_nat_profile_tailscale_fields(
+            &stale_local_auto,
+            Some(&server_custom_port),
+            Some(21125),
+            &utun_ips,
+        );
+        assert_eq!(ips, vec![ts_v4.to_string()]);
+        assert_eq!(port, Some(21125));
+
+        // 4. In controller/UI process (`server_cfg = None`), uses local_cfg & configured port.
+        let (ips, port) =
+            resolve_nat_profile_tailscale_fields(&stale_local_auto, None, None, &utun_ips);
+        assert_eq!(ips, vec![ts_v4.to_string(), ts_v6.to_string()]);
+        assert_eq!(port, Some(21120));
     }
 
     #[test]

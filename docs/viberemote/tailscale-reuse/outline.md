@@ -30,7 +30,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`T0`** | **Figma 先行：Tailscale 复用全交互视觉画板设计（`T01`–`T02` Light/Dark）与视觉敲定** | **Wave 0 · P0（硬前置）** | 无 | CTO + Senior Client Engineer | 否（用户视觉签字） | `[x]` |
 | **`T1`** | macOS 三层只读 Tailscale 探测器（LocalAPI / CLI / `utun`）+ Direct/DERP 精准判别 + 现网 `L0` 剥离防 DERP 抢跑 | **Wave 1 · P0（核心）** | `T0` | Senior Core Engineer | **是（必审）** | `[x]` |
-| **`T2`** | `VRTS1` 零服务端 Tailscale 专属 UDP 监听、公钥钉扎（Pinned Ed25519 / TOFU）与 `KcpStream (mtu=1160)` 直连引擎 | **Wave 1 · P0（核心）** | `T1` | Senior Core Engineer | **是（必审）** | `[ ]` |
+| **`T2`** | `VRTS1` 零服务端 Tailscale 专属 UDP 监听、公钥钉扎（Pinned Ed25519 / TOFU）与 `KcpStream (mtu=1160)` 直连引擎 | **Wave 1 · P0（核心）** | `T1` | Senior Core Engineer | **是（必审）** | `[x]` |
 | **`T3`** | `Client::_start` 零服务端快路径整合、Stage 2 `VRP2` 双向热切（`hbbr ↔ Tailscale Direct`）与跨层零 FRB 状态接口 | **Wave 2 · P0** | `T2` | Senior Core Engineer | 否（按需） | `[ ]` |
 | **`T4`** | Flutter 全量 UI 落地：HUD 3 态徽标、星港设备卡 Tailnet 标识、本机设置卡、诊断专节、TOFU 安全弹窗与 `VibeL10n` 双语 | **Wave 2 · P0** | `T0`, `T3` | Senior Client Engineer | 否（按需） | `[ ]` |
 | **`T5`** | 离线扫描同 Tailnet 设备、双 Mac 全链路实测（含零服务端/DERP 防反噬/暴露面/4:4:4 压测）与 `L1` 防劣化门禁收口 | **Wave 3 · P1** | `T3`, `T4` | Senior Core + Client Engineer | 否（按需） | `[ ]` |
@@ -85,9 +85,9 @@
   3. `src/vibe_p2p/tailscale/direct.rs`：控制端与被控端 `VRTS1` 3-way 握手（128B 防放大填充）→ 移交 `KcpStream (VibeP2p, mtu = 1160)`（解锁 `VRI1` + `VRV1` + `VRF1`）→ 复用标准 `SignedId`/`PublicKey` 校验（控制端以本地钉扎 `peer_sign_pk` fail-closed 验签，首次陌生手动直连触发 TOFU 确认挂起通道）；
   4. `src/vibe_p2p/signaling.rs`：`NatProfilePayload` 增量兼容 `tailscale_ips` / `tailscale_port` 实现首次连接自动学习闭环。
 - **验收标准（DoD）**：
-  - [ ] Rust 集成测试跑通回环 `VRTS1` 完整握手 → NaCl 加密 `KcpStream` 双向传输、错误 `device_id_hash` 拒绝、公钥不匹配 fail-closed 阻断、公钥变更告警、`stop-service=Y` 立即停听及 0 套接字泄漏；
-  - [ ] `./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` 返回 **`exit 0`**；
-  - [ ] 通过 **VibeRemote Architect** 1+1 评审（0 P0 / 0 P1）。
+  - [x] Rust 集成测试跑通回环 `VRTS1` 完整握手 → NaCl 加密 `KcpStream` 双向传输、错误 `device_id_hash` 拒绝、公钥不匹配 fail-closed 阻断、公钥变更告警、`stop-service=Y` 立即停听及 0 套接字泄漏；
+  - [x] `./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` 返回 **`exit 0`**；
+  - [x] 通过 **VibeRemote Architect** 1+1 评审（0 P0 / 0 P1）。
 
 ---
 

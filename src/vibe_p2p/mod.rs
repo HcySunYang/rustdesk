@@ -17,7 +17,7 @@ use base::config::keys;
 use hbb_common::{
     anyhow::bail,
     config::{Config, LocalConfig},
-    tokio::sync::watch,
+    tokio::{self, sync::watch},
     ResultType,
 };
 use lazy_static::lazy_static;
@@ -122,6 +122,10 @@ pub fn stage1_grace_window_ms() -> u64 {
 
 #[cfg(not(target_os = "ios"))]
 pub async fn start_controlled_signaling(server: ServerPtr) {
+    let ts_server = server.clone();
+    tokio::spawn(async move {
+        tailscale::listener::run_controlled_tailscale_listener(ts_server).await;
+    });
     signaling::run_controlled_signal_loop(server).await;
 }
 

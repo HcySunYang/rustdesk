@@ -1582,13 +1582,14 @@ static void StartDynamicStoreMonitor() {
         3,
         &kCFTypeArrayCallBacks
     );
-    CFStringRef patterns[1] = {
+    CFStringRef patterns[2] = {
         CFSTR("State:/Network/Interface/bridge[0-9]+/(IPv4|Link)"),
+        CFSTR("State:/Network/Interface/utun[0-9]+/(IPv4|IPv6|Link)"),
     };
     CFArrayRef patternArray = CFArrayCreate(
         kCFAllocatorDefault,
         reinterpret_cast<const void**>(patterns),
-        1,
+        2,
         &kCFTypeArrayCallBacks
     );
     if (keyArray != nullptr) {

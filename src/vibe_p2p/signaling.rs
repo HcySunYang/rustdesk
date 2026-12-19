@@ -1,5 +1,5 @@
 #[cfg(not(target_os = "ios"))]
-use hbb_common::{futures_util::Stream, tokio::sync::watch};
+use hbb_common::futures_util::Stream;
 use hbb_common::{
     anyhow::{anyhow, bail},
     config::{self, Config, LocalConfig},
@@ -9,7 +9,7 @@ use hbb_common::{
     tokio::{
         self,
         net::TcpStream,
-        sync::{mpsc, Notify},
+        sync::{mpsc, watch, Notify},
         time,
     },
     verifier, ResultType,
@@ -56,12 +56,23 @@ const SIGNAL_OUTBOUND_QUEUE: usize = 128;
 
 lazy_static! {
     static ref SERVICE_STATE_NOTIFY: Notify = Notify::new();
+    static ref SERVICE_STATE_WATCH: (watch::Sender<u64>, watch::Receiver<u64>) =
+        watch::channel(0u64);
 }
 
-/// Wakes the controlled-side WSS signaling loop immediately when `RendezvousMediator::restart()`
-/// runs (e.g., when the user toggles `stop-service = Y` or updates server/proxy settings).
+/// Wakes the controlled-side WSS signaling loop and Tailscale listener immediately when
+/// `RendezvousMediator::restart()` runs (e.g., when the user toggles `stop-service = Y` or
+/// updates server/proxy settings).
 pub fn notify_service_state_changed() {
+    SERVICE_STATE_WATCH
+        .0
+        .send_modify(|seq| *seq = seq.wrapping_add(1));
     SERVICE_STATE_NOTIFY.notify_waiters();
+}
+
+#[allow(dead_code)]
+pub fn subscribe_service_state_changes() -> watch::Receiver<u64> {
+    SERVICE_STATE_WATCH.0.subscribe()
 }
 
 pub fn is_controlled_service_disabled() -> bool {
@@ -125,6 +136,10 @@ pub struct NatProfilePayload {
     pub lan_candidates: Vec<String>,
     #[serde(default)]
     pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tailscale_ips: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailscale_port: Option<u16>,
 }
 
 pub fn now_ms() -> u64 {
@@ -942,6 +957,8 @@ mod tests {
 
     #[tokio::test]
     async fn service_state_notify_wakes_controlled_loop_immediately() {
+        let mut watch_rx = subscribe_service_state_changes();
+        let _ = watch_rx.borrow_and_update();
         let notified = SERVICE_STATE_NOTIFY.notified();
         tokio::pin!(notified);
         // Arm the waiter before firing notify_service_state_changed().
@@ -949,6 +966,44 @@ mod tests {
         notify_service_state_changed();
         let res = time::timeout(Duration::from_millis(100), notified).await;
         assert!(res.is_ok(), "service state notification must wake waiters immediately");
+        let watch_res = time::timeout(Duration::from_millis(100), watch_rx.changed()).await;
+        assert!(
+            watch_res.is_ok() && watch_res.unwrap().is_ok(),
+            "service state watch subscriber must wake reliably"
+        );
+    }
+
+    #[test]
+    fn nat_profile_payload_tailscale_fields_backward_compatible() {
+        // Legacy peer JSON without tailscale_ips / tailscale_port deserializes cleanly.
+        let legacy_json = r#"{
+            "udp_nat": "eim",
+            "ipv6_ready": false,
+            "lan_candidates": ["192.168.1.20:51234"],
+            "capabilities": ["hot_swap_v1"]
+        }"#;
+        let parsed: NatProfilePayload = serde_json::from_str(legacy_json).unwrap();
+        assert!(parsed.tailscale_ips.is_empty());
+        assert_eq!(parsed.tailscale_port, None);
+
+        // Empty tailscale fields are omitted during serialization.
+        let serialized_empty = serde_json::to_string(&parsed).unwrap();
+        assert!(!serialized_empty.contains("tailscale_ips"));
+        assert!(!serialized_empty.contains("tailscale_port"));
+
+        // Populated tailscale fields round-trip cleanly.
+        let with_ts = NatProfilePayload {
+            udp_nat: "edm_rand".to_owned(),
+            ipv6_ready: true,
+            tailscale_ips: vec!["100.64.0.20".to_owned()],
+            tailscale_port: Some(21120),
+            ..Default::default()
+        };
+        let serialized_ts = serde_json::to_string(&with_ts).unwrap();
+        assert!(serialized_ts.contains("tailscale_ips"));
+        assert!(serialized_ts.contains("tailscale_port"));
+        let roundtrip: NatProfilePayload = serde_json::from_str(&serialized_ts).unwrap();
+        assert_eq!(roundtrip, with_ts);
     }
 
     #[cfg(not(target_os = "ios"))]

@@ -115,6 +115,8 @@ pub fn save_config(cfg: &VibeTailscaleConfig) -> ResultType<()> {
     let clean = cfg.clone().sanitized();
     let json = serde_json::to_string(&clean)?;
     LocalConfig::set_option(keys::OPTION_VIBE_TAILSCALE_CONFIG_JSON.to_owned(), json);
+    #[cfg(not(target_os = "ios"))]
+    super::listener::notify_listener_state_changed();
     Ok(())
 }
 
