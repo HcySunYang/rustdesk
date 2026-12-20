@@ -8,6 +8,7 @@ import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_p2p_diagnostics.dart';
+import 'package:flutter_hbb/common/vibe_tailscale_controller.dart';
 import 'package:flutter_hbb/common/vibe_update_controller.dart';
 import 'package:flutter_hbb/common/vibe_window_geometry.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -18,6 +19,7 @@ import 'package:flutter_hbb/desktop/pages/vibe_home_workbench.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_contact_modal.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_control_center.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_desk_sync_settings_card.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_tailscale_settings_card.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 
@@ -152,6 +154,8 @@ class VibeLocalSettingsPanel extends StatefulWidget {
     this.onOpenUpdateDialog,
     this.deskSyncController,
     this.deskSyncSectionKey,
+    this.tailscaleController,
+    this.tailscaleSectionKey,
   });
 
   final VibePermissionSnapshot permissions;
@@ -168,6 +172,8 @@ class VibeLocalSettingsPanel extends StatefulWidget {
   final VoidCallback? onOpenUpdateDialog;
   final VibeDeskSyncController? deskSyncController;
   final GlobalKey? deskSyncSectionKey;
+  final VibeTailscaleController? tailscaleController;
+  final GlobalKey? tailscaleSectionKey;
 
   @override
   State<VibeLocalSettingsPanel> createState() => _VibeLocalSettingsPanelState();
@@ -735,6 +741,8 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
         onOpenUpdateDialog: widget.onOpenUpdateDialog,
         deskSyncController: widget.deskSyncController,
         deskSyncSectionKey: widget.deskSyncSectionKey,
+        tailscaleController: widget.tailscaleController,
+        tailscaleSectionKey: widget.tailscaleSectionKey,
       );
     }
 
@@ -780,6 +788,8 @@ class VibeLocalSettingsView extends StatefulWidget {
     this.onUninstallDaemon,
     this.deskSyncController,
     this.deskSyncSectionKey,
+    this.tailscaleController,
+    this.tailscaleSectionKey,
   });
 
   final VibeLocalSettingsSnapshot snapshot;
@@ -810,6 +820,8 @@ class VibeLocalSettingsView extends StatefulWidget {
   final VoidCallback? onUninstallDaemon;
   final VibeDeskSyncController? deskSyncController;
   final GlobalKey? deskSyncSectionKey;
+  final VibeTailscaleController? tailscaleController;
+  final GlobalKey? tailscaleSectionKey;
 
   static const Key viewKey = Key('vibe_local_settings_view');
   static const Key allowIncomingSwitchKey =
@@ -988,6 +1000,15 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               _buildPreferencesCard(glass, l10n, snap),
               const SizedBox(height: 12),
               _buildGatewayCard(glass, l10n, snap),
+              if (widget.tailscaleController != null) ...[
+                const SizedBox(height: 12),
+                KeyedSubtree(
+                  key: widget.tailscaleSectionKey,
+                  child: VibeTailscaleSettingsCard(
+                    controller: widget.tailscaleController!,
+                  ),
+                ),
+              ],
               const SizedBox(height: 12),
               _buildHotkeysShortcutCard(glass, l10n),
               const SizedBox(height: 12),

@@ -65,6 +65,7 @@ const String kAppTypeDesktopPortForward = "port forward";
 const String kAppTypeDesktopTerminal = "terminal";
 
 const String kWindowMainWindowOnTop = "main_window_on_top";
+const String kWindowOpenTailscaleSettings = "vibe_open_tailscale_settings";
 const String kWindowRefreshCurrentUser = "refresh_current_user";
 const String kWindowGetScreenList = "get_screen_list";
 // This method is not used, maybe it can be removed.

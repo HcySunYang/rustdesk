@@ -337,6 +337,8 @@ class VibeNetworkHud extends StatelessWidget {
     bool isUpgrading = false,
   }) {
     if (isUpgrading) return glass.amber;
+    if (isTailscaleDerpLabel(transport)) return glass.amber;
+    if (isTailscalePeerRelayLabel(transport)) return glass.brandOrbitEnd;
     if (isP2pTransportLabel(transport)) return glass.textPrimary;
     if (transport == 'Relay' || transport.startsWith('Relay · ')) {
       return glass.amber;
@@ -354,6 +356,8 @@ class VibeNetworkHud extends StatelessWidget {
     if (severity == VibeMetricSeverity.critical) return glass.coral;
     if (severity == VibeMetricSeverity.warn) return glass.amber;
     if (isUpgrading) return glass.amber;
+    if (isTailscaleDerpLabel(transport)) return glass.amber;
+    if (isTailscalePeerRelayLabel(transport)) return glass.brandOrbitEnd;
     if (isP2pTransportLabel(transport)) return glass.mint;
     if (transport == 'Relay' || transport.startsWith('Relay · ')) {
       return glass.amber;

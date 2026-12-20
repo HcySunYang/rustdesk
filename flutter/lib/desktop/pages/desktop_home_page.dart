@@ -796,6 +796,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       }
       if (call.method == kWindowMainWindowOnTop) {
         windowOnTop(null);
+      } else if (call.method == kWindowOpenTailscaleSettings) {
+        windowOnTop(null);
+        VibeHomeWorkbench.activeOpenTailscaleSettingsHandler?.call();
       } else if (call.method == kWindowRefreshCurrentUser) {
         gFFI.userModel.refreshCurrentUser();
       } else if (call.method == kWindowGetScreenList) {

@@ -11,6 +11,7 @@ import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
+import 'package:flutter_hbb/common/vibe_tailscale_controller.dart';
 import 'package:flutter_hbb/common/vibe_tray_menu_state.dart';
 import 'package:flutter_hbb/common/vibe_update_controller.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -24,6 +25,7 @@ import 'package:flutter_hbb/desktop/widgets/vibe_auth_modal.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_contact_modal.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_kvm_setup_dialog.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_local_settings_panel.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_tailscale_security_dialogs.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_update_dialog.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -112,6 +114,7 @@ class VibeHomeWorkbench extends StatefulWidget {
     this.updateController,
     this.kvmController,
     this.deskSyncController,
+    this.tailscaleController,
     this.bindNativeMenuChannel = true,
   });
 
@@ -120,11 +123,16 @@ class VibeHomeWorkbench extends StatefulWidget {
   /// smoothly into the unified Starport shell without spawning a legacy tabbar.
   static void Function(SettingsTabKey initialPage)? activeOpenSettingsHandler;
 
+  /// Registered by the active macOS workbench so remote diagnostics or security
+  /// dialogs can jump straight to Local Settings -> Tailscale Tunnel Reuse.
+  static VoidCallback? activeOpenTailscaleSettingsHandler;
+
   final VibePermissionProbe? permissionProbe;
   final VibePermissionRequester? permissionRequester;
   final VibeUpdateController? updateController;
   final VibeKvmController? kvmController;
   final VibeDeskSyncController? deskSyncController;
+  final VibeTailscaleController? tailscaleController;
   final bool bindNativeMenuChannel;
 
   @override
@@ -143,7 +151,10 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
   late final bool _ownsKvmController;
   late final VibeDeskSyncController _deskSyncController;
   late final bool _ownsDeskSyncController;
+  late final VibeTailscaleController _tailscaleController;
+  late final bool _ownsTailscaleController;
   final GlobalKey _deskSyncSectionKey = GlobalKey();
+  final GlobalKey _tailscaleSectionKey = GlobalKey();
   late final RxBool _svcStopped;
 
   Timer? _statusTimer;
@@ -163,6 +174,8 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
   bool _updateDialogOpen = false;
   bool _kvmSetupDialogOpen = false;
   bool _kvmPasswordDialogOpen = false;
+  String? _activeTofuDialogTraceId;
+  bool _pkChangedDialogOpen = false;
   bool _boundNativeMenuChannel = false;
   SvcStatus _lastSvcStatus = SvcStatus.connecting;
   VibeTrayMenuSnapshot? _lastTraySnapshot;
@@ -191,6 +204,12 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     _ownsDeskSyncController = widget.deskSyncController == null;
     _deskSyncController = widget.deskSyncController ?? VibeDeskSyncController();
     unawaited(_deskSyncController.initialize());
+
+    _ownsTailscaleController = widget.tailscaleController == null;
+    _tailscaleController =
+        widget.tailscaleController ?? VibeTailscaleController();
+    _tailscaleController.addListener(_onTailscaleChanged);
+    unawaited(_tailscaleController.initialize());
 
     _devicesController = VibeDevicesController.live(
       onUnauthorized: _handleAuthExpired,
@@ -234,6 +253,8 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     });
 
     VibeHomeWorkbench.activeOpenSettingsHandler = _handleExternalOpenSettings;
+    VibeHomeWorkbench.activeOpenTailscaleSettingsHandler =
+        _openTailscaleSettings;
 
     _refreshPermanentPasswordState();
     _statusTimer = periodic_immediate(const Duration(seconds: 1), () async {
@@ -252,6 +273,10 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
         _handleExternalOpenSettings) {
       VibeHomeWorkbench.activeOpenSettingsHandler = null;
     }
+    if (VibeHomeWorkbench.activeOpenTailscaleSettingsHandler ==
+        _openTailscaleSettings) {
+      VibeHomeWorkbench.activeOpenTailscaleSettingsHandler = null;
+    }
     _statusTimer?.cancel();
     _svcStoppedWorker?.dispose();
     _svcStatusWorker?.dispose();
@@ -268,6 +293,10 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     }
     if (_ownsDeskSyncController) {
       _deskSyncController.dispose();
+    }
+    _tailscaleController.removeListener(_onTailscaleChanged);
+    if (_ownsTailscaleController) {
+      _tailscaleController.dispose();
     }
     _devicesController.removeListener(_onDevicesChanged);
     _devicesController.dispose();
@@ -855,6 +884,86 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     });
   }
 
+  void _openTailscaleSettings() {
+    if (!mounted) return;
+    if (_activeNav != VibeHomeNavTab.settings) {
+      setState(() {
+        _activeNav = VibeHomeNavTab.settings;
+      });
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final targetCtx = _tailscaleSectionKey.currentContext;
+      if (targetCtx != null && mounted) {
+        unawaited(
+          Scrollable.ensureVisible(
+            targetCtx,
+            duration: const Duration(milliseconds: 260),
+            curve: Curves.easeOutCubic,
+            alignment: 0.08,
+          ),
+        );
+      }
+    });
+  }
+
+  void _onTailscaleChanged() {
+    if (!mounted) return;
+    setState(() {});
+    _maybePresentTailscaleSecurityDialogs();
+  }
+
+  void _bringMainWindowToFrontForSecurityDialog() {
+    if (!isDesktop || isWeb || !widget.bindNativeMenuChannel) return;
+    try {
+      unawaited(windowOnTop(null));
+    } catch (_) {}
+  }
+
+  void _maybePresentTailscaleSecurityDialogs() {
+    if (!mounted) return;
+
+    final tofu = _tailscaleController.activeTofuRequest;
+    if (tofu != null && _activeTofuDialogTraceId != tofu.traceId) {
+      _activeTofuDialogTraceId = tofu.traceId;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _bringMainWindowToFrontForSecurityDialog();
+        unawaited(
+          showVibeTailscaleTofuDialog(
+            context,
+            request: tofu,
+            onDecision: (accept) =>
+                _tailscaleController.submitTofuDecision(tofu.traceId, accept),
+          ).whenComplete(() {
+            if (_activeTofuDialogTraceId == tofu.traceId) {
+              _activeTofuDialogTraceId = null;
+            }
+          }),
+        );
+      });
+      return;
+    }
+
+    final pkAlert = _tailscaleController.activePkChangedAlert;
+    if (pkAlert != null && !_pkChangedDialogOpen) {
+      _pkChangedDialogOpen = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _bringMainWindowToFrontForSecurityDialog();
+        unawaited(
+          showVibeTailscalePkChangedDialog(
+            context,
+            alert: pkAlert,
+            onManageTrustedCache: _openTailscaleSettings,
+            onDismissed: () => _tailscaleController.dismissPkChangedAlert(),
+          ).whenComplete(() {
+            _pkChangedDialogOpen = false;
+          }),
+        );
+      });
+    }
+  }
+
   VibePermissionSnapshot _probePermissions({bool onlyMissing = false}) {
     if (widget.permissionProbe != null) {
       return widget.permissionProbe!();
@@ -1177,6 +1286,20 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       onDismissUpdateBanner: _updateController.isSupported
           ? _updateController.dismissBannerForSession
           : null,
+      tailscaleRunning: _tailscaleController.status.running,
+      tailscalePolicy: _tailscaleController.config.policy,
+      tailscaleTrustedPeerIds: _tailscaleController.trustedPeerIds,
+      tailscaleDiscoveredPeers: _tailscaleController.discoveredPeers,
+      isTailscaleScanning: _tailscaleController.isScanning,
+      onScanTailnet: _tailscaleController.isSupported
+          ? () => unawaited(_tailscaleController.triggerScan())
+          : null,
+      onConnectTailnetDiscovered: (peer) {
+        final target = peer.connectTarget;
+        if (target.isNotEmpty) {
+          _handleConnect(target, VibeConnectAction.desktop);
+        }
+      },
       onStartWindowDrag: () => startDragging(true),
       onEndWindowDrag: () {
         if (isMacOS) setMovable(true, false);
@@ -1203,6 +1326,9 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
         deskSyncController:
             _deskSyncController.isSupported ? _deskSyncController : null,
         deskSyncSectionKey: _deskSyncSectionKey,
+        tailscaleController:
+            _tailscaleController.isSupported ? _tailscaleController : null,
+        tailscaleSectionKey: _tailscaleSectionKey,
       ),
       settingsBuilder: (ctx) => VibeLocalSettingsPanel(
         permissions: _permissions,
@@ -1223,6 +1349,9 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
         deskSyncController:
             _deskSyncController.isSupported ? _deskSyncController : null,
         deskSyncSectionKey: _deskSyncSectionKey,
+        tailscaleController:
+            _tailscaleController.isSupported ? _tailscaleController : null,
+        tailscaleSectionKey: _tailscaleSectionKey,
       ),
     );
   }
@@ -1287,6 +1416,13 @@ class VibeHomeWorkbenchView extends StatefulWidget {
     this.onCheckForUpdates,
     this.onOpenUpdateDialog,
     this.onDismissUpdateBanner,
+    this.tailscaleRunning = false,
+    this.tailscalePolicy = VibeTailscalePolicy.auto,
+    this.tailscaleTrustedPeerIds = const <String>{},
+    this.tailscaleDiscoveredPeers = const <VibeTailscaleDiscoveredPeer>[],
+    this.isTailscaleScanning = false,
+    this.onScanTailnet,
+    this.onConnectTailnetDiscovered,
   });
 
   final List<VibeDeviceItem> devices;
@@ -1343,6 +1479,13 @@ class VibeHomeWorkbenchView extends StatefulWidget {
   final VoidCallback? onCheckForUpdates;
   final VoidCallback? onOpenUpdateDialog;
   final VoidCallback? onDismissUpdateBanner;
+  final bool tailscaleRunning;
+  final VibeTailscalePolicy tailscalePolicy;
+  final Set<String> tailscaleTrustedPeerIds;
+  final List<VibeTailscaleDiscoveredPeer> tailscaleDiscoveredPeers;
+  final bool isTailscaleScanning;
+  final VoidCallback? onScanTailnet;
+  final ValueChanged<VibeTailscaleDiscoveredPeer>? onConnectTailnetDiscovered;
 
   @override
   State<VibeHomeWorkbenchView> createState() => _VibeHomeWorkbenchViewState();
@@ -1427,6 +1570,18 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
             !d.isSelf &&
             (normalizedMyId.isEmpty || trimID(d.id) != normalizedMyId))
         .toList(growable: false);
+  }
+
+  bool get _isTailnetActive =>
+      widget.tailscaleRunning &&
+      widget.tailscalePolicy != VibeTailscalePolicy.off;
+
+  bool _isTailnetTrustedDevice(VibeDeviceItem device) {
+    if (!_isTailnetActive) return false;
+    final normalized = trimID(device.id);
+    if (normalized.isEmpty) return false;
+    return widget.tailscaleTrustedPeerIds.contains(device.id) ||
+        widget.tailscaleTrustedPeerIds.contains(normalized);
   }
 
   @override
@@ -2352,6 +2507,22 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
               ),
             ),
             const SizedBox(width: 12),
+            if (_isTailnetActive) ...[
+              VibeGlassCapsule(
+                key: const ValueKey('vibe-tailscale-scan-button'),
+                label: widget.isTailscaleScanning
+                    ? l10n.tailscaleScanningButton
+                    : l10n.tailscaleScanButton,
+                icon: Icons.radar_rounded,
+                textColor: glass.mint,
+                backgroundColor: glass.mintSoft,
+                borderColor: glass.mint.withAlpha(glass.isDark ? 95 : 65),
+                onPressed: widget.isTailscaleScanning
+                    ? null
+                    : widget.onScanTailnet,
+              ),
+              const SizedBox(width: 8),
+            ],
             VibeGlassCapsule(
               key: const ValueKey('vibe-quick-connect-toggle'),
               label: _showQuickConnect
@@ -2427,35 +2598,71 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
           const SizedBox(height: 14),
         ],
 
-        // Device card stream or empty state
+        // Device card stream (plus optional same-Tailnet discovered group) or empty state
         Expanded(
-          child: remoteDevices.isEmpty
+          child: remoteDevices.isEmpty &&
+                  (!_isTailnetActive || widget.tailscaleDiscoveredPeers.isEmpty)
               ? _buildEmptyState(context, glass)
-              : ListView.separated(
-                  itemCount: remoteDevices.length,
+              : ListView(
                   padding: const EdgeInsets.only(bottom: 12),
-                  separatorBuilder: (_, __) => const SizedBox(height: 14),
-                  itemBuilder: (ctx, index) {
-                    final device = remoteDevices[index];
-                    return _VibeDeviceCard(
-                      device: device,
-                      serverTime: widget.serverTime,
-                      shortcutIndex: shortcutMap[device.id],
-                      onConnect: (action) =>
-                          widget.onConnect(device.id, action),
-                      kvmState: widget.kvmState,
-                      kvmSupported: widget.kvmSupported,
-                      onKvmPrimaryAction: widget.onKvmPrimaryAction != null
-                          ? () => widget.onKvmPrimaryAction!(device)
-                          : null,
-                      onKvmConfigure: widget.onKvmConfigure != null
-                          ? () => widget.onKvmConfigure!(device)
-                          : null,
-                      onKvmTogglePause: widget.onKvmTogglePause,
-                      onKvmStop: widget.onKvmStop,
-                      onKvmDismissError: widget.onKvmDismissError,
-                    );
-                  },
+                  children: [
+                    for (var index = 0;
+                        index < remoteDevices.length;
+                        index++) ...[
+                      if (index > 0) const SizedBox(height: 14),
+                      Builder(
+                        builder: (ctx) {
+                          final device = remoteDevices[index];
+                          final tailnetTrusted =
+                              _isTailnetTrustedDevice(device);
+                          final gatewayOffline =
+                              widget.svcStatus != SvcStatus.ready;
+                          return _VibeDeviceCard(
+                            device: device,
+                            serverTime: widget.serverTime,
+                            shortcutIndex: shortcutMap[device.id],
+                            tailnetReachable: tailnetTrusted,
+                            tailnetOfflineDirect: tailnetTrusted &&
+                                (!device.online || gatewayOffline),
+                            onConnect: (action) =>
+                                widget.onConnect(device.id, action),
+                            kvmState: widget.kvmState,
+                            kvmSupported: widget.kvmSupported,
+                            onKvmPrimaryAction:
+                                widget.onKvmPrimaryAction != null
+                                    ? () => widget.onKvmPrimaryAction!(device)
+                                    : null,
+                            onKvmConfigure: widget.onKvmConfigure != null
+                                ? () => widget.onKvmConfigure!(device)
+                                : null,
+                            onKvmTogglePause: widget.onKvmTogglePause,
+                            onKvmStop: widget.onKvmStop,
+                            onKvmDismissError: widget.onKvmDismissError,
+                          );
+                        },
+                      ),
+                    ],
+                    if (_isTailnetActive &&
+                        widget.tailscaleDiscoveredPeers.isNotEmpty) ...[
+                      if (remoteDevices.isNotEmpty) const SizedBox(height: 18),
+                      _VibeTailscaleDiscoveredSection(
+                        peers: widget.tailscaleDiscoveredPeers,
+                        onConnectPeer: (peer) {
+                          if (widget.onConnectTailnetDiscovered != null) {
+                            widget.onConnectTailnetDiscovered!(peer);
+                          } else {
+                            final target = peer.connectTarget;
+                            if (target.isNotEmpty) {
+                              widget.onConnect(
+                                target,
+                                VibeConnectAction.desktop,
+                              );
+                            }
+                          }
+                        },
+                      ),
+                    ],
+                  ],
                 ),
         ),
 
@@ -3289,6 +3496,8 @@ class _VibeDeviceCard extends StatelessWidget {
     required this.serverTime,
     required this.shortcutIndex,
     required this.onConnect,
+    this.tailnetReachable = false,
+    this.tailnetOfflineDirect = false,
     this.kvmState = const VibeKvmState(),
     this.kvmSupported = false,
     this.onKvmPrimaryAction,
@@ -3302,6 +3511,8 @@ class _VibeDeviceCard extends StatelessWidget {
   final int serverTime;
   final int? shortcutIndex;
   final ValueChanged<VibeConnectAction> onConnect;
+  final bool tailnetReachable;
+  final bool tailnetOfflineDirect;
   final VibeKvmState kvmState;
   final bool kvmSupported;
   final VoidCallback? onKvmPrimaryAction;
@@ -3357,7 +3568,7 @@ class _VibeDeviceCard extends StatelessWidget {
             children: [
               VibeDeviceGlyph(
                 formFactor: device.formFactor,
-                online: device.online,
+                online: device.online || tailnetReachable,
               ),
               const SizedBox(width: 15),
               Expanded(
@@ -3409,14 +3620,64 @@ class _VibeDeviceCard extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 3),
-                    Text(
-                      secondaryStatusLine,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: glass.textMuted,
-                      ),
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            secondaryStatusLine,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: glass.textMuted,
+                            ),
+                          ),
+                        ),
+                        if (tailnetReachable) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            key: ValueKey(
+                              'vibe-device-tailnet-pill-${device.id}',
+                            ),
+                            height: 20,
+                            padding: const EdgeInsets.symmetric(horizontal: 7),
+                            decoration: BoxDecoration(
+                              color: glass.mintSoft,
+                              borderRadius:
+                                  BorderRadius.circular(glass.pillRadius),
+                              border: Border.all(
+                                color: glass.mint
+                                    .withAlpha(glass.isDark ? 105 : 80),
+                                width: 0.85,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 5.5,
+                                  height: 5.5,
+                                  decoration: BoxDecoration(
+                                    color: glass.mint,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  tailnetOfflineDirect
+                                      ? l10n.tailscaleDeviceBadgeOfflineDirect
+                                      : l10n.tailscaleDeviceBadgeDirect,
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: glass.mint,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ],
                 ),
@@ -4250,3 +4511,171 @@ class _MetaPill extends StatelessWidget {
     );
   }
 }
+
+class _VibeTailscaleDiscoveredSection extends StatelessWidget {
+  const _VibeTailscaleDiscoveredSection({
+    required this.peers,
+    required this.onConnectPeer,
+  });
+
+  final List<VibeTailscaleDiscoveredPeer> peers;
+  final ValueChanged<VibeTailscaleDiscoveredPeer> onConnectPeer;
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
+
+    return Column(
+      key: const ValueKey('vibe-tailscale-discovered-section'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Icon(
+              Icons.radar_rounded,
+              size: 16,
+              color: glass.mint,
+            ),
+            const SizedBox(width: 7),
+            Text(
+              l10n.tailscaleDiscoveredSectionTitle,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: glass.textPrimary,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                l10n.tailscaleDiscoveredSubtitle(peers.length),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: glass.textSecondary,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        for (var i = 0; i < peers.length; i++) ...[
+          if (i > 0) const SizedBox(height: 10),
+          _buildDiscoveredCard(context, glass, l10n, peers[i]),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildDiscoveredCard(
+    BuildContext context,
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeTailscaleDiscoveredPeer peer,
+  ) {
+    final normalizedPath = peer.path.trim().toLowerCase();
+    final (pathLabel, pathColor, pathBg) = switch (normalizedPath) {
+      'direct' => (l10n.tailscalePathShortDirect, glass.mint, glass.mintSoft),
+      'peer_relay' || 'peerrelay' => (
+          l10n.tailscalePathShortPeerRelay,
+          glass.brandOrbitEnd,
+          glass.brandSoft,
+        ),
+      'derp' => (l10n.tailscalePathShortDerp, glass.amber, glass.amberSoft),
+      _ => ('', glass.textMuted, glass.divider),
+    };
+
+    return VibeGlassCard(
+      key: ValueKey('vibe-tailscale-discovered-card-${peer.peerId}'),
+      borderRadius: 16,
+      padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
+      child: Row(
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: glass.mintSoft,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            alignment: Alignment.center,
+            child: Icon(
+              Icons.laptop_mac_rounded,
+              size: 18,
+              color: glass.mint,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 7,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      peer.displayName,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: glass.textPrimary,
+                      ),
+                    ),
+                    if (pathLabel.isNotEmpty)
+                      _MetaPill(
+                        text: pathLabel,
+                        textColor: pathColor,
+                        backgroundColor: pathBg,
+                      ),
+                    if (!peer.acceptingIncoming)
+                      _MetaPill(
+                        text: l10n.tailscaleDiscoveredNotAccepting,
+                        textColor: glass.textMuted,
+                        backgroundColor: glass.divider,
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 3),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 2,
+                  children: [
+                    Text(
+                      peer.displayAddress,
+                      style: glass.monoStyle(
+                        fontSize: 11.5,
+                        color: glass.textSecondary,
+                      ),
+                    ),
+                    if (peer.pkFingerprint.isNotEmpty)
+                      Text(
+                        peer.pkFingerprint,
+                        style: glass.monoStyle(
+                          fontSize: 11,
+                          color: glass.textMuted,
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          VibeOrbitButton(
+            key: ValueKey('vibe-tailscale-discovered-connect-${peer.peerId}'),
+            label: l10n.tailscaleDiscoveredConnectAction,
+            icon: Icons.play_arrow_rounded,
+            onPressed: peer.acceptingIncoming
+                ? () => onConnectPeer(peer)
+                : null,
+          ),
+        ],
+      ),
+    );
+  }
+}
+

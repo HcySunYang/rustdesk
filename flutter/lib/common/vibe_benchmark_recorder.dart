@@ -988,15 +988,28 @@ String sanitizeVibeBenchmarkTransport(String? raw) {
   final trimmed = raw?.trim() ?? '';
   if (trimmed.isEmpty) return '-';
 
-  // Localized HUD relay labels map safely back to canonical 'Relay'.
+  // Localized HUD relay labels map safely back to canonical transport labels.
   if (trimmed == VibeL10n.zhCn.hudRelayBackup ||
       trimmed == VibeL10n.en.hudRelayBackup ||
       trimmed == VibeL10n.zhCn.hudRelayUpgrading ||
       trimmed == VibeL10n.en.hudRelayUpgrading) {
     return 'Relay';
   }
+  if (trimmed == VibeL10n.zhCn.hudTailscalePeerRelay ||
+      trimmed == VibeL10n.en.hudTailscalePeerRelay) {
+    return 'Tailscale · PeerRelay';
+  }
 
   switch (trimmed.toLowerCase()) {
+    case 'p2p · tailscale':
+    case 'p2p/ts':
+      return 'P2P · Tailscale';
+    case 'p2p/ts-relay':
+    case 'tailscale · peerrelay':
+      return 'Tailscale · PeerRelay';
+    case 'ts/derp':
+    case 'tailscale · derp':
+      return 'Tailscale · DERP';
     case 'p2p · lan':
     case 'p2p/lan':
     case 'lan':

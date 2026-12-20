@@ -4521,8 +4521,11 @@ class QualityMonitorModel with ChangeNotifier {
     onP2pUpgraded?.call(upgradedLabel);
     if (!isMacOS || isWeb) return;
     try {
+      final toastText = isTailscaleDirectLabel(upgradedLabel)
+          ? VibeL10n.current.hudTailscaleUpgradedToast
+          : VibeL10n.current.hudP2pUpgradedToast(upgradedLabel);
       showToast(
-        VibeL10n.current.hudP2pUpgradedToast(upgradedLabel),
+        toastText,
         tone: VibeToastTone.success,
       );
     } catch (_) {
@@ -4720,7 +4723,11 @@ class QualityMonitorModel with ChangeNotifier {
       if (streamType.isNotEmpty) {
         final ffiModel = parent.target?.ffiModel;
         if (ffiModel != null) {
-          final wasDirect = ffiModel.direct == true;
+          final prevLabel = resolveTransportLabel(
+            direct: ffiModel.direct,
+            streamType: ffiModel.cachedPeerData.streamType,
+          );
+          final wasP2pDirect = isP2pTransportLabel(prevLabel);
           final rawDirect = evt['direct'];
           final directStr = rawDirect is String
               ? rawDirect.trim().toLowerCase()
@@ -4747,11 +4754,12 @@ class QualityMonitorModel with ChangeNotifier {
             _data.qosDegraded = false;
             _data.qosDegradedReason = null;
           }
-          if (nextDirect && (!wasDirect || upgradeState == 'upgraded')) {
-            final upgradedLabel = resolveTransportLabel(
-              direct: true,
-              streamType: streamType,
-            );
+          final upgradedLabel = resolveTransportLabel(
+            direct: nextDirect,
+            streamType: streamType,
+          );
+          if (isP2pTransportLabel(upgradedLabel) &&
+              (!wasP2pDirect || upgradeState == 'upgraded')) {
             _notifyP2pUpgraded(upgradedLabel);
           }
         }

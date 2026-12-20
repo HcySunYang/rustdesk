@@ -32,7 +32,7 @@
 | **`T1`** | macOS 三层只读 Tailscale 探测器（LocalAPI / CLI / `utun`）+ Direct/DERP 精准判别 + 现网 `L0` 剥离防 DERP 抢跑 | **Wave 1 · P0（核心）** | `T0` | Senior Core Engineer | **是（必审）** | `[x]` |
 | **`T2`** | `VRTS1` 零服务端 Tailscale 专属 UDP 监听、公钥钉扎（Pinned Ed25519 / TOFU）与 `KcpStream (mtu=1160)` 直连引擎 | **Wave 1 · P0（核心）** | `T1` | Senior Core Engineer | **是（必审）** | `[x]` |
 | **`T3`** | `Client::_start` 零服务端快路径整合、Stage 2 `VRP2` 双向热切（`hbbr ↔ Tailscale Direct`）与跨层零 FRB 状态接口 | **Wave 2 · P0** | `T2` | Senior Core Engineer | 否（按需） | `[x]` |
-| **`T4`** | Flutter 全量 UI 落地：HUD 3 态徽标、星港设备卡 Tailnet 标识、本机设置卡、诊断专节、TOFU 安全弹窗与 `VibeL10n` 双语 | **Wave 2 · P0** | `T0`, `T3` | Senior Client Engineer | 否（按需） | `[ ]` |
+| **`T4`** | Flutter 全量 UI 落地：HUD 3 态徽标、星港设备卡 Tailnet 标识、本机设置卡、诊断专节、TOFU 安全弹窗与 `VibeL10n` 双语 | **Wave 2 · P0** | `T0`, `T3` | Senior Client Engineer | 否（按需） | `[x]` |
 | **`T5`** | 离线扫描同 Tailnet 设备、双 Mac 全链路实测（含零服务端/DERP 防反噬/暴露面/4:4:4 压测）与 `L1` 防劣化门禁收口 | **Wave 3 · P1** | `T3`, `T4` | Senior Core + Client Engineer | 否（按需） | `[ ]` |
 
 ---
@@ -126,8 +126,8 @@
   4. 本机设置新增「Tailscale 既有隧道复用」设置卡（四档策略切换 + 折叠高级选项 + 信任设备缓存管理 + 未安装折叠态）；
   5. 诊断抽屉增加 Tailscale 与「零服务端直连」专节；新增 `VibeGlass` 首次直连 TOFU 确认弹窗与公钥指纹变更珊瑚红告警弹窗（零 `BackdropFilter`，登记入 `vibe_legacy_ui_guard_test.dart`）。
 - **验收标准（DoD）**：
-  - [ ] `flutter analyze --no-pub` 0 issues；
-  - [ ] `flutter test --no-pub` 全绿（含新增 Tailscale 策略/HUD/TOFU Widget 测及 `vibe_l10n_guard_test`、`vibe_legacy_ui_guard_test`）。
+  - [x] `flutter analyze --no-pub` 0 issues；
+  - [x] `flutter test --no-pub` 全绿（含新增 Tailscale 策略/HUD/TOFU Widget 测及 `vibe_l10n_guard_test`、`vibe_legacy_ui_guard_test`）。
 
 ---
 

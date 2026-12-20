@@ -86,6 +86,11 @@ class VibeP2pDiagnosticsSnapshot {
     this.manualRetryCooldownMs = 0,
     this.attempts = const [],
     this.updatedAtMs = 0,
+    this.tailscaleDetected = false,
+    this.tailscalePeerPath,
+    this.tailscaleDerpRegion,
+    this.tailscaleZeroServer = false,
+    this.tailscalePolicy = '',
   });
 
   static const VibeP2pDiagnosticsSnapshot empty = VibeP2pDiagnosticsSnapshot();
@@ -133,6 +138,22 @@ class VibeP2pDiagnosticsSnapshot {
   final int manualRetryCooldownMs;
   final List<VibePunchAttempt> attempts;
   final int updatedAtMs;
+  final bool tailscaleDetected;
+  final String? tailscalePeerPath;
+  final String? tailscaleDerpRegion;
+  final bool tailscaleZeroServer;
+  final String tailscalePolicy;
+
+  /// True when the diagnostics drawer should render the dedicated Tailscale &
+  /// Zero-Server section (hidden for users without Tailscale or when disabled).
+  bool get showTailscaleSection {
+    final normalizedPolicy = tailscalePolicy.trim().toLowerCase();
+    final hasPeerPath = (tailscalePeerPath ?? '').trim().isNotEmpty;
+    return tailscaleDetected ||
+        tailscaleZeroServer ||
+        hasPeerPath ||
+        normalizedPolicy == 'strict_tailscale';
+  }
 
   bool get isEmpty =>
       peerIdMasked.isEmpty &&
@@ -141,6 +162,8 @@ class VibeP2pDiagnosticsSnapshot {
       activeTransport.isEmpty &&
       !fecEnabled &&
       !fastInputActive &&
+      !tailscaleDetected &&
+      !tailscaleZeroServer &&
       attempts.isEmpty &&
       updatedAtMs == 0;
 
@@ -208,6 +231,11 @@ class VibeP2pDiagnosticsSnapshot {
       manualRetryCooldownMs: _readInt(json['manual_retry_cooldown_ms']) ?? 0,
       attempts: List.unmodifiable(parsedAttempts),
       updatedAtMs: _readInt(json['updated_at_ms']) ?? 0,
+      tailscaleDetected: _readBool(json['tailscale_detected']),
+      tailscalePeerPath: _readNullableString(json['tailscale_peer_path']),
+      tailscaleDerpRegion: _readNullableString(json['tailscale_derp_region']),
+      tailscaleZeroServer: _readBool(json['tailscale_zero_server']),
+      tailscalePolicy: _readString(json['tailscale_policy']),
     );
   }
 
@@ -279,6 +307,11 @@ class VibeP2pDiagnosticsSnapshot {
     int? manualRetryCooldownMs,
     List<VibePunchAttempt>? attempts,
     int? updatedAtMs,
+    bool? tailscaleDetected,
+    String? tailscalePeerPath,
+    String? tailscaleDerpRegion,
+    bool? tailscaleZeroServer,
+    String? tailscalePolicy,
   }) {
     return VibeP2pDiagnosticsSnapshot(
       peerIdMasked: peerIdMasked ?? this.peerIdMasked,
@@ -329,6 +362,11 @@ class VibeP2pDiagnosticsSnapshot {
           manualRetryCooldownMs ?? this.manualRetryCooldownMs,
       attempts: attempts ?? this.attempts,
       updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+      tailscaleDetected: tailscaleDetected ?? this.tailscaleDetected,
+      tailscalePeerPath: tailscalePeerPath ?? this.tailscalePeerPath,
+      tailscaleDerpRegion: tailscaleDerpRegion ?? this.tailscaleDerpRegion,
+      tailscaleZeroServer: tailscaleZeroServer ?? this.tailscaleZeroServer,
+      tailscalePolicy: tailscalePolicy ?? this.tailscalePolicy,
     );
   }
 }
@@ -745,6 +783,22 @@ String formatVibeSanitizedDiagnosticReport({
   ];
   buf.writeln('${l10n.p2pReportFieldRelayMode}: ${relayFlags.join(' | ')}');
 
+  if (snapshot.showTailscaleSection) {
+    final tsPath = localizeVibeTailscalePeerPath(
+      snapshot.tailscalePeerPath,
+      snapshot.tailscaleDerpRegion,
+      l10n,
+    );
+    final tsPolicy = localizeVibeTailscalePolicy(snapshot.tailscalePolicy, l10n);
+    final tsParts = <String>[
+      'detected=${snapshot.tailscaleDetected}',
+      'path=$tsPath',
+      'zero_server=${snapshot.tailscaleZeroServer}',
+      if (tsPolicy.isNotEmpty) 'policy=$tsPolicy',
+    ];
+    buf.writeln('${l10n.p2pReportFieldTailscale}: ${tsParts.join(' | ')}');
+  }
+
   final localNatLabel = localizeVibeNatType(
     snapshot.localNat,
     l10n,
@@ -1033,6 +1087,48 @@ String localizeVibeStage(String stage, VibeStrings l10n) {
       return l10n.p2pStageForceRelay;
     default:
       return l10n.p2pStageIdle;
+  }
+}
+
+/// Localizes a Tailscale peer tunnel path (`direct` / `peer_relay` / `derp` /
+/// `offline` / `unknown`), appending optional DERP region codes like `DERP (hkg)`.
+String localizeVibeTailscalePeerPath(
+  String? path,
+  String? derpRegion,
+  VibeStrings l10n,
+) {
+  switch ((path ?? '').trim().toLowerCase()) {
+    case 'direct':
+      return l10n.p2pDiagTailscalePathDirect;
+    case 'peer_relay':
+    case 'peerrelay':
+      return l10n.p2pDiagTailscalePathPeerRelay;
+    case 'derp':
+      final region = (derpRegion ?? '').trim();
+      return region.isNotEmpty
+          ? l10n.p2pDiagTailscalePathDerpRegion(region)
+          : l10n.p2pDiagTailscalePathDerp;
+    case 'offline':
+      return l10n.p2pDiagTailscalePathOffline;
+    default:
+      return l10n.p2pDiagTailscalePathUnknown;
+  }
+}
+
+/// Localizes a Tailscale reuse policy wire value (`auto` / `direct_only` /
+/// `strict_tailscale` / `off`).
+String localizeVibeTailscalePolicy(String policy, VibeStrings l10n) {
+  switch (policy.trim().toLowerCase()) {
+    case 'auto':
+      return l10n.tailscalePolicyAuto;
+    case 'direct_only':
+      return l10n.tailscalePolicyDirectOnly;
+    case 'strict_tailscale':
+      return l10n.tailscalePolicyStrict;
+    case 'off':
+      return l10n.tailscalePolicyOff;
+    default:
+      return '';
   }
 }
 

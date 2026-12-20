@@ -29,6 +29,8 @@ import '../../common/vibe_display_utils.dart';
 import '../../common/vibe_glass/vibe_glass_dialogs.dart';
 import '../../common/vibe_l10n/vibe_l10n.dart';
 import '../../common/vibe_p2p_diagnostics.dart';
+import '../../utils/multi_window_manager.dart';
+import 'vibe_home_workbench.dart';
 import '../../common/vibe_port_forward_controller.dart';
 import '../../utils/image.dart';
 import '../widgets/remote_toolbar.dart';
@@ -1881,6 +1883,23 @@ class _RemotePageState extends State<RemotePage>
                                   onToggleTempForceRelay:
                                       _handleVibeToggleTempForceRelay,
                                   onQuickSwitchRelay: _switchToRelayFromQos,
+                                  onEditTailscalePolicy: () {
+                                    _setVibeDiagnosticsOpen(false);
+                                    if (VibeHomeWorkbench
+                                            .activeOpenTailscaleSettingsHandler !=
+                                        null) {
+                                      VibeHomeWorkbench
+                                          .activeOpenTailscaleSettingsHandler!();
+                                    } else {
+                                      unawaited(
+                                        rustDeskWinManager.call(
+                                          WindowType.Main,
+                                          kWindowOpenTailscaleSettings,
+                                          '',
+                                        ),
+                                      );
+                                    }
+                                  },
                                   benchmarkRecorder: _vibeBenchmarkRecorder,
                                   onStartBenchmark: _handleVibeStartBenchmark,
                                   onCopyBenchmarkReport: (card) async {

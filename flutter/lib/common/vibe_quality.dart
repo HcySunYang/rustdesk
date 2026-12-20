@@ -314,12 +314,27 @@ String formatSpeedMbps(int? speedBps, [String? fallbackSpeedStr]) {
   return '${mbps.toStringAsFixed(1)} Mbps';
 }
 
-/// Resolves concise HUD transport label (`WSS` / `P2P · <channel>` / `P2P` / `Relay` / `-`).
+/// Resolves concise HUD transport label (`P2P · Tailscale` / `Tailscale · PeerRelay`
+/// / `Tailscale · DERP` / `WSS` / `P2P · <channel>` / `P2P` / `Relay` / `-`).
+///
+/// Tailscale stream types are classified BEFORE `direct` because Rust may emit
+/// `direct = true` for all three Tailscale variants — `TS/DERP` must never be
+/// disguised as green P2P.
 String resolveTransportLabel({
   required bool? direct,
   required String streamType,
+  VibeStrings? l10n,
 }) {
   final normalized = streamType.trim().toLowerCase();
+  if (normalized == 'p2p/ts') {
+    return 'P2P · Tailscale';
+  }
+  if (normalized == 'p2p/ts-relay') {
+    return (l10n ?? VibeL10n.current).hudTailscalePeerRelay;
+  }
+  if (normalized == 'ts/derp') {
+    return 'Tailscale · DERP';
+  }
   if (normalized.contains('ws') || normalized.contains('websocket')) {
     return 'WSS';
   }
@@ -348,9 +363,26 @@ String resolveTransportLabel({
 }
 
 /// Returns `true` when [label] represents a direct P2P transport badge
-/// (`P2P` or `P2P · <channel>`).
+/// (`P2P` or `P2P · <channel>`), excluding `Tailscale · DERP` and
+/// `Tailscale · PeerRelay`.
 bool isP2pTransportLabel(String label) =>
     label == 'P2P' || label.startsWith('P2P · ');
+
+/// Returns `true` when [label] represents a Tailscale Direct (`P2P/TS`) badge.
+bool isTailscaleDirectLabel(String label) => label == 'P2P · Tailscale';
+
+/// Returns `true` when [label] represents a Tailscale Peer Relay (`P2P/TS-Relay`)
+/// badge in either Chinese or English.
+bool isTailscalePeerRelayLabel(String label, [VibeStrings? l10n]) {
+  if (l10n != null) {
+    return label == l10n.hudTailscalePeerRelay;
+  }
+  return label == VibeL10n.zhCn.hudTailscalePeerRelay ||
+      label == VibeL10n.en.hudTailscalePeerRelay;
+}
+
+/// Returns `true` when [label] represents a Tailscale DERP (`TS/DERP`) badge.
+bool isTailscaleDerpLabel(String label) => label == 'Tailscale · DERP';
 
 /// Resolves the HUD transport label, displaying the localized Stage 2
 /// upgrading indicator when [isP2pUpgrading] is active on a `Relay` or `WSS`
@@ -363,7 +395,11 @@ String resolveHudTransportLabel({
   String activeRelayMode = '',
   VibeStrings? l10n,
 }) {
-  final base = resolveTransportLabel(direct: direct, streamType: streamType);
+  final base = resolveTransportLabel(
+    direct: direct,
+    streamType: streamType,
+    l10n: l10n,
+  );
   if (isP2pUpgrading && (base == 'Relay' || base == 'WSS')) {
     return (l10n ?? VibeL10n.current).hudRelayUpgrading;
   }

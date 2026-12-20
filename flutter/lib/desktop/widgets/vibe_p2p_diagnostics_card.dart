@@ -33,6 +33,7 @@ class VibeP2pDiagnosticsCard extends StatefulWidget {
     this.benchmarkRecorder,
     this.onStartBenchmark,
     this.onCopyBenchmarkReport,
+    this.onEditTailscalePolicy,
   });
 
   final VibeP2pDiagnosticsSnapshot snapshot;
@@ -49,10 +50,16 @@ class VibeP2pDiagnosticsCard extends StatefulWidget {
   final VibeBenchmarkRecorder? benchmarkRecorder;
   final VoidCallback? onStartBenchmark;
   final Future<void> Function(String card)? onCopyBenchmarkReport;
+  final VoidCallback? onEditTailscalePolicy;
 
   static const Key cardKey = Key('vibe_p2p_diag_card');
   static const Key closeButtonKey = Key('vibe_p2p_diag_close');
   static const Key transportBadgeKey = Key('vibe_p2p_diag_transport_badge');
+  static const Key tailscaleSectionKey = Key('vibe_p2p_diag_tailscale_section');
+  static const Key tailscaleZeroServerBadgeKey =
+      Key('vibe_p2p_diag_tailscale_zero_server');
+  static const Key tailscaleEditPolicyButtonKey =
+      Key('vibe_p2p_diag_tailscale_edit_policy');
   static const Key qosAlertStripKey = Key('vibe_p2p_diag_qos_strip');
   static const Key qosSwitchRelayButtonKey = Key('vibe_p2p_diag_qos_switch');
   static const Key topologyCardKey = Key('vibe_p2p_diag_topology');
@@ -298,6 +305,20 @@ class _VibeP2pDiagnosticsCardState extends State<VibeP2pDiagnosticsCard> {
                                         _buildQosAlertStrip(glass, l10n),
                                         const SizedBox(height: 11),
                                       ],
+                                      if (widget
+                                          .snapshot.showTailscaleSection) ...[
+                                        _buildSectionTitle(
+                                          glass,
+                                          l10n.p2pDiagTailscaleSection,
+                                        ),
+                                        const SizedBox(height: 6),
+                                        _buildTailscaleSection(
+                                          glass,
+                                          l10n,
+                                          sectionBg,
+                                        ),
+                                        const SizedBox(height: 12),
+                                      ],
                                       _buildSectionTitle(
                                         glass,
                                         l10n.p2pDiagTopologySection,
@@ -413,13 +434,20 @@ class _VibeP2pDiagnosticsCardState extends State<VibeP2pDiagnosticsCard> {
     String transportLabel,
   ) {
     final isDirect = isP2pTransportLabel(transportLabel);
-    final isRelay =
-        transportLabel == 'Relay' || transportLabel.startsWith('Relay · ');
-    final badgeColor =
-        isDirect ? glass.mint : (isRelay ? glass.amber : glass.brandOrbitStart);
+    final isPeerRelay = isTailscalePeerRelayLabel(transportLabel, l10n);
+    final isRelay = isTailscaleDerpLabel(transportLabel) ||
+        transportLabel == 'Relay' ||
+        transportLabel.startsWith('Relay · ');
+    final badgeColor = isDirect
+        ? glass.mint
+        : (isPeerRelay
+            ? glass.brandOrbitEnd
+            : (isRelay ? glass.amber : glass.brandOrbitStart));
     final badgeBg = isDirect
         ? glass.mintSoft
-        : (isRelay ? glass.amberSoft : glass.brandSoft);
+        : (isPeerRelay
+            ? glass.brandSoft
+            : (isRelay ? glass.amberSoft : glass.brandSoft));
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 11, 10, 10),
@@ -575,6 +603,200 @@ class _VibeP2pDiagnosticsCardState extends State<VibeP2pDiagnosticsCard> {
     );
   }
 
+  Widget _buildTailscaleSection(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    Color sectionBg,
+  ) {
+    final snap = widget.snapshot;
+    final pathRaw = (snap.tailscalePeerPath ?? '').trim().toLowerCase();
+    final pathText = localizeVibeTailscalePeerPath(
+      snap.tailscalePeerPath,
+      snap.tailscaleDerpRegion,
+      l10n,
+    );
+    final pathColor = switch (pathRaw) {
+      'direct' => glass.mint,
+      'peer_relay' || 'peerrelay' => glass.brandOrbitEnd,
+      'derp' => glass.amber,
+      _ => glass.textSecondary,
+    };
+    final policyText = localizeVibeTailscalePolicy(snap.tailscalePolicy, l10n);
+    final effectivePolicyText =
+        policyText.isNotEmpty ? policyText : l10n.tailscalePolicyAuto;
+
+    Widget buildRow(String label, Widget trailing) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              color: glass.textSecondary,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: trailing,
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Container(
+      key: VibeP2pDiagnosticsCard.tailscaleSectionKey,
+      padding: const EdgeInsets.all(11),
+      decoration: BoxDecoration(
+        color: sectionBg,
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(
+          color: snap.tailscaleZeroServer
+              ? glass.mint.withAlpha(glass.isDark ? 95 : 70)
+              : glass.divider,
+          width: 1,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          buildRow(
+            l10n.p2pDiagTailscaleStatusLabel,
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: snap.tailscaleDetected ? glass.mint : glass.textMuted,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    snap.tailscaleDetected
+                        ? l10n.p2pDiagTailscaleStatusDetected
+                        : l10n.p2pDiagTailscaleStatusInactive,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: snap.tailscaleDetected
+                          ? glass.textPrimary
+                          : glass.textMuted,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 6),
+          buildRow(
+            l10n.p2pDiagTailscalePathLabel,
+            Text(
+              pathText,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: glass.monoStyle(
+                fontSize: 10.5,
+                color: pathColor,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          buildRow(
+            l10n.p2pDiagTailscaleServerCostLabel,
+            snap.tailscaleZeroServer
+                ? Container(
+                    key: VibeP2pDiagnosticsCard.tailscaleZeroServerBadgeKey,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: glass.mintSoft,
+                      borderRadius: BorderRadius.circular(glass.pillRadius),
+                      border: Border.all(
+                        color: glass.mint.withAlpha(glass.isDark ? 105 : 80),
+                        width: 0.85,
+                      ),
+                    ),
+                    child: Text(
+                      l10n.p2pDiagTailscaleZeroServerBadge,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: glass.mint,
+                      ),
+                    ),
+                  )
+                : Text(
+                    l10n.p2pDiagTailscaleServerAssisted,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: glass.textSecondary,
+                    ),
+                  ),
+          ),
+          const SizedBox(height: 7),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Text(
+                l10n.p2pDiagTailscalePolicyLabel,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: glass.textSecondary,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  effectivePolicyText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.right,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: glass.textPrimary,
+                  ),
+                ),
+              ),
+              if (widget.onEditTailscalePolicy != null) ...[
+                const SizedBox(width: 8),
+                VibeGlassCapsule(
+                  key: VibeP2pDiagnosticsCard.tailscaleEditPolicyButtonKey,
+                  label: l10n.p2pDiagTailscaleEditPolicyButton,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                  textColor: glass.brandOrbitStart,
+                  backgroundColor: glass.brandSoft,
+                  borderColor:
+                      glass.brandOrbitStart.withAlpha(glass.isDark ? 95 : 65),
+                  onPressed: widget.onEditTailscalePolicy,
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildTopologyCard(
     VibeGlassTheme glass,
     VibeStrings l10n,
@@ -588,7 +810,10 @@ class _VibeP2pDiagnosticsCardState extends State<VibeP2pDiagnosticsCard> {
         snap.qosWindowRttP95Ms;
     final rttText = rttMs != null ? '$rttMs ms' : '- ms';
     final isDirect = isP2pTransportLabel(transportLabel);
-    final linkColor = isDirect ? glass.mint : glass.amber;
+    final isPeerRelay = isTailscalePeerRelayLabel(transportLabel, l10n);
+    final linkColor = isDirect
+        ? glass.mint
+        : (isPeerRelay ? glass.brandOrbitEnd : glass.amber);
 
     final sanitizedEgressIface = snap.localEgressIface != null &&
             snap.localEgressIface!.trim().isNotEmpty
