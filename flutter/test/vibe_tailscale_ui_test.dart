@@ -651,6 +651,120 @@ void main() {
       await tester.tap(connectDiscoveredBtn);
       expect(connectedDiscovered?.peerId, '777888999');
     });
+
+    test('VibeTailscaleDiscoveredPeer parses VRTS1_DISCOVER fields and formats custom ports & IPv6',
+        () {
+      final v4Custom = VibeTailscaleDiscoveredPeer.fromJson(const {
+        'peer_id': '',
+        'device_id_masked': '888***666',
+        'device_name': 'Studio-Mac',
+        'vibe_version': '1.5.36',
+        'tailscale_ip': '100.64.0.88',
+        'listen_port': 21125,
+        'pk_fingerprint': 'A3F9-7C12-88B0-4E51',
+        'os': 'macos',
+        'accepting_incoming': true,
+        'path': 'direct',
+      });
+      expect(v4Custom.peerId, '888***666');
+      expect(v4Custom.deviceIdMasked, '888***666');
+      expect(v4Custom.vibeVersion, '1.5.36');
+      expect(v4Custom.connectTarget, '100.64.0.88:21125');
+      expect(v4Custom.displayAddress, '100.64.0.88:21125');
+
+      final v6Custom = VibeTailscaleDiscoveredPeer.fromJson(const {
+        'peer_id': '',
+        'device_id_masked': '999***111',
+        'device_name': 'Mini-IPv6',
+        'tailscale_ip': 'fd7a:115c:a1e0::42',
+        'listen_port': 21130,
+      });
+      expect(v6Custom.connectTarget, '[fd7a:115c:a1e0::42]:21130');
+      expect(v6Custom.displayAddress, '[fd7a:115c:a1e0::42]:21130');
+    });
+
+    testWidgets('deduplicates discovered peers already in account device book and shows offline discovered Macs',
+        (tester) async {
+      tester.view.physicalSize = const Size(1240, 820);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: MyTheme.lightTheme,
+          home: VibeL10nScope(
+            locale: VibeLocale.zhCn,
+            strings: VibeL10n.zhCn,
+            child: VibeHomeWorkbenchView(
+              devices: [
+                _makeDevice(id: '111222333', alias: 'Office-Mac', online: true),
+              ],
+              serverTime: 1700000080,
+              isLoading: false,
+              isRefreshing: false,
+              myId: '999888777',
+              gatewayHost: 'vr.example.test:9443',
+              svcStatus: SvcStatus.notReady,
+              svcStopped: false,
+              wssEnabled: true,
+              isLoggedIn: true,
+              userName: 'tester',
+              apiServerConfigured: true,
+              hasWhitelist: true,
+              hasPermanentPassword: true,
+              permissions: const VibePermissionSnapshot(
+                screenRecording: true,
+                accessibility: true,
+                inputMonitoring: true,
+              ),
+              activeNav: VibeHomeNavTab.devices,
+              themeMode: ThemeMode.light,
+              onSelectNav: (_) {},
+              onToggleService: (_) {},
+              onRefreshDevices: () {},
+              onConnect: (_, __) {},
+              onCopyMyId: () {},
+              onLogin: () {},
+              onLogout: () {},
+              onRequestPermission: (_) {},
+              onCycleThemeMode: () {},
+              settingsBuilder: (_) => const SizedBox(),
+              tailscaleRunning: true,
+              tailscalePolicy: VibeTailscalePolicy.auto,
+              tailscaleTrustedPeerIds: const {'111222333'},
+              tailscaleDiscoveredPeers: const [
+                // Already in `devices` -> must be deduplicated out of discovered section
+                VibeTailscaleDiscoveredPeer(
+                  peerId: '111222333',
+                  deviceName: 'Office-Mac-Dup',
+                  tailscaleIp: '100.64.0.11',
+                  path: 'direct',
+                ),
+                // Brand new Mac with masked ID -> must appear in discovered section
+                VibeTailscaleDiscoveredPeer(
+                  peerId: '777***999',
+                  deviceIdMasked: '777***999',
+                  deviceName: 'New-Tailnet-Mac',
+                  tailscaleIp: '100.64.0.77',
+                  path: 'direct',
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('vibe-tailscale-discovered-section')),
+        findsOneWidget,
+      );
+      expect(find.text('Office-Mac-Dup'), findsNothing);
+      expect(find.text('New-Tailnet-Mac'), findsOneWidget);
+    });
   });
 
   group('VibeTailscaleSettingsCard', () {

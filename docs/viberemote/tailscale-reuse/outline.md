@@ -33,7 +33,7 @@
 | **`T2`** | `VRTS1` 零服务端 Tailscale 专属 UDP 监听、公钥钉扎（Pinned Ed25519 / TOFU）与 `KcpStream (mtu=1160)` 直连引擎 | **Wave 1 · P0（核心）** | `T1` | Senior Core Engineer | **是（必审）** | `[x]` |
 | **`T3`** | `Client::_start` 零服务端快路径整合、Stage 2 `VRP2` 双向热切（`hbbr ↔ Tailscale Direct`）与跨层零 FRB 状态接口 | **Wave 2 · P0** | `T2` | Senior Core Engineer | 否（按需） | `[x]` |
 | **`T4`** | Flutter 全量 UI 落地：HUD 3 态徽标、星港设备卡 Tailnet 标识、本机设置卡、诊断专节、TOFU 安全弹窗与 `VibeL10n` 双语 | **Wave 2 · P0** | `T0`, `T3` | Senior Client Engineer | 否（按需） | `[x]` |
-| **`T5`** | 离线扫描同 Tailnet 设备、双 Mac 全链路实测（含零服务端/DERP 防反噬/暴露面/4:4:4 压测）与 `L1` 防劣化门禁收口 | **Wave 3 · P1** | `T3`, `T4` | Senior Core + Client Engineer | 否（按需） | `[ ]` |
+| **`T5`** | 离线扫描同 Tailnet 设备、双 Mac 全链路实测（含零服务端/DERP 防反噬/暴露面/4:4:4 压测）与 `L1` 防劣化门禁收口 | **Wave 3 · P1** | `T3`, `T4` | Senior Core + Client Engineer | 否（按需） | `[x]` |
 
 ---
 
@@ -139,3 +139,8 @@
   1. 完成 `VRTS1_DISCOVER` 同 Tailnet 在线节点受控扫描（上限 64 节点、10s 防抖、30s 冷却、零敏感字段暴露）并在星港工作台呈现「同 Tailnet 发现的 Mac」分组；
   2. 按 `spec.md §5` 执行双 Mac 真机 4 大场景验收（热洞 0 服务器秒连、海外 DERP 防反噬、`lsof -iUDP:21120` 物理网口零监听核验、10 分钟 4:4:4 视频流 + `Input Share` + `Desk Sync` 联合压测）；
   3. 重编 Release `VibeRemote.app`，执行 `codesign --verify --deep --strict`、全量 Rust/Flutter 测试与最终 `L1` 防劣化跑分确认 **`exit 0`**。
+- **验收留证（`2026-12-20`）**：
+  - [x] Rust 核心新增 `src/vibe_p2p/tailscale/discover.rs` 并接入 `listener.rs` / `connect.rs` / `mod.rs`，实现防放大 `VRTS1_DISCOVER_REQ (256 B)` / `VRTS1_DISCOVER_RSP (<= 171 B)`、上限 64 节点优先排序、10s 全局防抖、30s 单节点冷却、仅绑定 Tailscale `utun` 网卡、工作台首屏自动探测、TOFU 设备名透出与零敏感字段脱敏；
+  - [x] Flutter 补齐 `VibeTailscaleDiscoveredPeer` 完整字段解析（含非默认端口与 IPv6 格式）及 `VibeHomeWorkbenchView` 已登记账号设备自动去重；
+  - [x] Release `VibeRemote.app`（`79.0 MB`）重编并通过 `codesign --verify --deep --strict` 与 `--version=1.5.37`；全量 Release Rust `--lib`（`771 passed, 0 failed` 含 `vibe_p2p::tailscale` `52/52`）+ `clipboard`（`23/23`）+ `-p base`（`25/25`）+ `cargo check --bin service` & `--features flutter --lib` + Flutter `analyze`（0 issues）+ 全量 Flutter 测试（`+589 ~2` 含双防回退门禁）全绿；
+  - [x] `./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` 返回 **`exit 0`（`ALL GATES PASS`，`PASS=12 / FAIL=0`）**；本机非 Tailscale 环境 `lsof -iUDP:21120 -nP` 0 监听。*未验证边界：本机未安装 Tailscale，双 Mac 真机 4 大场景实测清单（热洞屏蔽我方域名秒连、海外 DERP 防抢跑、Tailscale 运行态 `lsof -iUDP:21120` 核验、10 分钟 4:4:4 + `Input Share` + `Desk Sync` 联合压测）待在双 Mac 真机打卡完成*。

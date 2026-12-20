@@ -33,6 +33,11 @@ use super::{
         complete_controlled_vrts1_session, decode_hello, device_id_hash, encode_accept,
         encode_derp_region, local_vrts_caps, negotiate_tailscale_kcp_options, ts_path_to_wire,
         VrtsAccept, VRTS_CAP_MANUAL_TOFU, VRTS_CAP_UPGRADE_MODE, VRTS_HELLO_MIN_LEN,
+        VRTS_KIND_DISCOVER_REQ,
+    },
+    discover::{
+        decode_discover_req, encode_discover_rsp, local_os_code, mask_device_id,
+        pk_fingerprint_8b, VrtsDiscoverRsp,
     },
     probe::{
         classify_peer_info, collect_local_tailscale_utun_ips, global_tailscale_cache,
@@ -217,7 +222,9 @@ type SocketBinderFn = Arc<
 #[derive(Clone)]
 struct ListenerDispatchConfig {
     local_peer_id: String,
+    local_device_name: String,
     host_sign_pk: [u8; 32],
+    enable_tailnet_discovery: bool,
     rate_limiter: Arc<StdMutex<PerIpRateLimiter>>,
     in_flight: Arc<Semaphore>,
     bind_session_socket: SocketBinderFn,
@@ -290,6 +297,27 @@ fn spawn_bound_listener_loop(
                             "VRTS1 rate-limited packet from {}",
                             mask_tailscale_ip(from.ip())
                         );
+                        continue;
+                    }
+
+                    // Controlled same-Tailnet discovery (`spec.md §4.3(4)`): stateless single-packet
+                    // response strictly smaller than the 256B request, zero sensitive metadata.
+                    if buf[5] == VRTS_KIND_DISCOVER_REQ {
+                        if cfg.enable_tailnet_discovery {
+                            if let Some(req) = decode_discover_req(&buf[..n]) {
+                                let rsp = encode_discover_rsp(&VrtsDiscoverRsp {
+                                    echo_nonce: req.nonce,
+                                    device_id_hash: local_id_hash,
+                                    pk_fingerprint_8b: pk_fingerprint_8b(&cfg.host_sign_pk),
+                                    accepting_incoming: !signaling::is_controlled_service_disabled(),
+                                    os_code: local_os_code(),
+                                    device_id_masked: mask_device_id(&cfg.local_peer_id),
+                                    device_name: cfg.local_device_name.clone(),
+                                    vibe_version: crate::VERSION.to_owned(),
+                                });
+                                let _ = socket.send_to(&rsp, from).await;
+                            }
+                        }
                         continue;
                     }
 
@@ -476,7 +504,9 @@ fn read_local_ed25519_pk() -> Option<[u8; 32]> {
 struct DesiredListenerState {
     addrs: Vec<SocketAddr>,
     local_peer_id: String,
+    local_device_name: String,
     host_sign_pk: [u8; 32],
+    enable_tailnet_discovery: bool,
 }
 
 async fn compute_production_desired_state(
@@ -508,13 +538,15 @@ async fn compute_production_desired_state(
     Some(DesiredListenerState {
         addrs,
         local_peer_id,
+        local_device_name: crate::hostname(),
         host_sign_pk,
+        enable_tailnet_discovery: cfg.enable_tailnet_discovery,
     })
 }
 
 async fn reconcile_listeners<F, Fut>(
     active: &mut Vec<BoundListenerHandle>,
-    active_key: &mut Option<(String, [u8; 32])>,
+    active_key: &mut Option<(String, [u8; 32], bool)>,
     desired: Option<DesiredListenerState>,
     rate_limiter: &Arc<StdMutex<PerIpRateLimiter>>,
     in_flight: &Arc<Semaphore>,
@@ -537,7 +569,11 @@ where
     };
 
     let identity_changed = active_key.as_ref()
-        != Some(&(target.local_peer_id.clone(), target.host_sign_pk));
+        != Some(&(
+            target.local_peer_id.clone(),
+            target.host_sign_pk,
+            target.enable_tailnet_discovery,
+        ));
     if identity_changed {
         let old = std::mem::take(active);
         for handle in old {
@@ -563,7 +599,9 @@ where
     let existing_set: HashSet<SocketAddr> = active.iter().map(|h| h.addr).collect();
     let dispatch_cfg = ListenerDispatchConfig {
         local_peer_id: target.local_peer_id.clone(),
+        local_device_name: target.local_device_name.clone(),
         host_sign_pk: target.host_sign_pk,
+        enable_tailnet_discovery: target.enable_tailnet_discovery,
         rate_limiter: rate_limiter.clone(),
         in_flight: in_flight.clone(),
         bind_session_socket: bind_session.clone(),
@@ -604,7 +642,11 @@ where
         *active_key = None;
         None
     } else {
-        *active_key = Some((target.local_peer_id, target.host_sign_pk));
+        *active_key = Some((
+            target.local_peer_id,
+            target.host_sign_pk,
+            target.enable_tailnet_discovery,
+        ));
         active.first().map(|h| h.addr.port())
     }
 }
@@ -657,7 +699,7 @@ pub async fn run_controlled_tailscale_listener(server: ServerPtr) {
     });
 
     let mut active: Vec<BoundListenerHandle> = Vec::new();
-    let mut active_key: Option<(String, [u8; 32])> = None;
+    let mut active_key: Option<(String, [u8; 32], bool)> = None;
     let mut last_cfg_mtime: Option<SystemTime> = None;
     let mut cached_cfg: Option<VibeTailscaleConfig> = None;
     let mut force_reload_cfg = true;
@@ -1002,7 +1044,9 @@ mod tests {
             listen_addr,
             ListenerDispatchConfig {
                 local_peer_id: host_id.to_owned(),
+                local_device_name: "Test-Mac".to_owned(),
                 host_sign_pk: host_pk.0,
+                enable_tailnet_discovery: true,
                 rate_limiter,
                 in_flight: in_flight.clone(),
                 bind_session_socket: bind_session,
@@ -1133,7 +1177,9 @@ mod tests {
                     Some(DesiredListenerState {
                         addrs: vec![listen_addr],
                         local_peer_id: host_id.to_owned(),
+                        local_device_name: "Test-Mac".to_owned(),
                         host_sign_pk: host_pk.0,
+                        enable_tailnet_discovery: true,
                     })
                 };
                 let port = reconcile_listeners(
@@ -1289,7 +1335,9 @@ mod tests {
             Some(DesiredListenerState {
                 addrs: vec![listen_addr],
                 local_peer_id: host_id.to_owned(),
+                local_device_name: "Test-Mac".to_owned(),
                 host_sign_pk: host_pk.0,
+                enable_tailnet_discovery: true,
             }),
             &rate_limiter,
             &in_flight,
@@ -1325,7 +1373,9 @@ mod tests {
             Some(DesiredListenerState {
                 addrs: vec![listen_addr],
                 local_peer_id: host_id.to_owned(),
+                local_device_name: "Test-Mac".to_owned(),
                 host_sign_pk: host_pk.0,
+                enable_tailnet_discovery: true,
             }),
             &rate_limiter,
             &in_flight,
@@ -1418,7 +1468,9 @@ mod tests {
             listen_addr,
             ListenerDispatchConfig {
                 local_peer_id: host_id.to_owned(),
+                local_device_name: "Test-Mac".to_owned(),
                 host_sign_pk: host_pk.0,
+                enable_tailnet_discovery: true,
                 rate_limiter,
                 in_flight,
                 bind_session_socket: bind_session,
@@ -1513,5 +1565,140 @@ mod tests {
         ));
 
         stop_listener_handle(handle).await;
+    }
+
+    #[tokio::test]
+    async fn listener_handles_vrts1_discover_req_and_respects_discovery_toggle() {
+        use crate::vibe_p2p::tailscale::discover::{
+            decode_discover_rsp, encode_discover_req, format_pk_fingerprint_8b,
+            probe_targets_on_socket, DiscoverTarget, VrtsDiscoverReq, VRTS_DISCOVER_REQ_LEN,
+        };
+        use crate::vibe_p2p::tailscale::probe::TailscalePeerInfo;
+
+        let host_id = "888777666";
+        let (host_pk, _host_sk) = sign::gen_keypair();
+        let sock = UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .unwrap();
+        let listen_addr = sock.local_addr().unwrap();
+
+        let rate_limiter = Arc::new(StdMutex::new(PerIpRateLimiter::new(
+            MAX_REQ_PER_SEC_PER_IP,
+            MAX_TRACKED_RATE_LIMIT_IPS,
+        )));
+        let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT_HANDSHAKES));
+        let bind_session: SocketBinderFn = Arc::new(|addr: SocketAddr| {
+            Box::pin(async move { bind_loopback_socket_for_test(addr).await })
+        });
+        let noop_handler: SessionHandlerFn = Arc::new(|_s, _k, _a| Box::pin(async {}));
+
+        let handle = spawn_bound_listener_loop(
+            sock,
+            listen_addr,
+            ListenerDispatchConfig {
+                local_peer_id: host_id.to_owned(),
+                local_device_name: "Studio-M4-Pro".to_owned(),
+                host_sign_pk: host_pk.0,
+                enable_tailnet_discovery: true,
+                rate_limiter: rate_limiter.clone(),
+                in_flight: in_flight.clone(),
+                bind_session_socket: bind_session.clone(),
+                session_handler: noop_handler.clone(),
+                upgrade_handler: noop_handler.clone(),
+            },
+        );
+
+        // 1. Short malformed DISCOVER_REQ (< 256 B) is dropped silently.
+        let scanner = UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .unwrap();
+        let valid_req = encode_discover_req(&VrtsDiscoverReq { nonce: [0x24u8; 16] });
+        scanner
+            .send_to(&valid_req[..VRTS_DISCOVER_REQ_LEN - 1], listen_addr)
+            .await
+            .unwrap();
+        let mut buf = [0u8; 512];
+        assert!(
+            time::timeout(Duration::from_millis(100), scanner.recv_from(&mut buf))
+                .await
+                .is_err(),
+            "short DISCOVER_REQ must be ignored"
+        );
+
+        // 2. Full end-to-end discovery probe via `probe_targets_on_socket`.
+        let target = DiscoverTarget {
+            ip: listen_addr.ip(),
+            port: listen_addr.port(),
+            peer_info: TailscalePeerInfo {
+                id: "node-host".to_owned(),
+                host_name: "fallback-name".to_owned(),
+                dns_name: "studio.example.ts.net.".to_owned(),
+                tailscale_ips: vec![listen_addr.ip()],
+                online: true,
+                active: true,
+                cur_addr: "198.51.100.50:41641".to_owned(),
+                peer_relay: String::new(),
+                relay: "hkg".to_owned(),
+                os: "macOS".to_owned(),
+            },
+        };
+        let found = probe_targets_on_socket(
+            &scanner,
+            &[target],
+            Some(device_id_hash("111222333")),
+            Duration::from_millis(400),
+        )
+        .await;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].device_name, "Studio-M4-Pro");
+        assert_eq!(found[0].device_id_masked, "888***666");
+        assert_eq!(found[0].vibe_version, crate::VERSION);
+        assert_eq!(found[0].os, "macos");
+        assert_eq!(
+            found[0].pk_fingerprint,
+            format_pk_fingerprint_8b(&pk_fingerprint_8b(&host_pk.0))
+        );
+
+        // Also check raw response size < request size (anti-amplification) and non-consumption of permits.
+        scanner.send_to(&valid_req, listen_addr).await.unwrap();
+        let (n, _) = time::timeout(Duration::from_millis(300), scanner.recv_from(&mut buf))
+            .await
+            .expect("raw discover rsp timeout")
+            .expect("raw discover rsp recv");
+        assert!(n < valid_req.len());
+        let decoded = decode_discover_rsp(&buf[..n]).expect("valid discover rsp");
+        assert_eq!(decoded.echo_nonce, [0x24u8; 16]);
+        assert_eq!(in_flight.available_permits(), MAX_IN_FLIGHT_HANDSHAKES);
+
+        stop_listener_handle(handle).await;
+
+        // 3. When `enable_tailnet_discovery == false`, DISCOVER_REQ receives zero response.
+        let sock2 = UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .unwrap();
+        let addr2 = sock2.local_addr().unwrap();
+        let handle2 = spawn_bound_listener_loop(
+            sock2,
+            addr2,
+            ListenerDispatchConfig {
+                local_peer_id: host_id.to_owned(),
+                local_device_name: "Studio-M4-Pro".to_owned(),
+                host_sign_pk: host_pk.0,
+                enable_tailnet_discovery: false,
+                rate_limiter,
+                in_flight,
+                bind_session_socket: bind_session,
+                session_handler: noop_handler.clone(),
+                upgrade_handler: noop_handler,
+            },
+        );
+        scanner.send_to(&valid_req, addr2).await.unwrap();
+        assert!(
+            time::timeout(Duration::from_millis(120), scanner.recv_from(&mut buf))
+                .await
+                .is_err(),
+            "disabled discovery must not reply to DISCOVER_REQ"
+        );
+        stop_listener_handle(handle2).await;
     }
 }

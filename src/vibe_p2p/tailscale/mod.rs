@@ -2,6 +2,7 @@ pub mod cache;
 pub mod config;
 pub mod connect;
 pub mod direct;
+pub mod discover;
 #[cfg(not(target_os = "ios"))]
 pub mod listener;
 pub mod probe;
@@ -41,6 +42,16 @@ pub use direct::{
     VRTS_CAP_UPGRADE_MODE, VRTS_CAP_VRF1, VRTS_CAP_VRI1, VRTS_CAP_VRV1, VRTS_DEFAULT_CAPS,
     VRTS_GO_LEN, VRTS_HELLO_MIN_LEN, VRTS_KIND_ACCEPT, VRTS_KIND_DISCOVER_REQ,
     VRTS_KIND_DISCOVER_RSP, VRTS_KIND_GO, VRTS_KIND_HELLO, VRTS_MAGIC, VRTS_VERSION,
+};
+#[allow(unused_imports)]
+pub use discover::{
+    decode_discover_req, decode_discover_rsp, encode_discover_req, encode_discover_rsp,
+    format_pk_fingerprint_8b, global_discovery_state, local_os_code, mask_device_id,
+    os_code_to_str, pk_fingerprint_8b, probe_targets_on_socket, run_controlled_tailnet_scan,
+    select_discover_targets, DiscoverTarget, DiscoveredTailnetPeer, TailscaleDiscoveryState,
+    VrtsDiscoverReq, VrtsDiscoverRsp, DISCOVER_CACHE_TTL, DISCOVER_RECV_WINDOW,
+    MAX_DISCOVER_TARGETS, PEER_DISCOVER_COOLDOWN, SCAN_DEBOUNCE_INTERVAL,
+    VRTS_DISCOVER_REQ_LEN, VRTS_DISCOVER_RSP_MAX_LEN,
 };
 #[cfg(not(target_os = "ios"))]
 #[allow(unused_imports)]

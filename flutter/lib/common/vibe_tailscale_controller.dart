@@ -327,6 +327,8 @@ class VibeTailscaleDiscoveredPeer {
     required this.peerId,
     required this.deviceName,
     required this.tailscaleIp,
+    this.deviceIdMasked = '',
+    this.vibeVersion = '',
     this.listenPort = kVibeTailscaleDefaultPort,
     this.pkFingerprint = '',
     this.os = 'macos',
@@ -336,10 +338,11 @@ class VibeTailscaleDiscoveredPeer {
 
   factory VibeTailscaleDiscoveredPeer.fromJson(Map<String, dynamic> json) {
     final rawPort = (json['listen_port'] as num?)?.toInt();
+    final deviceIdMasked = _readTrimmedString(json['device_id_masked']);
     final peerId = _readFirstNonEmpty([
       json['peer_id'],
       json['device_id'],
-      json['device_id_masked'],
+      deviceIdMasked,
     ]);
     final tsIp = _readFirstNonEmpty([
       json['tailscale_ip'],
@@ -354,6 +357,8 @@ class VibeTailscaleDiscoveredPeer {
       peerId: peerId,
       deviceName: _readTrimmedString(json['device_name']),
       tailscaleIp: tsIp,
+      deviceIdMasked: deviceIdMasked,
+      vibeVersion: _readTrimmedString(json['vibe_version']),
       listenPort: isValidVibeTailscalePort(rawPort)
           ? rawPort!
           : kVibeTailscaleDefaultPort,
@@ -369,6 +374,8 @@ class VibeTailscaleDiscoveredPeer {
   final String peerId;
   final String deviceName;
   final String tailscaleIp;
+  final String deviceIdMasked;
+  final String vibeVersion;
   final int listenPort;
   final String pkFingerprint;
   final String os;
@@ -379,9 +386,15 @@ class VibeTailscaleDiscoveredPeer {
       deviceName.isNotEmpty ? deviceName : (peerId.isNotEmpty ? peerId : tailscaleIp);
 
   /// Preferred connect target passed to Rust `connect`: prefers a non-masked
-  /// Tailscale IP (which enters the `VRTS1` encrypted direct path) or full peer ID.
+  /// Tailscale IP (with explicit `:port` for non-default ports so `VRTS1`
+  /// targets the exact listener) or full peer ID.
   String get connectTarget {
     if (tailscaleIp.isNotEmpty && !tailscaleIp.contains('*')) {
+      if (listenPort != kVibeTailscaleDefaultPort) {
+        return tailscaleIp.contains(':')
+            ? '[$tailscaleIp]:$listenPort'
+            : '$tailscaleIp:$listenPort';
+      }
       return tailscaleIp;
     }
     if (peerId.isNotEmpty && !peerId.contains('*')) {
@@ -390,8 +403,12 @@ class VibeTailscaleDiscoveredPeer {
     return peerId.isNotEmpty ? peerId : tailscaleIp;
   }
 
-  String get displayAddress =>
-      tailscaleIp.isNotEmpty ? '$tailscaleIp:$listenPort' : '-';
+  String get displayAddress {
+    if (tailscaleIp.isEmpty) return '-';
+    return tailscaleIp.contains(':')
+        ? '[$tailscaleIp]:$listenPort'
+        : '$tailscaleIp:$listenPort';
+  }
 
   @override
   bool operator ==(Object other) {
@@ -400,6 +417,8 @@ class VibeTailscaleDiscoveredPeer {
         other.peerId == peerId &&
         other.deviceName == deviceName &&
         other.tailscaleIp == tailscaleIp &&
+        other.deviceIdMasked == deviceIdMasked &&
+        other.vibeVersion == vibeVersion &&
         other.listenPort == listenPort &&
         other.pkFingerprint == pkFingerprint &&
         other.os == os &&
@@ -412,6 +431,8 @@ class VibeTailscaleDiscoveredPeer {
         peerId,
         deviceName,
         tailscaleIp,
+        deviceIdMasked,
+        vibeVersion,
         listenPort,
         pkFingerprint,
         os,

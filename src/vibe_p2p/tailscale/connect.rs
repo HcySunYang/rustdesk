@@ -35,6 +35,7 @@ use super::{
         dial_vrts1_and_secure, global_tofu_registry, TailscaleAuthMode, TailscaleDirectConnection,
         TailscaleDirectError, TofuRequest, TofuRequestCallback,
     },
+    discover::{global_discovery_state, run_controlled_tailnet_scan},
     probe::{
         classify_peer_info, collect_local_tailscale_utun_ips, global_tailscale_cache,
         has_tailscale_installation_markers, is_tailscale_ip, is_tailscale_ipv4, is_tailscale_ipv6,
@@ -53,17 +54,16 @@ pub const STRICT_TAILSCALE_DIAL_TIMEOUT: Duration = Duration::from_millis(3_500)
 pub const MANUAL_TAILSCALE_DIAL_TIMEOUT: Duration = Duration::from_millis(3_500);
 pub const COLD_HOLE_DIAL_TIMEOUT: Duration = Duration::from_millis(1_500);
 pub const TOFU_CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
-pub const SCAN_DEBOUNCE_INTERVAL: Duration = Duration::from_secs(10);
 const RECENT_PHYSICAL_LAN_MAX_PEERS: usize = 64;
 const RECENT_PHYSICAL_LAN_TTL: Duration = Duration::from_secs(600);
 
 lazy_static! {
     static ref RECENT_PHYSICAL_LAN_PEERS: StdMutex<HashMap<String, Instant>> =
         StdMutex::new(HashMap::new());
-    static ref LAST_SCAN_AT: StdMutex<Option<Instant>> = StdMutex::new(None);
 }
 
 static BG_PROBE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static BG_SCAN_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 struct ResetAtomicBoolOnDrop(&'static AtomicBool);
 
@@ -1228,12 +1228,16 @@ pub fn build_tailscale_state_event_json() -> serde_json::Value {
     let cfg = load_config();
     let status = build_sanitized_status_json();
     let trusted_peers = global_peer_cache().to_sanitized_json();
+    let discovery_enabled =
+        cfg.policy_enum() != VibeTailscalePolicy::Off && cfg.enable_tailnet_discovery;
+    let discovered_peers =
+        global_discovery_state().to_json_array(global_peer_cache(), discovery_enabled);
     serde_json::json!({
         "name": "vibe_tailscale_state",
         "status": status,
         "config": cfg,
         "trusted_peers": trusted_peers,
-        "discovered_peers": [],
+        "discovered_peers": discovered_peers,
     })
 }
 
@@ -1251,10 +1255,14 @@ pub fn push_tailscale_state_event() {
 pub fn push_tailscale_tofu_confirm_event(req: &TofuRequest) {
     #[cfg(feature = "flutter")]
     {
+        let device_name = global_discovery_state()
+            .lookup_device_name_by_fingerprint(&req.pk_fingerprint)
+            .unwrap_or_default();
         let payload = serde_json::json!({
             "name": "tailscale_tofu_confirm",
             "trace_id": req.trace_id,
             "peer_id": req.peer_id,
+            "device_name": device_name,
             "ts_ip_masked": req.ts_ip_masked,
             "pk_fingerprint": req.pk_fingerprint,
             "host_observed_ts_path": req.host_observed_ts_path.as_str(),
@@ -1291,7 +1299,10 @@ pub fn push_tailscale_pk_changed_event(peer_id: &str, expected_fp: &str, observe
 }
 
 pub fn trigger_background_tailscale_probe(force: bool) -> bool {
-    if !force && global_tailscale_cache().cached().is_some() {
+    if !force
+        && global_tailscale_cache().cached().is_some()
+        && global_discovery_state().has_completed_initial_scan()
+    {
         return false;
     }
     if BG_PROBE_IN_FLIGHT.swap(true, Ordering::AcqRel) {
@@ -1299,10 +1310,28 @@ pub fn trigger_background_tailscale_probe(force: bool) -> bool {
     }
 
     let run_probe = async move {
-        if force {
-            let _ = global_tailscale_cache().force_refresh().await;
+        let snap = if force {
+            global_tailscale_cache().force_refresh().await
         } else {
-            let _ = global_tailscale_cache().get_or_probe().await;
+            global_tailscale_cache().get_or_probe().await
+        };
+        let cfg = load_config();
+        if !force
+            && snap.running
+            && cfg.policy_enum() != VibeTailscalePolicy::Off
+            && cfg.enable_tailnet_discovery
+            && !global_discovery_state().has_completed_initial_scan()
+            && global_discovery_state().try_acquire_scan_debounce()
+        {
+            let local_id = Config::get_id();
+            let _ = run_controlled_tailnet_scan(
+                &snap,
+                &cfg,
+                global_peer_cache(),
+                global_discovery_state(),
+                &local_id,
+            )
+            .await;
         }
         push_tailscale_state_event();
     };
@@ -1335,16 +1364,62 @@ pub fn trigger_background_tailscale_probe(force: bool) -> bool {
 }
 
 pub fn trigger_background_tailscale_scan() -> bool {
-    {
-        let mut last = LAST_SCAN_AT.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(prev) = *last {
-            if prev.elapsed() < SCAN_DEBOUNCE_INTERVAL {
-                return false;
-            }
-        }
-        *last = Some(Instant::now());
+    let cfg = load_config();
+    if cfg.policy_enum() == VibeTailscalePolicy::Off || !cfg.enable_tailnet_discovery {
+        global_discovery_state().clear();
+        push_tailscale_state_event();
+        return false;
     }
-    trigger_background_tailscale_probe(true)
+    if !global_discovery_state().try_acquire_scan_debounce() {
+        // Push cached discovered_peers immediately so Flutter exits the scanning spinner
+        // cleanly without sending UDP packets inside the 10s debounce window.
+        push_tailscale_state_event();
+        return false;
+    }
+    if BG_SCAN_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+
+    let run_scan = async move {
+        let snap = global_tailscale_cache().force_refresh().await;
+        let latest_cfg = load_config();
+        let local_id = Config::get_id();
+        let _ = run_controlled_tailnet_scan(
+            &snap,
+            &latest_cfg,
+            global_peer_cache(),
+            global_discovery_state(),
+            &local_id,
+        )
+        .await;
+        push_tailscale_state_event();
+    };
+
+    if let Ok(handle) = Handle::try_current() {
+        handle.spawn(async move {
+            let _reset = ResetAtomicBoolOnDrop(&BG_SCAN_IN_FLIGHT);
+            run_scan.await;
+        });
+        return true;
+    }
+
+    match std::thread::Builder::new()
+        .name("vr-ts-scan".to_owned())
+        .spawn(move || {
+            let _reset = ResetAtomicBoolOnDrop(&BG_SCAN_IN_FLIGHT);
+            if let Ok(rt) = TokioRuntimeBuilder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(run_scan);
+            }
+        }) {
+        Ok(_) => true,
+        Err(_) => {
+            BG_SCAN_IN_FLIGHT.store(false, Ordering::Release);
+            false
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1374,6 +1449,11 @@ pub fn handle_set_common(key: &str, value: &str) -> bool {
             if let Err(err) = save_config(&cfg) {
                 log::warn!("failed to save tailscale config: {err}");
             }
+            if cfg.policy_enum() == VibeTailscalePolicy::Off || !cfg.enable_tailnet_discovery {
+                global_discovery_state().clear();
+            }
+            #[cfg(not(target_os = "ios"))]
+            super::listener::notify_listener_state_changed();
             push_tailscale_state_event();
             true
         }

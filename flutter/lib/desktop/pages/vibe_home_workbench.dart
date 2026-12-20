@@ -2600,70 +2600,86 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
 
         // Device card stream (plus optional same-Tailnet discovered group) or empty state
         Expanded(
-          child: remoteDevices.isEmpty &&
-                  (!_isTailnetActive || widget.tailscaleDiscoveredPeers.isEmpty)
-              ? _buildEmptyState(context, glass)
-              : ListView(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  children: [
-                    for (var index = 0;
-                        index < remoteDevices.length;
-                        index++) ...[
-                      if (index > 0) const SizedBox(height: 14),
-                      Builder(
-                        builder: (ctx) {
-                          final device = remoteDevices[index];
-                          final tailnetTrusted =
-                              _isTailnetTrustedDevice(device);
-                          final gatewayOffline =
-                              widget.svcStatus != SvcStatus.ready;
-                          return _VibeDeviceCard(
-                            device: device,
-                            serverTime: widget.serverTime,
-                            shortcutIndex: shortcutMap[device.id],
-                            tailnetReachable: tailnetTrusted,
-                            tailnetOfflineDirect: tailnetTrusted &&
-                                (!device.online || gatewayOffline),
-                            onConnect: (action) =>
-                                widget.onConnect(device.id, action),
-                            kvmState: widget.kvmState,
-                            kvmSupported: widget.kvmSupported,
-                            onKvmPrimaryAction:
-                                widget.onKvmPrimaryAction != null
-                                    ? () => widget.onKvmPrimaryAction!(device)
-                                    : null,
-                            onKvmConfigure: widget.onKvmConfigure != null
-                                ? () => widget.onKvmConfigure!(device)
-                                : null,
-                            onKvmTogglePause: widget.onKvmTogglePause,
-                            onKvmStop: widget.onKvmStop,
-                            onKvmDismissError: widget.onKvmDismissError,
-                          );
-                        },
-                      ),
-                    ],
-                    if (_isTailnetActive &&
-                        widget.tailscaleDiscoveredPeers.isNotEmpty) ...[
-                      if (remoteDevices.isNotEmpty) const SizedBox(height: 18),
-                      _VibeTailscaleDiscoveredSection(
-                        peers: widget.tailscaleDiscoveredPeers,
-                        onConnectPeer: (peer) {
-                          if (widget.onConnectTailnetDiscovered != null) {
-                            widget.onConnectTailnetDiscovered!(peer);
-                          } else {
-                            final target = peer.connectTarget;
-                            if (target.isNotEmpty) {
-                              widget.onConnect(
-                                target,
-                                VibeConnectAction.desktop,
-                              );
-                            }
-                          }
-                        },
-                      ),
-                    ],
+          child: Builder(
+            builder: (ctx) {
+              final knownDeviceIds = <String>{
+                for (final device in remoteDevices)
+                  if (trimID(device.id).isNotEmpty) trimID(device.id),
+              };
+              final visibleDiscoveredPeers = _isTailnetActive
+                  ? widget.tailscaleDiscoveredPeers.where((peer) {
+                      if (peer.peerId.contains('*')) return true;
+                      final normalized = trimID(peer.peerId);
+                      return normalized.isEmpty ||
+                          !knownDeviceIds.contains(normalized);
+                    }).toList(growable: false)
+                  : const <VibeTailscaleDiscoveredPeer>[];
+
+              if (remoteDevices.isEmpty && visibleDiscoveredPeers.isEmpty) {
+                return _buildEmptyState(context, glass);
+              }
+              return ListView(
+                padding: const EdgeInsets.only(bottom: 12),
+                children: [
+                  for (var index = 0;
+                      index < remoteDevices.length;
+                      index++) ...[
+                    if (index > 0) const SizedBox(height: 14),
+                    Builder(
+                      builder: (ctx) {
+                        final device = remoteDevices[index];
+                        final tailnetTrusted =
+                            _isTailnetTrustedDevice(device);
+                        final gatewayOffline =
+                            widget.svcStatus != SvcStatus.ready;
+                        return _VibeDeviceCard(
+                          device: device,
+                          serverTime: widget.serverTime,
+                          shortcutIndex: shortcutMap[device.id],
+                          tailnetReachable: tailnetTrusted,
+                          tailnetOfflineDirect: tailnetTrusted &&
+                              (!device.online || gatewayOffline),
+                          onConnect: (action) =>
+                              widget.onConnect(device.id, action),
+                          kvmState: widget.kvmState,
+                          kvmSupported: widget.kvmSupported,
+                          onKvmPrimaryAction:
+                              widget.onKvmPrimaryAction != null
+                                  ? () => widget.onKvmPrimaryAction!(device)
+                                  : null,
+                          onKvmConfigure: widget.onKvmConfigure != null
+                              ? () => widget.onKvmConfigure!(device)
+                              : null,
+                          onKvmTogglePause: widget.onKvmTogglePause,
+                          onKvmStop: widget.onKvmStop,
+                          onKvmDismissError: widget.onKvmDismissError,
+                        );
+                      },
+                    ),
                   ],
-                ),
+                  if (visibleDiscoveredPeers.isNotEmpty) ...[
+                    if (remoteDevices.isNotEmpty) const SizedBox(height: 18),
+                    _VibeTailscaleDiscoveredSection(
+                      peers: visibleDiscoveredPeers,
+                      onConnectPeer: (peer) {
+                        if (widget.onConnectTailnetDiscovered != null) {
+                          widget.onConnectTailnetDiscovered!(peer);
+                        } else {
+                          final target = peer.connectTarget;
+                          if (target.isNotEmpty) {
+                            widget.onConnect(
+                              target,
+                              VibeConnectAction.desktop,
+                            );
+                          }
+                        }
+                      },
+                    ),
+                  ],
+                ],
+              );
+            },
+          ),
         ),
 
         const SizedBox(height: 8),
