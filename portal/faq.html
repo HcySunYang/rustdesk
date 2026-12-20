@@ -37,6 +37,7 @@
           <a href="/" class="site-nav__link">首页</a>
           <a href="/features.html" class="site-nav__link">全部能力</a>
           <a href="/network.html" class="site-nav__link">网络与安全</a>
+          <a href="/tailscale.html" class="site-nav__link">Tailscale 指南</a>
           <a href="/faq.html" class="site-nav__link is-active" aria-current="page">常见问题</a>
           <button type="button" class="site-nav__link site-nav__link--contact" data-contact-open>联系我们</button>
         </nav>
@@ -45,6 +46,7 @@
           <div class="nav-mobile-links" aria-label="快捷导航">
             <a href="/features.html" class="nav-mobile-link">能力</a>
             <a href="/network.html" class="nav-mobile-link">网络</a>
+            <a href="/tailscale.html" class="nav-mobile-link">Tailscale</a>
             <a href="/faq.html" class="nav-mobile-link is-active">问答</a>
           </div>
           <a href="/releases/VibeRemote-1.5.38-arm64.dmg" download data-download-link class="nav-cta" aria-label="下载 macOS 版">
@@ -114,6 +116,10 @@
             <div class="faq-item">
               <h3>跨 Mac 键鼠共享需要录屏权限或单独买对拷线吗？</h3>
               <p>都不需要。键鼠共享走零视频轻量通道，不申请录屏权限，同 Wi-Fi / 局域网即可直接互通；手边有雷雳或 USB-C 线时插上会自动优先走雷雳网桥直连。</p>
+            </div>
+            <div class="faq-item">
+              <h3>支持复用我已安装的 Tailscale 或自建 Headscale 实现零服务端直连吗？</h3>
+              <p>支持（v1.5.38+）。两端处于同一 Tailnet 且已 Direct 打洞时自动 600 ms 零服务端直连（0 B 我方中继、保留 NaCl 端到端加密与 Ed25519 公钥钉扎），默认策略智能防海外 DERP 抢跑，被控端仅绑定 utun 网卡。详见 <a href="/tailscale.html">Tailscale 配置与 AI Agent 指南 →</a>。</p>
             </div>
           </article>
 
@@ -185,6 +191,8 @@
           <a href="/features.html" class="site-footer__link">全部能力</a>
           <span class="site-footer__sep" aria-hidden="true">·</span>
           <a href="/network.html" class="site-footer__link">网络与安全</a>
+          <span class="site-footer__sep" aria-hidden="true">·</span>
+          <a href="/tailscale.html" class="site-footer__link">Tailscale 指南</a>
           <span class="site-footer__sep" aria-hidden="true">·</span>
           <a href="/legal/terms.html" class="site-footer__link">用户协议</a>
           <span class="site-footer__sep" aria-hidden="true">·</span>

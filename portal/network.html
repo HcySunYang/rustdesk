@@ -37,6 +37,7 @@
           <a href="/" class="site-nav__link">首页</a>
           <a href="/features.html" class="site-nav__link">全部能力</a>
           <a href="/network.html" class="site-nav__link is-active" aria-current="page">网络与安全</a>
+          <a href="/tailscale.html" class="site-nav__link">Tailscale 指南</a>
           <a href="/faq.html" class="site-nav__link">常见问题</a>
           <button type="button" class="site-nav__link site-nav__link--contact" data-contact-open>联系我们</button>
         </nav>
@@ -45,6 +46,7 @@
           <div class="nav-mobile-links" aria-label="快捷导航">
             <a href="/features.html" class="nav-mobile-link">能力</a>
             <a href="/network.html" class="nav-mobile-link is-active">网络</a>
+            <a href="/tailscale.html" class="nav-mobile-link">Tailscale</a>
             <a href="/faq.html" class="nav-mobile-link">问答</a>
           </div>
           <a href="/releases/VibeRemote-1.5.38-arm64.dmg" download data-download-link class="nav-cta" aria-label="下载 macOS 版">
@@ -80,8 +82,8 @@
           <div class="p2p-ladder">
             <div class="p2p-step">
               <span class="p2p-step__lv">L0</span>
-              <strong>雷雳 / LAN</strong>
-              <p>雷雳网桥、局域网与组网直连</p>
+              <strong>雷雳 / LAN / Tailscale</strong>
+              <p>雷雳网桥、局域网与 Tailscale Direct 热洞直连</p>
             </div>
             <div class="p2p-step">
               <span class="p2p-step__lv">L1</span>
@@ -128,6 +130,22 @@
             </article>
           </div>
         </div>
+
+        <article class="ts-net-banner" aria-label="Tailscale 既有隧道复用与零服务端直连">
+          <div class="ts-net-banner__copy">
+            <h2 class="ts-net-banner__title">已装 Tailscale / Headscale？自动复用既有 Direct 隧道，彻底零服务端直连</h2>
+            <p class="ts-net-banner__desc">
+              三层只读探测自动区分 Direct、PeerRelay 与海外 DERP（默认智能策略绝不让海外 DERP 抢跑）；被控端 21120/udp 严格仅绑 utun 网卡，保留完整 NaCl 端到端加密、Ed25519 公钥钉扎与同 Tailnet 离线扫描发现。
+            </p>
+            <div class="ts-net-banner__pills">
+              <span class="ts-tag ts-tag--mint">P2P · Tailscale（0 B 中继）</span>
+              <span class="ts-tag ts-tag--brand">物理网卡 en0 零监听</span>
+              <span class="ts-tag ts-tag--amber">防海外 DERP 抢跑</span>
+              <span class="ts-tag ts-tag--mint">含 AI Agent 一键配置规范</span>
+            </div>
+          </div>
+          <a href="/tailscale.html" class="ts-btn-primary">打开 Tailscale 配置与 Agent 指南 →</a>
+        </article>
 
         <div class="sec-split">
           <div>
@@ -199,6 +217,8 @@
           <a href="/" class="site-footer__link">首页</a>
           <span class="site-footer__sep" aria-hidden="true">·</span>
           <a href="/features.html" class="site-footer__link">全部能力</a>
+          <span class="site-footer__sep" aria-hidden="true">·</span>
+          <a href="/tailscale.html" class="site-footer__link">Tailscale 指南</a>
           <span class="site-footer__sep" aria-hidden="true">·</span>
           <a href="/faq.html" class="site-footer__link">常见问题</a>
           <span class="site-footer__sep" aria-hidden="true">·</span>

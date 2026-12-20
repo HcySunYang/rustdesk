@@ -1,7 +1,7 @@
 # Product Marketing Context — VibeRemote
 
-**Document version:** v5
-**Last updated:** 2026-12-18
+**Document version:** v6
+**Last updated:** 2026-12-20
 
 ## Product Overview
 
@@ -78,6 +78,7 @@
 5. **工位安全闭环 + 透明码率流量**：连入可自动黑屏并静音被控端扬声器，断开严格先恢复 Gamma 与音量再自动锁屏，进程异常退出自动兜底还原；`1–100 Mbps` 自定义码率上限 + 实时流量与满载预估透明显示。
 6. **跨 Mac 键鼠共享（零视频软件 KVM）**：面向桌面上并排摆放的两台物理 Mac，零视频采集直连（不触发录屏权限与紫色录屏图标），支持双机多屏拓扑拖拽摆位与自定义切出边缘、3px 极光呼吸光带提示焦点、Magic Mouse 原生像素平滑滚动/惯性回弹及双指左右滑动切换全屏应用与桌面（Spaces，兼容 macOS 15–27 方向自动对齐与中途逃逸防卡死）、双方向跨边缘直接拖拽文件扔进对端 App/Chatbox、雷雳 / USB-C 网桥自动优先直连与 Wi-Fi WMM 低抖动优先，切入远端自动隐藏并锁定本机光标，内置 `⌃⌥⌘Esc` 与连按 3 次 `Esc` 四重防锁死兜底。
 7. **跨 Mac 联动作息（Desk Sync）**：复用键鼠共享端到端加密长连接，提供三大桌面日常联动——① 离座锁屏联动：按原生 `⌃⌘Q`、Touch ID 或全局热键 `⌃⌥L`，毫秒级联动另一台 Mac 退隐私屏、系统静音并触发原生锁屏，解锁主力机即唤醒旁机亮屏就绪；② 同步午休：双机锁屏静音后 `300 ms` 自动立即熄屏（`pmset displaysleepnow`），插电且电量 `>= 20%` 时按宽限时长保活网络（允许熄屏省电），拔电或低电量自动释放绝不耗干电池；③ 一键会议模式（`⌃⌥M`）：双机同步系统静音并通过苹果官方预签名「快捷指令」显式开启/关闭勿扰模式（无需完全磁盘访问权限、跨不同 Apple ID 同样生效），支持 `30m / 60m` 防忘关倒计时（对端附带断网 `+15s` 本地安全兜底）。三源音频静音仲裁器确保原本已静音的 Mac 永不误开声，另可选配物理有线以太网局域网唤醒（WoL）兜底（默认关闭，MAC 仅存本机受限配置且绝不入日志）。
+8. **Tailscale 既有打洞复用与零服务端直连（Phase 1N `T0`–`T5`）**：当两台 Mac 已在同一 Tailscale / Headscale Tailnet 中打通 `Direct` UDP 隧道时，VibeRemote 通过三层只读探测器（Standalone LocalAPI → 开源 `tailscaled` Unix Socket → 白名单 CLI / `utun` 网卡特征，绝不写配置、不申请 Root）自动识别 `Direct` / `PeerRelay` / `DERP`，在 `600 ms` 热洞优先窗内经 `VRTS1`（默认 `21120/udp` 严格仅绑 `utun` IP，物理网卡 `en0` 与 `0.0.0.0` 零监听）建立保留 `KCP (mtu=1160) + VRI1 + VRV1 + VRF1 + 完整 NaCl E2EE` 的零服务端加密直连（0 请求我方信令、0 B 中继流量）；内置本地 Ed25519 公钥钉扎、首次陌生直连 TOFU 指纹确认、公钥突变珊瑚红阻断、同 Tailnet 离线受控扫描（`VRTS1_DISCOVER`，上限 64 节点 / 10s 防抖 / 30s 冷却）、中继态 Stage 2 `VRP2` 无感热切至 `P2P/TS`，以及四档策略（`auto` 智能复用防海外 DERP 抢跑 / `direct_only` / `strict_tailscale` / `off`）与诚实三态网络 HUD（翡翠绿 `P2P · Tailscale` / 青绿 `Tailscale · 节点中继` / 琥珀黄 `Tailscale · DERP`）。
 
 **Why developers choose VibeRemote:** 放弃 Windows / Linux / Android 妥协和游戏串流噱头，把 35 MB 的客户端体积和全部工程精力都花在「两台 Mac 之间清晰、跟手、安全地写代码与调页面」这一件事上。
 
@@ -95,6 +96,8 @@
 | 全屏开启快捷键透传后，会不会和 Cursor / VS Code 冲突，或者退不出全屏？ | 系统键透传有独立开关，远控自身的 7 组功能热键全部支持自定义（切屏热键支持清空以避让 IDE），并内置 `⌃⌥Esc` 本地逃逸快捷键，随时释放抓键并退出全屏。 |
 | 「联动作息」同步勿扰需要同一个 Apple ID 或完全磁盘访问权限吗？ | 不需要。双机经加密长连接直接同步，跨不同 Apple ID 或企业网同样生效；系统勿扰通过内置的苹果官方预签名「快捷指令」一键添加实现，不索要完全磁盘访问权限，暂不导入快捷指令时双机静音照常生效。 |
 | 解锁一台 Mac 时会自动输密码解锁旁机吗？电池供电会不会被保活耗干？ | 绝不存储或回放用户登录密码，解锁本机仅唤醒对端屏幕亮屏就绪（可配合 Apple Watch 自然解锁）；电源保活仅在插电且电量不低于 20% 时按宽限时长生效（允许自然熄屏），拔电或低电量立即自动释放。 |
+| 复用 Tailscale 会不会改我的 Tailscale 设置、走海外慢 DERP 或在物理网口暴露端口？ | 都不会。VibeRemote 对 Tailscale 严格只读（绝不执行写命令，未安装时零开销短路）；默认「智能复用」策略精准判别 Direct 与 DERP，遇到海外高延迟 DERP 自动让位给原生打洞；被控端 `21120/udp` 严格仅绑定本机 `utun` IP，`0.0.0.0` 与 `en0` 零监听，且保留完整 NaCl 端到端加密与 Ed25519 公钥钉扎。 |
+| 我方服务器维护或断网时，还能通过 Tailscale 直连我的 Mac 吗？支持 Headscale 吗？ | 可以。已钉扎过公钥的设备在网关离线时仍可直接在工作台一键零服务端直连；新 Mac 可点击「扫描 Tailnet 设备」或直接输入 `100.64.x.y` / `*.ts.net`，核对 64 位 SHA-256 指纹完成首次信任（TOFU）即可连入。自建 Headscale 使用官方 Tailscale 客户端 LocalAPI，零额外配置即可兼容。 |
 
 **Anti-persona:**
 - 需要 144Hz 高刷玩 3A 游戏、接手柄或虚拟摇杆的玩家；
@@ -233,6 +236,7 @@
 
 ## Changelog
 *Newest first. One line per revision: what changed and why.*
+- v6 (2026-12-20) — Added shipped Tailscale tunnel reuse & zero-server direct connection (Phase 1N T0–T5: 3-tier read-only prober, `VRTS1` utun-only listener & Ed25519 PK pinning/TOFU, 4-policy DERP anti-hijack, honest 3-state HUD, `VRTS1_DISCOVER` offline scan, Headscale compatibility) and expanded Portal IA to 5 pages adding `/tailscale.html` + `/tailscale-agent-guide.md`.
 - v5 (2026-12-18) — Added shipped Mac-to-Mac Desk Sync (one-key lock all Macs `⌃⌥L`, synced lunch display sleep, Meeting Mode `⌃⌥M` dual mute + Apple-signed Shortcuts DND with auto-end timers, 3-owner audio mute arbiter, AC/battery keep-awake guard, optional wired Ethernet WoL) to differentiation, objections, enforcement, and proof points.
 - v4 (2026-12-17) — Added shipped Mac-to-Mac Input Share (Software KVM: zero-video session, multi-display drag layout, cross-edge file drag-and-drop, Thunderbolt bridge direct link, 4-layer anti-lockout) and synced client proof points to v1.5.33.
 - v3 (2026-12-11) — Broadened portal external messaging from developer-only to all Mac remote office & pro workflows; replaced Hero/Stage mockups with sanitized real screenshots showcasing the floating Control Center.

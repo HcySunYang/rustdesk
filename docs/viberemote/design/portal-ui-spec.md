@@ -90,3 +90,11 @@
 | **Section 04 · Portal 高保真真机截屏素材（16:10 导出源 · Shot 1–5）** | `5960 × 820` | `34:123` | [打开 Section 04](https://www.figma.com/design/YTHCJF5Xkb5eRVrMRsLoBE/VibeRemote-Portal?node-id=34-123) |
 | ├─ **Shot 4 · 双向文件传输（`exp-file-transfer.webp`）** | `1120 × 700` | `41:172` | [直达 Shot 4](https://www.figma.com/design/YTHCJF5Xkb5eRVrMRsLoBE/VibeRemote-Portal?node-id=41-172) |
 | └─ **Shot 5 · 远程辅助终端（`exp-terminal.webp`）** | `1120 × 700` | `41:421` | [直达 Shot 5](https://www.figma.com/design/YTHCJF5Xkb5eRVrMRsLoBE/VibeRemote-Portal?node-id=41-421) |
+
+### Portal v3 · Multi-Page Redesign（页面 `56:209` · Tailscale 指南扩展）
+
+| 画板 | 尺寸 | Figma `node-id` | 直达链接 |
+|------|------|-----------------|----------|
+| **`05` · Tailscale 指南 Desktop Light（`/tailscale.html`）** | `1440 × 2273` | `67:209` | [打开 05 Light](https://www.figma.com/design/YTHCJF5Xkb5eRVrMRsLoBE/VibeRemote-Portal?node-id=67-209) |
+| **`05D` · Tailscale 指南 Desktop Dark（`/tailscale.html`）** | `1440 × 2273` | `67:380` | [打开 05D Dark](https://www.figma.com/design/YTHCJF5Xkb5eRVrMRsLoBE/VibeRemote-Portal?node-id=67-380) |
+| **`05M` · Tailscale 指南 Mobile 390px（`/tailscale.html`）** | `390 × 968` | `67:551` | [打开 05M Mobile](https://www.figma.com/design/YTHCJF5Xkb5eRVrMRsLoBE/VibeRemote-Portal?node-id=67-551) |

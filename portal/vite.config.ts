@@ -15,6 +15,7 @@ export default defineConfig({
         main: pagePath('index.html'),
         features: pagePath('features.html'),
         network: pagePath('network.html'),
+        tailscale: pagePath('tailscale.html'),
         faq: pagePath('faq.html'),
       },
       output: {

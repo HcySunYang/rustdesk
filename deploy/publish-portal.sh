@@ -236,6 +236,7 @@ mime_for_file() {
         *.png)    printf 'image/png' ;;
         *.jpg|*.jpeg) printf 'image/jpeg' ;;
         *.dmg)    printf 'application/x-apple-diskimage' ;;
+        *.md)     printf 'text/markdown; charset=utf-8' ;;
         *.sha256) printf 'text/plain; charset=utf-8' ;;
         *)        printf 'application/octet-stream' ;;
     esac
@@ -490,8 +491,8 @@ PY
 
 refresh_cdn_short_cache_urls() {
     local refresh_paths
-    refresh_paths="$(printf 'https://%s/\nhttps://%s/index.html\nhttps://%s/features.html\nhttps://%s/network.html\nhttps://%s/faq.html\nhttps://%s/releases/latest.json\nhttps://%s/legal/terms.html\nhttps://%s/legal/privacy.html\nhttps://%s/contact-wechat-qr.jpg' \
-        "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}")"
+    refresh_paths="$(printf 'https://%s/\nhttps://%s/index.html\nhttps://%s/features.html\nhttps://%s/network.html\nhttps://%s/tailscale.html\nhttps://%s/tailscale-agent-guide.md\nhttps://%s/faq.html\nhttps://%s/releases/latest.json\nhttps://%s/legal/terms.html\nhttps://%s/legal/privacy.html\nhttps://%s/contact-wechat-qr.jpg' \
+        "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}" "${CDN_DOMAIN}")"
 
     local refresh_json task_id
     refresh_json="$(aliyun --profile "${RAM_PROFILE}" cdn RefreshObjectCaches \
@@ -503,7 +504,7 @@ data = json.load(sys.stdin)
 print(data.get("RefreshTaskId", ""))
 ')"
     [[ -n "${task_id}" ]] || vr_log_fail "CDN 刷新提交失败，未获取到 RefreshTaskId！"
-    vr_log_ok "已提交 CDN 精确刷新（9 个短缓存 URL，TaskId=${task_id}），开始轮询至 Complete..."
+    vr_log_ok "已提交 CDN 精确刷新（11 个短缓存 URL，TaskId=${task_id}），开始轮询至 Complete..."
 
     local task_json status
     for _ in $(seq 1 60); do
@@ -579,6 +580,10 @@ verify_local_portal_and_dmg() {
         || vr_log_fail "缺少门户构建产物: ${PORTAL_DIST}/features.html（请先在 portal/ 执行 npm run build）"
     [[ -s "${PORTAL_DIST}/network.html" ]] \
         || vr_log_fail "缺少门户构建产物: ${PORTAL_DIST}/network.html（请先在 portal/ 执行 npm run build）"
+    [[ -s "${PORTAL_DIST}/tailscale.html" ]] \
+        || vr_log_fail "缺少门户构建产物: ${PORTAL_DIST}/tailscale.html（请先在 portal/ 执行 npm run build）"
+    [[ -s "${PORTAL_DIST}/tailscale-agent-guide.md" ]] \
+        || vr_log_fail "缺少 Tailscale Agent 指南: ${PORTAL_DIST}/tailscale-agent-guide.md（请先在 portal/ 执行 npm run build）"
     [[ -s "${PORTAL_DIST}/faq.html" ]] \
         || vr_log_fail "缺少门户构建产物: ${PORTAL_DIST}/faq.html（请先在 portal/ 执行 npm run build）"
     [[ -d "${PORTAL_DIST}/assets" ]] \
@@ -622,6 +627,8 @@ verify_local_portal_and_dmg() {
         "${PORTAL_DIST}/index.html"
         "${PORTAL_DIST}/features.html"
         "${PORTAL_DIST}/network.html"
+        "${PORTAL_DIST}/tailscale.html"
+        "${PORTAL_DIST}/tailscale-agent-guide.md"
         "${PORTAL_DIST}/faq.html"
         "${PORTAL_DIST}/legal/terms.html"
         "${PORTAL_DIST}/legal/privacy.html"
@@ -635,7 +642,7 @@ verify_local_portal_and_dmg() {
     if [[ -n "${forbidden_hits}" ]]; then
         vr_log_fail "门户产物触发内容红线（检测到 GitHub / RustDesk / fonts.googleapis 外链或词条）：\n${forbidden_hits}"
     fi
-    vr_log_ok "portal/dist 校验通过（4 页 HTML · ${css_count} CSS · ${js_count} JS · ${webp_count} WebP · 0 违规词条）。"
+    vr_log_ok "portal/dist 校验通过（5 页 HTML + Agent MD · ${css_count} CSS · ${js_count} JS · ${webp_count} WebP · 0 违规词条）。"
 
     # 2. 校验 DMG 与 .sha256 存在及不可变文件名规范
     local dmg_rel="${DMG_PATH_ARG:-${VR_PORTAL_DMG_PATH:-deploy/out/VibeRemote-1.5.3-arm64.dmg}}"
@@ -799,14 +806,18 @@ run_publish_dry_run() {
     vr_log_info "     - legal/privacy.html (text/html; charset=utf-8)"
     vr_log_info "     - features.html (text/html; charset=utf-8)"
     vr_log_info "     - network.html (text/html; charset=utf-8)"
+    vr_log_info "     - tailscale.html (text/html; charset=utf-8)"
+    vr_log_info "     - tailscale-agent-guide.md (text/markdown; charset=utf-8)"
     vr_log_info "     - faq.html (text/html; charset=utf-8)"
     vr_log_info "     - releases/latest.json (application/json; charset=utf-8)"
     vr_log_info "     - index.html (text/html; charset=utf-8)"
-    vr_log_info "  6) 仅精确刷新 9 个 CDN 短缓存 URL 并轮询至 Complete："
+    vr_log_info "  6) 仅精确刷新 11 个 CDN 短缓存 URL 并轮询至 Complete："
     vr_log_info "     - https://<VR_PORTAL_CDN_DOMAIN>/"
     vr_log_info "     - https://<VR_PORTAL_CDN_DOMAIN>/index.html"
     vr_log_info "     - https://<VR_PORTAL_CDN_DOMAIN>/features.html"
     vr_log_info "     - https://<VR_PORTAL_CDN_DOMAIN>/network.html"
+    vr_log_info "     - https://<VR_PORTAL_CDN_DOMAIN>/tailscale.html"
+    vr_log_info "     - https://<VR_PORTAL_CDN_DOMAIN>/tailscale-agent-guide.md"
     vr_log_info "     - https://<VR_PORTAL_CDN_DOMAIN>/faq.html"
     vr_log_info "     - https://<VR_PORTAL_CDN_DOMAIN>/releases/latest.json"
     vr_log_info "     - https://<VR_PORTAL_CDN_DOMAIN>/legal/terms.html"
@@ -892,13 +903,15 @@ run_publish_apply() {
     oss_upload_file "${PORTAL_DIST}/legal/privacy.html" "legal/privacy.html" "${CACHE_SHORT}"
     oss_upload_file "${PORTAL_DIST}/features.html" "features.html" "${CACHE_SHORT}"
     oss_upload_file "${PORTAL_DIST}/network.html" "network.html" "${CACHE_SHORT}"
+    oss_upload_file "${PORTAL_DIST}/tailscale.html" "tailscale.html" "${CACHE_SHORT}"
+    oss_upload_file "${PORTAL_DIST}/tailscale-agent-guide.md" "tailscale-agent-guide.md" "${CACHE_SHORT}"
     oss_upload_file "${PORTAL_DIST}/faq.html" "faq.html" "${CACHE_SHORT}"
     oss_upload_file "${latest_json_path}" "releases/latest.json" "${CACHE_SHORT}"
     oss_upload_file "${PORTAL_DIST}/index.html" "index.html" "${CACHE_SHORT}"
-    vr_log_ok "4/5 已原子切换 legal/*.html、3 张子页 HTML、releases/latest.json 与 index.html（max-age=60, must-revalidate）。"
+    vr_log_ok "4/5 已原子切换 legal/*.html、4 张子页 HTML、tailscale-agent-guide.md、releases/latest.json 与 index.html（max-age=60, must-revalidate）。"
 
-    # 6. 精确刷新 9 个短缓存 CDN URL
-    vr_log_info "5/5 精确刷新 9 个短缓存 CDN URL..."
+    # 6. 精确刷新 11 个短缓存 CDN URL
+    vr_log_info "5/5 精确刷新 11 个短缓存 CDN URL..."
     refresh_cdn_short_cache_urls
 
     # 7. 后置校验
