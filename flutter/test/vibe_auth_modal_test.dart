@@ -224,6 +224,46 @@ class _FakeAuthClient implements VibeAuthClient {
   Future<void> revokeOtherSessions() async {}
 
   @override
+  Future<VibeLoginResult> passLogin({
+    required String code,
+    required String deviceId,
+    required String deviceUuid,
+    required Map<String, dynamic> deviceInfo,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<List<VibeAccessPassItem>> listAccessPasses() async => const [];
+
+  @override
+  Future<VibeIssuedAccessPass> createAccessPass({
+    required String displayName,
+    required int maxUses,
+    required int expiresInDays,
+    String note = '',
+    int? maxDevices,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<VibeIssuedAccessPass> reissueAccessPass({
+    required String passId,
+    int? maxUses,
+    int? expiresInDays,
+    String? note,
+    bool revokePrevious = true,
+    bool reactivateUser = false,
+  }) =>
+      throw UnimplementedError();
+
+  @override
+  Future<int> revokeAccessPass(
+    String passId, {
+    bool revokeSessions = false,
+  }) async =>
+      0;
+
+  @override
   Future<String> verifyOldPhone(String code) async => 'ticket';
 }
 

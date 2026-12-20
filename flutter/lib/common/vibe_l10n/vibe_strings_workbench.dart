@@ -409,6 +409,67 @@ abstract interface class VibeWorkbenchStrings {
   String get trayQuit;
   String get trayTooltipBase;
   String trayTooltipActive(int count);
+
+  // --- V1: VIP Access Pass & Direct Access Link ---
+  String get authErrInvalidPass;
+  String get authErrPassExpired;
+  String get authErrPassExhausted;
+  String authErrRateLimitedMinutes(int minutes);
+  String get accountDirectAccessSubtitle;
+  String get authUsePassEntry;
+  String get authPassTitle;
+  String get authPassSubtitle;
+  String get authPassInputHint;
+  String authPassDetectedPrefix(String formattedCode);
+  String get authPassSubmitBtn;
+  String get authPassBackToPhone;
+  String get authPassErrIncomplete;
+  String get passDialogTitle;
+  String get passDialogUnauthDesc;
+  String passDialogSwitchWarning(String currentName);
+  String get passDialogKeepCurrentBtn;
+  String get passDialogSwitchActivateBtn;
+  String get passDialogActivateBtn;
+  String get passDialogActivatingBtn;
+  String passDialogWelcomeToast(String displayName);
+  String get workbenchAdminDirectPassBtn;
+  String get accountAdminPassesTitle;
+  String get accountAdminPassesCreateToggle;
+  String get accountAdminPassNameLabel;
+  String get accountAdminPassNameHint;
+  String get accountAdminPassNameRequired;
+  String get accountAdminPassMaxUsesLabel;
+  String accountAdminPassDevicesChip(int count);
+  String get accountAdminPassExpiryLabel;
+  String get accountAdminPassNoteHint;
+  String get accountAdminPassGenerateBtn;
+  String accountAdminPassIssuedTitle(String displayName);
+  String get accountAdminPassIssuedSecurityHint;
+  String get accountAdminPassCopyShareBtn;
+  String get accountAdminPassCopyLinkBtn;
+  String get accountAdminPassCopyCodeBtn;
+  String accountAdminPassShareTemplate(
+    String displayName,
+    String activateUrl,
+    String formattedCode,
+  );
+  String get accountAdminPassCopiedShareToast;
+  String get accountAdminPassCopiedLinkToast;
+  String get accountAdminPassCopiedCodeToast;
+  String get accountAdminPassEmptyHint;
+  String get accountAdminPassStatusActive;
+  String get accountAdminPassStatusExhausted;
+  String get accountAdminPassStatusExpired;
+  String get accountAdminPassStatusRevoked;
+  String accountAdminPassUsageSummary(int used, int max, int boundDevices);
+  String get accountAdminPassReissueBtn;
+  String get accountAdminPassDisableBtn;
+  String get accountAdminPassRevokeAllBtn;
+  String accountAdminPassDisabledToast(String displayName);
+  String get accountAdminPassRevokeAllTitle;
+  String accountAdminPassRevokeAllConfirmMsg(String displayName);
+  String get accountAdminPassRevokeAllConfirmBtn;
+  String accountAdminPassRevokedAllToast(String displayName);
 }
 
 mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
@@ -1235,6 +1296,131 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   String get trayTooltipBase => 'VibeRemote';
   @override
   String trayTooltipActive(int count) => 'VibeRemote · $count 个活跃连入';
+
+  // --- V1: VIP Access Pass & Direct Access Link ---
+  @override
+  String get authErrInvalidPass => '通行码无效或已停用，请联系管理员获取新链接';
+  @override
+  String get authErrPassExpired => '该专属通行码已过有效期，请联系管理员补发新链接';
+  @override
+  String get authErrPassExhausted => '该专属通行码的可用次数已用完，请联系管理员补发新链接';
+  @override
+  String authErrRateLimitedMinutes(int minutes) => '尝试过于频繁，请 $minutes 分钟后再试';
+  @override
+  String get accountDirectAccessSubtitle => '专属通行账号';
+  @override
+  String get authUsePassEntry => '使用专属通行码';
+  @override
+  String get authPassTitle => '使用专属通行码激活';
+  @override
+  String get authPassSubtitle => '粘贴管理员发来的专属通行码、直通链接或整段分享文案即可直接登录';
+  @override
+  String get authPassInputHint => '粘贴通行码或直通链接（如 XXXX-XXXX-XXXX-XXXX）';
+  @override
+  String authPassDetectedPrefix(String formattedCode) => '已识别通行码：$formattedCode';
+  @override
+  String get authPassSubmitBtn => '立即激活';
+  @override
+  String get authPassBackToPhone => '返回手机号登录';
+  @override
+  String get authPassErrIncomplete => '请输入或粘贴有效的 16 位专属通行码或直通链接';
+  @override
+  String get passDialogTitle => '使用专属直通链接激活 VibeRemote';
+  @override
+  String get passDialogUnauthDesc =>
+      '无需手机号或短信验证码，确认后将为你激活专属账号并自动绑定本机 Mac，立享云端设备列表与免密直连。';
+  @override
+  String passDialogSwitchWarning(String currentName) =>
+      '当前已登录「$currentName」，继续激活将退出当前账号并切换为新的专属账号。';
+  @override
+  String get passDialogKeepCurrentBtn => '保持当前账号';
+  @override
+  String get passDialogSwitchActivateBtn => '切换并激活';
+  @override
+  String get passDialogActivateBtn => '立即激活';
+  @override
+  String get passDialogActivatingBtn => '正在激活…';
+  @override
+  String passDialogWelcomeToast(String displayName) => '激活成功，欢迎使用 $displayName';
+  @override
+  String get workbenchAdminDirectPassBtn => '免登录直通链接';
+  @override
+  String get accountAdminPassesTitle => '免登录直通链接';
+  @override
+  String get accountAdminPassesCreateToggle => '+ 生成直通链接';
+  @override
+  String get accountAdminPassNameLabel => '对方称呼';
+  @override
+  String get accountAdminPassNameHint => '例如：老板 / Alex';
+  @override
+  String get accountAdminPassNameRequired => '请填写 1–24 字的对方称呼';
+  @override
+  String get accountAdminPassMaxUsesLabel => '可激活台数';
+  @override
+  String accountAdminPassDevicesChip(int count) => '$count 台';
+  @override
+  String get accountAdminPassExpiryLabel => '有效期';
+  @override
+  String get accountAdminPassNoteHint => '备注（选填，如：家里 MBP + 公司 Mac mini）';
+  @override
+  String get accountAdminPassGenerateBtn => '生成直通链接';
+  @override
+  String accountAdminPassIssuedTitle(String displayName) =>
+      '已为「$displayName」生成专属直通链接';
+  @override
+  String get accountAdminPassIssuedSecurityHint =>
+      '为保障账号安全，关闭后将不再显示完整链接；后续可随时为对方补发新链接';
+  @override
+  String get accountAdminPassCopyShareBtn => '复制发送文案';
+  @override
+  String get accountAdminPassCopyLinkBtn => '复制链接';
+  @override
+  String get accountAdminPassCopyCodeBtn => '复制通行码';
+  @override
+  String accountAdminPassShareTemplate(
+    String displayName,
+    String activateUrl,
+    String formattedCode,
+  ) =>
+      'Hi $displayName，这是你的 VibeRemote 专属直通链接，安装客户端后直接点击链接即可免手机号激活使用：\n$activateUrl\n\n如果聊天软件里无法直接点击链接，也可以打开 VibeRemote，在登录页底部点「使用专属通行码」粘贴下面这串通行码：\n$formattedCode';
+  @override
+  String get accountAdminPassCopiedShareToast => '已复制发送文案，可直接发给对方';
+  @override
+  String get accountAdminPassCopiedLinkToast => '已复制直通链接';
+  @override
+  String get accountAdminPassCopiedCodeToast => '已复制专属通行码';
+  @override
+  String get accountAdminPassEmptyHint => '还没有生成免登录直通链接，点击右上角即可为指定对象创建独立专属账号';
+  @override
+  String get accountAdminPassStatusActive => '生效中';
+  @override
+  String get accountAdminPassStatusExhausted => '已用尽';
+  @override
+  String get accountAdminPassStatusExpired => '已过期';
+  @override
+  String get accountAdminPassStatusRevoked => '已停用';
+  @override
+  String accountAdminPassUsageSummary(int used, int max, int boundDevices) =>
+      '已激活 $used/$max · 已绑设备 $boundDevices 台';
+  @override
+  String get accountAdminPassReissueBtn => '补发';
+  @override
+  String get accountAdminPassDisableBtn => '停用';
+  @override
+  String get accountAdminPassRevokeAllBtn => '收回权限';
+  @override
+  String accountAdminPassDisabledToast(String displayName) =>
+      '已停用「$displayName」的直通链接（已激活设备不受影响）';
+  @override
+  String get accountAdminPassRevokeAllTitle => '收回全部权限';
+  @override
+  String accountAdminPassRevokeAllConfirmMsg(String displayName) =>
+      '收回「$displayName」的全部权限后，将作废所有直通链接并立即退出其全部已登录设备、断开在线连接，是否继续？';
+  @override
+  String get accountAdminPassRevokeAllConfirmBtn => '确认收回权限';
+  @override
+  String accountAdminPassRevokedAllToast(String displayName) =>
+      '已收回「$displayName」的全部权限并退出其在线设备';
 }
 
 mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
@@ -2165,4 +2351,142 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
   String trayTooltipActive(int count) => count == 1
       ? 'VibeRemote · 1 active incoming session'
       : 'VibeRemote · $count active incoming sessions';
+
+  // --- V1: VIP Access Pass & Direct Access Link ---
+  @override
+  String get authErrInvalidPass =>
+      'This access pass is invalid or disabled. Ask your admin for a new link.';
+  @override
+  String get authErrPassExpired =>
+      'This access pass has expired. Ask your admin for a fresh link.';
+  @override
+  String get authErrPassExhausted =>
+      'This access pass has reached its activation limit. Ask your admin for a new link.';
+  @override
+  String authErrRateLimitedMinutes(int minutes) =>
+      'Too many attempts. Please try again in $minutes min.';
+  @override
+  String get accountDirectAccessSubtitle => 'Direct Access';
+  @override
+  String get authUsePassEntry => 'Use Access Pass';
+  @override
+  String get authPassTitle => 'Activate with Access Pass';
+  @override
+  String get authPassSubtitle =>
+      'Paste the access pass, direct link, or full invite message from your admin';
+  @override
+  String get authPassInputHint =>
+      'Paste pass code or link (e.g. XXXX-XXXX-XXXX-XXXX)';
+  @override
+  String authPassDetectedPrefix(String formattedCode) =>
+      'Recognized pass: $formattedCode';
+  @override
+  String get authPassSubmitBtn => 'Activate Now';
+  @override
+  String get authPassBackToPhone => 'Back to Phone Sign-In';
+  @override
+  String get authPassErrIncomplete =>
+      'Please enter or paste a valid 16-character access pass or direct link';
+  @override
+  String get passDialogTitle => 'Activate with Direct Access Link';
+  @override
+  String get passDialogUnauthDesc =>
+      'No phone number or SMS code needed. Confirm to activate your account, link this Mac, and sync your devices.';
+  @override
+  String passDialogSwitchWarning(String currentName) =>
+      'Signed in as "$currentName". Continuing will sign out of this account and switch to the new direct-access account.';
+  @override
+  String get passDialogKeepCurrentBtn => 'Keep Current Account';
+  @override
+  String get passDialogSwitchActivateBtn => 'Switch & Activate';
+  @override
+  String get passDialogActivateBtn => 'Activate Now';
+  @override
+  String get passDialogActivatingBtn => 'Activating…';
+  @override
+  String passDialogWelcomeToast(String displayName) =>
+      'Activated! Welcome, $displayName';
+  @override
+  String get workbenchAdminDirectPassBtn => 'Direct Access Link';
+  @override
+  String get accountAdminPassesTitle => 'Direct Access Links';
+  @override
+  String get accountAdminPassesCreateToggle => '+ New Direct Link';
+  @override
+  String get accountAdminPassNameLabel => 'Recipient Name';
+  @override
+  String get accountAdminPassNameHint => 'e.g. Boss / Alex';
+  @override
+  String get accountAdminPassNameRequired =>
+      'Please enter a name (1–24 characters)';
+  @override
+  String get accountAdminPassMaxUsesLabel => 'Device Activations';
+  @override
+  String accountAdminPassDevicesChip(int count) =>
+      count == 1 ? '1 device' : '$count devices';
+  @override
+  String get accountAdminPassExpiryLabel => 'Expires';
+  @override
+  String get accountAdminPassNoteHint =>
+      'Note (optional, e.g. Home MBP + Office Mac mini)';
+  @override
+  String get accountAdminPassGenerateBtn => 'Generate Link';
+  @override
+  String accountAdminPassIssuedTitle(String displayName) =>
+      'Direct access link ready for "$displayName"';
+  @override
+  String get accountAdminPassIssuedSecurityHint =>
+      'For security, the full link is shown only once. You can reissue a new link anytime.';
+  @override
+  String get accountAdminPassCopyShareBtn => 'Copy Share Message';
+  @override
+  String get accountAdminPassCopyLinkBtn => 'Copy Link';
+  @override
+  String get accountAdminPassCopyCodeBtn => 'Copy Pass Code';
+  @override
+  String accountAdminPassShareTemplate(
+    String displayName,
+    String activateUrl,
+    String formattedCode,
+  ) =>
+      'Hi $displayName, here is your VibeRemote direct access link. After installing the app, click it to activate without a phone number:\n$activateUrl\n\nIf the link is not clickable, open VibeRemote, choose "Use Access Pass" at the bottom of the sign-in window, and paste this code:\n$formattedCode';
+  @override
+  String get accountAdminPassCopiedShareToast => 'Share message copied';
+  @override
+  String get accountAdminPassCopiedLinkToast => 'Direct access link copied';
+  @override
+  String get accountAdminPassCopiedCodeToast => 'Access pass copied';
+  @override
+  String get accountAdminPassEmptyHint =>
+      'No direct access links yet. Click above to create a dedicated account link.';
+  @override
+  String get accountAdminPassStatusActive => 'Active';
+  @override
+  String get accountAdminPassStatusExhausted => 'Used Up';
+  @override
+  String get accountAdminPassStatusExpired => 'Expired';
+  @override
+  String get accountAdminPassStatusRevoked => 'Disabled';
+  @override
+  String accountAdminPassUsageSummary(int used, int max, int boundDevices) =>
+      'Activated $used/$max · $boundDevices linked';
+  @override
+  String get accountAdminPassReissueBtn => 'Reissue';
+  @override
+  String get accountAdminPassDisableBtn => 'Disable';
+  @override
+  String get accountAdminPassRevokeAllBtn => 'Revoke Access';
+  @override
+  String accountAdminPassDisabledToast(String displayName) =>
+      'Disabled direct link for "$displayName" (already linked devices remain active)';
+  @override
+  String get accountAdminPassRevokeAllTitle => 'Revoke All Access';
+  @override
+  String accountAdminPassRevokeAllConfirmMsg(String displayName) =>
+      'Revoking all access for "$displayName" will disable all links and immediately sign out and disconnect every linked device. Continue?';
+  @override
+  String get accountAdminPassRevokeAllConfirmBtn => 'Revoke All Access';
+  @override
+  String accountAdminPassRevokedAllToast(String displayName) =>
+      'Revoked all access and signed out devices for "$displayName"';
 }

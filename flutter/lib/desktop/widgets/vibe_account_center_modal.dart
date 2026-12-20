@@ -22,6 +22,7 @@ Future<void> showVibeAccountCenterModal(
   BuildContext context, {
   required VibeAuthService authService,
   bool initialCreateInvite = false,
+  bool initialOpenPassCreator = false,
   VoidCallback? onDevicesMutated,
   VoidCallback? onSignedOut,
 }) {
@@ -40,6 +41,7 @@ Future<void> showVibeAccountCenterModal(
           child: VibeAccountCenterModal(
             authService: authService,
             initialCreateInvite: initialCreateInvite,
+            initialOpenPassCreator: initialOpenPassCreator,
             onDevicesMutated: onDevicesMutated,
             onSignedOut: onSignedOut,
           ),
@@ -65,12 +67,14 @@ class VibeAccountCenterModal extends StatefulWidget {
     super.key,
     required this.authService,
     this.initialCreateInvite = false,
+    this.initialOpenPassCreator = false,
     this.onDevicesMutated,
     this.onSignedOut,
   });
 
   final VibeAuthService authService;
   final bool initialCreateInvite;
+  final bool initialOpenPassCreator;
   final VoidCallback? onDevicesMutated;
   final VoidCallback? onSignedOut;
 
@@ -101,6 +105,14 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
   int _inviteExpiresDays = 30;
   final TextEditingController _inviteNoteController = TextEditingController();
 
+  // Admin VIP access pass creator
+  bool _showCreatePass = false;
+  int _passMaxUses = 5;
+  int _passExpiresDays = 14;
+  final TextEditingController _passNameController = TextEditingController();
+  final TextEditingController _passNoteController = TextEditingController();
+  VibeIssuedAccessPass? _recentlyIssuedPass;
+
   // Phone rebind sub-flow
   int _rebindStep = 1; // 1 = verify old, 2 = bind new
   String _rebindTicket = '';
@@ -129,6 +141,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
   void initState() {
     super.initState();
     _showCreateInvite = widget.initialCreateInvite;
+    _showCreatePass = widget.initialOpenPassCreator;
     widget.authService.addListener(_onAuthChanged);
     _loadInitialData();
   }
@@ -140,6 +153,8 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     _smsCooldownTimer = null;
     _nicknameController.dispose();
     _inviteNoteController.dispose();
+    _passNameController.dispose();
+    _passNoteController.dispose();
     _rebindOldCodeController.dispose();
     _rebindNewPhoneController.dispose();
     _rebindNewCodeController.dispose();
@@ -174,6 +189,10 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     if (widget.authService.isAdmin) {
       try {
         await widget.authService.fetchInvites();
+      } catch (_) {}
+      if (!mounted) return;
+      try {
+        await widget.authService.fetchAdminPasses();
       } catch (_) {}
     }
   }
@@ -454,6 +473,152 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     _setFeedback(
       success: (s) => s.workbenchToastInviteCopied(item.formattedCode),
     );
+  }
+
+  Future<void> _handleCreatePass() async {
+    if (_busy) return;
+    final displayName = _passNameController.text.trim();
+    if (displayName.isEmpty || displayName.length > 24) {
+      _setFeedback(error: (s) => s.accountAdminPassNameRequired);
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _bannerErrorBuilder = null;
+      _bannerSuccessBuilder = null;
+    });
+    try {
+      final issued = await widget.authService.createAdminPass(
+        displayName: displayName,
+        maxUses: _passMaxUses,
+        expiresInDays: _passExpiresDays,
+        note: _passNoteController.text.trim(),
+      );
+      if (!mounted) return;
+      _passNameController.clear();
+      _passNoteController.clear();
+      setState(() {
+        _showCreatePass = false;
+        _recentlyIssuedPass = issued;
+        _bannerSuccessBuilder =
+            (s) => s.accountAdminPassIssuedTitle(issued.pass.displayName);
+      });
+    } on VibeAuthException catch (e) {
+      if (!mounted) return;
+      _setFeedback(error: (s) => e.localizedMessage(s));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _handleReissuePass(VibeAccessPassItem item) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _bannerErrorBuilder = null;
+      _bannerSuccessBuilder = null;
+    });
+    try {
+      final issued = await widget.authService.reissueAdminPass(
+        passId: item.id,
+        reactivateUser: item.isDisabled,
+      );
+      if (!mounted) return;
+      setState(() {
+        _recentlyIssuedPass = issued;
+        _bannerSuccessBuilder =
+            (s) => s.accountAdminPassIssuedTitle(issued.pass.displayName);
+      });
+    } on VibeAuthException catch (e) {
+      if (!mounted) return;
+      _setFeedback(error: (s) => e.localizedMessage(s));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _handleDisablePass(VibeAccessPassItem item) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _bannerErrorBuilder = null;
+      _bannerSuccessBuilder = null;
+    });
+    try {
+      await widget.authService.revokeAdminPass(item.id, revokeSessions: false);
+      if (!mounted) return;
+      setState(() {
+        if (_recentlyIssuedPass?.pass.id == item.id) {
+          _recentlyIssuedPass = null;
+        }
+        _bannerSuccessBuilder =
+            (s) => s.accountAdminPassDisabledToast(item.displayName);
+      });
+    } on VibeAuthException catch (e) {
+      if (!mounted) return;
+      _setFeedback(error: (s) => e.localizedMessage(s));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _confirmAndRevokePassAll(VibeAccessPassItem item) async {
+    final l10n = context.vibeL10n;
+    final confirmed = await _showConfirmDialog(
+      title: l10n.accountAdminPassRevokeAllTitle,
+      message: l10n.accountAdminPassRevokeAllConfirmMsg(item.displayName),
+      confirmLabel: l10n.accountAdminPassRevokeAllConfirmBtn,
+      destructive: true,
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() {
+      _busy = true;
+      _bannerErrorBuilder = null;
+      _bannerSuccessBuilder = null;
+    });
+    try {
+      await widget.authService.revokeAdminPass(item.id, revokeSessions: true);
+      if (!mounted) return;
+      setState(() {
+        if (_recentlyIssuedPass?.pass.userId == item.userId) {
+          _recentlyIssuedPass = null;
+        }
+        _bannerSuccessBuilder =
+            (s) => s.accountAdminPassRevokedAllToast(item.displayName);
+      });
+    } on VibeAuthException catch (e) {
+      if (!mounted) return;
+      _setFeedback(error: (s) => e.localizedMessage(s));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _copyIssuedShareText(
+    VibeIssuedAccessPass issued,
+    VibeStrings l10n,
+  ) async {
+    final text = l10n.accountAdminPassShareTemplate(
+      issued.pass.displayName,
+      issued.activateUrl,
+      issued.formattedCode,
+    );
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    _setFeedback(success: (s) => s.accountAdminPassCopiedShareToast);
+  }
+
+  Future<void> _copyIssuedLink(VibeIssuedAccessPass issued) async {
+    await Clipboard.setData(ClipboardData(text: issued.activateUrl));
+    if (!mounted) return;
+    _setFeedback(success: (s) => s.accountAdminPassCopiedLinkToast);
+  }
+
+  Future<void> _copyIssuedCode(VibeIssuedAccessPass issued) async {
+    await Clipboard.setData(ClipboardData(text: issued.formattedCode));
+    if (!mounted) return;
+    _setFeedback(success: (s) => s.accountAdminPassCopiedCodeToast);
   }
 
   Future<void> _sendAccountSms({
@@ -823,7 +988,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                       ),
                       if (_subView == _AccountSubView.main) ...[
                         Divider(height: 1, color: glass.divider),
-                        _buildFooter(glass, l10n),
+                        _buildFooter(glass, l10n, user),
                       ],
                     ],
                   ),
@@ -970,11 +1135,20 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
                   ),
                 const SizedBox(height: 4),
                 Text(
-                  user.maskedPhone.isNotEmpty ? '+86 ${user.maskedPhone}' : '',
-                  style: glass.monoStyle(
-                    fontSize: 12.5,
-                    color: glass.textSecondary,
-                  ),
+                  user.maskedPhone.trim().isNotEmpty
+                      ? '+86 ${user.maskedPhone.trim()}'
+                      : l10n.accountDirectAccessSubtitle,
+                  key: const ValueKey('vibe-account-header-subtitle'),
+                  style: user.maskedPhone.trim().isNotEmpty
+                      ? glass.monoStyle(
+                          fontSize: 12.5,
+                          color: glass.textSecondary,
+                        )
+                      : TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          color: glass.textSecondary,
+                        ),
                 ),
               ],
             ),
@@ -1121,37 +1295,42 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
 
         const SizedBox(height: 18),
 
-        // Two side-by-side setting tiles (responsive)
-        LayoutBuilder(
-          builder: (context, constraints) {
-            final sideBySide = constraints.maxWidth >= 520;
-            final passwordlessTile = _buildPasswordlessTile(glass, l10n, user);
-            final rebindTile = _buildRebindPhoneTile(glass, l10n, user);
-            if (sideBySide) {
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
+        // Setting tiles (hide phone-rebind cleanly for no-phone VIP accounts)
+        if (user.maskedPhone.trim().isEmpty)
+          _buildPasswordlessTile(glass, l10n, user)
+        else
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final sideBySide = constraints.maxWidth >= 520;
+              final passwordlessTile = _buildPasswordlessTile(glass, l10n, user);
+              final rebindTile = _buildRebindPhoneTile(glass, l10n, user);
+              if (sideBySide) {
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(child: passwordlessTile),
+                    const SizedBox(width: 12),
+                    Expanded(child: rebindTile),
+                  ],
+                );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Expanded(child: passwordlessTile),
-                  const SizedBox(width: 12),
-                  Expanded(child: rebindTile),
+                  passwordlessTile,
+                  const SizedBox(height: 10),
+                  rebindTile,
                 ],
               );
-            }
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                passwordlessTile,
-                const SizedBox(height: 10),
-                rebindTile,
-              ],
-            );
-          },
-        ),
+            },
+          ),
 
-        // Admin-only Invites section (strictly hidden for regular users)
+        // Admin-only sections (strictly hidden for regular users)
         if (user.hasAdminRole) ...[
           const SizedBox(height: 20),
           _buildAdminInvitesSection(glass, l10n),
+          const SizedBox(height: 16),
+          _buildAdminPassesSection(glass, l10n),
         ],
       ],
     );
@@ -1626,6 +1805,525 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     );
   }
 
+  Widget _buildAdminPassesSection(VibeGlassTheme glass, VibeStrings l10n) {
+    final passes = widget.authService.accessPasses;
+    final issued = _recentlyIssuedPass;
+    return Container(
+      key: const ValueKey('vibe-account-admin-passes'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: glass.amberSoft,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: glass.amber.withAlpha(80)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        l10n.accountAdminPassesTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: glass.textPrimary,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 2.5),
+                      decoration: BoxDecoration(
+                        color: glass.amber.withAlpha(35),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        l10n.workbenchAdminOnlyBadge,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: glass.amber,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              VibeGlassCapsule(
+                key: const ValueKey('vibe-admin-create-pass-toggle'),
+                label: _showCreatePass
+                    ? l10n.accountInviteCollapse
+                    : l10n.accountAdminPassesCreateToggle,
+                textColor: glass.amber,
+                backgroundColor: glass.isDark
+                    ? const Color.fromRGBO(251, 191, 36, 0.12)
+                    : Colors.white.withAlpha(215),
+                borderColor: glass.amber.withAlpha(95),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                onPressed: () =>
+                    setState(() => _showCreatePass = !_showCreatePass),
+              ),
+            ],
+          ),
+          if (_showCreatePass) ...[
+            const SizedBox(height: 12),
+            Container(
+              key: const ValueKey('vibe-admin-pass-form'),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: glass.isDark
+                    ? const Color.fromRGBO(14, 19, 32, 0.55)
+                    : Colors.white.withAlpha(220),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: glass.divider),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    l10n.accountAdminPassNameLabel,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: glass.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Container(
+                    height: 38,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: _slotBg(glass),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: glass.glassBorderOuter),
+                    ),
+                    child: TextField(
+                      key: const ValueKey('vibe-admin-pass-name-input'),
+                      controller: _passNameController,
+                      maxLength: 24,
+                      style: TextStyle(fontSize: 13, color: glass.textPrimary),
+                      decoration: InputDecoration(
+                        counterText: '',
+                        isDense: true,
+                        border: InputBorder.none,
+                        hintText: l10n.accountAdminPassNameHint,
+                        hintStyle: TextStyle(
+                            fontSize: 12.5, color: glass.textMuted),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        l10n.accountAdminPassMaxUsesLabel,
+                        style: TextStyle(
+                            fontSize: 12, color: glass.textSecondary),
+                      ),
+                      for (final count in const [2, 5, 10])
+                        ChoiceChip(
+                          key: ValueKey('vibe-admin-pass-uses-$count'),
+                          label: Text(l10n.accountAdminPassDevicesChip(count)),
+                          selected: _passMaxUses == count,
+                          onSelected: (_) =>
+                              setState(() => _passMaxUses = count),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        l10n.accountAdminPassExpiryLabel,
+                        style: TextStyle(
+                            fontSize: 12, color: glass.textSecondary),
+                      ),
+                      for (final days in const [7, 14, 30, 90])
+                        ChoiceChip(
+                          key: ValueKey('vibe-admin-pass-days-$days'),
+                          label: Text(l10n.accountInviteDaysChip(days)),
+                          selected: _passExpiresDays == days,
+                          onSelected: (_) =>
+                              setState(() => _passExpiresDays = days),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Container(
+                          height: 38,
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: _slotBg(glass),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: glass.glassBorderOuter),
+                          ),
+                          child: TextField(
+                            key: const ValueKey('vibe-admin-pass-note-input'),
+                            controller: _passNoteController,
+                            maxLength: 128,
+                            style: TextStyle(
+                                fontSize: 13, color: glass.textPrimary),
+                            decoration: InputDecoration(
+                              counterText: '',
+                              isDense: true,
+                              border: InputBorder.none,
+                              hintText: l10n.accountAdminPassNoteHint,
+                              hintStyle: TextStyle(
+                                  fontSize: 12.5, color: glass.textMuted),
+                            ),
+                            onSubmitted: (_) => _handleCreatePass(),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      VibeOrbitButton(
+                        key: const ValueKey('vibe-admin-pass-create-btn'),
+                        label: l10n.accountAdminPassGenerateBtn,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 9),
+                        onPressed: _busy ? null : _handleCreatePass,
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (issued != null) ...[
+            const SizedBox(height: 12),
+            _buildIssuedPassCard(glass, l10n, issued),
+          ],
+          const SizedBox(height: 12),
+          if (passes.isEmpty)
+            Text(
+              l10n.accountAdminPassEmptyHint,
+              style: TextStyle(fontSize: 12.5, color: glass.textSecondary),
+            )
+          else
+            Column(
+              children: [
+                for (var i = 0; i < passes.length; i++) ...[
+                  _buildAccessPassRow(glass, l10n, passes[i]),
+                  if (i < passes.length - 1) const SizedBox(height: 8),
+                ],
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildIssuedPassCard(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeIssuedAccessPass issued,
+  ) {
+    return Container(
+      key: const ValueKey('vibe-admin-pass-issued-card'),
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: glass.isDark
+            ? const Color.fromRGBO(16, 28, 40, 0.78)
+            : Colors.white.withAlpha(242),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: glass.mint.withAlpha(110), width: 1.2),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.link_rounded, size: 17, color: glass.mint),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  l10n.accountAdminPassIssuedTitle(issued.pass.displayName),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: glass.textPrimary,
+                  ),
+                ),
+              ),
+              InkWell(
+                key: const ValueKey('vibe-admin-pass-issued-dismiss'),
+                borderRadius: BorderRadius.circular(999),
+                onTap: () => setState(() => _recentlyIssuedPass = null),
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: Icon(
+                    Icons.close_rounded,
+                    size: 16,
+                    color: glass.textMuted,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: _slotBg(glass),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: glass.divider),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SelectableText(
+                  issued.activateUrl,
+                  style: glass.monoStyle(
+                    fontSize: 12,
+                    color: glass.brandOrbitStart,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                SelectableText(
+                  issued.formattedCode,
+                  style: glass.monoStyle(
+                    fontSize: 13,
+                    color: glass.textPrimary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            l10n.accountAdminPassIssuedSecurityHint,
+            style: TextStyle(fontSize: 11.5, color: glass.textSecondary),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              VibeOrbitButton(
+                key: const ValueKey('vibe-admin-pass-copy-share-btn'),
+                label: l10n.accountAdminPassCopyShareBtn,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                onPressed: () => _copyIssuedShareText(issued, l10n),
+              ),
+              VibeGlassCapsule(
+                key: const ValueKey('vibe-admin-pass-copy-link-btn'),
+                label: l10n.accountAdminPassCopyLinkBtn,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                onPressed: () => _copyIssuedLink(issued),
+              ),
+              VibeGlassCapsule(
+                key: const ValueKey('vibe-admin-pass-copy-code-btn'),
+                label: l10n.accountAdminPassCopyCodeBtn,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                onPressed: () => _copyIssuedCode(issued),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAccessPassRow(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeAccessPassItem item,
+  ) {
+    final String statusLabel;
+    final Color statusFg;
+    final Color statusBg;
+    if (item.isActive) {
+      statusLabel = l10n.accountAdminPassStatusActive;
+      statusFg = glass.mint;
+      statusBg = glass.mintSoft;
+    } else if (item.isRevoked || item.isDisabled) {
+      statusLabel = l10n.accountAdminPassStatusRevoked;
+      statusFg = glass.coral;
+      statusBg = glass.coralSoft;
+    } else if (item.isExhausted) {
+      statusLabel = l10n.accountAdminPassStatusExhausted;
+      statusFg = glass.amber;
+      statusBg = glass.amberSoft;
+    } else {
+      statusLabel = l10n.accountAdminPassStatusExpired;
+      statusFg = glass.textMuted;
+      statusBg = glass.divider;
+    }
+
+    return Container(
+      key: ValueKey('vibe-admin-pass-row-${item.id}'),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: glass.isDark
+            ? const Color.fromRGBO(14, 19, 32, 0.52)
+            : Colors.white.withAlpha(225),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: glass.divider),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        item.displayName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: item.isActive
+                              ? glass.textPrimary
+                              : glass.textSecondary,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: statusBg,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        statusLabel,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: statusFg,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                item.codeHint,
+                style: glass.monoStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: item.isActive ? glass.textPrimary : glass.textMuted,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  [
+                    l10n.accountAdminPassUsageSummary(
+                      item.usedCount,
+                      item.maxUses,
+                      item.boundDevicesCount,
+                    ),
+                    if (item.note.trim().isNotEmpty) item.note.trim(),
+                  ].join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.5, color: glass.textSecondary),
+                ),
+              ),
+              const SizedBox(width: 8),
+              VibeGlassCapsule(
+                key: ValueKey('vibe-admin-pass-reissue-${item.id}'),
+                label: l10n.accountAdminPassReissueBtn,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                onPressed: _busy ? null : () => _handleReissuePass(item),
+              ),
+              if (item.isActive) ...[
+                const SizedBox(width: 6),
+                TextButton(
+                  key: ValueKey('vibe-admin-pass-disable-${item.id}'),
+                  onPressed: _busy ? null : () => _handleDisablePass(item),
+                  style: TextButton.styleFrom(
+                    foregroundColor: glass.amber,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: Text(
+                    l10n.accountAdminPassDisableBtn,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+              if (!item.isDisabled || item.activeSessionsCount > 0) ...[
+                const SizedBox(width: 4),
+                TextButton(
+                  key: ValueKey('vibe-admin-pass-revoke-all-${item.id}'),
+                  onPressed:
+                      _busy ? null : () => _confirmAndRevokePassAll(item),
+                  style: TextButton.styleFrom(
+                    foregroundColor: glass.coral,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: Text(
+                    l10n.accountAdminPassRevokeAllBtn,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildAccountCaptchaSlot(String expectedScene) {
     final challenge = _pendingCaptcha;
     if (challenge == null || _captchaScene != expectedScene) {
@@ -1959,34 +2657,41 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     );
   }
 
-  Widget _buildFooter(VibeGlassTheme glass, VibeStrings l10n) {
+  Widget _buildFooter(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeUserProfile user,
+  ) {
+    final hasPhone = user.maskedPhone.trim().isNotEmpty;
     return Padding(
       padding: const EdgeInsets.fromLTRB(26, 14, 26, 16),
       child: Row(
         children: [
-          TextButton(
-            key: const ValueKey('vibe-account-delete-btn'),
-            onPressed: _busy
-                ? null
-                : () {
-                    _deleteConfirmed = false;
-                    _deleteCodeController.clear();
-                    _clearPendingCaptcha();
-                    setState(() {
-                      _subView = _AccountSubView.deleteAccount;
-                      _bannerErrorBuilder = null;
-                      _bannerSuccessBuilder = null;
-                    });
-                  },
-            style: TextButton.styleFrom(
-              foregroundColor: glass.textMuted,
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          if (hasPhone)
+            TextButton(
+              key: const ValueKey('vibe-account-delete-btn'),
+              onPressed: _busy
+                  ? null
+                  : () {
+                      _deleteConfirmed = false;
+                      _deleteCodeController.clear();
+                      _clearPendingCaptcha();
+                      setState(() {
+                        _subView = _AccountSubView.deleteAccount;
+                        _bannerErrorBuilder = null;
+                        _bannerSuccessBuilder = null;
+                      });
+                    },
+              style: TextButton.styleFrom(
+                foregroundColor: glass.textMuted,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              ),
+              child: Text(
+                l10n.accountDeleteTitle,
+                style: const TextStyle(fontSize: 12.5),
+              ),
             ),
-            child: Text(
-              l10n.accountDeleteTitle,
-              style: const TextStyle(fontSize: 12.5),
-            ),
-          ),
           const Spacer(),
           VibeGlassCapsule(
             key: const ValueKey('vibe-account-logout-btn'),

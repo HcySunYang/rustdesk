@@ -79,6 +79,140 @@ String formatInviteCode(String raw) {
   return '${capped.substring(0, 4)}-${capped.substring(4)}';
 }
 
+/// Normalizes a VIP access pass code to uppercase ASCII alphanumeric characters
+/// without hyphens or whitespace (e.g. `a7k9-m2p4-x8n3-q5w6` -> `A7K9M2P4X8N3Q5W6`).
+String normalizeAccessPassCode(String raw) {
+  return raw.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+}
+
+/// Formats up to 16 normalized access pass characters in groups of 4 joined by
+/// hyphens (`XXXX-XXXX-XXXX-XXXX`).
+String formatAccessPassCode(String raw) {
+  final clean = normalizeAccessPassCode(raw);
+  final capped = clean.length > 16 ? clean.substring(0, 16) : clean;
+  final buf = StringBuffer();
+  for (var i = 0; i < capped.length; i++) {
+    if (i > 0 && i % 4 == 0) {
+      buf.write('-');
+    }
+    buf.write(capped[i]);
+  }
+  return buf.toString();
+}
+
+final RegExp _strictPassCodeRe = RegExp(r'^[A-Z0-9]{16}$');
+final RegExp _onlyPassInputCharsRe = RegExp(r'^[A-Za-z0-9\-\s]+$');
+final RegExp _embeddedUriRe =
+    RegExp(r'[a-zA-Z][a-zA-Z0-9+.-]*://[^\s\u4e00-\u9fff]+');
+final RegExp _formattedPassInTextRe = RegExp(
+  r'(?<![A-Za-z0-9\-])[A-Za-z0-9]{4}\s*-\s*[A-Za-z0-9]{4}\s*-\s*[A-Za-z0-9]{4}\s*-\s*[A-Za-z0-9]{4}(?![A-Za-z0-9\-])',
+);
+final RegExp _barePassInTextRe =
+    RegExp(r'(?<![A-Za-z0-9\-])[A-Za-z0-9]{16}(?![A-Za-z0-9\-])');
+
+String _validateStrictPassCode(String candidate) {
+  if (!_onlyPassInputCharsRe.hasMatch(candidate.trim())) {
+    return '';
+  }
+  final normalized = normalizeAccessPassCode(candidate);
+  return _strictPassCodeRe.hasMatch(normalized) ? normalized : '';
+}
+
+/// Extracts and validates a 16-character ASCII `[A-Z0-9]` VIP access pass code
+/// from a raw code, formatted code, `viberemote://activate?code=...` URI, or
+/// full pasted share message. Returns `''` if no valid 16-char code is present.
+String extractPassCodeFromInput(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return '';
+
+  // 1. Direct code-only input (strictly reject wrong lengths or non-ASCII).
+  if (_onlyPassInputCharsRe.hasMatch(trimmed)) {
+    return _validateStrictPassCode(trimmed);
+  }
+
+  // 2. Embedded or standalone URI containing a `code=` query parameter.
+  for (final match in _embeddedUriRe.allMatches(trimmed)) {
+    var token = match.group(0) ?? '';
+    token = token.replaceAll(RegExp(r'''[.,;:)\]}>'"」】》]+$'''), '');
+    final parsed = Uri.tryParse(token);
+    if (parsed != null) {
+      final rawParam = parsed.queryParameters['code'];
+      if (rawParam != null) {
+        final validated = _validateStrictPassCode(rawParam);
+        if (validated.isNotEmpty) return validated;
+      }
+    }
+  }
+
+  // Also inspect whole string directly as a URI if it wasn't matched above.
+  final directUri = Uri.tryParse(trimmed);
+  if (directUri != null && directUri.hasQuery) {
+    final rawParam = directUri.queryParameters['code'];
+    if (rawParam != null) {
+      final validated = _validateStrictPassCode(rawParam);
+      if (validated.isNotEmpty) return validated;
+    }
+  }
+
+  // 3. Formatted `XXXX-XXXX-XXXX-XXXX` inside share text.
+  for (final match in _formattedPassInTextRe.allMatches(trimmed)) {
+    final validated = _validateStrictPassCode(match.group(0) ?? '');
+    if (validated.isNotEmpty) return validated;
+  }
+
+  // 4. Standalone 16-char alphanumeric token inside share text.
+  for (final match in _barePassInTextRe.allMatches(trimmed)) {
+    final validated = _validateStrictPassCode(match.group(0) ?? '');
+    if (validated.isNotEmpty) return validated;
+  }
+
+  return '';
+}
+
+const Set<String> _sensitiveUriQueryKeys = {
+  'code',
+  'password',
+  'token',
+  'access_token',
+};
+
+/// Redacts sensitive query parameters (`code`, `password`, `token`,
+/// `access_token`) or any `activate` authority URI before writing to logs.
+String redactSensitiveUriForLog(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return '';
+
+  final parsed = Uri.tryParse(trimmed);
+  if (parsed != null && parsed.hasScheme) {
+    final isActivate = parsed.authority.toLowerCase() == 'activate';
+    final hasSensitiveQuery = parsed.queryParameters.keys
+        .any((k) => _sensitiveUriQueryKeys.contains(k.toLowerCase()));
+    if (!isActivate && !hasSensitiveQuery) {
+      return trimmed;
+    }
+    final sanitizedParams = <String>[];
+    for (final entry in parsed.queryParameters.entries) {
+      final keyLower = entry.key.toLowerCase();
+      final val = (isActivate || _sensitiveUriQueryKeys.contains(keyLower))
+          ? 'REDACTED'
+          : Uri.encodeQueryComponent(entry.value);
+      sanitizedParams.add('${Uri.encodeQueryComponent(entry.key)}=$val');
+    }
+    final queryPart =
+        sanitizedParams.isEmpty ? '' : '?${sanitizedParams.join('&')}';
+    return '${parsed.scheme}://${parsed.authority}${parsed.path}$queryPart';
+  }
+
+  final lower = trimmed.toLowerCase();
+  if (lower.contains('activate') ||
+      lower.contains('code=') ||
+      lower.contains('password=') ||
+      lower.contains('token=')) {
+    return 'REDACTED_URI';
+  }
+  return trimmed;
+}
+
 /// Computes short avatar initials for Chinese and Latin display names
 /// (e.g. `"张三"` -> `"张"`, `"Chun Yang"` -> `"CY"`, `"ChunYang"` -> `"CY"`,
 /// `"Chunyang"` -> `"CH"`).
@@ -631,6 +765,178 @@ class VibeInviteItem {
   }
 }
 
+class VibeAccessPassItem {
+  const VibeAccessPassItem({
+    required this.id,
+    required this.userId,
+    required this.displayName,
+    required this.codeHint,
+    required this.maxUses,
+    required this.usedCount,
+    required this.remainingUses,
+    required this.maxDevices,
+    required this.boundDevicesCount,
+    required this.activeSessionsCount,
+    required this.userStatus,
+    this.note = '',
+    this.createdAt = 0,
+    this.expiresAt = 0,
+    this.revoked = false,
+    this.expired = false,
+    bool isActive = true,
+  }) : _serverIsActive = isActive;
+
+  final String id;
+  final String userId;
+  final String displayName;
+  final String codeHint;
+  final int maxUses;
+  final int usedCount;
+  final int remainingUses;
+  final int maxDevices;
+  final int boundDevicesCount;
+  final int activeSessionsCount;
+  final String userStatus;
+  final String note;
+  final int createdAt;
+  final int expiresAt;
+  final bool revoked;
+  final bool expired;
+  final bool _serverIsActive;
+
+  bool get isRevoked => revoked;
+  bool get isDisabled => userStatus.toLowerCase() == 'disabled';
+  bool get isExhausted => remainingUses <= 0 || usedCount >= maxUses;
+
+  bool get isExpired {
+    if (expired) return true;
+    if (expiresAt <= 0) return false;
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    return nowSec >= expiresAt;
+  }
+
+  bool get isActive =>
+      _serverIsActive && !isRevoked && !isExpired && !isExhausted && !isDisabled;
+
+  factory VibeAccessPassItem.fromJson(Map<String, dynamic> json) {
+    final maxUses = (json['max_uses'] as num?)?.toInt() ?? 1;
+    final usedCount = (json['used_count'] as num?)?.toInt() ?? 0;
+    final remaining = (json['remaining_uses'] as num?)?.toInt() ??
+        (maxUses - usedCount).clamp(0, maxUses);
+    final revoked = json['revoked'] == true;
+    final expired = json['expired'] == true;
+    final userStatus = (json['user_status'] ?? 'active').toString();
+    final isActive = json.containsKey('is_active')
+        ? json['is_active'] == true
+        : (!revoked &&
+            !expired &&
+            remaining > 0 &&
+            userStatus.toLowerCase() != 'disabled');
+    return VibeAccessPassItem(
+      id: (json['id'] ?? '').toString(),
+      userId: (json['user_id'] ?? '').toString(),
+      displayName: (json['display_name'] ?? '').toString(),
+      codeHint: (json['code_hint'] ?? '').toString(),
+      maxUses: maxUses,
+      usedCount: usedCount,
+      remainingUses: remaining,
+      maxDevices: (json['max_devices'] as num?)?.toInt() ?? 10,
+      boundDevicesCount: (json['bound_devices_count'] as num?)?.toInt() ?? 0,
+      activeSessionsCount:
+          (json['active_sessions_count'] as num?)?.toInt() ?? 0,
+      userStatus: userStatus,
+      note: (json['note'] ?? '').toString(),
+      createdAt: (json['created_at'] as num?)?.toInt() ?? 0,
+      expiresAt: (json['expires_at'] as num?)?.toInt() ?? 0,
+      revoked: revoked,
+      expired: expired,
+      isActive: isActive,
+    );
+  }
+}
+
+class VibeIssuedAccessPass {
+  const VibeIssuedAccessPass({
+    required this.pass,
+    required this.code,
+    required this.formattedCode,
+    required this.activateUrl,
+  });
+
+  final VibeAccessPassItem pass;
+  final String code;
+  final String formattedCode;
+  final String activateUrl;
+
+  factory VibeIssuedAccessPass.fromJson(Map<String, dynamic> json) {
+    final rawPass = json['pass'];
+    if (rawPass is! Map) {
+      throw const VibeAuthException(
+        statusCode: 500,
+        errorCode: 'INVALID_RESPONSE',
+        message: 'Invalid access pass response format',
+      );
+    }
+    final code = normalizeAccessPassCode((json['code'] ?? '').toString());
+    final formatted = (json['formatted_code'] ?? '').toString().trim();
+    final activateUrl = (json['activate_url'] ?? '').toString().trim();
+    return VibeIssuedAccessPass(
+      pass: VibeAccessPassItem.fromJson(Map<String, dynamic>.from(rawPass)),
+      code: code,
+      formattedCode: formatted.isNotEmpty ? formatted : formatAccessPassCode(code),
+      activateUrl: activateUrl,
+    );
+  }
+}
+
+/// Pure in-memory coordinator bridging cold/warm `viberemote://activate?code=`
+/// launches into the workbench confirmation dialog.
+///
+/// Security invariant: NEVER persists the pending pass code to disk and NEVER
+/// prints plaintext codes to logs.
+class VibePassLinkCoordinator extends ChangeNotifier {
+  VibePassLinkCoordinator();
+
+  static final VibePassLinkCoordinator instance = VibePassLinkCoordinator();
+
+  String? _pendingCode;
+
+  bool get hasPendingCode => _pendingCode != null && _pendingCode!.isNotEmpty;
+
+  bool submitRawCode(String raw) {
+    final extracted = extractPassCodeFromInput(raw);
+    if (extracted.isEmpty) {
+      return false;
+    }
+    _pendingCode = extracted;
+    notifyListeners();
+    return true;
+  }
+
+  bool submitUri(Uri uri) {
+    if (uri.authority.toLowerCase() != 'activate') {
+      return false;
+    }
+    final rawCode = uri.queryParameters['code'] ?? '';
+    return submitRawCode(rawCode);
+  }
+
+  String? peekPendingCode() => _pendingCode;
+
+  String? takePendingCode() {
+    final code = _pendingCode;
+    _pendingCode = null;
+    return code;
+  }
+
+  void clearPendingCode() {
+    if (_pendingCode != null) {
+      _pendingCode = null;
+      notifyListeners();
+    }
+  }
+}
+
 /// Formats a device's online / relative activity time dynamically via [VibeL10n].
 String formatRelativeActiveTime({
   required bool online,
@@ -680,6 +986,12 @@ class VibeAuthException implements Exception {
         return s.authErrInviteRequired;
       case 'INVALID_INVITE':
         return s.authErrInvalidInvite;
+      case 'INVALID_PASS':
+        return s.authErrInvalidPass;
+      case 'PASS_EXPIRED':
+        return s.authErrPassExpired;
+      case 'PASS_EXHAUSTED':
+        return s.authErrPassExhausted;
       case 'REGISTRATION_CLOSED':
         return s.authRegistrationClosedHint;
       case 'ACCOUNT_DISABLED':
@@ -689,6 +1001,9 @@ class VibeAuthException implements Exception {
       case 'RATE_LIMITED':
         if (retryAfter != null && retryAfter! > 0 && retryAfter! <= 120) {
           return s.authErrRateLimitedRetry(retryAfter!);
+        }
+        if (retryAfter != null && retryAfter! > 120) {
+          return s.authErrRateLimitedMinutes((retryAfter! / 60).ceil());
         }
         return s.authErrRateLimitedSend;
       case 'SMS_PHONE_HOURLY_LIMIT':
@@ -780,6 +1095,13 @@ abstract class VibeAuthClient {
     required Map<String, dynamic> deviceInfo,
   });
 
+  Future<VibeLoginResult> passLogin({
+    required String code,
+    required String deviceId,
+    required String deviceUuid,
+    required Map<String, dynamic> deviceInfo,
+  });
+
   Future<VibeMeResponse> getMe();
 
   Future<VibeMeResponse> updateMe({
@@ -817,6 +1139,30 @@ abstract class VibeAuthClient {
   });
 
   Future<VibeInviteItem?> revokeInvite(String code);
+
+  Future<List<VibeAccessPassItem>> listAccessPasses();
+
+  Future<VibeIssuedAccessPass> createAccessPass({
+    required String displayName,
+    required int maxUses,
+    required int expiresInDays,
+    String note = '',
+    int? maxDevices,
+  });
+
+  Future<VibeIssuedAccessPass> reissueAccessPass({
+    required String passId,
+    int? maxUses,
+    int? expiresInDays,
+    String? note,
+    bool revokePrevious = true,
+    bool reactivateUser = false,
+  });
+
+  Future<int> revokeAccessPass(
+    String passId, {
+    bool revokeSessions = false,
+  });
 
   Future<void> logout({
     required String deviceId,
@@ -1005,6 +1351,30 @@ class LiveVibeAuthClient implements VibeAuthClient {
     if (inviteCode != null && normalizeInviteCode(inviteCode).isNotEmpty) {
       payload['invite_code'] = normalizeInviteCode(inviteCode);
     }
+    final resp = await _guard(
+      () => http.post(
+        uri,
+        headers: _jsonHeaders(),
+        body: jsonEncode(payload),
+      ),
+    );
+    return VibeLoginResult.fromJson(_parseOrThrow(resp));
+  }
+
+  @override
+  Future<VibeLoginResult> passLogin({
+    required String code,
+    required String deviceId,
+    required String deviceUuid,
+    required Map<String, dynamic> deviceInfo,
+  }) async {
+    final uri = await _uri('/api/vr/auth/pass-login');
+    final payload = <String, dynamic>{
+      'code': formatAccessPassCode(code),
+      'id': trimID(deviceId),
+      'uuid': deviceUuid,
+      'deviceInfo': deviceInfo,
+    };
     final resp = await _guard(
       () => http.post(
         uri,
@@ -1224,6 +1594,99 @@ class LiveVibeAuthClient implements VibeAuthClient {
   }
 
   @override
+  Future<List<VibeAccessPassItem>> listAccessPasses() async {
+    final uri = await _uri('/api/vr/admin/passes');
+    final resp = await _guard(
+      () => http.get(uri, headers: _jsonHeaders(authenticated: true)),
+    );
+    final data = _parseOrThrow(resp);
+    final rawList = data['passes'];
+    final items = <VibeAccessPassItem>[];
+    if (rawList is List) {
+      for (final item in rawList) {
+        if (item is Map) {
+          items.add(
+            VibeAccessPassItem.fromJson(Map<String, dynamic>.from(item)),
+          );
+        }
+      }
+    }
+    return items;
+  }
+
+  @override
+  Future<VibeIssuedAccessPass> createAccessPass({
+    required String displayName,
+    required int maxUses,
+    required int expiresInDays,
+    String note = '',
+    int? maxDevices,
+  }) async {
+    final uri = await _uri('/api/vr/admin/passes');
+    final payload = <String, dynamic>{
+      'display_name': displayName.trim(),
+      'max_uses': maxUses,
+      'expires_in_days': expiresInDays,
+      'note': note.trim(),
+    };
+    if (maxDevices != null) {
+      payload['max_devices'] = maxDevices;
+    }
+    final resp = await _guard(
+      () => http.post(
+        uri,
+        headers: _jsonHeaders(authenticated: true),
+        body: jsonEncode(payload),
+      ),
+    );
+    return VibeIssuedAccessPass.fromJson(_parseOrThrow(resp));
+  }
+
+  @override
+  Future<VibeIssuedAccessPass> reissueAccessPass({
+    required String passId,
+    int? maxUses,
+    int? expiresInDays,
+    String? note,
+    bool revokePrevious = true,
+    bool reactivateUser = false,
+  }) async {
+    final cleanId = Uri.encodeComponent(passId.trim());
+    final uri = await _uri('/api/vr/admin/passes/$cleanId/reissue');
+    final payload = <String, dynamic>{
+      'revoke_previous': revokePrevious,
+      'reactivate_user': reactivateUser,
+    };
+    if (maxUses != null) payload['max_uses'] = maxUses;
+    if (expiresInDays != null) payload['expires_in_days'] = expiresInDays;
+    if (note != null) payload['note'] = note.trim();
+    final resp = await _guard(
+      () => http.post(
+        uri,
+        headers: _jsonHeaders(authenticated: true),
+        body: jsonEncode(payload),
+      ),
+    );
+    return VibeIssuedAccessPass.fromJson(_parseOrThrow(resp));
+  }
+
+  @override
+  Future<int> revokeAccessPass(
+    String passId, {
+    bool revokeSessions = false,
+  }) async {
+    final cleanId = Uri.encodeComponent(passId.trim());
+    final uri = await _uri(
+      '/api/vr/admin/passes/$cleanId?revoke_sessions=${revokeSessions ? 'true' : 'false'}',
+    );
+    final resp = await _guard(
+      () => http.delete(uri, headers: _jsonHeaders(authenticated: true)),
+    );
+    final data = _parseOrThrow(resp);
+    return (data['revoked_sessions'] as num?)?.toInt() ?? 0;
+  }
+
+  @override
   Future<void> logout({
     required String deviceId,
     required String deviceUuid,
@@ -1411,12 +1874,16 @@ class VibeAuthService extends ChangeNotifier {
   String _currentDeviceId = '';
   List<VibeInviteItem> _invites = const [];
   bool _loadingInvites = false;
+  List<VibeAccessPassItem> _accessPasses = const [];
+  bool _loadingAccessPasses = false;
 
   VibeUserProfile? get currentUser => _currentUser;
   VibeAuthConfig? get authConfig => _authConfig;
   String get currentDeviceId => _currentDeviceId;
   List<VibeInviteItem> get invites => _invites;
   bool get loadingInvites => _loadingInvites;
+  List<VibeAccessPassItem> get accessPasses => _accessPasses;
+  bool get loadingAccessPasses => _loadingAccessPasses;
 
   bool get isLoggedIn =>
       _currentUser != null && _persistence.getAccessToken().isNotEmpty;
@@ -1497,11 +1964,53 @@ class VibeAuthService extends ChangeNotifier {
     return result;
   }
 
+  /// Redeems a 16-character VIP access pass code (or direct link / share text)
+  /// without requiring a phone number or SMS OTP.
+  Future<VibeLoginResult> loginWithPass({
+    required String code,
+  }) async {
+    final normalized = extractPassCodeFromInput(code);
+    if (normalized.isEmpty) {
+      throw const VibeAuthException(
+        statusCode: 400,
+        errorCode: 'INVALID_PASS',
+        message: 'Invalid access pass',
+      );
+    }
+
+    final deviceId = await _persistence.getDeviceId();
+    final deviceUuid = await _persistence.getDeviceUuid();
+    final deviceInfo = await _persistence.getDeviceInfo();
+
+    final result = await _client.passLogin(
+      code: normalized,
+      deviceId: deviceId,
+      deviceUuid: deviceUuid,
+      deviceInfo: deviceInfo,
+    );
+
+    await _persistence.saveSession(
+      accessToken: result.accessToken,
+      user: result.user,
+    );
+    _currentUser = result.user;
+    _currentDeviceId = trimID(deviceId);
+    if (!result.user.hasAdminRole) {
+      _invites = const [];
+      _accessPasses = const [];
+    }
+    notifyListeners();
+
+    unawaited(_persistence.syncOtherModels());
+    return result;
+  }
+
   Future<VibeMeResponse?> refreshProfile({bool quiet = true}) async {
     if (_persistence.getAccessToken().isEmpty) {
       if (_currentUser != null) {
         _currentUser = null;
         _invites = const [];
+        _accessPasses = const [];
         notifyListeners();
       }
       return null;
@@ -1659,6 +2168,7 @@ class VibeAuthService extends ChangeNotifier {
     _currentUser = null;
     _currentDeviceId = '';
     _invites = const [];
+    _accessPasses = const [];
     notifyListeners();
   }
 
@@ -1733,6 +2243,161 @@ class VibeAuthService extends ChangeNotifier {
         );
       }));
       notifyListeners();
+    } on VibeAuthException catch (e) {
+      if (e.isUnauthorized) {
+        await handleSessionExpired();
+      }
+      rethrow;
+    }
+  }
+
+  /// Fetches admin VIP access passes. Strictly a no-op for non-admin accounts.
+  Future<List<VibeAccessPassItem>> fetchAdminPasses() async {
+    if (!isAdmin) {
+      _accessPasses = const [];
+      return _accessPasses;
+    }
+    _loadingAccessPasses = true;
+    notifyListeners();
+    try {
+      final items = await _client.listAccessPasses();
+      _accessPasses = List<VibeAccessPassItem>.unmodifiable(items);
+      return _accessPasses;
+    } on VibeAuthException catch (e) {
+      if (e.isUnauthorized) {
+        await handleSessionExpired();
+      }
+      rethrow;
+    } finally {
+      _loadingAccessPasses = false;
+      notifyListeners();
+    }
+  }
+
+  Future<VibeIssuedAccessPass> createAdminPass({
+    required String displayName,
+    required int maxUses,
+    required int expiresInDays,
+    String note = '',
+    int? maxDevices,
+  }) async {
+    if (!isAdmin) {
+      throw const VibeAuthException(
+        statusCode: 403,
+        errorCode: 'FORBIDDEN',
+        message: 'Forbidden',
+      );
+    }
+    try {
+      final issued = await _client.createAccessPass(
+        displayName: displayName,
+        maxUses: maxUses,
+        expiresInDays: expiresInDays,
+        note: note,
+        maxDevices: maxDevices,
+      );
+      _accessPasses =
+          List<VibeAccessPassItem>.unmodifiable([issued.pass, ..._accessPasses]);
+      notifyListeners();
+      return issued;
+    } on VibeAuthException catch (e) {
+      if (e.isUnauthorized) {
+        await handleSessionExpired();
+      }
+      rethrow;
+    }
+  }
+
+  Future<VibeIssuedAccessPass> reissueAdminPass({
+    required String passId,
+    int? maxUses,
+    int? expiresInDays,
+    String? note,
+    bool revokePrevious = true,
+    bool reactivateUser = false,
+  }) async {
+    if (!isAdmin) {
+      throw const VibeAuthException(
+        statusCode: 403,
+        errorCode: 'FORBIDDEN',
+        message: 'Forbidden',
+      );
+    }
+    try {
+      final issued = await _client.reissueAccessPass(
+        passId: passId,
+        maxUses: maxUses,
+        expiresInDays: expiresInDays,
+        note: note,
+        revokePrevious: revokePrevious,
+        reactivateUser: reactivateUser,
+      );
+      try {
+        final refreshed = await _client.listAccessPasses();
+        _accessPasses = List<VibeAccessPassItem>.unmodifiable(refreshed);
+      } catch (_) {
+        _accessPasses = List<VibeAccessPassItem>.unmodifiable(
+          [issued.pass, ..._accessPasses.where((p) => p.id != issued.pass.id)],
+        );
+      }
+      notifyListeners();
+      return issued;
+    } on VibeAuthException catch (e) {
+      if (e.isUnauthorized) {
+        await handleSessionExpired();
+      }
+      rethrow;
+    }
+  }
+
+  Future<int> revokeAdminPass(
+    String passId, {
+    bool revokeSessions = false,
+  }) async {
+    if (!isAdmin) {
+      throw const VibeAuthException(
+        statusCode: 403,
+        errorCode: 'FORBIDDEN',
+        message: 'Forbidden',
+      );
+    }
+    try {
+      final revokedSessions = await _client.revokeAccessPass(
+        passId,
+        revokeSessions: revokeSessions,
+      );
+      try {
+        final refreshed = await _client.listAccessPasses();
+        _accessPasses = List<VibeAccessPassItem>.unmodifiable(refreshed);
+      } catch (_) {
+        _accessPasses = List<VibeAccessPassItem>.unmodifiable(
+          _accessPasses.map((item) {
+            if (item.id != passId) return item;
+            return VibeAccessPassItem(
+              id: item.id,
+              userId: item.userId,
+              displayName: item.displayName,
+              codeHint: item.codeHint,
+              maxUses: item.maxUses,
+              usedCount: item.usedCount,
+              remainingUses: item.remainingUses,
+              maxDevices: item.maxDevices,
+              boundDevicesCount: item.boundDevicesCount,
+              activeSessionsCount:
+                  revokeSessions ? 0 : item.activeSessionsCount,
+              userStatus: revokeSessions ? 'disabled' : item.userStatus,
+              note: item.note,
+              createdAt: item.createdAt,
+              expiresAt: item.expiresAt,
+              revoked: true,
+              expired: item.expired,
+              isActive: false,
+            );
+          }),
+        );
+      }
+      notifyListeners();
+      return revokedSessions;
     } on VibeAuthException catch (e) {
       if (e.isUnauthorized) {
         await handleSessionExpired();

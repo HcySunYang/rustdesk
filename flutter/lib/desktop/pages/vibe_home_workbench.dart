@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart' hide Dialog;
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
@@ -115,7 +116,12 @@ class VibeHomeWorkbench extends StatefulWidget {
     this.kvmController,
     this.deskSyncController,
     this.tailscaleController,
+    this.authService,
+    this.passLinkCoordinator,
+    this.devicesController,
+    this.onNotice,
     this.bindNativeMenuChannel = true,
+    this.enableLiveRuntime = true,
   });
 
   /// Registered by the active macOS workbench so external callers of
@@ -133,7 +139,12 @@ class VibeHomeWorkbench extends StatefulWidget {
   final VibeKvmController? kvmController;
   final VibeDeskSyncController? deskSyncController;
   final VibeTailscaleController? tailscaleController;
+  final VibeAuthService? authService;
+  final VibePassLinkCoordinator? passLinkCoordinator;
+  final VibeDevicesController? devicesController;
+  final ValueChanged<String>? onNotice;
   final bool bindNativeMenuChannel;
+  final bool enableLiveRuntime;
 
   @override
   State<VibeHomeWorkbench> createState() => _VibeHomeWorkbenchState();
@@ -143,8 +154,10 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     with WidgetsBindingObserver {
   static const MethodChannel _macHostChannel = MethodChannel('viberemote/host');
 
-  final VibeAuthService _authService = VibeAuthService.instance;
+  late final VibeAuthService _authService;
+  late final VibePassLinkCoordinator _passLinkCoordinator;
   late final VibeDevicesController _devicesController;
+  late final bool _ownsDevicesController;
   late final VibeUpdateController _updateController;
   late final bool _ownsUpdateController;
   late final VibeKvmController _kvmController;
@@ -172,6 +185,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
   bool _queryingPermanentPassword = false;
   bool _watchingInputMonitoring = false;
   bool _updateDialogOpen = false;
+  bool _passDialogOpen = false;
   bool _kvmSetupDialogOpen = false;
   bool _kvmPasswordDialogOpen = false;
   String? _activeTofuDialogTraceId;
@@ -184,6 +198,9 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _authService = widget.authService ?? VibeAuthService.instance;
+    _passLinkCoordinator =
+        widget.passLinkCoordinator ?? VibePassLinkCoordinator.instance;
     _svcStopped = Get.isRegistered<RxBool>(tag: 'stop-service')
         ? Get.find<RxBool>(tag: 'stop-service')
         : false.obs;
@@ -193,36 +210,51 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     _ownsUpdateController = widget.updateController == null;
     _updateController = widget.updateController ?? VibeUpdateController();
     _updateController.addListener(_onUpdateChanged);
-    unawaited(_updateController.initialize());
+    if (widget.enableLiveRuntime) {
+      unawaited(_updateController.initialize());
+    }
 
     _ownsKvmController = widget.kvmController == null;
     _kvmController = widget.kvmController ??
         VibeKvmController(onDragFeedback: _handleKvmDragFeedback);
     _kvmController.addListener(_onKvmChanged);
-    unawaited(_kvmController.initialize());
+    if (widget.enableLiveRuntime) {
+      unawaited(_kvmController.initialize());
+    }
 
     _ownsDeskSyncController = widget.deskSyncController == null;
     _deskSyncController = widget.deskSyncController ?? VibeDeskSyncController();
-    unawaited(_deskSyncController.initialize());
+    if (widget.enableLiveRuntime) {
+      unawaited(_deskSyncController.initialize());
+    }
 
     _ownsTailscaleController = widget.tailscaleController == null;
     _tailscaleController =
         widget.tailscaleController ?? VibeTailscaleController();
     _tailscaleController.addListener(_onTailscaleChanged);
-    unawaited(_tailscaleController.initialize());
+    if (widget.enableLiveRuntime) {
+      unawaited(_tailscaleController.initialize());
+    }
 
-    _devicesController = VibeDevicesController.live(
-      onUnauthorized: _handleAuthExpired,
-      onReleaseHint: (hint) => _updateController.onServerReleaseHint(
-        version: hint.version,
-        buildNumber: hint.buildNumber,
-      ),
-    );
+    _ownsDevicesController = widget.devicesController == null;
+    _devicesController = widget.devicesController ??
+        VibeDevicesController.live(
+          onUnauthorized: _handleAuthExpired,
+          onReleaseHint: (hint) => _updateController.onServerReleaseHint(
+            version: hint.version,
+            buildNumber: hint.buildNumber,
+          ),
+        );
     _devicesController.addListener(_onDevicesChanged);
-    _devicesController.attachLiveRuntime();
-    _devicesController.refresh();
+    if (widget.enableLiveRuntime) {
+      _devicesController.attachLiveRuntime();
+      _devicesController.refresh();
+    }
 
-    if (isMacOS && !isWeb && widget.bindNativeMenuChannel) {
+    if (isMacOS &&
+        !isWeb &&
+        widget.bindNativeMenuChannel &&
+        widget.enableLiveRuntime) {
       _macHostChannel.setMethodCallHandler(_handleMacHostMethodCall);
       _boundNativeMenuChannel = true;
       unawaited(_drainPendingMacHostMethod());
@@ -230,36 +262,44 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     }
 
     _authService.addListener(_onAuthChanged);
-    _refreshAuthState();
-
-    gFFI.serverModel.addListener(_onServerModelChanged);
-
-    _svcStoppedWorker = ever<bool>(_svcStopped, (_) {
-      _syncNativeStatusBarMenu();
-      if (mounted) setState(() {});
-    });
-    _svcStatusWorker = ever<SvcStatus>(stateGlobal.svcStatus, (next) {
-      final becameReady =
-          _lastSvcStatus != SvcStatus.ready && next == SvcStatus.ready;
-      _lastSvcStatus = next;
-      if (becameReady) {
-        _refreshPermanentPasswordState();
-      }
-      _syncNativeStatusBarMenu();
-      if (mounted) setState(() {});
-    });
-    _userNameWorker = ever<String>(gFFI.userModel.userName, (_) {
-      if (mounted) setState(() {});
+    _passLinkCoordinator.addListener(_onPassLinkChanged);
+    if (widget.enableLiveRuntime) {
+      _refreshAuthState();
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _maybeShowPassActivationDialog();
     });
 
-    VibeHomeWorkbench.activeOpenSettingsHandler = _handleExternalOpenSettings;
-    VibeHomeWorkbench.activeOpenTailscaleSettingsHandler =
-        _openTailscaleSettings;
+    if (widget.enableLiveRuntime) {
+      gFFI.serverModel.addListener(_onServerModelChanged);
 
-    _refreshPermanentPasswordState();
-    _statusTimer = periodic_immediate(const Duration(seconds: 1), () async {
-      await _pollRuntimeState();
-    });
+      _svcStoppedWorker = ever<bool>(_svcStopped, (_) {
+        _syncNativeStatusBarMenu();
+        if (mounted) setState(() {});
+      });
+      _svcStatusWorker = ever<SvcStatus>(stateGlobal.svcStatus, (next) {
+        final becameReady =
+            _lastSvcStatus != SvcStatus.ready && next == SvcStatus.ready;
+        _lastSvcStatus = next;
+        if (becameReady) {
+          _refreshPermanentPasswordState();
+        }
+        _syncNativeStatusBarMenu();
+        if (mounted) setState(() {});
+      });
+      _userNameWorker = ever<String>(gFFI.userModel.userName, (_) {
+        if (mounted) setState(() {});
+      });
+
+      VibeHomeWorkbench.activeOpenSettingsHandler = _handleExternalOpenSettings;
+      VibeHomeWorkbench.activeOpenTailscaleSettingsHandler =
+          _openTailscaleSettings;
+
+      _refreshPermanentPasswordState();
+      _statusTimer = periodic_immediate(const Duration(seconds: 1), () async {
+        await _pollRuntimeState();
+      });
+    }
   }
 
   @override
@@ -281,7 +321,10 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     _svcStoppedWorker?.dispose();
     _svcStatusWorker?.dispose();
     _userNameWorker?.dispose();
-    gFFI.serverModel.removeListener(_onServerModelChanged);
+    if (widget.enableLiveRuntime) {
+      gFFI.serverModel.removeListener(_onServerModelChanged);
+    }
+    _passLinkCoordinator.removeListener(_onPassLinkChanged);
     _authService.removeListener(_onAuthChanged);
     _updateController.removeListener(_onUpdateChanged);
     if (_ownsUpdateController) {
@@ -299,16 +342,20 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       _tailscaleController.dispose();
     }
     _devicesController.removeListener(_onDevicesChanged);
-    _devicesController.dispose();
+    if (_ownsDevicesController) {
+      _devicesController.dispose();
+    }
     super.dispose();
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _syncNativeStatusBarMenu(localeOverride: context.vibeLocale);
-    _kvmController.syncNativePresentation();
-    _deskSyncController.syncNativePresentation();
+    if (widget.enableLiveRuntime) {
+      _syncNativeStatusBarMenu(localeOverride: context.vibeLocale);
+      _kvmController.syncNativePresentation();
+      _deskSyncController.syncNativePresentation();
+    }
   }
 
   int get _activeIncomingSessionCount {
@@ -807,6 +854,86 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     }
   }
 
+  void _emitNotice(String message) {
+    if (widget.onNotice != null) {
+      widget.onNotice!(message);
+    } else {
+      showToast(message);
+    }
+  }
+
+  void _onPassLinkChanged() {
+    if (!mounted) return;
+    if (WidgetsBinding.instance.schedulerPhase == SchedulerPhase.idle) {
+      unawaited(_maybeShowPassActivationDialog());
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _maybeShowPassActivationDialog();
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+  }
+
+  Future<void> _maybeShowPassActivationDialog() async {
+    if (!mounted || _passDialogOpen) return;
+    final pendingCode = _passLinkCoordinator.peekPendingCode();
+    if (pendingCode == null || pendingCode.isEmpty) return;
+
+    _passDialogOpen = true;
+    final isCurrentlyLoggedIn = widget.enableLiveRuntime
+        ? (_authService.isLoggedIn || gFFI.userModel.isLogin)
+        : _authService.isLoggedIn;
+    final currentUserName = _authService.currentUser?.effectiveDisplayName ??
+        (widget.enableLiveRuntime ? gFFI.userModel.displayNameOrUserName : '');
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    VibeLoginResult? result;
+    try {
+      result = await showGeneralDialog<VibeLoginResult?>(
+        context: context,
+        barrierDismissible: true,
+        barrierLabel: context.vibeL10n.passDialogTitle,
+        barrierColor: Colors.black.withAlpha(isDark ? 145 : 75),
+        transitionDuration: const Duration(milliseconds: 160),
+        pageBuilder: (ctx, animation, secondaryAnimation) =>
+            _VibePassActivationDialog(
+          authService: _authService,
+          pendingCode: pendingCode,
+          isAuthenticated: isCurrentlyLoggedIn,
+          currentUserName: currentUserName,
+        ),
+      );
+    } finally {
+      _passDialogOpen = false;
+    }
+
+    if (!mounted) return;
+    if (result != null) {
+      // Only clear if the coordinator still holds this code (preserve a newer
+      // link that may have arrived while activating).
+      if (_passLinkCoordinator.peekPendingCode() == pendingCode) {
+        _passLinkCoordinator.clearPendingCode();
+      }
+      unawaited(_devicesController.refresh());
+      if (_authService.isAdmin) {
+        unawaited(_authService.fetchInvites().catchError((_) => const <VibeInviteItem>[]));
+        unawaited(_authService.fetchAdminPasses().catchError((_) => const <VibeAccessPassItem>[]));
+      }
+      _emitNotice(
+        context.vibeL10n.passDialogWelcomeToast(result.user.effectiveDisplayName),
+      );
+    } else {
+      if (_passLinkCoordinator.peekPendingCode() == pendingCode) {
+        _passLinkCoordinator.clearPendingCode();
+      }
+    }
+
+    if (mounted && _passLinkCoordinator.hasPendingCode) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _maybeShowPassActivationDialog();
+      });
+    }
+  }
+
   void _onAuthChanged() {
     if (mounted) setState(() {});
   }
@@ -816,6 +943,9 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     if (mounted && me != null && _authService.isAdmin) {
       try {
         await _authService.fetchInvites();
+      } catch (_) {}
+      try {
+        await _authService.fetchAdminPasses();
       } catch (_) {}
     }
   }
@@ -1145,12 +1275,16 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
         try {
           await _authService.fetchInvites();
         } catch (_) {}
+        try {
+          await _authService.fetchAdminPasses();
+        } catch (_) {}
       }
     }
   }
 
   Future<void> _handleOpenAccountCenter({
     bool initialCreateInvite = false,
+    bool initialOpenPassCreator = false,
   }) async {
     if (!_authService.isLoggedIn && !gFFI.userModel.isLogin) {
       await _handleLogin();
@@ -1172,6 +1306,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       context,
       authService: _authService,
       initialCreateInvite: initialCreateInvite,
+      initialOpenPassCreator: initialOpenPassCreator,
       onDevicesMutated: () => _devicesController.refresh(),
       onSignedOut: () => _devicesController.refresh(),
     );
@@ -1207,18 +1342,22 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     final l10n = context.vibeL10n;
     final resolvedGatewayHost =
         _gatewayHost.isEmpty ? l10n.gatewayNotConfigured : _gatewayHost;
-    final currentThemeMode = MyTheme.getThemeModePreference();
+    final currentThemeMode = widget.enableLiveRuntime
+        ? MyTheme.getThemeModePreference()
+        : ThemeMode.light;
     final authUser = _authService.currentUser;
-    final loggedIn = _authService.isLoggedIn || gFFI.userModel.isLogin;
+    final loggedIn = widget.enableLiveRuntime
+        ? (_authService.isLoggedIn || gFFI.userModel.isLogin)
+        : _authService.isLoggedIn;
     final displayName = authUser?.effectiveDisplayName ??
-        gFFI.userModel.displayNameOrUserName;
+        (widget.enableLiveRuntime ? gFFI.userModel.displayNameOrUserName : '');
     final maskedPhone = authUser?.maskedPhone ?? '';
     return VibeHomeWorkbenchView(
       devices: _devicesController.devices,
       serverTime: _devicesController.serverTime,
-      isLoading: !_devicesController.hasLoadedOnce,
+      isLoading: widget.enableLiveRuntime ? !_devicesController.hasLoadedOnce : false,
       isRefreshing: _devicesController.isRefreshing,
-      myId: gFFI.serverModel.serverId.text,
+      myId: widget.enableLiveRuntime ? gFFI.serverModel.serverId.text : '999888777',
       gatewayHost: resolvedGatewayHost,
       svcStatus: stateGlobal.svcStatus.value,
       svcStopped: _svcStopped.value,
@@ -1240,7 +1379,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
         setState(() {
           _activeNav = tab;
         });
-        if (leavingSettings) {
+        if (leavingSettings && widget.enableLiveRuntime) {
           _refreshPermanentPasswordState();
           if (gFFI.userModel.isLogin &&
               bind.mainGetLocalOption(key: 'access_token').trim().isNotEmpty &&
@@ -1258,6 +1397,8 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       onOpenAccountCenter: () => _handleOpenAccountCenter(),
       onQuickCreateInvite: () =>
           _handleOpenAccountCenter(initialCreateInvite: true),
+      onQuickCreatePass: () =>
+          _handleOpenAccountCenter(initialOpenPassCreator: true),
       onCopyInvite: _handleCopyInvite,
       onOpenContact: () => showVibeContactModal(context),
       onRequestPermission: _requestPermission,
@@ -1392,6 +1533,7 @@ class VibeHomeWorkbenchView extends StatefulWidget {
     required this.onLogout,
     this.onOpenAccountCenter,
     this.onQuickCreateInvite,
+    this.onQuickCreatePass,
     this.onCopyInvite,
     this.onOpenContact,
     required this.onRequestPermission,
@@ -1455,6 +1597,7 @@ class VibeHomeWorkbenchView extends StatefulWidget {
   final VoidCallback onLogout;
   final VoidCallback? onOpenAccountCenter;
   final VoidCallback? onQuickCreateInvite;
+  final VoidCallback? onQuickCreatePass;
   final ValueChanged<VibeInviteItem>? onCopyInvite;
   final VoidCallback? onOpenContact;
   final ValueChanged<VibePermissionKind> onRequestPermission;
@@ -2103,18 +2246,24 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                               color: glass.textPrimary,
                             ),
                           ),
-                          if (widget.maskedPhone.trim().isNotEmpty) ...[
-                            const SizedBox(height: 2),
-                            Text(
-                              widget.maskedPhone.trim(),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: glass.monoStyle(
-                                fontSize: 11.5,
-                                color: glass.textSecondary,
-                              ),
-                            ),
-                          ],
+                          const SizedBox(height: 2),
+                          Text(
+                            widget.maskedPhone.trim().isNotEmpty
+                                ? widget.maskedPhone.trim()
+                                : l10n.accountDirectAccessSubtitle,
+                            key: const ValueKey('vibe-sidebar-account-subtitle'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: widget.maskedPhone.trim().isNotEmpty
+                                ? glass.monoStyle(
+                                    fontSize: 11.5,
+                                    color: glass.textSecondary,
+                                  )
+                                : TextStyle(
+                                    fontSize: 11.5,
+                                    color: glass.textSecondary,
+                                  ),
+                          ),
                         ],
                       ),
                     ),
@@ -2370,6 +2519,42 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                   fontWeight: FontWeight.w700,
                   color: glass.amber,
                 ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          InkWell(
+            key: const ValueKey('vibe-sidebar-create-pass-btn'),
+            borderRadius: BorderRadius.circular(9),
+            onTap: widget.onQuickCreatePass ?? widget.onOpenAccountCenter,
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
+              decoration: BoxDecoration(
+                color: glass.isDark
+                    ? const Color.fromRGBO(251, 191, 36, 0.10)
+                    : Colors.white.withAlpha(190),
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: glass.amber.withAlpha(80)),
+              ),
+              alignment: Alignment.center,
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.link_rounded, size: 13, color: glass.amber),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      l10n.workbenchAdminDirectPassBtn,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: glass.amber,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -4691,6 +4876,191 @@ class _VibeTailscaleDiscoveredSection extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _VibePassActivationDialog extends StatefulWidget {
+  const _VibePassActivationDialog({
+    required this.authService,
+    required this.pendingCode,
+    required this.isAuthenticated,
+    required this.currentUserName,
+  });
+
+  final VibeAuthService authService;
+  final String pendingCode;
+  final bool isAuthenticated;
+  final String currentUserName;
+
+  @override
+  State<_VibePassActivationDialog> createState() =>
+      _VibePassActivationDialogState();
+}
+
+class _VibePassActivationDialogState extends State<_VibePassActivationDialog> {
+  bool _busy = false;
+  String Function(VibeStrings l10n)? _errorBuilder;
+
+  Future<void> _confirm() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _errorBuilder = null;
+    });
+    try {
+      final result =
+          await widget.authService.loginWithPass(code: widget.pendingCode);
+      if (!mounted) return;
+      Navigator.of(context).pop(result);
+    } on VibeAuthException catch (e) {
+      if (!mounted) return;
+      setState(() => _errorBuilder = (s) => e.localizedMessage(s));
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _errorBuilder = (s) => s.authErrGeneric);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
+    final errorText = _errorBuilder?.call(l10n);
+    final currentName = widget.currentUserName.trim().isNotEmpty
+        ? widget.currentUserName.trim()
+        : l10n.workbenchDefaultUserName;
+
+    return VibeGlassDialogShell(
+      key: const ValueKey('vibe-pass-activation-dialog'),
+      contentBoxConstraints: const BoxConstraints(maxWidth: 440, minWidth: 340),
+      onCancel: _busy ? null : () => Navigator.of(context).pop(null),
+      onSubmit: _busy ? null : _confirm,
+      title: Row(
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: widget.isAuthenticated ? glass.amberSoft : glass.brandSoft,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            alignment: Alignment.center,
+            child: Icon(
+              widget.isAuthenticated
+                  ? Icons.warning_amber_rounded
+                  : Icons.link_rounded,
+              size: 19,
+              color: widget.isAuthenticated
+                  ? glass.amber
+                  : glass.brandOrbitStart,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              l10n.passDialogTitle,
+              style: TextStyle(
+                fontSize: 15.5,
+                fontWeight: FontWeight.w700,
+                color: glass.textPrimary,
+              ),
+            ),
+          ),
+        ],
+      ),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (widget.isAuthenticated) ...[
+            Container(
+              key: const ValueKey('vibe-pass-dialog-switch-warning'),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: glass.coralSoft,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: glass.coral.withAlpha(95)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.warning_amber_rounded,
+                    size: 18,
+                    color: glass.coral,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      l10n.passDialogSwitchWarning(currentName),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.45,
+                        fontWeight: FontWeight.w600,
+                        color: glass.coral,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          Text(
+            l10n.passDialogUnauthDesc,
+            style: TextStyle(
+              fontSize: 13,
+              height: 1.5,
+              color: glass.textSecondary,
+            ),
+          ),
+          if (errorText != null) ...[
+            const SizedBox(height: 12),
+            Container(
+              key: const ValueKey('vibe-pass-dialog-error'),
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+              decoration: BoxDecoration(
+                color: glass.coralSoft,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: glass.coral.withAlpha(85)),
+              ),
+              child: Text(
+                errorText,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: glass.coral,
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        VibeGlassDialogButton(
+          key: const ValueKey('vibe-pass-dialog-cancel-btn'),
+          label: widget.isAuthenticated
+              ? l10n.passDialogKeepCurrentBtn
+              : l10n.commonCancel,
+          variant: VibeGlassButtonVariant.secondary,
+          onPressed: _busy ? null : () => Navigator.of(context).pop(null),
+        ),
+        VibeGlassDialogButton(
+          key: const ValueKey('vibe-pass-dialog-confirm-btn'),
+          label: _busy
+              ? l10n.passDialogActivatingBtn
+              : (widget.isAuthenticated
+                  ? l10n.passDialogSwitchActivateBtn
+                  : l10n.passDialogActivateBtn),
+          variant: widget.isAuthenticated
+              ? VibeGlassButtonVariant.danger
+              : VibeGlassButtonVariant.primary,
+          onPressed: _busy ? null : _confirm,
+        ),
+      ],
     );
   }
 }

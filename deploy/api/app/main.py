@@ -18,6 +18,11 @@ from app.config import Settings, load_settings
 from app.release_cache import ReleaseCache, ReleaseFetcher
 from app.signal import SignalHub, register_signal_routes
 from app.db import (
+    AccessPassAdminTargetError,
+    AccessPassExhaustedError,
+    AccessPassExpiredError,
+    AccessPassInvalidError,
+    AccessPassNotFoundError,
     AccountDisabledError,
     Database,
     DeviceLimitExceededError,
@@ -29,16 +34,23 @@ from app.db import (
     RegistrationClosedError,
 )
 from app.security import (
+    ACCESS_PASS_RE,
+    AccessPassRateLimiter,
     RebindTicketStore,
     SliderCaptchaStore,
     compute_phone_hmac,
     decrypt_phone,
     encrypt_phone,
+    format_access_pass_code,
     format_invite_code,
+    generate_access_pass_code,
     generate_access_token,
     generate_invite_code,
+    hash_access_pass,
     hash_token,
+    mask_access_pass_code,
     mask_phone,
+    normalize_access_pass_code,
     normalize_cn_phone,
     normalize_invite_code,
     resolve_client_ip,
@@ -325,6 +337,7 @@ def create_app(
 
     captcha_store = SliderCaptchaStore(cfg.token_secret, time_fn=time_fn)
     rebind_store = RebindTicketStore(cfg.token_secret, time_fn=time_fn)
+    pass_rate_limiter = AccessPassRateLimiter(time_fn=time_fn)
     release_cache = ReleaseCache(
         cfg.portal_url,
         poll_interval_seconds=cfg.release_poll_interval_seconds,
@@ -367,6 +380,7 @@ def create_app(
     app.state.sms_provider = provider
     app.state.captcha_store = captcha_store
     app.state.rebind_store = rebind_store
+    app.state.pass_rate_limiter = pass_rate_limiter
     app.state.release_cache = release_cache
     app.state.signal_hub = hub
 
@@ -1005,6 +1019,103 @@ def create_app(
             },
         )
 
+    @app.post("/api/vr/auth/pass-login")
+    async def vr_auth_pass_login(request: Request) -> JSONResponse:
+        client_ip = get_client_ip(request)
+        retry_after = pass_rate_limiter.check_blocked(client_ip)
+        if retry_after is not None:
+            return _error_response(
+                429,
+                "尝试过于频繁，请稍后再试",
+                "RATE_LIMITED",
+                retry_after=retry_after,
+            )
+
+        payload = await _parse_json_object(request)
+        raw_code = payload.get("code")
+        norm_code = normalize_access_pass_code(raw_code) if isinstance(raw_code, str) else ""
+        if not ACCESS_PASS_RE.fullmatch(norm_code):
+            pass_rate_limiter.record_failure(client_ip)
+            logger.warning("Pass login rejected reason=invalid_format ip=%s", client_ip)
+            return _error_response(400, "通行码无效或已失效", "INVALID_PASS")
+
+        raw_id = payload.get("id")
+        device_id = raw_id if isinstance(raw_id, str) and DEVICE_ID_RE.fullmatch(raw_id) else ""
+        device_uuid = _truncate_str(payload.get("uuid"), 128).strip()
+        raw_device_info = payload.get("deviceInfo")
+        if isinstance(raw_device_info, dict):
+            device_name = _truncate_str(raw_device_info.get("name"), 128).strip()
+            os_name = _truncate_str(raw_device_info.get("os"), 64).strip()
+            app_version = _truncate_str(
+                raw_device_info.get("version") or payload.get("version"), 32
+            ).strip()
+        else:
+            device_name = ""
+            os_name = ""
+            app_version = _truncate_str(payload.get("version"), 32).strip()
+
+        pass_hash = hash_access_pass(norm_code, cfg.token_secret)
+        access_token = generate_access_token()
+        token_hash = hash_token(access_token, cfg.token_secret)
+
+        try:
+            user, device_bound, quota_exceeded, bound_count = await asyncio.to_thread(
+                db.redeem_access_pass,
+                pass_hash=pass_hash,
+                token_hash=token_hash,
+                token_ttl_seconds=cfg.token_ttl_seconds,
+                device_id=device_id,
+                device_uuid=device_uuid,
+                device_name=device_name,
+                os_name=os_name,
+                app_version=app_version,
+                client_ip=client_ip,
+            )
+        except AccessPassInvalidError:
+            pass_rate_limiter.record_failure(client_ip)
+            logger.warning(
+                "Pass login rejected reason=invalid device_id=%s ip=%s",
+                device_id or "-",
+                client_ip,
+            )
+            return _error_response(400, "通行码无效或已失效", "INVALID_PASS")
+        except AccessPassExpiredError:
+            pass_rate_limiter.record_failure(client_ip)
+            logger.warning(
+                "Pass login rejected reason=expired device_id=%s ip=%s",
+                device_id or "-",
+                client_ip,
+            )
+            return _error_response(400, "通行码已过有效期，请联系站长补发", "PASS_EXPIRED")
+        except AccessPassExhaustedError:
+            pass_rate_limiter.record_failure(client_ip)
+            logger.warning(
+                "Pass login rejected reason=exhausted device_id=%s ip=%s",
+                device_id or "-",
+                client_ip,
+            )
+            return _error_response(400, "通行码激活次数已用完，请联系站长补发", "PASS_EXHAUSTED")
+
+        logger.info(
+            "Pass login success uid=%s device_id=%s ip=%s",
+            user["id"],
+            device_id or "-",
+            client_ip,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={
+                "access_token": access_token,
+                "type": "access_token",
+                "token_type": "Bearer",
+                "expires_in": cfg.token_ttl_seconds,
+                "is_new_user": False,
+                "device_bound": device_bound,
+                "device_quota_exceeded": quota_exceeded,
+                "user": build_user_payload(user, bound_count),
+            },
+        )
+
     # ------------------------------------------------------------------
     # 4. Account Center (/api/vr/me/*)
     # ------------------------------------------------------------------
@@ -1533,6 +1644,279 @@ def create_app(
         return JSONResponse(
             status_code=200,
             content={"ok": True, "enabled": True, "latest_release": latest},
+        )
+
+    # ------------------------------------------------------------------
+    # 5b. Admin VIP Access Pass Endpoints (/api/vr/admin/passes*)
+    # ------------------------------------------------------------------
+    @app.get("/api/vr/admin/passes")
+    async def vr_admin_list_passes(request: Request) -> JSONResponse:
+        _admin, err = await require_admin_async(request)
+        if err is not None:
+            return err
+        now = db.now()
+        passes = await asyncio.to_thread(db.list_access_passes, 200)
+        return JSONResponse(
+            status_code=200,
+            content={
+                "passes": passes,
+                "server_time": now,
+            },
+        )
+
+    @app.post("/api/vr/admin/passes")
+    async def vr_admin_create_pass(request: Request) -> JSONResponse:
+        admin, err = await require_admin_async(request)
+        if err is not None:
+            return err
+        payload = await _parse_json_object(request)
+
+        raw_dn = payload.get("display_name")
+        if not isinstance(raw_dn, str):
+            return _error_response(400, "对方称呼不能为空", "INVALID_DISPLAY_NAME")
+        display_name = raw_dn.strip()
+        if len(display_name) < 1 or len(display_name) > 24 or _has_control_chars(display_name):
+            return _error_response(
+                400,
+                "对方称呼须为 1–24 个字符且不含控制字符",
+                "INVALID_DISPLAY_NAME",
+            )
+
+        max_uses = payload.get("max_uses", 5)
+        if not isinstance(max_uses, int) or isinstance(max_uses, bool) or not (1 <= max_uses <= 50):
+            return _error_response(
+                400, "max_uses must be an integer between 1 and 50", "INVALID_FIELD"
+            )
+
+        raw_max_devices = payload.get("max_devices")
+        if raw_max_devices is None:
+            max_devices = min(32, max(10, max_uses))
+        elif (
+            not isinstance(raw_max_devices, int)
+            or isinstance(raw_max_devices, bool)
+            or not (1 <= raw_max_devices <= 32)
+        ):
+            return _error_response(
+                400, "max_devices must be an integer between 1 and 32", "INVALID_FIELD"
+            )
+        else:
+            max_devices = raw_max_devices
+
+        expires_in_days = payload.get("expires_in_days", 14)
+        if (
+            not isinstance(expires_in_days, int)
+            or isinstance(expires_in_days, bool)
+            or not (1 <= expires_in_days <= 365)
+        ):
+            return _error_response(
+                400,
+                "expires_in_days must be an integer between 1 and 365",
+                "INVALID_FIELD",
+            )
+
+        raw_note = payload.get("note", "")
+        if raw_note is None:
+            note = ""
+        elif not isinstance(raw_note, str):
+            return _error_response(400, "Invalid note", "INVALID_FIELD")
+        else:
+            note = raw_note.strip()
+            if len(note) > 128 or _has_control_chars(note):
+                return _error_response(400, "Invalid note", "INVALID_FIELD")
+
+        expires_at = db.now() + expires_in_days * 86400
+        created: dict[str, Any] | None = None
+        raw_code = ""
+        for _ in range(5):
+            raw_code = generate_access_pass_code()
+            pass_hash = hash_access_pass(raw_code, cfg.token_secret)
+            code_hint = mask_access_pass_code(raw_code)
+            try:
+                created = await asyncio.to_thread(
+                    db.create_vip_user_and_pass,
+                    display_name=display_name,
+                    pass_hash=pass_hash,
+                    code_hint=code_hint,
+                    max_uses=max_uses,
+                    max_devices=max_devices,
+                    expires_at=expires_at,
+                    note=note,
+                    created_by=admin["id"],
+                )
+                break
+            except IntegrityError:
+                continue
+
+        if created is None:
+            return _error_response(
+                500, "Failed to allocate access pass", "PASS_GENERATION_FAILED"
+            )
+
+        formatted = format_access_pass_code(raw_code)
+        logger.info(
+            "Admin uid=%s created access pass id=%s target_uid=%s max_uses=%d",
+            admin["id"],
+            created["id"],
+            created["user_id"],
+            max_uses,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={
+                "pass": created,
+                "code": raw_code,
+                "formatted_code": formatted,
+                "activate_url": f"viberemote://activate?code={formatted}",
+            },
+        )
+
+    @app.post("/api/vr/admin/passes/{pass_id}/reissue")
+    async def vr_admin_reissue_pass(request: Request, pass_id: str) -> JSONResponse:
+        admin, err = await require_admin_async(request)
+        if err is not None:
+            return err
+        payload = await _parse_json_object(request, allow_empty=True)
+
+        max_uses = payload.get("max_uses", 3)
+        if not isinstance(max_uses, int) or isinstance(max_uses, bool) or not (1 <= max_uses <= 50):
+            return _error_response(
+                400, "max_uses must be an integer between 1 and 50", "INVALID_FIELD"
+            )
+
+        expires_in_days = payload.get("expires_in_days", 14)
+        if (
+            not isinstance(expires_in_days, int)
+            or isinstance(expires_in_days, bool)
+            or not (1 <= expires_in_days <= 365)
+        ):
+            return _error_response(
+                400,
+                "expires_in_days must be an integer between 1 and 365",
+                "INVALID_FIELD",
+            )
+
+        note: str | None = None
+        if "note" in payload and payload["note"] is not None:
+            raw_note = payload["note"]
+            if not isinstance(raw_note, str):
+                return _error_response(400, "Invalid note", "INVALID_FIELD")
+            cleaned_note = raw_note.strip()
+            if len(cleaned_note) > 128 or _has_control_chars(cleaned_note):
+                return _error_response(400, "Invalid note", "INVALID_FIELD")
+            note = cleaned_note
+
+        revoke_previous = payload.get("revoke_previous", True)
+        if not isinstance(revoke_previous, bool):
+            return _error_response(400, "revoke_previous must be boolean", "INVALID_FIELD")
+
+        reactivate_user = payload.get("reactivate_user", False)
+        if not isinstance(reactivate_user, bool):
+            return _error_response(400, "reactivate_user must be boolean", "INVALID_FIELD")
+
+        expires_at = db.now() + expires_in_days * 86400
+        created: dict[str, Any] | None = None
+        raw_code = ""
+        for _ in range(5):
+            raw_code = generate_access_pass_code()
+            new_pass_hash = hash_access_pass(raw_code, cfg.token_secret)
+            new_code_hint = mask_access_pass_code(raw_code)
+            try:
+                created = await asyncio.to_thread(
+                    db.reissue_access_pass,
+                    pass_id,
+                    new_pass_hash=new_pass_hash,
+                    new_code_hint=new_code_hint,
+                    max_uses=max_uses,
+                    expires_at=expires_at,
+                    note=note,
+                    created_by=admin["id"],
+                    revoke_previous=revoke_previous,
+                    reactivate_user=reactivate_user,
+                )
+                break
+            except IntegrityError:
+                continue
+            except AccessPassNotFoundError:
+                return _error_response(404, "通行码不存在", "PASS_NOT_FOUND")
+            except AccountDisabledError:
+                return _error_response(
+                    409,
+                    "该专属账号已停用，如需补发请显式重新启用账号",
+                    "ACCOUNT_DISABLED",
+                )
+            except AccessPassAdminTargetError:
+                return _error_response(
+                    403,
+                    "不允许为管理员账号签发免登录通行码",
+                    "FORBIDDEN",
+                )
+
+        if created is None:
+            return _error_response(
+                500, "Failed to allocate access pass", "PASS_GENERATION_FAILED"
+            )
+
+        formatted = format_access_pass_code(raw_code)
+        logger.info(
+            "Admin uid=%s reissued access pass old_id=%s new_id=%s target_uid=%s",
+            admin["id"],
+            pass_id,
+            created["id"],
+            created["user_id"],
+        )
+        return JSONResponse(
+            status_code=200,
+            content={
+                "pass": created,
+                "code": raw_code,
+                "formatted_code": formatted,
+                "activate_url": f"viberemote://activate?code={formatted}",
+            },
+        )
+
+    @app.delete("/api/vr/admin/passes/{pass_id}")
+    async def vr_admin_revoke_pass(
+        request: Request,
+        pass_id: str,
+        revoke_sessions: bool = Query(default=False),
+    ) -> JSONResponse:
+        admin, err = await require_admin_async(request)
+        if err is not None:
+            return err
+        try:
+            found, user_id, revoked_sessions = await asyncio.to_thread(
+                db.revoke_access_pass,
+                pass_id,
+                revoke_sessions=revoke_sessions,
+            )
+        except AccessPassAdminTargetError:
+            return _error_response(
+                403,
+                "不允许通过通行码接口操作管理员账号",
+                "FORBIDDEN",
+            )
+
+        if not found:
+            return _error_response(404, "通行码不存在", "PASS_NOT_FOUND")
+
+        if revoke_sessions and user_id:
+            await hub.disconnect_user(user_id)
+
+        logger.info(
+            "Admin uid=%s revoked access pass id=%s target_uid=%s revoke_sessions=%s revoked_sessions=%d",
+            admin["id"],
+            pass_id,
+            user_id or "-",
+            revoke_sessions,
+            revoked_sessions,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={
+                "ok": True,
+                "id": pass_id,
+                "revoked_sessions": revoked_sessions,
+            },
         )
 
     # ------------------------------------------------------------------

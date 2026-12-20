@@ -7,6 +7,7 @@ import json
 import os
 import secrets
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -21,6 +22,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.models import (
     REQUIRED_TABLES,
+    AccessPass,
     AddressBook,
     Base,
     ConnectTicket,
@@ -67,6 +69,26 @@ class PhoneAlreadyRegisteredError(Exception):
 
 class DeviceOwnershipMismatchError(Exception):
     """Raised when a device_id is presented with a missing or mismatched hardware device_uuid."""
+
+
+class AccessPassNotFoundError(Exception):
+    """Raised when an access pass or its target user does not exist."""
+
+
+class AccessPassInvalidError(Exception):
+    """Raised when an access pass is missing, revoked, disabled, or targets an invalid user."""
+
+
+class AccessPassExpiredError(Exception):
+    """Raised when an access pass has passed its expiration timestamp."""
+
+
+class AccessPassExhaustedError(Exception):
+    """Raised when an access pass has reached its maximum redemption count."""
+
+
+class AccessPassAdminTargetError(Exception):
+    """Raised when an access pass operation attempts to target an admin account."""
 
 
 def normalize_platform(os_str: str) -> str:
@@ -168,6 +190,47 @@ def _invite_to_dict(inv: InviteCode) -> dict[str, Any]:
         "created_by": inv.created_by,
         "expires_at": int(inv.expires_at) if inv.expires_at is not None else None,
         "created_at": int(inv.created_at),
+    }
+
+
+def _access_pass_to_dict(
+    ap: AccessPass,
+    user: User,
+    *,
+    bound_devices_count: int,
+    active_sessions_count: int,
+    now: int,
+) -> dict[str, Any]:
+    max_uses = int(ap.max_uses)
+    used_count = int(ap.used_count)
+    remaining_uses = max(0, max_uses - used_count)
+    revoked = ap.revoked_at is not None
+    expired = int(ap.expires_at) <= now
+    is_active = (
+        not revoked
+        and not expired
+        and remaining_uses > 0
+        and user.status == "active"
+        and user.deleted_at is None
+    )
+    return {
+        "id": ap.id,
+        "user_id": ap.user_id,
+        "display_name": user.display_name,
+        "code_hint": ap.code_hint,
+        "max_uses": max_uses,
+        "used_count": used_count,
+        "remaining_uses": remaining_uses,
+        "max_devices": int(user.max_devices),
+        "bound_devices_count": int(bound_devices_count),
+        "active_sessions_count": int(active_sessions_count),
+        "user_status": user.status,
+        "note": ap.note,
+        "created_at": int(ap.created_at),
+        "expires_at": int(ap.expires_at),
+        "revoked": revoked,
+        "expired": expired,
+        "is_active": is_active,
     }
 
 
@@ -374,6 +437,80 @@ class Database:
                 pass
         return True
 
+    def _bind_device_and_issue_session(
+        self,
+        db_sess: Session,
+        user: User,
+        *,
+        now: int,
+        token_hash: str,
+        expires_at: int,
+        device_id: str,
+        device_uuid: str,
+        device_name: str,
+        os_name: str,
+        app_version: str,
+        client_ip: str,
+    ) -> tuple[bool, bool, int]:
+        """Bind device (respecting hardware UUID ownership & max_devices quota) and insert UserSession."""
+        db_sess.execute(delete(UserSession).where(UserSession.expires_at <= now))
+
+        device_bound = False
+        device_quota_exceeded = False
+        session_device_id = ""
+        bound_count = int(
+            db_sess.scalar(
+                select(func.count()).select_from(UserDevice).where(UserDevice.user_id == user.id)
+            )
+            or 0
+        )
+        if device_id and device_uuid:
+            ownership_ok = self._verify_or_anchor_device_uuid(
+                db_sess,
+                device_id=device_id,
+                device_uuid=device_uuid,
+                now=now,
+                create_anchor=True,
+            )
+            if ownership_ok:
+                session_device_id = device_id
+                existing_ud = db_sess.get(UserDevice, (user.id, device_id))
+                if existing_ud is not None:
+                    existing_ud.last_active_at = now
+                    device_bound = True
+                elif bound_count < user.max_devices:
+                    db_sess.add(
+                        UserDevice(
+                            user_id=user.id,
+                            device_id=device_id,
+                            alias=device_name,
+                            bound_at=now,
+                            last_active_at=now,
+                        )
+                    )
+                    bound_count += 1
+                    device_bound = True
+                else:
+                    device_quota_exceeded = True
+
+        db_sess.add(
+            UserSession(
+                token_hash=token_hash,
+                user_id=user.id,
+                device_id=session_device_id,
+                device_uuid=device_uuid,
+                device_name=device_name,
+                os=os_name,
+                app_version=app_version,
+                client_ip=client_ip,
+                created_at=now,
+                last_seen_at=now,
+                expires_at=expires_at,
+                revoked_at=None,
+            )
+        )
+        return device_bound, device_quota_exceeded, bound_count
+
     def login_or_register_user(
         self,
         *,
@@ -403,64 +540,19 @@ class Database:
         expires_at = now + token_ttl_seconds
 
         def _bind_and_issue(db_sess: Session, user: User) -> tuple[bool, bool, int]:
-            # Clean up expired sessions lazily
-            db_sess.execute(delete(UserSession).where(UserSession.expires_at <= now))
-
-            device_bound = False
-            device_quota_exceeded = False
-            session_device_id = ""
-            bound_count = int(
-                db_sess.scalar(
-                    select(func.count()).select_from(UserDevice).where(UserDevice.user_id == user.id)
-                )
-                or 0
+            return self._bind_device_and_issue_session(
+                db_sess,
+                user,
+                now=now,
+                token_hash=token_hash,
+                expires_at=expires_at,
+                device_id=device_id,
+                device_uuid=device_uuid,
+                device_name=device_name,
+                os_name=os_name,
+                app_version=app_version,
+                client_ip=client_ip,
             )
-            if device_id and device_uuid:
-                ownership_ok = self._verify_or_anchor_device_uuid(
-                    db_sess,
-                    device_id=device_id,
-                    device_uuid=device_uuid,
-                    now=now,
-                    create_anchor=True,
-                )
-                if ownership_ok:
-                    session_device_id = device_id
-                    existing_ud = db_sess.get(UserDevice, (user.id, device_id))
-                    if existing_ud is not None:
-                        existing_ud.last_active_at = now
-                        device_bound = True
-                    elif bound_count < user.max_devices:
-                        db_sess.add(
-                            UserDevice(
-                                user_id=user.id,
-                                device_id=device_id,
-                                alias=device_name,
-                                bound_at=now,
-                                last_active_at=now,
-                            )
-                        )
-                        bound_count += 1
-                        device_bound = True
-                    else:
-                        device_quota_exceeded = True
-
-            db_sess.add(
-                UserSession(
-                    token_hash=token_hash,
-                    user_id=user.id,
-                    device_id=session_device_id,
-                    device_uuid=device_uuid,
-                    device_name=device_name,
-                    os=os_name,
-                    app_version=app_version,
-                    client_ip=client_ip,
-                    created_at=now,
-                    last_seen_at=now,
-                    expires_at=expires_at,
-                    revoked_at=None,
-                )
-            )
-            return device_bound, device_quota_exceeded, bound_count
 
         with self._session_factory() as db_sess:
             user = db_sess.scalar(select(User).where(User.phone_hmac == phone_hmac))
@@ -1628,3 +1720,368 @@ class Database:
             inv.max_uses = inv.used_count
             db_sess.commit()
             return True
+
+    # ------------------------------------------------------------------
+    # Admin-Issued VIP Access Passes
+    # ------------------------------------------------------------------
+    def _count_user_devices_and_active_sessions(
+        self,
+        db_sess: Session,
+        user_id: str,
+        now: int,
+    ) -> tuple[int, int]:
+        bound_devices_count = int(
+            db_sess.scalar(
+                select(func.count()).select_from(UserDevice).where(UserDevice.user_id == user_id)
+            )
+            or 0
+        )
+        active_sessions_count = int(
+            db_sess.scalar(
+                select(func.count())
+                .select_from(UserSession)
+                .where(
+                    and_(
+                        UserSession.user_id == user_id,
+                        UserSession.revoked_at.is_(None),
+                        UserSession.expires_at > now,
+                    )
+                )
+            )
+            or 0
+        )
+        return bound_devices_count, active_sessions_count
+
+    def create_vip_user_and_pass(
+        self,
+        *,
+        display_name: str,
+        pass_hash: str,
+        code_hint: str,
+        max_uses: int,
+        max_devices: int,
+        expires_at: int,
+        note: str,
+        created_by: str,
+    ) -> dict[str, Any]:
+        """Atomically create a phone-less VIP user (role='user') and an AccessPass."""
+        now = self.now()
+        user_id = str(uuid.uuid4())
+        pass_id = str(uuid.uuid4())
+        username = f"vip_{uuid.uuid4().hex[:12]}"
+
+        with self._session_factory() as db_sess:
+            user = User(
+                id=user_id,
+                username=username,
+                display_name=display_name,
+                avatar_color="orbit",
+                phone_e164_enc=None,
+                phone_hmac=None,
+                phone_masked="",
+                role="user",
+                status="active",
+                max_devices=max_devices,
+                allow_passwordless=True,
+                onboarding_done=True,
+                created_at=now,
+                updated_at=now,
+                deleted_at=None,
+            )
+            ap = AccessPass(
+                id=pass_id,
+                pass_hash=pass_hash,
+                code_hint=code_hint,
+                user_id=user_id,
+                max_uses=max_uses,
+                used_count=0,
+                note=note,
+                created_by=created_by,
+                created_at=now,
+                expires_at=expires_at,
+                revoked_at=None,
+            )
+            db_sess.add(user)
+            try:
+                db_sess.flush()
+                db_sess.add(ap)
+                db_sess.commit()
+            except IntegrityError:
+                db_sess.rollback()
+                raise
+            return _access_pass_to_dict(
+                ap,
+                user,
+                bound_devices_count=0,
+                active_sessions_count=0,
+                now=now,
+            )
+
+    def list_access_passes(self, limit: int = 200) -> list[dict[str, Any]]:
+        """List access passes joined with target user, bound device counts, and active session counts."""
+        now = self.now()
+        with self._session_factory() as db_sess:
+            rows = db_sess.execute(
+                select(AccessPass, User)
+                .join(User, AccessPass.user_id == User.id)
+                .order_by(AccessPass.created_at.desc(), AccessPass.id.desc())
+                .limit(limit)
+            ).all()
+            if not rows:
+                return []
+
+            user_ids = list({ap.user_id for ap, _u in rows})
+            bound_map: dict[str, int] = {
+                str(uid): int(cnt)
+                for uid, cnt in db_sess.execute(
+                    select(UserDevice.user_id, func.count())
+                    .where(UserDevice.user_id.in_(user_ids))
+                    .group_by(UserDevice.user_id)
+                ).all()
+            }
+            active_sess_map: dict[str, int] = {
+                str(uid): int(cnt)
+                for uid, cnt in db_sess.execute(
+                    select(UserSession.user_id, func.count())
+                    .where(
+                        and_(
+                            UserSession.user_id.in_(user_ids),
+                            UserSession.revoked_at.is_(None),
+                            UserSession.expires_at > now,
+                        )
+                    )
+                    .group_by(UserSession.user_id)
+                ).all()
+            }
+
+            return [
+                _access_pass_to_dict(
+                    ap,
+                    user,
+                    bound_devices_count=bound_map.get(ap.user_id, 0),
+                    active_sessions_count=active_sess_map.get(ap.user_id, 0),
+                    now=now,
+                )
+                for ap, user in rows
+            ]
+
+    def reissue_access_pass(
+        self,
+        pass_id: str,
+        *,
+        new_pass_hash: str,
+        new_code_hint: str,
+        max_uses: int,
+        expires_at: int,
+        note: str | None,
+        created_by: str,
+        revoke_previous: bool = True,
+        reactivate_user: bool = False,
+    ) -> dict[str, Any]:
+        """Atomically issue a new AccessPass for the same VIP user (optionally revoking previous passes)."""
+        now = self.now()
+        with self._session_factory() as db_sess:
+            old_pass = db_sess.get(AccessPass, pass_id)
+            if old_pass is None:
+                raise AccessPassNotFoundError("Access pass not found")
+            user = db_sess.get(User, old_pass.user_id)
+            if user is None or user.deleted_at is not None or user.status == "deleted":
+                raise AccessPassNotFoundError("Target user not found")
+            if user.role == "admin":
+                raise AccessPassAdminTargetError("Cannot issue access passes for admin accounts")
+            if user.status != "active":
+                if reactivate_user:
+                    user.status = "active"
+                    user.updated_at = now
+                else:
+                    raise AccountDisabledError("Target account is disabled")
+
+            if revoke_previous:
+                db_sess.execute(
+                    update(AccessPass)
+                    .where(
+                        and_(
+                            AccessPass.user_id == user.id,
+                            AccessPass.revoked_at.is_(None),
+                        )
+                    )
+                    .values(revoked_at=now)
+                )
+
+            effective_note = old_pass.note if note is None else note
+            new_pass = AccessPass(
+                id=str(uuid.uuid4()),
+                pass_hash=new_pass_hash,
+                code_hint=new_code_hint,
+                user_id=user.id,
+                max_uses=max_uses,
+                used_count=0,
+                note=effective_note,
+                created_by=created_by,
+                created_at=now,
+                expires_at=expires_at,
+                revoked_at=None,
+            )
+            db_sess.add(new_pass)
+            try:
+                db_sess.commit()
+            except IntegrityError:
+                db_sess.rollback()
+                raise
+
+            bound_devices_count, active_sessions_count = (
+                self._count_user_devices_and_active_sessions(db_sess, user.id, now)
+            )
+            return _access_pass_to_dict(
+                new_pass,
+                user,
+                bound_devices_count=bound_devices_count,
+                active_sessions_count=active_sessions_count,
+                now=now,
+            )
+
+    def revoke_access_pass(
+        self,
+        pass_id: str,
+        *,
+        revoke_sessions: bool = False,
+    ) -> tuple[bool, str | None, int]:
+        """Revoke an access pass; if `revoke_sessions=True`, revoke all passes & sessions and disable user."""
+        now = self.now()
+        with self._session_factory() as db_sess:
+            ap = db_sess.get(AccessPass, pass_id)
+            if ap is None:
+                return False, None, 0
+            user = db_sess.get(User, ap.user_id)
+            if revoke_sessions:
+                if user is not None and user.role == "admin":
+                    raise AccessPassAdminTargetError(
+                        "Cannot revoke sessions of an admin account via access passes"
+                    )
+                db_sess.execute(
+                    update(AccessPass)
+                    .where(
+                        and_(
+                            AccessPass.user_id == ap.user_id,
+                            AccessPass.revoked_at.is_(None),
+                        )
+                    )
+                    .values(revoked_at=now)
+                )
+                sess_res = db_sess.execute(
+                    update(UserSession)
+                    .where(
+                        and_(
+                            UserSession.user_id == ap.user_id,
+                            UserSession.revoked_at.is_(None),
+                        )
+                    )
+                    .values(revoked_at=now)
+                )
+                revoked_sessions_count = int(sess_res.rowcount or 0)
+                db_sess.execute(delete(ConnectTicket).where(ConnectTicket.user_id == ap.user_id))
+                if user is not None and user.status != "deleted":
+                    user.status = "disabled"
+                    user.updated_at = now
+                db_sess.commit()
+                return True, ap.user_id, revoked_sessions_count
+
+            if ap.revoked_at is None:
+                ap.revoked_at = now
+            db_sess.commit()
+            return True, ap.user_id, 0
+
+    def redeem_access_pass(
+        self,
+        *,
+        pass_hash: str,
+        token_hash: str,
+        token_ttl_seconds: int,
+        device_id: str,
+        device_uuid: str,
+        device_name: str,
+        os_name: str,
+        app_version: str,
+        client_ip: str,
+    ) -> tuple[dict[str, Any], bool, bool, int]:
+        """Atomically redeem an access pass, bind device (within quota), and issue a fresh UserSession.
+
+        Returns `(user_dict, device_bound, device_quota_exceeded, bound_count)`.
+        """
+        now = self.now()
+        expires_at = now + token_ttl_seconds
+
+        with self._session_factory() as db_sess:
+            # Execute the conditional atomic UPDATE first so SQLite acquires a write lock
+            # immediately (respecting busy_timeout) and PostgreSQL takes a row lock without TOCTOU.
+            res = db_sess.execute(
+                update(AccessPass)
+                .where(
+                    and_(
+                        AccessPass.pass_hash == pass_hash,
+                        AccessPass.revoked_at.is_(None),
+                        AccessPass.used_count < AccessPass.max_uses,
+                        AccessPass.expires_at > now,
+                    )
+                )
+                .values(used_count=AccessPass.used_count + 1)
+            )
+            if res.rowcount != 1:
+                ap = db_sess.scalar(
+                    select(AccessPass).where(AccessPass.pass_hash == pass_hash)
+                )
+                if ap is None or not hmac.compare_digest(ap.pass_hash, pass_hash):
+                    db_sess.rollback()
+                    raise AccessPassInvalidError("Invalid access pass")
+                if ap.revoked_at is not None:
+                    db_sess.rollback()
+                    raise AccessPassInvalidError("Access pass revoked")
+                user = db_sess.get(User, ap.user_id)
+                if (
+                    user is None
+                    or user.deleted_at is not None
+                    or user.status != "active"
+                    or user.role == "admin"
+                ):
+                    db_sess.rollback()
+                    raise AccessPassInvalidError("Target account unavailable")
+                if int(ap.expires_at) <= now:
+                    db_sess.rollback()
+                    raise AccessPassExpiredError("Access pass expired")
+                if int(ap.used_count) >= int(ap.max_uses):
+                    db_sess.rollback()
+                    raise AccessPassExhaustedError("Access pass exhausted")
+                db_sess.rollback()
+                raise AccessPassInvalidError("Invalid access pass")
+
+            ap = db_sess.scalar(
+                select(AccessPass).where(AccessPass.pass_hash == pass_hash)
+            )
+            if ap is None or not hmac.compare_digest(ap.pass_hash, pass_hash):
+                db_sess.rollback()
+                raise AccessPassInvalidError("Invalid access pass")
+            user = db_sess.get(User, ap.user_id)
+            if (
+                user is None
+                or user.deleted_at is not None
+                or user.status != "active"
+                or user.role == "admin"
+            ):
+                db_sess.rollback()
+                raise AccessPassInvalidError("Target account unavailable")
+
+            device_bound, quota_exceeded, bound_count = self._bind_device_and_issue_session(
+                db_sess,
+                user,
+                now=now,
+                token_hash=token_hash,
+                expires_at=expires_at,
+                device_id=device_id,
+                device_uuid=device_uuid,
+                device_name=device_name,
+                os_name=os_name,
+                app_version=app_version,
+                client_ip=client_ip,
+            )
+            db_sess.commit()
+            return _user_to_dict(user), device_bound, quota_exceeded, bound_count

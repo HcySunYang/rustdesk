@@ -7,6 +7,7 @@ import binascii
 import hashlib
 import hmac
 import ipaddress
+import math
 import re
 import secrets
 import threading
@@ -30,6 +31,8 @@ MIN_SALT_BYTES = 8
 CN_MOBILE_RE = re.compile(r"^1[3-9]\d{9}$")
 INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 INVITE_CODE_RE = re.compile(r"^[A-Z0-9]{6,32}$")
+ACCESS_PASS_LENGTH = 16
+ACCESS_PASS_RE = re.compile(r"^[A-Z0-9]{16}$")
 
 CAPTCHA_MAX_ENTRIES = 4096
 CAPTCHA_TTL_SECONDS = 120
@@ -143,6 +146,121 @@ def format_invite_code(code: str) -> str:
     if len(norm) == 8:
         return f"{norm[:4]}-{norm[4:]}"
     return norm
+
+
+# ----------------------------------------------------------------------
+# VIP Access Pass Normalization, Generation, Masking, Hashing & Rate Limiter
+# ----------------------------------------------------------------------
+def normalize_access_pass_code(raw: str) -> str:
+    """Strip whitespace/hyphens and uppercase an access pass code."""
+    if not isinstance(raw, str):
+        return ""
+    return re.sub(r"[\s\-]+", "", raw.strip()).upper()
+
+
+def generate_access_pass_code(length: int = ACCESS_PASS_LENGTH) -> str:
+    """Generate a high-entropy access pass code (80-bit entropy at length=16)."""
+    return "".join(secrets.choice(INVITE_ALPHABET) for _ in range(length))
+
+
+def format_access_pass_code(code: str) -> str:
+    """Display-format a 16-char access pass code as `XXXX-XXXX-XXXX-XXXX`."""
+    norm = normalize_access_pass_code(code)
+    if len(norm) == ACCESS_PASS_LENGTH:
+        return f"{norm[0:4]}-{norm[4:8]}-{norm[8:12]}-{norm[12:16]}"
+    return norm
+
+
+def mask_access_pass_code(code: str) -> str:
+    """Mask an access pass code as `XXXX-••••-XXXX` (never exposing middle entropy)."""
+    norm = normalize_access_pass_code(code)
+    if len(norm) >= 8:
+        return f"{norm[:4]}-••••-{norm[-4:]}"
+    return "••••"
+
+
+def hash_access_pass(code: str, secret: str) -> str:
+    """Compute HMAC-SHA256 digest of a normalized access pass code."""
+    norm = normalize_access_pass_code(code)
+    return hmac.new(
+        secret.encode("utf-8"),
+        norm.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+class AccessPassRateLimiter:
+    """Thread-safe bounded sliding-window IP failure limiter for access pass redemption."""
+
+    def __init__(
+        self,
+        *,
+        window_seconds: int = 900,
+        max_failures: int = 10,
+        max_entries: int = 4096,
+        time_fn: Callable[[], float] | None = None,
+    ) -> None:
+        self._window_seconds = int(window_seconds)
+        self._max_failures = int(max_failures)
+        self._max_entries = int(max_entries)
+        self._time_fn = time.time if time_fn is None else time_fn
+        self._lock = threading.Lock()
+        self._failures: OrderedDict[str, list[float]] = OrderedDict()
+
+    def _prune_locked(self, now: float) -> None:
+        cutoff = now - float(self._window_seconds)
+        stale_keys: list[str] = []
+        for ip, timestamps in self._failures.items():
+            kept = [ts for ts in timestamps if ts > cutoff]
+            if kept:
+                self._failures[ip] = kept
+            else:
+                stale_keys.append(ip)
+        for key in stale_keys:
+            del self._failures[key]
+        while len(self._failures) >= self._max_entries:
+            self._failures.popitem(last=False)
+
+    def check_blocked(self, client_ip: str) -> int | None:
+        """Return `retry_after >= 1` seconds if `client_ip` is currently rate-limited, else `None`."""
+        now = float(self._time_fn())
+        cutoff = now - float(self._window_seconds)
+        with self._lock:
+            timestamps = self._failures.get(client_ip)
+            if not timestamps:
+                return None
+            kept = [ts for ts in timestamps if ts > cutoff]
+            if not kept:
+                self._failures.pop(client_ip, None)
+                return None
+            self._failures[client_ip] = kept
+            self._failures.move_to_end(client_ip)
+            if len(kept) >= self._max_failures:
+                oldest_relevant = kept[-self._max_failures]
+                remaining = oldest_relevant + float(self._window_seconds) - now
+                return max(1, int(math.ceil(remaining)))
+            return None
+
+    def record_failure(self, client_ip: str) -> int | None:
+        """Record a failed redemption attempt for `client_ip`; return `retry_after` if now blocked."""
+        now = float(self._time_fn())
+        cutoff = now - float(self._window_seconds)
+        with self._lock:
+            if client_ip not in self._failures and len(self._failures) >= self._max_entries:
+                self._prune_locked(now)
+            existing = self._failures.get(client_ip, [])
+            kept = [ts for ts in existing if ts > cutoff]
+            kept.append(now)
+            # Cap stored timestamps per IP to prevent unbounded list growth
+            if len(kept) > self._max_failures:
+                kept = kept[-self._max_failures :]
+            self._failures[client_ip] = kept
+            self._failures.move_to_end(client_ip)
+            if len(kept) >= self._max_failures:
+                oldest_relevant = kept[-self._max_failures]
+                remaining = oldest_relevant + float(self._window_seconds) - now
+                return max(1, int(math.ceil(remaining)))
+            return None
 
 
 # ----------------------------------------------------------------------

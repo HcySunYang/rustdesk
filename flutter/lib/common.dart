@@ -10,6 +10,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
+import 'package:flutter_hbb/common/vibe_auth_service.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
@@ -2360,7 +2361,9 @@ Future<bool> initUniLinks() async {
   // check cold boot
   try {
     final initialLink = await getInitialLink();
-    print("initialLink: $initialLink");
+    final safeInitialLink =
+        initialLink == null ? null : redactSensitiveUriForLog(initialLink);
+    print("initialLink: $safeInitialLink");
     if (initialLink == null || initialLink.isEmpty) {
       return false;
     }
@@ -2387,7 +2390,8 @@ StreamSubscription? listenUniLinks({handleByFlutter = true}) {
   }
 
   final sub = uriLinkStream.listen((Uri? uri) {
-    debugPrint("A uri was received: $uri. handleByFlutter $handleByFlutter");
+    final safeUri = uri == null ? null : redactSensitiveUriForLog(uri.toString());
+    debugPrint("A uri was received: $safeUri. handleByFlutter $handleByFlutter");
     if (uri != null) {
       if (handleByFlutter) {
         handleUriLink(uri: uri);
@@ -2418,6 +2422,29 @@ setEnvTerminalAdmin() {
 
 // uri link handler
 bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
+  Uri? resolvedUri;
+  if (cmdArgs != null && cmdArgs.isNotEmpty) {
+    final first = cmdArgs[0];
+    if (first.contains('://')) {
+      resolvedUri = Uri.tryParse(first);
+    }
+  } else if (uri != null) {
+    resolvedUri = uri;
+  } else if (uriString != null) {
+    resolvedUri = Uri.tryParse(uriString);
+  }
+  if (resolvedUri != null &&
+      resolvedUri.authority.toLowerCase() == 'activate') {
+    final accepted = VibePassLinkCoordinator.instance.submitUri(resolvedUri);
+    if (accepted) {
+      unawaited(Future<void>.sync(() => windowOnTop(null)).catchError((_) {}));
+    }
+    // Always return false so cold-start boot (`main.dart`) keeps the main
+    // window visible and focused for the confirmation dialog instead of
+    // calling `windowManager.hide()`.
+    return false;
+  }
+
   List<String>? args;
   if (cmdArgs != null && cmdArgs.isNotEmpty) {
     args = cmdArgs;

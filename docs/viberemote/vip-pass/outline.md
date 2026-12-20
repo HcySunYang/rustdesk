@@ -28,7 +28,7 @@
 
 | 任务 ID | 任务名称 | 优先级 | 前置依赖 | 负责角色 | Architect 必审 | 状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`V1`** | **站长专属免登录通行码与一键直通链接（`vr/api` 鉴权/迁移/CLI + Flutter 站长自助发码管理 & Deep Link/通行码兑换）** | **P1 · 单任务全栈闭环** | `M4`, `1.4` | Senior Core Engineer（`deploy/api`）+ Senior Client Engineer（`flutter`） | **是（必审）** | `[ ]` |
+| **`V1`** | **站长专属免登录通行码与一键直通链接（`vr/api` 鉴权/迁移/CLI + Flutter 站长自助发码管理 & Deep Link/通行码兑换）** | **P1 · 单任务全栈闭环** | `M4`, `1.4` | Senior Core Engineer（`deploy/api`）+ Senior Client Engineer（`flutter`） | **是（必审）** | `[x]` |
 
 ---
 
@@ -81,8 +81,8 @@
    - 补充通行码提取/格式化单测、Deep Link 冷热启动确认弹窗（含已登录切换警告与取消不覆盖会话）、登录弹窗通行码登录、站长管理面板可见性（普通用户隐藏 / 站长创建-一次性复制-补发-停用-收回权限）及无手机号账号中心隐藏换绑/注销项测试，并确保 `vibe_l10n_guard_test.dart` 与 `vibe_legacy_ui_guard_test.dart` 全绿。
 
 ### 验收标准（DoD）
-- [ ] `pytest deploy/api/tests/` 全绿（含新增 `vip_pass` 并发/隔离/限流/迁移测试），`deploy/lib/isolation-guard.sh` 通过，`deploy/docker-compose.yml` 与 `deploy/nginx/nginx.conf` 0 改动；
-- [ ] `git submodule status` 洁净，`src/**` 与 `libs/**` 0 改动，0 新增 FRB；
-- [ ] `flutter analyze --no-pub` 0 新增 issues，`flutter test --no-pub` 全绿（含新增测试、`vibe_l10n_guard_test.dart` 与 `vibe_legacy_ui_guard_test.dart`）；
-- [ ] 通过 **VibeRemote Architect** 1+1 独立安全审查（0 P0 / 0 P1）；
-- [ ] 同步更新本文件与 `docs/viberemote/roadmap.md` 状态，并清晰汇报未验证边界（如线上部署 `alembic upgrade head`、双 Mac 真机微信/飞书发送链接点击拉起与同账号免密直连实测）。
+- [x] `pytest deploy/api/tests/` 全绿（`63 passed`，含新增 `test_vip_passes.py` 12 项并发/隔离/限流/迁移/CLI 测试），`vr_assert_static_isolation deploy` 通过，`deploy/docker-compose.yml` 与 `deploy/nginx/nginx.conf` 0 改动；
+- [x] `git submodule status` 洁净，`src/**` 与 `libs/**` 0 改动，0 新增 FRB；
+- [x] `flutter analyze --no-pub` 0 新增 issues，`flutter test --no-pub` 全绿（定向 `44/44`、全量 `+601 ~2`，含 `vibe_vip_pass_test.dart`、`vibe_l10n_guard_test.dart` 与 `vibe_legacy_ui_guard_test.dart`）；
+- [x] 通过 **VibeRemote Architect** 1+1 独立安全审查（闭合 `P1-1` 冷启动 `windowManager.hide()` 竞态后获 `APPROVE · 0 P0 / 0 P1 / 0 P2`）；
+- [x] 同步更新本文件与 `docs/viberemote/roadmap.md` 状态，并清晰汇报未验证边界（线上部署 `alembic upgrade head`、双 Mac 真机微信/飞书发送链接点击冷/热启动拉起与同账号免密直连实测）。

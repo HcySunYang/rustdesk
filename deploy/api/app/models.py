@@ -148,4 +148,23 @@ class InviteCode(Base):
     created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
+class AccessPass(Base):
+    __tablename__ = "access_passes"
+    __table_args__ = (Index("idx_access_passes_user_id", "user_id"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    pass_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    code_hint: Mapped[str] = mapped_column(String(32), nullable=False)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    max_uses: Mapped[int] = mapped_column(Integer, nullable=False)
+    used_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    note: Mapped[str] = mapped_column(String(128), nullable=False, default="")
+    created_by: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    expires_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    revoked_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+
 REQUIRED_TABLES = frozenset(Base.metadata.tables.keys())

@@ -16,6 +16,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 enum _AuthModalStep {
   phoneEntry,
+  passEntry,
   inviteGate,
   otpVerify,
   onboarding,
@@ -91,12 +92,14 @@ class VibeAuthModal extends StatefulWidget {
 class _VibeAuthModalState extends State<VibeAuthModal> {
   final TextEditingController _phoneController = TextEditingController();
   final TextEditingController _inlineCodeController = TextEditingController();
+  final TextEditingController _passController = TextEditingController();
   final TextEditingController _inviteController = TextEditingController();
   final TextEditingController _nicknameController = TextEditingController();
   final TextEditingController _deviceNameController = TextEditingController();
 
   final FocusNode _phoneFocus = FocusNode();
   final FocusNode _inlineCodeFocus = FocusNode();
+  final FocusNode _passFocus = FocusNode();
   final FocusNode _inviteFocus = FocusNode();
 
   final GlobalKey<VibeOtpInputRowState> _otpKey =
@@ -132,10 +135,12 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
       ..onTap = () => _openLegalUrl(_config.privacyUrl);
     _phoneController.addListener(_onInputEdited);
     _inlineCodeController.addListener(_onInputEdited);
+    _passController.addListener(_onPassInputEdited);
     _inviteController.addListener(_onInputEdited);
     _nicknameController.addListener(_onNicknameEdited);
     _phoneFocus.addListener(_onFocusChanged);
     _inlineCodeFocus.addListener(_onFocusChanged);
+    _passFocus.addListener(_onFocusChanged);
     _inviteFocus.addListener(_onFocusChanged);
     _loadConfig();
   }
@@ -147,14 +152,17 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
     _privacyTap.dispose();
     _phoneController.dispose();
     _inlineCodeController.dispose();
+    _passController.dispose();
     _inviteController.dispose();
     _nicknameController.dispose();
     _deviceNameController.dispose();
     _phoneFocus.removeListener(_onFocusChanged);
     _inlineCodeFocus.removeListener(_onFocusChanged);
+    _passFocus.removeListener(_onFocusChanged);
     _inviteFocus.removeListener(_onFocusChanged);
     _phoneFocus.dispose();
     _inlineCodeFocus.dispose();
+    _passFocus.dispose();
     _inviteFocus.dispose();
     super.dispose();
   }
@@ -163,6 +171,15 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
     if (mounted) {
       setState(() {});
     }
+  }
+
+  void _onPassInputEdited() {
+    if (!mounted) return;
+    setState(() {
+      if (_errorBuilder != null) {
+        _errorBuilder = null;
+      }
+    });
   }
 
   void _onInputEdited() {
@@ -406,6 +423,46 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
     }
   }
 
+  Future<void> _submitPassLogin() async {
+    if (_busy) return;
+    final extracted = extractPassCodeFromInput(_passController.text);
+    if (extracted.isEmpty) {
+      setState(() => _errorBuilder = (s) => s.authPassErrIncomplete);
+      return;
+    }
+    if (!_agreed) {
+      setState(() => _errorBuilder = (s) => s.authErrAgreeTerms);
+      return;
+    }
+
+    setState(() {
+      _busy = true;
+      _errorBuilder = null;
+    });
+
+    try {
+      final result = await widget.authService.loginWithPass(code: extracted);
+      if (!mounted) return;
+      if (result.deviceQuotaExceeded) {
+        _emitNotice(
+          context.vibeL10n.authQuotaExceededNotice(
+            result.user.boundDevicesCount,
+            result.user.maxDevices,
+          ),
+        );
+      }
+      Navigator.of(context).pop(true);
+    } on VibeAuthException catch (e) {
+      if (!mounted) return;
+      setState(() => _errorBuilder = (s) => e.localizedMessage(s));
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _errorBuilder = (s) => s.authErrGeneric);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _submitLogin(String code) async {
     if (_busy) return;
     final cleanCode = code.replaceAll(RegExp(r'[^0-9]'), '');
@@ -630,6 +687,8 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
     switch (_step) {
       case _AuthModalStep.phoneEntry:
         return _buildPhoneEntryStep(glass, l10n);
+      case _AuthModalStep.passEntry:
+        return _buildPassEntryStep(glass, l10n);
       case _AuthModalStep.inviteGate:
         return _buildInviteGateStep(glass, l10n);
       case _AuthModalStep.otpVerify:
@@ -841,70 +900,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
         const SizedBox(height: 14),
 
         // Agreement row
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            InkWell(
-              key: const ValueKey('vibe-auth-agree-checkbox'),
-              borderRadius: BorderRadius.circular(6),
-              onTap: () => setState(() {
-                _agreed = !_agreed;
-                if (_agreed && _errorBuilder != null) _errorBuilder = null;
-              }),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 120),
-                width: 18,
-                height: 18,
-                decoration: BoxDecoration(
-                  color: _agreed ? glass.brandOrbitStart : Colors.transparent,
-                  borderRadius: BorderRadius.circular(5),
-                  border: Border.all(
-                    color: _agreed ? glass.brandOrbitStart : glass.textMuted,
-                    width: 1.5,
-                  ),
-                ),
-                alignment: Alignment.center,
-                child: _agreed
-                    ? Icon(
-                        Icons.check_rounded,
-                        size: 13,
-                        color: glass.isDark
-                            ? const Color(0xFF0F172A)
-                            : Colors.white,
-                      )
-                    : null,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text.rich(
-                TextSpan(
-                  style: TextStyle(fontSize: 12, color: glass.textSecondary),
-                  children: [
-                    TextSpan(text: l10n.authAgreePrefix),
-                    TextSpan(
-                      text: l10n.authAgreeTerms,
-                      style: TextStyle(
-                        color: glass.brandOrbitStart,
-                        fontWeight: FontWeight.w600,
-                      ),
-                      recognizer: _termsTap,
-                    ),
-                    TextSpan(text: l10n.authAgreeAnd),
-                    TextSpan(
-                      text: l10n.authAgreePrivacy,
-                      style: TextStyle(
-                        color: glass.brandOrbitStart,
-                        fontWeight: FontWeight.w600,
-                      ),
-                      recognizer: _privacyTap,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
+        _buildAgreementRow(glass, l10n),
 
         if (errorText != null) ...[
           const SizedBox(height: 12),
@@ -978,17 +974,250 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
           ],
         ),
         const SizedBox(height: 10),
+        Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            TextButton(
+              key: const ValueKey('vibe-auth-skip-button'),
+              onPressed: () => Navigator.of(context).pop(false),
+              child: Text(
+                l10n.authSkipSignIn,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  color: glass.textSecondary,
+                ),
+              ),
+            ),
+            Container(width: 1, height: 12, color: glass.divider),
+            TextButton(
+              key: const ValueKey('vibe-auth-pass-entry-btn'),
+              onPressed: _busy
+                  ? null
+                  : () {
+                      setState(() {
+                        _step = _AuthModalStep.passEntry;
+                        _errorBuilder = null;
+                        _pendingCaptcha = null;
+                      });
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted) _passFocus.requestFocus();
+                      });
+                    },
+              child: Text(
+                l10n.authUsePassEntry,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
+                  color: glass.textSecondary,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAgreementRow(VibeGlassTheme glass, VibeStrings l10n) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        InkWell(
+          key: const ValueKey('vibe-auth-agree-checkbox'),
+          borderRadius: BorderRadius.circular(6),
+          onTap: () => setState(() {
+            _agreed = !_agreed;
+            if (_agreed && _errorBuilder != null) _errorBuilder = null;
+          }),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            width: 18,
+            height: 18,
+            decoration: BoxDecoration(
+              color: _agreed ? glass.brandOrbitStart : Colors.transparent,
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(
+                color: _agreed ? glass.brandOrbitStart : glass.textMuted,
+                width: 1.5,
+              ),
+            ),
+            alignment: Alignment.center,
+            child: _agreed
+                ? Icon(
+                    Icons.check_rounded,
+                    size: 13,
+                    color: glass.isDark
+                        ? const Color(0xFF0F172A)
+                        : Colors.white,
+                  )
+                : null,
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text.rich(
+            TextSpan(
+              style: TextStyle(fontSize: 12, color: glass.textSecondary),
+              children: [
+                TextSpan(text: l10n.authAgreePrefix),
+                TextSpan(
+                  text: l10n.authAgreeTerms,
+                  style: TextStyle(
+                    color: glass.brandOrbitStart,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  recognizer: _termsTap,
+                ),
+                TextSpan(text: l10n.authAgreeAnd),
+                TextSpan(
+                  text: l10n.authAgreePrivacy,
+                  style: TextStyle(
+                    color: glass.brandOrbitStart,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  recognizer: _privacyTap,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPassEntryStep(VibeGlassTheme glass, VibeStrings l10n) {
+    final slotBg = _slotBackground(glass);
+    final extracted = extractPassCodeFromInput(_passController.text);
+    final errorText = _errorBuilder?.call(l10n);
+
+    return Column(
+      key: const ValueKey('vibe-auth-pass-view'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Center(child: _buildLogoTile(glass)),
+        const SizedBox(height: 16),
+        Text(
+          l10n.authPassTitle,
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 22,
+            fontWeight: FontWeight.w700,
+            letterSpacing: -0.3,
+            color: glass.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          l10n.authPassSubtitle,
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 13,
+            color: glass.textSecondary,
+          ),
+        ),
+        const SizedBox(height: 22),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: slotBg,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: errorText != null
+                  ? glass.coral
+                  : (_passFocus.hasFocus
+                      ? glass.brandOrbitStart
+                      : glass.glassBorderOuter),
+              width: _passFocus.hasFocus ? 1.5 : 1,
+            ),
+          ),
+          child: TextField(
+            key: const ValueKey('vibe-auth-pass-input'),
+            controller: _passController,
+            focusNode: _passFocus,
+            minLines: 1,
+            maxLines: 3,
+            textInputAction: TextInputAction.done,
+            style: glass.monoStyle(
+              fontSize: 14,
+              color: glass.textPrimary,
+              fontWeight: FontWeight.w600,
+            ),
+            decoration: InputDecoration(
+              isDense: true,
+              border: InputBorder.none,
+              hintText: l10n.authPassInputHint,
+              hintStyle: TextStyle(
+                fontSize: 13,
+                color: glass.textMuted,
+              ),
+            ),
+            onSubmitted: (_) => _submitPassLogin(),
+          ),
+        ),
+        if (extracted.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Container(
+            key: const ValueKey('vibe-auth-pass-detected-preview'),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            decoration: BoxDecoration(
+              color: glass.mintSoft,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: glass.mint.withAlpha(85)),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.check_circle_outline_rounded,
+                    size: 15, color: glass.mint),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    l10n.authPassDetectedPrefix(
+                      formatAccessPassCode(extracted),
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: glass.monoStyle(
+                      fontSize: 12,
+                      color: glass.mint,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: 14),
+        _buildAgreementRow(glass, l10n),
+        if (errorText != null) ...[
+          const SizedBox(height: 12),
+          _InlineErrorBanner(message: errorText),
+        ],
+        const SizedBox(height: 18),
+        _AuthPrimaryButton(
+          key: const ValueKey('vibe-auth-pass-submit-btn'),
+          label: l10n.authPassSubmitBtn,
+          loading: _busy,
+          onPressed: _busy ? null : _submitPassLogin,
+        ),
+        const SizedBox(height: 10),
         Center(
           child: TextButton(
-            key: const ValueKey('vibe-auth-skip-button'),
-            onPressed: () => Navigator.of(context).pop(false),
+            key: const ValueKey('vibe-auth-pass-back-btn'),
+            onPressed: _busy
+                ? null
+                : () => setState(() {
+                      _step = _AuthModalStep.phoneEntry;
+                      _errorBuilder = null;
+                    }),
             child: Text(
-              l10n.authSkipSignIn,
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w500,
-                color: glass.textSecondary,
-              ),
+              l10n.authPassBackToPhone,
+              style: TextStyle(fontSize: 12.5, color: glass.textSecondary),
             ),
           ),
         ),
