@@ -1474,6 +1474,8 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
         },
         MOUSE_TYPE_UP => match buttons {
             MOUSE_BUTTON_LEFT => {
+                #[cfg(target_os = "macos")]
+                crate::platform::macos::kvm_drag_notify_left_up();
                 en.mouse_up(MouseButton::Left);
             }
             MOUSE_BUTTON_RIGHT => {

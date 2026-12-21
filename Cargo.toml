@@ -1,6 +1,6 @@
 [package]
 name = "rustdesk"
-version = "1.5.39"
+version = "1.5.40"
 authors = ["rustdesk <info@rustdesk.com>"]
 edition = "2021"
 build= "build.rs"

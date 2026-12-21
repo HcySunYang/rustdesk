@@ -8,6 +8,7 @@
 #import <Foundation/Foundation.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -16,9 +17,20 @@
 // Matches libs/enigo/src/macos/macos_impl.rs and src/platform/macos_kvm.mm.
 static constexpr int64_t kEnigoInputExtraValue = 100;
 static constexpr CGKeyCode kMacVkEscape = 53;
+static constexpr CGFloat kAnchorPanelSize = 128.0;
+static constexpr CGFloat kAnchorRecenterThresholdPx = 16.0;
+static constexpr int64_t kAnchorPollIntervalNs = 5 * NSEC_PER_MSEC;
+static constexpr int kAnchorMaxPollAttempts = 30;
+static constexpr int64_t kAnchorMouseDownTimeoutNs = 150 * NSEC_PER_MSEC;
+
+static std::atomic<uint64_t> g_left_up_seq{0};
 
 typedef void (*MacKvmDragEndedCallback)(const char *drag_id, bool delivered, void *user_ctx);
 typedef void (*MacKvmDragPromiseRequestedCallback)(const char *drag_id, void *user_ctx);
+
+extern "C" void MacKvmDragNotifyLeftUp() {
+    g_left_up_seq.fetch_add(1, std::memory_order_release);
+}
 
 extern "C" void MacKvmDragSendCancelEsc() {
     CGEventRef down = CGEventCreateKeyboardEvent(nullptr, kMacVkEscape, true);
@@ -40,12 +52,16 @@ extern "C" void MacKvmDragSynthesizeLeftMouseButton(double cg_x, double cg_y, bo
         return;
     }
     const CGEventType ev_type = down ? kCGEventLeftMouseDown : kCGEventLeftMouseUp;
+    CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateCombinedSessionState);
     CGEventRef ev = CGEventCreateMouseEvent(
-        nullptr, ev_type, CGPointMake(cg_x, cg_y), kCGMouseButtonLeft);
+        src, ev_type, CGPointMake(cg_x, cg_y), kCGMouseButtonLeft);
     if (ev != nullptr) {
         CGEventSetIntegerValueField(ev, kCGEventSourceUserData, kEnigoInputExtraValue);
         CGEventPost(kCGHIDEventTap, ev);
         CFRelease(ev);
+    }
+    if (src != nullptr) {
+        CFRelease(src);
     }
 }
 
@@ -72,6 +88,9 @@ extern "C" void MacKvmDragSynthesizeLeftMouseButton(double cg_x, double cg_y, bo
 @property(nonatomic, strong, nullable) NSPanel *panel;
 @property(nonatomic, strong) NSOperationQueue *promiseQueue;
 @property(nonatomic, assign) BOOL synthesizedMouseDown;
+@property(nonatomic, assign) BOOL postedMouseDown;
+@property(nonatomic, assign) BOOL dragSessionStarted;
+@property(nonatomic, assign) uint64_t launchLeftUpSeq;
 @property(nonatomic, assign) double lastCgX;
 @property(nonatomic, assign) double lastCgY;
 @property(nonatomic, assign) BOOL endedNotified;
@@ -86,6 +105,63 @@ extern "C" void MacKvmDragSynthesizeLeftMouseButton(double cg_x, double cg_y, bo
     NSMutableDictionary<NSNumber *, VibeKvmFulfilledPromise *> *preFulfilledPromises;
 @property(nonatomic, assign) NSUInteger expectedPromiseCount;
 @property(nonatomic, assign) NSUInteger fulfilledPromiseCount;
+- (void)failLaunchBeforeBeginOnMain;
+@end
+
+@interface VibeKvmDragAnchorPanel : NSPanel
+@end
+
+@implementation VibeKvmDragAnchorPanel
+
+- (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen *)screen {
+    (void)screen;
+    return frameRect;
+}
+
+- (BOOL)canBecomeKeyWindow {
+    return NO;
+}
+
+- (BOOL)canBecomeMainWindow {
+    return NO;
+}
+
+@end
+
+@interface VibeKvmDragAnchorView : NSView
+@property(nonatomic, weak, nullable) VibeKvmDragSessionHost *host;
+@property(nonatomic, strong, nullable) NSArray<NSDraggingItem *> *pendingItems;
+@end
+
+@implementation VibeKvmDragAnchorView
+
+- (BOOL)acceptsFirstMouse:(NSEvent *)event {
+    (void)event;
+    return YES;
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    VibeKvmDragSessionHost *host = self.host;
+    NSArray<NSDraggingItem *> *items = self.pendingItems;
+    self.pendingItems = nil;
+    if (host == nil || host.cancelled || host.dragSessionStarted || items.count == 0) {
+        return;
+    }
+
+    const NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
+    for (NSDraggingItem *item in items) {
+        item.draggingFrame = NSMakeRect(pt.x - 24.0, pt.y - 24.0, 48.0, 48.0);
+    }
+
+    NSDraggingSession *session =
+        [self beginDraggingSessionWithItems:items event:event source:host];
+    if (session == nil) {
+        [host failLaunchBeforeBeginOnMain];
+        return;
+    }
+    host.dragSessionStarted = YES;
+}
+
 @end
 
 static VibeKvmDragSessionHost *g_active_drag_host = nil;
@@ -122,6 +198,18 @@ static NSError *_Nullable DeliverStagedFileToDest(NSString *stagedPath, NSURL *d
         return nil;
     }
     return err ?: MakeDragError(NSFileWriteUnknownError, @"deliver_failed");
+}
+
+static CGPoint CurrentLiveCgCursor(double fallback_x, double fallback_y) {
+    CGEventRef ev = CGEventCreate(nullptr);
+    if (ev != nullptr) {
+        const CGPoint pt = CGEventGetLocation(ev);
+        CFRelease(ev);
+        if (std::isfinite(pt.x) && std::isfinite(pt.y)) {
+            return pt;
+        }
+    }
+    return CGPointMake(fallback_x, fallback_y);
 }
 
 @implementation VibeKvmDragSessionHost
@@ -215,17 +303,53 @@ static NSError *_Nullable DeliverStagedFileToDest(NSString *stagedPath, NSURL *d
     }];
 }
 
+- (void)failLaunchBeforeBeginOnMain {
+    [self failAllPendingPromises:MakeDragError(NSUserCancelledError, @"drag_failed")];
+    [self closePanelOnMain];
+
+    if (g_active_drag_host == self) {
+        g_active_drag_host = nil;
+    }
+    if (g_promise_hosts[self.dragId] == self) {
+        [g_promise_hosts removeObjectForKey:self.dragId];
+    }
+
+    if (self.synthesizedMouseDown && self.postedMouseDown) {
+        self.postedMouseDown = NO;
+        const CGPoint cur = CurrentLiveCgCursor(self.lastCgX, self.lastCgY);
+        MacKvmDragSynthesizeLeftMouseButton(cur.x, cur.y, false);
+    } else {
+        self.postedMouseDown = NO;
+    }
+    self.synthesizedMouseDown = NO;
+    self.dragSessionStarted = NO;
+
+    const BOOL shouldNotify = !self.endedNotified;
+    self.endedNotified = YES;
+    if (shouldNotify && self.endCallback != nullptr) {
+        self.endCallback(self.dragId.UTF8String, false, self.userCtx);
+    }
+}
+
 - (void)cancelActiveSessionOnMain:(BOOL)postEsc {
     [self failAllPendingPromises:MakeDragError(NSUserCancelledError, @"drag_cancelled")];
     [self closePanelOnMain];
 
     const BOOL wasActive = !self.endedNotified;
+    const BOOL wasDragStarted = self.dragSessionStarted;
+    const BOOL shouldReleaseButton = self.synthesizedMouseDown && self.postedMouseDown;
     self.endedNotified = YES;
+    self.dragSessionStarted = NO;
+    self.postedMouseDown = NO;
+    self.synthesizedMouseDown = NO;
+
     if (wasActive && postEsc) {
-        MacKvmDragSendCancelEsc();
-        if (self.synthesizedMouseDown) {
-            self.synthesizedMouseDown = NO;
-            MacKvmDragSynthesizeLeftMouseButton(self.lastCgX, self.lastCgY, false);
+        if (wasDragStarted) {
+            MacKvmDragSendCancelEsc();
+        }
+        if (shouldReleaseButton) {
+            const CGPoint cur = CurrentLiveCgCursor(self.lastCgX, self.lastCgY);
+            MacKvmDragSynthesizeLeftMouseButton(cur.x, cur.y, false);
         }
     }
 }
@@ -237,6 +361,15 @@ static NSError *_Nullable DeliverStagedFileToDest(NSString *stagedPath, NSURL *d
     (void)session;
     (void)context;
     return NSDragOperationCopy;
+}
+
+- (void)draggingSession:(NSDraggingSession *)session willBeginAtPoint:(NSPoint)screenPoint {
+    (void)session;
+    (void)screenPoint;
+    if (self.panel != nil) {
+        self.panel.ignoresMouseEvents = YES;
+        self.panel.alphaValue = 0.0;
+    }
 }
 
 - (void)draggingSession:(NSDraggingSession *)session
@@ -257,6 +390,8 @@ static NSError *_Nullable DeliverStagedFileToDest(NSString *stagedPath, NSURL *d
     const BOOL shouldNotify = !self.endedNotified;
     self.endedNotified = YES;
     self.synthesizedMouseDown = NO;
+    self.postedMouseDown = NO;
+    self.dragSessionStarted = NO;
 
     if (g_active_drag_host == self) {
         g_active_drag_host = nil;
@@ -360,17 +495,34 @@ static NSError *_Nullable DeliverStagedFileToDest(NSString *stagedPath, NSURL *d
 namespace {
 
 CGFloat ConvertCgYToAppKitY(double cg_y) {
-    NSArray<NSScreen *> *screens = [NSScreen screens];
-    CGFloat primaryHeight =
-        (screens.count > 0) ? screens.firstObject.frame.size.height : 0.0;
+    CGFloat primaryHeight = CGDisplayBounds(CGMainDisplayID()).size.height;
+    if (primaryHeight <= 0.0) {
+        NSArray<NSScreen *> *screens = [NSScreen screens];
+        primaryHeight =
+            (screens.count > 0) ? screens.firstObject.frame.size.height : 0.0;
+    }
     return primaryHeight - static_cast<CGFloat>(cg_y);
 }
 
-NSPanel *CreateAnchorPanelOnMain(double cg_x, double cg_y) {
-    // CoreGraphics [cg_y, cg_y + 1) maps to AppKit [primaryHeight - cg_y - 1, primaryHeight - cg_y).
-    const CGFloat appKitY = ConvertCgYToAppKitY(cg_y) - 1.0;
-    NSRect frame = NSMakeRect(static_cast<CGFloat>(cg_x), appKitY, 1.0, 1.0);
-    NSPanel *panel = [[NSPanel alloc]
+NSRect AnchorFrameForCgPoint(double cg_x, double cg_y) {
+    const CGFloat half = kAnchorPanelSize * 0.5;
+    return NSMakeRect(
+        static_cast<CGFloat>(cg_x) - half,
+        ConvertCgYToAppKitY(cg_y) - half,
+        kAnchorPanelSize,
+        kAnchorPanelSize);
+}
+
+// Keep the anchor panel opaque with alphaValue = 0.01 so WindowServer hit-testing
+// never passes our synthetic LeftMouseDown through to underlying windows (e.g. Teams
+// borders or Finder desktop), while remaining visually invisible and non-activating.
+NSPanel *CreateAnchorPanelOnMain(
+    double cg_x,
+    double cg_y,
+    VibeKvmDragSessionHost *host,
+    NSArray<NSDraggingItem *> *items) {
+    const NSRect frame = AnchorFrameForCgPoint(cg_x, cg_y);
+    VibeKvmDragAnchorPanel *panel = [[VibeKvmDragAnchorPanel alloc]
         initWithContentRect:frame
                   styleMask:(NSWindowStyleMaskBorderless |
                              NSWindowStyleMaskNonactivatingPanel)
@@ -378,34 +530,102 @@ NSPanel *CreateAnchorPanelOnMain(double cg_x, double cg_y) {
                       defer:NO];
     panel.level = NSScreenSaverWindowLevel;
     panel.hasShadow = NO;
-    panel.backgroundColor = [NSColor clearColor];
-    panel.opaque = NO;
+    panel.opaque = YES;
+    panel.backgroundColor = [NSColor blackColor];
+    panel.alphaValue = 0.01;
     panel.ignoresMouseEvents = NO;
     panel.hidesOnDeactivate = NO;
     panel.releasedWhenClosed = NO;
     panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
                                NSWindowCollectionBehaviorFullScreenAuxiliary |
                                NSWindowCollectionBehaviorTransient;
+
+    VibeKvmDragAnchorView *view = [[VibeKvmDragAnchorView alloc]
+        initWithFrame:NSMakeRect(0.0, 0.0, kAnchorPanelSize, kAnchorPanelSize)];
+    view.host = host;
+    view.pendingItems = items;
+    panel.contentView = view;
+    [panel display];
     [panel orderFrontRegardless];
     return panel;
 }
 
-NSEvent *MakeSyntheticDragEvent(NSPanel *panel) {
-    return [NSEvent mouseEventWithType:NSEventTypeLeftMouseDragged
-                              location:NSMakePoint(0.0, 0.0)
-                         modifierFlags:0
-                             timestamp:NSProcessInfo.processInfo.systemUptime
-                          windowNumber:panel.windowNumber
-                               context:nil
-                           eventNumber:0
-                            clickCount:1
-                              pressure:1.0];
+void PollAnchorPanelAndTriggerDragOnMain(
+    VibeKvmDragSessionHost *host,
+    double fallback_x,
+    double fallback_y,
+    int attempt) {
+    if (host == nil || host.cancelled || g_active_drag_host != host ||
+        host.dragSessionStarted || host.postedMouseDown) {
+        return;
+    }
+
+    if (g_left_up_seq.load(std::memory_order_acquire) != host.launchLeftUpSeq) {
+        [host failLaunchBeforeBeginOnMain];
+        return;
+    }
+
+    NSPanel *panel = host.panel;
+    if (panel == nil) {
+        [host failLaunchBeforeBeginOnMain];
+        return;
+    }
+
+    const CGPoint cur = CurrentLiveCgCursor(fallback_x, fallback_y);
+    const double hit_x = cur.x;
+    const double hit_y = (cur.y >= 0.0 && cur.y < 1.0) ? 1.0 : cur.y;
+    const NSPoint appKitPt = NSMakePoint(
+        static_cast<CGFloat>(hit_x), ConvertCgYToAppKitY(hit_y));
+
+    const NSRect curFrame = panel.frame;
+    const CGFloat centerX = NSMidX(curFrame);
+    const CGFloat centerY = NSMidY(curFrame);
+    if (std::fabs(appKitPt.x - centerX) > kAnchorRecenterThresholdPx ||
+        std::fabs(appKitPt.y - centerY) > kAnchorRecenterThresholdPx) {
+        [panel setFrame:AnchorFrameForCgPoint(hit_x, hit_y) display:NO];
+        [panel orderFrontRegardless];
+    }
+
+    const NSInteger topWin =
+        [NSWindow windowNumberAtPoint:appKitPt belowWindowWithWindowNumber:0];
+    if (topWin == panel.windowNumber) {
+        host.postedMouseDown = YES;
+        host.lastCgX = hit_x;
+        host.lastCgY = hit_y;
+        MacKvmDragSynthesizeLeftMouseButton(hit_x, hit_y, true);
+
+        dispatch_after(
+            dispatch_time(DISPATCH_TIME_NOW, kAnchorMouseDownTimeoutNs),
+            dispatch_get_main_queue(),
+            ^{
+                if (!host.cancelled && g_active_drag_host == host &&
+                    !host.dragSessionStarted) {
+                    [host failLaunchBeforeBeginOnMain];
+                }
+            });
+        return;
+    }
+
+    if (attempt >= kAnchorMaxPollAttempts) {
+        [host failLaunchBeforeBeginOnMain];
+        return;
+    }
+
+    dispatch_after(
+        dispatch_time(DISPATCH_TIME_NOW, kAnchorPollIntervalNs),
+        dispatch_get_main_queue(),
+        ^{
+            PollAnchorPanelAndTriggerDragOnMain(host, fallback_x, fallback_y, attempt + 1);
+        });
 }
 
 void TeardownExistingHostOnMain() {
     if (g_active_drag_host != nil) {
         VibeKvmDragSessionHost *old = g_active_drag_host;
         g_active_drag_host = nil;
+        if (g_promise_hosts[old.dragId] == old) {
+            [g_promise_hosts removeObjectForKey:old.dragId];
+        }
         [old cancelActiveSessionOnMain:NO];
     }
 }
@@ -416,9 +636,14 @@ BOOL StartFileUrlSessionOnMain(
     double cg_y,
     NSArray<NSString *> *paths,
     bool synthesize_mouse_down,
+    uint64_t launch_left_up_seq,
     MacKvmDragEndedCallback end_cb,
     void *user_ctx) {
     TeardownExistingHostOnMain();
+
+    if (g_left_up_seq.load(std::memory_order_acquire) != launch_left_up_seq) {
+        return NO;
+    }
 
     NSMutableArray<NSDraggingItem *> *items = [NSMutableArray arrayWithCapacity:paths.count];
     NSWorkspace *ws = [NSWorkspace sharedWorkspace];
@@ -436,45 +661,35 @@ BOOL StartFileUrlSessionOnMain(
         }
         icon.size = NSMakeSize(48.0, 48.0);
         NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:url];
-        [item setDraggingFrame:NSMakeRect(-24.0, -24.0, 48.0, 48.0) contents:icon];
+        [item setDraggingFrame:NSMakeRect(0.0, 0.0, 48.0, 48.0) contents:icon];
         [items addObject:item];
     }
     if (items.count == 0) {
         return NO;
     }
 
-    NSPanel *panel = CreateAnchorPanelOnMain(cg_x, cg_y);
-    NSView *contentView = panel.contentView;
-    if (contentView == nil) {
-        [panel orderOut:nil];
-        [panel close];
-        return NO;
-    }
-
+    const CGPoint live = CurrentLiveCgCursor(cg_x, cg_y);
     VibeKvmDragSessionHost *host = [[VibeKvmDragSessionHost alloc] initWithDragId:dragId];
-    host.panel = panel;
     host.synthesizedMouseDown = synthesize_mouse_down ? YES : NO;
-    host.lastCgX = cg_x;
-    host.lastCgY = cg_y;
+    host.launchLeftUpSeq = launch_left_up_seq;
+    host.lastCgX = live.x;
+    host.lastCgY = live.y;
     host.endCallback = end_cb;
     host.userCtx = user_ctx;
-    g_active_drag_host = host;
 
-    if (synthesize_mouse_down) {
-        MacKvmDragSynthesizeLeftMouseButton(cg_x, cg_y, true);
-    }
-
-    NSEvent *dragEvent = MakeSyntheticDragEvent(panel);
-    NSDraggingSession *session =
-        [contentView beginDraggingSessionWithItems:items event:dragEvent source:host];
-    if (session == nil) {
-        g_active_drag_host = nil;
-        [host cancelActiveSessionOnMain:NO];
-        if (synthesize_mouse_down) {
-            MacKvmDragSynthesizeLeftMouseButton(cg_x, cg_y, false);
-        }
+    NSPanel *panel = CreateAnchorPanelOnMain(live.x, live.y, host, items);
+    if (panel == nil) {
         return NO;
     }
+    host.panel = panel;
+    g_active_drag_host = host;
+
+    dispatch_after(
+        dispatch_time(DISPATCH_TIME_NOW, kAnchorPollIntervalNs),
+        dispatch_get_main_queue(),
+        ^{
+            PollAnchorPanelAndTriggerDragOnMain(host, live.x, live.y, 0);
+        });
     return YES;
 }
 
@@ -484,24 +699,22 @@ BOOL StartPromiseSessionOnMain(
     double cg_y,
     NSArray<NSDictionary *> *metas,
     bool synthesize_mouse_down,
+    uint64_t launch_left_up_seq,
     MacKvmDragPromiseRequestedCallback req_cb,
     MacKvmDragEndedCallback end_cb,
     void *user_ctx) {
     TeardownExistingHostOnMain();
 
-    NSPanel *panel = CreateAnchorPanelOnMain(cg_x, cg_y);
-    NSView *contentView = panel.contentView;
-    if (contentView == nil) {
-        [panel orderOut:nil];
-        [panel close];
+    if (g_left_up_seq.load(std::memory_order_acquire) != launch_left_up_seq) {
         return NO;
     }
 
+    const CGPoint live = CurrentLiveCgCursor(cg_x, cg_y);
     VibeKvmDragSessionHost *host = [[VibeKvmDragSessionHost alloc] initWithDragId:dragId];
-    host.panel = panel;
     host.synthesizedMouseDown = synthesize_mouse_down ? YES : NO;
-    host.lastCgX = cg_x;
-    host.lastCgY = cg_y;
+    host.launchLeftUpSeq = launch_left_up_seq;
+    host.lastCgX = live.x;
+    host.lastCgY = live.y;
     host.promiseReqCallback = req_cb;
     host.endCallback = end_cb;
     host.userCtx = user_ctx;
@@ -542,36 +755,29 @@ BOOL StartPromiseSessionOnMain(
             @"name" : name,
         };
         NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:provider];
-        [item setDraggingFrame:NSMakeRect(-24.0, -24.0, 48.0, 48.0) contents:icon];
+        [item setDraggingFrame:NSMakeRect(0.0, 0.0, 48.0, 48.0) contents:icon];
         [items addObject:item];
     }
 
     if (items.count == 0) {
-        [panel orderOut:nil];
-        [panel close];
         return NO;
     }
 
+    NSPanel *panel = CreateAnchorPanelOnMain(live.x, live.y, host, items);
+    if (panel == nil) {
+        return NO;
+    }
+    host.panel = panel;
     host.expectedPromiseCount = items.count;
     g_active_drag_host = host;
     PromiseHostsMap()[dragId] = host;
 
-    if (synthesize_mouse_down) {
-        MacKvmDragSynthesizeLeftMouseButton(cg_x, cg_y, true);
-    }
-
-    NSEvent *dragEvent = MakeSyntheticDragEvent(panel);
-    NSDraggingSession *session =
-        [contentView beginDraggingSessionWithItems:items event:dragEvent source:host];
-    if (session == nil) {
-        g_active_drag_host = nil;
-        [PromiseHostsMap() removeObjectForKey:dragId];
-        [host cancelActiveSessionOnMain:NO];
-        if (synthesize_mouse_down) {
-            MacKvmDragSynthesizeLeftMouseButton(cg_x, cg_y, false);
-        }
-        return NO;
-    }
+    dispatch_after(
+        dispatch_time(DISPATCH_TIME_NOW, kAnchorPollIntervalNs),
+        dispatch_get_main_queue(),
+        ^{
+            PollAnchorPanelAndTriggerDragOnMain(host, live.x, live.y, 0);
+        });
     return YES;
 }
 
@@ -653,13 +859,28 @@ extern "C" bool MacKvmDragStartSession(
             return false;
         }
 
+        const uint64_t launch_left_up_seq = g_left_up_seq.load(std::memory_order_acquire);
         if ([NSThread isMainThread]) {
             return StartFileUrlSessionOnMain(
-                dragIdStr, cg_x, cg_y, paths, synthesize_mouse_down, end_cb, user_ctx);
+                dragIdStr,
+                cg_x,
+                cg_y,
+                paths,
+                synthesize_mouse_down,
+                launch_left_up_seq,
+                end_cb,
+                user_ctx);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             const BOOL ok = StartFileUrlSessionOnMain(
-                dragIdStr, cg_x, cg_y, paths, synthesize_mouse_down, end_cb, user_ctx);
+                dragIdStr,
+                cg_x,
+                cg_y,
+                paths,
+                synthesize_mouse_down,
+                launch_left_up_seq,
+                end_cb,
+                user_ctx);
             if (!ok && end_cb != nullptr) {
                 end_cb(dragIdStr.UTF8String, false, user_ctx);
             }
@@ -696,13 +917,30 @@ extern "C" bool MacKvmDragStartPromiseSession(
             return false;
         }
 
+        const uint64_t launch_left_up_seq = g_left_up_seq.load(std::memory_order_acquire);
         if ([NSThread isMainThread]) {
             return StartPromiseSessionOnMain(
-                dragIdStr, cg_x, cg_y, metas, synthesize_mouse_down, req_cb, end_cb, user_ctx);
+                dragIdStr,
+                cg_x,
+                cg_y,
+                metas,
+                synthesize_mouse_down,
+                launch_left_up_seq,
+                req_cb,
+                end_cb,
+                user_ctx);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             const BOOL ok = StartPromiseSessionOnMain(
-                dragIdStr, cg_x, cg_y, metas, synthesize_mouse_down, req_cb, end_cb, user_ctx);
+                dragIdStr,
+                cg_x,
+                cg_y,
+                metas,
+                synthesize_mouse_down,
+                launch_left_up_seq,
+                req_cb,
+                end_cb,
+                user_ctx);
             if (!ok && end_cb != nullptr) {
                 end_cb(dragIdStr.UTF8String, false, user_ctx);
             }

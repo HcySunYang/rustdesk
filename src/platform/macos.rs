@@ -217,6 +217,7 @@ extern "C" {
     fn MacKvmDragFreeString(ptr: *mut std::os::raw::c_char);
     fn MacKvmDragSendCancelEsc();
     fn MacKvmDragSynthesizeLeftMouseButton(cg_x: f64, cg_y: f64, down: bool);
+    fn MacKvmDragNotifyLeftUp();
     fn MacKvmDragStartSession(
         drag_id: *const std::os::raw::c_char,
         cg_x: f64,
@@ -635,6 +636,10 @@ pub fn kvm_drag_cancel_session(drag_id: &str) {
     unsafe {
         MacKvmDragCancelSession(c_id.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()));
     }
+}
+
+pub fn kvm_drag_notify_left_up() {
+    unsafe { MacKvmDragNotifyLeftUp() }
 }
 
 #[no_mangle]

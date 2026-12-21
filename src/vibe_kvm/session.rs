@@ -1507,6 +1507,8 @@ fn handle_controller_local_left_mouse_up(
     drag_state: &mut ControllerDragState,
     active_gen: u64,
 ) {
+    #[cfg(target_os = "macos")]
+    crate::platform::macos::kvm_drag_notify_left_up();
     sm.on_local_pointer_reset();
     drag_state.refresh_baseline();
 
