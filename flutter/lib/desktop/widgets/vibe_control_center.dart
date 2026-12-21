@@ -69,6 +69,7 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
   bool _passThrough = true;
   bool _capsLockPassthrough = true;
   bool _autoMatchHiDpi = false;
+  bool _fullscreenAutoHideTopBar = true;
   VibeInputMonitoringStatus _inputMonitoringStatus =
       VibeInputMonitoringStatus.ready;
   bool _clipboardSyncEnabled = true;
@@ -163,6 +164,14 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
     _passThrough = VibeSystemShortcutPassthrough.load();
     _capsLockPassthrough = VibeCapsLockPassthrough.load();
     _autoMatchHiDpi = VibeAutoMatchHiDpi.load();
+    _fullscreenAutoHideTopBar = VibeFullscreenAutoHideTopBarPreference.load();
+    if (stateGlobal.vibeFullscreenAutoHideTopBar.value !=
+        _fullscreenAutoHideTopBar) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        stateGlobal.setVibeFullscreenAutoHideTopBar(_fullscreenAutoHideTopBar);
+      });
+    }
     _refreshInputMonitoringWarning();
     try {
       final disabled = bind.sessionGetToggleOptionSync(
@@ -311,6 +320,21 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
       debugPrint('Failed to update $kOptionVibeAutoMatchHiDpi: $e');
       if (mounted) {
         setState(() => _autoMatchHiDpi = VibeAutoMatchHiDpi.load());
+      }
+    }
+  }
+
+  Future<void> _handleToggleFullscreenAutoHideTopBar(bool enabled) async {
+    setState(() => _fullscreenAutoHideTopBar = enabled);
+    stateGlobal.setVibeFullscreenAutoHideTopBar(enabled);
+    try {
+      await VibeFullscreenAutoHideTopBarPreference.save(enabled);
+    } catch (e) {
+      debugPrint('Failed to update $kOptionVibeFullscreenAutoHideTopBar: $e');
+      if (mounted) {
+        final fallback = VibeFullscreenAutoHideTopBarPreference.load();
+        setState(() => _fullscreenAutoHideTopBar = fallback);
+        stateGlobal.setVibeFullscreenAutoHideTopBar(fallback);
       }
     }
   }
@@ -577,6 +601,9 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
           isOriginalResolution: ffiModel.isOriginalResolution,
           autoMatchHiDpiEnabled: _autoMatchHiDpi,
           onToggleAutoMatchHiDpi: _handleToggleAutoMatchHiDpi,
+          fullscreenAutoHideTopBarEnabled: _fullscreenAutoHideTopBar,
+          onToggleFullscreenAutoHideTopBar:
+              _handleToggleFullscreenAutoHideTopBar,
           passThroughEnabled: _passThrough,
           capsLockPassthroughEnabled: _capsLockPassthrough,
           onToggleCapsLockPassthrough: _handleToggleCapsLockPassthrough,
@@ -682,6 +709,8 @@ class VibeControlCenterView extends StatefulWidget {
     this.onChangeResolution,
     this.autoMatchHiDpiEnabled = false,
     this.onToggleAutoMatchHiDpi,
+    this.fullscreenAutoHideTopBarEnabled = true,
+    this.onToggleFullscreenAutoHideTopBar,
     this.capsLockPassthroughEnabled = true,
     this.onToggleCapsLockPassthrough,
     this.privacyModeAvailable = true,
@@ -717,6 +746,8 @@ class VibeControlCenterView extends StatefulWidget {
   final void Function(int width, int height)? onChangeResolution;
   final bool autoMatchHiDpiEnabled;
   final ValueChanged<bool>? onToggleAutoMatchHiDpi;
+  final bool fullscreenAutoHideTopBarEnabled;
+  final ValueChanged<bool>? onToggleFullscreenAutoHideTopBar;
   final bool passThroughEnabled;
   final bool capsLockPassthroughEnabled;
   final ValueChanged<bool>? onToggleCapsLockPassthrough;
@@ -766,6 +797,8 @@ class VibeControlCenterView extends StatefulWidget {
   static const Key fullscreenButtonKey = Key('vibe_cc_window_fullscreen');
   static const Key viewStyleButtonKey = Key('vibe_cc_window_view_style');
   static const Key pipButtonKey = Key('vibe_cc_window_pip');
+  static const Key fullscreenAutoHideTopBarSwitchKey =
+      Key('vibe_cc_window_fullscreen_autohide_topbar');
 
   // Group 2: Display & HiDPI
   static const Key hidpiRowKey = Key('vibe_cc_hidpi_row');
@@ -1120,45 +1153,70 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
     return _SectionContainer(
       title: l10n.ccGroupWindow,
       icon: Icons.web_asset_rounded,
-      child: Row(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(
-            child: _ModePillButton(
-              key: VibeControlCenterView.fullscreenButtonKey,
-              icon: widget.isFullscreen
-                  ? Icons.fullscreen_exit_rounded
-                  : Icons.fullscreen_rounded,
-              label: widget.isFullscreen
-                  ? l10n.ccExitFullscreen
-                  : l10n.ccFullscreen,
-              selected: widget.isFullscreen,
-              onPressed: widget.onToggleFullscreen,
-            ),
+          Row(
+            children: [
+              Expanded(
+                child: _ModePillButton(
+                  key: VibeControlCenterView.fullscreenButtonKey,
+                  icon: widget.isFullscreen
+                      ? Icons.fullscreen_exit_rounded
+                      : Icons.fullscreen_rounded,
+                  label: widget.isFullscreen
+                      ? l10n.ccExitFullscreen
+                      : l10n.ccFullscreen,
+                  selected: widget.isFullscreen,
+                  onPressed: widget.onToggleFullscreen,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: _ModePillButton(
+                  key: VibeControlCenterView.viewStyleButtonKey,
+                  icon: widget.isOriginalViewStyle
+                      ? Icons.crop_original_rounded
+                      : Icons.fit_screen_rounded,
+                  label: widget.isOriginalViewStyle
+                      ? l10n.ccViewOriginal
+                      : l10n.ccViewFit,
+                  selected: !widget.isOriginalViewStyle,
+                  onPressed: widget.onToggleViewStyle,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: _ModePillButton(
+                  key: VibeControlCenterView.pipButtonKey,
+                  icon: Icons.picture_in_picture_alt_rounded,
+                  label: l10n.ccMiniWindow,
+                  subLabel: widget.hotkeyConfig.togglePip.formatMacKeycaps(),
+                  selected: false,
+                  accentHighlight: true,
+                  onPressed: widget.onEnterPip,
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: 6),
-          Expanded(
-            child: _ModePillButton(
-              key: VibeControlCenterView.viewStyleButtonKey,
-              icon: widget.isOriginalViewStyle
-                  ? Icons.crop_original_rounded
-                  : Icons.fit_screen_rounded,
-              label: widget.isOriginalViewStyle
-                  ? l10n.ccViewOriginal
-                  : l10n.ccViewFit,
-              selected: !widget.isOriginalViewStyle,
-              onPressed: widget.onToggleViewStyle,
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: glass.isDark
+                  ? const Color.fromRGBO(255, 255, 255, 0.04)
+                  : const Color.fromRGBO(15, 23, 42, 0.03),
+              borderRadius: BorderRadius.circular(glass.controlRadius),
+              border: Border.all(color: glass.divider, width: 1),
             ),
-          ),
-          const SizedBox(width: 6),
-          Expanded(
-            child: _ModePillButton(
-              key: VibeControlCenterView.pipButtonKey,
-              icon: Icons.picture_in_picture_alt_rounded,
-              label: l10n.ccMiniWindow,
-              subLabel: widget.hotkeyConfig.togglePip.formatMacKeycaps(),
-              selected: false,
-              accentHighlight: true,
-              onPressed: widget.onEnterPip,
+            child: _SwitchRow(
+              switchKey: VibeControlCenterView.fullscreenAutoHideTopBarSwitchKey,
+              title: l10n.ccFullscreenAutoHideTopBarTitle,
+              subtitle: l10n.ccFullscreenAutoHideTopBarSubtitle,
+              value: widget.fullscreenAutoHideTopBarEnabled,
+              activeColor: glass.brandOrbitStart,
+              onChanged: widget.onToggleFullscreenAutoHideTopBar ?? (_) {},
             ),
           ),
         ],

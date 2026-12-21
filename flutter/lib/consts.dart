@@ -176,6 +176,8 @@ const String kOptionVibeRetinaCaptureMode = 'vibe-retina-capture-mode';
 const String kOptionVibeDropTargetSubdir = 'vibe-drop-target-subdir';
 const String kOptionVibeRememberLastDisplay = 'vibe-remember-last-display';
 const String kOptionVibeLastPeerDisplay = 'vibe-last-peer-display';
+const String kOptionVibeFullscreenAutoHideTopBar =
+    'vibe-fullscreen-auto-hide-top-bar';
 const String kOptionRemoteMenubarDragLeft = "remote-menubar-drag-left";
 const String kOptionRemoteMenubarDragRight = "remote-menubar-drag-right";
 const String kOptionRemoteMenubarEdge = "remote-menubar-edge";

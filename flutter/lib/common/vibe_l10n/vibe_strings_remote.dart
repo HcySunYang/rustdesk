@@ -271,6 +271,8 @@ abstract interface class VibeRemoteStrings {
   String get ccHiDpiMatch;
   String get ccAutoHiDpiTitle;
   String get ccAutoHiDpiSubtitle;
+  String get ccFullscreenAutoHideTopBarTitle;
+  String get ccFullscreenAutoHideTopBarSubtitle;
   String get ccGroupPeripherals;
   String get ccPassthroughTitle;
   String get ccCapsLockPassthroughTitle;
@@ -1126,6 +1128,11 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   String get ccAutoHiDpiTitle => '连接时自动匹配 HiDPI';
   @override
   String get ccAutoHiDpiSubtitle => '连接后匹配本机逻辑分辨率，断开自动恢复';
+  @override
+  String get ccFullscreenAutoHideTopBarTitle => '全屏隐藏顶栏（1:1 像素）';
+  @override
+  String get ccFullscreenAutoHideTopBarSubtitle =>
+      '释放 38px 高度实现全屏 1:1 清晰对齐，鼠标移至顶边浮出';
   @override
   String get ccGroupPeripherals => '外设与快捷键';
   @override
@@ -2327,6 +2334,12 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   @override
   String get ccAutoHiDpiSubtitle =>
       'Match local HiDPI on connect; auto-restores on disconnect';
+  @override
+  String get ccFullscreenAutoHideTopBarTitle =>
+      'Auto-Hide Top Bar in Fullscreen (1:1)';
+  @override
+  String get ccFullscreenAutoHideTopBarSubtitle =>
+      'Reclaim 38px for true 1:1 pixels; hover top edge to reveal';
   @override
   String get ccGroupPeripherals => 'Peripherals & Shortcuts';
   @override

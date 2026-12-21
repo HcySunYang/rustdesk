@@ -11,6 +11,7 @@ class StateGlobal {
   int _windowId = -1;
   final RxBool _fullscreen = false.obs;
   final RxBool vibePipMode = false.obs;
+  final RxBool vibeFullscreenAutoHideTopBar = true.obs;
   bool _isMinimized = false;
   final RxBool isMaximized = false.obs;
   final RxBool _showTabBar = true.obs;
@@ -101,6 +102,12 @@ class StateGlobal {
         _windowBorderWidth.value =
             (fullscreen.isTrue || v) ? 0 : kWindowBorderWidth;
       }
+    }
+  }
+
+  void setVibeFullscreenAutoHideTopBar(bool v) {
+    if (vibeFullscreenAutoHideTopBar.value != v) {
+      vibeFullscreenAutoHideTopBar.value = v;
     }
   }
 

@@ -31,6 +31,7 @@ class VibeRemoteDisplayTabBar extends StatefulWidget {
     this.onResumeEscapedInput,
     this.onHudTap,
     this.diagnosticsOpen = false,
+    this.onPopupMenuOpenChanged,
   });
 
   final String id;
@@ -44,6 +45,7 @@ class VibeRemoteDisplayTabBar extends StatefulWidget {
   final VoidCallback? onResumeEscapedInput;
   final VoidCallback? onHudTap;
   final bool diagnosticsOpen;
+  final ValueChanged<bool>? onPopupMenuOpenChanged;
 
   @override
   State<VibeRemoteDisplayTabBar> createState() =>
@@ -311,6 +313,7 @@ class _VibeRemoteDisplayTabBarState extends State<VibeRemoteDisplayTabBar> {
         onResumeEscapedInput: widget.onResumeEscapedInput,
         onHudTap: widget.onHudTap,
         diagnosticsOpen: widget.diagnosticsOpen,
+        onPopupMenuOpenChanged: widget.onPopupMenuOpenChanged,
       );
     });
   }
@@ -356,6 +359,7 @@ class VibeDisplayTabBar extends StatelessWidget {
     this.onResumeEscapedInput,
     this.onHudTap,
     this.diagnosticsOpen = false,
+    this.onPopupMenuOpenChanged,
   });
 
   final List<Display> displays;
@@ -391,6 +395,7 @@ class VibeDisplayTabBar extends StatelessWidget {
   final VoidCallback? onResumeEscapedInput;
   final VoidCallback? onHudTap;
   final bool diagnosticsOpen;
+  final ValueChanged<bool>? onPopupMenuOpenChanged;
 
   static const Key barKey = Key('vibe_display_tab_bar');
   static const Key allDisplaysTabKey = Key('vibe_display_tab_all');
@@ -550,6 +555,7 @@ class VibeDisplayTabBar extends StatelessWidget {
                             onRemoveVirtualDisplay: onRemoveVirtualDisplay,
                             onRemoveAllVirtualDisplays:
                                 onRemoveAllVirtualDisplays,
+                            onPopupMenuOpenChanged: onPopupMenuOpenChanged,
                           ),
                       ],
                     ),
@@ -574,6 +580,7 @@ class VibeDisplayTabBar extends StatelessWidget {
                     isOriginalResolutionSet: isOriginalResolutionSet,
                     isOriginalResolution: isOriginalResolution,
                     onChangeResolution: onChangeResolution,
+                    onPopupMenuOpenChanged: onPopupMenuOpenChanged,
                   ),
                 ],
                 if (qualityMonitorModel != null) ...[
@@ -1208,6 +1215,7 @@ class _AddVirtualDisplayMenuPill extends StatefulWidget {
     this.onCreateVirtualDisplay,
     this.onRemoveVirtualDisplay,
     this.onRemoveAllVirtualDisplays,
+    this.onPopupMenuOpenChanged,
   });
 
   final Resolution? localLogicalResolution;
@@ -1219,6 +1227,7 @@ class _AddVirtualDisplayMenuPill extends StatefulWidget {
       onCreateVirtualDisplay;
   final ValueChanged<int>? onRemoveVirtualDisplay;
   final VoidCallback? onRemoveAllVirtualDisplays;
+  final ValueChanged<bool>? onPopupMenuOpenChanged;
 
   @override
   State<_AddVirtualDisplayMenuPill> createState() =>
@@ -1228,6 +1237,22 @@ class _AddVirtualDisplayMenuPill extends StatefulWidget {
 class _AddVirtualDisplayMenuPillState
     extends State<_AddVirtualDisplayMenuPill> {
   bool _hovered = false;
+  bool _menuOpen = false;
+
+  void _setMenuOpen(bool open) {
+    if (_menuOpen == open) return;
+    _menuOpen = open;
+    widget.onPopupMenuOpenChanged?.call(open);
+  }
+
+  @override
+  void dispose() {
+    if (_menuOpen) {
+      _menuOpen = false;
+      widget.onPopupMenuOpenChanged?.call(false);
+    }
+    super.dispose();
+  }
 
   Widget _buildPillButton(VibeGlassTheme glass) {
     final bgColor = _hovered
@@ -1308,7 +1333,10 @@ class _AddVirtualDisplayMenuPillState
                   : glass.glassBorderOuter,
             ),
           ),
+          onOpened: () => _setMenuOpen(true),
+          onCanceled: () => _setMenuOpen(false),
           onSelected: (action) {
+            _setMenuOpen(false);
             switch (action.type) {
               case _VirtualDisplayMenuActionType.create:
                 widget.onCreateVirtualDisplay?.call(
@@ -1631,6 +1659,7 @@ class _HiDpiResolutionCapsule extends StatefulWidget {
     required this.isOriginalResolutionSet,
     required this.isOriginalResolution,
     required this.onChangeResolution,
+    this.onPopupMenuOpenChanged,
   });
 
   final Display activeDisplay;
@@ -1641,6 +1670,7 @@ class _HiDpiResolutionCapsule extends StatefulWidget {
   final bool isOriginalResolutionSet;
   final bool isOriginalResolution;
   final void Function(int width, int height)? onChangeResolution;
+  final ValueChanged<bool>? onPopupMenuOpenChanged;
 
   @override
   State<_HiDpiResolutionCapsule> createState() =>
@@ -1649,6 +1679,22 @@ class _HiDpiResolutionCapsule extends StatefulWidget {
 
 class _HiDpiResolutionCapsuleState extends State<_HiDpiResolutionCapsule> {
   bool _hovered = false;
+  bool _menuOpen = false;
+
+  void _setMenuOpen(bool open) {
+    if (_menuOpen == open) return;
+    _menuOpen = open;
+    widget.onPopupMenuOpenChanged?.call(open);
+  }
+
+  @override
+  void dispose() {
+    if (_menuOpen) {
+      _menuOpen = false;
+      widget.onPopupMenuOpenChanged?.call(false);
+    }
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1706,7 +1752,10 @@ class _HiDpiResolutionCapsuleState extends State<_HiDpiResolutionCapsule> {
                   : glass.glassBorderOuter,
             ),
           ),
+          onOpened: () => _setMenuOpen(true),
+          onCanceled: () => _setMenuOpen(false),
           onSelected: (action) {
+            _setMenuOpen(false);
             widget.onChangeResolution?.call(action.width, action.height);
           },
           itemBuilder: (ctx) {
@@ -2048,6 +2097,126 @@ class _RecallOrbButtonState extends State<_RecallOrbButton> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Zero-`BackdropFilter` fullscreen top-edge hover overlay hosting
+/// [VibeDisplayTabBar] without reserving 38px in the layout column.
+///
+/// Uses a **single** [MouseRegion] whose height switches between the 8px
+/// top-edge trigger band (`opaque: false`) and the full 38px bar
+/// (`opaque: true`) so [RenderMouseRegion] enter/exit events remain strictly
+/// paired and popup menus inside the bar keep it mounted until dismissed.
+class VibeFullscreenTopBarOverlay extends StatefulWidget {
+  const VibeFullscreenTopBarOverlay({
+    super.key,
+    required this.inputEscaped,
+    required this.diagnosticsOpen,
+    required this.barBuilder,
+    this.hideDelay = const Duration(milliseconds: 320),
+  });
+
+  final bool inputEscaped;
+  final bool diagnosticsOpen;
+  final Widget Function(ValueChanged<bool> onPopupMenuOpenChanged) barBuilder;
+  final Duration hideDelay;
+
+  static const Key overlayRegionKey = Key('vibe_fullscreen_topbar_overlay');
+
+  @override
+  State<VibeFullscreenTopBarOverlay> createState() =>
+      _VibeFullscreenTopBarOverlayState();
+}
+
+class _VibeFullscreenTopBarOverlayState
+    extends State<VibeFullscreenTopBarOverlay> {
+  bool _pointerInOverlay = false;
+  bool _hoverRevealed = false;
+  int _openPopupMenuCount = 0;
+  Timer? _hideTimer;
+
+  @override
+  void dispose() {
+    _hideTimer?.cancel();
+    _hideTimer = null;
+    super.dispose();
+  }
+
+  void _handleEnter() {
+    _pointerInOverlay = true;
+    _hideTimer?.cancel();
+    _hideTimer = null;
+    if (!_hoverRevealed) {
+      setState(() => _hoverRevealed = true);
+    }
+  }
+
+  void _handleExit() {
+    _pointerInOverlay = false;
+    if (_openPopupMenuCount == 0) {
+      _scheduleHide();
+    }
+  }
+
+  void _handlePopupMenuOpenChanged(bool open) {
+    final nextCount = open
+        ? _openPopupMenuCount + 1
+        : (_openPopupMenuCount - 1).clamp(0, 99);
+    if (nextCount == _openPopupMenuCount) return;
+    _openPopupMenuCount = nextCount;
+    if (_openPopupMenuCount > 0) {
+      _hideTimer?.cancel();
+      _hideTimer = null;
+    } else if (!_pointerInOverlay) {
+      _scheduleHide();
+    }
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  void _scheduleHide() {
+    _hideTimer?.cancel();
+    _hideTimer = Timer(widget.hideDelay, () {
+      _hideTimer = null;
+      if (!mounted) return;
+      if (!_pointerInOverlay && _openPopupMenuCount == 0 && _hoverRevealed) {
+        setState(() => _hoverRevealed = false);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final revealed = shouldRevealFullscreenVibeDisplayTabBar(
+      pointerHoveringOverlay: _hoverRevealed,
+      inputEscaped: widget.inputEscaped,
+      diagnosticsOpen: widget.diagnosticsOpen,
+      popupMenuOpen: _openPopupMenuCount > 0,
+    );
+    return MouseRegion(
+      key: VibeFullscreenTopBarOverlay.overlayRegionKey,
+      opaque: revealed,
+      onEnter: (_) => _handleEnter(),
+      onExit: (_) => _handleExit(),
+      child: revealed
+          ? DecoratedBox(
+              decoration: const BoxDecoration(
+                boxShadow: [
+                  BoxShadow(
+                    color: Color(0x40000000),
+                    blurRadius: 12,
+                    offset: Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: widget.barBuilder(_handlePopupMenuOpenChanged),
+            )
+          : const SizedBox(
+              width: double.infinity,
+              height: kVibeFullscreenTopBarRevealTriggerPx,
+            ),
     );
   }
 }

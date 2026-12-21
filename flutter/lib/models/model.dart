@@ -2735,6 +2735,8 @@ class CanvasModel with ChangeNotifier {
       connType: ffi.connType,
       isPeerInfoSet: ffi.ffiModel.pi.isSet.value,
       isPipMode: stateGlobal.vibePipMode.value,
+      isFullscreen: stateGlobal.fullscreen.value,
+      autoHideInFullscreen: stateGlobal.vibeFullscreenAutoHideTopBar.value,
     );
   }
 

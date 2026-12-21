@@ -1200,7 +1200,11 @@ impl VideoQoS {
         };
 
         let min = self.min_ratio();
-        let max = target_ratio * MAX_BR_MULTIPLE;
+        let max = if self.active_vrv1_target_bitrate_kbps().is_some() {
+            self.vrv1_max_ratio()
+        } else {
+            target_ratio * MAX_BR_MULTIPLE
+        };
 
         let mut v = current_ratio;
 
@@ -2175,6 +2179,52 @@ mod tests {
             legacy.ratio() <= BR_BALANCED + 1e-4,
             "legacy Balanced must remain capped at BR_BALANCED, got {}",
             legacy.ratio()
+        );
+    }
+
+    #[test]
+    fn vrv1_balanced_adjust_ratio_reduction_does_not_clamp_back_to_br_balanced() {
+        let mut qos = VideoQoS::default();
+        qos.abr_config = true;
+        qos.new_display("d0".to_owned());
+        qos.set_support_changing_quality("d0", true);
+        qos.on_connection_open(1);
+        qos.user_image_quality(1, ImageQuality::Balanced.value());
+        qos.user_max_bitrate_kbps(1, Some(12_000));
+        qos.store_bitrate(5_419);
+
+        // Ramp VRV1 Balanced up to BR_BEST (1.5).
+        qos.user_vrv1_target_bitrate_kbps(1, 12_000);
+        for _ in 0..8 {
+            let cur_ratio = qos.ratio();
+            let sim_br = (5_419.0 * (cur_ratio / BR_BALANCED)).round() as u32;
+            qos.store_bitrate(sim_br.min(12_000));
+            qos.advance_ms(1_000);
+            qos.update_display_data("d0", 30);
+        }
+        let peak_ratio = qos.ratio();
+        assert!(
+            peak_ratio > 1.2,
+            "expected VRV1 Balanced to ramp well above BR_BALANCED, got {peak_ratio}"
+        );
+
+        // Establish baseline RTT and then inject mild TestDelay congestion to trigger a bounded
+        // `adjust_ratio` reduction (e.g. factor 0.85). It must step down smoothly from peak_ratio
+        // instead of clamping all the way back to BR_BALANCED (0.67).
+        qos.user_network_delay(1, 20);
+        qos.advance_ms(1_200);
+        for _ in 0..3 {
+            qos.user_network_delay(1, 190);
+            qos.advance_ms(1_100);
+        }
+        let reduced_ratio = qos.ratio();
+        assert!(
+            reduced_ratio < peak_ratio,
+            "expected reduction below peak ({peak_ratio}), got {reduced_ratio}"
+        );
+        assert!(
+            reduced_ratio > BR_BALANCED + 0.2,
+            "VRV1 Balanced reduction must not clamp straight down to BR_BALANCED ({BR_BALANCED}), got {reduced_ratio}"
         );
     }
 

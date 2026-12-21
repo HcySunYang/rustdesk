@@ -141,6 +141,8 @@ class _RemotePageState extends State<RemotePage>
   StreamSubscription<DesktopTabState>? _tabStateSubscription;
   late final VibePipController _vibePipController;
   Worker? _vibePipModeWorker;
+  Worker? _vibeFullscreenWorker;
+  Worker? _vibeFullscreenAutoHideWorker;
   final Rx<VibeOrbState> _vibeOrbState = const VibeOrbState().obs;
   final Rx<VibeHotkeyConfig> _vibeHotkeyConfig = VibeHotkeyConfig.defaults.obs;
   final RxBool _vibeControlCenterExpanded = false.obs;
@@ -215,6 +217,17 @@ class _RemotePageState extends State<RemotePage>
     _vibePipModeWorker =
         ever<bool>(stateGlobal.vibePipMode, _syncVibePipPauseState);
     if (isMacOS) {
+      stateGlobal.setVibeFullscreenAutoHideTopBar(
+        VibeFullscreenAutoHideTopBarPreference.load(),
+      );
+      _vibeFullscreenWorker = ever<bool>(
+        stateGlobal.fullscreen,
+        (_) => _onVibeTopBarLayoutModeChanged(),
+      );
+      _vibeFullscreenAutoHideWorker = ever<bool>(
+        stateGlobal.vibeFullscreenAutoHideTopBar,
+        (_) => _onVibeTopBarLayoutModeChanged(),
+      );
       // SchedulerBinding.instance.lifecycleState is null in the first connection in a new window.
       _macOSLifecycleState = SchedulerBinding.instance.lifecycleState;
       WidgetsBinding.instance.addObserver(this);
@@ -1604,6 +1617,10 @@ class _RemotePageState extends State<RemotePage>
     dropController?.dispose();
     _vibePipModeWorker?.dispose();
     _vibePipModeWorker = null;
+    _vibeFullscreenWorker?.dispose();
+    _vibeFullscreenWorker = null;
+    _vibeFullscreenAutoHideWorker?.dispose();
+    _vibeFullscreenAutoHideWorker = null;
     _vibePipController.removeListener(_onVibePipControllerChanged);
     if (isMacOS) {
       _macOSMiddleBlockedSubscription?.cancel();
@@ -1693,7 +1710,49 @@ class _RemotePageState extends State<RemotePage>
         connType: _ffi.connType,
         isPeerInfoSet: _ffi.ffiModel.pi.isSet.isTrue,
         isPipMode: stateGlobal.vibePipMode.value,
+        isFullscreen: stateGlobal.fullscreen.value,
+        autoHideInFullscreen: stateGlobal.vibeFullscreenAutoHideTopBar.value,
       );
+
+  bool get _useFullscreenOverlayDisplayTabBar =>
+      shouldUseFullscreenOverlayVibeDisplayTabBar(
+        isMacOSHost: isMacOS,
+        connType: _ffi.connType,
+        isPeerInfoSet: _ffi.ffiModel.pi.isSet.isTrue,
+        isPipMode: stateGlobal.vibePipMode.value,
+        isFullscreen: stateGlobal.fullscreen.value,
+        autoHideInFullscreen: stateGlobal.vibeFullscreenAutoHideTopBar.value,
+      );
+
+  void _onVibeTopBarLayoutModeChanged() {
+    if (!mounted) return;
+    unawaited(_ffi.canvasModel.updateViewStyle());
+  }
+
+  Widget _buildVibeDisplayTabBar({
+    required VibeHotkeyConfig hotkeyConfig,
+    required bool showOrbRecallButton,
+    required bool inputEscaped,
+    required bool diagnosticsOpen,
+    ValueChanged<bool>? onPopupMenuOpenChanged,
+  }) {
+    return VibeRemoteDisplayTabBar(
+      id: widget.id,
+      ffi: _ffi,
+      showOrbRecallButton: showOrbRecallButton,
+      orbShortcutHint: hotkeyConfig.toggleOrb.formatMacKeycaps(),
+      onRecallOrb: _recallVibeOrb,
+      switchPrevShortcutHintOverride:
+          hotkeyConfig.switchDisplayPrev?.formatMacKeycaps() ?? '',
+      switchNextShortcutHintOverride:
+          hotkeyConfig.switchDisplayNext?.formatMacKeycaps() ?? '',
+      inputEscaped: inputEscaped,
+      onResumeEscapedInput: _resumeVibeEscapedInput,
+      onHudTap: () => _setVibeDiagnosticsOpen(!_vibeDiagnosticsOpen.value),
+      diagnosticsOpen: diagnosticsOpen,
+      onPopupMenuOpenChanged: onPopupMenuOpenChanged,
+    );
+  }
 
   Widget buildBody(BuildContext context) {
     remoteToolbar(BuildContext context) => RemoteToolbar(
@@ -1831,11 +1890,16 @@ class _RemotePageState extends State<RemotePage>
                       if (!showBanner && !showDiag) {
                         return const SizedBox.shrink();
                       }
+                      final overlayTop = resolveVibeCanvasOverlayTopOffset(
+                        baseTop: 10,
+                        useFullscreenTopBarOverlay:
+                            _useFullscreenOverlayDisplayTabBar,
+                      );
                       return Stack(
                         children: [
                           if (showBanner)
                             Positioned(
-                              top: 10,
+                              top: overlayTop,
                               left: 16,
                               right: 16,
                               child: Center(
@@ -1863,7 +1927,7 @@ class _RemotePageState extends State<RemotePage>
                               ),
                             ),
                             Positioned(
-                              top: 10,
+                              top: overlayTop,
                               right: 12,
                               bottom: 10,
                               left: 12,
@@ -1940,8 +2004,13 @@ class _RemotePageState extends State<RemotePage>
                     if (!reconnectState.active) {
                       return const SizedBox.shrink();
                     }
+                    final reconnectTop = resolveVibeCanvasOverlayTopOffset(
+                      baseTop: 12,
+                      useFullscreenTopBarOverlay:
+                          _useFullscreenOverlayDisplayTabBar,
+                    );
                     return Positioned(
-                      top: 12,
+                      top: reconnectTop,
                       left: 16,
                       right: 16,
                       child: Center(
@@ -2031,43 +2100,64 @@ class _RemotePageState extends State<RemotePage>
           child: remoteCanvasStack,
         );
       });
-      // Keep top-bar transitions inside a local Obx under BlockableOverlay so
+      // Keep top-bar transitions inside local Obx nodes under BlockableOverlay so
       // the outer Obx only subscribes to pi.isSet / waitForFirstImage and
       // never freezes inside Overlay.initialEntries or dismisses dialogs.
-      return Column(
+      return Stack(
         children: [
-          Obx(() {
-            if (_showVibePipHeader) {
-              return VibeRemotePipHeaderBar(
-                id: widget.id,
-                ffi: _ffi,
-                restoreHotkeyHint:
-                    _vibeHotkeyConfig.value.togglePip.formatMacKeycaps(),
-                onRestoreWindow: () => unawaited(_vibePipController.exit()),
-              );
-            }
-            if (_showVibeDisplayTabBar) {
+          Column(
+            children: [
+              Obx(() {
+                if (_showVibePipHeader) {
+                  return VibeRemotePipHeaderBar(
+                    id: widget.id,
+                    ffi: _ffi,
+                    restoreHotkeyHint:
+                        _vibeHotkeyConfig.value.togglePip.formatMacKeycaps(),
+                    onRestoreWindow: () => unawaited(_vibePipController.exit()),
+                  );
+                }
+                if (_showVibeDisplayTabBar) {
+                  return _buildVibeDisplayTabBar(
+                    hotkeyConfig: _vibeHotkeyConfig.value,
+                    showOrbRecallButton: _vibeOrbState.value.hidden,
+                    inputEscaped: _vibeInputEscaped.value,
+                    diagnosticsOpen: _vibeDiagnosticsOpen.value,
+                  );
+                }
+                return const SizedBox.shrink();
+              }),
+              Expanded(child: dropEnabledCanvas),
+            ],
+          ),
+          // In macOS fullscreen 1:1 mode, keep the 38px display tab bar out of
+          // the layout Column (0px inset -> exact 1:1 physical pixels) and
+          // reveal it smoothly as a zero-BackdropFilter top-edge hover overlay.
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: Obx(() {
+              if (!_useFullscreenOverlayDisplayTabBar) {
+                return const SizedBox.shrink();
+              }
               final hotkeyConfig = _vibeHotkeyConfig.value;
-              return VibeRemoteDisplayTabBar(
-                id: widget.id,
-                ffi: _ffi,
-                showOrbRecallButton: _vibeOrbState.value.hidden,
-                orbShortcutHint: hotkeyConfig.toggleOrb.formatMacKeycaps(),
-                onRecallOrb: _recallVibeOrb,
-                switchPrevShortcutHintOverride:
-                    hotkeyConfig.switchDisplayPrev?.formatMacKeycaps() ?? '',
-                switchNextShortcutHintOverride:
-                    hotkeyConfig.switchDisplayNext?.formatMacKeycaps() ?? '',
-                inputEscaped: _vibeInputEscaped.value,
-                onResumeEscapedInput: _resumeVibeEscapedInput,
-                onHudTap: () =>
-                    _setVibeDiagnosticsOpen(!_vibeDiagnosticsOpen.value),
-                diagnosticsOpen: _vibeDiagnosticsOpen.value,
+              final showOrbRecallButton = _vibeOrbState.value.hidden;
+              final inputEscaped = _vibeInputEscaped.value;
+              final diagnosticsOpen = _vibeDiagnosticsOpen.value;
+              return VibeFullscreenTopBarOverlay(
+                inputEscaped: inputEscaped,
+                diagnosticsOpen: diagnosticsOpen,
+                barBuilder: (onPopupMenuOpenChanged) => _buildVibeDisplayTabBar(
+                  hotkeyConfig: hotkeyConfig,
+                  showOrbRecallButton: showOrbRecallButton,
+                  inputEscaped: inputEscaped,
+                  diagnosticsOpen: diagnosticsOpen,
+                  onPopupMenuOpenChanged: onPopupMenuOpenChanged,
+                ),
               );
-            }
-            return const SizedBox.shrink();
-          }),
-          Expanded(child: dropEnabledCanvas),
+            }),
+          ),
         ],
       );
     }
@@ -2290,7 +2380,9 @@ class _RemotePageState extends State<RemotePage>
         Positioned(
           top: 10,
           right: 10,
-          child: Obx(() => (_showVibeDisplayTabBar || _showVibePipHeader)
+          child: Obx(() => (_showVibeDisplayTabBar ||
+                  _useFullscreenOverlayDisplayTabBar ||
+                  _showVibePipHeader)
               ? const SizedBox.shrink()
               : _buildRawTouchAndPointerRegion(
                   QualityMonitor(_ffi.qualityMonitorModel), null, null)),

@@ -1,7 +1,7 @@
-# VibeRemote · 相对 UU 远程效果差距根因诊断与架构破局方案（Spec · V2.0）
+# VibeRemote · 相对 UU 远程效果差距根因诊断与架构破局方案（Spec · V2.1）
 
-> **文档状态**：`V2.0（基于 2026-12-15 v1.5.29+97 / commit ba4f78f93 全栈源码逐行核查 + Apple M4 Pro 硬件实测验真 · 剔除全部不实与负优化项）`  
-> **适用范围**：VibeRemote macOS 控制端、被控端与按需独立海外备选中继演进（Phase 1K：`E0a` 与 `E4 (VRV1)` 已交付；剩余仅保留经实测验证能带来真实优化的 `E1` / `E2` / `E3` 与可选 `E0b`）  
+> **文档状态**：`V2.1（基于 2026-12-20 v1.5.39+107 全栈源码逐行核查 + Apple M4 Pro 硬件实测验真 · 同步 v1.5.32+100 VRV1 码率解锁与瘦身版 E1 实证闭环）`  
+> **适用范围**：VibeRemote macOS 控制端、被控端与按需独立海外备选中继演进（Phase 1K：`E0a`、`E4 (VRV1)` 与瘦身版 `E1` 已交付；剩余仅保留经实测验证能带来真实优化的 `E2` / `E3` 与可选 `E0b`）  
 > **关联基线**：[PRD.md](./PRD.md) · [roadmap.md](./roadmap.md) · [**anti-regression-benchmark-spec.md（防劣化 SSOT）**](./anti-regression-benchmark-spec.md) · [p2p-traversal-spec.md](./p2p-traversal-spec.md) · [low-latency-spec.md](./low-latency-spec.md) · [client-excellence-spec.md](./client-excellence-spec.md) · [backup-relay-guide.md](./infra/backup-relay-guide.md) · [step01-audit-and-network.md](./infra/step01-audit-and-network.md) · [aliyun-resource-spec.md](./infra/aliyun-resource-spec.md)
 
 ---
@@ -19,15 +19,14 @@
 
 ## 2. 剩余四大真实瓶颈与源码 / 实测证据链
 
-### 瓶颈 ①（当前最高 ROI · `E4` 落地后的现成红利）：编码器仍拉着为 KCP 止血留下的码率手刹
+### 瓶颈 ①（已于 `v1.5.32+100` 主体解除 + 瘦身版 `E1` 收尾）：`VRV1` 码率手刹与 `adjust_ratio` 误截断残留
 
-- **源码实证**：
-  - `src/server/video_qos.rs`（`user_vrv1_target_bitrate_kbps`）：尽管 `VRV1` 的 50–100 ms GCC 已经接线，但 `next_ratio` 依然被 `max_ratio = self.latest_quality().ratio() * MAX_BR_MULTIPLE` 封顶（`Balanced` 档固定 `ratio = 0.67`）。
-  - `libs/scrap/src/common/macos_vt.rs`（`calc_bitrate`）：`Balanced (0.67)` + 默认 `12 Mbps` 滑块，实际目标码率仍被压死在 **`~5.4 Mbps`**；即使 `VRV1` GCC 探出 20–30 Mbps 充裕带宽，也无法突破 `~5.4 Mbps` 曲线上限。
-  - `src/platform/macos_vt_zerocopy.mm`（`apply_encoder_bitrate`）：仍保留 `025302011` 为救 KCP 留下的 `DataRateLimits = (avg_bps * 3) / 16`（约 `1.5×` 突发封顶）且未重新评估低延迟码控。
-- **M4 Pro `L2` 实测证据（`baseline-v1.5.28+96.json`）**：
-  - 同一条 `420v 8-bit` HEVC 管线，仅把目标码率从 `5.4 Mbps`（`H265_Balanced_12Mbps`）放到 `30 Mbps`（`H265_Best_30Mbps`），`S0_StaticDarkIde` 的 **`Y-PSNR` 从 `27.22 dB` 暴涨至 `40.25 dB`（`+13.0 dB`）**，**`roi_rgb_edge_ssim` 从 `0.7946` 暴涨至 `0.9187`（`+0.124`）**，`S2_SceneCut` 场景切换恢复从 `9` 帧大幅缩短。
-  - **结论**：解开 `VRV1` 场景下的 `Balanced` 码率手刹，是当前画质跃迁幅度最大、改动最克制的单点红利。
+- **源码实证与演进**：
+  - `v1.5.32+100`（`commit 96d38d188`）已在 `src/server/video_qos.rs` 新增 `vrv1_max_ratio()`，将 `VRV1` 下的 `Quality::Balanced` 上限从 `0.67` 解锁至 `BR_BEST (1.5)`（`calc_bitrate` 在 `1.5` 下已完整触达用户滑块上限），同时将 `GCC_INITIAL_BITRATE_KBPS` 提至 `12 Mbps`、给干净链路 `1.20×` pacing 余量，并将 VideoToolbox `StaticRefresh` 提速至 `33 ms / 60 fps`；非 `VRV1`（KCP / Relay）严格保留 `0.67` / `4 Mbps` 保护曲线。
+  - **2026-12-20 核查残留与边界校准**：
+    1. `src/server/video_qos.rs::adjust_ratio` 仍误用 `target_ratio * MAX_BR_MULTIPLE`（`0.67`）作为 `clamp` 上限，导致 `VRV1 Balanced` 在高码率运行期间偶发收到控制通道 `reduction` 时被直接腰斩回 `0.67`（已在瘦身版 `E1` 修复）；
+    2. `Balanced` 默认滑块上限为 `12 Mbps`（`VibeQualityPreset.balanced.defaultBitrateMbps = 12` / `APPLE_DEFAULT_MAX_BITRATE_KBPS = 12_000`），用户如需进一步上探至 `20–30 Mbps` 可手动拉高滑块（`L2` 基线 `5.4 → 30 Mbps` 的 `+13.0 dB` 跨度中，`5.4 → 12 Mbps` 大头红利已由 `v1.5.32+100` 兑现）；
+    3. `src/platform/macos_vt_zerocopy.mm::apply_encoder_bitrate` 保留 `DataRateLimits = (avg_bps * 3) / 16`（`1.5×`）且不再放宽或重启 `EnableLowLatencyRateControl`：`baseline-v1.5.28+96.json` 实测 `30 Mbps` 下 `S2_SceneCut` 单帧峰值已达 `744 KB`（`burst_100ms_ratio = 2.639×`），继续放宽极易撞破 `L2 Gate 3` 并波及 KCP/Relay。
 
 ### 瓶颈 ②（基础设施物理硬顶 · 仅影响中继态）：单点 `3 Mbps` / `146 ms` TCP 中继 + 中继态强制 `1×` 降采
 
@@ -63,7 +62,7 @@
 | **NAT 打洞（`L0–L5`）、无人值守与虚拟屏（`C6`+`C7`）** | Fake-IP 绕过 + 生日攻击 + 3-Way 热切 + `LaunchDaemon` + `CGVirtualDisplay` | 商业打洞 + 后台守护 + 虚拟屏 | 🟢 **已持平** | 保持优势，不重写 |
 | **P2P 帧级抗抖动与输入隔离（`E4` + `S3`）** | `VRV1` 帧级 UDP + Depth-2 RS FEC + 发端 Pacer + 50–100 ms GCC + `VRI1` 独立输入（`L1` 尾丢归零） | 帧级 UDP/RTP + NACK + FEC + GCC | 🟢 **架构已追平** | 双 Mac 实网 `L3` 打卡验证并微调 |
 | **中继带宽与跨境路由** | 杭州共享 ECS `3 Mbps` / `146 ms` / TCP | 多区 BGP 边缘 POP / 高带宽 / UDP | 🔴 **物理硬伤（中继态最大差距）** | **`E0b` 有条件时配独立海外按量备选中继（不阻塞其余阶段）** |
-| **写代码文字清晰度（动态码率 + 1:1 缩放 + 静态真彩）** | `VRV1` 下 `Balanced` 仍锁 `~5.4 Mbps`；`0.94×` 非 1:1 缩放模糊；4:2:0 彩字水平色边 | 充裕动态码率 + 1:1/锐化 + 真彩 4:4:4 | 🔴 **显著差距（最高 ROI）** | **`E1`（解开 `VRV1` 码率手刹 + 点对点 1:1 对齐）+ `E2b`（静止真 4:4:4 覆盖层）** |
+| **写代码文字清晰度（动态码率 + 全屏 1:1 缩放 + 静态真彩）** | `v1.5.32+100` + 瘦身版 `E1` 已解锁 `VRV1 Balanced` 码率与全屏隐藏顶栏真 `1:1`；剩 4:2:0 彩字水平色边与窗口异分辨率缩放 | 充裕动态码率 + 1:1/锐化 + 真彩 4:4:4 | 🟠 **中度差距（主剩 4:2:0 彩字）** | **`E2`（原生 Metal + 轻度缩放锐化）+ `E2b`（静止真 4:4:4 覆盖层）** |
 | **本地渲染延迟、Display P3 原彩与异分辨率缩放** | `32BGRA` 强转（`+1.7 ms`）+ `FlutterTexture` 合成（`+8–17 ms @ 60Hz`）且丢 P3 附件 | 原生 `CAMetalLayer` 直出 + 原彩 + 锐化 | 🟠 **中高差距** | **`E2` 原生 `CAMetalLayer` 直出（NV12 直入 + P3 + 轻度 Bicubic/CAS）** |
 | **被控端发送帧抖动 & 高刷跟手度** | `video_service` 发送停等 + `60 fps` 上限 | 采集/发送解耦 + `120 fps`（适配分辨率） | 🟡 **中等差距（仅高刷屏直连可感知）** | **`E3` 采集/发送解耦 + 受控 `120 fps`（仅限 `<= 2560×1600` HEVC 直连）** |
 
@@ -73,17 +72,18 @@
 
 > **前置状态**：`E0a`（防劣化跑分与 6 段观测）与 `E4`（`VRV1` 帧级 UDP 视频通道）均已交付；以下仅保留经过源码与 M4 Pro 实测验证、具备明确可感知收益的项目，且全部保持独立可验证与一键回退。
 
-### `E1` · 释放 `VRV1` 码率手刹 + 点对点 `1:1` 物理像素对齐（**最高 ROI · 立即见效**）
+### `E1`（瘦身实证版 · `[x]` 已交付）· `VRV1` 码率收尾 + 全屏隐藏/顶边悬停 `38px` 顶栏实现真 `1:1` 物理像素
 
-> **核心目标**：以最小代码改动，先吃满 `E4` 已解锁的传输红利并消灭非整数缩放模糊，在不触碰 4:2:2/10-bit 负优化雷区的前提下带来肉眼级清晰度跃迁。
+> **核心目标（实证校准）**：`v1.5.32+100`（`96d38d188`）已主体解除 `VRV1 Balanced` `0.67` 手刹；本项聚焦两处经源码实证的高 ROI 真缺陷，并明确放弃高危的 `DataRateLimits` 放宽与覆盖面过窄的窗口强制吸附。
 
-1. **仅在 `VRV1` 通道下释放 `Balanced` 动态码率上限与突发余量**：
-   - 当会话运行在 `VRV1`（具备发端原生 `PacketPacer` 与 50–100 ms GCC 闭环）时，在 `src/server/video_qos.rs` 与 `libs/scrap/src/common/macos_vt.rs` 中解除 `Balanced` 被 `0.67` 锁死在 `~5.4 Mbps` 的历史止血手刹，允许码率在 `min(用户滑块上限, VRV1 GCC 估测带宽)` 内平滑上探至 `12–30 Mbps`（KCP 与 Relay 路径严格保留既有保守曲线与 `4 Mbps` 保护封顶，绝不回归）；
-   - 按 `L1`/`L2` 实测数据评估放宽 `DataRateLimits` 突发窗口（如 `1.5× → 2.0–2.5×`）与低延迟码控，确保 `S2_SceneCut` 与滚屏恢复速度显著改善且不触发 `L1` `P2` 门禁。
-   - **预期真实收益**：`L2` 实测证明同管线码率放开即可带来 **`+8 ~ +13 dB` `Y-PSNR`** 与 **`+0.10 ~ +0.12` `roi_rgb_edge_ssim`** 跃升。
-2. **点对点 `1:1` 物理像素窗口对齐模式**：
-   - 在客户端新增「精准 1:1 窗口吸附」与全屏隐藏 38px 顶栏选项：当本机可用视口 `>=` 远端逻辑尺寸时，精确计算窗口尺寸使 `physicalScale == 1.000` 并命中 `FilterQuality.none`，彻底消除 `0.94×` 非整数缩放造成的二次模糊（无损原图 `0.94×` 缩放实测暴跌至 `17.74 dB`）。
-   - **明确边界**：异分辨率小屏控大屏（如 14" 控 5K/16"）物理上无法全览 `1:1`，该场景交由 `E2` 高质量缩放 Shader 改善。
+1. **修复 `VRV1 Balanced` 在 `adjust_ratio` 中的上限误截断 Bug（`src/server/video_qos.rs`）**：
+   - 当 `active_vrv1_target_bitrate_kbps().is_some()` 时，`adjust_ratio` 的 `max` 上限改用 `self.vrv1_max_ratio()`（替代原先硬编码的 `target_ratio * MAX_BR_MULTIPLE = 0.67`），确保 `VRV1 Balanced` 在高码率运行期间收到控制通道偶发 `reduction` 时按比例温和步降，不再被一刀截断回 `0.67`；非 `VRV1`（KCP / Relay）路径 100% 保持原状。
+   - **明确不做**：不放宽 `macos_vt_zerocopy.mm` 中 `DataRateLimits (1.5×)` 也不重启 `EnableLowLatencyRateControl`（`30 Mbps` 下 `S2_SceneCut` 单帧已达 `744 KB`，放宽极易击穿 `L2 Gate 3` 并波及 KCP/Relay）。
+2. **macOS 全屏自动隐藏 / 顶边悬停浮出 `38px` `VibeDisplayTabBar`（零 `BackdropFilter` + 逃生开关）**：
+   - 在 `vibe_display_utils.dart`、`state_model.dart`、`model.dart` 与 `remote_page.dart` 中将全屏状态接入 `shouldShowVibeDisplayTabBar` / `resolveVibeExtraTopInset` 单一真相源：全屏下默认将 `38px` 多屏顶栏移出 `Column`（`extraTopInset = 0.0`，鼠标坐标映射零漂移），改为顶边 `8px` 悬停浮出的零 `BackdropFilter` 覆层（离开 `320ms` 自动收起，`inputEscaped` / 诊断卡打开时自动保持可见）；
+   - 配合既有「匹配本机 HiDPI 分辨率」，同屏或已匹配分辨率的 macOS 全屏会话（如 14" MBP `1512×982` 逻辑 / `3024×1964` 物理）直接从原先 `0.961× (FilterQuality.medium)` 跃升至精确 **`1.000× (FilterQuality.none)`**；
+   - 悬浮球控制中心「窗口」分组提供持久化逃生开关 `vibe-fullscreen-auto-hide-top-bar`（默认开启，关闭立即恢复全屏占位 `38px` 顶栏）。
+   - **明确边界**：同尺寸 Mac 在窗口模式下因系统菜单栏 + `28px` 窗口栏 + `38px` 顶栏物理装不下无滚动 `1:1`（仅外接大屏控小屏可用既有 `Original` 模式查看），异分辨率小屏控大屏缩放继续交由 `E2` 原生 Metal Shader 改善。
 
 ---
 

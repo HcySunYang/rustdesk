@@ -4,9 +4,14 @@ import 'dart:ui' show Offset, Size;
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/model.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
 
 /// Fixed height of the macOS top Liquid Glass multi-display tab bar.
 const double kVibeDisplayTabBarHeight = 38.0;
+
+/// Top-edge hover trigger band height (logical px) used to reveal the
+/// auto-hidden multi-display tab bar in macOS fullscreen 1:1 mode.
+const double kVibeFullscreenTopBarRevealTriggerPx = 8.0;
 
 /// Fixed height of the macOS PiP cruise window header bar (M04).
 const double kVibePipHeaderHeight = 30.0;
@@ -21,8 +26,52 @@ const double kVibeDisplayDetachVerticalDominanceRatio = 1.15;
 
 const double _kSameAspectRatioTolerance = 0.03;
 
+/// Persistent preference for auto-hiding the 38px [VibeDisplayTabBar] in macOS
+/// fullscreen so matched/same-resolution sessions achieve exact 1:1 physical
+/// pixels (`FilterQuality.none`) instead of downscaling at ~0.96x.
+///
+/// Defaults to `true` when unset.
+class VibeFullscreenAutoHideTopBarPreference {
+  const VibeFullscreenAutoHideTopBarPreference._();
+
+  static bool load({String Function(String key)? reader}) {
+    try {
+      final raw = reader != null
+          ? reader(kOptionVibeFullscreenAutoHideTopBar)
+          : bind.getLocalFlutterOption(k: kOptionVibeFullscreenAutoHideTopBar);
+      final normalized = raw.trim().toUpperCase();
+      if (normalized.isEmpty) return true;
+      if (normalized == 'N' || normalized == 'FALSE' || normalized == '0') {
+        return false;
+      }
+      return true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static Future<void> save(
+    bool enabled, {
+    Future<void> Function(String key, String value)? writer,
+  }) async {
+    final encoded = enabled ? 'Y' : 'N';
+    try {
+      if (writer != null) {
+        await writer(kOptionVibeFullscreenAutoHideTopBar, encoded);
+      } else {
+        await bind.setLocalFlutterOption(
+          k: kOptionVibeFullscreenAutoHideTopBar,
+          v: encoded,
+        );
+      }
+    } catch (_) {
+      // Ignore storage failures in headless tests.
+    }
+  }
+}
+
 /// Single source of truth for whether the macOS top 38px [VibeDisplayTabBar]
-/// is mounted above the remote video canvas.
+/// is mounted docked above the remote video canvas (taking 38px layout height).
 ///
 /// Shared by [RemotePage] (layout) and [CanvasModel] (viewport size & pointer
 /// coordinate offset) so layout and input coordinates never drift out of sync.
@@ -31,11 +80,54 @@ bool shouldShowVibeDisplayTabBar({
   required ConnType connType,
   required bool isPeerInfoSet,
   bool isPipMode = false,
+  bool isFullscreen = false,
+  bool autoHideInFullscreen = true,
 }) =>
     isMacOSHost &&
     connType == ConnType.defaultConn &&
     isPeerInfoSet &&
-    !isPipMode;
+    !isPipMode &&
+    !(isFullscreen && autoHideInFullscreen);
+
+/// Single source of truth for whether [VibeDisplayTabBar] floats as a top-edge
+/// hover overlay in macOS fullscreen instead of reserving 38px in the layout
+/// column.
+bool shouldUseFullscreenOverlayVibeDisplayTabBar({
+  required bool isMacOSHost,
+  required ConnType connType,
+  required bool isPeerInfoSet,
+  bool isPipMode = false,
+  required bool isFullscreen,
+  bool autoHideInFullscreen = true,
+}) =>
+    isMacOSHost &&
+    connType == ConnType.defaultConn &&
+    isPeerInfoSet &&
+    !isPipMode &&
+    isFullscreen &&
+    autoHideInFullscreen;
+
+/// Pure predicate deciding whether the fullscreen overlay [VibeDisplayTabBar]
+/// should currently be revealed.
+bool shouldRevealFullscreenVibeDisplayTabBar({
+  required bool pointerHoveringOverlay,
+  required bool inputEscaped,
+  required bool diagnosticsOpen,
+  bool popupMenuOpen = false,
+}) =>
+    pointerHoveringOverlay ||
+    inputEscaped ||
+    diagnosticsOpen ||
+    popupMenuOpen;
+
+/// Resolves the top offset for floating canvas cards/banners (diagnostics card,
+/// QoS banner, reconnect capsule) so they never get occluded by the 38px
+/// fullscreen overlay top bar.
+double resolveVibeCanvasOverlayTopOffset({
+  required double baseTop,
+  required bool useFullscreenTopBarOverlay,
+}) =>
+    useFullscreenTopBarOverlay ? kVibeDisplayTabBarHeight + baseTop : baseTop;
 
 /// Single source of truth for whether the macOS 30px [VibePipHeaderBar]
 /// replaces the display tab bar above the remote canvas.
@@ -54,6 +146,8 @@ double resolveVibeExtraTopInset({
   required ConnType connType,
   required bool isPeerInfoSet,
   required bool isPipMode,
+  bool isFullscreen = false,
+  bool autoHideInFullscreen = true,
 }) {
   if (shouldShowVibePipHeader(
     isMacOSHost: isMacOSHost,
@@ -67,6 +161,8 @@ double resolveVibeExtraTopInset({
     connType: connType,
     isPeerInfoSet: isPeerInfoSet,
     isPipMode: isPipMode,
+    isFullscreen: isFullscreen,
+    autoHideInFullscreen: autoHideInFullscreen,
   )) {
     return kVibeDisplayTabBarHeight;
   }

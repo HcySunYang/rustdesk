@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show isMacOS;
 import 'package:flutter_hbb/common/vibe_display_utils.dart';
@@ -5,6 +7,7 @@ import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_display_tab_bar.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_network_hud.dart';
+import 'package:flutter_hbb/models/desktop_render_texture.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_test/flutter_test.dart' hide isMacOS;
@@ -296,7 +299,18 @@ void main() {
         );
       }
 
+      // Fullscreen with auto-hide enabled (default) -> 0px inset for exact 1:1 physical pixels.
+      stateGlobal.setVibeFullscreenAutoHideTopBar(true);
+      addTearDown(() => stateGlobal.setVibeFullscreenAutoHideTopBar(true));
       stateGlobal.fullscreen.value = true;
+      expect(ffiDefault.canvasModel.extraTopInset, 0.0);
+      expect(ffiDefault.canvasModel.effectiveTopToEdge, CanvasModel.topToEdge);
+      if (isMacOS) {
+        expect(ffiDefault.canvasModel.effectiveTopToEdge, 0.0);
+      }
+
+      // Fullscreen with escape switch disabled -> keeps docked 38px bar.
+      stateGlobal.setVibeFullscreenAutoHideTopBar(false);
       expect(ffiDefault.canvasModel.extraTopInset, expectedExtra);
       expect(
         ffiDefault.canvasModel.effectiveTopToEdge,
@@ -863,5 +877,359 @@ void main() {
       );
       expect(find.byKey(VibeDisplayTabBar.addVirtualDisplayKey), findsOneWidget);
     });
+  });
+
+  group('E1 · macOS fullscreen auto-hide top bar for true 1:1 pixels', () {
+    test('reclaims 38px top inset in fullscreen so matched Retina hits FilterQuality.none', () {
+      // Windowed mode keeps docked 38px display tab bar.
+      expect(
+        shouldShowVibeDisplayTabBar(
+          isMacOSHost: true,
+          connType: ConnType.defaultConn,
+          isPeerInfoSet: true,
+          isFullscreen: false,
+          autoHideInFullscreen: true,
+        ),
+        isTrue,
+      );
+      expect(
+        resolveVibeExtraTopInset(
+          isMacOSHost: true,
+          connType: ConnType.defaultConn,
+          isPeerInfoSet: true,
+          isPipMode: false,
+          isFullscreen: false,
+          autoHideInFullscreen: true,
+        ),
+        kVibeDisplayTabBarHeight,
+      );
+
+      // Fullscreen with auto-hide enabled: 0px layout inset + hover overlay mode.
+      expect(
+        shouldShowVibeDisplayTabBar(
+          isMacOSHost: true,
+          connType: ConnType.defaultConn,
+          isPeerInfoSet: true,
+          isFullscreen: true,
+          autoHideInFullscreen: true,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldUseFullscreenOverlayVibeDisplayTabBar(
+          isMacOSHost: true,
+          connType: ConnType.defaultConn,
+          isPeerInfoSet: true,
+          isFullscreen: true,
+          autoHideInFullscreen: true,
+        ),
+        isTrue,
+      );
+      final fsInset = resolveVibeExtraTopInset(
+        isMacOSHost: true,
+        connType: ConnType.defaultConn,
+        isPeerInfoSet: true,
+        isPipMode: false,
+        isFullscreen: true,
+        autoHideInFullscreen: true,
+      );
+      expect(fsInset, 0.0);
+
+      // Escape switch disabled: fullscreen stays docked at 38px and degrades 14" MBP
+      // (1512x982 logical / 3024x1964 physical @ 2x) to ~0.961x FilterQuality.medium.
+      final dockedFsInset = resolveVibeExtraTopInset(
+        isMacOSHost: true,
+        connType: ConnType.defaultConn,
+        isPeerInfoSet: true,
+        isPipMode: false,
+        isFullscreen: true,
+        autoHideInFullscreen: false,
+      );
+      expect(dockedFsInset, kVibeDisplayTabBarHeight);
+
+      final dockedScale = ViewStyle(
+        style: kRemoteViewStyleAdaptive,
+        width: 1512,
+        height: 982 - dockedFsInset,
+        displayWidth: 3024,
+        displayHeight: 1964,
+      ).scale;
+      expect(
+        resolveVibeTextureFilterQuality(
+          isViewOriginal: false,
+          scale: dockedScale,
+          devicePixelRatio: 2.0,
+          isPipMode: false,
+        ),
+        FilterQuality.medium,
+      );
+
+      // With auto-hide enabled (0px inset), exact 1:1 physical pixel alignment hits FilterQuality.none.
+      final fullScale = ViewStyle(
+        style: kRemoteViewStyleAdaptive,
+        width: 1512,
+        height: 982 - fsInset,
+        displayWidth: 3024,
+        displayHeight: 1964,
+      ).scale;
+      expect(fullScale * 2.0, closeTo(1.0, 1e-6));
+      expect(
+        resolveVibeTextureFilterQuality(
+          isViewOriginal: false,
+          scale: fullScale,
+          devicePixelRatio: 2.0,
+          isPipMode: false,
+        ),
+        FilterQuality.none,
+      );
+    });
+
+    test('reveal predicate, overlay top offset, and preference persistence behave deterministically', () async {
+      expect(
+        shouldRevealFullscreenVibeDisplayTabBar(
+          pointerHoveringOverlay: false,
+          inputEscaped: false,
+          diagnosticsOpen: false,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldRevealFullscreenVibeDisplayTabBar(
+          pointerHoveringOverlay: true,
+          inputEscaped: false,
+          diagnosticsOpen: false,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldRevealFullscreenVibeDisplayTabBar(
+          pointerHoveringOverlay: false,
+          inputEscaped: true,
+          diagnosticsOpen: false,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldRevealFullscreenVibeDisplayTabBar(
+          pointerHoveringOverlay: false,
+          inputEscaped: false,
+          diagnosticsOpen: true,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldRevealFullscreenVibeDisplayTabBar(
+          pointerHoveringOverlay: false,
+          inputEscaped: false,
+          diagnosticsOpen: false,
+          popupMenuOpen: true,
+        ),
+        isTrue,
+      );
+
+      // P1-3: Floating canvas cards/banners offset below 38px fullscreen overlay bar.
+      expect(
+        resolveVibeCanvasOverlayTopOffset(
+          baseTop: 10,
+          useFullscreenTopBarOverlay: false,
+        ),
+        10.0,
+      );
+      expect(
+        resolveVibeCanvasOverlayTopOffset(
+          baseTop: 10,
+          useFullscreenTopBarOverlay: true,
+        ),
+        48.0,
+      );
+      expect(
+        resolveVibeCanvasOverlayTopOffset(
+          baseTop: 12,
+          useFullscreenTopBarOverlay: true,
+        ),
+        50.0,
+      );
+
+      final store = <String, String>{};
+      expect(
+        VibeFullscreenAutoHideTopBarPreference.load(
+          reader: (k) => store[k] ?? '',
+        ),
+        isTrue,
+      );
+      await VibeFullscreenAutoHideTopBarPreference.save(
+        false,
+        writer: (k, v) async => store[k] = v,
+      );
+      expect(store[kOptionVibeFullscreenAutoHideTopBar], 'N');
+      expect(
+        VibeFullscreenAutoHideTopBarPreference.load(
+          reader: (k) => store[k] ?? '',
+        ),
+        isFalse,
+      );
+      await VibeFullscreenAutoHideTopBarPreference.save(
+        true,
+        writer: (k, v) async => store[k] = v,
+      );
+      expect(store[kOptionVibeFullscreenAutoHideTopBar], 'Y');
+      expect(
+        VibeFullscreenAutoHideTopBarPreference.load(
+          reader: (k) => store[k] ?? '',
+        ),
+        isTrue,
+      );
+    });
+
+    testWidgets(
+      'P1-1: top-edge mouse hover reveals fullscreen bar and auto-hides after 320ms on exit (repeatable)',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final displays = [
+          _makeDisplay(width: 2880, height: 1800, scaledWidth: 1440),
+        ];
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(
+              brightness: Brightness.dark,
+              extensions: const [VibeGlassTheme.dark],
+            ),
+            home: Scaffold(
+              body: Stack(
+                children: [
+                  const SizedBox.expand(),
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: VibeFullscreenTopBarOverlay(
+                      inputEscaped: false,
+                      diagnosticsOpen: false,
+                      barBuilder: (onPopupMenuOpenChanged) => VibeDisplayTabBar(
+                        displays: displays,
+                        currentDisplay: 0,
+                        onPopupMenuOpenChanged: onPopupMenuOpenChanged,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+
+        expect(find.byKey(VibeDisplayTabBar.barKey), findsNothing);
+
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        addTearDown(mouse.removePointer);
+        await mouse.addPointer(location: const Offset(400, 300));
+        await tester.pump();
+
+        // Cycle 1: hover top edge (y=2) -> bar reveals -> move to canvas (y=120) -> hides after 320ms.
+        await mouse.moveTo(const Offset(400, 2));
+        await tester.pump();
+        expect(find.byKey(VibeDisplayTabBar.barKey), findsOneWidget);
+
+        await mouse.moveTo(const Offset(400, 120));
+        await tester.pump();
+        // Still visible during 320ms grace window
+        expect(find.byKey(VibeDisplayTabBar.barKey), findsOneWidget);
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(find.byKey(VibeDisplayTabBar.barKey), findsNothing);
+
+        // Cycle 2: second hover reveals cleanly and hides again.
+        await mouse.moveTo(const Offset(400, 3));
+        await tester.pump();
+        expect(find.byKey(VibeDisplayTabBar.barKey), findsOneWidget);
+        await mouse.moveTo(const Offset(400, 200));
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(find.byKey(VibeDisplayTabBar.barKey), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'P1-2: opening HiDPI popup menu keeps fullscreen bar mounted beyond 320ms so selection succeeds',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final changes = <(int, int)>[];
+        final displays = [
+          _makeDisplay(width: 2880, height: 1800, scaledWidth: 1440),
+        ];
+        final resolutions = [
+          Resolution(1680, 1050),
+          Resolution(1440, 900),
+        ];
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(
+              brightness: Brightness.light,
+              extensions: const [VibeGlassTheme.light],
+            ),
+            home: Scaffold(
+              body: Stack(
+                children: [
+                  const SizedBox.expand(),
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: VibeFullscreenTopBarOverlay(
+                      inputEscaped: false,
+                      diagnosticsOpen: false,
+                      barBuilder: (onPopupMenuOpenChanged) => VibeDisplayTabBar(
+                        displays: displays,
+                        currentDisplay: 0,
+                        resolutions: resolutions,
+                        localLogicalResolution: Resolution(1680, 1050),
+                        onChangeResolution: (w, h) => changes.add((w, h)),
+                        onPopupMenuOpenChanged: onPopupMenuOpenChanged,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        addTearDown(mouse.removePointer);
+        await mouse.addPointer(location: const Offset(400, 300));
+        await tester.pump();
+
+        // Hover top edge -> reveal bar -> open HiDPI popup menu.
+        await mouse.moveTo(const Offset(400, 2));
+        await tester.pump();
+        expect(find.byKey(VibeDisplayTabBar.hidpiCapsuleKey), findsOneWidget);
+
+        await tester.tap(find.byKey(VibeDisplayTabBar.hidpiCapsuleKey));
+        await tester.pumpAndSettle();
+        expect(find.byKey(VibeDisplayTabBar.hidpiMatchLocalKey), findsOneWidget);
+
+        // Move mouse down into popup menu area (y=120, outside 38px bar) and wait > 320ms.
+        await mouse.moveTo(const Offset(400, 120));
+        await tester.pump(const Duration(milliseconds: 500));
+
+        // Bar MUST stay mounted so PopupMenuButtonState receives the selection.
+        expect(find.byKey(VibeDisplayTabBar.barKey), findsOneWidget);
+        await tester.tap(find.byKey(VibeDisplayTabBar.hidpiMatchLocalKey));
+        await tester.pumpAndSettle();
+        expect(changes, [(1680, 1050)]);
+
+        // After menu closes and pointer is outside the bar, auto-hide finishes cleanly.
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(find.byKey(VibeDisplayTabBar.barKey), findsNothing);
+      },
+    );
   });
 }
