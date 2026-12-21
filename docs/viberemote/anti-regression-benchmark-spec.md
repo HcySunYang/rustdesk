@@ -128,15 +128,15 @@
 
 ## 5. 可执行命令与退出码协议（Agent Harness SSOT）
 
-> **当前有效锁定基线**：`docs/viberemote/benchmarks/baseline-v1.5.28+96.json`（后续升级后始终对比 `docs/viberemote/benchmarks/` 下最新版本的 `baseline-v*.json`）。
+> **当前有效锁定基线**：`docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json`（`2026-12-21` 经用户批准在 macOS 27.3 干净 `HEAD` `e0a5d63cc` 锚定 `L1+L2`；原 `docs/viberemote/benchmarks/baseline-v1.5.28+96.json` 保留为 macOS 27.2.1 初始归档；后续升级后始终对比 `docs/viberemote/benchmarks/` 下最新版本的 `baseline-v*.json`）。
 
 ### 5.1 标准一键跑分与自动门禁命令
 
 | 改动命中的性能敏感面 | 必须执行的命令 |
 |---|---|
-| 传输 / KCP / FEC / 队列 / 拥塞控制 / `VRI1` 快输入（§2.1 第 1 行） | `./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` |
-| 采集 / 编解码 / 色彩空间 / VideoToolbox / 码控 / 缩放（§2.1 第 2 行） | `./scripts/run-anti-regression-bench.sh --l2 --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` |
-| 同时影响帧体积/码率脉冲的编码改动，或重大里程碑合入前 | `./scripts/run-anti-regression-bench.sh --all --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` |
+| 传输 / KCP / FEC / 队列 / 拥塞控制 / `VRI1` 快输入（§2.1 第 1 行） | `./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json` |
+| 采集 / 编解码 / 色彩空间 / VideoToolbox / 码控 / 缩放（§2.1 第 2 行） | `./scripts/run-anti-regression-bench.sh --l2 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json` |
+| 同时影响帧体积/码率脉冲的编码改动，或重大里程碑合入前 | `./scripts/run-anti-regression-bench.sh --all --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json` |
 | 单独对比既有 JSON 产物（统一包或单层 `L1`/`L2`/`L3` 均支持） | `python3 scripts/check-anti-regression.py --baseline <base.json> --current <cur.json> [--layers l1,l2,l3] [--strict]` |
 | 双 Mac 真机 60 秒打卡（`L3` · 远控画布/Metal 渲染/高频交互/发版前） | 被控端离线打开 `docs/viberemote/benchmarks/vibe-bench-60s.html` + 控端「链路诊断」卡片运行「60 秒防劣化跑分」并导出脱敏 JSON，再执行 `python3 scripts/check-anti-regression.py --baseline <l3_base.json> --current <l3_cur.json> --layers l3` |
 | 校验脚本与门禁自身单测 / 脱敏审计 | `python3 -m unittest scripts/test_check_anti_regression.py -v`、`python3 scripts/check-anti-regression.py --audit-sanitization <file.json>` |

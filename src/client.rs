@@ -3558,6 +3558,15 @@ impl VideoHandler {
         self.first_frame = true;
     }
 
+    #[cfg(all(target_os = "macos", feature = "flutter"))]
+    #[inline]
+    pub fn set_mac_vt_pixel_format(
+        &mut self,
+        pixel_format: scrap::macos_vt::MacVtDecodePixelFormat,
+    ) -> bool {
+        self.decoder.set_mac_vt_pixel_format(pixel_format)
+    }
+
     /// Start or stop screen record.
     pub fn record_screen(&mut self, start: bool, id: String, display_idx: usize, camera: bool) {
         self.record = false;
@@ -5075,6 +5084,19 @@ pub fn start_video_thread<F, T>(
                             let mut pixelbuffer = true;
                             let mut tmp_chroma = None;
                             let format_changed = handler.decoder.format() != format;
+                            #[cfg(all(target_os = "macos", feature = "flutter"))]
+                            {
+                                if format_changed {
+                                    handler.reset(Some(format));
+                                }
+                                let desired =
+                                    if session.ui_handler.prefers_mac_vt_nv12_output(display) {
+                                        scrap::macos_vt::MacVtDecodePixelFormat::Nv12_420v
+                                    } else {
+                                        scrap::macos_vt::MacVtDecodePixelFormat::Bgra32
+                                    };
+                                handler.set_mac_vt_pixel_format(desired);
+                            }
                             let decode_begin = std::time::Instant::now();
                             match handler.handle_frame(vf, &mut pixelbuffer, &mut tmp_chroma) {
                                 Ok(true) => {

@@ -1,0 +1,906 @@
+{
+  "schema_version": 1,
+  "kind": "viberemote_anti_regression_benchmark",
+  "meta": {
+    "app_version": "1.5.40+108",
+    "git_commit_short": "e0a5d63cc",
+    "anchor_commit_short": "025302011",
+    "generated_at_utc": "2026-12-21T06:42:47Z",
+    "os": "macOS",
+    "macos_version": "27.3",
+    "arch": "arm64",
+    "chip_model": "Apple M4 Pro",
+    "build_profile": "release"
+  },
+  "l1": {
+    "schema_version": 1,
+    "layer": "l1_transport",
+    "seed": 6220117808689258534,
+    "trials": 3,
+    "kcp_profile": "VibeP2p",
+    "fec_enabled": true,
+    "fast_input_enabled": true,
+    "profiles": {
+      "P0_LAN": {
+        "profile_id": "P0_LAN",
+        "trials": 3,
+        "config": {
+          "base_rtt_ms": 2,
+          "jitter_ms": 0,
+          "bandwidth_mbps": 100.0,
+          "queue_bytes": 4194304,
+          "loss_model": "none",
+          "loss_rate_pct": 0.0,
+          "burst_len_min": 0,
+          "burst_len_max": 0
+        },
+        "frame_latency_ms": {
+          "p50": 3.364,
+          "p95": 12.183,
+          "p99": 18.035,
+          "max": 42.311
+        },
+        "hitch_gt50ms_pct": 0.0,
+        "hitch_gt150ms_pct": 0.0,
+        "max_freeze_ms": 36.533,
+        "goodput_mbps": 10.474,
+        "wire_to_video_ratio": 1.053,
+        "vri1_p99_ms": 8.27,
+        "vri1_p50_ms": 5.092,
+        "vri1_sent": 177,
+        "vri1_received": 177,
+        "frames_sent": 360,
+        "frames_received": 360,
+        "video_payload_bytes_sent": 7838543,
+        "video_payload_bytes_received": 7838543,
+        "wire_bytes_downlink": 8255403,
+        "wire_bytes_uplink": 35364,
+        "wire_bytes_vri1": 47207,
+        "wire_bytes_total": 8337974,
+        "dropped_random_or_ge_packets": 0,
+        "dropped_queue_tail_packets": 0,
+        "fec_recovered_total": 0,
+        "fec_mode_final": "bypass",
+        "trial_dispersion": {
+          "frame_latency_p99_ms": {
+            "min": 16.678,
+            "max": 139.191
+          },
+          "max_freeze_ms": {
+            "min": 35.799,
+            "max": 217.145
+          },
+          "wire_to_video_ratio": {
+            "min": 1.053,
+            "max": 1.054
+          },
+          "vri1_p99_ms": {
+            "min": 6.83,
+            "max": 8.745
+          },
+          "frames_received_min": 360,
+          "frames_received_max": 360
+        }
+      },
+      "P1_CrossNetGood": {
+        "profile_id": "P1_CrossNetGood",
+        "trials": 3,
+        "config": {
+          "base_rtt_ms": 70,
+          "jitter_ms": 10,
+          "bandwidth_mbps": 20.0,
+          "queue_bytes": 65536,
+          "loss_model": "random",
+          "loss_rate_pct": 0.5,
+          "burst_len_min": 1,
+          "burst_len_max": 1
+        },
+        "frame_latency_ms": {
+          "p50": 168.191,
+          "p95": 493.14,
+          "p99": 560.795,
+          "max": 610.179
+        },
+        "hitch_gt50ms_pct": 6.407,
+        "hitch_gt150ms_pct": 0.0,
+        "max_freeze_ms": 135.771,
+        "goodput_mbps": 10.409,
+        "wire_to_video_ratio": 1.198,
+        "vri1_p99_ms": 88.838,
+        "vri1_p50_ms": 76.604,
+        "vri1_sent": 177,
+        "vri1_received": 174,
+        "frames_sent": 360,
+        "frames_received": 360,
+        "video_payload_bytes_sent": 7838543,
+        "video_payload_bytes_received": 7838543,
+        "wire_bytes_downlink": 9393122,
+        "wire_bytes_uplink": 40419,
+        "wire_bytes_vri1": 51515,
+        "wire_bytes_total": 9485056,
+        "dropped_random_or_ge_packets": 48,
+        "dropped_queue_tail_packets": 0,
+        "fec_recovered_total": 23,
+        "fec_mode_final": "10:1",
+        "trial_dispersion": {
+          "frame_latency_p99_ms": {
+            "min": 535.788,
+            "max": 658.578
+          },
+          "max_freeze_ms": {
+            "min": 126.622,
+            "max": 154.679
+          },
+          "wire_to_video_ratio": {
+            "min": 1.179,
+            "max": 1.209
+          },
+          "vri1_p99_ms": {
+            "min": 87.7,
+            "max": 89.713
+          },
+          "frames_received_min": 360,
+          "frames_received_max": 360
+        }
+      },
+      "P2_ScrollBurst": {
+        "profile_id": "P2_ScrollBurst",
+        "trials": 3,
+        "config": {
+          "base_rtt_ms": 110,
+          "jitter_ms": 20,
+          "bandwidth_mbps": 12.0,
+          "queue_bytes": 49152,
+          "loss_model": "gilbert_elliott",
+          "loss_rate_pct": 2.0,
+          "burst_len_min": 2,
+          "burst_len_max": 4
+        },
+        "frame_latency_ms": {
+          "p50": 2520.034,
+          "p95": 3954.296,
+          "p99": 4062.512,
+          "max": 4088.516
+        },
+        "hitch_gt50ms_pct": 13.928,
+        "hitch_gt150ms_pct": 1.114,
+        "max_freeze_ms": 324.593,
+        "goodput_mbps": 6.677,
+        "wire_to_video_ratio": 1.257,
+        "vri1_p99_ms": 148.688,
+        "vri1_p50_ms": 118.08,
+        "vri1_sent": 177,
+        "vri1_received": 172,
+        "frames_sent": 360,
+        "frames_received": 360,
+        "video_payload_bytes_sent": 7838543,
+        "video_payload_bytes_received": 7838543,
+        "wire_bytes_downlink": 9850224,
+        "wire_bytes_uplink": 43102,
+        "wire_bytes_vri1": 80089,
+        "wire_bytes_total": 9973125,
+        "dropped_random_or_ge_packets": 211,
+        "dropped_queue_tail_packets": 93,
+        "fec_recovered_total": 102,
+        "fec_mode_final": "bypass",
+        "trial_dispersion": {
+          "frame_latency_p99_ms": {
+            "min": 3875.334,
+            "max": 4558.487
+          },
+          "max_freeze_ms": {
+            "min": 287.673,
+            "max": 393.198
+          },
+          "wire_to_video_ratio": {
+            "min": 1.252,
+            "max": 1.257
+          },
+          "vri1_p99_ms": {
+            "min": 135.273,
+            "max": 148.854
+          },
+          "frames_received_min": 360,
+          "frames_received_max": 360
+        }
+      },
+      "P3_PoorCrossNet": {
+        "profile_id": "P3_PoorCrossNet",
+        "trials": 3,
+        "config": {
+          "base_rtt_ms": 150,
+          "jitter_ms": 30,
+          "bandwidth_mbps": 8.0,
+          "queue_bytes": 49152,
+          "loss_model": "random",
+          "loss_rate_pct": 5.0,
+          "burst_len_min": 1,
+          "burst_len_max": 1
+        },
+        "frame_latency_ms": {
+          "p50": 5338.456,
+          "p95": 8109.662,
+          "p99": 8215.399,
+          "max": 8238.793
+        },
+        "hitch_gt50ms_pct": 15.042,
+        "hitch_gt150ms_pct": 5.571,
+        "max_freeze_ms": 501.05,
+        "goodput_mbps": 4.616,
+        "wire_to_video_ratio": 1.297,
+        "vri1_p99_ms": 174.051,
+        "vri1_p50_ms": 160.199,
+        "vri1_sent": 177,
+        "vri1_received": 158,
+        "frames_sent": 360,
+        "frames_received": 360,
+        "video_payload_bytes_sent": 7838543,
+        "video_payload_bytes_received": 7838543,
+        "wire_bytes_downlink": 10168780,
+        "wire_bytes_uplink": 43127,
+        "wire_bytes_vri1": 114725,
+        "wire_bytes_total": 10336628,
+        "dropped_random_or_ge_packets": 623,
+        "dropped_queue_tail_packets": 2,
+        "fec_recovered_total": 338,
+        "fec_mode_final": "10:2",
+        "trial_dispersion": {
+          "frame_latency_p99_ms": {
+            "min": 8168.622,
+            "max": 9281.16
+          },
+          "max_freeze_ms": {
+            "min": 404.487,
+            "max": 506.953
+          },
+          "wire_to_video_ratio": {
+            "min": 1.295,
+            "max": 1.305
+          },
+          "vri1_p99_ms": {
+            "min": 172.076,
+            "max": 186.132
+          },
+          "frames_received_min": 360,
+          "frames_received_max": 360
+        }
+      }
+    }
+  },
+  "l2": {
+    "schema_version": 1,
+    "layer": "l2_codec",
+    "trials": 3,
+    "resolution": {
+      "width": 2560,
+      "height": 1600
+    },
+    "fps": 60,
+    "pixel_format": "420v",
+    "color_matrix": "ITU_R_709_2",
+    "profiles": {
+      "H264_Balanced_12Mbps": {
+        "profile_id": "H264_Balanced_12Mbps",
+        "config": {
+          "codec": "H264",
+          "quality": 0.67,
+          "max_bitrate_kbps": 12000,
+          "target_bitrate_kbps": 5419,
+          "fps": 60
+        },
+        "scenarios": {
+          "S0_StaticDarkIde": {
+            "scenario_id": "S0_StaticDarkIde",
+            "trials": 3,
+            "frames_total": 30,
+            "frames_encoded": 30,
+            "frames_decoded": 30,
+            "frames_dropped_rc": 0,
+            "keyframes_emitted": 1,
+            "roi_pixels_avg": 1152532,
+            "roi_edge_blocks_avg": 20208,
+            "achieved_encode_fps": 59.769,
+            "y_psnr_db": 32.092,
+            "y_ssim": 0.9507,
+            "roi_rgb_edge_ssim": 0.8688,
+            "roi_cb_psnr_db": 28.265,
+            "roi_cr_psnr_db": 26.046,
+            "frame_kb_p50": 2.367,
+            "frame_kb_p95": 35.649,
+            "frame_kb_max": 159.914,
+            "avg_bitrate_mbps": 6.209,
+            "burst_100ms_ratio": 3.081,
+            "scene_cut_recovery_frames": null,
+            "encode_ms": {
+              "p50": 8.566,
+              "p95": 8.77,
+              "p99": 17.677,
+              "max": 21.258
+            },
+            "decode_ms": {
+              "p50": 2.805,
+              "p95": 3.581,
+              "p99": 8.43,
+              "max": 10.456
+            },
+            "trial_dispersion": {
+              "y_psnr_db": {
+                "min": 32.092,
+                "max": 32.092
+              },
+              "roi_rgb_edge_ssim": {
+                "min": 0.8688,
+                "max": 0.8688
+              },
+              "roi_cb_psnr_db": {
+                "min": 28.265,
+                "max": 28.265
+              },
+              "roi_cr_psnr_db": {
+                "min": 26.046,
+                "max": 26.046
+              },
+              "burst_100ms_ratio": {
+                "min": 3.081,
+                "max": 3.081
+              },
+              "encode_ms_p50": {
+                "min": 8.562,
+                "max": 8.652
+              },
+              "decode_ms_p50": {
+                "min": 2.79,
+                "max": 2.867
+              }
+            }
+          },
+          "S1_ScrollIde": {
+            "scenario_id": "S1_ScrollIde",
+            "trials": 3,
+            "frames_total": 120,
+            "frames_encoded": 120,
+            "frames_decoded": 120,
+            "frames_dropped_rc": 0,
+            "keyframes_emitted": 0,
+            "roi_pixels_avg": 1151001,
+            "roi_edge_blocks_avg": 20211,
+            "achieved_encode_fps": 60.038,
+            "y_psnr_db": 38.304,
+            "y_ssim": 0.9832,
+            "roi_rgb_edge_ssim": 0.9021,
+            "roi_cb_psnr_db": 28.557,
+            "roi_cr_psnr_db": 26.31,
+            "frame_kb_p50": 6.642,
+            "frame_kb_p95": 30.935,
+            "frame_kb_max": 35.922,
+            "avg_bitrate_mbps": 4.549,
+            "burst_100ms_ratio": 1.333,
+            "scene_cut_recovery_frames": null,
+            "encode_ms": {
+              "p50": 8.657,
+              "p95": 8.912,
+              "p99": 9.966,
+              "max": 11.362
+            },
+            "decode_ms": {
+              "p50": 2.865,
+              "p95": 3.317,
+              "p99": 3.454,
+              "max": 4.07
+            },
+            "trial_dispersion": {
+              "y_psnr_db": {
+                "min": 38.304,
+                "max": 38.304
+              },
+              "roi_rgb_edge_ssim": {
+                "min": 0.9021,
+                "max": 0.9021
+              },
+              "roi_cb_psnr_db": {
+                "min": 28.557,
+                "max": 28.557
+              },
+              "roi_cr_psnr_db": {
+                "min": 26.31,
+                "max": 26.31
+              },
+              "burst_100ms_ratio": {
+                "min": 1.333,
+                "max": 1.333
+              },
+              "encode_ms_p50": {
+                "min": 8.585,
+                "max": 8.673
+              },
+              "decode_ms_p50": {
+                "min": 2.782,
+                "max": 2.88
+              }
+            }
+          },
+          "S2_SceneCut": {
+            "scenario_id": "S2_SceneCut",
+            "trials": 3,
+            "frames_total": 30,
+            "frames_encoded": 30,
+            "frames_decoded": 30,
+            "frames_dropped_rc": 0,
+            "keyframes_emitted": 1,
+            "roi_pixels_avg": 1020060,
+            "roi_edge_blocks_avg": 18221,
+            "achieved_encode_fps": 59.956,
+            "y_psnr_db": 30.87,
+            "y_ssim": 0.9503,
+            "roi_rgb_edge_ssim": 0.8545,
+            "roi_cb_psnr_db": 27.141,
+            "roi_cr_psnr_db": 25.197,
+            "frame_kb_p50": 0.401,
+            "frame_kb_p95": 149.461,
+            "frame_kb_max": 203.371,
+            "avg_bitrate_mbps": 9.513,
+            "burst_100ms_ratio": 3.309,
+            "scene_cut_recovery_frames": 1,
+            "encode_ms": {
+              "p50": 8.607,
+              "p95": 8.867,
+              "p99": 17.588,
+              "max": 21.12
+            },
+            "decode_ms": {
+              "p50": 2.761,
+              "p95": 5.236,
+              "p99": 12.371,
+              "max": 13.52
+            },
+            "trial_dispersion": {
+              "y_psnr_db": {
+                "min": 30.87,
+                "max": 30.87
+              },
+              "roi_rgb_edge_ssim": {
+                "min": 0.8545,
+                "max": 0.8545
+              },
+              "roi_cb_psnr_db": {
+                "min": 27.141,
+                "max": 27.141
+              },
+              "roi_cr_psnr_db": {
+                "min": 25.197,
+                "max": 25.197
+              },
+              "burst_100ms_ratio": {
+                "min": 3.309,
+                "max": 3.309
+              },
+              "encode_ms_p50": {
+                "min": 8.533,
+                "max": 8.664
+              },
+              "decode_ms_p50": {
+                "min": 2.671,
+                "max": 2.866
+              }
+            }
+          }
+        }
+      },
+      "H265_Balanced_12Mbps": {
+        "profile_id": "H265_Balanced_12Mbps",
+        "config": {
+          "codec": "H265",
+          "quality": 0.67,
+          "max_bitrate_kbps": 12000,
+          "target_bitrate_kbps": 5419,
+          "fps": 60
+        },
+        "scenarios": {
+          "S0_StaticDarkIde": {
+            "scenario_id": "S0_StaticDarkIde",
+            "trials": 3,
+            "frames_total": 30,
+            "frames_encoded": 30,
+            "frames_decoded": 30,
+            "frames_dropped_rc": 0,
+            "keyframes_emitted": 1,
+            "roi_pixels_avg": 1152532,
+            "roi_edge_blocks_avg": 20208,
+            "achieved_encode_fps": 59.824,
+            "y_psnr_db": 32.051,
+            "y_ssim": 0.9535,
+            "roi_rgb_edge_ssim": 0.8681,
+            "roi_cb_psnr_db": 28.315,
+            "roi_cr_psnr_db": 26.088,
+            "frame_kb_p50": 2.589,
+            "frame_kb_p95": 49.793,
+            "frame_kb_max": 140.534,
+            "avg_bitrate_mbps": 6.42,
+            "burst_100ms_ratio": 2.72,
+            "scene_cut_recovery_frames": null,
+            "encode_ms": {
+              "p50": 9.14,
+              "p95": 9.237,
+              "p99": 18.778,
+              "max": 22.664
+            },
+            "decode_ms": {
+              "p50": 2.71,
+              "p95": 3.287,
+              "p99": 6.863,
+              "max": 8.093
+            },
+            "trial_dispersion": {
+              "y_psnr_db": {
+                "min": 32.051,
+                "max": 32.051
+              },
+              "roi_rgb_edge_ssim": {
+                "min": 0.8681,
+                "max": 0.8681
+              },
+              "roi_cb_psnr_db": {
+                "min": 28.315,
+                "max": 28.315
+              },
+              "roi_cr_psnr_db": {
+                "min": 26.088,
+                "max": 26.088
+              },
+              "burst_100ms_ratio": {
+                "min": 2.72,
+                "max": 2.72
+              },
+              "encode_ms_p50": {
+                "min": 9.088,
+                "max": 9.152
+              },
+              "decode_ms_p50": {
+                "min": 2.605,
+                "max": 2.716
+              }
+            }
+          },
+          "S1_ScrollIde": {
+            "scenario_id": "S1_ScrollIde",
+            "trials": 3,
+            "frames_total": 120,
+            "frames_encoded": 120,
+            "frames_decoded": 120,
+            "frames_dropped_rc": 0,
+            "keyframes_emitted": 0,
+            "roi_pixels_avg": 1151001,
+            "roi_edge_blocks_avg": 20211,
+            "achieved_encode_fps": 60.0,
+            "y_psnr_db": 38.358,
+            "y_ssim": 0.9868,
+            "roi_rgb_edge_ssim": 0.9098,
+            "roi_cb_psnr_db": 28.758,
+            "roi_cr_psnr_db": 26.443,
+            "frame_kb_p50": 7.304,
+            "frame_kb_p95": 18.676,
+            "frame_kb_max": 34.798,
+            "avg_bitrate_mbps": 4.23,
+            "burst_100ms_ratio": 1.34,
+            "scene_cut_recovery_frames": null,
+            "encode_ms": {
+              "p50": 9.121,
+              "p95": 9.216,
+              "p99": 9.296,
+              "max": 9.305
+            },
+            "decode_ms": {
+              "p50": 2.688,
+              "p95": 2.807,
+              "p99": 2.86,
+              "max": 2.896
+            },
+            "trial_dispersion": {
+              "y_psnr_db": {
+                "min": 38.358,
+                "max": 38.358
+              },
+              "roi_rgb_edge_ssim": {
+                "min": 0.9098,
+                "max": 0.9098
+              },
+              "roi_cb_psnr_db": {
+                "min": 28.758,
+                "max": 28.758
+              },
+              "roi_cr_psnr_db": {
+                "min": 26.443,
+                "max": 26.443
+              },
+              "burst_100ms_ratio": {
+                "min": 1.34,
+                "max": 1.34
+              },
+              "encode_ms_p50": {
+                "min": 9.119,
+                "max": 9.134
+              },
+              "decode_ms_p50": {
+                "min": 2.673,
+                "max": 2.691
+              }
+            }
+          },
+          "S2_SceneCut": {
+            "scenario_id": "S2_SceneCut",
+            "trials": 3,
+            "frames_total": 30,
+            "frames_encoded": 30,
+            "frames_decoded": 30,
+            "frames_dropped_rc": 0,
+            "keyframes_emitted": 1,
+            "roi_pixels_avg": 1020060,
+            "roi_edge_blocks_avg": 18221,
+            "achieved_encode_fps": 59.811,
+            "y_psnr_db": 29.907,
+            "y_ssim": 0.9369,
+            "roi_rgb_edge_ssim": 0.8344,
+            "roi_cb_psnr_db": 27.093,
+            "roi_cr_psnr_db": 25.169,
+            "frame_kb_p50": 1.559,
+            "frame_kb_p95": 141.89,
+            "frame_kb_max": 197.526,
+            "avg_bitrate_mbps": 9.667,
+            "burst_100ms_ratio": 3.196,
+            "scene_cut_recovery_frames": 8,
+            "encode_ms": {
+              "p50": 9.115,
+              "p95": 9.295,
+              "p99": 19.32,
+              "max": 23.424
+            },
+            "decode_ms": {
+              "p50": 2.696,
+              "p95": 3.914,
+              "p99": 7.266,
+              "max": 8.519
+            },
+            "trial_dispersion": {
+              "y_psnr_db": {
+                "min": 29.907,
+                "max": 29.907
+              },
+              "roi_rgb_edge_ssim": {
+                "min": 0.8344,
+                "max": 0.8344
+              },
+              "roi_cb_psnr_db": {
+                "min": 27.093,
+                "max": 27.093
+              },
+              "roi_cr_psnr_db": {
+                "min": 25.169,
+                "max": 25.169
+              },
+              "burst_100ms_ratio": {
+                "min": 3.196,
+                "max": 3.196
+              },
+              "encode_ms_p50": {
+                "min": 9.094,
+                "max": 9.122
+              },
+              "decode_ms_p50": {
+                "min": 2.668,
+                "max": 2.707
+              }
+            }
+          }
+        }
+      },
+      "H265_Best_30Mbps": {
+        "profile_id": "H265_Best_30Mbps",
+        "config": {
+          "codec": "H265",
+          "quality": 1.5,
+          "max_bitrate_kbps": 30000,
+          "target_bitrate_kbps": 30000,
+          "fps": 60
+        },
+        "scenarios": {
+          "S0_StaticDarkIde": {
+            "scenario_id": "S0_StaticDarkIde",
+            "trials": 3,
+            "frames_total": 30,
+            "frames_encoded": 30,
+            "frames_decoded": 30,
+            "frames_dropped_rc": 0,
+            "keyframes_emitted": 1,
+            "roi_pixels_avg": 1152532,
+            "roi_edge_blocks_avg": 20208,
+            "achieved_encode_fps": 59.813,
+            "y_psnr_db": 45.922,
+            "y_ssim": 0.9976,
+            "roi_rgb_edge_ssim": 0.9256,
+            "roi_cb_psnr_db": 29.242,
+            "roi_cr_psnr_db": 26.782,
+            "frame_kb_p50": 1.31,
+            "frame_kb_p95": 127.086,
+            "frame_kb_max": 307.698,
+            "avg_bitrate_mbps": 12.407,
+            "burst_100ms_ratio": 1.329,
+            "scene_cut_recovery_frames": null,
+            "encode_ms": {
+              "p50": 9.136,
+              "p95": 9.263,
+              "p99": 19.107,
+              "max": 23.128
+            },
+            "decode_ms": {
+              "p50": 2.724,
+              "p95": 3.896,
+              "p99": 8.191,
+              "max": 9.962
+            },
+            "trial_dispersion": {
+              "y_psnr_db": {
+                "min": 45.922,
+                "max": 45.922
+              },
+              "roi_rgb_edge_ssim": {
+                "min": 0.9256,
+                "max": 0.9256
+              },
+              "roi_cb_psnr_db": {
+                "min": 29.242,
+                "max": 29.242
+              },
+              "roi_cr_psnr_db": {
+                "min": 26.782,
+                "max": 26.782
+              },
+              "burst_100ms_ratio": {
+                "min": 1.329,
+                "max": 1.329
+              },
+              "encode_ms_p50": {
+                "min": 9.125,
+                "max": 9.151
+              },
+              "decode_ms_p50": {
+                "min": 2.703,
+                "max": 2.725
+              }
+            }
+          },
+          "S1_ScrollIde": {
+            "scenario_id": "S1_ScrollIde",
+            "trials": 3,
+            "frames_total": 120,
+            "frames_encoded": 120,
+            "frames_decoded": 120,
+            "frames_dropped_rc": 0,
+            "keyframes_emitted": 0,
+            "roi_pixels_avg": 1151001,
+            "roi_edge_blocks_avg": 20211,
+            "achieved_encode_fps": 59.967,
+            "y_psnr_db": 48.272,
+            "y_ssim": 0.9994,
+            "roi_rgb_edge_ssim": 0.9283,
+            "roi_cb_psnr_db": 29.341,
+            "roi_cr_psnr_db": 26.846,
+            "frame_kb_p50": 10.186,
+            "frame_kb_p95": 13.359,
+            "frame_kb_max": 23.036,
+            "avg_bitrate_mbps": 4.913,
+            "burst_100ms_ratio": 0.222,
+            "scene_cut_recovery_frames": null,
+            "encode_ms": {
+              "p50": 9.149,
+              "p95": 9.241,
+              "p99": 9.395,
+              "max": 9.421
+            },
+            "decode_ms": {
+              "p50": 2.713,
+              "p95": 2.823,
+              "p99": 2.905,
+              "max": 3.42
+            },
+            "trial_dispersion": {
+              "y_psnr_db": {
+                "min": 48.272,
+                "max": 48.272
+              },
+              "roi_rgb_edge_ssim": {
+                "min": 0.9283,
+                "max": 0.9283
+              },
+              "roi_cb_psnr_db": {
+                "min": 29.341,
+                "max": 29.341
+              },
+              "roi_cr_psnr_db": {
+                "min": 26.846,
+                "max": 26.846
+              },
+              "burst_100ms_ratio": {
+                "min": 0.222,
+                "max": 0.222
+              },
+              "encode_ms_p50": {
+                "min": 9.136,
+                "max": 9.158
+              },
+              "decode_ms_p50": {
+                "min": 2.693,
+                "max": 2.722
+              }
+            }
+          },
+          "S2_SceneCut": {
+            "scenario_id": "S2_SceneCut",
+            "trials": 3,
+            "frames_total": 30,
+            "frames_encoded": 30,
+            "frames_decoded": 30,
+            "frames_dropped_rc": 0,
+            "keyframes_emitted": 1,
+            "roi_pixels_avg": 1020060,
+            "roi_edge_blocks_avg": 18221,
+            "achieved_encode_fps": 59.814,
+            "y_psnr_db": 44.667,
+            "y_ssim": 0.9977,
+            "roi_rgb_edge_ssim": 0.9155,
+            "roi_cb_psnr_db": 28.314,
+            "roi_cr_psnr_db": 26.176,
+            "frame_kb_p50": 4.708,
+            "frame_kb_p95": 378.044,
+            "frame_kb_max": 599.01,
+            "avg_bitrate_mbps": 30.126,
+            "burst_100ms_ratio": 1.876,
+            "scene_cut_recovery_frames": 0,
+            "encode_ms": {
+              "p50": 9.16,
+              "p95": 9.383,
+              "p99": 19.068,
+              "max": 23.022
+            },
+            "decode_ms": {
+              "p50": 2.74,
+              "p95": 5.953,
+              "p99": 8.792,
+              "max": 9.778
+            },
+            "trial_dispersion": {
+              "y_psnr_db": {
+                "min": 44.667,
+                "max": 44.667
+              },
+              "roi_rgb_edge_ssim": {
+                "min": 0.9155,
+                "max": 0.9155
+              },
+              "roi_cb_psnr_db": {
+                "min": 28.314,
+                "max": 28.314
+              },
+              "roi_cr_psnr_db": {
+                "min": 26.176,
+                "max": 26.176
+              },
+              "burst_100ms_ratio": {
+                "min": 1.876,
+                "max": 1.876
+              },
+              "encode_ms_p50": {
+                "min": 9.141,
+                "max": 9.163
+              },
+              "decode_ms_p50": {
+                "min": 2.733,
+                "max": 2.783
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "l3": null
+}

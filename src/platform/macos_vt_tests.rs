@@ -7,8 +7,8 @@ use hbb_common::bytes::Bytes;
 use scrap::{
     codec::{EncoderApi, EncoderCfg},
     macos_vt::{
-        reset_mac_vt_encode_disabled_for_test, MacCvPixelBuffer, MacVtDecodeStatus, MacVtDecoder,
-        MacVtEncoder, MacVtEncoderConfig,
+        mac_cv_pixel_buffer_format, reset_mac_vt_encode_disabled_for_test, MacCvPixelBuffer,
+        MacVtDecodePixelFormat, MacVtDecodeStatus, MacVtDecoder, MacVtEncoder, MacVtEncoderConfig,
     },
     quartz::ffi::{
         CFAllocatorRef, CFDictionaryRef, CFNumberCreate, CFNumberType, CFRelease, CFStringRef,
@@ -46,6 +46,12 @@ extern "C" {
     static kIOSurfaceAllocSize: CFStringRef;
 
     static kCFTypeArrayCallBacks: c_void;
+    static kCVImageBufferColorPrimariesKey: CFStringRef;
+    static kCVImageBufferColorPrimaries_P3_D65: CFStringRef;
+    static kCVImageBufferTransferFunctionKey: CFStringRef;
+    static kCVImageBufferTransferFunction_sRGB: CFStringRef;
+    static kCVImageBufferYCbCrMatrixKey: CFStringRef;
+    static kCVImageBufferYCbCrMatrix_ITU_R_709_2: CFStringRef;
 
     fn CFArrayCreate(
         allocator: CFAllocatorRef,
@@ -53,16 +59,25 @@ extern "C" {
         num_values: isize,
         callbacks: *const c_void,
     ) -> *mut c_void;
+    fn CFEqual(cf1: *const c_void, cf2: *const c_void) -> u8;
     fn IOSurfaceCreate(properties: CFDictionaryRef) -> IOSurfaceRef;
 
+    fn CVBufferCopyAttachment(
+        buffer: *mut c_void,
+        key: CFStringRef,
+        attachment_mode: *mut u32,
+    ) -> *const c_void;
     fn CVPixelBufferGetWidth(pb: *mut c_void) -> usize;
     fn CVPixelBufferGetHeight(pb: *mut c_void) -> usize;
     fn CVPixelBufferGetPixelFormatType(pb: *mut c_void) -> u32;
+    fn CVPixelBufferGetPlaneCount(pb: *mut c_void) -> usize;
     fn CVPixelBufferGetIOSurface(pb: *mut c_void) -> IOSurfaceRef;
     fn CVPixelBufferLockBaseAddress(pb: *mut c_void, flags: u64) -> i32;
     fn CVPixelBufferUnlockBaseAddress(pb: *mut c_void, flags: u64) -> i32;
     fn CVPixelBufferGetBaseAddress(pb: *mut c_void) -> *mut c_void;
     fn CVPixelBufferGetBytesPerRow(pb: *mut c_void) -> usize;
+    fn CVPixelBufferGetBaseAddressOfPlane(pb: *mut c_void, plane_index: usize) -> *mut c_void;
+    fn CVPixelBufferGetBytesPerRowOfPlane(pb: *mut c_void, plane_index: usize) -> usize;
 }
 
 pub(crate) struct OwnedIoSurface(pub(crate) IOSurfaceRef);
@@ -231,6 +246,78 @@ fn assert_valid_metal_bgra_pixelbuffer(pb: *mut c_void, expected_w: usize, expec
             0
         );
         assert!(non_zero, "decoded BGRA pixels must not be all zero");
+    }
+}
+
+fn assert_valid_metal_nv12_pixelbuffer(pb: *mut c_void, expected_w: usize, expected_h: usize) {
+    assert!(!pb.is_null(), "decoded NV12 CVPixelBuffer is null");
+    unsafe {
+        assert_eq!(CVPixelBufferGetWidth(pb), expected_w);
+        assert_eq!(CVPixelBufferGetHeight(pb), expected_h);
+        assert_eq!(
+            CVPixelBufferGetPixelFormatType(pb),
+            PIXFMT_420V,
+            "CVPixelBuffer must be 420v (NV12 bi-planar video range) for native Metal Canvas"
+        );
+        assert_eq!(mac_cv_pixel_buffer_format(pb), PIXFMT_420V);
+        assert_eq!(CVPixelBufferGetPlaneCount(pb), 2);
+        let surface = CVPixelBufferGetIOSurface(pb);
+        assert!(
+            !surface.is_null(),
+            "decoded 420v CVPixelBuffer must be IOSurface-backed for zero-copy Metal rendering"
+        );
+
+        assert_eq!(
+            CVPixelBufferLockBaseAddress(pb, CV_PIXEL_BUFFER_LOCK_READ_ONLY),
+            0
+        );
+        let y_base = CVPixelBufferGetBaseAddressOfPlane(pb, 0) as *const u8;
+        let y_bpr = CVPixelBufferGetBytesPerRowOfPlane(pb, 0);
+        let uv_base = CVPixelBufferGetBaseAddressOfPlane(pb, 1) as *const u8;
+        let uv_bpr = CVPixelBufferGetBytesPerRowOfPlane(pb, 1);
+        assert!(!y_base.is_null() && !uv_base.is_null());
+        assert!(y_bpr >= expected_w && uv_bpr >= expected_w);
+        let y_row = slice::from_raw_parts(y_base, expected_w);
+        let uv_row = slice::from_raw_parts(uv_base, expected_w);
+        let y_non_zero = y_row.iter().any(|&b| b != 0);
+        let uv_non_zero = uv_row.iter().any(|&b| b != 0);
+        assert_eq!(
+            CVPixelBufferUnlockBaseAddress(pb, CV_PIXEL_BUFFER_LOCK_READ_ONLY),
+            0
+        );
+        assert!(y_non_zero, "decoded 420v Y plane must not be all zero");
+        assert!(uv_non_zero, "decoded 420v UV plane must not be all zero");
+
+        let assert_attachment = |key: CFStringRef, expected: CFStringRef, label: &str| {
+            let val = CVBufferCopyAttachment(pb, key, ptr::null_mut());
+            assert!(
+                !val.is_null(),
+                "decoded 420v CVPixelBuffer missing {} color attachment",
+                label
+            );
+            let eq = CFEqual(val, expected as *const c_void) != 0;
+            CFRelease(val as *mut c_void);
+            assert!(
+                eq,
+                "decoded 420v CVPixelBuffer {} attachment did not match expected P3/sRGB/BT.709 tag",
+                label
+            );
+        };
+        assert_attachment(
+            kCVImageBufferColorPrimariesKey,
+            kCVImageBufferColorPrimaries_P3_D65,
+            "ColorPrimaries (P3_D65)",
+        );
+        assert_attachment(
+            kCVImageBufferTransferFunctionKey,
+            kCVImageBufferTransferFunction_sRGB,
+            "TransferFunction (sRGB)",
+        );
+        assert_attachment(
+            kCVImageBufferYCbCrMatrixKey,
+            kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+            "YCbCrMatrix (ITU_R_709_2)",
+        );
     }
 }
 
@@ -831,5 +918,308 @@ fn hardware_encoder_dynamic_fps_and_unlocked_bitrate_roundtrip() {
             MacVtDecodeStatus::Frame
         );
         assert_valid_metal_bgra_pixelbuffer(tex.texture, w, h);
+    }
+}
+
+fn run_nv12_420v_hardware_roundtrip(format: CodecFormat) {
+    reset_mac_vt_encode_disabled_for_test();
+    assert!(
+        MacVtEncoder::is_available(format),
+        "Apple VideoToolbox hardware encoder should be available for {:?}",
+        format
+    );
+
+    let w = 640;
+    let h = 360;
+    let mut encoder = MacVtEncoder::new(
+        EncoderCfg::MacVt(MacVtEncoderConfig {
+            format,
+            width: w,
+            height: h,
+            quality: 1.0,
+            keyframe_interval: Some(60),
+        }),
+        false,
+    )
+    .expect("create MacVtEncoder");
+    let mut decoder =
+        MacVtDecoder::new_with_format(format, MacVtDecodePixelFormat::Nv12_420v)
+            .expect("create 420v MacVtDecoder");
+    assert_eq!(decoder.pixel_format(), MacVtDecodePixelFormat::Nv12_420v);
+
+    let mut tex = ImageTexture::default();
+    let s0 = create_nv12_iosurface(w, h, 101);
+    let vf0 = encoder
+        .encode_to_message(EncodeInput::Texture((s0.0, 0)), 0)
+        .expect("encode IDR");
+    let f0 = extract_encoded_frames(&vf0);
+    assert!(f0.frames[0].key);
+    assert_eq!(decoder.decode(f0, &mut tex), MacVtDecodeStatus::Frame);
+    assert_valid_metal_nv12_pixelbuffer(tex.texture, w, h);
+    let retained = unsafe { MacCvPixelBuffer::retain(tex.texture) }.expect("retain 420v pb");
+    assert_eq!(retained.pixel_format(), PIXFMT_420V);
+    drop(retained);
+
+    let s1 = create_nv12_iosurface(w, h, 102);
+    let vf1 = encoder
+        .encode_to_message(EncodeInput::Texture((s1.0, 0)), 33)
+        .expect("encode P-frame");
+    let f1 = extract_encoded_frames(&vf1);
+    assert!(!f1.frames[0].key);
+    assert_eq!(decoder.decode(f1, &mut tex), MacVtDecodeStatus::Frame);
+    assert_valid_metal_nv12_pixelbuffer(tex.texture, w, h);
+}
+
+#[test]
+fn h265_nv12_420v_zerocopy_hardware_roundtrip() {
+    run_nv12_420v_hardware_roundtrip(CodecFormat::H265);
+}
+
+#[test]
+fn h264_nv12_420v_zerocopy_hardware_roundtrip() {
+    run_nv12_420v_hardware_roundtrip(CodecFormat::H264);
+}
+
+#[test]
+fn decoder_runtime_pixel_format_hot_switch_nv12_and_bgra() {
+    extern "C" {
+        fn MacVtDecoderCreateWithFormat(codec_id: i32, pixel_format: i32) -> *mut c_void;
+        fn MacVtDecoderSetOutputFormat(handle: *mut c_void, pixel_format: i32) -> bool;
+        fn MacCvPixelBufferGetPixelFormat(pixel_buffer: *const c_void) -> u32;
+        fn MacVtDecoderDestroy(handle: *mut c_void);
+    }
+
+    // Verify C ABI bounds checks on invalid pixel format / null pointers.
+    unsafe {
+        assert!(MacVtDecoderCreateWithFormat(2, 99).is_null());
+        assert!(MacVtDecoderCreateWithFormat(2, -1).is_null());
+        assert!(!MacVtDecoderSetOutputFormat(ptr::null_mut(), 0));
+        assert_eq!(MacCvPixelBufferGetPixelFormat(ptr::null()), 0);
+        let raw_dec = MacVtDecoderCreateWithFormat(2, 1);
+        assert!(!raw_dec.is_null());
+        assert!(!MacVtDecoderSetOutputFormat(raw_dec, 42));
+        MacVtDecoderDestroy(raw_dec);
+    }
+
+    reset_mac_vt_encode_disabled_for_test();
+    let w = 640;
+    let h = 360;
+    for format in [CodecFormat::H265, CodecFormat::H264] {
+        let mut encoder = MacVtEncoder::new(
+            EncoderCfg::MacVt(MacVtEncoderConfig {
+                format,
+                width: w,
+                height: h,
+                quality: 1.0,
+                keyframe_interval: Some(300),
+            }),
+            false,
+        )
+        .expect("create encoder");
+        let mut decoder =
+            MacVtDecoder::new_with_format(format, MacVtDecodePixelFormat::Nv12_420v)
+                .expect("create decoder");
+        let mut tex = ImageTexture::default();
+        let mut pts_ms: i64 = 0;
+
+        // Initial IDR decodes as 420v.
+        let s0 = create_nv12_iosurface(w, h, 1);
+        let kf0 = encoder
+            .encode_to_message(EncodeInput::Texture((s0.0, 0)), pts_ms)
+            .expect("encode kf0");
+        assert_eq!(
+            decoder.decode(extract_encoded_frames(&kf0), &mut tex),
+            MacVtDecodeStatus::Frame
+        );
+        assert_valid_metal_nv12_pixelbuffer(tex.texture, w, h);
+
+        // No-op switch to the same format keeps decoding P-frames without requesting keyframe.
+        assert!(decoder.set_output_format(MacVtDecodePixelFormat::Nv12_420v));
+        pts_ms += 16;
+        let s_noop = create_nv12_iosurface(w, h, 2);
+        let pf_noop = encoder
+            .encode_to_message(EncodeInput::Texture((s_noop.0, 0)), pts_ms)
+            .expect("encode noop p-frame");
+        assert!(!extract_encoded_frames(&pf_noop).frames[0].key);
+        assert_eq!(
+            decoder.decode(extract_encoded_frames(&pf_noop), &mut tex),
+            MacVtDecodeStatus::Frame
+        );
+        assert_valid_metal_nv12_pixelbuffer(tex.texture, w, h);
+
+        // Repeatedly hot-switch between 32BGRA and 420v on the same decoder instance.
+        let transitions = [
+            MacVtDecodePixelFormat::Bgra32,
+            MacVtDecodePixelFormat::Nv12_420v,
+            MacVtDecodePixelFormat::Bgra32,
+            MacVtDecodePixelFormat::Nv12_420v,
+            MacVtDecodePixelFormat::Bgra32,
+            MacVtDecodePixelFormat::Nv12_420v,
+        ];
+        for (step, target_fmt) in transitions.into_iter().enumerate() {
+            assert!(decoder.set_output_format(target_fmt));
+            assert_eq!(decoder.pixel_format(), target_fmt);
+
+            // Same-GOP P-frames must return NeedKeyframe (never HardwareError).
+            for p_idx in 0..3usize {
+                pts_ms += 16;
+                let sp = create_nv12_iosurface(w, h, 10 + step * 10 + p_idx);
+                let pf = encoder
+                    .encode_to_message(EncodeInput::Texture((sp.0, 0)), pts_ms)
+                    .expect("encode inflight P-frame");
+                let pf_frames = extract_encoded_frames(&pf);
+                assert!(!pf_frames.frames[0].key);
+                assert_eq!(
+                    decoder.decode(pf_frames, &mut tex),
+                    MacVtDecodeStatus::NeedKeyframe,
+                    "{:?} step {} P-frame {} after hot-switch to {:?} must request keyframe",
+                    format,
+                    step,
+                    p_idx,
+                    target_fmt
+                );
+            }
+
+            // Next IDR recovers seamlessly in the new pixel format.
+            assert!(encoder.request_keyframe());
+            pts_ms += 16;
+            let sk = create_nv12_iosurface(w, h, 200 + step);
+            let kf = encoder
+                .encode_to_message(EncodeInput::Texture((sk.0, 0)), pts_ms)
+                .expect("encode recovery IDR");
+            let kf_frames = extract_encoded_frames(&kf);
+            assert!(kf_frames.frames[0].key);
+            assert_eq!(
+                decoder.decode(kf_frames, &mut tex),
+                MacVtDecodeStatus::Frame
+            );
+            match target_fmt {
+                MacVtDecodePixelFormat::Bgra32 => {
+                    assert_valid_metal_bgra_pixelbuffer(tex.texture, w, h)
+                }
+                MacVtDecodePixelFormat::Nv12_420v => {
+                    assert_valid_metal_nv12_pixelbuffer(tex.texture, w, h)
+                }
+            }
+
+            // Following P-frame continues decoding cleanly in the new pixel format.
+            pts_ms += 16;
+            let sp_after = create_nv12_iosurface(w, h, 300 + step);
+            let pf_after = encoder
+                .encode_to_message(EncodeInput::Texture((sp_after.0, 0)), pts_ms)
+                .expect("encode post-recovery P-frame");
+            assert!(!extract_encoded_frames(&pf_after).frames[0].key);
+            assert_eq!(
+                decoder.decode(extract_encoded_frames(&pf_after), &mut tex),
+                MacVtDecodeStatus::Frame
+            );
+            match target_fmt {
+                MacVtDecodePixelFormat::Bgra32 => {
+                    assert_valid_metal_bgra_pixelbuffer(tex.texture, w, h)
+                }
+                MacVtDecodePixelFormat::Nv12_420v => {
+                    assert_valid_metal_nv12_pixelbuffer(tex.texture, w, h)
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn benchmark_decode_latency_420v_vs_32bgra() {
+    reset_mac_vt_encode_disabled_for_test();
+    const W: usize = 2560;
+    const H: usize = 1600;
+    const WARMUP: usize = 5;
+    const MEASURED: usize = 60;
+    const TOTAL: usize = WARMUP + MEASURED;
+
+    let surfaces: Vec<OwnedIoSurface> = (0..4)
+        .map(|i| create_nv12_iosurface(W, H, i + 1))
+        .collect();
+
+    let summarize = |mut samples_us: Vec<f64>| -> (f64, f64, f64) {
+        samples_us.sort_by(|a, b| a.total_cmp(b));
+        let p50 = samples_us[samples_us.len() / 2];
+        let p95 = samples_us[((samples_us.len() - 1) * 95) / 100];
+        let mean = samples_us.iter().sum::<f64>() / samples_us.len() as f64;
+        (p50, p95, mean)
+    };
+
+    for format in [CodecFormat::H265, CodecFormat::H264] {
+        let mut encoder = MacVtEncoder::new(
+            EncoderCfg::MacVt(MacVtEncoderConfig {
+                format,
+                width: W,
+                height: H,
+                quality: scrap::codec::BR_BALANCED,
+                keyframe_interval: Some(120),
+            }),
+            false,
+        )
+        .expect("create benchmark encoder");
+
+        let mut encoded_stream = Vec::with_capacity(TOTAL);
+        for i in 0..TOTAL {
+            let vf = encoder
+                .encode_to_message(
+                    EncodeInput::Texture((surfaces[i % surfaces.len()].0, 0)),
+                    (i as i64) * 16,
+                )
+                .expect("encode benchmark frame");
+            encoded_stream.push(vf);
+        }
+
+        let measure = |pixfmt: MacVtDecodePixelFormat| -> (f64, f64, f64) {
+            let mut dec = MacVtDecoder::new_with_format(format, pixfmt)
+                .expect("create benchmark decoder");
+            let mut tex = ImageTexture::default();
+            let mut samples_us = Vec::with_capacity(MEASURED);
+            for (idx, vf) in encoded_stream.iter().enumerate() {
+                let frames = extract_encoded_frames(vf);
+                let t0 = Instant::now();
+                let st = dec.decode(frames, &mut tex);
+                let dt_us = t0.elapsed().as_secs_f64() * 1_000_000.0;
+                assert_eq!(st, MacVtDecodeStatus::Frame);
+                if idx == WARMUP {
+                    match pixfmt {
+                        MacVtDecodePixelFormat::Bgra32 => {
+                            assert_valid_metal_bgra_pixelbuffer(tex.texture, W, H)
+                        }
+                        MacVtDecodePixelFormat::Nv12_420v => {
+                            assert_valid_metal_nv12_pixelbuffer(tex.texture, W, H)
+                        }
+                    }
+                }
+                if idx >= WARMUP {
+                    samples_us.push(dt_us);
+                }
+            }
+            summarize(samples_us)
+        };
+
+        let (bgra_p50, bgra_p95, bgra_mean) = measure(MacVtDecodePixelFormat::Bgra32);
+        let (nv12_p50, nv12_p95, nv12_mean) = measure(MacVtDecodePixelFormat::Nv12_420v);
+        println!(
+            "[E2a-1 {:?} {}x{} {}f] 32BGRA: p50={:.1}us ({:.3}ms) p95={:.1}us mean={:.1}us ({:.3}ms) | \
+             420v: p50={:.1}us ({:.3}ms) p95={:.1}us mean={:.1}us ({:.3}ms) | \
+             delta_p50={:+.1}us ({:+.3}ms)",
+            format,
+            W,
+            H,
+            MEASURED,
+            bgra_p50,
+            bgra_p50 / 1000.0,
+            bgra_p95,
+            bgra_mean,
+            bgra_mean / 1000.0,
+            nv12_p50,
+            nv12_p50 / 1000.0,
+            nv12_p95,
+            nv12_mean,
+            nv12_mean / 1000.0,
+            nv12_p50 - bgra_p50,
+            (nv12_p50 - bgra_p50) / 1000.0,
+        );
     }
 }

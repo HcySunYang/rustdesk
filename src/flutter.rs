@@ -343,6 +343,8 @@ struct VideoRenderer {
     map_display_sessions: Arc<RwLock<HashMap<usize, DisplaySessionInfo>>>,
     #[cfg(target_os = "macos")]
     dropped_displays: Arc<RwLock<HashSet<usize>>>,
+    #[cfg(all(target_os = "macos", test))]
+    pixel_format_fn: fn(*const c_void) -> u32,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     on_rgba_func: Option<Symbol<'static, FlutterRgbaRendererPluginOnRgba>>,
     #[cfg(feature = "vram")]
@@ -397,6 +399,8 @@ impl Default for VideoRenderer {
             is_support_multi_ui_session: false,
             #[cfg(target_os = "macos")]
             dropped_displays: Default::default(),
+            #[cfg(all(target_os = "macos", test))]
+            pixel_format_fn: scrap::macos_vt::mac_cv_pixel_buffer_format,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             on_rgba_func,
             #[cfg(feature = "vram")]
@@ -523,17 +527,56 @@ impl VideoRenderer {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[inline]
+    fn gpu_output_handle(&self, display: usize) -> Option<u64> {
+        let read_lock = self.map_display_sessions.read().unwrap();
+        let opt_info = if !self.is_support_multi_ui_session {
+            read_lock.values().next()
+        } else {
+            read_lock.get(&display)
+        };
+        opt_info
+            .map(|info| info.gpu_output_ptr as u64)
+            .filter(|&id| id != 0)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[inline]
+    pub fn prefers_mac_vt_nv12_output(&self, display: usize) -> bool {
+        scrap::macos_vt::vibe_native_metal_canvas_enabled()
+            && self
+                .gpu_output_handle(display)
+                .map_or(false, scrap::macos_vt::is_vibe_metal_canvas_handle)
+    }
+
     #[cfg(any(feature = "vram", target_os = "macos"))]
     pub fn register_gpu_output(&self, display: usize, ptr: usize) -> bool {
         let was_unregistered;
+        #[cfg(target_os = "macos")]
+        let mut handle_class_changed = false;
+        #[cfg(target_os = "macos")]
+        let mut unregistered_metal_canvas = false;
         {
             let mut sessions_lock = self.map_display_sessions.write().unwrap();
             if ptr == 0 {
                 if let Some(info) = sessions_lock.get_mut(&display) {
                     if info.gpu_output_ptr != usize::default() {
+                        #[cfg(target_os = "macos")]
+                        {
+                            unregistered_metal_canvas =
+                                scrap::macos_vt::is_vibe_metal_canvas_handle(
+                                    info.gpu_output_ptr as u64,
+                                );
+                        }
                         info.gpu_output_ptr = usize::default();
                     }
                     if info.texture_rgba_ptr != usize::default() {
+                        drop(sessions_lock);
+                        #[cfg(target_os = "macos")]
+                        if unregistered_metal_canvas {
+                            self.dropped_displays.write().unwrap().insert(display);
+                        }
                         return false;
                     }
                 }
@@ -541,7 +584,29 @@ impl VideoRenderer {
                 was_unregistered = false;
             } else if let Some(info) = sessions_lock.get_mut(&display) {
                 was_unregistered = info.gpu_output_ptr == usize::default();
+                #[cfg(target_os = "macos")]
+                {
+                    handle_class_changed =
+                        scrap::macos_vt::is_vibe_metal_canvas_handle(info.gpu_output_ptr as u64)
+                            != scrap::macos_vt::is_vibe_metal_canvas_handle(ptr as u64);
+                }
                 if info.gpu_output_ptr != usize::default() && info.gpu_output_ptr != ptr {
+                    #[cfg(target_os = "macos")]
+                    if handle_class_changed {
+                        log::info!(
+                            "gpu_output_ptr switched render backend for display #{}: {} -> {}",
+                            display,
+                            info.gpu_output_ptr,
+                            ptr
+                        );
+                    } else {
+                        log::error!(
+                            "gpu_output_ptr is not null and not equal to ptr, replace {} to {}",
+                            info.gpu_output_ptr,
+                            ptr
+                        );
+                    }
+                    #[cfg(not(target_os = "macos"))]
                     log::error!(
                         "gpu_output_ptr is not null and not equal to ptr, replace {} to {}",
                         info.gpu_output_ptr,
@@ -552,6 +617,11 @@ impl VideoRenderer {
                 info.notify_render_type = None;
             } else {
                 was_unregistered = true;
+                #[cfg(target_os = "macos")]
+                {
+                    handle_class_changed =
+                        scrap::macos_vt::is_vibe_metal_canvas_handle(ptr as u64);
+                }
                 sessions_lock.insert(
                     display,
                     DisplaySessionInfo {
@@ -566,8 +636,15 @@ impl VideoRenderer {
         #[cfg(target_os = "macos")]
         {
             if ptr == 0 {
-                self.dropped_displays.write().unwrap().remove(&display);
+                if unregistered_metal_canvas {
+                    self.dropped_displays.write().unwrap().insert(display);
+                } else {
+                    self.dropped_displays.write().unwrap().remove(&display);
+                }
                 false
+            } else if handle_class_changed {
+                self.dropped_displays.write().unwrap().remove(&display);
+                true
             } else if was_unregistered {
                 self.dropped_displays.write().unwrap().remove(&display)
             } else {
@@ -693,12 +770,31 @@ impl VideoRenderer {
                 };
                 opt_info.map(|info| info.gpu_output_ptr).unwrap_or(0)
             };
-            if handle_id == 0
-                || !crate::platform::macos::vibe_macos_zerocopy_texture_set_frame(
-                    handle_id as u64,
-                    texture,
-                )
-            {
+            if handle_id == 0 || texture.is_null() {
+                self.dropped_displays.write().unwrap().insert(display);
+                return false;
+            }
+            if !scrap::macos_vt::is_vibe_metal_canvas_handle(handle_id as u64) {
+                #[cfg(test)]
+                let fmt = (self.pixel_format_fn)(texture);
+                #[cfg(not(test))]
+                let fmt = scrap::macos_vt::mac_cv_pixel_buffer_format(texture);
+                if fmt != scrap::macos_vt::CV_PIXEL_FORMAT_32BGRA {
+                    hbb_common::throttled_log!(
+                        std::time::Duration::from_secs(2),
+                        debug,
+                        "dropping non-32BGRA transitional frame (fmt=0x{:08x}) for FlutterTexture display #{}",
+                        fmt,
+                        display
+                    );
+                    self.dropped_displays.write().unwrap().insert(display);
+                    return false;
+                }
+            }
+            if !crate::platform::macos::vibe_macos_zerocopy_texture_set_frame(
+                handle_id as u64,
+                texture,
+            ) {
                 self.dropped_displays.write().unwrap().insert(display);
                 return false;
             }
@@ -1263,6 +1359,27 @@ impl InvokeUiSession for FlutterHandler {
                 }
             }
         }
+    }
+
+    #[inline]
+    #[cfg(target_os = "macos")]
+    fn prefers_mac_vt_nv12_output(&self, display: usize) -> bool {
+        if !self.use_texture_render.load(Ordering::Relaxed) {
+            return false;
+        }
+        let handlers = self.session_handlers.read().unwrap();
+        let mut any_nv12 = false;
+        for (_, session) in handlers.iter() {
+            if session.renderer.gpu_output_handle(display).is_none() {
+                continue;
+            }
+            if session.renderer.prefers_mac_vt_nv12_output(display) {
+                any_nv12 = true;
+            } else {
+                return false;
+            }
+        }
+        any_nv12
     }
 
     fn set_peer_info(&self, pi: &PeerInfo) {
@@ -2923,6 +3040,7 @@ mod s1_video_renderer_tests {
             is_support_multi_ui_session,
             map_display_sessions: Default::default(),
             dropped_displays: Default::default(),
+            pixel_format_fn: |_| scrap::macos_vt::CV_PIXEL_FORMAT_32BGRA,
             on_rgba_func: None,
             #[cfg(feature = "vram")]
             on_texture_func: None,
@@ -3187,6 +3305,165 @@ mod s1_video_renderer_tests {
             // Re-enabling restores Some(1).
             Config::set_option(keys::OPTION_VIBE_MACOS_VT_ZEROCOPY.to_owned(), "Y".to_owned());
             assert_eq!(get_adapter_luid(), Some(1));
+        }
+
+        #[test]
+        fn prefers_mac_vt_nv12_output_respects_handle_bit_and_escape_switch() {
+            use crate::ui_session_interface::InvokeUiSession;
+            use scrap::macos_vt::VIBE_METAL_CANVAS_HANDLE_BIT;
+
+            let _guard = ZEROCOPY_CB_TEST_LOCK.lock().unwrap();
+            let prev_canvas = LocalConfig::get_option(keys::OPTION_VIBE_NATIVE_METAL_CANVAS);
+            struct CanvasRestore(String);
+            impl Drop for CanvasRestore {
+                fn drop(&mut self) {
+                    LocalConfig::set_option(
+                        keys::OPTION_VIBE_NATIVE_METAL_CANVAS.to_owned(),
+                        self.0.clone(),
+                    );
+                }
+            }
+            let _restore = CanvasRestore(prev_canvas);
+            LocalConfig::set_option(keys::OPTION_VIBE_NATIVE_METAL_CANVAS.to_owned(), String::new());
+
+            let renderer = make_renderer(true);
+            assert!(!renderer.prefers_mac_vt_nv12_output(0));
+
+            // Legacy FlutterTexture handle keeps 32BGRA.
+            assert!(!renderer.register_gpu_output(0, 42));
+            assert!(!renderer.prefers_mac_vt_nv12_output(0));
+
+            // Native Metal Canvas handle activates NV12 420v.
+            let metal_handle = (VIBE_METAL_CANVAS_HANDLE_BIT | 1) as usize;
+            assert!(renderer.register_gpu_output(0, metal_handle));
+            assert!(renderer.prefers_mac_vt_nv12_output(0));
+
+            // Escape switch "N" forces 32BGRA even with Metal Canvas handle bound.
+            LocalConfig::set_option(
+                keys::OPTION_VIBE_NATIVE_METAL_CANVAS.to_owned(),
+                "N".to_owned(),
+            );
+            assert!(!renderer.prefers_mac_vt_nv12_output(0));
+
+            LocalConfig::set_option(
+                keys::OPTION_VIBE_NATIVE_METAL_CANVAS.to_owned(),
+                "Y".to_owned(),
+            );
+            assert!(renderer.prefers_mac_vt_nv12_output(0));
+
+            // FlutterHandler multi-session check:
+            // - Single session on Metal Canvas -> true
+            // - Second session on different display -> display 0 remains true
+            // - Second session on SAME display with FlutterTexture -> falls back to false (32BGRA)
+            let handler = super::super::FlutterHandler::default();
+            handler.use_texture_render.store(true, Ordering::Relaxed);
+            let s1 = hbb_common::SessionID::new_v4();
+            let s2 = hbb_common::SessionID::new_v4();
+            {
+                let mut map = handler.session_handlers.write().unwrap();
+                map.insert(
+                    s1,
+                    super::super::SessionHandler {
+                        event_stream: None,
+                        displays: vec![0],
+                        renderer: renderer.clone(),
+                    },
+                );
+            }
+            assert!(handler.prefers_mac_vt_nv12_output(0));
+
+            let other_disp = make_renderer(true);
+            assert!(!other_disp.register_gpu_output(1, 55));
+            {
+                let mut map = handler.session_handlers.write().unwrap();
+                map.insert(
+                    s2,
+                    super::super::SessionHandler {
+                        event_stream: None,
+                        displays: vec![1],
+                        renderer: other_disp,
+                    },
+                );
+            }
+            assert!(handler.prefers_mac_vt_nv12_output(0));
+            assert!(!handler.prefers_mac_vt_nv12_output(1));
+
+            let conflict_disp0 = make_renderer(true);
+            assert!(!conflict_disp0.register_gpu_output(0, 77));
+            {
+                let mut map = handler.session_handlers.write().unwrap();
+                map.insert(
+                    s2,
+                    super::super::SessionHandler {
+                        event_stream: None,
+                        displays: vec![0],
+                        renderer: conflict_disp0,
+                    },
+                );
+            }
+            assert!(!handler.prefers_mac_vt_nv12_output(0));
+        }
+
+        #[test]
+        fn register_gpu_output_metal_canvas_switch_requests_refresh_and_guards_420v() {
+            use scrap::macos_vt::{CV_PIXEL_FORMAT_420V, VIBE_METAL_CANVAS_HANDLE_BIT};
+
+            let _guard = ZEROCOPY_CB_TEST_LOCK.lock().unwrap();
+            let _reset = CallbackResetGuard;
+            MOCK_ACCEPT.store(true, Ordering::SeqCst);
+            MOCK_CALLS.store(0, Ordering::SeqCst);
+            vibe_macos_register_zerocopy_texture_cb(Some(mock_set_frame));
+
+            let mut renderer = make_renderer(true);
+            renderer.pixel_format_fn = |_| CV_PIXEL_FORMAT_420V;
+            let fake_pb = 0xBEEF_CAFEusize as *mut c_void;
+
+            // Binding FlutterTexture handle initially does not trigger refresh without prior drop.
+            assert!(!renderer.register_gpu_output(0, 42));
+
+            // Transitional 420v frame arriving while bound to FlutterTexture is safely dropped!
+            assert!(!renderer.on_texture(0, fake_pb));
+            assert_eq!(MOCK_CALLS.load(Ordering::SeqCst), 0);
+            assert!(renderer.dropped_displays.read().unwrap().contains(&0));
+
+            // Switching FlutterTexture -> Metal Canvas triggers should_refresh = true.
+            let metal_1 = (VIBE_METAL_CANVAS_HANDLE_BIT | 1) as usize;
+            let metal_2 = (VIBE_METAL_CANVAS_HANDLE_BIT | 2) as usize;
+            assert!(renderer.register_gpu_output(0, metal_1));
+            // Same class re-registration does not spuriously request refresh.
+            assert!(!renderer.register_gpu_output(0, metal_1));
+            assert!(!renderer.register_gpu_output(0, metal_2));
+
+            // Metal Canvas accepts 420v frames cleanly.
+            assert!(renderer.on_texture(0, fake_pb));
+            assert_eq!(MOCK_CALLS.load(Ordering::SeqCst), 1);
+            assert_eq!(MOCK_LAST_HANDLE.load(Ordering::SeqCst), metal_2 as u64);
+
+            // Switching Metal Canvas -> FlutterTexture triggers should_refresh = true.
+            assert!(renderer.register_gpu_output(0, 43));
+            // Same-class FlutterTexture -> FlutterTexture does not trigger refresh.
+            assert!(!renderer.register_gpu_output(0, 44));
+            // And in-flight 420v frame is again dropped safely on FlutterTexture.
+            assert!(!renderer.on_texture(0, fake_pb));
+            assert_eq!(MOCK_CALLS.load(Ordering::SeqCst), 1);
+            assert!(renderer.dropped_displays.read().unwrap().contains(&0));
+
+            // Two-step unbind (metal -> 0 -> FlutterTexture) without texture_rgba_ptr
+            // must still request IDR so a static screen never stays blank.
+            assert!(renderer.register_gpu_output(0, metal_1));
+            assert!(!renderer.register_gpu_output(0, 0));
+            assert!(renderer.register_gpu_output(0, 45));
+
+            // Two-step unbind (metal -> 0 -> FlutterTexture) with desktop texture_rgba_ptr != 0
+            // must also request IDR on re-bind.
+            renderer.register_pixelbuffer_texture(0, 0x1234usize);
+            assert!(renderer.register_gpu_output(0, metal_2));
+            assert!(!renderer.register_gpu_output(0, 0));
+            assert!(renderer.register_gpu_output(0, 46));
+            // Unbinding a plain FlutterTexture -> 0 -> FlutterTexture without dropped frames
+            // preserves original no-spurious-refresh behavior.
+            assert!(!renderer.register_gpu_output(0, 0));
+            assert!(!renderer.register_gpu_output(0, 47));
         }
     }
 }

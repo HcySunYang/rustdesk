@@ -18,7 +18,7 @@
    - ⛔ 严禁触碰同宿主机既有生产项目 `YangLao`（`/opt/yanglao`、`80/443`、`172.28.0.0/16`、`yanglao_prod`）与 `SunnyNest (CIT)`（`/opt/cit`、`8443`、`172.30.0.0/16`、`cit_prod`）；
    - ⛔ 公开 Fork 零敏感信息入库（0 真实 IP、云实例 ID、主域名凭据、密码、Token、私钥、`.p8`）；
    - ⛔ 默认零改动 `libs/hbb_common` 子模块、零向 `src/flutter_ffi.rs` 新增 FRB 导出、严禁运行 `flutter_rust_bridge_codegen`、避免新增非必要第三方依赖；
-   - ⛔ 凡触及传输、队列、拥塞控制、采集、编解码、缩放、渲染或高频输入，交付前**必须**运行 `./scripts/run-anti-regression-bench.sh --l1|--l2|--all --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json`（及适用时的 `L3`）并获 **`exit 0`（`ALL GATES PASS`）**；未经用户明确批准严禁 `--write-baseline` 或放宽门禁；
+   - ⛔ 凡触及传输、队列、拥塞控制、采集、编解码、缩放、渲染或高频输入，交付前**必须**运行 `./scripts/run-anti-regression-bench.sh --l1|--l2|--all --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json`（及适用时的 `L3`）并获 **`exit 0`（`ALL GATES PASS`）**；未经用户明确批准严禁 `--write-baseline` 或放宽门禁；
    - ⛔ Flutter 新增 UI 必须 100% 双语走 `VibeL10n`（过 `vibe_l10n_guard_test.dart`）且严禁引入每帧 `BackdropFilter`（过 `vibe_legacy_ui_guard_test.dart`）。
 3. **1 + 1 评审收敛**：标注「Architect 必审」的任务必须经 `VibeRemote Architect` 做 1 轮只读主审 + 至多 1 轮整改复核；允许且鼓励输出 `0 发现 / APPROVE`，严禁凑数。
 
@@ -31,7 +31,7 @@
 
 | 任务 ID | 所属 Phase | 任务名称 | 波次 / 优先级 | 前置依赖 | 负责角色 | 必跑跑分层 | Architect 必审 | 状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`E2a-1`** | Phase 1K · `E2` | `MacVtDecoder` 双像素格式（`420v` NV12 / `32BGRA`）+ 本地配置键 + 硬件实证单测 | Wave 1 · P0 | `E0a` | Senior Core Engineer | `--l2` | **是** | `[ ] READY` |
+| **`E2a-1`** | Phase 1K · `E2` | `MacVtDecoder` 双像素格式（`420v` NV12 / `32BGRA`）+ 本地配置键 + 硬件实证单测 | Wave 1 · P0 | `E0a` | Senior Core Engineer | `--l2` | **是** | `[x] DONE` |
 | **`E2a-2`** | Phase 1K · `E2` | macOS 子窗原生 `CAMetalLayer` 双层宿主视图 + Metal NV12→Display P3 / Bicubic / 轻度 CAS 管线 | Wave 1 · P0（可与 `E2a-1` 并行） | `E0a` | Senior Client Engineer（macOS Native） | — | **是** | `[ ] READY` |
 | **`E2a-3`** | Phase 1K · `E2` | Flutter 远控窗口透明挖洞、视口几何同步、多 Tab / 滚动 / 缩放与无缝回退接入 | Wave 2 · P0 | `E2a-1`, `E2a-2` | Senior Client Engineer | — | 否（按需） | `[ ] PENDING` |
 | **`E2a-4`** | Phase 1K · `E2` | 悬浮球控制中心逃生开关 & CAS 滑块、诊断渲染管线显示与 `L2`/`L3` 防劣化收口 | Wave 3 · P0 | `E2a-3` | Senior Core + Client Engineer | `--l2` + `L3` | 否（按需） | `[ ] PENDING` |
@@ -84,10 +84,10 @@
   3. 在 `macos_vt.rs` / `codec.rs` 暴露 `MacVtDecodePixelFormat::{Bgra32, Nv12_420v}`，按配置与绑定态选择输出格式（逃生开关 `"N"` 时 100% 走旧 `Bgra32`）；
   4. 在 `macos_vt_tests.rs` 补齐 H.265/H.264 `Nv12_420v` 零拷贝闭环（断言 `420v`、IOSurface、色彩附件保留）、`Nv12_420v ↔ Bgra32` 热切恢复且零泄漏单测，并打印本机 `420v` vs `32BGRA` 解码耗时实测对比。
 - **验收标准（DoD）**：
-  - [ ] `cargo test --offline -p base`、`cargo test --offline -p scrap --features hwcodec`、`cargo test --offline --lib platform::macos::vt_zerocopy_tests` 全绿；
-  - [ ] `cargo check --offline --bin service` & `--features flutter --lib` 全绿；
-  - [ ] `./scripts/run-anti-regression-bench.sh --l2 --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` 返回 **`exit 0`（`ALL GATES PASS`）** 并附 Markdown Diff；
-  - [ ] 通过 **VibeRemote Architect** 1+1 评审（0 P0 / 0 P1）。
+  - [x] `cargo test --offline -p base`、`cargo test --offline -p scrap --features hwcodec --lib`、`cargo test --offline --lib platform::macos::vt_zerocopy_tests`、`cargo test --offline --features flutter --lib s5_zerocopy_tests` 全绿；
+  - [x] `cargo check --offline --bin service` & `--features flutter --lib` 全绿；
+  - [x] `./scripts/run-anti-regression-bench.sh --l2 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json` 返回 **`exit 0`（`ALL GATES PASS`，`PASS=45 / FAIL=0 / INCONCLUSIVE=0`）** 并附 Markdown Diff（经用户批准于 macOS 27.3 干净 `HEAD` 另存新 OS 基线，保留旧 `27.2.1` 基线归档）；
+  - [x] 通过 **VibeRemote Architect** 1+1 评审（`APPROVE`，0 P0 / 0 P1 / 0 P2）。
 
 ---
 
@@ -142,7 +142,7 @@
   3. 跑通 `L2` 对比基线 `exit 0` 与双 Mac `L3` 60s 打卡验收，同步更新 `outline.md` 与 `roadmap.md`。
 - **验收标准（DoD）**：
   - [ ] `cargo test --offline --lib`、`cargo check --offline --bin service`、`flutter analyze`、全量 `flutter test --no-pub` 全绿；
-  - [ ] `./scripts/run-anti-regression-bench.sh --l2 --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` 返回 **`exit 0`** 并附 Markdown Diff；
+  - [ ] `./scripts/run-anti-regression-bench.sh --l2 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json` 返回 **`exit 0`** 并附 Markdown Diff；
   - [ ] 清晰区分自动化验证与双 Mac `L3` 真机实测证据边界。
 
 ---

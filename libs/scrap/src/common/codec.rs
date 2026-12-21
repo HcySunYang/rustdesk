@@ -9,8 +9,8 @@ use std::{
 use crate::hwcodec::*;
 #[cfg(target_os = "macos")]
 use crate::macos_vt::{
-    macos_vt_zerocopy_enabled, set_mac_vt_encode_disabled, MacVtDecodeStatus, MacVtDecoder,
-    MacVtEncoder, MacVtEncoderConfig,
+    macos_vt_zerocopy_enabled, set_mac_vt_encode_disabled, MacVtDecodePixelFormat,
+    MacVtDecodeStatus, MacVtDecoder, MacVtEncoder, MacVtEncoderConfig,
 };
 #[cfg(feature = "mediacodec")]
 use crate::mediacodec::{MediaCodecDecoder, H264_DECODER_SUPPORT, H265_DECODER_SUPPORT};
@@ -714,6 +714,22 @@ impl Decoder {
 
     pub fn format(&self) -> CodecFormat {
         self.format
+    }
+
+    #[cfg(target_os = "macos")]
+    #[inline]
+    pub fn set_mac_vt_pixel_format(&mut self, pixel_format: MacVtDecodePixelFormat) -> bool {
+        match self.format {
+            CodecFormat::H264 => self
+                .h264_mac_vt
+                .as_mut()
+                .map_or(false, |d| d.set_output_format(pixel_format)),
+            CodecFormat::H265 => self
+                .h265_mac_vt
+                .as_mut()
+                .map_or(false, |d| d.set_output_format(pixel_format)),
+            _ => false,
+        }
     }
 
     pub fn valid(&self) -> bool {

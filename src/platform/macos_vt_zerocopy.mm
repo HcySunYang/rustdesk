@@ -19,9 +19,59 @@ namespace {
 constexpr int32_t kCodecH264 = 1;
 constexpr int32_t kCodecH265 = 2;
 
+constexpr int32_t kMacVtPixelFormatBgra32 = 0;
+constexpr int32_t kMacVtPixelFormatNv12_420v = 1;
+
 constexpr int32_t kDecodeNoOutput = 0;
 constexpr int32_t kDecodeGotFrame = 1;
 constexpr int32_t kDecodeNeedKeyframe = 2;
+
+bool is_valid_pixel_format(int32_t pixel_format) {
+    return pixel_format == kMacVtPixelFormatBgra32 ||
+           pixel_format == kMacVtPixelFormatNv12_420v;
+}
+
+void copy_color_attachment_if_missing(
+    CVPixelBufferRef buffer,
+    CMFormatDescriptionRef fmt,
+    CFStringRef cv_key,
+    CFStringRef cm_ext_key
+) {
+    if (buffer == nullptr || fmt == nullptr) {
+        return;
+    }
+    if (CVBufferHasAttachment(buffer, cv_key)) {
+        return;
+    }
+    CFPropertyListRef ext = CMFormatDescriptionGetExtension(fmt, cm_ext_key);
+    if (ext != nullptr) {
+        CVBufferSetAttachment(buffer, cv_key, ext, kCVAttachmentMode_ShouldPropagate);
+    }
+}
+
+void ensure_color_attachments(CVPixelBufferRef buffer, CMFormatDescriptionRef fmt) {
+    if (buffer == nullptr || fmt == nullptr) {
+        return;
+    }
+    copy_color_attachment_if_missing(
+        buffer,
+        fmt,
+        kCVImageBufferColorPrimariesKey,
+        kCMFormatDescriptionExtension_ColorPrimaries
+    );
+    copy_color_attachment_if_missing(
+        buffer,
+        fmt,
+        kCVImageBufferTransferFunctionKey,
+        kCMFormatDescriptionExtension_TransferFunction
+    );
+    copy_color_attachment_if_missing(
+        buffer,
+        fmt,
+        kCVImageBufferYCbCrMatrixKey,
+        kCMFormatDescriptionExtension_YCbCrMatrix
+    );
+}
 
 template <typename T>
 struct CFRef {
@@ -202,6 +252,7 @@ void vt_decode_output_callback(
 
 struct MacVtDecoderState {
     int32_t codec_id = 0;
+    int32_t pixel_format = kMacVtPixelFormatBgra32;
     CFRef<CMVideoFormatDescriptionRef> format_desc;
     CFRef<VTDecompressionSessionRef> session;
     bool awaiting_keyframe = true;
@@ -235,13 +286,23 @@ struct MacVtDecoderState {
                 (__bridge NSString *)
                 kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder : @YES,
             };
-            NSDictionary *dest_attrs = @{
-                (__bridge NSString *)
-                kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA),
-                (__bridge NSString *)kCVPixelBufferMetalCompatibilityKey : @YES,
-                (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey : @{},
-                (__bridge NSString *)kCVPixelBufferBytesPerRowAlignmentKey : @(64),
-            };
+            NSDictionary *dest_attrs = nil;
+            if (pixel_format == kMacVtPixelFormatNv12_420v) {
+                dest_attrs = @{
+                    (__bridge NSString *)
+                    kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+                    (__bridge NSString *)kCVPixelBufferMetalCompatibilityKey : @YES,
+                    (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey : @{},
+                };
+            } else {
+                dest_attrs = @{
+                    (__bridge NSString *)
+                    kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA),
+                    (__bridge NSString *)kCVPixelBufferMetalCompatibilityKey : @YES,
+                    (__bridge NSString *)kCVPixelBufferIOSurfacePropertiesKey : @{},
+                    (__bridge NSString *)kCVPixelBufferBytesPerRowAlignmentKey : @(64),
+                };
+            }
 
             VTDecompressionOutputCallbackRecord cb_record{};
             cb_record.decompressionOutputCallback = vt_decode_output_callback;
@@ -816,9 +877,21 @@ void MacVtPixelBufferRelease(void *pixel_buffer) {
     }
 }
 
+uint32_t MacCvPixelBufferGetPixelFormat(const void *pixel_buffer) {
+    if (pixel_buffer == nullptr) {
+        return 0;
+    }
+    return static_cast<uint32_t>(
+        CVPixelBufferGetPixelFormatType(
+            reinterpret_cast<CVPixelBufferRef>(const_cast<void *>(pixel_buffer))
+        )
+    );
+}
+
 // C. Zero-Copy VideoToolbox Decoder
-void *MacVtDecoderCreate(int32_t codec_id) {
-    if (codec_id != kCodecH264 && codec_id != kCodecH265) {
+void *MacVtDecoderCreateWithFormat(int32_t codec_id, int32_t pixel_format) {
+    if ((codec_id != kCodecH264 && codec_id != kCodecH265) ||
+        !is_valid_pixel_format(pixel_format)) {
         return nullptr;
     }
     auto *state = new (std::nothrow) MacVtDecoderState();
@@ -826,7 +899,25 @@ void *MacVtDecoderCreate(int32_t codec_id) {
         return nullptr;
     }
     state->codec_id = codec_id;
+    state->pixel_format = pixel_format;
     return state;
+}
+
+void *MacVtDecoderCreate(int32_t codec_id) {
+    return MacVtDecoderCreateWithFormat(codec_id, kMacVtPixelFormatBgra32);
+}
+
+bool MacVtDecoderSetOutputFormat(void *handle, int32_t pixel_format) {
+    if (handle == nullptr || !is_valid_pixel_format(pixel_format)) {
+        return false;
+    }
+    auto *state = reinterpret_cast<MacVtDecoderState *>(handle);
+    if (state->pixel_format == pixel_format) {
+        return true;
+    }
+    state->pixel_format = pixel_format;
+    state->invalidate_session();
+    return true;
 }
 
 int32_t MacVtDecoderDecode(
@@ -1066,6 +1157,10 @@ int32_t MacVtDecoderDecode(
 
     if (frame_out.buffer == nullptr) {
         return kDecodeNoOutput;
+    }
+
+    if (state->pixel_format == kMacVtPixelFormatNv12_420v) {
+        ensure_color_attachments(frame_out.buffer, state->format_desc.get());
     }
 
     state->awaiting_keyframe = false;

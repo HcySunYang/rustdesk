@@ -33,7 +33,7 @@ mode: agent
 1. **底座最小侵入**：默认零改动 `libs/hbb_common` 子模块、零向 `src/flutter_ffi.rs` 新增 FRB 导出、严禁运行 `flutter_rust_bridge_codegen`；非必要不新增第三方依赖。
 2. **阿里云三项目零侵入**：严禁触碰同机生产项目 `YangLao`（`/opt/yanglao`、`80/443`、`172.28.0.0/16`、`yanglao_prod`）与 `SunnyNest (CIT)`（`/opt/cit`、`8443`、`172.30.0.0/16`、`cit_prod`），严禁无过滤 `docker prune`。
 3. **公开 Fork 零泄密**：代码、测试、文档、日志、诊断导出 0 真实 IP、云实例 ID、主域名凭据、密码、Token、私钥或 `.p8`。
-4. **性能与画质防劣化铁律（命中性能敏感面强制）**：按 `outline.md` 任务声明的「必跑跑分层」（`--l1` / `--l2` / `--all` / `L3`）运行 `./scripts/run-anti-regression-bench.sh --l1|--l2|--all --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` 并附 Markdown Diff——仅 **`exit 0`（`ALL GATES PASS`）** 可放行，`exit 1` 硬阻断，`exit 2`（`HEVC_REALTIME_TIER_SHIFT`）须热态平稳重跑绝不当 PASS；未经用户明确批准严禁 `--write-baseline` 或放宽阈值。
+4. **性能与画质防劣化铁律（命中性能敏感面强制）**：按 `outline.md` 任务声明的「必跑跑分层」（`--l1` / `--l2` / `--all` / `L3`）运行 `./scripts/run-anti-regression-bench.sh --l1|--l2|--all --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json` 并附 Markdown Diff——仅 **`exit 0`（`ALL GATES PASS`）** 可放行，`exit 1` 硬阻断，`exit 2`（`HEVC_REALTIME_TIER_SHIFT`）须热态平稳重跑绝不当 PASS；未经用户明确批准严禁 `--write-baseline` 或放宽阈值。
 5. **逃生开关与向后兼容**：破坏性或新管线特性必须保留独立逃生开关与旧对端/默认路径无缝回退，且 `feature off` 走原代码。
 6. **Rust / Tokio 纪律**：生产代码 0 `unwrap()`/`expect()`（测试与锁中毒除外）、0 持锁跨 `.await`、0 异步内 `std::thread::sleep` / `block_on`、高频路径严禁无节流 `debug!+` 日志。
 7. **Flutter Apple 规范**：新增 UI 100% 双语走 `VibeL10n`（过 `vibe_l10n_guard_test.dart`），严禁引入每帧 `BackdropFilter`（过 `vibe_legacy_ui_guard_test.dart`），坚持 Apple-only Vibe Coding KISS/YAGNI。

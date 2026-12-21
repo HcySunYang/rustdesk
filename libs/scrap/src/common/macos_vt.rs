@@ -11,7 +11,7 @@ use base::{
 use hbb_common::{
     anyhow::{anyhow, bail},
     bytes::Bytes,
-    config::Config,
+    config::{Config, LocalConfig},
     log, ResultType,
 };
 use std::{
@@ -43,11 +43,38 @@ type MacVtEncodedPacketCallback = extern "C" fn(
     is_keyframe: bool,
 );
 
+pub const CV_PIXEL_FORMAT_32BGRA: u32 = u32::from_be_bytes(*b"BGRA");
+pub const CV_PIXEL_FORMAT_420V: u32 = u32::from_be_bytes(*b"420v");
+
+/// Positive 64-bit flag distinguishing native macOS Metal Canvas handles (bit 62 = 1)
+/// from legacy `FlutterTexture` handles (`1, 2, 3...`, bit 62 = 0).
+pub const VIBE_METAL_CANVAS_HANDLE_BIT: u64 = 1u64 << 62;
+
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MacVtDecodePixelFormat {
+    Bgra32 = 0,
+    Nv12_420v = 1,
+}
+
+#[inline]
+pub fn is_vibe_metal_canvas_handle(handle_id: u64) -> bool {
+    (handle_id & VIBE_METAL_CANVAS_HANDLE_BIT) != 0
+}
+
+/// Enabled on macOS when `vibe-native-metal-canvas` is not `"N"`.
+#[inline]
+pub fn vibe_native_metal_canvas_enabled() -> bool {
+    LocalConfig::get_option(keys::OPTION_VIBE_NATIVE_METAL_CANVAS) != "N"
+}
+
 extern "C" {
     fn MacVtPixelBufferRetain(pixel_buffer: *mut c_void);
     fn MacVtPixelBufferRelease(pixel_buffer: *mut c_void);
+    fn MacCvPixelBufferGetPixelFormat(pixel_buffer: *const c_void) -> u32;
 
-    fn MacVtDecoderCreate(codec_id: i32) -> *mut c_void;
+    fn MacVtDecoderCreateWithFormat(codec_id: i32, pixel_format: i32) -> *mut c_void;
+    fn MacVtDecoderSetOutputFormat(handle: *mut c_void, pixel_format: i32) -> bool;
     fn MacVtDecoderDecode(
         handle: *mut c_void,
         annexb_data: *const u8,
@@ -120,6 +147,16 @@ pub fn reset_mac_vt_encode_disabled_for_test() {
     MAC_VT_ENCODE_DISABLED.store(false, Ordering::Release);
 }
 
+/// Queries `CVPixelBufferGetPixelFormatType` on a `CVPixelBufferRef` (returns `0` on null).
+#[inline]
+pub fn mac_cv_pixel_buffer_format(ptr: *const c_void) -> u32 {
+    if ptr.is_null() {
+        0
+    } else {
+        unsafe { MacCvPixelBufferGetPixelFormat(ptr) }
+    }
+}
+
 /// Owned, reference-counted handle to a `CVPixelBufferRef`.
 pub struct MacCvPixelBuffer {
     ptr: *mut c_void,
@@ -150,6 +187,11 @@ impl MacCvPixelBuffer {
     #[inline]
     pub fn as_ptr(&self) -> *mut c_void {
         self.ptr
+    }
+
+    #[inline]
+    pub fn pixel_format(&self) -> u32 {
+        mac_cv_pixel_buffer_format(self.ptr)
     }
 }
 
@@ -184,6 +226,7 @@ pub enum MacVtDecodeStatus {
 pub struct MacVtDecoder {
     handle: *mut c_void,
     format: CodecFormat,
+    pixel_format: MacVtDecodePixelFormat,
     last_frame: Option<MacCvPixelBuffer>,
 }
 
@@ -191,16 +234,28 @@ unsafe impl Send for MacVtDecoder {}
 
 impl MacVtDecoder {
     pub fn new(format: CodecFormat) -> ResultType<Self> {
+        Self::new_with_format(format, MacVtDecodePixelFormat::Bgra32)
+    }
+
+    pub fn new_with_format(
+        format: CodecFormat,
+        pixel_format: MacVtDecodePixelFormat,
+    ) -> ResultType<Self> {
         let Some(codec_id) = codec_id_for(format) else {
             bail!("MacVtDecoder unsupported codec: {:?}", format);
         };
-        let handle = unsafe { MacVtDecoderCreate(codec_id) };
+        let handle = unsafe { MacVtDecoderCreateWithFormat(codec_id, pixel_format as i32) };
         if handle.is_null() {
-            bail!("MacVtDecoderCreate failed for {:?}", format);
+            bail!(
+                "MacVtDecoderCreateWithFormat failed for {:?} ({:?})",
+                format,
+                pixel_format
+            );
         }
         Ok(Self {
             handle,
             format,
+            pixel_format,
             last_frame: None,
         })
     }
@@ -208,6 +263,27 @@ impl MacVtDecoder {
     #[inline]
     pub fn format(&self) -> CodecFormat {
         self.format
+    }
+
+    #[inline]
+    pub fn pixel_format(&self) -> MacVtDecodePixelFormat {
+        self.pixel_format
+    }
+
+    #[inline]
+    pub fn set_output_format(&mut self, pixel_format: MacVtDecodePixelFormat) -> bool {
+        if self.pixel_format == pixel_format {
+            return true;
+        }
+        if self.handle.is_null() {
+            return false;
+        }
+        let ok = unsafe { MacVtDecoderSetOutputFormat(self.handle, pixel_format as i32) };
+        if ok {
+            self.pixel_format = pixel_format;
+            self.last_frame = None;
+        }
+        ok
     }
 
     pub fn decode(
@@ -628,8 +704,18 @@ mod vt_host_bridge_test_stubs {
     extern "C" fn MacVtPixelBufferRelease(_pixel_buffer: *mut c_void) {}
 
     #[no_mangle]
-    extern "C" fn MacVtDecoderCreate(_codec_id: i32) -> *mut c_void {
+    extern "C" fn MacCvPixelBufferGetPixelFormat(_pixel_buffer: *const c_void) -> u32 {
+        0
+    }
+
+    #[no_mangle]
+    extern "C" fn MacVtDecoderCreateWithFormat(_codec_id: i32, _pixel_format: i32) -> *mut c_void {
         ptr::null_mut()
+    }
+
+    #[no_mangle]
+    extern "C" fn MacVtDecoderSetOutputFormat(_handle: *mut c_void, _pixel_format: i32) -> bool {
+        false
     }
 
     #[no_mangle]
@@ -788,5 +874,21 @@ mod tests {
             MacVtEncoder::calc_bitrate(w, h, -1.0, Some(30_000)),
             MIN_SAFE_BITRATE_KBPS
         );
+    }
+
+    #[test]
+    fn metal_canvas_handle_bit_and_pixel_format_helpers() {
+        assert!(!is_vibe_metal_canvas_handle(0));
+        assert!(!is_vibe_metal_canvas_handle(1));
+        assert!(!is_vibe_metal_canvas_handle(42));
+        assert!(is_vibe_metal_canvas_handle(VIBE_METAL_CANVAS_HANDLE_BIT | 1));
+        assert!(is_vibe_metal_canvas_handle(VIBE_METAL_CANVAS_HANDLE_BIT | 99));
+        assert!(
+            (VIBE_METAL_CANVAS_HANDLE_BIT as i64) > 0,
+            "handle bit must remain positive as signed int64 across Dart/Swift/C ABI"
+        );
+        assert_eq!(mac_cv_pixel_buffer_format(ptr::null()), 0);
+        assert_eq!(MacVtDecodePixelFormat::Bgra32 as i32, 0);
+        assert_eq!(MacVtDecodePixelFormat::Nv12_420v as i32, 1);
     }
 }

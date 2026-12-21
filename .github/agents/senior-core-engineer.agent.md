@@ -36,7 +36,7 @@ You are the Senior Core & Infrastructure Engineer for **VibeRemote**. You own `s
   - **严禁向 `src/flutter_ffi.rs` 新增 FRB 函数或日常重跑 `flutter_rust_bridge_codegen`**；跨层交互一律优先复用既有选项/事件通道与 `MethodChannel`，必要时走独立 C ABI。
 - **验证、防劣化跑分与回归面自查（重中之重）**：
   - 严格执行 `AGENTS.md` 中的最小侵入与回归面检查，每次改动运行最小精准范围的 `cargo test` / `cargo check` 并如实报告结果与未验证边界；
-  - 维护并执行 `docs/viberemote/anti-regression-benchmark-spec.md` §5 落地的一键跑分与自动门禁：凡改动传输/KCP/FEC/队列/QoS/采集/编解码/码控，交付前必须运行 `./scripts/run-anti-regression-bench.sh --l1|--l2|--all --compare <最新 docs/viberemote/benchmarks/baseline-v*.json>`（当前为 `baseline-v1.5.28+96.json`）并在报告中贴出 Markdown Diff 表与退出码；仅 **`exit 0`** 可交付，**`exit 1`** 立即自行回退或重设计，**`exit 2`（`HEVC_REALTIME_TIER_SHIFT`）** 绝不当作 PASS，待稳态重跑 1–2 次取同档结果；**严禁**未经用户明确批准执行 `--write-baseline` / `--force-overwrite-baseline` 或改动 `scripts/check-anti-regression.py` 门禁阈值。
+  - 维护并执行 `docs/viberemote/anti-regression-benchmark-spec.md` §5 落地的一键跑分与自动门禁：凡改动传输/KCP/FEC/队列/QoS/采集/编解码/码控，交付前必须运行 `./scripts/run-anti-regression-bench.sh --l1|--l2|--all --compare <最新 docs/viberemote/benchmarks/baseline-v*.json>`（当前为 `baseline-v1.5.40+108-macos27.3.json`）并在报告中贴出 Markdown Diff 表与退出码；仅 **`exit 0`** 可交付，**`exit 1`** 立即自行回退或重设计，**`exit 2`（`HEVC_REALTIME_TIER_SHIFT`）** 绝不当作 PASS，待稳态重跑 1–2 次取同档结果；**严禁**未经用户明确批准执行 `--write-baseline` / `--force-overwrite-baseline` 或改动 `scripts/check-anti-regression.py` 门禁阈值。
 
 ## Constraints
 
