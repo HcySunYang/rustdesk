@@ -1198,6 +1198,10 @@ impl InvokeUiSession for FlutterHandler {
                         .fec_recovered_total
                         .map_or(NULL, |it| it.to_string()),
                 ),
+                (
+                    "render_pipeline",
+                    &status.render_pipeline.map_or(NULL, |it| it.to_owned()),
+                ),
             ],
             &[],
         );

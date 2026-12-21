@@ -693,4 +693,254 @@ void main() {
       expect(find.byType(BackdropFilter), findsNothing);
     });
   });
+
+  group('E2a-4 Native Metal Control Center tuning & 1:1 bypass UI', () {
+    test('isVibePhysicalOneToOneScale matches shader [0.999, 1.001] band', () {
+      expect(isVibePhysicalOneToOneScale(null), isFalse);
+      expect(isVibePhysicalOneToOneScale(double.nan), isFalse);
+      expect(isVibePhysicalOneToOneScale(0.998), isFalse);
+      expect(isVibePhysicalOneToOneScale(0.999), isTrue);
+      expect(isVibePhysicalOneToOneScale(1.0), isTrue);
+      expect(isVibePhysicalOneToOneScale(1.001), isTrue);
+      expect(isVibePhysicalOneToOneScale(1.002), isFalse);
+    });
+
+    testWidgets(
+        'escape switch, non-1:1 filter & CAS slider, and 1:1 bypass hint behave accurately with zero BackdropFilter',
+        (tester) async {
+      var metalEnabled = true;
+      var filter = 'bicubic';
+      var casPct = 0;
+      double? physicalScale = 0.94;
+      int? lastCommittedCas;
+
+      Widget buildSubject() {
+        return MaterialApp(
+          theme: ThemeData.dark().copyWith(
+            extensions: const [VibeGlassTheme.dark],
+          ),
+          home: Scaffold(
+            backgroundColor: Colors.transparent,
+            body: SizedBox(
+              width: 900,
+              height: 780,
+              child: StatefulBuilder(
+                builder: (context, setState) {
+                  return VibeControlCenterView(
+                    orbState: const VibeOrbState(),
+                    hotkeyConfig: VibeHotkeyConfig.defaults,
+                    expanded: true,
+                    isFullscreen: false,
+                    isOriginalViewStyle: false,
+                    passThroughEnabled: true,
+                    privacyModeEnabled: false,
+                    muteEnabled: false,
+                    lockAfterSessionEndEnabled: false,
+                    hudEnabled: true,
+                    clipboardSyncEnabled: true,
+                    fileCopyPasteEnabled: false,
+                    canChangeResolution: false,
+                    showNativeMetalControls: true,
+                    nativeMetalCanvasEnabled: metalEnabled,
+                    metalScalingFilter: filter,
+                    metalCasPercent: casPct,
+                    metalPhysicalScale: physicalScale,
+                    onToggleNativeMetalCanvas: (v) =>
+                        setState(() => metalEnabled = v),
+                    onSelectMetalScalingFilter: (v) =>
+                        setState(() => filter = v),
+                    onChangeMetalCasPercent: (v) => setState(() => casPct = v),
+                    onCommitMetalCasPercent: (v) {
+                      lastCommittedCas = v;
+                      setState(() => casPct = v);
+                    },
+                    qualityPanelBuilder: (_) => const SizedBox.shrink(),
+                    onExpandedChanged: (_) {},
+                    onOrbStateChanged: (_) {},
+                    onToggleFullscreen: () {},
+                    onToggleViewStyle: () {},
+                    onEnterPip: () {},
+                    onTogglePassThrough: (_) {},
+                    onToggleClipboardSync: (_) {},
+                    onToggleFileCopyPaste: (_) {},
+                    onTogglePrivacyMode: (_) {},
+                    onToggleMute: (_) {},
+                    onToggleLockAfterSessionEnd: (_) {},
+                    onToggleHud: (_) {},
+                    onOpenPortForward: () {},
+                    onOpenFileTransfer: () {},
+                    onOpenTerminal: () {},
+                    onOpenHotkeyEditor: () {},
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+      }
+
+      // 1. Non-1:1 scaled viewport: Metal switch ON, 1:1 hint hidden, filter + CAS interactive.
+      await tester.pumpWidget(buildSubject());
+      await tester.pump();
+      expect(find.byType(BackdropFilter), findsNothing);
+      expect(find.byKey(VibeControlCenterView.metalSectionKey), findsOneWidget);
+      expect(
+        find.byKey(VibeControlCenterView.metalOneToOneHintKey),
+        findsNothing,
+      );
+      expect(find.text('0%'), findsOneWidget);
+
+      final bilinearPill =
+          find.byKey(VibeControlCenterView.metalFilterBilinearKey);
+      await tester.ensureVisible(bilinearPill);
+      await tester.tap(bilinearPill);
+      await tester.pump();
+      expect(filter, 'bilinear');
+
+      final casSliderFinder =
+          find.byKey(VibeControlCenterView.metalCasSliderKey);
+      final casSlider = tester.widget<Slider>(casSliderFinder);
+      expect(casSlider.onChanged, isNotNull);
+      casSlider.onChanged!(25.0);
+      casSlider.onChangeEnd!(25.0);
+      await tester.pump();
+      expect(casPct, 25);
+      expect(lastCommittedCas, 25);
+      expect(find.text('25%'), findsOneWidget);
+
+      // 2. 1:1 physical pixel match: hint banner shown, filter & CAS disabled.
+      physicalScale = 1.0;
+      await tester.pumpWidget(buildSubject());
+      await tester.pump();
+      expect(
+        find.byKey(VibeControlCenterView.metalOneToOneHintKey),
+        findsOneWidget,
+      );
+      final disabledSlider = tester.widget<Slider>(
+        find.byKey(VibeControlCenterView.metalCasSliderKey),
+      );
+      expect(disabledSlider.onChanged, isNull);
+
+      // 3. Escape switch turned OFF -> collapses filter/CAS sub-controls.
+      final metalSwitch =
+          find.byKey(VibeControlCenterView.nativeMetalSwitchKey);
+      await tester.ensureVisible(metalSwitch);
+      await tester.tap(metalSwitch);
+      await tester.pump();
+      expect(metalEnabled, isFalse);
+      expect(
+        find.byKey(VibeControlCenterView.metalCasSliderKey),
+        findsNothing,
+      );
+      expect(
+        find.byKey(VibeControlCenterView.metalFilterBicubicKey),
+        findsNothing,
+      );
+    });
+
+    test(
+        'multi-tab global escape switch & shader option sync keeps background Tab B aligned on switch',
+        () async {
+      final sessionA = UuidValue('00000000-0000-4000-8000-0000000000a1');
+      final sessionB = UuidValue('00000000-0000-4000-8000-0000000000b2');
+      var globalMetalEnabled = true;
+      var globalFilter = 'bicubic';
+      var globalCas = '0';
+
+      String readLocalOption(String key) {
+        switch (key) {
+          case kOptionVibeNativeMetalCanvas:
+            return globalMetalEnabled ? 'Y' : 'N';
+          case kOptionVibeMetalScalingFilter:
+            return globalFilter;
+          case kOptionVibeMetalCasStrength:
+            return globalCas;
+          default:
+            return '';
+        }
+      }
+
+      final pbA = _FakePixelbufferBackend();
+      final legacyA = _FakeLegacyGpuBackend();
+      final metalA = _FakeNativeMetalBackend(legacyA);
+      final modelA = TextureModel.forTest(
+        pixelbufferBackend: pbA,
+        gpuBackend: legacyA,
+        nativeMetalBackend: metalA,
+        nativeMetalOptionReader: () => globalMetalEnabled,
+      );
+
+      final pbB = _FakePixelbufferBackend();
+      final legacyB = _FakeLegacyGpuBackend();
+      final metalB = _FakeNativeMetalBackend(legacyB);
+      final modelB = TextureModel.forTest(
+        pixelbufferBackend: pbB,
+        gpuBackend: legacyB,
+        nativeMetalBackend: metalB,
+        nativeMetalOptionReader: () => globalMetalEnabled,
+      );
+
+      modelA.updateCurrentDisplayWithSession(
+        curDisplay: 0,
+        displayCount: 1,
+        sessionId: sessionA,
+        peerId: 'peer-a',
+      );
+      modelB.updateCurrentDisplayWithSession(
+        curDisplay: 0,
+        displayCount: 1,
+        sessionId: sessionB,
+        peerId: 'peer-b',
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(modelA.getMetalCanvasOutputPtr(0).value, isNot(0));
+      final handleB1 = modelB.getMetalCanvasOutputPtr(0).value;
+      expect(handleB1, isNot(0));
+
+      // Tab A turns global escape switch OFF.
+      globalMetalEnabled = false;
+      modelA.refreshNativeMetalCanvasOption();
+      await Future<void>.delayed(Duration.zero);
+      expect(modelA.getMetalCanvasOutputPtr(0).value, 0);
+      expect(legacyA.created.length, 1);
+
+      // User switches to Tab B -> _onMacOSTabStateChanged refreshes option & shader config.
+      modelB.refreshNativeMetalCanvasOption();
+      await modelB.syncMetalCanvasShaderOptionsFromLocalConfig(
+        reader: readLocalOption,
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(modelB.nativeMetalCanvasOptionEnabled.value, isFalse);
+      expect(modelB.getMetalCanvasOutputPtr(0).value, 0);
+      expect(metalB.destroyedMetalHandles, [handleB1]);
+      expect(legacyB.created.length, 1);
+      expect(metalB.shaderOptionCalls, isEmpty);
+
+      // Tab A turns Metal back ON and tunes filter + CAS while Tab B is inactive.
+      globalMetalEnabled = true;
+      globalFilter = 'bilinear';
+      globalCas = '25';
+      modelA.refreshNativeMetalCanvasOption();
+      await Future<void>.delayed(Duration.zero);
+
+      // User switches back to Tab B -> Metal handle recreated cleanly.
+      modelB.refreshNativeMetalCanvasOption();
+      await Future<void>.delayed(Duration.zero);
+      final handleB2 = modelB.getMetalCanvasOutputPtr(0).value;
+      expect(handleB2, isNot(0));
+      expect(handleB2, isNot(handleB1));
+
+      // Later Tab A adjusts shader options while Metal stays ON -> switching to Tab B pushes them.
+      globalFilter = 'bicubic';
+      globalCas = '15';
+      modelB.refreshNativeMetalCanvasOption();
+      await modelB.syncMetalCanvasShaderOptionsFromLocalConfig(
+        reader: readLocalOption,
+      );
+      expect(metalB.shaderOptionCalls, [(handleB2, 'bicubic', 0.15)]);
+
+      await modelA.onRemotePageDispose(true);
+      await modelB.onRemotePageDispose(true);
+    });
+  });
 }

@@ -14,6 +14,7 @@ import 'package:flutter_hbb/common/widgets/toolbar.dart'
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_keyboard_shortcuts_page.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_quality_panel.dart';
+import 'package:flutter_hbb/models/desktop_render_texture.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -38,6 +39,7 @@ class VibeFloatingControlCenter extends StatefulWidget {
     required this.onHotkeyRecordingChanged,
     this.onEnsureGrabInputSource,
     this.onOpenPortForward,
+    this.onNativeMetalConfigChanged,
     this.activePortForwardCount = 0,
     this.forceRelay,
     this.loginMethod = '',
@@ -55,6 +57,7 @@ class VibeFloatingControlCenter extends StatefulWidget {
   final ValueChanged<bool> onHotkeyRecordingChanged;
   final Future<void> Function()? onEnsureGrabInputSource;
   final VoidCallback? onOpenPortForward;
+  final VoidCallback? onNativeMetalConfigChanged;
   final int activePortForwardCount;
   final bool? forceRelay;
   final String loginMethod;
@@ -70,6 +73,10 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
   bool _capsLockPassthrough = true;
   bool _autoMatchHiDpi = false;
   bool _fullscreenAutoHideTopBar = true;
+  bool _nativeMetalCanvasEnabled = true;
+  String _metalScalingFilter = 'bicubic';
+  int _metalCasPercent = 0;
+  Timer? _casLiveThrottleTimer;
   VibeInputMonitoringStatus _inputMonitoringStatus =
       VibeInputMonitoringStatus.ready;
   bool _clipboardSyncEnabled = true;
@@ -81,6 +88,21 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
   void initState() {
     super.initState();
     _refreshSessionOptions();
+  }
+
+  @override
+  void dispose() {
+    _casLiveThrottleTimer?.cancel();
+    _casLiveThrottleTimer = null;
+    super.dispose();
+  }
+
+  static String _safeLocalOption(String key) {
+    try {
+      return bind.mainGetLocalOption(key: key);
+    } catch (_) {
+      return '';
+    }
   }
 
   @override
@@ -165,6 +187,16 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
     _capsLockPassthrough = VibeCapsLockPassthrough.load();
     _autoMatchHiDpi = VibeAutoMatchHiDpi.load();
     _fullscreenAutoHideTopBar = VibeFullscreenAutoHideTopBarPreference.load();
+    _nativeMetalCanvasEnabled = isVibeNativeMetalCanvasOptionEnabled();
+    _metalScalingFilter = parseVibeMetalScalingFilter(
+      _safeLocalOption(kOptionVibeMetalScalingFilter),
+    );
+    _metalCasPercent = (parseVibeMetalCasStrength(
+              _safeLocalOption(kOptionVibeMetalCasStrength),
+            ) *
+            100)
+        .round()
+        .clamp(0, 50);
     if (stateGlobal.vibeFullscreenAutoHideTopBar.value !=
         _fullscreenAutoHideTopBar) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -335,6 +367,103 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
         final fallback = VibeFullscreenAutoHideTopBarPreference.load();
         setState(() => _fullscreenAutoHideTopBar = fallback);
         stateGlobal.setVibeFullscreenAutoHideTopBar(fallback);
+      }
+    }
+  }
+
+  void _pushMetalShaderOptionsLive() {
+    final curDisplay = CurrentDisplayState.find(widget.id).value;
+    if (curDisplay < 0 || curDisplay == kAllDisplayValue) {
+      return;
+    }
+    unawaited(
+      widget.ffi.textureModel.setMetalCanvasShaderOptions(
+        display: curDisplay,
+        filter: _metalScalingFilter,
+        casStrength: _metalCasPercent / 100.0,
+      ),
+    );
+  }
+
+  Future<void> _handleToggleNativeMetalCanvas(bool enabled) async {
+    setState(() => _nativeMetalCanvasEnabled = enabled);
+    try {
+      await bind.mainSetLocalOption(
+        key: kOptionVibeNativeMetalCanvas,
+        value: enabled ? 'Y' : 'N',
+      );
+      widget.ffi.textureModel.refreshNativeMetalCanvasOption();
+      widget.onNativeMetalConfigChanged?.call();
+    } catch (e) {
+      debugPrint('Failed to update $kOptionVibeNativeMetalCanvas: $e');
+      if (mounted) {
+        setState(
+          () => _nativeMetalCanvasEnabled =
+              isVibeNativeMetalCanvasOptionEnabled(),
+        );
+      }
+    }
+  }
+
+  Future<void> _handleSelectMetalScalingFilter(String filter) async {
+    final normalized = parseVibeMetalScalingFilter(filter);
+    if (_metalScalingFilter == normalized) return;
+    setState(() => _metalScalingFilter = normalized);
+    _pushMetalShaderOptionsLive();
+    try {
+      await bind.mainSetLocalOption(
+        key: kOptionVibeMetalScalingFilter,
+        value: normalized,
+      );
+    } catch (e) {
+      debugPrint('Failed to update $kOptionVibeMetalScalingFilter: $e');
+      if (mounted) {
+        setState(
+          () => _metalScalingFilter = parseVibeMetalScalingFilter(
+            _safeLocalOption(kOptionVibeMetalScalingFilter),
+          ),
+        );
+        _pushMetalShaderOptionsLive();
+      }
+    }
+  }
+
+  void _handleChangeMetalCasPercent(int percent) {
+    final clamped = percent.clamp(0, 50);
+    if (clamped != _metalCasPercent) {
+      setState(() => _metalCasPercent = clamped);
+    }
+    _casLiveThrottleTimer ??= Timer(const Duration(milliseconds: 50), () {
+      _casLiveThrottleTimer = null;
+      if (!mounted) return;
+      _pushMetalShaderOptionsLive();
+    });
+  }
+
+  Future<void> _handleCommitMetalCasPercent(int percent) async {
+    _casLiveThrottleTimer?.cancel();
+    _casLiveThrottleTimer = null;
+    final clamped = percent.clamp(0, 50);
+    if (clamped != _metalCasPercent) {
+      setState(() => _metalCasPercent = clamped);
+    }
+    _pushMetalShaderOptionsLive();
+    try {
+      await bind.mainSetLocalOption(
+        key: kOptionVibeMetalCasStrength,
+        value: '$clamped',
+      );
+    } catch (e) {
+      debugPrint('Failed to update $kOptionVibeMetalCasStrength: $e');
+      if (mounted) {
+        final fallback = (parseVibeMetalCasStrength(
+                  _safeLocalOption(kOptionVibeMetalCasStrength),
+                ) *
+                100)
+            .round()
+            .clamp(0, 50);
+        setState(() => _metalCasPercent = fallback);
+        _pushMetalShaderOptionsLive();
       }
     }
   }
@@ -584,6 +713,32 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
             );
 
       Widget buildControlCenter(BuildContext context) {
+        double? metalPhysicalScale;
+        var showNativeMetalControls = false;
+        if (widget.expanded && isMacOS) {
+          try {
+            showNativeMetalControls =
+                widget.ffi.textureModel.isGpuTextureSupported;
+          } catch (_) {
+            showNativeMetalControls = false;
+          }
+          if (activeDisplay != null) {
+            try {
+              final c = widget.ffi.canvasModel;
+              final sizeScale = ffiModel.isPeerLinux
+                  ? c.scale / activeDisplay.scale
+                  : c.scale;
+              final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ??
+                  c.devicePixelRatio;
+              final computed = sizeScale * (dpr > 0 ? dpr : 1.0);
+              if (computed.isFinite && computed > 0) {
+                metalPhysicalScale = computed;
+              }
+            } catch (_) {
+              metalPhysicalScale = null;
+            }
+          }
+        }
         return VibeControlCenterView(
           orbState: widget.orbState,
           hotkeyConfig: widget.hotkeyConfig,
@@ -604,6 +759,15 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
           fullscreenAutoHideTopBarEnabled: _fullscreenAutoHideTopBar,
           onToggleFullscreenAutoHideTopBar:
               _handleToggleFullscreenAutoHideTopBar,
+          showNativeMetalControls: showNativeMetalControls,
+          nativeMetalCanvasEnabled: _nativeMetalCanvasEnabled,
+          metalScalingFilter: _metalScalingFilter,
+          metalCasPercent: _metalCasPercent,
+          metalPhysicalScale: metalPhysicalScale,
+          onToggleNativeMetalCanvas: _handleToggleNativeMetalCanvas,
+          onSelectMetalScalingFilter: _handleSelectMetalScalingFilter,
+          onChangeMetalCasPercent: _handleChangeMetalCasPercent,
+          onCommitMetalCasPercent: _handleCommitMetalCasPercent,
           passThroughEnabled: _passThrough,
           capsLockPassthroughEnabled: _capsLockPassthrough,
           onToggleCapsLockPassthrough: _handleToggleCapsLockPassthrough,
@@ -656,8 +820,14 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
       if (!widget.expanded) {
         return buildControlCenter(context);
       }
+      final listenables = <Listenable>[widget.ffi.qualityMonitorModel];
+      try {
+        listenables.add(widget.ffi.canvasModel);
+      } catch (_) {}
       return ListenableBuilder(
-        listenable: widget.ffi.qualityMonitorModel,
+        listenable: listenables.length == 1
+            ? listenables.first
+            : Listenable.merge(listenables),
         builder: (context, _) => buildControlCenter(context),
       );
     });
@@ -711,6 +881,15 @@ class VibeControlCenterView extends StatefulWidget {
     this.onToggleAutoMatchHiDpi,
     this.fullscreenAutoHideTopBarEnabled = true,
     this.onToggleFullscreenAutoHideTopBar,
+    this.showNativeMetalControls = false,
+    this.nativeMetalCanvasEnabled = true,
+    this.metalScalingFilter = 'bicubic',
+    this.metalCasPercent = 0,
+    this.metalPhysicalScale,
+    this.onToggleNativeMetalCanvas,
+    this.onSelectMetalScalingFilter,
+    this.onChangeMetalCasPercent,
+    this.onCommitMetalCasPercent,
     this.capsLockPassthroughEnabled = true,
     this.onToggleCapsLockPassthrough,
     this.privacyModeAvailable = true,
@@ -748,6 +927,15 @@ class VibeControlCenterView extends StatefulWidget {
   final ValueChanged<bool>? onToggleAutoMatchHiDpi;
   final bool fullscreenAutoHideTopBarEnabled;
   final ValueChanged<bool>? onToggleFullscreenAutoHideTopBar;
+  final bool showNativeMetalControls;
+  final bool nativeMetalCanvasEnabled;
+  final String metalScalingFilter;
+  final int metalCasPercent;
+  final double? metalPhysicalScale;
+  final ValueChanged<bool>? onToggleNativeMetalCanvas;
+  final ValueChanged<String>? onSelectMetalScalingFilter;
+  final ValueChanged<int>? onChangeMetalCasPercent;
+  final ValueChanged<int>? onCommitMetalCasPercent;
   final bool passThroughEnabled;
   final bool capsLockPassthroughEnabled;
   final ValueChanged<bool>? onToggleCapsLockPassthrough;
@@ -800,11 +988,19 @@ class VibeControlCenterView extends StatefulWidget {
   static const Key fullscreenAutoHideTopBarSwitchKey =
       Key('vibe_cc_window_fullscreen_autohide_topbar');
 
-  // Group 2: Display & HiDPI
+  // Group 2: Display & HiDPI + Native Metal Canvas
   static const Key hidpiRowKey = Key('vibe_cc_hidpi_row');
   static const Key hidpiMatchButtonKey = Key('vibe_cc_hidpi_match');
   static const Key hidpiRestoreButtonKey = Key('vibe_cc_hidpi_restore');
   static const Key autoMatchHiDpiSwitchKey = Key('vibe_cc_auto_hidpi_switch');
+  static const Key metalSectionKey = Key('vibe_cc_metal_section');
+  static const Key nativeMetalSwitchKey = Key('vibe_cc_native_metal_switch');
+  static const Key metalOneToOneHintKey = Key('vibe_cc_metal_one_to_one_hint');
+  static const Key metalFilterBicubicKey = Key('vibe_cc_metal_filter_bicubic');
+  static const Key metalFilterBilinearKey =
+      Key('vibe_cc_metal_filter_bilinear');
+  static const Key metalCasSliderKey = Key('vibe_cc_metal_cas_slider');
+  static const Key metalCasValueKey = Key('vibe_cc_metal_cas_value');
 
   // Group 3: Peripherals & Shortcuts
   static const Key passThroughSwitchKey = Key('vibe_cc_passthrough_switch');
@@ -1283,7 +1479,254 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
             onChanged: widget.onToggleAutoMatchHiDpi ?? (_) {},
           ),
         ),
+        if (widget.showNativeMetalControls) ...[
+          const SizedBox(height: 6),
+          _buildNativeMetalSection(glass, l10n),
+        ],
       ],
+    );
+  }
+
+  Widget _buildNativeMetalSection(VibeGlassTheme glass, VibeStrings l10n) {
+    final enabled = widget.nativeMetalCanvasEnabled;
+    final isOneToOne = isVibePhysicalOneToOneScale(widget.metalPhysicalScale);
+    final normalizedFilter = parseVibeMetalScalingFilter(
+      widget.metalScalingFilter,
+    );
+    final casPct = widget.metalCasPercent.clamp(0, 50);
+    final tuningEnabled = enabled && !isOneToOne;
+
+    Widget buildFilterPill({
+      required Key key,
+      required String value,
+      required String label,
+    }) {
+      final selected = normalizedFilter == value;
+      final bg = selected ? glass.brandSoft : Colors.transparent;
+      final fg = selected ? glass.brandOrbitStart : glass.textSecondary;
+      final border = selected
+          ? glass.brandOrbitStart.withAlpha(glass.isDark ? 140 : 115)
+          : glass.divider;
+      return Expanded(
+        child: InkWell(
+          key: key,
+          borderRadius: BorderRadius.circular(glass.pillRadius),
+          onTap: tuningEnabled
+              ? () => widget.onSelectMetalScalingFilter?.call(value)
+              : null,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(glass.pillRadius),
+              border: Border.all(color: border, width: selected ? 1.1 : 0.9),
+            ),
+            child: Center(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: fg,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      key: VibeControlCenterView.metalSectionKey,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: glass.isDark
+            ? const Color.fromRGBO(255, 255, 255, 0.04)
+            : const Color.fromRGBO(15, 23, 42, 0.03),
+        borderRadius: BorderRadius.circular(glass.controlRadius),
+        border: Border.all(color: glass.divider, width: 1),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _SwitchRow(
+            switchKey: VibeControlCenterView.nativeMetalSwitchKey,
+            title: l10n.ccNativeMetalTitle,
+            subtitle: enabled
+                ? l10n.ccNativeMetalSubtitleOn
+                : l10n.ccNativeMetalSubtitleOff,
+            value: enabled,
+            activeColor: glass.mint,
+            onChanged: widget.onToggleNativeMetalCanvas ?? (_) {},
+          ),
+          if (enabled) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Divider(height: 1, thickness: 1, color: glass.divider),
+            ),
+            if (isOneToOne) ...[
+              Container(
+                key: VibeControlCenterView.metalOneToOneHintKey,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                decoration: BoxDecoration(
+                  color: glass.mintSoft,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: glass.mint.withAlpha(glass.isDark ? 115 : 90),
+                    width: 0.85,
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.check_circle_outline_rounded,
+                      size: 13,
+                      color: glass.mint,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        l10n.ccNativeMetalOneToOneHint,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: glass.mint,
+                          height: 1.25,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 7),
+            ],
+            Opacity(
+              opacity: tuningEnabled ? 1.0 : 0.48,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          l10n.ccNativeMetalFilterTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: glass.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 5),
+                  Row(
+                    children: [
+                      buildFilterPill(
+                        key: VibeControlCenterView.metalFilterBicubicKey,
+                        value: 'bicubic',
+                        label: l10n.ccNativeMetalFilterBicubic,
+                      ),
+                      const SizedBox(width: 6),
+                      buildFilterPill(
+                        key: VibeControlCenterView.metalFilterBilinearKey,
+                        value: 'bilinear',
+                        label: l10n.ccNativeMetalFilterBilinear,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          l10n.ccNativeMetalCasTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: glass.textPrimary,
+                          ),
+                        ),
+                      ),
+                      Container(
+                        key: VibeControlCenterView.metalCasValueKey,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: casPct > 0 ? glass.brandSoft : glass.divider,
+                          borderRadius: BorderRadius.circular(glass.pillRadius),
+                        ),
+                        child: Text(
+                          '$casPct%',
+                          style: glass.monoStyle(
+                            fontSize: 10,
+                            color: casPct > 0
+                                ? glass.brandOrbitStart
+                                : glass.textSecondary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      trackHeight: 3,
+                      thumbShape: const RoundSliderThumbShape(
+                        enabledThumbRadius: 6,
+                      ),
+                      overlayShape: const RoundSliderOverlayShape(
+                        overlayRadius: 12,
+                      ),
+                      activeTrackColor: glass.brandOrbitStart,
+                      inactiveTrackColor: glass.divider,
+                      thumbColor: glass.brandOrbitStart,
+                    ),
+                    child: Slider(
+                      key: VibeControlCenterView.metalCasSliderKey,
+                      value: casPct.toDouble(),
+                      min: 0,
+                      max: 50,
+                      divisions: 50,
+                      onChanged: tuningEnabled
+                          ? (v) => widget.onChangeMetalCasPercent?.call(
+                                v.round().clamp(0, 50),
+                              )
+                          : null,
+                      onChangeEnd: tuningEnabled
+                          ? (v) => widget.onCommitMetalCasPercent?.call(
+                                v.round().clamp(0, 50),
+                              )
+                          : null,
+                    ),
+                  ),
+                  Text(
+                    l10n.ccNativeMetalCasHint,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: glass.textMuted,
+                      height: 1.25,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 

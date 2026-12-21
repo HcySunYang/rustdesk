@@ -34,6 +34,8 @@ class VibeP2pDiagnosticsCard extends StatefulWidget {
     this.onStartBenchmark,
     this.onCopyBenchmarkReport,
     this.onEditTailscalePolicy,
+    this.isNativeMetalActive,
+    this.isGpuTextureActive,
   });
 
   final VibeP2pDiagnosticsSnapshot snapshot;
@@ -51,6 +53,8 @@ class VibeP2pDiagnosticsCard extends StatefulWidget {
   final VoidCallback? onStartBenchmark;
   final Future<void> Function(String card)? onCopyBenchmarkReport;
   final VoidCallback? onEditTailscalePolicy;
+  final bool? isNativeMetalActive;
+  final bool? isGpuTextureActive;
 
   static const Key cardKey = Key('vibe_p2p_diag_card');
   static const Key closeButtonKey = Key('vibe_p2p_diag_close');
@@ -74,6 +78,12 @@ class VibeP2pDiagnosticsCard extends StatefulWidget {
   static const Key unreachableBannerKey = Key('vibe_p2p_diag_unreachable');
   static const Key attemptsListKey = Key('vibe_p2p_diag_attempts');
   static const Key telemetryGridKey = Key('vibe_p2p_diag_telemetry');
+  static const Key renderPipelineStripKey =
+      Key('vibe_p2p_diag_render_pipeline_strip');
+  static const Key renderPipelineBadgeKey =
+      Key('vibe_p2p_diag_render_pipeline_badge');
+  static const Key decodeLatencyValueKey =
+      Key('vibe_p2p_diag_decode_latency_value');
   static const Key fecProtectionStripKey =
       Key('vibe_p2p_diag_fec_protection_strip');
   static const Key fecModeBadgeKey = Key('vibe_p2p_diag_fec_mode_badge');
@@ -166,6 +176,8 @@ class _VibeP2pDiagnosticsCardState extends State<VibeP2pDiagnosticsCard> {
       telemetry: widget.qualityMonitorModel.data,
       transportLabel: transportLabel,
       l10n: l10n,
+      isNativeMetalActive: widget.isNativeMetalActive,
+      isGpuTextureActive: widget.isGpuTextureActive,
     );
     if (widget.onCopyReport != null) {
       await widget.onCopyReport!(report);
@@ -1536,11 +1548,147 @@ class _VibeP2pDiagnosticsCardState extends State<VibeP2pDiagnosticsCard> {
             ),
           ],
         ),
+        const SizedBox(height: 7),
+        _buildRenderPipelineStrip(glass, l10n, sectionBg, data),
         if (showProtectionStrip) ...[
           const SizedBox(height: 7),
           _buildProtectionStrip(glass, l10n, sectionBg, effectiveLossPct),
         ],
       ],
+    );
+  }
+
+  Widget _buildRenderPipelineStrip(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    Color sectionBg,
+    QualityMonitorData data,
+  ) {
+    final pipelineLabel = formatVibeRenderPipelineLabel(
+      data.renderPipeline,
+      isNativeMetalActive: widget.isNativeMetalActive,
+      isGpuTextureActive: widget.isGpuTextureActive,
+    );
+    final isMetalNv12 = pipelineLabel == 'Metal · NV12 · Display P3';
+    final isMetalBgra = pipelineLabel == 'Metal · 32BGRA · Display P3';
+    final isFlutterTexture = pipelineLabel == 'FlutterTexture · 32BGRA';
+    final Color pipelineFg;
+    final Color pipelineBg;
+    if (isMetalNv12) {
+      pipelineFg = glass.mint;
+      pipelineBg = glass.mintSoft;
+    } else if (isMetalBgra || isFlutterTexture) {
+      pipelineFg = glass.brandOrbitStart;
+      pipelineBg = glass.brandSoft;
+    } else if (pipelineLabel == 'PixelBuffer') {
+      pipelineFg = glass.amber;
+      pipelineBg = glass.amberSoft;
+    } else {
+      pipelineFg = glass.textSecondary;
+      pipelineBg = glass.divider;
+    }
+
+    final decodeP50 = data.decodeP50Ms ?? data.lastDecodeP50Ms;
+    final decodeP95 = data.decodeP95Ms ?? data.lastDecodeP95Ms;
+    final decodePrimary = decodeP50 != null
+        ? '${decodeP50.toStringAsFixed(2)} ms'
+        : (decodeP95 != null ? 'P95 ${decodeP95.toStringAsFixed(2)} ms' : '-');
+    final decodeSubtitle = (decodeP50 != null && decodeP95 != null)
+        ? 'P95 ${decodeP95.toStringAsFixed(2)} ms'
+        : null;
+
+    return Container(
+      key: VibeP2pDiagnosticsCard.renderPipelineStripKey,
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+      decoration: BoxDecoration(
+        color: sectionBg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: glass.divider),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            flex: 3,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  l10n.p2pDiagMetricRenderPipeline,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                    color: glass.textMuted,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Container(
+                  key: VibeP2pDiagnosticsCard.renderPipelineBadgeKey,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6.5,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: pipelineBg,
+                    borderRadius: BorderRadius.circular(glass.pillRadius),
+                  ),
+                  child: Text(
+                    pipelineLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: glass.monoStyle(
+                      fontSize: 10,
+                      color: pipelineFg,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                l10n.p2pDiagMetricDecodeLatency,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w600,
+                  color: glass.textMuted,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                decodePrimary,
+                key: VibeP2pDiagnosticsCard.decodeLatencyValueKey,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: glass.monoStyle(
+                  fontSize: 11,
+                  color: glass.textPrimary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              if (decodeSubtitle != null)
+                Text(
+                  decodeSubtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: glass.monoStyle(
+                    fontSize: 9.5,
+                    color: glass.textMuted,
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 

@@ -746,6 +746,55 @@ String sanitizeVibeDiagnosticText(String input) {
   return out;
 }
 
+/// Maps Rust Core `render_pipeline` telemetry codes to canonical user-facing
+/// pipeline labels, with optional live client-state fallback before the first
+/// 1Hz periodic status arrives.
+String formatVibeRenderPipelineLabel(
+  String? code, {
+  bool? isNativeMetalActive,
+  bool? isGpuTextureActive,
+}) {
+  switch ((code ?? '').trim().toLowerCase()) {
+    case 'metal_nv12_p3':
+      return 'Metal · NV12 · Display P3';
+    case 'metal_bgra_p3':
+      return 'Metal · 32BGRA · Display P3';
+    case 'flutter_texture_bgra':
+      return 'FlutterTexture · 32BGRA';
+    case 'pixel_buffer':
+      return 'PixelBuffer';
+  }
+  if (isNativeMetalActive == true) {
+    return 'Metal · NV12 · Display P3';
+  }
+  if (isGpuTextureActive == true) {
+    return 'FlutterTexture · 32BGRA';
+  }
+  if (isGpuTextureActive == false) {
+    return 'PixelBuffer';
+  }
+  return '-';
+}
+
+/// Formats decode latency telemetry (`P50` / optional `P95`) in milliseconds.
+String formatVibeDecodeLatencyText({
+  double? p50Ms,
+  double? p95Ms,
+}) {
+  final validP50 = p50Ms != null && p50Ms.isFinite && p50Ms >= 0 ? p50Ms : null;
+  final validP95 = p95Ms != null && p95Ms.isFinite && p95Ms >= 0 ? p95Ms : null;
+  if (validP50 != null && validP95 != null) {
+    return '${validP50.toStringAsFixed(2)} ms (P95 ${validP95.toStringAsFixed(2)} ms)';
+  }
+  if (validP50 != null) {
+    return '${validP50.toStringAsFixed(2)} ms';
+  }
+  if (validP95 != null) {
+    return 'P95 ${validP95.toStringAsFixed(2)} ms';
+  }
+  return '-';
+}
+
 /// Formats a support-ready, double-sanitized plain-text P2P diagnostic report.
 ///
 /// Never includes raw IP addresses, backup relay hostnames, passwords, or
@@ -755,6 +804,8 @@ String formatVibeSanitizedDiagnosticReport({
   required QualityMonitorData telemetry,
   required String transportLabel,
   required VibeStrings l10n,
+  bool? isNativeMetalActive,
+  bool? isGpuTextureActive,
 }) {
   final buf = StringBuffer();
   buf.writeln(l10n.p2pReportHeader);
@@ -855,6 +906,21 @@ String formatVibeSanitizedDiagnosticReport({
     '${l10n.p2pReportFieldTelemetry}: $speedText | RTT $rttText | frm $frmText | loss $lossText | $trafficText'
     '${codecText.isNotEmpty ? ' | $codecText' : ''}',
   );
+
+  final pipelineLabel = formatVibeRenderPipelineLabel(
+    telemetry.renderPipeline,
+    isNativeMetalActive: isNativeMetalActive,
+    isGpuTextureActive: isGpuTextureActive,
+  );
+  final decodeText = formatVibeDecodeLatencyText(
+    p50Ms: telemetry.decodeP50Ms ?? telemetry.lastDecodeP50Ms,
+    p95Ms: telemetry.decodeP95Ms ?? telemetry.lastDecodeP95Ms,
+  );
+  if (pipelineLabel != '-' || decodeText != '-') {
+    buf.writeln(
+      '${l10n.p2pReportFieldRenderPipeline}: $pipelineLabel | decode $decodeText',
+    );
+  }
 
   final normalizedFecMode =
       snapshot.fecMode.trim().isEmpty ? 'off' : snapshot.fecMode.trim();

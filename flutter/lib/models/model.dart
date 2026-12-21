@@ -4349,6 +4349,9 @@ class QualityMonitorData {
   double? netRttP95Ms;
   double? decodeP50Ms;
   double? decodeP95Ms;
+  double? lastDecodeP50Ms;
+  double? lastDecodeP95Ms;
+  String? renderPipeline;
   double? renderIntervalP50Ms;
   double? renderIntervalP95Ms;
   double? renderIntervalP99Ms;
@@ -4388,6 +4391,9 @@ class QualityMonitorData {
     netRttP95Ms = null;
     decodeP50Ms = null;
     decodeP95Ms = null;
+    lastDecodeP50Ms = null;
+    lastDecodeP95Ms = null;
+    renderPipeline = null;
     renderIntervalP50Ms = null;
     renderIntervalP95Ms = null;
     renderIntervalP99Ms = null;
@@ -4662,6 +4668,17 @@ class QualityMonitorModel with ChangeNotifier {
         _data.netRttP95Ms = _parseNonNegativeDouble(evt['net_rtt_p95_ms']);
         _data.decodeP50Ms = _parseNonNegativeDouble(evt['decode_p50_ms']);
         _data.decodeP95Ms = _parseNonNegativeDouble(evt['decode_p95_ms']);
+        if (_data.decodeP50Ms != null) {
+          _data.lastDecodeP50Ms = _data.decodeP50Ms;
+        }
+        if (_data.decodeP95Ms != null) {
+          _data.lastDecodeP95Ms = _data.decodeP95Ms;
+        }
+        final rawRenderPipeline =
+            (evt['render_pipeline'] ?? '').toString().trim();
+        if (rawRenderPipeline.isNotEmpty) {
+          _data.renderPipeline = rawRenderPipeline;
+        }
         _data.renderIntervalP50Ms =
             _parseNonNegativeDouble(evt['render_interval_p50_ms']);
         _data.renderIntervalP95Ms =

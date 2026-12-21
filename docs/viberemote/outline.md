@@ -34,9 +34,9 @@
 | **`E2a-1`** | Phase 1K · `E2` | `MacVtDecoder` 双像素格式（`420v` NV12 / `32BGRA`）+ 本地配置键 + 硬件实证单测 | Wave 1 · P0 | `E0a` | Senior Core Engineer | `--l2` | **是** | `[x] DONE` |
 | **`E2a-2`** | Phase 1K · `E2` | macOS 子窗原生 `CAMetalLayer` 双层宿主视图 + Metal NV12→Display P3 / Bicubic / 轻度 CAS 管线 | Wave 1 · P0（可与 `E2a-1` 并行） | `E0a` | Senior Client Engineer（macOS Native） | — | **是** | `[x] DONE` |
 | **`E2a-3`** | Phase 1K · `E2` | Flutter 远控窗口透明挖洞、视口几何同步、多 Tab / 滚动 / 缩放与无缝回退接入 | Wave 2 · P0 | `E2a-1`, `E2a-2` | Senior Client Engineer | — | 否（按需） | `[x] DONE` |
-| **`E2a-4`** | Phase 1K · `E2` | 悬浮球控制中心逃生开关 & CAS 滑块、诊断渲染管线显示与 `L2`/`L3` 防劣化收口 | Wave 3 · P0 | `E2a-3` | Senior Core + Client Engineer | `--l2` + `L3` | 否（按需） | `[ ] READY` |
-| **`E3`** | Phase 1K | 被控端采集/发送解耦 + 受控 `120 fps` ProMotion 档位（仅限 `<= 2560×1600` HEVC 直连） | 后续 · P1 | `E0a`, `E2a-4` | Senior Core + Client Engineer | `--all` + `L3` | **是** | `[ ] PENDING` |
-| **`E2b-0`** | Phase 1K · `E2` | 【独立前置 PoC · 不阻塞 `E2a`/`E3`】静止真 `4:4:4` 采集/编码/闪烁实证探针（Go/No-Go） | 可选 · P2 | `E2a-4` | Senior Core Engineer | — | 否 | `[ ] PENDING` |
+| **`E2a-4`** | Phase 1K · `E2` | 悬浮球控制中心逃生开关 & CAS 滑块、诊断渲染管线显示与 `L2`/`L3` 防劣化收口 | Wave 3 · P0 | `E2a-3` | Senior Core + Client Engineer | `--l2` + `L3` | 否（按需） | `[x] DONE` |
+| **`E3`** | Phase 1K | 被控端采集/发送解耦 + 受控 `120 fps` ProMotion 档位（仅限 `<= 2560×1600` HEVC 直连） | 后续 · P1 | `E0a`, `E2a-4` | Senior Core + Client Engineer | `--all` + `L3` | **是** | `[ ] READY` |
+| **`E2b-0`** | Phase 1K · `E2` | 【独立前置 PoC · 不阻塞 `E2a`/`E3`】静止真 `4:4:4` 采集/编码/闪烁实证探针（Go/No-Go） | 可选 · P2 | `E2a-4` | Senior Core Engineer | — | 否 | `[ ] READY (可选)` |
 | **`E0b`** | Phase 1K | 【按需可选 · 不阻塞 `E1–E3`】独立海外高带宽按量备选中继（东京/香港无状态 `hbbr`） | 可选 · P2 | `C7` | Senior Core Engineer | — | **是** | `[ ] READY (可选)` |
 | **`K0`** | Phase 1L | 跨 Mac 键鼠共享 Figma 画板视觉签字收尾（`K1`–`K6` 已全部交付） | 收尾确认 | 无 | CTO + 用户签字 | — | 否 | `[~] IN_PROGRESS` |
 
@@ -141,9 +141,9 @@
   2. 在诊断抽屉展示当前实际渲染管线（`Metal · NV12 · Display P3` / `FlutterTexture · 32BGRA` / `PixelBuffer`）与解码耗时；
   3. 跑通 `L2` 对比基线 `exit 0` 与双 Mac `L3` 60s 打卡验收，同步更新 `outline.md` 与 `roadmap.md`。
 - **验收标准（DoD）**：
-  - [ ] `cargo test --offline --lib`、`cargo check --offline --bin service`、`flutter analyze`、全量 `flutter test --no-pub` 全绿；
-  - [ ] `./scripts/run-anti-regression-bench.sh --l2 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json` 返回 **`exit 0`** 并附 Markdown Diff；
-  - [ ] 清晰区分自动化验证与双 Mac `L3` 真机实测证据边界。
+  - [x] `cargo test --offline --lib`（`731/731`）、`cargo check --offline --bin service` & `--features flutter --lib`、`flutter analyze --no-pub`（8 个 Vibe 文件 0 issues）、全量 `flutter test --no-pub`（`+628 ~2` 含双防回退门禁与 `P2-1` 多 Tab/多窗同步回归测）全绿，且 `./scripts/build-macos-dev.sh --release` 编译签名与 5s GUI 存活烟测通过；
+  - [x] `./scripts/run-anti-regression-bench.sh --l2 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json` 返回 **`exit 0`（`ALL GATES PASS`，`PASS=45 / FAIL=0 / INCONCLUSIVE=0`，45/45 指标比特级零漂移）** 并附 Markdown Diff；
+  - [x] 清晰区分自动化验证与双 Mac `L3` 真机实测证据边界（`L3` 60s 真机打卡、Display P3 主观观感与非 `1:1` 实时 CAS 调参手感待双 Mac 联调补录）。
 
 ---
 

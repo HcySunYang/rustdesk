@@ -42,6 +42,7 @@ pub struct QualityStatus {
     pub dropped_frames: Option<u32>,
     pub idr_frames: Option<u32>,
     pub fec_recovered_total: Option<u64>,
+    pub render_pipeline: Option<&'static str>,
 }
 
 #[inline]

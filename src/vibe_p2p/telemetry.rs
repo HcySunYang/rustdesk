@@ -12,6 +12,48 @@ const STATIC_IDLE_JITTER_ALLOWANCE_MS: u64 = 100;
 const HITCH_GT50MS_US: u32 = 50_000;
 const HITCH_GT150MS_US: u32 = 150_000;
 
+const CV_FOURCC_420V: u32 = u32::from_be_bytes(*b"420v");
+const CV_FOURCC_420F: u32 = u32::from_be_bytes(*b"420f");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderPipelineKind {
+    MetalNv12P3,
+    MetalBgraP3,
+    FlutterTextureBgra,
+    PixelBuffer,
+}
+
+impl RenderPipelineKind {
+    #[inline]
+    pub const fn as_code(self) -> &'static str {
+        match self {
+            RenderPipelineKind::MetalNv12P3 => "metal_nv12_p3",
+            RenderPipelineKind::MetalBgraP3 => "metal_bgra_p3",
+            RenderPipelineKind::FlutterTextureBgra => "flutter_texture_bgra",
+            RenderPipelineKind::PixelBuffer => "pixel_buffer",
+        }
+    }
+}
+
+#[inline]
+pub const fn classify_render_pipeline(
+    pixelbuffer: bool,
+    native_metal: bool,
+    cv_pixel_format: u32,
+) -> RenderPipelineKind {
+    if pixelbuffer {
+        RenderPipelineKind::PixelBuffer
+    } else if native_metal {
+        if cv_pixel_format == CV_FOURCC_420V || cv_pixel_format == CV_FOURCC_420F {
+            RenderPipelineKind::MetalNv12P3
+        } else {
+            RenderPipelineKind::MetalBgraP3
+        }
+    } else {
+        RenderPipelineKind::FlutterTextureBgra
+    }
+}
+
 #[inline]
 pub fn us_to_ms_f32(us: u32) -> f32 {
     (us as f32) / 1000.0
@@ -261,6 +303,7 @@ pub struct ClientVideoIntervalSnapshot {
     pub hitch_gt150ms: u32,
     pub dropped_frames: u32,
     pub idr_frames: u32,
+    pub render_pipeline: Option<RenderPipelineKind>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -276,6 +319,7 @@ pub struct ClientVideoAggregatedTelemetry {
     pub render_hitch_gt150ms: Option<u32>,
     pub dropped_frames: Option<u32>,
     pub idr_frames: Option<u32>,
+    pub render_pipeline: Option<RenderPipelineKind>,
 }
 
 #[derive(Debug, Default)]
@@ -284,6 +328,7 @@ pub struct ClientVideoTelemetryWindow {
     render_interval_ring: StageRing<128>,
     last_render_at: Option<Instant>,
     last_pts_ms: Option<i64>,
+    last_render_pipeline: Option<RenderPipelineKind>,
     render_frames: u32,
     hitch_gt50ms: u32,
     hitch_gt150ms: u32,
@@ -348,6 +393,11 @@ impl ClientVideoTelemetryWindow {
         self.dropped_frames = self.dropped_frames.saturating_add(count);
     }
 
+    #[inline]
+    pub fn record_render_pipeline(&mut self, pipeline: RenderPipelineKind) {
+        self.last_render_pipeline = Some(pipeline);
+    }
+
     pub fn drain_interval(&mut self) -> ClientVideoIntervalSnapshot {
         let decode = self.decode_ring.take_p50_p95_us();
         let render_interval = self.render_interval_ring.take_p50_p95_p99_max_us();
@@ -363,6 +413,7 @@ impl ClientVideoTelemetryWindow {
             hitch_gt150ms: self.hitch_gt150ms,
             dropped_frames: self.dropped_frames,
             idr_frames: self.idr_frames,
+            render_pipeline: self.last_render_pipeline,
         };
         self.render_frames = 0;
         self.hitch_gt50ms = 0;
@@ -395,8 +446,18 @@ pub fn aggregate_client_video_snapshots(
     let mut hitch_gt150ms = 0u32;
     let mut dropped_frames = 0u32;
     let mut idr_frames = 0u32;
+    let mut active_pipeline: Option<RenderPipelineKind> = None;
+    let mut fallback_pipeline: Option<RenderPipelineKind> = None;
 
     for snap in snapshots {
+        if let Some(p) = snap.render_pipeline {
+            if fallback_pipeline.is_none() {
+                fallback_pipeline = Some(p);
+            }
+            if snap.render_frames > 0 && active_pipeline.is_none() {
+                active_pipeline = Some(p);
+            }
+        }
         if let Some(v) = snap.decode_p50_us {
             if decode_p50_len < MAX_TELEMETRY_DISPLAYS {
                 decode_p50s[decode_p50_len] = v;
@@ -455,6 +516,7 @@ pub fn aggregate_client_video_snapshots(
         render_hitch_gt150ms: Some(hitch_gt150ms),
         dropped_frames: Some(dropped_frames),
         idr_frames: Some(idr_frames),
+        render_pipeline: active_pipeline.or(fallback_pipeline),
     }
 }
 
@@ -621,6 +683,7 @@ mod tests {
             hitch_gt150ms: 0,
             dropped_frames: 1,
             idr_frames: 1,
+            render_pipeline: Some(RenderPipelineKind::MetalNv12P3),
         };
         let s1 = ClientVideoIntervalSnapshot {
             decode_p50_us: Some(3_000),
@@ -634,6 +697,7 @@ mod tests {
             hitch_gt150ms: 1,
             dropped_frames: 3,
             idr_frames: 2,
+            render_pipeline: Some(RenderPipelineKind::FlutterTextureBgra),
         };
         let agg = aggregate_client_video_snapshots(&[s0, s1]);
         assert_eq!(agg.render_frames, Some(90));
@@ -647,6 +711,64 @@ mod tests {
         assert_eq!(agg.render_interval_p95_ms, Some(60.0));
         assert_eq!(agg.render_interval_p99_ms, Some(180.0));
         assert_eq!(agg.render_interval_max_ms, Some(200.0));
+        assert_eq!(agg.render_pipeline, Some(RenderPipelineKind::MetalNv12P3));
+    }
+
+    #[test]
+    fn render_pipeline_classification_sticky_drain_and_active_display_priority() {
+        assert_eq!(
+            classify_render_pipeline(true, true, CV_FOURCC_420V),
+            RenderPipelineKind::PixelBuffer
+        );
+        assert_eq!(
+            classify_render_pipeline(false, true, CV_FOURCC_420V),
+            RenderPipelineKind::MetalNv12P3
+        );
+        assert_eq!(
+            classify_render_pipeline(false, true, CV_FOURCC_420F),
+            RenderPipelineKind::MetalNv12P3
+        );
+        assert_eq!(
+            classify_render_pipeline(false, true, u32::from_be_bytes(*b"BGRA")),
+            RenderPipelineKind::MetalBgraP3
+        );
+        assert_eq!(
+            classify_render_pipeline(false, false, u32::from_be_bytes(*b"BGRA")),
+            RenderPipelineKind::FlutterTextureBgra
+        );
+        assert_eq!(RenderPipelineKind::MetalNv12P3.as_code(), "metal_nv12_p3");
+        assert_eq!(RenderPipelineKind::MetalBgraP3.as_code(), "metal_bgra_p3");
+        assert_eq!(
+            RenderPipelineKind::FlutterTextureBgra.as_code(),
+            "flutter_texture_bgra"
+        );
+        assert_eq!(RenderPipelineKind::PixelBuffer.as_code(), "pixel_buffer");
+
+        let mut win = ClientVideoTelemetryWindow::new();
+        assert_eq!(win.drain_interval().render_pipeline, None);
+        win.record_render_pipeline(RenderPipelineKind::MetalNv12P3);
+        let s1 = win.drain_interval();
+        assert_eq!(s1.render_pipeline, Some(RenderPipelineKind::MetalNv12P3));
+        // Sticky across static idle drain with zero frames
+        let s2 = win.drain_interval();
+        assert_eq!(s2.render_frames, 0);
+        assert_eq!(s2.render_pipeline, Some(RenderPipelineKind::MetalNv12P3));
+
+        // Active display with frames takes precedence over idle display
+        let idle = ClientVideoIntervalSnapshot {
+            render_frames: 0,
+            render_pipeline: Some(RenderPipelineKind::PixelBuffer),
+            ..Default::default()
+        };
+        let active = ClientVideoIntervalSnapshot {
+            render_frames: 15,
+            render_pipeline: Some(RenderPipelineKind::MetalNv12P3),
+            ..Default::default()
+        };
+        assert_eq!(
+            aggregate_client_video_snapshots(&[idle, active]).render_pipeline,
+            Some(RenderPipelineKind::MetalNv12P3)
+        );
     }
 
     #[test]

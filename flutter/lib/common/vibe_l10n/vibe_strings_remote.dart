@@ -130,6 +130,8 @@ abstract interface class VibeRemoteStrings {
   String get p2pDiagMetricLoss;
   String get p2pDiagMetricTraffic;
   String get p2pDiagMetricCodec;
+  String get p2pDiagMetricRenderPipeline;
+  String get p2pDiagMetricDecodeLatency;
   String get p2pDiagFecTitle;
   String get p2pDiagFecBypassBadge;
   String get p2pDiagFecBypassHint;
@@ -215,6 +217,7 @@ abstract interface class VibeRemoteStrings {
   String get p2pReportFieldRemoteNat;
   String get p2pReportFieldCapabilities;
   String get p2pReportFieldTelemetry;
+  String get p2pReportFieldRenderPipeline;
   String get p2pReportFieldProtection;
   String get p2pReportFieldQos;
   String get p2pReportFieldBackupProbe;
@@ -273,6 +276,15 @@ abstract interface class VibeRemoteStrings {
   String get ccAutoHiDpiSubtitle;
   String get ccFullscreenAutoHideTopBarTitle;
   String get ccFullscreenAutoHideTopBarSubtitle;
+  String get ccNativeMetalTitle;
+  String get ccNativeMetalSubtitleOn;
+  String get ccNativeMetalSubtitleOff;
+  String get ccNativeMetalOneToOneHint;
+  String get ccNativeMetalFilterTitle;
+  String get ccNativeMetalFilterBicubic;
+  String get ccNativeMetalFilterBilinear;
+  String get ccNativeMetalCasTitle;
+  String get ccNativeMetalCasHint;
   String get ccGroupPeripherals;
   String get ccPassthroughTitle;
   String get ccCapsLockPassthroughTitle;
@@ -840,6 +852,10 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get p2pDiagMetricCodec => '编码 / 采样';
   @override
+  String get p2pDiagMetricRenderPipeline => '渲染管线';
+  @override
+  String get p2pDiagMetricDecodeLatency => '解码耗时';
+  @override
   String get p2pDiagFecTitle => 'FEC 抗丢包';
   @override
   String get p2pDiagFecBypassBadge => 'FEC Bypass';
@@ -1014,6 +1030,8 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get p2pReportFieldTelemetry => '实时遥测';
   @override
+  String get p2pReportFieldRenderPipeline => '渲染管线';
+  @override
   String get p2pReportFieldProtection => '传输保护';
   @override
   String get p2pReportFieldQos => 'QoS 状态';
@@ -1133,6 +1151,26 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get ccFullscreenAutoHideTopBarSubtitle =>
       '释放 38px 高度实现全屏 1:1 清晰对齐，鼠标移至顶边浮出';
+  @override
+  String get ccNativeMetalTitle => '原生 Metal 渲染（Display P3）';
+  @override
+  String get ccNativeMetalSubtitleOn => '低延迟直出与广色域原彩；关闭可回退传统渲染';
+  @override
+  String get ccNativeMetalSubtitleOff =>
+      '已回退至 FlutterTexture (32BGRA) 传统渲染';
+  @override
+  String get ccNativeMetalOneToOneHint =>
+      '当前为 1:1 物理像素直出，已自动旁路缩放滤波与锐化';
+  @override
+  String get ccNativeMetalFilterTitle => '非 1:1 缩放采样';
+  @override
+  String get ccNativeMetalFilterBicubic => 'Bicubic 锐利';
+  @override
+  String get ccNativeMetalFilterBilinear => 'Bilinear 柔和';
+  @override
+  String get ccNativeMetalCasTitle => '轻度锐化（CAS）';
+  @override
+  String get ccNativeMetalCasHint => '仅非 1:1 缩放生效，默认 0%（推荐 ≤ 25%）';
   @override
   String get ccGroupPeripherals => '外设与快捷键';
   @override
@@ -2031,6 +2069,10 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   @override
   String get p2pDiagMetricCodec => 'Codec';
   @override
+  String get p2pDiagMetricRenderPipeline => 'Render Pipeline';
+  @override
+  String get p2pDiagMetricDecodeLatency => 'Decode';
+  @override
   String get p2pDiagFecTitle => 'FEC Protection';
   @override
   String get p2pDiagFecBypassBadge => 'FEC Bypass';
@@ -2215,6 +2257,8 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   @override
   String get p2pReportFieldTelemetry => 'Live Telemetry';
   @override
+  String get p2pReportFieldRenderPipeline => 'Render Pipeline';
+  @override
   String get p2pReportFieldProtection => 'Transport Protection';
   @override
   String get p2pReportFieldQos => 'QoS Status';
@@ -2340,6 +2384,28 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   @override
   String get ccFullscreenAutoHideTopBarSubtitle =>
       'Reclaim 38px for true 1:1 pixels; hover top edge to reveal';
+  @override
+  String get ccNativeMetalTitle => 'Native Metal Canvas (Display P3)';
+  @override
+  String get ccNativeMetalSubtitleOn =>
+      'Low-latency direct output & wide gamut; turn off to fall back';
+  @override
+  String get ccNativeMetalSubtitleOff =>
+      'Fallback active: FlutterTexture (32BGRA)';
+  @override
+  String get ccNativeMetalOneToOneHint =>
+      '1:1 physical pixels active — scaling filter & CAS bypassed';
+  @override
+  String get ccNativeMetalFilterTitle => 'Non-1:1 Scaling Filter';
+  @override
+  String get ccNativeMetalFilterBicubic => 'Bicubic';
+  @override
+  String get ccNativeMetalFilterBilinear => 'Bilinear';
+  @override
+  String get ccNativeMetalCasTitle => 'Subtle Sharpening (CAS)';
+  @override
+  String get ccNativeMetalCasHint =>
+      'Applies only when scaled; default 0% (recommended ≤ 25%)';
   @override
   String get ccGroupPeripherals => 'Peripherals & Shortcuts';
   @override

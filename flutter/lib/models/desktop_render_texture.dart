@@ -49,6 +49,16 @@ String parseVibeMetalScalingFilter(String raw) {
   return normalized == 'bilinear' ? 'bilinear' : 'bicubic';
 }
 
+/// Returns `true` when [physicalScale] sits inside the Metal shader's 1:1
+/// physical pixel bypass band (`[0.999, 1.001]`), where scaling filters and
+/// CAS sharpening are automatically skipped for bit-exact text output.
+bool isVibePhysicalOneToOneScale(double? physicalScale) {
+  if (physicalScale == null || !physicalScale.isFinite) {
+    return false;
+  }
+  return physicalScale >= 0.999 && physicalScale <= 1.001;
+}
+
 /// Pure activation gate for the macOS native `CAMetalLayer` canvas (E2a §2.1).
 ///
 /// Active **only** when all 5 invariants hold simultaneously:
@@ -1061,6 +1071,46 @@ class TextureModel {
       );
     }
     return false;
+  }
+
+  /// Re-reads persisted `vibe-metal-scaling-filter` and
+  /// `vibe-metal-cas-strength` local options and syncs them to any active
+  /// native Metal Canvas handles (e.g. after switching tabs or focusing
+  /// another remote window where global Metal options were changed).
+  Future<void> syncMetalCanvasShaderOptionsFromLocalConfig({
+    String Function(String key)? reader,
+  }) async {
+    if (_disposed ||
+        !_allowNativeMetal ||
+        !nativeMetalCanvasOptionEnabled.value) {
+      return;
+    }
+    String safeRead(String key) {
+      try {
+        return reader != null ? reader(key) : bind.mainGetLocalOption(key: key);
+      } catch (_) {
+        return '';
+      }
+    }
+
+    final filter = parseVibeMetalScalingFilter(
+      safeRead(kOptionVibeMetalScalingFilter),
+    );
+    final casStrength = parseVibeMetalCasStrength(
+      safeRead(kOptionVibeMetalCasStrength),
+    );
+    for (final gpu in _gpuRenderTextures.values) {
+      if (gpu.isNativeMetalCanvas && gpu.outputPtr != 0) {
+        final backend = gpu.backend;
+        if (backend is NativeMetalCanvasBackend) {
+          await backend.setMetalCanvasShaderOptions(
+            gpu.outputPtr,
+            filter: filter,
+            casStrength: casStrength,
+          );
+        }
+      }
+    }
   }
 
   void _onGpuHandleReady(int display, GpuTextureHandle handle) {

@@ -5085,18 +5085,20 @@ pub fn start_video_thread<F, T>(
                             let mut tmp_chroma = None;
                             let format_changed = handler.decoder.format() != format;
                             #[cfg(all(target_os = "macos", feature = "flutter"))]
-                            {
+                            let native_metal_preferred = {
                                 if format_changed {
                                     handler.reset(Some(format));
                                 }
-                                let desired =
-                                    if session.ui_handler.prefers_mac_vt_nv12_output(display) {
-                                        scrap::macos_vt::MacVtDecodePixelFormat::Nv12_420v
-                                    } else {
-                                        scrap::macos_vt::MacVtDecodePixelFormat::Bgra32
-                                    };
+                                let prefers_nv12 =
+                                    session.ui_handler.prefers_mac_vt_nv12_output(display);
+                                let desired = if prefers_nv12 {
+                                    scrap::macos_vt::MacVtDecodePixelFormat::Nv12_420v
+                                } else {
+                                    scrap::macos_vt::MacVtDecodePixelFormat::Bgra32
+                                };
                                 handler.set_mac_vt_pixel_format(desired);
-                            }
+                                prefers_nv12
+                            };
                             let decode_begin = std::time::Instant::now();
                             match handler.handle_frame(vf, &mut pixelbuffer, &mut tmp_chroma) {
                                 Ok(true) => {
@@ -5113,15 +5115,42 @@ pub fn start_video_thread<F, T>(
                                         handler.texture.texture,
                                         pixelbuffer,
                                     );
-                                    video_telemetry
-                                        .lock()
-                                        .unwrap_or_else(|e| e.into_inner())
-                                        .record_decoded_frame(
+                                    #[cfg(all(target_os = "macos", feature = "flutter"))]
+                                    let render_pipeline = {
+                                        let cv_fmt = if !pixelbuffer
+                                            && !handler.texture.texture.is_null()
+                                        {
+                                            scrap::macos_vt::mac_cv_pixel_buffer_format(
+                                                handler.texture.texture,
+                                            )
+                                        } else {
+                                            0
+                                        };
+                                        crate::vibe_p2p::telemetry::classify_render_pipeline(
+                                            pixelbuffer,
+                                            native_metal_preferred,
+                                            cv_fmt,
+                                        )
+                                    };
+                                    #[cfg(not(all(target_os = "macos", feature = "flutter")))]
+                                    let render_pipeline =
+                                        crate::vibe_p2p::telemetry::classify_render_pipeline(
+                                            pixelbuffer,
+                                            false,
+                                            0,
+                                        );
+                                    {
+                                        let mut telem = video_telemetry
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner());
+                                        telem.record_decoded_frame(
                                             decode_us,
                                             std::time::Instant::now(),
                                             pts_ms,
                                             is_keyframe,
                                         );
+                                        telem.record_render_pipeline(render_pipeline);
+                                    }
 
                                     // chroma
                                     if tmp_chroma.is_some() && last_chroma != tmp_chroma {

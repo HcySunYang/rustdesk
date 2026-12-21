@@ -1060,6 +1060,9 @@ impl<T: InvokeUiSession> Remote<T> {
                                 dropped_frames: client_video.dropped_frames,
                                 idr_frames: client_video.idr_frames,
                                 fec_recovered_total,
+                                render_pipeline: client_video
+                                    .render_pipeline
+                                    .map(|p| p.as_code()),
                                 ..Default::default()
                             });
                         }

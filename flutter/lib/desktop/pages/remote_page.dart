@@ -1171,6 +1171,10 @@ class _RemotePageState extends State<RemotePage>
       if (mounted) {
         _refreshVibeHotkeyConfig();
         _syncMacOSKeyboardGrab(reassert: true);
+        _ffi.textureModel.refreshNativeMetalCanvasOption();
+        unawaited(
+          _ffi.textureModel.syncMetalCanvasShaderOptionsFromLocalConfig(),
+        );
         _scheduleVibeMetalCanvasSync();
       }
     });
@@ -1466,6 +1470,13 @@ class _RemotePageState extends State<RemotePage>
     if (isMacOS) {
       stateGlobal.getInputSource(force: true);
       _refreshVibeHotkeyConfig();
+      if (_useVibeMacOSChrome && _isSelectedTab) {
+        _ffi.textureModel.refreshNativeMetalCanvasOption();
+        unawaited(
+          _ffi.textureModel.syncMetalCanvasShaderOptionsFromLocalConfig(),
+        );
+        _scheduleVibeMetalCanvasSync();
+      }
     }
     stateGlobal.isFocused.value = true;
     if (!isWeb && _isSelectedTab) {
@@ -2046,6 +2057,7 @@ class _RemotePageState extends State<RemotePage>
                         onEnsureGrabInputSource: _ensureMacOSGrabInputSource,
                         onOpenPortForward: () =>
                             unawaited(_openVibePortForwardPopover()),
+                        onNativeMetalConfigChanged: _scheduleVibeMetalCanvasSync,
                         activePortForwardCount:
                             _vibeActivePortForwardCount.value,
                         forceRelay: widget.forceRelay,
@@ -2113,6 +2125,17 @@ class _RemotePageState extends State<RemotePage>
                                   snapshot: _vibeDiagnosticsSnapshot.value,
                                   qualityMonitorModel: _ffi.qualityMonitorModel,
                                   currentlyDirect: _ffi.ffiModel.direct,
+                                  isNativeMetalActive:
+                                      _vibeMetalHoleActive.value,
+                                  isGpuTextureActive: () {
+                                    final cur =
+                                        CurrentDisplayState.find(widget.id)
+                                            .value;
+                                    if (cur < 0) return null;
+                                    return _ffi.textureModel
+                                        .getIsGpuTexture(cur)
+                                        .value;
+                                  }(),
                                   isRetrying: _vibeDiagnosticsRetrying.value,
                                   isProbingBackupRelay:
                                       _vibeProbingBackupRelay.value,

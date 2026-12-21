@@ -1634,4 +1634,166 @@ version=1.5.18 time=12:34:56
       );
     });
   });
+
+  group('E2a-4 Render Pipeline & Decode Latency Diagnostics', () {
+    test('formatVibeRenderPipelineLabel & formatVibeDecodeLatencyText cover all pipeline states', () {
+      expect(
+        formatVibeRenderPipelineLabel('metal_nv12_p3'),
+        'Metal · NV12 · Display P3',
+      );
+      expect(
+        formatVibeRenderPipelineLabel('metal_bgra_p3'),
+        'Metal · 32BGRA · Display P3',
+      );
+      expect(
+        formatVibeRenderPipelineLabel('flutter_texture_bgra'),
+        'FlutterTexture · 32BGRA',
+      );
+      expect(formatVibeRenderPipelineLabel('pixel_buffer'), 'PixelBuffer');
+      expect(
+        formatVibeRenderPipelineLabel(null, isNativeMetalActive: true),
+        'Metal · NV12 · Display P3',
+      );
+      expect(
+        formatVibeRenderPipelineLabel(
+          '',
+          isNativeMetalActive: false,
+          isGpuTextureActive: true,
+        ),
+        'FlutterTexture · 32BGRA',
+      );
+      expect(
+        formatVibeRenderPipelineLabel(
+          null,
+          isNativeMetalActive: false,
+          isGpuTextureActive: false,
+        ),
+        'PixelBuffer',
+      );
+      expect(formatVibeRenderPipelineLabel(null), '-');
+
+      expect(
+        formatVibeDecodeLatencyText(p50Ms: 0.97, p95Ms: 1.15),
+        '0.97 ms (P95 1.15 ms)',
+      );
+      expect(formatVibeDecodeLatencyText(p50Ms: 1.6), '1.60 ms');
+      expect(formatVibeDecodeLatencyText(), '-');
+    });
+
+    test('QualityMonitorModel parses render_pipeline and keeps lastDecodeMs on static idle ticks', () {
+      final ffi = _FakeFFI();
+      ffi.qualityMonitorModel.updateQualityStatus({
+        'speed_bps': '2400000',
+        'decode_p50_ms': '0.97',
+        'decode_p95_ms': '1.15',
+        'render_pipeline': 'metal_nv12_p3',
+      });
+      expect(ffi.qualityMonitorModel.data.renderPipeline, 'metal_nv12_p3');
+      expect(ffi.qualityMonitorModel.data.decodeP50Ms, closeTo(0.97, 1e-6));
+      expect(ffi.qualityMonitorModel.data.lastDecodeP50Ms, closeTo(0.97, 1e-6));
+
+      // Static idle tick (no frames decoded): decodeP50Ms becomes null for L3
+      // accuracy, while lastDecodeP50Ms & renderPipeline persist for diagnostics UI.
+      ffi.qualityMonitorModel.updateQualityStatus({
+        'speed_bps': '12000',
+        'decode_p50_ms': '',
+        'decode_p95_ms': '',
+        'render_pipeline': 'metal_nv12_p3',
+      });
+      expect(ffi.qualityMonitorModel.data.decodeP50Ms, isNull);
+      expect(ffi.qualityMonitorModel.data.lastDecodeP50Ms, closeTo(0.97, 1e-6));
+      expect(ffi.qualityMonitorModel.data.lastDecodeP95Ms, closeTo(1.15, 1e-6));
+      expect(ffi.qualityMonitorModel.data.renderPipeline, 'metal_nv12_p3');
+    });
+
+    testWidgets(
+        'VibeP2pDiagnosticsCard displays active render pipeline badge, decode latency & sanitized report line',
+        (tester) async {
+      final ffi = _FakeFFI();
+      ffi.ffiModel.setConnectionType('123456789', true, true, 'p2p/udp');
+      ffi.qualityMonitorModel.updateQualityStatus({
+        'speed_bps': '3200000',
+        'delay': '24',
+        'frame_delay_ms': '3',
+        'decode_p50_ms': '0.97',
+        'decode_p95_ms': '1.15',
+        'render_pipeline': 'metal_nv12_p3',
+        'codec_format': 'H265',
+        'chroma': '4:2:0',
+      });
+
+      final snap = VibeP2pDiagnosticsSnapshot.fromJson(_sampleFullPayload);
+      String? copiedReport;
+
+      await tester.pumpWidget(
+        _wrapTestApp(
+          glass: VibeGlassTheme.dark,
+          l10n: VibeL10n.zhCn,
+          child: VibeP2pDiagnosticsCard(
+            snapshot: snap,
+            qualityMonitorModel: ffi.qualityMonitorModel,
+            currentlyDirect: true,
+            isNativeMetalActive: true,
+            isGpuTextureActive: true,
+            onClose: () {},
+            onCopyReport: (r) async => copiedReport = r,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(
+        find.byKey(VibeP2pDiagnosticsCard.renderPipelineStripKey),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(VibeP2pDiagnosticsCard.renderPipelineBadgeKey),
+          matching: find.text('Metal · NV12 · Display P3'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(VibeP2pDiagnosticsCard.decodeLatencyValueKey),
+            )
+            .data,
+        '0.97 ms',
+      );
+      expect(find.text('P95 1.15 ms'), findsOneWidget);
+
+      final copyBtn = find.byKey(VibeP2pDiagnosticsCard.copyReportButtonKey);
+      await tester.ensureVisible(copyBtn);
+      await tester.tap(copyBtn);
+      await tester.pump();
+      expect(
+        copiedReport,
+        contains(
+          '渲染管线: Metal · NV12 · Display P3 | decode 0.97 ms (P95 1.15 ms)',
+        ),
+      );
+
+      // Verify fallback pipeline transitions cleanly (FlutterTexture -> PixelBuffer).
+      ffi.qualityMonitorModel.updateQualityStatus({
+        'speed_bps': '2400000',
+        'decode_p50_ms': '2.49',
+        'decode_p95_ms': '2.85',
+        'render_pipeline': 'flutter_texture_bgra',
+      });
+      await tester.pump();
+      expect(find.text('FlutterTexture · 32BGRA'), findsOneWidget);
+      expect(find.text('2.49 ms'), findsOneWidget);
+
+      ffi.qualityMonitorModel.updateQualityStatus({
+        'speed_bps': '1800000',
+        'decode_p50_ms': '4.10',
+        'decode_p95_ms': '5.20',
+        'render_pipeline': 'pixel_buffer',
+      });
+      await tester.pump();
+      expect(find.text('PixelBuffer'), findsOneWidget);
+      expect(find.text('4.10 ms'), findsOneWidget);
+    });
+  });
 }
