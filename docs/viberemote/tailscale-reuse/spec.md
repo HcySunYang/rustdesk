@@ -4,7 +4,7 @@
 - **建议路线图阶段**：`Phase 1N`（Task `T0` Figma 先行敲定 → `T1`–`T5` 研发与防劣化验收）
 - **前置依赖**：`Phase 1H`（`src/vibe_p2p/` `L0–L6` 与 Stage 2 `VRP2` Make-Before-Break 热切引擎）、`Phase 1I`（`VRI1`/`VRV1`/`VRF1` 低延迟数据面）
 - **目标平台**：macOS 12.3+（Phase 1N 完整交付）；协议兼容未来 iOS / iPadOS（Phase 2）
-- **关联文档**：[research.md](./research.md) · [ui-ux-spec.md](./ui-ux-spec.md) · [outline.md](./outline.md) · [../p2p-traversal-spec.md](../p2p-traversal-spec.md) · [../anti-regression-benchmark-spec.md](../anti-regression-benchmark-spec.md) · [../../../AGENTS.md](../../../AGENTS.md)
+- **关联文档**：[research.md](./research.md) · [ui-ux-spec.md](./ui-ux-spec.md) · [outline.md](../outline.md) · [../p2p-traversal-spec.md](../p2p-traversal-spec.md) · [../anti-regression-benchmark-spec.md](../anti-regression-benchmark-spec.md) · [../../../AGENTS.md](../../../AGENTS.md)
 
 ---
 

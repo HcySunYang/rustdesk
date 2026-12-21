@@ -2,7 +2,7 @@
 
 - **文档状态**：`V1.0 · 正式定稿（与 spec.md 同步锁定，遵循 VibeGlass Light/Dark 设计系统）`
 - **视觉基线**：[macos-ui-spec.md](../design/macos-ui-spec.md)（`VibeGlass` 液态磨玻璃令牌 + Light/Dark 双模式）· [i18n-spec.md](../i18n-spec.md)（`VibeL10n` 双语零硬编码中文）
-- **关联文档**：[spec.md](./spec.md) · [research.md](./research.md) · [outline.md](./outline.md) · [../input-share/ui-ux-spec.md](../input-share/ui-ux-spec.md)
+- **关联文档**：[spec.md](./spec.md) · [research.md](./research.md) · [outline.md](../outline.md) · [../input-share/ui-ux-spec.md](../input-share/ui-ux-spec.md)
 
 ---
 

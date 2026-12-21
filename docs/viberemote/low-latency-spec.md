@@ -2,7 +2,7 @@
 
 > **文档状态**：`V1.0（基于 2026-12-10 Phase P1–P3 完成后的跨国真机实测与 UU 远程现场对照诊断制定）`  
 > **适用范围**：VibeRemote macOS（Phase 1I 优先落地）及后续 iOS / iPadOS（共享 Rust 核心传输与编解码优化）  
-> **执行大纲**：[low-latency-outline.md](./low-latency-outline.md)（Agent 逐项领取实施指南：`S1` → `S5`）  
+> **执行大纲**：[outline.md](./outline.md)（Agent 逐项领取实施指南：`S1` → `S5`）  
 > **关联基线**：[PRD.md](./PRD.md) · [roadmap.md](./roadmap.md) · [p2p-traversal-spec.md](./p2p-traversal-spec.md) · [step01-audit-and-network.md](./infra/step01-audit-and-network.md) · [aliyun-resource-spec.md](./infra/aliyun-resource-spec.md) · [AGENTS.md](../../AGENTS.md)
 
 ---

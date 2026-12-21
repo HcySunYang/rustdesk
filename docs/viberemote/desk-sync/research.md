@@ -7,7 +7,7 @@
   3. **解锁联动唤醒亮屏**：回来用指纹（Touch ID）或 Apple Watch 解锁主力机，旁边 Mac 毫秒级唤醒亮屏就绪；
   4. **一键会议模式 / 同步勿扰**：进会议前按全局快捷键（如 `⌃⌥M`）或点菜单栏，两台 Mac 同时系统静音 + 开启 macOS 勿扰模式，彻底杜绝“开会时旁边电脑叮咚乱响”的社死；会后一键或定时自动退出并精准恢复原静音态。
 - **目标平台**：macOS 12.3+（Apple-only；严守 KISS / YAGNI，不做 Windows / Linux / Android 适配）
-- **关联文档**：[spec.md](./spec.md) · [ui-ux-spec.md](./ui-ux-spec.md) · [outline.md](./outline.md) · [../input-share/spec.md](../input-share/spec.md) · [../roadmap.md](../roadmap.md)
+- **关联文档**：[spec.md](./spec.md) · [ui-ux-spec.md](./ui-ux-spec.md) · [outline.md](../outline.md) · [../input-share/spec.md](../input-share/spec.md) · [../roadmap.md](../roadmap.md)
 
 ---
 

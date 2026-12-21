@@ -4,7 +4,7 @@
 - **核心问题**：许多开发者用户已经使用 **Tailscale（含 Headscale）** 完成了跨网设备组网与 NAT 打洞。当 VibeRemote 检测到两端设备已经通过 Tailscale 打好洞时，**能否直接复用这条既有隧道，彻底不走我方阿里云服务器（包括 `hbbr` 中继与 `hbbs`/`vr/api` 信令）？**
 - **一句话结论**：**完全可以，且极具产品与成本双赢价值！** 但不能停留在简单的「把 `100.64.0.0/10` 当成普通 LAN IP」，必须补齐 **「真打洞（Direct）vs 海外中继（DERP）判别 + 懒打洞主动唤醒 + 纯 Tailscale 网卡零服务端直连（`VRTS1`）+ 本地 Ed25519 公钥钉扎零降级加密」** 四块核心拼图，否则不仅无法脱离我方服务器，还会因 Tailscale DERP 抢跑而**反噬画质与延迟**。
 - **目标平台**：macOS 12.3+（Phase 1N 完整交付）；预留 iOS / iPadOS（Phase 2 沙盒降级兼容契约）
-- **关联文档**：[spec.md](./spec.md) · [ui-ux-spec.md](./ui-ux-spec.md) · [outline.md](./outline.md) · [../p2p-traversal-spec.md](../p2p-traversal-spec.md) · [../anti-regression-benchmark-spec.md](../anti-regression-benchmark-spec.md)
+- **关联文档**：[spec.md](./spec.md) · [ui-ux-spec.md](./ui-ux-spec.md) · [outline.md](../outline.md) · [../p2p-traversal-spec.md](../p2p-traversal-spec.md) · [../anti-regression-benchmark-spec.md](../anti-regression-benchmark-spec.md)
 
 ---
 

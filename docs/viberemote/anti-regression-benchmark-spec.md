@@ -2,8 +2,8 @@
 
 > **文档状态**：`V1.1（2026-12-14 · E0a B1–B4 已全部落地，首份锁定基线 docs/viberemote/benchmarks/baseline-v1.5.28+96.json 已就绪）`  
 > **定位**：VibeRemote 全团队唯一防劣化真相源（SSOT）。在触碰任何传输、队列、拥塞控制、采集、编解码、缩放、渲染或高频输入路径前，必须先立尺、锁基线、跑对比、破线即拒。  
-> **关联基线**：[PRD.md](./PRD.md) · [roadmap.md](./roadmap.md) · [**anti-regression-benchmark-outline.md（Agent 执行大纲 `B1`–`B4`）**](./anti-regression-benchmark-outline.md) · [uu-gap-diagnosis-and-roadmap.md](./uu-gap-diagnosis-and-roadmap.md) · [definition-of-done.instructions.md](../../.github/instructions/definition-of-done.instructions.md) · [code-review/SKILL.md](../../.github/skills/code-review/SKILL.md)
-> **Agent 快捷入口**：领取任务 [claim-benchmark-task.prompt.md](../../.github/prompts/claim-benchmark-task.prompt.md) · 独立审查 [review-benchmark-task.prompt.md](../../.github/prompts/review-benchmark-task.prompt.md)
+> **关联基线**：[PRD.md](./PRD.md) · [roadmap.md](./roadmap.md) · [**outline.md（Agent 执行大纲 `B1`–`B4`）**](./outline.md) · [uu-gap-diagnosis-and-roadmap.md](./uu-gap-diagnosis-and-roadmap.md) · [definition-of-done.instructions.md](../../.github/instructions/definition-of-done.instructions.md) · [code-review/SKILL.md](../../.github/skills/code-review/SKILL.md)
+> **Agent 快捷入口**：领取任务 [claim-task.prompt.md](../../.github/prompts/claim-task.prompt.md) · 独立审查 [review-task.prompt.md](../../.github/prompts/review-task.prompt.md)
 
 ---
 

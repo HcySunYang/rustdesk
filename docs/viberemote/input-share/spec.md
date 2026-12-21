@@ -3,7 +3,7 @@
 - **文档状态**：`V1.0 · 正式定稿（基于 research.md D1–D6 全部拍板项锁定跨层契约）`
 - **对应路线图阶段**：`Phase 1L`（Task `K0` Figma 先行敲定 → `K1`–`K6` 研发实施）
 - **目标平台**：macOS 12.3+（Apple-only；严守 KISS / YAGNI，不做 Windows / Linux / Android 适配）
-- **关联文档**：[research.md](./research.md) · [ui-ux-spec.md](./ui-ux-spec.md) · [outline.md](./outline.md) · [roadmap.md](../roadmap.md) · [p2p-traversal-spec.md](../p2p-traversal-spec.md) · [anti-regression-benchmark-spec.md](../anti-regression-benchmark-spec.md) · [AGENTS.md](../../../AGENTS.md)
+- **关联文档**：[research.md](./research.md) · [ui-ux-spec.md](./ui-ux-spec.md) · [outline.md](../outline.md) · [roadmap.md](../roadmap.md) · [p2p-traversal-spec.md](../p2p-traversal-spec.md) · [anti-regression-benchmark-spec.md](../anti-regression-benchmark-spec.md) · [AGENTS.md](../../../AGENTS.md)
 
 ---
 

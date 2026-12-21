@@ -2,8 +2,8 @@
 
 > **文档状态**：`V1.0（基于 2026-12-11 v1.5.24+92 全栈源码深挖与 UU 远程 macOS 2026 竞品核查制定）`  
 > **适用范围**：VibeRemote macOS 控制端与被控端（Phase 1J；纯客户端极致化，零服务器硬件扩容依赖；后续 iOS / iPadOS Phase 2 共享全部 Rust 传输与编码优化）  
-> **执行大纲**：[client-excellence-outline.md](./client-excellence-outline.md)（Agent 逐项领取实施指南：`C1` → `C7`）  
-> **配套 Prompts**：[claim-client-task.prompt.md](../../.github/prompts/claim-client-task.prompt.md) · [review-client-task.prompt.md](../../.github/prompts/review-client-task.prompt.md)  
+> **执行大纲**：[outline.md](./outline.md)（Agent 逐项领取实施指南：`C1` → `C7`）  
+> **配套 Prompts**：[claim-task.prompt.md](../../.github/prompts/claim-task.prompt.md) · [review-task.prompt.md](../../.github/prompts/review-task.prompt.md)  
 > **关联基线**：[PRD.md](./PRD.md) · [roadmap.md](./roadmap.md) · [p2p-traversal-spec.md](./p2p-traversal-spec.md) · [low-latency-spec.md](./low-latency-spec.md) · [aliyun-resource-spec.md](./infra/aliyun-resource-spec.md) · [AGENTS.md](../../AGENTS.md)
 
 ---

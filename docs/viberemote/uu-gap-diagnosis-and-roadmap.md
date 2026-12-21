@@ -1,8 +1,8 @@
 # VibeRemote · 相对 UU 远程效果差距根因诊断与架构破局方案（Spec · V2.1）
 
-> **文档状态**：`V2.1（基于 2026-12-20 v1.5.39+107 全栈源码逐行核查 + Apple M4 Pro 硬件实测验真 · 同步 v1.5.32+100 VRV1 码率解锁与瘦身版 E1 实证闭环）`  
-> **适用范围**：VibeRemote macOS 控制端、被控端与按需独立海外备选中继演进（Phase 1K：`E0a`、`E4 (VRV1)` 与瘦身版 `E1` 已交付；剩余仅保留经实测验证能带来真实优化的 `E2` / `E3` 与可选 `E0b`）  
-> **关联基线**：[PRD.md](./PRD.md) · [roadmap.md](./roadmap.md) · [**anti-regression-benchmark-spec.md（防劣化 SSOT）**](./anti-regression-benchmark-spec.md) · [p2p-traversal-spec.md](./p2p-traversal-spec.md) · [low-latency-spec.md](./low-latency-spec.md) · [client-excellence-spec.md](./client-excellence-spec.md) · [backup-relay-guide.md](./infra/backup-relay-guide.md) · [step01-audit-and-network.md](./infra/step01-audit-and-network.md) · [aliyun-resource-spec.md](./infra/aliyun-resource-spec.md)
+> **文档状态**：`V2.2（基于 2026-12-21 v1.5.39+107 全栈源码、Flutter 3.44.9 二进制符号与 Apple M4 Pro 硬件实测验真 · 将 E2 拆分为可独立执行的 E2a 主线任务与 E2b-0 前置 PoC 门禁，详见 outline.md）`  
+> **适用范围**：VibeRemote macOS 控制端、被控端与按需独立海外备选中继演进（Phase 1K：`E0a`、`E4 (VRV1)` 与瘦身版 `E1` 已交付；剩余仅保留经实测验证能带来真实优化的 `E2a` / `E3` 与可选 `E2b-0` / `E0b`）  
+> **关联基线**：[PRD.md](./PRD.md) · [roadmap.md](./roadmap.md) · [**anti-regression-benchmark-spec.md（防劣化 SSOT）**](./anti-regression-benchmark-spec.md) · [**outline.md（E2 可执行任务大纲）**](./outline.md) · [p2p-traversal-spec.md](./p2p-traversal-spec.md) · [low-latency-spec.md](./low-latency-spec.md) · [client-excellence-spec.md](./client-excellence-spec.md) · [backup-relay-guide.md](./infra/backup-relay-guide.md) · [step01-audit-and-network.md](./infra/step01-audit-and-network.md) · [aliyun-resource-spec.md](./infra/aliyun-resource-spec.md)
 
 ---
 
@@ -87,22 +87,17 @@
 
 ---
 
-### `E2` · 客户端原生 `CAMetalLayer` 直出画布 + 可选静止真 `4:4:4` 覆盖（**高 ROI · 渲染与真彩终局**）
+### `E2` · 客户端原生 `CAMetalLayer` 直出画布（`E2a` 主线）+ 独立前置 PoC（`E2b-0`）（详见可执行大纲 [outline.md](./outline.md)）
 
-> **核心目标**：消除 `32BGRA` 强转与 `FlutterTexture` 合成排队，拿回真正的 Display P3 原彩，并为非 1:1 缩小与静止 4:4:4 补清建立原生 Metal 底座。
+> **核心目标（2026-12-21 源码与 Flutter 3.44.9 二进制符号核查校准）**：实锤确认 `FlutterMacOS.framework` 的 `FlutterExternalTexture` 未链接 `CVBuffer` 色彩附件与 `kCGColorSpaceDisplayP3`，且 `MacVtDecoder` 强转 `32BGRA` 与 `FlutterTexture` VSync 排队真实存在。为避免复杂度失控，将 `E2` 拆分为 **高 ROI 主线 `E2a`（`E2a-1` → `E2a-4`）** 与 **独立前置 PoC `E2b-0`（不阻塞 `E2a` 与 `E3`）**。
 
-1. **双层原生视图架构（macOS 远控窗口专属，选用 `CAMetalLayer` 而非 `AVSampleBufferDisplayLayer`）**：
-   - 在 `MainFlutterWindow.swift`（含多窗子窗）中将原生 `CAMetalLayer` 视图置于透明 `FlutterView` 下层；Flutter 仅绘制顶栏、悬浮球、诊断卡片与弹窗（视频区域挖透为 `Colors.transparent`），零重写 Flutter 业务 UI。
-   - 选用 `CAMetalLayer`（而非 `AVSampleBufferDisplayLayer`）以支持自定义 Metal Fragment Shader，并在设计期妥善处理窗口 resize 几何同步与多子窗生命周期销毁。
-2. **原生 `420v`/`420f`（NV12）`IOSurface` 零转换直入 Metal Shader**：
-   - `MacVtDecoder` 取消 `kCVPixelFormatType_32BGRA` 强转，直出原生 NV12 `IOSurface` 并经 `CVMetalTextureCacheCreateTextureFromImage` 零拷贝绑定至 Metal Shader：
-     - **实测砍掉 `~1.7 ms`（`-63%`）解码耗时**（M4 Pro `2.64 ms → 0.97 ms`）；
-     - 帧就绪直接提交 `CAMetalLayer`（跳过 Flutter UI/Raster 线程排队），**实省约 `0.5–1 帧` 显示管线延迟（60Hz 约 `8–17 ms`、120Hz 约 `4–8 ms`）**；
-     - 显式设置 `CAMetalLayer.colorspace = Display P3` 并在 Shader 内按帧附件精确执行 BT.709 / Range 矩阵（届时可顺手开启 `420f` Full Range 统一两端矩阵），**根治 Flutter 纹理忽略 P3 附件造成的色偏/发灰**；
-     - 在非 `1:1` 缩小视口提供 **Bicubic/Catmull-Rom 缩放 + 低强度可调 CAS 锐化（默认关闭或保守强度 `0.2–0.3`，避免 Lanczos+强 CAS 的文字振铃光晕）**。
-3. **进阶子项 `E2b`（真正追平 UU 远程真彩）：静止 `150–250 ms` 真 `4:4:4` 静态补清覆盖层**：
-   - 针对所有 Apple Silicon（M1–M4 标准版同样适用，无 Pro/Max 硬件限制）：动态滚屏/拖动全程走硬件 4:2:0 HEVC 零拷贝低延迟；当 `SCStreamFrameInfoDirtyRects` 连续 `150–250 ms` 归零后，抓取 1 帧全色度 `4:4:4`（如无损/高质 WebP/PNG 或局部脏区块）经平滑限速发至客户端，直接贴在原生 Metal 画布上直至下一动态帧到来。
-   - 这是**唯一不靠高延迟 CPU 软编视频流、却能把 1px 红蓝代码垂直笔画色度从 `15.65 dB` 拉升到接近本地屏幕（`55+ dB`）**的方案。
+1. **`E2a` · 双层原生视图架构与 NV12 → Display P3 Metal 渲染主线（拆分为 `E2a-1`–`E2a-4`）**：
+   - **子窗兼容与范围护栏**：远控窗口由 `desktop_multi_window` 创建，需在子窗回调中按需将原生 `VibeMetalCanvasHostView`（`CAMetalLayer`）插入 `FlutterView` 下层并按状态挖透三层背景（`ConnectionTabPage`、`tabbar_widget`、`RemotePage`）；仅在「单屏 + `MacVtDecoder` 零拷贝 + 当前激活 Tab + 逃生开关开启」时启用，遇到 `kAllDisplayValue` 多屏合并、VP9/AV1 软解、等待首帧或关闭逃生开关时自动无缝回退 `FlutterTexture`（注意原生底层不被 Flutter `BackdropFilter` 模糊，展开态控制卡片保持零每帧模糊半透明底色）。
+   - **双输出格式兼容 `L2` 基线**：`MacVtDecoder` 支持 `32BGRA`（默认，保障 `FlutterTexture` 回退与 `L2` 锁定基线零回归）与 `420v` NV12（原生 Metal 激活时启用，实省 `~1.7 ms` 解码耗时），复用既有 `handleId` 零拷贝 C ABI（零新增 FRB）。
+   - **原生 Display P3 + 缩放与轻度锐化**：显式设置 `CAMetalLayer.colorspace = Display P3`，`CVMetalTextureCache` 零拷贝绑定 Y/UV 双平面（同时防御性兼容 `32BGRA` 过渡帧），跳过 Flutter Raster 排队平均实省约半帧（60Hz `~8 ms`、120Hz `~4 ms`）；`1:1` 物理像素点采样直出，非 `1:1` 缩小视口提供 Catmull-Rom Bicubic + 可调低强度 CAS（`0%–50%`，默认 `0%`）。
+2. **`E2b-0` · 独立前置 PoC（静止真 `4:4:4` 静态覆盖层 · Go/No-Go 门禁，不与 `E2a` 捆绑）**：
+   - 物理结论属实（唯有 `4:4:4` 能将 1px 红蓝垂直笔画色度从 `15.65 dB` 拉升至 `55+ dB`），但当前零拷贝 `SCStream` 固定采集 `420v`（流内无 `4:4:4` 像素），且涉及 `macOS 14.0+` `SCScreenshotManager` API 门槛（项目部署目标为 `12.3`）、Lossless WebP/PNG/Zstd 体积与 CPU 耗时、协议新增及动静切换色彩跳闪风险。
+   - **先跑 `E2b-0` 单机实证探针**：仅当抓帧 `p95 <= 15 ms` 且不干扰 60fps `SCStream`、压缩 `<= 25 ms` 且体积 `<= 250 KB`（局部 `<= 120 KB`）、解码 `<= 5 ms`、动静切换无肉眼跳闪 4 项全达标时，再另立 `E2b-1` 协议与客户端覆盖层开发。
 
 ---
 

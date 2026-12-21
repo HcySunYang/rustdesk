@@ -4,7 +4,7 @@
 - **对应路线图阶段**：`Phase 1M`（Task `D0` Figma 先行敲定 → `D1`–`D5` 研发实施）
 - **前置依赖**：`Phase 1L`（Input Share `K1`–`K6` 已落地零视频轻量加密连接与 `KvmControl` 信道）
 - **目标平台**：macOS 12.3+（Apple-only；严守 KISS / YAGNI，不做 Windows / Linux / Android 适配）
-- **关联文档**：[research.md](./research.md) · [ui-ux-spec.md](./ui-ux-spec.md) · [outline.md](./outline.md) · [../input-share/spec.md](../input-share/spec.md) · [../roadmap.md](../roadmap.md) · [../anti-regression-benchmark-spec.md](../anti-regression-benchmark-spec.md) · [../../../AGENTS.md](../../../AGENTS.md)
+- **关联文档**：[research.md](./research.md) · [ui-ux-spec.md](./ui-ux-spec.md) · [outline.md](../outline.md) · [../input-share/spec.md](../input-share/spec.md) · [../roadmap.md](../roadmap.md) · [../anti-regression-benchmark-spec.md](../anti-regression-benchmark-spec.md) · [../../../AGENTS.md](../../../AGENTS.md)
 
 ---
 
