@@ -131,11 +131,12 @@ private final class VibeZeroCopyTextureManager {
         tex.attachTextureId(tid)
 
         lock.lock()
-        if nextHandleId == 0 {
-            nextHandleId = 1
+        var seq = nextHandleId & VIBE_HANDLE_SEQ_MASK
+        if seq == 0 {
+            seq = 1
         }
-        let handleId = nextHandleId
-        nextHandleId &+= 1
+        let handleId = seq
+        nextHandleId = (seq &+ 1) & VIBE_HANDLE_SEQ_MASK
         if nextHandleId == 0 {
             nextHandleId = 1
         }
@@ -148,6 +149,12 @@ private final class VibeZeroCopyTextureManager {
         guard handleId != 0, let rawPtr = pixelBufferPtr else {
             return false
         }
+        if (handleId & VIBE_METAL_CANVAS_HANDLE_BIT) != 0 {
+            return VibeMetalCanvasManager.shared.setFrame(
+                handleId: handleId,
+                pixelBufferPtr: rawPtr
+            )
+        }
         lock.lock()
         let tex = textures[handleId]
         lock.unlock()
@@ -156,6 +163,14 @@ private final class VibeZeroCopyTextureManager {
         }
         let buf = Unmanaged<CVPixelBuffer>.fromOpaque(rawPtr).takeUnretainedValue()
         return tex.updateFrame(buf)
+    }
+
+    func metalCanvasTelemetry(for handleId: UInt64) -> VibeMetalCanvasTelemetry? {
+        return VibeMetalCanvasManager.shared.telemetry(for: handleId)
+    }
+
+    func latestMetalCanvasTelemetry() -> VibeMetalCanvasTelemetry? {
+        return VibeMetalCanvasManager.shared.latestActiveTelemetry()
     }
 
     func destroyTexture(
@@ -3762,6 +3777,37 @@ class MainFlutterWindow: NSWindow {
                             registry: registrar.textures
                         )
                         result(true)
+                    }
+
+                case "vibeCreateMetalCanvas":
+                    self.runOnMainThread {
+                        guard let handleId = VibeMetalCanvasManager.shared.createCanvas(
+                            registrar: registrar
+                        ) else {
+                            result(nil)
+                            return
+                        }
+                        result([
+                            "outputPtr": Int64(bitPattern: handleId),
+                        ])
+                    }
+
+                case "vibeUpdateMetalCanvasLayout":
+                    let args = call.arguments as? [String: Any]
+                    self.runOnMainThread {
+                        result(VibeMetalCanvasManager.shared.updateLayout(arguments: args))
+                    }
+
+                case "vibeSetMetalCanvasShaderOptions":
+                    let args = call.arguments as? [String: Any]
+                    self.runOnMainThread {
+                        result(VibeMetalCanvasManager.shared.setShaderOptions(arguments: args))
+                    }
+
+                case "vibeDestroyMetalCanvas":
+                    let args = call.arguments as? [String: Any]
+                    self.runOnMainThread {
+                        result(VibeMetalCanvasManager.shared.destroyCanvas(arguments: args))
                     }
 
                 default:

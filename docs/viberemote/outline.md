@@ -32,8 +32,8 @@
 | 任务 ID | 所属 Phase | 任务名称 | 波次 / 优先级 | 前置依赖 | 负责角色 | 必跑跑分层 | Architect 必审 | 状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`E2a-1`** | Phase 1K · `E2` | `MacVtDecoder` 双像素格式（`420v` NV12 / `32BGRA`）+ 本地配置键 + 硬件实证单测 | Wave 1 · P0 | `E0a` | Senior Core Engineer | `--l2` | **是** | `[x] DONE` |
-| **`E2a-2`** | Phase 1K · `E2` | macOS 子窗原生 `CAMetalLayer` 双层宿主视图 + Metal NV12→Display P3 / Bicubic / 轻度 CAS 管线 | Wave 1 · P0（可与 `E2a-1` 并行） | `E0a` | Senior Client Engineer（macOS Native） | — | **是** | `[ ] READY` |
-| **`E2a-3`** | Phase 1K · `E2` | Flutter 远控窗口透明挖洞、视口几何同步、多 Tab / 滚动 / 缩放与无缝回退接入 | Wave 2 · P0 | `E2a-1`, `E2a-2` | Senior Client Engineer | — | 否（按需） | `[ ] PENDING` |
+| **`E2a-2`** | Phase 1K · `E2` | macOS 子窗原生 `CAMetalLayer` 双层宿主视图 + Metal NV12→Display P3 / Bicubic / 轻度 CAS 管线 | Wave 1 · P0（可与 `E2a-1` 并行） | `E0a` | Senior Client Engineer（macOS Native） | — | **是** | `[x] DONE` |
+| **`E2a-3`** | Phase 1K · `E2` | Flutter 远控窗口透明挖洞、视口几何同步、多 Tab / 滚动 / 缩放与无缝回退接入 | Wave 2 · P0 | `E2a-1`, `E2a-2` | Senior Client Engineer | — | 否（按需） | `[ ] READY` |
 | **`E2a-4`** | Phase 1K · `E2` | 悬浮球控制中心逃生开关 & CAS 滑块、诊断渲染管线显示与 `L2`/`L3` 防劣化收口 | Wave 3 · P0 | `E2a-3` | Senior Core + Client Engineer | `--l2` + `L3` | 否（按需） | `[ ] PENDING` |
 | **`E3`** | Phase 1K | 被控端采集/发送解耦 + 受控 `120 fps` ProMotion 档位（仅限 `<= 2560×1600` HEVC 直连） | 后续 · P1 | `E0a`, `E2a-4` | Senior Core + Client Engineer | `--all` + `L3` | **是** | `[ ] PENDING` |
 | **`E2b-0`** | Phase 1K · `E2` | 【独立前置 PoC · 不阻塞 `E2a`/`E3`】静止真 `4:4:4` 采集/编码/闪烁实证探针（Go/No-Go） | 可选 · P2 | `E2a-4` | Senior Core Engineer | — | 否 | `[ ] PENDING` |
@@ -104,9 +104,9 @@
   3. 落地 `VibeMetalCanvasShaders.metal`：`physicalScale ∈ [0.999, 1.001]` 点采样直出（旁路 CAS）；非 `1:1` 支持 Catmull-Rom Bicubic（默认）/ Bilinear + 低强度可调 FidelityFX CAS（`0.0..0.5` 默认 `0.0`），并按 `vibeUpdateMetalCanvasLayout` 精确裁切视口与滚动偏移；
   4. 在 `VibeZeroCopyTextureManager` 按 `handleId` 路由帧并记录最近一次 `present` 耗时（微秒）供 `E2a-4` 遥测。
 - **验收标准（DoD）**：
-  - [ ] `./scripts/build-macos-dev.sh --release --skip-cargo` 编译通过且 `VibeRemote.app` `codesign --verify --deep --strict` 通过；
-  - [ ] `VibeMetalCanvasShaders.metal` 零警告，静态核验 `420v`/`420f`/`32BGRA` 三分支、`Display P3` 配置、无主线程阻塞与 `willClose` 零泄漏；
-  - [ ] 通过 **VibeRemote Architect** 1+1 评审（0 P0 / 0 P1）。
+  - [x] `./scripts/build-macos-dev.sh --release --skip-cargo` 编译通过且 `VibeRemote.app` `codesign --verify --deep --strict` 通过；
+  - [x] `VibeMetalCanvasShaders.metal` 零警告，静态核验 `420v`/`420f`/`32BGRA` 三分支、`Display P3` 配置、无主线程阻塞与 `willClose` 零泄漏；
+  - [x] 通过 **VibeRemote Architect** 1+1 评审（`APPROVE`，0 P0 / 0 P1 / 0 P2）。
 
 ---
 
