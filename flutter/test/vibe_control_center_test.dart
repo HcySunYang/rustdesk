@@ -385,7 +385,7 @@ void main() {
   });
 
   group('VibeControlCenterView · 60fps blur discipline, 5 groups & interactions', () {
-    testWidgets('renders zero BackdropFilter when collapsed, mounts BackdropFilter only when expanded, and wires all 5 groups', (tester) async {
+    testWidgets('renders zero BackdropFilter when collapsed and expanded, and wires all 5 groups', (tester) async {
       tester.view.physicalSize = const Size(1280, 860);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -475,12 +475,12 @@ void main() {
       expect(find.byKey(VibeControlCenterView.panelKey), findsNothing);
       expect(find.byType(BackdropFilter), findsNothing);
 
-      // 2. Tap orb -> expands Liquid Glass Control Center with BackdropFilter
+      // 2. Tap orb -> expands high-contrast Control Center with ZERO BackdropFilter
       await tester.tap(find.byKey(VibeControlCenterView.orbKey));
       await tester.pumpAndSettle();
 
       expect(find.byKey(VibeControlCenterView.panelKey), findsOneWidget);
-      expect(find.byType(BackdropFilter), findsOneWidget);
+      expect(find.byType(BackdropFilter), findsNothing);
 
       // Verify all 5 section titles render
       expect(find.text('窗口'), findsOneWidget);

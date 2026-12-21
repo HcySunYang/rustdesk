@@ -12,6 +12,7 @@ import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_menu.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/models/desktop_render_texture.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
@@ -133,121 +134,128 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
 
   @override
   Widget build(BuildContext context) {
-    final child = Scaffold(
-      backgroundColor: isMacOS
-          ? VibeGlassTheme.of(context).windowBg
-          : Theme.of(context).colorScheme.background,
-      body: DesktopTab(
-        controller: tabController,
-        onWindowCloseButton: handleWindowCloseButton,
-        customBarBuilder: isMacOS
-            ? (barCtx) => VibeRemoteWindowTitleBar(
-                  tabController: tabController,
-                  onAddConnection: () => rustDeskWinManager.call(
-                    WindowType.Main,
-                    kWindowMainWindowOnTop,
-                    '',
-                  ),
-                  trailing: _RelativeMouseModeHint(
-                    tabController: tabController,
-                  ),
-                  onTabSecondaryTap: (key, position) {
-                    final remotePage = tabController.state.value.tabs
-                        .firstWhereOrNull((tab) => tab.key == key)
-                        ?.page;
-                    if (remotePage is RemotePage &&
-                        remotePage.ffi.ffiModel.pi.isSet.isTrue) {
-                      showVibeGlassContextMenu(
-                        context: barCtx,
-                        globalPosition: position,
-                        minWidth: 236,
-                        entries: _buildVibeTabMenuEntries(key),
-                      );
-                    }
-                  },
-                )
-            : null,
-        tail: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _RelativeMouseModeHint(tabController: tabController),
-            const AddButton(),
-          ],
-        ),
-        selectedBorderColor: MyTheme.accent,
-        pageViewBuilder: (pageView) => pageView,
-        labelGetter: DesktopTab.tablabelGetter,
-        tabBuilder: (key, icon, label, themeConf) => Obx(() {
-          final connectionType = ConnectionTypeState.find(key);
-          if (!connectionType.isValid()) {
-            return Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                icon,
-                label,
-              ],
-            );
-          } else {
-            bool secure =
-                connectionType.secure.value == ConnectionType.strSecure;
-            bool direct =
-                connectionType.direct.value == ConnectionType.strDirect;
-            String msgConn = getConnectionText(
-                secure, direct, connectionType.stream_type.value);
-            var msgFingerprint = '${translate('Fingerprint')}:\n';
-            var fingerprint = FingerprintState.find(key).value;
-            if (fingerprint.isEmpty) {
-              fingerprint = 'N/A';
-            }
-            if (fingerprint.length > 5 * 8) {
-              var first = fingerprint.substring(0, 39);
-              var second = fingerprint.substring(40);
-              msgFingerprint += '$first\n$second';
-            } else {
-              msgFingerprint += fingerprint;
-            }
-
-            final tab = Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                icon,
-                Tooltip(
-                  message: '$msgConn\n$msgFingerprint',
-                  child: SvgPicture.asset(
-                    'assets/${connectionType.secure.value}${connectionType.direct.value}.svg',
-                    width: themeConf.iconSize,
-                    height: themeConf.iconSize,
-                  ).paddingOnly(right: 5),
+    final desktopTab = DesktopTab(
+      controller: tabController,
+      onWindowCloseButton: handleWindowCloseButton,
+      customBarBuilder: isMacOS
+          ? (barCtx) => VibeRemoteWindowTitleBar(
+                tabController: tabController,
+                onAddConnection: () => rustDeskWinManager.call(
+                  WindowType.Main,
+                  kWindowMainWindowOnTop,
+                  '',
                 ),
-                label,
-                unreadMessageCountBuilder(UnreadChatCountState.find(key))
-                    .marginOnly(left: 4),
-              ],
-            );
-
-            return Listener(
-              onPointerDown: (e) {
-                if (e.kind != ui.PointerDeviceKind.mouse) {
-                  return;
-                }
-                final remotePage = tabController.state.value.tabs
-                    .firstWhere((tab) => tab.key == key)
-                    .page as RemotePage;
-                if (remotePage.ffi.ffiModel.pi.isSet.isTrue && e.buttons == 2) {
-                  showRightMenu(
-                    (CancelFunc cancelFunc) {
-                      return _tabMenuBuilder(key, cancelFunc);
-                    },
-                    target: e.position,
-                  );
-                }
-              },
-              child: tab,
-            );
-          }
-        }),
+                trailing: _RelativeMouseModeHint(
+                  tabController: tabController,
+                ),
+                onTabSecondaryTap: (key, position) {
+                  final remotePage = tabController.state.value.tabs
+                      .firstWhereOrNull((tab) => tab.key == key)
+                      ?.page;
+                  if (remotePage is RemotePage &&
+                      remotePage.ffi.ffiModel.pi.isSet.isTrue) {
+                    showVibeGlassContextMenu(
+                      context: barCtx,
+                      globalPosition: position,
+                      minWidth: 236,
+                      entries: _buildVibeTabMenuEntries(key),
+                    );
+                  }
+                },
+              )
+          : null,
+      tail: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _RelativeMouseModeHint(tabController: tabController),
+          const AddButton(),
+        ],
       ),
+      selectedBorderColor: MyTheme.accent,
+      pageViewBuilder: (pageView) => pageView,
+      labelGetter: DesktopTab.tablabelGetter,
+      tabBuilder: (key, icon, label, themeConf) => Obx(() {
+        final connectionType = ConnectionTypeState.find(key);
+        if (!connectionType.isValid()) {
+          return Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              icon,
+              label,
+            ],
+          );
+        } else {
+          bool secure =
+              connectionType.secure.value == ConnectionType.strSecure;
+          bool direct =
+              connectionType.direct.value == ConnectionType.strDirect;
+          String msgConn = getConnectionText(
+              secure, direct, connectionType.stream_type.value);
+          var msgFingerprint = '${translate('Fingerprint')}:\n';
+          var fingerprint = FingerprintState.find(key).value;
+          if (fingerprint.isEmpty) {
+            fingerprint = 'N/A';
+          }
+          if (fingerprint.length > 5 * 8) {
+            var first = fingerprint.substring(0, 39);
+            var second = fingerprint.substring(40);
+            msgFingerprint += '$first\n$second';
+          } else {
+            msgFingerprint += fingerprint;
+          }
+
+          final tab = Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              icon,
+              Tooltip(
+                message: '$msgConn\n$msgFingerprint',
+                child: SvgPicture.asset(
+                  'assets/${connectionType.secure.value}${connectionType.direct.value}.svg',
+                  width: themeConf.iconSize,
+                  height: themeConf.iconSize,
+                ).paddingOnly(right: 5),
+              ),
+              label,
+              unreadMessageCountBuilder(UnreadChatCountState.find(key))
+                  .marginOnly(left: 4),
+            ],
+          );
+
+          return Listener(
+            onPointerDown: (e) {
+              if (e.kind != ui.PointerDeviceKind.mouse) {
+                return;
+              }
+              final remotePage = tabController.state.value.tabs
+                  .firstWhere((tab) => tab.key == key)
+                  .page as RemotePage;
+              if (remotePage.ffi.ffiModel.pi.isSet.isTrue && e.buttons == 2) {
+                showRightMenu(
+                  (CancelFunc cancelFunc) {
+                    return _tabMenuBuilder(key, cancelFunc);
+                  },
+                  target: e.position,
+                );
+              }
+            },
+            child: tab,
+          );
+        }
+      }),
     );
+    final child = Obx(() {
+      final transparentForMetal =
+          isMacOS && vibeNativeMetalHoleCoordinator.isActive.value;
+      return Scaffold(
+        backgroundColor: transparentForMetal
+            ? Colors.transparent
+            : isMacOS
+                ? VibeGlassTheme.of(context).windowBg
+                : Theme.of(context).colorScheme.background,
+        body: desktopTab,
+      );
+    });
     final tabWidget = isLinux
         ? buildVirtualWindowFrame(context, child)
         : workaroundWindowBorder(

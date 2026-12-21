@@ -169,6 +169,12 @@ class _RemotePageState extends State<RemotePage>
   VibeCanvasDropController? _vibeCanvasDropController;
   bool _vibeHotkeyRecording = false;
   bool _vibeHardwareKeyRegistered = false;
+  final Object _vibeMetalHoleToken = Object();
+  final GlobalKey _vibeCanvasViewportKey = GlobalKey();
+  final RxBool _vibeMetalHoleActive = false.obs;
+  final RxBool _vibeIsSelectedTab = true.obs;
+  bool _vibeMetalSyncScheduled = false;
+  int _vibeLastMetalDisplay = -1;
   final _cursorOverImage = false.obs;
   late RxBool _showRemoteCursor;
   late RxBool _zoomCursor;
@@ -231,6 +237,7 @@ class _RemotePageState extends State<RemotePage>
       // SchedulerBinding.instance.lifecycleState is null in the first connection in a new window.
       _macOSLifecycleState = SchedulerBinding.instance.lifecycleState;
       WidgetsBinding.instance.addObserver(this);
+      _vibeIsSelectedTab.value = _isSelectedTab;
       _tabStateSubscription =
           widget.tabController?.state.listen(_onMacOSTabStateChanged);
       _vibeOrbState.value = VibeOrbState.load();
@@ -294,6 +301,9 @@ class _RemotePageState extends State<RemotePage>
       _ffi.qualityMonitorModel.onQosDegraded = _onVibeQosDegraded;
       _ffi.qualityMonitorModel.addListener(_onVibeQualityMonitorChanged);
       _ffi.ffiModel.addListener(_onVibeFfiModelChanged);
+      _ffi.canvasModel.addListener(_scheduleVibeMetalCanvasSync);
+      _ffi.canvasModel.scrollHorizontal.addListener(_scheduleVibeMetalCanvasSync);
+      _ffi.canvasModel.scrollVertical.addListener(_scheduleVibeMetalCanvasSync);
       _vibeBenchmarkRecorder.addListener(_syncVibeDiagnosticsPolling);
       _vibeReconnectWorker = ever(
         _ffi.ffiModel.vibeReconnectState,
@@ -751,6 +761,7 @@ class _RemotePageState extends State<RemotePage>
     if (active != _macOSInputPauseGate.contains(kVibePauseReasonPipMode)) {
       _syncVibePipPauseState(active);
     }
+    _scheduleVibeMetalCanvasSync();
   }
 
   void _syncVibePipPauseState(bool active) {
@@ -1135,7 +1146,12 @@ class _RemotePageState extends State<RemotePage>
   }
 
   void _onMacOSTabStateChanged(DesktopTabState _) {
-    if (!_isSelectedTab) {
+    final selected = _isSelectedTab;
+    if (_vibeIsSelectedTab.value != selected) {
+      _vibeIsSelectedTab.value = selected;
+    }
+    if (!selected) {
+      _syncVibeMetalCanvasNow(forceHide: true);
       if (_vibeDropHovering.value) {
         _vibeDropHovering.value = false;
       }
@@ -1155,6 +1171,7 @@ class _RemotePageState extends State<RemotePage>
       if (mounted) {
         _refreshVibeHotkeyConfig();
         _syncMacOSKeyboardGrab(reassert: true);
+        _scheduleVibeMetalCanvasSync();
       }
     });
   }
@@ -1522,6 +1539,7 @@ class _RemotePageState extends State<RemotePage>
     super.onWindowResize();
     // Update pointer lock center when window is resized
     _updatePointerLockCenterIfNeeded();
+    _scheduleVibeMetalCanvasSync();
   }
 
   @override
@@ -1573,6 +1591,7 @@ class _RemotePageState extends State<RemotePage>
       stateGlobal.setFullscreen(true);
       _vibePipController.notifyFullScreenChanged(true);
       _queueMacOSKeyboardAfterFullScreen();
+      _scheduleVibeMetalCanvasSync();
     }
   }
 
@@ -1587,6 +1606,7 @@ class _RemotePageState extends State<RemotePage>
           !_macOSInputPauseGate.contains(kVibePauseReasonEscape)) {
         _queueMacOSKeyboardAfterFullScreen();
       }
+      _scheduleVibeMetalCanvasSync();
     }
   }
 
@@ -1606,6 +1626,15 @@ class _RemotePageState extends State<RemotePage>
     _ffi.qualityMonitorModel.onQosDegraded = null;
     _ffi.qualityMonitorModel.removeListener(_onVibeQualityMonitorChanged);
     _ffi.ffiModel.removeListener(_onVibeFfiModelChanged);
+    if (_useVibeMacOSChrome) {
+      _ffi.canvasModel.removeListener(_scheduleVibeMetalCanvasSync);
+      _ffi.canvasModel.scrollHorizontal
+          .removeListener(_scheduleVibeMetalCanvasSync);
+      _ffi.canvasModel.scrollVertical
+          .removeListener(_scheduleVibeMetalCanvasSync);
+      _vibeMetalHoleActive.value = false;
+      vibeNativeMetalHoleCoordinator.setPageActive(_vibeMetalHoleToken, false);
+    }
     final pfController = _vibePortForwardController;
     _vibePortForwardController = null;
     if (pfController != null) {
@@ -1727,6 +1756,149 @@ class _RemotePageState extends State<RemotePage>
   void _onVibeTopBarLayoutModeChanged() {
     if (!mounted) return;
     unawaited(_ffi.canvasModel.updateViewStyle());
+    _scheduleVibeMetalCanvasSync();
+  }
+
+  bool _computeNativeMetalHoleActive(int curDisplay) {
+    if (!_useVibeMacOSChrome) {
+      return false;
+    }
+    final isGpu = curDisplay >= 0
+        ? _ffi.textureModel.getIsGpuTexture(curDisplay).value
+        : false;
+    final metalHandle = curDisplay >= 0
+        ? _ffi.textureModel.getMetalCanvasOutputPtr(curDisplay).value
+        : 0;
+    return shouldUseVibeNativeMetalCanvas(
+      isMacOSHost: isMacOS,
+      isRemoteDesktopWindow: _useVibeMacOSChrome,
+      optionEnabled: _ffi.textureModel.nativeMetalCanvasOptionEnabled.value,
+      gpuTextureSupported: _ffi.textureModel.isGpuTextureSupported,
+      currentDisplay: curDisplay,
+      isGpuTextureActive: isGpu,
+      hasReadyMetalHandle: metalHandle != 0,
+      isSelectedTab: _vibeIsSelectedTab.value,
+      isPeerInfoSet: _ffi.ffiModel.pi.isSet.value,
+      isWaitingForFirstImage: _ffi.ffiModel.waitForFirstImage.value,
+      isDisconnectOverlayActive: _ffi.ffiModel.vibeReconnectState.value.active,
+    );
+  }
+
+  void _scheduleVibeMetalCanvasSync() {
+    if (!mounted || !_useVibeMacOSChrome) {
+      return;
+    }
+    if (_vibeMetalSyncScheduled) {
+      return;
+    }
+    _vibeMetalSyncScheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _vibeMetalSyncScheduled = false;
+      _syncVibeMetalCanvasNow();
+    });
+  }
+
+  void _syncVibeMetalCanvasNow({bool forceHide = false}) {
+    if (!mounted || !_useVibeMacOSChrome) {
+      return;
+    }
+    final curDisplay = CurrentDisplayState.find(widget.id).value;
+    final active = !forceHide && _computeNativeMetalHoleActive(curDisplay);
+    if (!active) {
+      if (_vibeMetalHoleActive.value) {
+        _vibeMetalHoleActive.value = false;
+      }
+      vibeNativeMetalHoleCoordinator.setPageActive(_vibeMetalHoleToken, false);
+      _vibeLastMetalDisplay = -1;
+      unawaited(_ffi.textureModel.hideAllMetalCanvases());
+      return;
+    }
+
+    final c = _ffi.canvasModel;
+    final ffiModel = _ffi.ffiModel;
+    final displays = ffiModel.pi.getCurDisplays();
+    if (displays.isEmpty) {
+      if (_vibeMetalHoleActive.value) {
+        _vibeMetalHoleActive.value = false;
+      }
+      vibeNativeMetalHoleCoordinator.setPageActive(_vibeMetalHoleToken, false);
+      unawaited(_ffi.textureModel.hideAllMetalCanvases());
+      return;
+    }
+
+    var viewportX = CanvasModel.leftToEdge;
+    var viewportY = c.effectiveTopToEdge;
+    var viewportWidth = c.size.width;
+    var viewportHeight = c.size.height;
+    final renderObj =
+        _vibeCanvasViewportKey.currentContext?.findRenderObject();
+    if (renderObj is RenderBox && renderObj.hasSize) {
+      final origin = renderObj.localToGlobal(Offset.zero);
+      if (origin.dx.isFinite && origin.dy.isFinite) {
+        viewportX = origin.dx;
+        viewportY = origin.dy;
+      }
+      if (renderObj.size.width.isFinite &&
+          renderObj.size.height.isFinite &&
+          renderObj.size.width >= 1.0 &&
+          renderObj.size.height >= 1.0) {
+        viewportWidth = renderObj.size.width;
+        viewportHeight = renderObj.size.height;
+      }
+    }
+
+    final display = displays.first;
+    final sizeScale = ffiModel.isPeerLinux ? c.scale / display.scale : c.scale;
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ??
+        c.devicePixelRatio;
+    final isScrollbarOverflow =
+        c.imageOverflow.isTrue && c.scrollStyle != ScrollStyle.scrollauto;
+    final scrollOffsetX =
+        c.scrollHorizontal.hasClients ? c.scrollHorizontal.offset : 0.0;
+    final scrollOffsetY =
+        c.scrollVertical.hasClients ? c.scrollVertical.offset : 0.0;
+
+    final layout = computeVibeMetalCanvasLayout(
+      visible: true,
+      viewportX: viewportX,
+      viewportY: viewportY,
+      viewportWidth: viewportWidth,
+      viewportHeight: viewportHeight,
+      displayWidth: display.width.toDouble(),
+      displayHeight: display.height.toDouble(),
+      renderScale: sizeScale,
+      devicePixelRatio: dpr,
+      isScrollbarOverflowMode: isScrollbarOverflow,
+      canvasOffsetX: c.x,
+      canvasOffsetY: c.y,
+      scrollOffsetX: scrollOffsetX,
+      scrollOffsetY: scrollOffsetY,
+    );
+
+    if (!layout.visible) {
+      if (_vibeMetalHoleActive.value) {
+        _vibeMetalHoleActive.value = false;
+      }
+      vibeNativeMetalHoleCoordinator.setPageActive(_vibeMetalHoleToken, false);
+      unawaited(_ffi.textureModel.hideAllMetalCanvases());
+      return;
+    }
+
+    if (_vibeLastMetalDisplay >= 0 && _vibeLastMetalDisplay != curDisplay) {
+      unawaited(_ffi.textureModel.syncMetalCanvasLayout(
+        display: _vibeLastMetalDisplay,
+        layout: VibeMetalCanvasLayoutParams.hidden,
+      ));
+    }
+    _vibeLastMetalDisplay = curDisplay;
+    if (!_vibeMetalHoleActive.value) {
+      _vibeMetalHoleActive.value = true;
+    }
+    vibeNativeMetalHoleCoordinator.setPageActive(_vibeMetalHoleToken, true);
+    unawaited(_ffi.textureModel.syncMetalCanvasLayout(
+      display: curDisplay,
+      layout: layout,
+    ));
   }
 
   Widget _buildVibeDisplayTabBar({
@@ -1775,35 +1947,39 @@ class _RemotePageState extends State<RemotePage>
         );
 
     bodyWidget() {
+      final rawCanvasBody = RawKeyFocusScope(
+          focusNode: _rawKeyFocusNode,
+          onFocusChange: (bool imageFocused) {
+            debugPrint(
+                "onFocusChange(window active:${!_isWindowBlur}) $imageFocused");
+            // See [onWindowBlur].
+            if (isWindows) {
+              if (_isWindowBlur) {
+                imageFocused = false;
+                Future.delayed(Duration.zero, () {
+                  _rawKeyFocusNode.unfocus();
+                });
+              }
+              if (imageFocused) {
+                _ffi.inputModel.enterOrLeave(true);
+              } else {
+                _ffi.inputModel.enterOrLeave(false);
+              }
+            } else if (isMacOS) {
+              _onMacOSFocusChange();
+            }
+          },
+          inputModel: _ffi.inputModel,
+          child: getBodyForDesktop(context));
       final remoteCanvasStack = Stack(
         children: [
           ClipRect(
-              child: Container(
-                  color: kColorCanvas,
-                  child: RawKeyFocusScope(
-                      focusNode: _rawKeyFocusNode,
-                      onFocusChange: (bool imageFocused) {
-                        debugPrint(
-                            "onFocusChange(window active:${!_isWindowBlur}) $imageFocused");
-                        // See [onWindowBlur].
-                        if (isWindows) {
-                          if (_isWindowBlur) {
-                            imageFocused = false;
-                            Future.delayed(Duration.zero, () {
-                              _rawKeyFocusNode.unfocus();
-                            });
-                          }
-                          if (imageFocused) {
-                            _ffi.inputModel.enterOrLeave(true);
-                          } else {
-                            _ffi.inputModel.enterOrLeave(false);
-                          }
-                        } else if (isMacOS) {
-                          _onMacOSFocusChange();
-                        }
-                      },
-                      inputModel: _ffi.inputModel,
-                      child: getBodyForDesktop(context)))),
+              key: _vibeCanvasViewportKey,
+              child: Obx(() => Container(
+                  color: _useVibeMacOSChrome && _vibeMetalHoleActive.value
+                      ? Colors.transparent
+                      : kColorCanvas,
+                  child: rawCanvasBody))),
           Positioned.fill(
             child: Stack(
               children: [
@@ -2162,36 +2338,40 @@ class _RemotePageState extends State<RemotePage>
       );
     }
 
-    return Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.background,
-      body: Obx(() {
-        final imageReady = _ffi.ffiModel.pi.isSet.isTrue &&
-            _ffi.ffiModel.waitForFirstImage.isFalse;
-        if (imageReady) {
-          // If the privacy mode(disable physical displays) is switched,
-          // we should not dismiss the dialog immediately.
-          if (DateTime.now().difference(togglePrivacyModeTime) >
-              const Duration(milliseconds: 3000)) {
-            // `dismissAll()` is to ensure that the state is clean.
-            // It's ok to call dismissAll() here.
-            _ffi.dialogManager.dismissAll();
-            // Recreate the block state to refresh the state.
-            _blockableOverlayState = BlockableOverlayState();
-            _blockableOverlayState.applyFfi(_ffi);
-            _bindMacOSMiddleBlockedListener();
-          }
-          // Block the whole `bodyWidget()` when dialog shows.
-          return BlockableOverlay(
-            underlying: bodyWidget(),
-            state: _blockableOverlayState,
-          );
-        } else {
-          // `_blockableOverlayState` is not recreated here.
-          // The toolbar's block state won't work properly when reconnecting, but that's okay.
-          return bodyWidget();
+    final scaffoldBody = Obx(() {
+      final imageReady = _ffi.ffiModel.pi.isSet.isTrue &&
+          _ffi.ffiModel.waitForFirstImage.isFalse;
+      if (imageReady) {
+        // If the privacy mode(disable physical displays) is switched,
+        // we should not dismiss the dialog immediately.
+        if (DateTime.now().difference(togglePrivacyModeTime) >
+            const Duration(milliseconds: 3000)) {
+          // `dismissAll()` is to ensure that the state is clean.
+          // It's ok to call dismissAll() here.
+          _ffi.dialogManager.dismissAll();
+          // Recreate the block state to refresh the state.
+          _blockableOverlayState = BlockableOverlayState();
+          _blockableOverlayState.applyFfi(_ffi);
+          _bindMacOSMiddleBlockedListener();
         }
-      }),
-    );
+        // Block the whole `bodyWidget()` when dialog shows.
+        return BlockableOverlay(
+          underlying: bodyWidget(),
+          state: _blockableOverlayState,
+        );
+      } else {
+        // `_blockableOverlayState` is not recreated here.
+        // The toolbar's block state won't work properly when reconnecting, but that's okay.
+        return bodyWidget();
+      }
+    });
+
+    return Obx(() => Scaffold(
+          backgroundColor: _useVibeMacOSChrome && _vibeMetalHoleActive.value
+              ? Colors.transparent
+              : Theme.of(context).colorScheme.background,
+          body: scaffoldBody,
+        ));
   }
 
   @override
@@ -2341,26 +2521,43 @@ class _RemotePageState extends State<RemotePage>
         child: _ViewStyleUpdater(
           canvasModel: _ffi.canvasModel,
           inputModel: _ffi.inputModel,
+          onLayoutChanged: _useVibeMacOSChrome
+              ? _scheduleVibeMetalCanvasSync
+              : null,
           child: Builder(builder: (context) {
             final peerDisplay = CurrentDisplayState.find(widget.id);
-            return Obx(
-              () => _ffi.ffiModel.pi.isSet.isFalse
-                  ? Container(color: Colors.transparent)
-                  : Obx(() {
-                      _ffi.textureModel.updateCurrentDisplay(peerDisplay.value);
-                      return ImagePaint(
-                        id: widget.id,
-                        zoomCursor: _zoomCursor,
-                        cursorOverImage: _cursorOverImage,
-                        keyboardEnabled: _keyboardEnabled,
-                        remoteCursorMoved: _remoteCursorMoved,
-                        listenerBuilder: (child) =>
-                            _buildRawTouchAndPointerRegion(
-                                child, enterView, leaveView),
-                        ffi: _ffi,
-                      );
-                    }),
-            );
+            return Obx(() {
+              if (_ffi.ffiModel.pi.isSet.isFalse) {
+                if (_useVibeMacOSChrome && _vibeMetalHoleActive.value) {
+                  _scheduleVibeMetalCanvasSync();
+                }
+                return Container(color: Colors.transparent);
+              }
+              return Obx(() {
+                final curDisplay = peerDisplay.value;
+                _ffi.textureModel.updateCurrentDisplay(curDisplay);
+                final useNativeMetal = _computeNativeMetalHoleActive(curDisplay);
+                if (_useVibeMacOSChrome &&
+                    (useNativeMetal || _vibeMetalHoleActive.value)) {
+                  _scheduleVibeMetalCanvasSync();
+                }
+                return ImagePaint(
+                  id: widget.id,
+                  zoomCursor: _zoomCursor,
+                  cursorOverImage: _cursorOverImage,
+                  keyboardEnabled: _keyboardEnabled,
+                  remoteCursorMoved: _remoteCursorMoved,
+                  useNativeMetalCanvas: useNativeMetal,
+                  onMetalLayoutDirty: _useVibeMacOSChrome
+                      ? _scheduleVibeMetalCanvasSync
+                      : null,
+                  listenerBuilder: (child) =>
+                      _buildRawTouchAndPointerRegion(
+                          child, enterView, leaveView),
+                  ffi: _ffi,
+                );
+              });
+            });
           }),
         ),
       )
@@ -2413,12 +2610,14 @@ class _RemotePageState extends State<RemotePage>
 class _ViewStyleUpdater extends StatefulWidget {
   final CanvasModel canvasModel;
   final InputModel inputModel;
+  final VoidCallback? onLayoutChanged;
   final Widget child;
 
   const _ViewStyleUpdater({
     Key? key,
     required this.canvasModel,
     required this.inputModel,
+    this.onLayoutChanged,
     required this.child,
   }) : super(key: key);
 
@@ -2457,6 +2656,7 @@ class _ViewStyleUpdaterState extends State<_ViewStyleUpdater> {
               if (mounted && currentSize != null) {
                 widget.canvasModel.updateViewStyle();
                 widget.inputModel.updateImageWidgetSize(currentSize);
+                widget.onLayoutChanged?.call();
               }
             });
           }
@@ -2474,6 +2674,8 @@ class ImagePaint extends StatefulWidget {
   final RxBool cursorOverImage;
   final RxBool keyboardEnabled;
   final RxBool remoteCursorMoved;
+  final bool useNativeMetalCanvas;
+  final VoidCallback? onMetalLayoutDirty;
   final Widget Function(Widget)? listenerBuilder;
 
   ImagePaint(
@@ -2484,6 +2686,8 @@ class ImagePaint extends StatefulWidget {
       required this.cursorOverImage,
       required this.keyboardEnabled,
       required this.remoteCursorMoved,
+      this.useNativeMetalCanvas = false,
+      this.onMetalLayoutDirty,
       this.listenerBuilder})
       : super(key: key);
 
@@ -2591,6 +2795,7 @@ class _ImagePaintState extends State<ImagePaint> {
       return NotificationListener<ScrollNotification>(
           onNotification: (notification) {
             c.updateScrollPercent();
+            widget.onMetalLayoutDirty?.call();
             return false;
           },
           child: mouseRegion(
@@ -2726,6 +2931,8 @@ class _ImagePaintState extends State<ImagePaint> {
     }
     final isPeerLinux = ffiModel.isPeerLinux;
     final curDisplay = ffiModel.pi.currentDisplay;
+    final renderNativeMetalSlot =
+        isMacOS && widget.useNativeMetalCanvas && curDisplay != kAllDisplayValue;
     for (var i = 0; i < displays.length; i++) {
       final textureId = widget.ffi.textureModel
           .getTextureId(curDisplay == kAllDisplayValue ? i : curDisplay);
@@ -2738,24 +2945,33 @@ class _ImagePaintState extends State<ImagePaint> {
           width: displays[i].width * sizeScale,
           height: displays[i].height * sizeScale,
           child: _trackCursorDisplay(
-            Obx(() {
-              final id = textureId.value;
-              if (isMacOS && id < 0) {
-                return const SizedBox.shrink();
-              }
-              final filterQuality = isMacOS
-                  ? resolveVibeTextureFilterQuality(
-                      isViewOriginal: isViewOriginal,
-                      scale: sizeScale,
-                      devicePixelRatio: c.devicePixelRatio,
-                      isPipMode: stateGlobal.vibePipMode.value,
-                    )
-                  : (isViewOriginal ? FilterQuality.none : FilterQuality.low);
-              return Texture(
-                textureId: id,
-                filterQuality: filterQuality,
-              );
-            }),
+            renderNativeMetalSlot
+                // Transparent hit-testable placeholder punches a hole directly
+                // to the underlay CAMetalLayer while keeping full pointer,
+                // cursor, and keyboard focus delivery intact.
+                ? const SizedBox.expand(
+                    child: ColoredBox(color: Colors.transparent),
+                  )
+                : Obx(() {
+                    final id = textureId.value;
+                    if (isMacOS && id < 0) {
+                      return const SizedBox.shrink();
+                    }
+                    final filterQuality = isMacOS
+                        ? resolveVibeTextureFilterQuality(
+                            isViewOriginal: isViewOriginal,
+                            scale: sizeScale,
+                            devicePixelRatio: c.devicePixelRatio,
+                            isPipMode: stateGlobal.vibePipMode.value,
+                          )
+                        : (isViewOriginal
+                            ? FilterQuality.none
+                            : FilterQuality.low);
+                    return Texture(
+                      textureId: id,
+                      filterQuality: filterQuality,
+                    );
+                  }),
             displays[i],
           ),
         ));

@@ -667,9 +667,9 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
 /// Pure, testable star-core floating orb + 5-group Liquid Glass Control Center.
 ///
 /// Performance contract:
-/// - Collapsed star-core orb renders ZERO [BackdropFilter] layers.
-/// - Only the expanded [VibeGlassCard] mounts a [BackdropFilter], which is
-///   immediately unmounted once collapsed.
+/// - Both the collapsed star-core orb and the expanded control panel render
+///   ZERO per-frame [BackdropFilter] layers so 60fps remote video and the
+///   transparent native `CAMetalLayer` underlay stay smooth and readable.
 class VibeControlCenterView extends StatefulWidget {
   const VibeControlCenterView({
     super.key,
@@ -1050,41 +1050,66 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
 
   Widget _buildPanel(BuildContext context, VibeGlassTheme glass) {
     final l10n = context.vibeL10n;
+    final radius = glass.panelRadius;
+    final panelFill = glass.isDark
+        ? const Color.fromRGBO(20, 27, 45, 0.95)
+        : const Color.fromRGBO(255, 255, 255, 0.96);
     return RepaintBoundary(
-      child: VibeGlassCard(
+      child: Container(
         key: VibeControlCenterView.panelKey,
-        elevated: true,
-        borderRadius: glass.panelRadius,
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-        child: Material(
-          type: MaterialType.transparency,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _buildPanelHeader(glass, l10n),
-              const SizedBox(height: 10),
-              Flexible(
-                child: SingleChildScrollView(
-                  physics: const ClampingScrollPhysics(),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _buildWindowGroup(glass, l10n),
-                      const SizedBox(height: 12),
-                      _buildDisplayQualityGroup(context, glass, l10n),
-                      const SizedBox(height: 12),
-                      _buildPeripheralsGroup(glass, l10n),
-                      const SizedBox(height: 12),
-                      _buildSecurityShieldGroup(glass, l10n),
-                      const SizedBox(height: 12),
-                      _buildDevToolsGroup(glass, l10n),
-                    ],
-                  ),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(radius),
+          border: Border.all(color: glass.glassBorderOuter, width: 1),
+          boxShadow: [
+            BoxShadow(
+              color: glass.glassShadow,
+              blurRadius: 24,
+              offset: const Offset(0, 10),
+            ),
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(radius - 0.5),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: panelFill,
+              borderRadius: BorderRadius.circular(radius - 0.5),
+              border: Border.all(color: glass.glassBorderInner, width: 1),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+              child: Material(
+                type: MaterialType.transparency,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildPanelHeader(glass, l10n),
+                    const SizedBox(height: 10),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        physics: const ClampingScrollPhysics(),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _buildWindowGroup(glass, l10n),
+                            const SizedBox(height: 12),
+                            _buildDisplayQualityGroup(context, glass, l10n),
+                            const SizedBox(height: 12),
+                            _buildPeripheralsGroup(glass, l10n),
+                            const SizedBox(height: 12),
+                            _buildSecurityShieldGroup(glass, l10n),
+                            const SizedBox(height: 12),
+                            _buildDevToolsGroup(glass, l10n),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ],
+            ),
           ),
         ),
       ),

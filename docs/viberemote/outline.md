@@ -33,8 +33,8 @@
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`E2a-1`** | Phase 1K · `E2` | `MacVtDecoder` 双像素格式（`420v` NV12 / `32BGRA`）+ 本地配置键 + 硬件实证单测 | Wave 1 · P0 | `E0a` | Senior Core Engineer | `--l2` | **是** | `[x] DONE` |
 | **`E2a-2`** | Phase 1K · `E2` | macOS 子窗原生 `CAMetalLayer` 双层宿主视图 + Metal NV12→Display P3 / Bicubic / 轻度 CAS 管线 | Wave 1 · P0（可与 `E2a-1` 并行） | `E0a` | Senior Client Engineer（macOS Native） | — | **是** | `[x] DONE` |
-| **`E2a-3`** | Phase 1K · `E2` | Flutter 远控窗口透明挖洞、视口几何同步、多 Tab / 滚动 / 缩放与无缝回退接入 | Wave 2 · P0 | `E2a-1`, `E2a-2` | Senior Client Engineer | — | 否（按需） | `[ ] READY` |
-| **`E2a-4`** | Phase 1K · `E2` | 悬浮球控制中心逃生开关 & CAS 滑块、诊断渲染管线显示与 `L2`/`L3` 防劣化收口 | Wave 3 · P0 | `E2a-3` | Senior Core + Client Engineer | `--l2` + `L3` | 否（按需） | `[ ] PENDING` |
+| **`E2a-3`** | Phase 1K · `E2` | Flutter 远控窗口透明挖洞、视口几何同步、多 Tab / 滚动 / 缩放与无缝回退接入 | Wave 2 · P0 | `E2a-1`, `E2a-2` | Senior Client Engineer | — | 否（按需） | `[x] DONE` |
+| **`E2a-4`** | Phase 1K · `E2` | 悬浮球控制中心逃生开关 & CAS 滑块、诊断渲染管线显示与 `L2`/`L3` 防劣化收口 | Wave 3 · P0 | `E2a-3` | Senior Core + Client Engineer | `--l2` + `L3` | 否（按需） | `[ ] READY` |
 | **`E3`** | Phase 1K | 被控端采集/发送解耦 + 受控 `120 fps` ProMotion 档位（仅限 `<= 2560×1600` HEVC 直连） | 后续 · P1 | `E0a`, `E2a-4` | Senior Core + Client Engineer | `--all` + `L3` | **是** | `[ ] PENDING` |
 | **`E2b-0`** | Phase 1K · `E2` | 【独立前置 PoC · 不阻塞 `E2a`/`E3`】静止真 `4:4:4` 采集/编码/闪烁实证探针（Go/No-Go） | 可选 · P2 | `E2a-4` | Senior Core Engineer | — | 否 | `[ ] PENDING` |
 | **`E0b`** | Phase 1K | 【按需可选 · 不阻塞 `E1–E3`】独立海外高带宽按量备选中继（东京/香港无状态 `hbbr`） | 可选 · P2 | `C7` | Senior Core Engineer | — | **是** | `[ ] READY (可选)` |
@@ -123,9 +123,9 @@
   2. 仅当原生 Metal 激活且就绪时，将 `ConnectionTabPage` `Scaffold`、`tabbar_widget` 容器、`RemotePage` `Scaffold` 与 `kColorCanvas` 设为 `Colors.transparent`，视频槽位用透明占位保留完整 `MouseRegion`/`Listener`/光标与键盘焦点树；任一条件不满足立即切回实色背景与 `FlutterTexture`；
   3. 同步 `LayoutBuilder`、`scrollHorizontal`/`scrollVertical`、`c.x`/`c.y` 与全屏 `0px` / 窗口 `38px` 顶栏偏移至 `vibeUpdateMetalCanvasLayout`（去重节流）；核查展开态控制中心在透明底层下的可读对比度（零每帧 `BackdropFilter`）。
 - **验收标准（DoD）**：
-  - [ ] 新增 `flutter/test/vibe_metal_canvas_test.dart` 覆盖 `shouldUseVibeNativeMetalCanvas` 全状态矩阵与视口几何坐标计算；
-  - [ ] `flutter analyze --no-pub` 0 errors / 0 warnings，全量 `flutter test --no-pub`（含双防回退守卫）全绿；
-  - [ ] `./scripts/build-macos-dev.sh --release` 编译通过且本机 GUI 烟测存活零崩溃。
+  - [x] 新增 `flutter/test/vibe_metal_canvas_test.dart` 覆盖 `shouldUseVibeNativeMetalCanvas` 全状态矩阵与视口几何坐标计算；
+  - [x] `flutter analyze --no-pub` 0 errors / 0 warnings，全量 `flutter test --no-pub`（含双防回退守卫）全绿；
+  - [x] `./scripts/build-macos-dev.sh --release` 编译通过且本机 GUI 烟测存活零崩溃。
 
 ---
 
