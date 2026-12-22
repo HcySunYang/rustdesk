@@ -36,7 +36,7 @@
 | **`E2a-3`** | Phase 1K · `E2` | Flutter 远控窗口透明挖洞、视口几何同步、多 Tab / 滚动 / 缩放与无缝回退接入 | Wave 2 · P0 | `E2a-1`, `E2a-2` | Senior Client Engineer | — | 否（按需） | `[x] DONE` |
 | **`E2a-4`** | Phase 1K · `E2` | 悬浮球控制中心逃生开关 & CAS 滑块、诊断渲染管线显示与 `L2`/`L3` 防劣化收口 | Wave 3 · P0 | `E2a-3` | Senior Core + Client Engineer | `--l2` + `L3` | 否（按需） | `[x] DONE` |
 | **`E3`** | Phase 1K | 被控端采集/发送解耦 + 受控 `120 fps` ProMotion 档位（仅限 `<= 2560×1600` HEVC 直连） | 后续 · P1 | `E0a`, `E2a-4` | Senior Core + Client Engineer | `--all` + `L3` | **是** | `[x] DONE` |
-| **`E2b-0`** | Phase 1K · `E2` | 【独立前置 PoC · 不阻塞 `E2a`/`E3`】静止真 `4:4:4` 采集/编码/闪烁实证探针（Go/No-Go） | 可选 · P2 | `E2a-4` | Senior Core Engineer | — | 否 | `[ ] READY (可选)` |
+| **`E2b-0`** | Phase 1K · `E2` | 【独立前置 PoC · 不阻塞 `E2a`/`E3`】静止真 `4:4:4` 采集/编码/闪烁实证探针（Go/No-Go） | 可选 · P2 | `E2a-4` | Senior Core Engineer | — | 否 | `[x] DONE (NO-GO)` |
 | **`E0b`** | Phase 1K | 【按需可选 · 不阻塞 `E1–E3`】独立海外高带宽按量备选中继（东京/香港无状态 `hbbr`） | 可选 · P2 | `C7` | Senior Core Engineer | — | **是** | `[ ] READY (可选)` |
 | **`K0`** | Phase 1L | 跨 Mac 键鼠共享 Figma 画板视觉签字收尾（`K1`–`K6` 已全部交付） | 收尾确认 | 无 | CTO + 用户签字 | — | 否 | `[~] IN_PROGRESS` |
 
@@ -154,11 +154,12 @@
   1. 在 Apple Silicon（macOS 14+）实测 `SCScreenshotManager.captureImage` 抓取 `2560×1600`（Display P3 / `32BGRA`）耗时 `p50/p95` 与对后台 60fps `420v` `SCStream` 帧间隔的干扰；
   2. 对比 **Lossless WebP / PNG / Zstd-BGRA（含脏块裁切）** 在 `2560×1600` 暗色 IDE 上的单帧编码耗时、体积与客户端解码上传耗时；
   3. 在 `E2a` 原生 Metal 画布上验证动静帧（`4:2:0 HEVC Display P3` ↔ `4:4:4 BGRA Display P3`）200ms 切换是否出现肉眼亮度/偏色跳闪。
-- **Go / No-Go 硬门槛（4 项全达标才另立 `E2b-1`，否则正式放弃）**：
-  - [ ] 抓帧 `p95 <= 15 ms` 且不导致后台 60fps `SCStream` 掉帧；
-  - [ ] 压缩耗时 `<= 25 ms` 且全屏体积 `<= 250 KB`（局部脏块 `<= 120 KB`）；
-  - [ ] 客户端解码上传 Metal `<= 5 ms`；
-  - [ ] 动静帧色彩对齐后无肉眼跳闪。
+- **Go / No-Go 硬门槛（4 项全达标才另立 `E2b-1`，否则正式放弃 · `2026-12-22` Apple Silicon macOS `27.3` Release 实测裁决：`NO-GO`）**：
+  - [ ] **FAIL** · 抓帧 `p95 <= 15 ms` 且不导致后台 60fps `SCStream` 掉帧（实测 `captureImage` `p95 = 69.15 ms` 且后台 60fps `SCStream` 掉帧 `>25ms: 10 / >33.3ms: 1`；`captureSampleBuffer` `p95 = 68.01 ms` / `>25ms: 1`，均慢于 `15 ms` 4.5×）；
+  - [ ] **PASS（合成）/ FAIL（实采）** · 压缩耗时 `<= 25 ms` 且全屏体积 `<= 250 KB`（局部脏块 `<= 120 KB`）（合成暗色 IDE `Zstd-BGRA-Raw-L6` 全屏 `8.22 ms / 123.8 KB`、`1280×800` `2.27 ms / 43.1 KB` 达标；但实采桌面抗锯齿/渐变画面下 0 编码器全屏 `<= 250 KB`：`WebP-p4` `621.6 ms / 682.0 KB`、`Zstd-L6` `22.3 ms / 1020.6 KB`、`PNG-ImageIO` `84.2 ms / 1197.9 KB`）；
+  - [x] **PASS** · 客户端解码上传 Metal `<= 5 ms`（`IOSurface` 零拷贝 + 真实 `vibeMetalCanvasFragmentBGRA` 渲染 Pass `0.754 ms`，叠加 `Zstd-BGRA-Raw-L6` 解码总耗时合成 `2.06 ms` / 实采 `3.62 ms`）；
+  - [ ] **FAIL** · 动静帧色彩对齐后无肉眼跳闪（合成平场达标，但实采 `SCStream 420v` 与 `captureSampleBuffer` 存在 `-0.66/255` 亮度 / `1.54/255` 蓝通道系统偏移，叠加 `12Mbps HEVC` 后自动平场 `mean |ΔLuma| = 1.149 (> 1.0)`、`p99 ΔE76 = 6.30`；且 `captureImage` 在 16:9→16:10 映射存在 80px 垂直偏移）；
+  - **正式结论**：探针已落地于 `src/platform/macos_e2b0_probe.mm` + `src/platform/e2b0_static444_probe.rs`（隔离在非默认 Cargo 特性 `e2b0-probe` 下，默认生产构建与 `libviberemote_core.a` 零编译/零符号侵入；复现命令：`cargo test --offline --release --features e2b0-probe --lib platform::macos::e2b0_static444_probe::e2b0_static_444_go_nogo_probe -- --ignored --nocapture --test-threads=1`），4 项门槛仅 1 项全通过，**裁定 `NO-GO`，不另立 `E2b-1`，继续专注 `E2a` 原生 Metal `4:2:0 HEVC Display P3` 链路**。
 
 ---
 

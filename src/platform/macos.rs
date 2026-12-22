@@ -15,6 +15,9 @@ pub(crate) mod vt_zerocopy_tests;
 #[cfg(test)]
 #[path = "bench_l2_codec.rs"]
 mod bench_l2_codec;
+#[cfg(all(test, feature = "e2b0-probe"))]
+#[path = "e2b0_static444_probe.rs"]
+mod e2b0_static444_probe;
 
 use super::{validate_install_app_name, CursorData, ResultType};
 use cocoa::{

@@ -81,6 +81,16 @@ fn build_mac() {
         .file(desk_sync_file)
         .compile("macos_desk_sync");
     println!("cargo:rerun-if-changed={}", desk_sync_file);
+
+    if std::env::var_os("CARGO_FEATURE_E2B0_PROBE").is_some() {
+        let e2b0_probe_file = "src/platform/macos_e2b0_probe.mm";
+        cc::Build::new()
+            .flag("-std=c++17")
+            .flag("-fobjc-arc")
+            .file(e2b0_probe_file)
+            .compile("macos_e2b0_probe");
+        println!("cargo:rerun-if-changed={}", e2b0_probe_file);
+    }
 }
 
 #[cfg(all(windows, feature = "inline"))]
