@@ -7,10 +7,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -18,6 +21,12 @@ namespace {
 
 constexpr int32_t kCodecH264 = 1;
 constexpr int32_t kCodecH265 = 2;
+
+constexpr int32_t kPromotion120FpsMaxWidth = 2560;
+constexpr int32_t kPromotion120FpsMaxHeight = 1600;
+constexpr int64_t kPromotion120FpsMaxPixels =
+    static_cast<int64_t>(kPromotion120FpsMaxWidth) * kPromotion120FpsMaxHeight;
+constexpr auto kAsyncEncodeWaitTimeout = std::chrono::milliseconds(500);
 
 constexpr int32_t kMacVtPixelFormatBgra32 = 0;
 constexpr int32_t kMacVtPixelFormatNv12_420v = 1;
@@ -385,6 +394,20 @@ typedef void (*MacVtEncodedPacketCallback)(
     bool is_keyframe
 );
 
+struct EncodedPacket {
+    std::vector<uint8_t> data;
+    int64_t pts_ms = 0;
+    bool is_keyframe = false;
+};
+
+struct AsyncEncodeMailbox {
+    std::mutex mu;
+    std::condition_variable cv;
+    bool done = false;
+    OSStatus status = noErr;
+    std::vector<EncodedPacket> packets;
+};
+
 struct EncodeFrameContext {
     int32_t codec_id = 0;
     int64_t pts_ms = 0;
@@ -394,6 +417,10 @@ struct EncodeFrameContext {
     int32_t emitted_count = 0;
     std::vector<uint8_t> *annexb_scratch = nullptr;
     std::vector<uint8_t> *contiguous_scratch = nullptr;
+    // Non-null only for heap-allocated async pipelined (in-flight = 1) submissions.
+    // Ownership transfers to `vt_encode_output_callback`, guaranteeing zero UAF even
+    // if the encoder session times out or is destroyed before VT invokes the callback.
+    std::shared_ptr<AsyncEncodeMailbox> async_mailbox;
 };
 
 void vt_encode_output_callback(
@@ -410,8 +437,38 @@ void vt_encode_output_callback(
     if (ctx == nullptr) {
         return;
     }
+
+    std::unique_ptr<EncodeFrameContext> owned_async_ctx;
+    std::shared_ptr<AsyncEncodeMailbox> mailbox;
+    if (ctx->async_mailbox) {
+        owned_async_ctx.reset(ctx);
+        mailbox = ctx->async_mailbox;
+    }
+
+    struct AsyncMailboxSignalGuard {
+        std::shared_ptr<AsyncEncodeMailbox> mailbox;
+        OSStatus status = noErr;
+        std::vector<EncodedPacket> packets;
+
+        ~AsyncMailboxSignalGuard() {
+            if (mailbox) {
+                {
+                    std::lock_guard<std::mutex> lock(mailbox->mu);
+                    mailbox->status = status;
+                    mailbox->packets = std::move(packets);
+                    mailbox->done = true;
+                }
+                mailbox->cv.notify_all();
+            }
+        }
+    } async_guard{mailbox, noErr, {}};
+
     if (status != noErr) {
-        ctx->status = status;
+        if (mailbox) {
+            async_guard.status = status;
+        } else {
+            ctx->status = status;
+        }
         return;
     }
     if (sample_buffer == nullptr || !CMSampleBufferDataIsReady(sample_buffer)) {
@@ -433,7 +490,7 @@ void vt_encode_output_callback(
 
     std::vector<uint8_t> local_annexb;
     std::vector<uint8_t> &annexb =
-        (ctx->annexb_scratch != nullptr) ? *ctx->annexb_scratch : local_annexb;
+        (!mailbox && ctx->annexb_scratch != nullptr) ? *ctx->annexb_scratch : local_annexb;
     annexb.clear();
 
     static constexpr uint8_t kStartCode[4] = {0, 0, 0, 1};
@@ -492,7 +549,7 @@ void vt_encode_output_callback(
     const uint8_t *src_bytes = nullptr;
     std::vector<uint8_t> local_contig;
     std::vector<uint8_t> &contig =
-        (ctx->contiguous_scratch != nullptr) ? *ctx->contiguous_scratch : local_contig;
+        (!mailbox && ctx->contiguous_scratch != nullptr) ? *ctx->contiguous_scratch : local_contig;
 
     if (CMBlockBufferIsRangeContiguous(data_buf, 0, total_len)) {
         char *ptr = nullptr;
@@ -506,7 +563,11 @@ void vt_encode_output_callback(
     if (src_bytes == nullptr) {
         contig.resize(total_len);
         if (CMBlockBufferCopyDataBytes(data_buf, 0, total_len, contig.data()) != noErr) {
-            ctx->status = -1;
+            if (mailbox) {
+                async_guard.status = -1;
+            } else {
+                ctx->status = -1;
+            }
             return;
         }
         src_bytes = contig.data();
@@ -528,9 +589,17 @@ void vt_encode_output_callback(
         offset += nalu_len;
     }
 
-    if (!annexb.empty() && ctx->cb != nullptr) {
-        ctx->cb(ctx->cb_ctx, annexb.data(), annexb.size(), ctx->pts_ms, is_keyframe);
-        ctx->emitted_count += 1;
+    if (!annexb.empty()) {
+        if (mailbox) {
+            EncodedPacket pkt;
+            pkt.data = std::move(local_annexb);
+            pkt.pts_ms = ctx->pts_ms;
+            pkt.is_keyframe = is_keyframe;
+            async_guard.packets.push_back(std::move(pkt));
+        } else if (ctx->cb != nullptr) {
+            ctx->cb(ctx->cb_ctx, annexb.data(), annexb.size(), ctx->pts_ms, is_keyframe);
+            ctx->emitted_count += 1;
+        }
     }
 }
 
@@ -585,6 +654,9 @@ struct MacVtEncoderState {
     int32_t fps = 30;
     int32_t gop = 3000;
     bool low_latency_rc = false;
+    bool async_pipelined = false;
+    bool has_in_flight = false;
+    std::shared_ptr<AsyncEncodeMailbox> pending_mailbox;
     CFRef<VTCompressionSessionRef> session;
     SurfacePin last_surface;
     bool force_next_keyframe = true;
@@ -594,9 +666,14 @@ struct MacVtEncoderState {
 
     void invalidate_session() {
         if (session) {
+            if (has_in_flight) {
+                (void)VTCompressionSessionCompleteFrames(session.get(), kCMTimeInvalid);
+            }
             VTCompressionSessionInvalidate(session.get());
             session.reset();
         }
+        pending_mailbox.reset();
+        has_in_flight = false;
         low_latency_rc = false;
     }
 
@@ -788,6 +865,170 @@ int32_t encode_surface_impl(
             return (err < 0) ? static_cast<int32_t>(err) : -1;
         }
         return frame_ctx.emitted_count;
+    }
+}
+
+int32_t drain_pending_async(
+    MacVtEncoderState *enc,
+    MacVtEncodedPacketCallback cb,
+    void *cb_ctx,
+    bool *out_recovered = nullptr
+) {
+    if (out_recovered != nullptr) {
+        *out_recovered = false;
+    }
+    if (enc == nullptr || !enc->has_in_flight) {
+        return 0;
+    }
+    std::shared_ptr<AsyncEncodeMailbox> mailbox = std::move(enc->pending_mailbox);
+    enc->has_in_flight = false;
+    if (!mailbox) {
+        return 0;
+    }
+
+    bool completed = false;
+    OSStatus cb_status = noErr;
+    std::vector<EncodedPacket> packets;
+    {
+        std::unique_lock<std::mutex> lock(mailbox->mu);
+        completed = mailbox->cv.wait_for(
+            lock,
+            kAsyncEncodeWaitTimeout,
+            [&]() { return mailbox->done; }
+        );
+        if (completed) {
+            cb_status = mailbox->status;
+            packets = std::move(mailbox->packets);
+        }
+    }
+
+    if (!completed) {
+        enc->invalidate_session();
+        if (enc->recreate_session() && out_recovered != nullptr) {
+            *out_recovered = true;
+        }
+        return -1;
+    }
+
+    if (cb_status != noErr) {
+        if (is_recoverable_encoder_session_error(cb_status)) {
+            enc->invalidate_session();
+            if (enc->recreate_session() && out_recovered != nullptr) {
+                *out_recovered = true;
+            }
+        }
+        return (cb_status < 0) ? static_cast<int32_t>(cb_status) : -1;
+    }
+
+    int32_t emitted = 0;
+    if (cb != nullptr) {
+        for (const auto &pkt : packets) {
+            if (!pkt.data.empty()) {
+                cb(cb_ctx, pkt.data.data(), pkt.data.size(), pkt.pts_ms, pkt.is_keyframe);
+                emitted += 1;
+            }
+        }
+    }
+    return emitted;
+}
+
+int32_t encode_surface_async_impl(
+    MacVtEncoderState *enc,
+    IOSurfaceRef surface,
+    int64_t pts_ms,
+    bool force_keyframe,
+    MacVtEncodedPacketCallback cb,
+    void *cb_ctx,
+    bool allow_recreate = true
+) {
+    if (enc == nullptr || surface == nullptr || cb == nullptr) {
+        return -1;
+    }
+
+    int32_t prev_emitted = 0;
+    if (enc->has_in_flight) {
+        bool recovered = false;
+        int32_t drain_rc = drain_pending_async(enc, cb, cb_ctx, &recovered);
+        if (drain_rc < 0) {
+            if (!recovered) {
+                return drain_rc;
+            }
+            force_keyframe = true;
+            allow_recreate = false;
+        } else {
+            prev_emitted = drain_rc;
+        }
+    }
+
+    if (!enc->session) {
+        if (!allow_recreate || !enc->recreate_session()) {
+            return -1;
+        }
+        allow_recreate = false;
+        force_keyframe = true;
+    }
+
+    @autoreleasepool {
+        CFRef<CVPixelBufferRef> pb;
+        CVReturn cv_ret = CVPixelBufferCreateWithIOSurface(
+            kCFAllocatorDefault,
+            surface,
+            nullptr,
+            pb.put()
+        );
+        if (cv_ret != kCVReturnSuccess || !pb) {
+            return (cv_ret < 0) ? static_cast<int32_t>(cv_ret) : -1;
+        }
+
+        int64_t vt_pts = (pts_ms > enc->last_vt_pts) ? pts_ms : (enc->last_vt_pts + 1);
+        enc->last_vt_pts = vt_pts;
+        CMTime cm_pts = CMTimeMake(vt_pts, 1000);
+
+        bool effective_key = force_keyframe || enc->force_next_keyframe;
+        NSDictionary *frame_props = effective_key
+            ? @{(__bridge NSString *)kVTEncodeFrameOptionKey_ForceKeyFrame : @YES}
+            : nil;
+
+        auto mailbox = std::make_shared<AsyncEncodeMailbox>();
+        auto *async_ctx = new (std::nothrow) EncodeFrameContext();
+        if (async_ctx == nullptr) {
+            return -1;
+        }
+        async_ctx->codec_id = enc->codec_id;
+        async_ctx->pts_ms = pts_ms;
+        async_ctx->async_mailbox = mailbox;
+
+        VTEncodeInfoFlags info_flags = 0;
+        OSStatus status = VTCompressionSessionEncodeFrame(
+            enc->session.get(),
+            pb.get(),
+            cm_pts,
+            kCMTimeInvalid,
+            (__bridge CFDictionaryRef)frame_props,
+            async_ctx,
+            &info_flags
+        );
+        if (status != noErr) {
+            // VT does not invoke the output callback when EncodeFrame returns an error.
+            delete async_ctx;
+            if (is_recoverable_encoder_session_error(status)) {
+                enc->invalidate_session();
+                if (allow_recreate && enc->recreate_session()) {
+                    int32_t retry_rc =
+                        encode_surface_async_impl(enc, surface, pts_ms, true, cb, cb_ctx, false);
+                    if (retry_rc < 0) {
+                        return retry_rc;
+                    }
+                    return prev_emitted + retry_rc;
+                }
+            }
+            return (status < 0) ? static_cast<int32_t>(status) : -1;
+        }
+
+        enc->pending_mailbox = std::move(mailbox);
+        enc->has_in_flight = true;
+        enc->force_next_keyframe = false;
+        return prev_emitted;
     }
 }
 
@@ -1270,6 +1511,48 @@ int32_t MacVtEncoderSetFps(void *handle, int32_t fps) {
     return (status == noErr) ? 0 : ((status < 0) ? static_cast<int32_t>(status) : -1);
 }
 
+int32_t MacVtEncoderSetAsyncPipelined(void *handle, bool enabled) {
+    if (handle == nullptr) {
+        return -1;
+    }
+    auto *enc = reinterpret_cast<MacVtEncoderState *>(handle);
+    if (enabled) {
+        if (enc->codec_id != kCodecH265 ||
+            enc->width <= 0 || enc->height <= 0 ||
+            enc->width > kPromotion120FpsMaxWidth ||
+            enc->height > kPromotion120FpsMaxHeight ||
+            static_cast<int64_t>(enc->width) * static_cast<int64_t>(enc->height) >
+                kPromotion120FpsMaxPixels) {
+            return -1;
+        }
+        enc->async_pipelined = true;
+        return 0;
+    }
+    if (enc->has_in_flight) {
+        (void)drain_pending_async(enc, nullptr, nullptr);
+        // Discarding an already-encoded in-flight frame without emitting it would break
+        // the decoder's DPB reference chain on subsequent P-frames; force a clean IDR next.
+        enc->force_next_keyframe = true;
+    }
+    enc->async_pipelined = false;
+    return 0;
+}
+
+int32_t MacVtEncoderFlushPending(
+    void *handle,
+    MacVtEncodedPacketCallback cb,
+    void *cb_ctx
+) {
+    if (handle == nullptr || cb == nullptr) {
+        return -1;
+    }
+    auto *enc = reinterpret_cast<MacVtEncoderState *>(handle);
+    if (!enc->has_in_flight) {
+        return 0;
+    }
+    return drain_pending_async(enc, cb, cb_ctx);
+}
+
 int32_t MacVtEncoderEncodeSurface(
     void *handle,
     void *iosurface_ref,
@@ -1286,6 +1569,9 @@ int32_t MacVtEncoderEncodeSurface(
     enc->last_surface.reset(surface);
 
     bool need_key = force_keyframe || enc->force_next_keyframe;
+    if (enc->async_pipelined) {
+        return encode_surface_async_impl(enc, surface, pts_ms, need_key, cb, cb_ctx);
+    }
     int32_t rc = encode_surface_impl(enc, surface, pts_ms, need_key, cb, cb_ctx);
     if (rc > 0) {
         enc->force_next_keyframe = false;
@@ -1311,16 +1597,30 @@ int32_t MacVtEncoderRepeatLast(
         return -1;
     }
     auto *enc = reinterpret_cast<MacVtEncoderState *>(handle);
+    int32_t drained = 0;
+    if (enc->has_in_flight) {
+        bool recovered = false;
+        int32_t drain_rc = drain_pending_async(enc, cb, cb_ctx, &recovered);
+        if (drain_rc < 0 && !recovered) {
+            return drain_rc;
+        }
+        if (drain_rc > 0) {
+            drained = drain_rc;
+        }
+    }
     IOSurfaceRef surface = enc->last_surface.get();
     if (surface == nullptr) {
-        return 0;
+        return drained;
     }
     bool need_key = enc->force_next_keyframe;
     int32_t rc = encode_surface_impl(enc, surface, pts_ms, need_key, cb, cb_ctx);
+    if (rc < 0) {
+        return rc;
+    }
     if (rc > 0) {
         enc->force_next_keyframe = false;
     }
-    return rc;
+    return drained + rc;
 }
 
 void MacVtEncoderDestroy(void *handle) {

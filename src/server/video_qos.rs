@@ -1,7 +1,7 @@
 use super::*;
 use scrap::codec::{Quality, BR_BALANCED, BR_BEST, BR_SPEED};
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -94,6 +94,26 @@ const SUSTAINED_LOW_BITRATE_EXIT_KBPS: u32 = 3_000;
 const SUSTAINED_LOW_BITRATE_HOLD_SECS: u64 = 5;
 const EARLY_SESSION_WINDOW_SECS: u64 = 3;
 const EARLY_CONGESTION_EXCESS_MS: u32 = 250;
+
+const PROMOTION_120FPS_BASE_CAP: u32 = 60;
+const PROMOTION_120FPS_ENTER_BITRATE_KBPS: u32 = 20_000;
+const PROMOTION_120FPS_EXIT_BITRATE_KBPS: u32 = 17_000;
+const PROMOTION_120FPS_ENTER_SRTT_MS: u32 = 25;
+const PROMOTION_120FPS_EXIT_SRTT_MS: u32 = 30;
+
+/// Enabled by default (`!= "N"`). Setting `vibe-decouple-capture-send = "N"` restores
+/// the legacy serial `try_wait_next` blocking wait for all connections.
+#[inline]
+pub fn vibe_decouple_capture_send_enabled() -> bool {
+    Config::get_option(base::config::keys::OPTION_VIBE_DECOUPLE_CAPTURE_SEND) != "N"
+}
+
+/// Enabled by default (`!= "N"`). Setting `vibe-promotion-120fps = "N"` hard-caps the host
+/// at `<= 60 fps` and keeps synchronous `CompleteFrames`.
+#[inline]
+pub fn vibe_promotion_120fps_enabled() -> bool {
+    Config::get_option(base::config::keys::OPTION_VIBE_PROMOTION_120FPS) != "N"
+}
 
 #[derive(Default, Debug, Clone)]
 struct UserDelay {
@@ -299,6 +319,10 @@ struct UserData {
     record: bool,
     is_relay: bool,
     vrv1_target_bitrate_kbps: Option<u32>,
+    vrv1_active: bool,
+    vrv1_srtt_ms: Option<u32>,
+    video_ack_required: bool,
+    vrv1_120fps_eligible: bool,
     joined_at: Option<Instant>, // set by on_connection_open; the start-up guard's clock
 }
 
@@ -313,12 +337,55 @@ impl UserData {
         }
         fps.clamp(MIN_FPS, MAX_FPS)
     }
+
+    fn refresh_120fps_eligibility(&mut self) -> bool {
+        let was_eligible = self.vrv1_120fps_eligible;
+        let target_kbps = self.vrv1_target_bitrate_kbps.unwrap_or(0);
+        let congested = self.delay.needs_bitrate_reduction();
+
+        if !was_eligible {
+            let enter = !self.is_relay
+                && self.vrv1_active
+                && target_kbps >= PROMOTION_120FPS_ENTER_BITRATE_KBPS
+                && self
+                    .vrv1_srtt_ms
+                    .is_some_and(|ms| ms < PROMOTION_120FPS_ENTER_SRTT_MS)
+                && self
+                    .max_bitrate_kbps
+                    .map_or(true, |c| c >= PROMOTION_120FPS_ENTER_BITRATE_KBPS)
+                && !congested;
+            self.vrv1_120fps_eligible = enter;
+            if enter && self.fps_cap() > PROMOTION_120FPS_BASE_CAP {
+                self.delay.startup_good_samples = 0;
+            }
+        } else {
+            let exit = self.is_relay
+                || !self.vrv1_active
+                || target_kbps < PROMOTION_120FPS_EXIT_BITRATE_KBPS
+                || self
+                    .vrv1_srtt_ms
+                    .map_or(true, |ms| ms >= PROMOTION_120FPS_EXIT_SRTT_MS)
+                || self
+                    .max_bitrate_kbps
+                    .is_some_and(|c| c < PROMOTION_120FPS_ENTER_BITRATE_KBPS)
+                || congested;
+            if exit {
+                self.vrv1_120fps_eligible = false;
+                if let Some(fps) = self.delay.fps.as_mut() {
+                    *fps = (*fps).min(PROMOTION_120FPS_BASE_CAP);
+                }
+            }
+        }
+
+        self.vrv1_120fps_eligible != was_eligible
+    }
 }
 
 #[derive(Default, Debug, Clone)]
 struct DisplayData {
     send_counter: usize, // Number of times encode during period
     support_changing_quality: bool,
+    supports_120fps: bool,
 }
 
 // Main QoS controller structure
@@ -424,6 +491,24 @@ impl VideoQoS {
         }
     }
 
+    pub fn set_display_supports_120fps(&mut self, video_service_name: &str, supports: bool) {
+        if let Some(display) = self.displays.get_mut(video_service_name) {
+            display.supports_120fps = supports;
+        }
+        if self.all_displays_support_120fps() {
+            for user in self.users.values_mut() {
+                if user.vrv1_120fps_eligible
+                    && user.fps_cap() > PROMOTION_120FPS_BASE_CAP
+                    && !user.delay.needs_bitrate_reduction()
+                    && user.delay.fps.unwrap_or(0) <= PROMOTION_120FPS_BASE_CAP
+                {
+                    user.delay.startup_good_samples = 0;
+                }
+            }
+        }
+        self.adjust_fps();
+    }
+
     // Check if variable bitrate encoding is supported and enabled
     pub fn in_vbr_state(&self) -> bool {
         self.abr_config && self.displays.iter().all(|e| e.1.support_changing_quality)
@@ -460,14 +545,70 @@ impl VideoQoS {
         }
         if let Some(user) = self.users.get_mut(&id) {
             user.custom_fps = Some(fps);
+            if fps > PROMOTION_120FPS_BASE_CAP
+                && user.vrv1_120fps_eligible
+                && !user.delay.needs_bitrate_reduction()
+                && user.delay.fps.unwrap_or(0) <= PROMOTION_120FPS_BASE_CAP
+            {
+                user.delay.startup_good_samples = 0;
+            }
         }
     }
 
     pub fn user_max_bitrate_kbps(&mut self, id: i32, kbps: Option<u32>) {
+        let mut changed = false;
         if let Some(user) = self.users.get_mut(&id) {
             user.max_bitrate_kbps =
                 kbps.map(|v| v.clamp(MIN_MAX_BITRATE_KBPS, MAX_MAX_BITRATE_KBPS));
+            changed = user.refresh_120fps_eligibility();
         }
+        if changed {
+            self.adjust_fps();
+        }
+    }
+
+    pub fn user_video_ack_required(&mut self, id: i32, required: bool) {
+        if let Some(user) = self.users.get_mut(&id) {
+            user.video_ack_required = required;
+        }
+    }
+
+    pub fn user_vrv1_link_state(
+        &mut self,
+        id: i32,
+        active: bool,
+        srtt_ms: Option<u32>,
+        target_bitrate_kbps: Option<u32>,
+    ) {
+        let mut eligibility_changed = false;
+        if let Some(user) = self.users.get_mut(&id) {
+            user.vrv1_active = active;
+            if active {
+                user.vrv1_srtt_ms = srtt_ms;
+                if let Some(kbps) = target_bitrate_kbps.filter(|&k| k > 0) {
+                    user.vrv1_target_bitrate_kbps = Some(kbps);
+                }
+            } else {
+                user.vrv1_srtt_ms = None;
+                user.vrv1_target_bitrate_kbps = None;
+            }
+            eligibility_changed = user.refresh_120fps_eligibility();
+        }
+        if eligibility_changed {
+            self.adjust_fps();
+        }
+    }
+
+    pub fn retain_blocking_wait_conn_ids(&self, conn_ids: &mut HashSet<i32>) {
+        if !vibe_decouple_capture_send_enabled() {
+            return;
+        }
+        conn_ids.retain(|id| {
+            !self
+                .users
+                .get(id)
+                .is_some_and(|u| u.vrv1_active && !u.video_ack_required)
+        });
     }
 
     pub fn max_bitrate_kbps(&self) -> Option<u32> {
@@ -537,8 +678,13 @@ impl VideoQoS {
     }
 
     pub fn user_set_relay(&mut self, id: i32, is_relay: bool) {
+        let mut changed = false;
         if let Some(user) = self.users.get_mut(&id) {
             user.is_relay = is_relay;
+            changed = user.refresh_120fps_eligibility();
+        }
+        if changed {
+            self.adjust_fps();
         }
     }
 
@@ -606,6 +752,7 @@ impl VideoQoS {
         let dividend_ms = DELAY_THRESHOLD_150MS * min_fps;
 
         let now = self.now();
+        let all_displays_120 = self.all_displays_support_120fps();
         let mut adjust_ratio = false;
         let mut reduce_bitrate = false;
         if let Some(user) = self.users.get_mut(&id) {
@@ -625,7 +772,7 @@ impl VideoQoS {
             // Each viewer adapts from its own target, starts at init_fps and is capped
             // by its own limit.  The stream follows the slowest viewer in adjust_fps;
             // neither that minimum nor another viewer's limit feeds back into it.
-            let user_cap = user.fps_cap();
+            let user_cap = Self::effective_user_fps_cap_with(user, all_displays_120);
             let current_fps = user.delay.fps.unwrap_or(init_fps.min(user_cap));
             let mut fps = current_fps;
 
@@ -711,7 +858,9 @@ impl VideoQoS {
             reduce_bitrate = bitrate_first
                 && user.delay.needs_bitrate_reduction()
                 && user.delay.replies_after_bitrate_reduction.is_none();
-            fps = fps.clamp(MIN_FPS, user_cap);
+            user.refresh_120fps_eligibility();
+            let final_cap = Self::effective_user_fps_cap_with(user, all_displays_120);
+            fps = fps.clamp(MIN_FPS, final_cap);
             // first network delay message
             adjust_ratio = user.delay.fps.is_none();
             user.delay.fps = Some(fps);
@@ -743,6 +892,7 @@ impl VideoQoS {
 
     pub fn user_delay_response_elapsed(&mut self, id: i32, elapsed: u128) {
         let init_fps = self.init_fps();
+        let all_displays_120 = self.all_displays_support_120fps();
         let Some(user) = self.users.get_mut(&id) else {
             return;
         };
@@ -751,19 +901,20 @@ impl VideoQoS {
         }
         user.delay.stall_ticks = user.delay.stall_ticks.saturating_add(1);
         user.delay.add_delay(elapsed as u32);
+        user.refresh_120fps_eligibility();
+        let user_cap = Self::effective_user_fps_cap_with(user, all_displays_120);
         // Halve for every second the probe stays out beyond the first: two seconds
         // halve, three quarter, and so on down to the floor.
         let reference = match user.delay.stall_reference_fps {
             Some(reference) => reference,
             None => {
-                let reference = user.delay.fps.unwrap_or(init_fps.min(user.fps_cap()));
+                let reference = user.delay.fps.unwrap_or(init_fps.min(user_cap));
                 user.delay.stall_reference_fps = Some(reference);
                 user.delay.on_reduction(reference);
                 reference
             }
         };
         let divisor = 1u32 << ((elapsed / 1000) as u32).saturating_sub(1).min(5);
-        let user_cap = user.fps_cap();
         // The floor is a floor, not a lift: a target already below it stays.
         let current = user.delay.fps.unwrap_or(reference);
         let fps = (reference / divisor)
@@ -782,6 +933,7 @@ impl VideoQoS {
     /// Does NOT touch `rtt_calculator` so synthetic queue pressure never corrupts path RTT.
     pub fn user_kcp_congestion(&mut self, id: i32, signal: KcpCongestionSignal) {
         let init_fps = self.init_fps();
+        let all_displays_120 = self.all_displays_support_120fps();
         let bitrate_first = self.can_reduce_bitrate();
         let mut should_reduce_bitrate = false;
         let mut severe = false;
@@ -843,8 +995,11 @@ impl VideoQoS {
             user.delay.startup_good_samples = u8::MAX;
 
             should_reduce_bitrate = bitrate_first;
+            if user.refresh_120fps_eligibility() {
+                adjusted_fps = true;
+            }
             if !bitrate_first || severe {
-                let user_cap = user.fps_cap();
+                let user_cap = Self::effective_user_fps_cap_with(user, all_displays_120);
                 let current_fps = user.delay.fps.unwrap_or(init_fps.min(user_cap));
                 let divisor = if severe { 3 } else { 5 };
                 let step = (current_fps / divisor).max(1);
@@ -890,10 +1045,16 @@ impl VideoQoS {
         if target_kbps == 0 {
             return;
         }
-        let Some(user) = self.users.get_mut(&id) else {
-            return;
+        let eligibility_changed = {
+            let Some(user) = self.users.get_mut(&id) else {
+                return;
+            };
+            user.vrv1_target_bitrate_kbps = Some(target_kbps);
+            user.refresh_120fps_eligibility()
         };
-        user.vrv1_target_bitrate_kbps = Some(target_kbps);
+        if eligibility_changed {
+            self.adjust_fps();
+        }
         let effective_target = self
             .active_vrv1_target_bitrate_kbps()
             .unwrap_or(target_kbps);
@@ -970,6 +1131,9 @@ impl VideoQoS {
         };
         user.is_relay = false;
         user.vrv1_target_bitrate_kbps = None;
+        user.vrv1_active = false;
+        user.vrv1_srtt_ms = None;
+        user.vrv1_120fps_eligible = false;
         user.delay = UserDelay::default();
         // Session is already running; skip the cold-connect 1s startup guard so the new P2P
         // stream ramps smoothly from `init_fps` to full cap within 2 clean replies.
@@ -1094,10 +1258,32 @@ impl VideoQoS {
     }
 
     #[inline]
+    fn all_displays_support_120fps(&self) -> bool {
+        !self.displays.is_empty() && self.displays.values().all(|d| d.supports_120fps)
+    }
+
+    #[inline]
+    fn effective_user_fps_cap_with(user: &UserData, all_displays_support_120fps: bool) -> u32 {
+        let requested = user.fps_cap();
+        if requested <= PROMOTION_120FPS_BASE_CAP {
+            return requested;
+        }
+        if vibe_promotion_120fps_enabled()
+            && user.vrv1_120fps_eligible
+            && all_displays_support_120fps
+        {
+            requested.min(MAX_FPS)
+        } else {
+            PROMOTION_120FPS_BASE_CAP
+        }
+    }
+
+    #[inline]
     fn highest_fps(&self) -> u32 {
+        let all_displays_120 = self.all_displays_support_120fps();
         self.users
             .values()
-            .map(|u| u.fps_cap())
+            .map(|u| Self::effective_user_fps_cap_with(u, all_displays_120))
             .min()
             .unwrap_or(FPS)
             .clamp(MIN_FPS, MAX_FPS)
@@ -2226,6 +2412,193 @@ mod tests {
             reduced_ratio > BR_BALANCED + 0.2,
             "VRV1 Balanced reduction must not clamp straight down to BR_BALANCED ({BR_BALANCED}), got {reduced_ratio}"
         );
+    }
+
+    static E3_CONFIG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct ConfigOptionGuard {
+        key: &'static str,
+        prev: String,
+    }
+
+    impl ConfigOptionGuard {
+        fn set(key: &'static str, val: &str) -> Self {
+            let prev = Config::get_option(key);
+            Config::set_option(key.to_owned(), val.to_owned());
+            Self { key, prev }
+        }
+    }
+
+    impl Drop for ConfigOptionGuard {
+        fn drop(&mut self) {
+            Config::set_option(self.key.to_owned(), self.prev.clone());
+        }
+    }
+
+    #[test]
+    fn promotion_120fps_network_hysteresis_hardware_and_escape_switch_gates() {
+        let _lock = E3_CONFIG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _promo_on = ConfigOptionGuard::set(base::config::keys::OPTION_VIBE_PROMOTION_120FPS, "");
+
+        let mut qos = VideoQoS::default();
+        qos.new_display("d0".to_owned());
+        qos.set_support_changing_quality("d0", true);
+        qos.set_display_supports_120fps("d0", true);
+        qos.on_connection_open(1);
+        qos.user_custom_fps(1, 120);
+        qos.user_max_bitrate_kbps(1, Some(30_000));
+        qos.user_image_quality(1, ImageQuality::Best.value());
+        qos.advance_ms(2_000);
+
+        // Before VRV1 meets >=20 Mbps & <25 ms, fps is hard-capped at 60.
+        for _ in 0..3 {
+            qos.advance_ms(1_000);
+            qos.user_network_delay(1, 12);
+        }
+        assert_eq!(qos.fps(), 60);
+
+        // Boundary check: 19.999 Mbps or 25 ms srtt must NOT enter 120 fps.
+        qos.user_vrv1_link_state(1, true, Some(24), Some(19_999));
+        qos.advance_ms(1_000);
+        qos.user_network_delay(1, 12);
+        assert_eq!(qos.fps(), 60);
+
+        qos.user_vrv1_link_state(1, true, Some(25), Some(25_000));
+        qos.advance_ms(1_000);
+        qos.user_network_delay(1, 12);
+        assert_eq!(qos.fps(), 60);
+
+        // Enter gate: >=20 Mbps & <25 ms -> smoothly ramps 60 -> 120 in 2 clean replies.
+        qos.user_vrv1_link_state(1, true, Some(15), Some(20_000));
+        qos.advance_ms(1_000);
+        qos.user_network_delay(1, 12);
+        qos.advance_ms(1_000);
+        qos.user_network_delay(1, 12);
+        assert_eq!(qos.fps(), 120);
+
+        // Hysteresis hold band (17..20 Mbps, 25..29 ms) stays at 120 without oscillation.
+        qos.user_vrv1_link_state(1, true, Some(29), Some(17_000));
+        assert_eq!(qos.fps(), 120);
+
+        // Exit trigger 1: target_bitrate < 17 Mbps immediately drops back to <= 60.
+        qos.user_vrv1_link_state(1, true, Some(15), Some(16_999));
+        assert_eq!(qos.fps(), 60);
+
+        // Re-enter requires full >=20 Mbps & <25 ms (18 Mbps / 26 ms stays at 60).
+        qos.user_vrv1_link_state(1, true, Some(26), Some(18_000));
+        qos.advance_ms(1_000);
+        qos.user_network_delay(1, 12);
+        assert_eq!(qos.fps(), 60);
+
+        qos.user_vrv1_link_state(1, true, Some(12), Some(24_000));
+        qos.advance_ms(1_000);
+        qos.user_network_delay(1, 12);
+        qos.advance_ms(1_000);
+        qos.user_network_delay(1, 12);
+        assert_eq!(qos.fps(), 120);
+
+        // Exit trigger 2: srtt >= 30 ms immediately drops back to 60.
+        qos.user_vrv1_link_state(1, true, Some(30), Some(24_000));
+        assert_eq!(qos.fps(), 60);
+
+        // Sub-0.5 ms wired LAN / Thunderbolt Bridge (`srtt_ms == Some(0)`) MUST enter 120 fps,
+        // while missing RTT (`None`) exits cleanly back to 60 fps.
+        qos.user_vrv1_link_state(1, true, Some(0), Some(25_000));
+        qos.advance_ms(1_000);
+        qos.user_network_delay(1, 1);
+        qos.advance_ms(1_000);
+        qos.user_network_delay(1, 1);
+        assert_eq!(qos.fps(), 120, "sub-0.5ms LAN (Some(0)) must qualify for 120 fps");
+        qos.user_vrv1_link_state(1, true, None, Some(25_000));
+        assert_eq!(qos.fps(), 60, "missing RTT (None) must fall back to 60 fps");
+
+        // Re-enter 120 fps.
+        qos.user_vrv1_link_state(1, true, Some(10), Some(25_000));
+        qos.advance_ms(1_000);
+        qos.user_network_delay(1, 10);
+        qos.advance_ms(1_000);
+        qos.user_network_delay(1, 10);
+        assert_eq!(qos.fps(), 120);
+
+        // Exit trigger 3: relay path immediately drops back to 60.
+        qos.user_set_relay(1, true);
+        assert_eq!(qos.fps(), 60);
+        qos.user_set_relay(1, false);
+        qos.user_vrv1_link_state(1, true, Some(10), Some(25_000));
+        qos.advance_ms(1_000);
+        qos.user_network_delay(1, 10);
+        qos.advance_ms(1_000);
+        qos.user_network_delay(1, 10);
+        assert_eq!(qos.fps(), 120);
+
+        // Exit trigger 4: user lowers max_bitrate slider below 20 Mbps -> drops back to 60.
+        qos.user_max_bitrate_kbps(1, Some(12_000));
+        assert_eq!(qos.fps(), 60);
+        qos.user_max_bitrate_kbps(1, Some(30_000));
+        qos.user_vrv1_link_state(1, true, Some(10), Some(25_000));
+        qos.advance_ms(1_000);
+        qos.user_network_delay(1, 10);
+        qos.advance_ms(1_000);
+        qos.user_network_delay(1, 10);
+        assert_eq!(qos.fps(), 120);
+
+        // Hardware resolution/codec gate: any 4K/5K/H.264 display (supports_120fps = false)
+        // immediately caps the host at 60 fps.
+        qos.new_display("d1_4k".to_owned());
+        qos.set_display_supports_120fps("d1_4k", false);
+        assert_eq!(qos.fps(), 60);
+        qos.remove_display("d1_4k");
+        qos.adjust_fps();
+        assert_eq!(qos.fps(), 120);
+
+        // Escape switch `vibe-promotion-120fps = "N"` hard-caps at 60 fps.
+        let _promo_off =
+            ConfigOptionGuard::set(base::config::keys::OPTION_VIBE_PROMOTION_120FPS, "N");
+        qos.adjust_fps();
+        assert_eq!(qos.fps(), 60);
+    }
+
+    #[test]
+    fn retain_blocking_wait_conn_ids_decouples_vrv1_handles_mixed_and_respects_escape_switch() {
+        let _lock = E3_CONFIG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _decouple_on =
+            ConfigOptionGuard::set(base::config::keys::OPTION_VIBE_DECOUPLE_CAPTURE_SEND, "");
+
+        let mut qos = VideoQoS::default();
+        qos.on_connection_open(1); // VRV1 without video_ack -> decoupled
+        qos.on_connection_open(2); // VRV1 with video_ack_required -> must wait
+        qos.on_connection_open(3); // Legacy TCP/Web (not VRV1) -> must wait
+
+        qos.user_video_ack_required(1, false);
+        qos.user_vrv1_link_state(1, true, Some(10), Some(20_000));
+
+        qos.user_video_ack_required(2, true);
+        qos.user_vrv1_link_state(2, true, Some(10), Some(20_000));
+
+        qos.user_video_ack_required(3, false);
+        qos.user_vrv1_link_state(3, false, None, None);
+
+        // Single decoupled VRV1 viewer -> empty wait set.
+        let mut only_vrv1: HashSet<i32> = [1].into_iter().collect();
+        qos.retain_blocking_wait_conn_ids(&mut only_vrv1);
+        assert!(only_vrv1.is_empty());
+
+        // Mixed subscribers -> remove decoupled (1), keep ack-required (2) and TCP/Web (3).
+        let mut mixed: HashSet<i32> = [1, 2, 3].into_iter().collect();
+        qos.retain_blocking_wait_conn_ids(&mut mixed);
+        assert!(!mixed.contains(&1));
+        assert!(mixed.contains(&2));
+        assert!(mixed.contains(&3));
+
+        // Escape switch `"N"` retains every connection (100% legacy behavior).
+        let _decouple_off =
+            ConfigOptionGuard::set(base::config::keys::OPTION_VIBE_DECOUPLE_CAPTURE_SEND, "N");
+        let mut all_ids: HashSet<i32> = [1, 2, 3].into_iter().collect();
+        qos.retain_blocking_wait_conn_ids(&mut all_ids);
+        assert_eq!(all_ids.len(), 3);
+        assert!(all_ids.contains(&1));
+        assert!(all_ids.contains(&2));
+        assert!(all_ids.contains(&3));
     }
 
     mod adaptation;

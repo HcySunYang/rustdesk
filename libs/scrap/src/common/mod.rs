@@ -146,6 +146,8 @@ pub trait TraitCapturer {
 
     #[cfg(any(feature = "vram", target_os = "macos"))]
     fn set_output_texture(&mut self, _texture: bool) {}
+
+    fn set_max_fps(&mut self, _fps: u32) {}
 }
 
 #[derive(Debug, Clone, Copy)]

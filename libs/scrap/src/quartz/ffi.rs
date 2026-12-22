@@ -241,6 +241,8 @@ extern "C" {
 
     pub fn MacSckCapturerDestroy(handle: *mut c_void);
 
+    pub fn MacSckCapturerSetMaxFps(handle: *mut c_void, max_fps: i32) -> bool;
+
     // Dispatch
 
     pub fn dispatch_queue_create(label: *const i8, attr: DispatchQueueAttr) -> DispatchQueue;
@@ -317,4 +319,9 @@ mod host_bridge_test_stubs {
 
     #[no_mangle]
     extern "C" fn MacSckCapturerDestroy(_handle: *mut c_void) {}
+
+    #[no_mangle]
+    extern "C" fn MacSckCapturerSetMaxFps(_handle: *mut c_void, _max_fps: i32) -> bool {
+        false
+    }
 }

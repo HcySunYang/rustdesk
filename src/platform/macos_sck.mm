@@ -39,6 +39,8 @@ void *MacSckCapturerCreate(
 
 void MacSckCapturerDestroy(void *handle);
 
+bool MacSckCapturerSetMaxFps(void *handle, int32_t max_fps);
+
 // Test helper for verifying Objective-C dirty-rect filtering across nil, NSValue, and CFDictionary.
 // mode: 0 = nil attachment, 1 = NSValue(CGRect) array, 2 = CGRectCreateDictionaryRepresentation array.
 bool MacSckDirtyRectsHasAreaForTest(const double *rects_xywh, size_t count, int32_t mode);
@@ -188,12 +190,36 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
 API_AVAILABLE(macos(12.3))
 @interface VibeSckCapturerHolder : NSObject
 @property (nonatomic, strong) SCStream *stream;
+@property (nonatomic, strong) SCStreamConfiguration *config;
 @property (nonatomic, strong) VibeSckStreamDelegate *delegate;
 @property (nonatomic, strong) dispatch_queue_t sampleQueue;
 @end
 
 @implementation VibeSckCapturerHolder
 @end
+
+API_AVAILABLE(macos(12.3))
+static SCStreamConfiguration *clone_sck_configuration(SCStreamConfiguration *src) {
+    if (src == nil) {
+        return nil;
+    }
+    SCStreamConfiguration *dst = [[SCStreamConfiguration alloc] init];
+    dst.width = src.width;
+    dst.height = src.height;
+    dst.pixelFormat = src.pixelFormat;
+    if (src.colorSpaceName != NULL) {
+        dst.colorSpaceName = src.colorSpaceName;
+    }
+    if (src.pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange &&
+        src.colorMatrix != NULL) {
+        dst.colorMatrix = src.colorMatrix;
+    }
+    dst.showsCursor = src.showsCursor;
+    dst.scalesToFit = src.scalesToFit;
+    dst.queueDepth = src.queueDepth;
+    dst.minimumFrameInterval = src.minimumFrameInterval;
+    return dst;
+}
 
 void *MacSckCapturerCreateWithFormat(
     uint32_t display_id,
@@ -273,7 +299,7 @@ void *MacSckCapturerCreateWithFormat(
             config.queueDepth = (queue_depth >= 1 && queue_depth <= 8) ? queue_depth : 3;
             if (min_frame_interval_secs > 0.0 && std::isfinite(min_frame_interval_secs)) {
                 config.minimumFrameInterval =
-                    CMTimeMakeWithSeconds(min_frame_interval_secs, 1000);
+                    CMTimeMakeWithSeconds(min_frame_interval_secs, 60000);
             } else {
                 config.minimumFrameInterval = CMTimeMake(1, 60);
             }
@@ -342,6 +368,7 @@ void *MacSckCapturerCreateWithFormat(
 
             VibeSckCapturerHolder *holder = [[VibeSckCapturerHolder alloc] init];
             holder.stream = stream;
+            holder.config = config;
             holder.delegate = delegate;
             holder.sampleQueue = sampleQueue;
 
@@ -407,10 +434,56 @@ void MacSckCapturerDestroy(void *handle) {
                                         error:&removeErr];
             (void)removeErr;
             holder.stream = nil;
+            holder.config = nil;
             holder.delegate = nil;
             holder.sampleQueue = nil;
         }
     }
+}
+
+bool MacSckCapturerSetMaxFps(void *handle, int32_t max_fps) {
+    if (handle == nullptr) {
+        return false;
+    }
+
+    if (@available(macOS 12.3, *)) {
+        @autoreleasepool {
+            VibeSckCapturerHolder *holder = (__bridge VibeSckCapturerHolder *)handle;
+            if (holder == nil || holder.stream == nil || holder.config == nil) {
+                return false;
+            }
+            int32_t clamped = max_fps < 1 ? 1 : (max_fps > 120 ? 120 : max_fps);
+            SCStreamConfiguration *updatedConfig = clone_sck_configuration(holder.config);
+            if (updatedConfig == nil) {
+                return false;
+            }
+            updatedConfig.minimumFrameInterval = CMTimeMake(1, clamped);
+
+            dispatch_semaphore_t updateSem = dispatch_semaphore_create(0);
+            __block NSError *updateError = nil;
+            [holder.stream updateConfiguration:updatedConfig
+                             completionHandler:^(NSError *_Nullable error) {
+                                 updateError = error;
+                                 dispatch_semaphore_signal(updateSem);
+                             }];
+
+            dispatch_time_t timeout =
+                dispatch_time(DISPATCH_TIME_NOW, (int64_t)(500 * NSEC_PER_MSEC));
+            if (dispatch_semaphore_wait(updateSem, timeout) != 0) {
+                NSLog(@"[VibeRemote SCK] Timed out updating max fps to %d", clamped);
+                return false;
+            }
+            if (updateError != nil) {
+                NSLog(@"[VibeRemote SCK] updateConfiguration(max_fps=%d) failed: %@",
+                      clamped, updateError);
+                return false;
+            }
+            holder.config = updatedConfig;
+            return true;
+        }
+    }
+
+    return false;
 }
 
 bool MacSckDirtyRectsHasAreaForTest(const double *rects_xywh, size_t count, int32_t mode) {

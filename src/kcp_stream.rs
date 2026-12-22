@@ -900,6 +900,24 @@ impl KcpStream {
             .is_some_and(|ch| ch.is_active())
     }
 
+    pub fn video_srtt_ms(&self) -> Option<u32> {
+        self.video_channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|ch| ch.is_active())
+            .map(|ch| ch.srtt_ms())
+    }
+
+    pub fn video_target_bitrate_kbps(&self) -> Option<u32> {
+        self.video_channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|ch| ch.is_active())
+            .map(|ch| ch.target_bitrate_kbps())
+    }
+
     pub fn take_video_rx(&self) -> Option<mpsc::Receiver<VideoChannelInbound>> {
         self.video_rx.lock().unwrap_or_else(|e| e.into_inner()).take()
     }

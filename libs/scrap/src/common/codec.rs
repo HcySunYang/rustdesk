@@ -88,6 +88,14 @@ pub trait EncoderApi {
         Ok(())
     }
 
+    fn flush_pending(&mut self) -> ResultType<VideoFrame> {
+        Ok(VideoFrame::new())
+    }
+
+    fn supports_120fps(&self) -> bool {
+        false
+    }
+
     fn request_keyframe(&mut self) -> bool {
         false
     }

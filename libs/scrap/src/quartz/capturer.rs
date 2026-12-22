@@ -192,6 +192,16 @@ impl Capturer {
     pub fn is_sck(&self) -> bool {
         matches!(self.backend, Backend::ScreenCaptureKit { .. })
     }
+
+    pub fn set_max_fps(&mut self, max_fps: u32) -> bool {
+        match &self.backend {
+            Backend::ScreenCaptureKit { handle, .. } if !handle.is_null() => {
+                let clamped = max_fps.clamp(1, 120) as i32;
+                unsafe { MacSckCapturerSetMaxFps(*handle, clamped) }
+            }
+            _ => false,
+        }
+    }
 }
 
 impl Drop for Capturer {

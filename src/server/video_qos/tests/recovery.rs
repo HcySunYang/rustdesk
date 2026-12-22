@@ -30,6 +30,10 @@ fn automatic_floor_preserves_lower_custom_limits() {
                 qos.abr_config = abr;
                 qos.new_display("test".to_owned());
                 qos.set_support_changing_quality("test", true);
+                if limit > 60 {
+                    qos.set_display_supports_120fps("test", true);
+                    qos.user_vrv1_link_state(1, true, Some(10), Some(25_000));
+                }
                 for _ in 0..90 {
                     qos.user_network_delay(1, 10);
                 }

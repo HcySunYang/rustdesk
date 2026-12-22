@@ -170,6 +170,7 @@ const String kOptionTouchMode = "touch-mode";
 const String kOptionI444 = "i444";
 const String kOptionSwapLeftRightMouse = "swap-left-right-mouse";
 const String kOptionCodecPreference = "codec-preference";
+const String kOptionCustomFps = "custom-fps";
 const String kOptionVibeQualityPreset = "vibe-quality-preset";
 const String kOptionMaxBitrateMbps = "max-bitrate-mbps";
 const String kOptionVibeRetinaCaptureMode = 'vibe-retina-capture-mode';

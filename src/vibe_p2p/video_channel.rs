@@ -2986,6 +2986,10 @@ impl VideoChannel {
         self.stats.target_bitrate_kbps.load(Ordering::Relaxed)
     }
 
+    pub fn srtt_ms(&self) -> u32 {
+        (self.stats.srtt_ms_x10.load(Ordering::Relaxed).saturating_add(5)) / 10
+    }
+
     /// Enqueues a RustDesk `Message` containing a `VideoFrame` onto the `VRV1` pacer.
     /// Non-`VideoFrame` messages return `VideoSendOutcome::Inactive` so callers keep them on reliable `Stream`.
     pub fn try_send_video_frame(&self, msg: &Message) -> VideoSendOutcome {

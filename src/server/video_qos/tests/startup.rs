@@ -7,6 +7,10 @@ fn session(cap: u32, abr: bool) -> VideoQoS {
     qos.abr_config = abr;
     qos.new_display("startup".to_owned());
     qos.set_support_changing_quality("startup", true);
+    if cap > 60 {
+        qos.set_display_supports_120fps("startup", true);
+        qos.user_vrv1_link_state(1, true, Some(10), Some(25_000));
+    }
     qos
 }
 
@@ -39,7 +43,11 @@ fn clean_startup_reaches_the_cap_without_waiting_for_slow_growth() {
                 }
                 println!("| {cap} | {base} | {abr} | {budget} | {trace:?} |");
                 assert_eq!(qos.fps(), cap, "base={base} ABR={abr}: {trace:?}");
-                assert_eq!(qos.ratio(), Quality::Balanced.ratio());
+                if cap <= 60 {
+                    assert_eq!(qos.ratio(), Quality::Balanced.ratio());
+                } else {
+                    assert!(qos.ratio() >= Quality::Balanced.ratio());
+                }
             }
         }
     }

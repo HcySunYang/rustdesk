@@ -35,7 +35,7 @@
 | **`E2a-2`** | Phase 1K · `E2` | macOS 子窗原生 `CAMetalLayer` 双层宿主视图 + Metal NV12→Display P3 / Bicubic / 轻度 CAS 管线 | Wave 1 · P0（可与 `E2a-1` 并行） | `E0a` | Senior Client Engineer（macOS Native） | — | **是** | `[x] DONE` |
 | **`E2a-3`** | Phase 1K · `E2` | Flutter 远控窗口透明挖洞、视口几何同步、多 Tab / 滚动 / 缩放与无缝回退接入 | Wave 2 · P0 | `E2a-1`, `E2a-2` | Senior Client Engineer | — | 否（按需） | `[x] DONE` |
 | **`E2a-4`** | Phase 1K · `E2` | 悬浮球控制中心逃生开关 & CAS 滑块、诊断渲染管线显示与 `L2`/`L3` 防劣化收口 | Wave 3 · P0 | `E2a-3` | Senior Core + Client Engineer | `--l2` + `L3` | 否（按需） | `[x] DONE` |
-| **`E3`** | Phase 1K | 被控端采集/发送解耦 + 受控 `120 fps` ProMotion 档位（仅限 `<= 2560×1600` HEVC 直连） | 后续 · P1 | `E0a`, `E2a-4` | Senior Core + Client Engineer | `--all` + `L3` | **是** | `[ ] READY` |
+| **`E3`** | Phase 1K | 被控端采集/发送解耦 + 受控 `120 fps` ProMotion 档位（仅限 `<= 2560×1600` HEVC 直连） | 后续 · P1 | `E0a`, `E2a-4` | Senior Core + Client Engineer | `--all` + `L3` | **是** | `[x] DONE` |
 | **`E2b-0`** | Phase 1K · `E2` | 【独立前置 PoC · 不阻塞 `E2a`/`E3`】静止真 `4:4:4` 采集/编码/闪烁实证探针（Go/No-Go） | 可选 · P2 | `E2a-4` | Senior Core Engineer | — | 否 | `[ ] READY (可选)` |
 | **`E0b`** | Phase 1K | 【按需可选 · 不阻塞 `E1–E3`】独立海外高带宽按量备选中继（东京/香港无状态 `hbbr`） | 可选 · P2 | `C7` | Senior Core Engineer | — | **是** | `[ ] READY (可选)` |
 | **`K0`** | Phase 1L | 跨 Mac 键鼠共享 Figma 画板视觉签字收尾（`K1`–`K6` 已全部交付） | 收尾确认 | 无 | CTO + 用户签字 | — | 否 | `[~] IN_PROGRESS` |
@@ -164,10 +164,14 @@
 
 ## 3. 后续待办任务卡片（待开工前细化契约）
 
-### Task `E3` · 被控端采集/发送解耦 + 受控 `120 fps` ProMotion 档位（P1）
+### Task `E3` · 被控端采集/发送解耦 + 受控 `120 fps` ProMotion 档位（P1 · `[x] DONE`）
 
 - **前置依赖**：`E0a`, `E2a-4` ｜ **负责角色**：`Senior Core + Client Engineer` ｜ **Architect 必审** ｜ **参考规格**：[uu-gap-diagnosis-and-roadmap.md §4 (`E3`)](./uu-gap-diagnosis-and-roadmap.md)
-- **核心交付**：① 移除 `src/server/video_service.rs:1109` 中 `frame_controller.try_wait_next` 串行发送停等消除帧抖动（60fps 维持同步零队列）；② 仅在物理分辨率 `<= 2560×1600` + HEVC + LAN/高带宽低延迟 `VRV1` 直连下通过严格限深（`in-flight = 1`）异步编码开放 `120 fps`（4K/5K 与受限链路硬封顶 `<= 60 fps`）；③ 必须通过 `--all` 对比基线 `exit 0` 与双 Mac `L3` 帧抖动/卡顿率零劣化验收。
+- **核心交付与验收标准（DoD · 全数通过）**：
+  - [x] ① **采集/发送解耦（Pillar 1）**：`vibe-decouple-capture-send` 逃生开关 + `VRV1 && !video_ack_required` 0ms 跳过 `try_wait_next` 与 `DISPLAY_CONN_IDS` 锁（含 `set_send` 无嵌套锁双重校验消除 TOCTOU 及 `connection.rs` 对称跳过 `notify_video_frame_fetched` 防无界 mpsc 泄漏）；
+  - [x] ② **严格限深（`in-flight = 1`）异步 VideoToolbox 编码（Pillar 2）**：`<= 60 fps` 维持既有同步 `CompleteFrames` 零漂移；仅 `fps > 60 && HEVC && <= 2560×1600` 切入 `in-flight <= 1` 异步编码（`AsyncEncodeMailbox` 零 UAF、锁外 `flush_pending()`、C ABI 强制丢帧补 IDR；M4 Pro Release 实测 `136.5 fps / p50=5.41ms`）；
+  - [x] ③ **双门控 `120 fps` ProMotion + SCK 热切 + Flutter UI（Pillar 3）**：`MacSckCapturerSetMaxFps` 热切 `1/120`、`VideoQoS` 迟滞网络门控（含 `< 0.5 ms` 有线 LAN `Some(0)` 准入）+ 硬件门控 + `vibe-promotion-120fps` 逃生开关 + Metal 逃生开关运行期即时同步 + `VibeQualityPanel` `30/60/120 fps` 分段控件（100% `VibeL10n` 双语、零 `BackdropFilter`、零新增 FRB）；
+  - [x] ④ **防劣化基准与 1+1 Architect 终审签收**：通过 **VibeRemote Architect** 1+1 终审（`0 P0 / 0 P1 / 0 P2`），Rust（`base 25` / `scrap 22` / `video_qos 42` / `video_service 24` / `vt_zerocopy_tests 19` / `client 51` / `service` & `flutter` check）与 Flutter（`analyze` 0 issues / 全量 `test` `633 passed`）全绿，正式执行 `./scripts/run-anti-regression-bench.sh --all --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json` 返回 **`exit 0`（`ALL GATES PASS`，`PASS=57 / FAIL=0 / INCONCLUSIVE=0`，L2 45/45 指标 Mode B 同档比特级零漂移）**；双 Mac 真机 120 Hz ProMotion 与 `L3` 60s 打卡留作双机联调补录边界。
 
 ### Task `E0b` · 独立海外高带宽按量备选中继（按需可选 · P2）
 

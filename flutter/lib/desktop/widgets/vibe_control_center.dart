@@ -393,6 +393,20 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
         value: enabled ? 'Y' : 'N',
       );
       widget.ffi.textureModel.refreshNativeMetalCanvasOption();
+      // Re-sync custom-fps to the remote host so 120 fps immediately falls back to 60 fps
+      // when Native Metal Canvas is disabled (and restores 120 fps when re-enabled) while
+      // preserving the persisted `custom-fps` preference.
+      final rawCustomFps = await bind.sessionGetPeerOption(
+        sessionId: widget.ffi.sessionId,
+        name: kOptionCustomFps,
+      );
+      final parsedCustomFps = int.tryParse(rawCustomFps.trim());
+      if (parsedCustomFps != null && parsedCustomFps > 60) {
+        await bind.sessionSetCustomFps(
+          sessionId: widget.ffi.sessionId,
+          fps: parsedCustomFps,
+        );
+      }
       widget.onNativeMetalConfigChanged?.call();
     } catch (e) {
       debugPrint('Failed to update $kOptionVibeNativeMetalCanvas: $e');

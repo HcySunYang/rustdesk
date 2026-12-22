@@ -19,6 +19,7 @@
 // https://slhck.info/video/2017/03/01/rate-control.html
 
 use super::{display_service::check_display_changed, service::ServiceTmpl, video_qos::VideoQoS, *};
+pub use video_qos::vibe_decouple_capture_send_enabled;
 #[cfg(target_os = "linux")]
 use crate::common::SimpleCallOnReturn;
 #[cfg(target_os = "linux")]
@@ -171,6 +172,7 @@ struct VideoFrameController {
     display_idx: usize,
     cur: Instant,
     send_conn_ids: HashSet<i32>,
+    registered_in_display_map: bool,
 }
 
 impl VideoFrameController {
@@ -179,17 +181,52 @@ impl VideoFrameController {
             display_idx,
             cur: Instant::now(),
             send_conn_ids: HashSet::new(),
+            registered_in_display_map: false,
         }
     }
 
     fn reset(&mut self) {
         self.send_conn_ids.clear();
+        self.clear_display_registration();
     }
 
-    fn set_send(&mut self, tm: Instant, conn_ids: HashSet<i32>) {
+    fn clear_display_registration(&mut self) {
+        if self.registered_in_display_map {
+            DISPLAY_CONN_IDS.lock().unwrap().remove(&self.display_idx);
+            self.registered_in_display_map = false;
+        }
+    }
+
+    fn set_send(&mut self, tm: Instant, mut conn_ids: HashSet<i32>) {
         if !conn_ids.is_empty() {
-            self.cur = tm;
-            self.send_conn_ids = conn_ids;
+            VIDEO_QOS
+                .lock()
+                .unwrap()
+                .retain_blocking_wait_conn_ids(&mut conn_ids);
+        }
+        if conn_ids.is_empty() {
+            return;
+        }
+        self.cur = tm;
+        self.send_conn_ids = conn_ids;
+        DISPLAY_CONN_IDS
+            .lock()
+            .unwrap()
+            .insert(self.display_idx, self.send_conn_ids.clone());
+        self.registered_in_display_map = true;
+
+        // Re-check VIDEO_QOS after publishing DISPLAY_CONN_IDS (without holding nested locks)
+        // to close the false->true decouple TOCTOU window where connection.rs marks VRV1
+        // active and calls notify_video_frame_fetched_by_conn_id before DISPLAY_CONN_IDS
+        // records this display.
+        let prev_len = self.send_conn_ids.len();
+        VIDEO_QOS
+            .lock()
+            .unwrap()
+            .retain_blocking_wait_conn_ids(&mut self.send_conn_ids);
+        if self.send_conn_ids.is_empty() {
+            self.clear_display_registration();
+        } else if self.send_conn_ids.len() != prev_len {
             DISPLAY_CONN_IDS
                 .lock()
                 .unwrap()
@@ -720,11 +757,16 @@ fn run(vs: VideoService) -> ResultType<()> {
     }
     let mut last_encoder_fps = VIDEO_QOS.lock().unwrap().fps();
     allow_err!(encoder.set_fps(last_encoder_fps));
-    VIDEO_QOS.lock().unwrap().store_bitrate(encoder.bitrate());
-    VIDEO_QOS
-        .lock()
-        .unwrap()
-        .set_support_changing_quality(&sp.name(), encoder.support_changing_quality());
+    let mut capturer_high_fps = last_encoder_fps > 60;
+    if capturer_high_fps {
+        c.set_max_fps(120);
+    }
+    {
+        let mut qos = VIDEO_QOS.lock().unwrap();
+        qos.store_bitrate(encoder.bitrate());
+        qos.set_support_changing_quality(&sp.name(), encoder.support_changing_quality());
+        qos.set_display_supports_120fps(&sp.name(), encoder.supports_120fps());
+    }
     log::info!("initial quality: {quality:?}");
 
     if sp.is_option_true(OPTION_REFRESH) {
@@ -772,17 +814,50 @@ fn run(vs: VideoService) -> ResultType<()> {
     while sp.ok() {
         #[cfg(windows)]
         check_uac_switch(c.privacy_mode_id, c._capturer_privacy_mode_id)?;
-        check_qos(
+        let pending_fps = check_qos(
             &mut encoder,
             &mut quality,
             &mut last_max_bitrate_kbps,
-            &mut last_encoder_fps,
+            last_encoder_fps,
             &mut spf,
             client_record,
             &mut send_counter,
             &mut second_instant,
             &sp.name(),
         )?;
+        if let Some(next_fps) = pending_fps {
+            // Drain any in-flight async frame outside VIDEO_QOS before dropping back to <= 60 fps
+            // synchronous encoding so the encoder never discards a referenced HEVC frame mid-GOP.
+            if last_encoder_fps > 60 && next_fps <= 60 {
+                match encoder.flush_pending() {
+                    Ok(mut vf) if vf.union.is_some() => {
+                        encoder_warmed_up = true;
+                        vf.display = display_idx as _;
+                        let mut msg = Message::new();
+                        msg.set_video_frame(vf);
+                        recorder
+                            .lock()
+                            .unwrap()
+                            .as_mut()
+                            .map(|r| r.write_message(&msg, capture_width, capture_height));
+                        let send_conn_ids = sp.send_video_frame(msg);
+                        static_refresh.on_encoded(!send_conn_ids.is_empty());
+                        send_counter += 1;
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        log::warn!("encoder flush_pending before fps downgrade failed: {err:?}");
+                    }
+                }
+            }
+            last_encoder_fps = next_fps;
+            allow_err!(encoder.set_fps(next_fps));
+        }
+        let want_high_fps = last_encoder_fps > 60;
+        if want_high_fps != capturer_high_fps {
+            c.set_max_fps(if want_high_fps { 120 } else { 60 });
+            capturer_high_fps = want_high_fps;
+        }
         // On macOS, a refresh here would destroy a hardware encoder that has been fed a frame but
         // not yet produced its first packet, restarting the warm-up forever. Defer until it has;
         // one that never does is still switched away from by max_fail_times in handle_one_frame.
@@ -1030,6 +1105,27 @@ fn run(vs: VideoService) -> ResultType<()> {
                         }
                     }
                 }
+                match encoder.flush_pending() {
+                    Ok(mut vf) if vf.union.is_some() => {
+                        encoder_warmed_up = true;
+                        vf.display = display_idx as _;
+                        let mut msg = Message::new();
+                        msg.set_video_frame(vf);
+                        recorder
+                            .lock()
+                            .unwrap()
+                            .as_mut()
+                            .map(|r| r.write_message(&msg, capture_width, capture_height));
+                        let send_conn_ids = sp.send_video_frame(msg);
+                        static_refresh.on_encoded(!send_conn_ids.is_empty());
+                        frame_controller.set_send(now, send_conn_ids);
+                        send_counter += 1;
+                    }
+                    Ok(_) => {}
+                    Err(err) => {
+                        log::warn!("encoder flush_pending failed: {err:?}");
+                    }
+                }
                 if !encoder.latency_free() && yuv.len() > 0 {
                     // yun.len() > 0 means the frame is not texture.
                     if repeat_encode_counter < repeat_encode_max {
@@ -1109,20 +1205,22 @@ fn run(vs: VideoService) -> ResultType<()> {
             }
         }
 
-        let mut fetched_conn_ids = HashSet::new();
-        let timeout_millis = 3_000u64;
-        let wait_begin = Instant::now();
-        while wait_begin.elapsed().as_millis() < timeout_millis as _ {
-            if vs.source.is_monitor() {
-                check_privacy_mode_changed(&sp, display_idx, &c)?;
+        if !frame_controller.send_conn_ids.is_empty() {
+            let mut fetched_conn_ids = HashSet::new();
+            let timeout_millis = 3_000u64;
+            let wait_begin = Instant::now();
+            while wait_begin.elapsed().as_millis() < timeout_millis as _ {
+                if vs.source.is_monitor() {
+                    check_privacy_mode_changed(&sp, display_idx, &c)?;
+                }
+                frame_controller.try_wait_next(&mut fetched_conn_ids, 300);
+                // break if all connections have received current frame
+                if fetched_conn_ids.len() >= frame_controller.send_conn_ids.len() {
+                    break;
+                }
             }
-            frame_controller.try_wait_next(&mut fetched_conn_ids, 300);
-            // break if all connections have received current frame
-            if fetched_conn_ids.len() >= frame_controller.send_conn_ids.len() {
-                break;
-            }
+            frame_controller.clear_display_registration();
         }
-        DISPLAY_CONN_IDS.lock().unwrap().remove(&display_idx);
 
         if vs.source.is_monitor() && last_telemetry_publish.elapsed() >= Duration::from_millis(500) {
             last_telemetry_publish = Instant::now();
@@ -1618,6 +1716,9 @@ fn should_sync_encoder_fps(applied_fps: u32, current_fps: u32) -> bool {
     if current_fps == applied_fps {
         return false;
     }
+    if (applied_fps > 60) != (current_fps > 60) {
+        return true;
+    }
     let diff = current_fps.abs_diff(applied_fps);
     diff >= 5 || (applied_fps > 0 && diff.saturating_mul(5) >= applied_fps)
 }
@@ -1626,20 +1727,21 @@ fn check_qos(
     encoder: &mut Encoder,
     ratio: &mut f32,
     max_bitrate_kbps: &mut Option<u32>,
-    last_encoder_fps: &mut u32,
+    last_encoder_fps: u32,
     spf: &mut Duration,
     client_record: bool,
     send_counter: &mut usize,
     second_instant: &mut Instant,
     name: &str,
-) -> ResultType<()> {
+) -> ResultType<Option<u32>> {
     let mut video_qos = VIDEO_QOS.lock().unwrap();
     *spf = video_qos.spf();
     let current_fps = video_qos.fps();
-    if should_sync_encoder_fps(*last_encoder_fps, current_fps) {
-        *last_encoder_fps = current_fps;
-        allow_err!(encoder.set_fps(current_fps));
-    }
+    let pending_fps = if should_sync_encoder_fps(last_encoder_fps, current_fps) {
+        Some(current_fps)
+    } else {
+        None
+    };
     if *ratio != video_qos.ratio() {
         *ratio = video_qos.ratio();
         if encoder.support_changing_quality() {
@@ -1670,7 +1772,7 @@ fn check_qos(
         *send_counter = 0;
     }
     drop(video_qos);
-    Ok(())
+    Ok(pending_fps)
 }
 
 pub fn set_take_screenshot(source: VideoSource, display_idx: usize, sid: String, tx: Sender) {
@@ -1831,8 +1933,63 @@ mod tests {
         assert!(should_sync_encoder_fps(30, 60));
         assert!(should_sync_encoder_fps(60, 45));
         assert!(should_sync_encoder_fps(30, 24));
+        // Crossing the 60 fps ProMotion boundary always syncs immediately.
+        assert!(should_sync_encoder_fps(60, 61));
+        assert!(should_sync_encoder_fps(61, 60));
         // Low-fps relative threshold (>=20%) also triggers promptly.
         assert!(should_sync_encoder_fps(10, 8));
         assert!(!should_sync_encoder_fps(10, 9));
+    }
+
+    #[test]
+    fn frame_controller_decouples_vrv1_subscribers_and_skips_display_map_lock() {
+        let display_idx = 98_766usize;
+        let conn_vrv1 = 88_001i32;
+        let conn_tcp = 88_002i32;
+        {
+            let mut qos = super::VIDEO_QOS.lock().unwrap();
+            qos.on_connection_open(conn_vrv1);
+            qos.user_video_ack_required(conn_vrv1, false);
+            qos.user_vrv1_link_state(conn_vrv1, true, Some(10), Some(25_000));
+            qos.on_connection_open(conn_tcp);
+            qos.user_video_ack_required(conn_tcp, false);
+            qos.user_vrv1_link_state(conn_tcp, false, None, None);
+        }
+
+        // Pure VRV1 decoupled subscriber -> send_conn_ids stays empty and DISPLAY_CONN_IDS untouched.
+        let mut ctrl = VideoFrameController::new(display_idx);
+        let vrv1_only: HashSet<i32> = [conn_vrv1].into_iter().collect();
+        ctrl.set_send(Instant::now(), vrv1_only);
+        assert!(ctrl.send_conn_ids.is_empty());
+        assert!(
+            !super::DISPLAY_CONN_IDS
+                .lock()
+                .unwrap()
+                .contains_key(&display_idx),
+            "decoupled VRV1 frame must skip DISPLAY_CONN_IDS registration"
+        );
+
+        // Mixed subscribers -> only non-decoupled TCP subscriber remains in wait set.
+        let mixed: HashSet<i32> = [conn_vrv1, conn_tcp].into_iter().collect();
+        ctrl.set_send(Instant::now(), mixed);
+        assert_eq!(ctrl.send_conn_ids.len(), 1);
+        assert!(ctrl.send_conn_ids.contains(&conn_tcp));
+        assert!(super::DISPLAY_CONN_IDS
+            .lock()
+            .unwrap()
+            .get(&display_idx)
+            .is_some_and(|s| s.len() == 1 && s.contains(&conn_tcp)));
+
+        ctrl.reset();
+        assert!(!super::DISPLAY_CONN_IDS
+            .lock()
+            .unwrap()
+            .contains_key(&display_idx));
+
+        {
+            let mut qos = super::VIDEO_QOS.lock().unwrap();
+            qos.on_connection_close(conn_vrv1);
+            qos.on_connection_close(conn_tcp);
+        }
     }
 }

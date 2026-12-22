@@ -68,6 +68,14 @@ abstract interface class VibeRemoteStrings {
   String get qualityRetinaModeAutoHint;
   String get qualityRetinaMode1xHint;
   String get qualityRetinaModeRetinaHint;
+  String get qualityTargetFpsTitle;
+  String get qualityTargetFpsPromotionBadge;
+  String get qualityTargetFps30Short;
+  String get qualityTargetFps60Short;
+  String get qualityTargetFps120Short;
+  String get qualityTargetFps120Hint;
+  String get qualityTargetFps120CodeClarityHint;
+  String get qualityTargetFps120MetalDisabledHint;
   String get qualityHourlyUnlimited;
   String qualityHourlyMb(int mb);
   String qualityHourlyGb(String gb);
@@ -729,6 +737,25 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   String get qualityRetinaMode1xHint => '始终按 1x 逻辑分辨率采集，像素降为 1/4 更低延迟';
   @override
   String get qualityRetinaModeRetinaHint => '保留 2x 原生像素采集，锐利最高但高分屏编码开销更高';
+  @override
+  String get qualityTargetFpsTitle => '目标帧率';
+  @override
+  String get qualityTargetFpsPromotionBadge => 'ProMotion';
+  @override
+  String get qualityTargetFps30Short => '30 fps';
+  @override
+  String get qualityTargetFps60Short => '60 fps';
+  @override
+  String get qualityTargetFps120Short => '120 fps';
+  @override
+  String get qualityTargetFps120Hint =>
+      '仅 ≤2560×1600 HEVC 且 ≥20 Mbps、RTT <25 ms 直连生效，超分辨率或弱网自动回落 60 fps';
+  @override
+  String get qualityTargetFps120CodeClarityHint =>
+      '「代码清晰（VP9 4:4:4）」不支持 120 fps，切至「均衡流畅（HEVC）」生效，当前自动回落 60 fps';
+  @override
+  String get qualityTargetFps120MetalDisabledHint =>
+      '需开启「原生 Metal 渲染（Display P3）」逃生开关，当前自动回落 60 fps';
   @override
   String get qualityHourlyUnlimited => '不限（满载）';
   @override
@@ -1933,6 +1960,25 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   @override
   String get qualityRetinaModeRetinaHint =>
       'Keep 2x native pixels for sharpest text at higher encode cost';
+  @override
+  String get qualityTargetFpsTitle => 'Target frame rate';
+  @override
+  String get qualityTargetFpsPromotionBadge => 'ProMotion';
+  @override
+  String get qualityTargetFps30Short => '30 fps';
+  @override
+  String get qualityTargetFps60Short => '60 fps';
+  @override
+  String get qualityTargetFps120Short => '120 fps';
+  @override
+  String get qualityTargetFps120Hint =>
+      'Active only on ≤2560×1600 HEVC direct links with ≥20 Mbps & RTT <25 ms; auto-falls back to 60 fps otherwise';
+  @override
+  String get qualityTargetFps120CodeClarityHint =>
+      'Crisp Code (VP9 4:4:4) does not support 120 fps — switch to Balanced (HEVC); auto-falling back to 60 fps';
+  @override
+  String get qualityTargetFps120MetalDisabledHint =>
+      'Requires Native Metal Rendering (Display P3) enabled; auto-falling back to 60 fps';
   @override
   String get qualityHourlyUnlimited => 'Unlimited (max)';
   @override

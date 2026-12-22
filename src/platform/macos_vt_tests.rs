@@ -1223,3 +1223,242 @@ fn benchmark_decode_latency_420v_vs_32bgra() {
         );
     }
 }
+
+#[test]
+fn promotion_120fps_resolution_and_codec_gate_matrix() {
+    use scrap::macos_vt::mac_vt_supports_120fps;
+
+    // Supported: HEVC <= 2560x1600
+    assert!(mac_vt_supports_120fps(CodecFormat::H265, 2560, 1600));
+    assert!(mac_vt_supports_120fps(CodecFormat::H265, 2560, 1440));
+    assert!(mac_vt_supports_120fps(CodecFormat::H265, 1920, 1080));
+    assert!(mac_vt_supports_120fps(CodecFormat::H265, 1440, 900));
+
+    // Rejected: > 2560x1600 (Retina 3024x1964, 4K, 5K), H.264, VP9, zero dims
+    assert!(!mac_vt_supports_120fps(CodecFormat::H265, 3024, 1964));
+    assert!(!mac_vt_supports_120fps(CodecFormat::H265, 3840, 2160));
+    assert!(!mac_vt_supports_120fps(CodecFormat::H265, 5120, 2880));
+    assert!(!mac_vt_supports_120fps(CodecFormat::H265, 2562, 1600));
+    assert!(!mac_vt_supports_120fps(CodecFormat::H265, 2560, 1602));
+    assert!(!mac_vt_supports_120fps(CodecFormat::H264, 2560, 1600));
+    assert!(!mac_vt_supports_120fps(CodecFormat::H264, 1920, 1080));
+    assert!(!mac_vt_supports_120fps(CodecFormat::VP9, 1920, 1080));
+    assert!(!mac_vt_supports_120fps(CodecFormat::H265, 0, 1600));
+    assert!(!mac_vt_supports_120fps(CodecFormat::H265, 2560, 0));
+}
+
+#[test]
+fn async_pipelined_120fps_hevc_2560x1600_inflight1_backpressure_flush_and_sync_switch() {
+    reset_mac_vt_encode_disabled_for_test();
+    const W: usize = 2560;
+    const H: usize = 1600;
+    const NUM_FRAMES: usize = 30;
+
+    let surfaces: Vec<OwnedIoSurface> = (0..4)
+        .map(|i| create_nv12_iosurface(W, H, i + 77))
+        .collect();
+
+    let mut encoder = MacVtEncoder::new(
+        EncoderCfg::MacVt(MacVtEncoderConfig {
+            format: CodecFormat::H265,
+            width: W,
+            height: H,
+            quality: scrap::codec::BR_BEST,
+            keyframe_interval: Some(120),
+        }),
+        false,
+    )
+    .expect("create 2560x1600 HEVC encoder");
+    assert!(encoder.supports_120fps());
+    assert!(!encoder.is_async_pipelined());
+
+    encoder.set_max_bitrate(Some(30_000)).expect("set max bitrate");
+    encoder.set_fps(120).expect("set 120 fps");
+    assert_eq!(encoder.fps(), 120);
+    assert!(
+        encoder.is_async_pipelined(),
+        "HEVC 2560x1600 at 120 fps must enable async_pipelined"
+    );
+
+    let mut decoder =
+        MacVtDecoder::new_with_format(CodecFormat::H265, MacVtDecodePixelFormat::Nv12_420v)
+            .expect("create 420v HEVC decoder");
+    let mut tex = ImageTexture::default();
+
+    let mut emitted_frames = Vec::with_capacity(NUM_FRAMES);
+    let mut per_frame_ms = Vec::with_capacity(NUM_FRAMES);
+    let batch_start = Instant::now();
+
+    for i in 0..NUM_FRAMES {
+        let t0 = Instant::now();
+        let vf = encoder
+            .encode_to_message(
+                EncodeInput::Texture((surfaces[i % surfaces.len()].0, 0)),
+                (i as i64) * 8,
+            )
+            .expect("async encode frame");
+        per_frame_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        if i == 0 {
+            assert!(
+                vf.union.is_none(),
+                "first async submission must buffer 1 in-flight frame and emit 0 packets"
+            );
+        } else {
+            let frames = extract_encoded_frames(&vf);
+            assert_eq!(
+                frames.frames.len(),
+                1,
+                "in-flight=1 backpressure must emit exactly 1 previous frame per step (frame {i})"
+            );
+            emitted_frames.push(vf);
+        }
+    }
+
+    // Drain the 1 remaining tail frame on idle (`WouldBlock` -> `flush_pending`).
+    let tail = encoder.flush_pending().expect("flush tail frame");
+    assert!(tail.union.is_some(), "flush_pending must emit the final in-flight frame");
+    emitted_frames.push(tail);
+    let batch_elapsed_secs = batch_start.elapsed().as_secs_f64();
+
+    // Second flush is a clean no-op.
+    let empty_flush = encoder.flush_pending().expect("second flush");
+    assert!(empty_flush.union.is_none());
+
+    assert_eq!(emitted_frames.len(), NUM_FRAMES);
+    assert!(
+        extract_encoded_frames(&emitted_frames[0]).frames[0].key,
+        "first emitted frame must be IDR"
+    );
+
+    // Every emitted frame must decode cleanly on Apple VideoToolbox hardware.
+    for (idx, vf) in emitted_frames.iter().enumerate() {
+        let status = decoder.decode(extract_encoded_frames(vf), &mut tex);
+        assert_eq!(
+            status,
+            MacVtDecodeStatus::Frame,
+            "failed to decode async frame {idx}"
+        );
+        if idx == 0 || idx == NUM_FRAMES - 1 {
+            assert_valid_metal_nv12_pixelbuffer(tex.texture, W, H);
+        }
+    }
+
+    per_frame_ms.sort_by(|a, b| a.total_cmp(b));
+    let p50 = per_frame_ms[per_frame_ms.len() / 2];
+    let p95 = per_frame_ms[((per_frame_ms.len() - 1) * 95) / 100];
+    let mean = per_frame_ms.iter().sum::<f64>() / per_frame_ms.len() as f64;
+    let throughput_fps = (NUM_FRAMES as f64) / batch_elapsed_secs.max(1e-6);
+    println!(
+        "[E3 HEVC {}x{} async in-flight=1 ({}f)] throughput={:.1} fps | encode_call p50={:.2}ms p95={:.2}ms mean={:.2}ms",
+        W, H, NUM_FRAMES, throughput_fps, p50, p95, mean
+    );
+
+    // Switch back to 60 fps synchronous mode: zero crash, immediate sync output.
+    encoder.set_fps(60).expect("set 60 fps");
+    assert_eq!(encoder.fps(), 60);
+    assert!(!encoder.is_async_pipelined());
+    for i in 0..4usize {
+        let vf = encoder
+            .encode_to_message(
+                EncodeInput::Texture((surfaces[i % surfaces.len()].0, 0)),
+                ((NUM_FRAMES + i) as i64) * 16,
+            )
+            .expect("sync encode after returning to 60 fps");
+        let frames = extract_encoded_frames(&vf);
+        assert_eq!(frames.frames.len(), 1);
+        assert_eq!(decoder.decode(frames, &mut tex), MacVtDecodeStatus::Frame);
+    }
+
+    // Also verify the C ABI safety net: dropping 120 -> 60 fps while an async frame is still
+    // in-flight (without calling flush_pending first) forces a clean IDR on the next sync frame
+    // so the decoder never loses its GOP reference chain.
+    encoder.set_fps(120).expect("re-enable 120 fps");
+    assert!(encoder.is_async_pipelined());
+    let first_async = encoder
+        .encode_to_message(
+            EncodeInput::Texture((surfaces[0].0, 0)),
+            ((NUM_FRAMES + 10) as i64) * 16,
+        )
+        .expect("submit in-flight async frame");
+    assert!(first_async.union.is_none());
+    encoder
+        .set_fps(60)
+        .expect("drop to 60 fps while frame in-flight");
+    assert!(!encoder.is_async_pipelined());
+    let recovery_vf = encoder
+        .encode_to_message(
+            EncodeInput::Texture((surfaces[1].0, 0)),
+            ((NUM_FRAMES + 11) as i64) * 16,
+        )
+        .expect("sync encode after mid-flight downgrade");
+    let recovery_frames = extract_encoded_frames(&recovery_vf);
+    assert_eq!(recovery_frames.frames.len(), 1);
+    assert!(
+        recovery_frames.frames[0].key,
+        "downgrading mid-flight without flush must force a clean IDR keyframe"
+    );
+    assert_eq!(
+        decoder.decode(recovery_frames, &mut tex),
+        MacVtDecodeStatus::Frame
+    );
+}
+
+#[test]
+fn async_pipelined_c_abi_rejects_4k_and_h264() {
+    extern "C" {
+        fn MacVtEncoderCreate(
+            codec_id: i32,
+            width: i32,
+            height: i32,
+            bitrate_kbps: i32,
+            fps: i32,
+            gop: i32,
+        ) -> *mut c_void;
+        fn MacVtEncoderSetAsyncPipelined(handle: *mut c_void, enabled: bool) -> i32;
+        fn MacVtEncoderDestroy(handle: *mut c_void);
+    }
+
+    reset_mac_vt_encode_disabled_for_test();
+
+    // C ABI direct checks: 4K HEVC (codec_id=2) and 2560x1600 H.264 (codec_id=1) rejected (-1).
+    unsafe {
+        assert_eq!(MacVtEncoderSetAsyncPipelined(ptr::null_mut(), true), -1);
+
+        let h_4k_hevc = MacVtEncoderCreate(2, 3840, 2160, 20_000, 60, 300);
+        assert!(!h_4k_hevc.is_null(), "4K HEVC encoder create failed");
+        assert_eq!(MacVtEncoderSetAsyncPipelined(h_4k_hevc, true), -1);
+        MacVtEncoderDestroy(h_4k_hevc);
+
+        let h_h264 = MacVtEncoderCreate(1, 2560, 1600, 20_000, 60, 300);
+        assert!(!h_h264.is_null(), "2560x1600 H.264 encoder create failed");
+        assert_eq!(MacVtEncoderSetAsyncPipelined(h_h264, true), -1);
+        MacVtEncoderDestroy(h_h264);
+    }
+
+    // Rust MacVtEncoder wrapper also keeps async_pipelined=false for 4K HEVC and H.264 at 120fps.
+    for (format, w, h) in [
+        (CodecFormat::H265, 3840usize, 2160usize),
+        (CodecFormat::H264, 2560usize, 1600usize),
+    ] {
+        let mut enc = MacVtEncoder::new(
+            EncoderCfg::MacVt(MacVtEncoderConfig {
+                format,
+                width: w,
+                height: h,
+                quality: scrap::codec::BR_BALANCED,
+                keyframe_interval: Some(120),
+            }),
+            false,
+        )
+        .expect("create encoder");
+        assert!(!enc.supports_120fps());
+        enc.set_fps(120).expect("set_fps(120)");
+        assert!(
+            !enc.is_async_pipelined(),
+            "{:?} {}x{} must NOT enter async_pipelined",
+            format,
+            w,
+            h
+        );
+    }
+}

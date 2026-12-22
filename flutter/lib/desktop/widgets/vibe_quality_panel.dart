@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_quality.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/models/desktop_render_texture.dart';
 import 'package:flutter_hbb/models/model.dart';
 
 /// Reusable macOS "画面与码率" quality preset, `1–100 Mbps` ceiling slider,
@@ -26,6 +28,10 @@ class VibeQualityPanel extends StatefulWidget {
     this.showRetinaCaptureMode = false,
     this.initialRetinaCaptureMode = VibeRetinaCaptureMode.auto,
     this.onSelectRetinaCaptureMode,
+    this.showTargetFpsSelector = false,
+    this.initialTargetFps = VibeTargetFps.fps60,
+    this.onSelectTargetFps,
+    this.nativeMetalCanvasEnabled = true,
   });
 
   final QualityMonitorModel qualityMonitorModel;
@@ -40,6 +46,10 @@ class VibeQualityPanel extends StatefulWidget {
   final bool showRetinaCaptureMode;
   final VibeRetinaCaptureMode initialRetinaCaptureMode;
   final ValueChanged<VibeRetinaCaptureMode>? onSelectRetinaCaptureMode;
+  final bool showTargetFpsSelector;
+  final VibeTargetFps initialTargetFps;
+  final ValueChanged<VibeTargetFps>? onSelectTargetFps;
+  final bool nativeMetalCanvasEnabled;
 
   static const Key sliderKey = Key('vibe_bitrate_slider');
   static const Key bitrateValueKey = Key('vibe_bitrate_value');
@@ -49,12 +59,19 @@ class VibeQualityPanel extends StatefulWidget {
   static const Key activeCodecKey = Key('vibe_active_codec_label');
   static const Key hudSwitchKey = Key('vibe_hud_switch');
   static const Key retinaCaptureSectionKey = Key('vibe_retina_capture_section');
+  static const Key targetFpsSectionKey = Key('vibe_target_fps_section');
+  static const Key targetFpsPromotionBadgeKey =
+      Key('vibe_target_fps_promotion_badge');
+  static const Key targetFpsHintKey = Key('vibe_target_fps_hint');
 
   static Key presetKey(VibeQualityPreset preset) =>
       Key('vibe_preset_${preset.key}');
 
   static Key retinaCaptureModeKey(VibeRetinaCaptureMode mode) =>
       Key('vibe_retina_capture_mode_${mode.key}');
+
+  static Key targetFpsKey(VibeTargetFps targetFps) =>
+      Key('vibe_target_fps_${targetFps.fps}');
 
   /// Convenience factory wired to an active [FFI] session via existing FFI APIs.
   /// Optional [bridge] allows deterministic unit/widget testing without native FFI.
@@ -63,6 +80,8 @@ class VibeQualityPanel extends StatefulWidget {
     required FFI ffi,
     bool compact = false,
     bool showHudToggle = true,
+    bool? showTargetFpsSelector,
+    bool? nativeMetalCanvasEnabled,
     VibeQualitySessionBridge? bridge,
   }) {
     return _VibeQualitySessionLoader(
@@ -70,6 +89,8 @@ class VibeQualityPanel extends StatefulWidget {
       ffi: ffi,
       compact: compact,
       showHudToggle: showHudToggle,
+      showTargetFpsSelector: showTargetFpsSelector,
+      nativeMetalCanvasEnabled: nativeMetalCanvasEnabled,
       bridge: bridge,
     );
   }
@@ -83,6 +104,7 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
 
   late VibeQualityPreset _selectedPreset;
   late VibeRetinaCaptureMode _selectedRetinaMode;
+  late VibeTargetFps _selectedTargetFps;
   late int _sliderMbps;
   late int _lastCommittedMbps;
   Timer? _throttleTimer;
@@ -92,6 +114,7 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
     super.initState();
     _selectedPreset = widget.initialPreset;
     _selectedRetinaMode = widget.initialRetinaCaptureMode;
+    _selectedTargetFps = widget.initialTargetFps;
     _sliderMbps = clampVibeBitrateMbps(widget.initialMaxBitrateMbps);
     _lastCommittedMbps = _sliderMbps;
   }
@@ -104,6 +127,9 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
     }
     if (oldWidget.initialRetinaCaptureMode != widget.initialRetinaCaptureMode) {
       _selectedRetinaMode = widget.initialRetinaCaptureMode;
+    }
+    if (oldWidget.initialTargetFps != widget.initialTargetFps) {
+      _selectedTargetFps = widget.initialTargetFps;
     }
     if (oldWidget.initialMaxBitrateMbps != widget.initialMaxBitrateMbps) {
       final clamped = clampVibeBitrateMbps(widget.initialMaxBitrateMbps);
@@ -123,8 +149,10 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
     _throttleTimer?.cancel();
     _throttleTimer = null;
     final targetBitrate = preset.defaultBitrateMbps;
+    final presetTargetFps = VibeTargetFps.fromPreset(preset);
     setState(() {
       _selectedPreset = preset;
+      _selectedTargetFps = presetTargetFps;
       _sliderMbps = targetBitrate;
       _lastCommittedMbps = targetBitrate;
     });
@@ -137,6 +165,22 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
       _selectedRetinaMode = mode;
     });
     widget.onSelectRetinaCaptureMode?.call(mode);
+  }
+
+  void _handleSelectTargetFps(VibeTargetFps targetFps) {
+    if (_selectedTargetFps == targetFps) return;
+    _throttleTimer?.cancel();
+    _throttleTimer = null;
+    final shouldBumpBitrate = targetFps == VibeTargetFps.fps120 &&
+        _sliderMbps < kVibePromotionGateBitrateMbps;
+    setState(() {
+      _selectedTargetFps = targetFps;
+      if (shouldBumpBitrate) {
+        _sliderMbps = kVibePromotionMinBitrateMbps;
+        _lastCommittedMbps = kVibePromotionMinBitrateMbps;
+      }
+    });
+    widget.onSelectTargetFps?.call(targetFps);
   }
 
   void _handleSliderChanged(double rawValue) {
@@ -215,6 +259,10 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
                 if (widget.showRetinaCaptureMode) ...[
                   SizedBox(height: sectionGap),
                   _buildRetinaCaptureSection(glass, l10n),
+                ],
+                if (widget.showTargetFpsSelector) ...[
+                  SizedBox(height: sectionGap),
+                  _buildTargetFpsSection(glass, l10n),
                 ],
                 SizedBox(height: sectionGap),
                 _buildBitrateSliderSection(glass, l10n),
@@ -376,6 +424,126 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
             height: 1.3,
           ),
         ),
+      ],
+    );
+  }
+
+  Widget _buildTargetFpsSection(VibeGlassTheme glass, VibeStrings l10n) {
+    final is120Selected = _selectedTargetFps == VibeTargetFps.fps120;
+    final eligible120 = isVibePromotion120FpsEligibleClientSide(
+      preset: _selectedPreset,
+      nativeMetalCanvasEnabled: widget.nativeMetalCanvasEnabled,
+    );
+    final String? hint120;
+    final Color hintColor;
+    if (!is120Selected) {
+      hint120 = null;
+      hintColor = glass.textMuted;
+    } else if (!widget.nativeMetalCanvasEnabled) {
+      hint120 = l10n.qualityTargetFps120MetalDisabledHint;
+      hintColor = glass.amber;
+    } else if (_selectedPreset == VibeQualityPreset.codeClarity) {
+      hint120 = l10n.qualityTargetFps120CodeClarityHint;
+      hintColor = glass.amber;
+    } else {
+      hint120 = l10n.qualityTargetFps120Hint;
+      hintColor = glass.textMuted;
+    }
+
+    return Column(
+      key: VibeQualityPanel.targetFpsSectionKey,
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Icon(
+              Icons.shutter_speed_rounded,
+              size: 13.5,
+              color: glass.textSecondary,
+            ),
+            const SizedBox(width: 5),
+            Expanded(
+              child: Text(
+                l10n.qualityTargetFpsTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: glass.textPrimary,
+                ),
+              ),
+            ),
+            if (is120Selected) ...[
+              const SizedBox(width: 6),
+              Container(
+                key: VibeQualityPanel.targetFpsPromotionBadgeKey,
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                decoration: BoxDecoration(
+                  color: eligible120 ? glass.brandSoft : glass.amberSoft,
+                  borderRadius: BorderRadius.circular(glass.pillRadius),
+                  border: Border.all(
+                    color: (eligible120 ? glass.brandOrbitStart : glass.amber)
+                        .withAlpha(glass.isDark ? 90 : 65),
+                    width: 0.8,
+                  ),
+                ),
+                child: Text(
+                  l10n.qualityTargetFpsPromotionBadge,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: glass.monoStyle(
+                    fontSize: 10,
+                    color: eligible120 ? glass.brandOrbitStart : glass.amber,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: 6),
+        Container(
+          padding: const EdgeInsets.all(2.5),
+          decoration: BoxDecoration(
+            color: glass.isDark
+                ? const Color.fromRGBO(255, 255, 255, 0.04)
+                : const Color.fromRGBO(15, 23, 42, 0.04),
+            borderRadius: BorderRadius.circular(glass.controlRadius),
+            border: Border.all(color: glass.divider, width: 1),
+          ),
+          child: Row(
+            children: [
+              for (var i = 0; i < VibeTargetFps.values.length; i++) ...[
+                if (i > 0) const SizedBox(width: 3),
+                Expanded(
+                  child: _TargetFpsPill(
+                    key: VibeQualityPanel.targetFpsKey(VibeTargetFps.values[i]),
+                    targetFps: VibeTargetFps.values[i],
+                    selected: _selectedTargetFps == VibeTargetFps.values[i],
+                    onTap: () =>
+                        _handleSelectTargetFps(VibeTargetFps.values[i]),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (hint120 != null) ...[
+          const SizedBox(height: 4),
+          Text(
+            hint120,
+            key: VibeQualityPanel.targetFpsHintKey,
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 10.5,
+              color: hintColor,
+              height: 1.3,
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -758,18 +926,79 @@ class _RetinaModePill extends StatelessWidget {
   }
 }
 
+class _TargetFpsPill extends StatelessWidget {
+  const _TargetFpsPill({
+    super.key,
+    required this.targetFps,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final VibeTargetFps targetFps;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
+    final bg = selected ? glass.brandSoft : Colors.transparent;
+    final borderColor = selected ? glass.brandOrbitStart : Colors.transparent;
+
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 130),
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(glass.controlRadius - 2),
+              border: Border.all(
+                color: borderColor,
+                width: selected ? 1.1 : 1,
+              ),
+            ),
+            child: Text(
+              targetFps.localizedShortTitle(l10n),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: glass.monoStyle(
+                fontSize: 11,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? glass.textPrimary : glass.textSecondary,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _VibeQualitySessionLoader extends StatefulWidget {
   const _VibeQualitySessionLoader({
     super.key,
     required this.ffi,
     required this.compact,
     required this.showHudToggle,
+    this.showTargetFpsSelector,
+    this.nativeMetalCanvasEnabled,
     this.bridge,
   });
 
   final FFI ffi;
   final bool compact;
   final bool showHudToggle;
+  final bool? showTargetFpsSelector;
+  final bool? nativeMetalCanvasEnabled;
   final VibeQualitySessionBridge? bridge;
 
   @override
@@ -781,32 +1010,79 @@ class _VibeQualitySessionLoaderState extends State<_VibeQualitySessionLoader> {
   late VibeQualitySessionBridge _bridge;
   VibeQualityPreset _preset = VibeQualityPreset.codeClarity;
   VibeRetinaCaptureMode _retinaCaptureMode = VibeRetinaCaptureMode.auto;
+  VibeTargetFps _targetFps = VibeTargetFps.fps60;
   int _maxBitrateMbps = kVibeDefaultBitrateMbps;
+  bool _nativeMetalCanvasEnabled = true;
   bool _userInteracted = false;
   bool _retinaUserInteracted = false;
+  bool _targetFpsUserInteracted = false;
   Future<void> _writeChain = Future<void>.value();
   int _presetSeq = 0;
   int _retinaSeq = 0;
+  StreamSubscription<bool>? _nativeMetalSub;
 
   @override
   void initState() {
     super.initState();
     _bridge = widget.bridge ?? BindVibeQualitySessionBridge(widget.ffi.sessionId);
+    _nativeMetalCanvasEnabled = _readNativeMetalCanvasEnabled();
+    _bindNativeMetalListener();
     _loadInitial();
   }
 
   @override
   void didUpdateWidget(covariant _VibeQualitySessionLoader oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.ffi.sessionId != widget.ffi.sessionId ||
-        oldWidget.bridge != widget.bridge) {
+    final sessionChanged = oldWidget.ffi.sessionId != widget.ffi.sessionId ||
+        oldWidget.bridge != widget.bridge;
+    if (sessionChanged) {
       _bridge =
           widget.bridge ?? BindVibeQualitySessionBridge(widget.ffi.sessionId);
       _userInteracted = false;
       _retinaUserInteracted = false;
+      _targetFpsUserInteracted = false;
       _presetSeq++;
       _retinaSeq++;
+      _bindNativeMetalListener();
       _loadInitial();
+    } else if (oldWidget.nativeMetalCanvasEnabled !=
+        widget.nativeMetalCanvasEnabled) {
+      _bindNativeMetalListener();
+    }
+    _nativeMetalCanvasEnabled = _readNativeMetalCanvasEnabled();
+  }
+
+  @override
+  void dispose() {
+    _nativeMetalSub?.cancel();
+    _nativeMetalSub = null;
+    super.dispose();
+  }
+
+  bool _readNativeMetalCanvasEnabled() {
+    if (widget.nativeMetalCanvasEnabled != null) {
+      return widget.nativeMetalCanvasEnabled!;
+    }
+    return isVibeNativeMetalCanvasOptionEnabled();
+  }
+
+  void _bindNativeMetalListener() {
+    _nativeMetalSub?.cancel();
+    _nativeMetalSub = null;
+    if (widget.nativeMetalCanvasEnabled != null) return;
+    try {
+      final rx = widget.ffi.textureModel.nativeMetalCanvasOptionEnabled;
+      _nativeMetalSub = rx.listen((_) {
+        if (!mounted) return;
+        final resolved = _readNativeMetalCanvasEnabled();
+        if (_nativeMetalCanvasEnabled != resolved) {
+          setState(() {
+            _nativeMetalCanvasEnabled = resolved;
+          });
+        }
+      });
+    } catch (_) {
+      // Headless widget tests using fake FFI mocks without textureModel.
     }
   }
 
@@ -835,6 +1111,9 @@ class _VibeQualitySessionLoaderState extends State<_VibeQualitySessionLoader> {
         if (!_retinaUserInteracted) {
           _retinaCaptureMode = settings.retinaCaptureMode;
         }
+        if (!_targetFpsUserInteracted) {
+          _targetFps = settings.targetFps;
+        }
       });
     } catch (e) {
       debugPrint('Failed to load VibeQuality settings: $e');
@@ -846,7 +1125,9 @@ class _VibeQualitySessionLoaderState extends State<_VibeQualitySessionLoader> {
     int defaultBitrateMbps,
   ) {
     _userInteracted = true;
+    _targetFpsUserInteracted = true;
     _preset = preset;
+    _targetFps = VibeTargetFps.fromPreset(preset);
     _maxBitrateMbps = clampVibeBitrateMbps(defaultBitrateMbps);
     final seq = ++_presetSeq;
     final bridge = _bridge;
@@ -860,6 +1141,29 @@ class _VibeQualitySessionLoaderState extends State<_VibeQualitySessionLoader> {
         );
       } catch (e) {
         debugPrint('Failed to apply VibeQualityPreset ${preset.key}: $e');
+      }
+    }));
+  }
+
+  void _onSelectTargetFps(VibeTargetFps targetFps) {
+    _userInteracted = true;
+    _targetFpsUserInteracted = true;
+    final prevBitrate = _maxBitrateMbps;
+    _targetFps = targetFps;
+    if (targetFps == VibeTargetFps.fps120 &&
+        prevBitrate < kVibePromotionGateBitrateMbps) {
+      _maxBitrateMbps = kVibePromotionMinBitrateMbps;
+    }
+    final bridge = _bridge;
+    unawaited(_enqueueWrite(() async {
+      try {
+        await applyVibeTargetFps(
+          bridge: bridge,
+          targetFps: targetFps,
+          currentMaxBitrateMbps: prevBitrate,
+        );
+      } catch (e) {
+        debugPrint('Failed to apply $kOptionCustomFps=${targetFps.fps}: $e');
       }
     }));
   }
@@ -932,6 +1236,7 @@ class _VibeQualitySessionLoaderState extends State<_VibeQualitySessionLoader> {
           isPeerMacOS: pi.platform == kPeerPlatformMacOS,
           platformAdditions: pi.platformAdditions,
         );
+        final showTargetFps = widget.showTargetFpsSelector ?? isMacOS;
         return VibeQualityPanel(
           qualityMonitorModel: widget.ffi.qualityMonitorModel,
           initialPreset: _preset,
@@ -944,6 +1249,10 @@ class _VibeQualitySessionLoaderState extends State<_VibeQualitySessionLoader> {
           showRetinaCaptureMode: showRetina,
           initialRetinaCaptureMode: _retinaCaptureMode,
           onSelectRetinaCaptureMode: _onSelectRetinaCaptureMode,
+          showTargetFpsSelector: showTargetFps,
+          initialTargetFps: _targetFps,
+          onSelectTargetFps: _onSelectTargetFps,
+          nativeMetalCanvasEnabled: _nativeMetalCanvasEnabled,
         );
       },
     );

@@ -837,6 +837,7 @@ impl Connection {
         let mut vri1_path_rtt = Vri1PathRttTracker::default();
         let mut tx_queue_ring = crate::vibe_p2p::telemetry::StageRing::<128>::new();
         let mut last_video_display: Option<usize> = None;
+        let mut last_decoupled_send = false;
 
         async fn recv_hot_swap(
             rx: &mut Option<mpsc::Receiver<crate::vibe_p2p::upgrade::HotSwapInbound>>,
@@ -910,15 +911,36 @@ impl Connection {
                         conn.session_last_recv_time.as_ref(),
                     );
                     if (conn.is_authed_remote_conn() && !conn.disable_video) || conn.view_camera {
+                        let video_udp_active = active_kcp
+                            .as_ref()
+                            .is_some_and(|k| k.is_video_channel_active());
+                        let vrv1_srtt_ms = active_kcp.as_ref().and_then(|k| k.video_srtt_ms());
+                        let vrv1_target_kbps = active_kcp
+                            .as_ref()
+                            .and_then(|k| k.video_target_bitrate_kbps());
                         let (target_bitrate, max_bitrate_cap) = {
                             let mut qos = video_service::VIDEO_QOS.lock().unwrap();
                             qos.reset_user_on_hot_swap(id);
+                            qos.user_video_ack_required(id, conn.video_ack_required);
+                            qos.user_vrv1_link_state(
+                                id,
+                                video_udp_active,
+                                vrv1_srtt_ms,
+                                vrv1_target_kbps,
+                            );
                             (
                                 qos.bitrate(),
                                 qos.max_bitrate_kbps()
                                     .unwrap_or(super::video_qos::MAX_MAX_BITRATE_KBPS),
                             )
                         };
+                        let decoupled_send = video_udp_active
+                            && !conn.video_ack_required
+                            && video_service::vibe_decouple_capture_send_enabled();
+                        if decoupled_send && !last_decoupled_send {
+                            video_service::notify_video_frame_fetched_by_conn_id(id, None);
+                        }
+                        last_decoupled_send = decoupled_send;
                         #[cfg(target_os = "macos")]
                         if conn.is_authed_remote_conn() {
                             sync_macos_retina_capture_state(true);
@@ -979,12 +1001,31 @@ impl Connection {
                             if (conn.is_authed_remote_conn() && !conn.disable_video)
                                 || conn.view_camera
                             {
+                                let video_udp_active = active_kcp
+                                    .as_ref()
+                                    .is_some_and(|k| k.is_video_channel_active());
+                                let vrv1_srtt_ms =
+                                    active_kcp.as_ref().and_then(|k| k.video_srtt_ms());
                                 let max_cap = {
                                     let mut qos = video_service::VIDEO_QOS.lock().unwrap();
                                     qos.user_vrv1_target_bitrate_kbps(id, target_bitrate_kbps);
+                                    qos.user_video_ack_required(id, conn.video_ack_required);
+                                    qos.user_vrv1_link_state(
+                                        id,
+                                        video_udp_active,
+                                        vrv1_srtt_ms,
+                                        Some(target_bitrate_kbps),
+                                    );
                                     qos.max_bitrate_kbps()
                                         .unwrap_or(super::video_qos::MAX_MAX_BITRATE_KBPS)
                                 };
+                                let decoupled_send = video_udp_active
+                                    && !conn.video_ack_required
+                                    && video_service::vibe_decouple_capture_send_enabled();
+                                if decoupled_send && !last_decoupled_send {
+                                    video_service::notify_video_frame_fetched_by_conn_id(id, None);
+                                }
+                                last_decoupled_send = decoupled_send;
                                 if let Some(ref kcp) = active_kcp {
                                     kcp.set_video_max_bitrate_kbps(max_cap);
                                 }
@@ -1031,17 +1072,22 @@ impl Connection {
                     let video_udp_active = active_kcp
                         .as_ref()
                         .is_some_and(|k| k.is_video_channel_active());
+                    let authed_video = (conn.is_authed_remote_conn() && !conn.disable_video)
+                        || conn.view_camera;
 
                     // Feed real KCP send-queue backlog (`waitsnd` + oldest unacked age + post-FEC
                     // residual retransmits) into VideoQoS on legacy KCP video streams; when VRV1
                     // is active, GCC drives VideoQoS every 50-100ms and we only sync the user's
                     // configured max-bitrate cap.
-                    let target_bitrate = if video_udp_active
-                        && ((conn.is_authed_remote_conn() && !conn.disable_video)
-                            || conn.view_camera)
-                    {
+                    let target_bitrate = if video_udp_active && authed_video {
+                        let vrv1_srtt_ms = active_kcp.as_ref().and_then(|k| k.video_srtt_ms());
+                        let vrv1_target_kbps = active_kcp
+                            .as_ref()
+                            .and_then(|k| k.video_target_bitrate_kbps());
                         let (bitrate, max_cap) = {
-                            let qos = video_service::VIDEO_QOS.lock().unwrap();
+                            let mut qos = video_service::VIDEO_QOS.lock().unwrap();
+                            qos.user_video_ack_required(id, conn.video_ack_required);
+                            qos.user_vrv1_link_state(id, true, vrv1_srtt_ms, vrv1_target_kbps);
                             (
                                 qos.bitrate(),
                                 qos.max_bitrate_kbps()
@@ -1052,16 +1098,14 @@ impl Connection {
                             kcp.set_video_max_bitrate_kbps(max_cap);
                         }
                         bitrate
-                    } else if is_vibe_p2p
-                        && ((conn.is_authed_remote_conn() && !conn.disable_video)
-                            || conn.view_camera)
-                    {
+                    } else if is_vibe_p2p && authed_video {
                         let snap = active_kcp
                             .as_ref()
                             .map(|k| k.take_send_congestion_snapshot())
                             .unwrap_or_default();
                         let bitrate = {
                             let mut qos = video_service::VIDEO_QOS.lock().unwrap();
+                            qos.user_vrv1_link_state(id, false, None, None);
                             qos.user_kcp_congestion(
                                 id,
                                 super::video_qos::KcpCongestionSignal {
@@ -1078,8 +1122,21 @@ impl Connection {
                         }
                         bitrate
                     } else {
-                        video_service::VIDEO_QOS.lock().unwrap().bitrate()
+                        let mut qos = video_service::VIDEO_QOS.lock().unwrap();
+                        if authed_video {
+                            qos.user_vrv1_link_state(id, false, None, None);
+                        }
+                        qos.bitrate()
                     };
+                    if authed_video {
+                        let decoupled_send = video_udp_active
+                            && !conn.video_ack_required
+                            && video_service::vibe_decouple_capture_send_enabled();
+                        if decoupled_send && !last_decoupled_send {
+                            video_service::notify_video_frame_fetched_by_conn_id(id, None);
+                        }
+                        last_decoupled_send = decoupled_send;
+                    }
 
                     let hud_delay = vri1_path_rtt.fresh_rtt_ms(now).unwrap_or(conn.network_delay);
 
@@ -1617,6 +1674,36 @@ impl Connection {
                         }
                         Some(first_opt) => {
                             let now = Instant::now();
+                            let authed_video = (conn.is_authed_remote_conn() && !conn.disable_video)
+                                || conn.view_camera;
+                            let video_udp_active = active_kcp
+                                .as_ref()
+                                .is_some_and(|k| k.is_video_channel_active());
+                            let decoupled_send = authed_video
+                                && video_udp_active
+                                && !conn.video_ack_required
+                                && video_service::vibe_decouple_capture_send_enabled();
+                            if authed_video && decoupled_send != last_decoupled_send {
+                                let vrv1_srtt_ms =
+                                    active_kcp.as_ref().and_then(|k| k.video_srtt_ms());
+                                let vrv1_target_kbps = active_kcp
+                                    .as_ref()
+                                    .and_then(|k| k.video_target_bitrate_kbps());
+                                {
+                                    let mut qos = video_service::VIDEO_QOS.lock().unwrap();
+                                    qos.user_video_ack_required(id, conn.video_ack_required);
+                                    qos.user_vrv1_link_state(
+                                        id,
+                                        video_udp_active,
+                                        vrv1_srtt_ms,
+                                        vrv1_target_kbps,
+                                    );
+                                }
+                                if decoupled_send && !last_decoupled_send {
+                                    video_service::notify_video_frame_fetched_by_conn_id(id, None);
+                                }
+                                last_decoupled_send = decoupled_send;
+                            }
                             let mut outcome = VideoQueueDrainOutcome::default();
                             if let Some((instant, msg)) = first_opt {
                                 video_queue.push(instant, msg, now, &mut outcome);
@@ -1625,7 +1712,7 @@ impl Connection {
                                 video_queue.push(instant, msg, now, &mut outcome);
                             }
                             let next_item = video_queue.pop_next(now, &mut outcome);
-                            if !conn.video_ack_required {
+                            if !conn.video_ack_required && !decoupled_send {
                                 for dropped in &outcome.dropped {
                                     video_service::notify_video_frame_fetched(
                                         dropped.display,
@@ -1659,7 +1746,7 @@ impl Connection {
                                                     + Duration::from_millis(vrv1_queued_ms as u64),
                                             );
                                             last_video_display = usize::try_from(vf.display).ok();
-                                            if !conn.video_ack_required {
+                                            if !conn.video_ack_required && !decoupled_send {
                                                 video_service::notify_video_frame_fetched(
                                                     vf.display as usize,
                                                     id,
@@ -1671,7 +1758,7 @@ impl Connection {
                                     VideoSendOutcome::Congested => {
                                         if let Some(message::Union::VideoFrame(vf)) = &value.union {
                                             let display = vf.display as usize;
-                                            if !conn.video_ack_required {
+                                            if !conn.video_ack_required && !decoupled_send {
                                                 video_service::notify_video_frame_fetched(
                                                     display,
                                                     id,
@@ -1703,7 +1790,7 @@ impl Connection {
                                                     tx_queue_ring.push_duration(instant.elapsed());
                                                     last_video_display =
                                                         usize::try_from(vf.display).ok();
-                                                    if !conn.video_ack_required {
+                                                    if !conn.video_ack_required && !decoupled_send {
                                                         video_service::notify_video_frame_fetched(
                                                             vf.display as usize,
                                                             id,
@@ -2468,10 +2555,11 @@ impl Connection {
             self.lr.clone(),
         ));
         if register_video_qos {
-            video_service::VIDEO_QOS
-                .lock()
-                .unwrap()
-                .user_set_relay(self.inner.id(), self.is_relay);
+            {
+                let mut qos = video_service::VIDEO_QOS.lock().unwrap();
+                qos.user_set_relay(self.inner.id(), self.is_relay);
+                qos.user_video_ack_required(self.inner.id(), self.video_ack_required);
+            }
             #[cfg(target_os = "macos")]
             if auth_conn_type == AuthConnType::Remote {
                 sync_macos_retina_capture_state(true);
@@ -3543,6 +3631,10 @@ impl Connection {
             self.options_in_login = Some(o.clone());
         }
         self.video_ack_required = lr.video_ack_required;
+        video_service::VIDEO_QOS
+            .lock()
+            .unwrap()
+            .user_video_ack_required(self.inner.id(), self.video_ack_required);
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -5965,6 +6057,11 @@ impl Connection {
                     self.disable_video = false;
                     if let Some(authed) = self.authed_conn_id.as_mut() {
                         authed.ensure_video_qos_registered();
+                    }
+                    {
+                        let mut qos = video_service::VIDEO_QOS.lock().unwrap();
+                        qos.user_set_relay(self.inner.id(), self.is_relay);
+                        qos.user_video_ack_required(self.inner.id(), self.video_ack_required);
                     }
                     crate::vibe_kvm::host::unregister_connection(self.inner.id());
                     #[cfg(target_os = "macos")]

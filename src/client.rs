@@ -4368,6 +4368,10 @@ impl LoginConfigHandler {
             } else if constrained_relay && custom_fps > RELAY_MAX_FPS {
                 custom_fps = RELAY_MAX_FPS;
             }
+            #[cfg(target_os = "macos")]
+            if custom_fps > 60 && !scrap::macos_vt::vibe_native_metal_canvas_enabled() {
+                custom_fps = 60;
+            }
             msg.custom_fps = custom_fps;
             *self.custom_fps.lock().unwrap() = Some(custom_fps as _);
         }
@@ -4602,9 +4606,19 @@ impl LoginConfigHandler {
     /// * `fps` - The given fps.
     /// * `save_config` - Save the config.
     pub fn set_custom_fps(&mut self, fps: i32, save_config: bool) -> Message {
+        #[cfg(target_os = "macos")]
+        let effective_fps =
+            if fps > 60 && !scrap::macos_vt::vibe_native_metal_canvas_enabled() {
+                60
+            } else {
+                fps
+            };
+        #[cfg(not(target_os = "macos"))]
+        let effective_fps = fps;
+
         let mut misc = Misc::new();
         misc.set_option(OptionMessage {
-            custom_fps: fps,
+            custom_fps: effective_fps,
             ..Default::default()
         });
         let mut msg_out = Message::new();
@@ -4616,7 +4630,7 @@ impl LoginConfigHandler {
                 .insert("custom-fps".to_owned(), fps.to_string());
             self.save_config(config);
         }
-        *self.custom_fps.lock().unwrap() = Some(fps as _);
+        *self.custom_fps.lock().unwrap() = Some(effective_fps as _);
         msg_out
     }
 
@@ -7352,6 +7366,84 @@ mod auto_login_tests {
             .unwrap();
         assert_eq!(restored.custom_fps, 60);
         assert_eq!(restored.custom_image_quality, 150 << 8);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_120fps_requires_native_metal_canvas_and_caps_to_60_when_disabled() {
+        struct LocalOptGuard {
+            key: &'static str,
+            prev: String,
+        }
+        impl LocalOptGuard {
+            fn set(key: &'static str, val: &str) -> Self {
+                let prev = LocalConfig::get_option(key);
+                LocalConfig::set_option(key.to_owned(), val.to_owned());
+                Self { key, prev }
+            }
+        }
+        impl Drop for LocalOptGuard {
+            fn drop(&mut self) {
+                LocalConfig::set_option(self.key.to_owned(), self.prev.clone());
+            }
+        }
+
+        static METAL_OPT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _lock = METAL_OPT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        // Metal disabled ("N"): both get_option_message and set_custom_fps cap 120 -> 60.
+        {
+            let _metal_off = LocalOptGuard::set(keys::OPTION_VIBE_NATIVE_METAL_CANVAS, "N");
+            assert!(!scrap::macos_vt::vibe_native_metal_canvas_enabled());
+
+            let mut lc = LoginConfigHandler::default();
+            lc.id = "123456789".to_owned();
+            lc.direct = Some(true);
+            lc.config
+                .options
+                .insert("custom-fps".to_owned(), "120".to_owned());
+            let opt = lc.get_option_message(false).unwrap();
+            assert_eq!(opt.custom_fps, 60);
+            assert_eq!(*lc.custom_fps.lock().unwrap(), Some(60));
+
+            let msg = lc.set_custom_fps(120, false);
+            let sent_fps = match msg.union {
+                Some(message::Union::Misc(m)) => match m.union {
+                    Some(misc::Union::Option(o)) => o.custom_fps,
+                    _ => panic!("expected OptionMessage"),
+                },
+                _ => panic!("expected Misc"),
+            };
+            assert_eq!(sent_fps, 60);
+            assert_eq!(*lc.custom_fps.lock().unwrap(), Some(60));
+        }
+
+        // Metal enabled (""): 120 fps passes through on direct P2P.
+        {
+            let _metal_on = LocalOptGuard::set(keys::OPTION_VIBE_NATIVE_METAL_CANVAS, "");
+            assert!(scrap::macos_vt::vibe_native_metal_canvas_enabled());
+
+            let mut lc = LoginConfigHandler::default();
+            lc.id = "123456789".to_owned();
+            lc.direct = Some(true);
+            lc.config
+                .options
+                .insert("custom-fps".to_owned(), "120".to_owned());
+            let opt = lc.get_option_message(false).unwrap();
+            assert_eq!(opt.custom_fps, 120);
+            assert_eq!(*lc.custom_fps.lock().unwrap(), Some(120));
+
+            let msg = lc.set_custom_fps(120, false);
+            let sent_fps = match msg.union {
+                Some(message::Union::Misc(m)) => match m.union {
+                    Some(misc::Union::Option(o)) => o.custom_fps,
+                    _ => panic!("expected OptionMessage"),
+                },
+                _ => panic!("expected Misc"),
+            };
+            assert_eq!(sent_fps, 120);
+            assert_eq!(*lc.custom_fps.lock().unwrap(), Some(120));
+        }
     }
 
     #[test]

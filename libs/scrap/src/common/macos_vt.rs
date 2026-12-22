@@ -46,6 +46,28 @@ type MacVtEncodedPacketCallback = extern "C" fn(
 pub const CV_PIXEL_FORMAT_32BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 pub const CV_PIXEL_FORMAT_420V: u32 = u32::from_be_bytes(*b"420v");
 
+pub const PROMOTION_120FPS_MAX_WIDTH: usize = 2560;
+pub const PROMOTION_120FPS_MAX_HEIGHT: usize = 1600;
+pub const PROMOTION_120FPS_MAX_PIXELS: usize =
+    PROMOTION_120FPS_MAX_WIDTH * PROMOTION_120FPS_MAX_HEIGHT;
+
+/// Hardware resolution & codec gate single source of truth for controlled 120 fps ProMotion.
+#[inline]
+pub fn mac_vt_supports_120fps(format: CodecFormat, width: usize, height: usize) -> bool {
+    format == CodecFormat::H265
+        && width > 0
+        && height > 0
+        && width <= PROMOTION_120FPS_MAX_WIDTH
+        && height <= PROMOTION_120FPS_MAX_HEIGHT
+        && width.saturating_mul(height) <= PROMOTION_120FPS_MAX_PIXELS
+}
+
+/// Enabled on macOS when `vibe-promotion-120fps` is not `"N"`.
+#[inline]
+pub fn vibe_promotion_120fps_enabled() -> bool {
+    Config::get_option(keys::OPTION_VIBE_PROMOTION_120FPS) != "N"
+}
+
 /// Positive 64-bit flag distinguishing native macOS Metal Canvas handles (bit 62 = 1)
 /// from legacy `FlutterTexture` handles (`1, 2, 3...`, bit 62 = 0).
 pub const VIBE_METAL_CANVAS_HANDLE_BIT: u64 = 1u64 << 62;
@@ -97,6 +119,12 @@ extern "C" {
     ) -> *mut c_void;
     fn MacVtEncoderSetBitrate(handle: *mut c_void, bitrate_kbps: i32) -> i32;
     fn MacVtEncoderSetFps(handle: *mut c_void, fps: i32) -> i32;
+    fn MacVtEncoderSetAsyncPipelined(handle: *mut c_void, enabled: bool) -> i32;
+    fn MacVtEncoderFlushPending(
+        handle: *mut c_void,
+        cb: MacVtEncodedPacketCallback,
+        cb_ctx: *mut c_void,
+    ) -> i32;
     fn MacVtEncoderForceKeyframe(handle: *mut c_void);
     fn MacVtEncoderEncodeSurface(
         handle: *mut c_void,
@@ -382,6 +410,7 @@ pub struct MacVtEncoder {
     bitrate: u32,
     fps: u32,
     max_bitrate_kbps: Option<u32>,
+    async_pipelined: bool,
 }
 
 unsafe impl Send for MacVtEncoder {}
@@ -455,6 +484,11 @@ impl MacVtEncoder {
     #[inline]
     pub fn fps(&self) -> u32 {
         self.fps
+    }
+
+    #[inline]
+    pub fn is_async_pipelined(&self) -> bool {
+        self.async_pipelined
     }
 
     fn apply_bitrate(&mut self) -> ResultType<()> {
@@ -538,6 +572,7 @@ impl EncoderApi for MacVtEncoder {
                     bitrate,
                     fps: DEFAULT_FPS as u32,
                     max_bitrate_kbps: None,
+                    async_pipelined: false,
                 })
             }
             _ => Err(anyhow!("encoder type mismatch")),
@@ -636,16 +671,68 @@ impl EncoderApi for MacVtEncoder {
 
     fn set_fps(&mut self, fps: u32) -> ResultType<()> {
         let safe_fps = fps.clamp(MIN_ENCODER_FPS, MAX_ENCODER_FPS);
-        if safe_fps == self.fps {
-            return Ok(());
+        if safe_fps != self.fps {
+            let rc = unsafe { MacVtEncoderSetFps(self.handle, safe_fps as i32) };
+            if rc != 0 {
+                log::warn!("MacVtEncoderSetFps({}) returned {}", safe_fps, rc);
+            } else {
+                self.fps = safe_fps;
+            }
         }
-        let rc = unsafe { MacVtEncoderSetFps(self.handle, safe_fps as i32) };
-        if rc != 0 {
-            log::warn!("MacVtEncoderSetFps({}) returned {}", safe_fps, rc);
-        } else {
-            self.fps = safe_fps;
+        let want_async =
+            self.fps > 60 && self.supports_120fps() && vibe_promotion_120fps_enabled();
+        if want_async != self.async_pipelined {
+            let rc = unsafe { MacVtEncoderSetAsyncPipelined(self.handle, want_async) };
+            if rc == 0 {
+                self.async_pipelined = want_async;
+            } else if want_async {
+                log::warn!(
+                    "MacVtEncoderSetAsyncPipelined(true) rejected ({}) for {:?} {}x{}",
+                    rc,
+                    self.config.format,
+                    self.config.width,
+                    self.config.height
+                );
+            } else {
+                self.async_pipelined = false;
+            }
         }
         Ok(())
+    }
+
+    fn flush_pending(&mut self) -> ResultType<VideoFrame> {
+        if self.handle.is_null() || !self.async_pipelined {
+            return Ok(VideoFrame::new());
+        }
+        let mut packets: Vec<EncodedVideoFrame> = Vec::with_capacity(1);
+        let rc = unsafe {
+            MacVtEncoderFlushPending(
+                self.handle,
+                encode_packet_trampoline,
+                &mut packets as *mut _ as *mut c_void,
+            )
+        };
+        if rc < 0 {
+            bail!("MacVtEncoderFlushPending failed: {}", rc);
+        }
+        let mut vf = VideoFrame::new();
+        if packets.is_empty() {
+            return Ok(vf);
+        }
+        let frames = EncodedVideoFrames {
+            frames: packets.into(),
+            ..Default::default()
+        };
+        match self.config.format {
+            CodecFormat::H264 => vf.set_h264s(frames),
+            CodecFormat::H265 => vf.set_h265s(frames),
+            other => bail!("unsupported format: {:?}", other),
+        }
+        Ok(vf)
+    }
+
+    fn supports_120fps(&self) -> bool {
+        mac_vt_supports_120fps(self.config.format, self.config.width, self.config.height)
     }
 
     fn request_keyframe(&mut self) -> bool {
@@ -761,6 +848,20 @@ mod vt_host_bridge_test_stubs {
     #[no_mangle]
     extern "C" fn MacVtEncoderSetFps(_handle: *mut c_void, _fps: i32) -> i32 {
         -1
+    }
+
+    #[no_mangle]
+    extern "C" fn MacVtEncoderSetAsyncPipelined(_handle: *mut c_void, _enabled: bool) -> i32 {
+        -1
+    }
+
+    #[no_mangle]
+    extern "C" fn MacVtEncoderFlushPending(
+        _handle: *mut c_void,
+        _cb: MacVtEncodedPacketCallback,
+        _cb_ctx: *mut c_void,
+    ) -> i32 {
+        0
     }
 
     #[no_mangle]

@@ -427,6 +427,7 @@ pub struct Capturer {
     width: usize,
     height: usize,
     output_texture: bool,
+    max_fps: u32,
     inner: Option<quartz::Capturer>,
     slot: Arc<FrameSlot<quartz::Frame>>,
     active_texture_frame: Option<quartz::Frame>,
@@ -495,6 +496,7 @@ impl Capturer {
             width,
             height,
             output_texture: actual_output_texture,
+            max_fps: 60,
             inner: Some(inner),
             slot,
             active_texture_frame: None,
@@ -515,7 +517,7 @@ impl Capturer {
         self.inner = None;
         self.slot.clear();
         let s = self.slot.clone();
-        let cap = quartz::Capturer::new(
+        let mut cap = quartz::Capturer::new(
             self.display,
             self.width,
             self.height,
@@ -523,6 +525,9 @@ impl Capturer {
             Default::default(),
             move |inner| s.push(inner),
         )?;
+        if self.max_fps != 60 {
+            let _ = cap.set_max_fps(self.max_fps);
+        }
         self.inner = Some(cap);
         self.last_frame_fingerprint = None;
         Ok(())
@@ -530,6 +535,18 @@ impl Capturer {
 }
 
 impl crate::TraitCapturer for Capturer {
+    fn set_max_fps(&mut self, fps: u32) {
+        let clamped = fps.clamp(1, 120);
+        if self.max_fps == clamped {
+            return;
+        }
+        if let Some(inner) = self.inner.as_mut() {
+            if inner.set_max_fps(clamped) {
+                self.max_fps = clamped;
+            }
+        }
+    }
+
     fn set_output_texture(&mut self, texture: bool) {
         let want_nv12 = texture && self.width % 2 == 0 && self.height % 2 == 0;
         if self.output_texture == want_nv12 && self.inner.is_some() {

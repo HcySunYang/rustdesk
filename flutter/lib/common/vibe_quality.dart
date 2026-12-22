@@ -7,6 +7,8 @@ const int kVibeMinBitrateMbps = 1;
 const int kVibeMaxBitrateMbps = 100;
 const int kVibeDefaultBitrateMbps = 12;
 const int kVibeDefaultFps = 60;
+const int kVibePromotionGateBitrateMbps = 20;
+const int kVibePromotionMinBitrateMbps = 25;
 
 /// Three VibeRemote video quality presets aligned with Rust Core QoS defaults.
 enum VibeQualityPreset {
@@ -175,6 +177,68 @@ enum VibeRetinaCaptureMode {
   static VibeRetinaCaptureMode resolve(String? raw) {
     return tryParse(raw) ?? VibeRetinaCaptureMode.auto;
   }
+}
+
+/// Target capture/streaming frame-rate tiers (`30` / `60` / `120` ProMotion).
+enum VibeTargetFps {
+  fps30(fps: 30),
+  fps60(fps: 60),
+  fps120(fps: 120);
+
+  const VibeTargetFps({required this.fps});
+
+  final int fps;
+
+  String localizedShortTitle([VibeStrings? l10n]) {
+    final s = l10n ?? VibeL10n.current;
+    return switch (this) {
+      VibeTargetFps.fps30 => s.qualityTargetFps30Short,
+      VibeTargetFps.fps60 => s.qualityTargetFps60Short,
+      VibeTargetFps.fps120 => s.qualityTargetFps120Short,
+    };
+  }
+
+  String get shortTitle => localizedShortTitle();
+
+  /// Maps a positive FPS integer to the nearest supported tier.
+  static VibeTargetFps fromFps(int fps) {
+    if (fps < 45) return VibeTargetFps.fps30;
+    if (fps < 90) return VibeTargetFps.fps60;
+    return VibeTargetFps.fps120;
+  }
+
+  /// Resolves the default target FPS tier for a [VibeQualityPreset].
+  static VibeTargetFps fromPreset(VibeQualityPreset preset) =>
+      fromFps(preset.customFps);
+
+  /// Parses persisted `custom-fps` (`30` / `60` / `120` or nearby valid values
+  /// in `1..240`), returning `null` for empty or invalid values.
+  static VibeTargetFps? tryParse(String? raw) {
+    final trimmed = raw?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    final parsed = int.tryParse(trimmed);
+    if (parsed == null || parsed <= 0 || parsed > 240) return null;
+    return fromFps(parsed);
+  }
+
+  /// Resolves persisted `custom-fps`, falling back to [fallbackPreset]'s
+  /// default FPS tier when empty or invalid.
+  static VibeTargetFps resolve({
+    String? savedCustomFps,
+    VibeQualityPreset fallbackPreset = VibeQualityPreset.balanced,
+  }) {
+    return tryParse(savedCustomFps) ?? fromPreset(fallbackPreset);
+  }
+}
+
+/// Returns whether the local client configuration can activate 120 fps
+/// ProMotion (VP9 I444 software encoding and disabled native Metal canvas both
+/// auto-fall back to 60 fps).
+bool isVibePromotion120FpsEligibleClientSide({
+  required VibeQualityPreset preset,
+  required bool nativeMetalCanvasEnabled,
+}) {
+  return preset != VibeQualityPreset.codeClarity && nativeMetalCanvasEnabled;
 }
 
 /// Returns `true` only when the remote peer is macOS and reports a hardware
@@ -497,15 +561,17 @@ class VibeQualitySettings {
     required this.preset,
     required this.maxBitrateMbps,
     this.retinaCaptureMode = VibeRetinaCaptureMode.auto,
+    this.targetFps = VibeTargetFps.fps60,
   });
 
   final VibeQualityPreset preset;
   final int maxBitrateMbps;
   final VibeRetinaCaptureMode retinaCaptureMode;
+  final VibeTargetFps targetFps;
 }
 
-/// Loads persisted preset, bitrate ceiling, and Retina capture scaling mode for
-/// the active session.
+/// Loads persisted preset, bitrate ceiling, Retina capture scaling mode, and
+/// target frame rate for the active session.
 Future<VibeQualitySettings> loadVibeQualitySettings({
   required VibeQualitySessionBridge bridge,
 }) async {
@@ -516,6 +582,7 @@ Future<VibeQualitySettings> loadVibeQualitySettings({
   final rawBitrate = await bridge.getPeerOption(kOptionMaxBitrateMbps);
   final rawRetinaMode =
       await bridge.getPeerOption(kOptionVibeRetinaCaptureMode);
+  final rawCustomFps = await bridge.getPeerOption(kOptionCustomFps);
 
   final preset = VibeQualityPreset.resolve(
     savedPreset: savedPreset,
@@ -528,10 +595,15 @@ Future<VibeQualitySettings> loadVibeQualitySettings({
     fallbackPreset: preset,
   );
   final retinaCaptureMode = VibeRetinaCaptureMode.resolve(rawRetinaMode);
+  final targetFps = VibeTargetFps.resolve(
+    savedCustomFps: rawCustomFps,
+    fallbackPreset: preset,
+  );
   return VibeQualitySettings(
     preset: preset,
     maxBitrateMbps: maxBitrateMbps,
     retinaCaptureMode: retinaCaptureMode,
+    targetFps: targetFps,
   );
 }
 
@@ -575,4 +647,28 @@ Future<VibeRetinaCaptureMode> applyVibeRetinaCaptureMode({
 }) async {
   await bridge.setPeerOption(kOptionVibeRetinaCaptureMode, mode.key);
   return mode;
+}
+
+/// Applies [targetFps] via existing `custom-fps` FFI and, when enabling
+/// 120 fps ProMotion while [currentMaxBitrateMbps] is below the host-side
+/// 20 Mbps gate, automatically raises the bitrate ceiling to
+/// [kVibePromotionMinBitrateMbps] (25 Mbps) so GCC has headroom above 20 Mbps.
+///
+/// Returns the updated bitrate ceiling (`25`) when auto-raised, or `null` when
+/// the bitrate ceiling was left unchanged.
+Future<int?> applyVibeTargetFps({
+  required VibeQualitySessionBridge bridge,
+  required VibeTargetFps targetFps,
+  int? currentMaxBitrateMbps,
+}) async {
+  await bridge.setCustomFps(targetFps.fps);
+  if (targetFps == VibeTargetFps.fps120 &&
+      currentMaxBitrateMbps != null &&
+      currentMaxBitrateMbps < kVibePromotionGateBitrateMbps) {
+    return applyVibeMaxBitrateMbps(
+      bridge: bridge,
+      maxBitrateMbps: kVibePromotionMinBitrateMbps,
+    );
+  }
+  return null;
 }
