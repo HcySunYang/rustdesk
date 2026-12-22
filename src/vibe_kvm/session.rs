@@ -250,7 +250,7 @@ enum ManagerMsg {
     Native(crate::platform::macos::MacKvmEvent),
     Session(SessionEvent),
     Start(StartRequest),
-    Stop,
+    Stop(Option<mpsc::SyncSender<()>>),
     Pause,
     Resume,
     SwitchFocus(FocusTarget),
@@ -2497,7 +2497,7 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                     reconnect.mark_dialing();
                     spawn_headless_kvm_session(&clean_req, active_gen);
                 }
-                ManagerMsg::Stop => {
+                ManagerMsg::Stop(ack) => {
                     #[cfg(target_os = "macos")]
                     crate::vibe_desk_sync::on_controller_peer_disconnected(false);
                     reconnect.reset();
@@ -2519,6 +2519,9 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                     );
                     tap.stop();
                     close_active_session(None);
+                    if let Some(ack) = ack {
+                        let _ = ack.try_send(());
+                    }
                 }
                 ManagerMsg::Pause => {
                     cancel_all_drags(
@@ -2824,8 +2827,20 @@ pub fn cmd_start(raw: &str) {
 
 pub fn cmd_stop() {
     if let Some(tx) = MANAGER_TX.get() {
-        let _ = tx.send(ManagerMsg::Stop);
+        let _ = tx.send(ManagerMsg::Stop(None));
     }
+}
+
+pub fn cmd_stop_blocking(timeout: Duration) {
+    let Some(tx) = MANAGER_TX.get() else {
+        return;
+    };
+    let (ack_tx, ack_rx) = mpsc::sync_channel::<()>(1);
+    if tx.try_send(ManagerMsg::Stop(Some(ack_tx))).is_ok() && ack_rx.recv_timeout(timeout).is_ok() {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    crate::platform::macos::kvm_tap_stop();
 }
 
 pub fn cmd_pause() {
@@ -3823,5 +3838,27 @@ mod tests {
         assert!(!is_session_gen_active(active_gen));
         assert!(!is_session_gen_active(0));
         KvmUiHandler::new(active_gen).on_kvm_control(ctrl);
+    }
+
+    #[test]
+    fn cmd_stop_blocking_completes_cleanly_before_and_after_manager_start() {
+        let _guard = CTRL_DRAG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        let start = Instant::now();
+        cmd_stop_blocking(Duration::from_millis(500));
+        assert!(start.elapsed() < Duration::from_millis(200));
+
+        let _ = ensure_manager();
+        let stop_start = Instant::now();
+        cmd_stop_blocking(Duration::from_millis(500));
+        assert!(stop_start.elapsed() < Duration::from_millis(400));
+
+        #[cfg(target_os = "macos")]
+        {
+            crate::platform::macos::kvm_tap_stop();
+            crate::platform::macos::kvm_tap_stop();
+        }
     }
 }

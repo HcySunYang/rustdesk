@@ -1753,6 +1753,8 @@ mod macos_runtime {
         }
 
         let before_quit = || {
+            #[cfg(target_os = "macos")]
+            crate::vibe_kvm::cmd_stop_blocking(Duration::from_millis(500));
             if active_count > 0 {
                 gracefully_close_active_connections();
             } else {

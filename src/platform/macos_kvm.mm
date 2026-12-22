@@ -22,7 +22,6 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
-#include <thread>
 
 // Matches libs/enigo/src/macos/macos_impl.rs and src/platform/macos.mm.
 static constexpr int64_t kEnigoInputExtraValue = 100;
@@ -258,7 +257,11 @@ uint32_t QueryOsMajorVersion() {
 }
 
 // Controlled-side synthetic DockSwipe injection state (NEVER touched by tap callbacks or atexit).
-std::mutex g_inject_dock_swipe_mutex;
+// Heap-allocated immortal mutex avoids __cxa_atexit destruction races during exit().
+std::mutex &InjectDockSwipeMutex() {
+    static auto *mu = new std::mutex();
+    return *mu;
+}
 bool g_inject_active = false;
 uint32_t g_inject_motion = kIoHidGestureMotionHorizontal;
 bool g_inject_has_changed = false;
@@ -274,8 +277,14 @@ std::atomic<uint64_t> g_local_down_mods{0};
 
 // Lifecycle synchronization (ONLY used by MacKvmTapStart / MacKvmTapStop,
 // NEVER touched inside the CGEventTap callback or MacKvmEmergencyRestoreSilent).
-std::mutex g_lifecycle_mutex;
-std::thread g_tap_thread;
+// Uses an immortal mutex and a raw pthread_t instead of file-scope std::thread so
+// exit()/__cxa_finalize_ranges can never invoke ~std::thread() -> std::terminate().
+std::mutex &LifecycleMutex() {
+    static auto *mu = new std::mutex();
+    return *mu;
+}
+pthread_t g_tap_thread{};
+bool g_tap_thread_active = false;
 bool g_display_cb_registered = false;
 
 inline uint64_t MonotonicNowNs() {
@@ -1285,6 +1294,155 @@ struct TapStartupState {
     bool ok = false;
 };
 
+void *KvmTapThreadEntry(void *arg) {
+    auto *startup_ptr = static_cast<std::shared_ptr<TapStartupState> *>(arg);
+    std::shared_ptr<TapStartupState> startup = std::move(*startup_ptr);
+    delete startup_ptr;
+
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+
+    g_esc_count = 0;
+    g_tap_disable_count = 0;
+    g_last_rehide_ns = 0;
+    g_suppressing_dock_swipe = false;
+    g_local_dock_swipe_active = false;
+    g_local_down_mods.store(0, std::memory_order_relaxed);
+    g_suppressed_toggle_keycode.store(kNoSuppressedKeycode, std::memory_order_relaxed);
+
+    auto signal_startup = [&startup](bool ok) {
+        std::lock_guard<std::mutex> lk(startup->mu);
+        startup->ok = ok;
+        startup->done = true;
+        startup->cv.notify_one();
+    };
+
+    const CGEventMask mask =
+        CGEventMaskBit(kCGEventMouseMoved) |
+        CGEventMaskBit(kCGEventLeftMouseDown) |
+        CGEventMaskBit(kCGEventLeftMouseUp) |
+        CGEventMaskBit(kCGEventLeftMouseDragged) |
+        CGEventMaskBit(kCGEventRightMouseDown) |
+        CGEventMaskBit(kCGEventRightMouseUp) |
+        CGEventMaskBit(kCGEventRightMouseDragged) |
+        CGEventMaskBit(kCGEventOtherMouseDown) |
+        CGEventMaskBit(kCGEventOtherMouseUp) |
+        CGEventMaskBit(kCGEventOtherMouseDragged) |
+        CGEventMaskBit(kCGEventScrollWheel) |
+        CGEventMaskBit(kCGEventKeyDown) |
+        CGEventMaskBit(kCGEventKeyUp) |
+        CGEventMaskBit(kCGEventFlagsChanged);
+
+    CFMachPortRef tap = CGEventTapCreate(
+        kCGHIDEventTap,
+        kCGHeadInsertEventTap,
+        kCGEventTapOptionDefault,
+        mask,
+        KvmEventTapCallback,
+        nullptr);
+
+    if (tap == nullptr) {
+        signal_startup(false);
+        return nullptr;
+    }
+
+    CFRunLoopSourceRef source =
+        CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
+    if (source == nullptr) {
+        CFMachPortInvalidate(tap);
+        CFRelease(tap);
+        signal_startup(false);
+        return nullptr;
+    }
+
+    CFRunLoopRef rl = CFRunLoopGetCurrent();
+    CFRunLoopAddSource(rl, source, kCFRunLoopCommonModes);
+    CGEventTapEnable(tap, true);
+
+    // Attach a lightweight session-level gesture tap for DockControl (30) + Gesture (29)
+    // so Magic Mouse two-finger swipes (Spaces / full-screen switching) are intercepted in
+    // ActiveRemote without interfering with the HID tap or ActiveLocal gestures.
+    const CGEventMask gesture_mask =
+        (1ULL << kCgsEventGesture) | (1ULL << kCgsEventDockControl);
+    CFMachPortRef gesture_tap = CGEventTapCreate(
+        kCGSessionEventTap,
+        kCGHeadInsertEventTap,
+        kCGEventTapOptionDefault,
+        gesture_mask,
+        KvmGestureTapCallback,
+        nullptr);
+    CFRunLoopSourceRef gesture_source = nullptr;
+    if (gesture_tap != nullptr) {
+        gesture_source =
+            CFMachPortCreateRunLoopSource(kCFAllocatorDefault, gesture_tap, 0);
+        if (gesture_source != nullptr) {
+            CFRunLoopAddSource(rl, gesture_source, kCFRunLoopCommonModes);
+            CGEventTapEnable(gesture_tap, true);
+            g_gesture_tap.store(gesture_tap, std::memory_order_release);
+        } else {
+            CFMachPortInvalidate(gesture_tap);
+            CFRelease(gesture_tap);
+            gesture_tap = nullptr;
+        }
+    }
+
+    g_event_tap.store(tap, std::memory_order_release);
+    g_run_loop.store(rl, std::memory_order_release);
+
+    // Signal readiness only after CFRunLoopRun() has entered its active mode so an
+    // immediate CFRunLoopStop(rl) from StopTapLocked() can never miss the run loop.
+    std::shared_ptr<TapStartupState> block_startup = startup;
+    CFRunLoopPerformBlock(rl, kCFRunLoopCommonModes, ^{
+        std::lock_guard<std::mutex> lk(block_startup->mu);
+        block_startup->ok = true;
+        block_startup->done = true;
+        block_startup->cv.notify_one();
+    });
+    CFRunLoopWakeUp(rl);
+
+    CFRunLoopRun();
+
+    {
+        std::lock_guard<std::mutex> lk(startup->mu);
+        if (!startup->done) {
+            startup->ok = false;
+            startup->done = true;
+            startup->cv.notify_one();
+        }
+    }
+
+    g_run_loop.store(nullptr, std::memory_order_release);
+    g_gesture_tap.store(nullptr, std::memory_order_release);
+    g_event_tap.store(nullptr, std::memory_order_release);
+
+    if (gesture_tap != nullptr) {
+        CGEventTapEnable(gesture_tap, false);
+        CFRunLoopRemoveSource(rl, gesture_source, kCFRunLoopCommonModes);
+        CFMachPortInvalidate(gesture_tap);
+        CFRelease(gesture_source);
+        CFRelease(gesture_tap);
+    }
+
+    CGEventTapEnable(tap, false);
+    CFRunLoopRemoveSource(rl, source, kCFRunLoopCommonModes);
+    CFMachPortInvalidate(tap);
+    CFRelease(source);
+    CFRelease(tap);
+    return nullptr;
+}
+
+void JoinTapThreadLocked() {
+    if (!g_tap_thread_active) {
+        return;
+    }
+    if (pthread_equal(pthread_self(), g_tap_thread)) {
+        pthread_detach(g_tap_thread);
+    } else {
+        pthread_join(g_tap_thread, nullptr);
+    }
+    g_tap_thread_active = false;
+    g_tap_thread = {};
+}
+
 void StopTapLocked() {
     RestoreCursorToLocalInline();
 
@@ -1310,9 +1468,7 @@ void StopTapLocked() {
         CFRunLoopStop(rl);
     }
 
-    if (g_tap_thread.joinable()) {
-        g_tap_thread.join();
-    }
+    JoinTapThreadLocked();
     g_synthetic_gesture_passthrough.store(0, std::memory_order_release);
 }
 
@@ -1326,7 +1482,7 @@ extern "C" bool MacKvmTapStart(
     MacKvmEventCallback event_cb,
     MacKvmDisplayCallback display_cb,
     void *user_ctx) {
-    std::lock_guard<std::mutex> lock(g_lifecycle_mutex);
+    std::lock_guard<std::mutex> lock(LifecycleMutex());
     StopTapLocked();
 
     g_mode.store(0, std::memory_order_seq_cst);
@@ -1341,137 +1497,16 @@ extern "C" bool MacKvmTapStart(
     g_user_ctx.store(user_ctx, std::memory_order_release);
 
     auto startup = std::make_shared<TapStartupState>();
+    auto *startup_arg = new std::shared_ptr<TapStartupState>(startup);
 
-    g_tap_thread = std::thread([startup]() {
-        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-
-        g_esc_count = 0;
-        g_tap_disable_count = 0;
-        g_last_rehide_ns = 0;
-        g_suppressing_dock_swipe = false;
-        g_local_dock_swipe_active = false;
-        g_local_down_mods.store(0, std::memory_order_relaxed);
-        g_suppressed_toggle_keycode.store(kNoSuppressedKeycode, std::memory_order_relaxed);
-
-        auto signal_startup = [&startup](bool ok) {
-            std::lock_guard<std::mutex> lk(startup->mu);
-            startup->ok = ok;
-            startup->done = true;
-            startup->cv.notify_one();
-        };
-
-        const CGEventMask mask =
-            CGEventMaskBit(kCGEventMouseMoved) |
-            CGEventMaskBit(kCGEventLeftMouseDown) |
-            CGEventMaskBit(kCGEventLeftMouseUp) |
-            CGEventMaskBit(kCGEventLeftMouseDragged) |
-            CGEventMaskBit(kCGEventRightMouseDown) |
-            CGEventMaskBit(kCGEventRightMouseUp) |
-            CGEventMaskBit(kCGEventRightMouseDragged) |
-            CGEventMaskBit(kCGEventOtherMouseDown) |
-            CGEventMaskBit(kCGEventOtherMouseUp) |
-            CGEventMaskBit(kCGEventOtherMouseDragged) |
-            CGEventMaskBit(kCGEventScrollWheel) |
-            CGEventMaskBit(kCGEventKeyDown) |
-            CGEventMaskBit(kCGEventKeyUp) |
-            CGEventMaskBit(kCGEventFlagsChanged);
-
-        CFMachPortRef tap = CGEventTapCreate(
-            kCGHIDEventTap,
-            kCGHeadInsertEventTap,
-            kCGEventTapOptionDefault,
-            mask,
-            KvmEventTapCallback,
-            nullptr);
-
-        if (tap == nullptr) {
-            signal_startup(false);
-            return;
-        }
-
-        CFRunLoopSourceRef source =
-            CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
-        if (source == nullptr) {
-            CFMachPortInvalidate(tap);
-            CFRelease(tap);
-            signal_startup(false);
-            return;
-        }
-
-        CFRunLoopRef rl = CFRunLoopGetCurrent();
-        CFRunLoopAddSource(rl, source, kCFRunLoopCommonModes);
-        CGEventTapEnable(tap, true);
-
-        // Attach a lightweight session-level gesture tap for DockControl (30) + Gesture (29)
-        // so Magic Mouse two-finger swipes (Spaces / full-screen switching) are intercepted in
-        // ActiveRemote without interfering with the HID tap or ActiveLocal gestures.
-        const CGEventMask gesture_mask =
-            (1ULL << kCgsEventGesture) | (1ULL << kCgsEventDockControl);
-        CFMachPortRef gesture_tap = CGEventTapCreate(
-            kCGSessionEventTap,
-            kCGHeadInsertEventTap,
-            kCGEventTapOptionDefault,
-            gesture_mask,
-            KvmGestureTapCallback,
-            nullptr);
-        CFRunLoopSourceRef gesture_source = nullptr;
-        if (gesture_tap != nullptr) {
-            gesture_source =
-                CFMachPortCreateRunLoopSource(kCFAllocatorDefault, gesture_tap, 0);
-            if (gesture_source != nullptr) {
-                CFRunLoopAddSource(rl, gesture_source, kCFRunLoopCommonModes);
-                CGEventTapEnable(gesture_tap, true);
-                g_gesture_tap.store(gesture_tap, std::memory_order_release);
-            } else {
-                CFMachPortInvalidate(gesture_tap);
-                CFRelease(gesture_tap);
-                gesture_tap = nullptr;
-            }
-        }
-
-        g_event_tap.store(tap, std::memory_order_release);
-        g_run_loop.store(rl, std::memory_order_release);
-
-        // Signal readiness only after CFRunLoopRun() has entered its active mode so an
-        // immediate CFRunLoopStop(rl) from StopTapLocked() can never miss the run loop.
-        std::shared_ptr<TapStartupState> block_startup = startup;
-        CFRunLoopPerformBlock(rl, kCFRunLoopCommonModes, ^{
-            std::lock_guard<std::mutex> lk(block_startup->mu);
-            block_startup->ok = true;
-            block_startup->done = true;
-            block_startup->cv.notify_one();
-        });
-        CFRunLoopWakeUp(rl);
-
-        CFRunLoopRun();
-
-        {
-            std::lock_guard<std::mutex> lk(startup->mu);
-            if (!startup->done) {
-                startup->ok = false;
-                startup->done = true;
-                startup->cv.notify_one();
-            }
-        }
-
-        g_run_loop.store(nullptr, std::memory_order_release);
-        g_gesture_tap.store(nullptr, std::memory_order_release);
-        g_event_tap.store(nullptr, std::memory_order_release);
-
-        if (gesture_tap != nullptr) {
-            CGEventTapEnable(gesture_tap, false);
-            CFRunLoopRemoveSource(rl, gesture_source, kCFRunLoopCommonModes);
-            CFMachPortInvalidate(gesture_tap);
-            CFRelease(gesture_source);
-            CFRelease(gesture_tap);
-        }
-
-        CGEventTapEnable(tap, false);
-        CFRunLoopRemoveSource(rl, source, kCFRunLoopCommonModes);
-        CFMachPortInvalidate(tap);
-        CFRelease(source);
-        CFRelease(tap);
-    });
+    if (pthread_create(&g_tap_thread, nullptr, KvmTapThreadEntry, startup_arg) != 0) {
+        delete startup_arg;
+        g_event_cb.store(nullptr, std::memory_order_release);
+        g_display_cb.store(nullptr, std::memory_order_release);
+        g_user_ctx.store(nullptr, std::memory_order_release);
+        return false;
+    }
+    g_tap_thread_active = true;
 
     bool ready_ok = false;
     {
@@ -1481,9 +1516,7 @@ extern "C" bool MacKvmTapStart(
     }
 
     if (!ready_ok) {
-        if (g_tap_thread.joinable()) {
-            g_tap_thread.join();
-        }
+        JoinTapThreadLocked();
         g_event_cb.store(nullptr, std::memory_order_release);
         g_display_cb.store(nullptr, std::memory_order_release);
         g_user_ctx.store(nullptr, std::memory_order_release);
@@ -1498,7 +1531,7 @@ extern "C" bool MacKvmTapStart(
 }
 
 extern "C" void MacKvmTapStop() {
-    std::lock_guard<std::mutex> lock(g_lifecycle_mutex);
+    std::lock_guard<std::mutex> lock(LifecycleMutex());
     StopTapLocked();
 }
 
@@ -1659,7 +1692,7 @@ extern "C" void MacKvmInjectDockSwipe(
     double vel_y = std::isfinite(vel_y_f) ? static_cast<double>(vel_y_f) : 0.0;
     const uint32_t os_major = QueryOsMajorVersion();
 
-    std::lock_guard<std::mutex> lock(g_inject_dock_swipe_mutex);
+    std::lock_guard<std::mutex> lock(InjectDockSwipeMutex());
 
     if (phase == kIoHidPhaseBegan) {
         if (g_inject_active) {
@@ -1756,7 +1789,7 @@ extern "C" void MacKvmInjectDockSwipe(
 }
 
 extern "C" void MacKvmCancelActiveDockSwipe() {
-    std::lock_guard<std::mutex> lock(g_inject_dock_swipe_mutex);
+    std::lock_guard<std::mutex> lock(InjectDockSwipeMutex());
     if (g_inject_active) {
         PostSingleDockSwipeStep(
             g_inject_motion, kIoHidPhaseCancelled, 0.0, 0.0, 0.0, g_inject_os_major);
