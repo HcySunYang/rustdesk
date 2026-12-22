@@ -899,6 +899,10 @@ pub fn handle_enter_remote(
     }
 
     if let Some((ex, ey)) = entry_pos {
+        #[cfg(all(target_os = "macos", not(test)))]
+        {
+            let _ = crate::vibe_desk_sync::native::wake_display();
+        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let _ = crate::set_cursor_pos(ex, ey);

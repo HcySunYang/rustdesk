@@ -225,6 +225,37 @@ impl WakeLockPolicy {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn wake_macos_display_for_video_session() {
+    use std::process::Command;
+    if let Ok(task) = Command::new("/usr/bin/caffeinate")
+        .arg("-u")
+        .arg("-t 5")
+        .spawn()
+    {
+        super::CHILD_PROCESS.lock().unwrap().push(task);
+    }
+    log::info!("wake up macos");
+}
+
+fn wakelock_conn_counts(conns: &[AuthedConn]) -> (usize, usize) {
+    let mut conn_count = 0usize;
+    let mut remote_count = 0usize;
+    for c in conns {
+        // Headless KVM sessions (`disable_video = true`) stay connected persistently in the
+        // background and must not hold `PreventUserIdleDisplaySleep` / `PreventUserIdleSystemSleep`
+        // (which would keep the lock screen lit and bypass Desk Sync's AC/battery keep-awake policy).
+        if c.conn_type == AuthConnType::Remote && c.disable_video {
+            continue;
+        }
+        conn_count += 1;
+        if c.conn_type == AuthConnType::Remote {
+            remote_count += 1;
+        }
+    }
+    (conn_count, remote_count)
+}
+
 fn compute_wakelock_state(
     conn_count: usize,
     remote_count: usize,
@@ -2555,6 +2586,8 @@ impl Connection {
             self.lr.clone(),
         ));
         if register_video_qos {
+            #[cfg(target_os = "macos")]
+            wake_macos_display_for_video_session();
             {
                 let mut qos = video_service::VIDEO_QOS.lock().unwrap();
                 qos.user_set_relay(self.inner.id(), self.is_relay);
@@ -6029,6 +6062,7 @@ impl Connection {
                     self.disable_video = true;
                     if let Some(authed) = self.authed_conn_id.as_mut() {
                         authed.unregister_video_qos();
+                        authed.set_disable_video(true);
                     }
                     if let Some(s) = self.server.upgrade() {
                         s.write()
@@ -6057,7 +6091,10 @@ impl Connection {
                     self.disable_video = false;
                     if let Some(authed) = self.authed_conn_id.as_mut() {
                         authed.ensure_video_qos_registered();
+                        authed.set_disable_video(false);
                     }
+                    #[cfg(target_os = "macos")]
+                    wake_macos_display_for_video_session();
                     {
                         let mut qos = video_service::VIDEO_QOS.lock().unwrap();
                         qos.user_set_relay(self.inner.id(), self.is_relay);
@@ -8200,6 +8237,7 @@ pub fn get_control_permission_state(
 pub struct AuthedConn {
     pub conn_id: i32,
     pub conn_type: AuthConnType,
+    pub disable_video: bool,
     pub session_key: SessionKey,
     pub sender: mpsc::UnboundedSender<Data>,
     pub printer: bool,
@@ -8256,9 +8294,12 @@ pub mod raii {
             let printer = conn_type == crate::server::AuthConnType::Remote
                 && crate::is_support_remote_print(&lr.version)
                 && lr.my_platform == hbb_common::whoami::Platform::Windows.to_string();
+            let disable_video =
+                conn_type == crate::server::AuthConnType::Remote && !register_video_qos;
             AUTHED_CONNS.lock().unwrap().push(AuthedConn {
                 conn_id,
                 conn_type,
+                disable_video,
                 session_key,
                 sender,
                 printer,
@@ -8303,15 +8344,31 @@ pub mod raii {
             }
         }
 
+        pub fn set_disable_video(&mut self, disable_video: bool) {
+            if self.1 != AuthConnType::Remote {
+                return;
+            }
+            let mut changed = false;
+            {
+                let mut conns = AUTHED_CONNS.lock().unwrap();
+                if let Some(c) = conns.iter_mut().find(|c| c.conn_id == self.0) {
+                    if c.disable_video != disable_video {
+                        c.disable_video = disable_video;
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                Self::check_wake_lock();
+            }
+        }
+
         fn check_wake_lock() {
             WAKELOCK_THREAD_STARTED.store(true, Ordering::Release);
-            let conn_count = AUTHED_CONNS.lock().unwrap().len();
-            let remote_count = AUTHED_CONNS
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|c| c.conn_type == AuthConnType::Remote)
-                .count();
+            let (conn_count, remote_count) = {
+                let conns = AUTHED_CONNS.lock().unwrap();
+                wakelock_conn_counts(&conns)
+            };
             allow_err!(WAKELOCK_SENDER
                 .lock()
                 .unwrap()
@@ -10561,6 +10618,7 @@ mod test {
         let conn = |conn_id, conn_type, session_key| AuthedConn {
             conn_id,
             conn_type,
+            disable_video: false,
             session_key,
             sender: mpsc::unbounded_channel().0,
             printer: false,
@@ -10630,6 +10688,95 @@ mod test {
             compute_wakelock_state(1, 1, false, true, false),
             Some(false)
         );
+    }
+
+    #[test]
+    fn wakelock_conn_counts_excludes_headless_kvm_sessions() {
+        let mk = |conn_id, conn_type, disable_video| AuthedConn {
+            conn_id,
+            conn_type,
+            disable_video,
+            session_key: SessionKey {
+                peer_id: format!("peer-{conn_id}"),
+                name: String::new(),
+                session_id: conn_id as u64,
+            },
+            sender: mpsc::unbounded_channel().0,
+            printer: false,
+        };
+
+        let kvm_only = [mk(1, AuthConnType::Remote, true)];
+        let (kvm_conns, kvm_remotes) = wakelock_conn_counts(&kvm_only);
+        assert_eq!((kvm_conns, kvm_remotes), (0, 0));
+        assert_eq!(
+            compute_wakelock_state(kvm_conns, kvm_remotes, true, false, false),
+            None
+        );
+        assert_eq!(
+            compute_wakelock_state(kvm_conns, kvm_remotes, true, true, false),
+            Some(false)
+        );
+
+        let kvm_and_video = [
+            mk(1, AuthConnType::Remote, true),
+            mk(2, AuthConnType::Remote, false),
+        ];
+        assert_eq!(wakelock_conn_counts(&kvm_and_video), (1, 1));
+
+        let kvm_and_ft = [
+            mk(1, AuthConnType::Remote, true),
+            mk(3, AuthConnType::FileTransfer, false),
+        ];
+        assert_eq!(wakelock_conn_counts(&kvm_and_ft), (1, 0));
+    }
+
+    #[test]
+    fn authed_conn_set_disable_video_toggles_wakelock_eligibility() {
+        let conn_id = 910_201;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut guard = raii::AuthedConnID::new(
+            conn_id,
+            AuthConnType::Remote,
+            true,
+            SessionKey {
+                peer_id: "peer-kvm-wl".to_owned(),
+                name: "peer-kvm-wl".to_owned(),
+                session_id: 42,
+            },
+            tx,
+            LoginRequest::new(),
+        );
+        {
+            let conns = AUTHED_CONNS.lock().unwrap();
+            let mine: Vec<_> = conns
+                .iter()
+                .filter(|c| c.conn_id == conn_id)
+                .map(|c| c.disable_video)
+                .collect();
+            assert_eq!(mine, vec![false]);
+        }
+
+        guard.set_disable_video(true);
+        {
+            let conns = AUTHED_CONNS.lock().unwrap();
+            let mine: Vec<_> = conns
+                .iter()
+                .filter(|c| c.conn_id == conn_id)
+                .map(|c| c.disable_video)
+                .collect();
+            assert_eq!(mine, vec![true]);
+        }
+
+        guard.set_disable_video(false);
+        {
+            let conns = AUTHED_CONNS.lock().unwrap();
+            let mine: Vec<_> = conns
+                .iter()
+                .filter(|c| c.conn_id == conn_id)
+                .map(|c| c.disable_video)
+                .collect();
+            assert_eq!(mine, vec![false]);
+        }
     }
 
     #[tokio::test]
