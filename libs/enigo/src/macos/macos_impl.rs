@@ -47,6 +47,16 @@ const CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_2: u32 = 97;
 const CG_SCROLL_WHEEL_EVENT_SCROLL_PHASE: u32 = 99;
 const CG_SCROLL_WHEEL_EVENT_MOMENTUM_PHASE: u32 = 123;
 const CG_SCROLL_WHEEL_EVENT_IS_DIRECTION_INVERTED: u32 = 137;
+const CG_EVENT_TYPE_GESTURE: u32 = 29;
+const CG_EVENT_GESTURE_HID_TYPE: u32 = 110;
+const CG_EVENT_GESTURE_SCROLL_DELTA_X: u32 = 118;
+const CG_EVENT_GESTURE_SCROLL_DELTA_Y: u32 = 119;
+const CG_EVENT_GESTURE_PHASE: u32 = 132;
+const IOHID_EVENT_TYPE_SCROLL: i64 = 6;
+const CG_SCROLL_PHASE_BEGAN: u32 = 1;
+const CG_SCROLL_PHASE_CHANGED: u32 = 2;
+const CG_SCROLL_PHASE_ENDED: u32 = 4;
+const CG_SCROLL_PHASE_CANCELLED: u32 = 8;
 const CG_EVENT_SOURCE_USER_DATA: u32 = 42;
 const MAX_SCROLL_DELTA: i32 = 4096;
 
@@ -84,8 +94,17 @@ extern "C" {
         encoding: CFStringEncoding,
     ) -> Boolean;
 
+    fn CGEventCreate(source: &CGEventSourceRef) -> *mut MyCGEvent;
+    fn CGEventSetType(event: *mut MyCGEvent, eventType: u32);
     fn CGEventPost(tapLocation: CGEventTapLocation, event: *mut MyCGEvent);
     fn CGEventSetIntegerValueField(event: *mut MyCGEvent, field: u32, value: i64);
+    fn CGEventSetDoubleValueField(event: *mut MyCGEvent, field: u32, value: f64);
+    #[cfg(test)]
+    fn CGEventGetType(event: *mut MyCGEvent) -> u32;
+    #[cfg(test)]
+    fn CGEventGetIntegerValueField(event: *mut MyCGEvent, field: u32) -> i64;
+    #[cfg(test)]
+    fn CGEventGetDoubleValueField(event: *mut MyCGEvent, field: u32) -> f64;
     // Actually return CFDataRef which is const here, but for coding convenience, return *mut c_void
     fn TISGetInputSourceProperty(source: TISInputSourceRef, property: *const c_void)
         -> *mut c_void;
@@ -820,6 +839,21 @@ impl Enigo {
                 );
                 CGEventPost(CGEventTapLocation::HID, mouse_ev);
                 CFRelease(mouse_ev as *const std::ffi::c_void);
+
+                // AppKit's `NSEvent.trackSwipeEventWithOptions:` (used by Notification Center
+                // banner swipe-to-dismiss, Safari back/forward swipe, etc.) accumulates swipe
+                // progress and detects gesture end exclusively from the companion Gesture
+                // (type 29, subtype 6) stream that macOS hardware emits alongside ScrollWheel.
+                if let Some((gesture_phase, gesture_dx, gesture_dy)) =
+                    companion_scroll_gesture_params(is_track_pad, scroll_phase, cg_dx, cg_dy)
+                {
+                    let gesture_ev =
+                        create_scroll_gesture_event(src, gesture_phase, gesture_dx, gesture_dy);
+                    if !gesture_ev.is_null() {
+                        CGEventPost(CGEventTapLocation::HID, gesture_ev);
+                        CFRelease(gesture_ev as *const std::ffi::c_void);
+                    }
+                }
             }
         }
     }
@@ -840,6 +874,47 @@ fn normalize_scroll_delta(delta: i32) -> i32 {
     delta
         .saturating_neg()
         .clamp(-MAX_SCROLL_DELTA, MAX_SCROLL_DELTA)
+}
+
+#[inline]
+fn companion_scroll_gesture_params(
+    is_track_pad: bool,
+    scroll_phase: u32,
+    cg_dx: i32,
+    cg_dy: i32,
+) -> Option<(u32, f64, f64)> {
+    if !is_track_pad {
+        return None;
+    }
+    match scroll_phase {
+        // AppKit initializes cumulative swipe delta from the Began ScrollWheel event itself,
+        // so companion Began/Ended/Cancelled carry zero deltas to avoid double counting.
+        CG_SCROLL_PHASE_BEGAN | CG_SCROLL_PHASE_ENDED | CG_SCROLL_PHASE_CANCELLED => {
+            Some((scroll_phase, 0.0, 0.0))
+        }
+        // AppKit negates field 119 (vertical gesture delta) relative to scrollingDeltaY.
+        CG_SCROLL_PHASE_CHANGED => Some((scroll_phase, cg_dx as f64, -(cg_dy as f64))),
+        _ => None,
+    }
+}
+
+unsafe fn create_scroll_gesture_event(
+    src: &CGEventSourceRef,
+    phase: u32,
+    dx: f64,
+    dy: f64,
+) -> *mut MyCGEvent {
+    let ev = CGEventCreate(src);
+    if ev.is_null() {
+        return null_mut();
+    }
+    CGEventSetType(ev, CG_EVENT_TYPE_GESTURE);
+    CGEventSetIntegerValueField(ev, CG_EVENT_GESTURE_HID_TYPE, IOHID_EVENT_TYPE_SCROLL);
+    CGEventSetIntegerValueField(ev, CG_EVENT_GESTURE_PHASE, phase as i64);
+    CGEventSetDoubleValueField(ev, CG_EVENT_GESTURE_SCROLL_DELTA_X, dx);
+    CGEventSetDoubleValueField(ev, CG_EVENT_GESTURE_SCROLL_DELTA_Y, dy);
+    CGEventSetIntegerValueField(ev, CG_EVENT_SOURCE_USER_DATA, ENIGO_INPUT_EXTRA_VALUE);
+    ev
 }
 
 #[inline]
@@ -941,7 +1016,7 @@ unsafe impl Send for Enigo {}
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_scroll_delta, MAX_SCROLL_DELTA};
+    use super::*;
 
     #[test]
     fn scroll_delta_preserves_sign_and_clamps() {
@@ -952,5 +1027,59 @@ mod tests {
         assert_eq!(normalize_scroll_delta(-100_000), MAX_SCROLL_DELTA);
         assert_eq!(normalize_scroll_delta(i32::MIN), MAX_SCROLL_DELTA);
         assert_eq!(normalize_scroll_delta(i32::MAX), -MAX_SCROLL_DELTA);
+    }
+
+    #[test]
+    fn companion_scroll_gesture_params_maps_active_phases_only() {
+        assert_eq!(companion_scroll_gesture_params(false, 2, 30, -10), None);
+        assert_eq!(companion_scroll_gesture_params(true, 0, 30, -10), None);
+        assert_eq!(
+            companion_scroll_gesture_params(true, CG_SCROLL_PHASE_BEGAN, 12, -4),
+            Some((CG_SCROLL_PHASE_BEGAN, 0.0, 0.0))
+        );
+        assert_eq!(
+            companion_scroll_gesture_params(true, CG_SCROLL_PHASE_CHANGED, 45, -18),
+            Some((CG_SCROLL_PHASE_CHANGED, 45.0, 18.0))
+        );
+        assert_eq!(
+            companion_scroll_gesture_params(true, CG_SCROLL_PHASE_ENDED, 0, 0),
+            Some((CG_SCROLL_PHASE_ENDED, 0.0, 0.0))
+        );
+        assert_eq!(
+            companion_scroll_gesture_params(true, CG_SCROLL_PHASE_CANCELLED, 0, 0),
+            Some((CG_SCROLL_PHASE_CANCELLED, 0.0, 0.0))
+        );
+    }
+
+    #[test]
+    fn create_scroll_gesture_event_sets_expected_core_graphics_fields() {
+        let src = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
+            .expect("CGEventSource");
+        unsafe {
+            let ev = create_scroll_gesture_event(&src, CG_SCROLL_PHASE_CHANGED, 42.0, -16.0);
+            assert!(!ev.is_null());
+            assert_eq!(CGEventGetType(ev), CG_EVENT_TYPE_GESTURE);
+            assert_eq!(
+                CGEventGetIntegerValueField(ev, CG_EVENT_GESTURE_HID_TYPE),
+                IOHID_EVENT_TYPE_SCROLL
+            );
+            assert_eq!(
+                CGEventGetIntegerValueField(ev, CG_EVENT_GESTURE_PHASE),
+                CG_SCROLL_PHASE_CHANGED as i64
+            );
+            assert_eq!(
+                CGEventGetDoubleValueField(ev, CG_EVENT_GESTURE_SCROLL_DELTA_X),
+                42.0
+            );
+            assert_eq!(
+                CGEventGetDoubleValueField(ev, CG_EVENT_GESTURE_SCROLL_DELTA_Y),
+                -16.0
+            );
+            assert_eq!(
+                CGEventGetIntegerValueField(ev, CG_EVENT_SOURCE_USER_DATA),
+                ENIGO_INPUT_EXTRA_VALUE
+            );
+            CFRelease(ev as *const std::ffi::c_void);
+        }
     }
 }
