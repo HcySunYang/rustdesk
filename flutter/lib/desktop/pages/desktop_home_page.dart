@@ -38,6 +38,19 @@ class DesktopHomePage extends StatefulWidget {
 
 const borderColor = Color(0xFF2F65BA);
 
+/// Whether `DesktopHomePage` should wrap its body in upstream RustDesk's
+/// `buildRemoteBlock` gray overlay + pointer absorber.
+///
+/// Disabled for VibeRemote's macOS personal workbench (`!isIncomingOnly`) so
+/// headless / keyboard-less Macs remain operable (drag window, click update,
+/// adjust settings) under remote desktop and Vibe KVM cursor control.
+bool shouldBlockDesktopHomeRemoteInput({
+  required bool isMacOSPlatform,
+  required bool isIncomingOnly,
+}) {
+  return !(isMacOSPlatform && !isIncomingOnly);
+}
+
 class _DesktopHomePageState extends State<DesktopHomePage>
     with AutomaticKeepAliveClientMixin, WidgetsBindingObserver, WindowListener {
   final _leftPaneScrollController = ScrollController();
@@ -64,8 +77,11 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   Widget build(BuildContext context) {
     super.build(context);
     final isIncomingOnly = bind.isIncomingOnly();
-    if (isMacOS && !isIncomingOnly) {
-      return _buildBlock(child: const VibeHomeWorkbench());
+    if (!shouldBlockDesktopHomeRemoteInput(
+      isMacOSPlatform: isMacOS,
+      isIncomingOnly: isIncomingOnly,
+    )) {
+      return const VibeHomeWorkbench();
     }
     return _buildBlock(
         child: Row(
@@ -926,7 +942,11 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
-    if (state == AppLifecycleState.resumed) {
+    if (state == AppLifecycleState.resumed &&
+        shouldBlockDesktopHomeRemoteInput(
+          isMacOSPlatform: isMacOS,
+          isIncomingOnly: bind.isIncomingOnly(),
+        )) {
       shouldBeBlocked(_block, canBeBlocked);
     }
   }

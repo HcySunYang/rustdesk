@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
+import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_devices_controller.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_home_workbench.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
@@ -288,6 +289,32 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('公司 MacBook Pro'), findsOneWidget);
       expect(find.text('SETTINGS_BODY_STUB'), findsNothing);
+    });
+  });
+
+  group('DesktopHomePage remote-input block policy', () {
+    test('disables gray remote-block overlay for macOS VibeHomeWorkbench', () {
+      expect(
+        shouldBlockDesktopHomeRemoteInput(
+          isMacOSPlatform: true,
+          isIncomingOnly: false,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldBlockDesktopHomeRemoteInput(
+          isMacOSPlatform: true,
+          isIncomingOnly: true,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldBlockDesktopHomeRemoteInput(
+          isMacOSPlatform: false,
+          isIncomingOnly: false,
+        ),
+        isTrue,
+      );
     });
   });
 }

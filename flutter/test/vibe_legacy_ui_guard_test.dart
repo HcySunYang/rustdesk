@@ -365,4 +365,21 @@ const bad3 = MyTheme.accent;
       reason: 'BackdropFilter guard failed:\n${violations.join('\n')}',
     );
   });
+
+  test('DesktopHomePage never wraps macOS VibeHomeWorkbench in remote block overlay',
+      () {
+    final flutterRoot = _resolveFlutterRoot();
+    final file =
+        File('${flutterRoot.path}/lib/desktop/pages/desktop_home_page.dart');
+    expect(file.existsSync(), isTrue);
+    final stripped = _stripDartCommentsPreserveLines(file.readAsStringSync());
+    expect(
+      RegExp(r'(_buildBlock|buildRemoteBlock)\s*\([^)]*VibeHomeWorkbench')
+          .hasMatch(stripped),
+      isFalse,
+      reason:
+          'VibeHomeWorkbench must not be wrapped in _buildBlock/buildRemoteBlock '
+          '(causes gray hover overlay that blocks remote/KVM updates & window drag).',
+    );
+  });
 }
