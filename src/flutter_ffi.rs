@@ -2105,6 +2105,25 @@ pub fn session_send_mouse(session_id: SessionID, msg: String) {
                 })
                 .unwrap_or(MOUSE_SCROLL_PHASE_UNSPECIFIED);
             mask |= (phase & MOUSE_SCROLL_PHASE_MASK) << MOUSE_SCROLL_PHASE_SHIFT;
+            let dir = match m.get("inverted").map(|s| s.as_str()) {
+                Some("true") | Some("1") => MOUSE_SCROLL_DIR_NATURAL,
+                Some("false") | Some("0") => MOUSE_SCROLL_DIR_TRADITIONAL,
+                _ => {
+                    #[cfg(target_os = "macos")]
+                    {
+                        if crate::platform::macos::kvm_is_natural_scrolling_enabled() {
+                            MOUSE_SCROLL_DIR_NATURAL
+                        } else {
+                            MOUSE_SCROLL_DIR_TRADITIONAL
+                        }
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        MOUSE_SCROLL_DIR_UNSPECIFIED
+                    }
+                }
+            };
+            mask |= (dir & MOUSE_SCROLL_DIR_MASK) << MOUSE_SCROLL_DIR_SHIFT;
         }
         if let Some(session) = sessions::get_session_by_session_id(&session_id) {
             session.send_mouse(mask, x, y, alt, ctrl, shift, command);

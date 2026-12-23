@@ -433,7 +433,7 @@ pub struct MacKvmEvent {
     pub momentum_phase: u32,
     pub keycode: u16,
     pub is_autorepeat: u8,
-    pub _pad: u8,
+    pub scroll_direction_inverted: u8,
     pub flags: u64,
     pub gesture_motion: u32,
     pub gesture_phase: u32,

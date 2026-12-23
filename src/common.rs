@@ -103,6 +103,17 @@ pub mod input {
     pub const MOUSE_SCROLL_PHASE_MOMENTUM_BEGIN: i32 = 4;
     pub const MOUSE_SCROLL_PHASE_MOMENTUM_CONTINUE: i32 = 5;
     pub const MOUSE_SCROLL_PHASE_MOMENTUM_END: i32 = 6;
+
+    /// macOS scroll direction inversion (`NSEvent.isDirectionInvertedFromDevice`,
+    /// CoreGraphics field 137) encoded in bits 11..=12 of `MouseEvent.mask` for
+    /// `MOUSE_TYPE_TRACKPAD` events so AppKit fluid swipe tracking (e.g. dismissing
+    /// Notification Center banners with a Magic Mouse single-finger right swipe)
+    /// matches the sender's scroll direction semantics.
+    pub const MOUSE_SCROLL_DIR_SHIFT: i32 = 11;
+    pub const MOUSE_SCROLL_DIR_MASK: i32 = 0x3;
+    pub const MOUSE_SCROLL_DIR_UNSPECIFIED: i32 = 0;
+    pub const MOUSE_SCROLL_DIR_NATURAL: i32 = 1;
+    pub const MOUSE_SCROLL_DIR_TRADITIONAL: i32 = 2;
 }
 
 lazy_static::lazy_static! {

@@ -1,7 +1,8 @@
 use crate::{
     common::{get_supported_keyboard_modes, is_keyboard_mode_supported},
     input::{
-        MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_TYPE_DOWN, MOUSE_TYPE_MASK,
+        MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_SCROLL_DIR_MASK, MOUSE_SCROLL_DIR_NATURAL,
+        MOUSE_SCROLL_DIR_SHIFT, MOUSE_SCROLL_DIR_TRADITIONAL, MOUSE_TYPE_DOWN, MOUSE_TYPE_MASK,
         MOUSE_TYPE_TRACKPAD, MOUSE_TYPE_UP, MOUSE_TYPE_WHEEL,
     },
     ui_interface::use_texture_render,
@@ -1261,6 +1262,26 @@ impl<T: InvokeUiSession> Session<T> {
         }
         xy
     }
+}
+
+#[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
+#[inline]
+fn flip_trackpad_scroll_dir_mask(mask: i32) -> i32 {
+    let dir = (mask >> MOUSE_SCROLL_DIR_SHIFT) & MOUSE_SCROLL_DIR_MASK;
+    let flipped = match dir {
+        MOUSE_SCROLL_DIR_NATURAL => Some(MOUSE_SCROLL_DIR_TRADITIONAL),
+        MOUSE_SCROLL_DIR_TRADITIONAL => Some(MOUSE_SCROLL_DIR_NATURAL),
+        _ => None,
+    };
+    if let Some(new_dir) = flipped {
+        (mask & !(MOUSE_SCROLL_DIR_MASK << MOUSE_SCROLL_DIR_SHIFT))
+            | (new_dir << MOUSE_SCROLL_DIR_SHIFT)
+    } else {
+        mask
+    }
+}
+
+impl<T: InvokeUiSession> Session<T> {
 
     pub fn send_mouse(
         &self,
@@ -1284,6 +1305,10 @@ impl<T: InvokeUiSession> Session<T> {
         // Compute event type once using MOUSE_TYPE_MASK for reuse
         let event_type = mask & MOUSE_TYPE_MASK;
         let (x, y) = if event_type == MOUSE_TYPE_WHEEL || event_type == MOUSE_TYPE_TRACKPAD {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if event_type == MOUSE_TYPE_TRACKPAD && self.is_scroll_reverse_mode() {
+                mask = flip_trackpad_scroll_dir_mask(mask);
+            }
             self.get_scroll_xy((x, y))
         } else {
             (x, y)
@@ -2251,6 +2276,22 @@ mod tests {
 
         drop(rx);
         assert!(!should_skip_port_forward_add(&queues, 3000, 3000));
+    }
+
+    #[test]
+    fn flip_trackpad_scroll_dir_mask_swaps_explicit_directions_and_preserves_other_bits() {
+        use crate::input::{
+            MOUSE_SCROLL_DIR_UNSPECIFIED, MOUSE_SCROLL_PHASE_BEGAN, MOUSE_SCROLL_PHASE_SHIFT,
+        };
+        let base = MOUSE_TYPE_TRACKPAD | (MOUSE_SCROLL_PHASE_BEGAN << MOUSE_SCROLL_PHASE_SHIFT);
+
+        let natural = base | (MOUSE_SCROLL_DIR_NATURAL << MOUSE_SCROLL_DIR_SHIFT);
+        let traditional = base | (MOUSE_SCROLL_DIR_TRADITIONAL << MOUSE_SCROLL_DIR_SHIFT);
+        let unspecified = base | (MOUSE_SCROLL_DIR_UNSPECIFIED << MOUSE_SCROLL_DIR_SHIFT);
+
+        assert_eq!(flip_trackpad_scroll_dir_mask(natural), traditional);
+        assert_eq!(flip_trackpad_scroll_dir_mask(traditional), natural);
+        assert_eq!(flip_trackpad_scroll_dir_mask(unspecified), unspecified);
     }
 }
 

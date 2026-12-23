@@ -42,9 +42,10 @@ static constexpr uint64_t kRelevantModifierFlags =
     kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand |
     kCGEventFlagMaskShift;
 
-// CoreGraphics scroll phase fields (public enum values since macOS 10.7).
+// CoreGraphics scroll phase & direction fields (public enum values since macOS 10.7).
 static constexpr CGEventField kScrollPhaseField = static_cast<CGEventField>(99);
 static constexpr CGEventField kMomentumPhaseField = static_cast<CGEventField>(123);
+static constexpr CGEventField kScrollDirectionInvertedField = static_cast<CGEventField>(137);
 
 // Private WindowServer / DockSwipe CGEvent types & fields (consistent across macOS 10.11–27).
 static constexpr uint32_t kCgsEventGesture = 29;
@@ -117,7 +118,7 @@ struct MacKvmEvent {
     uint32_t momentum_phase;
     uint16_t keycode;
     uint8_t is_autorepeat;
-    uint8_t _pad;
+    uint8_t scroll_direction_inverted;
     uint64_t flags;
     uint32_t gesture_motion;
     uint32_t gesture_phase;
@@ -787,6 +788,8 @@ CGEventRef KvmEventTapCallback(
                 static_cast<uint32_t>(CGEventGetIntegerValueField(event, kScrollPhaseField));
             ev.momentum_phase =
                 static_cast<uint32_t>(CGEventGetIntegerValueField(event, kMomentumPhaseField));
+            ev.scroll_direction_inverted =
+                CGEventGetIntegerValueField(event, kScrollDirectionInvertedField) != 0 ? 1u : 0u;
             break;
         }
         case kCGEventKeyDown:

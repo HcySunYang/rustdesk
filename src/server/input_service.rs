@@ -1495,10 +1495,23 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
         MOUSE_TYPE_WHEEL | MOUSE_TYPE_TRACKPAD => {
             #[cfg(target_os = "macos")]
             {
-                if let Some((x, y, is_track_pad, scroll_phase, momentum_phase)) =
-                    macos_scroll_event_to_enigo_args(evt)
+                if let Some((
+                    x,
+                    y,
+                    is_track_pad,
+                    scroll_phase,
+                    momentum_phase,
+                    is_direction_inverted,
+                )) = macos_scroll_event_to_enigo_args(evt)
                 {
-                    en.mouse_scroll_xy(x, y, is_track_pad, scroll_phase, momentum_phase);
+                    en.mouse_scroll_xy(
+                        x,
+                        y,
+                        is_track_pad,
+                        scroll_phase,
+                        momentum_phase,
+                        is_direction_inverted,
+                    );
                 }
             }
 
@@ -1597,7 +1610,7 @@ pub fn handle_mouse_show_cursor_(evt: &MouseEvent, conn: i32, username: String, 
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn macos_scroll_event_to_enigo_args(
     evt: &MouseEvent,
-) -> Option<(i32, i32, bool, u32, u32)> {
+) -> Option<(i32, i32, bool, u32, u32, bool)> {
     let evt_type = evt.mask & MOUSE_TYPE_MASK;
     if evt_type != MOUSE_TYPE_WHEEL && evt_type != MOUSE_TYPE_TRACKPAD {
         return None;
@@ -1624,7 +1637,44 @@ pub(crate) fn macos_scroll_event_to_enigo_args(
         return None;
     }
     let (scroll_phase, momentum_phase) = encode_scroll_phases(phase_code);
-    Some((x, y, is_track_pad, scroll_phase, momentum_phase))
+    let is_direction_inverted = if is_track_pad {
+        let dir_code = (evt.mask >> MOUSE_SCROLL_DIR_SHIFT) & MOUSE_SCROLL_DIR_MASK;
+        resolve_scroll_direction_inverted(dir_code, default_macos_natural_scrolling)
+    } else {
+        false
+    };
+    Some((
+        x,
+        y,
+        is_track_pad,
+        scroll_phase,
+        momentum_phase,
+        is_direction_inverted,
+    ))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn default_macos_natural_scrolling() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::macos::kvm_is_natural_scrolling_enabled()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn resolve_scroll_direction_inverted(
+    dir_code: i32,
+    default_natural_scrolling: impl FnOnce() -> bool,
+) -> bool {
+    match dir_code {
+        MOUSE_SCROLL_DIR_NATURAL => true,
+        MOUSE_SCROLL_DIR_TRADITIONAL => false,
+        _ => default_natural_scrolling(),
+    }
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -3046,6 +3096,52 @@ mod cursor_shape_tests {
         );
         assert_eq!(encode_scroll_phases(7), (0, 0));
         assert_eq!(encode_scroll_phases(-1), (0, 0));
+    }
+
+    #[test]
+    fn scroll_direction_inversion_decodes_tri_state_and_fallback() {
+        assert!(resolve_scroll_direction_inverted(
+            MOUSE_SCROLL_DIR_NATURAL,
+            || panic!("fallback must not be queried for explicit natural direction")
+        ));
+        assert!(!resolve_scroll_direction_inverted(
+            MOUSE_SCROLL_DIR_TRADITIONAL,
+            || panic!("fallback must not be queried for explicit traditional direction")
+        ));
+        assert!(resolve_scroll_direction_inverted(
+            MOUSE_SCROLL_DIR_UNSPECIFIED,
+            || true
+        ));
+        assert!(!resolve_scroll_direction_inverted(
+            MOUSE_SCROLL_DIR_UNSPECIFIED,
+            || false
+        ));
+
+        let natural_swipe = MouseEvent {
+            mask: MOUSE_TYPE_TRACKPAD
+                | (MOUSE_SCROLL_PHASE_BEGAN << MOUSE_SCROLL_PHASE_SHIFT)
+                | (MOUSE_SCROLL_DIR_NATURAL << MOUSE_SCROLL_DIR_SHIFT),
+            x: 24,
+            y: 0,
+            ..Default::default()
+        };
+        assert_eq!(
+            macos_scroll_event_to_enigo_args(&natural_swipe),
+            Some((-24, 0, true, 1, 0, true))
+        );
+
+        let traditional_swipe = MouseEvent {
+            mask: MOUSE_TYPE_TRACKPAD
+                | (MOUSE_SCROLL_PHASE_BEGAN << MOUSE_SCROLL_PHASE_SHIFT)
+                | (MOUSE_SCROLL_DIR_TRADITIONAL << MOUSE_SCROLL_DIR_SHIFT),
+            x: -24,
+            y: 0,
+            ..Default::default()
+        };
+        assert_eq!(
+            macos_scroll_event_to_enigo_args(&traditional_swipe),
+            Some((24, 0, true, 1, 0, false))
+        );
     }
 
     #[test]

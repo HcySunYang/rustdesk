@@ -1,6 +1,7 @@
 use crate::common::input::{
-    MOUSE_SCROLL_PHASE_BEGAN, MOUSE_SCROLL_PHASE_CHANGED, MOUSE_SCROLL_PHASE_ENDED,
-    MOUSE_SCROLL_PHASE_MASK, MOUSE_SCROLL_PHASE_MOMENTUM_BEGIN,
+    MOUSE_SCROLL_DIR_MASK, MOUSE_SCROLL_DIR_NATURAL, MOUSE_SCROLL_DIR_SHIFT,
+    MOUSE_SCROLL_DIR_TRADITIONAL, MOUSE_SCROLL_PHASE_BEGAN, MOUSE_SCROLL_PHASE_CHANGED,
+    MOUSE_SCROLL_PHASE_ENDED, MOUSE_SCROLL_PHASE_MASK, MOUSE_SCROLL_PHASE_MOMENTUM_BEGIN,
     MOUSE_SCROLL_PHASE_MOMENTUM_CONTINUE, MOUSE_SCROLL_PHASE_MOMENTUM_END,
     MOUSE_SCROLL_PHASE_SHIFT, MOUSE_SCROLL_PHASE_UNSPECIFIED, MOUSE_TYPE_TRACKPAD,
     MOUSE_TYPE_WHEEL,
@@ -49,6 +50,8 @@ pub struct RawMacScrollEvent {
     pub scroll_phase: u32,
     /// `kCGScrollWheelEventMomentumPhase` (field 123).
     pub momentum_phase: u32,
+    /// `NSEvent.isDirectionInvertedFromDevice` (field 137, `true` when Natural Scrolling is ON).
+    pub is_direction_inverted: bool,
 }
 
 /// Maps CoreGraphics scroll/momentum phase bitmasks into `MouseEvent.mask` phase codes.
@@ -97,8 +100,14 @@ pub fn encode_macos_scroll_event(raw: RawMacScrollEvent) -> Option<MouseEvent> {
         if dx == 0 && dy == 0 && phase_code == MOUSE_SCROLL_PHASE_UNSPECIFIED {
             return None;
         }
+        let dir_code = if raw.is_direction_inverted {
+            MOUSE_SCROLL_DIR_NATURAL
+        } else {
+            MOUSE_SCROLL_DIR_TRADITIONAL
+        };
         let mask = MOUSE_TYPE_TRACKPAD
-            | ((phase_code & MOUSE_SCROLL_PHASE_MASK) << MOUSE_SCROLL_PHASE_SHIFT);
+            | ((phase_code & MOUSE_SCROLL_PHASE_MASK) << MOUSE_SCROLL_PHASE_SHIFT)
+            | ((dir_code & MOUSE_SCROLL_DIR_MASK) << MOUSE_SCROLL_DIR_SHIFT);
         Some(MouseEvent {
             mask,
             x: dx,
@@ -283,9 +292,9 @@ mod tests {
     #[cfg(not(target_os = "ios"))]
     fn simulate_controlled_macos_pipeline(
         raw: RawMacScrollEvent,
-    ) -> Option<(i32, i32, bool, u32, u32)> {
+    ) -> Option<(i32, i32, bool, u32, u32, bool)> {
         let evt = encode_macos_scroll_event(raw)?;
-        let (x, y, is_track_pad, scroll_phase, momentum_phase) =
+        let (x, y, is_track_pad, scroll_phase, momentum_phase, is_direction_inverted) =
             crate::server::input_service::macos_scroll_event_to_enigo_args(&evt)?;
         let cg_dx = enigo_normalize(x);
         let cg_dy = enigo_normalize(y);
@@ -295,34 +304,46 @@ mod tests {
         {
             return None;
         }
-        Some((cg_dx, cg_dy, is_track_pad, scroll_phase, momentum_phase))
+        Some((
+            cg_dx,
+            cg_dy,
+            is_track_pad,
+            scroll_phase,
+            momentum_phase,
+            is_direction_inverted,
+        ))
     }
 
     #[cfg(not(target_os = "ios"))]
     #[test]
     fn continuous_scroll_preserves_exact_sign_and_all_phases_end_to_end() {
         let cases = [
-            (0, -18, CG_SCROLL_PHASE_BEGAN, 0, 0, -18, 1, 0),
-            (12, -24, CG_SCROLL_PHASE_CHANGED, 0, 12, -24, 2, 0),
-            (-7, 15, CG_SCROLL_PHASE_CHANGED, 0, -7, 15, 2, 0),
-            (0, 0, CG_SCROLL_PHASE_ENDED, 0, 0, 0, 4, 0),
-            (0, 0, CG_SCROLL_PHASE_CANCELLED, 0, 0, 0, 4, 0),
-            (0, -10, 0, CG_MOMENTUM_PHASE_BEGIN, 0, -10, 0, 1),
-            (3, -5, 0, CG_MOMENTUM_PHASE_CONTINUE, 3, -5, 0, 2),
-            (0, 0, 0, CG_MOMENTUM_PHASE_END, 0, 0, 0, 3),
+            (0, -18, CG_SCROLL_PHASE_BEGAN, 0, true, 0, -18, 1, 0, true),
+            (12, -24, CG_SCROLL_PHASE_CHANGED, 0, true, 12, -24, 2, 0, true),
+            (-7, 15, CG_SCROLL_PHASE_CHANGED, 0, false, -7, 15, 2, 0, false),
+            (0, 0, CG_SCROLL_PHASE_ENDED, 0, true, 0, 0, 4, 0, true),
+            (0, 0, CG_SCROLL_PHASE_CANCELLED, 0, false, 0, 0, 4, 0, false),
+            (0, -10, 0, CG_MOMENTUM_PHASE_BEGIN, true, 0, -10, 0, 1, true),
+            (3, -5, 0, CG_MOMENTUM_PHASE_CONTINUE, false, 3, -5, 0, 2, false),
+            (0, 0, 0, CG_MOMENTUM_PHASE_END, true, 0, 0, 0, 3, true),
         ];
 
-        for (dx, dy, sp, mp, exp_dx, exp_dy, exp_sp, exp_mp) in cases {
+        for (dx, dy, sp, mp, inv, exp_dx, exp_dy, exp_sp, exp_mp, exp_inv) in cases {
             let raw = RawMacScrollEvent {
                 point_delta_x: dx,
                 point_delta_y: dy,
                 is_continuous: true,
                 scroll_phase: sp,
                 momentum_phase: mp,
+                is_direction_inverted: inv,
             };
             let res = simulate_controlled_macos_pipeline(raw)
                 .unwrap_or_else(|| panic!("expected event for {raw:?}"));
-            assert_eq!(res, (exp_dx, exp_dy, true, exp_sp, exp_mp), "case {raw:?}");
+            assert_eq!(
+                res,
+                (exp_dx, exp_dy, true, exp_sp, exp_mp, exp_inv),
+                "case {raw:?}"
+            );
         }
     }
 
@@ -336,11 +357,12 @@ mod tests {
                 is_continuous: false,
                 scroll_phase: CG_SCROLL_PHASE_CHANGED,
                 momentum_phase: CG_MOMENTUM_PHASE_CONTINUE,
+                is_direction_inverted: false,
             };
             let evt = encode_macos_scroll_event(raw).unwrap();
             assert_eq!(evt.mask & MOUSE_TYPE_MASK, MOUSE_TYPE_WHEEL);
             let res = simulate_controlled_macos_pipeline(raw).unwrap();
-            assert_eq!(res, (dx, dy, false, 0, 0));
+            assert_eq!(res, (dx, dy, false, 0, 0, false));
         }
 
         assert!(encode_macos_scroll_event(RawMacScrollEvent {
@@ -349,6 +371,7 @@ mod tests {
             is_continuous: false,
             scroll_phase: 0,
             momentum_phase: 0,
+            is_direction_inverted: false,
         })
         .is_none());
         assert!(encode_macos_scroll_event(RawMacScrollEvent {
@@ -357,6 +380,7 @@ mod tests {
             is_continuous: true,
             scroll_phase: CG_SCROLL_PHASE_MAY_BEGIN,
             momentum_phase: 0,
+            is_direction_inverted: true,
         })
         .is_none());
     }
@@ -370,11 +394,12 @@ mod tests {
             is_continuous: true,
             scroll_phase: CG_SCROLL_PHASE_CHANGED,
             momentum_phase: 0,
+            is_direction_inverted: true,
         };
         let res = simulate_controlled_macos_pipeline(raw).unwrap();
         assert_eq!(
             res,
-            (-MAX_KVM_SCROLL_DELTA, MAX_KVM_SCROLL_DELTA, true, 2, 0)
+            (-MAX_KVM_SCROLL_DELTA, MAX_KVM_SCROLL_DELTA, true, 2, 0, true)
         );
     }
 

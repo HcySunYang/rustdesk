@@ -2094,6 +2094,7 @@ fn run_manager_loop(rx: mpsc::Receiver<ManagerMsg>) {
                                         is_continuous: ev.scroll_is_continuous != 0,
                                         scroll_phase: ev.scroll_phase,
                                         momentum_phase: ev.momentum_phase,
+                                        is_direction_inverted: ev.scroll_direction_inverted != 0,
                                     })
                                 }
                                 crate::platform::macos::MAC_KVM_EVENT_DOCK_SWIPE => {

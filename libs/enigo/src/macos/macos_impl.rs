@@ -46,6 +46,7 @@ const CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_1: u32 = 96;
 const CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_2: u32 = 97;
 const CG_SCROLL_WHEEL_EVENT_SCROLL_PHASE: u32 = 99;
 const CG_SCROLL_WHEEL_EVENT_MOMENTUM_PHASE: u32 = 123;
+const CG_SCROLL_WHEEL_EVENT_IS_DIRECTION_INVERTED: u32 = 137;
 const CG_EVENT_SOURCE_USER_DATA: u32 = 42;
 const MAX_SCROLL_DELTA: i32 = 4096;
 
@@ -362,11 +363,11 @@ impl MouseControllable for Enigo {
     }
 
     fn mouse_scroll_x(&mut self, length: i32) {
-        self.mouse_scroll_xy(length, 0, false, 0, 0);
+        self.mouse_scroll_xy(length, 0, false, 0, 0, false);
     }
 
     fn mouse_scroll_y(&mut self, length: i32) {
-        self.mouse_scroll_xy(0, length, false, 0, 0);
+        self.mouse_scroll_xy(0, length, false, 0, 0, false);
     }
 }
 
@@ -756,6 +757,7 @@ impl Enigo {
         is_track_pad: bool,
         scroll_phase: u32,
         momentum_phase: u32,
+        is_direction_inverted: bool,
     ) {
         let cg_dx = normalize_scroll_delta(dx);
         let cg_dy = normalize_scroll_delta(dy);
@@ -805,6 +807,11 @@ impl Enigo {
                         CG_SCROLL_WHEEL_EVENT_MOMENTUM_PHASE,
                         momentum_phase as i64,
                     );
+                    CGEventSetIntegerValueField(
+                        mouse_ev,
+                        CG_SCROLL_WHEEL_EVENT_IS_DIRECTION_INVERTED,
+                        i64::from(is_direction_inverted),
+                    );
                 }
                 CGEventSetIntegerValueField(
                     mouse_ev,
@@ -819,12 +826,12 @@ impl Enigo {
 
     /// handle scroll vertically
     pub fn mouse_scroll_y(&mut self, length: i32, is_track_pad: bool) {
-        self.mouse_scroll_xy(0, length, is_track_pad, 0, 0)
+        self.mouse_scroll_xy(0, length, is_track_pad, 0, 0, false)
     }
 
     /// handle scroll horizontally
     pub fn mouse_scroll_x(&mut self, length: i32, is_track_pad: bool) {
-        self.mouse_scroll_xy(length, 0, is_track_pad, 0, 0)
+        self.mouse_scroll_xy(length, 0, is_track_pad, 0, 0, false)
     }
 }
 

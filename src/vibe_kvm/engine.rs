@@ -662,6 +662,7 @@ pub fn encode_kvm_scroll(raw: RawMacScrollEvent, invert: bool, multiplier: f32) 
         is_continuous: raw.is_continuous,
         scroll_phase: raw.scroll_phase,
         momentum_phase: raw.momentum_phase,
+        is_direction_inverted: raw.is_direction_inverted ^ invert,
     };
     let evt = encode_macos_scroll_event(calibrated)?;
     let mut msg = Message::new();
@@ -2310,18 +2311,24 @@ mod tests {
             other => panic!("expected MouseEvent up, got {other:?}"),
         }
 
-        // Scroll invert + multiplier calibration preserves phase and sign
+        // Scroll invert + multiplier calibration preserves phase, sign, and flips direction flag
         let raw = RawMacScrollEvent {
             point_delta_x: 4,
             point_delta_y: -10,
             is_continuous: true,
             scroll_phase: CG_SCROLL_PHASE_CHANGED,
             momentum_phase: CG_MOMENTUM_PHASE_CONTINUE,
+            is_direction_inverted: true,
         };
         let msg = encode_kvm_scroll(raw, true, 1.5).unwrap();
         match msg.union {
             Some(message::Union::MouseEvent(me)) => {
                 assert_eq!(me.mask & MOUSE_TYPE_MASK, MOUSE_TYPE_TRACKPAD);
+                assert_eq!(
+                    (me.mask >> crate::common::input::MOUSE_SCROLL_DIR_SHIFT)
+                        & crate::common::input::MOUSE_SCROLL_DIR_MASK,
+                    crate::common::input::MOUSE_SCROLL_DIR_TRADITIONAL
+                );
                 assert_eq!(me.x, -6);
                 assert_eq!(me.y, 15);
             }
@@ -2335,6 +2342,7 @@ mod tests {
             is_continuous: false,
             scroll_phase: 0,
             momentum_phase: 0,
+            is_direction_inverted: false,
         };
         let msg2 = encode_kvm_scroll(tiny, false, 0.25).unwrap();
         match msg2.union {
