@@ -37,6 +37,7 @@ pub type DeskSyncEventCallback = Arc<dyn Fn(DeskSyncOsEvent) + Send + Sync>;
 extern "C" {
     fn MacDeskSyncLockScreenImmediate() -> bool;
     fn MacDeskSyncWakeDisplay() -> bool;
+    fn MacDeskSyncWakeDisplayIfAsleep() -> bool;
     fn MacDeskSyncIsScreenLocked() -> bool;
     fn MacDeskSyncStartObserver(callback: extern "C" fn(u32)) -> bool;
     fn MacDeskSyncStopObserver();
@@ -71,7 +72,13 @@ pub fn lock_screen_immediate() -> bool {
 }
 
 pub fn wake_display() -> bool {
+    ensure_keep_awake_shutdown_hook();
     unsafe { MacDeskSyncWakeDisplay() }
+}
+
+pub fn wake_display_if_asleep() -> bool {
+    ensure_keep_awake_shutdown_hook();
+    unsafe { MacDeskSyncWakeDisplayIfAsleep() }
 }
 
 pub fn is_screen_locked() -> bool {
@@ -257,5 +264,14 @@ mod tests {
             release_all_keep_awake_silent();
             drop(guard);
         }
+    }
+
+    #[test]
+    fn wake_display_timed_assertion_reuses_and_cleans_up() {
+        assert!(wake_display());
+        assert!(wake_display());
+        let _ = wake_display_if_asleep();
+        release_all_keep_awake_silent();
+        release_all_keep_awake_silent();
     }
 }

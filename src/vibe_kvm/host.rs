@@ -151,6 +151,11 @@ mod macos_cg {
             active_displays: *mut u32,
             display_count: *mut u32,
         ) -> i32;
+        fn CGGetOnlineDisplayList(
+            max_displays: u32,
+            online_displays: *mut u32,
+            display_count: *mut u32,
+        ) -> i32;
         fn CGDisplayBounds(display: u32) -> CGRect;
         fn CGMainDisplayID() -> u32;
     }
@@ -164,7 +169,13 @@ mod macos_cg {
             CGGetActiveDisplayList(MAX_DISPLAYS as u32, ids.as_mut_ptr(), &mut count)
         };
         if err != 0 || count == 0 {
-            return Vec::new();
+            count = 0;
+            let online_err = unsafe {
+                CGGetOnlineDisplayList(MAX_DISPLAYS as u32, ids.as_mut_ptr(), &mut count)
+            };
+            if online_err != 0 || count == 0 {
+                return Vec::new();
+            }
         }
         let main_id = unsafe { CGMainDisplayID() };
         let len = (count as usize).min(MAX_DISPLAYS);
@@ -835,6 +846,13 @@ pub fn handle_enter_remote(
     sender: ConnInner,
     enter: &KvmEnterRemote,
 ) -> Option<(i32, i32)> {
+    // Wake sleeping displays unconditionally before querying geometry or computing entry_pos:
+    // displays asleep on macOS may momentarily yield an empty active display list.
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        let _ = crate::vibe_desk_sync::native::wake_display();
+    }
+
     let displays = query_logical_displays();
     let entry_edge = enter
         .entry_edge
@@ -852,7 +870,6 @@ pub fn handle_enter_remote(
         enter.corner_deadzone_px,
         enter.edge_push_threshold_px,
     );
-    let entry_pos = ratio_to_entry_pos(&displays, None, entry_edge, deadzone, enter.axis_ratio);
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let pre_warp_pos = crate::get_cursor_pos();
@@ -860,7 +877,7 @@ pub fn handle_enter_remote(
     let pre_warp_pos: Option<(i32, i32)> = None;
 
     let baseline = host_pasteboard_change_count();
-    {
+    let entry_pos = {
         let mut map = HOST_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
         let session = map.entry(conn_id).or_insert_with(|| HostKvmSession {
             sender: sender.clone(),
@@ -875,7 +892,11 @@ pub fn handle_enter_remote(
             active_dock_swipe: false,
         });
         session.sender = sender;
-        session.displays = displays;
+        if !displays.is_empty() {
+            session.displays = displays;
+        }
+        let entry_pos =
+            ratio_to_entry_pos(&session.displays, None, entry_edge, deadzone, enter.axis_ratio);
         session.drag_pasteboard_baseline = baseline;
         session.active_return_edge = Some(EdgeTriggerConfig {
             target_display_id: None,
@@ -896,13 +917,10 @@ pub fn handle_enter_remote(
             }
         });
         ACTIVE_HOST_KVM_COUNT.store(map.len(), Ordering::Release);
-    }
+        entry_pos
+    };
 
     if let Some((ex, ey)) = entry_pos {
-        #[cfg(all(target_os = "macos", not(test)))]
-        {
-            let _ = crate::vibe_desk_sync::native::wake_display();
-        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
             let _ = crate::set_cursor_pos(ex, ey);

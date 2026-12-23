@@ -1906,6 +1906,10 @@ impl Connection {
             match receiver.recv_timeout(std::time::Duration::from_millis(500)) {
                 Ok(v) => match v {
                     MessageInput::Mouse(mouse_input) => {
+                        #[cfg(all(target_os = "macos", not(test)))]
+                        {
+                            let _ = crate::vibe_desk_sync::native::wake_display_if_asleep();
+                        }
                         handle_mouse(
                             &mouse_input.msg,
                             mouse_input.conn_id,
@@ -1916,6 +1920,10 @@ impl Connection {
                         );
                     }
                     MessageInput::Key((mut msg, press)) => {
+                        #[cfg(all(target_os = "macos", not(test)))]
+                        {
+                            let _ = crate::vibe_desk_sync::native::wake_display_if_asleep();
+                        }
                         // Set the press state to false, use `down` only in `handle_key()`.
                         msg.press = false;
                         if press {
