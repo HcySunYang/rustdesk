@@ -2,8 +2,8 @@
 
 > **唯一真相源**：任务顺序、前置依赖、负责角色、状态与完成摘要仅在本文件维护。
 > **状态图例**：`[ ]` 待开始 · `[~]` 进行中 · `[x]` 已完成 · `[!]` 阻塞
-> **当前聚焦范围（`2026-12-05` 用户决策）**：当前仅聚焦 **macOS 端**（Phase 0 + Phase 1A + Phase 1B 全部代码与首版 Developer ID 签名公证 `.dmg` 已交付，进入双 Mac 真机实测打磨）；**iOS / iPadOS（Phase 2A / 2B，`2.1`–`2.6b`）暂缓**，待后续按需重启。
-> **参考规格**：[PRD.md](./PRD.md) · [**统一执行大纲 (outline.md)**](./outline.md) · [anti-regression-benchmark-spec.md](./anti-regression-benchmark-spec.md) · [p2p-traversal-spec.md](./p2p-traversal-spec.md) · [low-latency-spec.md](./low-latency-spec.md) · [client-excellence-spec.md](./client-excellence-spec.md) · [uu-gap-diagnosis-and-roadmap.md](./uu-gap-diagnosis-and-roadmap.md) · [input-share/spec.md](./input-share/spec.md) · [input-share/ui-ux-spec.md](./input-share/ui-ux-spec.md) · [desk-sync/research.md](./desk-sync/research.md) · [desk-sync/spec.md](./desk-sync/spec.md) · [desk-sync/ui-ux-spec.md](./desk-sync/ui-ux-spec.md) · [tailscale-reuse/spec.md](./tailscale-reuse/spec.md) · [vip-pass/spec.md](./vip-pass/spec.md) · [user-system-spec.md](./user-system-spec.md) · [auto-update-spec.md](./auto-update-spec.md) · [i18n-spec.md](./i18n-spec.md) · [legacy-ui-cleanup-spec.md](./design/legacy-ui-cleanup-spec.md) · [aliyun-resource-spec.md](./infra/aliyun-resource-spec.md) · [portal-launch-spec.md](./infra/portal-launch-spec.md) · [macos-ui-spec.md](./design/macos-ui-spec.md) · [portal-ui-spec.md](./design/portal-ui-spec.md) · [**AI Agent 20 步执行手册 (execution-plan.md)**](./execution-plan.md)
+> **当前聚焦范围（`2026-12-25` 用户决策）**：macOS 主力阶段（Phase 0 → Phase 1O）全部核心研发已交付；**正式启动 Phase 2 · VibeRemote iOS / iPadOS App（`IOS-0` → `IOS-9`）**，遵循「**Figma 先行（`IOS-0`）+ Mac 适用能力全量移植 + 移动 Vibe Coding 增强**」路线。
+> **参考规格**：[PRD.md](./PRD.md) · [**统一执行大纲 (outline.md)**](./outline.md) · [**iOS App 规格 (ios/spec.md)**](./ios/spec.md) · [**iOS UI/UX 与 Figma 规范 (ios/ui-ux-spec.md)**](./ios/ui-ux-spec.md) · [anti-regression-benchmark-spec.md](./anti-regression-benchmark-spec.md) · [p2p-traversal-spec.md](./p2p-traversal-spec.md) · [low-latency-spec.md](./low-latency-spec.md) · [client-excellence-spec.md](./client-excellence-spec.md) · [uu-gap-diagnosis-and-roadmap.md](./uu-gap-diagnosis-and-roadmap.md) · [input-share/spec.md](./input-share/spec.md) · [input-share/ui-ux-spec.md](./input-share/ui-ux-spec.md) · [desk-sync/research.md](./desk-sync/research.md) · [desk-sync/spec.md](./desk-sync/spec.md) · [desk-sync/ui-ux-spec.md](./desk-sync/ui-ux-spec.md) · [tailscale-reuse/spec.md](./tailscale-reuse/spec.md) · [vip-pass/spec.md](./vip-pass/spec.md) · [user-system-spec.md](./user-system-spec.md) · [auto-update-spec.md](./auto-update-spec.md) · [i18n-spec.md](./i18n-spec.md) · [legacy-ui-cleanup-spec.md](./design/legacy-ui-cleanup-spec.md) · [aliyun-resource-spec.md](./infra/aliyun-resource-spec.md) · [portal-launch-spec.md](./infra/portal-launch-spec.md) · [macos-ui-spec.md](./design/macos-ui-spec.md) · [portal-ui-spec.md](./design/portal-ui-spec.md) · [**AI Agent 20 步执行手册 (execution-plan.md)**](./execution-plan.md)
 
 ---
 
@@ -211,23 +211,19 @@
 
 ---
 
-## Phase 2A · iOS / iPadOS 端编译与 TestFlight 首版（⏸️ 暂缓：当前聚焦 macOS 端）
+## Phase 2 · VibeRemote iOS / iPadOS App（全量 Mac 适用能力移植 + 移动 Vibe Coding · [ios/spec.md](./ios/spec.md) V1.0 · [ios/ui-ux-spec.md](./ios/ui-ux-spec.md) V1.0 · [outline.md](./outline.md)）
 
-> **阶段状态（`2026-12-05` 用户决策）**：当前仅关注 macOS 端主力交付与双机实测打磨，手机端（Phase 2A / 2B）先放一放，待后续按需启动；本机 App Store Connect API Key（`.p8`）已就绪，重启时可直接开干 Step 15。
-
-| 任务 ID | 任务名称 | 负责角色 | 前置依赖 | 状态 | 核心交付与验收标准 |
-|---------|----------|----------|----------|------|--------------------|
-| `2.1` | iOS 交叉编译链与 `release-ios-testflight.sh` 自动化流水线 | Senior Client Engineer + Core Engineer | `1.2` | `[ ]` | 跑通 Rust iOS `arm64` 静态库与 `flutter build ipa`，落地 `--dry-run` Cloud Signing 预检脚本并完成首次 TestFlight 内部包发布 |
-| `2.2` | iOS 极简设备卡片首页与会话无缝接力 | Senior Client Engineer | `2.1`, `1.4` | `[ ]` | 复用阿里云设备列表，iPhone/iPad 一键免密连入公司 Mac 桌面 |
-
----
-
-## Phase 2B · iOS 端 Vibe Coding 交互深度打磨（⏸️ 暂缓：当前聚焦 macOS 端）
+> **立项背景（`2026-12-25` 用户决策 · 正式重启 Phase 2）**：将 Phase 0 → Phase 1O 沉淀的 macOS 适用能力（多用户短信/通行码、`VibeGlass` Zero Legacy UI & 双语、`vibe_p2p` 全栈打洞 + `VRV1`/`VRI1`/`VRF1`/Tailscale Tier 3、VideoToolbox `420v` + Display P3 `CAMetalLayer`、虚拟屏/隐私屏遥控、端口转发/文件/终端）全量搬上 iOS / iPadOS，并叠加移动端专属 Vibe Coding 交互（双触控 + 妙控键盘 + 语音/中文 Prompt 直发 + 应用内 Safari 测 H5 + 系统级 PiP）。严格执行 **「`IOS-0` Figma 先行签字 → 客户端编码落地」**（细化跨层契约、文件边界与 DoD 见 [outline.md](./outline.md) §2；收编原占位 `2.1`–`2.6b`）。
 
 | 任务 ID | 任务名称 | 负责角色 | 前置依赖 | 状态 | 核心交付与验收标准 |
 |---------|----------|----------|----------|------|--------------------|
-| `2.3` | 双触控模式（鼠标指针 / 屏幕触控）+ 外接键鼠直通 | Senior Client Engineer | `2.2` | `[ ]` | 打磨 iPhone 默认高精度相对光标触控板手势（单点/双指右键/双指滚轮/捏合缩放/拖拽），支持 iPad 切触控或直连 Magic Keyboard |
-| `2.4` | 手机友好 HiDPI 分辨率自适应与软键盘防遮挡 | Senior Core Engineer + Client Engineer | `2.3`, `1.6` | `[ ]` | iOS 连入时自动向 Mac 请求手机友好 HiDPI 分辨率，断开自动还原；软键盘弹出时远程光标区域自动平移居中不遮挡 |
-| `2.5` | 语音 / 中文 Prompt 直发框与自定义开发组合键条 | Senior Client Engineer | `2.3` | `[ ]` | 落地可折叠底部胶囊栏：原生 iOS 键盘/语音听写整段输入 → 一键粘贴/发送至远程 AI 对话框；预置并支持自定义 2–4 键开发组合键 |
-| `2.6a` | 一键端口转发应用内 Safari 真机测 H5 + 迷你网络角标（Step 18） | Senior Core Engineer + Client Engineer | `1.5`, `2.3`, `2.4` | `[ ]` | 解锁 Rust iOS 端口转发并做独立轻量隧道隔离（不误杀主远控页），通过应用内 `SFSafariViewController` 前台真机测 H5 防后台挂起；顶部迷你角标展示路由/RTT/流量 |
-| `2.6b` | iOS 系统级画中画（PiP）悬浮盯构建进度（Step 19 · 独立攻坚） | Senior Client Engineer + Core Engineer | `2.6a` | `[ ]` | 经 **Architect** 架构评审后接入 iOS 帧旁路至原生 `AVSampleBufferDisplayLayer` + `AVPictureInPictureController`，配合后台音频保活与后台暂停 Flutter 绘制防崩 |
+| `IOS-0` | **Figma 先行**：iOS & iPadOS 全套 `VibeGlass` 视觉画板（`P01`–`P07` Light/Dark）与视觉签字 | CTO + Senior Client Engineer | 无 | `[ ]` | 在 Figma `WGLm5izQ0rOEUII8ELFRd2` 新建 `iOS & iPadOS · VibeGlass UI/UX` 页面，交付 `P01`–`P07`（iPhone 竖/横屏 + iPad 横屏 Light/Dark 双模），逐张 `get_screenshot` 走查并回填 `node-id` 至 `ios/ui-ux-spec.md`，获用户视觉签字后解锁 UI 编码 |
+| `IOS-1` | iOS 交叉编译链、Xcode 去品牌/零泄密签名、`build-ios-dev.sh` 与 `release-ios-testflight.sh`（收编原 `2.1`） | Senior Client + Core Engineer + Architect | 无 | `[ ]` | 跑通 `aarch64-apple-ios` Rust 静态库与 `arm64-ios` vcpkg，彻底清除上游 `HZF9JMC8YN`/`com.carriez.flutterHbb`/`RustDesk`，落地 `.xcconfig` 零泄密签名、`scripts/build-ios-dev.sh` 与 `deploy/release-ios-testflight.sh`（默认 `--dry-run`），过 Architect 评审 |
+| `IOS-2` | Rust 核心 iOS 客户端能力全量解锁（`vibe_p2p` + `Tailscale Tier 3` + `port_forward` + 上行剪贴板） | Senior Core Engineer + Architect | `IOS-1` | `[ ]` | 按 Client-Only 边界解锁 `vibe_p2p` 全链路（`L0–L5`/`VRV1`/`VRI1`/`VRF1`/Stage 2/备选中继/Tailscale Tier 3/`NWPathMonitor` 钩子）、`port_forward`（严格绑定 `127.0.0.1`）与轻量上行剪贴板；0 新增 FRB、macOS `L1` 防劣化 `exit 0`、过 Architect 评审 |
+| `IOS-3` | 共享控制器解耦 + 掌上星港工作台 + 短信/邀请码/通行码登录 + 账号中心 + 全局 `VibeGlass` 弹层/双语（收编原 `2.2`） | Senior Client Engineer | `IOS-0`, `IOS-1` | `[ ]` | 抽离共享 `VibeDevicesController`，扩展 `VibeGlass` 弹层/Toast/主题至 `isMacOS \|\| isIOS`，1:1 还原 `P01`/`P02`/`P06`（星港设备卡、4 快捷入口、短信 `oneTimeCode` 与通行码 Deep Link、账号中心、TestFlight 新版提示、100% `VibeL10n` 双语） |
+| `IOS-4` | iOS 原生 `VideoToolbox (420v)` + `CAMetalLayer (Display P3 / Bicubic / CAS)` 零拷贝解码直渲管线 | Senior Core + Client Engineer + Architect | `IOS-1` | `[ ]` | 抽取跨 Apple 平台 VideoToolbox 解码核心，落地 iOS `VibeIosMetalCanvas.swift` + Metal Shader（含 `PiP` 帧旁路钩子与 `vibe-ios-native-metal-canvas` 逃生开关回退软解）；macOS `L2` 防劣化 `exit 0`、过 Architect 评审 |
+| `IOS-5` | iOS 远控主视口：多屏页签 + 远程触发 Mac 虚拟屏 + 迷你 HUD & 诊断抽屉 + 星核控制中心 5 组 + HiDPI 手机自适应与隐私/静音/锁屏遥控（收编原 `2.4` 核心） | Senior Client + Core Engineer | `IOS-2`, `IOS-3`, `IOS-4` | `[ ]` | 1:1 还原 `P03`/`P04`（零 `BackdropFilter`）：避让灵动岛多屏/虚拟屏页签、迷你 HUD & 链路诊断抽屉、自适应星核控制中心 5 组全能力、手机/iPad 友好 HiDPI 动态适配与断开还原、隐私屏/静音/锁屏遥控、`NWPathMonitor` 秒重连非阻断胶囊 |
+| `IOS-6` | 移动端双触控模式 + 外接蓝牙键鼠/Magic Keyboard 直通 + 软键盘防遮挡 + 语音/中文 Prompt 直发框 + 自定义组合键条（收编原 `2.3` / `2.4` / `2.5`） | Senior Client Engineer | `IOS-5` | `[ ]` | iPhone 默认高精度相对光标触控板 + iPad 屏幕直触 + `GCKeyboard`/`GCMouse` 自动外设直通、语音/中文 Prompt 直发框、自定义 2–4 键开发组合键条与软键盘防遮挡光标自动居中 |
+| `IOS-7` | 移动开发提效三件套：一键端口转发应用内 `SFSafariViewController` 测 H5 + `VibeGlass` 双向文件传输 + 移动辅助终端（收编原 `2.6a`） | Senior Client + Core Engineer | `IOS-2`, `IOS-5` | `[ ]` | 独立端口转发会话 + 白名单校验应用内 `SFSafariViewController` 真机测 H5（防后台挂起）、重构 `VibeGlass` 移动端文件传输（对接 Files/相册/断点续传）与移动终端（扩展键条 + OSC52） |
+| `IOS-8` | iOS 系统级画中画（PiP：`AVSampleBufferDisplayLayer` + `AVPictureInPictureController` 帧旁路与后台防崩，收编原 `2.6b`） | Senior Client + Core Engineer + Architect | `IOS-4`, `IOS-5` | `[ ]` | 零拷贝旁路解码帧至原生 PiP、按需音频保活与后台暂停 Flutter 帧绘制防 GPU 崩溃，点击悬浮窗无缝恢复全屏远控，过 Architect 评审 |
+| `IOS-9` | 静态双守卫扩展（`lib/mobile/vibe_*`）、端到端验收门禁与首版 TestFlight 内部发布就绪收口 | CTO + Client + Core + Architect | `IOS-6`, `IOS-7`, `IOS-8` | `[ ]` | 扩展 `vibe_l10n_guard_test` & `vibe_legacy_ui_guard_test` 覆盖 `lib/mobile/vibe_*`，跑通 iOS/macOS 全量验证、`--all` 防劣化 `exit 0`、`release-ios-testflight.sh --dry-run --require-signing` 0 failure 与 Architect 终审 `APPROVE` |

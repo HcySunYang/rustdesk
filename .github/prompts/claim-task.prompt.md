@@ -1,11 +1,11 @@
 ---
-description: "通用领取并交付 VibeRemote 任意研发任务：从唯一大纲 docs/viberemote/outline.md 与 docs/viberemote/roadmap.md 定位目标 Task（或留空自动领首个 [ ] READY 主线任务），按任务自声明的 Spec / 前置依赖 / 必跑防劣化跑分层 / Architect 门禁执行端到端落地、测试与 1+1 评审闭环，结项时强制标记当前任务为 [x] DONE 并推进下游依赖就绪任务为 [ ] READY。Use when: 领取任务、开发任务、claim-task、按 outline 实施任意 Phase/Task（如 E2a-1 / E2a-2 / E3 等）。"
+description: "通用领取并交付 VibeRemote 任意研发任务：从唯一大纲 docs/viberemote/outline.md 与 docs/viberemote/roadmap.md 定位目标 Task（或留空自动领首个 [ ] READY 主线任务），按任务自声明的 Spec / 前置依赖 / Figma 先行门禁 / 必跑防劣化跑分层 / Architect 门禁执行端到端落地、测试与 1+1 评审闭环，结项时强制标记当前任务为 [x] DONE 并推进下游依赖就绪任务为 [ ] READY。Use when: 领取任务、开发任务、claim-task、按 outline 实施任意 Phase/Task（如 IOS-0 / IOS-1 / IOS-0+IOS-1 / IOS-2 等）。"
 mode: agent
 ---
 
-# 通用领取并交付 VibeRemote 研发任务：${input:task:Task 编号或组合，如 E2a-1 / E2a-1+E2a-2 / E3（留空自动从 outline.md 领首个 [ ] READY 主线任务）}
+# 通用领取并交付 VibeRemote 研发任务：${input:task:Task 编号或组合，如 IOS-0 / IOS-1 / IOS-0+IOS-1 / IOS-2（留空自动从 outline.md 领首个 [ ] READY 主线任务）}
 
-你是 **VibeRemote CTO**。请按以下 5 步闭环，从唯一执行大纲 [outline.md](../../docs/viberemote/outline.md) 与状态真相源 [roadmap.md](../../docs/viberemote/roadmap.md) 读取并完整交付任务：**${input:task}**（支持单任务、多任务组合如 `E2a-1+E2a-2`，或清晰的子切片）。
+你是 **VibeRemote CTO**。请按以下 5 步闭环，从唯一执行大纲 [outline.md](../../docs/viberemote/outline.md) 与状态真相源 [roadmap.md](../../docs/viberemote/roadmap.md) 读取并完整交付任务：**${input:task}**（支持单任务、多任务组合如 `IOS-0+IOS-1`，或清晰的子切片）。
 
 ---
 
@@ -51,10 +51,11 @@ mode: agent
 
 按本次实际改动面运行最小覆盖集合并全部通过（绝不删改无关测试绕过失败）：
 
-1. **Rust 改动**：对应 `cargo test --offline`（含 `-p base` / `-p scrap` / `--lib` 相关模块）、`cargo check --offline --bin service` & `--features flutter --lib`；
-2. **Flutter / macOS Native 改动**：`flutter analyze --no-pub`（新增文件 0 issues，修改文件 0 errors / 0 warnings）、`flutter test --no-pub`（含新增回归测及 `vibe_l10n_guard_test.dart`、`vibe_legacy_ui_guard_test.dart`）；涉 Swift/Metal/原生桥接时运行 `./scripts/build-macos-dev.sh --release`（按需 `--skip-cargo`）确认编译与 `codesign --verify --deep --strict` 通过；
-3. **性能敏感面**：运行任务要求的防劣化跑分命令并确认 **`exit 0`**；
-4. **红线核验**：确认 `git submodule status` 洁净、0 敏感信息入库、0 越界改动。
+1. **Figma 先行任务（如 `IOS-0`）**：通过 Figma MCP 复用 `VibeGlass` 变量与组件产出全部约定画板，逐张调用 `get_screenshot` 视觉自检（0 裁切/重叠/脱敏泄露），将 `node-id` 回填至对应 `ui-ux-spec.md`，在用户视觉签字前将任务保持为 `[~] IN_PROGRESS`（严禁擅自跳过签字抢跑下游 UI 编码）；
+2. **Rust 改动**：对应 `cargo test --offline`（含 `-p base` / `-p scrap` / `--lib` 相关模块）、`cargo check --offline --bin service` & `--features flutter --lib`；涉 iOS 目标（`IOS-*`）时补跑 `cargo check --offline --target aarch64-apple-ios --features flutter,hwcodec --lib`；
+3. **Flutter / macOS & iOS Native 改动**：`flutter analyze --no-pub`（新增文件 0 issues，修改文件 0 errors / 0 warnings）、`flutter test --no-pub`（含新增回归测及 `vibe_l10n_guard_test.dart`、`vibe_legacy_ui_guard_test.dart`）；涉 macOS 原生桥接时运行 `./scripts/build-macos-dev.sh --release`（按需 `--skip-cargo`）确认编译与 `codesign --verify --deep --strict`；涉 iOS 原生/Metal/PiP/打包时运行 `scripts/build-ios-dev.sh` 与 `deploy/release-ios-testflight.sh --dry-run`（绝不擅自 `--apply`）；
+4. **性能敏感面**：凡触及共享 Rust 传输/编解码/渲染/输入路径，运行任务要求的防劣化跑分命令并确认 **`exit 0`**；
+5. **红线核验**：确认 `git submodule status` 洁净、0 敏感信息入库（含 0 真实 Team ID / Bundle ID / `.p8`）、0 越界改动。
 
 ---
 

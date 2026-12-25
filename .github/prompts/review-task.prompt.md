@@ -1,9 +1,9 @@
 ---
-description: "通用独立只读深度审查 VibeRemote 任意研发任务或当前改动：基于第一性原理 × VibeRemote 7 大红线 × code-review 过滤门，对照 docs/viberemote/outline.md、docs/viberemote/roadmap.md 及任务关联 Spec 执行只读核查，不改代码、不凑数、支持 0 发现直接 APPROVE。Use when: 审查任务、代码审查、review-task、独立复审任意 Phase/Task（如 E2a-1 / E2a-2 / E3 等）。"
+description: "通用独立只读深度审查 VibeRemote 任意研发任务或当前改动：基于第一性原理 × VibeRemote 7 大红线 × code-review 过滤门，对照 docs/viberemote/outline.md、docs/viberemote/roadmap.md 及任务关联 Spec 执行只读核查，不改代码、不凑数、支持 0 发现直接 APPROVE。Use when: 审查任务、代码审查、review-task、独立复审任意 Phase/Task（如 IOS-1 / IOS-2 / IOS-4 / IOS-8 等）。"
 mode: agent
 ---
 
-# 通用独立只读审查 VibeRemote 研发任务：${input:task:Task 编号或子切片，如 E2a-1 / E2a-2 / E3（留空按 git status / git diff 自动识别改动范围）}
+# 通用独立只读审查 VibeRemote 研发任务：${input:task:Task 编号或子切片，如 IOS-1 / IOS-2 / IOS-4 / IOS-8（留空按 git status / git diff 自动识别改动范围）}
 
 请使用 [code-review](../skills/code-review/SKILL.md) 对 VibeRemote 任务 **${input:task}**（留空时按 `git status` / `git diff` 自动识别改动范围与关联 Task）的全部改动（含新增未跟踪文件）执行一次严格、**只读**的第一性原理深度审查（⛔ **绝不修改任何代码或文档，绝不执行 `git add / commit / push` 或任何 `--apply` 命令**）。
 
@@ -29,8 +29,8 @@ mode: agent
    - 改动是否严格收敛在 `outline.md` 锁定的文件边界与跨层契约内？未启用新特性或关闭逃生开关时，是否 100% 保留原有代码路径零回归？
 3. **并发、内存、生命周期与安全边界（P0/P1）**：
    - Rust：0 生产 `unwrap()`/`expect()`、0 持锁跨 `.await`、0 异步阻塞、高频路径 0 无节流日志；
-   - macOS Native（ObjC++ / Swift / Metal）：`CVPixelBuffer` / `IOSurface` / `MTLTexture` / `VT*Session` / `NSWindow` 观察者与线程安全是否无泄漏、无野指针、无主线程阻塞、窗口关闭与睡眠唤醒可干净恢复？
-   - 安全与隐私：鉴权/加密是否 fail-closed？隐私屏/锁屏/HiDPI/热键是否有异常退出兜底恢复与本地逃逸？
+   - macOS & iOS Native（ObjC++ / Swift / Metal / PiP）：`CVPixelBuffer` / `IOSurface` / `MTLTexture` / `VT*Session` / `NSWindow` & `UIView` / `AVSampleBufferDisplayLayer` / `AVPictureInPictureController` / `NWPathMonitor` 观察者与线程安全是否无泄漏、无野指针、无主线程阻塞、后台切入 PiP 是否暂停 Flutter 渲染防 GPU 崩、窗口关闭与睡眠/前后台切换可干净恢复？
+   - 安全与隐私：鉴权/加密是否 fail-closed？隐私屏/锁屏/HiDPI/热键是否有异常退出兜底恢复与本地逃逸？iOS `Info.plist` 是否严守 ATS（0 `NSAllowsArbitraryLoads`）、最小 entitlements、应用内 `SFSafariViewController` 是否仅放行 `127.0.0.1` / `https://` 白名单、端口转发是否严格绑定 `127.0.0.1`？
 4. **性能与画质防劣化门禁（涉性能敏感面 P0）**：
    - 凡触及传输、队列、拥塞控制、采集、编解码、缩放、渲染或高频输入，是否按 `outline.md` 要求运行了对应层防劣化跑分并返回 **`exit 0`（`ALL GATES PASS`）**？是否未擅自覆盖锁定基线或放宽门禁？
 5. **Flutter Apple 视觉与交互红线（涉 `flutter/**` 必查）**：

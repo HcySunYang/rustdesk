@@ -3,10 +3,10 @@
 > **文档定位**：本文件是 VibeRemote 全项目**唯一一份任务执行大纲（Outline）**，与 [roadmap.md](./roadmap.md)（任务状态 SSOT）配套使用。**无论后续新增任何需求或 Phase，一律直接追加到本文档**，不再拆分多个 `*-outline.md`。
 >
 > **统一触发方式（永远只用同一对 Prompt）**：
-> - 领取并实施任务：调用 [claim-task.prompt.md](../../.github/prompts/claim-task.prompt.md)（传入任意任务编号如 `E2a-1`、`E2a-1+E2a-2`、`E3`，留空自动领取下一个 `[ ]` 待办任务）；
-> - 独立只读深度审查：调用 [review-task.prompt.md](../../.github/prompts/review-task.prompt.md)（传入任务编号，或留空自动审查当前工作区 diff）。
+> - 领取并实施任务：调用 [claim-task.prompt.md](../../.github/prompts/claim-task.prompt.md)（传入任意任务编号如 `IOS-0`、`IOS-1`、`IOS-0+IOS-1`、`IOS-2`，留空自动领取下一个 `[ ] READY` 主线任务）；
+> - 独立只读深度审查：调用 [review-task.prompt.md](../../.github/prompts/review-task.prompt.md)（传入任务编号如 `IOS-1`、`IOS-2`，或留空自动审查当前工作区 diff）。
 >
-> **权威关联**：[PRD.md](./PRD.md) · [roadmap.md](./roadmap.md) · [uu-gap-diagnosis-and-roadmap.md](./uu-gap-diagnosis-and-roadmap.md) · [anti-regression-benchmark-spec.md](./anti-regression-benchmark-spec.md) · [../../AGENTS.md](../../AGENTS.md)
+> **权威关联**：[PRD.md](./PRD.md) · [roadmap.md](./roadmap.md) · [ios/spec.md](./ios/spec.md) · [ios/ui-ux-spec.md](./ios/ui-ux-spec.md) · [uu-gap-diagnosis-and-roadmap.md](./uu-gap-diagnosis-and-roadmap.md) · [anti-regression-benchmark-spec.md](./anti-regression-benchmark-spec.md) · [../../AGENTS.md](../../AGENTS.md)
 
 ---
 
@@ -31,148 +31,234 @@
 
 | 任务 ID | 所属 Phase | 任务名称 | 波次 / 优先级 | 前置依赖 | 负责角色 | 必跑跑分层 | Architect 必审 | 状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`E2a-1`** | Phase 1K · `E2` | `MacVtDecoder` 双像素格式（`420v` NV12 / `32BGRA`）+ 本地配置键 + 硬件实证单测 | Wave 1 · P0 | `E0a` | Senior Core Engineer | `--l2` | **是** | `[x] DONE` |
-| **`E2a-2`** | Phase 1K · `E2` | macOS 子窗原生 `CAMetalLayer` 双层宿主视图 + Metal NV12→Display P3 / Bicubic / 轻度 CAS 管线 | Wave 1 · P0（可与 `E2a-1` 并行） | `E0a` | Senior Client Engineer（macOS Native） | — | **是** | `[x] DONE` |
-| **`E2a-3`** | Phase 1K · `E2` | Flutter 远控窗口透明挖洞、视口几何同步、多 Tab / 滚动 / 缩放与无缝回退接入 | Wave 2 · P0 | `E2a-1`, `E2a-2` | Senior Client Engineer | — | 否（按需） | `[x] DONE` |
-| **`E2a-4`** | Phase 1K · `E2` | 悬浮球控制中心逃生开关 & CAS 滑块、诊断渲染管线显示与 `L2`/`L3` 防劣化收口 | Wave 3 · P0 | `E2a-3` | Senior Core + Client Engineer | `--l2` + `L3` | 否（按需） | `[x] DONE` |
-| **`E3`** | Phase 1K | 被控端采集/发送解耦 + 受控 `120 fps` ProMotion 档位（仅限 `<= 2560×1600` HEVC 直连） | 后续 · P1 | `E0a`, `E2a-4` | Senior Core + Client Engineer | `--all` + `L3` | **是** | `[x] DONE` |
-| **`E2b-0`** | Phase 1K · `E2` | 【独立前置 PoC · 不阻塞 `E2a`/`E3`】静止真 `4:4:4` 采集/编码/闪烁实证探针（Go/No-Go） | 可选 · P2 | `E2a-4` | Senior Core Engineer | — | 否 | `[x] DONE (NO-GO)` |
-| **`E0b`** | Phase 1K | 【按需可选 · 不阻塞 `E1–E3`】独立海外高带宽按量备选中继（东京/香港无状态 `hbbr`） | 可选 · P2 | `C7` | Senior Core Engineer | — | **是** | `[ ] READY (可选)` |
+| **`IOS-0`** | Phase 2 · iOS App | **Figma 先行**：iOS & iPadOS 全套 `VibeGlass` 视觉画板（`P01`–`P07` Light/Dark）与视觉签字 | Wave 0 · P0（UI 硬前置） | 无 | CTO + Senior Client Engineer | — | 否 | `[ ] READY` |
+| **`IOS-1`** | Phase 2 · iOS App | iOS 交叉编译链（`aarch64-apple-ios` + `arm64-ios` vcpkg）、Xcode 去品牌/零泄密签名、`build-ios-dev.sh` 与 `release-ios-testflight.sh` | Wave 1 · P0（可与 `IOS-0` 并行） | 无 | Senior Client + Core Engineer | — | **是** | `[ ] READY` |
+| **`IOS-2`** | Phase 2 · iOS App | Rust 核心 iOS 客户端能力全量解锁（`vibe_p2p` `L0–L5`/`VRV1`/`VRI1`/`VRF1`/备选中继/`Tailscale Tier 3`/`NWPathMonitor` + `port_forward` + 上行剪贴板） | Wave 1 · P0 | `IOS-1` | Senior Core Engineer | `--l1` | **是** | `[ ] PENDING` |
+| **`IOS-3`** | Phase 2 · iOS App | 共享控制器解耦 + 掌上星港工作台 + 短信/邀请码/通行码 Deep Link 登录 + 账号中心 + 全局 `VibeGlass` 弹层/双语改造（`P01`/`P02`/`P06`） | Wave 2 · P0 | `IOS-0`, `IOS-1` | Senior Client Engineer | — | 否（按需） | `[ ] PENDING` |
+| **`IOS-4`** | Phase 2 · iOS App | iOS 原生 `VideoToolbox (420v)` + `CAMetalLayer (Display P3 / Bicubic / CAS)` 零拷贝解码直渲管线与逃生回退 | Wave 2 · P0（可与 `IOS-3` 并行） | `IOS-1` | Senior Core + Client Engineer（iOS Native / Metal） | `--l2` | **是** | `[ ] PENDING` |
+| **`IOS-5`** | Phase 2 · iOS App | iOS 远控主视口：多屏页签 + 远程触发 Mac 虚拟屏 + 迷你 HUD & 诊断抽屉 + 星核控制中心 5 组 + HiDPI 手机自适应与隐私/静音/锁屏遥控 + 非阻断重连胶囊（`P03`/`P04`） | Wave 3 · P0 | `IOS-2`, `IOS-3`, `IOS-4` | Senior Client + Core Engineer | — | 否（按需） | `[ ] PENDING` |
+| **`IOS-6`** | Phase 2 · iOS App | 移动端双触控模式（相对光标触控板 / 屏幕直触）+ 外接蓝牙键鼠/Magic Keyboard 直通 + 软键盘防遮挡 + 语音/中文 Prompt 直发框 + 自定义开发组合键条（`P03`/`P07`） | Wave 3 · P0 | `IOS-5` | Senior Client Engineer | — | 否（按需） | `[ ] PENDING` |
+| **`IOS-7`** | Phase 2 · iOS App | 移动开发提效三件套：一键端口转发 + 应用内 `SFSafariViewController` 真机测 H5 + `VibeGlass` 双向文件传输 + 移动辅助终端（`P05`） | Wave 4 · P1 | `IOS-2`, `IOS-5` | Senior Client + Core Engineer | — | 否（按需） | `[ ] PENDING` |
+| **`IOS-8`** | Phase 2 · iOS App | iOS 系统级画中画（PiP：`AVSampleBufferDisplayLayer` + `AVPictureInPictureController` 帧旁路 + 后台保活与暂停 Flutter 绘制防崩，`P06`） | Wave 4 · P1 | `IOS-4`, `IOS-5` | Senior Client + Core Engineer（iOS Native） | — | **是** | `[ ] PENDING` |
+| **`IOS-9`** | Phase 2 · iOS App | 静态双守卫扩展（`lib/mobile/vibe_*`）、端到端真机验收门禁与首版 TestFlight 内部发布就绪收口 | Wave 5 · P1 | `IOS-6`, `IOS-7`, `IOS-8` | CTO + Client + Core + Architect | `--all` | **是** | `[ ] PENDING` |
+| **`E0b`** | Phase 1K | 【按需可选 · 不阻塞主线】独立海外高带宽按量备选中继（东京/香港无状态 `hbbr`） | 可选 · P2 | `C7` | Senior Core Engineer | — | **是** | `[ ] READY (可选)` |
 | **`K0`** | Phase 1L | 跨 Mac 键鼠共享 Figma 画板视觉签字收尾（`K1`–`K6` 已全部交付） | 收尾确认 | 无 | CTO + 用户签字 | — | 否 | `[~] IN_PROGRESS` |
 
 ---
 
-## 2. 当前主力专项 · `Phase 1K · E2`（macOS 原生 `CAMetalLayer` 直出画布 + `E2b-0` PoC）
+## 2. 当前主力专项 · `Phase 2 · VibeRemote iOS / iPadOS App`（`IOS-0` → `IOS-9`）
 
-> **关联规格**：[uu-gap-diagnosis-and-roadmap.md §4 (`E2`)](./uu-gap-diagnosis-and-roadmap.md)（V2.2）· [anti-regression-benchmark-spec.md](./anti-regression-benchmark-spec.md)
+> **关联规格**：[ios/spec.md](./ios/spec.md)（V1.0，全量 Mac→iOS 能力矩阵与架构契约）· [ios/ui-ux-spec.md](./ios/ui-ux-spec.md)（V1.0，Figma 先行画板与交互规范）· [PRD.md](./PRD.md)（§4.3 & §6.2）· [anti-regression-benchmark-spec.md](./anti-regression-benchmark-spec.md)
 
 ### 2.1 锁定跨层契约（Just-In-Time Contract · 实施前已冻结）
 
-1. **本地配置键（`libs/base/src/config/keys.rs`，仅客户端本地生效、零改协议）**：
-   - `OPTION_VIBE_NATIVE_METAL_CANVAS = "vibe-native-metal-canvas"`（默认 `"Y"`；置 `"N"` 时 100% 回退既有 `FlutterTexture (32BGRA)`，原生 `CAMetalLayer` 保持隐藏零开销）；
-   - `OPTION_VIBE_METAL_CAS_STRENGTH = "vibe-metal-cas-strength"`（默认 `"0"`，范围 `0..=50` 映射 `0.00..=0.50`，`1:1` 物理像素或 `0` 时完全旁路）；
-   - `OPTION_VIBE_METAL_SCALING_FILTER = "vibe-metal-scaling-filter"`（默认 `"bicubic"`，可选 `"bicubic"` | `"bilinear"`；`1:1` 物理像素始终点采样直出）。
-2. **解码器双格式与零拷贝 C ABI（复用既有 `handleId` 通道，零新增 FRB）**：
-   - `MacVtDecoder` 支持 `kMacVtPixelFormatBgra32 = 0`（**默认**，保障 `FlutterTexture` 回退、`macos_vt_tests.rs` 与 `bench_l2_codec.rs` 锁定基线零回归）与 `kMacVtPixelFormatNv12_420v = 1`（原生 Metal 激活时启用，消除 `~1.7 ms` 硬件 `32BGRA` 转换）；
-   - 新增独立 C ABI `MacVtDecoderCreateWithFormat(codec_id, pixel_format)` 与 `MacVtDecoderSetOutputFormat(handle, pixel_format) -> bool`（切换时 `invalidate_session()` 并置 `awaiting_keyframe = true`，触发既有原地 IDR 恢复）；保留 `MacVtDecoderCreate(codec_id)` 等价 `Bgra32`；
-   - Rust 侧继续经 `on_texture` → `vibe_macos_zerocopy_texture_set_frame(handle_id, texture)` 调用 Swift `@_cdecl("VibeMacZeroCopyTextureSetFrame")`，由 Swift 按 `handleId` 路由至原生 Metal Canvas 或原有 `FlutterTexture`；
-   - Metal Fragment Shader 同时兼容 `420v`/`420f`（双平面 `r8Unorm` Y + `rg8Unorm` UV）与 `32BGRA`（单平面 `bgra8Unorm`），按 `CVPixelBufferGetPixelFormatType(buf)` 动态分发，确保格式切换瞬态 1–2 帧不黑屏。
-3. **`MethodChannel('viberemote/host')` 契约（macOS 远控子窗专属）**：
-   - `vibeCreateMetalCanvas({}) -> { "outputPtr": int64 } | null`（在当前 `NSWindow` 下层按需挂载 `VibeMetalCanvasHostView` 并注册 `willCloseNotification` 自动销毁）；
-   - `vibeUpdateMetalCanvasLayout({ outputPtr, visible, x, y, width, height, viewportWidth, viewportHeight, contentOffsetX, contentOffsetY, contentWidth, contentHeight, physicalScale }) -> bool`（原生层处理 AppKit 左下角 `Y` 轴翻转与 `contentsScale`）；
-   - `vibeSetMetalCanvasShaderOptions({ outputPtr, filter, casStrength }) -> bool`；
-   - `vibeDestroyMetalCanvas({ outputPtr }) -> bool`（窗口内无活跃画布时恢复 `FlutterViewController` 实色背景）。
-4. **强制自动回退边界（KISS 范围护栏）**：
-   - 原生 `CAMetalLayer` **仅在全部 5 条满足时激活**：① macOS 桌面远控窗口；② `vibe-native-metal-canvas != "N"`；③ 单屏模式（`curDisplay != kAllDisplayValue`）；④ 硬件零拷贝态（`RenderType::Texture`）；⑤ 当前 `RemotePage` 为所在窗口激活 Tab 且不处于 loading / 等待首帧 / 断线遮罩态。
-   - 任一条件不满足（多屏合并 `kAllDisplayValue`、切 `VP9 I444` / `AV1` / 软解 `PixelBuffer`、切 Tab、等待首帧、关闭逃生开关），**立即隐藏原生 `CAMetalLayer`、恢复实色背景并切回 `FlutterTexture` / `PixelBuffer`**。
+1. **零新增 FRB & 三条标准跨层通道**：
+   - **Dart ↔ Rust**：仅复用既有 `main_get_common` / `main_set_common` / `session_get_common` / `session_set_common` 与 `push_global_event` / `push_session_event`，**0 新增 `src/flutter_ffi.rs` FRB 导出**，**0 改动 `libs/hbb_common`**；
+   - **Dart ↔ iOS Swift**：统一注册 `MethodChannel("viberemote/ios_host")` 与 `EventChannel("viberemote/ios_events")`（覆盖 Metal 画布、PiP 控制、应用内 `SFSafariViewController`、`UIPasteboard` 剪贴板、`NWPathMonitor` 网络变化、`GCKeyboard/GCMouse` 外设检测）；
+   - **Rust ↔ iOS Swift 零拷贝帧投递**：静态链接 C ABI `vibe_ios_register_zerocopy_texture_cb` + `@_cdecl("VibeIosZeroCopyTextureSetFrame")`，单调 `UInt64 handleId` 路由至 `VibeIosMetalCanvasView` 并于 PiP 态旁路给 `AVSampleBufferDisplayLayer`。
+2. **新增本地配置键（`libs/base/src/config/keys.rs` · `KEYS_LOCAL_SETTINGS`）**：
+   - `OPTION_VIBE_IOS_NATIVE_METAL_CANVAS = "vibe-ios-native-metal-canvas"`（默认 `"Y"`；置 `"N"` 100% 回退上游软件 RGBA）；
+   - `OPTION_VIBE_IOS_AUTO_HIDPI = "vibe-ios-auto-hidpi"`（默认 `"Y"`）；
+   - `OPTION_VIBE_IOS_TOUCH_MODE = "vibe-ios-touch-mode"`（默认 `"trackpad"`，可选 `"trackpad" | "direct"`）；
+   - `OPTION_VIBE_IOS_CUSTOM_COMBOS_JSON = "vibe-ios-custom-combos-json"`（默认 `""`）。
+3. **强制逃生与回退边界**：
+   - `IOS-2` 与 `IOS-4` 触及共享 Rust 核心模块时，**必须保证 macOS 运行时路径零行为漂移并通过 macOS `L1/L2` 防劣化跑分 `exit 0`**；
+   - iOS 仅作为**纯控制端**，绝不启用被控端服务端逻辑、不引入 `desktop_multi_window` / `window_manager`、不引入 Android 适配、不提交任何 `.p8`/Team ID/真实域名密钥。
 
 ---
 
-### Task `E2a-1` · `MacVtDecoder` 双像素格式（`420v` / `32BGRA`）与配置键底座（Wave 1 · P0）
+### Task `IOS-0` · Figma 先行：iOS & iPadOS 全套 `VibeGlass` 视觉画板（`P01`–`P07` Light/Dark）（Wave 0 · P0 · UI 硬前置）
 
-- **前置依赖**：`E0a` ｜ **负责角色**：`VibeRemote Senior Core Engineer` ｜ **🛑 必须经过 `VibeRemote Architect` 独立评审**
-- **文件边界**：`libs/base/src/config/keys.rs`、`src/platform/macos_vt_zerocopy.mm`、`libs/scrap/src/common/macos_vt.rs`、`libs/scrap/src/common/codec.rs`、`src/client.rs`、`src/flutter.rs`、`src/platform/macos_vt_tests.rs`
-- **动手前必读源码**：
-  - `src/platform/macos_vt_zerocopy.mm`（`MacVtDecoderState::create_session`、`MacVtDecoderCreate`、`MacVtDecoderDecode`）
-  - `libs/scrap/src/common/macos_vt.rs`（`MacVtDecoder`、`macos_vt_zerocopy_enabled`）
-  - `src/client.rs`（`VideoHandler::new` / `handle_frame` 与 `last_need_keyframe_refresh`）
-  - `src/flutter.rs`（`on_texture` 与 `s5_zerocopy_tests`）
-  - `src/platform/bench_l2_codec.rs`（确认默认 `32BGRA` 断言零破坏）
+- **前置依赖**：无 ｜ **负责角色**：`CTO + VibeRemote Senior Client Engineer` ｜ **架构门禁**：用户视觉签字后解锁 `IOS-3`/`IOS-5`/`IOS-6`/`IOS-7`/`IOS-8`
+- **文件边界**：仅 Figma 文件 `WGLm5izQ0rOEUII8ELFRd2` 新建页面 `iOS & iPadOS · VibeGlass UI/UX` + 回填 [ios/ui-ux-spec.md](./ios/ui-ux-spec.md) 节点索引（0 生产代码改动）
+- **动手前必读文档**：
+  - [ios/spec.md](./ios/spec.md)（§2 全量能力矩阵）
+  - [ios/ui-ux-spec.md](./ios/ui-ux-spec.md)（§1–§4 画板规格与手势/安全区约束）
+  - [design/macos-ui-spec.md](./design/macos-ui-spec.md)（`VibeGlass` 令牌与组件命名一致性）
 - **核心交付清单**：
-  1. 注册 `OPTION_VIBE_NATIVE_METAL_CANVAS` / `OPTION_VIBE_METAL_CAS_STRENGTH` / `OPTION_VIBE_METAL_SCALING_FILTER` 三个本地配置键；
-  2. 在 `macos_vt_zerocopy.mm` 新增 `MacVtDecoderCreateWithFormat` 与 `MacVtDecoderSetOutputFormat`，支持 `32BGRA`（默认）与 `420v`（`MetalCompatibility + IOSurfaceProperties`、保留 `P3_D65 / sRGB / ITU_R_709_2` 附件），运行期切换安全 `invalidate_session` 触发 `NeedKeyframe` 原地 IDR 恢复；
-  3. 在 `macos_vt.rs` / `codec.rs` 暴露 `MacVtDecodePixelFormat::{Bgra32, Nv12_420v}`，按配置与绑定态选择输出格式（逃生开关 `"N"` 时 100% 走旧 `Bgra32`）；
-  4. 在 `macos_vt_tests.rs` 补齐 H.265/H.264 `Nv12_420v` 零拷贝闭环（断言 `420v`、IOSurface、色彩附件保留）、`Nv12_420v ↔ Bgra32` 热切恢复且零泄漏单测，并打印本机 `420v` vs `32BGRA` 解码耗时实测对比。
+  1. 在 Figma `WGLm5izQ0rOEUII8ELFRd2` 新建页面 `iOS & iPadOS · VibeGlass UI/UX`，100% 复用既有 `VibeGlass Primitives` / `VibeGlass Semantic`（Light/Dark 双模式）变量与 `V-Prism` 品牌组件；
+  2. 完成 Section I-01 与 Section I-02 共 **`P01`–`P07`**（Light + Dark 双模式，覆盖 iPhone `393×852` 竖屏、`852×393` 横屏与 iPad `1194×834` 横屏）：登录与通行码激活、掌上星港工作台、横屏远控主视口（多屏/虚拟屏/悬浮球/Prompt 直发/组合键条）、星核控制中心 Bottom Sheet & 诊断抽屉、开发三件套（应用内 Safari 测 H5 / 文件传输 / 终端）、系统级 PiP + 账号中心 + Zero Legacy UI 套件、iPad + Magic Keyboard 工作态；
+  3. 通过 Figma `get_screenshot` 逐张视觉走查，确认安全区（灵动岛/Home Indicator）、`>= 44pt` 触控热区、暗色高对比度与零脱敏泄露，回填全部 `node-id` 至 `ios/ui-ux-spec.md` 并交付用户视觉签字。
 - **验收标准（DoD）**：
-  - [x] `cargo test --offline -p base`、`cargo test --offline -p scrap --features hwcodec --lib`、`cargo test --offline --lib platform::macos::vt_zerocopy_tests`、`cargo test --offline --features flutter --lib s5_zerocopy_tests` 全绿；
-  - [x] `cargo check --offline --bin service` & `--features flutter --lib` 全绿；
-  - [x] `./scripts/run-anti-regression-bench.sh --l2 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json` 返回 **`exit 0`（`ALL GATES PASS`，`PASS=45 / FAIL=0 / INCONCLUSIVE=0`）** 并附 Markdown Diff（经用户批准于 macOS 27.3 干净 `HEAD` 另存新 OS 基线，保留旧 `27.2.1` 基线归档）；
-  - [x] 通过 **VibeRemote Architect** 1+1 评审（`APPROVE`，0 P0 / 0 P1 / 0 P2）。
+  - [ ] `P01`–`P07` Light/Dark 全画板落地并通过逐张 `get_screenshot` 视觉自检（0 文字裁切/重叠/误用旧亮蓝）；
+  - [ ] `ios/ui-ux-spec.md` §4 已回填全部准确 `node-id` 与直达链接；
+  - [ ] 0 真实域名/手机号/IP/凭据出现在画板示意文案中，获用户视觉签字确认。
 
 ---
 
-### Task `E2a-2` · macOS 子窗原生 `CAMetalLayer` 双层宿主视图与 Metal Shader 管线（Wave 1 · P0）
+### Task `IOS-1` · iOS 交叉编译链、Xcode 去品牌/零泄密签名与 TestFlight 流水线（Wave 1 · P0）
 
-- **前置依赖**：`E0a`（可与 `E2a-1` 并行）｜ **负责角色**：`VibeRemote Senior Client Engineer`（macOS Native / Metal）｜ **🛑 必须经过 `VibeRemote Architect` 独立评审**
-- **文件边界**：`flutter/macos/Runner/VibeMetalCanvas.swift`（新）、`flutter/macos/Runner/VibeMetalCanvasShaders.metal`（新）、`flutter/macos/Runner/MainFlutterWindow.swift`（薄钩子）、`flutter/macos/Runner.xcodeproj/project.pbxproj`
+- **前置依赖**：无（可与 `IOS-0` 并行）｜ **负责角色**：`VibeRemote Senior Client Engineer + Senior Core Engineer` ｜ **🛑 必须经过 `VibeRemote Architect` 独立评审**
+- **文件边界**：`build.rs`（iOS framework 链接增量）、`flutter/ios/Runner.xcodeproj/project.pbxproj`、`flutter/ios/Runner/Info.plist`、`flutter/ios/Runner/Runner.entitlements`、`flutter/ios/Flutter/{AppInfo.xcconfig,LocalSigning.xcconfig.example,Debug.xcconfig,Release.xcconfig}`、`flutter/ios/exportOptions.plist.example`、`.gitignore`、`scripts/build-ios-dev.sh`（新）、`deploy/release-ios-testflight.sh`（新）
 - **动手前必读源码**：
-  - `flutter/macos/Runner/MainFlutterWindow.swift`（`VibeZeroCopyTexture`、`VibeZeroCopyTextureManager`、`FlutterMultiWindowPlugin.setOnWindowCreatedCallback`、`vibeCreateZeroCopyTexture`）
-  - `~/.pub-cache/git/rustdesk_desktop_multi_window-.../macos/Classes/FlutterWindow.swift`（只读核查 `window.contentViewController` 与 `window.isOpaque`）
+  - `scripts/build-macos-dev.sh`、`deploy/release-macos-dmg.sh`（对齐白名单加载 `deploy/vibe-build.local.env` 与 `--dry-run` / `--require-signing` 门禁规范）
+  - `flutter/macos/Runner/Configs/{AppInfo.xcconfig,LocalSigning.xcconfig.example}`
+  - `flutter/ios/Runner.xcodeproj/project.pbxproj`、`flutter/ios/Runner/{Info.plist,Runner.entitlements}`、`flutter/ios/exportOptions.plist`
+  - `build.rs`
 - **核心交付清单**：
-  1. 新建 `VibeMetalCanvasHostView: NSView`（`CAMetalLayer`），仅在远控子窗收到 `vibeCreateMetalCanvas` 时按需以 underlay 方式插入 `flutterView` 下层并切 `flutterViewController.backgroundColor = .clear`（画布隐藏/销毁后恢复实色，零污染非远控窗口），妥善处理 `backingPropertiesChanged`、`liveResize` 与 `NSWindow.willCloseNotification` 清理；
-  2. 显式配置 `metalLayer.colorspace = CGColorSpace(name: CGColorSpace.displayP3)`、`pixelFormat = .bgra8Unorm`、`framebufferOnly = true`、`displaySyncEnabled = true`；通过 `CVMetalTextureCache` 零拷贝绑定 `420v`/`420f` 双平面与 `32BGRA` 单平面，使用独立串行渲染队列 + 最新帧覆盖槽（绝不阻塞解码/主线程、绝不跨锁持有 `MTLCommandBuffer`）；
-  3. 落地 `VibeMetalCanvasShaders.metal`：`physicalScale ∈ [0.999, 1.001]` 点采样直出（旁路 CAS）；非 `1:1` 支持 Catmull-Rom Bicubic（默认）/ Bilinear + 低强度可调 FidelityFX CAS（`0.0..0.5` 默认 `0.0`），并按 `vibeUpdateMetalCanvasLayout` 精确裁切视口与滚动偏移；
-  4. 在 `VibeZeroCopyTextureManager` 按 `handleId` 路由帧并记录最近一次 `present` 耗时（微秒）供 `E2a-4` 遥测。
+  1. 引导并校验本机 `aarch64-apple-ios` Rust target 与 `~/vcpkg` `arm64-ios` ports（在 `scripts/build-ios-dev.sh --check` 给出精确缺失诊断与一键指引）；
+  2. 彻底清理 `flutter/ios/` 中上游硬编码的 `HZF9JMC8YN`、`com.carriez.flutterHbb`、`RustDesk`、`rustdesk://` 与无用 entitlements（`aps-environment`、`wifi-info`）；改为 `AppInfo.xcconfig` + gitignored `LocalSigning.xcconfig`（0600），配置 `$(VR_URL_SCHEME)`、严格 ATS、中英双语 `NSLocalNetworkUsageDescription` 等；
+  3. 落地 `scripts/build-ios-dev.sh`（支持 `--check` / `--device` / `--simulator` / `--release` / `--skip-cargo` / `--test`，绝不修改全局 Flutter SDK）与 `deploy/release-ios-testflight.sh`（默认 `--dry-run` 预检，`--require-signing` 强门禁，仅用户批准 `--apply` 才构建 IPA 并以 `deploy/secrets/asc_api_key.p8` 上传 TestFlight）；
+  4. 实测验证 `cargo build --locked --target aarch64-apple-ios --features flutter,hwcodec --release --lib` 与 `flutter build ios --no-codesign` 编译通过。
 - **验收标准（DoD）**：
-  - [x] `./scripts/build-macos-dev.sh --release --skip-cargo` 编译通过且 `VibeRemote.app` `codesign --verify --deep --strict` 通过；
-  - [x] `VibeMetalCanvasShaders.metal` 零警告，静态核验 `420v`/`420f`/`32BGRA` 三分支、`Display P3` 配置、无主线程阻塞与 `willClose` 零泄漏；
-  - [x] 通过 **VibeRemote Architect** 1+1 评审（`APPROVE`，0 P0 / 0 P1 / 0 P2）。
+  - [ ] `bash -n`、`shellcheck` 0 警告；`scripts/build-ios-dev.sh --check` 与 `deploy/release-ios-testflight.sh --dry-run` 全绿；
+  - [ ] `cargo check --offline --target aarch64-apple-ios --features flutter,hwcodec --lib` 与 `flutter build ios --release --no-codesign` 通过；
+  - [ ] `git status` & 秘密扫描 0 真实 Team ID / Bundle ID / `.p8` / 域名密钥入库，`git submodule status` 洁净；
+  - [ ] 通过 **VibeRemote Architect** 1+1 评审（`APPROVE`，0 P0 / 0 P1 / 0 P2）。
 
 ---
 
-### Task `E2a-3` · Flutter 远控窗口透明挖洞、视口几何同步与无缝回退接入（Wave 2 · P0）
+### Task `IOS-2` · Rust 核心 iOS 客户端能力全量解锁（`vibe_p2p` + `Tailscale Tier 3` + `port_forward` + 上行剪贴板）（Wave 1 · P0）
 
-- **前置依赖**：`E2a-1`, `E2a-2` ｜ **负责角色**：`VibeRemote Senior Client Engineer`
-- **文件边界**：`flutter/lib/models/desktop_render_texture.dart`、`flutter/lib/desktop/pages/remote_page.dart`、`flutter/lib/desktop/pages/remote_tab_page.dart`、`flutter/lib/desktop/widgets/tabbar_widget.dart`、`flutter/lib/desktop/widgets/vibe_control_center.dart`、`flutter/test/vibe_metal_canvas_test.dart`（新）
+- **前置依赖**：`IOS-1` ｜ **负责角色**：`VibeRemote Senior Core Engineer` ｜ **必跑跑分层**：`--l1` ｜ **🛑 必须经过 `VibeRemote Architect` 独立评审**
+- **文件边界**：`src/lib.rs`、`src/vibe_p2p/{mod,nat_probe,signaling,punch,upgrade,fast_input,diag,upnp}.rs`、`src/vibe_p2p/tailscale/{mod,config,probe,connect,discover}.rs`、`src/client.rs`、`src/client/io_loop.rs`、`src/ui_session_interface.rs`、`src/flutter_ffi.rs`（仅薄钩子，0 新增 FRB）、`src/port_forward.rs`、`src/clipboard.rs`、`libs/base/src/config/keys.rs`
 - **动手前必读源码**：
-  - `flutter/lib/models/desktop_render_texture.dart`（`_MacZeroCopyGpuTextureBackend`、`TextureModel`）
-  - `flutter/lib/desktop/pages/remote_page.dart`（`_BuildPaintTextureRender`、`bodyWidget`、`Scaffold`、滚动与全屏顶栏）
-  - `flutter/lib/desktop/pages/remote_tab_page.dart`、`flutter/lib/desktop/widgets/tabbar_widget.dart`
+  - `src/lib.rs`（`port_forward` / `clipboard` / `vibe_p2p` 条件编译）
+  - `src/vibe_p2p/{mod,signaling,punch,upgrade,fast_input,nat_probe}.rs`（全部 72 处 `target_os = "ios"` 门控）
+  - `src/vibe_p2p/tailscale/{probe,connect,discover}.rs`（Tier 3 `utun` 沙盒模式）
+  - `src/client.rs`、`src/client/io_loop.rs`、`src/ui_session_interface.rs`
 - **核心交付清单**：
-  1. 在 `desktop_render_texture.dart` 新增 `_MacNativeMetalCanvasBackend` 与纯函数 `shouldUseVibeNativeMetalCanvas(...)`（集中实现 §2.1 全部 5 条激活与回退规则）；
-  2. 仅当原生 Metal 激活且就绪时，将 `ConnectionTabPage` `Scaffold`、`tabbar_widget` 容器、`RemotePage` `Scaffold` 与 `kColorCanvas` 设为 `Colors.transparent`，视频槽位用透明占位保留完整 `MouseRegion`/`Listener`/光标与键盘焦点树；任一条件不满足立即切回实色背景与 `FlutterTexture`；
-  3. 同步 `LayoutBuilder`、`scrollHorizontal`/`scrollVertical`、`c.x`/`c.y` 与全屏 `0px` / 窗口 `38px` 顶栏偏移至 `vibeUpdateMetalCanvasLayout`（去重节流）；核查展开态控制中心在透明底层下的可读对比度（零每帧 `BackdropFilter`）。
+  1. 注册 4 个 iOS 本地配置键（`vibe-ios-native-metal-canvas` / `vibe-ios-auto-hidpi` / `vibe-ios-touch-mode` / `vibe-ios-custom-combos-json`）；
+  2. 精准拆分 `src/vibe_p2p/` 服务端 vs 客户端条件编译：保留被控端（`ServerPtr` / `RendezvousMediator`）`#[cfg(not(target_os = "ios"))]`，对 `target_os = "ios"` 完整解锁 `nat_probe`（含 Fake-IP 绕过）、`signaling(role=client)`、`punch(L0–L5)`、`upgrade(Stage 2)`、`video_channel(VRV1)`、`fast_input(VRI1)`、`fec(VRF1)`、`qos`、`diag`、备选中继探测及 `tailscale` Tier 3 `utun` 复用；
+  3. 接入 `main_set_common("vibe-network-changed", ...)` 供 iOS Swift `NWPathMonitor` 触发切网重探与退避复位；
+  4. 为 `target_os = "ios"` 解锁 `port_forward`（严格绑定 `127.0.0.1`）与轻量按需上行剪贴板发送（文本 + PNG 图片，复用既有 `session_set_common` 零新增 FRB，不启后台轮询线程）。
 - **验收标准（DoD）**：
-  - [x] 新增 `flutter/test/vibe_metal_canvas_test.dart` 覆盖 `shouldUseVibeNativeMetalCanvas` 全状态矩阵与视口几何坐标计算；
-  - [x] `flutter analyze --no-pub` 0 errors / 0 warnings，全量 `flutter test --no-pub`（含双防回退守卫）全绿；
-  - [x] `./scripts/build-macos-dev.sh --release` 编译通过且本机 GUI 烟测存活零崩溃。
+  - [ ] `cargo check --offline --target aarch64-apple-ios --features flutter,hwcodec --lib` 零错误零新增告警；
+  - [ ] macOS `cargo test --offline -p base`、`cargo test --offline --lib`（含 `vibe_p2p` / `port_forward` / `clipboard` 新增单测）、`cargo check --offline --bin service` & `--features flutter --lib` 全绿；
+  - [ ] `./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json` 返回 **`exit 0`（`ALL GATES PASS`）** 并附 Markdown Diff；
+  - [ ] 通过 **VibeRemote Architect** 1+1 评审（`APPROVE`，0 P0 / 0 P1 / 0 P2）。
 
 ---
 
-### Task `E2a-4` · 悬浮球控制中心开关/锐化调优、诊断透明化与防劣化门禁收口（Wave 3 · P0）
+### Task `IOS-3` · 共享控制器解耦、掌上星港工作台、多用户/通行码登录与全局 `VibeGlass` 弹层改造（Wave 2 · P0）
 
-- **前置依赖**：`E2a-3` ｜ **负责角色**：`VibeRemote Senior Core Engineer + Client Engineer`
-- **文件边界**：`flutter/lib/desktop/widgets/vibe_control_center.dart`、`flutter/lib/common/vibe_l10n/vibe_strings_remote.dart`、`flutter/lib/desktop/widgets/vibe_p2p_diagnostics_card.dart`、`src/vibe_p2p/telemetry.rs`、`docs/viberemote/roadmap.md`、`docs/viberemote/outline.md`
+- **前置依赖**：`IOS-0`, `IOS-1` ｜ **负责角色**：`VibeRemote Senior Client Engineer`
+- **文件边界**：`flutter/lib/common/{vibe_devices_controller.dart,vibe_auth_service.dart,vibe_l10n/vibe_strings_ios.dart,vibe_glass/vibe_glass_dialogs.dart,vibe_glass/vibe_glass_form_dialogs.dart}`、`flutter/lib/common.dart`、`flutter/lib/main.dart`、`flutter/lib/mobile/pages/{home_page.dart,vibe_ios_home_page.dart,vibe_ios_settings_page.dart}`、`flutter/lib/mobile/widgets/{vibe_ios_auth_sheet.dart,vibe_ios_account_sheet.dart,vibe_ios_pass_dialog.dart}`、`flutter/ios/Runner/SceneDelegate.swift`、`flutter/test/vibe_ios_home_auth_test.dart`（新）
 - **动手前必读源码**：
-  - `flutter/lib/desktop/widgets/vibe_control_center.dart`、`flutter/lib/desktop/widgets/vibe_p2p_diagnostics_card.dart`
-  - `docs/viberemote/anti-regression-benchmark-spec.md` §5
+  - `flutter/lib/desktop/pages/vibe_devices_controller.dart`、`vibe_home_workbench.dart`
+  - `flutter/lib/desktop/widgets/{vibe_auth_modal.dart,vibe_account_center_modal.dart}`
+  - `flutter/lib/common/vibe_glass/{vibe_glass_dialogs.dart,vibe_glass_form_dialogs.dart}`、`flutter/lib/common.dart`
+  - `flutter/lib/mobile/pages/home_page.dart`、`flutter/ios/Runner/SceneDelegate.swift`
 - **核心交付清单**：
-  1. 在悬浮球控制中心新增 100% 双语零 `BackdropFilter` 的「原生 Metal 渲染（Display P3）」逃生开关（绑定 `vibe-native-metal-canvas`）与非 `1:1` 缩放「轻度锐化（CAS）」滑块（`0%–50%` 默认 `0%`）+ 采样器切换（`1:1` 物理像素时明确提示免锐化）；
-  2. 在诊断抽屉展示当前实际渲染管线（`Metal · NV12 · Display P3` / `FlutterTexture · 32BGRA` / `PixelBuffer`）与解码耗时；
-  3. 跑通 `L2` 对比基线 `exit 0` 与双 Mac `L3` 60s 打卡验收，同步更新 `outline.md` 与 `roadmap.md`。
+  1. 将 `VibeDevicesController`（移除 `desktop/` 耦合）抽至 `lib/common/` 供 macOS 与 iOS 单一真相源复用（macOS 零行为漂移）；
+  2. 将 `common.dart` 与 `vibe_glass_dialogs.dart` / `vibe_glass_form_dialogs.dart` 的 `VibeGlass` 全局弹层/Toast/Loading/等待首帧/主题覆写门控从 `isMacOS` 扩展至 `isMacOS || isIOS`；
+  3. 1:1 还原 Figma `P01`/`P02`/`P06`：落地掌上星港工作台（iPhone 单列 / iPad 双列设备卡、4 快捷入口、内联直连、下拉刷新、TestFlight 新版提示、本地网络权限自检提示）、手机号 `+86` 短信与邀请码登录 Sheet（支持 iOS `oneTimeCode` 自动填充）、账号中心 Sheet（含站长邀请码 & 免登录直通链接发码）以及 `viberemote://activate` 冷/热启动 Deep Link 脱敏拦截与二次确认弹窗；
+  4. 新增双语词条 `vibe_strings_ios.dart`，100% 走 `VibeL10n`（零硬编码中文、零旧版 `AlertDialog`/亮蓝）。
 - **验收标准（DoD）**：
-  - [x] `cargo test --offline --lib`（`731/731`）、`cargo check --offline --bin service` & `--features flutter --lib`、`flutter analyze --no-pub`（8 个 Vibe 文件 0 issues）、全量 `flutter test --no-pub`（`+628 ~2` 含双防回退门禁与 `P2-1` 多 Tab/多窗同步回归测）全绿，且 `./scripts/build-macos-dev.sh --release` 编译签名与 5s GUI 存活烟测通过；
-  - [x] `./scripts/run-anti-regression-bench.sh --l2 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json` 返回 **`exit 0`（`ALL GATES PASS`，`PASS=45 / FAIL=0 / INCONCLUSIVE=0`，45/45 指标比特级零漂移）** 并附 Markdown Diff；
-  - [x] 清晰区分自动化验证与双 Mac `L3` 真机实测证据边界（`L3` 60s 真机打卡、Display P3 主观观感与非 `1:1` 实时 CAS 调参手感待双 Mac 联调补录）。
+  - [ ] 新增 `flutter/test/vibe_ios_home_auth_test.dart`（覆盖 iPhone `393×852` & iPad `1194×834` 中英文零溢出、通行码 Deep Link 脱敏与确认流、设备卡渲染与状态刷新）；
+  - [ ] `flutter analyze --no-pub` 0 errors / 0 warnings，全量 `flutter test --no-pub`（含双防回退门禁）全绿，macOS 既有测试零回归；
+  - [ ] `scripts/build-ios-dev.sh --release --skip-cargo`（或 `--simulator`）编译通过。
 
 ---
 
-### Task `E2b-0` · 【独立前置 PoC · 可选】静止真 `4:4:4` 采集/编码/闪烁实证探针（Go/No-Go）
+### Task `IOS-4` · iOS 原生 `VideoToolbox (420v)` + `CAMetalLayer (Display P3)` 零拷贝解码直渲管线（Wave 2 · P0）
 
-- **前置依赖**：`E2a-4` ｜ **负责角色**：`VibeRemote Senior Core Engineer` ｜ **不阻塞 `E2a`/`E3`**
-- **核心交付清单（仅新增 `#[ignore]` 单机实证单测，0 生产协议/UI 侵入）**：
-  1. 在 Apple Silicon（macOS 14+）实测 `SCScreenshotManager.captureImage` 抓取 `2560×1600`（Display P3 / `32BGRA`）耗时 `p50/p95` 与对后台 60fps `420v` `SCStream` 帧间隔的干扰；
-  2. 对比 **Lossless WebP / PNG / Zstd-BGRA（含脏块裁切）** 在 `2560×1600` 暗色 IDE 上的单帧编码耗时、体积与客户端解码上传耗时；
-  3. 在 `E2a` 原生 Metal 画布上验证动静帧（`4:2:0 HEVC Display P3` ↔ `4:4:4 BGRA Display P3`）200ms 切换是否出现肉眼亮度/偏色跳闪。
-- **Go / No-Go 硬门槛（4 项全达标才另立 `E2b-1`，否则正式放弃 · `2026-12-22` Apple Silicon macOS `27.3` Release 实测裁决：`NO-GO`）**：
-  - [ ] **FAIL** · 抓帧 `p95 <= 15 ms` 且不导致后台 60fps `SCStream` 掉帧（实测 `captureImage` `p95 = 69.15 ms` 且后台 60fps `SCStream` 掉帧 `>25ms: 10 / >33.3ms: 1`；`captureSampleBuffer` `p95 = 68.01 ms` / `>25ms: 1`，均慢于 `15 ms` 4.5×）；
-  - [ ] **PASS（合成）/ FAIL（实采）** · 压缩耗时 `<= 25 ms` 且全屏体积 `<= 250 KB`（局部脏块 `<= 120 KB`）（合成暗色 IDE `Zstd-BGRA-Raw-L6` 全屏 `8.22 ms / 123.8 KB`、`1280×800` `2.27 ms / 43.1 KB` 达标；但实采桌面抗锯齿/渐变画面下 0 编码器全屏 `<= 250 KB`：`WebP-p4` `621.6 ms / 682.0 KB`、`Zstd-L6` `22.3 ms / 1020.6 KB`、`PNG-ImageIO` `84.2 ms / 1197.9 KB`）；
-  - [x] **PASS** · 客户端解码上传 Metal `<= 5 ms`（`IOSurface` 零拷贝 + 真实 `vibeMetalCanvasFragmentBGRA` 渲染 Pass `0.754 ms`，叠加 `Zstd-BGRA-Raw-L6` 解码总耗时合成 `2.06 ms` / 实采 `3.62 ms`）；
-  - [ ] **FAIL** · 动静帧色彩对齐后无肉眼跳闪（合成平场达标，但实采 `SCStream 420v` 与 `captureSampleBuffer` 存在 `-0.66/255` 亮度 / `1.54/255` 蓝通道系统偏移，叠加 `12Mbps HEVC` 后自动平场 `mean |ΔLuma| = 1.149 (> 1.0)`、`p99 ΔE76 = 6.30`；且 `captureImage` 在 16:9→16:10 映射存在 80px 垂直偏移）；
-  - **正式结论**：探针已落地于 `src/platform/macos_e2b0_probe.mm` + `src/platform/e2b0_static444_probe.rs`（隔离在非默认 Cargo 特性 `e2b0-probe` 下，默认生产构建与 `libviberemote_core.a` 零编译/零符号侵入；复现命令：`cargo test --offline --release --features e2b0-probe --lib platform::macos::e2b0_static444_probe::e2b0_static_444_go_nogo_probe -- --ignored --nocapture --test-threads=1`），4 项门槛仅 1 项全通过，**裁定 `NO-GO`，不另立 `E2b-1`，继续专注 `E2a` 原生 Metal `4:2:0 HEVC Display P3` 链路**。
+- **前置依赖**：`IOS-1`（可与 `IOS-3` 并行）｜ **负责角色**：`VibeRemote Senior Core Engineer + Senior Client Engineer（iOS Native / Metal）` ｜ **必跑跑分层**：`--l2` ｜ **🛑 必须经过 `VibeRemote Architect` 独立评审**
+- **文件边界**：`src/platform/{apple_vt_decoder.mm,macos_vt_zerocopy.mm,ios.rs,mod.rs}`、`build.rs`、`libs/scrap/src/common/{macos_vt.rs,codec.rs,mod.rs}`、`src/client.rs`、`src/flutter.rs`、`src/ui_interface.rs`、`flutter/ios/Runner/{VibeIosMetalCanvas.swift,VibeIosMetalCanvasShaders.metal,AppDelegate.swift,Runner-Bridging-Header.h}`、`flutter/ios/Runner.xcodeproj/project.pbxproj`、`flutter/lib/models/ios_render_texture.dart`（新）
+- **动手前必读源码**：
+  - `src/platform/macos_vt_zerocopy.mm`、`libs/scrap/src/common/{macos_vt.rs,codec.rs}`
+  - `flutter/macos/Runner/{VibeMetalCanvas.swift,VibeMetalCanvasShaders.metal}`
+  - `src/flutter.rs`（`VideoRenderer::on_texture` / `on_rgba`）、`src/client.rs`、`flutter/ios/Runner/AppDelegate.swift`
+- **核心交付清单**：
+  1. 抽取零 AppKit/CGDisplay 依赖的 Apple 跨平台 `VideoToolbox` 解码器核心供 `macos` 与 `ios` 共同编译（保持 macOS `MacVtDecoder*` ABI 与 `L2` 跑分比特级零漂移），iOS 端优先硬件解码输出 `420v` NV12 `IOSurface`-backed `CVPixelBuffer`（支持 H.265 / H.264，遇 VP9 I444 或异常自动无损回退软件 RGBA）；
+  2. 落地 iOS 原生 `VibeIosMetalCanvas.swift`（`UIView` + Display P3 `CAMetalLayer` + `CVMetalTextureCache` + 串行 `.userInteractive` 渲染队列 + 最新帧覆盖槽 + 前后台切换安全暂停/恢复 + 预留 `PiP` 帧旁路回调钩子给 `IOS-8`）与 `VibeIosMetalCanvasShaders.metal`（复用 `420v`/`420f`/`32BGRA` + Display P3 + Bicubic + 轻度 CAS）；
+  3. 在 `AppDelegate.swift` 通过 `MethodChannel("viberemote/ios_host")` 暴露画布创建/布局/着色器/销毁接口，以 underlay 方式挂于 `FlutterViewController.view` 下层并在画布活跃时透明挖洞（兼容刘海/横竖屏旋转与双指缩放视口同步）；
+  4. 绑定逃生开关 `vibe-ios-native-metal-canvas`（置 `"N"` 立即隐藏原生 Metal 层并 100% 回退上游 `ImagePaint` 软件 RGBA）。
+- **验收标准（DoD）**：
+  - [ ] `xcrun -sdk iphoneos metal -Wall -Wextra` 0 errors / 0 warnings；`cargo check --offline --target aarch64-apple-ios --features flutter,hwcodec --lib` 与 `flutter build ios --release --no-codesign` 全绿；
+  - [ ] `./scripts/run-anti-regression-bench.sh --l2 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json` 返回 **`exit 0`（`ALL GATES PASS`）** 并附 Markdown Diff（证明抽取跨平台解码核心对 macOS 零劣化）；
+  - [ ] 新增 Dart 视口几何/回退状态机单测，通过 **VibeRemote Architect** 1+1 评审（`APPROVE`，0 P0 / 0 P1 / 0 P2）。
 
 ---
 
-## 3. 后续待办任务卡片（待开工前细化契约）
+### Task `IOS-5` · iOS 远控主视口、星核控制中心 5 组、多屏/虚拟屏、HiDPI 自适应与链路诊断（Wave 3 · P0）
 
-### Task `E3` · 被控端采集/发送解耦 + 受控 `120 fps` ProMotion 档位（P1 · `[x] DONE`）
+- **前置依赖**：`IOS-2`, `IOS-3`, `IOS-4` ｜ **负责角色**：`VibeRemote Senior Client Engineer + Senior Core Engineer`
+- **文件边界**：`flutter/lib/common/{vibe_control_center_state.dart,vibe_display_utils.dart,vibe_quality.dart,vibe_p2p_diagnostics.dart}`、`flutter/lib/mobile/pages/{remote_page.dart,vibe_ios_remote_page.dart}`、`flutter/lib/mobile/widgets/{vibe_ios_top_bar.dart,vibe_ios_control_center_sheet.dart,vibe_ios_diagnostics_sheet.dart,vibe_ios_reconnect_capsule.dart}`、`flutter/ios/Runner/VibeIosNetworkMonitor.swift`（新）、`flutter/test/vibe_ios_remote_ui_test.dart`（新）
+- **动手前必读源码**：
+  - `flutter/lib/desktop/widgets/{vibe_display_tab_bar.dart,vibe_network_hud.dart,vibe_control_center.dart,vibe_p2p_diagnostics_card.dart,vibe_reconnect_capsule.dart}`
+  - `flutter/lib/common/{vibe_display_utils.dart,vibe_quality.dart,vibe_p2p_diagnostics.dart,vibe_reconnect_state.dart}`
+  - `flutter/lib/mobile/pages/remote_page.dart`
+- **核心交付清单**：
+  1. 1:1 还原 Figma `P03`/`P04` 远控顶栏与控制中心（全量零 `BackdropFilter`、100% `VibeL10n` 双语）：避让灵动岛的超薄多屏页签栏（切屏 + 远程触发 Mac `CGVirtualDisplay` `+` 创建/移除虚拟扩展屏）+ 右侧迷你网络 HUD（`P2P/Relay/WSS · RTT · MB`）+ 贴边呼吸态星核悬浮球；
+  2. 落地自适应「星核控制中心」（iPhone Bottom Sheet / iPad 右侧 `360pt` 玻璃浮层），完整覆盖 5 大分组：视图与触控、画面与码率（三档预设 + `1–100 Mbps` + `30/60/120fps` + Retina 1×/自动/原生 + Metal Display P3 逃生开关与 CAS + 实时/预估流量）、输入与剪贴板、工位安全护盾（遥控被控 Mac 隐私黑屏 + 静音 + 锁屏）、开发工具与链路诊断抽屉（NAT 拓扑、`L0–L5`、`Metal · NV12 · Display P3`、当前 vs 备选中继对比、手动重试 P2P、脱敏报告一键复制）；
+  3. 落地「手机/iPad 友好 HiDPI 分辨率自适应」（动态从 Mac 上报模式中择优匹配最贴近当前屏幕宽高比的 HiDPI 逻辑分辨率，断开由 Mac 自动还原，提供一键恢复原始分辨率）与 Swift `NWPathMonitor` + 切前台秒重连非阻断重连胶囊。
+- **验收标准（DoD）**：
+  - [ ] 新增 `flutter/test/vibe_ios_remote_ui_test.dart` 覆盖 HiDPI 动态匹配算法、虚拟屏页签、控制中心 5 组交互、诊断抽屉与非阻断重连胶囊（中英文零溢出）；
+  - [ ] `flutter analyze --no-pub` 0 errors / 0 warnings，全量 `flutter test --no-pub` 全绿，macOS 零回归。
 
-- **前置依赖**：`E0a`, `E2a-4` ｜ **负责角色**：`Senior Core + Client Engineer` ｜ **Architect 必审** ｜ **参考规格**：[uu-gap-diagnosis-and-roadmap.md §4 (`E3`)](./uu-gap-diagnosis-and-roadmap.md)
-- **核心交付与验收标准（DoD · 全数通过）**：
-  - [x] ① **采集/发送解耦（Pillar 1）**：`vibe-decouple-capture-send` 逃生开关 + `VRV1 && !video_ack_required` 0ms 跳过 `try_wait_next` 与 `DISPLAY_CONN_IDS` 锁（含 `set_send` 无嵌套锁双重校验消除 TOCTOU 及 `connection.rs` 对称跳过 `notify_video_frame_fetched` 防无界 mpsc 泄漏）；
-  - [x] ② **严格限深（`in-flight = 1`）异步 VideoToolbox 编码（Pillar 2）**：`<= 60 fps` 维持既有同步 `CompleteFrames` 零漂移；仅 `fps > 60 && HEVC && <= 2560×1600` 切入 `in-flight <= 1` 异步编码（`AsyncEncodeMailbox` 零 UAF、锁外 `flush_pending()`、C ABI 强制丢帧补 IDR；M4 Pro Release 实测 `136.5 fps / p50=5.41ms`）；
-  - [x] ③ **双门控 `120 fps` ProMotion + SCK 热切 + Flutter UI（Pillar 3）**：`MacSckCapturerSetMaxFps` 热切 `1/120`、`VideoQoS` 迟滞网络门控（含 `< 0.5 ms` 有线 LAN `Some(0)` 准入）+ 硬件门控 + `vibe-promotion-120fps` 逃生开关 + Metal 逃生开关运行期即时同步 + `VibeQualityPanel` `30/60/120 fps` 分段控件（100% `VibeL10n` 双语、零 `BackdropFilter`、零新增 FRB）；
-  - [x] ④ **防劣化基准与 1+1 Architect 终审签收**：通过 **VibeRemote Architect** 1+1 终审（`0 P0 / 0 P1 / 0 P2`），Rust（`base 25` / `scrap 22` / `video_qos 42` / `video_service 24` / `vt_zerocopy_tests 19` / `client 51` / `service` & `flutter` check）与 Flutter（`analyze` 0 issues / 全量 `test` `633 passed`）全绿，正式执行 `./scripts/run-anti-regression-bench.sh --all --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json` 返回 **`exit 0`（`ALL GATES PASS`，`PASS=57 / FAIL=0 / INCONCLUSIVE=0`，L2 45/45 指标 Mode B 同档比特级零漂移）**；双 Mac 真机 120 Hz ProMotion 与 `L3` 60s 打卡留作双机联调补录边界。
+---
+
+### Task `IOS-6` · 双触控模式 + 外接键鼠/Magic Keyboard 直通 + 语音/中文 Prompt 直发与自定义组合键条（Wave 3 · P0）
+
+- **前置依赖**：`IOS-5` ｜ **负责角色**：`VibeRemote Senior Client Engineer`
+- **文件边界**：`flutter/lib/mobile/widgets/{vibe_ios_touch_controller.dart,vibe_ios_prompt_bar.dart,vibe_ios_combo_editor_sheet.dart,floating_mouse.dart}`、`flutter/lib/mobile/pages/vibe_ios_remote_page.dart`、`flutter/ios/Runner/VibeIosInputObserver.swift`（新）、`flutter/test/vibe_ios_input_prompt_test.dart`（新）
+- **动手前必读源码**：
+  - `flutter/lib/mobile/pages/remote_page.dart`、`flutter/lib/mobile/widgets/floating_mouse.dart`
+  - `flutter/lib/models/input_model.dart`、`docs/viberemote/ios/ui-ux-spec.md` §4
+- **核心交付清单**：
+  1. 落地「相对光标触控板模式（iPhone 默认）」与「屏幕直接触控模式（iPad 可选）」无感切换：实现单指相对滑动（平滑加速度曲线）、单指左键/双击、轻点按住拖拽、双指右键、双指连续像素平滑滚轮、双指捏合无损画布缩放与双击复位；
+  2. 在 Swift 侧接入 `GCKeyboard` / `GCMouse` + `UIApplicationSupportsIndirectInputEvents` 监听，检测到外接蓝牙键鼠或 iPad Magic Keyboard 时自动切换外设直通态（屏蔽冲突的屏幕触控拦截、保留物理修饰键/滚轮直通、UI 显示「外接键鼠直通中」微徽章，对应 Figma `P07`）；
+  3. 落地底部可折叠 Vibe Coding 胶囊栏（零 `BackdropFilter`）：① 原生 iOS 语音/中文 Prompt 直发输入框（系统键盘 & 语音听写 → 「发送」/「发送↵」直发远程输入框，并提供长文本走 iOS 上行剪贴板粘贴选项，失败显式 Toast 提示）；② 横向滑动开发组合键条（预置 `Esc`/`Tab`/`⌘L`/`⌘K`/`⌘R`/`⌘⌥I`/`⌘⇥`/`⌘C`/`⌘V`/`⌘Z`/`⌘S`/方向键 + 可视化自定义 2–4 键命名编辑器与持久化）；
+  4. 落地软键盘弹出防遮挡算法：实时跟踪 `viewInsets.bottom` 与远程光标坐标，自动平滑上移画布使光标居中于可视区，收起键盘后平滑归位。
+- **验收标准（DoD）**：
+  - [ ] 新增 `flutter/test/vibe_ios_input_prompt_test.dart` 覆盖手势状态机、外接键鼠模式切换、自定义组合键 JSON 序列化/校验、Prompt 发送/失败提示与软键盘居中偏移计算；
+  - [ ] `flutter analyze --no-pub` 0 issues，全量 `flutter test --no-pub` 全绿。
+
+---
+
+### Task `IOS-7` · 移动开发提效三件套：一键端口转发应用内 Safari 测 H5 + 双向文件传输 + 移动辅助终端（Wave 4 · P1）
+
+- **前置依赖**：`IOS-2`, `IOS-5` ｜ **负责角色**：`VibeRemote Senior Client Engineer + Senior Core Engineer`
+- **文件边界**：`flutter/ios/Runner/VibeIosSafariPresenter.swift`（新）、`flutter/ios/Runner/AppDelegate.swift`、`flutter/lib/mobile/pages/{file_manager_page.dart,terminal_page.dart,vibe_ios_port_forward_sheet.dart}`、`flutter/lib/common/vibe_port_forward_controller.dart`、`flutter/test/vibe_ios_devtools_test.dart`（新）
+- **动手前必读源码**：
+  - `flutter/lib/common/vibe_port_forward_controller.dart`、`flutter/lib/desktop/widgets/vibe_port_forward_popover.dart`
+  - `flutter/lib/mobile/pages/{file_manager_page.dart,terminal_page.dart}`、`flutter/lib/desktop/widgets/vibe_file_transfer_view.dart`
+- **核心交付清单**：
+  1. **一键端口转发 + 应用内 `SFSafariViewController` 测 H5**：复用 `VibePortForwardController`（独立隔离 `SessionID` 绝不干扰主远控会话），支持 `3000 Next.js` / `5173 Vite` / `8080 Local API` 与自定义规则；Swift 侧严格校验仅放行 `http://127.0.0.1:<port>` 与 `https://` 白名单并拉起应用内 `SFSafariViewController`（保持 App 前台活跃、防止后台挂起隧道与 HMR）；
+  2. **`VibeGlass` 移动端双向文件传输**：按 Figma `P05` 重构 `file_manager_page.dart`（iOS 分支），支持本机/远端分段切换、面包屑导航、对接 iOS Files 与相册上传、下载至本机并呼出系统分享/保存、底部可折叠断点续传队列；
+  3. **移动辅助终端**：按 Figma `P05` 升级 `terminal_page.dart`（iOS 分支），接入暗色 `VibeGlass` 外观、顶部 OSC52 悬浮通知条与键盘上方开发扩展快捷键条（`Esc`/`Tab`/`Ctrl`/`⌘`/`|`/`~`/方向键）。
+- **验收标准（DoD）**：
+  - [ ] 新增 `flutter/test/vibe_ios_devtools_test.dart` 覆盖端口转发白名单 URL 校验、iOS 文件/终端 UI 与双语零溢出；
+  - [ ] `flutter analyze --no-pub` 0 issues，全量 `flutter test --no-pub` 全绿，`scripts/build-ios-dev.sh --release --skip-cargo` 通过。
+
+---
+
+### Task `IOS-8` · iOS 系统级画中画（PiP）悬浮盯 AI 构建进度（Wave 4 · P1 · 独立攻坚）
+
+- **前置依赖**：`IOS-4`, `IOS-5` ｜ **负责角色**：`VibeRemote Senior Client Engineer + Senior Core Engineer（iOS Native）` ｜ **🛑 必须经过 `VibeRemote Architect` 独立评审**
+- **文件边界**：`flutter/ios/Runner/{VibeIosPipController.swift,VibeIosMetalCanvas.swift,AppDelegate.swift,Info.plist}`、`flutter/lib/mobile/pages/vibe_ios_remote_page.dart`、`flutter/test/vibe_ios_pip_state_test.dart`（新）
+- **动手前必读源码**：
+  - `flutter/ios/Runner/{VibeIosMetalCanvas.swift,AppDelegate.swift,Info.plist}`
+  - `docs/viberemote/ios/spec.md` §3.1 & §4.2
+- **核心交付清单**：
+  1. 落地原生 `VibeIosPipController.swift`：基于 `AVSampleBufferDisplayLayer` + `AVPictureInPictureController.ContentSource`，直接承接 `IOS-4` 硬件解码产出的 `CVPixelBuffer`（封装 `CMSampleBuffer` 零 CPU 拷贝旁路喂帧，软件回退态按需封装兼容），支持一键手动进入与系统「自动切入画中画」开关；
+  2. 落地后台保活与防崩溃护栏：按 Apple PiP 规范配置 `AVAudioSession`（`.playback` + `.mixWithOthers` 且仅在远控会话需要 PiP 时按需激活，退出会话即恢复 `.ambient`）与 `UIBackgroundModes = [audio]`；切入后台 PiP 期间自动暂停 Flutter 前台帧绘制（严禁后台提交 Metal/Impeller 渲染命令防 iOS `0xdead10cc` / GPU 终止），切回前台点击 PiP 还原按钮立即无缝切回全屏远控并清理状态；
+  3. Dart 侧接入 `vibeIosStartPip` / `vibeIosStopPip` 与 `pipStateChanged` 事件流，支持在顶栏 `[PiP]` 与控制中心一键触发，并在不支持设备（或权限受限）优雅降级提示。
+- **验收标准（DoD）**：
+  - [ ] 静态核验 `AVSampleBufferDisplayLayer` 线程安全、后台 Metal 提交拦截、`deinit`/断连资源 100% 释放与音频会话恢复；
+  - [ ] 新增 `flutter/test/vibe_ios_pip_state_test.dart`，`flutter analyze` 与 `flutter test` 全绿，`scripts/build-ios-dev.sh --release --skip-cargo` 通过；
+  - [ ] 通过 **VibeRemote Architect** 1+1 评审（`APPROVE`，0 P0 / 0 P1 / 0 P2）。
+
+---
+
+### Task `IOS-9` · 双静态守卫扩展、全链路真机验收门禁与 TestFlight 首版就绪收口（Wave 5 · P1）
+
+- **前置依赖**：`IOS-6`, `IOS-7`, `IOS-8` ｜ **负责角色**：`CTO + Senior Client Engineer + Senior Core Engineer + Architect` ｜ **必跑跑分层**：`--all` ｜ **🛑 必须经过 `VibeRemote Architect` 独立终审**
+- **文件边界**：`flutter/test/{vibe_l10n_guard_test.dart,vibe_legacy_ui_guard_test.dart}`、`docs/viberemote/{roadmap.md,outline.md,ios/spec.md}`
+- **核心交付清单**：
+  1. 将全部 `flutter/lib/mobile/vibe_*` 与远控浮层文件纳入 `vibe_l10n_guard_test.dart`（0 硬编码中文）与 `vibe_legacy_ui_guard_test.dart`（0 旧版 UI / 0 远控每帧 `BackdropFilter`）永久门禁；
+  2. 执行全栈回归验证：iOS Rust 交叉编译 + `scripts/build-ios-dev.sh --release` + `deploy/release-ios-testflight.sh --dry-run --require-signing` + macOS Release 回归构建 + `./scripts/run-anti-regression-bench.sh --all --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json`（`exit 0`）；
+  3. 经 **VibeRemote Architect** 终审通过并产出真机 TestFlight 打卡清单（未经用户明确批准绝不执行 `--apply` 上传 TestFlight）。
+- **验收标准（DoD）**：
+  - [ ] 双静态守卫与全量 `flutter test --no-pub` 全绿、`cargo check --target aarch64-apple-ios` & macOS Release 全绿；
+  - [ ] `./scripts/run-anti-regression-bench.sh --all --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json` 返回 **`exit 0`（`ALL GATES PASS`）**；
+  - [ ] `deploy/release-ios-testflight.sh --dry-run --require-signing` `0 failure(s)`，公开 Fork 秘密扫描 `0 hits`；
+  - [ ] 通过 **VibeRemote Architect** 1+1 终审（`APPROVE`，0 P0 / 0 P1 / 0 P2）。
+
+---
+
+## 3. 后续按需可选任务卡片
 
 ### Task `E0b` · 独立海外高带宽按量备选中继（按需可选 · P2）
 
@@ -189,7 +275,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **Phase 1I** | `S1`–`S5`（端到端低延迟、`VRI1`/`VRF1`、VideoToolbox 零拷贝） | `[x]` | [low-latency-spec.md](./low-latency-spec.md) | [roadmap.md](./roadmap.md) Phase 1I |
 | **Phase 1J** | `C1`–`C7`（macOS 原生操控、快捷键、隐私屏、虚拟扩展屏） | `[x]` | [client-excellence-spec.md](./client-excellence-spec.md) | [roadmap.md](./roadmap.md) Phase 1J |
-| **Phase 1K · `E0a`/`E4`/`E1`** | `B1`–`B4`（3 层防劣化跑分基线）、`E4`（`VRV1` 帧级 UDP）、`E1`（码率收尾 + 全屏真 1:1） | `[x]` | [anti-regression-benchmark-spec.md](./anti-regression-benchmark-spec.md) · [uu-gap-diagnosis-and-roadmap.md](./uu-gap-diagnosis-and-roadmap.md) | [roadmap.md](./roadmap.md) Phase 1K |
+| **Phase 1K** | `E0a`/`E4`/`E1`/`E2a-1`–`E2a-4`/`E3`（3 层防劣化基线、`VRV1`、原生 `CAMetalLayer` Display P3、`120fps ProMotion`）+ `E2b-0`（NO-GO 实证探针） | `[x]` | [anti-regression-benchmark-spec.md](./anti-regression-benchmark-spec.md) · [uu-gap-diagnosis-and-roadmap.md](./uu-gap-diagnosis-and-roadmap.md) | [roadmap.md](./roadmap.md) Phase 1K |
 | **Phase 1L** | `K1`–`K6`（跨 Mac 键鼠共享 Input Share / 软件 KVM，`K0` 待视觉签字） | `[~]` | [input-share/spec.md](./input-share/spec.md) · [input-share/ui-ux-spec.md](./input-share/ui-ux-spec.md) | [roadmap.md](./roadmap.md) Phase 1L |
 | **Phase 1M** | `D0`–`D5`（跨 Mac 联动作息 Desk Sync） | `[x]` | [desk-sync/spec.md](./desk-sync/spec.md) · [desk-sync/ui-ux-spec.md](./desk-sync/ui-ux-spec.md) | [roadmap.md](./roadmap.md) Phase 1M |
 | **Phase 1N** | `T0`–`T5`（Tailscale 既有打洞复用与零服务端直连） | `[x]` | [tailscale-reuse/spec.md](./tailscale-reuse/spec.md) · [tailscale-reuse/ui-ux-spec.md](./tailscale-reuse/ui-ux-spec.md) | [roadmap.md](./roadmap.md) Phase 1N |
