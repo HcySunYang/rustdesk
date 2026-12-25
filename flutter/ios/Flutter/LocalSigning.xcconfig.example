@@ -1,0 +1,32 @@
+// ==============================================================================
+// VibeRemote iOS / iPadOS Local Signing & Branding Overrides (EXAMPLE TEMPLATE)
+//
+// Setup:
+//   cp flutter/ios/Flutter/LocalSigning.xcconfig.example \
+//      flutter/ios/Flutter/LocalSigning.xcconfig
+//   chmod 600 flutter/ios/Flutter/LocalSigning.xcconfig
+//
+// Security rules (public fork):
+//   - LocalSigning.xcconfig is gitignored (**/LocalSigning.xcconfig).
+//   - NEVER commit real Apple Team IDs, personal domains, or signing identities.
+//   - Use a dedicated VibeRemote iOS Bundle Identifier (distinct from macOS
+//     unless using a single cross-platform App ID on App Store Connect).
+// ==============================================================================
+
+// Home Screen display name & Rust app name alignment
+VR_DISPLAY_NAME = VibeRemote
+VR_APP_NAME = VibeRemote
+
+// Dedicated VibeRemote iOS Bundle Identifier (replace with your personal reverse-DNS ID)
+PRODUCT_BUNDLE_IDENTIFIER = art.example.viberemote.ios
+
+// URL scheme registered in Info.plist (CFBundleURLSchemes)
+VR_URL_SCHEME = viberemote
+
+// Apple Developer Program 10-character Team ID (replace with your real Team ID)
+DEVELOPMENT_TEAM = <APPLE_TEAM_ID>
+
+// Automatic signing works directly with Xcode Cloud Signing & TestFlight upload.
+// Switch to Manual + PROVISIONING_PROFILE_SPECIFIER only if using manually managed profiles.
+CODE_SIGN_STYLE = Automatic
+PROVISIONING_PROFILE_SPECIFIER =

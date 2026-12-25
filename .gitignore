@@ -80,6 +80,8 @@ deploy/*.sha256
 # VibeRemote local Apple signing, builds & credentials (NEVER commit)
 **/LocalSigning.xcconfig
 **/ExportOptions.local.plist
+**/exportOptions.local.plist
+flutter/ios/exportOptions.plist
 *.p8
 *.p12
 *.mobileprovision

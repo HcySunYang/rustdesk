@@ -32,10 +32,10 @@
 | 任务 ID | 所属 Phase | 任务名称 | 波次 / 优先级 | 前置依赖 | 负责角色 | 必跑跑分层 | Architect 必审 | 状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`IOS-0`** | Phase 2 · iOS App | **Figma 先行**：iOS & iPadOS 全套 `VibeGlass` 视觉画板（`P01`–`P07` Light/Dark）与视觉签字 | Wave 0 · P0（UI 硬前置） | 无 | CTO + Senior Client Engineer | — | 否 | `[x] DONE` |
-| **`IOS-1`** | Phase 2 · iOS App | iOS 交叉编译链（`aarch64-apple-ios` + `arm64-ios` vcpkg）、Xcode 去品牌/零泄密签名、`build-ios-dev.sh` 与 `release-ios-testflight.sh` | Wave 1 · P0（可与 `IOS-0` 并行） | 无 | Senior Client + Core Engineer | — | **是** | `[ ] READY` |
-| **`IOS-2`** | Phase 2 · iOS App | Rust 核心 iOS 客户端能力全量解锁（`vibe_p2p` `L0–L5`/`VRV1`/`VRI1`/`VRF1`/备选中继/`Tailscale Tier 3`/`NWPathMonitor` + `port_forward` + 上行剪贴板） | Wave 1 · P0 | `IOS-1` | Senior Core Engineer | `--l1` | **是** | `[ ] PENDING` |
-| **`IOS-3`** | Phase 2 · iOS App | 共享控制器解耦 + 掌上星港工作台 + 短信/邀请码/通行码 Deep Link 登录 + 账号中心 + 全局 `VibeGlass` 弹层/双语改造（`P01`/`P02`/`P06`） | Wave 2 · P0 | `IOS-0`, `IOS-1` | Senior Client Engineer | — | 否（按需） | `[ ] PENDING` |
-| **`IOS-4`** | Phase 2 · iOS App | iOS 原生 `VideoToolbox (420v)` + `CAMetalLayer (Display P3 / Bicubic / CAS)` 零拷贝解码直渲管线与逃生回退 | Wave 2 · P0（可与 `IOS-3` 并行） | `IOS-1` | Senior Core + Client Engineer（iOS Native / Metal） | `--l2` | **是** | `[ ] PENDING` |
+| **`IOS-1`** | Phase 2 · iOS App | iOS 交叉编译链（`aarch64-apple-ios` + `arm64-ios` vcpkg）、Xcode 去品牌/零泄密签名、`build-ios-dev.sh` 与 `release-ios-testflight.sh` | Wave 1 · P0（可与 `IOS-0` 并行） | 无 | Senior Client + Core Engineer | — | **是** | `[x] DONE` |
+| **`IOS-2`** | Phase 2 · iOS App | Rust 核心 iOS 客户端能力全量解锁（`vibe_p2p` `L0–L5`/`VRV1`/`VRI1`/`VRF1`/备选中继/`Tailscale Tier 3`/`NWPathMonitor` + `port_forward` + 上行剪贴板） | Wave 1 · P0 | `IOS-1` | Senior Core Engineer | `--l1` | **是** | `[ ] READY` |
+| **`IOS-3`** | Phase 2 · iOS App | 共享控制器解耦 + 掌上星港工作台 + 短信/邀请码/通行码 Deep Link 登录 + 账号中心 + 全局 `VibeGlass` 弹层/双语改造（`P01`/`P02`/`P06`） | Wave 2 · P0 | `IOS-0`, `IOS-1` | Senior Client Engineer | — | 否（按需） | `[ ] READY` |
+| **`IOS-4`** | Phase 2 · iOS App | iOS 原生 `VideoToolbox (420v)` + `CAMetalLayer (Display P3 / Bicubic / CAS)` 零拷贝解码直渲管线与逃生回退 | Wave 2 · P0（可与 `IOS-3` 并行） | `IOS-1` | Senior Core + Client Engineer（iOS Native / Metal） | `--l2` | **是** | `[ ] READY` |
 | **`IOS-5`** | Phase 2 · iOS App | iOS 远控主视口：多屏页签 + 远程触发 Mac 虚拟屏 + 迷你 HUD & 诊断抽屉 + 星核控制中心 5 组 + HiDPI 手机自适应与隐私/静音/锁屏遥控 + 非阻断重连胶囊（`P03`/`P04`） | Wave 3 · P0 | `IOS-2`, `IOS-3`, `IOS-4` | Senior Client + Core Engineer | — | 否（按需） | `[ ] PENDING` |
 | **`IOS-6`** | Phase 2 · iOS App | 移动端双触控模式（相对光标触控板 / 屏幕直触）+ 外接蓝牙键鼠/Magic Keyboard 直通 + 软键盘防遮挡 + 语音/中文 Prompt 直发框 + 自定义开发组合键条（`P03`/`P07`） | Wave 3 · P0 | `IOS-5` | Senior Client Engineer | — | 否（按需） | `[ ] PENDING` |
 | **`IOS-7`** | Phase 2 · iOS App | 移动开发提效三件套：一键端口转发 + 应用内 `SFSafariViewController` 真机测 H5 + `VibeGlass` 双向文件传输 + 移动辅助终端（`P05`） | Wave 4 · P1 | `IOS-2`, `IOS-5` | Senior Client + Core Engineer | — | 否（按需） | `[ ] PENDING` |
@@ -101,10 +101,10 @@
   3. 落地 `scripts/build-ios-dev.sh`（支持 `--check` / `--device` / `--simulator` / `--release` / `--skip-cargo` / `--test`，绝不修改全局 Flutter SDK）与 `deploy/release-ios-testflight.sh`（默认 `--dry-run` 预检，`--require-signing` 强门禁，仅用户批准 `--apply` 才构建 IPA 并以 `deploy/secrets/asc_api_key.p8` 上传 TestFlight）；
   4. 实测验证 `cargo build --locked --target aarch64-apple-ios --features flutter,hwcodec --release --lib` 与 `flutter build ios --no-codesign` 编译通过。
 - **验收标准（DoD）**：
-  - [ ] `bash -n`、`shellcheck` 0 警告；`scripts/build-ios-dev.sh --check` 与 `deploy/release-ios-testflight.sh --dry-run` 全绿；
-  - [ ] `cargo check --offline --target aarch64-apple-ios --features flutter,hwcodec --lib` 与 `flutter build ios --release --no-codesign` 通过；
-  - [ ] `git status` & 秘密扫描 0 真实 Team ID / Bundle ID / `.p8` / 域名密钥入库，`git submodule status` 洁净；
-  - [ ] 通过 **VibeRemote Architect** 1+1 评审（`APPROVE`，0 P0 / 0 P1 / 0 P2）。
+  - [x] `bash -n`、`shellcheck` 0 警告；`scripts/build-ios-dev.sh --check` 与 `deploy/release-ios-testflight.sh --dry-run` 全绿；
+  - [x] `cargo check --offline --target aarch64-apple-ios --features flutter,hwcodec --lib` 与 `flutter build ios --release --no-codesign` 通过；
+  - [x] `git status` & 秘密扫描 0 真实 Team ID / Bundle ID / `.p8` / 域名密钥入库，`git submodule status` 洁净；
+  - [x] 通过 **VibeRemote Architect** 1+1 评审（`APPROVE`，0 P0 / 0 P1 / 0 P2）。
 
 ---
 

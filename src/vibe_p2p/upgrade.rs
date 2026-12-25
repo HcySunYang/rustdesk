@@ -115,6 +115,7 @@ pub fn notify_network_changed() {
     NETWORK_CHANGE_CHANNEL
         .0
         .send_modify(|gen| *gen = gen.wrapping_add(1));
+    #[cfg(not(target_os = "ios"))]
     crate::vibe_kvm::session::notify_network_or_wake_changed();
 }
 

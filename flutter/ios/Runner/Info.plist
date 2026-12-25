@@ -6,8 +6,13 @@
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>zh_CN</string>
+	</array>
 	<key>CFBundleDisplayName</key>
-	<string>RustDesk</string>
+	<string>$(VR_DISPLAY_NAME)</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -15,7 +20,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>RustDesk</string>
+	<string>$(VR_DISPLAY_NAME)</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -30,10 +35,10 @@
 			<key>CFBundleURLIconFile</key>
 			<string></string>
 			<key>CFBundleURLName</key>
-			<string>com.carriez.rustdesk</string>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>rustdesk</string>
+				<string>$(VR_URL_SCHEME)</string>
 			</array>
 		</dict>
 	</array>
@@ -44,9 +49,13 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>This app needs camera access to scan QR codes</string>
+	<string>VibeRemote needs camera access to scan device QR codes. / VibeRemote 需要使用相机扫描设备二维码。</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>VibeRemote needs local network access to discover and directly connect to your Mac devices on the same LAN or VPN. / VibeRemote 需要访问本地网络以发现并直连同一局域网或 VPN 下的 Mac 设备。</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>This app needs photo library access to get QR codes from image</string>
+	<string>VibeRemote needs photo library access to send screenshots or transfer files to your remote Mac. / VibeRemote 需要访问相册以向远程 Mac 发送截图或传输文件。</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>VibeRemote needs permission to save downloaded images from your remote Mac to your photo library. / VibeRemote 需要权限将从远程 Mac 下载的图片保存到相册。</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

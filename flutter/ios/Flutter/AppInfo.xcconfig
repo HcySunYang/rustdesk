@@ -1,0 +1,27 @@
+// Application-level settings for the iOS / iPadOS Runner target.
+//
+// Safe public-fork defaults live here; local Apple Developer signing and
+// personal bundle identifiers are injected via gitignored LocalSigning.xcconfig
+// (see LocalSigning.xcconfig.example).
+
+// Home Screen & Info.plist display name (keep PRODUCT_NAME = Runner for Flutter iOS tooling).
+VR_DISPLAY_NAME = VibeRemote
+VR_APP_NAME = VibeRemote
+
+// Safe local-only default bundle identifier (override in LocalSigning.xcconfig for device/TestFlight).
+PRODUCT_BUNDLE_IDENTIFIER = dev.viberemote.ios.local
+
+// Custom URL scheme referenced by Info.plist CFBundleURLSchemes (supports viberemote://activate).
+VR_URL_SCHEME = viberemote
+
+// Safe public-fork defaults (no hardcoded Apple Team ID; override in LocalSigning.xcconfig).
+CODE_SIGN_STYLE = Automatic
+DEVELOPMENT_TEAM =
+PROVISIONING_PROFILE_SPECIFIER =
+
+// Default Rust static library path for iOS device release builds.
+// scripts/build-ios-dev.sh overrides this via FLUTTER_XCODE_VR_RUST_LIB_PATH for debug/simulator builds.
+VR_RUST_LIB_PATH = $(PROJECT_DIR)/../../target/aarch64-apple-ios/release/libviberemote_core.a
+
+// Optional local signing & branding overrides (gitignored; NEVER commit).
+#include? "LocalSigning.xcconfig"

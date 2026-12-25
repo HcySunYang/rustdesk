@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  VibeRemote iOS / iPadOS Export Options Template for TestFlight (EXAMPLE ONLY).
+	  Copy to flutter/ios/exportOptions.local.plist (gitignored, chmod 600) or let
+	  deploy/release-ios-testflight.sh generate an ephemeral plist from LocalSigning.xcconfig.
+	  NEVER commit real Apple Team IDs, Bundle IDs, or Provisioning Profile names.
+	-->
+	<key>destination</key>
+	<string>export</string>
+	<key>manageAppVersionAndBuildNumber</key>
+	<false/>
+	<key>method</key>
+	<string>app-store-connect</string>
+	<key>signingStyle</key>
+	<string>automatic</string>
+	<key>stripSwiftSymbols</key>
+	<true/>
+	<key>teamID</key>
+	<string>&lt;APPLE_TEAM_ID&gt;</string>
+	<key>uploadSymbols</key>
+	<true/>
+</dict>
+</plist>
