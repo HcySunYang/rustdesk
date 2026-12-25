@@ -29,6 +29,29 @@ pub const SUPPRESS_UNLOCK_WINDOW: Duration = Duration::from_secs(2);
 pub const SUPPRESS_FOCUS_WINDOW: Duration = Duration::from_secs(3);
 pub const LOCK_ACK_TIMEOUT: Duration = Duration::from_millis(180);
 pub const MEETING_RECEIVER_GRACE_SECS: u64 = 15;
+pub const IDLE_AUTO_LOCK_THRESHOLD_SECS: f64 = 45.0;
+
+/// Snapshot of local activity captured when macOS emits a passive `com.apple.screenIsLocked`
+/// distributed notification, used to separate intentional local locks from passive idle locks.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ScreenLockContext {
+    pub hid_idle_secs: Option<f64>,
+    pub display_asleep: bool,
+    pub kvm_remote_focus_active: bool,
+}
+
+impl ScreenLockContext {
+    /// Returns `true` when a passive `com.apple.screenIsLocked` was likely caused by macOS idle
+    /// display-sleep / screen-saver / hardware-only `screenLock` rather than an explicit local
+    /// user lock action. Explicit triggers (`trigger_local` via `⌃⌥L` / menu bar) bypass this.
+    pub fn is_likely_idle_auto_lock(&self) -> bool {
+        self.display_asleep
+            || self.kvm_remote_focus_active
+            || self
+                .hid_idle_secs
+                .is_some_and(|secs| secs.is_finite() && secs >= IDLE_AUTO_LOCK_THRESHOLD_SECS)
+    }
+}
 
 pub const RESULT_OK: &str = "ok";
 pub const RESULT_DND_SHORTCUT_MISSING: &str = "dnd_shortcut_missing";
@@ -1112,11 +1135,28 @@ impl DeskSyncCoordinator {
         now: Instant,
         allow_outbound: bool,
     ) -> Vec<CoordinatorEffect> {
+        self.handle_os_event_with_lock_context(
+            event,
+            now,
+            allow_outbound,
+            ScreenLockContext::default(),
+        )
+    }
+
+    /// Handles a macOS `NSDistributedNotificationCenter` event with local idle/display/KVM
+    /// context so passive idle auto-locks on an unattended Mac never lock the actively used peer.
+    pub fn handle_os_event_with_lock_context(
+        &mut self,
+        event: DeskSyncOsEvent,
+        now: Instant,
+        allow_outbound: bool,
+        lock_ctx: ScreenLockContext,
+    ) -> Vec<CoordinatorEffect> {
         match event {
             DeskSyncOsEvent::ScreenLocked => {
                 self.local_screen_locked = true;
                 let mut effects = Vec::new();
-                if !self.is_lock_suppressed(now) {
+                if !self.is_lock_suppressed(now) && !lock_ctx.is_likely_idle_auto_lock() {
                     if allow_outbound && self.can_send_to_peer() && self.config.sync_lock {
                         let mut payload = DeskSyncPayload::new();
                         payload.event_id = allocate_event_id();
@@ -2817,6 +2857,99 @@ mod tests {
                 peer_id,
                 mac: None,
             } if peer_id == "peer-2"
+        )));
+    }
+
+    #[test]
+    fn passive_screen_locked_suppresses_outbound_sync_for_idle_auto_lock_and_allows_manual() {
+        let t0 = Instant::now();
+
+        // 1) Display already asleep when OS locked -> suppress outbound lock & keep-awake.
+        let mut c1 = test_coordinator();
+        let fx_asleep = c1.handle_os_event_with_lock_context(
+            DeskSyncOsEvent::ScreenLocked,
+            t0,
+            true,
+            ScreenLockContext {
+                hid_idle_secs: Some(5.0),
+                display_asleep: true,
+                kvm_remote_focus_active: false,
+            },
+        );
+        assert!(c1.snapshot().local_screen_locked);
+        assert!(!fx_asleep
+            .iter()
+            .any(|e| matches!(e, CoordinatorEffect::SendPayload(_) | CoordinatorEffect::ArmKeepAwake { .. })));
+
+        // 2) Prolonged HID idle (>= 45s) -> suppress outbound lock & keep-awake.
+        let mut c2 = test_coordinator();
+        let fx_idle = c2.handle_os_event_with_lock_context(
+            DeskSyncOsEvent::ScreenLocked,
+            t0,
+            true,
+            ScreenLockContext {
+                hid_idle_secs: Some(IDLE_AUTO_LOCK_THRESHOLD_SECS),
+                display_asleep: false,
+                kvm_remote_focus_active: false,
+            },
+        );
+        assert!(c2.snapshot().local_screen_locked);
+        assert!(!fx_idle
+            .iter()
+            .any(|e| matches!(e, CoordinatorEffect::SendPayload(_) | CoordinatorEffect::ArmKeepAwake { .. })));
+
+        // 3) KVM host actively controlled (`ActiveRemote`) when hardware-only screenLock fires -> suppress.
+        let mut c3 = test_coordinator();
+        let fx_kvm = c3.handle_os_event_with_lock_context(
+            DeskSyncOsEvent::ScreenLocked,
+            t0,
+            true,
+            ScreenLockContext {
+                hid_idle_secs: Some(0.1),
+                display_asleep: false,
+                kvm_remote_focus_active: true,
+            },
+        );
+        assert!(c3.snapshot().local_screen_locked);
+        assert!(!fx_kvm
+            .iter()
+            .any(|e| matches!(e, CoordinatorEffect::SendPayload(_) | CoordinatorEffect::ArmKeepAwake { .. })));
+
+        // 4) Manual local lock on awake Mac (low HID idle, not under remote KVM) -> syncs & arms keep-awake.
+        let mut c4 = test_coordinator();
+        let fx_manual = c4.handle_os_event_with_lock_context(
+            DeskSyncOsEvent::ScreenLocked,
+            t0,
+            true,
+            ScreenLockContext {
+                hid_idle_secs: Some(0.25),
+                display_asleep: false,
+                kvm_remote_focus_active: false,
+            },
+        );
+        assert!(fx_manual.iter().any(|e| matches!(
+            e,
+            CoordinatorEffect::SendPayload(p)
+                if p.action.enum_value() == Ok(DeskSyncAction::DESK_SYNC_LOCK_DESK)
+        )));
+        assert!(fx_manual
+            .iter()
+            .any(|e| matches!(e, CoordinatorEffect::ArmKeepAwake { .. })));
+
+        // 5) Explicit trigger_local (hotkey / menu bar) always syncs regardless of idle state.
+        let mut c5 = test_coordinator();
+        let fx_explicit = c5.trigger_local(
+            DeskSyncTriggerRequest {
+                action: DeskSyncTriggerAction::LockDesk,
+                auto_end_secs: 0,
+                auto_end_override: false,
+            },
+            t0,
+        );
+        assert!(fx_explicit.iter().any(|e| matches!(
+            e,
+            CoordinatorEffect::SendPayload(p)
+                if p.action.enum_value() == Ok(DeskSyncAction::DESK_SYNC_LOCK_DESK)
         )));
     }
 }

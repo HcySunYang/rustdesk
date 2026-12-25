@@ -1,6 +1,6 @@
 # VibeRemote · 跨 Mac「联动作息（Desk Sync）」工程与协议规格书（Production Spec · V1.0）
 
-- **文档状态**：`V1.0 · 正式定稿（基于 research.md D1–D5 与 macOS 27.2.1 实证锁定跨层契约）`
+- **文档状态**：`V1.1（2026-12-25 · 修订 §4.2/§4.4/§5：采用 powerd 原生 displaysleep UserIsActive 生命周期 + 远程输入节流续期 + 被动空闲自动锁屏守卫）`
 - **对应路线图阶段**：`Phase 1M`（Task `D0` Figma 先行敲定 → `D1`–`D5` 研发实施）
 - **前置依赖**：`Phase 1L`（Input Share `K1`–`K6` 已落地零视频轻量加密连接与 `KvmControl` 信道）
 - **目标平台**：macOS 12.3+（Apple-only；严守 KISS / YAGNI，不做 Windows / Linux / Android 适配）
@@ -189,17 +189,19 @@ pub const MUTE_OWNER_MEETING: u8   = 1 << 2;
 1. **真锁屏 `MacDeskSyncLockScreenImmediate()`**：
    - 运行时 `dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_LAZY)` + `dlsym("SACLockScreenImmediate")`（`std::call_once` 缓存函数指针）；
    - 成功则直接调用并返回 `true`；若未来 OS 移除该符号，自动释放修饰键后回退注入原生 `⌃⌘Q`（`kVK_ANSI_Q` + `Control | Command`）。
-2. **唤醒亮屏 `MacDeskSyncWakeDisplay()`**：
-   - 调用公开 API `IOPMAssertionDeclareUserActivity(CFSTR("VibeRemote Desk Sync Wake"), kIOPMUserActiveLocal, &assertionID)`，成功后立即释放临时 `assertionID`（macOS 会按系统能源设置自动维持亮屏倒计时）。
+2. **唤醒亮屏与远程活跃续期 `MacDeskSyncWakeDisplay()` / `MacDeskSyncReportRemoteInputActivity()`**：
+   - `MacDeskSyncWakeDisplay()`：调用公开 API `IOPMAssertionDeclareUserActivity(CFSTR("VibeRemote Desk Sync Wake"), kIOPMUserActiveLocal, &assertionId)`，复用单槽位 `g_wakeDisplayAssertionId`（若旧 ID 异常失效则清零重试一次）；**严禁调用后立即 `IOPMAssertionRelease`，也严禁手动覆写短固定超时（如 `5s`）**——必须完整保留 Apple `powerd`（`PMAssertions.c`）赋予的原生系统 `displaysleep` 超时（`gDisplaySleepTimer * 60` + `kIOPMAssertionTimeoutActionRelease` + `kAssertionTimeoutIsSystemTimer`），防止 Apple Silicon `powerd` 在 `UserIsActive` 短超时释放瞬间立即触发 `dimDisplay()` 导致外接屏 Mac mini 解锁数秒后二次黑屏锁屏；锁屏态由 `loginwindow` 自身短熄屏机制正常灭屏，进程退出时由 `MacDeskSyncReleaseAllKeepAwakeSilent()` 无锁静默释放；
+   - `MacDeskSyncReportRemoteInputActivity()`：在 `connection.rs::handle_input` 收到远端鼠标/键盘事件时调用的零锁原子节流入口——主屏熄屏态节流 `1s`（快速唤屏），主屏亮屏态节流 `30s`（热路径仅一次原子时间戳比较，零互斥锁、零 Mach IPC），既兼容 `VirtualInput` 为避开隐私屏/KVM `kCGHIDEventTap` 回环而保持 `CGEventTapLocation::Session` 注入键盘的约束（纯键盘编码亦按系统 `displaysleep` 续期不灭屏），又在停止输入后严格按用户系统设置正常熄屏。
 3. **立即熄屏 `MacDeskSyncSleepDisplay()`**（仅用于「同步午休」）：
    - 在后台非阻塞线程执行 `/usr/bin/pmset displaysleepnow`（带 `3s` 超时兜底，绝不阻塞 Tokio 或主线程）。
-4. **锁屏 / 解锁 & 勿扰通知监听 `MacDeskSyncStartObserver(cb)`**：
+4. **锁屏 / 解锁、勿扰通知监听与空闲态只读探针 `MacDeskSyncStartObserver(cb)` / `MacDeskSyncHidIdleSeconds()` / `MacDeskSyncIsMainDisplayAsleep()`**：
    - 经 `NSDistributedNotificationCenter.defaultCenter` 订阅：
      - `com.apple.screenIsLocked` → `EVENT_SCREEN_LOCKED`
      - `com.apple.screenIsUnlocked` → `EVENT_SCREEN_UNLOCKED`
      - `_NSDoNotDisturbEnabledNotification` → `EVENT_DND_ENABLED`（尽力感知，不依赖 FDA）
      - `_NSDoNotDisturbDisabledNotification` → `EVENT_DND_DISABLED`
-   - 提供 `MacDeskSyncIsScreenLocked()` 读取 `CGSessionCopyCurrentDictionary()` → `CGSSessionScreenIsLocked` 作为初始状态真相。
+   - 提供 `MacDeskSyncIsScreenLocked()` 读取 `CGSessionCopyCurrentDictionary()` → `CGSSessionScreenIsLocked` 作为初始状态真相；
+   - 提供零 TCC 权限公开 CoreGraphics 只读探针 `MacDeskSyncHidIdleSeconds()`（`CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGAnyInputEventType)`）与 `MacDeskSyncIsMainDisplayAsleep()`（`CGDisplayIsAsleep(CGMainDisplayID())`），供 §4.4 区分用户手动锁屏与系统空闲自动锁屏。
 5. **电源状态查询与有界保活 `MacDeskSyncIsOnAcPower()` / `MacDeskSyncBatteryPercent()`**：
    - 调用公开 `IOKit/ps/IOPowerSources.h`（`IOPSCopyPowerSourcesInfo` + `IOPSGetProvidingPowerSourceType`）判断当前是否插电（`kIOPSACPowerValue`）及电池电量百分比；
    - 保活使用公开 `IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep, kIOPMAssertionLevelOn, ...)`（**仅防系统深睡，允许显示器自然熄屏省电**），由 Rust 定时看门狗按宽限期 & 电量 `>= 20%` 严格看守，到期/拔电低电量/解锁/退出时 100% `IOPMAssertionRelease`。
@@ -226,6 +228,13 @@ pub const MUTE_OWNER_MEETING: u8   = 1 << 2;
      - 执行远端 `WAKE_READY` 前：`suppress_unlock_until = now + 2s`；
      - 执行远端 `MEETING_MODE` / `FOCUS_DND` 前：`suppress_focus_until = now + 3s`；
      - 本地 OS 通知回调命中抑制窗时，仅刷新本机 UI 状态（如 `local_screen_locked = true`），绝不外发消息。
+   - **被动空闲自动锁屏守卫（Idle Auto-Lock Guard）**：
+     - macOS `com.apple.screenIsLocked` 不区分用户主动锁屏与系统空闲自动锁屏；若副机因空闲或硬件专属 `screenLock` 自动锁屏并沿双向链路广播 `DESK_SYNC_LOCK_DESK`，会导致正在使用中的主力机突然被同步锁屏。
+     - 显式触发路径（`trigger_local`：菜单栏「一键锁全桌 / 同步午休」、全局快捷键 `⌃⌥L`）**永不受限**，始终同步对端；
+     - 被动 OS 事件 `DeskSyncOsEvent::ScreenLocked` 附带只读 `ScreenLockContext { hid_idle_secs, display_asleep, kvm_remote_focus_active }`，命中以下任一条件即判定为系统空闲/非本机手动锁屏，**仅更新 `local_screen_locked = true`，严禁外发 `DESK_SYNC_LOCK_DESK` 且不新挂 `keep_awake`**：
+       1. `display_asleep == true`（系统锁屏时主显示器已处于熄屏态）；
+       2. `hid_idle_secs >= 45.0`（`IDLE_AUTO_LOCK_THRESHOLD_SECS = 45.0`，清晰区分用户主动锁屏 `< 1–10s` 与 macOS 最小 `60s` 空闲屏保/息屏自动锁屏）；
+       3. `kvm_remote_focus_active == true`（本机当前作为 KVM 被控端处于活跃操控态，防止 macOS Sequoia/Tahoe 忽略合成 `CGEventPost` 的硬件锁屏计时器在键鼠共享操作中途连带锁死主控机；在 `ActiveRemote` 下需锁双机时由 `macos_kvm.mm` 专属拦截的 `⌃⌥L` 触发）。
 2. **先发再锁时序（主动触发路径）**：
    - 用户主动点「一键锁全桌」或按 `⌃⌥L` 时：
      1. 立即发送 `DeskSyncPayload { event_id, action: LOCK_DESK, ... }`；
@@ -252,7 +261,8 @@ pub const MUTE_OWNER_MEETING: u8   = 1 << 2;
 
 1. **纯 Rust 单元测试矩阵（离线可跑）**：
    - `audio_arbiter`：三源（`PRIVACY` / `LOCK_SYNC` / `MEETING`）任意交叉 `acquire`/`release` 顺序、隐私屏退屏时不冲掉锁屏静音、原本已静音 `was_muted == 1` 全程不误开声、`Drop`/静默退出必恢复；
-   - `coordinator`：三重防环路（重复 `event_id`、`hops >= 1`、分动作抑制窗超时前后）、`LOCK_DESK` 先发等 ACK 与 `180 ms` 超时放行、会议模式发起端倒计时 + 接收端 `+15s` 断网兜底自动退出、单向/双向/关闭方向门禁；
+   - `coordinator`：三重防环路（重复 `event_id`、`hops >= 1`、分动作抑制窗超时前后）、被动空闲自动锁屏守卫（`display_asleep`、`hid_idle_secs >= 45s`、`kvm_remote_focus_active` 均拦截外发与保活，而手动锁屏与 `trigger_local` 正常放行）、`LOCK_DESK` 先发等 ACK 与 `180 ms` 超时放行、会议模式发起端倒计时 + 接收端 `+15s` 断网兜底自动退出、单向/双向/关闭方向门禁；
+   - `native`：`wake_display()` 复用单槽位、`report_remote_input_activity()` 亮屏 30s 节流短路、`hid_idle_seconds()` / `is_main_display_asleep()` 边界安全、`release_all_keep_awake_silent()` 幂等清理；
    - `focus`：`shortcuts list` 解析（中英文混排、含空格、空输出）、Latest-Wins 队列并发合并（连点 5 次 `On/Off/On` 仅收敛至最终态）、缺失快捷指令降级 `dnd_shortcut_missing`；
    - `power_policy`：插电 vs 电池 vs 低电量（`< 20%`）保活门禁计算、宽限到期自动释放；
    - `wol`：102 字节 Magic Packet 格式构造、非法 MAC 拒绝、脱敏 Debug 输出（0 明文 MAC 泄露）；
@@ -261,7 +271,7 @@ pub const MUTE_OWNER_MEETING: u8   = 1 << 2;
    - `VibeDeskSyncController` 状态迁移、热键冲突校验（禁止占用 `⌃⌥⌘Esc` 硬逃逸键）、3 秒快捷指令安装引导态切换、中英文长文本与 Light/Dark 无溢出；
    - 必过 `vibe_l10n_guard_test.dart`（0 硬编码中文）与 `vibe_legacy_ui_guard_test.dart`（0 `BackdropFilter`）。
 3. **性能与画质防劣化门禁（遵守 `anti-regression-benchmark-spec.md`）**：
-   - `D1`–`D5` 若仅改动 `vibe_desk_sync/`、`macos_desk_sync.mm`、`privacy_mode/macos.rs`、`vibe_kvm/` 及 Flutter UI，不触碰视频编解码/渲染/拥塞控制热路径；凡在 `D2` 触及 `src/server/connection.rs` 时，须执行 `./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.28+96.json` 确认 **`exit 0`（`ALL GATES PASS`）**。
+   - `D1`–`D5` 若仅改动 `vibe_desk_sync/`、`macos_desk_sync.mm`、`privacy_mode/macos.rs`、`vibe_kvm/` 及 Flutter UI，不触碰视频编解码/渲染/拥塞控制热路径；凡触及 `src/server/connection.rs` 时，须执行 `./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json` 确认 **`exit 0`（`ALL GATES PASS`）**。
 4. **Architect 1+1 必审节点**：
    - **`D1`**（`AudioMuteArbiter` 接管 `privacy_mode/macos.rs`、运行时 `SACLockScreenImmediate` 无私有符号硬链接、`atexit` 无锁恢复与电源门禁）；
    - **`D2`**（双向 `DeskSyncPayload` 权限门禁、`ActiveRemote` 锁屏前必先交还光标防锁死、防环路与双进程 IPC 安全）。

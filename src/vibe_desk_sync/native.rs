@@ -37,7 +37,9 @@ pub type DeskSyncEventCallback = Arc<dyn Fn(DeskSyncOsEvent) + Send + Sync>;
 extern "C" {
     fn MacDeskSyncLockScreenImmediate() -> bool;
     fn MacDeskSyncWakeDisplay() -> bool;
-    fn MacDeskSyncWakeDisplayIfAsleep() -> bool;
+    fn MacDeskSyncReportRemoteInputActivity() -> bool;
+    fn MacDeskSyncIsMainDisplayAsleep() -> bool;
+    fn MacDeskSyncHidIdleSeconds() -> f64;
     fn MacDeskSyncIsScreenLocked() -> bool;
     fn MacDeskSyncStartObserver(callback: extern "C" fn(u32)) -> bool;
     fn MacDeskSyncStopObserver();
@@ -76,9 +78,22 @@ pub fn wake_display() -> bool {
     unsafe { MacDeskSyncWakeDisplay() }
 }
 
-pub fn wake_display_if_asleep() -> bool {
+pub fn report_remote_input_activity() -> bool {
     ensure_keep_awake_shutdown_hook();
-    unsafe { MacDeskSyncWakeDisplayIfAsleep() }
+    unsafe { MacDeskSyncReportRemoteInputActivity() }
+}
+
+pub fn is_main_display_asleep() -> bool {
+    unsafe { MacDeskSyncIsMainDisplayAsleep() }
+}
+
+pub fn hid_idle_seconds() -> Option<f64> {
+    let raw = unsafe { MacDeskSyncHidIdleSeconds() };
+    if raw.is_finite() && raw >= 0.0 {
+        Some(raw)
+    } else {
+        None
+    }
 }
 
 pub fn is_screen_locked() -> bool {
@@ -195,6 +210,9 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    // Serialize tests that touch process-global IOPMAssertion slots & shutdown hooks.
+    static POWER_TEST_MUTEX: Mutex<()> = Mutex::new(());
+
     #[test]
     fn os_event_from_raw_maps_known_codes_only() {
         assert_eq!(DeskSyncOsEvent::from_raw(0), None);
@@ -250,6 +268,7 @@ mod tests {
 
     #[test]
     fn keep_awake_guard_acquire_drop_and_silent_release_are_safe() {
+        let _test_guard = POWER_TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         {
             let guard = KeepAwakeGuard::acquire();
             if let Some(g) = &guard {
@@ -267,10 +286,20 @@ mod tests {
     }
 
     #[test]
-    fn wake_display_timed_assertion_reuses_and_cleans_up() {
+    fn wake_display_and_remote_activity_throttle_and_clean_up() {
+        let _test_guard = POWER_TEST_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        release_all_keep_awake_silent();
         assert!(wake_display());
         assert!(wake_display());
-        let _ = wake_display_if_asleep();
+        if !is_main_display_asleep() {
+            // Immediately after wake_display(), the 30s awake throttle must short-circuit.
+            assert!(!report_remote_input_activity());
+        } else {
+            let _ = report_remote_input_activity();
+        }
+        if let Some(idle) = hid_idle_seconds() {
+            assert!(idle.is_finite() && idle >= 0.0);
+        }
         release_all_keep_awake_silent();
         release_all_keep_awake_silent();
     }

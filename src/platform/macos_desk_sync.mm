@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <dlfcn.h>
 #include <mutex>
@@ -209,8 +210,30 @@ std::atomic<uint32_t> g_keepAwakeSlots[kKeepAwakeSlotCount] = {};
 std::mutex g_wakeDisplayMutex;
 std::atomic<uint32_t> g_wakeDisplayAssertionId{kIOPMNullAssertionID};
 std::atomic<uint64_t> g_lastAsleepWakeNs{0};
-constexpr double kWakeDisplayTimeoutSecs = 5.0;
-constexpr uint64_t kAsleepWakeThrottleNs = 1000000000ULL; // 1s
+std::atomic<uint64_t> g_lastAwakeActivityNs{0};
+constexpr uint64_t kAsleepWakeThrottleNs = 1000000000ULL;     // 1s
+constexpr uint64_t kAwakeActivityThrottleNs = 30000000000ULL; // 30s
+
+bool TryAcquireThrottleSlot(
+    std::atomic<uint64_t> &lastNsSlot,
+    uint64_t nowNs,
+    uint64_t intervalNs
+) {
+    uint64_t prevNs = lastNsSlot.load(std::memory_order_acquire);
+    while (true) {
+        if (prevNs != 0 && nowNs >= prevNs && (nowNs - prevNs) < intervalNs) {
+            return false;
+        }
+        if (lastNsSlot.compare_exchange_weak(
+                prevNs,
+                nowNs,
+                std::memory_order_acq_rel,
+                std::memory_order_acquire
+            )) {
+            return true;
+        }
+    }
+}
 
 } // namespace
 
@@ -230,67 +253,69 @@ extern "C" bool MacDeskSyncLockScreenImmediate() {
 
 extern "C" bool MacDeskSyncWakeDisplay() {
     std::lock_guard<std::mutex> lock(g_wakeDisplayMutex);
-    IOPMAssertionID assertionId =
+    const IOPMAssertionID cachedId =
         static_cast<IOPMAssertionID>(g_wakeDisplayAssertionId.load(std::memory_order_acquire));
-    const IOReturn ret = IOPMAssertionDeclareUserActivity(
+    IOPMAssertionID assertionId = cachedId;
+    IOReturn ret = IOPMAssertionDeclareUserActivity(
         CFSTR("VibeRemote Desk Sync Wake"),
         kIOPMUserActiveLocal,
         &assertionId
     );
+    if ((ret != kIOReturnSuccess || assertionId == kIOPMNullAssertionID) &&
+        cachedId != kIOPMNullAssertionID) {
+        assertionId = kIOPMNullAssertionID;
+        ret = IOPMAssertionDeclareUserActivity(
+            CFSTR("VibeRemote Desk Sync Wake"),
+            kIOPMUserActiveLocal,
+            &assertionId
+        );
+    }
     if (ret != kIOReturnSuccess || assertionId == kIOPMNullAssertionID) {
-        return false;
-    }
-
-    // Match `caffeinate -u -t 5`: keep `UserIsActive` alive long enough for `powerd` +
-    // `WindowServer` to wake the display, then auto-release so a locked screen still sleeps.
-    // Releasing immediately right after `IOPMAssertionDeclareUserActivity` cancels display wake.
-    const double timeoutSecs = kWakeDisplayTimeoutSecs;
-    CFNumberRef timeoutNum =
-        CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &timeoutSecs);
-    if (timeoutNum == nullptr) {
-        IOPMAssertionRelease(assertionId);
-        g_wakeDisplayAssertionId.store(kIOPMNullAssertionID, std::memory_order_release);
-        return false;
-    }
-    const IOReturn timeoutRet =
-        IOPMAssertionSetProperty(assertionId, kIOPMAssertionTimeoutKey, timeoutNum);
-    const IOReturn actionRet = IOPMAssertionSetProperty(
-        assertionId,
-        kIOPMAssertionTimeoutActionKey,
-        kIOPMAssertionTimeoutActionRelease
-    );
-    CFRelease(timeoutNum);
-    if (timeoutRet != kIOReturnSuccess || actionRet != kIOReturnSuccess) {
-        IOPMAssertionRelease(assertionId);
         g_wakeDisplayAssertionId.store(kIOPMNullAssertionID, std::memory_order_release);
         return false;
     }
 
+    // Preserve powerd's native `gDisplaySleepTimer * 60` timeout and
+    // `kIOPMAssertionTimeoutActionRelease` set by `IOPMAssertionDeclareUserActivity`:
+    // shortening it to a fixed few seconds causes Apple Silicon `powerd` to invoke `dimDisplay()`
+    // right after unlock when no physical HID `UserIsActive` assertion exists yet, whereas a
+    // locked screen still turns off via loginwindow's short lock-screen idle timer.
     g_wakeDisplayAssertionId.store(static_cast<uint32_t>(assertionId), std::memory_order_release);
+    const uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    g_lastAwakeActivityNs.store(nowNs, std::memory_order_release);
     return true;
 }
 
-extern "C" bool MacDeskSyncWakeDisplayIfAsleep() {
+extern "C" bool MacDeskSyncReportRemoteInputActivity() {
     const CGDirectDisplayID mainId = CGMainDisplayID();
-    if (mainId != kCGNullDirectDisplay && !CGDisplayIsAsleep(mainId)) {
-        return false;
-    }
+    const bool asleep = (mainId == kCGNullDirectDisplay) || CGDisplayIsAsleep(mainId);
     const uint64_t nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    uint64_t prevNs = g_lastAsleepWakeNs.load(std::memory_order_acquire);
-    while (true) {
-        if (prevNs != 0 && nowNs >= prevNs && (nowNs - prevNs) < kAsleepWakeThrottleNs) {
+    if (asleep) {
+        if (!TryAcquireThrottleSlot(g_lastAsleepWakeNs, nowNs, kAsleepWakeThrottleNs)) {
             return false;
         }
-        if (g_lastAsleepWakeNs.compare_exchange_weak(
-                prevNs,
-                nowNs,
-                std::memory_order_acq_rel,
-                std::memory_order_acquire
-            )) {
-            break;
+    } else {
+        if (!TryAcquireThrottleSlot(g_lastAwakeActivityNs, nowNs, kAwakeActivityThrottleNs)) {
+            return false;
         }
     }
     return MacDeskSyncWakeDisplay();
+}
+
+extern "C" bool MacDeskSyncIsMainDisplayAsleep() {
+    const CGDirectDisplayID mainId = CGMainDisplayID();
+    return mainId != kCGNullDirectDisplay && CGDisplayIsAsleep(mainId);
+}
+
+extern "C" double MacDeskSyncHidIdleSeconds() {
+    const CFTimeInterval secs = CGEventSourceSecondsSinceLastEventType(
+        kCGEventSourceStateHIDSystemState,
+        kCGAnyInputEventType
+    );
+    if (!std::isfinite(secs) || secs < 0.0) {
+        return -1.0;
+    }
+    return static_cast<double>(secs);
 }
 
 extern "C" bool MacDeskSyncIsScreenLocked() {
@@ -490,6 +515,8 @@ extern "C" void MacDeskSyncReleaseAllKeepAwakeSilent() {
     }
     const uint32_t wakeId =
         g_wakeDisplayAssertionId.exchange(kIOPMNullAssertionID, std::memory_order_acq_rel);
+    g_lastAsleepWakeNs.store(0, std::memory_order_release);
+    g_lastAwakeActivityNs.store(0, std::memory_order_release);
     if (wakeId != kIOPMNullAssertionID) {
         IOPMAssertionRelease(static_cast<IOPMAssertionID>(wakeId));
     }

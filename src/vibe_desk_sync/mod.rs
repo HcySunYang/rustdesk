@@ -18,8 +18,8 @@ use config::{
 };
 use coordinator::{
     can_forward_payload, make_desk_sync_kvm_message, CoordinatorEffect, DeskSyncCoordinator,
-    FocusDndHook, LocalActionRoute, ProcessOwnershipContext, StubFocusDndHook, RESULT_OK,
-    RESULT_SUPPRESSED,
+    FocusDndHook, LocalActionRoute, ProcessOwnershipContext, ScreenLockContext, StubFocusDndHook,
+    RESULT_OK, RESULT_SUPPRESSED,
 };
 use focus::{
     FocusExecutorEvent, FocusShortcutKind, MacShortcutsBackend, ShortcutsFocusExecutor,
@@ -792,7 +792,31 @@ fn run_worker_loop(rx: mpsc::Receiver<RuntimeMsg>, worker_tx: Sender<RuntimeMsg>
                 }
                 RuntimeMsg::OsEvent(ev) => {
                     let allow_outbound = current_ownership_context().should_send_on_os_event();
-                    let fx = coordinator.handle_os_event(ev, now, allow_outbound);
+                    let lock_ctx = if ev == DeskSyncOsEvent::ScreenLocked {
+                        let ctx = ScreenLockContext {
+                            hid_idle_secs: native::hid_idle_seconds(),
+                            display_asleep: native::is_main_display_asleep(),
+                            kvm_remote_focus_active: crate::vibe_kvm::host::has_active_remote_focus(
+                            ),
+                        };
+                        if ctx.is_likely_idle_auto_lock() {
+                            log::info!(
+                                "Desk Sync suppressed outbound lock sync for passive/idle lock (idle_secs={:?}, display_asleep={}, kvm_remote_focus={})",
+                                ctx.hid_idle_secs,
+                                ctx.display_asleep,
+                                ctx.kvm_remote_focus_active,
+                            );
+                        }
+                        ctx
+                    } else {
+                        ScreenLockContext::default()
+                    };
+                    let fx = coordinator.handle_os_event_with_lock_context(
+                        ev,
+                        now,
+                        allow_outbound,
+                        lock_ctx,
+                    );
                     execute_effects(
                         fx,
                         &mut coordinator,

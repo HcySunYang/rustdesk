@@ -778,6 +778,16 @@ pub fn register_connection(conn_id: i32, sender: ConnInner, displays: Vec<Displa
     }
 }
 
+/// Returns `true` if any inbound KVM host session currently has active remote focus
+/// (`EnterRemote` received and not yet returned/left).
+pub fn has_active_remote_focus() -> bool {
+    if ACTIVE_HOST_KVM_COUNT.load(Ordering::Acquire) == 0 {
+        return false;
+    }
+    let map = HOST_SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+    map.values().any(|s| s.active_return_edge.is_some())
+}
+
 /// Removes KVM host state for `conn_id`. Returns `true` if a remote KVM focus was active.
 pub fn unregister_connection(conn_id: i32) -> bool {
     let removed = {
@@ -2192,5 +2202,50 @@ mod tests {
                 super::super::engine::MAX_EDGE_PUSH_THRESHOLD_PX,
             )
         );
+    }
+
+    #[test]
+    fn has_active_remote_focus_tracks_enter_and_leave_remote() {
+        let conn_id = 910_015;
+        let inner = test_conn_inner(conn_id);
+        let displays = vec![DisplayRect {
+            display_id: 1,
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            is_primary: true,
+        }];
+        register_connection(conn_id, inner.clone(), displays);
+        assert!(
+            HOST_SESSIONS
+                .lock()
+                .unwrap()
+                .get(&conn_id)
+                .is_some_and(|s| s.active_return_edge.is_none()),
+            "newly registered idle KVM connection must not report active remote focus"
+        );
+
+        let enter = KvmEnterRemote {
+            entry_edge: KvmEdge::KVM_EDGE_LEFT.into(),
+            return_edge: KvmEdge::KVM_EDGE_LEFT.into(),
+            axis_ratio: 0.5,
+            corner_deadzone_px: 60,
+            edge_push_threshold_px: 12,
+            ..Default::default()
+        };
+        let _ = handle_enter_remote(conn_id, inner, &enter);
+        assert!(has_active_remote_focus());
+
+        handle_leave_remote(conn_id);
+        assert!(
+            HOST_SESSIONS
+                .lock()
+                .unwrap()
+                .get(&conn_id)
+                .is_some_and(|s| s.active_return_edge.is_none()),
+            "LeaveRemote must clear active remote focus"
+        );
+        assert!(!unregister_connection(conn_id));
     }
 }
