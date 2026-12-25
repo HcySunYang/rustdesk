@@ -1,3 +1,5 @@
+#[cfg(not(target_os = "ios"))]
+use hbb_common::tokio::process::Command;
 use hbb_common::{
     anyhow::{anyhow, bail},
     base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine},
@@ -6,7 +8,6 @@ use hbb_common::{
         self,
         io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
         net::TcpStream,
-        process::Command,
         sync::Mutex as TokioMutex,
         time,
     },
@@ -14,13 +15,14 @@ use hbb_common::{
 };
 use lazy_static::lazy_static;
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_os = "ios"))]
+use std::process::Stdio;
 use std::{
     collections::HashMap,
     future::Future,
     io::Read,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     path::Path,
-    process::Stdio,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         RwLock,
@@ -32,6 +34,7 @@ pub const LOCAL_API_TIMEOUT: Duration = Duration::from_millis(400);
 pub const LOCAL_API_MAX_BODY_BYTES: usize = 512 * 1024;
 const LOCAL_API_MAX_HEADER_BYTES: usize = 16 * 1024;
 const LOCAL_API_MAX_CHUNKED_WIRE_OVERHEAD: usize = 64 * 1024;
+#[cfg(not(target_os = "ios"))]
 pub const CLI_TIMEOUT: Duration = Duration::from_millis(1_500);
 pub const DISCO_WAKE_BUDGET: Duration = Duration::from_millis(1_200);
 pub const STATUS_CACHE_TTL: Duration = Duration::from_secs(20);
@@ -45,6 +48,7 @@ const UNIX_SOCKET_PATHS: [&str; 2] = [
     "/var/run/tailscale/tailscaled.sock",
 ];
 
+#[cfg(not(target_os = "ios"))]
 pub const CLI_WHITELIST_PATHS: [&str; 3] = [
     "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
     "/opt/homebrew/bin/tailscale",
@@ -118,6 +122,34 @@ pub fn mask_tailnet_name(name: &str) -> String {
     }
 }
 
+#[cfg(any(target_os = "ios", test))]
+pub(crate) fn collect_tailscale_utun_ips_from_ifaddrs(
+    entries: &[crate::vibe_p2p::nat_probe::IfAddrEntry],
+) -> Vec<IpAddr> {
+    let mut out = Vec::new();
+    for entry in entries {
+        if !entry.is_up || entry.is_loopback {
+            continue;
+        }
+        if !entry.name.trim().to_ascii_lowercase().starts_with("utun") {
+            continue;
+        }
+        for &(ip, _) in &entry.ipv4 {
+            if is_tailscale_ipv4(ip) {
+                out.push(IpAddr::V4(ip));
+            }
+        }
+        for &ip6 in &entry.ipv6 {
+            if is_tailscale_ipv6(ip6) {
+                out.push(IpAddr::V6(ip6));
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// Collects active non-loopback `utun*` Tailscale IPv4 (`100.64.0.0/10`) and IPv6
 /// (`fd7a:115c:a1e0::/48`) addresses, sorted and deduplicated.
 pub fn collect_local_tailscale_utun_ips() -> Vec<IpAddr> {
@@ -148,7 +180,8 @@ pub fn collect_local_tailscale_utun_ips() -> Vec<IpAddr> {
     }
     #[cfg(target_os = "ios")]
     {
-        Vec::new()
+        let entries = crate::vibe_p2p::nat_probe::enumerate_unix_ifaddrs();
+        collect_tailscale_utun_ips_from_ifaddrs(&entries)
     }
 }
 
@@ -159,7 +192,7 @@ pub fn collect_local_tailscale_utun_ips() -> Vec<IpAddr> {
 pub fn has_tailscale_installation_markers() -> bool {
     #[cfg(target_os = "ios")]
     {
-        false
+        !collect_local_tailscale_utun_ips().is_empty()
     }
     #[cfg(not(target_os = "ios"))]
     {
@@ -914,6 +947,7 @@ fn format_ping_path(peer_ip: IpAddr) -> String {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 fn is_whitelisted_executable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
@@ -932,6 +966,7 @@ fn is_whitelisted_executable(path: &Path) -> bool {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 fn find_whitelisted_cli() -> Option<&'static str> {
     CLI_WHITELIST_PATHS
         .iter()
@@ -939,6 +974,7 @@ fn find_whitelisted_cli() -> Option<&'static str> {
         .find(|p| is_whitelisted_executable(Path::new(p)))
 }
 
+#[cfg(not(target_os = "ios"))]
 async fn run_cli_status_bounded(
     cli_path: &str,
     timeout_dur: Duration,
@@ -1019,15 +1055,26 @@ struct LocalProbeHints {
 
 fn discover_local_probe_hints() -> LocalProbeHints {
     let utun_ips = collect_local_tailscale_utun_ips();
-    let has_standalone_ipnport = Path::new(STANDALONE_IPNPORT_PATH).is_file();
-    let unix_socket_path = UNIX_SOCKET_PATHS
-        .iter()
-        .copied()
-        .find(|p| Path::new(p).exists());
-    LocalProbeHints {
-        utun_ips,
-        has_standalone_ipnport,
-        unix_socket_path,
+    #[cfg(target_os = "ios")]
+    {
+        LocalProbeHints {
+            utun_ips,
+            has_standalone_ipnport: false,
+            unix_socket_path: None,
+        }
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let has_standalone_ipnport = Path::new(STANDALONE_IPNPORT_PATH).is_file();
+        let unix_socket_path = UNIX_SOCKET_PATHS
+            .iter()
+            .copied()
+            .find(|p| Path::new(p).exists());
+        LocalProbeHints {
+            utun_ips,
+            has_standalone_ipnport,
+            unix_socket_path,
+        }
     }
 }
 
@@ -1122,18 +1169,25 @@ async fn probe_tier1b_unix(socket_path: Option<&'static str>) -> Option<Tailscal
 }
 
 async fn probe_tier2_cli() -> Option<TailscaleStatusSnapshot> {
-    let cli_path = tokio::task::spawn_blocking(find_whitelisted_cli)
-        .await
-        .ok()??;
-    let stdout = match run_cli_status_bounded(cli_path, CLI_TIMEOUT, LOCAL_API_MAX_BODY_BYTES).await
+    #[cfg(target_os = "ios")]
     {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            log::trace!("tailscale Tier 2 CLI fallback unavailable");
-            return None;
-        }
-    };
-    parse_status_json(&stdout, DetectionTier::CliFallback).ok()
+        None
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let cli_path = tokio::task::spawn_blocking(find_whitelisted_cli)
+            .await
+            .ok()??;
+        let stdout =
+            match run_cli_status_bounded(cli_path, CLI_TIMEOUT, LOCAL_API_MAX_BODY_BYTES).await {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    log::trace!("tailscale Tier 2 CLI fallback unavailable");
+                    return None;
+                }
+            };
+        parse_status_json(&stdout, DetectionTier::CliFallback).ok()
+    }
 }
 
 async fn probe_tailscale_status() -> TailscaleStatusSnapshot {
@@ -1926,5 +1980,64 @@ mod tests {
         cache.mark_stale();
         assert!(cache.cached().is_none());
         assert!(cache.snapshot_stale_ok().is_some());
+    }
+
+    #[test]
+    fn collect_tailscale_utun_ips_from_ifaddrs_filters_sorts_and_dedups() {
+        use crate::vibe_p2p::nat_probe::IfAddrEntry;
+
+        let ts_v4_a = Ipv4Addr::new(100, 64, 0, 12);
+        let ts_v4_b = Ipv4Addr::new(100, 100, 1, 2);
+        let ts_v6: Ipv6Addr = "fd7a:115c:a1e0::42".parse().unwrap();
+
+        let entries = vec![
+            // Non-utun with CGNAT IP must be ignored
+            IfAddrEntry {
+                name: "pdp_ip0".to_owned(),
+                is_up: true,
+                is_loopback: false,
+                is_point_to_point: true,
+                ipv4: vec![(Ipv4Addr::new(100, 64, 99, 99), 32)],
+                ipv6: vec![],
+            },
+            // Down utun must be ignored
+            IfAddrEntry {
+                name: "utun1".to_owned(),
+                is_up: false,
+                is_loopback: false,
+                is_point_to_point: true,
+                ipv4: vec![(Ipv4Addr::new(100, 64, 88, 88), 32)],
+                ipv6: vec![],
+            },
+            // Active utun with Tailscale v4 + v6 + non-Tailscale IPs + duplicates
+            IfAddrEntry {
+                name: "utun4".to_owned(),
+                is_up: true,
+                is_loopback: false,
+                is_point_to_point: true,
+                ipv4: vec![
+                    (ts_v4_b, 32),
+                    (Ipv4Addr::new(10, 0, 0, 1), 24),
+                    (ts_v4_a, 32),
+                ],
+                ipv6: vec![
+                    "fe80::1".parse().unwrap(),
+                    ts_v6,
+                ],
+            },
+            IfAddrEntry {
+                name: "utun5".to_owned(),
+                is_up: true,
+                is_loopback: false,
+                is_point_to_point: true,
+                ipv4: vec![(ts_v4_a, 32)],
+                ipv6: vec![ts_v6],
+            },
+        ];
+
+        assert_eq!(
+            collect_tailscale_utun_ips_from_ifaddrs(&entries),
+            vec![IpAddr::V4(ts_v4_a), IpAddr::V4(ts_v4_b), IpAddr::V6(ts_v6)]
+        );
     }
 }

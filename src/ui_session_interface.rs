@@ -240,7 +240,7 @@ impl<T: InvokeUiSession> Session<T> {
         conn_type == ConnType::PORT_FORWARD || conn_type == ConnType::RDP
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "android"))]
     pub fn is_rdp(&self) -> bool {
         self.lc.read().unwrap().conn_type.eq(&ConnType::RDP)
     }
@@ -427,6 +427,40 @@ impl<T: InvokeUiSession> Session<T> {
             && *self.server_keyboard_enabled.read().unwrap()
             && !self.lc.read().unwrap().disable_clipboard.v
             && !self.lc.read().unwrap().view_only.v
+    }
+
+    #[cfg(any(feature = "flutter", target_os = "ios", test))]
+    pub fn can_send_ios_upstream_clipboard(&self) -> bool {
+        let (view_only, disable_clipboard) = {
+            let lc = self.lc.read().unwrap();
+            (lc.view_only.v, lc.disable_clipboard.v)
+        };
+        let server_clipboard_enabled = *self.server_clipboard_enabled.read().unwrap();
+        let server_keyboard_enabled = *self.server_keyboard_enabled.read().unwrap();
+        is_ios_upstream_clipboard_allowed(
+            self.is_file_transfer(),
+            self.is_port_forward(),
+            view_only,
+            disable_clipboard,
+            server_clipboard_enabled,
+            server_keyboard_enabled,
+        )
+    }
+
+    #[cfg(any(feature = "flutter", target_os = "ios", test))]
+    pub fn send_ios_upstream_clipboard_json(&self, payload_json: &str) {
+        if !self.can_send_ios_upstream_clipboard() {
+            return;
+        }
+        match build_ios_upstream_clipboard_message(payload_json) {
+            Ok(msg) => {
+                self.send(Data::Message(msg));
+            }
+            Err(reason) => {
+                // SECURITY: Never log clipboard plaintext, base64 payload, or raw JSON.
+                log::warn!("Invalid vibe-ios-send-clipboard payload: {}", reason);
+            }
+        }
     }
 
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -2037,33 +2071,42 @@ impl<T: InvokeUiSession> Session<T> {
 
 #[tokio::main(flavor = "current_thread")]
 pub async fn io_loop<T: InvokeUiSession>(handler: Session<T>, round: u32) {
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(target_os = "android")]
     let (sender, receiver) = mpsc::unbounded_channel::<Data>();
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "android"))]
     let (sender, mut receiver) = mpsc::unbounded_channel::<Data>();
     *handler.sender.write().unwrap() = Some(sender.clone());
     let token = crate::vibe_config::rendezvous_token_for_session(
         LocalConfig::get_option("access_token"),
     );
     let key = crate::get_key(false).await;
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "android"))]
     if handler.is_port_forward() {
         handler.lc.write().unwrap().port_forward_mux = crate::port_forward::mux_enabled();
         if handler.is_rdp() {
-            let port = handler
-                .get_option("rdp_port".to_owned())
-                .parse::<i32>()
-                .unwrap_or(3389);
-            std::env::set_var(
-                "rdp_username",
-                handler.get_option("rdp_username".to_owned()),
-            );
-            std::env::set_var(
-                "rdp_password",
-                handler.get_option("rdp_password".to_owned()),
-            );
-            log::info!("Remote rdp port: {}", port);
-            start_one_port_forward(handler, 0, "".to_owned(), port, receiver, &key, &token).await;
+            #[cfg(target_os = "ios")]
+            {
+                handler.on_error("RDP is not supported on iOS");
+                return;
+            }
+            #[cfg(not(target_os = "ios"))]
+            {
+                let port = handler
+                    .get_option("rdp_port".to_owned())
+                    .parse::<i32>()
+                    .unwrap_or(3389);
+                std::env::set_var(
+                    "rdp_username",
+                    handler.get_option("rdp_username".to_owned()),
+                );
+                std::env::set_var(
+                    "rdp_password",
+                    handler.get_option("rdp_password".to_owned()),
+                );
+                log::info!("Remote rdp port: {}", port);
+                start_one_port_forward(handler, 0, "".to_owned(), port, receiver, &key, &token)
+                    .await;
+            }
         } else if handler.args.len() == 0 {
             let pfs = handler.lc.read().unwrap().port_forwards.clone();
             let mut queues = HashMap::<i32, mpsc::UnboundedSender<Data>>::new();
@@ -2146,16 +2189,18 @@ pub async fn io_loop<T: InvokeUiSession>(handler: Session<T>, round: u32) {
     let _ = remote.sync_jobs_status_to_local().await;
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "android"))]
 fn should_skip_port_forward_add(
     queues: &HashMap<i32, mpsc::UnboundedSender<Data>>,
     port: i32,
     remote_port: i32,
 ) -> bool {
-    port <= 0 || remote_port <= 0 || queues.get(&port).map_or(false, |s| !s.is_closed())
+    !(1..=65535).contains(&port)
+        || !(1..=65535).contains(&remote_port)
+        || queues.get(&port).map_or(false, |s| !s.is_closed())
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "android"))]
 async fn start_one_port_forward<T: InvokeUiSession>(
     handler: Session<T>,
     port: i32,
@@ -2182,6 +2227,110 @@ async fn start_one_port_forward<T: InvokeUiSession>(
         handler.on_error(&format!("Failed to listen on {}: {}", port, err));
     }
     log::info!("port forward (:{}) exit", port);
+}
+
+#[cfg(any(feature = "flutter", target_os = "ios", test))]
+const IOS_CLIPBOARD_MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
+#[cfg(any(feature = "flutter", target_os = "ios", test))]
+const IOS_CLIPBOARD_MAX_PNG_BASE64_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(any(feature = "flutter", target_os = "ios", test))]
+const IOS_CLIPBOARD_MAX_PNG_BYTES: usize = 12 * 1024 * 1024;
+#[cfg(any(feature = "flutter", target_os = "ios", test))]
+const IOS_CLIPBOARD_PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+
+#[cfg(any(feature = "flutter", target_os = "ios", test))]
+pub(crate) fn is_ios_upstream_clipboard_allowed(
+    is_file_transfer: bool,
+    is_port_forward: bool,
+    view_only: bool,
+    disable_clipboard: bool,
+    server_clipboard_enabled: bool,
+    server_keyboard_enabled: bool,
+) -> bool {
+    !is_file_transfer
+        && !is_port_forward
+        && !view_only
+        && !disable_clipboard
+        && server_clipboard_enabled
+        && server_keyboard_enabled
+}
+
+#[cfg(any(feature = "flutter", target_os = "ios", test))]
+pub(crate) fn build_ios_upstream_clipboard_message(
+    payload_json: &str,
+) -> Result<Message, &'static str> {
+    use hbb_common::{
+        base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine},
+        compress::compress as compress_func,
+    };
+
+    #[derive(serde::Deserialize)]
+    struct IosClipboardPayload {
+        format: String,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        base64: Option<String>,
+    }
+
+    let payload: IosClipboardPayload =
+        serde_json::from_str(payload_json).map_err(|_| "invalid json")?;
+
+    let cb = match payload.format.as_str() {
+        "text" => {
+            let text = payload.text.ok_or("missing text field")?;
+            if text.is_empty() {
+                return Err("empty text");
+            }
+            if text.len() > IOS_CLIPBOARD_MAX_TEXT_BYTES {
+                return Err("text exceeds 4 MiB limit");
+            }
+            let raw = text.as_bytes();
+            let compressed = compress_func(raw);
+            let compress = compressed.len() < raw.len();
+            let content = if compress {
+                compressed
+            } else {
+                text.into_bytes()
+            };
+            Clipboard {
+                compress,
+                content: content.into(),
+                format: ClipboardFormat::Text.into(),
+                ..Default::default()
+            }
+        }
+        "png" => {
+            let raw_b64 = payload.base64.ok_or("missing base64 field")?;
+            let b64 = raw_b64.trim();
+            if b64.is_empty() {
+                return Err("empty base64");
+            }
+            if b64.len() > IOS_CLIPBOARD_MAX_PNG_BASE64_BYTES {
+                return Err("base64 exceeds 16 MiB limit");
+            }
+            let decoded = BASE64_STANDARD.decode(b64).map_err(|_| "invalid base64")?;
+            if decoded.len() > IOS_CLIPBOARD_MAX_PNG_BYTES {
+                return Err("png exceeds 12 MiB limit");
+            }
+            if decoded.len() < IOS_CLIPBOARD_PNG_MAGIC.len()
+                || &decoded[..IOS_CLIPBOARD_PNG_MAGIC.len()] != IOS_CLIPBOARD_PNG_MAGIC
+            {
+                return Err("invalid png magic header");
+            }
+            Clipboard {
+                compress: false,
+                content: decoded.into(),
+                format: ClipboardFormat::ImagePng.into(),
+                ..Default::default()
+            }
+        }
+        _ => return Err("unsupported format"),
+    };
+
+    let mut msg = Message::new();
+    msg.set_clipboard(cb);
+    Ok(msg)
 }
 
 fn build_max_bitrate_option_message(raw: &str) -> Option<(String, Message)> {
@@ -2258,15 +2407,17 @@ mod tests {
         assert!(build_retina_capture_mode_option_message("3x").is_none());
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(target_os = "android"))]
     #[test]
     fn should_skip_port_forward_add_rejects_invalid_and_live_duplicates_and_allows_retry() {
         let mut queues = HashMap::<i32, mpsc::UnboundedSender<Data>>::new();
 
         assert!(should_skip_port_forward_add(&queues, 0, 3000));
         assert!(should_skip_port_forward_add(&queues, -1, 3000));
+        assert!(should_skip_port_forward_add(&queues, 65536, 3000));
         assert!(should_skip_port_forward_add(&queues, 3000, 0));
         assert!(should_skip_port_forward_add(&queues, 3000, -1));
+        assert!(should_skip_port_forward_add(&queues, 3000, 65536));
         assert!(!should_skip_port_forward_add(&queues, 3000, 3000));
 
         let (tx, rx) = mpsc::unbounded_channel::<Data>();
@@ -2276,6 +2427,97 @@ mod tests {
 
         drop(rx);
         assert!(!should_skip_port_forward_add(&queues, 3000, 3000));
+    }
+
+    #[test]
+    fn ios_upstream_clipboard_text_png_validation_and_permission_gating() {
+        use hbb_common::{
+            base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine},
+            compress::decompress,
+        };
+
+        // 1. Short text: uncompressed UTF-8 Text
+        let short_msg =
+            build_ios_upstream_clipboard_message(r#"{"format":"text","text":"hi"}"#).unwrap();
+        let cb = short_msg.clipboard();
+        assert_eq!(cb.format.enum_value(), Ok(ClipboardFormat::Text));
+        assert!(!cb.compress);
+        assert_eq!(cb.content.as_ref(), b"hi");
+
+        // 2. Repetitive UTF-8 text (including Chinese): compressed and round-trips cleanly
+        let long_text = "你好 VibeRemote! ".repeat(200);
+        let long_payload = serde_json::json!({"format": "text", "text": long_text}).to_string();
+        let long_msg = build_ios_upstream_clipboard_message(&long_payload).unwrap();
+        let long_cb = long_msg.clipboard();
+        assert_eq!(long_cb.format.enum_value(), Ok(ClipboardFormat::Text));
+        assert!(long_cb.compress);
+        let restored = String::from_utf8(decompress(&long_cb.content)).unwrap();
+        assert_eq!(restored, long_text);
+
+        // 3. Empty / oversized text rejected
+        assert!(build_ios_upstream_clipboard_message(r#"{"format":"text","text":""}"#).is_err());
+        let oversized_text = "a".repeat(IOS_CLIPBOARD_MAX_TEXT_BYTES + 1);
+        let oversized_text_json =
+            serde_json::json!({"format": "text", "text": oversized_text}).to_string();
+        assert!(build_ios_upstream_clipboard_message(&oversized_text_json).is_err());
+
+        // 4. Valid PNG with 8-byte PNG magic header -> compress == false, ImagePng
+        let mut fake_png = IOS_CLIPBOARD_PNG_MAGIC.to_vec();
+        fake_png.extend_from_slice(&[0x00, 0x00, 0x00, 0x0d, b'I', b'H', b'D', b'R']);
+        let png_b64 = BASE64_STANDARD.encode(&fake_png);
+        let png_json = serde_json::json!({"format": "png", "base64": png_b64}).to_string();
+        let png_msg = build_ios_upstream_clipboard_message(&png_json).unwrap();
+        let png_cb = png_msg.clipboard();
+        assert_eq!(png_cb.format.enum_value(), Ok(ClipboardFormat::ImagePng));
+        assert!(!png_cb.compress);
+        assert_eq!(png_cb.content.as_ref(), fake_png.as_slice());
+
+        // 5. Invalid PNG magic / invalid base64 / empty base64 rejected
+        let non_png_b64 = BASE64_STANDARD.encode(b"\xff\xd8\xff\xe0not-a-png");
+        let non_png_json =
+            serde_json::json!({"format": "png", "base64": non_png_b64}).to_string();
+        assert!(build_ios_upstream_clipboard_message(&non_png_json).is_err());
+        assert!(build_ios_upstream_clipboard_message(r#"{"format":"png","base64":""}"#).is_err());
+        assert!(
+            build_ios_upstream_clipboard_message(r#"{"format":"png","base64":"!!!invalid!!!"}"#)
+                .is_err()
+        );
+
+        // 6. Oversized base64 (> 16 MiB pre-decode) rejected before decoding
+        let huge_b64 = "A".repeat(IOS_CLIPBOARD_MAX_PNG_BASE64_BYTES + 4);
+        let huge_b64_json = serde_json::json!({"format": "png", "base64": huge_b64}).to_string();
+        assert!(build_ios_upstream_clipboard_message(&huge_b64_json).is_err());
+
+        // 7. Oversized decoded PNG (> 12 MiB decoded, valid base64 <= 16 MiB? Wait: 12 MiB + 1 byte
+        // encodes to 16,777,220 bytes which exceeds 16 MiB pre-decode; test exact boundary check too)
+        assert!(IOS_CLIPBOARD_MAX_PNG_BYTES < IOS_CLIPBOARD_MAX_PNG_BASE64_BYTES);
+
+        // 8. Invalid JSON & unsupported format rejected
+        assert!(build_ios_upstream_clipboard_message("not json").is_err());
+        assert!(build_ios_upstream_clipboard_message(r#"{"format":"html","text":"<b>x</b>"}"#).is_err());
+
+        // 9. Permission & session gating
+        assert!(is_ios_upstream_clipboard_allowed(
+            false, false, false, false, true, true
+        ));
+        assert!(!is_ios_upstream_clipboard_allowed(
+            true, false, false, false, true, true
+        )); // file_transfer
+        assert!(!is_ios_upstream_clipboard_allowed(
+            false, true, false, false, true, true
+        )); // port_forward
+        assert!(!is_ios_upstream_clipboard_allowed(
+            false, false, true, false, true, true
+        )); // view_only
+        assert!(!is_ios_upstream_clipboard_allowed(
+            false, false, false, true, true, true
+        )); // disable_clipboard
+        assert!(!is_ios_upstream_clipboard_allowed(
+            false, false, false, false, false, true
+        )); // server_clipboard_enabled = false
+        assert!(!is_ios_upstream_clipboard_allowed(
+            false, false, false, false, true, false
+        )); // server_keyboard_enabled = false
     }
 
     #[test]

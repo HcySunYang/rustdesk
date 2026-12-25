@@ -1271,6 +1271,41 @@ struct Stage2TailscaleCandidate {
     derp_region: Option<String>,
 }
 
+/// Gates Stage 2 `VRTS1` candidate acceptance when the local controller only has Tier 3
+/// `DetectionTier::InterfaceOnly` visibility (e.g., iOS sandbox with active Tailscale `utun`),
+/// relying on the controlled Mac's `host_observed_ts_path` report.
+fn accept_interface_only_stage2_host_path(
+    cfg: &super::tailscale::VibeTailscaleConfig,
+    host_observed: super::tailscale::TailscalePeerPath,
+) -> Option<&'static str> {
+    use super::tailscale::{TailscalePeerPath, VibeTailscalePolicy};
+    match cfg.policy_enum() {
+        VibeTailscalePolicy::Off => None,
+        VibeTailscalePolicy::StrictTailscale => match host_observed {
+            TailscalePeerPath::Direct => Some("P2P/TS"),
+            TailscalePeerPath::PeerRelay => Some("P2P/TS-Relay"),
+            TailscalePeerPath::Derp
+            | TailscalePeerPath::Unknown
+            | TailscalePeerPath::Offline => Some("TS/DERP"),
+        },
+        VibeTailscalePolicy::Auto => match host_observed {
+            TailscalePeerPath::Direct => Some("P2P/TS"),
+            TailscalePeerPath::PeerRelay if cfg.allow_peer_relay => Some("P2P/TS-Relay"),
+            TailscalePeerPath::PeerRelay
+            | TailscalePeerPath::Derp
+            | TailscalePeerPath::Unknown
+            | TailscalePeerPath::Offline => None,
+        },
+        VibeTailscalePolicy::DirectOnly => match host_observed {
+            TailscalePeerPath::Direct => Some("P2P/TS"),
+            TailscalePeerPath::PeerRelay
+            | TailscalePeerPath::Derp
+            | TailscalePeerPath::Unknown
+            | TailscalePeerPath::Offline => None,
+        },
+    }
+}
+
 /// Zero-server Stage 2 Tailscale probe & `VRTS1` (`VRTS_CAP_UPGRADE_MODE`) dialer.
 /// Works even when `vr/api` signaling is absent/offline.
 async fn try_stage2_tailscale_candidate(
@@ -1354,6 +1389,14 @@ async fn try_stage2_tailscale_candidate(
         None,
     );
 
+    let interface_only_probe =
+        snap.detection_tier == super::tailscale::DetectionTier::InterfaceOnly
+            && matches!(
+                ts_cfg.policy_enum(),
+                super::tailscale::VibeTailscalePolicy::Auto
+                    | super::tailscale::VibeTailscalePolicy::DirectOnly
+            );
+
     let effective_local_path = match decision {
         super::tailscale::L0OverlayDecision::Allow { .. } => local_path,
         super::tailscale::L0OverlayDecision::WakeDiscoThenDecide => {
@@ -1365,6 +1408,9 @@ async fn try_stage2_tailscale_candidate(
                 return None;
             }
             wake.path
+        }
+        super::tailscale::L0OverlayDecision::Deny if interface_only_probe => {
+            super::tailscale::TailscalePeerPath::Unknown
         }
         super::tailscale::L0OverlayDecision::Deny => return None,
     };
@@ -1389,10 +1435,29 @@ async fn try_stage2_tailscale_candidate(
         .await
         {
             Ok(ts) => {
-                let stream_type = super::tailscale::classify_ts_stream_type(
-                    effective_local_path,
-                    ts.host_observed_ts_path,
-                );
+                let stream_type =
+                    if snap.detection_tier == super::tailscale::DetectionTier::InterfaceOnly {
+                        let Some(accepted) = accept_interface_only_stage2_host_path(
+                            &ts_cfg,
+                            ts.host_observed_ts_path,
+                        ) else {
+                            super::diag::record_attempt(
+                                peer_id,
+                                "stage2",
+                                "L0-TS",
+                                "rejected",
+                                started.elapsed().as_millis() as u64,
+                                "ts_interface_only_host_path_rejected",
+                            );
+                            continue;
+                        };
+                        accepted
+                    } else {
+                        super::tailscale::classify_ts_stream_type(
+                            effective_local_path,
+                            ts.host_observed_ts_path,
+                        )
+                    };
                 let peer_path = super::tailscale::stream_type_to_peer_path_str(stream_type);
                 let derp_region = if stream_type == "TS/DERP" {
                     matched_peer
@@ -3549,6 +3614,112 @@ mod tests {
             &off_cfg,
             Some(&snap_not_installed),
         ));
+    }
+
+    #[test]
+    fn accept_interface_only_stage2_host_path_enforces_policy_and_peer_relay_gate() {
+        use super::super::tailscale::{TailscalePeerPath, VibeTailscaleConfig};
+
+        let auto_allow_pr = VibeTailscaleConfig {
+            policy: "auto".to_owned(),
+            allow_peer_relay: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            accept_interface_only_stage2_host_path(&auto_allow_pr, TailscalePeerPath::Direct),
+            Some("P2P/TS")
+        );
+        assert_eq!(
+            accept_interface_only_stage2_host_path(&auto_allow_pr, TailscalePeerPath::PeerRelay),
+            Some("P2P/TS-Relay")
+        );
+        assert_eq!(
+            accept_interface_only_stage2_host_path(&auto_allow_pr, TailscalePeerPath::Derp),
+            None
+        );
+        assert_eq!(
+            accept_interface_only_stage2_host_path(&auto_allow_pr, TailscalePeerPath::Unknown),
+            None
+        );
+        assert_eq!(
+            accept_interface_only_stage2_host_path(&auto_allow_pr, TailscalePeerPath::Offline),
+            None
+        );
+
+        let auto_no_pr = VibeTailscaleConfig {
+            policy: "auto".to_owned(),
+            allow_peer_relay: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            accept_interface_only_stage2_host_path(&auto_no_pr, TailscalePeerPath::Direct),
+            Some("P2P/TS")
+        );
+        assert_eq!(
+            accept_interface_only_stage2_host_path(&auto_no_pr, TailscalePeerPath::PeerRelay),
+            None
+        );
+
+        let direct_only = VibeTailscaleConfig {
+            policy: "direct_only".to_owned(),
+            allow_peer_relay: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            accept_interface_only_stage2_host_path(&direct_only, TailscalePeerPath::Direct),
+            Some("P2P/TS")
+        );
+        assert_eq!(
+            accept_interface_only_stage2_host_path(&direct_only, TailscalePeerPath::PeerRelay),
+            None
+        );
+        assert_eq!(
+            accept_interface_only_stage2_host_path(&direct_only, TailscalePeerPath::Derp),
+            None
+        );
+        assert_eq!(
+            accept_interface_only_stage2_host_path(&direct_only, TailscalePeerPath::Unknown),
+            None
+        );
+        assert_eq!(
+            accept_interface_only_stage2_host_path(&direct_only, TailscalePeerPath::Offline),
+            None
+        );
+
+        let strict = VibeTailscaleConfig {
+            policy: "strict_tailscale".to_owned(),
+            allow_peer_relay: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            accept_interface_only_stage2_host_path(&strict, TailscalePeerPath::Direct),
+            Some("P2P/TS")
+        );
+        assert_eq!(
+            accept_interface_only_stage2_host_path(&strict, TailscalePeerPath::PeerRelay),
+            Some("P2P/TS-Relay")
+        );
+        assert_eq!(
+            accept_interface_only_stage2_host_path(&strict, TailscalePeerPath::Derp),
+            Some("TS/DERP")
+        );
+        assert_eq!(
+            accept_interface_only_stage2_host_path(&strict, TailscalePeerPath::Unknown),
+            Some("TS/DERP")
+        );
+        assert_eq!(
+            accept_interface_only_stage2_host_path(&strict, TailscalePeerPath::Offline),
+            Some("TS/DERP")
+        );
+
+        let off = VibeTailscaleConfig {
+            policy: "off".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(
+            accept_interface_only_stage2_host_path(&off, TailscalePeerPath::Direct),
+            None
+        );
     }
 
     #[tokio::test]

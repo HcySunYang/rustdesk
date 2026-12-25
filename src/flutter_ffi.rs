@@ -3085,6 +3085,15 @@ pub fn main_set_common(_key: String, _value: String) {
         let force = matches!(_value.trim(), "force" | "1" | "true");
         let _ = crate::vibe_p2p::diag::trigger_backup_relay_probe(force);
         return;
+    } else if _key == "vibe-network-changed" {
+        crate::vibe_p2p::upgrade::notify_network_changed();
+        let _ = crate::vibe_p2p::global_nat_cache().snapshot_and_refresh_bg();
+        if crate::vibe_p2p::tailscale::load_config().policy_enum()
+            != crate::vibe_p2p::tailscale::VibeTailscalePolicy::Off
+        {
+            let _ = crate::vibe_p2p::tailscale::connect::trigger_background_tailscale_probe(true);
+        }
+        return;
     } else if crate::vibe_p2p::tailscale::handle_set_common(&_key, &_value) {
         return;
     }
@@ -3208,6 +3217,10 @@ pub fn session_set_common(session_id: SessionID, key: String, value: String) {
     if let Some(s) = sessions::get_session_by_session_id(&session_id) {
         if key == "continue-insecure-connection" {
             s.continue_insecure_connection(value == "Y");
+            return;
+        }
+        if key == "vibe-ios-send-clipboard" {
+            s.send_ios_upstream_clipboard_json(&value);
             return;
         }
         if key == "vibe-virtual-display-create" {

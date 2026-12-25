@@ -214,6 +214,10 @@ pub const OPTION_VIBE_DECOUPLE_CAPTURE_SEND: &str = "vibe-decouple-capture-send"
 pub const OPTION_VIBE_PROMOTION_120FPS: &str = "vibe-promotion-120fps";
 pub const OPTION_VIBE_METAL_CAS_STRENGTH: &str = "vibe-metal-cas-strength";
 pub const OPTION_VIBE_METAL_SCALING_FILTER: &str = "vibe-metal-scaling-filter";
+pub const OPTION_VIBE_IOS_NATIVE_METAL_CANVAS: &str = "vibe-ios-native-metal-canvas";
+pub const OPTION_VIBE_IOS_AUTO_HIDPI: &str = "vibe-ios-auto-hidpi";
+pub const OPTION_VIBE_IOS_TOUCH_MODE: &str = "vibe-ios-touch-mode";
+pub const OPTION_VIBE_IOS_CUSTOM_COMBOS_JSON: &str = "vibe-ios-custom-combos-json";
 pub const OPTION_VIBE_KVM_CONFIG_JSON: &str = "vibe-kvm-config-json";
 pub const OPTION_VIBE_KVM_PREFER_TB_BRIDGE: &str = "vibe-kvm-prefer-tb-bridge";
 pub const OPTION_VIBE_KVM_DRAG_DROP: &str = "vibe-kvm-drag-drop";
@@ -317,6 +321,10 @@ pub const KEYS_LOCAL_SETTINGS: &[&str] = &[
     OPTION_VIBE_NATIVE_METAL_CANVAS,
     OPTION_VIBE_METAL_CAS_STRENGTH,
     OPTION_VIBE_METAL_SCALING_FILTER,
+    OPTION_VIBE_IOS_NATIVE_METAL_CANVAS,
+    OPTION_VIBE_IOS_AUTO_HIDPI,
+    OPTION_VIBE_IOS_TOUCH_MODE,
+    OPTION_VIBE_IOS_CUSTOM_COMBOS_JSON,
 ];
 // DEFAULT_SETTINGS, OVERWRITE_SETTINGS
 pub const KEYS_SETTINGS: &[&str] = &[

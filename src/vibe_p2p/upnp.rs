@@ -447,29 +447,33 @@ pub async fn current_gateway_and_local_ipv4() -> Option<(Ipv4Addr, Ipv4Addr)> {
 }
 
 async fn resolve_gateway_and_local_ipv4() -> Option<(Ipv4Addr, Ipv4Addr)> {
-    #[cfg(not(target_os = "ios"))]
-    let gw_ip = tokio::task::spawn_blocking(|| {
-        default_net::get_default_gateway()
-            .ok()
-            .and_then(|gw| match gw.ip_addr {
-                IpAddr::V4(v4) => Some(v4),
-                IpAddr::V6(_) => None,
-            })
-    })
-    .await
-    .ok()??;
     #[cfg(target_os = "ios")]
-    let gw_ip: Ipv4Addr = return None;
-
-    let sock = UdpSocket::bind("0.0.0.0:0").await.ok()?;
-    sock.connect(SocketAddr::new(IpAddr::V4(gw_ip), PCP_NATPMP_PORT))
+    {
+        None
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let gw_ip = tokio::task::spawn_blocking(|| {
+            default_net::get_default_gateway()
+                .ok()
+                .and_then(|gw| match gw.ip_addr {
+                    IpAddr::V4(v4) => Some(v4),
+                    IpAddr::V6(_) => None,
+                })
+        })
         .await
-        .ok()?;
-    let local_ip = match sock.local_addr().ok()?.ip() {
-        IpAddr::V4(v4) => v4,
-        IpAddr::V6(_) => return None,
-    };
-    Some((gw_ip, local_ip))
+        .ok()??;
+
+        let sock = UdpSocket::bind("0.0.0.0:0").await.ok()?;
+        sock.connect(SocketAddr::new(IpAddr::V4(gw_ip), PCP_NATPMP_PORT))
+            .await
+            .ok()?;
+        let local_ip = match sock.local_addr().ok()?.ip() {
+            IpAddr::V4(v4) => v4,
+            IpAddr::V6(_) => return None,
+        };
+        Some((gw_ip, local_ip))
+    }
 }
 
 async fn send_pcp_map(

@@ -57,7 +57,7 @@ pub mod vibe_kvm;
 mod vibe_p2p;
 mod vibe_updater;
 mod lang;
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(target_os = "android"))]
 mod port_forward;
 mod port_forward_mux;
 

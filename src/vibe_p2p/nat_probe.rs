@@ -623,8 +623,291 @@ pub fn has_local_active_thunderbolt_bridge() -> bool {
     }
 }
 
+#[cfg(any(target_os = "ios", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct IfAddrEntry {
+    pub name: String,
+    pub is_up: bool,
+    pub is_loopback: bool,
+    pub is_point_to_point: bool,
+    pub ipv4: Vec<(Ipv4Addr, u8)>,
+    pub ipv6: Vec<Ipv6Addr>,
+}
+
+#[cfg(any(target_os = "ios", test))]
+pub(crate) fn ipv4_prefix_len_from_mask_bytes(mask: [u8; 4]) -> u8 {
+    u32::from_be_bytes(mask).leading_ones() as u8
+}
+
+#[cfg(all(unix, any(target_os = "ios", test)))]
+pub(crate) fn enumerate_unix_ifaddrs() -> Vec<IfAddrEntry> {
+    use hbb_common::libc;
+
+    struct IfAddrsGuard(*mut libc::ifaddrs);
+    impl Drop for IfAddrsGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { libc::freeifaddrs(self.0) };
+            }
+        }
+    }
+
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    if unsafe { libc::getifaddrs(&mut head) } != 0 || head.is_null() {
+        return Vec::new();
+    }
+    let _guard = IfAddrsGuard(head);
+
+    let mut entries: Vec<IfAddrEntry> = Vec::new();
+    let mut name_to_idx: HashMap<String, usize> = HashMap::new();
+    let mut cur = head;
+
+    while !cur.is_null() {
+        let ifa = unsafe { &*cur };
+        cur = ifa.ifa_next;
+        if ifa.ifa_name.is_null() {
+            continue;
+        }
+        let name = unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) }
+            .to_string_lossy()
+            .into_owned();
+        if name.is_empty() {
+            continue;
+        }
+        let is_up = (ifa.ifa_flags & (libc::IFF_UP as u32)) != 0;
+        let is_loopback = (ifa.ifa_flags & (libc::IFF_LOOPBACK as u32)) != 0;
+        let is_point_to_point = (ifa.ifa_flags & (libc::IFF_POINTOPOINT as u32)) != 0;
+
+        let idx = match name_to_idx.get(&name) {
+            Some(&idx) => {
+                let entry = &mut entries[idx];
+                entry.is_up |= is_up;
+                entry.is_loopback |= is_loopback;
+                entry.is_point_to_point |= is_point_to_point;
+                idx
+            }
+            None => {
+                let idx = entries.len();
+                name_to_idx.insert(name.clone(), idx);
+                entries.push(IfAddrEntry {
+                    name,
+                    is_up,
+                    is_loopback,
+                    is_point_to_point,
+                    ipv4: Vec::new(),
+                    ipv6: Vec::new(),
+                });
+                idx
+            }
+        };
+
+        if ifa.ifa_addr.is_null() {
+            continue;
+        }
+        let family = unsafe { (*ifa.ifa_addr).sa_family as i32 };
+        if family == libc::AF_INET {
+            let sin = unsafe { std::ptr::read_unaligned(ifa.ifa_addr as *const libc::sockaddr_in) };
+            let ip = Ipv4Addr::from(sin.sin_addr.s_addr.to_ne_bytes());
+            let prefix_len = if ifa.ifa_netmask.is_null() {
+                32
+            } else {
+                #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+                {
+                    let sa_len = unsafe { (*ifa.ifa_netmask).sa_len as usize };
+                    if sa_len <= 4 {
+                        0
+                    } else {
+                        let copy_len = (sa_len - 4).min(4);
+                        let mut mask_bytes = [0u8; 4];
+                        let src = unsafe { (ifa.ifa_netmask as *const u8).add(4) };
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(src, mask_bytes.as_mut_ptr(), copy_len);
+                        }
+                        ipv4_prefix_len_from_mask_bytes(mask_bytes)
+                    }
+                }
+                #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "freebsd")))]
+                {
+                    let nm_family = unsafe { (*ifa.ifa_netmask).sa_family as i32 };
+                    if nm_family == libc::AF_INET {
+                        let nm = unsafe {
+                            std::ptr::read_unaligned(ifa.ifa_netmask as *const libc::sockaddr_in)
+                        };
+                        ipv4_prefix_len_from_mask_bytes(nm.sin_addr.s_addr.to_ne_bytes())
+                    } else {
+                        32
+                    }
+                }
+            };
+            let pair = (ip, prefix_len);
+            if !entries[idx].ipv4.contains(&pair) {
+                entries[idx].ipv4.push(pair);
+            }
+        } else if family == libc::AF_INET6 {
+            let sin6 =
+                unsafe { std::ptr::read_unaligned(ifa.ifa_addr as *const libc::sockaddr_in6) };
+            let mut octets = sin6.sin6_addr.s6_addr;
+            // Clear BSD/Darwin kernel-embedded scope ID in link-local fe80::/10 addresses.
+            if octets[0] == 0xfe && (octets[1] & 0xc0) == 0x80 {
+                octets[2] = 0;
+                octets[3] = 0;
+            }
+            let ip6 = Ipv6Addr::from(octets);
+            if !entries[idx].ipv6.contains(&ip6) {
+                entries[idx].ipv6.push(ip6);
+            }
+        }
+    }
+
+    entries
+}
+
+#[cfg(any(target_os = "ios", test))]
+pub(crate) fn collect_lan_ipv4s_from_ifaddrs(
+    entries: &[IfAddrEntry],
+    include_overlay_vpn: bool,
+) -> Vec<Ipv4Addr> {
+    let mut inputs: Vec<LanIfaceCandidateInput<'_>> = Vec::new();
+    for entry in entries {
+        if !entry.is_up || entry.is_loopback {
+            continue;
+        }
+        for &(ip, prefix_len) in &entry.ipv4 {
+            inputs.push(LanIfaceCandidateInput {
+                iface_name: &entry.name,
+                is_up: true,
+                is_loopback: false,
+                is_point_to_point: entry.is_point_to_point,
+                is_active_tb_bridge: false,
+                ip,
+                prefix_len,
+            });
+        }
+    }
+    rank_lan_ipv4_candidates_with_overlay(&inputs, include_overlay_vpn)
+}
+
+#[cfg(any(target_os = "ios", test))]
+pub(crate) fn classify_ios_iface_kind(iface_name: &str, is_point_to_point: bool) -> &'static str {
+    let lower = iface_name.trim().to_ascii_lowercase();
+    if lower.starts_with("en") {
+        "wifi"
+    } else if lower.starts_with("pdp_ip") {
+        "cellular"
+    } else if lower.starts_with("utun")
+        || lower.starts_with("ipsec")
+        || is_virtual_proxy_or_tun_iface_name(&lower)
+        || is_point_to_point
+    {
+        "tun"
+    } else {
+        "other"
+    }
+}
+
+#[cfg(any(target_os = "ios", test))]
+pub(crate) fn format_ios_egress_iface_summary(
+    iface_name: &str,
+    is_point_to_point: bool,
+) -> Option<String> {
+    let trimmed = iface_name.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == ':' || c == '.')
+    {
+        return None;
+    }
+    let kind = classify_ios_iface_kind(trimmed, is_point_to_point);
+    Some(format!("{trimmed} ({kind})"))
+}
+
+#[cfg(any(target_os = "ios", test))]
+pub(crate) fn build_ios_network_interface_overview(
+    entries: &[IfAddrEntry],
+    preferred_egress_ipv4: Option<Ipv4Addr>,
+) -> (Option<String>, Vec<String>) {
+    let mut physical_entries: Vec<(&IfAddrEntry, String)> = Vec::new();
+    for entry in entries {
+        if !entry.is_up || entry.is_loopback || is_virtual_proxy_or_tun_iface_name(&entry.name) {
+            continue;
+        }
+        let lower = entry.name.trim().to_ascii_lowercase();
+        let is_cellular = lower.starts_with("pdp_ip");
+        if entry.is_point_to_point && !is_cellular {
+            continue;
+        }
+        let has_usable_v4 = entry.ipv4.iter().any(|&(ip, prefix_len)| {
+            is_usable_lan_candidate_on_iface(&entry.name, false, ip, prefix_len).is_some()
+                || is_usable_public_stun_ipv4(ip)
+                || (is_cellular && is_usable_lan_or_vpn_ipv4(ip).is_some())
+        });
+        let has_usable_v6 = entry.ipv6.iter().copied().any(is_public_unicast_ipv6);
+        if has_usable_v4 || has_usable_v6 {
+            let trimmed = entry.name.trim().to_owned();
+            if !trimmed.is_empty() && !physical_entries.iter().any(|(_, n)| n == &trimmed) {
+                physical_entries.push((entry, trimmed));
+            }
+        }
+    }
+
+    let mut physical_ifaces: Vec<String> = physical_entries
+        .iter()
+        .map(|(_, name)| name.clone())
+        .collect();
+    physical_ifaces.sort();
+    physical_ifaces.truncate(4);
+
+    let matched_physical = preferred_egress_ipv4.and_then(|egress_ip| {
+        physical_entries
+            .iter()
+            .find(|(e, _)| e.ipv4.iter().any(|(ip, _)| *ip == egress_ip))
+            .and_then(|(e, name)| format_ios_egress_iface_summary(name, e.is_point_to_point))
+    });
+
+    let egress_iface = matched_physical
+        .or_else(|| {
+            physical_entries
+                .iter()
+                .find(|(_, name)| name.to_ascii_lowercase().starts_with("en"))
+                .or_else(|| physical_entries.first())
+                .and_then(|(e, name)| format_ios_egress_iface_summary(name, e.is_point_to_point))
+        })
+        .or_else(|| {
+            preferred_egress_ipv4.and_then(|egress_ip| {
+                entries
+                    .iter()
+                    .find(|e| {
+                        e.is_up
+                            && !e.is_loopback
+                            && e.ipv4.iter().any(|(ip, _)| *ip == egress_ip)
+                    })
+                    .and_then(|e| format_ios_egress_iface_summary(&e.name, e.is_point_to_point))
+            })
+        });
+
+    (egress_iface, physical_ifaces)
+}
+
+#[cfg(any(target_os = "ios", test))]
+pub(crate) fn collect_public_ipv6_from_ifaddrs(entries: &[IfAddrEntry]) -> Vec<Ipv6Addr> {
+    let mut found = Vec::new();
+    for entry in entries {
+        if !entry.is_up || entry.is_loopback || is_virtual_proxy_or_tun_iface_name(&entry.name) {
+            continue;
+        }
+        for &ip in &entry.ipv6 {
+            if is_public_unicast_ipv6(ip) && !found.contains(&ip) {
+                found.push(ip);
+            }
+        }
+    }
+    found
+}
+
 /// Formats a sanitized outbound interface overview label (e.g. `"en0 (ethernet)"`, `"en1 (wifi)"`)
 /// containing zero full IP or MAC address data.
+#[cfg(not(target_os = "ios"))]
 pub fn format_egress_iface_summary(
     iface_name: &str,
     if_type: default_net::interface::InterfaceType,
@@ -692,7 +975,10 @@ pub fn collect_lan_ipv4s() -> Vec<Ipv4Addr> {
     }
     #[cfg(target_os = "ios")]
     {
-        Vec::new()
+        let entries = enumerate_unix_ifaddrs();
+        let include_overlay_vpn = super::tailscale::config::load_config().policy_enum()
+            != super::tailscale::config::VibeTailscalePolicy::Off;
+        collect_lan_ipv4s_from_ifaddrs(&entries, include_overlay_vpn)
     }
 }
 
@@ -701,7 +987,18 @@ pub fn collect_lan_ipv4s() -> Vec<Ipv4Addr> {
 pub fn collect_network_interface_overview() -> (Option<String>, Vec<String>) {
     #[cfg(target_os = "ios")]
     {
-        (None, Vec::new())
+        let entries = enumerate_unix_ifaddrs();
+        // Kernel route lookup (UDP connect sends zero packets) identifies preferred egress IPv4.
+        let preferred_egress_ipv4 = std::net::UdpSocket::bind("0.0.0.0:0")
+            .ok()
+            .and_then(|sock| {
+                sock.connect("1.1.1.1:443").ok()?;
+                match sock.local_addr().ok()?.ip() {
+                    IpAddr::V4(v4) => Some(v4),
+                    IpAddr::V6(_) => None,
+                }
+            });
+        build_ios_network_interface_overview(&entries, preferred_egress_ipv4)
     }
     #[cfg(not(target_os = "ios"))]
     {
@@ -808,6 +1105,20 @@ pub async fn discover_public_ipv6() -> Vec<Ipv6Addr> {
             found
         })
         .await
+        {
+            for ip in iface_v6 {
+                if !addrs.contains(&ip) {
+                    addrs.push(ip);
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "ios")]
+    {
+        if let Ok(iface_v6) =
+            tokio::task::spawn_blocking(|| collect_public_ipv6_from_ifaddrs(&enumerate_unix_ifaddrs()))
+                .await
         {
             for ip in iface_v6 {
                 if !addrs.contains(&ip) {
@@ -1232,10 +1543,26 @@ impl NatProfileCache {
             }
         };
         if needs_refresh && !self.refreshing.swap(true, Ordering::AcqRel) {
-            tokio::spawn(async move {
-                let _reset = ResetAtomicBoolOnDrop(&self.refreshing);
-                let _ = self.probe_and_store().await;
-            });
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let _reset = ResetAtomicBoolOnDrop(&self.refreshing);
+                    let _ = self.probe_and_store().await;
+                });
+            } else if std::thread::Builder::new()
+                .name("vr-nat-probe".to_owned())
+                .spawn(move || {
+                    let _reset = ResetAtomicBoolOnDrop(&self.refreshing);
+                    if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        let _ = rt.block_on(self.probe_and_store());
+                    }
+                })
+                .is_err()
+            {
+                self.refreshing.store(false, Ordering::Release);
+            }
         }
         snapshot
     }
@@ -1952,5 +2279,140 @@ mod tests {
         assert!(!crate::platform::macos::is_active_thunderbolt_bridge("bridge"));
         assert!(!crate::platform::macos::is_active_thunderbolt_bridge("bridge0a"));
         assert!(!crate::platform::macos::is_active_thunderbolt_bridge("bridge999"));
+    }
+
+    #[test]
+    fn ios_ifaddrs_lan_overview_ipv6_and_prefix_helpers() {
+        assert_eq!(ipv4_prefix_len_from_mask_bytes([0, 0, 0, 0]), 0);
+        assert_eq!(ipv4_prefix_len_from_mask_bytes([255, 0, 0, 0]), 8);
+        assert_eq!(ipv4_prefix_len_from_mask_bytes([255, 255, 0, 0]), 16);
+        assert_eq!(ipv4_prefix_len_from_mask_bytes([255, 255, 255, 0]), 24);
+        assert_eq!(ipv4_prefix_len_from_mask_bytes([255, 255, 255, 255]), 32);
+
+        let entries = vec![
+            IfAddrEntry {
+                name: "lo0".to_owned(),
+                is_up: true,
+                is_loopback: true,
+                is_point_to_point: false,
+                ipv4: vec![(Ipv4Addr::LOCALHOST, 8)],
+                ipv6: vec![Ipv6Addr::LOCALHOST],
+            },
+            IfAddrEntry {
+                name: "en0".to_owned(),
+                is_up: true,
+                is_loopback: false,
+                is_point_to_point: false,
+                ipv4: vec![
+                    (Ipv4Addr::new(192, 168, 1, 42), 24),
+                    (Ipv4Addr::new(6, 6, 0, 1), 16), // Fake-IP rejected
+                ],
+                ipv6: vec![
+                    "fe80::1".parse().unwrap(),
+                    "2001:4860:4860::8888".parse().unwrap(),
+                ],
+            },
+            IfAddrEntry {
+                name: "pdp_ip0".to_owned(),
+                is_up: true,
+                is_loopback: false,
+                is_point_to_point: true,
+                ipv4: vec![(Ipv4Addr::new(10, 20, 30, 40), 32)],
+                ipv6: vec!["2409:8a00::1".parse().unwrap()],
+            },
+            IfAddrEntry {
+                name: "utun3".to_owned(),
+                is_up: true,
+                is_loopback: false,
+                is_point_to_point: true,
+                ipv4: vec![
+                    (Ipv4Addr::new(100, 64, 1, 9), 32),
+                    (Ipv4Addr::new(10, 10, 10, 10), 32), // proxy TUN pseudo-IP rejected
+                ],
+                ipv6: vec![
+                    "fd7a:115c:a1e0::9".parse().unwrap(),
+                    "2001:db8::1".parse().unwrap(),
+                ],
+            },
+            IfAddrEntry {
+                name: "en2".to_owned(),
+                is_up: false,
+                is_loopback: false,
+                is_point_to_point: false,
+                ipv4: vec![(Ipv4Addr::new(192, 168, 99, 1), 24)],
+                ipv6: vec!["2606:4700::1".parse().unwrap()],
+            },
+        ];
+
+        // LAN ranking preserves physical en0 (rank 1) before overlay utun3 (rank 2).
+        assert_eq!(
+            collect_lan_ipv4s_from_ifaddrs(&entries, true),
+            vec![
+                Ipv4Addr::new(192, 168, 1, 42),
+                Ipv4Addr::new(100, 64, 1, 9),
+            ]
+        );
+        assert_eq!(
+            collect_lan_ipv4s_from_ifaddrs(&entries, false),
+            vec![Ipv4Addr::new(192, 168, 1, 42)]
+        );
+
+        // Overview: Wi-Fi egress match
+        let (egress, phys) = build_ios_network_interface_overview(
+            &entries,
+            Some(Ipv4Addr::new(192, 168, 1, 42)),
+        );
+        assert_eq!(egress.as_deref(), Some("en0 (wifi)"));
+        assert_eq!(phys, vec!["en0".to_owned(), "pdp_ip0".to_owned()]);
+
+        // Overview: Cellular egress match
+        let (egress_cell, _) = build_ios_network_interface_overview(
+            &entries,
+            Some(Ipv4Addr::new(10, 20, 30, 40)),
+        );
+        assert_eq!(egress_cell.as_deref(), Some("pdp_ip0 (cellular)"));
+
+        // Overview: fallback to physical when preferred_egress_ipv4 is None
+        let (egress_fb, _) = build_ios_network_interface_overview(&entries, None);
+        assert_eq!(egress_fb.as_deref(), Some("en0 (wifi)"));
+
+        // Overview: TUN fallback when only utun is active
+        let tun_only = vec![entries[3].clone()];
+        let (egress_tun, phys_tun) = build_ios_network_interface_overview(
+            &tun_only,
+            Some(Ipv4Addr::new(100, 64, 1, 9)),
+        );
+        assert_eq!(egress_tun.as_deref(), Some("utun3 (tun)"));
+        assert!(phys_tun.is_empty());
+
+        // Sanitization rejects IP/MAC-like names
+        assert_eq!(format_ios_egress_iface_summary("203.0.113.1", false), None);
+        assert_eq!(
+            format_ios_egress_iface_summary("aa:bb:cc:dd:ee:ff", false),
+            None
+        );
+        assert_eq!(format_ios_egress_iface_summary("ipsec0", true).as_deref(), Some("ipsec0 (tun)"));
+
+        // Public IPv6 skips loopback, down, link-local, ULA, and utun*
+        assert_eq!(
+            collect_public_ipv6_from_ifaddrs(&entries),
+            vec![
+                "2001:4860:4860::8888".parse::<Ipv6Addr>().unwrap(),
+                "2409:8a00::1".parse::<Ipv6Addr>().unwrap(),
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn enumerate_unix_ifaddrs_returns_loopback_without_crashing() {
+        let entries = enumerate_unix_ifaddrs();
+        assert!(!entries.is_empty());
+        let has_lo_v4 = entries.iter().any(|e| {
+            e.is_up
+                && e.is_loopback
+                && e.ipv4.iter().any(|&(ip, prefix)| ip == Ipv4Addr::LOCALHOST && prefix == 8)
+        });
+        assert!(has_lo_v4, "expected UP loopback interface with 127.0.0.1/8");
     }
 }
