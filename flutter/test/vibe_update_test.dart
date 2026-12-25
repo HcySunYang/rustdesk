@@ -6,7 +6,7 @@ import 'package:flutter_hbb/common/vibe_control_center_state.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_update_controller.dart';
 import 'package:flutter_hbb/consts.dart';
-import 'package:flutter_hbb/desktop/pages/vibe_devices_controller.dart';
+import 'package:flutter_hbb/common/vibe_devices_controller.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_home_workbench.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_local_settings_panel.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_update_dialog.dart';

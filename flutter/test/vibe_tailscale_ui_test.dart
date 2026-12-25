@@ -8,7 +8,7 @@ import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_p2p_diagnostics.dart';
 import 'package:flutter_hbb/common/vibe_quality.dart';
 import 'package:flutter_hbb/common/vibe_tailscale_controller.dart';
-import 'package:flutter_hbb/desktop/pages/vibe_devices_controller.dart';
+import 'package:flutter_hbb/common/vibe_devices_controller.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_home_workbench.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_network_hud.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_p2p_diagnostics_card.dart';

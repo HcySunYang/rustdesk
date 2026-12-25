@@ -56,6 +56,31 @@ bool isVibeVersionNewer({
   return remoteBuild > currentBuild;
 }
 
+/// Safe TestFlight version-hint comparison that avoids false positives when the
+/// local `buildNumber` is unknown (`<= 0`): in that case, only reports an update
+/// when `remoteVersion` SemVer is strictly higher than `currentVersion`.
+bool isVibeTestFlightUpdateAvailable({
+  required String currentVersion,
+  required int currentBuild,
+  required String remoteVersion,
+  required int remoteBuild,
+}) {
+  if (currentBuild <= 0) {
+    return isVibeVersionNewer(
+      currentVersion: currentVersion,
+      currentBuild: 0,
+      remoteVersion: remoteVersion,
+      remoteBuild: 0,
+    );
+  }
+  return isVibeVersionNewer(
+    currentVersion: currentVersion,
+    currentBuild: currentBuild,
+    remoteVersion: remoteVersion,
+    remoteBuild: remoteBuild,
+  );
+}
+
 String buildVibeReleaseKey(String version, int buildNumber) {
   final trimmed = version.trim();
   if (trimmed.isEmpty) return '';

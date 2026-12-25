@@ -18,7 +18,7 @@ import 'package:flutter_hbb/common/vibe_update_controller.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_desk_sync_controller.dart';
-import 'package:flutter_hbb/desktop/pages/vibe_devices_controller.dart';
+import 'package:flutter_hbb/common/vibe_devices_controller.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_kvm_controller.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_account_center_modal.dart';

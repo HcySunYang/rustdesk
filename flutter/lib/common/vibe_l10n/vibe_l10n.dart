@@ -246,9 +246,14 @@ Future<void> syncMacOSMenuBarLanguage([VibeLocale? target]) async {
 Future<void> applyVibeLanguageChange(String lang) async {
   await bind.mainSetLocalOption(key: kCommConfKeyLang, value: lang);
   final resolved = VibeL10n.refreshFromConfig();
-  unawaited(syncMacOSMenuBarLanguage(resolved));
-  if (isWeb) {
+  if (isMacOS) {
+    unawaited(syncMacOSMenuBarLanguage(resolved));
+  }
+  if (isWeb || !isDesktop) {
     reloadCurrentWindow();
+    if (!isWeb) {
+      bind.mainChangeLanguage(lang: lang);
+    }
   } else {
     reloadAllWindows();
     bind.mainChangeLanguage(lang: lang);

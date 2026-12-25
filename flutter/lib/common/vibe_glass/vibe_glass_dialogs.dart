@@ -663,15 +663,39 @@ class _VibeGlassDialogShellState extends State<VibeGlassDialogShell> {
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
     final media = MediaQuery.maybeOf(context);
-    final maxDialogWidth = widget.contentBoxConstraints.maxWidth.isFinite
+    final screenWidth = media?.size.width ?? 1024.0;
+    final screenHeight = media?.size.height ?? 768.0;
+    final keyboardInset = media?.viewInsets.bottom ?? 0.0;
+    final safeVertical = (media?.padding.vertical ?? 0.0);
+    final hMargin = screenWidth < 430.0 ? 16.0 : 24.0;
+    final vMargin = screenWidth < 430.0 ? 16.0 : 24.0;
+
+    final requestedMaxWidth = widget.contentBoxConstraints.maxWidth.isFinite
         ? widget.contentBoxConstraints.maxWidth + 40
         : 460.0;
-    final maxDialogHeight = media != null
-        ? math.max(240.0, media.size.height - 64.0)
-        : 640.0;
+    final availableWidth = math.max(240.0, screenWidth - hMargin * 2);
+    final maxDialogWidth = math.min(requestedMaxWidth, availableWidth);
+    final minDialogWidth = math.min(280.0, maxDialogWidth);
+    final maxDialogHeight = math.max(
+      200.0,
+      screenHeight - keyboardInset - safeVertical - vMargin * 2,
+    );
+
+    final innerMaxWidth = math.max(200.0, maxDialogWidth - 40.0);
+    final effectiveContentConstraints = BoxConstraints(
+      minWidth: math.min(widget.contentBoxConstraints.minWidth, innerMaxWidth),
+      maxWidth: math.min(
+        widget.contentBoxConstraints.maxWidth.isFinite
+            ? widget.contentBoxConstraints.maxWidth
+            : innerMaxWidth,
+        innerMaxWidth,
+      ),
+      minHeight: widget.contentBoxConstraints.minHeight,
+      maxHeight: widget.contentBoxConstraints.maxHeight,
+    );
 
     final Widget contentArea = ConstrainedBox(
-      constraints: widget.contentBoxConstraints,
+      constraints: effectiveContentConstraints,
       child: DefaultTextStyle.merge(
         style: TextStyle(
           fontSize: 12.5,
@@ -688,55 +712,61 @@ class _VibeGlassDialogShellState extends State<VibeGlassDialogShell> {
       node: _scopeNode,
       autofocus: true,
       onKeyEvent: _handleKeyEvent,
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-          child: Material(
-            type: MaterialType.transparency,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                minWidth: 280,
-                maxWidth: maxDialogWidth,
-                maxHeight: maxDialogHeight,
-              ),
-              child: _VibeGlassSurfaceBox(
-                borderRadius: glass.windowRadius,
-                padding: widget.padding,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (widget.title != null) ...[
-                      DefaultTextStyle.merge(
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: glass.textPrimary,
-                          height: 1.3,
+      child: AnimatedPadding(
+        duration: const Duration(milliseconds: 140),
+        curve: Curves.easeOutCubic,
+        padding: EdgeInsets.only(bottom: keyboardInset),
+        child: Center(
+          child: Padding(
+            padding:
+                EdgeInsets.symmetric(horizontal: hMargin, vertical: vMargin),
+            child: Material(
+              type: MaterialType.transparency,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minWidth: minDialogWidth,
+                  maxWidth: maxDialogWidth,
+                  maxHeight: maxDialogHeight,
+                ),
+                child: _VibeGlassSurfaceBox(
+                  borderRadius: glass.windowRadius,
+                  padding: widget.padding,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (widget.title != null) ...[
+                        DefaultTextStyle.merge(
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            color: glass.textPrimary,
+                            height: 1.3,
+                          ),
+                          child: widget.title!,
                         ),
-                        child: widget.title!,
-                      ),
-                      const SizedBox(height: 12),
-                    ],
-                    if (widget.scrollable)
-                      Flexible(
-                        child: SingleChildScrollView(
-                          child: contentArea,
+                        const SizedBox(height: 12),
+                      ],
+                      if (widget.scrollable)
+                        Flexible(
+                          child: SingleChildScrollView(
+                            child: contentArea,
+                          ),
+                        )
+                      else
+                        contentArea,
+                      if (hasActions) ...[
+                        const SizedBox(height: 16),
+                        Wrap(
+                          alignment: WrapAlignment.end,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: widget.actions!,
                         ),
-                      )
-                    else
-                      contentArea,
-                    if (hasActions) ...[
-                      const SizedBox(height: 16),
-                      Wrap(
-                        alignment: WrapAlignment.end,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: widget.actions!,
-                      ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -1018,6 +1048,12 @@ class _VibeGlassLoadingCardState extends State<VibeGlassLoadingCard> {
     final resolvedTitle =
         widget.title.trim().isEmpty ? l10n.dialogLoadingFallback : widget.title;
 
+    final media = MediaQuery.maybeOf(context);
+    final availableWidth =
+        math.max(240.0, (media?.size.width ?? 1024.0) - 32.0);
+    final maxCardWidth = math.min(312.0, availableWidth);
+    final minCardWidth = math.min(276.0, maxCardWidth);
+
     return FocusScope(
       node: _scopeNode,
       autofocus: true,
@@ -1032,11 +1068,12 @@ class _VibeGlassLoadingCardState extends State<VibeGlassLoadingCard> {
       },
       child: Center(
         child: Padding(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.all(16),
           child: Material(
             type: MaterialType.transparency,
             child: ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: 276, maxWidth: 312),
+              constraints:
+                  BoxConstraints(minWidth: minCardWidth, maxWidth: maxCardWidth),
               child: _VibeGlassSurfaceBox(
                 borderRadius: glass.windowRadius,
                 padding: const EdgeInsets.fromLTRB(22, 20, 22, 18),
@@ -1139,6 +1176,12 @@ class _VibeGlassWaitingFrameCardState extends State<VibeGlassWaitingFrameCard> {
     final glass = VibeGlassTheme.of(context);
     final l10n = context.vibeL10n;
 
+    final media = MediaQuery.maybeOf(context);
+    final availableWidth =
+        math.max(240.0, (media?.size.width ?? 1024.0) - 32.0);
+    final maxCardWidth = math.min(328.0, availableWidth);
+    final minCardWidth = math.min(300.0, maxCardWidth);
+
     return FocusScope(
       node: _scopeNode,
       autofocus: true,
@@ -1153,11 +1196,12 @@ class _VibeGlassWaitingFrameCardState extends State<VibeGlassWaitingFrameCard> {
       },
       child: Center(
         child: Padding(
-          padding: const EdgeInsets.all(24),
+          padding: const EdgeInsets.all(16),
           child: Material(
             type: MaterialType.transparency,
             child: ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: 300, maxWidth: 328),
+              constraints:
+                  BoxConstraints(minWidth: minCardWidth, maxWidth: maxCardWidth),
               child: _VibeGlassSurfaceBox(
                 borderRadius: glass.windowRadius,
                 padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
@@ -1495,10 +1539,16 @@ class VibeGlassToastBanner extends StatelessWidget {
         ),
     };
 
+    final media = MediaQuery.maybeOf(context);
+    final maxBannerWidth = math.min(
+      460.0,
+      math.max(220.0, (media?.size.width ?? 1024.0) - 40.0),
+    );
+
     return Material(
       type: MaterialType.transparency,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 460),
+        constraints: BoxConstraints(maxWidth: maxBannerWidth),
         child: _VibeGlassSurfaceBox(
           borderRadius: 999,
           padding: const EdgeInsets.fromLTRB(8, 7, 14, 7),

@@ -68,7 +68,15 @@ final isWebOnWindows = isWebOnWindows_;
 final isWebOnLinux = isWebOnLinux_;
 final isWebOnMacOs = isWebOnMacOS_;
 var isMobile = isAndroid || isIOS;
+
+/// Whether the current Apple client platform uses the VibeGlass UI system
+/// (theme, dialogs, toasts, and loading cards).
+///
+/// Desktop/window-manager features remain strictly gated on [isMacOS] /
+/// [isDesktop].
+bool get useVibeGlassUi => isMacOS || isIOS;
 var version = '';
+var appBuildNumber = 0;
 int androidVersion = 0;
 
 // Only used on Linux.
@@ -593,7 +601,7 @@ class MyTheme {
   );
 
   static ThemeData _finalizeMacOSTheme(ThemeData base, VibeGlassTheme glass) {
-    if (!isMacOS) return base;
+    if (!useVibeGlassUi) return base;
     final themed = applyVibeGlassMacOSTheme(base, glass);
     final existingColorExt = themed.extension<ColorThemeExtension>();
     if (existingColorExt == null) return themed;
@@ -939,7 +947,7 @@ class OverlayDialogManager {
         }
       }
 
-      if (isMacOS) {
+      if (useVibeGlassUi) {
         return VibeGlassLoadingCard(
           title: translate(text),
           showCancel: showCancel,
@@ -1069,7 +1077,7 @@ void showToast(String text,
     VibeToastTone tone = VibeToastTone.neutral}) {
   final overlayState = globalKey.currentState?.overlay;
   if (overlayState == null) return;
-  if (isMacOS) {
+  if (useVibeGlassUi) {
     showVibeGlassOverlayToast(
       overlayState,
       text,
@@ -1116,7 +1124,7 @@ void showSemanticBotToast(
   bool clickClose = true,
   bool onlyOne = true,
 }) {
-  if (isMacOS) {
+  if (useVibeGlassUi) {
     showVibeGlassBotToast(
       text,
       tone: tone,
@@ -1163,7 +1171,7 @@ class CustomAlertDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (isMacOS) {
+    if (useVibeGlassUi) {
       return VibeGlassDialogShell(
         title: title,
         content: content,
@@ -1207,10 +1215,10 @@ class CustomAlertDialog extends StatelessWidget {
         return KeyEventResult.ignored;
       },
       child: AlertDialog(
-          backgroundColor: isMacOS
+          backgroundColor: useVibeGlassUi
               ? VibeGlassTheme.of(context).glassElevated
               : null,
-          shape: isMacOS
+          shape: useVibeGlassUi
               ? RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(18),
                   side: BorderSide(
@@ -1236,7 +1244,7 @@ class CustomAlertDialog extends StatelessWidget {
 }
 
 Widget createDialogContent(String text) {
-  if (isMacOS) {
+  if (useVibeGlassUi) {
     return VibeSelectableLinkText(text: text);
   }
   final RegExp linkRegExp = RegExp(r'(https?://[^\s]+)');
@@ -1373,7 +1381,7 @@ void msgBox(SessionID sessionId, String type, String title, String text,
       btn = dialogButton(
         'OK',
         onPressed: submit,
-        isOutline: isMacOS && hasReconnect,
+        isOutline: useVibeGlassUi && hasReconnect,
       );
     }
     buttons.insert(0, btn);
@@ -1390,7 +1398,7 @@ void msgBox(SessionID sessionId, String type, String title, String text,
         0,
         dialogButton(
           'Close',
-          isOutline: isMacOS,
+          isOutline: useVibeGlassUi,
           onPressed: () {
             dialogManager.dismissAll();
           },
@@ -1402,7 +1410,7 @@ void msgBox(SessionID sessionId, String type, String title, String text,
     final button = Obx(() => _CountDownButton(
           text: 'Reconnect',
           second: reconnectTimeout,
-          isPrimary: isMacOS,
+          isPrimary: useVibeGlassUi,
           onPressed: enabled.isTrue
               ? () {
                   // Disable the button
@@ -1411,7 +1419,7 @@ void msgBox(SessionID sessionId, String type, String title, String text,
                 }
               : null,
         ));
-    if (isMacOS) {
+    if (useVibeGlassUi) {
       buttons.add(button);
     } else {
       buttons.insert(0, button);
@@ -1420,7 +1428,7 @@ void msgBox(SessionID sessionId, String type, String title, String text,
   if (link.isNotEmpty) {
     buttons.insert(
       0,
-      dialogButton('JumpLink', onPressed: jumplink, isOutline: isMacOS),
+      dialogButton('JumpLink', onPressed: jumplink, isOutline: useVibeGlassUi),
     );
   }
   dialogManager.show(
@@ -1495,7 +1503,7 @@ Widget msgboxContent(String type, String title, String text) {
     return text;
   }
 
-  if (isMacOS) {
+  if (useVibeGlassUi) {
     return VibeGlassMsgBoxContent(
       type: type,
       title: translate(title),
@@ -1528,7 +1536,7 @@ void msgBoxCommon(OverlayDialogManager dialogManager, String title,
   dialogManager.show((setState, close, context) => CustomAlertDialog(
         title: Text(
           translate(title),
-          style: isMacOS ? null : const TextStyle(fontSize: 21),
+          style: useVibeGlassUi ? null : const TextStyle(fontSize: 21),
         ),
         content: content,
         actions: buttons,
@@ -2436,7 +2444,7 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
   if (resolvedUri != null &&
       resolvedUri.authority.toLowerCase() == 'activate') {
     final accepted = VibePassLinkCoordinator.instance.submitUri(resolvedUri);
-    if (accepted) {
+    if (accepted && isDesktop) {
       unawaited(Future<void>.sync(() => windowOnTop(null)).catchError((_) {}));
     }
     // Always return false so cold-start boot (`main.dart`) keeps the main
@@ -2468,7 +2476,9 @@ bool handleUriLink({List<String>? cmdArgs, Uri? uri, String? uriString}) {
   }
 
   if (args.isEmpty) {
-    windowOnTop(null);
+    if (isDesktop) {
+      windowOnTop(null);
+    }
     return true;
   }
 
@@ -3039,6 +3049,7 @@ void reloadCurrentWindow() {
 /// call this to reload all windows, including main + all sub windows.
 Future<void> reloadAllWindows() async {
   reloadCurrentWindow();
+  if (!isDesktop) return;
   try {
     final ids = await DesktopMultiWindow.getAllSubWindowIds();
     for (final id in ids) {
@@ -3239,7 +3250,7 @@ Widget dialogButton(String text,
     Widget? icon,
     TextStyle? style,
     ButtonStyle? buttonStyle}) {
-  if (isMacOS && buttonStyle == null) {
+  if (useVibeGlassUi && buttonStyle == null) {
     return VibeGlassDialogButton(
       label: translate(text),
       onPressed: onPressed,

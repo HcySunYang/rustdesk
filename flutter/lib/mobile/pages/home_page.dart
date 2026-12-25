@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/mobile/pages/server_page.dart';
 import 'package:flutter_hbb/mobile/pages/settings_page.dart';
+import 'package:flutter_hbb/mobile/pages/vibe_ios_home_page.dart';
 import 'package:flutter_hbb/web/settings_page.dart';
 import 'package:get/get.dart';
 import '../../common.dart';
@@ -34,6 +35,10 @@ class HomePageState extends State<HomePage> {
       : false; // change this when ios have chat page
 
   void refreshPages() {
+    if (isIOS && !isWeb) {
+      if (mounted) setState(() {});
+      return;
+    }
     setState(() {
       initPages();
     });
@@ -42,7 +47,9 @@ class HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    initPages();
+    if (!(isIOS && !isWeb)) {
+      initPages();
+    }
   }
 
   void initPages() {
@@ -61,6 +68,9 @@ class HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    if (isIOS && !isWeb) {
+      return const VibeIosHomePage();
+    }
     return WillPopScope(
         onWillPop: () async {
           if (_selectedIndex != 0) {

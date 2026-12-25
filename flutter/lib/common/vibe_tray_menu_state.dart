@@ -1,6 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
-import 'package:flutter_hbb/desktop/pages/vibe_devices_controller.dart';
+import 'package:flutter_hbb/common/vibe_devices_controller.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 
 /// Maximum number of online non-self devices pushed to the native macOS

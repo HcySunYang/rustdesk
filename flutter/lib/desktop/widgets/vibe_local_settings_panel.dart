@@ -14,7 +14,7 @@ import 'package:flutter_hbb/common/vibe_window_geometry.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_desk_sync_controller.dart';
-import 'package:flutter_hbb/desktop/pages/vibe_devices_controller.dart';
+import 'package:flutter_hbb/common/vibe_devices_controller.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_home_workbench.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_contact_modal.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_control_center.dart';

@@ -1814,15 +1814,15 @@ class LiveVibeAuthPersistence implements VibeAuthPersistence {
 
   @override
   Future<Map<String, dynamic>> getDeviceInfo() async {
-    var hostname = 'Mac';
-    var osVersion = 'macOS';
+    var hostname = isIOS ? 'iPhone' : 'Mac';
+    var osVersion = isIOS ? 'iOS' : 'macOS';
     try {
       hostname = Platform.localHostname;
       osVersion = Platform.operatingSystemVersion;
     } catch (_) {}
     return {
       'os': osVersion,
-      'type': 'desktop',
+      'type': isIOS ? 'mobile' : 'desktop',
       'name': hostname,
     };
   }

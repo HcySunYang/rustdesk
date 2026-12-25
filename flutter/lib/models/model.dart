@@ -1189,7 +1189,7 @@ class FfiModel with ChangeNotifier {
     final durMsc = evt['dur_msec'] ?? 2000;
     final duration = Duration(milliseconds: durMsc);
     if ((text).isEmpty) {
-      if (isMacOS) {
+      if (useVibeGlassUi) {
         showVibeGlassMiniLoadingToast(
           duration: duration,
           clickClose: true,
@@ -1204,7 +1204,7 @@ class FfiModel with ChangeNotifier {
       }
     } else {
       final resolvedText = translateVibeToastText(text.toString());
-      if (isMacOS) {
+      if (useVibeGlassUi) {
         showVibeGlassBotToast(
           resolvedText,
           tone: resolveVibeToastTone(type.toString()),
@@ -1470,7 +1470,7 @@ class FfiModel with ChangeNotifier {
         close();
       }
 
-      if (isMacOS) {
+      if (useVibeGlassUi) {
         final resolvedTitle =
             title.trim().isNotEmpty ? translate(title) : context.vibeL10n.dialogRelayHintTitle;
         return VibeGlassRelayHintDialog(
@@ -1529,7 +1529,7 @@ class FfiModel with ChangeNotifier {
       return;
     }
     dialogManager.show(
-      (setState, close, context) => isMacOS
+      (setState, close, context) => useVibeGlassUi
           ? VibeGlassWaitingFrameCard(
               message: translate(text),
               cancelLabel: translate('Cancel'),

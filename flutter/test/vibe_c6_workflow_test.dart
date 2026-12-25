@@ -17,7 +17,7 @@ import 'package:flutter_hbb/common/vibe_reconnect_state.dart';
 import 'package:flutter_hbb/common/vibe_tray_menu_state.dart';
 import 'package:flutter_hbb/common/vibe_window_geometry.dart';
 import 'package:flutter_hbb/consts.dart';
-import 'package:flutter_hbb/desktop/pages/vibe_devices_controller.dart';
+import 'package:flutter_hbb/common/vibe_devices_controller.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_home_workbench.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_canvas_drop_overlay.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_local_settings_panel.dart';

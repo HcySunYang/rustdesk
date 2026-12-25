@@ -236,6 +236,7 @@ const leaked = '未翻译字面量';
         'common/vibe_l10n/vibe_strings_kvm.dart',
         'common/vibe_l10n/vibe_strings_desk_sync.dart',
         'common/vibe_l10n/vibe_strings_tailscale.dart',
+        'common/vibe_l10n/vibe_strings_ios.dart',
       ];
 
       final violations = <String>[];

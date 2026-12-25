@@ -15,7 +15,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
   func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
     guard let appDelegate = UIApplication.shared.delegate as? AppDelegate else { return }
     for context in URLContexts {
-      _ = appDelegate.application(UIApplication.shared, open: context.url, options: [:])
+      _ = appDelegate.handleSceneOpenURL(context.url)
     }
   }
 }

@@ -251,6 +251,7 @@ class _VibeOrbitButtonState extends State<VibeOrbitButton> {
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 if (widget.icon != null) ...[
                   Icon(

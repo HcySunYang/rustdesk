@@ -1,10 +1,12 @@
 import 'vibe_strings_desk_sync.dart';
+import 'vibe_strings_ios.dart';
 import 'vibe_strings_kvm.dart';
 import 'vibe_strings_remote.dart';
 import 'vibe_strings_tailscale.dart';
 import 'vibe_strings_workbench.dart';
 
 export 'vibe_strings_desk_sync.dart';
+export 'vibe_strings_ios.dart';
 export 'vibe_strings_kvm.dart';
 export 'vibe_strings_remote.dart';
 export 'vibe_strings_tailscale.dart';
@@ -17,7 +19,8 @@ abstract interface class VibeStrings
         VibeRemoteStrings,
         VibeKvmStrings,
         VibeDeskSyncStrings,
-        VibeTailscaleStrings {}
+        VibeTailscaleStrings,
+        VibeIosStrings {}
 
 class VibeStringsZhCn
     with
@@ -25,7 +28,8 @@ class VibeStringsZhCn
         VibeRemoteStringsZhCn,
         VibeKvmStringsZhCn,
         VibeDeskSyncStringsZhCn,
-        VibeTailscaleStringsZhCn
+        VibeTailscaleStringsZhCn,
+        VibeIosStringsZhCn
     implements VibeStrings {
   const VibeStringsZhCn();
 }
@@ -36,7 +40,8 @@ class VibeStringsEn
         VibeRemoteStringsEn,
         VibeKvmStringsEn,
         VibeDeskSyncStringsEn,
-        VibeTailscaleStringsEn
+        VibeTailscaleStringsEn,
+        VibeIosStringsEn
     implements VibeStrings {
   const VibeStringsEn();
 }

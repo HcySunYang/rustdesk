@@ -34,7 +34,7 @@
 | **`IOS-0`** | Phase 2 · iOS App | **Figma 先行**：iOS & iPadOS 全套 `VibeGlass` 视觉画板（`P01`–`P07` Light/Dark）与视觉签字 | Wave 0 · P0（UI 硬前置） | 无 | CTO + Senior Client Engineer | — | 否 | `[x] DONE` |
 | **`IOS-1`** | Phase 2 · iOS App | iOS 交叉编译链（`aarch64-apple-ios` + `arm64-ios` vcpkg）、Xcode 去品牌/零泄密签名、`build-ios-dev.sh` 与 `release-ios-testflight.sh` | Wave 1 · P0（可与 `IOS-0` 并行） | 无 | Senior Client + Core Engineer | — | **是** | `[x] DONE` |
 | **`IOS-2`** | Phase 2 · iOS App | Rust 核心 iOS 客户端能力全量解锁（`vibe_p2p` `L0–L5`/`VRV1`/`VRI1`/`VRF1`/备选中继/`Tailscale Tier 3`/`NWPathMonitor` + `port_forward` + 上行剪贴板） | Wave 1 · P0 | `IOS-1` | Senior Core Engineer | `--l1` | **是** | `[x] DONE` |
-| **`IOS-3`** | Phase 2 · iOS App | 共享控制器解耦 + 掌上星港工作台 + 短信/邀请码/通行码 Deep Link 登录 + 账号中心 + 全局 `VibeGlass` 弹层/双语改造（`P01`/`P02`/`P06`） | Wave 2 · P0 | `IOS-0`, `IOS-1` | Senior Client Engineer | — | 否（按需） | `[ ] READY` |
+| **`IOS-3`** | Phase 2 · iOS App | 共享控制器解耦 + 掌上星港工作台 + 短信/邀请码/通行码 Deep Link 登录 + 账号中心 + 全局 `VibeGlass` 弹层/双语改造（`P01`/`P02`/`P06`） | Wave 2 · P0 | `IOS-0`, `IOS-1` | Senior Client Engineer | — | 否（按需） | `[x] DONE` |
 | **`IOS-4`** | Phase 2 · iOS App | iOS 原生 `VideoToolbox (420v)` + `CAMetalLayer (Display P3 / Bicubic / CAS)` 零拷贝解码直渲管线与逃生回退 | Wave 2 · P0（可与 `IOS-3` 并行） | `IOS-1` | Senior Core + Client Engineer（iOS Native / Metal） | `--l2` | **是** | `[ ] READY` |
 | **`IOS-5`** | Phase 2 · iOS App | iOS 远控主视口：多屏页签 + 远程触发 Mac 虚拟屏 + 迷你 HUD & 诊断抽屉 + 星核控制中心 5 组 + HiDPI 手机自适应与隐私/静音/锁屏遥控 + 非阻断重连胶囊（`P03`/`P04`） | Wave 3 · P0 | `IOS-2`, `IOS-3`, `IOS-4` | Senior Client + Core Engineer | — | 否（按需） | `[ ] PENDING` |
 | **`IOS-6`** | Phase 2 · iOS App | 移动端双触控模式（相对光标触控板 / 屏幕直触）+ 外接蓝牙键鼠/Magic Keyboard 直通 + 软键盘防遮挡 + 语音/中文 Prompt 直发框 + 自定义开发组合键条（`P03`/`P07`） | Wave 3 · P0 | `IOS-5` | Senior Client Engineer | — | 否（按需） | `[ ] PENDING` |
@@ -145,9 +145,9 @@
   3. 1:1 还原 Figma `P01`/`P02`/`P06`：落地掌上星港工作台（iPhone 单列 / iPad 双列设备卡、4 快捷入口、内联直连、下拉刷新、TestFlight 新版提示、本地网络权限自检提示）、手机号 `+86` 短信与邀请码登录 Sheet（支持 iOS `oneTimeCode` 自动填充）、账号中心 Sheet（含站长邀请码 & 免登录直通链接发码）以及 `viberemote://activate` 冷/热启动 Deep Link 脱敏拦截与二次确认弹窗；
   4. 新增双语词条 `vibe_strings_ios.dart`，100% 走 `VibeL10n`（零硬编码中文、零旧版 `AlertDialog`/亮蓝）。
 - **验收标准（DoD）**：
-  - [ ] 新增 `flutter/test/vibe_ios_home_auth_test.dart`（覆盖 iPhone `393×852` & iPad `1194×834` 中英文零溢出、通行码 Deep Link 脱敏与确认流、设备卡渲染与状态刷新）；
-  - [ ] `flutter analyze --no-pub` 0 errors / 0 warnings，全量 `flutter test --no-pub`（含双防回退门禁）全绿，macOS 既有测试零回归；
-  - [ ] `scripts/build-ios-dev.sh --release --skip-cargo`（或 `--simulator`）编译通过。
+  - [x] 新增 `flutter/test/vibe_ios_home_auth_test.dart`（覆盖 iPhone `393×852` & iPad `1194×834` 中英文零溢出、通行码 Deep Link 脱敏与确认流、设备卡渲染与状态刷新）；
+  - [x] `flutter analyze --no-pub` 0 errors / 0 warnings，全量 `flutter test --no-pub`（`+660 ~2`，含双防回退门禁及两轮专家审查全部 6 项回归测试）全绿，macOS 既有测试零回归；
+  - [x] `scripts/build-ios-dev.sh --release --skip-cargo` 编译通过（产出 `Runner.app 71.9MB`）。
 
 ---
 

@@ -530,7 +530,7 @@ class DialogTextField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (isMacOS) {
+    if (useVibeGlassUi) {
       final glass = VibeGlassTheme.of(context);
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 4.0),
@@ -926,19 +926,19 @@ class _PasswordWidgetState extends State<PasswordWidget> {
 
   @override
   Widget build(BuildContext context) {
-    final eyeColor = isMacOS
+    final eyeColor = useVibeGlassUi
         ? VibeGlassTheme.of(context).textMuted
         : MyTheme.lightTheme.primaryColor;
     final toggleButton = IconButton(
-      splashRadius: isMacOS ? 16 : null,
+      splashRadius: useVibeGlassUi ? 16 : null,
       icon: Icon(
           // Based on passwordVisible state choose the icon
           _passwordVisible
-              ? (isMacOS ? Icons.visibility_rounded : Icons.visibility)
-              : (isMacOS
+              ? (useVibeGlassUi ? Icons.visibility_rounded : Icons.visibility)
+              : (useVibeGlassUi
                   ? Icons.visibility_off_rounded
                   : Icons.visibility_off),
-          size: isMacOS ? 18 : null,
+          size: useVibeGlassUi ? 18 : null,
           color: eyeColor),
       onPressed: () {
         // Update the state i.e. toggle the state of passwordVisible variable
@@ -952,8 +952,9 @@ class _PasswordWidgetState extends State<PasswordWidget> {
       hintText: translate(widget.hintText ?? 'Enter your password'),
       controller: widget.controller,
       prefixIcon: DialogTextField.kPasswordIcon,
-      suffixIcon:
-          isMacOS ? ExcludeFocusTraversal(child: toggleButton) : toggleButton,
+      suffixIcon: useVibeGlassUi
+          ? ExcludeFocusTraversal(child: toggleButton)
+          : toggleButton,
       obscureText: !_passwordVisible,
       errorText: widget.errorText,
       focusNode: _focusNode,
@@ -975,7 +976,7 @@ void wrongPasswordDialog(SessionID sessionId,
       enterPasswordDialog(sessionId, dialogManager);
     }
 
-    if (isMacOS) {
+    if (useVibeGlassUi) {
       return VibeGlassDialogShell(
         contentBoxConstraints: const BoxConstraints(maxWidth: 380),
         title: VibeGlassDialogHeader(
@@ -1220,7 +1221,7 @@ _connectDialog(
       );
     }
 
-    if (isMacOS) {
+    if (useVibeGlassUi) {
       final glass = VibeGlassTheme.of(context);
       final isOsLoginOnly =
           osUsernameController != null && passwordController == null;
@@ -1593,7 +1594,7 @@ void showWaitAcceptDialog(SessionID sessionId, String type, String title,
       closeConnection();
     }
 
-    if (isMacOS) {
+    if (useVibeGlassUi) {
       final resolvedTitle = title.trim().isNotEmpty && title != 'Prompt'
           ? translate(title)
           : context.vibeL10n.dialogWaitAcceptTitle;
@@ -1619,7 +1620,7 @@ void showWaitAcceptDialog(SessionID sessionId, String type, String title,
 void showRestartRemoteDevice(PeerInfo pi, String id, SessionID sessionId,
     OverlayDialogManager dialogManager) async {
   final res = await dialogManager.show<bool>((setState, close, context) {
-    if (isMacOS) {
+    if (useVibeGlassUi) {
       return VibeGlassConfirmDialog(
         title: translate("Restart remote device"),
         message: "${translate('Are you sure you want to restart')} ?",
@@ -1799,7 +1800,7 @@ showAuditDialog(FFI ffi) async {
       close();
     }
 
-    if (isMacOS) {
+    if (useVibeGlassUi) {
       return VibeGlassDialogShell(
         contentBoxConstraints:
             const BoxConstraints(minWidth: 340, maxWidth: 400),
@@ -2008,7 +2009,7 @@ Future<bool?> _showConnEndAuditDialogCloseCanceled({
           SelectionArea(child: msgboxContent(type, title ?? '', text ?? ''));
     }
 
-    if (isMacOS) {
+    if (useVibeGlassUi) {
       final glass = VibeGlassTheme.of(context);
       final macActions = <Widget>[
         if (closedByControlling)
@@ -2748,7 +2749,7 @@ void enter2FaDialog(
           },
         ));
 
-    if (isMacOS) {
+    if (useVibeGlassUi) {
       return VibeGlassDialogShell(
         contentBoxConstraints:
             const BoxConstraints(minWidth: 360, maxWidth: 400),
