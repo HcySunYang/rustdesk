@@ -3,7 +3,7 @@
 > **目标 Figma 文件**：[VibeRemote (Figma)](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=0-1)（`fileKey: WGLm5izQ0rOEUII8ELFRd2`，新建独立页面 **`iOS & iPadOS · VibeGlass UI/UX`**，100% 复用文件内既有 `VibeGlass Primitives` 与 `VibeGlass Semantic` Light/Dark 双模式变量集合与 `V-Prism` 品牌组件）
 > **功能规格真相源**：[spec.md](./spec.md) · [PRD.md](../PRD.md)（§4.3 & §6.2）
 > **视觉基准参照**：[macos-ui-spec.md](../design/macos-ui-spec.md) · [legacy-ui-cleanup-spec.md](../design/legacy-ui-cleanup-spec.md)
-> **状态**：`V1.0（IOS-0 Figma 先行设计规格已定稿，待产出 P01–P07 双模式画板并经用户视觉签字后解锁 IOS-3/IOS-5/IOS-6/IOS-7/IOS-8 客户端编码）`
+> **状态**：`V1.2（IOS-0 全套 P01–P07 Light/Dark 16 块画板已于 2026-12-25 获用户视觉签字定稿，UI 视觉门禁已通过）`
 
 ---
 
@@ -73,5 +73,28 @@
    - 一旦检测到硬件键盘或触控板/鼠标接入（`HardwareKeyboard` + iOS `GCMouse`/`GCKeyboard`），自动切为「外设直通模式」：隐藏虚拟组合键条（可手动点开），物理 `Cmd`/`Opt`/`Ctrl`/`Shift` 与滚轮直通被控 Mac，且屏幕轻触不再劫持焦点。
 3. **软键盘防遮挡算法**：
    - 当用户点击底部 Prompt 直发框或调起原生软键盘输入时，读取 `MediaQuery.viewInsets.bottom` 与远程当前光标坐标，自动微调画布平移偏移使光标落在可视区垂直 `40%–55%` 黄金带；收起键盘后平滑复位。
-4. **Figma 节点索引（待 `IOS-0` 完成后回填）**：
-   - `IOS-0` 交付时，必须将新页面 `iOS & iPadOS · VibeGlass UI/UX` 下全部 Section 与 `P01`–`P07` 画板的准确 `node-id` 与直达链接回填至本节，并同步至 [macos-ui-spec.md](../design/macos-ui-spec.md) 索引区。
+4. **Figma 节点索引（已写入 `WGLm5izQ0rOEUII8ELFRd2` · 页面 `iOS & iPadOS · VibeGlass UI/UX`）**：
+   - 全套变量（`VibeGlass Semantic` `VariableCollectionId:4:166`，`Light=4:1` / `Dark=4:2`）与既有 `Brand/V-Prism`、`Device/*`、`Vibe/StarOrb`、`Vibe/Toggle`、`Icon/*`、`FileBadge/*` 组件 100% 复用，已于 `2026-12-25` 完成首轮全量 16 块画板 `get_screenshot` 走查与 17 处精准抛光复拍验证（0 裁切/重叠/灵动岛遮挡/敏感信息泄露），同步索引至 [macos-ui-spec.md](../design/macos-ui-spec.md) §4。
+
+| 模块 / 画板 | 尺寸（pt） | Figma `node-id` | 直达链接 |
+| :--- | :--- | :--- | :--- |
+| **Page · `iOS & iPadOS · VibeGlass UI/UX`** | — | `107:1473` | [打开 iOS & iPadOS 页面](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=107-1473) |
+| **Canvas Header · iOS & iPadOS VibeGlass UI/UX (V1.0)** | `2800 × 124` | `107:1474` | [打开 Canvas Header](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=107-1474) |
+| **Section I-01 · 认证、工作台与 Zero Legacy UI 套件** | `2800 × 1980` | `107:1494` | [打开 Section I-01](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=107-1494) |
+| **`P01` · 登录与专属通行码激活（Light · 含 `P01a` `108:1478` / `P01b` `108:1547`）** | `826 × 852` (`393×852` × 2) | `108:1477` | [打开 P01](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=108-1477) |
+| **`P01-Dark` · 登录与专属通行码激活（Dark · 含 `P01a` `108:1601` / `P01b` `108:1670`）** | `826 × 852` (`393×852` × 2) | `108:1600` | [打开 P01-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=108-1600) |
+| **`P02` · 掌上星港工作台（我的设备首页 · Light）** | `393 × 852` | `109:1497` | [打开 P02](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=109-1497) |
+| **`P02-Dark` · 掌上星港工作台（我的设备首页 · Dark）** | `393 × 852` | `109:1678` | [打开 P02-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=109-1678) |
+| **`P06` · 系统级画中画 PiP、账号中心与 Zero Legacy UI 套件（Light）** | `1194 × 852` | `110:1661` | [打开 P06](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=110-1661) |
+| **`P06-Dark` · 系统级画中画 PiP、账号中心与 Zero Legacy UI 套件（Dark）** | `1194 × 852` | `110:1837` | [打开 P06-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=110-1837) |
+| **Section I-02 · 远控交互、控制中心、开发工具与 iPadOS** | `2800 × 4760` | `107:1495` | [打开 Section I-02](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=107-1495) |
+| **`P03` · iPhone 横屏远控主视口：常态 + 软键盘防遮挡（Light · 含 `P03a` `111:1668` / `P03b` `111:1797`）** | `852 × 834` (`852×393` × 2) | `111:1667` | [打开 P03](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=111-1667) |
+| **`P03-Dark` · iPhone 横屏远控主视口：常态 + 软键盘防遮挡（Dark · 含 `P03a` `111:1966` / `P03b` `111:2095`）** | `852 × 834` (`852×393` × 2) | `111:1965` | [打开 P03-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=111-1965) |
+| **`P04` · 星核控制中心 5 组 & 链路诊断抽屉（横/竖屏对照 · Light · 含 `113:1740`/`113:1797`/`113:1848`）** | `1285 × 852` | `113:1739` | [打开 P04](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=113-1739) |
+| **`P04-Dark` · 星核控制中心 5 组 & 链路诊断抽屉（横/竖屏对照 · Dark · 含 `113:1929`/`113:1986`/`113:2037`）** | `1285 × 852` | `113:1928` | [打开 P04-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=113-1928) |
+| **`P05` · 移动开发提效三件套：Safari 测 H5 + 文件传输 + 终端（Light）** | `1194 × 852` | `114:1755` | [打开 P05](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=114-1755) |
+| **`P05-Dark` · 移动开发提效三件套：Safari 测 H5 + 文件传输 + 终端（Dark）** | `1194 × 852` | `114:1987` | [打开 P05-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=114-1987) |
+| **`P07a` · iPadOS 分栏星港工作台（Light）** | `1194 × 834` | `115:1785` | [打开 P07a](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=115-1785) |
+| **`P07a-Dark` · iPadOS 分栏星港工作台（Dark）** | `1194 × 834` | `115:1976` | [打开 P07a-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=115-1976) |
+| **`P07b` · iPadOS + Magic Keyboard 便携远程 Mac 主视口（Light）** | `1194 × 834` | `115:2167` | [打开 P07b](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=115-2167) |
+| **`P07b-Dark` · iPadOS + Magic Keyboard 便携远程 Mac 主视口（Dark）** | `1194 × 834` | `115:2292` | [打开 P07b-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=115-2292) |

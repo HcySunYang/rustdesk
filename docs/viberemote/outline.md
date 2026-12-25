@@ -31,7 +31,7 @@
 
 | 任务 ID | 所属 Phase | 任务名称 | 波次 / 优先级 | 前置依赖 | 负责角色 | 必跑跑分层 | Architect 必审 | 状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`IOS-0`** | Phase 2 · iOS App | **Figma 先行**：iOS & iPadOS 全套 `VibeGlass` 视觉画板（`P01`–`P07` Light/Dark）与视觉签字 | Wave 0 · P0（UI 硬前置） | 无 | CTO + Senior Client Engineer | — | 否 | `[ ] READY` |
+| **`IOS-0`** | Phase 2 · iOS App | **Figma 先行**：iOS & iPadOS 全套 `VibeGlass` 视觉画板（`P01`–`P07` Light/Dark）与视觉签字 | Wave 0 · P0（UI 硬前置） | 无 | CTO + Senior Client Engineer | — | 否 | `[x] DONE` |
 | **`IOS-1`** | Phase 2 · iOS App | iOS 交叉编译链（`aarch64-apple-ios` + `arm64-ios` vcpkg）、Xcode 去品牌/零泄密签名、`build-ios-dev.sh` 与 `release-ios-testflight.sh` | Wave 1 · P0（可与 `IOS-0` 并行） | 无 | Senior Client + Core Engineer | — | **是** | `[ ] READY` |
 | **`IOS-2`** | Phase 2 · iOS App | Rust 核心 iOS 客户端能力全量解锁（`vibe_p2p` `L0–L5`/`VRV1`/`VRI1`/`VRF1`/备选中继/`Tailscale Tier 3`/`NWPathMonitor` + `port_forward` + 上行剪贴板） | Wave 1 · P0 | `IOS-1` | Senior Core Engineer | `--l1` | **是** | `[ ] PENDING` |
 | **`IOS-3`** | Phase 2 · iOS App | 共享控制器解耦 + 掌上星港工作台 + 短信/邀请码/通行码 Deep Link 登录 + 账号中心 + 全局 `VibeGlass` 弹层/双语改造（`P01`/`P02`/`P06`） | Wave 2 · P0 | `IOS-0`, `IOS-1` | Senior Client Engineer | — | 否（按需） | `[ ] PENDING` |
@@ -80,9 +80,9 @@
   2. 完成 Section I-01 与 Section I-02 共 **`P01`–`P07`**（Light + Dark 双模式，覆盖 iPhone `393×852` 竖屏、`852×393` 横屏与 iPad `1194×834` 横屏）：登录与通行码激活、掌上星港工作台、横屏远控主视口（多屏/虚拟屏/悬浮球/Prompt 直发/组合键条）、星核控制中心 Bottom Sheet & 诊断抽屉、开发三件套（应用内 Safari 测 H5 / 文件传输 / 终端）、系统级 PiP + 账号中心 + Zero Legacy UI 套件、iPad + Magic Keyboard 工作态；
   3. 通过 Figma `get_screenshot` 逐张视觉走查，确认安全区（灵动岛/Home Indicator）、`>= 44pt` 触控热区、暗色高对比度与零脱敏泄露，回填全部 `node-id` 至 `ios/ui-ux-spec.md` 并交付用户视觉签字。
 - **验收标准（DoD）**：
-  - [ ] `P01`–`P07` Light/Dark 全画板落地并通过逐张 `get_screenshot` 视觉自检（0 文字裁切/重叠/误用旧亮蓝）；
-  - [ ] `ios/ui-ux-spec.md` §4 已回填全部准确 `node-id` 与直达链接；
-  - [ ] 0 真实域名/手机号/IP/凭据出现在画板示意文案中，获用户视觉签字确认。
+  - [x] `P01`–`P07` Light/Dark 全画板落地并通过逐张 `get_screenshot` 视觉自检（0 文字裁切/重叠/误用旧亮蓝；首轮 16 块全检 + 17 处抛光复拍均通过）；
+  - [x] `ios/ui-ux-spec.md` §4 已回填全部准确 `node-id` 与直达链接（并同步至 `design/macos-ui-spec.md` §4）；
+  - [x] 0 真实域名/手机号/IP/凭据出现在画板示意文案中（已自检清零），已于 `2026-12-25` 获用户视觉签字确认通过。
 
 ---
 

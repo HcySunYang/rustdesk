@@ -129,6 +129,7 @@
 | **`T01-Dark` · 星港工作台 Tailnet 设备卡 & 本机设置卡（Dark）** | `1440 × 900` | `101:1600` | [打开 T01-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=101-1600) |
 | **`T02` · 远控 HUD 三态、诊断零服务端专节 & TOFU 安全弹窗（Light）** | `1440 × 900` | `102:1449` | [打开 T02](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=102-1449) |
 | **`T02-Dark` · 远控 HUD 三态、诊断零服务端专节 & TOFU 安全弹窗（Dark）** | `1440 × 900` | `102:1625` | [打开 T02-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=102-1625) |
+| **Page · `iOS & iPadOS · VibeGlass UI/UX`（`P01`–`P07` Light/Dark · 详表见 [ios/ui-ux-spec.md](../ios/ui-ux-spec.md)）** | `Section I-01` / `I-02` | `107:1473`（`107:1494` / `107:1495`） | [打开 iOS & iPadOS 页面](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=107-1473) |
 
 ---
 
