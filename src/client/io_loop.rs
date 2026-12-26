@@ -3886,7 +3886,10 @@ impl<T: InvokeUiSession> Remote<T> {
                 if pixelbuffer {
                     handler.on_rgba(display, data);
                 } else {
-                    #[cfg(all(any(feature = "vram", target_os = "macos"), feature = "flutter"))]
+                    #[cfg(all(
+                        any(feature = "vram", target_os = "macos", target_os = "ios"),
+                        feature = "flutter"
+                    ))]
                     handler.on_texture(display, _texture);
                 }
             },

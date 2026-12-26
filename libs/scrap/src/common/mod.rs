@@ -42,7 +42,7 @@ pub mod codec;
 pub mod convert;
 #[cfg(feature = "hwcodec")]
 pub mod hwcodec;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod macos_vt;
 #[cfg(feature = "mediacodec")]
 pub mod mediacodec;

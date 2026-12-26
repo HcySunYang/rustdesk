@@ -7,10 +7,13 @@ use std::{
 
 #[cfg(feature = "hwcodec")]
 use crate::hwcodec::*;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+use crate::macos_vt::{
+    apple_vt_zerocopy_decode_enabled, MacVtDecodePixelFormat, MacVtDecodeStatus, MacVtDecoder,
+};
 #[cfg(target_os = "macos")]
 use crate::macos_vt::{
-    macos_vt_zerocopy_enabled, set_mac_vt_encode_disabled, MacVtDecodePixelFormat,
-    MacVtDecodeStatus, MacVtDecoder, MacVtEncoder, MacVtEncoderConfig,
+    macos_vt_zerocopy_enabled, set_mac_vt_encode_disabled, MacVtEncoder, MacVtEncoderConfig,
 };
 #[cfg(feature = "mediacodec")]
 use crate::mediacodec::{MediaCodecDecoder, H264_DECODER_SUPPORT, H265_DECODER_SUPPORT};
@@ -141,15 +144,15 @@ pub struct Decoder {
     h264_vram: Option<VRamDecoder>,
     #[cfg(feature = "vram")]
     h265_vram: Option<VRamDecoder>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     h264_mac_vt: Option<MacVtDecoder>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     h265_mac_vt: Option<MacVtDecoder>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     mac_vt_err_count: u8,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     mac_vt_decoded_any: bool,
-    #[cfg(all(target_os = "macos", feature = "hwcodec"))]
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "hwcodec"))]
     mac_vt_fallback_awaiting_keyframe: bool,
     #[cfg(feature = "mediacodec")]
     h264_media_codec: MediaCodecDecoder,
@@ -538,8 +541,11 @@ impl Decoder {
                 0
             };
         }
-        #[cfg(target_os = "macos")]
-        if macos_vt_zerocopy_enabled() && _use_texture_render && _luid.unwrap_or_default() != 0 {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if apple_vt_zerocopy_decode_enabled()
+            && _use_texture_render
+            && _luid.unwrap_or_default() != 0
+        {
             decoding.ability_h264 |= 1;
             decoding.ability_h265 |= 1;
         }
@@ -578,7 +584,7 @@ impl Decoder {
         let (mut h264_ram, mut h265_ram) = (None, None);
         #[cfg(feature = "vram")]
         let (mut h264_vram, mut h265_vram) = (None, None);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         let (mut h264_mac_vt, mut h265_mac_vt) = (None, None);
         #[cfg(feature = "mediacodec")]
         let (mut h264_media_codec, mut h265_media_codec) = (None, None);
@@ -619,9 +625,14 @@ impl Decoder {
                     }
                     valid = h264_vram.is_some();
                 }
-                #[cfg(target_os = "macos")]
-                if !valid && _luid.unwrap_or_default() != 0 && macos_vt_zerocopy_enabled() {
-                    match MacVtDecoder::new(format) {
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
+                if !valid && _luid.unwrap_or_default() != 0 && apple_vt_zerocopy_decode_enabled() {
+                    #[cfg(target_os = "ios")]
+                    let res =
+                        MacVtDecoder::new_with_format(format, MacVtDecodePixelFormat::Nv12_420v);
+                    #[cfg(target_os = "macos")]
+                    let res = MacVtDecoder::new(format);
+                    match res {
                         Ok(v) => h264_mac_vt = Some(v),
                         Err(e) => log::error!("create H264 mac_vt decoder failed: {}", e),
                     }
@@ -653,9 +664,14 @@ impl Decoder {
                     }
                     valid = h265_vram.is_some();
                 }
-                #[cfg(target_os = "macos")]
-                if !valid && _luid.unwrap_or_default() != 0 && macos_vt_zerocopy_enabled() {
-                    match MacVtDecoder::new(format) {
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
+                if !valid && _luid.unwrap_or_default() != 0 && apple_vt_zerocopy_decode_enabled() {
+                    #[cfg(target_os = "ios")]
+                    let res =
+                        MacVtDecoder::new_with_format(format, MacVtDecodePixelFormat::Nv12_420v);
+                    #[cfg(target_os = "macos")]
+                    let res = MacVtDecoder::new(format);
+                    match res {
                         Ok(v) => h265_mac_vt = Some(v),
                         Err(e) => log::error!("create H265 mac_vt decoder failed: {}", e),
                     }
@@ -699,15 +715,15 @@ impl Decoder {
             h264_vram,
             #[cfg(feature = "vram")]
             h265_vram,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             h264_mac_vt,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             h265_mac_vt,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             mac_vt_err_count: 0,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             mac_vt_decoded_any: false,
-            #[cfg(all(target_os = "macos", feature = "hwcodec"))]
+            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "hwcodec"))]
             mac_vt_fallback_awaiting_keyframe: false,
             #[cfg(feature = "mediacodec")]
             h264_media_codec,
@@ -724,7 +740,7 @@ impl Decoder {
         self.format
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     #[inline]
     pub fn set_mac_vt_pixel_format(&mut self, pixel_format: MacVtDecodePixelFormat) -> bool {
         match self.format {
@@ -775,7 +791,12 @@ impl Decoder {
                     bail!("av1 decoder not available");
                 }
             }
-            #[cfg(any(feature = "hwcodec", feature = "vram", target_os = "macos"))]
+            #[cfg(any(
+                feature = "hwcodec",
+                feature = "vram",
+                target_os = "macos",
+                target_os = "ios"
+            ))]
             video_frame::Union::H264s(h264s) => {
                 *chroma = Some(Chroma::I420);
                 #[cfg(feature = "vram")]
@@ -783,7 +804,7 @@ impl Decoder {
                     *_pixelbuffer = false;
                     return Decoder::handle_vram_video_frame(decoder, h264s, _texture);
                 }
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
                 if self.h264_mac_vt.is_some() {
                     return self.handle_mac_vt_video_frame(
                         CodecFormat::H264,
@@ -803,7 +824,12 @@ impl Decoder {
                 }
                 Err(anyhow!("don't support h264!"))
             }
-            #[cfg(any(feature = "hwcodec", feature = "vram", target_os = "macos"))]
+            #[cfg(any(
+                feature = "hwcodec",
+                feature = "vram",
+                target_os = "macos",
+                target_os = "ios"
+            ))]
             video_frame::Union::H265s(h265s) => {
                 *chroma = Some(Chroma::I420);
                 #[cfg(feature = "vram")]
@@ -811,7 +837,7 @@ impl Decoder {
                     *_pixelbuffer = false;
                     return Decoder::handle_vram_video_frame(decoder, h265s, _texture);
                 }
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
                 if self.h265_mac_vt.is_some() {
                     return self.handle_mac_vt_video_frame(
                         CodecFormat::H265,
@@ -943,7 +969,7 @@ impl Decoder {
             return Err(anyhow!("don't support {:?}!", format));
         };
         let res = Decoder::handle_hwram_video_frame(ram, frames, rgb, &mut self.i420);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         if self.mac_vt_fallback_awaiting_keyframe {
             match res {
                 Ok(true) => {
@@ -966,7 +992,7 @@ impl Decoder {
         res
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     fn handle_mac_vt_video_frame(
         &mut self,
         format: CodecFormat,

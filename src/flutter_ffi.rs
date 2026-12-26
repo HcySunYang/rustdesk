@@ -1286,6 +1286,8 @@ pub fn main_set_env(key: String, value: Option<String>) -> SyncReturn<()> {
 pub fn main_set_local_option(key: String, value: String) {
     let is_texture_render_key = key.eq(keys::OPTION_TEXTURE_RENDER);
     let is_d3d_render_key = key.eq(keys::OPTION_ALLOW_D3D_RENDER);
+    #[cfg(target_os = "ios")]
+    let is_ios_native_metal_key = key.eq(keys::OPTION_VIBE_IOS_NATIVE_METAL_CANVAS);
     set_local_option(key, value.clone());
     let is_render_target =
         |session: &crate::flutter::FlutterSession| session.is_default() || session.is_view_camera();
@@ -1298,6 +1300,28 @@ pub fn main_set_local_option(key: String, value: String) {
             session.push_event("use_texture_render", &session_event, &[]);
             session.use_texture_render_changed();
             session.ui_handler.update_use_texture_render();
+        }
+    }
+    #[cfg(target_os = "ios")]
+    if is_ios_native_metal_key {
+        let session_event = [("v", &value)];
+        let reenabled = crate::ui_interface::use_texture_render();
+        for session in sessions::get_sessions() {
+            if !is_render_target(&session) {
+                continue;
+            }
+            {
+                let mut lc = session.lc.write().unwrap();
+                lc.adapter_luid = crate::flutter::get_adapter_luid();
+                if reenabled {
+                    lc.mark_unsupported.retain(|f| {
+                        !matches!(f, scrap::CodecFormat::H264 | scrap::CodecFormat::H265)
+                    });
+                }
+            }
+            session.ui_handler.update_use_texture_render();
+            session.use_texture_render_changed();
+            session.push_event("use_texture_render", &session_event, &[]);
         }
     }
     if is_d3d_render_key {
@@ -2560,7 +2584,11 @@ pub fn main_has_file_clipboard() -> SyncReturn<bool> {
 }
 
 pub fn main_has_gpu_texture_render() -> SyncReturn<bool> {
-    SyncReturn(cfg!(any(feature = "vram", target_os = "macos")))
+    SyncReturn(cfg!(any(
+        feature = "vram",
+        target_os = "macos",
+        target_os = "ios"
+    )))
 }
 
 pub fn cm_init() {

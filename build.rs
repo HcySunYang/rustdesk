@@ -176,6 +176,16 @@ fn read_pubspec_build_number() -> String {
     String::new()
 }
 
+fn build_apple_vt_decoder() {
+    let file = "src/platform/apple_vt_decoder.mm";
+    cc::Build::new()
+        .flag("-std=c++17")
+        .flag("-fobjc-arc")
+        .file(file)
+        .compile("apple_vt_decoder");
+    println!("cargo:rerun-if-changed={}", file);
+}
+
 fn main() {
     hbb_common::gen_version();
     install_android_deps();
@@ -184,6 +194,9 @@ fn main() {
     #[cfg(windows)]
     build_windows();
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
+    if target_os == "macos" || target_os == "ios" {
+        build_apple_vt_decoder();
+    }
     if target_os == "macos" {
         #[cfg(target_os = "macos")]
         build_mac();
@@ -204,6 +217,7 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=IOKit");
     }
     if target_os == "ios" {
+        println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rustc-link-lib=framework=VideoToolbox");
         println!("cargo:rustc-link-lib=framework=CoreMedia");
         println!("cargo:rustc-link-lib=framework=CoreVideo");

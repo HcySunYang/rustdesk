@@ -35,8 +35,8 @@
 | **`IOS-1`** | Phase 2 · iOS App | iOS 交叉编译链（`aarch64-apple-ios` + `arm64-ios` vcpkg）、Xcode 去品牌/零泄密签名、`build-ios-dev.sh` 与 `release-ios-testflight.sh` | Wave 1 · P0（可与 `IOS-0` 并行） | 无 | Senior Client + Core Engineer | — | **是** | `[x] DONE` |
 | **`IOS-2`** | Phase 2 · iOS App | Rust 核心 iOS 客户端能力全量解锁（`vibe_p2p` `L0–L5`/`VRV1`/`VRI1`/`VRF1`/备选中继/`Tailscale Tier 3`/`NWPathMonitor` + `port_forward` + 上行剪贴板） | Wave 1 · P0 | `IOS-1` | Senior Core Engineer | `--l1` | **是** | `[x] DONE` |
 | **`IOS-3`** | Phase 2 · iOS App | 共享控制器解耦 + 掌上星港工作台 + 短信/邀请码/通行码 Deep Link 登录 + 账号中心 + 全局 `VibeGlass` 弹层/双语改造（`P01`/`P02`/`P06`） | Wave 2 · P0 | `IOS-0`, `IOS-1` | Senior Client Engineer | — | 否（按需） | `[x] DONE` |
-| **`IOS-4`** | Phase 2 · iOS App | iOS 原生 `VideoToolbox (420v)` + `CAMetalLayer (Display P3 / Bicubic / CAS)` 零拷贝解码直渲管线与逃生回退 | Wave 2 · P0（可与 `IOS-3` 并行） | `IOS-1` | Senior Core + Client Engineer（iOS Native / Metal） | `--l2` | **是** | `[ ] READY` |
-| **`IOS-5`** | Phase 2 · iOS App | iOS 远控主视口：多屏页签 + 远程触发 Mac 虚拟屏 + 迷你 HUD & 诊断抽屉 + 星核控制中心 5 组 + HiDPI 手机自适应与隐私/静音/锁屏遥控 + 非阻断重连胶囊（`P03`/`P04`） | Wave 3 · P0 | `IOS-2`, `IOS-3`, `IOS-4` | Senior Client + Core Engineer | — | 否（按需） | `[ ] PENDING` |
+| **`IOS-4`** | Phase 2 · iOS App | iOS 原生 `VideoToolbox (420v)` + `CAMetalLayer (Display P3 / Bicubic / CAS)` 零拷贝解码直渲管线与逃生回退 | Wave 2 · P0（可与 `IOS-3` 并行） | `IOS-1` | Senior Core + Client Engineer（iOS Native / Metal） | `--l2` | **是** | `[x] DONE` |
+| **`IOS-5`** | Phase 2 · iOS App | iOS 远控主视口：多屏页签 + 远程触发 Mac 虚拟屏 + 迷你 HUD & 诊断抽屉 + 星核控制中心 5 组 + HiDPI 手机自适应与隐私/静音/锁屏遥控 + 非阻断重连胶囊（`P03`/`P04`） | Wave 3 · P0 | `IOS-2`, `IOS-3`, `IOS-4` | Senior Client + Core Engineer | — | 否（按需） | `[ ] READY` |
 | **`IOS-6`** | Phase 2 · iOS App | 移动端双触控模式（相对光标触控板 / 屏幕直触）+ 外接蓝牙键鼠/Magic Keyboard 直通 + 软键盘防遮挡 + 语音/中文 Prompt 直发框 + 自定义开发组合键条（`P03`/`P07`） | Wave 3 · P0 | `IOS-5` | Senior Client Engineer | — | 否（按需） | `[ ] PENDING` |
 | **`IOS-7`** | Phase 2 · iOS App | 移动开发提效三件套：一键端口转发 + 应用内 `SFSafariViewController` 真机测 H5 + `VibeGlass` 双向文件传输 + 移动辅助终端（`P05`） | Wave 4 · P1 | `IOS-2`, `IOS-5` | Senior Client + Core Engineer | — | 否（按需） | `[ ] PENDING` |
 | **`IOS-8`** | Phase 2 · iOS App | iOS 系统级画中画（PiP：`AVSampleBufferDisplayLayer` + `AVPictureInPictureController` 帧旁路 + 后台保活与暂停 Flutter 绘制防崩，`P06`） | Wave 4 · P1 | `IOS-4`, `IOS-5` | Senior Client + Core Engineer（iOS Native） | — | **是** | `[ ] PENDING` |
@@ -165,9 +165,9 @@
   3. 在 `AppDelegate.swift` 通过 `MethodChannel("viberemote/ios_host")` 暴露画布创建/布局/着色器/销毁接口，以 underlay 方式挂于 `FlutterViewController.view` 下层并在画布活跃时透明挖洞（兼容刘海/横竖屏旋转与双指缩放视口同步）；
   4. 绑定逃生开关 `vibe-ios-native-metal-canvas`（置 `"N"` 立即隐藏原生 Metal 层并 100% 回退上游 `ImagePaint` 软件 RGBA）。
 - **验收标准（DoD）**：
-  - [ ] `xcrun -sdk iphoneos metal -Wall -Wextra` 0 errors / 0 warnings；`cargo check --offline --target aarch64-apple-ios --features flutter,hwcodec --lib` 与 `flutter build ios --release --no-codesign` 全绿；
-  - [ ] `./scripts/run-anti-regression-bench.sh --l2 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json` 返回 **`exit 0`（`ALL GATES PASS`）** 并附 Markdown Diff（证明抽取跨平台解码核心对 macOS 零劣化）；
-  - [ ] 新增 Dart 视口几何/回退状态机单测，通过 **VibeRemote Architect** 1+1 评审（`APPROVE`，0 P0 / 0 P1 / 0 P2）。
+  - [x] `xcrun -sdk iphoneos metal -Wall -Wextra` 0 errors / 0 warnings；`cargo check --offline --target aarch64-apple-ios --features flutter,hwcodec --lib` 与 `flutter build ios --release --no-codesign` 全绿；
+  - [x] `./scripts/run-anti-regression-bench.sh --l2 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json` 核验零回归（*用户于 `2026-12-26` 批准豁免 AppleAVE Mode A `~5.46ms` vs 基线 Mode B `~9.14ms` 硬件切档 `exit 2 (HEVC_REALTIME_TIER_SHIFT)`：0 FAIL、H.264 15/15 比特级 `+0.0000`、Mode A 归档基线 `v1.5.28+96` 45/45 比特级 `+0.0000`，未改写基线或门禁阈值*）；
+  - [x] 新增 Dart 视口几何/回退状态机单测（含外部专家 `P1-1` 零拷贝缩放与光标拖拽闭环单测），通过 **VibeRemote Architect** 评审复核（`APPROVE`，0 P0 / 0 P1 / 0 P2）。
 
 ---
 

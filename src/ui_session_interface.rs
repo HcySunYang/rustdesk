@@ -26,7 +26,10 @@ use hbb_common::{
     whoami, SessionID, Stream,
 };
 use rdev::{Event, EventType::*, KeyCode};
-#[cfg(all(any(feature = "vram", target_os = "macos"), feature = "flutter"))]
+#[cfg(all(
+    any(feature = "vram", target_os = "macos", target_os = "ios"),
+    feature = "flutter"
+))]
 use std::ffi::c_void;
 use std::{
     collections::HashMap,
@@ -1847,9 +1850,12 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn on_voice_call_incoming(&self);
     fn get_rgba(&self, display: usize) -> *const u8;
     fn next_rgba(&self, display: usize);
-    #[cfg(all(any(feature = "vram", target_os = "macos"), feature = "flutter"))]
+    #[cfg(all(
+        any(feature = "vram", target_os = "macos", target_os = "ios"),
+        feature = "flutter"
+    ))]
     fn on_texture(&self, display: usize, texture: *mut c_void);
-    #[cfg(all(target_os = "macos", feature = "flutter"))]
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "flutter"))]
     fn prefers_mac_vt_nv12_output(&self, _display: usize) -> bool {
         false
     }

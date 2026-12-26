@@ -18,6 +18,7 @@ import AVFoundation
       NSLog("Failed to configure audio mixing: %@", error.localizedDescription)
     }
     dummyMethodToEnforceBundling();
+    VibeIosMetalCanvasManager.shared.ensureCallbackRegistered()
     let handled = super.application(application, didFinishLaunchingWithOptions: launchOptions)
     if !handled, let launchURL = launchOptions?[.url] as? URL {
       // Security: fallback only when plugins did not consume the URL;
@@ -64,6 +65,7 @@ import AVFoundation
   }
 
   private func registerIosHostChannelIfNeeded(window: UIWindow?) {
+    VibeIosMetalCanvasManager.shared.ensureCallbackRegistered()
     guard iosHostChannel == nil else { return }
     guard let controller = window?.rootViewController as? FlutterViewController else {
       return
@@ -72,7 +74,7 @@ import AVFoundation
       name: "viberemote/ios_host",
       binaryMessenger: controller.binaryMessenger
     )
-    channel.setMethodCallHandler { [weak self] call, result in
+    channel.setMethodCallHandler { [weak self, weak controller] call, result in
       switch call.method {
       case "openAppSettings":
         guard let settingsUrl = URL(string: UIApplication.openSettingsURLString) else {
@@ -92,6 +94,30 @@ import AVFoundation
         let pending = self?.pendingLaunchUrl
         self?.pendingLaunchUrl = nil
         result(pending)
+      case "vibeIosCreateMetalCanvas":
+        DispatchQueue.main.async {
+          guard let vc = controller,
+                let handleId = VibeIosMetalCanvasManager.shared.createCanvas(controller: vc) else {
+            result(nil)
+            return
+          }
+          result(["outputPtr": NSNumber(value: Int64(bitPattern: handleId))])
+        }
+      case "vibeIosUpdateMetalCanvasLayout":
+        let args = call.arguments as? [String: Any]
+        DispatchQueue.main.async {
+          result(VibeIosMetalCanvasManager.shared.updateLayout(arguments: args))
+        }
+      case "vibeIosSetMetalCanvasShaderOptions":
+        let args = call.arguments as? [String: Any]
+        DispatchQueue.main.async {
+          result(VibeIosMetalCanvasManager.shared.setShaderOptions(arguments: args))
+        }
+      case "vibeIosDestroyMetalCanvas":
+        let args = call.arguments as? [String: Any]
+        DispatchQueue.main.async {
+          result(VibeIosMetalCanvasManager.shared.destroyCanvas(arguments: args))
+        }
       default:
         result(FlutterMethodNotImplemented)
       }

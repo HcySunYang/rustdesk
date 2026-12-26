@@ -19,6 +19,7 @@ import '../../common/widgets/overlay.dart';
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/remote_input.dart';
 import '../../models/input_model.dart';
+import '../../models/ios_render_texture.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
@@ -107,6 +108,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Worker? _waylandKeyboardGateWorker;
   bool _waylandKeyboardGateInitialized = false;
 
+  // iOS native CAMetalLayer underlay viewport & layout sync (IOS-4).
+  final GlobalKey _canvasViewportKey = GlobalKey();
+  Worker? _iosDisplayWorker;
+  bool _iosMetalSyncScheduled = false;
+
   InputModel get inputModel => gFFI.inputModel;
   SessionID get sessionId => gFFI.sessionId;
 
@@ -182,10 +188,24 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (gFFI.ffiModel.pi.isSet.value) {
       _initWaylandKeyboardGateIfNeeded();
     }
+
+    if (isIOS) {
+      gFFI.canvasModel.addListener(_onIosCanvasModelChanged);
+      _iosDisplayWorker = ever(CurrentDisplayState.find(widget.id), (int d) {
+        gFFI.iosRenderTexture.updateCurrentDisplay(d);
+        _scheduleIosMetalCanvasSync();
+      });
+    }
   }
 
   @override
   Future<void> dispose() async {
+    if (isIOS) {
+      gFFI.canvasModel.removeListener(_onIosCanvasModelChanged);
+      _iosDisplayWorker?.dispose();
+      _iosDisplayWorker = null;
+      unawaited(gFFI.iosRenderTexture.hideAll());
+    }
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     WidgetsBinding.instance.removeObserver(this);
     // Close the session up-front. `gFFI.close()` below only calls `sessionClose`
@@ -227,7 +247,104 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       trySyncClipboard();
+      if (isIOS) {
+        _scheduleIosMetalCanvasSync();
+      }
+    } else if (isIOS &&
+        (state == AppLifecycleState.paused ||
+            state == AppLifecycleState.inactive)) {
+      // Ensure layout resyncs cleanly when returning from background/control center.
+      _iosMetalSyncScheduled = false;
     }
+  }
+
+  bool _computeUseIosNativeMetalCanvas() {
+    if (!isIOS) {
+      return false;
+    }
+    final iosTex = gFFI.iosRenderTexture;
+    // Read all reactive observables unconditionally so enclosing Obx tracks every transition.
+    final optionEnabled = iosTex.optionEnabled.value;
+    final isGpuActive = iosTex.isGpuTextureActive.value;
+    final hasReadyHandle = iosTex.activeOutputPtr.value != 0;
+    final isPeerInfoSet = gFFI.ffiModel.pi.isSet.value;
+    final isWaitingForFirstImage = gFFI.ffiModel.waitForFirstImage.value;
+    final isDisconnectOverlayActive =
+        gFFI.ffiModel.vibeReconnectState.value.active;
+    final isSoftFallbackActive = iosTex.isSoftFallbackActive.value;
+    return shouldUseVibeIosNativeMetalCanvas(
+      isIOSHost: isIOS,
+      optionEnabled: optionEnabled,
+      gpuTextureSupported: iosTex.isGpuTextureSupported,
+      isGpuTextureActive: isGpuActive,
+      hasReadyMetalHandle: hasReadyHandle,
+      isPeerInfoSet: isPeerInfoSet,
+      isWaitingForFirstImage: isWaitingForFirstImage,
+      isDisconnectOverlayActive: isDisconnectOverlayActive,
+      isSoftFallbackActive: isSoftFallbackActive,
+    );
+  }
+
+  void _onIosCanvasModelChanged() {
+    if (!mounted || !isIOS) return;
+    _scheduleIosMetalCanvasSync();
+  }
+
+  void _scheduleIosMetalCanvasSync() {
+    if (!mounted || !isIOS) return;
+    if (_iosMetalSyncScheduled) return;
+    _iosMetalSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _iosMetalSyncScheduled = false;
+      _syncIosMetalCanvasNow();
+    });
+  }
+
+  void _syncIosMetalCanvasNow() {
+    if (!mounted || !isIOS) return;
+    final useNativeMetal = _computeUseIosNativeMetalCanvas();
+    if (!useNativeMetal) {
+      unawaited(gFFI.iosRenderTexture.hideAll());
+      return;
+    }
+    final displays = gFFI.ffiModel.pi.getCurDisplays();
+    if (displays.isEmpty) {
+      unawaited(gFFI.iosRenderTexture.hideAll());
+      return;
+    }
+    final renderObj = _canvasViewportKey.currentContext?.findRenderObject();
+    if (renderObj is! RenderBox || !renderObj.hasSize) {
+      return;
+    }
+    final origin = renderObj.localToGlobal(Offset.zero);
+    final size = renderObj.size;
+    final c = gFFI.canvasModel;
+    final display = displays.first;
+    var renderScale = c.scale;
+    if (gFFI.ffiModel.isPeerLinux && display.scale > 0) {
+      renderScale = renderScale / display.scale;
+    }
+    final dpr =
+        MediaQuery.maybeDevicePixelRatioOf(context) ?? c.devicePixelRatio;
+    final layout = computeVibeIosMetalCanvasLayout(
+      visible: true,
+      viewportX: origin.dx,
+      viewportY: origin.dy,
+      viewportWidth: size.width,
+      viewportHeight: size.height,
+      displayWidth: display.width.toDouble(),
+      displayHeight: display.height.toDouble(),
+      canvasX: c.x,
+      canvasY: c.y,
+      renderScale: renderScale,
+      adjustY: c.getAdjustY(),
+      devicePixelRatio: dpr,
+    );
+    if (!layout.visible) {
+      unawaited(gFFI.iosRenderTexture.hideAll());
+      return;
+    }
+    unawaited(gFFI.iosRenderTexture.syncLayout(layout));
   }
 
   // For client side
@@ -499,87 +616,129 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
         clientClose(sessionId, gFFI);
         return false;
       },
-      child: Scaffold(
-          // workaround for https://github.com/rustdesk/rustdesk/issues/3131
-          floatingActionButtonLocation: keyboardIsVisible
-              ? FABLocation(FloatingActionButtonLocation.endFloat, 0, -35)
-              : null,
-          floatingActionButton: !showActionButton
-              ? null
-              : FloatingActionButton(
-                  mini: !keyboardIsVisible,
-                  child: Icon(
-                    (keyboardIsVisible || _showGestureHelp)
-                        ? Icons.expand_more
-                        : Icons.expand_less,
-                    color: Colors.white,
-                  ),
-                  backgroundColor: MyTheme.accent,
-                  onPressed: () {
-                    setState(() {
-                      if (keyboardIsVisible) {
-                        _showEdit = false;
-                        gFFI.invokeMethod("enable_soft_keyboard", false);
-                        _mobileFocusNode.unfocus();
-                        _physicalFocusNode.requestFocus();
-                      } else if (_showGestureHelp) {
-                        _showGestureHelp = false;
-                      } else {
-                        _showBar = !_showBar;
-                      }
-                    });
-                  }),
-          bottomNavigationBar: Obx(() => Stack(
-                alignment: Alignment.bottomCenter,
-                children: [
-                  gFFI.ffiModel.pi.isSet.isTrue &&
-                          gFFI.ffiModel.waitForFirstImage.isTrue
-                      ? emptyOverlay(MyTheme.canvasColor)
-                      : () {
-                          gFFI.ffiModel.tryShowAndroidActionsOverlay();
-                          return Offstage();
-                        }(),
-                  _bottomWidget(),
-                  gFFI.ffiModel.pi.isSet.isFalse
-                      ? emptyOverlay(MyTheme.canvasColor)
-                      : Offstage(),
-                ],
-              )),
-          body: Obx(
-            () => getRawPointerAndKeyBody(Overlay(
-              initialEntries: [
-                OverlayEntry(builder: (context) {
-                  return Container(
-                    color: kColorCanvas,
-                    child: isWebDesktop
-                        ? getBodyForDesktopWithListener()
-                        : SafeArea(
-                            child:
-                                OrientationBuilder(builder: (ctx, orientation) {
-                              if (_currentOrientation != orientation) {
-                                Timer(const Duration(milliseconds: 200), () {
-                                  gFFI.dialogManager
-                                      .resetMobileActionsOverlay(ffi: gFFI);
-                                  _currentOrientation = orientation;
-                                  gFFI.canvasModel.updateViewStyle();
-                                });
-                              }
-                              return Container(
-                                color: MyTheme.canvasColor,
-                                child: inputModel.isPhysicalMouse.value
-                                    ? getBodyForMobile()
-                                    : RawTouchGestureDetectorRegion(
-                                        child: getBodyForMobile(),
-                                        ffi: gFFI,
-                                      ),
-                              );
-                            }),
-                          ),
-                  );
-                })
-              ],
-            )),
+      child: isIOS
+          ? Obx(() => _buildScaffold(
+                keyboardIsVisible: keyboardIsVisible,
+                showActionButton: showActionButton,
+                useNativeMetal: _computeUseIosNativeMetalCanvas(),
+              ))
+          : _buildScaffold(
+              keyboardIsVisible: keyboardIsVisible,
+              showActionButton: showActionButton,
+              useNativeMetal: false,
+            ),
+    );
+  }
+
+  Widget _buildScaffold({
+    required bool keyboardIsVisible,
+    required bool showActionButton,
+    required bool useNativeMetal,
+  }) {
+    return Scaffold(
+      backgroundColor: useNativeMetal ? Colors.transparent : null,
+      // workaround for https://github.com/rustdesk/rustdesk/issues/3131
+      floatingActionButtonLocation: keyboardIsVisible
+          ? FABLocation(FloatingActionButtonLocation.endFloat, 0, -35)
+          : null,
+      floatingActionButton: !showActionButton
+          ? null
+          : FloatingActionButton(
+              mini: !keyboardIsVisible,
+              child: Icon(
+                (keyboardIsVisible || _showGestureHelp)
+                    ? Icons.expand_more
+                    : Icons.expand_less,
+                color: Colors.white,
+              ),
+              backgroundColor: MyTheme.accent,
+              onPressed: () {
+                setState(() {
+                  if (keyboardIsVisible) {
+                    _showEdit = false;
+                    gFFI.invokeMethod("enable_soft_keyboard", false);
+                    _mobileFocusNode.unfocus();
+                    _physicalFocusNode.requestFocus();
+                  } else if (_showGestureHelp) {
+                    _showGestureHelp = false;
+                  } else {
+                    _showBar = !_showBar;
+                  }
+                });
+              }),
+      bottomNavigationBar: Obx(() => Stack(
+            alignment: Alignment.bottomCenter,
+            children: [
+              gFFI.ffiModel.pi.isSet.isTrue &&
+                      gFFI.ffiModel.waitForFirstImage.isTrue
+                  ? emptyOverlay(MyTheme.canvasColor)
+                  : () {
+                      gFFI.ffiModel.tryShowAndroidActionsOverlay();
+                      return Offstage();
+                    }(),
+              _bottomWidget(),
+              gFFI.ffiModel.pi.isSet.isFalse
+                  ? emptyOverlay(MyTheme.canvasColor)
+                  : Offstage(),
+            ],
           )),
+      body: Obx(
+        () => getRawPointerAndKeyBody(Overlay(
+          initialEntries: [
+            OverlayEntry(builder: (context) {
+              Widget buildCanvasContainer(bool useIosMetal) {
+                return Container(
+                  color: useIosMetal ? Colors.transparent : kColorCanvas,
+                  child: isWebDesktop
+                      ? getBodyForDesktopWithListener()
+                      : SafeArea(
+                          child:
+                              OrientationBuilder(builder: (ctx, orientation) {
+                            if (_currentOrientation != orientation) {
+                              Timer(const Duration(milliseconds: 200), () {
+                                gFFI.dialogManager
+                                    .resetMobileActionsOverlay(ffi: gFFI);
+                                _currentOrientation = orientation;
+                                gFFI.canvasModel.updateViewStyle();
+                                if (isIOS) {
+                                  _scheduleIosMetalCanvasSync();
+                                }
+                              });
+                            }
+                            if (isIOS) {
+                              _scheduleIosMetalCanvasSync();
+                            }
+                            return Container(
+                              key: isIOS ? _canvasViewportKey : null,
+                              color: useIosMetal
+                                  ? Colors.transparent
+                                  : MyTheme.canvasColor,
+                              child: inputModel.isPhysicalMouse.value
+                                  ? getBodyForMobile(
+                                      useNativeMetal: useIosMetal)
+                                  : RawTouchGestureDetectorRegion(
+                                      child: getBodyForMobile(
+                                          useNativeMetal: useIosMetal),
+                                      ffi: gFFI,
+                                    ),
+                            );
+                          }),
+                        ),
+                );
+              }
+
+              if (!isIOS) {
+                return buildCanvasContainer(false);
+              }
+              return Obx(() {
+                final useIosMetal = _computeUseIosNativeMetalCanvas();
+                _scheduleIosMetalCanvasSync();
+                return buildCanvasContainer(useIosMetal);
+              });
+            })
+          ],
+        )),
+      ),
     );
   }
 
@@ -712,12 +871,14 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       !gFFI.canvasModel.cursorEmbedded &&
       !gFFI.inputModel.relativeMouseMode.value;
 
-  Widget getBodyForMobile() {
+  Widget getBodyForMobile({bool useNativeMetal = false}) {
     return Container(
-        color: MyTheme.canvasColor,
+        color: useNativeMetal ? Colors.transparent : MyTheme.canvasColor,
         child: Stack(children: () {
           final paints = [
-            ImagePaint(ffiModel: gFFI.ffiModel),
+            useNativeMetal
+                ? const SizedBox.expand()
+                : ImagePaint(ffiModel: gFFI.ffiModel),
             Positioned(
               top: 10,
               right: 10,

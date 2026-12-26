@@ -192,12 +192,21 @@ fn macos_use_texture_render_from_option(opt: &str) -> bool {
     opt != "N"
 }
 
+#[cfg(any(target_os = "ios", test))]
+#[inline]
+fn ios_use_texture_render_from_option(opt: &str) -> bool {
+    opt != "N"
+}
+
 #[inline]
 pub fn use_texture_render() -> bool {
     #[cfg(target_os = "android")]
     return false;
     #[cfg(target_os = "ios")]
-    return false;
+    return cfg!(feature = "flutter")
+        && ios_use_texture_render_from_option(&LocalConfig::get_option(
+            keys::OPTION_VIBE_IOS_NATIVE_METAL_CANVAS,
+        ));
 
     #[cfg(target_os = "macos")]
     return cfg!(feature = "flutter")
@@ -1798,7 +1807,8 @@ pub fn is_remote_modify_enabled_by_control_permissions() -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::{
-        macos_use_texture_render_from_option, validate_windows_service_video_save_directory,
+        ios_use_texture_render_from_option, macos_use_texture_render_from_option,
+        validate_windows_service_video_save_directory,
     };
 
     #[test]
@@ -1806,6 +1816,13 @@ mod tests {
         assert!(macos_use_texture_render_from_option(""));
         assert!(macos_use_texture_render_from_option("Y"));
         assert!(!macos_use_texture_render_from_option("N"));
+    }
+
+    #[test]
+    fn ios_texture_render_defaults_on_and_allows_explicit_opt_out() {
+        assert!(ios_use_texture_render_from_option(""));
+        assert!(ios_use_texture_render_from_option("Y"));
+        assert!(!ios_use_texture_render_from_option("N"));
     }
 
     #[test]

@@ -1,25 +1,27 @@
+#[cfg(target_os = "macos")]
 use crate::{
     codec::{
         apply_max_bitrate, base_bitrate, EncoderApi, EncoderCfg, BR_BEST, MIN_SAFE_BITRATE_KBPS,
     },
-    CodecFormat, EncodeInput, EncodeYuvFormat, ImageTexture, Pixfmt,
+    EncodeInput, EncodeYuvFormat, Pixfmt,
 };
-use base::{
-    config::keys,
-    message_proto::{EncodedVideoFrame, EncodedVideoFrames, VideoFrame},
-};
+use crate::{CodecFormat, ImageTexture};
+#[cfg(target_os = "macos")]
+use base::message_proto::{EncodedVideoFrame, VideoFrame};
+use base::{config::keys, message_proto::EncodedVideoFrames};
+#[cfg(target_os = "macos")]
+use hbb_common::{anyhow::anyhow, bytes::Bytes, log};
 use hbb_common::{
-    anyhow::{anyhow, bail},
-    bytes::Bytes,
+    anyhow::bail,
     config::{Config, LocalConfig},
-    log, ResultType,
+    ResultType,
 };
+#[cfg(target_os = "macos")]
 use std::{
-    ffi::c_void,
-    ptr,
     slice,
     sync::atomic::{AtomicBool, Ordering},
 };
+use std::{ffi::c_void, ptr};
 
 const CODEC_H264: i32 = 1;
 const CODEC_H265: i32 = 2;
@@ -28,13 +30,20 @@ const DECODE_NO_OUTPUT: i32 = 0;
 const DECODE_GOT_FRAME: i32 = 1;
 const DECODE_NEED_KEYFRAME: i32 = 2;
 
+#[cfg(target_os = "macos")]
 const DEFAULT_FPS: i32 = 30;
+#[cfg(target_os = "macos")]
 const MIN_ENCODER_FPS: u32 = 1;
+#[cfg(target_os = "macos")]
 const MAX_ENCODER_FPS: u32 = 240;
+#[cfg(target_os = "macos")]
 const DEFAULT_GOP: i32 = 3000;
+#[cfg(target_os = "macos")]
 const MAX_BITRATE_KBPS: u32 = 100_000;
+#[cfg(target_os = "macos")]
 const CONGESTION_FLOOR_RATIO: f32 = 0.1;
 
+#[cfg(target_os = "macos")]
 type MacVtEncodedPacketCallback = extern "C" fn(
     ctx: *mut c_void,
     data: *const u8,
@@ -46,12 +55,16 @@ type MacVtEncodedPacketCallback = extern "C" fn(
 pub const CV_PIXEL_FORMAT_32BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 pub const CV_PIXEL_FORMAT_420V: u32 = u32::from_be_bytes(*b"420v");
 
+#[cfg(target_os = "macos")]
 pub const PROMOTION_120FPS_MAX_WIDTH: usize = 2560;
+#[cfg(target_os = "macos")]
 pub const PROMOTION_120FPS_MAX_HEIGHT: usize = 1600;
+#[cfg(target_os = "macos")]
 pub const PROMOTION_120FPS_MAX_PIXELS: usize =
     PROMOTION_120FPS_MAX_WIDTH * PROMOTION_120FPS_MAX_HEIGHT;
 
 /// Hardware resolution & codec gate single source of truth for controlled 120 fps ProMotion.
+#[cfg(target_os = "macos")]
 #[inline]
 pub fn mac_vt_supports_120fps(format: CodecFormat, width: usize, height: usize) -> bool {
     format == CodecFormat::H265
@@ -63,12 +76,13 @@ pub fn mac_vt_supports_120fps(format: CodecFormat, width: usize, height: usize) 
 }
 
 /// Enabled on macOS when `vibe-promotion-120fps` is not `"N"`.
+#[cfg(target_os = "macos")]
 #[inline]
 pub fn vibe_promotion_120fps_enabled() -> bool {
     Config::get_option(keys::OPTION_VIBE_PROMOTION_120FPS) != "N"
 }
 
-/// Positive 64-bit flag distinguishing native macOS Metal Canvas handles (bit 62 = 1)
+/// Positive 64-bit flag distinguishing native Apple Metal Canvas handles (bit 62 = 1)
 /// from legacy `FlutterTexture` handles (`1, 2, 3...`, bit 62 = 0).
 pub const VIBE_METAL_CANVAS_HANDLE_BIT: u64 = 1u64 << 62;
 
@@ -85,9 +99,30 @@ pub fn is_vibe_metal_canvas_handle(handle_id: u64) -> bool {
 }
 
 /// Enabled on macOS when `vibe-native-metal-canvas` is not `"N"`.
+#[cfg(target_os = "macos")]
 #[inline]
 pub fn vibe_native_metal_canvas_enabled() -> bool {
     LocalConfig::get_option(keys::OPTION_VIBE_NATIVE_METAL_CANVAS) != "N"
+}
+
+/// Enabled on iOS when `vibe-ios-native-metal-canvas` is not `"N"`.
+#[inline]
+pub fn vibe_ios_native_metal_canvas_enabled() -> bool {
+    LocalConfig::get_option(keys::OPTION_VIBE_IOS_NATIVE_METAL_CANVAS) != "N"
+}
+
+/// Cross-Apple gate for zero-copy VideoToolbox hardware decoding.
+#[inline]
+pub fn apple_vt_zerocopy_decode_enabled() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos_vt_zerocopy_enabled()
+    }
+    #[cfg(target_os = "ios")]
+    {
+        Config::get_option(keys::OPTION_ENABLE_HWCODEC) != "N"
+            && vibe_ios_native_metal_canvas_enabled()
+    }
 }
 
 extern "C" {
@@ -107,7 +142,10 @@ extern "C" {
     ) -> i32;
     fn MacVtDecoderInvalidateSession(handle: *mut c_void);
     fn MacVtDecoderDestroy(handle: *mut c_void);
+}
 
+#[cfg(target_os = "macos")]
+extern "C" {
     fn MacVtEncoderIsHardwareAvailable(codec_id: i32) -> bool;
     fn MacVtEncoderCreate(
         codec_id: i32,
@@ -143,6 +181,7 @@ extern "C" {
     fn MacVtEncoderDestroy(handle: *mut c_void);
 }
 
+#[cfg(target_os = "macos")]
 static MAC_VT_ENCODE_DISABLED: AtomicBool = AtomicBool::new(false);
 
 #[inline]
@@ -155,22 +194,26 @@ fn codec_id_for(format: CodecFormat) -> Option<i32> {
 }
 
 /// Enabled on macOS when both `enable-hwcodec` and `vibe-macos-vt-zerocopy` are not `"N"`.
+#[cfg(target_os = "macos")]
 #[inline]
 pub fn macos_vt_zerocopy_enabled() -> bool {
     Config::get_option(keys::OPTION_ENABLE_HWCODEC) != "N"
         && Config::get_option(keys::OPTION_VIBE_MACOS_VT_ZEROCOPY) != "N"
 }
 
+#[cfg(target_os = "macos")]
 #[inline]
 pub fn is_mac_vt_encode_disabled() -> bool {
     MAC_VT_ENCODE_DISABLED.load(Ordering::Acquire)
 }
 
+#[cfg(target_os = "macos")]
 #[inline]
 pub fn set_mac_vt_encode_disabled(disabled: bool) {
     MAC_VT_ENCODE_DISABLED.store(disabled, Ordering::Release);
 }
 
+#[cfg(target_os = "macos")]
 pub fn reset_mac_vt_encode_disabled_for_test() {
     MAC_VT_ENCODE_DISABLED.store(false, Ordering::Release);
 }
@@ -395,6 +438,7 @@ impl Drop for MacVtDecoder {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Debug, Clone)]
 pub struct MacVtEncoderConfig {
     pub format: CodecFormat,
@@ -404,6 +448,7 @@ pub struct MacVtEncoderConfig {
     pub keyframe_interval: Option<usize>,
 }
 
+#[cfg(target_os = "macos")]
 pub struct MacVtEncoder {
     handle: *mut c_void,
     config: MacVtEncoderConfig,
@@ -413,8 +458,10 @@ pub struct MacVtEncoder {
     async_pipelined: bool,
 }
 
+#[cfg(target_os = "macos")]
 unsafe impl Send for MacVtEncoder {}
 
+#[cfg(target_os = "macos")]
 extern "C" fn encode_packet_trampoline(
     ctx: *mut c_void,
     data: *const u8,
@@ -435,6 +482,7 @@ extern "C" fn encode_packet_trampoline(
     });
 }
 
+#[cfg(target_os = "macos")]
 impl MacVtEncoder {
     pub fn is_available(format: CodecFormat) -> bool {
         if is_mac_vt_encode_disabled() {
@@ -514,6 +562,7 @@ impl MacVtEncoder {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl EncoderApi for MacVtEncoder {
     fn new(cfg: EncoderCfg, _i444: bool) -> ResultType<Self>
     where
@@ -767,6 +816,7 @@ impl EncoderApi for MacVtEncoder {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for MacVtEncoder {
     fn drop(&mut self) {
         if !self.handle.is_null() {
@@ -823,11 +873,13 @@ mod vt_host_bridge_test_stubs {
     #[no_mangle]
     extern "C" fn MacVtDecoderDestroy(_handle: *mut c_void) {}
 
+    #[cfg(target_os = "macos")]
     #[no_mangle]
     extern "C" fn MacVtEncoderIsHardwareAvailable(_codec_id: i32) -> bool {
         false
     }
 
+    #[cfg(target_os = "macos")]
     #[no_mangle]
     extern "C" fn MacVtEncoderCreate(
         _codec_id: i32,
@@ -840,21 +892,25 @@ mod vt_host_bridge_test_stubs {
         ptr::null_mut()
     }
 
+    #[cfg(target_os = "macos")]
     #[no_mangle]
     extern "C" fn MacVtEncoderSetBitrate(_handle: *mut c_void, _bitrate_kbps: i32) -> i32 {
         -1
     }
 
+    #[cfg(target_os = "macos")]
     #[no_mangle]
     extern "C" fn MacVtEncoderSetFps(_handle: *mut c_void, _fps: i32) -> i32 {
         -1
     }
 
+    #[cfg(target_os = "macos")]
     #[no_mangle]
     extern "C" fn MacVtEncoderSetAsyncPipelined(_handle: *mut c_void, _enabled: bool) -> i32 {
         -1
     }
 
+    #[cfg(target_os = "macos")]
     #[no_mangle]
     extern "C" fn MacVtEncoderFlushPending(
         _handle: *mut c_void,
@@ -864,9 +920,11 @@ mod vt_host_bridge_test_stubs {
         0
     }
 
+    #[cfg(target_os = "macos")]
     #[no_mangle]
     extern "C" fn MacVtEncoderForceKeyframe(_handle: *mut c_void) {}
 
+    #[cfg(target_os = "macos")]
     #[no_mangle]
     extern "C" fn MacVtEncoderEncodeSurface(
         _handle: *mut c_void,
@@ -879,6 +937,7 @@ mod vt_host_bridge_test_stubs {
         -1
     }
 
+    #[cfg(target_os = "macos")]
     #[no_mangle]
     extern "C" fn MacVtEncoderRepeatLast(
         _handle: *mut c_void,
@@ -889,6 +948,7 @@ mod vt_host_bridge_test_stubs {
         -1
     }
 
+    #[cfg(target_os = "macos")]
     #[no_mangle]
     extern "C" fn MacVtEncoderDestroy(_handle: *mut c_void) {}
 }
@@ -896,8 +956,10 @@ mod vt_host_bridge_test_stubs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
     use crate::codec::BR_BALANCED;
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn calc_bitrate_unlocks_balanced_slider_and_obeys_congestion_and_relay_caps() {
         let (w, h) = (2560, 1440);

@@ -32,6 +32,7 @@ import 'package:flutter_hbb/models/shortcut_model.dart';
 import 'package:flutter_hbb/models/user_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/models/desktop_render_texture.dart';
+import 'package:flutter_hbb/models/ios_render_texture.dart';
 import 'package:flutter_hbb/models/terminal_model.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
@@ -181,6 +182,9 @@ class FfiModel with ChangeNotifier {
   Timer? timerScreenshot;
 
   Rect? get rect => _rect;
+
+  @visibleForTesting
+  void setRectForTest(Rect? value) => _rect = value;
   bool get isOriginalResolutionSet =>
       _pi.tryGetDisplayIfNotAllDisplay()?.isOriginalResolutionSet ?? false;
   bool get isVirtualDisplayResolution =>
@@ -803,10 +807,15 @@ class FfiModel with ChangeNotifier {
 
   _handleUseTextureRender(
       Map<String, dynamic> evt, SessionID sessionId, String peerId) {
-    final useTexture = isMacOS
-        ? (isDesktop && bind.mainGetUseTextureRender())
-        : evt['v'] == 'Y';
-    parent.target?.imageModel.setUseTextureRender(useTexture);
+    if (isIOS) {
+      parent.target?.iosRenderTexture.refreshOption();
+      parent.target?.imageModel.setUseTextureRender(false);
+    } else {
+      final useTexture = isMacOS
+          ? (isDesktop && bind.mainGetUseTextureRender())
+          : evt['v'] == 'Y';
+      parent.target?.imageModel.setUseTextureRender(useTexture);
+    }
     waitForFirstImage.value = true;
     isRefreshing = true;
     showConnectedWaitingForImage(parent.target!.dialogManager, sessionId,
@@ -2410,22 +2419,46 @@ class ImageModel with ChangeNotifier {
     return true;
   }
 
+  ({double width, double height})? _resolveMobileFrameDimensions() {
+    if (_image != null) {
+      return (width: _image!.width.toDouble(), height: _image!.height.toDouble());
+    }
+    final ffi = parent.target;
+    if (ffi == null || !ffi.hasActiveVideoFrame) {
+      return null;
+    }
+    final w = ffi.canvasModel.getDisplayWidth().toDouble();
+    final h = ffi.canvasModel.getDisplayHeight().toDouble();
+    if (w <= 0 || h <= 0) {
+      return null;
+    }
+    return (width: w, height: h);
+  }
+
   // mobile only
   double get maxScale {
-    if (_image == null) return 1.5;
+    final dims = _resolveMobileFrameDimensions();
+    if (dims == null) return 1.5;
     final size = parent.target!.canvasModel.getSize();
-    final xscale = size.width / _image!.width;
-    final yscale = size.height / _image!.height;
-    return max(1.5, max(xscale, yscale));
+    return resolveVibeMobileScaleBounds(
+      viewportWidth: size.width,
+      viewportHeight: size.height,
+      frameWidth: dims.width,
+      frameHeight: dims.height,
+    ).maxScale;
   }
 
   // mobile only
   double get minScale {
-    if (_image == null) return 1.5;
+    final dims = _resolveMobileFrameDimensions();
+    if (dims == null) return 1.5;
     final size = parent.target!.canvasModel.getSize();
-    final xscale = size.width / _image!.width;
-    final yscale = size.height / _image!.height;
-    return min(xscale, yscale) / 1.5;
+    return resolveVibeMobileScaleBounds(
+      viewportWidth: size.width,
+      viewportHeight: size.height,
+      frameWidth: dims.width,
+      frameHeight: dims.height,
+    ).minScale;
   }
 
   updateUserTextureRender() {
@@ -3153,7 +3186,7 @@ class CanvasModel with ChangeNotifier {
 
   // mobile only
   updateScale(double v, Offset focalPoint) {
-    if (parent.target?.imageModel.image == null) return;
+    if (parent.target?.hasActiveVideoFrame != true) return;
     final s = _scale;
     _scale *= v;
     final maxs = parent.target?.imageModel.maxScale ?? 1;
@@ -3794,7 +3827,7 @@ class CursorModel with ChangeNotifier {
     }
     double dx = delta.dx;
     double dy = delta.dy;
-    if (parent.target?.imageModel.image == null) return;
+    if (parent.target?.hasActiveVideoFrame != true) return;
     final scale = parent.target?.canvasModel.scale ?? 1.0;
     dx /= scale;
     dy /= scale;
@@ -4888,6 +4921,7 @@ class FFI {
   late final ElevationModel elevationModel; // session
   late final CmFileModel cmFileModel; // cm
   late final TextureModel textureModel; //session
+  late final IosRenderTextureController iosRenderTexture; // ios session
   late final ShortcutModel shortcutModel; // session
   late final Peers recentPeersModel; // global
   late final Peers favoritePeersModel; // global
@@ -4918,6 +4952,7 @@ class FFI {
     elevationModel = ElevationModel(WeakReference(this));
     cmFileModel = CmFileModel(WeakReference(this));
     textureModel = TextureModel(WeakReference(this));
+    iosRenderTexture = IosRenderTextureController();
     shortcutModel = ShortcutModel(WeakReference(this));
     recentPeersModel = Peers(
         name: PeersModelName.recent,
@@ -5030,6 +5065,13 @@ class FFI {
     if (isDesktop && connType == ConnType.defaultConn) {
       textureModel.updateCurrentDisplay(display ?? 0);
     }
+    if (isIOS && connType == ConnType.defaultConn) {
+      iosRenderTexture.attachSession(
+        sessionId: sessionId,
+        peerId: id,
+        display: display ?? 0,
+      );
+    }
     // FIXME: separate cameras displays or shift all indices.
     if (isDesktop && connType == ConnType.viewCamera) {
       // FIXME: currently the default 0 is not used.
@@ -5132,6 +5174,9 @@ class FFI {
           }
           final rgba = platformFFI.getRgba(sessionId, display, sz);
           if (rgba != null) {
+            if (isIOS) {
+              iosRenderTexture.onSoftRgbaEvent(display);
+            }
             onEvent2UIRgba();
             await imageModel.onRgba(display, rgba);
           } else {
@@ -5149,7 +5194,12 @@ class FFI {
             debugPrint('the gpuTexture is not supported.');
             return;
           }
-          textureModel.setTextureType(display: display, gpuTexture: gpuTexture);
+          if (isIOS) {
+            iosRenderTexture.onGpuTextureEvent(display, gpuTexture);
+          } else {
+            textureModel.setTextureType(
+                display: display, gpuTexture: gpuTexture);
+          }
           onEvent2UIRgba();
         }
       }();
@@ -5174,6 +5224,11 @@ class FFI {
         await canvasModel.updateViewStyle();
         await canvasModel.updateScrollStyle();
         await canvasModel.initializeEdgeScrollEdgeThickness();
+        if (isIOS &&
+            iosRenderTexture.isGpuTextureActive.value &&
+            imageModel.image == null) {
+          await initializeCursorAndCanvas(this);
+        }
         for (final cb in imageModel.callbacksOnFirstImage) {
           cb(id);
         }
@@ -5182,6 +5237,13 @@ class FFI {
       }
     }
   }
+
+  bool get hasActiveVideoFrame => resolveVibeHasActiveVideoFrame(
+        hasSoftImage: imageModel.image != null,
+        isIOSHost: isIOS,
+        isIosGpuTextureActive: iosRenderTexture.isGpuTextureActive.value,
+        isPeerInfoSet: ffiModel.pi.isSet.value,
+      );
 
   void _applyPendingMonitorRestore() {
     final restore = ffiModel.pendingMonitorRestore;
@@ -5224,7 +5286,7 @@ class FFI {
       model.dispose();
     }
     _terminalModels.clear();
-    if (imageModel.image != null && !isWebDesktop) {
+    if (hasActiveVideoFrame && !isWebDesktop) {
       await setCanvasConfig(
           sessionId,
           cursorModel.x,
@@ -5245,6 +5307,9 @@ class FFI {
     // Dispose relative mouse mode resources to ensure cursor is restored
     inputModel.disposeRelativeMouseMode();
     inputModel.disposeSideButtonTracking();
+    if (isIOS) {
+      await iosRenderTexture.dispose();
+    }
     if (closeSession) {
       await bind.sessionClose(sessionId: sessionId);
     }

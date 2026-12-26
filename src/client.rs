@@ -3391,10 +3391,10 @@ mod audio_format_tests {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const MAX_MAC_VT_NEED_KEYFRAME_FRAMES: usize = 120;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const MAC_VT_NEED_KEYFRAME_REFRESH_INTERVAL: std::time::Duration =
     std::time::Duration::from_millis(300);
 
@@ -3407,7 +3407,7 @@ pub struct VideoHandler {
     record: bool,
     _display: usize, // useful for debug
     fail_counter: usize,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     need_keyframe_frames: usize,
     first_frame: bool,
 }
@@ -3441,7 +3441,7 @@ impl VideoHandler {
             record: false,
             _display,
             fail_counter: 0,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             need_keyframe_frames: 0,
             first_frame: true,
         }
@@ -3468,24 +3468,24 @@ impl VideoHandler {
                     pixelbuffer,
                     chroma,
                 );
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
                 let mut preserve_first_frame = false;
                 if res.as_ref().is_ok_and(|x| *x) {
                     self.fail_counter = 0;
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "macos", target_os = "ios"))]
                     {
                         self.need_keyframe_frames = 0;
                     }
                 } else {
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "macos", target_os = "ios"))]
                     let is_need_keyframe = res
                         .as_ref()
                         .err()
                         .map_or(false, |e| e.to_string().contains("mac_vt_need_keyframe"));
-                    #[cfg(not(target_os = "macos"))]
+                    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
                     let is_need_keyframe = false;
                     if is_need_keyframe {
-                        #[cfg(target_os = "macos")]
+                        #[cfg(any(target_os = "macos", target_os = "ios"))]
                         {
                             preserve_first_frame = true;
                             self.need_keyframe_frames = self.need_keyframe_frames.saturating_add(1);
@@ -3496,7 +3496,7 @@ impl VideoHandler {
                                 hbb_common::throttled_log!(
                                     std::time::Duration::from_secs(2),
                                     warn,
-                                    "macOS VT decoder awaited keyframe for {} frames, fail counter: {}",
+                                    "Apple VT decoder awaited keyframe for {} frames, fail counter: {}",
                                     self.need_keyframe_frames,
                                     self.fail_counter
                                 );
@@ -3515,11 +3515,11 @@ impl VideoHandler {
                         );
                     }
                 }
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
                 if !preserve_first_frame {
                     self.first_frame = false;
                 }
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(not(any(target_os = "macos", target_os = "ios")))]
                 {
                     self.first_frame = false;
                 }
@@ -3551,14 +3551,14 @@ impl VideoHandler {
         let format = format.unwrap_or(self.decoder.format());
         self.decoder = Decoder::new(format, luid);
         self.fail_counter = 0;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
             self.need_keyframe_frames = 0;
         }
         self.first_frame = true;
     }
 
-    #[cfg(all(target_os = "macos", feature = "flutter"))]
+    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "flutter"))]
     #[inline]
     pub fn set_mac_vt_pixel_format(
         &mut self,
@@ -4372,6 +4372,10 @@ impl LoginConfigHandler {
             if custom_fps > 60 && !scrap::macos_vt::vibe_native_metal_canvas_enabled() {
                 custom_fps = 60;
             }
+            #[cfg(target_os = "ios")]
+            if custom_fps > 60 && !scrap::macos_vt::vibe_ios_native_metal_canvas_enabled() {
+                custom_fps = 60;
+            }
             msg.custom_fps = custom_fps;
             *self.custom_fps.lock().unwrap() = Some(custom_fps as _);
         }
@@ -4613,7 +4617,14 @@ impl LoginConfigHandler {
             } else {
                 fps
             };
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "ios")]
+        let effective_fps =
+            if fps > 60 && !scrap::macos_vt::vibe_ios_native_metal_canvas_enabled() {
+                60
+            } else {
+                fps
+            };
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
         let effective_fps = fps;
 
         let mut misc = Misc::new();
@@ -5069,7 +5080,7 @@ pub fn start_video_thread<F, T>(
         let mut count = 0;
         let mut duration = std::time::Duration::ZERO;
         let mut skip_beginning = 0;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         let mut last_need_keyframe_refresh: Option<std::time::Instant> = None;
         loop {
             if let Ok(data) = video_receiver.recv() {
@@ -5098,18 +5109,21 @@ pub fn start_video_thread<F, T>(
                             let mut pixelbuffer = true;
                             let mut tmp_chroma = None;
                             let format_changed = handler.decoder.format() != format;
-                            #[cfg(all(target_os = "macos", feature = "flutter"))]
+                            #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "flutter"))]
                             let native_metal_preferred = {
                                 if format_changed {
                                     handler.reset(Some(format));
                                 }
                                 let prefers_nv12 =
                                     session.ui_handler.prefers_mac_vt_nv12_output(display);
+                                #[cfg(target_os = "macos")]
                                 let desired = if prefers_nv12 {
                                     scrap::macos_vt::MacVtDecodePixelFormat::Nv12_420v
                                 } else {
                                     scrap::macos_vt::MacVtDecodePixelFormat::Bgra32
                                 };
+                                #[cfg(target_os = "ios")]
+                                let desired = scrap::macos_vt::MacVtDecodePixelFormat::Nv12_420v;
                                 handler.set_mac_vt_pixel_format(desired);
                                 prefers_nv12
                             };
@@ -5119,7 +5133,7 @@ pub fn start_video_thread<F, T>(
                                     let decode_us = crate::vibe_p2p::telemetry::duration_to_us(
                                         decode_begin.elapsed(),
                                     );
-                                    #[cfg(target_os = "macos")]
+                                    #[cfg(any(target_os = "macos", target_os = "ios"))]
                                     {
                                         last_need_keyframe_refresh = None;
                                     }
@@ -5129,7 +5143,7 @@ pub fn start_video_thread<F, T>(
                                         handler.texture.texture,
                                         pixelbuffer,
                                     );
-                                    #[cfg(all(target_os = "macos", feature = "flutter"))]
+                                    #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "flutter"))]
                                     let render_pipeline = {
                                         let cv_fmt = if !pixelbuffer
                                             && !handler.texture.texture.is_null()
@@ -5146,7 +5160,7 @@ pub fn start_video_thread<F, T>(
                                             cv_fmt,
                                         )
                                     };
-                                    #[cfg(not(all(target_os = "macos", feature = "flutter")))]
+                                    #[cfg(not(all(any(target_os = "macos", target_os = "ios"), feature = "flutter")))]
                                     let render_pipeline =
                                         crate::vibe_p2p::telemetry::classify_render_pipeline(
                                             pixelbuffer,
@@ -5189,18 +5203,18 @@ pub fn start_video_thread<F, T>(
                                     );
                                 }
                                 Err(e) => {
-                                    #[cfg(target_os = "macos")]
+                                    #[cfg(any(target_os = "macos", target_os = "ios"))]
                                     let is_need_keyframe =
                                         e.to_string().contains("mac_vt_need_keyframe");
-                                    #[cfg(not(target_os = "macos"))]
+                                    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
                                     let is_need_keyframe = false;
                                     if is_need_keyframe {
-                                        #[cfg(target_os = "macos")]
+                                        #[cfg(any(target_os = "macos", target_os = "ios"))]
                                         {
                                             hbb_common::throttled_log!(
                                                 std::time::Duration::from_secs(2),
                                                 debug,
-                                                "macOS VT decoder awaiting keyframe: {}",
+                                                "Apple VT decoder awaiting keyframe: {}",
                                                 e
                                             );
                                             if last_need_keyframe_refresh.map_or(true, |t| {
@@ -5253,7 +5267,7 @@ pub fn start_video_thread<F, T>(
                         }
                     }
                     MediaData::Reset => {
-                        #[cfg(target_os = "macos")]
+                        #[cfg(any(target_os = "macos", target_os = "ios"))]
                         {
                             last_need_keyframe_refresh = None;
                         }
