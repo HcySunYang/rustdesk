@@ -224,7 +224,7 @@ class FfiModel with ChangeNotifier {
   }
 
   bool get _useVibeNonBlockingReconnect =>
-      isMacOS &&
+      (isMacOS || isIOS) &&
       !isWeb &&
       parent.target?.connType == ConnType.defaultConn &&
       _pi.isSet.isTrue;
@@ -1397,10 +1397,10 @@ class FfiModel with ChangeNotifier {
     reconnect(dialogManager, sessionId, true, silent: true);
   }
 
-  /// Triggered on macOS system sleep-wake or `NWPathMonitor` network changes
+  /// Triggered on macOS/iOS system sleep-wake or `NWPathMonitor` network changes
   /// to recover active remote desktop sessions silently in `< 3s`.
   void onSystemWakeOrNetworkChanged(String reason) {
-    if (!isMacOS || isWeb) return;
+    if (!(isMacOS || isIOS) || isWeb) return;
     final target = parent.target;
     if (target == null ||
         target.closed ||
@@ -4560,7 +4560,7 @@ class QualityMonitorModel with ChangeNotifier {
 
   void _notifyP2pUpgraded(String upgradedLabel) {
     onP2pUpgraded?.call(upgradedLabel);
-    if (!isMacOS || isWeb) return;
+    if (!(isMacOS || isIOS) || isWeb) return;
     try {
       final toastText = isTailscaleDirectLabel(upgradedLabel)
           ? VibeL10n.current.hudTailscaleUpgradedToast

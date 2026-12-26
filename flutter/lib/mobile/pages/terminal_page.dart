@@ -72,6 +72,7 @@ class TerminalPage extends StatefulWidget {
     this.forceRelay,
     this.connToken,
     this.loginMethod = '',
+    this.onClose,
   }) : super(key: key);
   final String id;
   final String loginMethod;
@@ -79,6 +80,7 @@ class TerminalPage extends StatefulWidget {
   final bool? forceRelay;
   final bool? isSharedPassword;
   final String? connToken;
+  final VoidCallback? onClose;
   final terminalId = 0;
 
   @override
@@ -171,7 +173,7 @@ class _TerminalPageState extends State<TerminalPage>
     // Auto-close connection when shell exits
     _terminalModel.onClosed = () {
       if (mounted) {
-        closeConnection(id: widget.id);
+        _closeTerminalImmediate();
       }
     };
 
@@ -193,14 +195,45 @@ class _TerminalPageState extends State<TerminalPage>
         bind.mainGetLocalOption(key: kOptionShowTerminalCtrlKeys) == 'Y';
     // Initialize terminal connection
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _ffi.dialogManager
-          .showLoading(translate('Connecting...'), onCancel: closeConnection);
+      _ffi.dialogManager.showLoading(
+        translate('Connecting...'),
+        onCancel: _closeTerminalImmediate,
+      );
 
       if (_showTerminalExtraKeys) {
         _updateKeyboardHeight();
       }
     });
-    _ffi.ffiModel.updateEventListener(_ffi.sessionId, widget.id);
+    if (widget.onClose == null) {
+      _ffi.ffiModel.updateEventListener(_ffi.sessionId, widget.id);
+    }
+  }
+
+  void _closeTerminalImmediate() {
+    final customClose = widget.onClose;
+    if (customClose != null) {
+      _ffi.dialogManager.dismissAll();
+      customClose();
+      return;
+    }
+    closeConnection(id: widget.id);
+  }
+
+  void _requestCloseTerminal() {
+    final customClose = widget.onClose;
+    if (customClose != null) {
+      msgBox(
+        sessionId,
+        'info',
+        'Close',
+        'Are you sure to close the connection?',
+        '',
+        _ffi.dialogManager,
+        onSubmit: customClose,
+      );
+      return;
+    }
+    clientClose(sessionId, _ffi);
   }
 
   void _handleTerminalClipboardWriteBlocked(String clipboardText) {
@@ -416,7 +449,7 @@ class _TerminalPageState extends State<TerminalPage>
     super.build(context);
     return WillPopScope(
       onWillPop: () async {
-        clientClose(sessionId, _ffi);
+        _requestCloseTerminal();
         return false; // Prevent default back behavior
       },
       child: buildBody(),
@@ -510,7 +543,7 @@ class _TerminalPageState extends State<TerminalPage>
                     ..onEnd = (details) {
                       // Check if swipe started from left edge and moved right
                       if (_swipeStartX < edgeThreshold && (_swipeCurrentX - _swipeStartX) > swipeThreshold) {
-                        clientClose(sessionId, _ffi);
+                        _requestCloseTerminal();
                       }
                       _swipeStartX = 0;
                       _swipeCurrentX = 0;
@@ -557,7 +590,7 @@ class _TerminalPageState extends State<TerminalPage>
               child: InkWell(
                 customBorder: const CircleBorder(),
                 onTap: () {
-                  clientClose(sessionId, _ffi);
+                  _requestCloseTerminal();
                 },
                 child: Tooltip(
                   message: translate('Close'),

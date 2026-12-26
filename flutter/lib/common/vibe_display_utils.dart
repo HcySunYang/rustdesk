@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:ui' show Offset, Size;
 
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
@@ -865,4 +866,356 @@ int? remapDisplayIndexByName({
     }
   }
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// iOS / iPadOS Touch Mode & Mobile HiDPI Adaptive Matching (IOS-5)
+// ---------------------------------------------------------------------------
+
+/// Mobile remote touch interaction mode (`vibe-ios-touch-mode`).
+enum VibeIosTouchMode {
+  trackpad('trackpad'),
+  direct('direct');
+
+  const VibeIosTouchMode(this.wireValue);
+
+  final String wireValue;
+
+  static VibeIosTouchMode parse(String? raw) {
+    final normalized = (raw ?? '').trim().toLowerCase();
+    if (normalized == 'direct' || normalized == 'touch') {
+      return VibeIosTouchMode.direct;
+    }
+    return VibeIosTouchMode.trackpad;
+  }
+}
+
+/// Persistent preference for iOS/iPadOS automatic HiDPI resolution matching
+/// (`vibe-ios-auto-hidpi`). Defaults to `true` when unset.
+class VibeIosAutoHiDpiPreference {
+  const VibeIosAutoHiDpiPreference._();
+
+  static bool load({String Function(String key)? reader}) {
+    try {
+      final raw = reader != null
+          ? reader(kOptionVibeIosAutoHiDpi)
+          : bind.mainGetLocalOption(key: kOptionVibeIosAutoHiDpi);
+      final normalized = raw.trim().toUpperCase();
+      if (normalized.isEmpty) return true;
+      if (normalized == 'N' || normalized == 'FALSE' || normalized == '0') {
+        return false;
+      }
+      return true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static Future<void> save(
+    bool enabled, {
+    Future<void> Function(String key, String value)? writer,
+  }) async {
+    final encoded = enabled ? 'Y' : 'N';
+    try {
+      if (writer != null) {
+        await writer(kOptionVibeIosAutoHiDpi, encoded);
+      } else {
+        await bind.mainSetLocalOption(
+          key: kOptionVibeIosAutoHiDpi,
+          value: encoded,
+        );
+      }
+    } catch (_) {
+      // Ignore storage failures in headless tests.
+    }
+  }
+}
+
+/// Persistent preference for iOS/iPadOS touch interaction mode
+/// (`vibe-ios-touch-mode`: `'trackpad'` | `'direct'`). Defaults to `trackpad`.
+class VibeIosTouchModePreference {
+  const VibeIosTouchModePreference._();
+
+  static VibeIosTouchMode load({String Function(String key)? reader}) {
+    try {
+      final raw = reader != null
+          ? reader(kOptionVibeIosTouchMode)
+          : bind.mainGetLocalOption(key: kOptionVibeIosTouchMode);
+      return VibeIosTouchMode.parse(raw);
+    } catch (_) {
+      return VibeIosTouchMode.trackpad;
+    }
+  }
+
+  static Future<void> save(
+    VibeIosTouchMode mode, {
+    Future<void> Function(String key, String value)? writer,
+  }) async {
+    try {
+      if (writer != null) {
+        await writer(kOptionVibeIosTouchMode, mode.wireValue);
+      } else {
+        await bind.mainSetLocalOption(
+          key: kOptionVibeIosTouchMode,
+          value: mode.wireValue,
+        );
+      }
+    } catch (_) {
+      // Ignore storage failures in headless tests.
+    }
+  }
+}
+
+int _roundEvenInt(double value) {
+  final rounded = (value / 2.0).round() * 2;
+  return rounded < 2 ? 2 : rounded;
+}
+
+/// Picks the best mobile-friendly HiDPI logical resolution from the remote
+/// Mac's [availableResolutions] for an iPhone or iPad viewport.
+///
+/// Prioritizes a readable logical width band (`960..1680` on iPhone,
+/// `1024..2048` on iPad) so 6.1" phones never select microscopic 3840×2160 code
+/// text, while matching the current viewport orientation's aspect ratio as
+/// closely as possible. Safely falls back across all valid candidates when no
+/// mode lies inside the readable band.
+Resolution? pickBestFitMobileHiDpiResolution({
+  required Size viewportLogicalSize,
+  required List<Resolution> availableResolutions,
+  bool isVirtualDisplay = false,
+}) {
+  final vw = viewportLogicalSize.width;
+  final vh = viewportLogicalSize.height;
+  if (!vw.isFinite || !vh.isFinite || vw <= 0.0 || vh <= 0.0) {
+    return null;
+  }
+
+  final shortSide = math.min(vw, vh);
+  final isTablet = shortSide >= 600.0;
+  final isPortrait = vh > vw;
+  final targetAspect = vw / vh;
+
+  final int minReadableW = isTablet ? 1024 : 960;
+  final int maxReadableW = isTablet ? 2048 : 1680;
+
+  if (isVirtualDisplay) {
+    if (isTablet) {
+      final clampedW = vw.clamp(1024.0, 2048.0);
+      final targetW = _roundEvenInt(clampedW);
+      final targetH = _roundEvenInt(math.max(600.0, targetW / targetAspect));
+      return Resolution(targetW, targetH);
+    }
+    if (isPortrait) {
+      final targetH = _roundEvenInt(1440.0);
+      final targetW = _roundEvenInt(math.max(640.0, targetH * targetAspect));
+      return Resolution(targetW, targetH);
+    }
+    final targetW = _roundEvenInt(1440.0.clamp(minReadableW.toDouble(), maxReadableW.toDouble()));
+    final targetH = _roundEvenInt(math.max(600.0, targetW / targetAspect));
+    return Resolution(targetW, targetH);
+  }
+
+  final valid = availableResolutions
+      .where((r) => r.width > 0 && r.height > 0)
+      .toList(growable: false);
+  if (valid.isEmpty) {
+    return null;
+  }
+
+  bool isReadable(Resolution r) {
+    if (isPortrait && r.height > r.width) {
+      final minPortraitW = isTablet ? 768 : 720;
+      final maxPortraitH = isTablet ? 2048 : 1680;
+      return r.width >= minPortraitW && r.height <= maxPortraitH;
+    }
+    return r.width >= minReadableW && r.width <= maxReadableW;
+  }
+
+  final roundedW = vw.round();
+  final roundedH = vh.round();
+  for (final r in valid) {
+    if (r.width == roundedW && r.height == roundedH && isReadable(r)) {
+      return r;
+    }
+  }
+
+  final readablePool = valid.where(isReadable).toList(growable: false);
+  final pool = readablePool.isNotEmpty ? readablePool : valid;
+  final fellBackOutsideBand = readablePool.isEmpty;
+
+  final double idealW = isTablet
+      ? vw.clamp(1152.0, 1680.0)
+      : (isPortrait ? 1280.0 : 1360.0);
+
+  Resolution best = pool.first;
+  double bestScore = double.infinity;
+
+  for (final r in pool) {
+    final candAspect = r.width / r.height;
+    final aspectDelta = (candAspect - targetAspect).abs();
+    final widthDeltaNorm = (r.width - idealW).abs() / idealW;
+    final oversizePenalty =
+        (fellBackOutsideBand && r.width > maxReadableW)
+            ? ((r.width - maxReadableW) / maxReadableW) * 1.5
+            : 0.0;
+    final score = aspectDelta * 3.0 + widthDeltaNorm + oversizePenalty;
+
+    final isBetter = score < bestScore - 1e-6 ||
+        ((score - bestScore).abs() <= 1e-6 &&
+            (r.width - idealW).abs() < (best.width - idealW).abs());
+    if (isBetter) {
+      bestScore = score;
+      best = r;
+    }
+  }
+  return best;
+}
+
+/// Builds a deduplicated list of quick resolution presets for iOS/iPadOS
+/// Control Center, strictly restricted to resolutions actually advertised by
+/// the remote Mac (unless [isVirtualDisplay] is true).
+List<Resolution> buildVibeIosQuickResolutionPresets({
+  required Size viewportLogicalSize,
+  required List<Resolution> availableResolutions,
+  bool isVirtualDisplay = false,
+}) {
+  final results = <Resolution>[];
+  final seen = <(int, int)>{};
+
+  void addUnique(Resolution? r) {
+    if (r == null || r.width <= 0 || r.height <= 0) return;
+    if (seen.add((r.width, r.height))) {
+      results.add(r);
+    }
+  }
+
+  final bestFit = pickBestFitMobileHiDpiResolution(
+    viewportLogicalSize: viewportLogicalSize,
+    availableResolutions: availableResolutions,
+    isVirtualDisplay: isVirtualDisplay,
+  );
+  addUnique(bestFit);
+
+  if (isVirtualDisplay) {
+    for (final target in [
+      Resolution(1280, 720),
+      Resolution(1440, 900),
+      Resolution(1680, 1050),
+      Resolution(1920, 1080),
+    ]) {
+      addUnique(target);
+      if (results.length >= 4) break;
+    }
+    return List<Resolution>.unmodifiable(results);
+  }
+
+  final valid = availableResolutions
+      .where((r) => r.width > 0 && r.height > 0)
+      .toList(growable: false);
+  if (valid.isEmpty) {
+    return List<Resolution>.unmodifiable(results);
+  }
+
+  const targetAnchors = <(int, int)>[
+    (1280, 720),
+    (1440, 900),
+    (1680, 1050),
+    (1920, 1080),
+  ];
+
+  for (final (tw, th) in targetAnchors) {
+    Resolution? closest;
+    double bestDist = double.infinity;
+    for (final r in valid) {
+      final dw = (r.width - tw).abs() / tw;
+      final dh = (r.height - th).abs() / th;
+      final dist = dw + dh;
+      if (dist <= 0.18 && dist < bestDist) {
+        bestDist = dist;
+        closest = r;
+      }
+    }
+    addUnique(closest);
+    if (results.length >= 4) break;
+  }
+
+  return List<Resolution>.unmodifiable(results);
+}
+
+/// Per-session single-shot coordinator for auto-matching a remote Mac
+/// display's HiDPI logical resolution to an iPhone/iPad viewport on connect.
+///
+/// Re-arms cleanly on each new non-cached `handlePeerInfo` epoch without
+/// modifying macOS's [VibeAutoHiDpiMatcher].
+class VibeIosAutoHiDpiMatcher {
+  bool _attempted = false;
+  int _lastPeerInfoEpoch = 0;
+
+  bool get attempted => _attempted;
+
+  void reset() {
+    _attempted = false;
+  }
+
+  void syncPeerInfoEpoch(int peerInfoEpoch) {
+    if (peerInfoEpoch > 0 && peerInfoEpoch != _lastPeerInfoEpoch) {
+      _lastPeerInfoEpoch = peerInfoEpoch;
+      _attempted = false;
+    }
+  }
+
+  Resolution? takeResolutionToApply({
+    required bool enabled,
+    required bool isIOSHost,
+    required bool canChangeResolution,
+    required int currentDisplay,
+    required List<Display> displays,
+    required List<Resolution> resolutions,
+    required Size viewportLogicalSize,
+    Map<String, dynamic>? platformAdditions,
+    bool isVirtualDisplay = false,
+  }) {
+    if (!enabled ||
+        _attempted ||
+        !isIOSHost ||
+        !canChangeResolution ||
+        currentDisplay == kAllDisplayValue ||
+        currentDisplay < 0 ||
+        currentDisplay >= displays.length ||
+        (!isVirtualDisplay && resolutions.isEmpty) ||
+        !viewportLogicalSize.width.isFinite ||
+        !viewportLogicalSize.height.isFinite ||
+        viewportLogicalSize.width <= 0.0 ||
+        viewportLogicalSize.height <= 0.0) {
+      return null;
+    }
+
+    _attempted = true;
+
+    final bestFit = pickBestFitMobileHiDpiResolution(
+      viewportLogicalSize: viewportLogicalSize,
+      availableResolutions: resolutions,
+      isVirtualDisplay: isVirtualDisplay,
+    );
+    if (bestFit == null) {
+      return null;
+    }
+
+    final activeDisplay = displays[currentDisplay];
+    final isPhysicalHiDpi = resolveDisplayPhysicalHiDpi(
+      display: activeDisplay,
+      displayIndex: currentDisplay,
+      platformAdditions: platformAdditions,
+    );
+    final alreadyMatched = isCurrentResolutionMatched(
+      currentDisplay: activeDisplay,
+      targetResolution: bestFit,
+      isPhysicalHiDpi: isPhysicalHiDpi,
+    );
+    if (alreadyMatched) {
+      return null;
+    }
+
+    return bestFit;
+  }
 }

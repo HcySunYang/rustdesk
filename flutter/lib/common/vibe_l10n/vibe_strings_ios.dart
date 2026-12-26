@@ -66,6 +66,58 @@ abstract interface class VibeIosStrings {
   String get iosSettingsTestFlightUpToDate;
   String iosSettingsTestFlightAvailable(String version);
   String get iosSettingsOpenTestFlightBtn;
+
+  // --- iOS Remote Top Bar & Virtual Displays (IOS-5) ---
+  String get iosRemoteBackTooltip;
+  String get iosRemotePipTooltip;
+  String get iosRemoteControlCenterTooltip;
+  String get iosRemoteCollapseTopBarTooltip;
+  String get iosRemoteExpandTopBarLabel;
+  String get iosRemotePipComingSoonToast;
+  String get iosRemoteVirtualSheetTitle;
+  String get iosRemoteVirtualSheetSubtitle;
+  String get iosRemoteVirtualCreateSection;
+
+  // --- iOS Star-Core Control Center 5 Groups (IOS-5) ---
+  String get iosCcOrbTooltip;
+  String get iosCcGroupViewTouch;
+  String get iosCcGroupQualityBitrate;
+  String get iosCcGroupInputClipboard;
+  String get iosCcGroupSecurityShield;
+  String get iosCcGroupDevDiag;
+  String get iosCcTouchModeTitle;
+  String get iosCcTouchModeTrackpad;
+  String get iosCcTouchModeDirect;
+  String get iosCcTouchModeTrackpadDesc;
+  String get iosCcTouchModeDirectDesc;
+  String get iosCcAutoHiDpiTitle;
+  String get iosCcAutoHiDpiSubtitle;
+  String get iosCcHiDpiAutoBestTag;
+  String get iosCcHiDpiQuickPresetsLabel;
+  String get iosCcPipButtonTitle;
+  String get iosCcPipButtonSubtitle;
+  String get iosCcOrientationTitle;
+  String get iosCcOrientationAuto;
+  String get iosCcOrientationLandscape;
+  String get iosCcOrientationPortrait;
+  String get iosCcTopBarVisibleTitle;
+  String get iosCcTopBarVisibleSubtitle;
+  String get iosCcNativeMetalIosTitle;
+  String get iosCcNativeMetalIosSubtitleOn;
+  String get iosCcNativeMetalIosSubtitleOff;
+  String get iosCcPasteToRemoteBtn;
+  String get iosCcPasteToRemoteSubtitle;
+  String get iosCcPasteToRemoteSentTextToast;
+  String get iosCcPasteToRemoteSentImageToast;
+  String get iosCcPasteToRemoteEmptyToast;
+  String get iosCcPasteToRemoteFailedToast;
+  String get iosCcOpenKeyboardBtn;
+  String get iosCcExternalPeripheralsHintTitle;
+  String get iosCcExternalPeripheralsHintBody;
+  String get iosCcLockScreenNowBtn;
+  String get iosCcLockScreenNowToast;
+  String get iosCcDiagnosticsTile;
+  String get iosCcDiagnosticsSubtitle;
 }
 
 mixin VibeIosStringsZhCn implements VibeIosStrings {
@@ -182,6 +234,106 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   String iosSettingsTestFlightAvailable(String version) => '发现新版本 $version';
   @override
   String get iosSettingsOpenTestFlightBtn => '打开 TestFlight';
+
+  @override
+  String get iosRemoteBackTooltip => '断开并返回设备列表';
+  @override
+  String get iosRemotePipTooltip => '系统画中画 (PiP)';
+  @override
+  String get iosRemoteControlCenterTooltip => '星核控制中心';
+  @override
+  String get iosRemoteCollapseTopBarTooltip => '收起顶栏';
+  @override
+  String get iosRemoteExpandTopBarLabel => '展开顶栏';
+  @override
+  String get iosRemotePipComingSoonToast => '系统画中画 (PiP) 将于下一阶段独立上线';
+  @override
+  String get iosRemoteVirtualSheetTitle => 'Mac 虚拟扩展屏';
+  @override
+  String get iosRemoteVirtualSheetSubtitle =>
+      '远程触发被控 Mac 创建 HiDPI 虚拟屏，断开后自动回收';
+  @override
+  String get iosRemoteVirtualCreateSection => '新建 HiDPI 虚拟屏';
+
+  @override
+  String get iosCcOrbTooltip => '展开星核控制中心';
+  @override
+  String get iosCcGroupViewTouch => '视图与触控';
+  @override
+  String get iosCcGroupQualityBitrate => '画面与码率';
+  @override
+  String get iosCcGroupInputClipboard => '输入与剪贴板';
+  @override
+  String get iosCcGroupSecurityShield => '工位安全护盾';
+  @override
+  String get iosCcGroupDevDiag => '开发工具与链路诊断';
+  @override
+  String get iosCcTouchModeTitle => '触控交互模式';
+  @override
+  String get iosCcTouchModeTrackpad => '相对光标触控板';
+  @override
+  String get iosCcTouchModeDirect => '屏幕直接触控';
+  @override
+  String get iosCcTouchModeTrackpadDesc => '单指滑移光标、双指右键与滚轮，不遮挡代码';
+  @override
+  String get iosCcTouchModeDirectDesc => '指哪点哪直触远程界面，适合 iPad 大屏操作';
+  @override
+  String get iosCcAutoHiDpiTitle => '手机 / iPad HiDPI 自适应';
+  @override
+  String get iosCcAutoHiDpiSubtitle => '连接时自动协商清晰可读的逻辑分辨率，断开自动还原';
+  @override
+  String get iosCcHiDpiAutoBestTag => '自动最优';
+  @override
+  String get iosCcHiDpiQuickPresetsLabel => '快捷分辨率';
+  @override
+  String get iosCcPipButtonTitle => '画中画小窗 (PiP)';
+  @override
+  String get iosCcPipButtonSubtitle => '后台悬浮盯远程 AI 构建进度';
+  @override
+  String get iosCcOrientationTitle => '屏幕方向锁定';
+  @override
+  String get iosCcOrientationAuto => '自动';
+  @override
+  String get iosCcOrientationLandscape => '横屏';
+  @override
+  String get iosCcOrientationPortrait => '竖屏';
+  @override
+  String get iosCcTopBarVisibleTitle => '显示顶部多屏栏';
+  @override
+  String get iosCcTopBarVisibleSubtitle => '隐藏后可从顶部轻拉胶囊随时唤回';
+  @override
+  String get iosCcNativeMetalIosTitle => '原生 Metal Display P3 直渲';
+  @override
+  String get iosCcNativeMetalIosSubtitleOn => '零拷贝 VideoToolbox + Metal 广色域已开启';
+  @override
+  String get iosCcNativeMetalIosSubtitleOff => '已回退软件 RGBA 渲染（故障逃生模式）';
+  @override
+  String get iosCcPasteToRemoteBtn => '立即粘贴到远程';
+  @override
+  String get iosCcPasteToRemoteSubtitle => '读取本机剪贴板文本或截图直发远程 Mac';
+  @override
+  String get iosCcPasteToRemoteSentTextToast => '已将剪贴板文本发送到远程 Mac';
+  @override
+  String get iosCcPasteToRemoteSentImageToast => '已将剪贴板图片发送到远程 Mac';
+  @override
+  String get iosCcPasteToRemoteEmptyToast => '本机剪贴板为空';
+  @override
+  String get iosCcPasteToRemoteFailedToast => '发送剪贴板失败，请稍后重试';
+  @override
+  String get iosCcOpenKeyboardBtn => '唤起软键盘';
+  @override
+  String get iosCcExternalPeripheralsHintTitle => '外接键鼠与开发组合键';
+  @override
+  String get iosCcExternalPeripheralsHintBody =>
+      '外接蓝牙键鼠 / 妙控键盘直通与自定义开发组合键条已预留挂载点';
+  @override
+  String get iosCcLockScreenNowBtn => '立即锁屏';
+  @override
+  String get iosCcLockScreenNowToast => '已向远程 Mac 发送锁屏指令';
+  @override
+  String get iosCcDiagnosticsTile => '链路与打洞诊断';
+  @override
+  String get iosCcDiagnosticsSubtitle => 'NAT 拓扑 · L0–L5 轨迹 · Metal 管线与脱敏报告';
 }
 
 mixin VibeIosStringsEn implements VibeIosStrings {
@@ -308,4 +460,117 @@ mixin VibeIosStringsEn implements VibeIosStrings {
       'Update $version available';
   @override
   String get iosSettingsOpenTestFlightBtn => 'Open TestFlight';
+
+  @override
+  String get iosRemoteBackTooltip => 'Disconnect and return';
+  @override
+  String get iosRemotePipTooltip => 'Picture in Picture (PiP)';
+  @override
+  String get iosRemoteControlCenterTooltip => 'Star-Core Control Center';
+  @override
+  String get iosRemoteCollapseTopBarTooltip => 'Collapse top bar';
+  @override
+  String get iosRemoteExpandTopBarLabel => 'Show Bar';
+  @override
+  String get iosRemotePipComingSoonToast =>
+      'System Picture-in-Picture (PiP) arrives in the next milestone';
+  @override
+  String get iosRemoteVirtualSheetTitle => 'Mac Virtual Displays';
+  @override
+  String get iosRemoteVirtualSheetSubtitle =>
+      'Create HiDPI virtual screens on your remote Mac (auto-cleaned on disconnect)';
+  @override
+  String get iosRemoteVirtualCreateSection => 'Create HiDPI Virtual Display';
+
+  @override
+  String get iosCcOrbTooltip => 'Open Star-Core Control Center';
+  @override
+  String get iosCcGroupViewTouch => 'View & Touch';
+  @override
+  String get iosCcGroupQualityBitrate => 'Quality & Bitrate';
+  @override
+  String get iosCcGroupInputClipboard => 'Input & Clipboard';
+  @override
+  String get iosCcGroupSecurityShield => 'Desk Security Shield';
+  @override
+  String get iosCcGroupDevDiag => 'Dev Tools & Diagnostics';
+  @override
+  String get iosCcTouchModeTitle => 'Touch Mode';
+  @override
+  String get iosCcTouchModeTrackpad => 'Trackpad';
+  @override
+  String get iosCcTouchModeDirect => 'Direct Touch';
+  @override
+  String get iosCcTouchModeTrackpadDesc =>
+      'Relative cursor with 2-finger right click & scroll';
+  @override
+  String get iosCcTouchModeDirectDesc =>
+      'Tap directly on remote UI, ideal for iPad';
+  @override
+  String get iosCcAutoHiDpiTitle => 'Mobile HiDPI Auto-Fit';
+  @override
+  String get iosCcAutoHiDpiSubtitle =>
+      'Negotiates crisp logical resolution on connect and restores on disconnect';
+  @override
+  String get iosCcHiDpiAutoBestTag => 'Auto Best';
+  @override
+  String get iosCcHiDpiQuickPresetsLabel => 'Quick Resolutions';
+  @override
+  String get iosCcPipButtonTitle => 'Picture in Picture (PiP)';
+  @override
+  String get iosCcPipButtonSubtitle => 'Keep watching remote AI builds in background';
+  @override
+  String get iosCcOrientationTitle => 'Orientation Lock';
+  @override
+  String get iosCcOrientationAuto => 'Auto';
+  @override
+  String get iosCcOrientationLandscape => 'Landscape';
+  @override
+  String get iosCcOrientationPortrait => 'Portrait';
+  @override
+  String get iosCcTopBarVisibleTitle => 'Show Top Multi-Display Bar';
+  @override
+  String get iosCcTopBarVisibleSubtitle =>
+      'Pull back anytime from the compact top pill when hidden';
+  @override
+  String get iosCcNativeMetalIosTitle => 'Native Metal Display P3';
+  @override
+  String get iosCcNativeMetalIosSubtitleOn =>
+      'Zero-copy VideoToolbox + Metal wide color active';
+  @override
+  String get iosCcNativeMetalIosSubtitleOff =>
+      'Software RGBA fallback active (escape mode)';
+  @override
+  String get iosCcPasteToRemoteBtn => 'Paste to Remote Now';
+  @override
+  String get iosCcPasteToRemoteSubtitle =>
+      'Send local clipboard text or screenshot straight to remote Mac';
+  @override
+  String get iosCcPasteToRemoteSentTextToast =>
+      'Sent clipboard text to remote Mac';
+  @override
+  String get iosCcPasteToRemoteSentImageToast =>
+      'Sent clipboard image to remote Mac';
+  @override
+  String get iosCcPasteToRemoteEmptyToast => 'Local clipboard is empty';
+  @override
+  String get iosCcPasteToRemoteFailedToast =>
+      'Failed to send clipboard, please retry';
+  @override
+  String get iosCcOpenKeyboardBtn => 'Show Keyboard';
+  @override
+  String get iosCcExternalPeripheralsHintTitle =>
+      'External Peripherals & Combos';
+  @override
+  String get iosCcExternalPeripheralsHintBody =>
+      'Bluetooth/Magic Keyboard passthrough and custom dev combos slot ready';
+  @override
+  String get iosCcLockScreenNowBtn => 'Lock Screen Now';
+  @override
+  String get iosCcLockScreenNowToast => 'Sent lock screen command to remote Mac';
+  @override
+  String get iosCcDiagnosticsTile => 'Link & Punch Diagnostics';
+  @override
+  String get iosCcDiagnosticsSubtitle =>
+      'NAT topology · L0–L5 trace · Metal pipeline & report';
 }

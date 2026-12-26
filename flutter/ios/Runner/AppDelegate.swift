@@ -5,6 +5,8 @@ import AVFoundation
 @main
 @objc class AppDelegate: FlutterAppDelegate {
   private var iosHostChannel: FlutterMethodChannel?
+  private var iosEventsChannel: FlutterEventChannel?
+  private var iosNetworkMonitor: VibeIosNetworkMonitor?
   private var pendingLaunchUrl: String?
 
   override func application(
@@ -118,11 +120,62 @@ import AVFoundation
         DispatchQueue.main.async {
           result(VibeIosMetalCanvasManager.shared.destroyCanvas(arguments: args))
         }
+      case "vibeIosReadClipboard":
+        DispatchQueue.main.async {
+          // Security: never log clipboard plaintext or image payloads.
+          let pasteboard = UIPasteboard.general
+          let maxTextBytes = 4 * 1024 * 1024
+          let maxPngBytes = 12 * 1024 * 1024
+
+          if pasteboard.hasStrings {
+            if let text = pasteboard.string, !text.isEmpty {
+              if text.utf8.count > maxTextBytes {
+                result(["format": "error", "reason": "too_large"])
+                return
+              }
+              result(["format": "text", "text": text])
+              return
+            }
+          }
+
+          if pasteboard.hasImages, let image = pasteboard.image {
+            DispatchQueue.global(qos: .userInitiated).async {
+              guard let pngData = image.pngData(), !pngData.isEmpty else {
+                DispatchQueue.main.async { result(nil) }
+                return
+              }
+              if pngData.count > maxPngBytes {
+                DispatchQueue.main.async {
+                  result(["format": "error", "reason": "too_large"])
+                }
+                return
+              }
+              let base64 = pngData.base64EncodedString()
+              DispatchQueue.main.async {
+                result(["format": "png", "base64": base64])
+              }
+            }
+            return
+          }
+
+          result(nil)
+        }
       default:
         result(FlutterMethodNotImplemented)
       }
     }
     iosHostChannel = channel
+
+    if iosEventsChannel == nil {
+      let eventsChannel = FlutterEventChannel(
+        name: "viberemote/ios_events",
+        binaryMessenger: controller.binaryMessenger
+      )
+      let monitor = VibeIosNetworkMonitor()
+      eventsChannel.setStreamHandler(monitor)
+      iosEventsChannel = eventsChannel
+      iosNetworkMonitor = monitor
+    }
   }
 
   public func dummyMethodToEnforceBundling() {

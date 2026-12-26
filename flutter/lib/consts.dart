@@ -227,6 +227,9 @@ const String kOptionDisableUdp = "disable-udp";
 const String kOptionEnableFlutterHttpOnRust = "enable-flutter-http-on-rust";
 const String kOptionVibeBackupRelayServer = "vibe-backup-relay-server";
 const String kOptionVibeAutoRelayOnQos = "vibe-auto-relay-on-qos";
+const String kOptionVibeIosAutoHiDpi = 'vibe-ios-auto-hidpi';
+const String kOptionVibeIosTouchMode = 'vibe-ios-touch-mode';
+const String kOptionVibeIosCustomCombosJson = 'vibe-ios-custom-combos-json';
 
 // builtin options
 const String kOptionHideServerSetting = "hide-server-settings";

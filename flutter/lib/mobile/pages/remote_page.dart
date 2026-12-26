@@ -26,6 +26,7 @@ import '../../models/shortcut_model.dart';
 import '../../utils/image.dart';
 import '../widgets/dialog.dart';
 import '../widgets/custom_scale_widget.dart';
+import './vibe_ios_remote_page.dart';
 
 final initText = '1' * 1024;
 
@@ -68,7 +69,7 @@ bool handleMobileLocalKeyEvent(KeyEvent event,
   return false;
 }
 
-class RemotePage extends StatefulWidget {
+class RemotePage extends StatelessWidget {
   RemotePage(
       {Key? key,
       required this.id,
@@ -85,10 +86,47 @@ class RemotePage extends StatefulWidget {
   final bool? forceRelay;
 
   @override
-  State<RemotePage> createState() => _RemotePageState(id);
+  Widget build(BuildContext context) {
+    if (isIOS) {
+      return VibeIosRemotePage(
+        id: id,
+        loginMethod: loginMethod,
+        password: password,
+        isSharedPassword: isSharedPassword,
+        forceRelay: forceRelay,
+      );
+    }
+    return _LegacyMobileRemotePage(
+      id: id,
+      loginMethod: loginMethod,
+      password: password,
+      isSharedPassword: isSharedPassword,
+      forceRelay: forceRelay,
+    );
+  }
 }
 
-class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
+class _LegacyMobileRemotePage extends StatefulWidget {
+  const _LegacyMobileRemotePage({
+    required this.id,
+    this.loginMethod = '',
+    this.password,
+    this.isSharedPassword,
+    this.forceRelay,
+  });
+
+  final String id;
+  final String loginMethod;
+  final String? password;
+  final bool? isSharedPassword;
+  final bool? forceRelay;
+
+  @override
+  State<_LegacyMobileRemotePage> createState() => _RemotePageState(id);
+}
+
+class _RemotePageState extends State<_LegacyMobileRemotePage>
+    with WidgetsBindingObserver {
   Timer? _timer;
   bool _showBar = !isWebDesktop;
   bool _showGestureHelp = false;

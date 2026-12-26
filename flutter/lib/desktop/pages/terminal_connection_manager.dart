@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
+import 'package:uuid/uuid.dart';
 import '../../models/model.dart';
 
 /// Manages terminal connections to ensure one FFI instance per peer
@@ -9,6 +10,11 @@ class TerminalConnectionManager {
   
   // Track service IDs per peer
   static final Map<String, String> _serviceIds = {};
+
+  /// Allocates a dedicated UUID `SessionID` so terminal sessions never collide
+  /// with mobile's singleton desktop `_constSessionId` when opened nested above
+  /// an active remote desktop session.
+  static UuidValue allocateTerminalSessionId() => const Uuid().v4obj();
 
   /// Get or create an FFI instance for a peer
   static FFI getConnection({
@@ -29,7 +35,7 @@ class TerminalConnectionManager {
 
     // Create new FFI instance for first terminal
     debugPrint('[TerminalConnectionManager] Creating new terminal connection for peer $peerId');
-    final ffi = FFI(null);
+    final ffi = FFI(allocateTerminalSessionId());
     ffi.start(
       peerId,
       password: password,
