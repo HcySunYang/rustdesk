@@ -206,6 +206,18 @@ const leaked = '未翻译字面量';
           .toList()
         ..sort((a, b) => a.path.compareTo(b.path));
 
+      final mobileVibeFiles = dartFiles.where((f) {
+        final normalized = f.path.replaceAll('\\', '/');
+        final fileName = normalized.split('/').last;
+        return normalized.contains('/mobile/') && fileName.startsWith('vibe_');
+      }).toList();
+      expect(
+        mobileVibeFiles.length,
+        greaterThanOrEqualTo(14),
+        reason:
+            'Expected all flutter/lib/mobile/**/vibe_*.dart modules to be covered by CJK guard.',
+      );
+
       for (final file in dartFiles) {
         final normalizedPath = file.path.replaceAll('\\', '/');
         if (normalizedPath.contains('/common/vibe_l10n/')) {
@@ -244,6 +256,11 @@ const leaked = '未翻译字面量';
         final file = File('${libDir.path}/$rel');
         expect(file.existsSync(), isTrue, reason: 'Missing $rel');
         final content = file.readAsStringSync();
+        expect(
+          content.contains('StringsZhCn implements'),
+          isTrue,
+          reason: 'Missing ZhCn mixin in $rel',
+        );
         final enStart = content.indexOf('StringsEn implements');
         expect(enStart, greaterThan(-1), reason: 'Missing En mixin in $rel');
 

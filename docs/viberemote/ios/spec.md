@@ -138,11 +138,35 @@
    - `flutter analyze --no-pub` 0 errors / 0 warnings；
    - `flutter test --no-pub` 全绿，且 `vibe_l10n_guard_test.dart` 与 `vibe_legacy_ui_guard_test.dart` 全面覆盖 `flutter/lib/mobile/vibe_*`（100% 双语、0 旧版弹窗/亮蓝、远控浮层 0 每帧 `BackdropFilter`）；
    - `xcodebuild` / `scripts/build-ios-dev.sh` 与 `deploy/release-ios-testflight.sh --dry-run` 通过且秘密扫描 0 命中。
-3. **真机实测验收清单（由用户在 iPhone + iPad + 公司/家里 Mac 打卡）**：
-   - TestFlight 安装 → 手机号短信登录或点击微信/飞书直通链接激活 → 免密秒连公司 Mac；
-   - 5G / Wi-Fi 触发 `vibe_p2p` P2P 直连（或 Tailscale `utun` 直连）且链路诊断抽屉正常展示；
-   - 手机 HiDPI 自动适配 + 断开 100% 还原公司 Mac 原分辨率；
-   - 相对光标触控板（左/右/滚轮/缩放/拖拽）+ iPad 外接 Magic Keyboard 零冲突；
-   - 语音听写整段中文 Prompt 直发远程 Cursor / VS Code + 软键盘不遮挡；
-   - 端口转发 `localhost:3000` / `5173` 在应用内 `SFSafariViewController` 实时热重载预览 H5；
-   - 切微信/飞书进入系统级画中画 PiP 持续盯 AI 构建，10 分钟不黑屏不闪退，点一下回到全屏远控。
+3. **真机实测验收清单（由用户在 iPhone + iPad + 公司/家里 Mac 打卡 · TestFlight 首版发布前/首版内部测试）**：
+   - **T0 · 本地签名就绪与 TestFlight 上传前门禁**（首次执行一次）：
+     - [ ] 复制模板创建受 `.gitignore` 保护的 `flutter/ios/Flutter/LocalSigning.xcconfig`（`chmod 600`），填入真实 10 位 `DEVELOPMENT_TEAM` 与在 App Store Connect 注册的专属 iOS `PRODUCT_BUNDLE_IDENTIFIER`；
+     - [ ] 执行 `./deploy/release-ios-testflight.sh --dry-run --require-signing` 确认 **`0 failure(s), 0 warning(s)`**；
+     - [ ] 经用户明确批准后执行 `./deploy/release-ios-testflight.sh --apply` 完成 Cloud Signing IPA 导出与 TestFlight 上传，并在 App Store Connect 确认内部测试组可安装。
+   - **T1 · 安装、账号登录与通行码直通（`IOS-1` / `IOS-3`）**：
+     - [ ] TestFlight 安装首开，Light/Dark 液态玻璃首页布局无裁切（iPhone 竖屏 + iPad 横屏分栏），本地网络权限引导可跳系统设置；
+     - [ ] 手机号 `+86` 短信验证码支持 iOS `oneTimeCode` 自动填充登录；或在微信/飞书点击站长直通链接 `viberemote://activate?code=...`（冷/热启动各 1 次）弹出脱敏二次确认并激活账号；
+     - [ ] 同账号设备流正常加载在线态与心跳，点击「进入桌面」免密秒连公司 Mac。
+   - **T2 · 全场景 P2P 打洞、Tailscale 复用与切网秒重连（`IOS-2` / `IOS-5`）**：
+     - [ ] 5G / Wi-Fi 触发 `vibe_p2p` P2P 直连（或开启官方 Tailscale App 走 Tier 3 `utun` 直连），链路诊断抽屉正常展示 NAT 拓扑、`L0–L5` 轨迹与渲染管线徽标；
+     - [ ] 远控中手动切换 Wi-Fi ↔ 5G 及锁屏唤醒回前台，`NWPathMonitor` 触发非阻断重连胶囊并在数秒内自动恢复画面，不卡死在白/黑屏；
+     - [ ] 诊断抽屉「复制脱敏报告」确认 0 公网 IP / 设备 ID / Token / 主域名泄露。
+   - **T3 · 原生 Display P3 Metal 解码渲染、多屏/虚拟屏与 HiDPI 自适应（`IOS-4` / `IOS-5`）**：
+     - [ ] 链路诊断显示 `Metal · NV12 · Display P3`，代码细字色彩与清晰度正常，非 `1:1` 缩放下拖动 CAS 滑块实时生效；
+     - [ ] 控制中心关闭「原生 Metal 硬件直渲」逃生开关热切回退软件 RGBA 无黑屏/闪退，重新打开可恢复硬解；
+     - [ ] 顶部多屏页签可切屏并远程触发 Mac `CGVirtualDisplay` 创建/移除虚拟扩展屏；
+     - [ ] 开启「手机/iPad HiDPI 自适应」连入 2K/4K Mac 后分辨率自动贴合，正常/异常断连后公司 Mac 原分辨率 100% 自动还原；
+     - [ ] 控制中心工位护盾可遥控被控 Mac 隐私黑屏、静音与一键锁屏，断连恢复不留黑屏。
+   - **T4 · 双触控模式、外接妙控键盘与语音/中文 Prompt 直发（`IOS-6`）**：
+     - [ ] iPhone 相对光标触控板（单指移动/左键/双击/轻点按住拖拽、双指右键/连续平滑滚轮/捏合缩放/双击复位）流畅跟手；切换屏幕直触后长按右键与直拖不卡死左键；
+     - [ ] iPad 接入 Magic Keyboard / 蓝牙键鼠后顶栏/控制中心自动显示「外接键鼠直通中」，物理快捷键与滚轮零冲突；
+     - [ ] 底部 Prompt 框支持 iOS 语音听写与中文 IME 整段输入，「发送 / 发送↵」及长文本上行剪贴板直发远程 Cursor / VS Code，软键盘弹出自动上移画布不遮挡光标，收起后归位；
+     - [ ] 自定义 2–4 键开发组合键（保存、触发、恢复默认）重启 App 后持久化生效。
+   - **T5 · 移动开发提效三件套（`IOS-7`）**：
+     - [ ] 一键开启端口转发 `localhost:3000` / `5173`，点击预览在应用内 `SFSafariViewController` 打开远程 H5，改动远程代码确认 HMR 实时热重载不断线；
+     - [ ] 双向文件传输可从 iOS Files / 相册上传至 Mac，并将 Mac 文件下载后经系统分享菜单保存，底部断点续传队列可取消/续传；
+     - [ ] 移动辅助终端显示暗色 `VibeGlass` 界面、扩展快捷键条与顶部悬浮 OSC52 通知条，退出终端不误杀底层桌面会话。
+   - **T6 · 系统级画中画（PiP）与后台防崩（`IOS-8`）**：
+     - [ ] 点击顶栏 `[PiP]` 或切微信/飞书触发自动画中画，悬浮窗持续流畅播放远程 Mac 构建/终端进度；
+     - [ ] 后台 PiP 持续运行 ≥ 10 分钟不黑屏、不出现 `0xdead10cc` GPU 强杀，与第三方音乐/通话混音及中断恢复正常；
+     - [ ] 点击 PiP 还原按钮立即无缝回到全屏远控并恢复交互。

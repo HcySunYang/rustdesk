@@ -45,8 +45,9 @@ final List<_ForbiddenLegacyRule> _legacyUiRules = [
   ),
 ];
 
-/// Files rendered directly over 60fps remote video canvases must never mount
-/// per-frame `BackdropFilter` layers (see `legacy-ui-cleanup-spec.md` §1.2).
+/// Files rendered directly over 60/120fps remote video canvases must never mount
+/// per-frame `BackdropFilter` layers (see `legacy-ui-cleanup-spec.md` §1.2 and
+/// `docs/viberemote/ios/spec.md` §5).
 const Set<String> _zeroBackdropFilterFiles = {
   'lib/common/vibe_glass/vibe_glass_dialogs.dart',
   'lib/common/vibe_glass/vibe_glass_form_dialogs.dart',
@@ -65,11 +66,42 @@ const Set<String> _zeroBackdropFilterFiles = {
   'lib/desktop/widgets/vibe_desk_sync_settings_card.dart',
   'lib/desktop/widgets/vibe_tailscale_settings_card.dart',
   'lib/desktop/widgets/vibe_tailscale_security_dialogs.dart',
+  // iOS / iPadOS remote-video overlays, sheets & devtools surfaces (IOS-3..IOS-9).
+  'lib/mobile/pages/vibe_ios_home_page.dart',
+  'lib/mobile/pages/vibe_ios_port_forward_sheet.dart',
+  'lib/mobile/pages/vibe_ios_remote_page.dart',
+  'lib/mobile/pages/vibe_ios_settings_page.dart',
+  'lib/mobile/pages/file_manager_page.dart',
+  'lib/mobile/pages/terminal_page.dart',
+  'lib/mobile/widgets/vibe_ios_account_sheet.dart',
+  'lib/mobile/widgets/vibe_ios_auth_sheet.dart',
+  'lib/mobile/widgets/vibe_ios_combo_editor_sheet.dart',
+  'lib/mobile/widgets/vibe_ios_control_center_sheet.dart',
+  'lib/mobile/widgets/vibe_ios_diagnostics_sheet.dart',
+  'lib/mobile/widgets/vibe_ios_pass_dialog.dart',
+  'lib/mobile/widgets/vibe_ios_prompt_bar.dart',
+  'lib/mobile/widgets/vibe_ios_reconnect_capsule.dart',
+  'lib/mobile/widgets/vibe_ios_top_bar.dart',
+  'lib/mobile/widgets/vibe_ios_touch_controller.dart',
+};
+
+/// iOS remote-video overlay modules must also avoid mounting `VibeGlassCard`
+/// (which applies a `BackdropFilter` by default) over 60/120fps remote frames.
+const Set<String> _iosZeroGlassCardOverlayFiles = {
+  'lib/mobile/pages/vibe_ios_remote_page.dart',
+  'lib/mobile/pages/vibe_ios_port_forward_sheet.dart',
+  'lib/mobile/widgets/vibe_ios_combo_editor_sheet.dart',
+  'lib/mobile/widgets/vibe_ios_control_center_sheet.dart',
+  'lib/mobile/widgets/vibe_ios_diagnostics_sheet.dart',
+  'lib/mobile/widgets/vibe_ios_prompt_bar.dart',
+  'lib/mobile/widgets/vibe_ios_reconnect_capsule.dart',
+  'lib/mobile/widgets/vibe_ios_top_bar.dart',
+  'lib/mobile/widgets/vibe_ios_touch_controller.dart',
 };
 
 /// Minimal explicit allowlist (`relativePath -> Set<ruleId>`).
-/// Currently empty — macOS `vibe_*` and `vibe_glass` modules have zero legacy
-/// UI violations. Any future exception MUST list exact file + rule + reason.
+/// Currently empty — macOS & iOS `vibe_*` and `vibe_glass` modules have zero
+/// legacy UI violations. Any future exception MUST list exact file + rule + reason.
 const Map<String, Set<String>> _allowedLegacyUiViolations = {};
 
 /// Strips `//` line comments and `/* ... */` block comments while preserving
@@ -270,9 +302,10 @@ Directory _resolveFlutterRoot() {
 
 List<File> _collectTargetVibeFiles(Directory flutterRoot) {
   final files = <File>[];
-  final desktopDir = Directory('${flutterRoot.path}/lib/desktop');
-  if (desktopDir.existsSync()) {
-    for (final entity in desktopDir.listSync(recursive: true)) {
+  for (final subDirName in const ['desktop', 'mobile']) {
+    final dir = Directory('${flutterRoot.path}/lib/$subDirName');
+    if (!dir.existsSync()) continue;
+    for (final entity in dir.listSync(recursive: true)) {
       if (entity is! File) continue;
       final normalized = entity.path.replaceAll('\\', '/');
       final fileName = normalized.split('/').last;
@@ -315,12 +348,24 @@ const bad3 = MyTheme.accent;
   });
 
   test(
-      'vibe_* desktop and vibe_glass files contain zero legacy Material 2 / RustDesk UI patterns',
+      'vibe_* desktop, mobile and vibe_glass files contain zero legacy Material 2 / RustDesk UI patterns',
       () {
     final flutterRoot = _resolveFlutterRoot();
     final rootPrefix = '${flutterRoot.path.replaceAll('\\', '/')}/';
     final targets = _collectTargetVibeFiles(flutterRoot);
-    expect(targets.length, greaterThanOrEqualTo(15));
+    final desktopTargets = targets
+        .where((f) => f.path.replaceAll('\\', '/').contains('/lib/desktop/'))
+        .toList();
+    final mobileTargets = targets
+        .where((f) => f.path.replaceAll('\\', '/').contains('/lib/mobile/'))
+        .toList();
+    expect(desktopTargets.length, greaterThanOrEqualTo(15));
+    expect(
+      mobileTargets.length,
+      greaterThanOrEqualTo(14),
+      reason:
+          'All lib/mobile/**/vibe_*.dart modules must be covered by the legacy UI guard.',
+    );
 
     final violations = <String>[];
     for (final file in targets) {
@@ -339,23 +384,55 @@ const bad3 = MyTheme.accent;
     );
   });
 
-  test('remote-video overlay modules contain zero per-frame BackdropFilter',
+  test('remote-video overlay and mobile vibe_* modules contain zero per-frame BackdropFilter',
       () {
     final flutterRoot = _resolveFlutterRoot();
+    final rootPrefix = '${flutterRoot.path.replaceAll('\\', '/')}/';
     final backdropRule = [
       _ForbiddenLegacyRule(
         'BackdropFilter',
         RegExp(r'\bBackdropFilter\b'),
-        'Avoid per-frame BackdropFilter over 60fps remote video canvases.',
+        'Avoid per-frame BackdropFilter over 60/120fps remote video canvases.',
       ),
     ];
 
+    final checkedRelPaths = <String>{..._zeroBackdropFilterFiles};
+    final mobileDir = Directory('${flutterRoot.path}/lib/mobile');
+    if (mobileDir.existsSync()) {
+      for (final entity in mobileDir.listSync(recursive: true)) {
+        if (entity is! File) continue;
+        final normalized = entity.path.replaceAll('\\', '/');
+        final fileName = normalized.split('/').last;
+        if (fileName.startsWith('vibe_') && fileName.endsWith('.dart')) {
+          final relPath = normalized.startsWith(rootPrefix)
+              ? normalized.substring(rootPrefix.length)
+              : normalized;
+          checkedRelPaths.add(relPath);
+        }
+      }
+    }
+
     final violations = <String>[];
-    for (final relPath in _zeroBackdropFilterFiles) {
+    for (final relPath in checkedRelPaths.toList()..sort()) {
       final file = File('${flutterRoot.path}/$relPath');
       expect(file.existsSync(), isTrue, reason: 'Missing expected file $relPath');
       violations.addAll(
         _scanLegacyUiViolations(relPath, file.readAsStringSync(), backdropRule),
+      );
+    }
+
+    final glassCardRule = [
+      _ForbiddenLegacyRule(
+        'VibeGlassCard-over-video',
+        RegExp(r'\bVibeGlassCard\b'),
+        'Avoid mounting blurred VibeGlassCard directly over 60/120fps iOS remote video.',
+      ),
+    ];
+    for (final relPath in _iosZeroGlassCardOverlayFiles) {
+      final file = File('${flutterRoot.path}/$relPath');
+      expect(file.existsSync(), isTrue, reason: 'Missing expected file $relPath');
+      violations.addAll(
+        _scanLegacyUiViolations(relPath, file.readAsStringSync(), glassCardRule),
       );
     }
 
