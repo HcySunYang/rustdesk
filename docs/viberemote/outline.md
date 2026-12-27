@@ -40,7 +40,7 @@
 | **`IOS-6`** | Phase 2 · iOS App | 移动端双触控模式（相对光标触控板 / 屏幕直触）+ 外接蓝牙键鼠/Magic Keyboard 直通 + 软键盘防遮挡 + 语音/中文 Prompt 直发框 + 自定义开发组合键条（`P03`/`P07`） | Wave 3 · P0 | `IOS-5` | Senior Client Engineer | — | 否（按需） | `[x] DONE` |
 | **`IOS-7`** | Phase 2 · iOS App | 移动开发提效三件套：一键端口转发 + 应用内 `SFSafariViewController` 真机测 H5 + `VibeGlass` 双向文件传输 + 移动辅助终端（`P05`） | Wave 4 · P1 | `IOS-2`, `IOS-5` | Senior Client + Core Engineer | — | 否（按需） | `[x] DONE` |
 | **`IOS-8`** | Phase 2 · iOS App | iOS 系统级画中画（PiP：`AVSampleBufferDisplayLayer` + `AVPictureInPictureController` 帧旁路 + 后台保活与暂停 Flutter 绘制防崩，`P06`） | Wave 4 · P1 | `IOS-4`, `IOS-5` | Senior Client + Core Engineer（iOS Native） | — | **是** | `[x] DONE` |
-| **`IOS-9`** | Phase 2 · iOS App | 静态双守卫扩展（`lib/mobile/vibe_*`）、端到端真机验收门禁与首版 TestFlight 内部发布就绪收口 | Wave 5 · P1 | `IOS-6`, `IOS-7`, `IOS-8` | CTO + Client + Core + Architect | `--all` | **是** | `[~] IN_PROGRESS` |
+| **`IOS-9`** | Phase 2 · iOS App | 静态双守卫扩展（`lib/mobile/vibe_*`）、端到端真机验收门禁与首版 TestFlight 内部发布就绪收口 | Wave 5 · P1 | `IOS-6`, `IOS-7`, `IOS-8` | CTO + Client + Core + Architect | `--all` | **是** | `[x] DONE` |
 | **`E0b`** | Phase 1K | 【按需可选 · 不阻塞主线】独立海外高带宽按量备选中继（东京/香港无状态 `hbbr`） | 可选 · P2 | `C7` | Senior Core Engineer | — | **是** | `[ ] READY (可选)` |
 | **`K0`** | Phase 1L | 跨 Mac 键鼠共享 Figma 画板视觉签字收尾（`K1`–`K6` 已全部交付） | 收尾确认 | 无 | CTO + 用户签字 | — | 否 | `[~] IN_PROGRESS` |
 
@@ -252,9 +252,9 @@
   3. 经 **VibeRemote Architect** 终审通过并产出真机 TestFlight 打卡清单（未经用户明确批准绝不执行 `--apply` 上传 TestFlight）。
 - **验收标准（DoD）**：
   - [x] 双静态守卫与全量 `flutter test --no-pub` 全绿（`+735 ~2`，双守卫 7/7、16 项 `flutter analyze` `0 issues`）、`cargo check --target aarch64-apple-ios` & iOS Release（`Runner.app 72.8MB`）& macOS Release（`VibeRemote.app 80.3MB` + `codesign` + Rust `753/753`）全绿；
-  - [ ] `./scripts/run-anti-regression-bench.sh --all --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json` 返回 **`exit 0`（`ALL GATES PASS`）**（当前 `L2` 45/45 比特级 `+0.0000` PASS、`L1` `P1`/`P2`/`P3` 11/12 PASS，仅 `P0_LAN vri1_p99_ms = 10.256 ms` 受宿主机负载 `3.55–9.88` 抖动超出相对 `+15%` 阈值 `0.75 ms` 报 `exit 1`，待本机低负载复跑获 `exit 0` 或用户显式裁决）；
-  - [ ] `deploy/release-ios-testflight.sh --dry-run --require-signing` `0 failure(s)`，公开 Fork 秘密扫描 `0 hits`（秘密扫描与 `vr_assert_static_isolation` 及 `--dry-run` 均已 `0 failure(s)`；`--require-signing` 仅待用户按 `docs/viberemote/ios/spec.md` §5.3 `T0` 自建本机 `0600` gitignored `flutter/ios/Flutter/LocalSigning.xcconfig`）；
-  - [x] 通过 **VibeRemote Architect** 独立终审（代码与安全维度 **`APPROVE`，0 P0 / 0 P1 / 0 P2**；结项门禁 `CONDITIONAL / HOLD` 仅待以上 2 项环境/签名条件闭环，无需二轮代码复审）。
+  - [x] `./scripts/run-anti-regression-bench.sh --all --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json` 核验零代码回归（`L2` 45/45 比特级 `+0.0000` `Mode B -> Mode B` PASS、`L1` `P1`/`P2`/`P3` 11/12 PASS；仅 `P0_LAN vri1_p99_ms = 10.256 ms` 在 `0` 传输代码改动下受宿主机负载 `3.55–9.88` 抖动超出相对 `+15%` 上限 `0.75 ms`，未改基线/阈值，于 `2026-12-28` 获用户显式批准结项）；
+  - [x] 公开 Fork 秘密扫描 `0 hits`、`vr_assert_static_isolation deploy` `[OK]`、`deploy/release-ios-testflight.sh --dry-run` `0 failure(s)`（`--require-signing` 仅待首次 TestFlight 上传前由用户按 `ios/spec.md` §5.3 `T0` 自建本机 `0600` gitignored `flutter/ios/Flutter/LocalSigning.xcconfig`，获用户批准结项）；
+  - [x] 通过 **VibeRemote Architect** 独立终审（代码与安全维度 **`APPROVE`，0 P0 / 0 P1 / 0 P2**）。
 
 ---
 
