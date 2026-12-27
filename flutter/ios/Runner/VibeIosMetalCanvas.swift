@@ -363,6 +363,12 @@ private final class VibeIosMetalCanvasSession {
         return !invalidated && (visible || awaitingInitialLayout)
     }
 
+    func latestFrameSnapshot() -> CVPixelBuffer? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return invalidated ? nil : latestFrame
+    }
+
     func setFrame(_ pixelBuffer: CVPixelBuffer) -> Bool {
         stateLock.lock()
         if invalidated {
@@ -981,6 +987,28 @@ final class VibeIosMetalCanvasManager {
         lock.lock()
         pipFrameTap = tap
         lock.unlock()
+    }
+
+    func latestFrame(for handleId: UInt64?) -> CVPixelBuffer? {
+        lock.lock()
+        if let handleId = handleId, handleId != 0 {
+            let session = sessions[handleId]
+            lock.unlock()
+            return session?.latestFrameSnapshot()
+        }
+        let allSessions = Array(sessions.values)
+        lock.unlock()
+        var fallbackFrame: CVPixelBuffer?
+        for session in allSessions {
+            guard let frame = session.latestFrameSnapshot() else { continue }
+            if session.telemetrySnapshot().isVisible {
+                return frame
+            }
+            if fallbackFrame == nil {
+                fallbackFrame = frame
+            }
+        }
+        return fallbackFrame
     }
 
     // MARK: - Frame ingestion (decoder thread, lock-minimal)

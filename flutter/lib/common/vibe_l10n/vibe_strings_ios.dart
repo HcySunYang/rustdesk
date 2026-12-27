@@ -67,13 +67,13 @@ abstract interface class VibeIosStrings {
   String iosSettingsTestFlightAvailable(String version);
   String get iosSettingsOpenTestFlightBtn;
 
-  // --- iOS Remote Top Bar & Virtual Displays (IOS-5) ---
+  // --- iOS Remote Top Bar & Virtual Displays (IOS-5 / IOS-8) ---
   String get iosRemoteBackTooltip;
   String get iosRemotePipTooltip;
+  String get iosRemotePipActiveTooltip;
   String get iosRemoteControlCenterTooltip;
   String get iosRemoteCollapseTopBarTooltip;
   String get iosRemoteExpandTopBarLabel;
-  String get iosRemotePipComingSoonToast;
   String get iosRemoteVirtualSheetTitle;
   String get iosRemoteVirtualSheetSubtitle;
   String get iosRemoteVirtualCreateSection;
@@ -96,6 +96,17 @@ abstract interface class VibeIosStrings {
   String get iosCcHiDpiQuickPresetsLabel;
   String get iosCcPipButtonTitle;
   String get iosCcPipButtonSubtitle;
+  String get iosCcPipActiveBadge;
+  String get iosCcPipUnsupportedBadge;
+  String get iosCcPipAutoStartTitle;
+  String get iosCcPipAutoStartSubtitle;
+  String get iosPipActiveToast;
+  String get iosPipRestoredToast;
+  String get iosPipUnsupportedToast;
+  String get iosPipNotReadyToast;
+  String get iosPipFailedToast;
+  String get iosPipAutoStartEnabledToast;
+  String get iosPipAutoStartDisabledToast;
   String get iosCcOrientationTitle;
   String get iosCcOrientationAuto;
   String get iosCcOrientationLandscape;
@@ -346,13 +357,13 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   @override
   String get iosRemotePipTooltip => '系统画中画 (PiP)';
   @override
+  String get iosRemotePipActiveTooltip => '退出画中画 (PiP)';
+  @override
   String get iosRemoteControlCenterTooltip => '星核控制中心';
   @override
   String get iosRemoteCollapseTopBarTooltip => '收起顶栏';
   @override
   String get iosRemoteExpandTopBarLabel => '展开顶栏';
-  @override
-  String get iosRemotePipComingSoonToast => '系统画中画 (PiP) 将于下一阶段独立上线';
   @override
   String get iosRemoteVirtualSheetTitle => 'Mac 虚拟扩展屏';
   @override
@@ -395,6 +406,28 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   String get iosCcPipButtonTitle => '画中画小窗 (PiP)';
   @override
   String get iosCcPipButtonSubtitle => '后台悬浮盯远程 AI 构建进度';
+  @override
+  String get iosCcPipActiveBadge => '运行中';
+  @override
+  String get iosCcPipUnsupportedBadge => '不支持';
+  @override
+  String get iosCcPipAutoStartTitle => '切后台自动画中画';
+  @override
+  String get iosCcPipAutoStartSubtitle => '会话内切回桌面时自动浮窗，随时盯远程 AI 进度';
+  @override
+  String get iosPipActiveToast => '已开启系统画中画，切至后台可继续观看';
+  @override
+  String get iosPipRestoredToast => '已从画中画回到远程桌面';
+  @override
+  String get iosPipUnsupportedToast => '当前设备或系统设置不支持画中画，请在 iOS 设置中开启';
+  @override
+  String get iosPipNotReadyToast => '画中画尚未就绪，请等待远程画面出现后重试';
+  @override
+  String get iosPipFailedToast => '启动画中画失败，请稍后重试';
+  @override
+  String get iosPipAutoStartEnabledToast => '已开启切后台自动画中画';
+  @override
+  String get iosPipAutoStartDisabledToast => '已关闭切后台自动画中画';
   @override
   String get iosCcOrientationTitle => '屏幕方向锁定';
   @override
@@ -777,14 +810,13 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   @override
   String get iosRemotePipTooltip => 'Picture in Picture (PiP)';
   @override
+  String get iosRemotePipActiveTooltip => 'Exit Picture in Picture (PiP)';
+  @override
   String get iosRemoteControlCenterTooltip => 'Star-Core Control Center';
   @override
   String get iosRemoteCollapseTopBarTooltip => 'Collapse top bar';
   @override
   String get iosRemoteExpandTopBarLabel => 'Show Bar';
-  @override
-  String get iosRemotePipComingSoonToast =>
-      'System Picture-in-Picture (PiP) arrives in the next milestone';
   @override
   String get iosRemoteVirtualSheetTitle => 'Mac Virtual Displays';
   @override
@@ -830,6 +862,34 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   String get iosCcPipButtonTitle => 'Picture in Picture (PiP)';
   @override
   String get iosCcPipButtonSubtitle => 'Keep watching remote AI builds in background';
+  @override
+  String get iosCcPipActiveBadge => 'Active';
+  @override
+  String get iosCcPipUnsupportedBadge => 'Unavailable';
+  @override
+  String get iosCcPipAutoStartTitle => 'Auto PiP in Background';
+  @override
+  String get iosCcPipAutoStartSubtitle =>
+      'Automatically enter PiP when switching away during a session';
+  @override
+  String get iosPipActiveToast =>
+      'Picture in Picture active — keep watching in background';
+  @override
+  String get iosPipRestoredToast =>
+      'Returned to remote desktop from Picture in Picture';
+  @override
+  String get iosPipUnsupportedToast =>
+      'Picture in Picture is unavailable on this device or disabled in iOS Settings';
+  @override
+  String get iosPipNotReadyToast =>
+      'Picture in Picture is not ready yet — wait for video and retry';
+  @override
+  String get iosPipFailedToast =>
+      'Failed to start Picture in Picture, please retry';
+  @override
+  String get iosPipAutoStartEnabledToast => 'Auto Picture in Picture enabled';
+  @override
+  String get iosPipAutoStartDisabledToast => 'Auto Picture in Picture disabled';
   @override
   String get iosCcOrientationTitle => 'Orientation Lock';
   @override

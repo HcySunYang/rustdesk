@@ -244,6 +244,545 @@ void handleVibeIosCanvasPointerDownFocus({
   }
 }
 
+/// Lifecycle state of iOS system Picture-in-Picture (IOS-8).
+enum VibeIosPipStatus {
+  inactive,
+  starting,
+  active,
+  unsupported,
+  failed,
+}
+
+/// Immutable snapshot of iOS PiP capability, active state, and auto-start pref.
+class VibeIosPipStateSnapshot {
+  const VibeIosPipStateSnapshot({
+    required this.supported,
+    required this.status,
+    required this.autoStart,
+    this.lastFailureReason,
+  });
+
+  static const VibeIosPipStateSnapshot initial = VibeIosPipStateSnapshot(
+    supported: true,
+    status: VibeIosPipStatus.inactive,
+    autoStart: false,
+  );
+
+  final bool supported;
+  final VibeIosPipStatus status;
+  final bool autoStart;
+  final String? lastFailureReason;
+
+  bool get isActive => status == VibeIosPipStatus.active;
+  bool get isStarting => status == VibeIosPipStatus.starting;
+  bool get shouldFeedSoftFrames =>
+      supported &&
+      (autoStart ||
+          status == VibeIosPipStatus.starting ||
+          status == VibeIosPipStatus.active);
+
+  VibeIosPipStateSnapshot copyWith({
+    bool? supported,
+    VibeIosPipStatus? status,
+    bool? autoStart,
+    String? lastFailureReason,
+    bool clearFailureReason = false,
+  }) {
+    return VibeIosPipStateSnapshot(
+      supported: supported ?? this.supported,
+      status: status ?? this.status,
+      autoStart: autoStart ?? this.autoStart,
+      lastFailureReason: clearFailureReason
+          ? null
+          : (lastFailureReason ?? this.lastFailureReason),
+    );
+  }
+}
+
+/// Host bridge abstraction for iOS native `VibeIosPipController`.
+abstract class VibeIosPipHostBackend {
+  Future<bool> isPipSupported();
+  Future<({bool ok, String? reason})> startPip({
+    int? handleId,
+    bool? autoStart,
+  });
+  Future<bool> stopPip({bool teardown = false});
+  Future<bool> setPipAutoStart({
+    required bool enabled,
+    int? handleId,
+    bool? sessionActive,
+  });
+  Future<bool> getPipAutoStart();
+  Future<bool> feedPipSoftFrame({
+    required Uint8List bytes,
+    required int width,
+    required int height,
+    int? stride,
+  });
+}
+
+class _MethodChannelVibeIosPipHostBackend implements VibeIosPipHostBackend {
+  const _MethodChannelVibeIosPipHostBackend();
+
+  static const MethodChannel _channel = MethodChannel('viberemote/ios_host');
+
+  @override
+  Future<bool> isPipSupported() async {
+    try {
+      return await _channel.invokeMethod<bool>('vibeIosIsPipSupported') ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<({bool ok, String? reason})> startPip({
+    int? handleId,
+    bool? autoStart,
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<dynamic>(
+        'vibeIosStartPip',
+        <String, dynamic>{
+          if (handleId != null && handleId != 0) 'handleId': handleId,
+          if (autoStart != null) 'autoStart': autoStart,
+        },
+      );
+      if (raw is Map) {
+        return (
+          ok: raw['ok'] == true,
+          reason: raw['reason']?.toString(),
+        );
+      }
+      return (ok: false, reason: 'system_error');
+    } catch (_) {
+      return (ok: false, reason: 'system_error');
+    }
+  }
+
+  @override
+  Future<bool> stopPip({bool teardown = false}) async {
+    try {
+      return await _channel.invokeMethod<bool>(
+            'vibeIosStopPip',
+            <String, dynamic>{'teardown': teardown},
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> setPipAutoStart({
+    required bool enabled,
+    int? handleId,
+    bool? sessionActive,
+  }) async {
+    try {
+      return await _channel.invokeMethod<bool>(
+            'vibeIosSetPipAutoStart',
+            <String, dynamic>{
+              'enabled': enabled,
+              if (handleId != null && handleId != 0) 'handleId': handleId,
+              if (sessionActive != null) 'sessionActive': sessionActive,
+            },
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> getPipAutoStart() async {
+    try {
+      return await _channel.invokeMethod<bool>('vibeIosGetPipAutoStart') ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> feedPipSoftFrame({
+    required Uint8List bytes,
+    required int width,
+    required int height,
+    int? stride,
+  }) async {
+    try {
+      return await _channel.invokeMethod<bool>(
+            'vibeIosFeedPipSoftFrame',
+            <String, dynamic>{
+              'bytes': bytes,
+              'width': width,
+              'height': height,
+              if (stride != null) 'stride': stride,
+            },
+          ) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+}
+
+/// Pure policy deciding whether Flutter software/Impeller frame & cursor
+/// decoding must pause on iOS to prevent background GPU termination.
+bool shouldPauseVibeIosFlutterRendering({
+  required bool isIOSHost,
+  required AppLifecycleState lifecycleState,
+  required bool isPipActive,
+}) {
+  if (!isIOSHost) {
+    return false;
+  }
+  return lifecycleState == AppLifecycleState.paused ||
+      lifecycleState == AppLifecycleState.hidden;
+}
+
+/// Testable state machine orchestrating iOS PiP lifecycle, auto-start sync,
+/// native event transitions, and throttled single-flight software BGRA bypass.
+class VibeIosPipStateController extends ChangeNotifier {
+  VibeIosPipStateController({
+    VibeIosPipHostBackend? backend,
+    DateTime Function()? nowProvider,
+    Duration softFrameMinInterval = const Duration(milliseconds: 66),
+  })  : _backend = backend ?? const _MethodChannelVibeIosPipHostBackend(),
+        _nowProvider = nowProvider ?? DateTime.now,
+        _softFrameMinInterval = softFrameMinInterval;
+
+  static const int kMaxSoftFrameDimension = 8192;
+
+  final VibeIosPipHostBackend _backend;
+  final DateTime Function() _nowProvider;
+  final Duration _softFrameMinInterval;
+
+  VibeIosPipStateSnapshot _snapshot = VibeIosPipStateSnapshot.initial;
+  VibeIosPipStateSnapshot get snapshot => _snapshot;
+
+  bool _initialized = false;
+  bool _disposed = false;
+  bool _teardownSent = false;
+  bool _sessionActive = false;
+  int _activeHandleId = 0;
+  bool _softFrameInFlight = false;
+  DateTime? _lastSoftFrameSentAt;
+
+  void _updateSnapshot(VibeIosPipStateSnapshot next) {
+    if (_disposed) return;
+    final changed = next.supported != _snapshot.supported ||
+        next.status != _snapshot.status ||
+        next.autoStart != _snapshot.autoStart ||
+        next.lastFailureReason != _snapshot.lastFailureReason;
+    _snapshot = next;
+    if (changed) {
+      notifyListeners();
+    }
+  }
+
+  Future<VibeIosPipStateSnapshot> initialize({
+    int handleId = 0,
+    bool sessionActive = false,
+  }) async {
+    if (_disposed) return _snapshot;
+    _activeHandleId = handleId;
+    _sessionActive = sessionActive;
+
+    final supported = await _backend.isPipSupported();
+    final autoStart = supported ? await _backend.getPipAutoStart() : false;
+    if (_disposed) return _snapshot;
+
+    _initialized = true;
+    _teardownSent = false;
+    if (!supported) {
+      _updateSnapshot(
+        const VibeIosPipStateSnapshot(
+          supported: false,
+          status: VibeIosPipStatus.unsupported,
+          autoStart: false,
+        ),
+      );
+      return _snapshot;
+    }
+
+    _updateSnapshot(
+      VibeIosPipStateSnapshot(
+        supported: true,
+        status: VibeIosPipStatus.inactive,
+        autoStart: autoStart,
+      ),
+    );
+    if (autoStart && _sessionActive) {
+      await _backend.setPipAutoStart(
+        enabled: true,
+        handleId: _activeHandleId > 0 ? _activeHandleId : null,
+        sessionActive: true,
+      );
+    }
+    return _snapshot;
+  }
+
+  Future<({bool ok, String? reason})> startPip({int? handleId}) async {
+    if (_disposed) return (ok: false, reason: 'disposed');
+    if (!_initialized) {
+      await initialize(
+        handleId: handleId ?? _activeHandleId,
+        sessionActive: true,
+      );
+      if (_disposed) return (ok: false, reason: 'disposed');
+    }
+    if (!_snapshot.supported) {
+      _updateSnapshot(
+        _snapshot.copyWith(
+          supported: false,
+          status: VibeIosPipStatus.unsupported,
+          autoStart: false,
+          lastFailureReason: 'unsupported',
+        ),
+      );
+      return (ok: false, reason: 'unsupported');
+    }
+
+    _sessionActive = true;
+    _teardownSent = false;
+    if (handleId != null && handleId > 0) {
+      _activeHandleId = handleId;
+    }
+    _updateSnapshot(
+      _snapshot.copyWith(
+        status: VibeIosPipStatus.starting,
+        clearFailureReason: true,
+      ),
+    );
+
+    final res = await _backend.startPip(
+      handleId: _activeHandleId > 0 ? _activeHandleId : null,
+      autoStart: _snapshot.autoStart,
+    );
+    if (_disposed) return (ok: false, reason: 'disposed');
+    if (!res.ok) {
+      final reason = res.reason ?? 'system_error';
+      if (reason == 'unsupported') {
+        _updateSnapshot(
+          _snapshot.copyWith(
+            supported: false,
+            status: VibeIosPipStatus.unsupported,
+            autoStart: false,
+            lastFailureReason: reason,
+          ),
+        );
+      } else {
+        _updateSnapshot(
+          _snapshot.copyWith(
+            status: VibeIosPipStatus.failed,
+            lastFailureReason: reason,
+          ),
+        );
+      }
+    }
+    return res;
+  }
+
+  Future<bool> stopPip({bool teardown = false}) async {
+    if (teardown) {
+      if (_teardownSent) return true;
+      _teardownSent = true;
+      _sessionActive = false;
+      _activeHandleId = 0;
+      _softFrameInFlight = false;
+      _lastSoftFrameSentAt = null;
+      if (!_disposed) {
+        _updateSnapshot(
+          _snapshot.copyWith(
+            status: _snapshot.supported
+                ? VibeIosPipStatus.inactive
+                : VibeIosPipStatus.unsupported,
+            clearFailureReason: true,
+          ),
+        );
+      }
+      return await _backend.stopPip(teardown: true);
+    }
+
+    final ok = await _backend.stopPip(teardown: false);
+    if (!_disposed && _snapshot.supported) {
+      _updateSnapshot(
+        _snapshot.copyWith(
+          status: VibeIosPipStatus.inactive,
+          clearFailureReason: true,
+        ),
+      );
+    }
+    return ok;
+  }
+
+  Future<bool> setAutoStart(
+    bool enabled, {
+    int? handleId,
+    bool? sessionActive,
+  }) async {
+    if (_disposed) return false;
+    if (enabled && !_snapshot.supported) return false;
+
+    if (handleId != null && handleId > 0) {
+      _activeHandleId = handleId;
+    }
+    if (sessionActive != null) {
+      _sessionActive = sessionActive;
+    }
+    _teardownSent = false;
+
+    final ok = await _backend.setPipAutoStart(
+      enabled: enabled,
+      handleId: _activeHandleId > 0 ? _activeHandleId : null,
+      sessionActive: _sessionActive,
+    );
+    if (_disposed) return false;
+    if (ok) {
+      _updateSnapshot(_snapshot.copyWith(autoStart: enabled));
+    }
+    return ok;
+  }
+
+  Future<void> syncSessionActiveHandle(
+    int handleId, {
+    bool sessionActive = true,
+  }) async {
+    if (_disposed) return;
+    final changed =
+        handleId != _activeHandleId || sessionActive != _sessionActive;
+    _activeHandleId = handleId;
+    _sessionActive = sessionActive;
+    if (sessionActive) {
+      _teardownSent = false;
+    }
+    if (!_initialized || !_snapshot.supported) return;
+    if (changed &&
+        (_snapshot.autoStart || _snapshot.isActive || _snapshot.isStarting)) {
+      await _backend.setPipAutoStart(
+        enabled: _snapshot.autoStart,
+        handleId: _activeHandleId > 0 ? _activeHandleId : null,
+        sessionActive: _sessionActive,
+      );
+    }
+  }
+
+  /// Processes a native `pipStateChanged` event map and returns the normalized
+  /// state string (`active` | `restored` | `stopped` | `failed`) if handled.
+  String? handleNativeEvent(Map<dynamic, dynamic> event) {
+    if (_disposed) return null;
+    if (event['type']?.toString() != 'pipStateChanged') return null;
+    final state = event['state']?.toString() ?? '';
+    final reason = event['reason']?.toString();
+    switch (state) {
+      case 'active':
+        _updateSnapshot(
+          _snapshot.copyWith(
+            supported: true,
+            status: VibeIosPipStatus.active,
+            clearFailureReason: true,
+          ),
+        );
+        return 'active';
+      case 'restored':
+        _updateSnapshot(
+          _snapshot.copyWith(
+            status: VibeIosPipStatus.inactive,
+            clearFailureReason: true,
+          ),
+        );
+        return 'restored';
+      case 'stopped':
+        _updateSnapshot(
+          _snapshot.copyWith(
+            status: _snapshot.supported
+                ? VibeIosPipStatus.inactive
+                : VibeIosPipStatus.unsupported,
+            clearFailureReason: true,
+          ),
+        );
+        return 'stopped';
+      case 'failed':
+        if (reason == 'unsupported') {
+          _updateSnapshot(
+            _snapshot.copyWith(
+              supported: false,
+              status: VibeIosPipStatus.unsupported,
+              autoStart: false,
+              lastFailureReason: reason,
+            ),
+          );
+        } else {
+          _updateSnapshot(
+            _snapshot.copyWith(
+              status: VibeIosPipStatus.failed,
+              lastFailureReason: reason ?? 'system_error',
+            ),
+          );
+        }
+        return 'failed';
+      default:
+        return null;
+    }
+  }
+
+  /// Forwards a software-decoded BGRA frame to native `AVSampleBufferDisplayLayer`
+  /// when PiP is active/starting or auto-start is armed, enforcing single-flight
+  /// backpressure, ~15fps throttling, and strict bounds checking.
+  bool onSoftRgbaFrame(int display, Uint8List bgra, int width, int height) {
+    if (_disposed || !_snapshot.shouldFeedSoftFrames || _softFrameInFlight) {
+      return false;
+    }
+    if (width < 1 ||
+        width > kMaxSoftFrameDimension ||
+        height < 1 ||
+        height > kMaxSoftFrameDimension) {
+      return false;
+    }
+    final stride = width * 4;
+    final requiredBytes = stride * height;
+    if (bgra.length < requiredBytes) {
+      return false;
+    }
+    final now = _nowProvider();
+    if (_lastSoftFrameSentAt != null &&
+        now.difference(_lastSoftFrameSentAt!) < _softFrameMinInterval) {
+      return false;
+    }
+
+    _softFrameInFlight = true;
+    _lastSoftFrameSentAt = now;
+    final frameCopy = Uint8List.fromList(
+      Uint8List.sublistView(bgra, 0, requiredBytes),
+    );
+    unawaited(
+      _backend
+          .feedPipSoftFrame(
+        bytes: frameCopy,
+        width: width,
+        height: height,
+        stride: stride,
+      )
+          .whenComplete(() {
+        _softFrameInFlight = false;
+      }),
+    );
+    return true;
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    if (!_teardownSent) {
+      unawaited(stopPip(teardown: true));
+    }
+    super.dispose();
+  }
+}
+
 /// Primary iOS / iPadOS remote desktop viewport (`P03` / `P04` / `P06` / `P07b`
 /// Light & Dark).
 ///
@@ -303,10 +842,15 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   // IOS-4 native CAMetalLayer underlay viewport & layout sync.
   final GlobalKey _canvasViewportKey = GlobalKey();
   Worker? _iosDisplayWorker;
+  Worker? _iosOutputPtrWorker;
   bool _iosMetalSyncScheduled = false;
 
   // IOS-5 native network/wake EventChannel stream.
   StreamSubscription<dynamic>? _iosEventsSubscription;
+
+  // IOS-8 system Picture-in-Picture controller & lifecycle tracker.
+  late final VibeIosPipStateController _pipController;
+  AppLifecycleState _appLifecycleState = AppLifecycleState.resumed;
 
   // IOS-5 mobile HiDPI auto-matcher & original resolution tracker.
   final VibeIosAutoHiDpiMatcher _hiDpiMatcher = VibeIosAutoHiDpiMatcher();
@@ -413,6 +957,15 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         .clamp(0, 50);
 
     _ownedSessionId = gFFI.sessionId;
+    _pipController = VibeIosPipStateController()..addListener(_onPipStateChanged);
+    gFFI.iosPipSoftFrameCallback = _pipController.onSoftRgbaFrame;
+    unawaited(
+      _pipController.initialize(
+        handleId: gFFI.iosRenderTexture.activeOutputPtr.value,
+        sessionActive: false,
+      ),
+    );
+
     gFFI.ffiModel.updateEventListener(sessionId, widget.id);
     gFFI.start(
       widget.id,
@@ -450,6 +1003,12 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         _refreshSessionOptions();
         _syncTouchModeToFfiModel();
         _tryAutoMatchMobileHiDpi();
+        unawaited(
+          _pipController.syncSessionActiveHandle(
+            gFFI.iosRenderTexture.activeOutputPtr.value,
+            sessionActive: true,
+          ),
+        );
       }
     });
 
@@ -461,6 +1020,16 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _iosDisplayWorker = ever(CurrentDisplayState.find(widget.id), (int d) {
       gFFI.iosRenderTexture.updateCurrentDisplay(d);
       _scheduleIosMetalCanvasSync();
+    });
+    _iosOutputPtrWorker =
+        ever(gFFI.iosRenderTexture.activeOutputPtr, (int ptr) {
+      if (!mounted) return;
+      unawaited(
+        _pipController.syncSessionActiveHandle(
+          ptr,
+          sessionActive: !gFFI.ffiModel.waitForFirstImage.value,
+        ),
+      );
     });
 
     _subscribeIosNativeEvents();
@@ -490,17 +1059,24 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     gFFI.ffiModel.removeListener(_onFfiModelChanged);
     _iosDisplayWorker?.dispose();
     _iosDisplayWorker = null;
+    _iosOutputPtrWorker?.dispose();
+    _iosOutputPtrWorker = null;
+    _pipController.removeListener(_onPipStateChanged);
 
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     WidgetsBinding.instance.removeObserver(this);
 
     final handedOff = _handedOffToFileTransfer;
     if (!handedOff) {
+      gFFI.iosPipSoftFrameCallback = null;
+      gFFI.setIosBackgroundRenderPaused(false);
+      unawaited(_pipController.stopPip(teardown: true));
       unawaited(gFFI.iosRenderTexture.hideAll());
       // Synchronously dispatch teardown before any awaits so backgrounding
       // during pop cannot leak an active session.
       unawaited(bind.sessionClose(sessionId: _ownedSessionId));
     }
+    _pipController.dispose();
     super.dispose();
 
     _mobileFocusNode.dispose();
@@ -536,7 +1112,23 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
+    _appLifecycleState = state;
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _syncIosBackgroundRenderPause();
+      _stopDiagnosticsPolling();
+      _casLiveThrottleTimer?.cancel();
+      _casLiveThrottleTimer = null;
+      _cancelTouchScrollMomentum(emitEnd: false);
+      _directDragGuard.resetWithoutSending();
+      _iosMetalSyncScheduled = false;
+    } else if (state == AppLifecycleState.inactive) {
+      _iosMetalSyncScheduled = false;
+    } else if (state == AppLifecycleState.resumed) {
+      gFFI.setIosBackgroundRenderPaused(false);
+      if (_diagnosticsOpen) {
+        _startDiagnosticsPolling();
+      }
       gFFI.invokeMethod('try_sync_clipboard');
       _scheduleIosMetalCanvasSync();
       if (gFFI.ffiModel.vibeReconnectState.value.active) {
@@ -545,10 +1137,22 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         );
         gFFI.ffiModel.onSystemWakeOrNetworkChanged('wake');
       }
-    } else if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive) {
-      _iosMetalSyncScheduled = false;
     }
+  }
+
+  void _onPipStateChanged() {
+    if (!mounted) return;
+    _syncIosBackgroundRenderPause();
+    setState(() {});
+  }
+
+  void _syncIosBackgroundRenderPause() {
+    final shouldPause = shouldPauseVibeIosFlutterRendering(
+      isIOSHost: isIOS,
+      lifecycleState: _appLifecycleState,
+      isPipActive: _pipController.snapshot.isActive,
+    );
+    gFFI.setIosBackgroundRenderPaused(shouldPause);
   }
 
   static String _safeLocalOption(String key) {
@@ -570,6 +1174,62 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
             _applyExternalPeripheralState(
               VibeIosExternalPeripheralState.fromMap(event),
             );
+            return;
+          }
+          if (type == 'pipStateChanged') {
+            final pipState = _pipController.handleNativeEvent(event);
+            if (pipState == null) return;
+            final l10n = VibeL10n.current;
+            switch (pipState) {
+              case 'active':
+                _closeAllDrawers();
+                showToast(
+                  l10n.iosPipActiveToast,
+                  tone: VibeToastTone.success,
+                );
+                break;
+              case 'restored':
+                _appLifecycleState = AppLifecycleState.resumed;
+                gFFI.setIosBackgroundRenderPaused(false);
+                unawaited(
+                  SystemChrome.setEnabledSystemUIMode(
+                    SystemUiMode.manual,
+                    overlays: const [],
+                  ),
+                );
+                _scheduleIosMetalCanvasSync();
+                _physicalFocusNode.requestFocus();
+                showToast(
+                  l10n.iosPipRestoredToast,
+                  tone: VibeToastTone.success,
+                );
+                break;
+              case 'stopped':
+                _syncIosBackgroundRenderPause();
+                if (_appLifecycleState == AppLifecycleState.resumed) {
+                  _scheduleIosMetalCanvasSync();
+                }
+                break;
+              case 'failed':
+                final reason = event['reason']?.toString() ?? '';
+                if (reason == 'unsupported') {
+                  showToast(
+                    l10n.iosPipUnsupportedToast,
+                    tone: VibeToastTone.error,
+                  );
+                } else if (reason == 'not_ready') {
+                  showToast(
+                    l10n.iosPipNotReadyToast,
+                    tone: VibeToastTone.error,
+                  );
+                } else {
+                  showToast(
+                    l10n.iosPipFailedToast,
+                    tone: VibeToastTone.error,
+                  );
+                }
+                break;
+            }
             return;
           }
           if (type != 'networkPathChanged') return;
@@ -1843,8 +2503,57 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     );
   }
 
-  void _handleTapPip() {
-    showToast(VibeL10n.current.iosRemotePipComingSoonToast);
+  Future<void> _handleTapPip() async {
+    final l10n = VibeL10n.current;
+    final snap = _pipController.snapshot;
+    if (!snap.supported) {
+      showToast(l10n.iosPipUnsupportedToast, tone: VibeToastTone.error);
+      return;
+    }
+    if (snap.isActive || snap.isStarting) {
+      await _pipController.stopPip(teardown: false);
+      return;
+    }
+    if (gFFI.ffiModel.waitForFirstImage.value &&
+        gFFI.iosRenderTexture.activeOutputPtr.value == 0 &&
+        gFFI.imageModel.image == null) {
+      showToast(l10n.iosPipNotReadyToast, tone: VibeToastTone.error);
+      return;
+    }
+    _closeAllDrawers();
+    final res = await _pipController.startPip(
+      handleId: gFFI.iosRenderTexture.activeOutputPtr.value,
+    );
+    if (!res.ok && mounted) {
+      final reason = res.reason ?? '';
+      if (reason == 'unsupported') {
+        showToast(l10n.iosPipUnsupportedToast, tone: VibeToastTone.error);
+      } else if (reason == 'not_ready') {
+        showToast(l10n.iosPipNotReadyToast, tone: VibeToastTone.error);
+      } else {
+        showToast(l10n.iosPipFailedToast, tone: VibeToastTone.error);
+      }
+    }
+  }
+
+  Future<void> _handleTogglePipAutoStart(bool enabled) async {
+    final l10n = VibeL10n.current;
+    final ok = await _pipController.setAutoStart(
+      enabled,
+      handleId: gFFI.iosRenderTexture.activeOutputPtr.value,
+      sessionActive: !gFFI.ffiModel.waitForFirstImage.value,
+    );
+    if (!mounted) return;
+    if (!ok) {
+      showToast(l10n.iosPipUnsupportedToast, tone: VibeToastTone.error);
+      return;
+    }
+    showToast(
+      enabled
+          ? l10n.iosPipAutoStartEnabledToast
+          : l10n.iosPipAutoStartDisabledToast,
+      tone: VibeToastTone.success,
+    );
   }
 
   VibePortForwardTunnelController _ensurePortForwardController() {
@@ -1916,6 +2625,12 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     gFFI.ffiModel.removeListener(_onFfiModelChanged);
     _iosDisplayWorker?.dispose();
     _iosDisplayWorker = null;
+    _iosOutputPtrWorker?.dispose();
+    _iosOutputPtrWorker = null;
+    _pipController.removeListener(_onPipStateChanged);
+    gFFI.iosPipSoftFrameCallback = null;
+    gFFI.setIosBackgroundRenderPaused(false);
+    await _pipController.stopPip(teardown: true);
 
     // Complete desktop session teardown synchronously before pushReplacement so
     // delayed `dispose()` never clobbers FileManagerPage's active session.
@@ -2234,6 +2949,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
                     canSwitchDisplay: canSwitch,
                     showHud: _hudVisible,
                     diagnosticsOpen: _diagnosticsOpen,
+                    pipActive: _pipController.snapshot.isActive,
                     externalPeripheralBadgeText: externalBadgeText,
                     onBack: () => clientClose(sessionId, gFFI),
                     onSelectDisplay: _handleSwitchDisplay,
@@ -2248,7 +2964,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
                     },
                     onRemoveVirtualDisplay: _handleRemoveVirtualDisplay,
                     onTapHud: _openDiagnostics,
-                    onTapPip: _handleTapPip,
+                    onTapPip: () => unawaited(_handleTapPip()),
                     onTapControlCenter: _openControlCenter,
                     onToggleCollapsed: () => setState(
                       () => _topBarCollapsed = !_topBarCollapsed,
@@ -2446,7 +3162,11 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
           onRestoreOriginalResolution: originalRes != null
               ? () => _handleSelectResolution(originalRes)
               : null,
-          onTapPip: _handleTapPip,
+          onTapPip: () => unawaited(_handleTapPip()),
+          pipSupported: _pipController.snapshot.supported,
+          pipActive: _pipController.snapshot.isActive,
+          pipAutoStart: _pipController.snapshot.autoStart,
+          onTogglePipAutoStart: (v) => unawaited(_handleTogglePipAutoStart(v)),
           orientationLock: _orientationLock,
           onSelectOrientationLock: (lock) =>
               unawaited(_handleSelectOrientationLock(lock)),

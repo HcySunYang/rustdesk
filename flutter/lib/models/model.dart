@@ -3993,7 +3993,20 @@ class CursorModel with ChangeNotifier {
   /// Its image is kept with the ones used last, see [_imageLimit]; a shape that does not decode
   /// is marked as one the core cannot give.
   Future<void> updateCursorData(String id, int hotxInt, int hotyInt, int width,
-      int height, Uint8List rgba) async {
+      int height, Uint8List rgba,
+      {@visibleForTesting bool? isIOSOverride}) async {
+    if ((isIOSOverride ?? isIOS) &&
+        (parent.target?.deferIosCursorIfBackgroundPaused(
+              id: id,
+              hotx: hotxInt,
+              hoty: hotyInt,
+              width: width,
+              height: height,
+              colors: rgba,
+            ) ??
+            false)) {
+      return;
+    }
     final generation = _generation;
     if (_unavailable == id) _unavailable = null;
     final hotx = hotxInt.toDouble();
@@ -4892,6 +4905,70 @@ enum ConnType {
 }
 
 /// Flutter state manager and data communication with the Rust core.
+typedef VibeIosDeferredCursorData = ({
+  String id,
+  int hotx,
+  int hoty,
+  int width,
+  int height,
+  Uint8List colors,
+});
+
+/// Isolates iOS background rendering pause state and latest-cursor deferral so
+/// backgrounded sessions never invoke `ui.decodeImageFromPixels` (Impeller GPU
+/// work) while seamlessly replaying the latest cursor on foreground resume.
+class VibeIosBackgroundRenderGate {
+  bool _paused = false;
+  bool get paused => _paused;
+
+  VibeIosDeferredCursorData? _deferredCursor;
+  VibeIosDeferredCursorData? get deferredCursor => _deferredCursor;
+
+  void setPaused(
+    bool paused, {
+    required bool sessionClosed,
+    required Future<void> Function(VibeIosDeferredCursorData cursor)
+        onReplayCursor,
+  }) {
+    final wasPaused = _paused;
+    _paused = paused;
+    if (wasPaused && !paused) {
+      final deferred = _deferredCursor;
+      _deferredCursor = null;
+      if (deferred != null && !sessionClosed) {
+        unawaited(onReplayCursor(deferred));
+      }
+    }
+  }
+
+  bool deferCursorIfPaused({
+    required String id,
+    required int hotx,
+    required int hoty,
+    required int width,
+    required int height,
+    required Uint8List colors,
+  }) {
+    if (!_paused) {
+      return false;
+    }
+    _deferredCursor = (
+      id: id,
+      hotx: hotx,
+      hoty: hoty,
+      width: width,
+      height: height,
+      colors: colors,
+    );
+    return true;
+  }
+
+  void reset() {
+    _paused = false;
+    _deferredCursor = null;
+  }
+}
+
 class FFI {
   var id = '';
   var version = '';
@@ -4929,6 +5006,49 @@ class FFI {
 
   // Terminal model registry for multiple terminals
   final Map<int, TerminalModel> _terminalModels = {};
+
+  // iOS background GPU safety & software-frame PiP bypass hooks (IOS-8).
+  // Strictly isolated to iOS so macOS/Desktop/Android/Web behavior is unchanged.
+  final VibeIosBackgroundRenderGate _iosBackgroundRenderGate =
+      VibeIosBackgroundRenderGate();
+  bool get iosBackgroundRenderPaused => _iosBackgroundRenderGate.paused;
+  void Function(int display, Uint8List bgra, int width, int height)?
+      iosPipSoftFrameCallback;
+
+  void setIosBackgroundRenderPaused(bool paused) {
+    _iosBackgroundRenderGate.setPaused(
+      paused,
+      sessionClosed: closed,
+      onReplayCursor: (deferred) => ffiModel.handleCursorData(
+        deferred.id,
+        deferred.hotx,
+        deferred.hoty,
+        deferred.width,
+        deferred.height,
+        deferred.colors,
+      ),
+    );
+  }
+
+  /// Defers cursor image decoding while iOS is backgrounded so Impeller never
+  /// submits Metal GPU work in the background. Returns `true` if deferred.
+  bool deferIosCursorIfBackgroundPaused({
+    required String id,
+    required int hotx,
+    required int hoty,
+    required int width,
+    required int height,
+    required Uint8List colors,
+  }) {
+    return _iosBackgroundRenderGate.deferCursorIfPaused(
+      id: id,
+      hotx: hotx,
+      hoty: hoty,
+      width: width,
+      height: height,
+      colors: colors,
+    );
+  }
 
   // Getter for terminal models
   Map<int, TerminalModel> get terminalModels => _terminalModels;
@@ -5176,6 +5296,19 @@ class FFI {
           if (rgba != null) {
             if (isIOS) {
               iosRenderTexture.onSoftRgbaEvent(display);
+              final pipCb = iosPipSoftFrameCallback;
+              if (pipCb != null) {
+                final rect = ffiModel.pi.getDisplayRect(display);
+                final w = rect?.width.toInt() ?? 0;
+                final h = rect?.height.toInt() ?? 0;
+                if (w > 0 && h > 0) {
+                  pipCb(display, rgba, w, h);
+                }
+              }
+              if (iosBackgroundRenderPaused) {
+                platformFFI.nextRgba(sessionId, display);
+                return;
+              }
             }
             onEvent2UIRgba();
             await imageModel.onRgba(display, rgba);
@@ -5183,6 +5316,17 @@ class FFI {
             platformFFI.nextRgba(sessionId, display);
           }
         } else if (message is EventToUI_Cursor) {
+          if (isIOS &&
+              deferIosCursorIfBackgroundPaused(
+                id: message.id,
+                hotx: message.hotx,
+                hoty: message.hoty,
+                width: message.width,
+                height: message.height,
+                colors: message.colors,
+              )) {
+            return;
+          }
           await ffiModel.handleCursorData(message.id, message.hotx,
               message.hoty, message.width, message.height, message.colors);
         } else if (message is EventToUI_Texture) {
@@ -5307,6 +5451,8 @@ class FFI {
     // Dispose relative mouse mode resources to ensure cursor is restored
     inputModel.disposeRelativeMouseMode();
     inputModel.disposeSideButtonTracking();
+    _iosBackgroundRenderGate.reset();
+    iosPipSoftFrameCallback = null;
     if (isIOS) {
       await iosRenderTexture.dispose();
     }

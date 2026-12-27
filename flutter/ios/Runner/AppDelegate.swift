@@ -8,6 +8,7 @@ import AVFoundation
   private var iosEventsChannel: FlutterEventChannel?
   private var iosNetworkMonitor: VibeIosNetworkMonitor?
   private var iosInputObserver: VibeIosInputObserver?
+  private var iosPipController: VibeIosPipController?
   private var iosEventsMultiplexer: VibeIosEventsMultiplexer?
   private var pendingLaunchUrl: String?
 
@@ -197,6 +198,69 @@ import AVFoundation
             result(presented)
           }
         }
+      case "vibeIosIsPipSupported":
+        DispatchQueue.main.async {
+          result(self?.iosPipController?.isPipSupported() ?? false)
+        }
+      case "vibeIosStartPip":
+        let args = call.arguments as? [String: Any]
+        let handleId = (args?["handleId"] as? NSNumber).map {
+          UInt64(bitPattern: $0.int64Value)
+        }
+        let autoStart = args?["autoStart"] as? Bool
+        DispatchQueue.main.async {
+          guard let pip = self?.iosPipController else {
+            result(["ok": false, "reason": "not_ready"])
+            return
+          }
+          result(pip.startPip(handleId: handleId, autoStart: autoStart))
+        }
+      case "vibeIosStopPip":
+        let args = call.arguments as? [String: Any]
+        let teardown = (args?["teardown"] as? Bool) ?? false
+        DispatchQueue.main.async {
+          result(self?.iosPipController?.stopPip(teardown: teardown) ?? false)
+        }
+      case "vibeIosSetPipAutoStart":
+        let args = call.arguments as? [String: Any]
+        let enabled = (args?["enabled"] as? Bool) ?? false
+        let handleId = (args?["handleId"] as? NSNumber).map {
+          UInt64(bitPattern: $0.int64Value)
+        }
+        let sessionActive = args?["sessionActive"] as? Bool
+        DispatchQueue.main.async {
+          result(
+            self?.iosPipController?.setAutoStart(
+              enabled: enabled,
+              handleId: handleId,
+              sessionActive: sessionActive
+            ) ?? false
+          )
+        }
+      case "vibeIosGetPipAutoStart":
+        DispatchQueue.main.async {
+          result(self?.iosPipController?.getAutoStart() ?? false)
+        }
+      case "vibeIosFeedPipSoftFrame":
+        let args = call.arguments as? [String: Any]
+        let bytes = (args?["bytes"] as? FlutterStandardTypedData)?.data
+        let width = (args?["width"] as? NSNumber)?.intValue ?? 0
+        let height = (args?["height"] as? NSNumber)?.intValue ?? 0
+        let stride = (args?["stride"] as? NSNumber)?.intValue
+        DispatchQueue.main.async {
+          guard let pip = self?.iosPipController, let bytes = bytes else {
+            result(false)
+            return
+          }
+          result(
+            pip.feedSoftBgraFrame(
+              data: bytes,
+              width: width,
+              height: height,
+              stride: stride
+            )
+          )
+        }
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -210,11 +274,15 @@ import AVFoundation
       )
       let monitor = VibeIosNetworkMonitor()
       let inputObserver = VibeIosInputObserver()
-      let multiplexer = VibeIosEventsMultiplexer(handlers: [monitor, inputObserver])
+      let pipController = VibeIosPipController(controller: controller)
+      let multiplexer = VibeIosEventsMultiplexer(
+        handlers: [monitor, inputObserver, pipController]
+      )
       eventsChannel.setStreamHandler(multiplexer)
       iosEventsChannel = eventsChannel
       iosNetworkMonitor = monitor
       iosInputObserver = inputObserver
+      iosPipController = pipController
       iosEventsMultiplexer = multiplexer
     }
   }

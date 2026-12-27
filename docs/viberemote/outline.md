@@ -39,8 +39,8 @@
 | **`IOS-5`** | Phase 2 · iOS App | iOS 远控主视口：多屏页签 + 远程触发 Mac 虚拟屏 + 迷你 HUD & 诊断抽屉 + 星核控制中心 5 组 + HiDPI 手机自适应与隐私/静音/锁屏遥控 + 非阻断重连胶囊（`P03`/`P04`） | Wave 3 · P0 | `IOS-2`, `IOS-3`, `IOS-4` | Senior Client + Core Engineer | — | 否（按需） | `[x] DONE` |
 | **`IOS-6`** | Phase 2 · iOS App | 移动端双触控模式（相对光标触控板 / 屏幕直触）+ 外接蓝牙键鼠/Magic Keyboard 直通 + 软键盘防遮挡 + 语音/中文 Prompt 直发框 + 自定义开发组合键条（`P03`/`P07`） | Wave 3 · P0 | `IOS-5` | Senior Client Engineer | — | 否（按需） | `[x] DONE` |
 | **`IOS-7`** | Phase 2 · iOS App | 移动开发提效三件套：一键端口转发 + 应用内 `SFSafariViewController` 真机测 H5 + `VibeGlass` 双向文件传输 + 移动辅助终端（`P05`） | Wave 4 · P1 | `IOS-2`, `IOS-5` | Senior Client + Core Engineer | — | 否（按需） | `[x] DONE` |
-| **`IOS-8`** | Phase 2 · iOS App | iOS 系统级画中画（PiP：`AVSampleBufferDisplayLayer` + `AVPictureInPictureController` 帧旁路 + 后台保活与暂停 Flutter 绘制防崩，`P06`） | Wave 4 · P1 | `IOS-4`, `IOS-5` | Senior Client + Core Engineer（iOS Native） | — | **是** | `[ ] READY` |
-| **`IOS-9`** | Phase 2 · iOS App | 静态双守卫扩展（`lib/mobile/vibe_*`）、端到端真机验收门禁与首版 TestFlight 内部发布就绪收口 | Wave 5 · P1 | `IOS-6`, `IOS-7`, `IOS-8` | CTO + Client + Core + Architect | `--all` | **是** | `[ ] PENDING` |
+| **`IOS-8`** | Phase 2 · iOS App | iOS 系统级画中画（PiP：`AVSampleBufferDisplayLayer` + `AVPictureInPictureController` 帧旁路 + 后台保活与暂停 Flutter 绘制防崩，`P06`） | Wave 4 · P1 | `IOS-4`, `IOS-5` | Senior Client + Core Engineer（iOS Native） | — | **是** | `[x] DONE` |
+| **`IOS-9`** | Phase 2 · iOS App | 静态双守卫扩展（`lib/mobile/vibe_*`）、端到端真机验收门禁与首版 TestFlight 内部发布就绪收口 | Wave 5 · P1 | `IOS-6`, `IOS-7`, `IOS-8` | CTO + Client + Core + Architect | `--all` | **是** | `[ ] READY` |
 | **`E0b`** | Phase 1K | 【按需可选 · 不阻塞主线】独立海外高带宽按量备选中继（东京/香港无状态 `hbbr`） | 可选 · P2 | `C7` | Senior Core Engineer | — | **是** | `[ ] READY (可选)` |
 | **`K0`** | Phase 1L | 跨 Mac 键鼠共享 Figma 画板视觉签字收尾（`K1`–`K6` 已全部交付） | 收尾确认 | 无 | CTO + 用户签字 | — | 否 | `[~] IN_PROGRESS` |
 
@@ -236,9 +236,9 @@
   2. 落地后台保活与防崩溃护栏：按 Apple PiP 规范配置 `AVAudioSession`（`.playback` + `.mixWithOthers` 且仅在远控会话需要 PiP 时按需激活，退出会话即恢复 `.ambient`）与 `UIBackgroundModes = [audio]`；切入后台 PiP 期间自动暂停 Flutter 前台帧绘制（严禁后台提交 Metal/Impeller 渲染命令防 iOS `0xdead10cc` / GPU 终止），切回前台点击 PiP 还原按钮立即无缝切回全屏远控并清理状态；
   3. Dart 侧接入 `vibeIosStartPip` / `vibeIosStopPip` 与 `pipStateChanged` 事件流，支持在顶栏 `[PiP]` 与控制中心一键触发，并在不支持设备（或权限受限）优雅降级提示。
 - **验收标准（DoD）**：
-  - [ ] 静态核验 `AVSampleBufferDisplayLayer` 线程安全、后台 Metal 提交拦截、`deinit`/断连资源 100% 释放与音频会话恢复；
-  - [ ] 新增 `flutter/test/vibe_ios_pip_state_test.dart`，`flutter analyze` 与 `flutter test` 全绿，`scripts/build-ios-dev.sh --release --skip-cargo` 通过；
-  - [ ] 通过 **VibeRemote Architect** 1+1 评审（`APPROVE`，0 P0 / 0 P1 / 0 P2）。
+  - [x] 静态核验 `AVSampleBufferDisplayLayer` 线程安全、后台 Metal/Impeller 提交拦截（含 `CursorModel.updateCursorData` 后台延迟门禁）、`deinit`/断连资源 100% 释放与音频会话恢复；
+  - [x] 新增 `flutter/test/vibe_ios_pip_state_test.dart`，`flutter analyze --no-pub` 0 issues、全量 `flutter test --no-pub`（`+735 ~2`）全绿、`scripts/build-ios-dev.sh --release --skip-cargo`（`Runner.app 72.8MB`）与 `release-ios-testflight.sh --dry-run`（`0 failure(s)`）通过；
+  - [x] 通过 **VibeRemote Architect** 1+1 评审（`APPROVE`，0 P0 / 0 P1 / 0 P2；已闭环第 1 轮 `P1-1`/`P2-1`/`P2-2`）。
 
 ---
 

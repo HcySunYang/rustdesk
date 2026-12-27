@@ -28,6 +28,7 @@ class VibeIosTopBar extends StatelessWidget {
     this.canSwitchDisplay = true,
     this.showHud = true,
     this.diagnosticsOpen = false,
+    this.pipActive = false,
     this.externalPeripheralBadgeText,
     this.onTapVirtualDisplayManager,
     this.onRemoveVirtualDisplay,
@@ -48,6 +49,7 @@ class VibeIosTopBar extends StatelessWidget {
   final bool canSwitchDisplay;
   final bool showHud;
   final bool diagnosticsOpen;
+  final bool pipActive;
   final String? externalPeripheralBadgeText;
   final VoidCallback? onTapVirtualDisplayManager;
   final ValueChanged<int>? onRemoveVirtualDisplay;
@@ -162,7 +164,7 @@ class VibeIosTopBar extends StatelessWidget {
           color: Colors.transparent,
           child: Container(
             key: barKey,
-            height: 44,
+            height: 46,
             decoration: BoxDecoration(
               color: barBg,
               borderRadius: BorderRadius.circular(glass.pillRadius),
@@ -267,8 +269,12 @@ class VibeIosTopBar extends StatelessWidget {
                 _TopBarIconButton(
                   key: pipButtonKey,
                   icon: Icons.picture_in_picture_alt_rounded,
-                  tooltip: l10n.iosRemotePipTooltip,
-                  color: glass.textSecondary,
+                  tooltip: pipActive
+                      ? l10n.iosRemotePipActiveTooltip
+                      : l10n.iosRemotePipTooltip,
+                  color: pipActive
+                      ? glass.brandOrbitStart
+                      : glass.textSecondary,
                   onTap: onTapPip,
                 ),
                 _TopBarIconButton(

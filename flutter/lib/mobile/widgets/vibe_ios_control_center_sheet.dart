@@ -197,6 +197,10 @@ class VibeIosControlCenterSheet extends StatelessWidget {
     required this.quickResolutions,
     required this.onSelectResolution,
     required this.onTapPip,
+    this.pipSupported = true,
+    this.pipActive = false,
+    this.pipAutoStart = false,
+    this.onTogglePipAutoStart,
     required this.orientationLock,
     required this.onSelectOrientationLock,
     required this.topBarVisible,
@@ -263,6 +267,10 @@ class VibeIosControlCenterSheet extends StatelessWidget {
   final Resolution? originalResolution;
   final VoidCallback? onRestoreOriginalResolution;
   final VoidCallback onTapPip;
+  final bool pipSupported;
+  final bool pipActive;
+  final bool pipAutoStart;
+  final ValueChanged<bool>? onTogglePipAutoStart;
   final VibeIosOrientationLock orientationLock;
   final ValueChanged<VibeIosOrientationLock> onSelectOrientationLock;
   final bool topBarVisible;
@@ -323,6 +331,8 @@ class VibeIosControlCenterSheet extends StatelessWidget {
   static const Key autoHiDpiSwitchKey = Key('vibe_ios_cc_auto_hidpi');
   static const Key restoreResolutionKey = Key('vibe_ios_cc_restore_res');
   static const Key pipEntryKey = Key('vibe_ios_cc_pip_entry');
+  static const Key pipAutoStartSwitchKey = Key('vibe_ios_cc_pip_auto_start');
+  static const Key pipStatusBadgeKey = Key('vibe_ios_cc_pip_status_badge');
   static const Key orientationAutoKey = Key('vibe_ios_cc_orient_auto');
   static const Key orientationLandscapeKey =
       Key('vibe_ios_cc_orient_landscape');
@@ -755,13 +765,13 @@ class VibeIosControlCenterSheet extends StatelessWidget {
                   width: 32,
                   height: 32,
                   decoration: BoxDecoration(
-                    color: glass.brandSoft,
+                    color: pipActive ? glass.mintSoft : glass.brandSoft,
                     borderRadius: BorderRadius.circular(9),
                   ),
                   child: Icon(
                     Icons.picture_in_picture_alt_rounded,
                     size: 17,
-                    color: glass.brandOrbitStart,
+                    color: pipActive ? glass.mint : glass.brandOrbitStart,
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -787,6 +797,51 @@ class VibeIosControlCenterSheet extends StatelessWidget {
                     ],
                   ),
                 ),
+                if (pipActive) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    key: pipStatusBadgeKey,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: glass.mintSoft,
+                      borderRadius: BorderRadius.circular(glass.pillRadius),
+                      border: Border.all(color: glass.mint.withAlpha(115)),
+                    ),
+                    child: Text(
+                      l10n.iosCcPipActiveBadge,
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: glass.mint,
+                      ),
+                    ),
+                  ),
+                ] else if (!pipSupported) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    key: pipStatusBadgeKey,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: glass.divider,
+                      borderRadius: BorderRadius.circular(glass.pillRadius),
+                    ),
+                    child: Text(
+                      l10n.iosCcPipUnsupportedBadge,
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w600,
+                        color: glass.textMuted,
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(width: 4),
                 Icon(
                   Icons.chevron_right_rounded,
                   size: 18,
@@ -796,6 +851,14 @@ class VibeIosControlCenterSheet extends StatelessWidget {
             ),
           ),
         ),
+      ),
+      const SizedBox(height: 6),
+      _SwitchTileRow(
+        title: l10n.iosCcPipAutoStartTitle,
+        subtitle: l10n.iosCcPipAutoStartSubtitle,
+        value: pipSupported && pipAutoStart,
+        switchKey: pipAutoStartSwitchKey,
+        onChanged: pipSupported ? onTogglePipAutoStart : null,
       ),
       Divider(height: 18, color: glass.divider),
       Text(
