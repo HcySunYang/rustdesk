@@ -163,6 +163,67 @@ abstract interface class VibeIosStrings {
   String get iosComboEditorValidationLimit;
   String iosComboEditorAddedToast(String label);
   String get iosComboEditorResetToast;
+
+  // --- iOS DevTools: Port Forward + In-App Safari + File Transfer + Terminal (IOS-7) ---
+  String get iosPfSheetTitle;
+  String iosPfSheetSubtitle(String deviceTitle);
+  String get iosPfOpenInSafariBtn;
+  String get iosPfEnableAndPreviewBtn;
+  String get iosPfInAppSafariBannerTitle;
+  String get iosPfInAppSafariBannerSubtitle;
+  String get iosPfSafariBlockedUrlToast;
+  String get iosPfSafariOpenFailedToast;
+  String get iosPfLoopbackSecurityNote;
+
+  String get iosFtSegmentRemote;
+  String get iosFtSegmentLocal;
+  String get iosFtUploadFilesBtn;
+  String get iosFtUploadPhotosBtn;
+  String get iosFtImportFilesBtn;
+  String get iosFtImportPhotosBtn;
+  String get iosFtDownloadBtn;
+  String get iosFtUploadToRemoteBtn;
+  String get iosFtShareSaveBtn;
+  String get iosFtShareFailedToast;
+  String get iosFtPickFailedToast;
+  String iosFtQueuedTransferToast(int count);
+  String iosFtImportedLocalToast(int count);
+  String iosFtSelectedCount(int count);
+  String get iosFtEmptyDirTitle;
+  String get iosFtEmptyDirSubtitle;
+  String get iosFtQueueTitle;
+  String iosFtQueueSummaryActive(int active, String speed);
+  String iosFtQueueSummaryPaused(int paused);
+  String iosFtQueueSummaryDone(int done);
+  String get iosFtQueueResumeBtn;
+  String get iosFtQueueCancelBtn;
+  String get iosFtQueueClearDoneBtn;
+  String get iosFtQueueStatusRunning;
+  String get iosFtQueueStatusPaused;
+  String get iosFtQueueStatusDone;
+  String get iosFtQueueStatusError;
+  String get iosFtDirectionUpload;
+  String get iosFtDirectionDownload;
+  String get iosFtNewFolderBtn;
+  String get iosFtShowHiddenBtn;
+  String get iosFtSortMenuTitle;
+  String get iosFtMultiSelectBtn;
+  String get iosFtExitSelectBtn;
+  String get iosFtDeleteBtn;
+  String get iosFtRenameBtn;
+  String get iosFtRefreshTooltip;
+  String get iosFtParentDirTooltip;
+  String get iosFtMoreTooltip;
+  String get iosFtBackTooltip;
+
+  String get iosTermHeaderTag;
+  String get iosTermBackTooltip;
+  String get iosTermPasteTooltip;
+  String get iosTermToggleExtraKeysTooltip;
+  String get iosTermExpandMoreKeysTooltip;
+  String get iosTermCollapseMoreKeysTooltip;
+  String get iosTermClipboardPastedToast;
+  String get iosTermClipboardEmptyToast;
 }
 
 mixin VibeIosStringsZhCn implements VibeIosStrings {
@@ -464,6 +525,126 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   String iosComboEditorAddedToast(String label) => '已添加组合键 $label';
   @override
   String get iosComboEditorResetToast => '已恢复默认组合键';
+
+  @override
+  String get iosPfSheetTitle => '一键端口转发';
+  @override
+  String iosPfSheetSubtitle(String deviceTitle) => '$deviceTitle · 应用内 Safari 测 H5';
+  @override
+  String get iosPfOpenInSafariBtn => '应用内预览';
+  @override
+  String get iosPfEnableAndPreviewBtn => '开启并预览';
+  @override
+  String get iosPfInAppSafariBannerTitle => '应用内 Safari 保持前台隧道活跃';
+  @override
+  String get iosPfInAppSafariBannerSubtitle =>
+      '预览本地 127.0.0.1 服务时不跳出 App，避免 iOS 后台挂起隧道与 HMR 热重载';
+  @override
+  String get iosPfSafariBlockedUrlToast => '安全拦截：仅允许预览 127.0.0.1 回环端口或 HTTPS 链接';
+  @override
+  String get iosPfSafariOpenFailedToast => '拉起应用内 Safari 失败，请重试';
+  @override
+  String get iosPfLoopbackSecurityNote =>
+      '监听严格绑定本机 127.0.0.1，隧道与主远控会话完全隔离，断开互不影响';
+
+  @override
+  String get iosFtSegmentRemote => '远端 Mac';
+  @override
+  String get iosFtSegmentLocal => '本机文件';
+  @override
+  String get iosFtUploadFilesBtn => '传文件';
+  @override
+  String get iosFtUploadPhotosBtn => '传相册';
+  @override
+  String get iosFtImportFilesBtn => '导入文件';
+  @override
+  String get iosFtImportPhotosBtn => '导入相册';
+  @override
+  String get iosFtDownloadBtn => '下载到本机';
+  @override
+  String get iosFtUploadToRemoteBtn => '上传到远端';
+  @override
+  String get iosFtShareSaveBtn => '分享 / 保存';
+  @override
+  String get iosFtShareFailedToast => '无法拉起系统分享，请确认文件存在';
+  @override
+  String get iosFtPickFailedToast => '读取所选文件失败，请重试';
+  @override
+  String iosFtQueuedTransferToast(int count) => '已加入传输队列（$count 项）';
+  @override
+  String iosFtImportedLocalToast(int count) => '已导入至本机目录（$count 项）';
+  @override
+  String iosFtSelectedCount(int count) => '已选 $count 项';
+  @override
+  String get iosFtEmptyDirTitle => '当前目录为空';
+  @override
+  String get iosFtEmptyDirSubtitle => '可从上方导入 iOS 文件/相册或新建文件夹';
+  @override
+  String get iosFtQueueTitle => '传输与断点续传队列';
+  @override
+  String iosFtQueueSummaryActive(int active, String speed) =>
+      '$active 项传输中 · $speed';
+  @override
+  String iosFtQueueSummaryPaused(int paused) => '$paused 项可断点续传';
+  @override
+  String iosFtQueueSummaryDone(int done) => '已完成 $done 项传输';
+  @override
+  String get iosFtQueueResumeBtn => '续传';
+  @override
+  String get iosFtQueueCancelBtn => '取消';
+  @override
+  String get iosFtQueueClearDoneBtn => '清理已完成';
+  @override
+  String get iosFtQueueStatusRunning => '传输中';
+  @override
+  String get iosFtQueueStatusPaused => '已暂停 · 可续传';
+  @override
+  String get iosFtQueueStatusDone => '已完成';
+  @override
+  String get iosFtQueueStatusError => '传输失败';
+  @override
+  String get iosFtDirectionUpload => '上传';
+  @override
+  String get iosFtDirectionDownload => '下载';
+  @override
+  String get iosFtNewFolderBtn => '新建文件夹';
+  @override
+  String get iosFtShowHiddenBtn => '显示隐藏文件';
+  @override
+  String get iosFtSortMenuTitle => '排序方式';
+  @override
+  String get iosFtMultiSelectBtn => '批量选择';
+  @override
+  String get iosFtExitSelectBtn => '完成选择';
+  @override
+  String get iosFtDeleteBtn => '删除';
+  @override
+  String get iosFtRenameBtn => '重命名';
+  @override
+  String get iosFtRefreshTooltip => '刷新当前目录';
+  @override
+  String get iosFtParentDirTooltip => '返回上级目录';
+  @override
+  String get iosFtMoreTooltip => '更多操作';
+  @override
+  String get iosFtBackTooltip => '退出文件传输';
+
+  @override
+  String get iosTermHeaderTag => '终端';
+  @override
+  String get iosTermBackTooltip => '关闭终端';
+  @override
+  String get iosTermPasteTooltip => '粘贴剪贴板';
+  @override
+  String get iosTermToggleExtraKeysTooltip => '切换扩展快捷键栏';
+  @override
+  String get iosTermExpandMoreKeysTooltip => '展开更多终端键';
+  @override
+  String get iosTermCollapseMoreKeysTooltip => '收起扩展键';
+  @override
+  String get iosTermClipboardPastedToast => '已粘贴至终端';
+  @override
+  String get iosTermClipboardEmptyToast => '剪贴板为空';
 }
 
 mixin VibeIosStringsEn implements VibeIosStrings {
@@ -801,4 +982,131 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   String iosComboEditorAddedToast(String label) => 'Added shortcut $label';
   @override
   String get iosComboEditorResetToast => 'Restored default combos';
+
+  @override
+  String get iosPfSheetTitle => 'Port Forwarding';
+  @override
+  String iosPfSheetSubtitle(String deviceTitle) =>
+      '$deviceTitle · In-App Safari H5';
+  @override
+  String get iosPfOpenInSafariBtn => 'Preview';
+  @override
+  String get iosPfEnableAndPreviewBtn => 'Start & Open';
+  @override
+  String get iosPfInAppSafariBannerTitle =>
+      'In-App Safari Keeps Tunnel Active';
+  @override
+  String get iosPfInAppSafariBannerSubtitle =>
+      'Preview 127.0.0.1 services without leaving the app so iOS never suspends tunnels or HMR';
+  @override
+  String get iosPfSafariBlockedUrlToast =>
+      'Blocked URL: only 127.0.0.1 loopback ports or HTTPS links are allowed';
+  @override
+  String get iosPfSafariOpenFailedToast =>
+      'Could not open in-app Safari preview';
+  @override
+  String get iosPfLoopbackSecurityNote =>
+      'Listeners bind strictly to 127.0.0.1 on an isolated session separate from remote video';
+
+  @override
+  String get iosFtSegmentRemote => 'Remote Mac';
+  @override
+  String get iosFtSegmentLocal => 'On iPhone';
+  @override
+  String get iosFtUploadFilesBtn => 'Files';
+  @override
+  String get iosFtUploadPhotosBtn => 'Photos';
+  @override
+  String get iosFtImportFilesBtn => 'Import Files';
+  @override
+  String get iosFtImportPhotosBtn => 'Import Photos';
+  @override
+  String get iosFtDownloadBtn => 'Download';
+  @override
+  String get iosFtUploadToRemoteBtn => 'Upload';
+  @override
+  String get iosFtShareSaveBtn => 'Share / Save';
+  @override
+  String get iosFtShareFailedToast => 'Could not open system share sheet';
+  @override
+  String get iosFtPickFailedToast => 'Failed to import selected items';
+  @override
+  String iosFtQueuedTransferToast(int count) =>
+      'Queued $count item(s) for transfer';
+  @override
+  String iosFtImportedLocalToast(int count) =>
+      'Imported $count item(s) to local folder';
+  @override
+  String iosFtSelectedCount(int count) => '$count selected';
+  @override
+  String get iosFtEmptyDirTitle => 'Empty Folder';
+  @override
+  String get iosFtEmptyDirSubtitle =>
+      'Import from iOS Files / Photos or create a new folder above';
+  @override
+  String get iosFtQueueTitle => 'Transfer & Resume Queue';
+  @override
+  String iosFtQueueSummaryActive(int active, String speed) =>
+      '$active active · $speed';
+  @override
+  String iosFtQueueSummaryPaused(int paused) => '$paused resumable';
+  @override
+  String iosFtQueueSummaryDone(int done) => '$done transfer(s) complete';
+  @override
+  String get iosFtQueueResumeBtn => 'Resume';
+  @override
+  String get iosFtQueueCancelBtn => 'Cancel';
+  @override
+  String get iosFtQueueClearDoneBtn => 'Clear Done';
+  @override
+  String get iosFtQueueStatusRunning => 'Transferring';
+  @override
+  String get iosFtQueueStatusPaused => 'Paused · Resumable';
+  @override
+  String get iosFtQueueStatusDone => 'Completed';
+  @override
+  String get iosFtQueueStatusError => 'Failed';
+  @override
+  String get iosFtDirectionUpload => 'Upload';
+  @override
+  String get iosFtDirectionDownload => 'Download';
+  @override
+  String get iosFtNewFolderBtn => 'New Folder';
+  @override
+  String get iosFtShowHiddenBtn => 'Show Hidden Files';
+  @override
+  String get iosFtSortMenuTitle => 'Sort By';
+  @override
+  String get iosFtMultiSelectBtn => 'Multi Select';
+  @override
+  String get iosFtExitSelectBtn => 'Done';
+  @override
+  String get iosFtDeleteBtn => 'Delete';
+  @override
+  String get iosFtRenameBtn => 'Rename';
+  @override
+  String get iosFtRefreshTooltip => 'Refresh directory';
+  @override
+  String get iosFtParentDirTooltip => 'Parent directory';
+  @override
+  String get iosFtMoreTooltip => 'More actions';
+  @override
+  String get iosFtBackTooltip => 'Close file transfer';
+
+  @override
+  String get iosTermHeaderTag => 'Terminal';
+  @override
+  String get iosTermBackTooltip => 'Close terminal';
+  @override
+  String get iosTermPasteTooltip => 'Paste clipboard';
+  @override
+  String get iosTermToggleExtraKeysTooltip => 'Toggle extra keys bar';
+  @override
+  String get iosTermExpandMoreKeysTooltip => 'Expand extra keys';
+  @override
+  String get iosTermCollapseMoreKeysTooltip => 'Collapse extra keys';
+  @override
+  String get iosTermClipboardPastedToast => 'Pasted to terminal';
+  @override
+  String get iosTermClipboardEmptyToast => 'Clipboard is empty';
 }

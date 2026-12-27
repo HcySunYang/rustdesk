@@ -707,13 +707,10 @@ void main() {
       await tester
           .tap(find.byKey(const ValueKey('vibe-ios-device-port-128490317')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('vibe-ios-port-forward-notice')),
-          findsOneWidget);
-      await tester
-          .tap(find.byKey(const ValueKey('vibe-ios-port-forward-notice-ok')));
+      expect(find.byKey(const Key('vibe_ios_pf_sheet')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('vibe_ios_pf_close')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('vibe-ios-port-forward-notice')),
-          findsNothing);
+      expect(find.byKey(const Key('vibe_ios_pf_sheet')), findsNothing);
     });
   });
 

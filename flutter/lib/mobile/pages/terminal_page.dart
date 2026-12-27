@@ -5,6 +5,10 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_menu.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/models/input_modifier_utils.dart';
 import 'package:flutter_hbb/models/model.dart';
@@ -44,7 +48,7 @@ Widget _buildTerminalViewForPlatform({
       reportTouchInput: reportTouchInput,
       shortcuts: shortcuts,
       onKeyEvent: onKeyEvent,
-      backgroundOpacity: _terminalBackgroundOpacity,
+      backgroundOpacity: isIOS ? 0.0 : _terminalBackgroundOpacity,
       padding: padding,
       onSecondaryTapDown: onSecondaryTapDown,
     );
@@ -57,7 +61,7 @@ Widget _buildTerminalViewForPlatform({
     deleteDetection: deleteDetection,
     shortcuts: shortcuts,
     onKeyEvent: onKeyEvent,
-    backgroundOpacity: _terminalBackgroundOpacity,
+    backgroundOpacity: isIOS ? 0.0 : _terminalBackgroundOpacity,
     padding: padding,
     onSecondaryTapDown: onSecondaryTapDown,
   );
@@ -120,6 +124,7 @@ class _TerminalPageState extends State<TerminalPage>
   double _swipeCurrentX = 0;
   ScaffoldFeatureController<MaterialBanner, MaterialBannerClosedReason>?
       _terminalClipboardNoticeController;
+  TerminalClipboardNoticeRequest<int>? _iosClipboardNoticeRequest;
   final _terminalClipboardNotice = TerminalClipboardNoticeCoordinator<int>();
 
   // For web only.
@@ -253,6 +258,12 @@ class _TerminalPageState extends State<TerminalPage>
   void _showTerminalClipboardNotice(
     TerminalClipboardNoticeRequest<int> request,
   ) {
+    if (isIOS) {
+      if (mounted) {
+        setState(() => _iosClipboardNoticeRequest = request);
+      }
+      return;
+    }
     final controller = ScaffoldMessenger.of(context).showMaterialBanner(
       MaterialBanner(
         leading: const Icon(Icons.content_copy_outlined),
@@ -357,6 +368,13 @@ class _TerminalPageState extends State<TerminalPage>
 
   void _closeTerminalClipboardNotice() {
     if (!_terminalClipboardNotice.beginClose()) return;
+    if (isIOS) {
+      if (mounted) {
+        setState(() => _iosClipboardNoticeRequest = null);
+      }
+      _terminalClipboardNotice.noticeClosed();
+      return;
+    }
     final controller = _terminalClipboardNoticeController;
     if (controller == null) {
       debugPrint('[TerminalPage] Clipboard notice controller is missing');
@@ -400,26 +418,48 @@ class _TerminalPageState extends State<TerminalPage>
   }
 
   EdgeInsets _calculatePadding(double heightPx) {
+    final topExtra = isIOS ? kVibeIosTerminalTopBarHeight : 0.0;
     if (_cellHeight == null) {
-      return const EdgeInsets.symmetric(horizontal: 5.0, vertical: 2.0);
+      return EdgeInsets.fromLTRB(
+        5.0,
+        topExtra + 2.0,
+        5.0,
+        2.0 + _sysKeyboardHeight + _keyboardHeight,
+      );
     }
-    final realHeight = heightPx - _sysKeyboardHeight - _keyboardHeight;
+    final realHeight = heightPx - topExtra - _sysKeyboardHeight - _keyboardHeight;
     final rows = (realHeight / _cellHeight!).floor();
     final extraSpace = realHeight - rows * _cellHeight!;
     final topBottom = max(0.0, extraSpace / 2.0);
-    return EdgeInsets.only(left: 5.0, right: 5.0, top: topBottom, bottom: topBottom + _sysKeyboardHeight + _keyboardHeight);
+    return EdgeInsets.only(
+      left: 5.0,
+      right: 5.0,
+      top: topExtra + topBottom,
+      bottom: topBottom + _sysKeyboardHeight + _keyboardHeight,
+    );
   }
 
   /// Pastes clipboard text through TerminalModel so keyboard-only modifiers and
   /// mobile Enter normalization never alter clipboard data.
-  Future<void> _pasteClipboardText() async {
+  Future<void> _pasteClipboardText({bool showFeedback = false}) async {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     final text = data?.text;
-    if (text == null || !mounted) return;
+    if (text == null || text.isEmpty || !mounted) {
+      if (showFeedback && mounted) {
+        showToast(VibeL10n.current.iosTermClipboardEmptyToast);
+      }
+      return;
+    }
 
     await _terminalModel.pasteText(text);
     if (mounted) {
       _terminalModel.terminalController.clearSelection();
+      if (showFeedback) {
+        showToast(
+          VibeL10n.current.iosTermClipboardPastedToast,
+          tone: VibeToastTone.success,
+        );
+      }
     }
   }
 
@@ -459,12 +499,15 @@ class _TerminalPageState extends State<TerminalPage>
   Widget buildBody() {
     final scaffold = Scaffold(
       resizeToAvoidBottomInset: false, // Disable automatic layout adjustment; manually control UI updates to prevent flickering when the keyboard shows/hides
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: isIOS
+          ? kVibeIosTerminalBackgroundColor
+          : Theme.of(context).scaffoldBackgroundColor,
       body: Stack(
         children: [
           Positioned.fill(
             child: SafeArea(
               top: true,
+              bottom: false,
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final heightPx = constraints.maxHeight;
@@ -503,9 +546,69 @@ class _TerminalPageState extends State<TerminalPage>
               ),
             ),
           ),
-          if (_showTerminalExtraKeys) _buildFloatingKeyboard(),
-          // iOS-style circular close button in top-right corner
-          if (isIOS) _buildCloseButton(),
+          if (isIOS)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: VibeIosTerminalTopBar(
+                peerTitle: _ffi.ffiModel.pi.hostname.isNotEmpty
+                    ? _ffi.ffiModel.pi.hostname
+                    : widget.id,
+                extraKeysVisible: _showTerminalExtraKeys,
+                onClose: _requestCloseTerminal,
+                onPaste: () => unawaited(_pasteClipboardText(showFeedback: true)),
+                onToggleExtraKeys: () {
+                  setState(() {
+                    _showTerminalExtraKeys = !_showTerminalExtraKeys;
+                    if (!_showTerminalExtraKeys) {
+                      _keyboardHeight = 0;
+                    }
+                  });
+                  mainSetLocalBoolOption(
+                    kOptionEnableShowTerminalExtraKeys,
+                    _showTerminalExtraKeys,
+                  );
+                  if (_showTerminalExtraKeys) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted) setState(_updateKeyboardHeight);
+                    });
+                  }
+                },
+              ),
+            ),
+          if (isIOS && _iosClipboardNoticeRequest != null)
+            Positioned(
+              top: MediaQuery.paddingOf(context).top +
+                  kVibeIosTerminalTopBarHeight +
+                  10,
+              left: 12,
+              right: 12,
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: AnimatedBuilder(
+                  animation: _terminalClipboardNotice,
+                  builder: (_, __) {
+                    final req = _iosClipboardNoticeRequest;
+                    if (req == null) return const SizedBox.shrink();
+                    return Theme(
+                      data: ThemeData.dark(useMaterial3: true).copyWith(
+                        extensions: const [VibeGlassTheme.dark],
+                      ),
+                      child: VibeGlassTerminalClipboardNotice(
+                        message: translate(kTerminalClipboardNoticeMessageKey),
+                        persistAllowed: req.persistAllowed,
+                        canClaimAction: _terminalClipboardNotice.canClaimAction,
+                        onPositive: _handleTerminalClipboardPositiveAction,
+                        onNegative: _handleTerminalClipboardNegativeAction,
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          if (_showTerminalExtraKeys)
+            isIOS ? _buildIosFloatingKeyboard() : _buildFloatingKeyboard(),
         ],
       ),
     );
@@ -564,45 +667,23 @@ class _TerminalPageState extends State<TerminalPage>
     return scaffold;
   }
 
-  Widget _buildCloseButton() {
-    return Positioned(
-      top: 0,
+  Widget _buildIosFloatingKeyboard() {
+    return AnimatedPositioned(
+      duration: const Duration(milliseconds: 180),
+      left: 0,
       right: 0,
-      child: SafeArea(
-        minimum: const EdgeInsets.only(
-          top: 16, // iOS standard margin
-          right: 16, // iOS standard margin
-        ),
-        child: Semantics(
-          button: true,
-          label: translate('Close'),
-          child: Container(
-            width: 44, // iOS standard tap target size
-            height: 44,
-            decoration: BoxDecoration(
-              color: Colors.black.withOpacity(0.5), // Half transparency
-              shape: BoxShape.circle,
-            ),
-            child: Material(
-              color: Colors.transparent,
-              shape: const CircleBorder(),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                customBorder: const CircleBorder(),
-                onTap: () {
-                  _requestCloseTerminal();
-                },
-                child: Tooltip(
-                  message: translate('Close'),
-                  child: const Icon(
-                    Icons.chevron_left, // iOS-style back arrow
-                    color: Colors.white,
-                    size: 28,
-                  ),
-                ),
-              ),
-            ),
-          ),
+      bottom: _sysKeyboardHeight,
+      child: KeyedSubtree(
+        key: _keyboardKey,
+        child: VibeIosTerminalExtraKeysBar(
+          ctrlLocked: _ctrlLocked,
+          metaLocked: _altLocked,
+          expanded: _row3Expanded,
+          useBottomSafeArea: _sysKeyboardHeight <= 0,
+          onToggleCtrl: () => setState(() => _ctrlLocked = !_ctrlLocked),
+          onToggleMeta: () => setState(() => _altLocked = !_altLocked),
+          onToggleExpanded: _toggleRow3Expanded,
+          onKeyPressed: _sendKeyToTerminal,
         ),
       ),
     );
@@ -786,56 +867,19 @@ class _TerminalPageState extends State<TerminalPage>
   }
 
   void _sendKeyToTerminal(String key) {
-    String send;
-
-    switch (key) {
-      case 'Esc':
-        send = '\x1B';
-        break;
-      case 'Tab':
-        send = '\t';
-        break;
-      case 'Ctrl+C':
-        send = '\x03';
-        break;
-
-      case '↑':
-        send = '\x1B[A';
-        break;
-      case '↓':
-        send = '\x1B[B';
-        break;
-      case '→':
-        send = '\x1B[C';
-        break;
-      case '←':
-        send = '\x1B[D';
-        break;
-
-      case 'Home':
-        send = '\x1B[H';
-        break;
-      case 'End':
-        send = '\x1B[F';
-        break;
-      case 'PgUp':
-        send = '\x1B[5~';
-        break;
-      case 'PgDn':
-        send = '\x1B[6~';
-        break;
-
-      default:
-        send = key;
-        break;
-    }
-
+    final send = resolveVibeIosTerminalKeySequence(key);
     _terminalModel.sendVirtualKey(send);
   }
 
   // https://github.com/TerminalStudio/xterm.dart/issues/42#issuecomment-877495472
   // https://github.com/TerminalStudio/xterm.dart/issues/198#issuecomment-2526548458
   TerminalStyle _getTerminalStyle() {
+    if (isIOS) {
+      return const TerminalStyle(
+        fontFamily: 'Menlo',
+        fontSize: 13.5,
+      );
+    }
     return isWeb
         ? TerminalStyle(
             fontFamily: _robotoMonoFontFamily,
@@ -846,4 +890,345 @@ class _TerminalPageState extends State<TerminalPage>
 
   @override
   bool get wantKeepAlive => true;
+}
+
+/// Dark deep-space background for iOS `VibeGlass` mobile terminal (`P05` Panel 3).
+const Color kVibeIosTerminalBackgroundColor = Color(0xFF0B1020);
+const double kVibeIosTerminalTopBarHeight = 46.0;
+
+/// Primary & expanded key rows for iOS `VibeGlass` mobile terminal extra-keys bar
+/// (`Esc`/`Tab`/`Ctrl`/`⌘`/`|`/`~`/arrows + common dev control chords).
+const List<String> kVibeIosTerminalPrimaryKeys = [
+  'Esc',
+  'Tab',
+  'Ctrl',
+  '⌘',
+  '|',
+  '~',
+  '←',
+  '↑',
+  '↓',
+  '→',
+];
+
+const List<String> kVibeIosTerminalExpandedKeys = [
+  'Ctrl+C',
+  'Ctrl+D',
+  'Ctrl+Z',
+  'Ctrl+L',
+  '/',
+  r'\',
+  '-',
+  'Home',
+  'End',
+  'PgUp',
+  'PgDn',
+];
+
+/// Resolves a terminal extra-key label to its VT100/ANSI sequence.
+String resolveVibeIosTerminalKeySequence(String key) {
+  return switch (key) {
+    'Esc' => '\x1B',
+    'Tab' => '\t',
+    'Ctrl+C' => '\x03',
+    'Ctrl+D' => '\x04',
+    'Ctrl+Z' => '\x1A',
+    'Ctrl+L' => '\x0C',
+    '↑' => '\x1B[A',
+    '↓' => '\x1B[B',
+    '→' => '\x1B[C',
+    '←' => '\x1B[D',
+    'Home' => '\x1B[H',
+    'End' => '\x1B[F',
+    'PgUp' => '\x1B[5~',
+    'PgDn' => '\x1B[6~',
+    _ => key,
+  };
+}
+
+/// Dark `VibeGlass` compact top header for iOS Mobile Terminal (`P05` Panel 3).
+/// Zero per-frame `BackdropFilter`, `>= 44pt` touch targets, 100% [VibeL10n].
+class VibeIosTerminalTopBar extends StatelessWidget {
+  const VibeIosTerminalTopBar({
+    super.key,
+    required this.peerTitle,
+    required this.extraKeysVisible,
+    required this.onClose,
+    required this.onPaste,
+    required this.onToggleExtraKeys,
+  });
+
+  final String peerTitle;
+  final bool extraKeysVisible;
+  final VoidCallback onClose;
+  final VoidCallback onPaste;
+  final VoidCallback onToggleExtraKeys;
+
+  static const Key topBarKey = Key('vibe_ios_term_top_bar');
+  static const Key closeButtonKey = Key('vibe_ios_term_close');
+  static const Key pasteButtonKey = Key('vibe_ios_term_paste');
+  static const Key toggleExtraKeysButtonKey = Key('vibe_ios_term_toggle_keys');
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.vibeL10n;
+    const glass = VibeGlassTheme.dark;
+
+    return Container(
+      key: topBarKey,
+      decoration: const BoxDecoration(
+        color: Color.fromRGBO(15, 22, 40, 0.94),
+        border: Border(
+          bottom: BorderSide(
+            color: Color.fromRGBO(255, 255, 255, 0.12),
+            width: 0.75,
+          ),
+        ),
+      ),
+      child: SafeArea(
+        bottom: false,
+        child: SizedBox(
+          height: kVibeIosTerminalTopBarHeight,
+          child: Row(
+            children: [
+              SizedBox(
+                width: 44,
+                height: 44,
+                child: IconButton(
+                  key: closeButtonKey,
+                  tooltip: l10n.iosTermBackTooltip,
+                  onPressed: onClose,
+                  icon: const Icon(
+                    Icons.arrow_back_ios_new_rounded,
+                    size: 18,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(
+                  color: glass.mint,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  '${l10n.iosTermHeaderTag} · $peerTitle',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: glass.monoStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: glass.textPrimary,
+                  ),
+                ),
+              ),
+              SizedBox(
+                width: 44,
+                height: 44,
+                child: IconButton(
+                  key: pasteButtonKey,
+                  tooltip: l10n.iosTermPasteTooltip,
+                  onPressed: onPaste,
+                  icon: Icon(
+                    Icons.content_paste_rounded,
+                    size: 18,
+                    color: glass.textSecondary,
+                  ),
+                ),
+              ),
+              SizedBox(
+                width: 44,
+                height: 44,
+                child: IconButton(
+                  key: toggleExtraKeysButtonKey,
+                  tooltip: l10n.iosTermToggleExtraKeysTooltip,
+                  onPressed: onToggleExtraKeys,
+                  icon: Icon(
+                    extraKeysVisible
+                        ? Icons.keyboard_hide_outlined
+                        : Icons.keyboard_alt_outlined,
+                    size: 19,
+                    color: extraKeysVisible
+                        ? glass.brandOrbitStart
+                        : glass.textSecondary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Dark `VibeGlass` above-keyboard developer shortcut bar for iOS Mobile
+/// Terminal (`P05` Panel 3). Zero per-frame `BackdropFilter`.
+class VibeIosTerminalExtraKeysBar extends StatelessWidget {
+  const VibeIosTerminalExtraKeysBar({
+    super.key,
+    required this.ctrlLocked,
+    required this.metaLocked,
+    required this.expanded,
+    required this.onToggleCtrl,
+    required this.onToggleMeta,
+    required this.onToggleExpanded,
+    required this.onKeyPressed,
+    this.useBottomSafeArea = true,
+  });
+
+  final bool ctrlLocked;
+  final bool metaLocked;
+  final bool expanded;
+  final bool useBottomSafeArea;
+  final VoidCallback onToggleCtrl;
+  final VoidCallback onToggleMeta;
+  final VoidCallback onToggleExpanded;
+  final ValueChanged<String> onKeyPressed;
+
+  static const Key barKey = Key('vibe_ios_term_extra_keys_bar');
+  static const Key expandToggleKey = Key('vibe_ios_term_extra_keys_expand');
+  static Key keyCapKey(String label) => Key('vibe_ios_term_key_$label');
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.vibeL10n;
+    const glass = VibeGlassTheme.dark;
+
+    return Container(
+      key: barKey,
+      decoration: const BoxDecoration(
+        color: Color.fromRGBO(16, 23, 41, 0.96),
+        border: Border(
+          top: BorderSide(
+            color: Color.fromRGBO(255, 255, 255, 0.14),
+            width: 0.75,
+          ),
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        bottom: useBottomSafeArea,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                height: 40,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: kVibeIosTerminalPrimaryKeys.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 5),
+                        itemBuilder: (context, idx) {
+                          final label = kVibeIosTerminalPrimaryKeys[idx];
+                          final isCtrl = label == 'Ctrl';
+                          final isMeta = label == '⌘';
+                          final active =
+                              (isCtrl && ctrlLocked) || (isMeta && metaLocked);
+                          return _buildCap(
+                            glass: glass,
+                            label: label,
+                            active: active,
+                            onTap: isCtrl
+                                ? onToggleCtrl
+                                : (isMeta
+                                    ? onToggleMeta
+                                    : () => onKeyPressed(label)),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Tooltip(
+                      message: expanded
+                          ? l10n.iosTermCollapseMoreKeysTooltip
+                          : l10n.iosTermExpandMoreKeysTooltip,
+                      child: _buildCap(
+                        key: expandToggleKey,
+                        glass: glass,
+                        label: expanded ? '∧' : '∨',
+                        active: expanded,
+                        onTap: onToggleExpanded,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (expanded) ...[
+                const SizedBox(height: 6),
+                SizedBox(
+                  height: 38,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: kVibeIosTerminalExpandedKeys.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 6),
+                    itemBuilder: (context, idx) {
+                      final label = kVibeIosTerminalExpandedKeys[idx];
+                      return _buildCap(
+                        glass: glass,
+                        label: label,
+                        active: false,
+                        onTap: () => onKeyPressed(label),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCap({
+    Key? key,
+    required VibeGlassTheme glass,
+    required String label,
+    required bool active,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: key ?? keyCapKey(label),
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          constraints: const BoxConstraints(minWidth: 44, minHeight: 38),
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            gradient: active ? glass.orbitGradient : null,
+            color: active
+                ? null
+                : const Color.fromRGBO(255, 255, 255, 0.08),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: active
+                  ? glass.brandOrbitStart
+                  : const Color.fromRGBO(255, 255, 255, 0.14),
+              width: 0.75,
+            ),
+          ),
+          child: Text(
+            label,
+            style: glass.monoStyle(
+              fontSize: 12.5,
+              fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+              color: active ? Colors.white : glass.textPrimary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

@@ -167,6 +167,36 @@ import AVFoundation
           let observer = self?.iosInputObserver ?? VibeIosInputObserver()
           result(observer.currentStateDictionary())
         }
+      case "vibeIosOpenInAppSafari":
+        let args = call.arguments as? [String: Any]
+        let rawUrl = (args?["url"] as? String) ?? ""
+        DispatchQueue.main.async {
+          guard let vc = controller else {
+            result(false)
+            return
+          }
+          VibeIosSafariPresenter.shared.presentInAppSafari(
+            rawUrl: rawUrl,
+            from: vc
+          ) { presented in
+            result(presented)
+          }
+        }
+      case "vibeIosShareFile":
+        let args = call.arguments as? [String: Any]
+        let rawPath = (args?["path"] as? String) ?? ""
+        DispatchQueue.main.async {
+          guard let vc = controller else {
+            result(false)
+            return
+          }
+          VibeIosSafariPresenter.shared.shareLocalFile(
+            path: rawPath,
+            from: vc
+          ) { presented in
+            result(presented)
+          }
+        }
       default:
         result(FlutterMethodNotImplemented)
       }

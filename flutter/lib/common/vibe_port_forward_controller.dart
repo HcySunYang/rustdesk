@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_hbb/common.dart' show mainGetLocalBoolOptionSync;
+import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common.dart' show isIOS, mainGetLocalBoolOptionSync;
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/consts.dart' show kOptionEnablePortForwardMux;
 import 'package:flutter_hbb/generated_bridge.dart'
@@ -310,6 +311,65 @@ VibeCustomPortParseResult parseVibeCustomPortInput(String raw) {
   );
 }
 
+const MethodChannel _kVibeIosHostChannel = MethodChannel('viberemote/ios_host');
+
+/// Strict allowlist check for iOS in-app `SFSafariViewController` preview URLs
+/// (`docs/viberemote/ios/spec.md` §3.1, mirrored in `VibeIosSafariPresenter.swift`):
+/// - `http://127.0.0.1:<1..65535>(/.*)?` (loopback forwarded port only)
+/// - `https://<host>(:<1..65535>)?(/.*)?`
+/// Rejects embedded credentials (`user:pass@`), non-loopback plain HTTP,
+/// missing/invalid loopback ports, and all other schemes (`javascript:`,
+/// `file:`, `data:`, `ftp:`, etc.).
+bool isVibeIosSafariUrlAllowed(Uri uri) {
+  final scheme = uri.scheme.toLowerCase();
+  if (uri.userInfo.isNotEmpty) return false;
+  if (uri.hasPort && (uri.port < 1 || uri.port > 65535)) return false;
+
+  final host = uri.host.toLowerCase();
+  if (host.isEmpty || host.contains(RegExp(r'\s'))) return false;
+
+  if (scheme == 'http') {
+    return host == '127.0.0.1' &&
+        uri.hasPort &&
+        uri.port >= 1 &&
+        uri.port <= 65535;
+  }
+  if (scheme == 'https') {
+    return true;
+  }
+  return false;
+}
+
+/// Parses and validates [raw] against [isVibeIosSafariUrlAllowed], returning
+/// `null` if rejected.
+Uri? parseAllowedVibeIosSafariUri(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  final uri = Uri.tryParse(trimmed);
+  if (uri == null || !isVibeIosSafariUrlAllowed(uri)) return null;
+  return uri;
+}
+
+/// Launches an allowlisted [uri] in iOS in-app `SFSafariViewController` via the
+/// `viberemote/ios_host` MethodChannel so VibeRemote stays foregrounded and
+/// loopback port-forwarding tunnels / HMR WebSockets remain uninterrupted.
+Future<bool> launchVibeIosInAppSafari(
+  Uri uri, {
+  MethodChannel? channel,
+}) async {
+  if (!isVibeIosSafariUrlAllowed(uri)) return false;
+  final targetChannel = channel ?? _kVibeIosHostChannel;
+  try {
+    final opened = await targetChannel.invokeMethod<bool>(
+      'vibeIosOpenInAppSafari',
+      <String, dynamic>{'url': uri.toString()},
+    );
+    return opened == true;
+  } catch (_) {
+    return false;
+  }
+}
+
 enum VibePortForwardStreamEventType { closed, msgbox }
 
 /// Isolated stream event consumed locally by [VibePortForwardTunnelController].
@@ -597,7 +657,9 @@ class VibePortForwardTunnelController extends ChangeNotifier {
     UuidValue Function()? sessionIdFactory,
   })  : _adapter = adapter ?? const NativeVibePortForwardSessionAdapter(),
         _urlLauncher = urlLauncher ??
-            ((uri) => launchUrl(uri, mode: LaunchMode.externalApplication)),
+            (isIOS
+                ? (uri) => launchVibeIosInAppSafari(uri)
+                : (uri) => launchUrl(uri, mode: LaunchMode.externalApplication)),
         _sessionIdFactory = sessionIdFactory ?? (() => const Uuid().v4obj());
 
   final String peerId;

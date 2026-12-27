@@ -15,6 +15,7 @@
 		105400032F00000100000003 /* VibeIosMetalCanvasShaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = 105400042F00000100000004 /* VibeIosMetalCanvasShaders.metal */; };
 		105500012F00000100000001 /* VibeIosNetworkMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 105500022F00000100000002 /* VibeIosNetworkMonitor.swift */; };
 		105600012F00000100000001 /* VibeIosInputObserver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 105600022F00000100000002 /* VibeIosInputObserver.swift */; };
+		105700012F00000100000001 /* VibeIosSafariPresenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 105700022F00000100000002 /* VibeIosSafariPresenter.swift */; };
 		97C146FC1CF9000F007C117D /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FA1CF9000F007C117D /* Main.storyboard */; };
 		97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FD1CF9000F007C117D /* Assets.xcassets */; };
 		97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 97C146FF1CF9000F007C117D /* LaunchScreen.storyboard */; };
@@ -50,6 +51,7 @@
 		105400042F00000100000004 /* VibeIosMetalCanvasShaders.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = VibeIosMetalCanvasShaders.metal; sourceTree = "<group>"; };
 		105500022F00000100000002 /* VibeIosNetworkMonitor.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = VibeIosNetworkMonitor.swift; sourceTree = "<group>"; };
 		105600022F00000100000002 /* VibeIosInputObserver.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = VibeIosInputObserver.swift; sourceTree = "<group>"; };
+		105700022F00000100000002 /* VibeIosSafariPresenter.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = VibeIosSafariPresenter.swift; sourceTree = "<group>"; };
 		7AFA3C8E1D35360C0083082E /* Release.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Release.xcconfig; path = Flutter/Release.xcconfig; sourceTree = "<group>"; };
 		9740EEB21CF90195004384FC /* Debug.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; name = Debug.xcconfig; path = Flutter/Debug.xcconfig; sourceTree = "<group>"; };
 		9740EEB31CF90195004384FC /* Generated.xcconfig */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.xcconfig; name = Generated.xcconfig; path = Flutter/Generated.xcconfig; sourceTree = "<group>"; };
@@ -121,6 +123,7 @@
 				105400042F00000100000004 /* VibeIosMetalCanvasShaders.metal */,
 				105500022F00000100000002 /* VibeIosNetworkMonitor.swift */,
 				105600022F00000100000002 /* VibeIosInputObserver.swift */,
+				105700022F00000100000002 /* VibeIosSafariPresenter.swift */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
 			);
 			path = Runner;
@@ -301,6 +304,7 @@
 				105400032F00000100000003 /* VibeIosMetalCanvasShaders.metal in Sources */,
 				105500012F00000100000001 /* VibeIosNetworkMonitor.swift in Sources */,
 				105600012F00000100000001 /* VibeIosInputObserver.swift in Sources */,
+				105700012F00000100000001 /* VibeIosSafariPresenter.swift in Sources */,
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

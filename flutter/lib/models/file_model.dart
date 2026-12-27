@@ -224,7 +224,7 @@ class FileModel {
         (setState, Function(bool? v) close, context) {
       cancel() => close(false);
       submit() => close(true);
-      if (isMacOS && !isWeb) {
+      if (useVibeGlassUi && !isWeb) {
         final l10n = context.vibeL10n;
         return VibeGlassFileOverwriteDialog(
           title: l10n.ftDialogOverwriteTitle,
@@ -913,7 +913,7 @@ class FileController {
         (setState, Function(bool v) close, context) {
       cancel() => close(false);
       submit() => close(true);
-      if (isMacOS && !isWeb) {
+      if (useVibeGlassUi && !isWeb) {
         final l10n = context.vibeL10n;
         return VibeGlassFileRemoveDialog(
           title: title,
@@ -1021,7 +1021,7 @@ class FileController {
   }
 
   Future<void> renameAction(Entry item, bool isLocal) async {
-    if (isMacOS && !isWeb) {
+    if (useVibeGlassUi && !isWeb) {
       dialogManager?.show((setState, close, context) {
         final l10n = context.vibeL10n;
         return VibeGlassFileNameDialog(
@@ -1465,9 +1465,9 @@ class JobController {
     }
 
     if (!isAutoStart) {
-      if (!(isDesktop || isWebDesktop)) {
-        // Don't add to job table if not auto start on mobile.
-        // Because mobile does not support job list view now.
+      if (!(isDesktop || isWebDesktop || isIOS)) {
+        // Don't add to job table if not auto start on mobile (non-iOS).
+        // iOS VibeGlass file manager renders a collapsible resume queue tray.
         return;
       }
 

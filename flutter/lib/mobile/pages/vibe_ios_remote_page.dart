@@ -7,9 +7,9 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/vibe_display_utils.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
-import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_p2p_diagnostics.dart';
+import 'package:flutter_hbb/common/vibe_port_forward_controller.dart';
 import 'package:flutter_hbb/common/vibe_quality.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
@@ -21,6 +21,9 @@ import 'package:flutter_hbb/mobile/pages/file_manager_page.dart';
 import 'package:flutter_hbb/mobile/pages/remote_page.dart'
     show CursorPaint, ImagePaint, handleMobileLocalKeyEvent, initText;
 import 'package:flutter_hbb/mobile/pages/terminal_page.dart';
+import 'package:flutter_hbb/mobile/pages/vibe_ios_home_page.dart'
+    show VibeIosHostBridge;
+import 'package:flutter_hbb/mobile/pages/vibe_ios_port_forward_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_combo_editor_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_control_center_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_diagnostics_sheet.dart';
@@ -346,6 +349,9 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   bool _obscuredBySubRoute = false;
   late final SessionID _ownedSessionId;
 
+  // IOS-7: Isolated port-forward tunnel controller (dedicated SessionID).
+  VibePortForwardTunnelController? _portForwardController;
+
   // Drives reactive rebuilds inside `BlockableOverlay`'s `OverlayEntry`
   // because Flutter's `Overlay` only reads `initialEntries` once in `initState`.
   final ValueNotifier<int> _uiRevision = ValueNotifier<int>(0);
@@ -477,6 +483,8 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _softKbTimer = null;
     _iosKeyboardWorkaroundTimer?.cancel();
     _iosKeyboardWorkaroundTimer = null;
+    _portForwardController?.dispose();
+    _portForwardController = null;
 
     gFFI.canvasModel.removeListener(_onIosCanvasModelChanged);
     gFFI.ffiModel.removeListener(_onFfiModelChanged);
@@ -1839,52 +1847,37 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     showToast(VibeL10n.current.iosRemotePipComingSoonToast);
   }
 
+  VibePortForwardTunnelController _ensurePortForwardController() {
+    final existing = _portForwardController;
+    if (existing != null && !existing.isDisposed) {
+      return existing;
+    }
+    final created = VibePortForwardTunnelController(
+      peerId: widget.id,
+      forceRelay: widget.forceRelay ?? false,
+      password: widget.password ?? '',
+      isSharedPassword: widget.isSharedPassword ?? false,
+      connTokenProvider: () =>
+          bind.sessionGetConnToken(sessionId: _ownedSessionId),
+      loginMethodProvider: _resolveSessionLoginMethod,
+      loginMethod: widget.loginMethod,
+      urlLauncher: VibeIosHostBridge.openInAppSafari,
+    );
+    _portForwardController = created;
+    return created;
+  }
+
   void _handleOpenPortForward() {
     _closeAllDrawers();
-    final l10n = VibeL10n.of(context);
     final deviceTitle = gFFI.ffiModel.pi.hostname.isNotEmpty
         ? gFFI.ffiModel.pi.hostname
         : widget.id;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final controller = _ensurePortForwardController();
     unawaited(
-      showGeneralDialog<void>(
+      showVibeIosPortForwardSheet(
         context: context,
-        barrierDismissible: true,
-        barrierLabel: l10n.iosPortForwardNoticeTitle,
-        barrierColor: Colors.black.withAlpha(isDark ? 150 : 75),
-        transitionDuration: const Duration(milliseconds: 160),
-        pageBuilder: (ctx, _, __) {
-          final glass = VibeGlassTheme.of(ctx);
-          final dlgL10n = VibeL10n.of(ctx);
-          return VibeGlassDialogShell(
-            contentBoxConstraints: const BoxConstraints(maxWidth: 380),
-            onCancel: () => Navigator.of(ctx).pop(),
-            onSubmit: () => Navigator.of(ctx).pop(),
-            title: Text(
-              dlgL10n.iosPortForwardNoticeTitle,
-              style: TextStyle(
-                fontSize: 15.5,
-                fontWeight: FontWeight.w700,
-                color: glass.textPrimary,
-              ),
-            ),
-            content: Text(
-              dlgL10n.iosPortForwardNoticeBody(deviceTitle),
-              style: TextStyle(
-                fontSize: 13,
-                height: 1.5,
-                color: glass.textSecondary,
-              ),
-            ),
-            actions: [
-              VibeGlassDialogButton(
-                label: dlgL10n.iosPortForwardNoticeAction,
-                variant: VibeGlassButtonVariant.primary,
-                onPressed: () => Navigator.of(ctx).pop(),
-              ),
-            ],
-          );
-        },
+        controller: controller,
+        deviceTitle: deviceTitle,
       ),
     );
   }
@@ -1913,6 +1906,8 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
 
     // Detach listeners immediately so the exiting desktop page cannot react to
     // FileManagerPage taking over the global `gFFI` singleton during transition.
+    _portForwardController?.dispose();
+    _portForwardController = null;
     _directDragGuard.resetWithoutSending();
     _cancelTouchScrollMomentum(emitEnd: false);
     _iosEventsSubscription?.cancel();

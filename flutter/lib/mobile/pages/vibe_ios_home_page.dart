@@ -11,9 +11,11 @@ import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
+import 'package:flutter_hbb/common/vibe_port_forward_controller.dart';
 import 'package:flutter_hbb/common/vibe_update_controller.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
+import 'package:flutter_hbb/mobile/pages/vibe_ios_port_forward_sheet.dart';
 import 'package:flutter_hbb/mobile/pages/vibe_ios_settings_page.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_account_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_auth_sheet.dart';
@@ -72,6 +74,24 @@ class VibeIosHostBridge {
     try {
       final opened = await channel.invokeMethod<bool>('openAppSettings');
       return opened == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> openInAppSafari(Uri uri) {
+    return launchVibeIosInAppSafari(uri, channel: channel);
+  }
+
+  static Future<bool> shareFile(String path) async {
+    final trimmed = path.trim();
+    if (trimmed.isEmpty) return false;
+    try {
+      final shared = await channel.invokeMethod<bool>(
+        'vibeIosShareFile',
+        <String, dynamic>{'path': trimmed},
+      );
+      return shared == true;
     } catch (_) {
       return false;
     }
@@ -613,7 +633,10 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
         await widget.onConnectAction!(cleanId, action, device: device);
         return;
       }
-      await _showPortForwardPlaceholder(device?.displayTitle ?? formatID(cleanId));
+      await _openPortForwardSheet(
+        peerId: cleanId,
+        deviceTitle: device?.displayTitle ?? formatID(cleanId),
+      );
       return;
     }
 
@@ -630,69 +653,19 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
     );
   }
 
-  Future<void> _showPortForwardPlaceholder(String deviceTitle) async {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    await showGeneralDialog<void>(
+  Future<void> _openPortForwardSheet({
+    required String peerId,
+    required String deviceTitle,
+  }) async {
+    final controller = VibePortForwardTunnelController(
+      peerId: peerId,
+      urlLauncher: VibeIosHostBridge.openInAppSafari,
+    );
+    await showVibeIosPortForwardSheet(
       context: context,
-      barrierDismissible: true,
-      barrierLabel: context.vibeL10n.iosPortForwardNoticeTitle,
-      barrierColor: Colors.black.withAlpha(isDark ? 150 : 75),
-      transitionDuration: const Duration(milliseconds: 160),
-      pageBuilder: (ctx, animation, secondaryAnimation) {
-        final l10n = ctx.vibeL10n;
-        final glass = VibeGlassTheme.of(ctx);
-        return VibeGlassDialogShell(
-          key: const ValueKey('vibe-ios-port-forward-notice'),
-          contentBoxConstraints: const BoxConstraints(maxWidth: 380),
-          onCancel: () => Navigator.of(ctx).pop(),
-          onSubmit: () => Navigator.of(ctx).pop(),
-          title: Row(
-            children: [
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: glass.brandSoft,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                alignment: Alignment.center,
-                child: Icon(
-                  Icons.hub_outlined,
-                  size: 18,
-                  color: glass.brandOrbitStart,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  l10n.iosPortForwardNoticeTitle,
-                  style: TextStyle(
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w700,
-                    color: glass.textPrimary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          content: Text(
-            l10n.iosPortForwardNoticeBody(deviceTitle),
-            style: TextStyle(
-              fontSize: 13,
-              height: 1.5,
-              color: glass.textSecondary,
-            ),
-          ),
-          actions: [
-            VibeGlassDialogButton(
-              key: const ValueKey('vibe-ios-port-forward-notice-ok'),
-              label: l10n.iosPortForwardNoticeAction,
-              minHeight: 44,
-              onPressed: () => Navigator.of(ctx).pop(),
-            ),
-          ],
-        );
-      },
+      controller: controller,
+      deviceTitle: deviceTitle,
+      disposeControllerOnClose: true,
     );
   }
 
