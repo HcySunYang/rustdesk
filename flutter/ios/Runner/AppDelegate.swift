@@ -7,6 +7,8 @@ import AVFoundation
   private var iosHostChannel: FlutterMethodChannel?
   private var iosEventsChannel: FlutterEventChannel?
   private var iosNetworkMonitor: VibeIosNetworkMonitor?
+  private var iosInputObserver: VibeIosInputObserver?
+  private var iosEventsMultiplexer: VibeIosEventsMultiplexer?
   private var pendingLaunchUrl: String?
 
   override func application(
@@ -160,6 +162,11 @@ import AVFoundation
 
           result(nil)
         }
+      case "vibeIosGetInputPeripherals":
+        DispatchQueue.main.async {
+          let observer = self?.iosInputObserver ?? VibeIosInputObserver()
+          result(observer.currentStateDictionary())
+        }
       default:
         result(FlutterMethodNotImplemented)
       }
@@ -172,9 +179,13 @@ import AVFoundation
         binaryMessenger: controller.binaryMessenger
       )
       let monitor = VibeIosNetworkMonitor()
-      eventsChannel.setStreamHandler(monitor)
+      let inputObserver = VibeIosInputObserver()
+      let multiplexer = VibeIosEventsMultiplexer(handlers: [monitor, inputObserver])
+      eventsChannel.setStreamHandler(multiplexer)
       iosEventsChannel = eventsChannel
       iosNetworkMonitor = monitor
+      iosInputObserver = inputObserver
+      iosEventsMultiplexer = multiplexer
     }
   }
 

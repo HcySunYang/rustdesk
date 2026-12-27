@@ -37,7 +37,7 @@
 | **`IOS-3`** | Phase 2 · iOS App | 共享控制器解耦 + 掌上星港工作台 + 短信/邀请码/通行码 Deep Link 登录 + 账号中心 + 全局 `VibeGlass` 弹层/双语改造（`P01`/`P02`/`P06`） | Wave 2 · P0 | `IOS-0`, `IOS-1` | Senior Client Engineer | — | 否（按需） | `[x] DONE` |
 | **`IOS-4`** | Phase 2 · iOS App | iOS 原生 `VideoToolbox (420v)` + `CAMetalLayer (Display P3 / Bicubic / CAS)` 零拷贝解码直渲管线与逃生回退 | Wave 2 · P0（可与 `IOS-3` 并行） | `IOS-1` | Senior Core + Client Engineer（iOS Native / Metal） | `--l2` | **是** | `[x] DONE` |
 | **`IOS-5`** | Phase 2 · iOS App | iOS 远控主视口：多屏页签 + 远程触发 Mac 虚拟屏 + 迷你 HUD & 诊断抽屉 + 星核控制中心 5 组 + HiDPI 手机自适应与隐私/静音/锁屏遥控 + 非阻断重连胶囊（`P03`/`P04`） | Wave 3 · P0 | `IOS-2`, `IOS-3`, `IOS-4` | Senior Client + Core Engineer | — | 否（按需） | `[x] DONE` |
-| **`IOS-6`** | Phase 2 · iOS App | 移动端双触控模式（相对光标触控板 / 屏幕直触）+ 外接蓝牙键鼠/Magic Keyboard 直通 + 软键盘防遮挡 + 语音/中文 Prompt 直发框 + 自定义开发组合键条（`P03`/`P07`） | Wave 3 · P0 | `IOS-5` | Senior Client Engineer | — | 否（按需） | `[ ] READY` |
+| **`IOS-6`** | Phase 2 · iOS App | 移动端双触控模式（相对光标触控板 / 屏幕直触）+ 外接蓝牙键鼠/Magic Keyboard 直通 + 软键盘防遮挡 + 语音/中文 Prompt 直发框 + 自定义开发组合键条（`P03`/`P07`） | Wave 3 · P0 | `IOS-5` | Senior Client Engineer | — | 否（按需） | `[x] DONE` |
 | **`IOS-7`** | Phase 2 · iOS App | 移动开发提效三件套：一键端口转发 + 应用内 `SFSafariViewController` 真机测 H5 + `VibeGlass` 双向文件传输 + 移动辅助终端（`P05`） | Wave 4 · P1 | `IOS-2`, `IOS-5` | Senior Client + Core Engineer | — | 否（按需） | `[ ] READY` |
 | **`IOS-8`** | Phase 2 · iOS App | iOS 系统级画中画（PiP：`AVSampleBufferDisplayLayer` + `AVPictureInPictureController` 帧旁路 + 后台保活与暂停 Flutter 绘制防崩，`P06`） | Wave 4 · P1 | `IOS-4`, `IOS-5` | Senior Client + Core Engineer（iOS Native） | — | **是** | `[ ] READY` |
 | **`IOS-9`** | Phase 2 · iOS App | 静态双守卫扩展（`lib/mobile/vibe_*`）、端到端真机验收门禁与首版 TestFlight 内部发布就绪收口 | Wave 5 · P1 | `IOS-6`, `IOS-7`, `IOS-8` | CTO + Client + Core + Architect | `--all` | **是** | `[ ] PENDING` |
@@ -202,8 +202,8 @@
   3. 落地底部可折叠 Vibe Coding 胶囊栏（零 `BackdropFilter`）：① 原生 iOS 语音/中文 Prompt 直发输入框（系统键盘 & 语音听写 → 「发送」/「发送↵」直发远程输入框，并提供长文本走 iOS 上行剪贴板粘贴选项，失败显式 Toast 提示）；② 横向滑动开发组合键条（预置 `Esc`/`Tab`/`⌘L`/`⌘K`/`⌘R`/`⌘⌥I`/`⌘⇥`/`⌘C`/`⌘V`/`⌘Z`/`⌘S`/方向键 + 可视化自定义 2–4 键命名编辑器与持久化）；
   4. 落地软键盘弹出防遮挡算法：实时跟踪 `viewInsets.bottom` 与远程光标坐标，自动平滑上移画布使光标居中于可视区，收起键盘后平滑归位。
 - **验收标准（DoD）**：
-  - [ ] 新增 `flutter/test/vibe_ios_input_prompt_test.dart` 覆盖手势状态机、外接键鼠模式切换、自定义组合键 JSON 序列化/校验、Prompt 发送/失败提示与软键盘居中偏移计算；
-  - [ ] `flutter analyze --no-pub` 0 issues，全量 `flutter test --no-pub` 全绿。
+  - [x] 新增 `flutter/test/vibe_ios_input_prompt_test.dart` 覆盖手势状态机、外接键鼠模式切换、自定义组合键 JSON 序列化/校验、Prompt 发送/失败提示、软键盘居中偏移计算及专家审查回归用例（`P1-1`/`P1-2`/`P2-1`）；
+  - [x] `flutter analyze --no-pub` 0 issues，全量 `flutter test --no-pub`（`+713 ~2`）全绿，`scripts/build-ios-dev.sh --release --skip-cargo` 编译通过（`Runner.app 72.5MB`），已闭合五轮专家审查全部 8 项（第 1 轮 `P1-1`/`P1-2`/`P2-1` + 第 2 轮 `P2-1` + 第 3 轮 `P2-1` + 第 4 轮 `P2-1` + 第 5 轮 `P2-1`/`P2-2`）。
 
 ---
 

@@ -21,13 +21,13 @@ import 'package:flutter_hbb/mobile/pages/file_manager_page.dart';
 import 'package:flutter_hbb/mobile/pages/remote_page.dart'
     show CursorPaint, ImagePaint, handleMobileLocalKeyEvent, initText;
 import 'package:flutter_hbb/mobile/pages/terminal_page.dart';
-import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart'
-    hide CursorPaint;
-import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_combo_editor_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_control_center_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_diagnostics_sheet.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_prompt_bar.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_reconnect_capsule.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_top_bar.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_touch_controller.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/ios_render_texture.dart';
@@ -218,6 +218,29 @@ Future<T?> pushVibeIosNestedSubRoute<T>(
   return navigator.push<T>(subRoute);
 }
 
+/// Resolves focus handoff when the user touches/clicks the remote video canvas:
+/// - Unfocuses the bottom Prompt input field and restores physical keyboard focus.
+/// - Preserves an active Control-Center soft keyboard (`mobileFocusNode`) or
+///   chat input (`chatInputNode`) so touching/panning the canvas never dismisses
+///   a manually opened system keyboard.
+void handleVibeIosCanvasPointerDownFocus({
+  required bool comboEditorOpen,
+  required bool promptFieldFocused,
+  required FocusNode physicalFocusNode,
+  required FocusNode mobileFocusNode,
+  required FocusNode chatInputNode,
+}) {
+  if (comboEditorOpen) return;
+  if (promptFieldFocused) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    physicalFocusNode.requestFocus();
+  } else if (!mobileFocusNode.hasFocus &&
+      !chatInputNode.hasFocus &&
+      !physicalFocusNode.hasPrimaryFocus) {
+    physicalFocusNode.requestFocus();
+  }
+}
+
 /// Primary iOS / iPadOS remote desktop viewport (`P03` / `P04` / `P06` / `P07b`
 /// Light & Dark).
 ///
@@ -296,6 +319,27 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   bool _controlCenterOpen = false;
   bool _diagnosticsOpen = false;
   bool _virtualDisplaySheetOpen = false;
+  bool _comboEditorOpen = false;
+
+  // IOS-6: External peripherals, Prompt bar, Custom dev combos & touch scroll.
+  VibeIosExternalPeripheralState _externalPeripherals =
+      VibeIosExternalPeripheralState.none;
+  List<VibeIosDevCombo> _customCombos = const <VibeIosDevCombo>[];
+  bool _promptBarCollapsed = false;
+  bool _promptFieldFocused = false;
+  VibeIosPromptDeliveryMode _promptDeliveryMode =
+      VibeIosPromptDeliveryMode.directInput;
+  final VibeIosSmoothScrollAccumulator _touchScrollAccumulator =
+      VibeIosSmoothScrollAccumulator();
+  final VibeIosDirectDragGuard _directDragGuard = VibeIosDirectDragGuard();
+  Timer? _touchScrollMomentumTimer;
+  int _touchScrollMomentumLastUs = 0;
+  double _nonMacScrollIntegral = 0.0;
+
+  // IOS-6: Soft-keyboard anti-occlusion canvas pan state.
+  double? _preKeyboardCanvasY;
+  double _lastAppliedKeyboardInset = 0.0;
+  bool _keyboardOcclusionSyncScheduled = false;
 
   // Sub-route & handoff lifecycle guards (P1-1 & P2-1).
   bool _handedOffToFileTransfer = false;
@@ -350,6 +394,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
 
     _touchMode = VibeIosTouchModePreference.load();
     _autoHiDpiEnabled = VibeIosAutoHiDpiPreference.load();
+    _customCombos = VibeIosCustomCombosPreference.load();
     _nativeMetalEnabled = isVibeIosNativeMetalCanvasOptionEnabled();
     _metalScalingFilter = parseVibeIosMetalScalingFilter(
       _safeLocalOption(kOptionVibeIosMetalScalingFilter),
@@ -413,10 +458,13 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     });
 
     _subscribeIosNativeEvents();
+    unawaited(_queryInitialExternalPeripherals());
   }
 
   @override
   Future<void> dispose() async {
+    _directDragGuard.resetWithoutSending();
+    _cancelTouchScrollMomentum(emitEnd: false);
     _iosEventsSubscription?.cancel();
     _iosEventsSubscription = null;
     _diagPollTimer?.cancel();
@@ -510,6 +558,12 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         (dynamic event) {
           if (!mounted || event is! Map) return;
           final type = event['type']?.toString() ?? '';
+          if (type == 'inputPeripheralsChanged') {
+            _applyExternalPeripheralState(
+              VibeIosExternalPeripheralState.fromMap(event),
+            );
+            return;
+          }
           if (type != 'networkPathChanged') return;
           final reasonRaw = event['reason']?.toString().trim() ?? '';
           final reason = reasonRaw == 'wake' ? 'wake' : 'network';
@@ -526,6 +580,47 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     } catch (_) {
       // Headless tests have no native EventChannel plugin registered.
     }
+  }
+
+  Future<void> _queryInitialExternalPeripherals() async {
+    try {
+      final raw = await _iosHostChannel
+          .invokeMethod<dynamic>('vibeIosGetInputPeripherals');
+      if (!mounted || raw is! Map) return;
+      _applyExternalPeripheralState(
+        VibeIosExternalPeripheralState.fromMap(raw),
+      );
+    } catch (_) {
+      // Headless tests have no native plugin registered.
+    }
+  }
+
+  void _applyExternalPeripheralState(VibeIosExternalPeripheralState next) {
+    if (!mounted || next == _externalPeripherals) return;
+    final prev = _externalPeripherals;
+    final autoCollapseNow = !prev.shouldAutoCollapseVirtualBar &&
+        next.shouldAutoCollapseVirtualBar;
+    if (next.hasExternalMouse && !inputModel.isPhysicalMouse.value) {
+      inputModel.isPhysicalMouse.value = true;
+    } else if (prev.hasExternalMouse &&
+        !next.hasExternalMouse &&
+        inputModel.isPhysicalMouse.value) {
+      inputModel.isPhysicalMouse.value = false;
+    }
+    setState(() {
+      _externalPeripherals = next;
+      if (autoCollapseNow) {
+        _promptBarCollapsed = true;
+      }
+    });
+  }
+
+  String? _externalPeripheralBadgeText(VibeStrings l10n) {
+    if (!_externalPeripherals.hasAnyPeripheral) return null;
+    if (_externalPeripherals.hasExternalMouse) {
+      return l10n.iosExternalInputBadge;
+    }
+    return l10n.iosExternalKeyboardOnlyBadge;
   }
 
   void _onFfiModelChanged() {
@@ -771,11 +866,16 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   // Soft Keyboard & Local Key Handling
   // -------------------------------------------------------------------------
 
-  bool _handleLocalKeyEvent(KeyEvent event) => handleMobileLocalKeyEvent(
-        event,
-        remoteFocused: _physicalFocusNode.hasPrimaryFocus,
-        inputModel: inputModel,
-      );
+  bool _handleLocalKeyEvent(KeyEvent event) {
+    if (_promptFieldFocused || _comboEditorOpen) {
+      return false;
+    }
+    return handleMobileLocalKeyEvent(
+      event,
+      remoteFocused: _physicalFocusNode.hasPrimaryFocus,
+      inputModel: inputModel,
+    );
+  }
 
   void _onSoftKeyboardChanged(bool visible) {
     if (!visible) {
@@ -786,26 +886,114 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       }
       _iosKeyboardWorkaroundTimer?.cancel();
       _iosKeyboardWorkaroundTimer = Timer(const Duration(milliseconds: 100), () {
-        if (!mounted || gFFI.chatModel.inputNode.hasFocus) return;
+        if (!mounted ||
+            gFFI.chatModel.inputNode.hasFocus ||
+            _promptFieldFocused ||
+            _comboEditorOpen) {
+          return;
+        }
         _physicalFocusNode.unfocus();
         _iosKeyboardWorkaroundTimer = Timer(const Duration(milliseconds: 50), () {
-          if (!mounted || gFFI.chatModel.inputNode.hasFocus) return;
+          if (!mounted ||
+              gFFI.chatModel.inputNode.hasFocus ||
+              _promptFieldFocused ||
+              _comboEditorOpen) {
+            return;
+          }
           _physicalFocusNode.requestFocus();
         });
       });
     } else {
       _iosKeyboardWorkaroundTimer?.cancel();
       _iosKeyboardWorkaroundTimer = null;
-      _softKbTimer?.cancel();
-      _softKbTimer = Timer(kMobileDelaySoftKeyboardFocus, () {
-        SystemChrome.setEnabledSystemUIMode(
-          SystemUiMode.manual,
-          overlays: SystemUiOverlay.values,
-        );
-        _mobileFocusNode.requestFocus();
-      });
+      if (!_promptFieldFocused && !_comboEditorOpen) {
+        _softKbTimer?.cancel();
+        _softKbTimer = Timer(kMobileDelaySoftKeyboardFocus, () {
+          if (!mounted || _promptFieldFocused || _comboEditorOpen) return;
+          SystemChrome.setEnabledSystemUIMode(
+            SystemUiMode.manual,
+            overlays: SystemUiOverlay.values,
+          );
+          _mobileFocusNode.requestFocus();
+        });
+      }
     }
     if (mounted) setState(() {});
+  }
+
+  void _onPromptInputFocusChanged(bool focused) {
+    if (_promptFieldFocused == focused) return;
+    _promptFieldFocused = focused;
+    if (!focused && mounted && !_comboEditorOpen) {
+      if (!gFFI.chatModel.inputNode.hasFocus) {
+        _physicalFocusNode.requestFocus();
+      }
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _scheduleSoftKeyboardOcclusionSync(double keyboardInsetBottom) {
+    if (!mounted) return;
+    if ((keyboardInsetBottom - _lastAppliedKeyboardInset).abs() < 0.5 &&
+        (keyboardInsetBottom <= 0 || _preKeyboardCanvasY != null)) {
+      return;
+    }
+    if (_keyboardOcclusionSyncScheduled) return;
+    _keyboardOcclusionSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _keyboardOcclusionSyncScheduled = false;
+      if (!mounted) return;
+      _applySoftKeyboardOcclusion(keyboardInsetBottom);
+    });
+  }
+
+  void _applySoftKeyboardOcclusion(double keyboardInsetBottom) {
+    _lastAppliedKeyboardInset = keyboardInsetBottom;
+    final canvas = gFFI.canvasModel;
+    if (keyboardInsetBottom <= 0) {
+      final savedY = _preKeyboardCanvasY;
+      _preKeyboardCanvasY = null;
+      if (savedY != null) {
+        final restoreDelta = savedY - canvas.y;
+        if (restoreDelta.abs() > 0.5) {
+          canvas.panY(restoreDelta);
+          _scheduleIosMetalCanvasSync();
+        }
+      }
+      return;
+    }
+
+    _preKeyboardCanvasY ??= canvas.y;
+    final renderObj = _canvasViewportKey.currentContext?.findRenderObject();
+    final viewportHeight = (renderObj is RenderBox && renderObj.hasSize)
+        ? renderObj.size.height
+        : (MediaQuery.maybeSizeOf(context)?.height ?? 0.0);
+    if (viewportHeight <= 0) return;
+
+    final rect = gFFI.ffiModel.rect;
+    final displayOriginY = rect?.top ?? 0.0;
+    final displayHeight = rect?.height ?? viewportHeight;
+    final cursorOffset = gFFI.cursorModel.offset;
+    final cursorScreenY =
+        (cursorOffset.dy - displayOriginY) * canvas.scale +
+            canvas.y +
+            canvas.getAdjustY();
+    final topBarHeight = _topBarCollapsed ? 0.0 : 48.0;
+    final promptBarHeight = _promptBarCollapsed ? 48.0 : 60.0;
+
+    final plan = computeVibeIosSoftKeyboardCanvasShift(
+      viewportHeight: viewportHeight,
+      keyboardInsetBottom: keyboardInsetBottom,
+      promptBarHeight: promptBarHeight,
+      topBarHeight: topBarHeight,
+      cursorScreenY: cursorScreenY,
+      currentCanvasY: canvas.y,
+      scaledContentHeight: displayHeight * canvas.scale,
+    );
+    if (plan.deltaY.abs() > 0.5) {
+      canvas.panY(plan.deltaY);
+      _scheduleIosMetalCanvasSync();
+    }
   }
 
   void _handleIosSoftKeyboardInput(String newValue) {
@@ -1003,6 +1191,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     setState(() {
       _diagnosticsOpen = false;
       _virtualDisplaySheetOpen = false;
+      _comboEditorOpen = false;
       _controlCenterOpen = true;
     });
   }
@@ -1011,9 +1200,20 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     setState(() {
       _controlCenterOpen = false;
       _virtualDisplaySheetOpen = false;
+      _comboEditorOpen = false;
       _diagnosticsOpen = true;
     });
     _startDiagnosticsPolling();
+  }
+
+  void _openComboEditor() {
+    _stopDiagnosticsPolling();
+    setState(() {
+      _controlCenterOpen = false;
+      _diagnosticsOpen = false;
+      _virtualDisplaySheetOpen = false;
+      _comboEditorOpen = true;
+    });
   }
 
   void _closeAllDrawers() {
@@ -1022,7 +1222,289 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       _controlCenterOpen = false;
       _diagnosticsOpen = false;
       _virtualDisplaySheetOpen = false;
+      _comboEditorOpen = false;
     });
+    if (!_promptFieldFocused && !gFFI.chatModel.inputNode.hasFocus) {
+      _physicalFocusNode.requestFocus();
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // IOS-6: Touch Gestures, Continuous Pixel Scroll, Prompt Direct & Combos
+  // -------------------------------------------------------------------------
+
+  void _cancelTouchScrollMomentum({bool emitEnd = true}) {
+    _touchScrollMomentumTimer?.cancel();
+    _touchScrollMomentumTimer = null;
+    if (_touchScrollAccumulator.cancelMomentum() && emitEnd) {
+      unawaited(
+        bind.sessionSendMouse(
+          sessionId: _ownedSessionId,
+          msg:
+              '{"type": "trackpad", "x": "0", "y": "0", "phase": "momentum_end"}',
+        ),
+      );
+    }
+  }
+
+  void _scheduleTouchScrollMomentum(Offset velocity) {
+    if (!mounted ||
+        velocity.distance <
+            VibeIosSmoothScrollAccumulator.kMomentumStopSpeedPxPerSec) {
+      _cancelTouchScrollMomentum(emitEnd: true);
+      return;
+    }
+    _touchScrollMomentumTimer = Timer(const Duration(milliseconds: 8), () {
+      if (!mounted) {
+        _cancelTouchScrollMomentum(emitEnd: false);
+        return;
+      }
+      final nowUs = DateTime.now().microsecondsSinceEpoch;
+      final dtSec = _touchScrollMomentumLastUs <= 0
+          ? 0.008
+          : (nowUs - _touchScrollMomentumLastUs) / 1000000.0;
+      _touchScrollMomentumLastUs = nowUs;
+
+      final res = _touchScrollAccumulator.stepMacMomentum(velocity, dtSec);
+      if (res.phase != null) {
+        unawaited(
+          bind.sessionSendMouse(
+            sessionId: _ownedSessionId,
+            msg:
+                '{"type": "trackpad", "x": "${res.x}", "y": "${res.y}", "phase": "${res.phase}"}',
+          ),
+        );
+      }
+      if (res.finished) {
+        _touchScrollMomentumTimer = null;
+        if (res.emitMomentumEnd) {
+          unawaited(
+            bind.sessionSendMouse(
+              sessionId: _ownedSessionId,
+              msg:
+                  '{"type": "trackpad", "x": "0", "y": "0", "phase": "momentum_end"}',
+            ),
+          );
+        }
+        return;
+      }
+      _scheduleTouchScrollMomentum(res.nextVelocity);
+    });
+  }
+
+  void _handleTwoFingerScrollStart() {
+    _cancelTouchScrollMomentum(emitEnd: true);
+    _touchScrollAccumulator.resetGesture();
+    _nonMacScrollIntegral = 0.0;
+  }
+
+  void _handleTwoFingerScrollUpdate(Offset delta, int timestampUs) {
+    if (gFFI.ffiModel.viewOnly) return;
+    if (gFFI.ffiModel.pi.platform == kPeerPlatformMacOS) {
+      final scroll = _touchScrollAccumulator.consumeMacTrackpadScroll(
+        delta,
+        timestampUs: timestampUs,
+      );
+      if (scroll != null) {
+        unawaited(
+          bind.sessionSendMouse(
+            sessionId: _ownedSessionId,
+            msg:
+                '{"type": "trackpad", "x": "${scroll.x}", "y": "${scroll.y}", "phase": "${scroll.phase}"}',
+          ),
+        );
+      }
+      return;
+    }
+    _nonMacScrollIntegral += delta.dy / 8.0;
+    final steps = _nonMacScrollIntegral.truncate();
+    if (steps != 0) {
+      _nonMacScrollIntegral -= steps;
+      unawaited(inputModel.scroll(steps));
+    }
+  }
+
+  void _handleTwoFingerScrollEnd() {
+    if (gFFI.ffiModel.pi.platform != kPeerPlatformMacOS) {
+      _nonMacScrollIntegral = 0.0;
+      return;
+    }
+    final scrollBegan = _touchScrollAccumulator.scrollBegan;
+    final releaseVelocity = _touchScrollAccumulator.velocityPxPerSec;
+    _touchScrollAccumulator.resetGesture();
+    if (scrollBegan) {
+      unawaited(
+        bind.sessionSendMouse(
+          sessionId: _ownedSessionId,
+          msg: '{"type": "trackpad", "x": "0", "y": "0", "phase": "ended"}',
+        ),
+      );
+    }
+    if (releaseVelocity.distance >
+        VibeIosSmoothScrollAccumulator.kMomentumStartSpeedPxPerSec) {
+      _touchScrollAccumulator.resetMomentum();
+      _touchScrollMomentumLastUs = DateTime.now().microsecondsSinceEpoch;
+      _scheduleTouchScrollMomentum(releaseVelocity);
+    }
+  }
+
+  VibeIosTouchCallbacks _buildTouchCallbacks() {
+    return VibeIosTouchCallbacks(
+      onRelativeCursorMove: (delta, localPos) {
+        unawaited(gFFI.cursorModel.updatePan(delta, localPos, false));
+      },
+      onLeftClick: () => unawaited(inputModel.tap(MouseButtons.left)),
+      onLeftDoubleClick: () => unawaited(inputModel.tap(MouseButtons.left)),
+      onLeftDragStart: () =>
+          unawaited(inputModel.sendMouse('down', MouseButtons.left)),
+      onLeftDragEnd: () =>
+          unawaited(inputModel.sendMouse('up', MouseButtons.left)),
+      onRightClick: () => unawaited(inputModel.tap(MouseButtons.right)),
+      onDirectTap: (localPos) async {
+        final moved = await gFFI.cursorModel.move(localPos.dx, localPos.dy);
+        if (moved) {
+          await inputModel.tap(MouseButtons.left);
+        }
+      },
+      onDirectDoubleTap: (localPos) async {
+        final moved = await gFFI.cursorModel.move(localPos.dx, localPos.dy);
+        if (moved) {
+          await inputModel.tap(MouseButtons.left);
+        }
+      },
+      onDirectRightClick: (localPos) async {
+        final moved = await gFFI.cursorModel.move(localPos.dx, localPos.dy);
+        if (moved) {
+          await inputModel.tap(MouseButtons.right);
+        }
+      },
+      onDirectDragStart: (localPos) {
+        unawaited(
+          _directDragGuard.start(
+            moveCursor: () => gFFI.cursorModel.move(localPos.dx, localPos.dy),
+            sendLeftDown: () => inputModel.sendMouse('down', MouseButtons.left),
+          ),
+        );
+      },
+      onDirectDragUpdate: (localPos) {
+        unawaited(gFFI.cursorModel.move(localPos.dx, localPos.dy));
+      },
+      onDirectDragEnd: () {
+        unawaited(
+          _directDragGuard.end(
+            sendLeftUp: () => inputModel.sendMouse('up', MouseButtons.left),
+          ),
+        );
+      },
+      onTwoFingerScrollStart: _handleTwoFingerScrollStart,
+      onTwoFingerScrollUpdate: _handleTwoFingerScrollUpdate,
+      onTwoFingerScrollEnd: _handleTwoFingerScrollEnd,
+      onPinchZoom: (scaleRatio, focalPoint, focalDelta) {
+        if (gFFI.canvasModel.locked) return;
+        gFFI.canvasModel.updateScale(scaleRatio, focalPoint);
+        gFFI.canvasModel.panX(focalDelta.dx);
+        gFFI.canvasModel.panY(focalDelta.dy);
+      },
+      onResetZoom: () {
+        if (gFFI.canvasModel.locked) return;
+        gFFI.canvasModel.reset();
+        showToast(VibeL10n.current.iosTouchZoomResetToast);
+      },
+      onThreeFingerSwipe: (isSwipeUp) {
+        setState(() => _promptBarCollapsed = !isSwipeUp);
+      },
+    );
+  }
+
+  Future<bool> _handleSendPrompt(String text, {required bool pressEnter}) async {
+    final l10n = VibeL10n.current;
+    final ffiModel = gFFI.ffiModel;
+    final result = await sendVibeIosPrompt(
+      text: text,
+      pressEnter: pressEnter,
+      mode: _promptDeliveryMode,
+      viewOnly: ffiModel.viewOnly,
+      keyboardPermissionAllowed: ffiModel.permissions['keyboard'] != false,
+      clipboardSyncEnabled: _clipboardSyncEnabled,
+      clipboardPermissionAllowed: ffiModel.permissions['clipboard'] != false,
+      sendDirectText: (v) =>
+          bind.sessionInputString(sessionId: _ownedSessionId, value: v),
+      sendClipboardText: (v) => bind.sessionSetCommon(
+        sessionId: _ownedSessionId,
+        key: 'vibe-ios-send-clipboard',
+        value: jsonEncode(<String, dynamic>{'format': 'text', 'text': v}),
+      ),
+      sendCmdV: () => bind.sessionInputKey(
+        sessionId: _ownedSessionId,
+        name: 'v',
+        down: false,
+        press: true,
+        alt: false,
+        ctrl: false,
+        shift: false,
+        command: true,
+      ),
+      sendReturnKey: () => bind.sessionInputKey(
+        sessionId: _ownedSessionId,
+        name: 'VK_RETURN',
+        down: false,
+        press: true,
+        alt: false,
+        ctrl: false,
+        shift: false,
+        command: false,
+      ),
+    );
+    switch (result) {
+      case VibeIosPromptDeliveryResult.sentDirect:
+        showToast(l10n.iosPromptSentToast, tone: VibeToastTone.success);
+        return true;
+      case VibeIosPromptDeliveryResult.sentDirectWithEnter:
+        showToast(l10n.iosPromptSentEnterToast, tone: VibeToastTone.success);
+        return true;
+      case VibeIosPromptDeliveryResult.sentClipboard:
+        showToast(
+          l10n.iosPromptSentViaClipboardToast,
+          tone: VibeToastTone.success,
+        );
+        return true;
+      case VibeIosPromptDeliveryResult.empty:
+        showToast(l10n.iosPromptEmptyToast);
+        return false;
+      case VibeIosPromptDeliveryResult.viewOnlyOrDenied:
+        showToast(l10n.iosPromptViewOnlyToast, tone: VibeToastTone.error);
+        return false;
+      case VibeIosPromptDeliveryResult.clipboardTooLarge:
+      case VibeIosPromptDeliveryResult.failed:
+        showToast(l10n.iosPromptFailedToast, tone: VibeToastTone.error);
+        return false;
+    }
+  }
+
+  void _handleTriggerDevCombo(VibeIosDevCombo combo) {
+    final l10n = VibeL10n.current;
+    final ffiModel = gFFI.ffiModel;
+    if (ffiModel.viewOnly || ffiModel.permissions['keyboard'] == false) {
+      showToast(l10n.iosPromptViewOnlyToast, tone: VibeToastTone.error);
+      return;
+    }
+    unawaited(
+      bind.sessionInputKey(
+        sessionId: _ownedSessionId,
+        name: combo.keyCode,
+        down: false,
+        press: true,
+        alt: combo.hasAlt,
+        ctrl: combo.hasCtrl,
+        shift: combo.hasShift,
+        command: combo.hasCommand,
+      ),
+    );
+  }
+
+  Future<void> _handleCustomCombosChanged(List<VibeIosDevCombo> next) async {
+    setState(() => _customCombos = next);
+    await VibeIosCustomCombosPreference.save(next);
   }
 
   Future<void> _handleSelectTouchMode(VibeIosTouchMode mode) async {
@@ -1431,6 +1913,8 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
 
     // Detach listeners immediately so the exiting desktop page cannot react to
     // FileManagerPage taking over the global `gFFI` singleton during transition.
+    _directDragGuard.resetWithoutSending();
+    _cancelTouchScrollMomentum(emitEnd: false);
     _iosEventsSubscription?.cancel();
     _iosEventsSubscription = null;
     gFFI.canvasModel.removeListener(_onIosCanvasModelChanged);
@@ -1595,11 +2079,39 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       !gFFI.canvasModel.cursorEmbedded &&
       !gFFI.inputModel.relativeMouseMode.value;
 
+  bool _isCanvasZoomedNow() {
+    final canvas = gFFI.canvasModel;
+    final pi = gFFI.ffiModel.pi;
+    final isAllDisplay = pi.currentDisplay == kAllDisplayValue;
+    final activeDisplayScale =
+        !isAllDisplay ? pi.tryGetDisplayIfNotAllDisplay()?.scale : null;
+    final baseScale = resolveVibeIosBaseCanvasScale(
+      viewStyleName: canvas.viewStyle.style,
+      viewStyleScale: canvas.viewStyle.scale,
+      ignoreDpi: kIgnoreDpi,
+      devicePixelRatio: canvas.devicePixelRatio,
+      isPeerMacOS: pi.platform == kPeerPlatformMacOS,
+      activeDisplayScale: activeDisplayScale,
+      isAllDisplay: isAllDisplay,
+    );
+    return isVibeIosCanvasZoomed(
+      currentScale: canvas.scale,
+      baseScale: baseScale,
+    );
+  }
+
   Widget _buildRawPointerAndKeyBody(BuildContext ctx, Widget child) {
     final ffiModel = Provider.of<FfiModel>(ctx);
     return RawPointerMouseRegion(
       cursor: ffiModel.keyboard ? SystemMouseCursors.none : MouseCursor.defer,
       inputModel: inputModel,
+      onPointerDown: (_) => handleVibeIosCanvasPointerDownFocus(
+        comboEditorOpen: _comboEditorOpen,
+        promptFieldFocused: _promptFieldFocused,
+        physicalFocusNode: _physicalFocusNode,
+        mobileFocusNode: _mobileFocusNode,
+        chatInputNode: gFFI.chatModel.inputNode,
+      ),
       child: gFFI.ffiModel.pi.isSet.isTrue
           ? RawKeyFocusScope(
               focusNode: _physicalFocusNode,
@@ -1635,11 +2147,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     if (_showCursorPaint) {
       paints.add(CursorPaint(widget.id));
     }
-    if (gFFI.ffiModel.touchMode) {
-      paints.add(FloatingMouse(ffi: gFFI));
-    } else {
-      paints.add(FloatingMouseWidgets(ffi: gFFI));
-    }
     return Container(
       color: useNativeMetal ? Colors.transparent : kColorCanvas,
       child: Stack(children: paints),
@@ -1647,15 +2154,27 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   }
 
   Widget _buildOverlayContent(BuildContext overlayContext) {
+    final keyboardInset = MediaQuery.viewInsetsOf(overlayContext).bottom;
+    _scheduleSoftKeyboardOcclusionSync(keyboardInset);
+    final l10n = VibeL10n.of(overlayContext);
+    final externalBadgeText = _externalPeripheralBadgeText(l10n);
+
     return Obx(() {
       final useNativeMetal = _computeUseIosNativeMetalCanvas();
       _scheduleIosMetalCanvasSync();
-      return _buildRawPointerAndKeyBody(
-        overlayContext,
-        Stack(
-          fit: StackFit.expand,
-          children: [
-            // 1. Remote video canvas & touch region (SafeArea-aligned with CanvasModel.getSize())
+      final effectiveInputMode = resolveVibeIosEffectiveInputMode(
+        preferredTouchMode: _touchMode,
+        peripherals: _externalPeripherals,
+        isPhysicalMouseActive: inputModel.isPhysicalMouse.value,
+      );
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          // 1. Remote video canvas & dual touch region (scoped inside
+          // RawPointerMouseRegion + RawKeyFocusScope so overlay UI bars and
+          // TextFields never leak mouse/keyboard events to the remote Mac).
+          _buildRawPointerAndKeyBody(
+            overlayContext,
             OrientationBuilder(
               builder: (ctx, orientation) {
                 if (_currentOrientation != orientation) {
@@ -1670,17 +2189,18 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
                 return VibeIosCanvasSafeAreaFrame(
                   viewportKey: _canvasViewportKey,
                   useNativeMetal: useNativeMetal,
-                  child: inputModel.isPhysicalMouse.value
-                      ? _buildCanvasStack(useNativeMetal: useNativeMetal)
-                      : RawTouchGestureDetectorRegion(
-                          ffi: gFFI,
-                          child: _buildCanvasStack(
-                            useNativeMetal: useNativeMetal,
-                          ),
-                        ),
+                  child: VibeIosTouchGestureRegion(
+                    effectiveMode: effectiveInputMode,
+                    isViewOnly: gFFI.ffiModel.viewOnly,
+                    isCanvasZoomed: _isCanvasZoomedNow,
+                    shouldIgnoreTouch: inputModel.shouldIgnoreTouchTap,
+                    callbacks: _buildTouchCallbacks(),
+                    child: _buildCanvasStack(useNativeMetal: useNativeMetal),
+                  ),
                 );
               },
             ),
+          ),
 
             // 2. Top multi-display + virtual screen + mini HUD bar
             Positioned(
@@ -1719,6 +2239,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
                     canSwitchDisplay: canSwitch,
                     showHud: _hudVisible,
                     diagnosticsOpen: _diagnosticsOpen,
+                    externalPeripheralBadgeText: externalBadgeText,
                     onBack: () => clientClose(sessionId, gFFI),
                     onSelectDisplay: _handleSwitchDisplay,
                     onTapVirtualDisplayManager: () {
@@ -1726,6 +2247,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
                       setState(() {
                         _controlCenterOpen = false;
                         _diagnosticsOpen = false;
+                        _comboEditorOpen = false;
                         _virtualDisplaySheetOpen = true;
                       });
                     },
@@ -1768,19 +2290,42 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
               }),
             ),
 
-            // 4. Reserved bottom slot for IOS-6 Prompt & Combos bar
-            if (widget.bottomSlot != null)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: widget.bottomSlot!,
-              ),
+            // 4. Bottom collapsible Vibe Coding Prompt & Dev Combos bar
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: keyboardInset,
+              child: widget.bottomSlot ??
+                  VibeIosPromptBar(
+                    collapsed: _promptBarCollapsed,
+                    onToggleCollapsed: () => setState(
+                      () => _promptBarCollapsed = !_promptBarCollapsed,
+                    ),
+                    deliveryMode: _promptDeliveryMode,
+                    onToggleDeliveryMode: () => setState(() {
+                      _promptDeliveryMode = _promptDeliveryMode ==
+                              VibeIosPromptDeliveryMode.directInput
+                          ? VibeIosPromptDeliveryMode.clipboardPaste
+                          : VibeIosPromptDeliveryMode.directInput;
+                    }),
+                    customCombos: _customCombos,
+                    externalKeyboardBadgeText: (_topBarCollapsed ||
+                            MediaQuery.sizeOf(overlayContext).width <
+                                VibeIosTopBar.kExternalBadgeMinWidth)
+                        ? externalBadgeText
+                        : null,
+                    onInputFocusChanged: _onPromptInputFocusChanged,
+                    onSendPrompt: _handleSendPrompt,
+                    onTriggerCombo: _handleTriggerDevCombo,
+                    onOpenComboEditor: _openComboEditor,
+                  ),
+            ),
 
             // 5. Edge-snapping Star-Core floating orb
             if (!_controlCenterOpen &&
                 !_diagnosticsOpen &&
-                !_virtualDisplaySheetOpen)
+                !_virtualDisplaySheetOpen &&
+                !_comboEditorOpen)
               VibeIosFloatingOrb(
                 onTap: _openControlCenter,
               ),
@@ -1788,7 +2333,8 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
             // 6. Active modal overlay sheet / iPad right drawer
             if (_controlCenterOpen ||
                 _diagnosticsOpen ||
-                _virtualDisplaySheetOpen)
+                _virtualDisplaySheetOpen ||
+                _comboEditorOpen)
               Positioned.fill(
                 child: Stack(
                   children: [
@@ -1804,11 +2350,19 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
                     if (_diagnosticsOpen) _buildDiagnosticsOverlay(),
                     if (_virtualDisplaySheetOpen)
                       _buildVirtualDisplaySheetOverlay(overlayContext),
+                    if (_comboEditorOpen)
+                      VibeIosComboEditorSheet(
+                        customCombos: _customCombos,
+                        onCombosChanged: (next) =>
+                            unawaited(_handleCustomCombosChanged(next)),
+                        onClose: _closeAllDrawers,
+                        onToast: (msg) =>
+                            showToast(msg, tone: VibeToastTone.success),
+                      ),
                   ],
                 ),
               ),
-          ],
-        ),
+        ],
       );
     });
   }
@@ -1826,6 +2380,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         final useNativeMetal = _computeUseIosNativeMetalCanvas();
         _scheduleIosMetalCanvasSync();
         return Scaffold(
+          resizeToAvoidBottomInset: false,
           backgroundColor: useNativeMetal ? Colors.transparent : kColorCanvas,
           body: BlockableOverlay(
             state: _blockableOverlayState,
@@ -1926,6 +2481,11 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
           onPasteToRemote: () => unawaited(_handlePasteToRemote()),
           pasteToRemoteEnabled: _canSendUpstreamClipboard,
           onOpenSoftKeyboard: _openSoftKeyboard,
+          externalPeripherals: _externalPeripherals,
+          promptBarVisible: !_promptBarCollapsed,
+          onTogglePromptBarVisible: (visible) =>
+              setState(() => _promptBarCollapsed = !visible),
+          onOpenComboEditor: _openComboEditor,
           privacyModeActive: privacyMode.isNotEmpty,
           privacyModeAvailable: privacyAvailable,
           onTogglePrivacyMode: _handleTogglePrivacyMode,

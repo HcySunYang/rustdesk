@@ -5,6 +5,7 @@ import 'package:flutter_hbb/common/vibe_display_utils.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_quality.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_touch_controller.dart';
 import 'package:flutter_hbb/models/model.dart';
 
 /// Mobile orientation lock options for iOS / iPadOS remote sessions.
@@ -227,6 +228,10 @@ class VibeIosControlCenterSheet extends StatelessWidget {
     required this.onPasteToRemote,
     this.pasteToRemoteEnabled = true,
     required this.onOpenSoftKeyboard,
+    this.externalPeripherals = VibeIosExternalPeripheralState.none,
+    this.promptBarVisible = true,
+    this.onTogglePromptBarVisible,
+    this.onOpenComboEditor,
     // Group 4: Desk Security Shield
     required this.privacyModeActive,
     required this.privacyModeAvailable,
@@ -288,6 +293,10 @@ class VibeIosControlCenterSheet extends StatelessWidget {
   final VoidCallback onPasteToRemote;
   final bool pasteToRemoteEnabled;
   final VoidCallback onOpenSoftKeyboard;
+  final VibeIosExternalPeripheralState externalPeripherals;
+  final bool promptBarVisible;
+  final ValueChanged<bool>? onTogglePromptBarVisible;
+  final VoidCallback? onOpenComboEditor;
 
   // Group 4
   final bool privacyModeActive;
@@ -338,6 +347,10 @@ class VibeIosControlCenterSheet extends StatelessWidget {
   static const Key pasteToRemoteButtonKey = Key('vibe_ios_cc_paste_remote');
   static const Key openKeyboardButtonKey = Key('vibe_ios_cc_open_keyboard');
   static const Key ios6ReservedHintKey = Key('vibe_ios_cc_ios6_reserved');
+  static const Key promptBarVisibleSwitchKey =
+      Key('vibe_ios_cc_prompt_bar_visible');
+  static const Key customizeCombosButtonKey =
+      Key('vibe_ios_cc_customize_combos');
 
   static const Key privacySwitchKey = Key('vibe_ios_cc_privacy_switch');
   static const Key privacyActiveBadgeKey = Key('vibe_ios_cc_privacy_badge');
@@ -1290,23 +1303,55 @@ class VibeIosControlCenterSheet extends StatelessWidget {
         l10n.iosCcPasteToRemoteSubtitle,
         style: TextStyle(fontSize: 10.5, color: glass.textSecondary),
       ),
+      if (onTogglePromptBarVisible != null) ...[
+        Divider(height: 18, color: glass.divider),
+        _SwitchTileRow(
+          title: l10n.iosCcPromptBarVisibleTitle,
+          subtitle: l10n.iosCcPromptBarVisibleSubtitle,
+          value: promptBarVisible,
+          switchKey: promptBarVisibleSwitchKey,
+          onChanged: onTogglePromptBarVisible!,
+        ),
+      ],
+      if (onOpenComboEditor != null) ...[
+        const SizedBox(height: 8),
+        _IosCcActionButton(
+          key: customizeCombosButtonKey,
+          label: l10n.iosCcCustomizeCombosBtn,
+          icon: Icons.keyboard_command_key_rounded,
+          textColor: glass.brandOrbitStart,
+          backgroundColor: glass.brandSoft,
+          borderColor: glass.brandOrbitStart.withAlpha(110),
+          onPressed: onOpenComboEditor,
+        ),
+      ],
       const SizedBox(height: 10),
       Container(
         key: ios6ReservedHintKey,
         padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
-          color: glass.isDark
-              ? const Color.fromRGBO(255, 255, 255, 0.03)
-              : const Color.fromRGBO(255, 255, 255, 0.72),
+          color: externalPeripherals.hasAnyPeripheral
+              ? glass.mintSoft
+              : (glass.isDark
+                  ? const Color.fromRGBO(255, 255, 255, 0.03)
+                  : const Color.fromRGBO(255, 255, 255, 0.72)),
           borderRadius: BorderRadius.circular(11),
-          border: Border.all(color: glass.divider),
+          border: Border.all(
+            color: externalPeripherals.hasAnyPeripheral
+                ? glass.mint.withAlpha(120)
+                : glass.divider,
+          ),
         ),
         child: Row(
           children: [
             Icon(
-              Icons.bluetooth_connected_rounded,
+              externalPeripherals.hasAnyPeripheral
+                  ? Icons.bluetooth_connected_rounded
+                  : Icons.keyboard_alt_outlined,
               size: 16,
-              color: glass.textMuted,
+              color: externalPeripherals.hasAnyPeripheral
+                  ? glass.mint
+                  : glass.textMuted,
             ),
             const SizedBox(width: 8),
             Expanded(
@@ -1314,16 +1359,34 @@ class VibeIosControlCenterSheet extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    l10n.iosCcExternalPeripheralsHintTitle,
+                    externalPeripherals.hasAnyPeripheral
+                        ? (externalPeripherals.hasExternalMouse
+                            ? l10n.iosExternalInputBadge
+                            : l10n.iosExternalKeyboardOnlyBadge)
+                        : l10n.iosCcExternalPeripheralsHintTitle,
                     style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w600,
-                      color: glass.textSecondary,
+                      color: externalPeripherals.hasAnyPeripheral
+                          ? glass.mint
+                          : glass.textSecondary,
                     ),
                   ),
                   Text(
-                    l10n.iosCcExternalPeripheralsHintBody,
-                    style: TextStyle(fontSize: 10.5, color: glass.textMuted),
+                    externalPeripherals.hasExternalKeyboard &&
+                            externalPeripherals.hasExternalMouse
+                        ? l10n.iosExternalInputStatusBoth
+                        : externalPeripherals.hasExternalKeyboard
+                            ? l10n.iosExternalInputStatusKeyboard
+                            : externalPeripherals.hasExternalMouse
+                                ? l10n.iosExternalInputStatusMouse
+                                : l10n.iosExternalInputStatusNone,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      color: externalPeripherals.hasAnyPeripheral
+                          ? glass.textSecondary
+                          : glass.textMuted,
+                    ),
                   ),
                 ],
               ),

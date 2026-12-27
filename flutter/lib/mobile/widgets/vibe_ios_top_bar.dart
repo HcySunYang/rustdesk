@@ -28,6 +28,7 @@ class VibeIosTopBar extends StatelessWidget {
     this.canSwitchDisplay = true,
     this.showHud = true,
     this.diagnosticsOpen = false,
+    this.externalPeripheralBadgeText,
     this.onTapVirtualDisplayManager,
     this.onRemoveVirtualDisplay,
   });
@@ -47,12 +48,17 @@ class VibeIosTopBar extends StatelessWidget {
   final bool canSwitchDisplay;
   final bool showHud;
   final bool diagnosticsOpen;
+  final String? externalPeripheralBadgeText;
   final VoidCallback? onTapVirtualDisplayManager;
   final ValueChanged<int>? onRemoveVirtualDisplay;
+
+  static const double kExternalBadgeMinWidth = 600.0;
 
   static const Key barKey = Key('vibe_ios_top_bar');
   static const Key backButtonKey = Key('vibe_ios_top_bar_back');
   static const Key addVirtualButtonKey = Key('vibe_ios_top_bar_add_virtual');
+  static const Key externalInputBadgeKey =
+      Key('vibe_ios_top_bar_external_input_badge');
   static const Key hudPillKey = Key('vibe_ios_top_bar_hud_pill');
   static const Key hudQosWarningKey = Key('vibe_ios_top_bar_hud_qos_warning');
   static const Key pipButtonKey = Key('vibe_ios_top_bar_pip');
@@ -211,6 +217,47 @@ class VibeIosTopBar extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (externalPeripheralBadgeText != null &&
+                    externalPeripheralBadgeText!.isNotEmpty &&
+                    MediaQuery.sizeOf(context).width >= kExternalBadgeMinWidth)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 4),
+                    child: Container(
+                      key: externalInputBadgeKey,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: glass.mintSoft,
+                        borderRadius: BorderRadius.circular(glass.pillRadius),
+                        border: Border.all(
+                          color: glass.mint.withAlpha(125),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.keyboard_rounded,
+                            size: 12.5,
+                            color: glass.mint,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            externalPeripheralBadgeText!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                              color: glass.mint,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 if (showHud)
                   _MiniNetworkHudPill(
                     qualityMonitorModel: qualityMonitorModel,

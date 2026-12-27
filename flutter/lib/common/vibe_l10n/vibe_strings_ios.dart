@@ -118,6 +118,51 @@ abstract interface class VibeIosStrings {
   String get iosCcLockScreenNowToast;
   String get iosCcDiagnosticsTile;
   String get iosCcDiagnosticsSubtitle;
+
+  // --- iOS Touch, External Peripherals, Prompt Direct Bar & Combos (IOS-6) ---
+  String get iosExternalInputBadge;
+  String get iosExternalKeyboardOnlyBadge;
+  String get iosExternalInputStatusBoth;
+  String get iosExternalInputStatusKeyboard;
+  String get iosExternalInputStatusMouse;
+  String get iosExternalInputStatusNone;
+  String get iosCcPromptBarVisibleTitle;
+  String get iosCcPromptBarVisibleSubtitle;
+  String get iosCcCustomizeCombosBtn;
+
+  String get iosPromptInputPlaceholder;
+  String get iosPromptSendBtn;
+  String get iosPromptSendEnterBtn;
+  String get iosPromptClipboardModeTooltip;
+  String get iosPromptClipboardModeTag;
+  String get iosPromptDirectModeTag;
+  String get iosPromptCollapseTooltip;
+  String get iosPromptExpandLabel;
+  String get iosPromptAddCustomComboChip;
+  String get iosPromptSentToast;
+  String get iosPromptSentEnterToast;
+  String get iosPromptSentViaClipboardToast;
+  String get iosPromptEmptyToast;
+  String get iosPromptViewOnlyToast;
+  String get iosPromptFailedToast;
+  String iosPromptComboSentToast(String label);
+  String get iosTouchZoomResetToast;
+
+  String get iosComboEditorTitle;
+  String get iosComboEditorSubtitle;
+  String get iosComboEditorNameLabel;
+  String get iosComboEditorNameHint;
+  String get iosComboEditorModifiersLabel;
+  String get iosComboEditorPrimaryKeyLabel;
+  String get iosComboEditorAddBtn;
+  String get iosComboEditorSavedSection;
+  String get iosComboEditorEmptySaved;
+  String get iosComboEditorResetBtn;
+  String get iosComboEditorValidationKeyCount;
+  String get iosComboEditorValidationDuplicate;
+  String get iosComboEditorValidationLimit;
+  String iosComboEditorAddedToast(String label);
+  String get iosComboEditorResetToast;
 }
 
 mixin VibeIosStringsZhCn implements VibeIosStrings {
@@ -334,6 +379,91 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   String get iosCcDiagnosticsTile => '链路与打洞诊断';
   @override
   String get iosCcDiagnosticsSubtitle => 'NAT 拓扑 · L0–L5 轨迹 · Metal 管线与脱敏报告';
+
+  @override
+  String get iosExternalInputBadge => '外接键鼠直通中';
+  @override
+  String get iosExternalKeyboardOnlyBadge => '外接键盘直通';
+  @override
+  String get iosExternalInputStatusBoth => '已连接外接键盘与鼠标，自动屏蔽冲突触控拦截';
+  @override
+  String get iosExternalInputStatusKeyboard => '已连接外接键盘，修饰键直通并自动收起虚拟组合键条';
+  @override
+  String get iosExternalInputStatusMouse => '已连接外接鼠标/触控板，指针与滚轮直通';
+  @override
+  String get iosExternalInputStatusNone => '未检测到外接蓝牙键鼠 / 妙控键盘，当前使用屏幕触控';
+  @override
+  String get iosCcPromptBarVisibleTitle => '底部 Prompt 与组合键胶囊栏';
+  @override
+  String get iosCcPromptBarVisibleSubtitle => '支持语音/中文直发与自定义开发组合键（三指轻扫可切换）';
+  @override
+  String get iosCcCustomizeCombosBtn => '自定义组合键';
+
+  @override
+  String get iosPromptInputPlaceholder => '🎙 语音 / 输入中文 Prompt 直发…';
+  @override
+  String get iosPromptSendBtn => '发送';
+  @override
+  String get iosPromptSendEnterBtn => '发送↵';
+  @override
+  String get iosPromptClipboardModeTooltip => '切换长文本剪贴板粘贴发送（⌘V）';
+  @override
+  String get iosPromptClipboardModeTag => '剪贴板';
+  @override
+  String get iosPromptDirectModeTag => '直发';
+  @override
+  String get iosPromptCollapseTooltip => '收起 Prompt 与组合键栏';
+  @override
+  String get iosPromptExpandLabel => 'Prompt · ⌘';
+  @override
+  String get iosPromptAddCustomComboChip => '+ 自定义';
+  @override
+  String get iosPromptSentToast => '已发送到远程输入框';
+  @override
+  String get iosPromptSentEnterToast => '已发送并回车';
+  @override
+  String get iosPromptSentViaClipboardToast => '已通过剪贴板粘贴发送到远程';
+  @override
+  String get iosPromptEmptyToast => '请输入要发送的内容';
+  @override
+  String get iosPromptViewOnlyToast => '当前为只读模式，无法发送输入';
+  @override
+  String get iosPromptFailedToast => '发送失败，请检查键盘/剪贴板权限后重试';
+  @override
+  String iosPromptComboSentToast(String label) => '已触发 $label';
+  @override
+  String get iosTouchZoomResetToast => '已复位画面缩放';
+
+  @override
+  String get iosComboEditorTitle => '自定义开发组合键';
+  @override
+  String get iosComboEditorSubtitle => '组合 2–4 个按键（1–3 枚修饰键 + 1 枚主键），即时同步至底部组合键条';
+  @override
+  String get iosComboEditorNameLabel => '显示名称（可选，默认自动生成）';
+  @override
+  String get iosComboEditorNameHint => '如：命令面板 / 运行测试';
+  @override
+  String get iosComboEditorModifiersLabel => '修饰键（至少 1 枚，最多 3 枚）';
+  @override
+  String get iosComboEditorPrimaryKeyLabel => '主键（1 枚）';
+  @override
+  String get iosComboEditorAddBtn => '添加组合键';
+  @override
+  String get iosComboEditorSavedSection => '已保存的自定义组合键';
+  @override
+  String get iosComboEditorEmptySaved => '暂无自定义组合键，在上方组合 2–4 键即可添加';
+  @override
+  String get iosComboEditorResetBtn => '恢复默认';
+  @override
+  String get iosComboEditorValidationKeyCount => '请选择 1–3 枚修饰键与 1 枚主键（共 2–4 键）';
+  @override
+  String get iosComboEditorValidationDuplicate => '已存在相同组合键';
+  @override
+  String get iosComboEditorValidationLimit => '最多可保存 24 个自定义组合键';
+  @override
+  String iosComboEditorAddedToast(String label) => '已添加组合键 $label';
+  @override
+  String get iosComboEditorResetToast => '已恢复默认组合键';
 }
 
 mixin VibeIosStringsEn implements VibeIosStrings {
@@ -573,4 +703,102 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   @override
   String get iosCcDiagnosticsSubtitle =>
       'NAT topology · L0–L5 trace · Metal pipeline & report';
+
+  @override
+  String get iosExternalInputBadge => 'External Input';
+  @override
+  String get iosExternalKeyboardOnlyBadge => 'Ext Keyboard';
+  @override
+  String get iosExternalInputStatusBoth =>
+      'External keyboard & mouse active; conflicting touch gestures paused';
+  @override
+  String get iosExternalInputStatusKeyboard =>
+      'External keyboard active; modifiers pass through & virtual bar auto-hidden';
+  @override
+  String get iosExternalInputStatusMouse =>
+      'External mouse/trackpad active; pointer & scroll pass through';
+  @override
+  String get iosExternalInputStatusNone =>
+      'No external Bluetooth/Magic Keyboard detected; using touch controls';
+  @override
+  String get iosCcPromptBarVisibleTitle => 'Prompt & Dev Combos Bar';
+  @override
+  String get iosCcPromptBarVisibleSubtitle =>
+      'Voice/text prompt box & dev shortcuts (3-finger swipe toggles)';
+  @override
+  String get iosCcCustomizeCombosBtn => 'Edit Combos';
+
+  @override
+  String get iosPromptInputPlaceholder => '🎙 Dictate or type prompt…';
+  @override
+  String get iosPromptSendBtn => 'Send';
+  @override
+  String get iosPromptSendEnterBtn => 'Send↵';
+  @override
+  String get iosPromptClipboardModeTooltip =>
+      'Toggle clipboard paste mode (⌘V) for long text';
+  @override
+  String get iosPromptClipboardModeTag => 'Paste';
+  @override
+  String get iosPromptDirectModeTag => 'Type';
+  @override
+  String get iosPromptCollapseTooltip => 'Collapse Prompt & Combos bar';
+  @override
+  String get iosPromptExpandLabel => 'Prompt · ⌘';
+  @override
+  String get iosPromptAddCustomComboChip => '+ Custom';
+  @override
+  String get iosPromptSentToast => 'Sent to remote input';
+  @override
+  String get iosPromptSentEnterToast => 'Sent & pressed Enter';
+  @override
+  String get iosPromptSentViaClipboardToast =>
+      'Pasted prompt to remote via clipboard';
+  @override
+  String get iosPromptEmptyToast => 'Enter text to send';
+  @override
+  String get iosPromptViewOnlyToast => 'View-only mode: input disabled';
+  @override
+  String get iosPromptFailedToast =>
+      'Failed to send prompt; check keyboard/clipboard permissions';
+  @override
+  String iosPromptComboSentToast(String label) => 'Sent $label';
+  @override
+  String get iosTouchZoomResetToast => 'Zoom reset to fit';
+
+  @override
+  String get iosComboEditorTitle => 'Custom Dev Combos';
+  @override
+  String get iosComboEditorSubtitle =>
+      'Combine 2–4 keys (1–3 modifiers + 1 key) for the bottom dev bar';
+  @override
+  String get iosComboEditorNameLabel => 'Label (optional, auto-generated)';
+  @override
+  String get iosComboEditorNameHint => 'e.g. Cmd Palette / Run Tests';
+  @override
+  String get iosComboEditorModifiersLabel => 'Modifiers (pick 1–3)';
+  @override
+  String get iosComboEditorPrimaryKeyLabel => 'Primary Key (pick 1)';
+  @override
+  String get iosComboEditorAddBtn => 'Add Combo';
+  @override
+  String get iosComboEditorSavedSection => 'Saved Custom Combos';
+  @override
+  String get iosComboEditorEmptySaved =>
+      'No custom combos yet. Build a 2–4 key shortcut above.';
+  @override
+  String get iosComboEditorResetBtn => 'Restore Defaults';
+  @override
+  String get iosComboEditorValidationKeyCount =>
+      'Select 1–3 modifiers and 1 primary key (2–4 keys total)';
+  @override
+  String get iosComboEditorValidationDuplicate =>
+      'This shortcut already exists';
+  @override
+  String get iosComboEditorValidationLimit =>
+      'Up to 24 custom combos allowed';
+  @override
+  String iosComboEditorAddedToast(String label) => 'Added shortcut $label';
+  @override
+  String get iosComboEditorResetToast => 'Restored default combos';
 }
