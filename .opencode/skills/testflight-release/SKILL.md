@@ -1,7 +1,6 @@
 ---
 name: testflight-release
-description: "将 VibeRemote iOS / iPadOS（arm64）生产构建自动化执行单测门禁、Rust 交叉编译、无注册设备云签名（Cloud Signing）导出预检并上传到 Apple TestFlight，支持 Build 号/版本号递增与双鉴权回退。Use when: testflight, 发布 testflight, 上传 testflight, iOS 发版, 打包 iOS, 推新版本到手机, 更新 iOS app, release ios."
-argument-hint: "可选指定模式或版本（如 '先预检 dry-run'、'本地云签名验证不上传'、'直接发布'、'发 1.5.47'）"
+description: 将 VibeRemote iOS / iPadOS（arm64）生产构建自动化执行单测门禁、Rust 交叉编译、无注册设备云签名（Cloud Signing）导出预检并上传到 Apple TestFlight，支持 Build 号/版本号递增与双鉴权回退。在用户要求发布/上传 TestFlight、打包 iOS、推新版本到手机或预检 iOS 签名时加载。
 ---
 
 # VibeRemote · iOS / iPadOS TestFlight 发布手册
@@ -33,7 +32,7 @@ argument-hint: "可选指定模式或版本（如 '先预检 dry-run'、'本地�
 
 1. **Apple Developer Portal 注册专属 App ID**（`https://developer.apple.com/account/resources/identifiers/list/bundleId`）：
    - 点击 `+` → 选 **App IDs** → **App**；
-   - Description 填 `VibeRemote iOS`，Bundle ID 选 **Explicit**，填入个人专属反向域名（例如 `art.<your-domain>.viberemote.ios`，务必独立于 macOS 或既有其他 App）；
+   - Description 填 `VibeRemote iOS`，Bundle ID 选 **Explicit**，填入个人专属反向域名（务必独立于 macOS 或既有其他 App）；
    - Capabilities 保持默认即可（无需勾选 Push Notifications / Wi-Fi Info），保存注册。
 2. **App Store Connect 新建 App 记录**（`https://appstoreconnect.apple.com/apps`）：
    - 点击 `+` → **新建 App**：平台仅勾选 **iOS**（支持 iPhone + iPad），名称填 `VibeRemote`，主要语言选 `简体中文`，套装 ID（Bundle ID）选择第 1 步刚建的专属 ID，SKU 填 `viberemote-ios`；
@@ -81,7 +80,7 @@ argument-hint: "可选指定模式或版本（如 '先预检 dry-run'、'本地�
 ./deploy/release-ios-testflight.sh --version 1.5.47 --bump-build --apply
 ```
 
-> **关于版本号改动**：带 `--bump-build` / `--version` 的 `--apply` 会更新 `flutter/pubspec.yaml` 中的 `version:` 行；发布完成后汇报新版本号，**严禁自动 `git commit`**，留给用户按需提交。
+> **关于版本号改动**：带 `--bump-build` / `--version` 的 `--apply` 会更新 `flutter/pubspec.yaml` 中的 `version:` 行；发布完成后汇报新版本号，**严禁自动 `git add / commit / push`**。
 
 ---
 
@@ -93,10 +92,10 @@ argument-hint: "可选指定模式或版本（如 '先预检 dry-run'、'本地�
 2. **按用户授权精确分流**：
    - 若用户说“先预检 / dry-run” → 停在 `--dry-run --require-signing` 并汇报每一项 `[OK]` / `[FAIL]`；
    - 若用户说“先本地云签名打包验证但不上传” → 执行 `./deploy/release-ios-testflight.sh --apply --no-upload`（不会上传到 Apple）；
-   - 若用户**明确要求“发布 / 上传到 TestFlight”** → 先确认 `--dry-run --require-signing` 为 `0 failure(s)`，然后执行 `./deploy/release-ios-testflight.sh --bump-build --apply`（若指定新版本号则附加 `--version <X.Y.Z>`；首次发版若当前 Build 号尚未上传过，可按用户决定不递增或直接 `--bump-build`）。
+   - 若用户**明确要求“发布 / 上传到 TestFlight”** → 先确认 `--dry-run --require-signing` 为 `0 failure(s)`，然后执行 `./deploy/release-ios-testflight.sh --bump-build --apply`（若指定新版本号则附加 `--version <X.Y.Z>`）。
 3. **收尾留证与脱敏汇报**：
    - 严禁在输出中泄露真实 Team ID、Bundle ID、API Key ID/Issuer ID 或私服域名；
-   - 明确汇报：① 单测与双静态守卫通过数、② 上传的版本号与 Build 号、③ 本地导出 `.ipa` 路径/体积/SHA-256 前 12 位与 `Apple Distribution` / `beta-reports-active=true` / 严格 ATS 校验结果、④ 是否改动了 `flutter/pubspec.yaml`（提示用户按需 commit）；
+   - 明确汇报：① 单测与双静态守卫通过数、② 上传的版本号与 Build 号、③ 本地导出 `.ipa` 路径/体积/SHA-256 前 12 位与 `Apple Distribution` / `beta-reports-active=true` / 严格 ATS 校验结果、④ 是否改动了 `flutter/pubspec.yaml`；
    - 将脱敏发版记录追加至 [`docs/viberemote/infra/deployment-log.md`](../../../docs/viberemote/infra/deployment-log.md)（若实际完成了上传）；
    - 提醒用户约 **5–10 分钟** 后构建会在 App Store Connect 处理完成：打开 iPhone / iPad 的 **TestFlight** App 即可一键安装或更新，并可对照 [`docs/viberemote/ios/spec.md`](../../../docs/viberemote/ios/spec.md) §5.3 `T1`–`T6` 打卡验收。
 

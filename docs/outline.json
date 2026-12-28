@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "features": [
+    {
+      "id": "next-milestone",
+      "title": "待规划 · 新阶段需求池",
+      "specs": [
+        "docs/viberemote/PRD.md"
+      ],
+      "decisions": [
+        "纯 Apple 生态（macOS + iOS/iPadOS），不做 Windows / Linux / Android 与游戏串流",
+        "零新增 FRB 导出、禁跑 flutter_rust_bridge_codegen、默认零改动 libs/hbb_common",
+        "性能敏感面改动必须通过 scripts/run-anti-regression-bench.sh 三态防劣化门禁（exit 0）",
+        "阿里云 ECS 与 YangLao / SunnyNest(CIT) 严格零侵入硬隔离，公开 Fork 零敏感信息入库"
+      ],
+      "out_of_scope": [
+        "Windows / Linux / Android 客户端适配",
+        "游戏串流、虚拟摇杆、手柄映射、远程打印与遗留 Sciter UI"
+      ],
+      "tasks": []
+    }
+  ]
+}

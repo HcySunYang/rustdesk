@@ -1,238 +1,80 @@
-# RustDesk Guide
+# VibeRemote · 项目工作指令
 
-## Project Layout
+## 项目定位
 
-### Directory Structure
-* `src/` Rust app
-* `src/server/` audio / clipboard / input / video / network
-* `src/platform/` platform-specific code
-* `src/ui/` legacy Sciter UI (deprecated)
-* `flutter/` current UI
-* `libs/hbb_common/` shared with the server: rendezvous proto, sockets, `Config` core
-* `libs/base/` (crate `base`) client-only: option keys, message proto, file transfer, platform code
-* `libs/scrap/` screen capture
-* `libs/enigo/` input control
-* `libs/clipboard/` clipboard
-* `libs/base/src/config/keys.rs` the single import path for all options
+**VibeRemote**（基于 RustDesk Fork 深度定制）是一款面向 **Apple 生态（macOS + iOS / iPadOS）** 的完整图形视频流个人远程桌面，专为 Vibe Coding（IDE 编程 + 浏览器实时预览调试）打造：
+- 仅面向 **macOS** 与 **iOS / iPadOS**；明确不做 Windows / Linux / Android 适配，不做 144Hz 游戏串流、手柄/摇杆、远程打印、摄像头、语音通话、白板与遗留 Sciter UI。
+- 主打 4:4:4 代码清晰（VP9 I444 + 静态补帧）与 Apple VideoToolbox ↔ Metal 零拷贝硬件管线、多屏独立窗 / 虚拟屏 / 置顶小窗与 iOS PiP、原生 Mac 快捷键透传、全场景 P2P 打洞（`L0–L5` + `VRV1`/`VRI1`/`VRF1` + Tailscale 复用）、跨 Mac 键鼠共享与联动作息，以及工位防窥黑屏 + 静音 + 断开锁屏。
 
-### Key Components
-- **Remote Desktop Protocol**: Custom protocol implemented in `src/rendezvous_mediator.rs` for communicating with rustdesk-server
-- **Screen Capture**: Platform-specific screen capture in `libs/scrap/`
-- **Input Handling**: Cross-platform input simulation in `libs/enigo/`
-- **Audio/Video Services**: Real-time audio/video streaming in `src/server/`
-- **File Transfer**: Secure file transfer implementation in `libs/base/src/fs.rs`
+## 真相源（SSOT）
 
-`hbb_common` is a git submodule shared with the server, so changing it costs a
-round-trip. Put client-only code in `libs/base` instead; it is a normal
-workspace member. `base::config::keys` re-exports the handful of keys
-`hbb_common` still reads, so callers get the whole set from that one path.
+- **任务排期与执行图（唯一任务 SSOT）**：[`docs/outline.json`](docs/outline.json)（`docs/viberemote/{outline,roadmap,execution-plan}.md` 仅为早期只读归档，不再维护）
+- **产品需求总纲**：[`docs/viberemote/PRD.md`](docs/viberemote/PRD.md)
+- **性能与画质防劣化基准（硬门禁）**：[`docs/viberemote/anti-regression-benchmark-spec.md`](docs/viberemote/anti-regression-benchmark-spec.md)（当前锁定基线 `docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json`）
+- **阿里云三项目零侵入隔离规范与运维留证**：[`docs/viberemote/infra/aliyun-resource-spec.md`](docs/viberemote/infra/aliyun-resource-spec.md) · [`docs/viberemote/infra/deployment-log.md`](docs/viberemote/infra/deployment-log.md)
+- **专项技术与 UI 规格**：`docs/viberemote/` 下的 `p2p-traversal-spec.md`、`low-latency-spec.md`、`client-excellence-spec.md`、`user-system-spec.md`、`auto-update-spec.md`、`i18n-spec.md`、`ios/`、`input-share/`、`desk-sync/`、`tailscale-reuse/`、`vip-pass/`、`design/`
 
-### UI Architecture
-- **Legacy UI**: Sciter-based (deprecated) - files in `src/ui/`
-- **Modern UI**: Flutter-based - files in `flutter/`
-  - Desktop: `flutter/lib/desktop/`
-  - Mobile: `flutter/lib/mobile/`
-  - Shared: `flutter/lib/common/` and `flutter/lib/models/`
+## 技术栈与代码布局
 
-## Rust Rules
+- **`src/` & `libs/base/` & `libs/scrap/`**：Rust 核心 + Apple 原生 ObjC++ / Metal（`src/platform/macos.mm`、`macos_vt_zerocopy.mm`、`macos_sck.mm`、`apple_vt_decoder.mm`）。客户端配置键统一收口在 `libs/base/src/config/keys.rs`；Rust 单元测置于同文件 `#[cfg(test)]`。
+- **`flutter/`**：Flutter Apple 客户端（`lib/desktop/` 为 macOS，`lib/mobile/` 为 iOS/iPadOS，`lib/common/` 与 `lib/models/` 为共享层）。Dart 测试统一放在 `flutter/test/*_test.dart`（CI 仅扫描该目录）。
+- **`deploy/`**：阿里云 ECS `vr` 隔离栈（`docker-compose.yml`、`hbbs`/`hbbr`/`nginx`/`api` Python 3.12 + FastAPI + PG 18）及 macOS DMG / iOS TestFlight / Portal 发布与回滚脚本。
+- **`portal/`**：官网静态下载站（Vite + TypeScript + CSS，发布至私有 OSS + CDN）。
+- **`scripts/`**：本地开发构建脚本（`build-macos-dev.sh`、`build-ios-dev.sh`）与防劣化跑分门禁（`run-anti-regression-bench.sh`、`check-anti-regression.py`）。
 
-* Avoid `unwrap()` / `expect()` in production code.
-* Exceptions:
+## 硬不变量（Hard Invariants）
 
-  * tests;
-  * lock acquisition where failure means poisoning, not normal control flow.
-* Otherwise prefer `Result` + `?` or explicit handling.
-* Do not ignore errors silently.
-* Avoid unnecessary `.clone()`.
-* Prefer borrowing when practical.
-* Do not add dependencies unless needed.
-* Keep code simple and idiomatic.
+1. **阿里云共享宿主机双项目零侵入隔离（P0）**
+   - 本项目专属边界严格锁定：`/opt/vr`、Compose 项目 `vr`、镜像 `vr/*`、独立网桥 `vr_web`（`172.32.0.0/16`）、宿主机端口 `9443/tcp` 与 `21115–21117`、容器总内存上限 ≤ `576 MB`、子域 `vr.<BASE_DOMAIN>` 与 `viberemote.<BASE_DOMAIN>`。
+   - **严禁触碰或引用**同机既有生产项目 **`YangLao`**（`/opt/yanglao`、`yanglao/*`、`yanglao_prod`、`albumstudio_app`、Redis DB `5`、`172.28.0.0/16`、端口 `80`/`443`）与 **`SunnyNest (CIT)`**（`/opt/cit`、`cit/*`、`cit_prod`、`cit_app`、`172.30.0.0/16`、端口 `8443`）；严禁执行无项目过滤的 `docker system/network/volume prune`。
+2. **公开 Fork 零敏感信息入库与访问控制（P0）**
+   - 本仓库为开源 Fork，**严禁将真实公网 IP、阿里云实例 ID、域名凭据、数据库/管理员口令、API Token、SSH/TLS/`id_ed25519` 私钥、Apple Team ID / `.p8` / `LocalSigning.xcconfig` 提交进 Git 或打印至日志/输出**；真实凭据仅存于 `.gitignore` 忽略且权限 `0600` 的本机文件（`deploy/config.local.env`、`deploy/.env.*`、`deploy/vibe-build.local.env`、`deploy/keys/`、`deploy/secrets/`）。
+   - `hbbs` / `hbbr` 强制 `-k _` 验签；`vr/api` 禁止开放公网无控注册、敏感校验须使用常量时间比较；iOS/macOS 生产包严格遵守 Apple ATS（禁 `NSAllowsArbitraryLoads = true`）。
+3. **Rust / Tokio 与高频日志铁律**
+   - 生产代码禁止 `unwrap()` / `expect()`（仅允许测试及互斥锁防中毒），统一使用 `Result` + `?` 或显式降级，绝不静默吞错。
+   - 严禁创建嵌套 Tokio Runtime，严禁在异步代码中调用 `block_on()`、`std::thread::sleep()` 或持锁跨 `.await`；阻塞任务走 `spawn_blocking` 或专用线程。
+   - 每帧、每包、每输入事件等高频路径严禁无节流 `debug!`/`info!`，必须用 `log::trace!` 或 `hbb_common::throttled_log!`；同 crate 导入合并为单条 `use`。
+4. **零新增 FRB & 最小底座侵入**
+   - **严禁向 `src/flutter_ffi.rs` 新增 FRB 导出，严禁日常运行 `flutter_rust_bridge_codegen`**；跨层通信优先复用既有 `main/session_{get,set}_common`、`push_*_event`、`MethodChannel` 或独立 `#[no_mangle] pub extern "C"` ABI。
+   - **默认零改动 `libs/hbb_common` 子模块**；Rust 定制逻辑尽量以独立模块与薄钩子增量挂载，避免不必要地重塑上游共享路径。
+5. **性能与画质防劣化铁律（命中性能敏感面时强制）**
+   - 凡触及传输/KCP/FEC/队列/拥塞控制、采集/编解码/码控/缩放、视频画布渲染或高频输入，交付前必须运行：
+     `./scripts/run-anti-regression-bench.sh --l1|--l2|--all --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json`（适用 `L3` 时运行 `python3 scripts/check-anti-regression.py --baseline <l3_base.json> --current <l3_cur.json> --layers l3`）并附 Markdown Diff 与退出码。
+   - **三态退出码协议**：仅 **`exit 0`（`ALL GATES PASS`）** 可放行；`exit 1` 硬阻断；`exit 2`（`HEVC_REALTIME_TIER_SHIFT`）绝不当 PASS，须待稳态重跑同档对比。未经用户明确批准严禁 `--write-baseline` 或放宽阈值。
+6. **macOS 原生安全状态机**
+   - 隐私屏开启联动被控端静音；断开锁屏必须遵循 `turn_off_before_lock` 先退隐私屏恢复 Gamma 与音量再锁屏；异常退出/断连经 `Drop` 或静默钩子兜底恢复 Gamma 表与原 HiDPI 分辨率，防止锁死本地 Mac。
+   - 全屏系统快捷键透传必须保留明确本地逃逸热键（如 `⌃⌥Esc`）；防休眠 `IOPMAssertion` 须在停服或退出时释放。
+7. **Flutter Apple 双静态守卫与用户视角文案红线**
+   - UI 100% 中英双语走强类型 `VibeL10n`（`flutter/lib/common/vibe_l10n/`，禁改 50+ 上游 `src/lang/*.rs`），必须通过 `vibe_l10n_guard_test.dart`。
+   - 远控视频画布之上严禁每帧重算的 `BackdropFilter`，禁止回引旧 RustDesk UI 样式，必须通过 `vibe_legacy_ui_guard_test.dart`。
+   - 所有用户可见文案必须严格站在最终用户心智，严禁泄露底层架构术语或 PRD 自我解释文案。
+8. **严守 Apple-only 范围与 KISS**
+   - 严禁引入 Windows / Linux / Android 适配、游戏串流相关代码或非必要第三方依赖；iOS 仅作为纯控制端，严禁调用会修改全局 Flutter SDK 的上游 `flutter/build_ios.sh`。
 
-### Logging
+## 常用验证命令
 
-* `debug` and above are written to the log file. A log call that can fire
-  repeatedly (per packet, frame, input event, or loop iteration, or at a rate a
-  peer controls) must not use `debug` or higher unthrottled.
-* For such a site, pick one:
+```bash
+# Rust 核心单测与编译检查
+cargo test --offline -p base && cargo test --offline --lib
+cargo check --offline --bin service
 
-  * `log::trace!` when the event is expected and the line only helps while
-    actively debugging;
-  * `hbb_common::throttled_log!(interval, level, ...)` when it signals a fault
-    that should still show up in a user's log. It keeps one line per interval
-    with a count of the rest. Use `hbb_common::log_throttle::LogThrottle`
-    directly only when the decision drives more than one log call.
+# Flutter 静态分析、全量单测与双静态守卫
+(cd flutter && flutter analyze --no-pub && flutter test --no-pub)
 
-## Tokio Rules
+# macOS / iOS 本地开发构建与预检
+./scripts/build-macos-dev.sh --release --test
+./scripts/build-ios-dev.sh --check
 
-* Assume a Tokio runtime already exists.
-* Never create nested runtimes.
-* Never call `Runtime::block_on()` inside Tokio / async code.
-* Do not hide runtime creation inside helpers or libraries.
-* Do not hold locks across `.await`.
-* Prefer `.await`, `tokio::spawn`, channels.
-* Use `spawn_blocking` or dedicated threads for blocking work.
-* Do not use `std::thread::sleep()` in async code.
+# 防劣化跑分门禁（命中性能敏感面时必跑）
+./scripts/run-anti-regression-bench.sh --l1|--l2|--all --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json
 
-## Flutter Rust Bridge
+# 服务端 API 单测 / 官网前端校验
+pytest deploy/api/tests/
+(cd portal && npm run check)
+```
 
-* Do **not** run `flutter_rust_bridge_codegen` — it requires a specific pinned version that is not easy to set up locally.
-* When adding new FFI functions in `src/flutter_ffi.rs`, hand-write the corresponding Dart wrappers instead of regenerating.
-* Web bridge (committed): edit `flutter/lib/web/bridge.dart` directly. Follow the existing patterns there for `SyncReturn<T>` / `Future<T>` and the `dart:js` glue.
-* Native bridge (`flutter/lib/generated_bridge.dart`, `src/bridge_generated.rs`, `src/bridge_generated.io.rs`): these are gitignored and regenerated by the project's CI codegen. Manually editing them locally is fine for development testing, but those edits do not persist into commits.
+## 项目专属 Skills 与交付纪律
 
-## Android JNI
-
-* Custom clients move the Kotlin classes out of `com.carriez.flutter_hbb` into their own package; only the `ffi` package keeps its name. A `Java_com_carriez_flutter_1hbb_*` export therefore does not link there and the app crashes with `UnsatisfiedLinkError`.
-* Declare every `external fun` in `ffi.FFI` (`flutter/android/app/src/main/kotlin/ffi.kt`) and export it from Rust as `Java_ffi_FFI_*`. A class elsewhere that needs one calls it through `FFI`.
-* From Rust, reach app classes only through objects Kotlin passed in (`call_method` on a `GlobalRef`), never by a class name such as `find_class("com/carriez/...")`. Mark each Kotlin method Rust calls this way `@Keep`, or R8 renames it in release builds and the call fails with `NoSuchMethodError`.
-
-## Web (Flutter Web) Architecture
-
-Flutter Web in this repo is **not** "Dart compiled to JS via Flutter alone". The runtime is split:
-
-* **Native targets (Win/Mac/Linux/Android/iOS)**: Rust drives sessions via `flutter_rust_bridge`; Dart only renders UI.
-* **Web target**: Rust does **not** run. There is a separate hand-written TypeScript / JavaScript client at `flutter/web/js/` (gitignored — not present in this repo, lives in the maintainer's local tree). It owns connection, codec, keyboard, clipboard, etc. — basically a JS port of the Rust client. The Dart UI talks to it through `flutter/lib/web/bridge.dart`, which uses `dart:js` to call JS-side functions and to register Dart-side callbacks on `window.*`.
-
-Implications when adding any session-runtime feature (keyboard, clipboard, audio, …):
-
-* The Rust implementation in `src/` is for **native only**. Don't try to compile it to wasm.
-* The matching Web-side logic must be written in TS/JS under `flutter/web/js/src/`. It's a translation of the Rust logic, usually simpler — Web is single-window, so any per-session-id plumbing in Rust collapses to a single global on Web.
-* `flutter/lib/web/bridge.dart` is the only place where Dart sees JS. Other Dart code stays platform-agnostic and goes through `bind`. Don't sprinkle `if (isWeb)` runtime branches in shared Dart files to call Web-specific logic — put the platform divergence in the bridge.
-* For JS → Dart events (e.g., a Web matcher firing), the convention is: Dart sets `js.context['onFooBar'] = (...) {...}` once at startup (typically in `mainInit`); the JS side calls `window.onFooBar(...)`. See `onLoadAbFinished`, `onLoadGroupFinished` for reference.
-* The maintainer cannot easily run `flutter_rust_bridge_codegen`, so when a new FFI function lands in `src/flutter_ffi.rs`:
-  1. add the Web counterpart to `flutter/lib/web/bridge.dart` by hand;
-  2. note that on the Web target it may need to be a no-op or a JS bridge call rather than a real Rust invocation.
-
-## Editing Hygiene
-
-* Change only what is required.
-* Prefer the smallest valid diff.
-* Do not refactor unrelated code.
-* Do not make formatting-only changes.
-* Keep naming/style consistent with nearby code.
-
-### Imports
-
-* One `use` per crate. Everything a file takes from the same crate goes in a
-  single braced block, not one statement per item:
-
-  ```rust
-  // no
-  use base::fs;
-  use base::message_proto::*;
-
-  // yes
-  use base::{fs, message_proto::*};
-  ```
-
-* The only reason to split is a `#[cfg(...)]` that does not apply to the whole
-  block -- an attribute binds to one item, so a differently-gated import has to
-  stand on its own. A `pub use` re-export likewise cannot join a plain `use`.
-
-  ```rust
-  #[cfg(not(feature = "flutter"))]
-  use base::fs;
-  use base::message_proto::*;
-  ```
-
-* When splitting an existing `use` because some of its items moved to another
-  crate, fold each side into that crate's existing block rather than leaving a
-  second statement behind.
-
-### Comments
-
-* Avoid comments unless they explain a non-obvious reason, constraint, or workaround.
-* Never restate what the code does; prefer clearer code instead.
-* If the code is self-explanatory, add no comment.
-
-### Be minimally invasive
-
-* Prefer purely additive changes: layer new (`#[cfg]`-gated) blocks or new functions around existing code instead of restructuring it. The ideal diff for a fix adds lines and modifies/deletes none.
-* Do not extract or reshape existing code just to enable your new code; look for a mechanism that leaves existing lines untouched (e.g. hide/show an existing object instead of refactoring its construction into a helper for rebuilding).
-* Accept a little duplication over a restructure. A new function that repeats a few lines of an existing one is a better diff than reshaping the original so both can share it.
-* Put new logic in self-contained functions in the module it belongs to (platform-specific logic in `src/platform/`, with `use` inside the function body to avoid churning shared import blocks). Call sites in shared files (`src/tray.rs`, `src/core_main.rs`, `src/server/connection.rs`, …) should be thin one-line hooks.
-
-### Scope check before touching shared code
-
-* Before changing a shared trait, a shared struct, or the signature of a widely used function, check whether the bug or feature is specific to one path. If it is, keep the change inside that path unless that is impossible, and say in the PR why it was.
-* If an unrelated caller needs `Default::default()`, `None`, or another placeholder solely to satisfy a signature you changed, the diff is too broad: stop and redesign.
-* The expected shape of a fix is a new function in the feature's own module, plus at most a new field or a thin hook in the shared code it needs. Feature-specific state belongs beside the feature's existing state, not in a new abstraction every caller has to learn.
-
-### Mandatory regression-surface check
-
-Before considering any implementation complete, perform a minimization pass over the final diff.
-
-* Inspect every modified existing file and every modified existing code path. Each must be strictly necessary for the requested change. Revert changes that are merely cleanup, refactoring, consistency improvements, or fixes for pre-existing issues.
-* For new features, preserve the existing implementation path when the feature is disabled or unsupported whenever practical. `feature off` should run the old code, not a rewritten equivalent.
-* Do not route existing behavior through a new abstraction merely to share code with the new feature. Prefer a parallel new function or a small amount of duplication over changing a proven existing path.
-* Keep new implementation logic in new or feature-specific modules. Changes to shared/core files should normally be thin hooks, capability checks, or protocol plumbing.
-* Do not fix unrelated pre-existing bugs in the same PR. Put them in a separate change unless they directly block correctness or security of the requested work.
-* For submodule bumps, inspect the exact commit range and ensure unrelated changes are not being pulled into the parent PR.
-* Before finalizing, explicitly report the regression surface: list the existing files and existing runtime paths whose behavior changed, and explain why each change is unavoidable.
-* During review, treat an unnecessarily modified legacy path as a review finding even if tests pass and the rewritten behavior appears equivalent.
-
-### Corner cases raised in review
-
-A refactor added to cover a corner case rarely converges. Each new counter, timestamp, cache or eviction/expiry rule interacts with state that existing code relies on, and the next review round finds the problems it introduced.
-
-* A corner case is still worth fixing when the fix is easy and low-risk: a local change of a few lines that adds no state and changes no existing lookup, such as moving a check or refusing bad input earlier.
-* When the only fix needs new state, a new lifecycle rule or a restructure, and the code already fails cleanly there or behaves as master does, document it as a known limit in the PR instead. Anything beyond the easy fix needs the maintainer's explicit go-ahead first.
-* Before adding state that reorders, expires or reuses existing data, list every lookup that reads that data and check each one still holds.
-* Prefer a clean failure, where the operation reports an error, over machinery that tries to make a rare case succeed.
-* A severity label from any reviewer (P1, Critical, Major) is not a triage result. Apply the next rule by consequence, not by label.
-* A corner case whose fix needs new state is fixed only when it crashes, loses data, weakens security, or a user has reported it. A rare cosmetic or layout glitch (e.g. rotation during an active drag, a feature that is off by default) is a known limit: reply once, list it under "Known limits" in the PR body, and leave the code alone.
-* When a finding is about behavior an earlier commit of this same PR introduced, fix it by removing or simplifying that commit, not by adding a layer on top.
-* Judge growth across all rounds, not per round. If review follow-ups have grown the non-test diff by more than half of the first fix, or added a new kind of state (handles into another component, cross-component references, deferred / post-frame callbacks, timers, caches, flags), stop and ask the maintainer before pushing.
-* When keeping the user's preferred state is hard in a rare case, fall back to a deterministic default computed from the current inputs. Do not coordinate mutable state across components or frames to preserve the preference.
-
-## Tests
-
-* A fix gets regression tests for the reported behavior only: they fail on master and pass with the fix. One to three tests is normal.
-* Assert what the user sees or what the API returns. Do not test private state, the order an algorithm runs its steps in, or each corner case raised in review.
-* Do not add test infrastructure (browser runners, golden/screenshot harnesses, new mock layers, test-only hooks in production code) for a bug fix unless the maintainer asks.
-* If the test diff is more than twice the fix, cut it back to the tests that pin the reported behavior. A state that needs long setup to reach is usually too rare to fix.
-* When the number of tests needed to describe the behavior keeps growing, the implementation is too complex: simplify it instead of adding tests.
-* Dart tests go in `flutter/test/*_test.dart`, nowhere else: CI runs `flutter test` over that directory and nothing outside it. It runs on the VM, so a `@TestOn('browser')` suite runs in no CI job.
-* Rust unit tests go in a `#[cfg(test)]` module beside the code. CI runs `cargo test --workspace` with the default features on x86_64 Linux, `cargo test --lib` on the root package with the release feature set on macOS and Windows plus `-p clipboard` there, and on x86_64 Linux also the root package with `drm,drm-wake`, `scrap` with `drm` and `clipboard` with `unix-file-copy-paste`. On macOS and Windows, a platform-gated test in another workspace crate runs only if that platform's job names the crate with `-p`. Gate a test module on a feature or `target_os` only when the code under test is gated; a pure helper that only a gated path calls gets `#[cfg(any(feature = "...", test))]`, so its tests run everywhere.
-* A test behind a feature that no CI build enables needs a `cargo test` line that names it in a CI workflow, such as the Linux one in `.github/workflows/ci.yml`.
-* Web core tests are `flutter/web/js/src/*.test.ts`, run by jest in that repository's own CI.
-
-## Reviewing a PR
-
-* Review only what the diff introduces. Verify ownership with `gh pr diff` before reporting a finding — if the offending lines are untouched context, it is a pre-existing problem, not this PR's.
-* List pre-existing problems in a separate section at the end, or leave out the ones that are not fatal. Never mix them into the findings the author has to fix.
-* Before re-reviewing, read the author's reply comments. Do not re-raise items they declined on scope grounds.
-* State a finding's consequence exactly: distinguish "the value is lost" from "the shortcut is inert but the value still saves".
-* Do not report a rare corner case as blocking when fixing it needs new state; mark it as a known limit the author may leave unfixed.
-* Treat growth across review rounds as a finding: if the latest commits add more state than the original fix, say so instead of asking for more handling.
-
-## Localization (`src/lang/*.rs`)
-
-Each file is a `HashMap<key, translation>`. Layout:
-
-* `template.rs` is the master list of every key. **Never edit it** as part of translation work.
-* `en.rs` holds only the keys whose English display text differs from the key itself.
-* Every other file (`de.rs`, `fr.rs`, …) carries the full key set; an untranslated entry has an empty value: `("key", "")`.
-* `it.rs` is maintained by hand by its translator. Never fill or change its entries; when adding new keys, append them to it with `""` and leave the translation to the maintainer.
-
-### Finding the English source for a key
-
-When filling an empty entry, determine the source English text with this rule:
-
-* If `key` exists in `en.rs` **with a non-empty value**, that value is the source text (look it up in `en.rs`).
-* Otherwise the **key string itself is the source text** (the key is already plain English).
-
-Then translate that source into the file's target language (infer the language from the file's existing non-empty entries / filename).
-
-### Translation hygiene
-
-* Only fill empty values. Never change keys, and never touch existing non-empty translations.
-* Preserve placeholders (`{}`) and escape sequences (`\n`, `\"`) exactly as in the source.
-* Do not translate brand or technical tokens: `RustDesk`, `Socks5`, `TLS`, `UAC`, `Wayland`, `X11`, `TCP`, `UDP`, `2FA`, `RDP`, `D3D`, etc.
-* Copy URL values (e.g. `doc_*` keys) verbatim from `en.rs`.
-
-### Adding new keys (feature work)
-
-* New English-text keys use sentence case, not Title Case: `Use ID whitelisting`, **not** `Use ID Whitelisting`. Acronyms (ID, IP, 2FA…) stay uppercase. Legacy Title-Case keys (e.g. `Use IP Whitelisting`) stay as-is — do not rename them.
-* Since the key itself is the English display text, a sentence-case key usually needs **no** `en.rs` entry; add one only when the display text must differ from the key (e.g. `*_tip` keys).
-* Append each new key to `template.rs` (with `""`) and to every `src/lang/*.rs` file (translated, or `""` if unsure; always `""` for `it.rs`), at the end of the list.
+- **发布与部署**：执行 ECS 服务端发布、macOS DMG 签名公证、官网 OSS/CDN 发布、iOS TestFlight 发版、回滚或续证书前，先加载项目专属 Skill **`release`** 或 **`testflight-release`**（位于 `.opencode/skills/`）。
+- **云端与发版安全闸**：任何改变线上状态或外部平台的命令（`--apply`、TestFlight 上传、ECS 部署、OSS/CDN 发布）必须默认先跑 `--dry-run`，仅在用户明确授权后方可执行 `--apply`。
+- **版本控制红线**：严禁执行 `git add` / `git commit` / `git push`（提交权始终归用户）；参考同机其他本地仓库时严格只读，绝不改动其文件。
