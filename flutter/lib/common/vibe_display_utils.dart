@@ -890,32 +890,28 @@ enum VibeIosTouchMode {
   }
 }
 
-/// Persistent preference for iOS/iPadOS automatic HiDPI resolution matching
-/// (`vibe-ios-auto-hidpi`). Defaults to `true` when unset.
+/// Deprecated automatic HiDPI resolution matching preference
+/// (`vibe-ios-auto-hidpi`).
+///
+/// Phase 2B P0 Host-Faithful Display invariant: iOS/iPadOS must NEVER
+/// automatically alter the remote Mac's physical resolution on connect,
+/// reconnect, rotation, or display switch. [load] therefore always returns
+/// `false` even when legacy builds persisted `"Y"`, and [save] always writes
+/// `'N'` to clear legacy values.
 class VibeIosAutoHiDpiPreference {
   const VibeIosAutoHiDpiPreference._();
 
   static bool load({String Function(String key)? reader}) {
-    try {
-      final raw = reader != null
-          ? reader(kOptionVibeIosAutoHiDpi)
-          : bind.mainGetLocalOption(key: kOptionVibeIosAutoHiDpi);
-      final normalized = raw.trim().toUpperCase();
-      if (normalized.isEmpty) return true;
-      if (normalized == 'N' || normalized == 'FALSE' || normalized == '0') {
-        return false;
-      }
-      return true;
-    } catch (_) {
-      return true;
-    }
+    // Intentionally ignore any legacy `'Y'` persisted by older TestFlight
+    // builds to uphold the P0 Host-Faithful Display invariant.
+    return false;
   }
 
   static Future<void> save(
     bool enabled, {
     Future<void> Function(String key, String value)? writer,
   }) async {
-    final encoded = enabled ? 'Y' : 'N';
+    const encoded = 'N';
     try {
       if (writer != null) {
         await writer(kOptionVibeIosAutoHiDpi, encoded);
@@ -928,6 +924,176 @@ class VibeIosAutoHiDpiPreference {
     } catch (_) {
       // Ignore storage failures in headless tests.
     }
+  }
+}
+
+const double kVibeIosMinPointerSensitivity = 0.5;
+const double kVibeIosMaxPointerSensitivity = 2.0;
+const double kVibeIosDefaultPointerSensitivity = 1.0;
+const String kVibeIosKeyboardTabIme = 'ime';
+const String kVibeIosKeyboardTabVirtual = 'virtual';
+
+/// Pure Flutter local preferences for Phase 2B iOS/iPadOS Darkroom Remote UX
+/// (`bind.getLocalFlutterOption` / `bind.setLocalFlutterOption`).
+class VibeIosRemoteV2Preferences {
+  const VibeIosRemoteV2Preferences._();
+
+  static bool _parseBoolDefaultTrue(String? raw) {
+    final normalized = (raw ?? '').trim().toUpperCase();
+    if (normalized.isEmpty) return true;
+    if (normalized == 'N' || normalized == 'FALSE' || normalized == '0') {
+      return false;
+    }
+    return true;
+  }
+
+  static String _readOption(
+    String key, {
+    String Function(String key)? reader,
+  }) {
+    if (reader != null) {
+      return reader(key);
+    }
+    return bind.getLocalFlutterOption(k: key);
+  }
+
+  static Future<void> _writeOption(
+    String key,
+    String value, {
+    Future<void> Function(String key, String value)? writer,
+  }) async {
+    try {
+      if (writer != null) {
+        await writer(key, value);
+      } else {
+        await bind.setLocalFlutterOption(k: key, v: value);
+      }
+    } catch (_) {
+      // Ignore storage failures in headless tests.
+    }
+  }
+
+  static bool loadShowMouseButtons({String Function(String key)? reader}) {
+    try {
+      return _parseBoolDefaultTrue(
+        _readOption(kOptionVibeIosShowMouseButtons, reader: reader),
+      );
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static Future<void> saveShowMouseButtons(
+    bool enabled, {
+    Future<void> Function(String key, String value)? writer,
+  }) {
+    return _writeOption(
+      kOptionVibeIosShowMouseButtons,
+      enabled ? 'Y' : 'N',
+      writer: writer,
+    );
+  }
+
+  static double loadPointerSensitivity({String Function(String key)? reader}) {
+    try {
+      final raw = _readOption(kOptionVibeIosPointerSensitivity, reader: reader)
+          .trim();
+      final parsed = double.tryParse(raw);
+      if (parsed == null || !parsed.isFinite) {
+        return kVibeIosDefaultPointerSensitivity;
+      }
+      return parsed
+          .clamp(kVibeIosMinPointerSensitivity, kVibeIosMaxPointerSensitivity)
+          .toDouble();
+    } catch (_) {
+      return kVibeIosDefaultPointerSensitivity;
+    }
+  }
+
+  static Future<void> savePointerSensitivity(
+    double value, {
+    Future<void> Function(String key, String value)? writer,
+  }) {
+    final safe = value.isFinite ? value : kVibeIosDefaultPointerSensitivity;
+    final clamped = safe
+        .clamp(kVibeIosMinPointerSensitivity, kVibeIosMaxPointerSensitivity)
+        .toDouble();
+    return _writeOption(
+      kOptionVibeIosPointerSensitivity,
+      clamped.toStringAsFixed(2),
+      writer: writer,
+    );
+  }
+
+  static bool loadNaturalScroll({String Function(String key)? reader}) {
+    try {
+      return _parseBoolDefaultTrue(
+        _readOption(kOptionVibeIosNaturalScroll, reader: reader),
+      );
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static Future<void> saveNaturalScroll(
+    bool enabled, {
+    Future<void> Function(String key, String value)? writer,
+  }) {
+    return _writeOption(
+      kOptionVibeIosNaturalScroll,
+      enabled ? 'Y' : 'N',
+      writer: writer,
+    );
+  }
+
+  static bool loadShowSignalBadge({String Function(String key)? reader}) {
+    try {
+      return _parseBoolDefaultTrue(
+        _readOption(kOptionVibeIosShowSignalBadge, reader: reader),
+      );
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static Future<void> saveShowSignalBadge(
+    bool enabled, {
+    Future<void> Function(String key, String value)? writer,
+  }) {
+    return _writeOption(
+      kOptionVibeIosShowSignalBadge,
+      enabled ? 'Y' : 'N',
+      writer: writer,
+    );
+  }
+
+  static String loadKeyboardTab({String Function(String key)? reader}) {
+    try {
+      final normalized =
+          _readOption(kOptionVibeIosKeyboardTab, reader: reader)
+              .trim()
+              .toLowerCase();
+      if (normalized == kVibeIosKeyboardTabVirtual) {
+        return kVibeIosKeyboardTabVirtual;
+      }
+      return kVibeIosKeyboardTabIme;
+    } catch (_) {
+      return kVibeIosKeyboardTabIme;
+    }
+  }
+
+  static Future<void> saveKeyboardTab(
+    String tab, {
+    Future<void> Function(String key, String value)? writer,
+  }) {
+    final normalized = tab.trim().toLowerCase() == kVibeIosKeyboardTabVirtual
+        ? kVibeIosKeyboardTabVirtual
+        : kVibeIosKeyboardTabIme;
+    return _writeOption(
+      kOptionVibeIosKeyboardTab,
+      normalized,
+      writer: writer,
+    );
   }
 }
 

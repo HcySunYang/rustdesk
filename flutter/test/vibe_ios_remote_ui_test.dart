@@ -308,12 +308,13 @@ void main() {
       final storage = <String, String>{};
       expect(
         VibeIosAutoHiDpiPreference.load(reader: (k) => storage[k] ?? ''),
-        isTrue,
+        isFalse,
       );
       await VibeIosAutoHiDpiPreference.save(
-        false,
+        true,
         writer: (k, v) async => storage[k] = v,
       );
+      expect(storage[kOptionVibeIosAutoHiDpi], 'N');
       expect(
         VibeIosAutoHiDpiPreference.load(reader: (k) => storage[k] ?? ''),
         isFalse,

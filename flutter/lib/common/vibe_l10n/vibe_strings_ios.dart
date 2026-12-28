@@ -235,6 +235,27 @@ abstract interface class VibeIosStrings {
   String get iosTermCollapseMoreKeysTooltip;
   String get iosTermClipboardPastedToast;
   String get iosTermClipboardEmptyToast;
+
+  // --- iOS Remote UX V2 Darkroom Shell, Signal Badge & Floating Mouse (IOS-11) ---
+  String get iosBottomMissionControl;
+  String get iosBottomShowDesktop;
+  String get iosBottomKeyboard;
+  String get iosBottomActions;
+  String get iosBottomCollapseTooltip;
+  String get iosBottomExpandTooltip;
+  String get iosSignalBadgeTooltip;
+  String get iosSignalBadgeGoodLabel;
+  String get iosSignalBadgeMediumLabel;
+  String get iosSignalBadgePoorLabel;
+  String get iosSignalBadgeReconnectingLabel;
+  String get iosFloatingMouseLeftLabel;
+  String get iosFloatingMouseRightLabel;
+  String get iosFloatingMouseMiddleLabel;
+  String get iosFloatingScrollRailLabel;
+  String get iosFloatingScrollUpLabel;
+  String get iosFloatingScrollDownLabel;
+  String get iosExitRemoteBtn;
+  String get iosDismissKeyboardTooltip;
 }
 
 mixin VibeIosStringsZhCn implements VibeIosStrings {
@@ -678,6 +699,45 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   String get iosTermClipboardPastedToast => '已粘贴至终端';
   @override
   String get iosTermClipboardEmptyToast => '剪贴板为空';
+
+  @override
+  String get iosBottomMissionControl => '展开所有窗口';
+  @override
+  String get iosBottomShowDesktop => '显示桌面';
+  @override
+  String get iosBottomKeyboard => '键盘';
+  @override
+  String get iosBottomActions => '操作';
+  @override
+  String get iosBottomCollapseTooltip => '收起底栏';
+  @override
+  String get iosBottomExpandTooltip => '展开底栏';
+  @override
+  String get iosSignalBadgeTooltip => '查看链路状态与诊断';
+  @override
+  String get iosSignalBadgeGoodLabel => '链路优良';
+  @override
+  String get iosSignalBadgeMediumLabel => '中继或延迟偏高';
+  @override
+  String get iosSignalBadgePoorLabel => '弱网高延迟';
+  @override
+  String get iosSignalBadgeReconnectingLabel => '正在重连';
+  @override
+  String get iosFloatingMouseLeftLabel => '鼠标左键（按住可拖动）';
+  @override
+  String get iosFloatingMouseRightLabel => '鼠标右键';
+  @override
+  String get iosFloatingMouseMiddleLabel => '鼠标中键';
+  @override
+  String get iosFloatingScrollRailLabel => '竖向滚轮条';
+  @override
+  String get iosFloatingScrollUpLabel => '向上滚动';
+  @override
+  String get iosFloatingScrollDownLabel => '向下滚动';
+  @override
+  String get iosExitRemoteBtn => '退出远控';
+  @override
+  String get iosDismissKeyboardTooltip => '收起键盘';
 }
 
 mixin VibeIosStringsEn implements VibeIosStrings {
@@ -1169,4 +1229,43 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   String get iosTermClipboardPastedToast => 'Pasted to terminal';
   @override
   String get iosTermClipboardEmptyToast => 'Clipboard is empty';
+
+  @override
+  String get iosBottomMissionControl => 'Windows';
+  @override
+  String get iosBottomShowDesktop => 'Desktop';
+  @override
+  String get iosBottomKeyboard => 'Keyboard';
+  @override
+  String get iosBottomActions => 'Actions';
+  @override
+  String get iosBottomCollapseTooltip => 'Hide toolbar';
+  @override
+  String get iosBottomExpandTooltip => 'Show toolbar';
+  @override
+  String get iosSignalBadgeTooltip => 'View link status & diagnostics';
+  @override
+  String get iosSignalBadgeGoodLabel => 'Link excellent';
+  @override
+  String get iosSignalBadgeMediumLabel => 'Relay or elevated latency';
+  @override
+  String get iosSignalBadgePoorLabel => 'High latency link';
+  @override
+  String get iosSignalBadgeReconnectingLabel => 'Reconnecting';
+  @override
+  String get iosFloatingMouseLeftLabel => 'Left mouse button (hold to drag)';
+  @override
+  String get iosFloatingMouseRightLabel => 'Right mouse button';
+  @override
+  String get iosFloatingMouseMiddleLabel => 'Middle mouse button';
+  @override
+  String get iosFloatingScrollRailLabel => 'Vertical scroll rail';
+  @override
+  String get iosFloatingScrollUpLabel => 'Scroll up';
+  @override
+  String get iosFloatingScrollDownLabel => 'Scroll down';
+  @override
+  String get iosExitRemoteBtn => 'Exit Remote';
+  @override
+  String get iosDismissKeyboardTooltip => 'Hide keyboard';
 }

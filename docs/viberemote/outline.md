@@ -42,7 +42,7 @@
 | **`IOS-8`** | Phase 2 · iOS App | iOS 系统级画中画（PiP：`AVSampleBufferDisplayLayer` + `AVPictureInPictureController` 帧旁路 + 后台保活与暂停 Flutter 绘制防崩，`P06`） | Wave 4 · P1 | `IOS-4`, `IOS-5` | Senior Client + Core Engineer（iOS Native） | — | **是** | `[x] DONE` |
 | **`IOS-9`** | Phase 2 · iOS App | 静态双守卫扩展（`lib/mobile/vibe_*`）、端到端真机验收门禁与首版 TestFlight 内部发布就绪收口 | Wave 5 · P1 | `IOS-6`, `IOS-7`, `IOS-8` | CTO + Client + Core + Architect | `--all` | **是** | `[x] DONE` |
 | **`IOS-10`** | Phase 2B · iOS UX V2 | **Figma 先行**：iOS 远控暗房极简全套画板（`P08`–`P13`：UU 对齐 4 槽位底栏 + 悬浮鼠标键 + 统一「操作」Sheet + `输入法\|电脑键盘` 双模式键盘坞 + 可配置快捷按钮体系 + 横屏/iPadOS）与视觉签字 | Wave 0 · P0（UI 硬前置） | `IOS-9` | CTO + Senior Client Engineer | — | 否 | `[x] DONE` |
-| **`IOS-11`** | Phase 2B · iOS UX V2 | **P0 主机分辨率零改动修复** + 暗房极简远控壳层 + 左上角信号徽章 + 底部固定 4 槽位栏（`展开所有窗口`/`显示桌面`/`键盘`/`操作`）+ 悬浮鼠标左右中键与滚轮条（`P08`/`P12`） | Wave 1 · P0 | `IOS-10` | Senior Client Engineer | — | 否 | `[ ] READY` |
+| **`IOS-11`** | Phase 2B · iOS UX V2 | **P0 主机分辨率零改动修复** + 暗房极简远控壳层 + 左上角信号徽章 + 底部固定 4 槽位栏（`展开所有窗口`/`显示桌面`/`键盘`/`操作`）+ 悬浮鼠标左右中键与滚轮条（`P08`/`P12`） | Wave 1 · P0 | `IOS-10` | Senior Client Engineer | — | 否 | `[x] DONE` |
 | **`IOS-12`** | Phase 2B · iOS UX V2 | 统一双模式键盘坞：`输入法` 直连光标引擎（搜狗/苹果拼音 `composing` 严格门控 + 16 字符哨兵无限退格 + 防遮挡）+ `电脑键盘` 2 页 Mac 虚拟键盘 + 可配置快捷按钮体系（`P10`/`P11`/`P13`） | Wave 1 · P0（可与 `IOS-11` 并行） | `IOS-10` | Senior Client Engineer | — | 否 | `[ ] READY` |
 | **`IOS-13`** | Phase 2B · iOS UX V2 | 统一暗色「操作」Bottom Sheet（横向快捷瓷砖 + 直出触控/浮键区 + `画质`/`屏幕`/`外设`/`安全`/`工具`/`更多` 6 大分组子页，收纳长 Prompt/自定义宏至「工具」）与横屏/iPadOS 右抽屉适配（`P09`/`P12`） | Wave 2 · P0 | `IOS-11`, `IOS-12` | Senior Client Engineer | — | 否 | `[ ] PENDING` |
 | **`IOS-14`** | Phase 2B · iOS UX V2 | 废弃旧远控白底浮层死代码清理、双静态守卫（`vibe_l10n` + 零 `BackdropFilter`）、全量单测与 iOS Release 验包收口 | Wave 3 · P1 | `IOS-13` | CTO + Client Engineer + Architect | — | **是** | `[ ] PENDING` |
@@ -324,8 +324,8 @@
   4. **底部固定 4 槽位暗栏（`VibeIosBottomActionBar`）**：`展开所有窗口`（`Ctrl+↑`）、`显示桌面`（`⌘+F3`）、`键盘`（预留回调给 `IOS-12`）、`操作`（预留回调给 `IOS-13`），支持竖屏 `54pt`、横屏 `42pt` 紧凑可折与 iPadOS 浮岛形态；
   5. **可开关悬浮鼠标按键与滚轮条（`VibeIosFloatingMouseOverlay`）**：相对光标态且开关开启时显示下方居中左右键（左键支持多指按住拖拽 + 必发 `mouseup` 防卡键）与右缘中键 + 连续像素滚轮滑条（支持自然/传统滚轮偏好），外接鼠标/键盘坞/操作面板打开时自动隐藏，指针灵敏度偏好接通 `VibeIosTouchGestureRegion`。
 - **验收标准（DoD）**：
-  - [ ] 新增 `flutter/test/vibe_ios_remote_v2_shell_test.dart`：断言建连/首帧/PeerInfo 刷新 **0 次**触发 `sessionChangeResolution`、暗房主题不受浅色系统影响、4 槽位热键分发正确、悬浮左键按住/取消防卡键与多指不冲突、滚轮条与信号徽章状态正确；
-  - [ ] `flutter analyze --no-pub` 0 errors / 0 warnings，全量 `flutter test --no-pub` 全绿（含双静态守卫，0 `BackdropFilter`、100% `VibeL10n`）。
+  - [x] 新增 `flutter/test/vibe_ios_remote_v2_shell_test.dart`：断言建连/首帧/PeerInfo 刷新 **0 次**触发 `sessionChangeResolution`、暗房主题不受浅色系统影响、4 槽位热键分发正确、悬浮左键按住/取消防卡键与多指不冲突、滚轮条与信号徽章状态正确；
+  - [x] `flutter analyze --no-pub` 0 errors / 0 warnings，全量 `flutter test --no-pub` 全绿（`+752 ~2`，含双静态守卫，0 `BackdropFilter`、100% `VibeL10n`，已闭环专家审查 `P1-1`/`P1-2`/`P2-1`）。
 
 ---
 

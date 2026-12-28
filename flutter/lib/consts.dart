@@ -230,6 +230,14 @@ const String kOptionVibeAutoRelayOnQos = "vibe-auto-relay-on-qos";
 const String kOptionVibeIosAutoHiDpi = 'vibe-ios-auto-hidpi';
 const String kOptionVibeIosTouchMode = 'vibe-ios-touch-mode';
 const String kOptionVibeIosCustomCombosJson = 'vibe-ios-custom-combos-json';
+const String kOptionVibeIosShowMouseButtons = 'vibe-ios-show-mouse-buttons';
+const String kOptionVibeIosPointerSensitivity = 'vibe-ios-pointer-sensitivity';
+const String kOptionVibeIosKeyboardTab = 'vibe-ios-keyboard-tab';
+const String kOptionVibeIosNaturalScroll = 'vibe-ios-natural-scroll';
+const String kOptionVibeIosShowSignalBadge = 'vibe-ios-show-signal-badge';
+const String kOptionVibeIosShortcutStripInKb = 'vibe-ios-shortcut-strip-in-kb';
+const String kOptionVibeIosShortcutStripPinned =
+    'vibe-ios-shortcut-strip-pinned';
 
 // builtin options
 const String kOptionHideServerSetting = "hide-server-settings";
