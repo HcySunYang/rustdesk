@@ -256,6 +256,80 @@ abstract interface class VibeIosStrings {
   String get iosFloatingScrollDownLabel;
   String get iosExitRemoteBtn;
   String get iosDismissKeyboardTooltip;
+
+  // --- iOS Unified Dual-Mode Keyboard Dock & Quick Shortcuts (IOS-12) ---
+  String get iosKbTabIme;
+  String get iosKbTabVirtual;
+  String get iosKbCloseTooltip;
+  String get iosKbComboLockLabel;
+  String get iosKbModControl;
+  String get iosKbModShift;
+  String get iosKbModOption;
+  String get iosKbModCommand;
+  String iosKbPageLabel(int page, int total);
+
+  String get iosShortcutManageTooltip;
+  String get iosShortcutPinTooltip;
+  String get iosShortcutUnpinTooltip;
+  String get iosShortcutPinnedToast;
+  String get iosShortcutUnpinnedToast;
+  String iosShortcutSentToast(String label);
+
+  String get iosShortcutActionCopy;
+  String get iosShortcutActionPaste;
+  String get iosShortcutActionNewline;
+  String get iosShortcutActionUndo;
+  String get iosShortcutActionSelectAll;
+  String get iosShortcutActionSave;
+
+  String get iosShortcutTemplateAiChat;
+  String get iosShortcutTemplateInlineAi;
+  String get iosShortcutTemplateSwitchApp;
+  String get iosShortcutTemplateTermInterrupt;
+  String get iosShortcutTemplateDelete3x;
+  String get iosShortcutTemplateTodo;
+  String get iosShortcutTemplateEsc;
+  String get iosShortcutTemplateTab;
+
+  String get iosShortcutManagerTitle;
+  String get iosShortcutManagerSubtitle;
+  String get iosShortcutManagerNewBtn;
+  String get iosShortcutManagerResetBtn;
+  String get iosShortcutManagerTemplatesTitle;
+  String get iosShortcutManagerEmpty;
+  String get iosShortcutManagerResetToast;
+  String get iosShortcutManagerLimitToast;
+  String iosShortcutManagerAddedToast(String label);
+  String iosShortcutManagerUpdatedToast(String label);
+  String iosShortcutManagerDeletedToast(String label);
+  String get iosShortcutManagerEditTooltip;
+  String get iosShortcutManagerDeleteTooltip;
+  String iosShortcutSummaryRepeat(int count, String key);
+  String iosShortcutSummarySnippet(String text);
+  String iosShortcutSummarySnippetWithSuffix(String text, String suffix);
+
+  String get iosShortcutEditorCreateTitle;
+  String get iosShortcutEditorEditTitle;
+  String get iosShortcutEditorPreviewLabel;
+  String get iosShortcutEditorNameLabel;
+  String get iosShortcutEditorNameHint;
+  String get iosShortcutEditorModeCombo;
+  String get iosShortcutEditorModeSnippet;
+  String get iosShortcutEditorModifiersLabel;
+  String get iosShortcutEditorPrimaryKeyLabel;
+  String get iosShortcutEditorRepeatLabel;
+  String get iosShortcutEditorSnippetTextLabel;
+  String get iosShortcutEditorSnippetTextHint;
+  String get iosShortcutEditorSuffixLabel;
+  String get iosShortcutEditorSuffixNone;
+  String get iosShortcutEditorSuffixEnter;
+  String get iosShortcutEditorSuffixShiftEnter;
+  String get iosShortcutEditorTestSendBtn;
+  String get iosShortcutEditorSaveBtn;
+  String get iosShortcutEditorValidationSnippetEmpty;
+  String get iosShortcutEditorValidationModifiers;
+  String get iosShortcutEditorValidationLimit;
+  String get iosShortcutEditorTestSentToast;
 }
 
 mixin VibeIosStringsZhCn implements VibeIosStrings {
@@ -738,6 +812,147 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   String get iosExitRemoteBtn => '退出远控';
   @override
   String get iosDismissKeyboardTooltip => '收起键盘';
+
+  @override
+  String get iosKbTabIme => '输入法';
+  @override
+  String get iosKbTabVirtual => '电脑键盘';
+  @override
+  String get iosKbCloseTooltip => '收起键盘';
+  @override
+  String get iosKbComboLockLabel => '组合键模式';
+  @override
+  String get iosKbModControl => 'Control';
+  @override
+  String get iosKbModShift => 'Shift';
+  @override
+  String get iosKbModOption => 'Option';
+  @override
+  String get iosKbModCommand => '⌘';
+  @override
+  String iosKbPageLabel(int page, int total) => '第 $page/$total 页';
+
+  @override
+  String get iosShortcutManageTooltip => '管理快捷按钮';
+  @override
+  String get iosShortcutPinTooltip => '钉选到主视口';
+  @override
+  String get iosShortcutUnpinTooltip => '取消钉选';
+  @override
+  String get iosShortcutPinnedToast => '已钉选快捷栏到主视口';
+  @override
+  String get iosShortcutUnpinnedToast => '已收起主视口快捷栏';
+  @override
+  String iosShortcutSentToast(String label) => '已发送 $label';
+
+  @override
+  String get iosShortcutActionCopy => '复制';
+  @override
+  String get iosShortcutActionPaste => '粘贴';
+  @override
+  String get iosShortcutActionNewline => '换行';
+  @override
+  String get iosShortcutActionUndo => '撤销';
+  @override
+  String get iosShortcutActionSelectAll => '全选';
+  @override
+  String get iosShortcutActionSave => '保存';
+
+  @override
+  String get iosShortcutTemplateAiChat => 'AI对话';
+  @override
+  String get iosShortcutTemplateInlineAi => '行内AI';
+  @override
+  String get iosShortcutTemplateSwitchApp => '切应用';
+  @override
+  String get iosShortcutTemplateTermInterrupt => '终端中断';
+  @override
+  String get iosShortcutTemplateDelete3x => '连删';
+  @override
+  String get iosShortcutTemplateTodo => '待办';
+  @override
+  String get iosShortcutTemplateEsc => 'Esc';
+  @override
+  String get iosShortcutTemplateTab => 'Tab';
+
+  @override
+  String get iosShortcutManagerTitle => '快捷按钮管理';
+  @override
+  String get iosShortcutManagerSubtitle => '拖拽排序或开关显示，即时同步至键盘坞与主视口快捷栏';
+  @override
+  String get iosShortcutManagerNewBtn => '+ 新建';
+  @override
+  String get iosShortcutManagerResetBtn => '恢复默认';
+  @override
+  String get iosShortcutManagerTemplatesTitle => '常用模板一键添加';
+  @override
+  String get iosShortcutManagerEmpty => '暂无快捷按钮，点击「+ 新建」或下方模板添加';
+  @override
+  String get iosShortcutManagerResetToast => '已恢复默认快捷按钮';
+  @override
+  String get iosShortcutManagerLimitToast => '最多可保存 24 个快捷按钮';
+  @override
+  String iosShortcutManagerAddedToast(String label) => '已添加快捷按钮「$label」';
+  @override
+  String iosShortcutManagerUpdatedToast(String label) => '已更新快捷按钮「$label」';
+  @override
+  String iosShortcutManagerDeletedToast(String label) => '已删除「$label」';
+  @override
+  String get iosShortcutManagerEditTooltip => '编辑';
+  @override
+  String get iosShortcutManagerDeleteTooltip => '删除';
+  @override
+  String iosShortcutSummaryRepeat(int count, String key) => '连按 $count 次 $key';
+  @override
+  String iosShortcutSummarySnippet(String text) => '输入 "$text"';
+  @override
+  String iosShortcutSummarySnippetWithSuffix(String text, String suffix) =>
+      '输入 "$text" 后 $suffix';
+
+  @override
+  String get iosShortcutEditorCreateTitle => '新建快捷按钮';
+  @override
+  String get iosShortcutEditorEditTitle => '编辑快捷按钮';
+  @override
+  String get iosShortcutEditorPreviewLabel => '按钮预览';
+  @override
+  String get iosShortcutEditorNameLabel => '按钮名称（1–12 字，留空自动命名）';
+  @override
+  String get iosShortcutEditorNameHint => '如：换行 / 分割线 / 代码块';
+  @override
+  String get iosShortcutEditorModeCombo => '组合键 / 连按';
+  @override
+  String get iosShortcutEditorModeSnippet => '文本 / 符号短语';
+  @override
+  String get iosShortcutEditorModifiersLabel => '修饰键（0–3 枚，可不选）';
+  @override
+  String get iosShortcutEditorPrimaryKeyLabel => '主键（1 枚）';
+  @override
+  String get iosShortcutEditorRepeatLabel => '连按次数（1–10 次）';
+  @override
+  String get iosShortcutEditorSnippetTextLabel => '文本 / 符号内容（1–64 字符）';
+  @override
+  String get iosShortcutEditorSnippetTextHint => '如：``` 或 - [ ] ';
+  @override
+  String get iosShortcutEditorSuffixLabel => '发送后附加按键';
+  @override
+  String get iosShortcutEditorSuffixNone => '无';
+  @override
+  String get iosShortcutEditorSuffixEnter => '回车 ↵';
+  @override
+  String get iosShortcutEditorSuffixShiftEnter => '换行 ⇧↵';
+  @override
+  String get iosShortcutEditorTestSendBtn => '测试发送';
+  @override
+  String get iosShortcutEditorSaveBtn => '保存按钮';
+  @override
+  String get iosShortcutEditorValidationSnippetEmpty => '请输入 1–64 个字符的文本或符号';
+  @override
+  String get iosShortcutEditorValidationModifiers => '最多可同时选择 3 枚修饰键';
+  @override
+  String get iosShortcutEditorValidationLimit => '最多可保存 24 个快捷按钮';
+  @override
+  String get iosShortcutEditorTestSentToast => '已测试发送至远程 Mac';
 }
 
 mixin VibeIosStringsEn implements VibeIosStrings {
@@ -1268,4 +1483,154 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   String get iosExitRemoteBtn => 'Exit Remote';
   @override
   String get iosDismissKeyboardTooltip => 'Hide keyboard';
+
+  @override
+  String get iosKbTabIme => 'IME';
+  @override
+  String get iosKbTabVirtual => 'Mac Keyboard';
+  @override
+  String get iosKbCloseTooltip => 'Close Keyboard';
+  @override
+  String get iosKbComboLockLabel => 'Combo Lock';
+  @override
+  String get iosKbModControl => 'Control';
+  @override
+  String get iosKbModShift => 'Shift';
+  @override
+  String get iosKbModOption => 'Option';
+  @override
+  String get iosKbModCommand => '⌘';
+  @override
+  String iosKbPageLabel(int page, int total) => 'Page $page/$total';
+
+  @override
+  String get iosShortcutManageTooltip => 'Manage Shortcuts';
+  @override
+  String get iosShortcutPinTooltip => 'Pin to Viewport';
+  @override
+  String get iosShortcutUnpinTooltip => 'Unpin';
+  @override
+  String get iosShortcutPinnedToast => 'Quick shortcuts pinned to viewport';
+  @override
+  String get iosShortcutUnpinnedToast => 'Quick shortcuts unpinned';
+  @override
+  String iosShortcutSentToast(String label) => 'Sent $label';
+
+  @override
+  String get iosShortcutActionCopy => 'Copy';
+  @override
+  String get iosShortcutActionPaste => 'Paste';
+  @override
+  String get iosShortcutActionNewline => 'Newline';
+  @override
+  String get iosShortcutActionUndo => 'Undo';
+  @override
+  String get iosShortcutActionSelectAll => 'Select All';
+  @override
+  String get iosShortcutActionSave => 'Save';
+
+  @override
+  String get iosShortcutTemplateAiChat => 'AI Chat';
+  @override
+  String get iosShortcutTemplateInlineAi => 'Inline AI';
+  @override
+  String get iosShortcutTemplateSwitchApp => 'Switch App';
+  @override
+  String get iosShortcutTemplateTermInterrupt => 'Interrupt';
+  @override
+  String get iosShortcutTemplateDelete3x => 'Del 3×';
+  @override
+  String get iosShortcutTemplateTodo => 'Todo';
+  @override
+  String get iosShortcutTemplateEsc => 'Esc';
+  @override
+  String get iosShortcutTemplateTab => 'Tab';
+
+  @override
+  String get iosShortcutManagerTitle => 'Manage Quick Shortcuts';
+  @override
+  String get iosShortcutManagerSubtitle =>
+      'Drag to reorder or toggle visibility in keyboard dock & pinned strip';
+  @override
+  String get iosShortcutManagerNewBtn => '+ New';
+  @override
+  String get iosShortcutManagerResetBtn => 'Reset Defaults';
+  @override
+  String get iosShortcutManagerTemplatesTitle => 'Quick Templates';
+  @override
+  String get iosShortcutManagerEmpty =>
+      'No shortcuts yet. Tap "+ New" or a template below.';
+  @override
+  String get iosShortcutManagerResetToast => 'Restored default shortcuts';
+  @override
+  String get iosShortcutManagerLimitToast =>
+      'Up to 24 quick shortcuts allowed';
+  @override
+  String iosShortcutManagerAddedToast(String label) =>
+      'Added shortcut "$label"';
+  @override
+  String iosShortcutManagerUpdatedToast(String label) =>
+      'Updated shortcut "$label"';
+  @override
+  String iosShortcutManagerDeletedToast(String label) => 'Deleted "$label"';
+  @override
+  String get iosShortcutManagerEditTooltip => 'Edit';
+  @override
+  String get iosShortcutManagerDeleteTooltip => 'Delete';
+  @override
+  String iosShortcutSummaryRepeat(int count, String key) =>
+      'Repeat $count× $key';
+  @override
+  String iosShortcutSummarySnippet(String text) => 'Type "$text"';
+  @override
+  String iosShortcutSummarySnippetWithSuffix(String text, String suffix) =>
+      'Type "$text" + $suffix';
+
+  @override
+  String get iosShortcutEditorCreateTitle => 'New Quick Shortcut';
+  @override
+  String get iosShortcutEditorEditTitle => 'Edit Quick Shortcut';
+  @override
+  String get iosShortcutEditorPreviewLabel => 'Preview';
+  @override
+  String get iosShortcutEditorNameLabel => 'Label (1–12 chars, auto if empty)';
+  @override
+  String get iosShortcutEditorNameHint => 'e.g. Newline / Divider / Code';
+  @override
+  String get iosShortcutEditorModeCombo => 'Combo / Repeat';
+  @override
+  String get iosShortcutEditorModeSnippet => 'Text / Snippet';
+  @override
+  String get iosShortcutEditorModifiersLabel => 'Modifiers (0–3, optional)';
+  @override
+  String get iosShortcutEditorPrimaryKeyLabel => 'Primary Key (1)';
+  @override
+  String get iosShortcutEditorRepeatLabel => 'Repeat Count (1–10×)';
+  @override
+  String get iosShortcutEditorSnippetTextLabel => 'Text / Symbols (1–64 chars)';
+  @override
+  String get iosShortcutEditorSnippetTextHint => 'e.g. ``` or - [ ] ';
+  @override
+  String get iosShortcutEditorSuffixLabel => 'Trailing Key';
+  @override
+  String get iosShortcutEditorSuffixNone => 'None';
+  @override
+  String get iosShortcutEditorSuffixEnter => 'Enter ↵';
+  @override
+  String get iosShortcutEditorSuffixShiftEnter => 'Newline ⇧↵';
+  @override
+  String get iosShortcutEditorTestSendBtn => 'Test Send';
+  @override
+  String get iosShortcutEditorSaveBtn => 'Save';
+  @override
+  String get iosShortcutEditorValidationSnippetEmpty =>
+      'Enter 1–64 characters of text or symbols';
+  @override
+  String get iosShortcutEditorValidationModifiers =>
+      'Select at most 3 modifiers';
+  @override
+  String get iosShortcutEditorValidationLimit =>
+      'Up to 24 quick shortcuts allowed';
+  @override
+  String get iosShortcutEditorTestSentToast => 'Test sent to remote Mac';
 }

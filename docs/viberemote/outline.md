@@ -43,8 +43,8 @@
 | **`IOS-9`** | Phase 2 · iOS App | 静态双守卫扩展（`lib/mobile/vibe_*`）、端到端真机验收门禁与首版 TestFlight 内部发布就绪收口 | Wave 5 · P1 | `IOS-6`, `IOS-7`, `IOS-8` | CTO + Client + Core + Architect | `--all` | **是** | `[x] DONE` |
 | **`IOS-10`** | Phase 2B · iOS UX V2 | **Figma 先行**：iOS 远控暗房极简全套画板（`P08`–`P13`：UU 对齐 4 槽位底栏 + 悬浮鼠标键 + 统一「操作」Sheet + `输入法\|电脑键盘` 双模式键盘坞 + 可配置快捷按钮体系 + 横屏/iPadOS）与视觉签字 | Wave 0 · P0（UI 硬前置） | `IOS-9` | CTO + Senior Client Engineer | — | 否 | `[x] DONE` |
 | **`IOS-11`** | Phase 2B · iOS UX V2 | **P0 主机分辨率零改动修复** + 暗房极简远控壳层 + 左上角信号徽章 + 底部固定 4 槽位栏（`展开所有窗口`/`显示桌面`/`键盘`/`操作`）+ 悬浮鼠标左右中键与滚轮条（`P08`/`P12`） | Wave 1 · P0 | `IOS-10` | Senior Client Engineer | — | 否 | `[x] DONE` |
-| **`IOS-12`** | Phase 2B · iOS UX V2 | 统一双模式键盘坞：`输入法` 直连光标引擎（搜狗/苹果拼音 `composing` 严格门控 + 16 字符哨兵无限退格 + 防遮挡）+ `电脑键盘` 2 页 Mac 虚拟键盘 + 可配置快捷按钮体系（`P10`/`P11`/`P13`） | Wave 1 · P0（可与 `IOS-11` 并行） | `IOS-10` | Senior Client Engineer | — | 否 | `[ ] READY` |
-| **`IOS-13`** | Phase 2B · iOS UX V2 | 统一暗色「操作」Bottom Sheet（横向快捷瓷砖 + 直出触控/浮键区 + `画质`/`屏幕`/`外设`/`安全`/`工具`/`更多` 6 大分组子页，收纳长 Prompt/自定义宏至「工具」）与横屏/iPadOS 右抽屉适配（`P09`/`P12`） | Wave 2 · P0 | `IOS-11`, `IOS-12` | Senior Client Engineer | — | 否 | `[ ] PENDING` |
+| **`IOS-12`** | Phase 2B · iOS UX V2 | 统一双模式键盘坞：`输入法` 直连光标引擎（搜狗/苹果拼音 `composing` 严格门控 + 16 字符哨兵无限退格 + 防遮挡）+ `电脑键盘` 2 页 Mac 虚拟键盘 + 可配置快捷按钮体系（`P10`/`P11`/`P13`） | Wave 1 · P0（可与 `IOS-11` 并行） | `IOS-10` | Senior Client Engineer | — | 否 | `[x] DONE` |
+| **`IOS-13`** | Phase 2B · iOS UX V2 | 统一暗色「操作」Bottom Sheet（横向快捷瓷砖 + 直出触控/浮键区 + `画质`/`屏幕`/`外设`/`安全`/`工具`/`更多` 6 大分组子页，收纳长 Prompt/自定义宏至「工具」）与横屏/iPadOS 右抽屉适配（`P09`/`P12`） | Wave 2 · P0 | `IOS-11`, `IOS-12` | Senior Client Engineer | — | 否 | `[ ] READY` |
 | **`IOS-14`** | Phase 2B · iOS UX V2 | 废弃旧远控白底浮层死代码清理、双静态守卫（`vibe_l10n` + 零 `BackdropFilter`）、全量单测与 iOS Release 验包收口 | Wave 3 · P1 | `IOS-13` | CTO + Client Engineer + Architect | — | **是** | `[ ] PENDING` |
 | **`E0b`** | Phase 1K | 【按需可选 · 不阻塞主线】独立海外高带宽按量备选中继（东京/香港无状态 `hbbr`） | 可选 · P2 | `C7` | Senior Core Engineer | — | **是** | `[ ] READY (可选)` |
 | **`K0`** | Phase 1L | 跨 Mac 键鼠共享 Figma 画板视觉签字收尾（`K1`–`K6` 已全部交付） | 收尾确认 | 无 | CTO + 用户签字 | — | 否 | `[~] IN_PROGRESS` |
@@ -347,8 +347,8 @@
      - 落地暗房「快捷按钮管理（拖拽排序 + 模板库一键添加 + 恢复默认）」与「新建/编辑（实时预览 + 组合键/连按步进器 + 短语后缀 + 测试发送）」Sheet；
   4. **统一键盘坞容器（`VibeIosKeyboardDock`）**：44pt 暗色头栏（`输入法` | `电脑键盘` | `×`）+ 38pt 快捷按钮条，记忆上次 Tab（`vibe-ios-keyboard-tab`），与 `computeVibeIosSoftKeyboardCanvasShift` 防遮挡上移及关闭归位无缝联动。
 - **验收标准（DoD）**：
-  - [ ] 新增 `flutter/test/vibe_ios_keyboard_v2_test.dart`：完整模拟搜狗九宫格 `composing` 多步选词上屏（0 拼音泄漏）、连续 30 次退格不撞墙、中英混排与多行 `\n` 拆分、Page 1 Shift 双标符号、单次组合键自动释锁 vs 组合键模式多键连按、关闭清锁与长按连发、**快捷按钮 `combo` 连按（如 `3× -` / `⇧↵` / `⌘C`/`⌘V`）、`snippet`+后缀、旧 JSON 向后兼容、不抢搜狗焦点与钉选上移布局**、393pt/横屏零溢出；
-  - [ ] `flutter analyze --no-pub` 0 errors / 0 warnings，全量 `flutter test --no-pub` 全绿（0 `BackdropFilter`、100% `VibeL10n`）。
+  - [x] 新增 `flutter/test/vibe_ios_keyboard_v2_test.dart`（16 项）：完整模拟搜狗九宫格 `composing` 多步选词上屏（0 拼音泄漏）、连续 30 次退格不撞墙、中英混排与多行 `\n`/`\t`/`' '` 拆分、Page 1 Shift 双标符号、单次组合键自动释锁 vs 组合键模式多键连按、关闭清锁与长按连发、`PageView` 多键位横滑零误触（`P1-1`）、**快捷按钮 `combo` 连按（如 `3× -` / `⇧↵` / `⌘C`/`⌘V`）、`snippet`+后缀、旧 JSON 向后兼容、不抢搜狗焦点、钉选上移布局与 12 字名称窄屏零溢出（`P2-1`）**、393×852 / 852×393 / 1194×834 中英零溢出；
+  - [x] `flutter analyze --no-pub` 0 errors / 0 warnings，全量 `flutter test --no-pub` 全绿（`+768 ~2`，含双静态守卫，0 `BackdropFilter`、100% `VibeL10n`，已闭环专家审查 `P1-1`/`P2-1`）。
 
 ---
 

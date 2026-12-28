@@ -20,7 +20,7 @@ import 'package:flutter_hbb/common/widgets/toolbar.dart'
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mobile/pages/file_manager_page.dart';
 import 'package:flutter_hbb/mobile/pages/remote_page.dart'
-    show CursorPaint, ImagePaint, handleMobileLocalKeyEvent, initText;
+    show CursorPaint, ImagePaint, handleMobileLocalKeyEvent;
 import 'package:flutter_hbb/mobile/pages/terminal_page.dart';
 import 'package:flutter_hbb/mobile/pages/vibe_ios_home_page.dart'
     show VibeIosHostBridge;
@@ -30,12 +30,16 @@ import 'package:flutter_hbb/mobile/widgets/vibe_ios_combo_editor_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_control_center_sheet.dart'
     show VibeIosControlCenterSheet, VibeIosOrientationLock;
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_diagnostics_sheet.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_direct_ime_controller.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_floating_mouse_overlay.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_keyboard_dock.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_quick_shortcut_strip.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_reconnect_capsule.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_signal_badge.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_top_bar.dart'
     show VibeIosVirtualDisplaySheet;
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_touch_controller.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_virtual_mac_keyboard.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/input_model.dart';
 import 'package:flutter_hbb/models/ios_render_texture.dart';
@@ -1086,13 +1090,20 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   late final StreamSubscription<bool> _keyboardSubscription;
   final FocusNode _mobileFocusNode = FocusNode();
   final FocusNode _physicalFocusNode = FocusNode();
-  final TextEditingController _textController =
-      TextEditingController(text: initText);
+
+  // IOS-12: Unified Dual-Mode Keyboard Dock (Direct-Cursor IME + 2-Page Mac
+  // Virtual Keyboard + Configurable Quick Shortcut System).
+  late final VibeIosDirectImeController _directImeController;
+  final VibeIosVirtualMacKeyboardController _virtualKeyboardController =
+      VibeIosVirtualMacKeyboardController();
+  bool _keyboardDockOpen = false;
+  VibeIosKeyboardDockTab _keyboardDockTab = VibeIosKeyboardDockTab.ime;
+  bool _shortcutStripInKb = true;
+  bool _shortcutStripPinned = false;
+  List<VibeIosQuickAction> _quickActions = const <VibeIosQuickAction>[];
 
   Timer? _softKbTimer;
   Timer? _iosKeyboardWorkaroundTimer;
-  bool _showEdit = false;
-  String _value = '';
   Orientation? _currentOrientation;
 
   // IOS-4 native CAMetalLayer underlay viewport & layout sync.
@@ -1121,12 +1132,11 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   bool _controlCenterOpen = false;
   bool _diagnosticsOpen = false;
   bool _virtualDisplaySheetOpen = false;
-  bool _comboEditorOpen = false;
+  bool _shortcutManagerOpen = false;
 
-  // IOS-6 / IOS-11: External peripherals, custom dev combos & touch scroll.
+  // IOS-6 / IOS-11: External peripherals & touch scroll.
   VibeIosExternalPeripheralState _externalPeripherals =
       VibeIosExternalPeripheralState.none;
-  List<VibeIosDevCombo> _customCombos = const <VibeIosDevCombo>[];
   final VibeIosSmoothScrollAccumulator _touchScrollAccumulator =
       VibeIosSmoothScrollAccumulator();
   final VibeIosDirectDragGuard _directDragGuard = VibeIosDirectDragGuard();
@@ -1201,7 +1211,20 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _pointerSensitivity = VibeIosRemoteV2Preferences.loadPointerSensitivity();
     _naturalScroll = VibeIosRemoteV2Preferences.loadNaturalScroll();
     _showSignalBadge = VibeIosRemoteV2Preferences.loadShowSignalBadge();
-    _customCombos = VibeIosCustomCombosPreference.load();
+    _keyboardDockTab = VibeIosKeyboardDockTab.parse(
+      VibeIosRemoteV2Preferences.loadKeyboardTab(),
+    );
+    _shortcutStripInKb = VibeIosRemoteV2Preferences.loadShortcutStripInKb();
+    _shortcutStripPinned = VibeIosRemoteV2Preferences.loadShortcutStripPinned();
+    _quickActions = VibeIosQuickActionsPreference.load(l10n: VibeL10n.current);
+    _directImeController = VibeIosDirectImeController(
+      onSendKey: _handleDirectImeSendKey,
+      onSendString: _handleDirectImeSendString,
+      isInputAllowed: () =>
+          inputModel.keyboardInputAllowed &&
+          !gFFI.ffiModel.viewOnly &&
+          gFFI.ffiModel.permissions['keyboard'] != false,
+    );
     _nativeMetalEnabled = isVibeIosNativeMetalCanvasOptionEnabled();
     _metalScalingFilter = parseVibeIosMetalScalingFilter(
       _safeLocalOption(kOptionVibeIosMetalScalingFilter),
@@ -1333,11 +1356,13 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       unawaited(bind.sessionClose(sessionId: _ownedSessionId));
     }
     _pipController.dispose();
+    _virtualKeyboardController.clearModifiers();
     super.dispose();
 
     _mobileFocusNode.dispose();
     _physicalFocusNode.dispose();
-    _textController.dispose();
+    _directImeController.dispose();
+    _virtualKeyboardController.dispose();
     _uiRevision.dispose();
     WakelockManager.disable(_uniqueKey);
     await _keyboardSubscription.cancel();
@@ -1371,6 +1396,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _appLifecycleState = state;
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
+      _virtualKeyboardController.clearModifiers();
       _syncIosBackgroundRenderPause();
       _stopDiagnosticsPolling();
       _casLiveThrottleTimer?.cancel();
@@ -1727,11 +1753,11 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   }
 
   // -------------------------------------------------------------------------
-  // Soft Keyboard & Local Key Handling
+  // Unified Dual-Mode Keyboard Dock, Direct IME & Quick Shortcuts (IOS-12)
   // -------------------------------------------------------------------------
 
   bool _handleLocalKeyEvent(KeyEvent event) {
-    if (_comboEditorOpen) {
+    if (_shortcutManagerOpen) {
       return false;
     }
     return handleMobileLocalKeyEvent(
@@ -1743,7 +1769,12 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
 
   void _onSoftKeyboardChanged(bool visible) {
     if (!visible) {
-      _showEdit = false;
+      if (_keyboardDockOpen && _keyboardDockTab == VibeIosKeyboardDockTab.ime) {
+        // Keep the dock open during transient iOS IME switches (e.g. Apple <->
+        // Sogou) so users can continue typing, switch to Mac Keyboard, or tap ×.
+        if (mounted) setState(() {});
+        return;
+      }
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       if (gFFI.chatModel.chatWindowOverlayEntry == null &&
           gFFI.ffiModel.pi.version.isNotEmpty) {
@@ -1751,14 +1782,18 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       }
       _iosKeyboardWorkaroundTimer?.cancel();
       _iosKeyboardWorkaroundTimer = Timer(const Duration(milliseconds: 100), () {
-        if (!mounted || gFFI.chatModel.inputNode.hasFocus || _comboEditorOpen) {
+        if (!mounted ||
+            gFFI.chatModel.inputNode.hasFocus ||
+            _shortcutManagerOpen ||
+            _keyboardDockOpen) {
           return;
         }
         _physicalFocusNode.unfocus();
         _iosKeyboardWorkaroundTimer = Timer(const Duration(milliseconds: 50), () {
           if (!mounted ||
               gFFI.chatModel.inputNode.hasFocus ||
-              _comboEditorOpen) {
+              _shortcutManagerOpen ||
+              _keyboardDockOpen) {
             return;
           }
           _physicalFocusNode.requestFocus();
@@ -1767,25 +1802,34 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     } else {
       _iosKeyboardWorkaroundTimer?.cancel();
       _iosKeyboardWorkaroundTimer = null;
-      if (!_comboEditorOpen) {
+      if (!_shortcutManagerOpen &&
+          _keyboardDockOpen &&
+          _keyboardDockTab == VibeIosKeyboardDockTab.ime) {
         _softKbTimer?.cancel();
         _softKbTimer = Timer(kMobileDelaySoftKeyboardFocus, () {
-          if (!mounted || _comboEditorOpen) return;
+          if (!mounted ||
+              _shortcutManagerOpen ||
+              !_keyboardDockOpen ||
+              _keyboardDockTab != VibeIosKeyboardDockTab.ime) {
+            return;
+          }
           SystemChrome.setEnabledSystemUIMode(
             SystemUiMode.manual,
             overlays: SystemUiOverlay.values,
           );
-          _mobileFocusNode.requestFocus();
+          if (!_mobileFocusNode.hasFocus) {
+            _mobileFocusNode.requestFocus();
+          }
         });
       }
     }
     if (mounted) setState(() {});
   }
 
-  void _scheduleSoftKeyboardOcclusionSync(double keyboardInsetBottom) {
+  void _scheduleSoftKeyboardOcclusionSync(double occlusionBottom) {
     if (!mounted) return;
-    if ((keyboardInsetBottom - _lastAppliedKeyboardInset).abs() < 0.5 &&
-        (keyboardInsetBottom <= 0 || _preKeyboardCanvasY != null)) {
+    if ((occlusionBottom - _lastAppliedKeyboardInset).abs() < 0.5 &&
+        (occlusionBottom <= 0 || _preKeyboardCanvasY != null)) {
       return;
     }
     if (_keyboardOcclusionSyncScheduled) return;
@@ -1793,14 +1837,14 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _keyboardOcclusionSyncScheduled = false;
       if (!mounted) return;
-      _applySoftKeyboardOcclusion(keyboardInsetBottom);
+      _applySoftKeyboardOcclusion(occlusionBottom);
     });
   }
 
-  void _applySoftKeyboardOcclusion(double keyboardInsetBottom) {
-    _lastAppliedKeyboardInset = keyboardInsetBottom;
+  void _applySoftKeyboardOcclusion(double occlusionBottom) {
+    _lastAppliedKeyboardInset = occlusionBottom;
     final canvas = gFFI.canvasModel;
-    if (keyboardInsetBottom <= 0) {
+    if (occlusionBottom <= 0) {
       final savedY = _preKeyboardCanvasY;
       _preKeyboardCanvasY = null;
       if (savedY != null) {
@@ -1831,8 +1875,8 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
 
     final plan = computeVibeIosSoftKeyboardCanvasShift(
       viewportHeight: viewportHeight,
-      keyboardInsetBottom: keyboardInsetBottom,
-      promptBarHeight: 44.0,
+      keyboardInsetBottom: occlusionBottom,
+      promptBarHeight: 0.0,
       topBarHeight: 0.0,
       cursorScreenY: cursorScreenY,
       currentCanvasY: canvas.y,
@@ -1844,96 +1888,195 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     }
   }
 
-  void _handleIosSoftKeyboardInput(String newValue) {
-    if (!inputModel.keyboardInputAllowed) return;
-    final oldValue = _value;
-    _value = newValue;
-    var i = newValue.length - 1;
-    for (; i >= 0 && newValue[i] != '1'; --i) {}
-    var j = oldValue.length - 1;
-    for (; j >= 0 && oldValue[j] != '1'; --j) {}
-    if (i < j) j = i;
-    final subNewValue = newValue.substring(j + 1);
-    final subOldValue = oldValue.substring(j + 1);
-
-    var common = 0;
-    for (;
-        common < subOldValue.length &&
-            common < subNewValue.length &&
-            subNewValue[common] == subOldValue[common];
-        ++common) {}
-
-    var newStr = '';
-    if (subNewValue.length > common) {
-      newStr = subNewValue.substring(common);
+  void _handleDirectImeSendKey(String keyName) {
+    if (gFFI.ffiModel.viewOnly ||
+        gFFI.ffiModel.permissions['keyboard'] == false) {
+      return;
     }
+    inputModel.inputKey(keyName);
+  }
 
-    if (_textController.value.isComposingRangeValid) {
-      final composingLength = _textController.value.composing.end -
-          _textController.value.composing.start;
-      if (composingLength > newStr.length) {
-        _value = oldValue;
+  void _handleDirectImeSendString(String text) {
+    if (text.isEmpty ||
+        gFFI.ffiModel.viewOnly ||
+        gFFI.ffiModel.permissions['keyboard'] == false) {
+      return;
+    }
+    unawaited(
+      bind.sessionInputString(sessionId: _ownedSessionId, value: text),
+    );
+  }
+
+  void _handleVirtualKeyboardSendKey({
+    required String name,
+    required bool ctrl,
+    required bool shift,
+    required bool alt,
+    required bool command,
+  }) {
+    final ffiModel = gFFI.ffiModel;
+    if (ffiModel.viewOnly || ffiModel.permissions['keyboard'] == false) {
+      showToast(
+        VibeL10n.current.iosPromptViewOnlyToast,
+        tone: VibeToastTone.error,
+      );
+      return;
+    }
+    unawaited(
+      bind.sessionInputKey(
+        sessionId: _ownedSessionId,
+        name: name,
+        down: false,
+        press: true,
+        alt: alt,
+        ctrl: ctrl,
+        shift: shift,
+        command: command,
+      ),
+    );
+  }
+
+  void _handleVirtualKeyboardSendString(String text) {
+    final ffiModel = gFFI.ffiModel;
+    if (text.isEmpty) return;
+    if (ffiModel.viewOnly || ffiModel.permissions['keyboard'] == false) {
+      showToast(
+        VibeL10n.current.iosPromptViewOnlyToast,
+        tone: VibeToastTone.error,
+      );
+      return;
+    }
+    unawaited(
+      bind.sessionInputString(sessionId: _ownedSessionId, value: text),
+    );
+  }
+
+  void _activateImeFocus() {
+    inputModel.keyboardInputAllowed = true;
+    gFFI.invokeMethod('enable_soft_keyboard', true);
+    _directImeController.reset();
+    _softKbTimer?.cancel();
+    _softKbTimer = Timer(kMobileDelaySoftKeyboardFocus, () {
+      if (!mounted ||
+          !_keyboardDockOpen ||
+          _keyboardDockTab != VibeIosKeyboardDockTab.ime ||
+          _shortcutManagerOpen) {
         return;
       }
-    }
+      SystemChrome.setEnabledSystemUIMode(
+        SystemUiMode.manual,
+        overlays: SystemUiOverlay.values,
+      );
+      _mobileFocusNode.requestFocus();
+    });
+  }
 
-    for (var k = 0; k < subOldValue.length - common; ++k) {
-      inputModel.inputKey('VK_BACK');
-    }
-
-    if (newStr.length > 1) {
-      bind.sessionInputString(sessionId: sessionId, value: newStr);
-    } else if (newStr.isNotEmpty) {
-      var ch = newStr;
-      if (ch == '\n') {
-        ch = 'VK_RETURN';
-      } else if (ch == ' ') {
-        ch = 'VK_SPACE';
-      }
-      inputModel.inputKey(ch);
+  void _openKeyboardDock() {
+    _stopDiagnosticsPolling();
+    _virtualKeyboardController.clearModifiers();
+    setState(() {
+      _controlCenterOpen = false;
+      _diagnosticsOpen = false;
+      _virtualDisplaySheetOpen = false;
+      _shortcutManagerOpen = false;
+      _keyboardDockOpen = true;
+    });
+    if (_keyboardDockTab == VibeIosKeyboardDockTab.ime) {
+      _activateImeFocus();
+    } else {
+      _softKbTimer?.cancel();
+      _mobileFocusNode.unfocus();
+      gFFI.invokeMethod('enable_soft_keyboard', false);
     }
   }
 
-  void _closeSoftKeyboard() {
+  void _handleSwitchKeyboardDockTab(VibeIosKeyboardDockTab tab) {
+    if (tab == _keyboardDockTab) {
+      if (tab == VibeIosKeyboardDockTab.ime && !_mobileFocusNode.hasFocus) {
+        _activateImeFocus();
+      }
+      return;
+    }
+    _virtualKeyboardController.clearModifiers();
+    setState(() => _keyboardDockTab = tab);
+    unawaited(VibeIosRemoteV2Preferences.saveKeyboardTab(tab.wireValue));
+    if (tab == VibeIosKeyboardDockTab.ime) {
+      _activateImeFocus();
+    } else {
+      _softKbTimer?.cancel();
+      _mobileFocusNode.unfocus();
+      gFFI.invokeMethod('enable_soft_keyboard', false);
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
+    }
+  }
+
+  void _closeKeyboardDock() {
     _softKbTimer?.cancel();
     _softKbTimer = null;
+    _virtualKeyboardController.clearModifiers();
     _mobileFocusNode.unfocus();
     gFFI.invokeMethod('enable_soft_keyboard', false);
-    if (_showEdit && mounted) {
-      setState(() => _showEdit = false);
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
+    if (_keyboardDockOpen && mounted) {
+      setState(() => _keyboardDockOpen = false);
     }
+    _applySoftKeyboardOcclusion(0.0);
     if (mounted &&
-        !_comboEditorOpen &&
+        !_shortcutManagerOpen &&
         !gFFI.chatModel.inputNode.hasFocus) {
       _physicalFocusNode.requestFocus();
     }
   }
 
-  void _openSoftKeyboard() {
-    setState(() {
-      _controlCenterOpen = false;
-      _diagnosticsOpen = false;
-      _virtualDisplaySheetOpen = false;
-    });
-    inputModel.keyboardInputAllowed = true;
-    gFFI.invokeMethod('enable_soft_keyboard', true);
-    _value = initText;
-    _textController.text = _value;
-    setState(() => _showEdit = false);
-    _softKbTimer?.cancel();
-    _softKbTimer = Timer(kMobileDelaySoftKeyboard, () {
-      if (!mounted) return;
-      setState(() => _showEdit = true);
-      _softKbTimer?.cancel();
-      _softKbTimer = Timer(kMobileDelaySoftKeyboardFocus, () {
-        if (!mounted) return;
-        SystemChrome.setEnabledSystemUIMode(
-          SystemUiMode.manual,
-          overlays: SystemUiOverlay.values,
-        );
-        _mobileFocusNode.requestFocus();
-      });
-    });
+  Future<void> _handleTriggerQuickAction(VibeIosQuickAction action) async {
+    final l10n = VibeL10n.current;
+    final ffiModel = gFFI.ffiModel;
+    await dispatchVibeIosQuickAction(
+      action: action,
+      viewOnly: ffiModel.viewOnly,
+      keyboardPermissionAllowed: ffiModel.permissions['keyboard'] != false,
+      sendKey: ({
+        required String name,
+        required bool ctrl,
+        required bool shift,
+        required bool alt,
+        required bool command,
+      }) =>
+          bind.sessionInputKey(
+        sessionId: _ownedSessionId,
+        name: name,
+        down: false,
+        press: true,
+        alt: alt,
+        ctrl: ctrl,
+        shift: shift,
+        command: command,
+      ),
+      sendString: (text) =>
+          bind.sessionInputString(sessionId: _ownedSessionId, value: text),
+      onDenied: () => showToast(
+        l10n.iosPromptViewOnlyToast,
+        tone: VibeToastTone.error,
+      ),
+    );
+  }
+
+  Future<void> _handleQuickActionsChanged(
+    List<VibeIosQuickAction> next,
+  ) async {
+    setState(() => _quickActions = next);
+    await VibeIosQuickActionsPreference.save(next);
+  }
+
+  void _handleTogglePinShortcutStrip() {
+    final next = !_shortcutStripPinned;
+    setState(() => _shortcutStripPinned = next);
+    unawaited(VibeIosRemoteV2Preferences.saveShortcutStripPinned(next));
+    final l10n = VibeL10n.current;
+    showToast(
+      next ? l10n.iosShortcutPinnedToast : l10n.iosShortcutUnpinnedToast,
+      tone: VibeToastTone.success,
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -2038,45 +2181,51 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   // -------------------------------------------------------------------------
 
   void _openControlCenter() {
-    _closeSoftKeyboard();
+    _closeKeyboardDock();
     _stopDiagnosticsPolling();
     unawaited(_refreshSessionOptions());
     setState(() {
       _diagnosticsOpen = false;
       _virtualDisplaySheetOpen = false;
-      _comboEditorOpen = false;
+      _shortcutManagerOpen = false;
       _controlCenterOpen = true;
     });
   }
 
   void _openDiagnostics() {
-    _closeSoftKeyboard();
+    _closeKeyboardDock();
     setState(() {
       _controlCenterOpen = false;
       _virtualDisplaySheetOpen = false;
-      _comboEditorOpen = false;
+      _shortcutManagerOpen = false;
       _diagnosticsOpen = true;
     });
     _startDiagnosticsPolling();
   }
 
-  void _openComboEditor() {
+  void _openShortcutManager() {
+    _closeKeyboardDock();
     _stopDiagnosticsPolling();
     setState(() {
       _controlCenterOpen = false;
       _diagnosticsOpen = false;
       _virtualDisplaySheetOpen = false;
-      _comboEditorOpen = true;
+      _shortcutManagerOpen = true;
     });
   }
 
   void _closeAllDrawers() {
     _stopDiagnosticsPolling();
+    if (_keyboardDockOpen) {
+      _closeKeyboardDock();
+    } else {
+      _virtualKeyboardController.clearModifiers();
+    }
     setState(() {
       _controlCenterOpen = false;
       _diagnosticsOpen = false;
       _virtualDisplaySheetOpen = false;
-      _comboEditorOpen = false;
+      _shortcutManagerOpen = false;
     });
     if (!gFFI.chatModel.inputNode.hasFocus) {
       _physicalFocusNode.requestFocus();
@@ -2333,11 +2482,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         setState(() => _bottomBarLandscapeCollapsed = !isSwipeUp);
       },
     );
-  }
-
-  Future<void> _handleCustomCombosChanged(List<VibeIosDevCombo> next) async {
-    setState(() => _customCombos = next);
-    await VibeIosCustomCombosPreference.save(next);
   }
 
   Future<void> _handleSelectTouchMode(VibeIosTouchMode mode) async {
@@ -2763,6 +2907,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
 
   Future<void> _handleOpenFileTransfer() async {
     if (_handedOffToFileTransfer) return;
+    _closeKeyboardDock();
     _closeAllDrawers();
     _handedOffToFileTransfer = true;
     final resolvedLoginMethod = _resolveSessionLoginMethod();
@@ -2972,7 +3117,9 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       cursor: ffiModel.keyboard ? SystemMouseCursors.none : MouseCursor.defer,
       inputModel: inputModel,
       onPointerDown: (_) => handleVibeIosCanvasPointerDownFocus(
-        comboEditorOpen: _comboEditorOpen,
+        comboEditorOpen: _shortcutManagerOpen ||
+            (_keyboardDockOpen &&
+                _keyboardDockTab == VibeIosKeyboardDockTab.ime),
         promptFieldFocused: false,
         physicalFocusNode: _physicalFocusNode,
         mobileFocusNode: _mobileFocusNode,
@@ -2993,22 +3140,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       useNativeMetal
           ? const SizedBox.expand()
           : ImagePaint(ffiModel: gFFI.ffiModel),
-      SizedBox(
-        width: 0,
-        height: 0,
-        child: !_showEdit
-            ? const SizedBox.shrink()
-            : TextFormField(
-                textInputAction: TextInputAction.newline,
-                autocorrect: false,
-                autofocus: true,
-                focusNode: _mobileFocusNode,
-                maxLines: null,
-                controller: _textController,
-                keyboardType: TextInputType.multiline,
-                onChanged: _handleIosSoftKeyboardInput,
-              ),
-      ),
     ];
     if (_showCursorPaint) {
       paints.add(CursorPaint(widget.id));
@@ -3057,18 +3188,34 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
 
   Widget _buildOverlayContent(BuildContext overlayContext) {
     final keyboardInset = MediaQuery.viewInsetsOf(overlayContext).bottom;
-    _scheduleSoftKeyboardOcclusionSync(keyboardInset);
     final mediaSize = MediaQuery.sizeOf(overlayContext);
     final mediaPadding = MediaQuery.paddingOf(overlayContext);
+    final dockOcclusionHeight = computeVibeIosKeyboardDockOcclusionHeight(
+      isOpen: _keyboardDockOpen,
+      activeTab: _keyboardDockTab,
+      showShortcutStrip: _shortcutStripInKb,
+      systemKeyboardInsetBottom: keyboardInset,
+      viewportSize: mediaSize,
+      viewPadding: mediaPadding,
+    );
+    _scheduleSoftKeyboardOcclusionSync(dockOcclusionHeight);
+
     final l10n = VibeL10n.of(overlayContext);
     final externalBadgeText = _externalPeripheralBadgeText(l10n);
-    final isKeyboardOpen = keyboardInset > 0 || _showEdit;
+    final isKeyboardOpen = _keyboardDockOpen;
     final reservedBottomHeight =
         VibeIosBottomActionBar.computeReservedBottomHeight(
       viewportSize: mediaSize,
       viewPadding: mediaPadding,
       landscapeCollapsed: _bottomBarLandscapeCollapsed,
     );
+    final showPinnedShortcutStrip = _shortcutStripPinned &&
+        !isKeyboardOpen &&
+        !_controlCenterOpen &&
+        !_diagnosticsOpen &&
+        !_virtualDisplaySheetOpen &&
+        !_shortcutManagerOpen &&
+        widget.bottomSlot == null;
 
     return Obx(() {
       final useNativeMetal = _computeUseIosNativeMetalCanvas();
@@ -3085,7 +3232,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         isActionSheetOpen: _controlCenterOpen,
         isDiagnosticsOpen: _diagnosticsOpen,
         isVirtualDisplaySheetOpen: _virtualDisplaySheetOpen,
-        isComboEditorOpen: _comboEditorOpen,
+        isComboEditorOpen: _shortcutManagerOpen,
         isViewOnly: gFFI.ffiModel.viewOnly,
       );
       return Stack(
@@ -3181,6 +3328,9 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
             child: VibeIosFloatingMouseOverlay(
               visible: showFloatingMouse,
               reservedBottomHeight: reservedBottomHeight,
+              bottomExtraOffset: showPinnedShortcutStrip
+                  ? VibeIosQuickShortcutStrip.kPinnedFloatingMouseOffset
+                  : 0.0,
               naturalScroll: _naturalScroll,
               onLeftDown: () =>
                   unawaited(inputModel.sendMouse('down', MouseButtons.left)),
@@ -3201,8 +3351,8 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
             ),
           ),
 
-          // 6. Optional backward-compatible custom bottom slot or soft-keyboard
-          // dismiss accessory bar (until IOS-12 mounts VibeIosKeyboardDock).
+          // 6. Optional backward-compatible custom bottom slot or pinned quick
+          // shortcut strip above the 4-slot action bar.
           if (widget.bottomSlot != null)
             Positioned(
               left: 0,
@@ -3210,13 +3360,18 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
               bottom: keyboardInset > 0 ? keyboardInset : reservedBottomHeight,
               child: widget.bottomSlot!,
             )
-          else if (isKeyboardOpen)
+          else if (showPinnedShortcutStrip)
             Positioned(
               left: 0,
               right: 0,
-              bottom: keyboardInset > 0 ? keyboardInset : reservedBottomHeight,
-              child: VibeIosSoftKeyboardDismissBar(
-                onDismiss: _closeSoftKeyboard,
+              bottom: reservedBottomHeight,
+              child: VibeIosQuickShortcutStrip(
+                mode: VibeIosQuickShortcutStripMode.pinned,
+                actions: _quickActions,
+                isPinned: true,
+                onTriggerAction: (a) => unawaited(_handleTriggerQuickAction(a)),
+                onTapManage: _openShortcutManager,
+                onTogglePin: _handleTogglePinShortcutStrip,
               ),
             ),
 
@@ -3251,40 +3406,61 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
               ),
             ),
 
-          // 8. Fixed 4-slot darkroom bottom action bar
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: VibeIosBottomActionBar(
-              onTapMissionControl: () => _handleBottomHotkey(
-                VibeIosBottomHotkeyAction.missionControl,
+          // 8. Unified dual-mode Keyboard Dock OR Fixed 4-slot bottom bar
+          if (isKeyboardOpen)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: _keyboardDockTab == VibeIosKeyboardDockTab.ime
+                  ? keyboardInset
+                  : 0.0,
+              child: VibeIosKeyboardDock(
+                activeTab: _keyboardDockTab,
+                onSelectTab: _handleSwitchKeyboardDockTab,
+                onClose: _closeKeyboardDock,
+                imeController: _directImeController,
+                imeFocusNode: _mobileFocusNode,
+                virtualController: _virtualKeyboardController,
+                onVirtualSendKey: _handleVirtualKeyboardSendKey,
+                onVirtualSendString: _handleVirtualKeyboardSendString,
+                showShortcutStrip: _shortcutStripInKb,
+                quickActions: _quickActions,
+                shortcutStripPinned: _shortcutStripPinned,
+                onTriggerQuickAction: (a) =>
+                    unawaited(_handleTriggerQuickAction(a)),
+                onTapManageShortcuts: _openShortcutManager,
+                onTogglePinShortcuts: _handleTogglePinShortcutStrip,
+                systemKeyboardInsetBottom: keyboardInset,
               ),
-              onTapShowDesktop: () => _handleBottomHotkey(
-                VibeIosBottomHotkeyAction.showDesktop,
-              ),
-              onTapKeyboard: () {
-                if (isKeyboardOpen) {
-                  _closeSoftKeyboard();
-                } else {
-                  _openSoftKeyboard();
-                }
-              },
-              onTapActions: _handleToggleActionsSheet,
-              keyboardActive: isKeyboardOpen,
-              actionsActive: _controlCenterOpen,
-              landscapeCollapsed: _bottomBarLandscapeCollapsed,
-              onToggleLandscapeCollapsed: () => setState(
-                () =>
-                    _bottomBarLandscapeCollapsed = !_bottomBarLandscapeCollapsed,
+            )
+          else
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: VibeIosBottomActionBar(
+                onTapMissionControl: () => _handleBottomHotkey(
+                  VibeIosBottomHotkeyAction.missionControl,
+                ),
+                onTapShowDesktop: () => _handleBottomHotkey(
+                  VibeIosBottomHotkeyAction.showDesktop,
+                ),
+                onTapKeyboard: _openKeyboardDock,
+                onTapActions: _handleToggleActionsSheet,
+                keyboardActive: false,
+                actionsActive: _controlCenterOpen,
+                landscapeCollapsed: _bottomBarLandscapeCollapsed,
+                onToggleLandscapeCollapsed: () => setState(
+                  () => _bottomBarLandscapeCollapsed =
+                      !_bottomBarLandscapeCollapsed,
+                ),
               ),
             ),
-          ),
 
-          // 9. Full-screen modal sheets (diagnostics, virtual display, combos)
+          // 9. Full-screen modal sheets (diagnostics, virtual display, shortcuts)
           if (_diagnosticsOpen ||
               _virtualDisplaySheetOpen ||
-              _comboEditorOpen)
+              _shortcutManagerOpen)
             Positioned.fill(
               child: Stack(
                 children: [
@@ -3298,11 +3474,12 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
                   if (_diagnosticsOpen) _buildDiagnosticsOverlay(),
                   if (_virtualDisplaySheetOpen)
                     _buildVirtualDisplaySheetOverlay(overlayContext),
-                  if (_comboEditorOpen)
-                    VibeIosComboEditorSheet(
-                      customCombos: _customCombos,
-                      onCombosChanged: (next) =>
-                          unawaited(_handleCustomCombosChanged(next)),
+                  if (_shortcutManagerOpen)
+                    VibeIosQuickShortcutManagerSheet(
+                      actions: _quickActions,
+                      onActionsChanged: (next) =>
+                          unawaited(_handleQuickActionsChanged(next)),
+                      onTestSend: _handleTriggerQuickAction,
                       onClose: _closeAllDrawers,
                       onToast: (msg) =>
                           showToast(msg, tone: VibeToastTone.success),
@@ -3436,14 +3613,14 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
           onToggleClipboardSync: (v) => unawaited(_handleToggleClipboardSync(v)),
           onPasteToRemote: () => unawaited(_handlePasteToRemote()),
           pasteToRemoteEnabled: _canSendUpstreamClipboard,
-          onOpenSoftKeyboard: _openSoftKeyboard,
+          onOpenSoftKeyboard: _openKeyboardDock,
           externalPeripherals: _externalPeripherals,
           promptBarVisible: _showMouseButtons,
           onTogglePromptBarVisible: (visible) {
             setState(() => _showMouseButtons = visible);
             unawaited(VibeIosRemoteV2Preferences.saveShowMouseButtons(visible));
           },
-          onOpenComboEditor: _openComboEditor,
+          onOpenComboEditor: _openShortcutManager,
           privacyModeActive: privacyMode.isNotEmpty,
           privacyModeAvailable: privacyAvailable,
           onTogglePrivacyMode: _handleTogglePrivacyMode,

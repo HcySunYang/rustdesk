@@ -947,6 +947,11 @@ class VibeIosRemoteV2Preferences {
     return true;
   }
 
+  static bool _parseBoolDefaultFalse(String? raw) {
+    final normalized = (raw ?? '').trim().toUpperCase();
+    return normalized == 'Y' || normalized == 'TRUE' || normalized == '1';
+  }
+
   static String _readOption(
     String key, {
     String Function(String key)? reader,
@@ -1092,6 +1097,48 @@ class VibeIosRemoteV2Preferences {
     return _writeOption(
       kOptionVibeIosKeyboardTab,
       normalized,
+      writer: writer,
+    );
+  }
+
+  static bool loadShortcutStripInKb({String Function(String key)? reader}) {
+    try {
+      return _parseBoolDefaultTrue(
+        _readOption(kOptionVibeIosShortcutStripInKb, reader: reader),
+      );
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static Future<void> saveShortcutStripInKb(
+    bool enabled, {
+    Future<void> Function(String key, String value)? writer,
+  }) {
+    return _writeOption(
+      kOptionVibeIosShortcutStripInKb,
+      enabled ? 'Y' : 'N',
+      writer: writer,
+    );
+  }
+
+  static bool loadShortcutStripPinned({String Function(String key)? reader}) {
+    try {
+      return _parseBoolDefaultFalse(
+        _readOption(kOptionVibeIosShortcutStripPinned, reader: reader),
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> saveShortcutStripPinned(
+    bool enabled, {
+    Future<void> Function(String key, String value)? writer,
+  }) {
+    return _writeOption(
+      kOptionVibeIosShortcutStripPinned,
+      enabled ? 'Y' : 'N',
       writer: writer,
     );
   }
