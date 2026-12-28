@@ -44,8 +44,8 @@
 | **`IOS-10`** | Phase 2B · iOS UX V2 | **Figma 先行**：iOS 远控暗房极简全套画板（`P08`–`P13`：UU 对齐 4 槽位底栏 + 悬浮鼠标键 + 统一「操作」Sheet + `输入法\|电脑键盘` 双模式键盘坞 + 可配置快捷按钮体系 + 横屏/iPadOS）与视觉签字 | Wave 0 · P0（UI 硬前置） | `IOS-9` | CTO + Senior Client Engineer | — | 否 | `[x] DONE` |
 | **`IOS-11`** | Phase 2B · iOS UX V2 | **P0 主机分辨率零改动修复** + 暗房极简远控壳层 + 左上角信号徽章 + 底部固定 4 槽位栏（`展开所有窗口`/`显示桌面`/`键盘`/`操作`）+ 悬浮鼠标左右中键与滚轮条（`P08`/`P12`） | Wave 1 · P0 | `IOS-10` | Senior Client Engineer | — | 否 | `[x] DONE` |
 | **`IOS-12`** | Phase 2B · iOS UX V2 | 统一双模式键盘坞：`输入法` 直连光标引擎（搜狗/苹果拼音 `composing` 严格门控 + 16 字符哨兵无限退格 + 防遮挡）+ `电脑键盘` 2 页 Mac 虚拟键盘 + 可配置快捷按钮体系（`P10`/`P11`/`P13`） | Wave 1 · P0（可与 `IOS-11` 并行） | `IOS-10` | Senior Client Engineer | — | 否 | `[x] DONE` |
-| **`IOS-13`** | Phase 2B · iOS UX V2 | 统一暗色「操作」Bottom Sheet（横向快捷瓷砖 + 直出触控/浮键区 + `画质`/`屏幕`/`外设`/`安全`/`工具`/`更多` 6 大分组子页，收纳长 Prompt/自定义宏至「工具」）与横屏/iPadOS 右抽屉适配（`P09`/`P12`） | Wave 2 · P0 | `IOS-11`, `IOS-12` | Senior Client Engineer | — | 否 | `[ ] READY` |
-| **`IOS-14`** | Phase 2B · iOS UX V2 | 废弃旧远控白底浮层死代码清理、双静态守卫（`vibe_l10n` + 零 `BackdropFilter`）、全量单测与 iOS Release 验包收口 | Wave 3 · P1 | `IOS-13` | CTO + Client Engineer + Architect | — | **是** | `[ ] PENDING` |
+| **`IOS-13`** | Phase 2B · iOS UX V2 | 统一暗色「操作」Bottom Sheet（横向快捷瓷砖 + 直出触控/浮键区 + `画质`/`屏幕`/`外设`/`安全`/`工具`/`更多` 6 大分组子页，收纳长 Prompt/自定义宏至「工具」）与横屏/iPadOS 右抽屉适配（`P09`/`P12`） | Wave 2 · P0 | `IOS-11`, `IOS-12` | Senior Client Engineer | — | 否 | `[x] DONE` |
+| **`IOS-14`** | Phase 2B · iOS UX V2 | 废弃旧远控白底浮层死代码清理、双静态守卫（`vibe_l10n` + 零 `BackdropFilter`）、全量单测与 iOS Release 验包收口 | Wave 3 · P1 | `IOS-13` | CTO + Client Engineer + Architect | — | **是** | `[ ] READY` |
 | **`E0b`** | Phase 1K | 【按需可选 · 不阻塞主线】独立海外高带宽按量备选中继（东京/香港无状态 `hbbr`） | 可选 · P2 | `C7` | Senior Core Engineer | — | **是** | `[ ] READY (可选)` |
 | **`K0`** | Phase 1L | 跨 Mac 键鼠共享 Figma 画板视觉签字收尾（`K1`–`K6` 已全部交付） | 收尾确认 | 无 | CTO + 用户签字 | — | 否 | `[~] IN_PROGRESS` |
 
@@ -366,8 +366,8 @@
   3. 完整实现 Sheet 内平滑切换的 6 大分组二级页（`< 返回` 头栏）：`画质`（全套预设/码率/FPS/Retina/Metal P3 & CAS/流量）、`屏幕`（主机原生分辨率只读声明 + 多屏 + Mac 虚拟屏 + 本地缩放 + 折叠手动分辨率）、`外设`（双向剪贴板 & 立即粘贴 + 外接键鼠状态 + 滚轮方向）、`安全`（隐私屏 + 断开锁屏 + 立即锁屏）、`工具`（端口转发 Safari / 文件传输 / 辅助终端 / 按需打开长 Prompt 语音抽屉与自定义快捷键宏）、`更多`（链路诊断 / 自动 PiP / 信号徽章开关 / 手势速查）；
   4. 暗房视觉统一 `VibeIosDiagnosticsSheet`、`VibeIosReconnectCapsule` 与虚拟屏管理卡，确保远控全链路零浅色割裂。
 - **验收标准（DoD）**：
-  - [ ] 新增 `flutter/test/vibe_ios_action_sheet_v2_test.dart`：覆盖主面板与全部 6 个二级页导航、零游戏按键映射、快捷瓷砖状态联动、「屏幕」默认只读主机原生分辨率、以及 `393×852` / `852×393` / `1194×834` 中英双语零溢出；
-  - [ ] `flutter analyze --no-pub` 0 errors / 0 warnings，全量 `flutter test --no-pub` 全绿。
+  - [x] 新增 `flutter/test/vibe_ios_action_sheet_v2_test.dart`（15 项）：覆盖独立暗房主题隔离、主面板与全部 6 个二级页导航、零游戏按键映射、快捷瓷砖状态联动、「屏幕」默认只读主机原生分辨率与折叠高级项、`VibeIosLongPromptSheet` 按需直输/剪贴板发送及竖屏（`393×852` + `336pt` 键盘）/横屏（`852×393` + `210pt` 键盘）软键盘防遮挡抬升（`P1-1` 闭环），以及 `393×852` / `852×393` / `1194×834` 中英双语零溢出与 `>= 44×44pt` 热区；
+  - [x] `flutter analyze --no-pub` 0 errors / 0 warnings（0 issues），全量 `flutter test --no-pub` 全绿（`+784 ~2`，含双静态守卫，0 `BackdropFilter`、100% `VibeL10n`）。
 
 ---
 

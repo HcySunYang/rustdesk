@@ -330,6 +330,77 @@ abstract interface class VibeIosStrings {
   String get iosShortcutEditorValidationModifiers;
   String get iosShortcutEditorValidationLimit;
   String get iosShortcutEditorTestSentToast;
+
+  // --- iOS Unified Darkroom Action Sheet & Long Prompt Drawer (IOS-13) ---
+  String get iosActionBackTooltip;
+  String get iosActionCloseTooltip;
+  String get iosActionBannerPrivacyOff;
+  String get iosActionBannerPrivacyOn;
+  String get iosActionTileExit;
+  String get iosActionTileRotate;
+  String get iosActionTileSound;
+  String get iosActionTileViewOnly;
+  String get iosActionTilePip;
+  String get iosActionTileShortcutStrip;
+  String get iosActionTileVirtualDisplay;
+  String get iosActionControlsSectionTitle;
+  String get iosActionTouchDirect;
+  String get iosActionTouchPointer;
+  String get iosActionShowMouseButtonsTitle;
+  String get iosActionShowMouseButtonsSubtitle;
+  String get iosActionPointerSensitivityTitle;
+  String get iosActionGroupQuality;
+  String get iosActionGroupDisplay;
+  String get iosActionGroupPeripherals;
+  String get iosActionGroupSecurity;
+  String get iosActionGroupTools;
+  String get iosActionGroupMore;
+  String iosActionSummaryDisplayNative(int number, String resolution);
+  String iosActionSummaryDisplayNumberOnly(int number);
+  String get iosActionSummaryClipboardOn;
+  String get iosActionSummaryClipboardOff;
+  String get iosActionSummaryPrivacyOn;
+  String get iosActionSummaryPrivacyOff;
+  String get iosActionSummaryTools;
+  String get iosActionDisplayNativeTitle;
+  String get iosActionDisplayNativeSubtitle;
+  String get iosActionDisplaySwitchSection;
+  String get iosActionDisplayLocalScaleSection;
+  String get iosActionDisplayResetZoomBtn;
+  String get iosActionDisplayAdvancedTitle;
+  String get iosActionDisplayAdvancedDisclaimer;
+  String get iosActionScrollDirectionTitle;
+  String get iosActionScrollNatural;
+  String get iosActionScrollTraditional;
+  String get iosActionToolsPortForwardSubtitle;
+  String get iosActionToolsFileTransferSubtitle;
+  String get iosActionToolsTerminalSubtitle;
+  String get iosActionToolsShortcutsSubtitle;
+  String get iosActionToolsLongPromptTitle;
+  String get iosActionToolsLongPromptSubtitle;
+  String get iosLongPromptTitle;
+  String get iosLongPromptSubtitle;
+  String get iosLongPromptHint;
+  String get iosLongPromptClearBtn;
+  String get iosLongPromptModeType;
+  String get iosLongPromptModePaste;
+  String get iosActionMoreSignalBadgeTitle;
+  String get iosActionMoreSignalBadgeSubtitle;
+  String get iosActionMoreShortcutInKbTitle;
+  String get iosActionMoreShortcutInKbSubtitle;
+  String get iosActionMoreShortcutPinnedTitle;
+  String get iosActionMoreShortcutPinnedSubtitle;
+  String get iosActionMoreGesturesTitle;
+  String get iosActionGestureSingleFinger;
+  String get iosActionGestureTwoFingerScroll;
+  String get iosActionGesturePinchZoom;
+  String get iosActionGestureHoldLeftDrag;
+  String get iosActionGestureThreeFingerSwipe;
+  String get iosExitRemoteConfirmTitle;
+  String get iosExitRemoteConfirmBody;
+  String get iosDiagOverviewFps;
+  String get iosActionViewOnlyToastOn;
+  String get iosActionViewOnlyToastOff;
 }
 
 mixin VibeIosStringsZhCn implements VibeIosStrings {
@@ -953,6 +1024,150 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   String get iosShortcutEditorValidationLimit => '最多可保存 24 个快捷按钮';
   @override
   String get iosShortcutEditorTestSentToast => '已测试发送至远程 Mac';
+
+  @override
+  String get iosActionBackTooltip => '返回';
+  @override
+  String get iosActionCloseTooltip => '关闭';
+  @override
+  String get iosActionBannerPrivacyOff => '隐私防窥未开启 · 点击前往保护工位';
+  @override
+  String get iosActionBannerPrivacyOn => '工位防窥黑屏保护中';
+  @override
+  String get iosActionTileExit => '退出远控';
+  @override
+  String get iosActionTileRotate => '旋转屏幕';
+  @override
+  String get iosActionTileSound => '声音';
+  @override
+  String get iosActionTileViewOnly => '仅观看';
+  @override
+  String get iosActionTilePip => '小窗';
+  @override
+  String get iosActionTileShortcutStrip => '快捷栏';
+  @override
+  String get iosActionTileVirtualDisplay => '虚拟屏';
+  @override
+  String get iosActionControlsSectionTitle => '操作';
+  @override
+  String get iosActionTouchDirect => '屏幕触控';
+  @override
+  String get iosActionTouchPointer => '鼠标指针';
+  @override
+  String get iosActionShowMouseButtonsTitle => '显示鼠标按键';
+  @override
+  String get iosActionShowMouseButtonsSubtitle => '在画布展示悬浮左右中键与滚轮条';
+  @override
+  String get iosActionPointerSensitivityTitle => '指针灵敏度';
+  @override
+  String get iosActionGroupQuality => '画质';
+  @override
+  String get iosActionGroupDisplay => '屏幕';
+  @override
+  String get iosActionGroupPeripherals => '外设';
+  @override
+  String get iosActionGroupSecurity => '安全';
+  @override
+  String get iosActionGroupTools => '工具';
+  @override
+  String get iosActionGroupMore => '更多';
+  @override
+  String iosActionSummaryDisplayNative(int number, String resolution) =>
+      '屏 $number · 原生 $resolution';
+  @override
+  String iosActionSummaryDisplayNumberOnly(int number) => '屏 $number · 原生分辨率';
+  @override
+  String get iosActionSummaryClipboardOn => '剪贴板已开';
+  @override
+  String get iosActionSummaryClipboardOff => '剪贴板已关';
+  @override
+  String get iosActionSummaryPrivacyOn => '保护中';
+  @override
+  String get iosActionSummaryPrivacyOff => '隐私屏关';
+  @override
+  String get iosActionSummaryTools => '端口 / 文件 / 终端';
+  @override
+  String get iosActionDisplayNativeTitle => '遵循电脑原生分辨率 · 不修改电脑显示';
+  @override
+  String get iosActionDisplayNativeSubtitle =>
+      '手机端仅做本地适应与无损缩放，绝不改动电脑物理显示设置';
+  @override
+  String get iosActionDisplaySwitchSection => '多屏切换';
+  @override
+  String get iosActionDisplayLocalScaleSection => '本地视图缩放';
+  @override
+  String get iosActionDisplayResetZoomBtn => '重置缩放';
+  @override
+  String get iosActionDisplayAdvancedTitle => '高级 · 手动临时切分辨率';
+  @override
+  String get iosActionDisplayAdvancedDisclaimer =>
+      '仅在你主动点击下方尺寸时临时切换，绝不自动更改电脑分辨率';
+  @override
+  String get iosActionScrollDirectionTitle => '滚轮与双指滚动方向';
+  @override
+  String get iosActionScrollNatural => '自然滚动';
+  @override
+  String get iosActionScrollTraditional => '传统滚动';
+  @override
+  String get iosActionToolsPortForwardSubtitle =>
+      '映射本机 127.0.0.1 并在应用内 Safari 预览 H5';
+  @override
+  String get iosActionToolsFileTransferSubtitle => 'Mac 与 iPhone 双向文件与相册传输';
+  @override
+  String get iosActionToolsTerminalSubtitle => '打开独立 SSH/PTY 辅助终端';
+  @override
+  String get iosActionToolsShortcutsSubtitle =>
+      '自定义 ⌘C / ⌘V / ⇧↵ / --- 等一键快捷按钮';
+  @override
+  String get iosActionToolsLongPromptTitle => '语音 / 长 Prompt 粘贴抽屉';
+  @override
+  String get iosActionToolsLongPromptSubtitle => '按需打开大段文本/听写输入，不占日常主视口';
+  @override
+  String get iosLongPromptTitle => '语音 / 长 Prompt 发送';
+  @override
+  String get iosLongPromptSubtitle => '支持原生键盘听写与多行编辑，可直输或剪贴板 ⌘V 发送';
+  @override
+  String get iosLongPromptHint => '在此输入或语音听写整段 Prompt、代码片段…';
+  @override
+  String get iosLongPromptClearBtn => '清空';
+  @override
+  String get iosLongPromptModeType => '直输';
+  @override
+  String get iosLongPromptModePaste => '剪贴板 ⌘V';
+  @override
+  String get iosActionMoreSignalBadgeTitle => '左上角网络信号徽章';
+  @override
+  String get iosActionMoreSignalBadgeSubtitle => '点击可随时展开链路质量与打洞诊断';
+  @override
+  String get iosActionMoreShortcutInKbTitle => '键盘坞内置快捷按钮条';
+  @override
+  String get iosActionMoreShortcutInKbSubtitle => '在输入法与电脑键盘上方显示一键快捷按钮';
+  @override
+  String get iosActionMoreShortcutPinnedTitle => '主视口钉选快捷按钮条';
+  @override
+  String get iosActionMoreShortcutPinnedSubtitle => '在底部 4 槽位栏上方常驻快捷条，无需打开键盘';
+  @override
+  String get iosActionMoreGesturesTitle => '触控与浮键手势速查';
+  @override
+  String get iosActionGestureSingleFinger => '单指滑动 / 轻点：移动光标或点击';
+  @override
+  String get iosActionGestureTwoFingerScroll => '双指滑动：平滑滚动；双指轻点：右键';
+  @override
+  String get iosActionGesturePinchZoom => '双指捏合：本地无损缩放；双指双击：重置缩放';
+  @override
+  String get iosActionGestureHoldLeftDrag => '按住悬浮左键 + 另一指滑动：无压力拖选代码/窗口';
+  @override
+  String get iosActionGestureThreeFingerSwipe => '三指上 / 下轻扫：展开或收起横屏底栏';
+  @override
+  String get iosExitRemoteConfirmTitle => '退出远程控制';
+  @override
+  String get iosExitRemoteConfirmBody => '确定断开与这台电脑的远程连接并返回设备列表？';
+  @override
+  String get iosDiagOverviewFps => '帧率';
+  @override
+  String get iosActionViewOnlyToastOn => '已开启仅观看模式（防误触）';
+  @override
+  String get iosActionViewOnlyToastOff => '已恢复远程操控';
 }
 
 mixin VibeIosStringsEn implements VibeIosStrings {
@@ -1633,4 +1848,166 @@ mixin VibeIosStringsEn implements VibeIosStrings {
       'Up to 24 quick shortcuts allowed';
   @override
   String get iosShortcutEditorTestSentToast => 'Test sent to remote Mac';
+
+  @override
+  String get iosActionBackTooltip => 'Back';
+  @override
+  String get iosActionCloseTooltip => 'Close';
+  @override
+  String get iosActionBannerPrivacyOff =>
+      'Privacy screen off · Tap to protect desk';
+  @override
+  String get iosActionBannerPrivacyOn => 'Privacy screen shielding desk';
+  @override
+  String get iosActionTileExit => 'Exit';
+  @override
+  String get iosActionTileRotate => 'Rotate';
+  @override
+  String get iosActionTileSound => 'Sound';
+  @override
+  String get iosActionTileViewOnly => 'View Only';
+  @override
+  String get iosActionTilePip => 'PiP';
+  @override
+  String get iosActionTileShortcutStrip => 'Shortcuts';
+  @override
+  String get iosActionTileVirtualDisplay => 'Virtual';
+  @override
+  String get iosActionControlsSectionTitle => 'Controls';
+  @override
+  String get iosActionTouchDirect => 'Touch';
+  @override
+  String get iosActionTouchPointer => 'Pointer';
+  @override
+  String get iosActionShowMouseButtonsTitle => 'Show Mouse Buttons';
+  @override
+  String get iosActionShowMouseButtonsSubtitle =>
+      'Show floating left/right/middle keys & scroll rail';
+  @override
+  String get iosActionPointerSensitivityTitle => 'Pointer Sensitivity';
+  @override
+  String get iosActionGroupQuality => 'Quality';
+  @override
+  String get iosActionGroupDisplay => 'Display';
+  @override
+  String get iosActionGroupPeripherals => 'Peripherals';
+  @override
+  String get iosActionGroupSecurity => 'Security';
+  @override
+  String get iosActionGroupTools => 'Tools';
+  @override
+  String get iosActionGroupMore => 'More';
+  @override
+  String iosActionSummaryDisplayNative(int number, String resolution) =>
+      'Screen $number · Native $resolution';
+  @override
+  String iosActionSummaryDisplayNumberOnly(int number) =>
+      'Screen $number · Native';
+  @override
+  String get iosActionSummaryClipboardOn => 'Clipboard On';
+  @override
+  String get iosActionSummaryClipboardOff => 'Clipboard Off';
+  @override
+  String get iosActionSummaryPrivacyOn => 'Shielded';
+  @override
+  String get iosActionSummaryPrivacyOff => 'Privacy Off';
+  @override
+  String get iosActionSummaryTools => 'Ports / Files / Term';
+  @override
+  String get iosActionDisplayNativeTitle =>
+      'Follows Mac Native Resolution';
+  @override
+  String get iosActionDisplayNativeSubtitle =>
+      'Mobile scales locally without altering your Mac display settings';
+  @override
+  String get iosActionDisplaySwitchSection => 'Displays';
+  @override
+  String get iosActionDisplayLocalScaleSection => 'Local View Scale';
+  @override
+  String get iosActionDisplayResetZoomBtn => 'Reset Zoom';
+  @override
+  String get iosActionDisplayAdvancedTitle => 'Advanced · Manual Resolution';
+  @override
+  String get iosActionDisplayAdvancedDisclaimer =>
+      'Only changes temporarily when you explicitly tap a size below; never auto-changes Mac resolution';
+  @override
+  String get iosActionScrollDirectionTitle => 'Scroll Direction';
+  @override
+  String get iosActionScrollNatural => 'Natural';
+  @override
+  String get iosActionScrollTraditional => 'Classic';
+  @override
+  String get iosActionToolsPortForwardSubtitle =>
+      'Map 127.0.0.1 & preview H5 in Safari';
+  @override
+  String get iosActionToolsFileTransferSubtitle =>
+      'Bidirectional files & photos transfer';
+  @override
+  String get iosActionToolsTerminalSubtitle =>
+      'Open dedicated SSH/PTY terminal';
+  @override
+  String get iosActionToolsShortcutsSubtitle =>
+      'Customize ⌘C / ⌘V / ⇧↵ / --- quick buttons';
+  @override
+  String get iosActionToolsLongPromptTitle => 'Voice / Long Prompt Drawer';
+  @override
+  String get iosActionToolsLongPromptSubtitle =>
+      'On-demand multi-line dictation & paste drawer';
+  @override
+  String get iosLongPromptTitle => 'Voice / Long Prompt';
+  @override
+  String get iosLongPromptSubtitle =>
+      'Supports dictation & multi-line text via Type or Clipboard ⌘V';
+  @override
+  String get iosLongPromptHint =>
+      'Dictate or type your prompt or code snippet here…';
+  @override
+  String get iosLongPromptClearBtn => 'Clear';
+  @override
+  String get iosLongPromptModeType => 'Type';
+  @override
+  String get iosLongPromptModePaste => 'Clipboard ⌘V';
+  @override
+  String get iosActionMoreSignalBadgeTitle => 'Top-Left Signal Badge';
+  @override
+  String get iosActionMoreSignalBadgeSubtitle =>
+      'Tap anytime to open link diagnostics';
+  @override
+  String get iosActionMoreShortcutInKbTitle => 'Shortcuts Strip in Keyboard';
+  @override
+  String get iosActionMoreShortcutInKbSubtitle =>
+      'Show quick shortcut pills inside keyboard dock';
+  @override
+  String get iosActionMoreShortcutPinnedTitle => 'Pin Shortcuts to Viewport';
+  @override
+  String get iosActionMoreShortcutPinnedSubtitle =>
+      'Keep shortcut pills docked above bottom bar';
+  @override
+  String get iosActionMoreGesturesTitle => 'Touch & Mouse Gestures';
+  @override
+  String get iosActionGestureSingleFinger =>
+      '1-finger drag / tap: Move cursor or click';
+  @override
+  String get iosActionGestureTwoFingerScroll =>
+      '2-finger drag: Smooth scroll; 2-finger tap: Right-click';
+  @override
+  String get iosActionGesturePinchZoom =>
+      'Pinch: Lossless zoom; 2-finger double-tap: Reset zoom';
+  @override
+  String get iosActionGestureHoldLeftDrag =>
+      'Hold floating Left + drag canvas: Select text / drag window';
+  @override
+  String get iosActionGestureThreeFingerSwipe =>
+      '3-finger swipe up/down: Toggle landscape bar';
+  @override
+  String get iosExitRemoteConfirmTitle => 'Exit Remote Session';
+  @override
+  String get iosExitRemoteConfirmBody =>
+      'Disconnect from this remote computer and return to your devices?';
+  @override
+  String get iosDiagOverviewFps => 'FPS';
+  @override
+  String get iosActionViewOnlyToastOn => 'View-Only mode enabled';
+  @override
+  String get iosActionViewOnlyToastOff => 'Interactive control restored';
 }

@@ -7,6 +7,7 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/vibe_display_utils.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_form_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_p2p_diagnostics.dart';
@@ -25,6 +26,7 @@ import 'package:flutter_hbb/mobile/pages/terminal_page.dart';
 import 'package:flutter_hbb/mobile/pages/vibe_ios_home_page.dart'
     show VibeIosHostBridge;
 import 'package:flutter_hbb/mobile/pages/vibe_ios_port_forward_sheet.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_action_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_bottom_action_bar.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_combo_editor_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_control_center_sheet.dart'
@@ -33,6 +35,12 @@ import 'package:flutter_hbb/mobile/widgets/vibe_ios_diagnostics_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_direct_ime_controller.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_floating_mouse_overlay.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_keyboard_dock.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_prompt_bar.dart'
+    show
+        VibeIosLongPromptSheet,
+        VibeIosPromptDeliveryMode,
+        VibeIosPromptDeliveryResult,
+        sendVibeIosPrompt;
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_quick_shortcut_strip.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_reconnect_capsule.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_signal_badge.dart';
@@ -1133,6 +1141,9 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   bool _diagnosticsOpen = false;
   bool _virtualDisplaySheetOpen = false;
   bool _shortcutManagerOpen = false;
+  bool _longPromptSheetOpen = false;
+  VibeIosPromptDeliveryMode _promptDeliveryMode =
+      VibeIosPromptDeliveryMode.directInput;
 
   // IOS-6 / IOS-11: External peripherals & touch scroll.
   VibeIosExternalPeripheralState _externalPeripherals =
@@ -1179,7 +1190,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   int _maxBitrateMbps = kVibeDefaultBitrateMbps;
   VibeTargetFps _targetFps = VibeTargetFps.fps60;
   VibeRetinaCaptureMode _retinaCaptureMode = VibeRetinaCaptureMode.auto;
-  bool _hudVisible = true;
+  String _viewStyle = kRemoteViewStyleAdaptive;
   bool _nativeMetalEnabled = true;
   String _metalScalingFilter = 'bicubic';
   int _metalCasPercent = 0;
@@ -1614,9 +1625,13 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     } catch (_) {}
 
     try {
-      _hudVisible = bridge.getShowQualityMonitorSync();
+      final rawViewStyle =
+          await bind.sessionGetViewStyle(sessionId: sessionId);
+      _viewStyle = (rawViewStyle == null || rawViewStyle.isEmpty)
+          ? kRemoteViewStyleAdaptive
+          : rawViewStyle;
     } catch (_) {
-      _hudVisible = gFFI.qualityMonitorModel.show;
+      _viewStyle = kRemoteViewStyleAdaptive;
     }
     try {
       final disabled = bind.sessionGetToggleOptionSync(
@@ -1757,7 +1772,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   // -------------------------------------------------------------------------
 
   bool _handleLocalKeyEvent(KeyEvent event) {
-    if (_shortcutManagerOpen) {
+    if (_shortcutManagerOpen || _longPromptSheetOpen) {
       return false;
     }
     return handleMobileLocalKeyEvent(
@@ -1785,6 +1800,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         if (!mounted ||
             gFFI.chatModel.inputNode.hasFocus ||
             _shortcutManagerOpen ||
+            _longPromptSheetOpen ||
             _keyboardDockOpen) {
           return;
         }
@@ -1793,6 +1809,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
           if (!mounted ||
               gFFI.chatModel.inputNode.hasFocus ||
               _shortcutManagerOpen ||
+              _longPromptSheetOpen ||
               _keyboardDockOpen) {
             return;
           }
@@ -1803,12 +1820,14 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       _iosKeyboardWorkaroundTimer?.cancel();
       _iosKeyboardWorkaroundTimer = null;
       if (!_shortcutManagerOpen &&
+          !_longPromptSheetOpen &&
           _keyboardDockOpen &&
           _keyboardDockTab == VibeIosKeyboardDockTab.ime) {
         _softKbTimer?.cancel();
         _softKbTimer = Timer(kMobileDelaySoftKeyboardFocus, () {
           if (!mounted ||
               _shortcutManagerOpen ||
+              _longPromptSheetOpen ||
               !_keyboardDockOpen ||
               _keyboardDockTab != VibeIosKeyboardDockTab.ime) {
             return;
@@ -1960,7 +1979,8 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       if (!mounted ||
           !_keyboardDockOpen ||
           _keyboardDockTab != VibeIosKeyboardDockTab.ime ||
-          _shortcutManagerOpen) {
+          _shortcutManagerOpen ||
+          _longPromptSheetOpen) {
         return;
       }
       SystemChrome.setEnabledSystemUIMode(
@@ -1979,6 +1999,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       _diagnosticsOpen = false;
       _virtualDisplaySheetOpen = false;
       _shortcutManagerOpen = false;
+      _longPromptSheetOpen = false;
       _keyboardDockOpen = true;
     });
     if (_keyboardDockTab == VibeIosKeyboardDockTab.ime) {
@@ -2023,6 +2044,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _applySoftKeyboardOcclusion(0.0);
     if (mounted &&
         !_shortcutManagerOpen &&
+        !_longPromptSheetOpen &&
         !gFFI.chatModel.inputNode.hasFocus) {
       _physicalFocusNode.requestFocus();
     }
@@ -2176,6 +2198,186 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     );
   }
 
+  void _handleSelectDisplay(int index) {
+    final pi = gFFI.ffiModel.pi;
+    if (index < 0 || index >= pi.displays.length) return;
+    if (index == pi.currentDisplay) return;
+    openMonitorInTheSameTab(index, gFFI, pi, updateCursorPos: false);
+  }
+
+  Future<void> _handleSelectViewStyle(String style) async {
+    final normalized = style == kRemoteViewStyleOriginal
+        ? kRemoteViewStyleOriginal
+        : kRemoteViewStyleAdaptive;
+    setState(() => _viewStyle = normalized);
+    try {
+      await bind.sessionSetViewStyle(
+        sessionId: sessionId,
+        value: normalized,
+      );
+      gFFI.canvasModel.updateViewStyle();
+      _scheduleIosMetalCanvasSync();
+    } catch (_) {}
+  }
+
+  void _handleResetZoom() {
+    if (gFFI.canvasModel.locked) return;
+    gFFI.canvasModel.reset();
+    _scheduleIosMetalCanvasSync();
+    showToast(VibeL10n.current.iosTouchZoomResetToast);
+  }
+
+  Future<void> _handleToggleViewOnly() async {
+    final next = !gFFI.ffiModel.viewOnly;
+    try {
+      await bind.sessionToggleOption(
+        sessionId: sessionId,
+        value: kOptionToggleViewOnly,
+      );
+      gFFI.ffiModel.setViewOnly(widget.id, next);
+      if (mounted) setState(() {});
+      final l10n = VibeL10n.current;
+      showToast(
+        next ? l10n.iosActionViewOnlyToastOn : l10n.iosActionViewOnlyToastOff,
+        tone: VibeToastTone.success,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _handleCycleOrientationLock() async {
+    final next = switch (_orientationLock) {
+      VibeIosOrientationLock.auto => VibeIosOrientationLock.landscape,
+      VibeIosOrientationLock.landscape => VibeIosOrientationLock.portrait,
+      VibeIosOrientationLock.portrait => VibeIosOrientationLock.auto,
+    };
+    await _handleSelectOrientationLock(next);
+  }
+
+  void _handlePointerSensitivityChanged(double v) {
+    final clamped = v.clamp(0.5, 2.0);
+    setState(() => _pointerSensitivity = clamped);
+    unawaited(VibeIosRemoteV2Preferences.savePointerSensitivity(clamped));
+  }
+
+  void _handleToggleNaturalScroll(bool v) {
+    setState(() => _naturalScroll = v);
+    unawaited(VibeIosRemoteV2Preferences.saveNaturalScroll(v));
+  }
+
+  void _handleToggleShortcutStripInKb(bool v) {
+    setState(() => _shortcutStripInKb = v);
+    unawaited(VibeIosRemoteV2Preferences.saveShortcutStripInKb(v));
+  }
+
+  void _openLongPromptSheet() {
+    _closeKeyboardDock();
+    _stopDiagnosticsPolling();
+    setState(() {
+      _controlCenterOpen = false;
+      _diagnosticsOpen = false;
+      _virtualDisplaySheetOpen = false;
+      _shortcutManagerOpen = false;
+      _longPromptSheetOpen = true;
+    });
+  }
+
+  Future<bool> _handleSendLongPrompt(
+    String text, {
+    required bool pressEnter,
+  }) async {
+    final l10n = VibeL10n.current;
+    final ffiModel = gFFI.ffiModel;
+    final result = await sendVibeIosPrompt(
+      text: text,
+      pressEnter: pressEnter,
+      mode: _promptDeliveryMode,
+      viewOnly: ffiModel.viewOnly,
+      keyboardPermissionAllowed: ffiModel.permissions['keyboard'] != false,
+      clipboardSyncEnabled: _clipboardSyncEnabled,
+      clipboardPermissionAllowed: ffiModel.permissions['clipboard'] != false,
+      sendDirectText: (value) =>
+          bind.sessionInputString(sessionId: _ownedSessionId, value: value),
+      sendClipboardText: (value) => bind.sessionSetCommon(
+        sessionId: _ownedSessionId,
+        key: 'vibe-ios-send-clipboard',
+        value: jsonEncode(<String, dynamic>{'format': 'text', 'text': value}),
+      ),
+      sendCmdV: () => bind.sessionInputKey(
+        sessionId: _ownedSessionId,
+        name: 'v',
+        down: false,
+        press: true,
+        alt: false,
+        ctrl: false,
+        shift: false,
+        command: true,
+      ),
+      sendReturnKey: () => bind.sessionInputKey(
+        sessionId: _ownedSessionId,
+        name: 'VK_RETURN',
+        down: false,
+        press: true,
+        alt: false,
+        ctrl: false,
+        shift: false,
+        command: false,
+      ),
+    );
+    switch (result) {
+      case VibeIosPromptDeliveryResult.sentDirect:
+        showToast(l10n.iosPromptSentToast, tone: VibeToastTone.success);
+        return true;
+      case VibeIosPromptDeliveryResult.sentDirectWithEnter:
+        showToast(l10n.iosPromptSentEnterToast, tone: VibeToastTone.success);
+        return true;
+      case VibeIosPromptDeliveryResult.sentClipboard:
+        showToast(
+          l10n.iosPromptSentViaClipboardToast,
+          tone: VibeToastTone.success,
+        );
+        return true;
+      case VibeIosPromptDeliveryResult.empty:
+        showToast(l10n.iosPromptEmptyToast);
+        return false;
+      case VibeIosPromptDeliveryResult.viewOnlyOrDenied:
+        showToast(l10n.iosPromptViewOnlyToast, tone: VibeToastTone.error);
+        return false;
+      case VibeIosPromptDeliveryResult.clipboardTooLarge:
+      case VibeIosPromptDeliveryResult.failed:
+        showToast(l10n.iosPromptFailedToast, tone: VibeToastTone.error);
+        return false;
+    }
+  }
+
+  Future<void> _handleExitRemote() async {
+    final l10n = VibeL10n.current;
+    final confirmed = await showGeneralDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: l10n.iosExitRemoteConfirmTitle,
+      barrierColor: const Color.fromRGBO(0, 0, 0, 0.62),
+      transitionDuration: const Duration(milliseconds: 140),
+      pageBuilder: (ctx, animation, secondaryAnimation) =>
+          VibeIosDarkroomShellScope(
+        child: VibeGlassConfirmDialog(
+          title: l10n.iosExitRemoteConfirmTitle,
+          message: l10n.iosExitRemoteConfirmBody,
+          icon: Icons.power_settings_new_rounded,
+          tone: VibeGlassBadgeTone.coral,
+          cancelLabel: l10n.commonCancel,
+          confirmLabel: l10n.iosExitRemoteBtn,
+          confirmVariant: VibeGlassButtonVariant.danger,
+          confirmKey: const ValueKey('vibe-ios-exit-remote-confirm-ok'),
+          onCancel: () => Navigator.of(ctx).pop(false),
+          onConfirm: () => Navigator.of(ctx).pop(true),
+        ),
+      ),
+    );
+    if (confirmed == true && mounted) {
+      clientClose(sessionId, gFFI);
+    }
+  }
+
   // -------------------------------------------------------------------------
   // Control Center Action Handlers
   // -------------------------------------------------------------------------
@@ -2188,6 +2390,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       _diagnosticsOpen = false;
       _virtualDisplaySheetOpen = false;
       _shortcutManagerOpen = false;
+      _longPromptSheetOpen = false;
       _controlCenterOpen = true;
     });
   }
@@ -2198,6 +2401,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       _controlCenterOpen = false;
       _virtualDisplaySheetOpen = false;
       _shortcutManagerOpen = false;
+      _longPromptSheetOpen = false;
       _diagnosticsOpen = true;
     });
     _startDiagnosticsPolling();
@@ -2210,6 +2414,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       _controlCenterOpen = false;
       _diagnosticsOpen = false;
       _virtualDisplaySheetOpen = false;
+      _longPromptSheetOpen = false;
       _shortcutManagerOpen = true;
     });
   }
@@ -2226,6 +2431,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       _diagnosticsOpen = false;
       _virtualDisplaySheetOpen = false;
       _shortcutManagerOpen = false;
+      _longPromptSheetOpen = false;
     });
     if (!gFFI.chatModel.inputNode.hasFocus) {
       _physicalFocusNode.requestFocus();
@@ -2563,19 +2769,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         bridge: BindVibeQualitySessionBridge(sessionId),
         mode: mode,
       );
-    } catch (_) {}
-  }
-
-  Future<void> _handleToggleHudVisible(bool visible) async {
-    setState(() => _hudVisible = visible);
-    try {
-      final current =
-          BindVibeQualitySessionBridge(sessionId).getShowQualityMonitorSync();
-      if (current != visible) {
-        await BindVibeQualitySessionBridge(sessionId)
-            .toggleShowQualityMonitor();
-      }
-      gFFI.qualityMonitorModel.setShow(visible);
     } catch (_) {}
   }
 
@@ -3118,6 +3311,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       inputModel: inputModel,
       onPointerDown: (_) => handleVibeIosCanvasPointerDownFocus(
         comboEditorOpen: _shortcutManagerOpen ||
+            _longPromptSheetOpen ||
             (_keyboardDockOpen &&
                 _keyboardDockTab == VibeIosKeyboardDockTab.ime),
         promptFieldFocused: false,
@@ -3215,6 +3409,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         !_diagnosticsOpen &&
         !_virtualDisplaySheetOpen &&
         !_shortcutManagerOpen &&
+        !_longPromptSheetOpen &&
         widget.bottomSlot == null;
 
     return Obx(() {
@@ -3232,7 +3427,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         isActionSheetOpen: _controlCenterOpen,
         isDiagnosticsOpen: _diagnosticsOpen,
         isVirtualDisplaySheetOpen: _virtualDisplaySheetOpen,
-        isComboEditorOpen: _shortcutManagerOpen,
+        isComboEditorOpen: _shortcutManagerOpen || _longPromptSheetOpen,
         isViewOnly: gFFI.ffiModel.viewOnly,
       );
       return Stack(
@@ -3375,8 +3570,8 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
               ),
             ),
 
-          // 7. Action / Control Center sheet above the pinned 4-slot bottom bar
-          // so the 4-slot bar stays visible at the bottom with Actions active.
+          // 7. Unified Darkroom Action Sheet (`P09` & `P12`) above the pinned
+          // 4-slot bottom bar so the 4-slot bar stays visible with Actions active.
           if (_controlCenterOpen)
             Positioned(
               top: 0,
@@ -3385,23 +3580,16 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
               bottom: reservedBottomHeight,
               child: Stack(
                 children: [
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: _closeAllDrawers,
-                    child: const ColoredBox(
-                      color: Color.fromRGBO(2, 6, 23, 0.42),
+                  Positioned.fill(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _closeAllDrawers,
+                      child: const ColoredBox(
+                        color: Color.fromRGBO(2, 6, 23, 0.38),
+                      ),
                     ),
                   ),
-                  Column(
-                    children: [
-                      Expanded(
-                        child: _buildControlCenterOverlay(overlayContext),
-                      ),
-                      VibeIosControlCenterDisconnectBar(
-                        onDisconnect: () => clientClose(sessionId, gFFI),
-                      ),
-                    ],
-                  ),
+                  _buildControlCenterOverlay(overlayContext),
                 ],
               ),
             ),
@@ -3457,10 +3645,12 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
               ),
             ),
 
-          // 9. Full-screen modal sheets (diagnostics, virtual display, shortcuts)
+          // 9. Full-screen modal sheets (diagnostics, virtual display, shortcuts,
+          // on-demand voice/long prompt drawer)
           if (_diagnosticsOpen ||
               _virtualDisplaySheetOpen ||
-              _shortcutManagerOpen)
+              _shortcutManagerOpen ||
+              _longPromptSheetOpen)
             Positioned.fill(
               child: Stack(
                 children: [
@@ -3483,6 +3673,14 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
                       onClose: _closeAllDrawers,
                       onToast: (msg) =>
                           showToast(msg, tone: VibeToastTone.success),
+                    ),
+                  if (_longPromptSheetOpen)
+                    VibeIosLongPromptSheet(
+                      deliveryMode: _promptDeliveryMode,
+                      onSelectDeliveryMode: (mode) =>
+                          setState(() => _promptDeliveryMode = mode),
+                      onSendPrompt: _handleSendLongPrompt,
+                      onClose: _closeAllDrawers,
                     ),
                 ],
               ),
@@ -3526,6 +3724,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     return ListenableBuilder(
       listenable: gFFI.ffiModel,
       builder: (context, _) => Obx(() {
+        final l10n = VibeL10n.of(context);
         final pi = gFFI.ffiModel.pi;
         final displays = pi.displays.toList(growable: false);
         final curIdx = CurrentDisplayState.find(widget.id).value;
@@ -3538,6 +3737,8 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
             ? formatResolutionLabel(currentLogical.width, currentLogical.height)
             : '';
         final virtualDisplays = parseMacosVirtualDisplays(pi.platformAdditions);
+        final virtualMaxCount =
+            parseMacosVirtualDisplayMaxCount(pi.platformAdditions);
         final isVirtual = activeDisplay != null &&
             findVirtualDisplayForDisplay(activeDisplay, virtualDisplays) != null;
 
@@ -3553,6 +3754,41 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
           isVirtualDisplay: isVirtual,
         );
         final originalRes = _originalResolutionsByDisplay[curIdx];
+        final localVirtualFit = pickBestFitMobileHiDpiResolution(
+          viewportLogicalSize: viewportSize,
+          availableResolutions: const [],
+          isVirtualDisplay: true,
+        );
+        final virtualPresets = buildMacosVirtualDisplayPresets(localVirtualFit);
+        final canCreateVirtualDisplay = pi.platformAdditions[
+                kPlatformAdditionsSupportVirtualDisplay] ==
+            true &&
+            gFFI.ffiModel.keyboard &&
+            !gFFI.ffiModel.viewOnly;
+
+        final primaryIdx = resolvePrimaryDisplayIndex(displays);
+        final displayItems = <VibeIosActionDisplayItem>[
+          for (var i = 0; i < displays.length; i++)
+            VibeIosActionDisplayItem(
+              index: i,
+              label: formatDisplayTabLabel(
+                i,
+                isPrimary: i == primaryIdx,
+                l10n: l10n,
+              ),
+              resolutionLabel: () {
+                final lr = logicalResolutionOfDisplay(displays[i]);
+                return formatResolutionLabel(lr.width, lr.height);
+              }(),
+              isPrimary: i == primaryIdx,
+              isVirtual: findVirtualDisplayForDisplay(
+                    displays[i],
+                    virtualDisplays,
+                  ) !=
+                  null,
+              isSelected: i == curIdx,
+            ),
+        ];
 
         final isRetinaSupported = isRemoteMacOsRetinaSupported(
           isPeerMacOS: pi.platform == kPeerPlatformMacOS,
@@ -3563,34 +3799,32 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
             gFFI.ffiModel.permissions['privacy_mode'] != false &&
                 !gFFI.ffiModel.viewOnly;
 
-        return VibeIosControlCenterSheet(
+        return VibeIosActionSheet(
           onClose: _closeAllDrawers,
           qualityMonitorModel: gFFI.qualityMonitorModel,
-          touchMode: _touchMode,
-          onSelectTouchMode: (m) => unawaited(_handleSelectTouchMode(m)),
-          autoHiDpiEnabled: false,
-          onToggleAutoHiDpi: (_) {},
-          currentResolutionLabel: currentResLabel,
-          quickResolutions: quickPresets,
-          bestFitResolution: bestFit,
-          originalResolution: originalRes,
-          onSelectResolution: _handleSelectResolution,
-          onRestoreOriginalResolution: originalRes != null
-              ? () => _handleSelectResolution(originalRes)
-              : null,
-          onTapPip: () => unawaited(_handleTapPip()),
+          onExitRemote: () => unawaited(_handleExitRemote()),
+          orientationLock: _orientationLock,
+          onCycleOrientationLock: () =>
+              unawaited(_handleCycleOrientationLock()),
+          remoteMuted: _remoteMuted,
+          onToggleRemoteMuted: (v) => unawaited(_handleToggleRemoteMuted(v)),
+          viewOnly: gFFI.ffiModel.viewOnly,
+          onToggleViewOnly: () => unawaited(_handleToggleViewOnly()),
           pipSupported: _pipController.snapshot.supported,
           pipActive: _pipController.snapshot.isActive,
-          pipAutoStart: _pipController.snapshot.autoStart,
-          onTogglePipAutoStart: (v) => unawaited(_handleTogglePipAutoStart(v)),
-          orientationLock: _orientationLock,
-          onSelectOrientationLock: (lock) =>
-              unawaited(_handleSelectOrientationLock(lock)),
-          topBarVisible: _showSignalBadge,
-          onToggleTopBarVisible: (visible) {
-            setState(() => _showSignalBadge = visible);
-            unawaited(VibeIosRemoteV2Preferences.saveShowSignalBadge(visible));
+          onTapPip: () => unawaited(_handleTapPip()),
+          shortcutStripPinned: _shortcutStripPinned,
+          onToggleShortcutStripPinned: _handleTogglePinShortcutStrip,
+          canCreateVirtualDisplay: canCreateVirtualDisplay,
+          touchMode: _touchMode,
+          onSelectTouchMode: (m) => unawaited(_handleSelectTouchMode(m)),
+          showMouseButtons: _showMouseButtons,
+          onToggleShowMouseButtons: (visible) {
+            setState(() => _showMouseButtons = visible);
+            unawaited(VibeIosRemoteV2Preferences.saveShowMouseButtons(visible));
           },
+          pointerSensitivity: _pointerSensitivity,
+          onPointerSensitivityChanged: _handlePointerSensitivityChanged,
           qualityPreset: _qualityPreset,
           onSelectQualityPreset: (p) => unawaited(_handleSelectQualityPreset(p)),
           maxBitrateMbps: _maxBitrateMbps,
@@ -3600,8 +3834,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
           isRetinaSupported: isRetinaSupported,
           retinaCaptureMode: _retinaCaptureMode,
           onSelectRetinaCaptureMode: (m) => unawaited(_handleSelectRetinaMode(m)),
-          hudVisible: _hudVisible,
-          onToggleHudVisible: (v) => unawaited(_handleToggleHudVisible(v)),
           nativeMetalEnabled: _nativeMetalEnabled,
           onToggleNativeMetal: (v) => unawaited(_handleToggleNativeMetal(v)),
           metalScalingFilter: _metalScalingFilter,
@@ -3609,31 +3841,56 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
               unawaited(_handleSelectMetalScalingFilter(f)),
           metalCasPercent: _metalCasPercent,
           onMetalCasPercentChanged: _handleCasPercentChanged,
+          currentDisplayNumber: curIdx >= 0 ? curIdx + 1 : 1,
+          currentResolutionLabel: currentResLabel,
+          displays: displayItems,
+          onSelectDisplay: _handleSelectDisplay,
+          virtualDisplayPresets: virtualPresets,
+          virtualDisplays: virtualDisplays,
+          virtualDisplayMaxCount: virtualMaxCount,
+          onCreateVirtualDisplay: _handleCreateVirtualDisplay,
+          onRemoveVirtualDisplaySlot: _handleRemoveVirtualDisplay,
+          onRemoveAllVirtualDisplays: _handleRemoveAllVirtualDisplays,
+          viewStyle: _viewStyle,
+          onSelectViewStyle: (style) =>
+              unawaited(_handleSelectViewStyle(style)),
+          onResetZoom: _handleResetZoom,
+          quickResolutions: quickPresets,
+          bestFitResolution: bestFit,
+          originalResolution: originalRes,
+          onSelectResolution: _handleSelectResolution,
+          onRestoreOriginalResolution: originalRes != null
+              ? () => _handleSelectResolution(originalRes)
+              : null,
           clipboardSyncEnabled: _clipboardSyncEnabled,
           onToggleClipboardSync: (v) => unawaited(_handleToggleClipboardSync(v)),
           onPasteToRemote: () => unawaited(_handlePasteToRemote()),
           pasteToRemoteEnabled: _canSendUpstreamClipboard,
-          onOpenSoftKeyboard: _openKeyboardDock,
           externalPeripherals: _externalPeripherals,
-          promptBarVisible: _showMouseButtons,
-          onTogglePromptBarVisible: (visible) {
-            setState(() => _showMouseButtons = visible);
-            unawaited(VibeIosRemoteV2Preferences.saveShowMouseButtons(visible));
-          },
-          onOpenComboEditor: _openShortcutManager,
+          naturalScroll: _naturalScroll,
+          onToggleNaturalScroll: _handleToggleNaturalScroll,
           privacyModeActive: privacyMode.isNotEmpty,
           privacyModeAvailable: privacyAvailable,
           onTogglePrivacyMode: _handleTogglePrivacyMode,
-          remoteMuted: _remoteMuted,
-          onToggleRemoteMuted: (v) => unawaited(_handleToggleRemoteMuted(v)),
-          onLockScreenNow: _handleLockScreenNow,
           lockAfterDisconnect: _lockAfterDisconnect,
           onToggleLockAfterDisconnect: (v) =>
               unawaited(_handleToggleLockAfterDisconnect(v)),
+          onLockScreenNow: _handleLockScreenNow,
           onOpenPortForward: _handleOpenPortForward,
           onOpenFileTransfer: () => unawaited(_handleOpenFileTransfer()),
           onOpenTerminal: () => unawaited(_handleOpenTerminal()),
+          onOpenShortcutManager: _openShortcutManager,
+          onOpenLongPromptDrawer: _openLongPromptSheet,
           onOpenDiagnostics: _openDiagnostics,
+          pipAutoStart: _pipController.snapshot.autoStart,
+          onTogglePipAutoStart: (v) => unawaited(_handleTogglePipAutoStart(v)),
+          showSignalBadge: _showSignalBadge,
+          onToggleShowSignalBadge: (visible) {
+            setState(() => _showSignalBadge = visible);
+            unawaited(VibeIosRemoteV2Preferences.saveShowSignalBadge(visible));
+          },
+          shortcutStripInKb: _shortcutStripInKb,
+          onToggleShortcutStripInKb: _handleToggleShortcutStripInKb,
         );
       }),
     );

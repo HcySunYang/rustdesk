@@ -606,11 +606,14 @@ class VibeIosVirtualDisplaySheet extends StatelessWidget {
         .toList(growable: false);
     final limitReached = manualVirtuals.length >= maxCount;
     final surface = glass.isDark
-        ? const Color.fromRGBO(20, 27, 45, 0.96)
+        ? const Color.fromRGBO(28, 30, 36, 0.97)
         : const Color.fromRGBO(255, 255, 255, 0.97);
     final cardBg = glass.isDark
-        ? const Color.fromRGBO(255, 255, 255, 0.05)
+        ? const Color(0xFF282B33)
         : const Color.fromRGBO(243, 246, 252, 0.92);
+    final borderColor = glass.isDark
+        ? const Color(0xFF353944)
+        : glass.glassBorderOuter;
 
     return SafeArea(
       top: false,
@@ -623,9 +626,7 @@ class VibeIosVirtualDisplaySheet extends StatelessWidget {
             color: surface,
             borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
             border: Border.all(
-              color: glass.isDark
-                  ? glass.glassBorderInner
-                  : glass.glassBorderOuter,
+              color: borderColor,
               width: 1,
             ),
           ),

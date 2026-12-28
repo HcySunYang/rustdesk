@@ -76,9 +76,12 @@ class _VibeIosReconnectCapsuleState extends State<VibeIosReconnectCapsule>
     final glass = VibeGlassTheme.of(context);
     final l10n = VibeL10n.of(context);
     final surfaceColor = glass.isDark
-        ? const Color.fromRGBO(20, 27, 45, 0.94)
+        ? const Color.fromRGBO(28, 30, 36, 0.96)
         : const Color.fromRGBO(255, 255, 255, 0.96);
     final dotColor = s.isConnecting ? glass.brandOrbitStart : glass.amber;
+    final capsuleBorderColor = glass.isDark
+        ? Color.lerp(const Color(0xFF353944), dotColor, 0.35)!
+        : dotColor.withValues(alpha: 0.45);
     final headline = _headline(l10n, s);
     final reason = s.reasonText.trim();
     final showRetry = !s.isConnecting;
@@ -145,7 +148,7 @@ class _VibeIosReconnectCapsuleState extends State<VibeIosReconnectCapsule>
                     color: surfaceColor,
                     borderRadius: BorderRadius.circular(compact ? 20 : glass.pillRadius),
                     border: Border.all(
-                      color: dotColor.withValues(alpha: 0.45),
+                      color: capsuleBorderColor,
                       width: 1.1,
                     ),
                     boxShadow: const [

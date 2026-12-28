@@ -52,6 +52,7 @@ class VibeIosDiagnosticsSheet extends StatefulWidget {
   static const Key sheetKey = Key('vibe_ios_diag_sheet');
   static const Key closeButtonKey = Key('vibe_ios_diag_close');
   static const Key transportBadgeKey = Key('vibe_ios_diag_transport_badge');
+  static const Key overviewStripKey = Key('vibe_ios_diag_overview_strip');
   static const Key qosAlertStripKey = Key('vibe_ios_diag_qos_strip');
   static const Key qosSwitchRelayButtonKey = Key('vibe_ios_diag_qos_switch');
   static const Key renderPipelineStripKey = Key('vibe_ios_diag_pipeline_strip');
@@ -180,11 +181,14 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
     final isTablet = screenSize.width >= VibeIosDiagnosticsSheet.tabletBreakpoint;
 
     final surfaceColor = glass.isDark
-        ? const Color.fromRGBO(20, 27, 45, 0.96)
+        ? const Color.fromRGBO(28, 30, 36, 0.97)
         : const Color.fromRGBO(255, 255, 255, 0.97);
     final sectionBg = glass.isDark
-        ? const Color.fromRGBO(255, 255, 255, 0.045)
+        ? const Color(0xFF282B33)
         : const Color.fromRGBO(243, 246, 252, 0.92);
+    final sheetBorderColor = glass.isDark
+        ? const Color(0xFF353944)
+        : glass.glassBorderOuter;
 
     final panel = Container(
       key: VibeIosDiagnosticsSheet.sheetKey,
@@ -200,7 +204,7 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
             ? BorderRadius.circular(22)
             : const BorderRadius.vertical(top: Radius.circular(24)),
         border: Border.all(
-          color: glass.isDark ? glass.glassBorderInner : glass.glassBorderOuter,
+          color: sheetBorderColor,
           width: 1,
         ),
         boxShadow: [
@@ -247,6 +251,8 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
                       ),
                     ),
                   _buildHeader(glass, l10n, transportLabel),
+                  Divider(height: 1, color: glass.divider),
+                  _buildOverviewStrip(glass, l10n, transportLabel, sectionBg),
                   Divider(height: 1, color: glass.divider),
                   Flexible(
                     child: SingleChildScrollView(
@@ -442,6 +448,106 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildOverviewStrip(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    String transportLabel,
+    Color sectionBg,
+  ) {
+    final data = widget.qualityMonitorModel.data;
+    final rttMs = data.delayMs ??
+        (data.delay != null ? int.tryParse(data.delay!.trim()) : null);
+    final rttText = rttMs != null ? '${rttMs}ms' : '-';
+    final fpsText = (data.fps != null && data.fps!.trim().isNotEmpty)
+        ? '${data.fps!.trim()}fps'
+        : '-';
+    final speedText = formatSpeedMbps(data.speedBps, data.speed);
+    final trafficText = formatTrafficBytes(data.totalBytes);
+
+    final isDirect = isP2pTransportLabel(transportLabel);
+    final isRelay = isTailscaleDerpLabel(transportLabel) ||
+        transportLabel == 'Relay' ||
+        transportLabel.startsWith('Relay · ');
+    final transportColor = isDirect
+        ? glass.mint
+        : (isRelay ? glass.amber : glass.brandOrbitStart);
+
+    Widget metricPill(String label, String value, {Color? valueColor}) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        decoration: BoxDecoration(
+          color: sectionBg,
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(
+            color: glass.isDark ? const Color(0xFF353944) : glass.divider,
+            width: 0.6,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 10,
+                color: glass.textSecondary,
+              ),
+            ),
+            const SizedBox(width: 5),
+            Text(
+              value,
+              style: glass.monoStyle(
+                fontSize: 11,
+                color: valueColor ?? glass.textPrimary,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      key: VibeIosDiagnosticsSheet.overviewStripKey,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+              decoration: BoxDecoration(
+                color: transportColor.withAlpha(28),
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(
+                  color: transportColor.withAlpha(95),
+                  width: 0.6,
+                ),
+              ),
+              child: Text(
+                transportLabel,
+                style: glass.monoStyle(
+                  fontSize: 11,
+                  color: transportColor,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            metricPill(l10n.p2pDiagMetricRtt, rttText),
+            const SizedBox(width: 6),
+            metricPill(l10n.iosDiagOverviewFps, fpsText),
+            const SizedBox(width: 6),
+            metricPill(l10n.p2pDiagMetricSpeed, speedText),
+            const SizedBox(width: 6),
+            metricPill(l10n.p2pDiagMetricTraffic, trafficText),
+          ],
+        ),
       ),
     );
   }
