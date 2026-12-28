@@ -2083,9 +2083,18 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     if (pi.currentDisplay == kAllDisplayValue || pi.currentDisplay < 0) return;
     final displays = pi.displays.toList(growable: false);
     if (pi.currentDisplay < displays.length) {
+      final activeDisplay = displays[pi.currentDisplay];
+      final virtualDisplays = parseMacosVirtualDisplays(pi.platformAdditions);
+      final isVirtual =
+          findVirtualDisplayForDisplay(activeDisplay, virtualDisplays) != null;
+      final recorded = resolveDisplayOriginalResolution(
+            activeDisplay: activeDisplay,
+            isVirtualDisplay: isVirtual,
+          ) ??
+          logicalResolutionOfDisplay(activeDisplay);
       _originalResolutionsByDisplay.putIfAbsent(
         pi.currentDisplay,
-        () => logicalResolutionOfDisplay(displays[pi.currentDisplay]),
+        () => recorded,
       );
     }
     unawaited(
@@ -3634,17 +3643,25 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
             findVirtualDisplayForDisplay(activeDisplay, virtualDisplays) != null;
 
         final viewportSize = MediaQuery.sizeOf(ctx);
-        final bestFit = pickBestFitMobileHiDpiResolution(
-          viewportLogicalSize: viewportSize,
-          availableResolutions: pi.resolutions,
+        final originalRes = resolveDisplayOriginalResolution(
+          activeDisplay: activeDisplay,
           isVirtualDisplay: isVirtual,
+          fallbackOriginal: _originalResolutionsByDisplay[curIdx],
         );
-        final quickPresets = buildVibeIosQuickResolutionPresets(
-          viewportLogicalSize: viewportSize,
+        final virtualBestFit = isVirtual
+            ? pickBestFitMobileHiDpiResolution(
+                viewportLogicalSize: viewportSize,
+                availableResolutions: pi.resolutions,
+                isVirtualDisplay: true,
+              )
+            : null;
+        final manualResolutions = buildVibeIosManualResolutions(
           availableResolutions: pi.resolutions,
+          currentResolution: currentLogical,
+          originalResolution: originalRes,
           isVirtualDisplay: isVirtual,
+          virtualBestFit: virtualBestFit,
         );
-        final originalRes = _originalResolutionsByDisplay[curIdx];
         final localVirtualFit = pickBestFitMobileHiDpiResolution(
           viewportLogicalSize: viewportSize,
           availableResolutions: const [],
@@ -3746,8 +3763,8 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
           onSelectViewStyle: (style) =>
               unawaited(_handleSelectViewStyle(style)),
           onResetZoom: _handleResetZoom,
-          quickResolutions: quickPresets,
-          bestFitResolution: bestFit,
+          quickResolutions: manualResolutions,
+          bestFitResolution: virtualBestFit,
           originalResolution: originalRes,
           onSelectResolution: _handleSelectResolution,
           onRestoreOriginalResolution: originalRes != null

@@ -920,10 +920,10 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn switch_display(&self, display: i32) {
-        let (w, h) = match self.lc.read().unwrap().get_custom_resolution(display) {
-            Some((w, h)) => (w, h),
-            None => (0, 0),
-        };
+        let (w, h) = resolve_switch_display_resolution(
+            allow_persisted_custom_resolution(),
+            self.lc.read().unwrap().get_custom_resolution(display),
+        );
 
         let mut misc = Misc::new();
         misc.set_switch_display(SwitchDisplay {
@@ -1635,6 +1635,21 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     fn set_custom_resolution(&self, display: &SwitchDisplay) {
+        if !allow_persisted_custom_resolution() {
+            if self
+                .lc
+                .read()
+                .unwrap()
+                .get_custom_resolution(display.display)
+                .is_some()
+            {
+                self.lc
+                    .write()
+                    .unwrap()
+                    .set_custom_resolution(display.display, None);
+            }
+            return;
+        }
         if display.width == display.original_resolution.width
             && display.height == display.original_resolution.height
         {
@@ -1678,6 +1693,24 @@ impl<T: InvokeUiSession> Session<T> {
 
     #[inline]
     fn try_change_init_resolution(&self, display: i32) {
+        if !allow_persisted_custom_resolution() {
+            // Phase 2B P0 Host-Faithful Display: iOS must never auto-change
+            // remote host resolution on connect/reconnect, and purges stale
+            // custom_resolutions persisted by older builds.
+            if self
+                .lc
+                .read()
+                .unwrap()
+                .get_custom_resolution(display)
+                .is_some()
+            {
+                self.lc
+                    .write()
+                    .unwrap()
+                    .set_custom_resolution(display, None);
+            }
+            return;
+        }
         if self.lc.read().unwrap().disable_video {
             return;
         }
@@ -2367,6 +2400,27 @@ fn build_retina_capture_mode_option_message(raw: &str) -> Option<(String, Messag
     Some((normalized.to_owned(), msg))
 }
 
+#[inline]
+fn allow_persisted_custom_resolution_for_target(is_ios: bool) -> bool {
+    !is_ios
+}
+
+#[inline]
+fn allow_persisted_custom_resolution() -> bool {
+    allow_persisted_custom_resolution_for_target(cfg!(target_os = "ios"))
+}
+
+#[inline]
+fn resolve_switch_display_resolution(
+    allow_persisted: bool,
+    persisted: Option<(i32, i32)>,
+) -> (i32, i32) {
+    if !allow_persisted {
+        return (0, 0);
+    }
+    persisted.unwrap_or((0, 0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2540,6 +2594,24 @@ mod tests {
         assert_eq!(flip_trackpad_scroll_dir_mask(natural), traditional);
         assert_eq!(flip_trackpad_scroll_dir_mask(traditional), natural);
         assert_eq!(flip_trackpad_scroll_dir_mask(unspecified), unspecified);
+    }
+
+    #[test]
+    fn ios_disables_persisted_custom_resolution_while_desktop_keeps_it() {
+        assert!(!allow_persisted_custom_resolution_for_target(true));
+        assert!(allow_persisted_custom_resolution_for_target(false));
+
+        // On iOS, SwitchDisplay never forwards stale persisted custom_resolutions.
+        assert_eq!(
+            resolve_switch_display_resolution(false, Some((1280, 1024))),
+            (0, 0)
+        );
+        // On desktop, persisted custom_resolutions keep upstream behavior.
+        assert_eq!(
+            resolve_switch_display_resolution(true, Some((1920, 1080))),
+            (1920, 1080)
+        );
+        assert_eq!(resolve_switch_display_resolution(true, None), (0, 0));
     }
 }
 

@@ -257,6 +257,86 @@ void main() {
       }
     });
 
+    test(
+        'buildVibeIosManualResolutions preserves full physical list including 2560x1440 sorted desc',
+        () {
+      final hpE27qModes = <Resolution>[
+        Resolution(1280, 720),
+        Resolution(1280, 1024),
+        Resolution(1440, 900),
+        Resolution(1600, 900),
+        Resolution(1680, 1050),
+        Resolution(1920, 1080),
+        Resolution(2048, 1152),
+        Resolution(2560, 1440),
+        Resolution(2560, 1440),
+      ];
+      final manual = buildVibeIosManualResolutions(
+        availableResolutions: hpE27qModes,
+        currentResolution: Resolution(2560, 1440),
+        originalResolution: Resolution(2560, 1440),
+      );
+      expect(manual.length, 8);
+      expect((manual.first.width, manual.first.height), equals((2560, 1440)));
+      expect(
+        manual.map((r) => (r.width, r.height)).toList(),
+        equals(const [
+          (2560, 1440),
+          (2048, 1152),
+          (1920, 1080),
+          (1680, 1050),
+          (1600, 900),
+          (1440, 900),
+          (1280, 1024),
+          (1280, 720),
+        ]),
+      );
+
+      // Virtual displays include virtualBestFit + 2560x1440 even when host list is empty.
+      final virtualManual = buildVibeIosManualResolutions(
+        availableResolutions: const [],
+        isVirtualDisplay: true,
+        virtualBestFit: Resolution(1280, 800),
+      );
+      expect(
+        virtualManual.map((r) => (r.width, r.height)),
+        containsAll(const [(2560, 1440), (1920, 1080), (1280, 800)]),
+      );
+    });
+
+    test(
+        'resolveDisplayOriginalResolution prefers host originalWidth/Height and omits virtual displays',
+        () {
+      final hostChanged = _makeDisplay(width: 1280, height: 1024, scale: 1.0)
+        ..originalWidth = 2560
+        ..originalHeight = 1440;
+      final resolved = resolveDisplayOriginalResolution(
+        activeDisplay: hostChanged,
+        isVirtualDisplay: false,
+        fallbackOriginal: Resolution(1280, 1024),
+      );
+      expect((resolved?.width, resolved?.height), equals((2560, 1440)));
+
+      // Falls back to local snapshot when host did not report original resolution.
+      final noHostOrig = _makeDisplay(width: 1680, height: 1050, scale: 1.0);
+      final fallback = resolveDisplayOriginalResolution(
+        activeDisplay: noHostOrig,
+        isVirtualDisplay: false,
+        fallbackOriginal: Resolution(2560, 1440),
+      );
+      expect((fallback?.width, fallback?.height), equals((2560, 1440)));
+
+      // Virtual display never exposes a physical restore resolution.
+      expect(
+        resolveDisplayOriginalResolution(
+          activeDisplay: hostChanged,
+          isVirtualDisplay: true,
+          fallbackOriginal: Resolution(2560, 1440),
+        ),
+        isNull,
+      );
+    });
+
     test('VibeIosAutoHiDpiMatcher is single-shot and re-arms on new epoch', () {
       final matcher = VibeIosAutoHiDpiMatcher();
       final displays = [

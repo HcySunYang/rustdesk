@@ -1355,6 +1355,83 @@ List<Resolution> buildVibeIosQuickResolutionPresets({
   return List<Resolution>.unmodifiable(results);
 }
 
+/// Resolves the authoritative pre-change logical original resolution for a
+/// remote display, preferring the host-reported `originalWidth×originalHeight`
+/// over any local client snapshot.
+///
+/// Returns `null` for virtual displays (which have no physical native mode).
+Resolution? resolveDisplayOriginalResolution({
+  required Display? activeDisplay,
+  required bool isVirtualDisplay,
+  Resolution? fallbackOriginal,
+}) {
+  if (isVirtualDisplay) return null;
+  if (activeDisplay != null &&
+      activeDisplay.isOriginalResolutionSet &&
+      !activeDisplay.isVirtualDisplayResolution &&
+      activeDisplay.originalWidth > 0 &&
+      activeDisplay.originalHeight > 0) {
+    return Resolution(
+      activeDisplay.originalWidth,
+      activeDisplay.originalHeight,
+    );
+  }
+  return fallbackOriginal;
+}
+
+/// Builds the full deduplicated list of manual resolution options for iOS/iPadOS
+/// Display subpage ("高级 · 手动临时切分辨率").
+///
+/// Unlike [buildVibeIosQuickResolutionPresets], physical displays preserve ALL
+/// valid resolutions advertised by the remote host (e.g. `2560×1440`,
+/// `2048×1152`, `1920×1080`, `1600×900`, `1280×720`) sorted descending by
+/// `(width, height)`, plus [originalResolution] / [currentResolution] if valid
+/// so the host's native resolution is never hidden or dropped.
+List<Resolution> buildVibeIosManualResolutions({
+  required List<Resolution> availableResolutions,
+  Resolution? currentResolution,
+  Resolution? originalResolution,
+  bool isVirtualDisplay = false,
+  Resolution? virtualBestFit,
+}) {
+  final results = <Resolution>[];
+  final seen = <(int, int)>{};
+
+  void addUnique(Resolution? r) {
+    if (r == null || r.width <= 0 || r.height <= 0) return;
+    if (seen.add((r.width, r.height))) {
+      results.add(r);
+    }
+  }
+
+  for (final r in availableResolutions) {
+    addUnique(r);
+  }
+  addUnique(originalResolution);
+  addUnique(currentResolution);
+
+  if (isVirtualDisplay) {
+    addUnique(virtualBestFit);
+    for (final target in [
+      Resolution(2560, 1440),
+      Resolution(1920, 1080),
+      Resolution(1680, 1050),
+      Resolution(1440, 900),
+      Resolution(1280, 720),
+    ]) {
+      addUnique(target);
+    }
+  }
+
+  results.sort((a, b) {
+    final byW = b.width.compareTo(a.width);
+    if (byW != 0) return byW;
+    return b.height.compareTo(a.height);
+  });
+
+  return List<Resolution>.unmodifiable(results);
+}
+
 /// Per-session single-shot coordinator for auto-matching a remote Mac
 /// display's HiDPI logical resolution to an iPhone/iPad viewport on connect.
 ///
