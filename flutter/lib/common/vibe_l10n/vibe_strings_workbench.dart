@@ -661,11 +661,11 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   @override
   String get settingsDefaultPrivacyTitle => '默认连入自动开启隐私黑屏';
   @override
-  String get settingsDefaultPrivacySubtitle => '新建远控连入时自动请求隐藏远程物理屏';
+  String get settingsDefaultPrivacySubtitle => '连入本机或由本机发起远控时，自动隐藏被控物理屏';
   @override
   String get settingsDefaultLockTitle => '默认断开会话自动锁屏';
   @override
-  String get settingsDefaultLockSubtitle => '严格先复位 Gamma 再触发锁屏';
+  String get settingsDefaultLockSubtitle => '最后一个远控会话断开后，先复位 Gamma 再自动锁屏';
   @override
   String get settingsKeepAwakeTitle => '防系统休眠保活 (Caffeinate)';
   @override
@@ -1629,12 +1629,12 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
       'Auto-enable Privacy Screen on connect';
   @override
   String get settingsDefaultPrivacySubtitle =>
-      'Automatically blank the remote physical display on new sessions';
+      'Automatically blank the controlled physical display on incoming or outgoing sessions';
   @override
   String get settingsDefaultLockTitle => 'Lock screen on disconnect';
   @override
   String get settingsDefaultLockSubtitle =>
-      'Restores display gamma before locking the screen';
+      'Restores display gamma and locks after the last remote session disconnects';
   @override
   String get settingsKeepAwakeTitle => 'Keep Mac Awake (Caffeinate)';
   @override

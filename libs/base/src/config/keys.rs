@@ -199,6 +199,10 @@ pub const OPTION_KEEP_SCREEN_ON: &str = "keep-screen-on";
 pub const OPTION_KEEP_AWAKE_DURING_INCOMING_SESSIONS: &str = "keep-awake-during-incoming-sessions";
 // Server-side: automatically mute physical speakers while macOS privacy mode is active
 pub const OPTION_ENABLE_PRIVACY_MODE_AUTO_MUTE: &str = "enable-privacy-mode-auto-mute";
+// Server-side (macOS): automatically enable privacy mode when an incoming remote video session connects
+pub const OPTION_ALLOW_AUTO_PRIVACY_ON_INCOMING: &str = "allow-auto-privacy-on-incoming";
+// Server-side (macOS): automatically lock screen when the last incoming remote session disconnects
+pub const OPTION_ALLOW_AUTO_LOCK_ON_DISCONNECT: &str = "allow-auto-lock-on-disconnect";
 // Server-side (macOS): prevent idle system sleep even with 0 active incoming sessions
 pub const OPTION_ALLOW_KEEP_AWAKE_WHEN_IDLE: &str = "allow-keep-awake-when-idle";
 
@@ -391,6 +395,8 @@ pub const KEYS_SETTINGS: &[&str] = &[
     OPTION_ALLOW_INSECURE_TLS_FALLBACK,
     OPTION_KEEP_AWAKE_DURING_INCOMING_SESSIONS,
     OPTION_ENABLE_PRIVACY_MODE_AUTO_MUTE,
+    OPTION_ALLOW_AUTO_PRIVACY_ON_INCOMING,
+    OPTION_ALLOW_AUTO_LOCK_ON_DISCONNECT,
     OPTION_ALLOW_KEEP_AWAKE_WHEN_IDLE,
     OPTION_ALLOW_AUTO_UPDATE,
     OPTION_ALLOW_KCP_CC,

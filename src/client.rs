@@ -3858,7 +3858,8 @@ impl LoginConfigHandler {
         if !login_method.is_empty() && !self.set_login_method(login_method) {
             log::warn!("Failed to initialize login method: {}", login_method);
         }
-        let config = self.load_config();
+        let mut config = self.load_config();
+        Self::apply_session_privacy_defaults(&mut config);
         self.remember = !config.password.is_empty();
         self.config = config;
 
@@ -3949,19 +3950,65 @@ impl LoginConfigHandler {
         }
     }
 
+    fn apply_session_privacy_defaults_from(
+        config: &mut PeerConfig,
+        default_privacy: bool,
+        default_lock: bool,
+    ) {
+        config.privacy_mode.v = default_privacy;
+        config.lock_after_session_end.v = default_lock;
+    }
+
+    fn apply_session_privacy_defaults(config: &mut PeerConfig) {
+        let defaults = config::UserDefaultConfig::load();
+        Self::apply_session_privacy_defaults_from(
+            config,
+            defaults.get(keys::OPTION_PRIVACY_MODE) == "Y",
+            defaults.get(keys::OPTION_LOCK_AFTER_SESSION_END) == "Y",
+        );
+    }
+
+    /// Update privacy mode runtime state for the active session without persisting
+    /// transient off/failure states back into `peers/<id>.toml`.
+    pub fn set_session_privacy_mode(&mut self, impl_key: String, on: bool) {
+        self.config.privacy_mode.v = on;
+        if on {
+            // For compatibility, version < 1.2.4, the default value is 'privacy_mode_impl_mag'.
+            let impl_key = if impl_key.is_empty() {
+                "privacy_mode_impl_mag".to_string()
+            } else {
+                impl_key
+            };
+            self.config
+                .options
+                .insert("privacy-mode-impl-key".to_string(), impl_key);
+        }
+    }
+
     /// Load [`PeerConfig`].
     pub fn load_config(&self) -> PeerConfig {
         debug_assert!(self.id.len() > 0);
         PeerConfig::load(&self.id)
     }
 
-    /// Save a [`PeerConfig`] into the handler.
+    /// Save a [`PeerConfig`] into the handler while keeping session-scoped privacy
+    /// and disconnect-lock state intact against stale disk fields.
     ///
     /// # Arguments
     ///
     /// * `config` - [`PeerConfig`] to save.
-    pub fn save_config(&mut self, config: PeerConfig) {
+    pub fn save_config(&mut self, mut config: PeerConfig) {
+        let session_privacy = self.config.privacy_mode.v;
+        let session_lock = self.config.lock_after_session_end.v;
+        let session_privacy_impl = self.config.options.get("privacy-mode-impl-key").cloned();
         config.store(&self.id);
+        config.privacy_mode.v = session_privacy;
+        config.lock_after_session_end.v = session_lock;
+        if let Some(impl_key) = session_privacy_impl {
+            config
+                .options
+                .insert("privacy-mode-impl-key".to_string(), impl_key);
+        }
         self.config = config;
     }
 
@@ -4148,8 +4195,8 @@ impl LoginConfigHandler {
             })
             .into();
         } else if name == "lock-after-session-end" {
-            config.lock_after_session_end.v = !config.lock_after_session_end.v;
-            option.lock_after_session_end = (if config.lock_after_session_end.v {
+            self.config.lock_after_session_end.v = !self.config.lock_after_session_end.v;
+            option.lock_after_session_end = (if self.config.lock_after_session_end.v {
                 BoolOption::Yes
             } else {
                 BoolOption::No
@@ -4164,8 +4211,8 @@ impl LoginConfigHandler {
             })
             .into();
         } else if name == "privacy-mode" {
-            // try toggle privacy mode
-            option.privacy_mode = (if config.privacy_mode.v {
+            // try toggle privacy mode using live in-memory session state
+            option.privacy_mode = (if self.config.privacy_mode.v {
                 BoolOption::No
             } else {
                 BoolOption::Yes
@@ -4241,7 +4288,10 @@ impl LoginConfigHandler {
             crate::clipboard::try_empty_clipboard_files(crate::clipboard::ClipboardSide::Client, 0);
         }
 
-        if !name.contains("block-input") {
+        if !name.contains("block-input")
+            && name != "lock-after-session-end"
+            && name != "privacy-mode"
+        {
             self.save_config(config);
         }
         let mut misc = Misc::new();
@@ -7502,6 +7552,69 @@ mod auto_login_tests {
         assert!(reloaded.view_only.v);
         assert!(reloaded.disable_clipboard.v);
         assert!(!reloaded.disable_audio.v);
+    }
+
+    #[test]
+    fn session_privacy_and_lock_defaults_override_stale_peer_config_and_survive_saves() {
+        struct PeerConfigCleanup(String);
+        impl Drop for PeerConfigCleanup {
+            fn drop(&mut self) {
+                PeerConfig::remove(&self.0);
+            }
+        }
+
+        let peer_id = format!("vibe_privacy_defaults_test_{}", std::process::id());
+        PeerConfig::remove(&peer_id);
+        let _cleanup = PeerConfigCleanup(peer_id.clone());
+
+        // Simulate a peer previously connected when global defaults were OFF.
+        let mut stale = PeerConfig::default();
+        stale.privacy_mode.v = false;
+        stale.lock_after_session_end.v = false;
+        stale.store(&peer_id);
+
+        let mut lc = LoginConfigHandler::default();
+        lc.id = peer_id.clone();
+        let mut loaded = lc.load_config();
+        assert!(!loaded.privacy_mode.v);
+        assert!(!loaded.lock_after_session_end.v);
+
+        LoginConfigHandler::apply_session_privacy_defaults_from(&mut loaded, true, true);
+        lc.config = loaded;
+
+        assert!(lc.get_toggle_option("privacy-mode"));
+        assert!(lc.get_toggle_option("lock-after-session-end"));
+        let login_opt = lc.get_option_message(true).unwrap();
+        assert_eq!(
+            login_opt.lock_after_session_end.enum_value(),
+            Ok(BoolOption::Yes)
+        );
+
+        // Unrelated PeerConfig saves (e.g. view_style) must not clobber session privacy/lock.
+        lc.save_view_style("adaptive".to_owned());
+        assert!(lc.get_toggle_option("privacy-mode"));
+        assert!(lc.get_toggle_option("lock-after-session-end"));
+
+        // Toggling lock-after-session-end mid-session updates session state and emits No,
+        // without clobbering privacy_mode or dirtying disk defaults.
+        let msg = lc
+            .toggle_option("lock-after-session-end".to_owned())
+            .expect("expected OptionMessage");
+        match msg.union {
+            Some(message::Union::Misc(misc)) => match misc.union {
+                Some(misc::Union::Option(opt)) => {
+                    assert_eq!(opt.lock_after_session_end.enum_value(), Ok(BoolOption::No));
+                }
+                other => panic!("expected Misc::Option, got {other:?}"),
+            },
+            other => panic!("expected Misc, got {other:?}"),
+        }
+        assert!(!lc.get_toggle_option("lock-after-session-end"));
+        assert!(lc.get_toggle_option("privacy-mode"));
+
+        // Runtime privacy off must stay memory-only and not write false back to disk.
+        lc.set_session_privacy_mode("privacy_mode_impl_macos".to_owned(), false);
+        assert!(!lc.get_toggle_option("privacy-mode"));
     }
 }
 

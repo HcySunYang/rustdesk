@@ -1784,17 +1784,11 @@ pub async fn lock_screen() {
             crate::privacy_mode::macos::turn_off_before_lock_any,
             || {
                 std::thread::spawn(|| {
-                    let mut key_event = KeyEvent::new();
-
-                    key_event.set_chr('q' as _);
-                    key_event.modifiers.push(ControlKey::Meta.into());
-                    key_event.modifiers.push(ControlKey::Control.into());
-                    key_event.mode = KeyboardMode::Legacy.into();
-
-                    key_event.down = true;
-                    handle_key(&key_event);
-                    key_event.down = false;
-                    handle_key(&key_event);
+                    if !crate::vibe_desk_sync::native::lock_screen_immediate() {
+                        log::warn!(
+                            "Failed to lock macOS screen via SACLockScreenImmediate/fallback"
+                        );
+                    }
                 });
             },
         );

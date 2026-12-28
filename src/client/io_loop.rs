@@ -197,6 +197,7 @@ pub struct Remote<T: InvokeUiSession> {
     last_auto_fps: Option<usize>,
     chroma: Arc<RwLock<Option<Chroma>>>,
     last_record_state: bool,
+    privacy_mode_confirmed_on: bool,
     sent_close_reason: bool,
     cursor_dedupe: CursorDedupe,
     trusted_device: crate::trusted_devices::client::Session,
@@ -268,6 +269,7 @@ impl<T: InvokeUiSession> Remote<T> {
             last_auto_fps: None,
             chroma: Default::default(),
             last_record_state: false,
+            privacy_mode_confirmed_on: false,
             sent_close_reason: false,
             cursor_dedupe: Default::default(),
             trusted_device: Default::default(),
@@ -285,6 +287,7 @@ impl<T: InvokeUiSession> Remote<T> {
 
     pub async fn io_loop(&mut self, key: &str, token: &str, round: u32) {
         self.round = round;
+        self.privacy_mode_confirmed_on = false;
         self.net_rtt_ring.clear();
         self.last_server_stages = None;
         #[cfg(target_os = "windows")]
@@ -2319,7 +2322,7 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     async fn send_toggle_privacy_mode_msg(&self, peer: &mut Stream) -> bool {
-        if self.handler.is_view_camera() {
+        if self.handler.is_view_camera() || self.privacy_mode_confirmed_on {
             return true;
         }
         let msg_out = {
@@ -3634,20 +3637,11 @@ impl<T: InvokeUiSession> Remote<T> {
 
     #[inline(always)]
     fn update_privacy_mode(&mut self, impl_key: String, on: bool) {
-        let mut config = self.handler.load_config();
-        config.privacy_mode.v = on;
-        if on {
-            // For compatibility, version < 1.2.4, the default value is 'privacy_mode_impl_mag'.
-            let impl_key = if impl_key.is_empty() {
-                "privacy_mode_impl_mag".to_string()
-            } else {
-                impl_key
-            };
-            config
-                .options
-                .insert("privacy-mode-impl-key".to_string(), impl_key);
-        }
-        self.handler.save_config(config);
+        self.handler
+            .lc
+            .write()
+            .unwrap()
+            .set_session_privacy_mode(impl_key, on);
 
         self.handler.update_privacy_mode();
     }
@@ -3669,22 +3663,33 @@ impl<T: InvokeUiSession> Remote<T> {
                 return false;
             }
             back_notification::PrivacyModeState::PrvNotSupported => {
+                self.privacy_mode_confirmed_on = false;
                 self.handler
                     .msgbox("custom-error", "Privacy mode", "Unsupported", "");
                 self.update_privacy_mode(impl_key, false);
             }
             back_notification::PrivacyModeState::PrvOnSucceeded => {
-                self.handler
-                    .msgbox("custom-nocancel", "Privacy mode", "Enter privacy mode", "");
+                let already_on = self.privacy_mode_confirmed_on;
+                self.privacy_mode_confirmed_on = true;
+                if !already_on {
+                    self.handler.msgbox(
+                        "custom-nocancel",
+                        "Privacy mode",
+                        "Enter privacy mode",
+                        "",
+                    );
+                }
                 self.update_privacy_mode(impl_key, true);
             }
             back_notification::PrivacyModeState::PrvOnFailedDenied => {
+                self.privacy_mode_confirmed_on = false;
                 self.handler
                     .msgbox("custom-error", "Privacy mode", "Peer denied", "");
                 self.update_privacy_mode(impl_key, false);
             }
             back_notification::PrivacyModeState::PrvOnFailedPlugin
             | back_notification::PrivacyModeState::PrvOnFailed => {
+                self.privacy_mode_confirmed_on = false;
                 self.handler.msgbox(
                     "custom-error",
                     "Privacy mode",
@@ -3698,11 +3703,13 @@ impl<T: InvokeUiSession> Remote<T> {
                 self.update_privacy_mode(impl_key, false);
             }
             back_notification::PrivacyModeState::PrvOffSucceeded => {
+                self.privacy_mode_confirmed_on = false;
                 self.handler
                     .msgbox("custom-nocancel", "Privacy mode", "Exit privacy mode", "");
                 self.update_privacy_mode(impl_key, false);
             }
             back_notification::PrivacyModeState::PrvOffByPeer => {
+                self.privacy_mode_confirmed_on = false;
                 self.handler
                     .msgbox("custom-error", "Privacy mode", "Peer exit", "");
                 self.update_privacy_mode(impl_key, false);
@@ -3720,6 +3727,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 );
             }
             back_notification::PrivacyModeState::PrvOffUnknown => {
+                self.privacy_mode_confirmed_on = false;
                 self.handler
                     .msgbox("custom-error", "Privacy mode", "Turned off", "");
                 // log::error!("Privacy mode is turned off with unknown reason");
@@ -4664,6 +4672,56 @@ mod tests {
             },
             other => panic!("expected Misc::TogglePrivacyMode, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn host_auto_privacy_notification_deduplicates_client_toggle_and_keeps_disk_clean() {
+        let (mut remote, mut peer, mut far) = remote_and_peer().await;
+        {
+            let mut lc = remote.handler.lc.write().unwrap();
+            lc.version = hbb_common::get_version_number("1.5.3");
+            lc.config.privacy_mode.v = true;
+        }
+
+        // Host auto-enabled privacy mode and notified client before first frame arrived.
+        assert!(
+            remote
+                .handle_back_msg_privacy_mode(
+                    back_notification::PrivacyModeState::PrvOnSucceeded,
+                    String::new(),
+                    "privacy_mode_impl_macos".to_owned(),
+                )
+                .await
+        );
+        assert!(remote.privacy_mode_confirmed_on);
+        assert!(remote
+            .handler
+            .lc
+            .read()
+            .unwrap()
+            .get_toggle_option("privacy-mode"));
+
+        // First-frame hook should not send a duplicate TogglePrivacyMode(on=true).
+        assert!(remote.send_toggle_privacy_mode_msg(&mut peer).await);
+        assert!(!arrives(&mut far).await);
+
+        // Turning privacy off updates in-memory session state and clears confirmed flag.
+        assert!(
+            remote
+                .handle_back_msg_privacy_mode(
+                    back_notification::PrivacyModeState::PrvOffSucceeded,
+                    String::new(),
+                    "privacy_mode_impl_macos".to_owned(),
+                )
+                .await
+        );
+        assert!(!remote.privacy_mode_confirmed_on);
+        assert!(!remote
+            .handler
+            .lc
+            .read()
+            .unwrap()
+            .get_toggle_option("privacy-mode"));
     }
 }
 

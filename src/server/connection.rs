@@ -719,6 +719,9 @@ impl Connection {
             last_test_delay: None,
             pending_test_delay_id: None,
             network_delay: 0,
+            #[cfg(target_os = "macos")]
+            lock_after_session_end: Self::host_auto_lock_on_disconnect(),
+            #[cfg(not(target_os = "macos"))]
             lock_after_session_end: false,
             show_remote_cursor: false,
             follow_remote_cursor: false,
@@ -3034,6 +3037,18 @@ impl Connection {
         } else if sub_service {
             if !wait_session_id_confirm {
                 self.try_sub_monitor_services();
+            }
+            #[cfg(target_os = "macos")]
+            if !wait_session_id_confirm
+                && !self.disable_video
+                && self.is_remote()
+                && self.privacy_mode
+                && self.keyboard
+                && !privacy_mode::is_in_privacy_mode()
+                && Self::host_auto_privacy_on_incoming()
+            {
+                self.turn_on_privacy(privacy_mode::DEFAULT_PRIVACY_MODE_IMPL.to_owned())
+                    .await;
             }
             #[cfg(target_os = "macos")]
             if self.disable_video && self.peer_keyboard_enabled() {
@@ -6588,6 +6603,65 @@ impl Connection {
         }
     }
 
+    #[cfg(any(target_os = "macos", test))]
+    fn resolve_host_opt_in_with_fallback(
+        option_key: &str,
+        host_opt_raw: &str,
+        legacy_user_default_raw: &str,
+    ) -> bool {
+        if !host_opt_raw.is_empty() {
+            config::option2bool(option_key, host_opt_raw)
+        } else {
+            legacy_user_default_raw == "Y"
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn host_auto_privacy_on_incoming() -> bool {
+        let host_opt = Config::get_option(keys::OPTION_ALLOW_AUTO_PRIVACY_ON_INCOMING);
+        let legacy = if host_opt.is_empty() {
+            config::UserDefaultConfig::load().get(keys::OPTION_PRIVACY_MODE)
+        } else {
+            String::new()
+        };
+        Self::resolve_host_opt_in_with_fallback(
+            keys::OPTION_ALLOW_AUTO_PRIVACY_ON_INCOMING,
+            &host_opt,
+            &legacy,
+        )
+    }
+
+    #[cfg(target_os = "macos")]
+    fn host_auto_lock_on_disconnect() -> bool {
+        let host_opt = Config::get_option(keys::OPTION_ALLOW_AUTO_LOCK_ON_DISCONNECT);
+        let legacy = if host_opt.is_empty() {
+            config::UserDefaultConfig::load().get(keys::OPTION_LOCK_AFTER_SESSION_END)
+        } else {
+            String::new()
+        };
+        Self::resolve_host_opt_in_with_fallback(
+            keys::OPTION_ALLOW_AUTO_LOCK_ON_DISCONNECT,
+            &host_opt,
+            &legacy,
+        )
+    }
+
+    #[inline]
+    fn should_lock_on_close(
+        lock: bool,
+        lock_after_session_end: bool,
+        keyboard: bool,
+        is_remote: bool,
+        session_reconnected: bool,
+        other_remote_count: usize,
+    ) -> bool {
+        lock && lock_after_session_end
+            && keyboard
+            && is_remote
+            && !session_reconnected
+            && other_remote_count == 0
+    }
+
     async fn on_close(&mut self, reason: &str, lock: bool) {
         if self.closed {
             return;
@@ -6614,13 +6688,23 @@ impl Connection {
         // But it's not necessary now and we have to consider two audio services(client, server).
         crate::audio_service::set_voice_call_input_device(None, true);
         log::info!("#{} Connection closed: {}", self.inner.id(), reason);
-        if lock
-            && self.lock_after_session_end
-            && self.keyboard
-            && !raii::AuthedConnID::session_reconnected(self.inner.id(), &self.session_key())
-        {
+        let my_id = self.inner.id();
+        let other_remote_count = AUTHED_CONNS
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.conn_type == AuthConnType::Remote && c.conn_id != my_id)
+            .count();
+        if Self::should_lock_on_close(
+            lock,
+            self.lock_after_session_end,
+            self.keyboard,
+            self.is_remote(),
+            raii::AuthedConnID::session_reconnected(my_id, &self.session_key()),
+            other_remote_count,
+        ) {
             #[cfg(target_os = "macos")]
-            privacy_mode::macos::turn_off_before_lock(self.inner.id());
+            privacy_mode::macos::turn_off_before_lock(my_id);
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             lock_screen().await;
         }
@@ -6639,13 +6723,6 @@ impl Connection {
         }
         #[cfg(target_os = "macos")]
         {
-            let my_id = self.inner.id();
-            let other_remote_count = AUTHED_CONNS
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|c| c.conn_type == AuthConnType::Remote && c.conn_id != my_id)
-                .count();
             if other_remote_count == 0 && virtual_display_manager::macos::has_any_active() {
                 let _ = tokio::task::spawn_blocking(virtual_display_manager::reset_all).await;
             }
@@ -10827,6 +10904,51 @@ mod test {
         assert!(clip_closed);
         assert_eq!(clip_none_hits, 1, "closed rx_clip must only fire once");
         assert_eq!(other_received, Some(99));
+    }
+
+    #[test]
+    fn host_privacy_and_lock_policy_fallback_and_multi_remote_close_guard() {
+        // Explicit host Config value takes precedence; empty falls back to legacy UserDefaultConfig.
+        assert!(Connection::resolve_host_opt_in_with_fallback(
+            keys::OPTION_ALLOW_AUTO_PRIVACY_ON_INCOMING,
+            "Y",
+            ""
+        ));
+        assert!(!Connection::resolve_host_opt_in_with_fallback(
+            keys::OPTION_ALLOW_AUTO_PRIVACY_ON_INCOMING,
+            "N",
+            "Y"
+        ));
+        assert!(Connection::resolve_host_opt_in_with_fallback(
+            keys::OPTION_ALLOW_AUTO_LOCK_ON_DISCONNECT,
+            "",
+            "Y"
+        ));
+        assert!(!Connection::resolve_host_opt_in_with_fallback(
+            keys::OPTION_ALLOW_AUTO_LOCK_ON_DISCONNECT,
+            "",
+            ""
+        ));
+
+        // Lock only when the last active remote session closes cleanly (not reconnected, not auxiliary).
+        assert!(Connection::should_lock_on_close(
+            true, true, true, true, false, 0
+        ));
+        assert!(!Connection::should_lock_on_close(
+            true, true, true, true, false, 1
+        ));
+        assert!(!Connection::should_lock_on_close(
+            true, true, true, false, false, 0
+        ));
+        assert!(!Connection::should_lock_on_close(
+            true, true, true, true, true, 0
+        ));
+        assert!(!Connection::should_lock_on_close(
+            true, false, true, true, false, 0
+        ));
+        assert!(!Connection::should_lock_on_close(
+            false, true, true, true, false, 0
+        ));
     }
 }
 

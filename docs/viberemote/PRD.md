@@ -260,8 +260,15 @@
 - **一键端口转发 & 辅助终端**：在控制中心集成常用开发端口（`3000` / `5173` / `8080`）一键转发到本地浏览器（[port_forward.rs](../../src/port_forward.rs)），以及一键弹出远程终端窗口（[terminal_page.dart](../../flutter/lib/desktop/pages/terminal_page.dart)）。
 
 #### F1.7 公司 Mac 工位安全与保活（参考 UU 远程防窥方案）
-- **防窥模式 + 被控端自动静音联动**：基于 [src/privacy_mode/macos.rs](../../src/privacy_mode/macos.rs)（Gamma 黑屏 + 本地输入屏蔽），支持配置“连上自动开启隐私屏 + 自动静音被控端扬声器”（防止浏览器播放音频或通知提示音在工位外放）；后续可扩展自定义隐私屏保遮挡图。
-- **断开自动锁屏**：启用 `OPTION_LOCK_AFTER_SESSION_END`，严格执行 `turn_off_before_lock` 时序，断开后自动锁定公司 Mac。
+- **防窥模式 + 被控端自动静音联动（主控 + 被控双侧生效）**：
+  - 基于 [src/privacy_mode/macos.rs](../../src/privacy_mode/macos.rs)（Gamma 黑屏 + 本地输入屏蔽 + 被控端物理扬声器自动静音 `enable-privacy-mode-auto-mute`），提供「默认连入自动开启隐私黑屏」开关，同时写入主控端全局默认（`UserDefaultConfig` 键 `privacy_mode`）与被控端本地策略（`Config` 键 `allow-auto-privacy-on-incoming`，通过 IPC 同步至后台守护服务，并向下兼容仅写入 `privacy_mode` 的历史配置）。
+  - **主控侧**：每次新建远控会话（`LoginConfigHandler::initialize`）直接以全局默认开关初始化本次会话状态，不受历史 `peers/<id>.toml` 固化的 `false` 屏蔽；会话内手动开关隐私屏或收到退出/失败通知仅更新当前会话内存态，绝不回写 `peers/<id>.toml` 污染下次连入。
+  - **被控侧**：无论主控端是 macOS 还是 iOS / iPadOS，只要被控 Mac 开启本机自动隐私黑屏且允许隐私模式（`enable-privacy-mode` 未禁用），在远控视频会话认证并订阅屏幕服务后即自动开启隐私黑屏并向主控端下发 `PrvOnSucceeded` 同步控制中心状态（幂等去重，防重复弹窗；会话中主控端仍可随时手动关闭）。
+- **断开自动锁屏（双侧兜底 + 多窗保护 + macOS 原生锁屏）**：
+  - 「默认断开会话自动锁屏」同步写入主控端全局默认（`UserDefaultConfig` 键 `lock_after_session_end`）与被控端本地策略（`Config` 键 `allow-auto-lock-on-disconnect`，向下兼容仅写入 `lock_after_session_end` 的历史配置）。
+  - 主控端每次新建会话直接按全局默认构造登录 `OptionMessage`（会话内悬浮控制中心切换仅影响本次会话，若显式切关则发送 `BoolOption::No` 覆盖本次会话）；被控端按本机策略初始化 `lock_after_session_end`，确保手机/平板或其他未开启开关的设备连入公司 Mac 断开后仍受保护。
+  - 仅在**最后一个活跃远控会话**（`is_remote() && other_remote_count == 0`）正常或异常断开且非重连时触发锁屏（避免文件传输/端口转发/终端连接或多屏独立窗关闭副屏时误锁）。
+  - macOS 锁屏严格执行 `execute_lock_after_privacy_off(turn_off_before_lock_any, ...)` 先复位 Gamma、拆卸 EventTap 并恢复扬声器静音，再调用原生 `MacDeskSyncLockScreenImmediate()`（优先 `login.framework` `SACLockScreenImmediate`，失败时降级至清修饰键 `kCGHIDEventTap` `Ctrl+Cmd+Q`），替代不可靠的 `enigo` 模拟按键。
 - **防休眠保活**：作为被控端运行时维持系统防睡眠断言（允许屏幕熄灭但保持网络与唤醒），并在设置页提示合盖使用建议（虚拟显示器欺骗器或软件虚拟屏）。
 
 ---

@@ -285,6 +285,8 @@ const String kOptionKeepScreenOn = "keep-screen-on";
 const String kOptionKeepAwakeDuringIncomingSessions = "keep-awake-during-incoming-sessions";
 const String kOptionKeepAwakeDuringOutgoingSessions = "keep-awake-during-outgoing-sessions";
 const String kOptionEnablePrivacyModeAutoMute = "enable-privacy-mode-auto-mute";
+const String kOptionAllowAutoPrivacyOnIncoming = "allow-auto-privacy-on-incoming";
+const String kOptionAllowAutoLockOnDisconnect = "allow-auto-lock-on-disconnect";
 const String kOptionAllowKeepAwakeWhenIdle = "allow-keep-awake-when-idle";
 
 const String kOptionShowMobileAction = "showMobileActions";

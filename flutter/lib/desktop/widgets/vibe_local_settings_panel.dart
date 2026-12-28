@@ -397,14 +397,52 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
     try {
       keepAwake = await mainGetBoolOption(kOptionAllowKeepAwakeWhenIdle);
     } catch (_) {}
+    var userDefaultPrivacy = false;
+    var hostAutoPrivacy = false;
+    var userDefaultLock = false;
+    var hostAutoLock = false;
     try {
-      defaultPrivacy =
+      userDefaultPrivacy =
           bind.mainGetUserDefaultOption(key: kOptionPrivacyMode) == 'Y';
     } catch (_) {}
     try {
-      defaultLock =
+      hostAutoPrivacy =
+          await mainGetBoolOption(kOptionAllowAutoPrivacyOnIncoming);
+    } catch (_) {}
+    defaultPrivacy = userDefaultPrivacy || hostAutoPrivacy;
+    if (defaultPrivacy && !hostAutoPrivacy) {
+      unawaited(
+        mainSetBoolOption(kOptionAllowAutoPrivacyOnIncoming, true)
+            .catchError((_) {}),
+      );
+    } else if (defaultPrivacy && !userDefaultPrivacy) {
+      unawaited(
+        bind
+            .mainSetUserDefaultOption(key: kOptionPrivacyMode, value: 'Y')
+            .catchError((_) {}),
+      );
+    }
+    try {
+      userDefaultLock =
           bind.mainGetUserDefaultOption(key: kOptionLockAfterSessionEnd) == 'Y';
     } catch (_) {}
+    try {
+      hostAutoLock = await mainGetBoolOption(kOptionAllowAutoLockOnDisconnect);
+    } catch (_) {}
+    defaultLock = userDefaultLock || hostAutoLock;
+    if (defaultLock && !hostAutoLock) {
+      unawaited(
+        mainSetBoolOption(kOptionAllowAutoLockOnDisconnect, true)
+            .catchError((_) {}),
+      );
+    } else if (defaultLock && !userDefaultLock) {
+      unawaited(
+        bind
+            .mainSetUserDefaultOption(
+                key: kOptionLockAfterSessionEnd, value: 'Y')
+            .catchError((_) {}),
+      );
+    }
     try {
       hasPermanentPassword =
           (await bind.mainGetCommon(key: 'permanent-password-set')) == 'true';
@@ -516,12 +554,20 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
       kOptionLockAfterSessionEnd => _defaultLockAfterSessionEnd,
       _ => false,
     };
+    final hostPolicyKey = switch (key) {
+      kOptionPrivacyMode => kOptionAllowAutoPrivacyOnIncoming,
+      kOptionLockAfterSessionEnd => kOptionAllowAutoLockOnDisconnect,
+      _ => null,
+    };
     setState(() => assign(value));
     try {
       await bind.mainSetUserDefaultOption(
         key: key,
         value: value ? 'Y' : '',
       );
+      if (hostPolicyKey != null) {
+        await mainSetBoolOption(hostPolicyKey, value);
+      }
     } catch (e) {
       debugPrint('Failed to persist user default $key: $e');
       if (mounted) {
