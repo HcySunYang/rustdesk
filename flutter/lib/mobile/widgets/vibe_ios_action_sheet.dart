@@ -6,10 +6,15 @@ import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_quality.dart';
 import 'package:flutter_hbb/consts.dart';
-import 'package:flutter_hbb/mobile/widgets/vibe_ios_control_center_sheet.dart'
-    show VibeIosOrientationLock;
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_touch_controller.dart';
 import 'package:flutter_hbb/models/model.dart';
+
+/// Mobile orientation lock options for iOS / iPadOS remote sessions.
+enum VibeIosOrientationLock {
+  auto,
+  landscape,
+  portrait,
+}
 
 /// Internal navigation pages of [VibeIosActionSheet] (`P09` & `P12`).
 enum VibeIosActionSubpage {

@@ -213,7 +213,7 @@ const leaked = '未翻译字面量';
       }).toList();
       expect(
         mobileVibeFiles.length,
-        greaterThanOrEqualTo(14),
+        greaterThanOrEqualTo(20),
         reason:
             'Expected all flutter/lib/mobile/**/vibe_*.dart modules to be covered by CJK guard.',
       );

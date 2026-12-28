@@ -66,7 +66,7 @@ const Set<String> _zeroBackdropFilterFiles = {
   'lib/desktop/widgets/vibe_desk_sync_settings_card.dart',
   'lib/desktop/widgets/vibe_tailscale_settings_card.dart',
   'lib/desktop/widgets/vibe_tailscale_security_dialogs.dart',
-  // iOS / iPadOS remote-video overlays, sheets & devtools surfaces (IOS-3..IOS-9).
+  // iOS / iPadOS remote-video overlays, sheets & devtools surfaces (IOS-3..IOS-14).
   'lib/mobile/pages/vibe_ios_home_page.dart',
   'lib/mobile/pages/vibe_ios_port_forward_sheet.dart',
   'lib/mobile/pages/vibe_ios_remote_page.dart',
@@ -74,15 +74,21 @@ const Set<String> _zeroBackdropFilterFiles = {
   'lib/mobile/pages/file_manager_page.dart',
   'lib/mobile/pages/terminal_page.dart',
   'lib/mobile/widgets/vibe_ios_account_sheet.dart',
+  'lib/mobile/widgets/vibe_ios_action_sheet.dart',
   'lib/mobile/widgets/vibe_ios_auth_sheet.dart',
+  'lib/mobile/widgets/vibe_ios_bottom_action_bar.dart',
   'lib/mobile/widgets/vibe_ios_combo_editor_sheet.dart',
-  'lib/mobile/widgets/vibe_ios_control_center_sheet.dart',
   'lib/mobile/widgets/vibe_ios_diagnostics_sheet.dart',
+  'lib/mobile/widgets/vibe_ios_direct_ime_controller.dart',
+  'lib/mobile/widgets/vibe_ios_floating_mouse_overlay.dart',
+  'lib/mobile/widgets/vibe_ios_keyboard_dock.dart',
   'lib/mobile/widgets/vibe_ios_pass_dialog.dart',
   'lib/mobile/widgets/vibe_ios_prompt_bar.dart',
+  'lib/mobile/widgets/vibe_ios_quick_shortcut_strip.dart',
   'lib/mobile/widgets/vibe_ios_reconnect_capsule.dart',
-  'lib/mobile/widgets/vibe_ios_top_bar.dart',
+  'lib/mobile/widgets/vibe_ios_signal_badge.dart',
   'lib/mobile/widgets/vibe_ios_touch_controller.dart',
+  'lib/mobile/widgets/vibe_ios_virtual_mac_keyboard.dart',
 };
 
 /// iOS remote-video overlay modules must also avoid mounting `VibeGlassCard`
@@ -90,13 +96,19 @@ const Set<String> _zeroBackdropFilterFiles = {
 const Set<String> _iosZeroGlassCardOverlayFiles = {
   'lib/mobile/pages/vibe_ios_remote_page.dart',
   'lib/mobile/pages/vibe_ios_port_forward_sheet.dart',
+  'lib/mobile/widgets/vibe_ios_action_sheet.dart',
+  'lib/mobile/widgets/vibe_ios_bottom_action_bar.dart',
   'lib/mobile/widgets/vibe_ios_combo_editor_sheet.dart',
-  'lib/mobile/widgets/vibe_ios_control_center_sheet.dart',
   'lib/mobile/widgets/vibe_ios_diagnostics_sheet.dart',
+  'lib/mobile/widgets/vibe_ios_direct_ime_controller.dart',
+  'lib/mobile/widgets/vibe_ios_floating_mouse_overlay.dart',
+  'lib/mobile/widgets/vibe_ios_keyboard_dock.dart',
   'lib/mobile/widgets/vibe_ios_prompt_bar.dart',
+  'lib/mobile/widgets/vibe_ios_quick_shortcut_strip.dart',
   'lib/mobile/widgets/vibe_ios_reconnect_capsule.dart',
-  'lib/mobile/widgets/vibe_ios_top_bar.dart',
+  'lib/mobile/widgets/vibe_ios_signal_badge.dart',
   'lib/mobile/widgets/vibe_ios_touch_controller.dart',
+  'lib/mobile/widgets/vibe_ios_virtual_mac_keyboard.dart',
 };
 
 /// Minimal explicit allowlist (`relativePath -> Set<ruleId>`).
@@ -362,7 +374,7 @@ const bad3 = MyTheme.accent;
     expect(desktopTargets.length, greaterThanOrEqualTo(15));
     expect(
       mobileTargets.length,
-      greaterThanOrEqualTo(14),
+      greaterThanOrEqualTo(20),
       reason:
           'All lib/mobile/**/vibe_*.dart modules must be covered by the legacy UI guard.',
     );

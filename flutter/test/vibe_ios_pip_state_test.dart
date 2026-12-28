@@ -7,8 +7,7 @@ import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_quality.dart';
 import 'package:flutter_hbb/mobile/pages/vibe_ios_remote_page.dart';
-import 'package:flutter_hbb/mobile/widgets/vibe_ios_control_center_sheet.dart';
-import 'package:flutter_hbb/mobile/widgets/vibe_ios_top_bar.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_action_sheet.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uuid/uuid.dart';
@@ -593,198 +592,196 @@ void main() {
     });
   });
 
-  group('VibeIosTopBar & VibeIosControlCenterSheet PiP UI', () {
-    testWidgets('VibeIosTopBar highlights PiP icon & tooltip when active with >=44pt hit area',
-        (tester) async {
-      await _setViewport(tester, const Size(844, 390));
-      final fakeFfi = _FakeUiFFI();
-      final display = fakeFfi.ffiModel.evtToDisplay({
-        'x': 0.0,
-        'y': 0.0,
-        'width': 1920,
-        'height': 1080,
-        'name': 'Main',
-        'scale': 2.0,
-      });
-
-      Widget buildBar({required bool pipActive}) {
-        return _wrapApp(
-          VibeIosTopBar(
-            displays: [display],
-            currentDisplay: 0,
-            qualityMonitorModel: fakeFfi.qualityMonitorModel,
-            collapsed: false,
-            pipActive: pipActive,
-            onBack: () {},
-            onSelectDisplay: (_) {},
-            onTapHud: () {},
-            onTapPip: () {},
-            onTapControlCenter: () {},
-            onToggleCollapsed: () {},
-          ),
-        );
-      }
-
-      await tester.pumpWidget(buildBar(pipActive: false));
-      final pipFinder = find.byKey(VibeIosTopBar.pipButtonKey);
-      expect(pipFinder, findsOneWidget);
-      final pipSize = tester.getSize(pipFinder);
-      expect(pipSize.width, greaterThanOrEqualTo(44));
-      expect(pipSize.height, greaterThanOrEqualTo(44));
-
-      final inactiveIcon = tester.widget<Icon>(
-        find.descendant(of: pipFinder, matching: find.byType(Icon)),
+  group('VibeIosActionSheet PiP UI', () {
+    Widget buildActionSheet({
+      required QualityMonitorModel qualityMonitorModel,
+      required Brightness brightness,
+      required bool pipSupported,
+      required bool pipActive,
+      required bool pipAutoStart,
+      required VoidCallback onTapPip,
+      ValueChanged<bool>? onTogglePipAutoStart,
+      VibeIosActionSubpage initialSubpage = VibeIosActionSubpage.root,
+    }) {
+      return _wrapApp(
+        VibeIosActionSheet(
+          onClose: () {},
+          qualityMonitorModel: qualityMonitorModel,
+          onExitRemote: () {},
+          orientationLock: VibeIosOrientationLock.auto,
+          onCycleOrientationLock: () {},
+          remoteMuted: false,
+          onToggleRemoteMuted: (_) {},
+          viewOnly: false,
+          onToggleViewOnly: () {},
+          pipSupported: pipSupported,
+          pipActive: pipActive,
+          onTapPip: onTapPip,
+          shortcutStripPinned: false,
+          onToggleShortcutStripPinned: () {},
+          touchMode: VibeIosTouchMode.trackpad,
+          onSelectTouchMode: (_) {},
+          showMouseButtons: false,
+          onToggleShowMouseButtons: (_) {},
+          pointerSensitivity: 1.0,
+          onPointerSensitivityChanged: (_) {},
+          qualityPreset: VibeQualityPreset.balanced,
+          onSelectQualityPreset: (_) {},
+          maxBitrateMbps: 12,
+          onBitrateChanged: (_) {},
+          targetFps: VibeTargetFps.fps60,
+          onSelectTargetFps: (_) {},
+          isRetinaSupported: true,
+          retinaCaptureMode: VibeRetinaCaptureMode.auto,
+          onSelectRetinaCaptureMode: (_) {},
+          nativeMetalEnabled: true,
+          onToggleNativeMetal: (_) {},
+          metalScalingFilter: 'bicubic',
+          onSelectMetalScalingFilter: (_) {},
+          metalCasPercent: 0,
+          onMetalCasPercentChanged: (_) {},
+          clipboardSyncEnabled: true,
+          onToggleClipboardSync: (_) {},
+          onPasteToRemote: () {},
+          naturalScroll: true,
+          onToggleNaturalScroll: (_) {},
+          privacyModeActive: false,
+          privacyModeAvailable: true,
+          onTogglePrivacyMode: (_) {},
+          lockAfterDisconnect: false,
+          onToggleLockAfterDisconnect: (_) {},
+          onLockScreenNow: () {},
+          onOpenPortForward: () {},
+          onOpenFileTransfer: () {},
+          onOpenTerminal: () {},
+          onOpenShortcutManager: () {},
+          onOpenLongPromptDrawer: () {},
+          onOpenDiagnostics: () {},
+          pipAutoStart: pipAutoStart,
+          onTogglePipAutoStart: onTogglePipAutoStart,
+          showSignalBadge: true,
+          onToggleShowSignalBadge: (_) {},
+          shortcutStripInKb: true,
+          onToggleShortcutStripInKb: (_) {},
+          initialSubpage: initialSubpage,
+        ),
+        brightness: brightness,
       );
-      expect(inactiveIcon.color, VibeGlassTheme.light.textSecondary);
-      expect(
-        find.byTooltip(VibeL10n.current.iosRemotePipTooltip),
-        findsOneWidget,
-      );
-
-      await tester.pumpWidget(buildBar(pipActive: true));
-      final activeIcon = tester.widget<Icon>(
-        find.descendant(of: pipFinder, matching: find.byType(Icon)),
-      );
-      expect(activeIcon.color, VibeGlassTheme.light.brandOrbitStart);
-      expect(
-        find.byTooltip(VibeL10n.current.iosRemotePipActiveTooltip),
-        findsOneWidget,
-      );
-    });
+    }
 
     testWidgets(
-        'VibeIosControlCenterSheet renders PiP status badges & auto-start switch cleanly across Light/Dark & zh/en',
-        (tester) async {
-      final fakeFfi = _FakeUiFFI();
+      'VibeIosActionSheet tilePipKey meets >=44x44pt, highlights when active, and fires callback',
+      (tester) async {
+        await _setViewport(tester, const Size(844, 390));
+        final fakeFfi = _FakeUiFFI();
+        var pipTaps = 0;
 
-      Widget buildSheet({
-        required Brightness brightness,
-        required bool pipSupported,
-        required bool pipActive,
-        required bool pipAutoStart,
-        required ValueChanged<bool> onToggleAutoStart,
-        required VoidCallback onTapPip,
-      }) {
-        return _wrapApp(
-          VibeIosControlCenterSheet(
-            onClose: () {},
+        await tester.pumpWidget(
+          buildActionSheet(
             qualityMonitorModel: fakeFfi.qualityMonitorModel,
-            touchMode: VibeIosTouchMode.trackpad,
-            onSelectTouchMode: (_) {},
-            autoHiDpiEnabled: true,
-            onToggleAutoHiDpi: (_) {},
-            currentResolutionLabel: '1440×900',
-            quickResolutions: [Resolution(1440, 900)],
-            onSelectResolution: (_) {},
-            onTapPip: onTapPip,
-            pipSupported: pipSupported,
-            pipActive: pipActive,
-            pipAutoStart: pipAutoStart,
-            onTogglePipAutoStart: onToggleAutoStart,
-            orientationLock: VibeIosOrientationLock.auto,
-            onSelectOrientationLock: (_) {},
-            topBarVisible: true,
-            onToggleTopBarVisible: (_) {},
-            qualityPreset: VibeQualityPreset.balanced,
-            onSelectQualityPreset: (_) {},
-            maxBitrateMbps: 12,
-            onBitrateChanged: (_) {},
-            targetFps: VibeTargetFps.fps60,
-            onSelectTargetFps: (_) {},
-            isRetinaSupported: true,
-            retinaCaptureMode: VibeRetinaCaptureMode.auto,
-            onSelectRetinaCaptureMode: (_) {},
-            hudVisible: true,
-            onToggleHudVisible: (_) {},
-            nativeMetalEnabled: true,
-            onToggleNativeMetal: (_) {},
-            metalScalingFilter: 'bicubic',
-            onSelectMetalScalingFilter: (_) {},
-            metalCasPercent: 0,
-            onMetalCasPercentChanged: (_) {},
-            clipboardSyncEnabled: true,
-            onToggleClipboardSync: (_) {},
-            onPasteToRemote: () {},
-            onOpenSoftKeyboard: () {},
-            privacyModeActive: false,
-            privacyModeAvailable: true,
-            onTogglePrivacyMode: (_) {},
-            remoteMuted: false,
-            onToggleRemoteMuted: (_) {},
-            onLockScreenNow: () {},
-            lockAfterDisconnect: false,
-            onToggleLockAfterDisconnect: (_) {},
-            onOpenPortForward: () {},
-            onOpenFileTransfer: () {},
-            onOpenTerminal: () {},
-            onOpenDiagnostics: () {},
+            brightness: Brightness.light,
+            pipSupported: true,
+            pipActive: false,
+            pipAutoStart: false,
+            onTapPip: () => pipTaps++,
           ),
-          brightness: brightness,
         );
-      }
+        expect(tester.takeException(), isNull);
 
-      // 1. iPhone Light zh_CN, active PiP + auto-start toggle works
-      await _setViewport(tester, const Size(390, 844));
-      VibeL10n.setTestLocale(VibeLocale.zhCn);
-      var tappedPip = false;
-      bool? toggledAutoStart;
-      await tester.pumpWidget(
-        buildSheet(
-          brightness: Brightness.light,
-          pipSupported: true,
-          pipActive: true,
-          pipAutoStart: false,
-          onTapPip: () => tappedPip = true,
-          onToggleAutoStart: (v) => toggledAutoStart = v,
-        ),
-      );
-      expect(tester.takeException(), isNull);
+        final pipFinder = find.byKey(VibeIosActionSheet.tilePipKey);
+        expect(pipFinder, findsOneWidget);
+        final pipSize = tester.getSize(pipFinder);
+        expect(pipSize.width, greaterThanOrEqualTo(44));
+        expect(pipSize.height, greaterThanOrEqualTo(44));
 
-      final pipEntry = find.byKey(VibeIosControlCenterSheet.pipEntryKey);
-      await tester.ensureVisible(pipEntry);
-      expect(
-        find.byKey(VibeIosControlCenterSheet.pipStatusBadgeKey),
-        findsOneWidget,
-      );
-      expect(find.text(VibeL10n.current.iosCcPipActiveBadge), findsOneWidget);
-      await tester.tap(pipEntry);
-      expect(tappedPip, isTrue);
+        final inactiveMat = tester.widget<Material>(
+          find.descendant(of: pipFinder, matching: find.byType(Material)).first,
+        );
+        expect(inactiveMat.color, VibeIosActionSheet.kTileColor);
 
-      final autoSwitch =
-          find.byKey(VibeIosControlCenterSheet.pipAutoStartSwitchKey);
-      await tester.ensureVisible(autoSwitch);
-      await tester.tap(autoSwitch);
-      expect(toggledAutoStart, isTrue);
+        await tester.ensureVisible(pipFinder);
+        await tester.pumpAndSettle();
+        await tester.tap(pipFinder);
+        await tester.pump();
+        expect(pipTaps, 1);
 
-      // 2. iPad Dark en, unsupported PiP badge + disabled auto-start switch
-      await _setViewport(tester, const Size(1024, 768));
-      VibeL10n.setTestLocale(VibeLocale.en);
-      bool? unsupportedToggle;
-      await tester.pumpWidget(
-        buildSheet(
-          brightness: Brightness.dark,
-          pipSupported: false,
-          pipActive: false,
-          pipAutoStart: true,
-          onTapPip: () {},
-          onToggleAutoStart: (v) => unsupportedToggle = v,
-        ),
-      );
-      expect(tester.takeException(), isNull);
+        await tester.pumpWidget(
+          buildActionSheet(
+            qualityMonitorModel: fakeFfi.qualityMonitorModel,
+            brightness: Brightness.dark,
+            pipSupported: true,
+            pipActive: true,
+            pipAutoStart: false,
+            onTapPip: () => pipTaps++,
+          ),
+        );
+        expect(tester.takeException(), isNull);
 
-      final badgeFinder =
-          find.byKey(VibeIosControlCenterSheet.pipStatusBadgeKey);
-      await tester.ensureVisible(badgeFinder);
-      expect(
-        find.text(VibeL10n.current.iosCcPipUnsupportedBadge),
-        findsOneWidget,
-      );
-      final switchWidget = tester.widget<Switch>(
-        find.byKey(VibeIosControlCenterSheet.pipAutoStartSwitchKey),
-      );
-      expect(switchWidget.onChanged, isNull);
-      expect(switchWidget.value, isFalse);
-      expect(unsupportedToggle, isNull);
-    });
+        final activeMat = tester.widget<Material>(
+          find.descendant(of: pipFinder, matching: find.byType(Material)).first,
+        );
+        expect(activeMat.color, VibeIosActionSheet.kAccentColor);
+      },
+    );
+
+    testWidgets(
+      'VibeIosActionSheet More subpage renders PiP auto-start switch & unsupported disabled state across Light/Dark & zh/en',
+      (tester) async {
+        final fakeFfi = _FakeUiFFI();
+
+        // 1. iPhone Light zh_CN, supported PiP -> auto-start switch toggles cleanly
+        await _setViewport(tester, const Size(390, 844));
+        VibeL10n.setTestLocale(VibeLocale.zhCn);
+        bool? toggledAutoStart;
+        await tester.pumpWidget(
+          buildActionSheet(
+            qualityMonitorModel: fakeFfi.qualityMonitorModel,
+            brightness: Brightness.light,
+            pipSupported: true,
+            pipActive: true,
+            pipAutoStart: false,
+            onTapPip: () {},
+            onTogglePipAutoStart: (v) => toggledAutoStart = v,
+            initialSubpage: VibeIosActionSubpage.more,
+          ),
+        );
+        expect(tester.takeException(), isNull);
+
+        final autoSwitch =
+            find.byKey(VibeIosActionSheet.morePipAutoStartSwitchKey);
+        await tester.ensureVisible(autoSwitch);
+        await tester.tap(autoSwitch);
+        expect(toggledAutoStart, isTrue);
+
+        // 2. iPad Dark en, unsupported PiP -> unsupported subtitle + disabled switch
+        await _setViewport(tester, const Size(1024, 768));
+        VibeL10n.setTestLocale(VibeLocale.en);
+        bool? unsupportedToggle;
+        await tester.pumpWidget(
+          buildActionSheet(
+            qualityMonitorModel: fakeFfi.qualityMonitorModel,
+            brightness: Brightness.dark,
+            pipSupported: false,
+            pipActive: false,
+            pipAutoStart: true,
+            onTapPip: () {},
+            onTogglePipAutoStart: (v) => unsupportedToggle = v,
+            initialSubpage: VibeIosActionSubpage.more,
+          ),
+        );
+        expect(tester.takeException(), isNull);
+
+        expect(
+          find.text(VibeL10n.current.iosCcPipUnsupportedBadge),
+          findsOneWidget,
+        );
+        final switchWidget = tester.widget<Switch>(
+          find.byKey(VibeIosActionSheet.morePipAutoStartSwitchKey),
+        );
+        expect(switchWidget.onChanged, isNull);
+        expect(switchWidget.value, isFalse);
+        expect(unsupportedToggle, isNull);
+      },
+    );
   });
 }

@@ -29,8 +29,6 @@ import 'package:flutter_hbb/mobile/pages/vibe_ios_port_forward_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_action_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_bottom_action_bar.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_combo_editor_sheet.dart';
-import 'package:flutter_hbb/mobile/widgets/vibe_ios_control_center_sheet.dart'
-    show VibeIosControlCenterSheet, VibeIosOrientationLock;
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_diagnostics_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_direct_ime_controller.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_floating_mouse_overlay.dart';
@@ -44,8 +42,6 @@ import 'package:flutter_hbb/mobile/widgets/vibe_ios_prompt_bar.dart'
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_quick_shortcut_strip.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_reconnect_capsule.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_signal_badge.dart';
-import 'package:flutter_hbb/mobile/widgets/vibe_ios_top_bar.dart'
-    show VibeIosVirtualDisplaySheet;
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_touch_controller.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_virtual_mac_keyboard.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
@@ -846,98 +842,6 @@ class VibeIosDarkroomShellScope extends StatelessWidget {
   }
 }
 
-/// Darkroom disconnect action strip docked cleanly under the legacy Control
-/// Center sheet until `IOS-13` replaces it with `VibeIosActionSheet`, ensuring
-/// connected iOS/iPadOS sessions always expose a `>= 44pt` Exit Remote button.
-class VibeIosControlCenterDisconnectBar extends StatelessWidget {
-  const VibeIosControlCenterDisconnectBar({
-    super.key,
-    required this.onDisconnect,
-  });
-
-  final VoidCallback onDisconnect;
-
-  static const Key barKey = Key('vibe_ios_cc_disconnect_bar');
-  static const Key disconnectButtonKey = Key('vibe_ios_cc_disconnect_btn');
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = VibeL10n.of(context);
-    final isTablet =
-        MediaQuery.sizeOf(context).width >= VibeIosControlCenterSheet.tabletBreakpoint;
-
-    final button = Container(
-      key: barKey,
-      width: isTablet ? 360 : double.infinity,
-      padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
-      decoration: BoxDecoration(
-        color: const Color(0xF71C1E24),
-        border: const Border(
-          top: BorderSide(color: Color(0xFF2B303C), width: 0.5),
-        ),
-        borderRadius: isTablet
-            ? const BorderRadius.vertical(bottom: Radius.circular(18))
-            : BorderRadius.zero,
-      ),
-      child: Material(
-        color: Colors.transparent,
-        child: Semantics(
-          button: true,
-          label: l10n.iosExitRemoteBtn,
-          child: InkWell(
-            key: disconnectButtonKey,
-            onTap: onDisconnect,
-            borderRadius: BorderRadius.circular(12),
-            child: Container(
-              height: 44,
-              decoration: BoxDecoration(
-                color: const Color.fromRGBO(239, 68, 68, 0.16),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: const Color.fromRGBO(239, 68, 68, 0.42),
-                  width: 0.75,
-                ),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const Icon(
-                    Icons.power_settings_new_rounded,
-                    size: 18,
-                    color: Color(0xFFEF4444),
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    l10n.iosExitRemoteBtn,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFFF3F5F9),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-
-    if (isTablet) {
-      return Align(
-        alignment: Alignment.bottomRight,
-        child: Padding(
-          padding: const EdgeInsets.only(right: 12, bottom: 8),
-          child: button,
-        ),
-      );
-    }
-    return button;
-  }
-}
-
 /// Minimal `44pt` darkroom accessory strip pinned above the iOS soft keyboard
 /// until `IOS-12` mounts the full dual-mode `VibeIosKeyboardDock`, giving
 /// iPhone users an explicit `>= 44×44pt` dismiss button.
@@ -1139,7 +1043,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   bool _bottomBarLandscapeCollapsed = false;
   bool _controlCenterOpen = false;
   bool _diagnosticsOpen = false;
-  bool _virtualDisplaySheetOpen = false;
   bool _shortcutManagerOpen = false;
   bool _longPromptSheetOpen = false;
   VibeIosPromptDeliveryMode _promptDeliveryMode =
@@ -1997,7 +1900,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     setState(() {
       _controlCenterOpen = false;
       _diagnosticsOpen = false;
-      _virtualDisplaySheetOpen = false;
       _shortcutManagerOpen = false;
       _longPromptSheetOpen = false;
       _keyboardDockOpen = true;
@@ -2126,7 +2028,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         ),
       ),
     );
-    setState(() => _virtualDisplaySheetOpen = false);
     showToast(VibeL10n.current.displayVirtualCreatingToast);
   }
 
@@ -2174,7 +2075,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         on: false,
       ),
     );
-    setState(() => _virtualDisplaySheetOpen = false);
     showToast(VibeL10n.current.displayVirtualRemovingToast);
   }
 
@@ -2275,7 +2175,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     setState(() {
       _controlCenterOpen = false;
       _diagnosticsOpen = false;
-      _virtualDisplaySheetOpen = false;
       _shortcutManagerOpen = false;
       _longPromptSheetOpen = true;
     });
@@ -2388,7 +2287,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     unawaited(_refreshSessionOptions());
     setState(() {
       _diagnosticsOpen = false;
-      _virtualDisplaySheetOpen = false;
       _shortcutManagerOpen = false;
       _longPromptSheetOpen = false;
       _controlCenterOpen = true;
@@ -2399,7 +2297,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _closeKeyboardDock();
     setState(() {
       _controlCenterOpen = false;
-      _virtualDisplaySheetOpen = false;
       _shortcutManagerOpen = false;
       _longPromptSheetOpen = false;
       _diagnosticsOpen = true;
@@ -2413,7 +2310,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     setState(() {
       _controlCenterOpen = false;
       _diagnosticsOpen = false;
-      _virtualDisplaySheetOpen = false;
       _longPromptSheetOpen = false;
       _shortcutManagerOpen = true;
     });
@@ -2429,7 +2325,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     setState(() {
       _controlCenterOpen = false;
       _diagnosticsOpen = false;
-      _virtualDisplaySheetOpen = false;
       _shortcutManagerOpen = false;
       _longPromptSheetOpen = false;
     });
@@ -3407,7 +3302,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         !isKeyboardOpen &&
         !_controlCenterOpen &&
         !_diagnosticsOpen &&
-        !_virtualDisplaySheetOpen &&
         !_shortcutManagerOpen &&
         !_longPromptSheetOpen &&
         widget.bottomSlot == null;
@@ -3426,7 +3320,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         isKeyboardOpen: isKeyboardOpen,
         isActionSheetOpen: _controlCenterOpen,
         isDiagnosticsOpen: _diagnosticsOpen,
-        isVirtualDisplaySheetOpen: _virtualDisplaySheetOpen,
+        isVirtualDisplaySheetOpen: false,
         isComboEditorOpen: _shortcutManagerOpen || _longPromptSheetOpen,
         isViewOnly: gFFI.ffiModel.viewOnly,
       );
@@ -3645,10 +3539,9 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
               ),
             ),
 
-          // 9. Full-screen modal sheets (diagnostics, virtual display, shortcuts,
+          // 9. Full-screen modal sheets (diagnostics, shortcuts,
           // on-demand voice/long prompt drawer)
           if (_diagnosticsOpen ||
-              _virtualDisplaySheetOpen ||
               _shortcutManagerOpen ||
               _longPromptSheetOpen)
             Positioned.fill(
@@ -3662,8 +3555,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
                     ),
                   ),
                   if (_diagnosticsOpen) _buildDiagnosticsOverlay(),
-                  if (_virtualDisplaySheetOpen)
-                    _buildVirtualDisplaySheetOverlay(overlayContext),
                   if (_shortcutManagerOpen)
                     VibeIosQuickShortcutManagerSheet(
                       actions: _quickActions,
@@ -3915,36 +3806,5 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         onQuickSwitchRelay: _handleQuickSwitchRelay,
       );
     });
-  }
-
-  Widget _buildVirtualDisplaySheetOverlay(BuildContext ctx) {
-    return ListenableBuilder(
-      listenable: gFFI.ffiModel,
-      builder: (context, _) {
-        final pi = gFFI.ffiModel.pi;
-        final virtualDisplays = parseMacosVirtualDisplays(pi.platformAdditions);
-        final maxCount = parseMacosVirtualDisplayMaxCount(pi.platformAdditions);
-        final viewportSize = MediaQuery.sizeOf(ctx);
-        final localFit = pickBestFitMobileHiDpiResolution(
-          viewportLogicalSize: viewportSize,
-          availableResolutions: const [],
-          isVirtualDisplay: true,
-        );
-        final presets = buildMacosVirtualDisplayPresets(localFit);
-
-        return Align(
-          alignment: Alignment.bottomCenter,
-          child: VibeIosVirtualDisplaySheet(
-            presets: presets,
-            virtualDisplays: virtualDisplays,
-            maxCount: maxCount,
-            onCreatePreset: _handleCreateVirtualDisplay,
-            onRemoveSlot: _handleRemoveVirtualDisplay,
-            onRemoveAll: _handleRemoveAllVirtualDisplays,
-            onClose: _closeAllDrawers,
-          ),
-        );
-      },
-    );
   }
 }

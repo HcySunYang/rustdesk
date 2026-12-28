@@ -67,36 +67,12 @@ abstract interface class VibeIosStrings {
   String iosSettingsTestFlightAvailable(String version);
   String get iosSettingsOpenTestFlightBtn;
 
-  // --- iOS Remote Top Bar & Virtual Displays (IOS-5 / IOS-8) ---
-  String get iosRemoteBackTooltip;
-  String get iosRemotePipTooltip;
-  String get iosRemotePipActiveTooltip;
-  String get iosRemoteControlCenterTooltip;
-  String get iosRemoteCollapseTopBarTooltip;
-  String get iosRemoteExpandTopBarLabel;
+  // --- iOS Remote Virtual Displays (IOS-5 / IOS-13) ---
   String get iosRemoteVirtualSheetTitle;
   String get iosRemoteVirtualSheetSubtitle;
-  String get iosRemoteVirtualCreateSection;
 
   // --- iOS Star-Core Control Center 5 Groups (IOS-5) ---
-  String get iosCcOrbTooltip;
-  String get iosCcGroupViewTouch;
-  String get iosCcGroupQualityBitrate;
-  String get iosCcGroupInputClipboard;
-  String get iosCcGroupSecurityShield;
-  String get iosCcGroupDevDiag;
-  String get iosCcTouchModeTitle;
-  String get iosCcTouchModeTrackpad;
-  String get iosCcTouchModeDirect;
-  String get iosCcTouchModeTrackpadDesc;
-  String get iosCcTouchModeDirectDesc;
-  String get iosCcAutoHiDpiTitle;
-  String get iosCcAutoHiDpiSubtitle;
   String get iosCcHiDpiAutoBestTag;
-  String get iosCcHiDpiQuickPresetsLabel;
-  String get iosCcPipButtonTitle;
-  String get iosCcPipButtonSubtitle;
-  String get iosCcPipActiveBadge;
   String get iosCcPipUnsupportedBadge;
   String get iosCcPipAutoStartTitle;
   String get iosCcPipAutoStartSubtitle;
@@ -107,12 +83,9 @@ abstract interface class VibeIosStrings {
   String get iosPipFailedToast;
   String get iosPipAutoStartEnabledToast;
   String get iosPipAutoStartDisabledToast;
-  String get iosCcOrientationTitle;
   String get iosCcOrientationAuto;
   String get iosCcOrientationLandscape;
   String get iosCcOrientationPortrait;
-  String get iosCcTopBarVisibleTitle;
-  String get iosCcTopBarVisibleSubtitle;
   String get iosCcNativeMetalIosTitle;
   String get iosCcNativeMetalIosSubtitleOn;
   String get iosCcNativeMetalIosSubtitleOff;
@@ -122,7 +95,6 @@ abstract interface class VibeIosStrings {
   String get iosCcPasteToRemoteSentImageToast;
   String get iosCcPasteToRemoteEmptyToast;
   String get iosCcPasteToRemoteFailedToast;
-  String get iosCcOpenKeyboardBtn;
   String get iosCcExternalPeripheralsHintTitle;
   String get iosCcExternalPeripheralsHintBody;
   String get iosCcLockScreenNowBtn;
@@ -137,19 +109,9 @@ abstract interface class VibeIosStrings {
   String get iosExternalInputStatusKeyboard;
   String get iosExternalInputStatusMouse;
   String get iosExternalInputStatusNone;
-  String get iosCcPromptBarVisibleTitle;
-  String get iosCcPromptBarVisibleSubtitle;
-  String get iosCcCustomizeCombosBtn;
 
-  String get iosPromptInputPlaceholder;
   String get iosPromptSendBtn;
   String get iosPromptSendEnterBtn;
-  String get iosPromptClipboardModeTooltip;
-  String get iosPromptClipboardModeTag;
-  String get iosPromptDirectModeTag;
-  String get iosPromptCollapseTooltip;
-  String get iosPromptExpandLabel;
-  String get iosPromptAddCustomComboChip;
   String get iosPromptSentToast;
   String get iosPromptSentEnterToast;
   String get iosPromptSentViaClipboardToast;
@@ -519,61 +481,13 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   String get iosSettingsOpenTestFlightBtn => '打开 TestFlight';
 
   @override
-  String get iosRemoteBackTooltip => '断开并返回设备列表';
-  @override
-  String get iosRemotePipTooltip => '系统画中画 (PiP)';
-  @override
-  String get iosRemotePipActiveTooltip => '退出画中画 (PiP)';
-  @override
-  String get iosRemoteControlCenterTooltip => '星核控制中心';
-  @override
-  String get iosRemoteCollapseTopBarTooltip => '收起顶栏';
-  @override
-  String get iosRemoteExpandTopBarLabel => '展开顶栏';
-  @override
   String get iosRemoteVirtualSheetTitle => 'Mac 虚拟扩展屏';
   @override
   String get iosRemoteVirtualSheetSubtitle =>
       '远程触发被控 Mac 创建 HiDPI 虚拟屏，断开后自动回收';
-  @override
-  String get iosRemoteVirtualCreateSection => '新建 HiDPI 虚拟屏';
 
   @override
-  String get iosCcOrbTooltip => '展开星核控制中心';
-  @override
-  String get iosCcGroupViewTouch => '视图与触控';
-  @override
-  String get iosCcGroupQualityBitrate => '画面与码率';
-  @override
-  String get iosCcGroupInputClipboard => '输入与剪贴板';
-  @override
-  String get iosCcGroupSecurityShield => '工位安全护盾';
-  @override
-  String get iosCcGroupDevDiag => '开发工具与链路诊断';
-  @override
-  String get iosCcTouchModeTitle => '触控交互模式';
-  @override
-  String get iosCcTouchModeTrackpad => '相对光标触控板';
-  @override
-  String get iosCcTouchModeDirect => '屏幕直接触控';
-  @override
-  String get iosCcTouchModeTrackpadDesc => '单指滑移光标、双指右键与滚轮，不遮挡代码';
-  @override
-  String get iosCcTouchModeDirectDesc => '指哪点哪直触远程界面，适合 iPad 大屏操作';
-  @override
-  String get iosCcAutoHiDpiTitle => '手机 / iPad HiDPI 自适应';
-  @override
-  String get iosCcAutoHiDpiSubtitle => '连接时自动协商清晰可读的逻辑分辨率，断开自动还原';
-  @override
   String get iosCcHiDpiAutoBestTag => '自动最优';
-  @override
-  String get iosCcHiDpiQuickPresetsLabel => '快捷分辨率';
-  @override
-  String get iosCcPipButtonTitle => '画中画小窗 (PiP)';
-  @override
-  String get iosCcPipButtonSubtitle => '后台悬浮盯远程 AI 构建进度';
-  @override
-  String get iosCcPipActiveBadge => '运行中';
   @override
   String get iosCcPipUnsupportedBadge => '不支持';
   @override
@@ -595,17 +509,11 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   @override
   String get iosPipAutoStartDisabledToast => '已关闭切后台自动画中画';
   @override
-  String get iosCcOrientationTitle => '屏幕方向锁定';
-  @override
   String get iosCcOrientationAuto => '自动';
   @override
   String get iosCcOrientationLandscape => '横屏';
   @override
   String get iosCcOrientationPortrait => '竖屏';
-  @override
-  String get iosCcTopBarVisibleTitle => '显示顶部多屏栏';
-  @override
-  String get iosCcTopBarVisibleSubtitle => '隐藏后可从顶部轻拉胶囊随时唤回';
   @override
   String get iosCcNativeMetalIosTitle => '原生 Metal Display P3 直渲';
   @override
@@ -624,8 +532,6 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   String get iosCcPasteToRemoteEmptyToast => '本机剪贴板为空';
   @override
   String get iosCcPasteToRemoteFailedToast => '发送剪贴板失败，请稍后重试';
-  @override
-  String get iosCcOpenKeyboardBtn => '唤起软键盘';
   @override
   String get iosCcExternalPeripheralsHintTitle => '外接键鼠与开发组合键';
   @override
@@ -652,31 +558,11 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   String get iosExternalInputStatusMouse => '已连接外接鼠标/触控板，指针与滚轮直通';
   @override
   String get iosExternalInputStatusNone => '未检测到外接蓝牙键鼠 / 妙控键盘，当前使用屏幕触控';
-  @override
-  String get iosCcPromptBarVisibleTitle => '底部 Prompt 与组合键胶囊栏';
-  @override
-  String get iosCcPromptBarVisibleSubtitle => '支持语音/中文直发与自定义开发组合键（三指轻扫可切换）';
-  @override
-  String get iosCcCustomizeCombosBtn => '自定义组合键';
 
-  @override
-  String get iosPromptInputPlaceholder => '🎙 语音 / 输入中文 Prompt 直发…';
   @override
   String get iosPromptSendBtn => '发送';
   @override
   String get iosPromptSendEnterBtn => '发送↵';
-  @override
-  String get iosPromptClipboardModeTooltip => '切换长文本剪贴板粘贴发送（⌘V）';
-  @override
-  String get iosPromptClipboardModeTag => '剪贴板';
-  @override
-  String get iosPromptDirectModeTag => '直发';
-  @override
-  String get iosPromptCollapseTooltip => '收起 Prompt 与组合键栏';
-  @override
-  String get iosPromptExpandLabel => 'Prompt · ⌘';
-  @override
-  String get iosPromptAddCustomComboChip => '+ 自定义';
   @override
   String get iosPromptSentToast => '已发送到远程输入框';
   @override
@@ -1296,64 +1182,13 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   String get iosSettingsOpenTestFlightBtn => 'Open TestFlight';
 
   @override
-  String get iosRemoteBackTooltip => 'Disconnect and return';
-  @override
-  String get iosRemotePipTooltip => 'Picture in Picture (PiP)';
-  @override
-  String get iosRemotePipActiveTooltip => 'Exit Picture in Picture (PiP)';
-  @override
-  String get iosRemoteControlCenterTooltip => 'Star-Core Control Center';
-  @override
-  String get iosRemoteCollapseTopBarTooltip => 'Collapse top bar';
-  @override
-  String get iosRemoteExpandTopBarLabel => 'Show Bar';
-  @override
   String get iosRemoteVirtualSheetTitle => 'Mac Virtual Displays';
   @override
   String get iosRemoteVirtualSheetSubtitle =>
       'Create HiDPI virtual screens on your remote Mac (auto-cleaned on disconnect)';
-  @override
-  String get iosRemoteVirtualCreateSection => 'Create HiDPI Virtual Display';
 
   @override
-  String get iosCcOrbTooltip => 'Open Star-Core Control Center';
-  @override
-  String get iosCcGroupViewTouch => 'View & Touch';
-  @override
-  String get iosCcGroupQualityBitrate => 'Quality & Bitrate';
-  @override
-  String get iosCcGroupInputClipboard => 'Input & Clipboard';
-  @override
-  String get iosCcGroupSecurityShield => 'Desk Security Shield';
-  @override
-  String get iosCcGroupDevDiag => 'Dev Tools & Diagnostics';
-  @override
-  String get iosCcTouchModeTitle => 'Touch Mode';
-  @override
-  String get iosCcTouchModeTrackpad => 'Trackpad';
-  @override
-  String get iosCcTouchModeDirect => 'Direct Touch';
-  @override
-  String get iosCcTouchModeTrackpadDesc =>
-      'Relative cursor with 2-finger right click & scroll';
-  @override
-  String get iosCcTouchModeDirectDesc =>
-      'Tap directly on remote UI, ideal for iPad';
-  @override
-  String get iosCcAutoHiDpiTitle => 'Mobile HiDPI Auto-Fit';
-  @override
-  String get iosCcAutoHiDpiSubtitle =>
-      'Negotiates crisp logical resolution on connect and restores on disconnect';
-  @override
   String get iosCcHiDpiAutoBestTag => 'Auto Best';
-  @override
-  String get iosCcHiDpiQuickPresetsLabel => 'Quick Resolutions';
-  @override
-  String get iosCcPipButtonTitle => 'Picture in Picture (PiP)';
-  @override
-  String get iosCcPipButtonSubtitle => 'Keep watching remote AI builds in background';
-  @override
-  String get iosCcPipActiveBadge => 'Active';
   @override
   String get iosCcPipUnsupportedBadge => 'Unavailable';
   @override
@@ -1381,18 +1216,11 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   @override
   String get iosPipAutoStartDisabledToast => 'Auto Picture in Picture disabled';
   @override
-  String get iosCcOrientationTitle => 'Orientation Lock';
-  @override
   String get iosCcOrientationAuto => 'Auto';
   @override
   String get iosCcOrientationLandscape => 'Landscape';
   @override
   String get iosCcOrientationPortrait => 'Portrait';
-  @override
-  String get iosCcTopBarVisibleTitle => 'Show Top Multi-Display Bar';
-  @override
-  String get iosCcTopBarVisibleSubtitle =>
-      'Pull back anytime from the compact top pill when hidden';
   @override
   String get iosCcNativeMetalIosTitle => 'Native Metal Display P3';
   @override
@@ -1417,8 +1245,6 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   @override
   String get iosCcPasteToRemoteFailedToast =>
       'Failed to send clipboard, please retry';
-  @override
-  String get iosCcOpenKeyboardBtn => 'Show Keyboard';
   @override
   String get iosCcExternalPeripheralsHintTitle =>
       'External Peripherals & Combos';
@@ -1451,33 +1277,11 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   @override
   String get iosExternalInputStatusNone =>
       'No external Bluetooth/Magic Keyboard detected; using touch controls';
-  @override
-  String get iosCcPromptBarVisibleTitle => 'Prompt & Dev Combos Bar';
-  @override
-  String get iosCcPromptBarVisibleSubtitle =>
-      'Voice/text prompt box & dev shortcuts (3-finger swipe toggles)';
-  @override
-  String get iosCcCustomizeCombosBtn => 'Edit Combos';
 
-  @override
-  String get iosPromptInputPlaceholder => '🎙 Dictate or type prompt…';
   @override
   String get iosPromptSendBtn => 'Send';
   @override
   String get iosPromptSendEnterBtn => 'Send↵';
-  @override
-  String get iosPromptClipboardModeTooltip =>
-      'Toggle clipboard paste mode (⌘V) for long text';
-  @override
-  String get iosPromptClipboardModeTag => 'Paste';
-  @override
-  String get iosPromptDirectModeTag => 'Type';
-  @override
-  String get iosPromptCollapseTooltip => 'Collapse Prompt & Combos bar';
-  @override
-  String get iosPromptExpandLabel => 'Prompt · ⌘';
-  @override
-  String get iosPromptAddCustomComboChip => '+ Custom';
   @override
   String get iosPromptSentToast => 'Sent to remote input';
   @override

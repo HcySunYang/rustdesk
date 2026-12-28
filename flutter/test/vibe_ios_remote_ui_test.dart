@@ -9,10 +9,9 @@ import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/terminal_connection_manager.dart';
 import 'package:flutter_hbb/mobile/pages/vibe_ios_remote_page.dart';
-import 'package:flutter_hbb/mobile/widgets/vibe_ios_control_center_sheet.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_action_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_diagnostics_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_reconnect_capsule.dart';
-import 'package:flutter_hbb/mobile/widgets/vibe_ios_top_bar.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
@@ -336,458 +335,7 @@ void main() {
   });
 
   // -------------------------------------------------------------------------
-  // 2. Top Bar Multi-Display Tabs, Virtual Display & Mini HUD
-  // -------------------------------------------------------------------------
-  group('VibeIosTopBar & VibeIosVirtualDisplaySheet', () {
-    testWidgets(
-      'renders multi-display tabs, virtual badge/remove, HUD tap, collapse/expand',
-      (tester) async {
-        VibeL10n.setTestLocale(VibeLocale.zhCn);
-        await _setViewport(tester, const Size(852, 393));
-
-        final displays = [
-          _makeDisplay(x: 0, y: 0, width: 2560, height: 1600, scale: 2.0, name: '1'),
-          _makeDisplay(x: 2560, y: 0, width: 1920, height: 1080, scale: 2.0, name: '99'),
-        ];
-        final virtuals = const [
-          VibeMacosVirtualDisplayInfo(
-            slot: 1,
-            displayId: 99,
-            name: '99',
-            headless: false,
-            width: 1920,
-            height: 1080,
-            hidpi: true,
-          ),
-        ];
-        final quality = _makeQualityMonitor(qosDegraded: true);
-
-        int selectedDisplay = 1;
-        int? removedSlot;
-        bool hudTapped = false;
-        bool pipTapped = false;
-        bool ccTapped = false;
-        bool virtualManagerTapped = false;
-        bool collapsed = false;
-
-        await tester.pumpWidget(
-          StatefulBuilder(
-            builder: (context, setState) {
-              return _wrapTestApp(
-                VibeIosTopBar(
-                  displays: displays,
-                  currentDisplay: selectedDisplay,
-                  qualityMonitorModel: quality,
-                  collapsed: collapsed,
-                  virtualDisplays: virtuals,
-                  supportVirtualDisplay: true,
-                  onBack: () {},
-                  onSelectDisplay: (idx) =>
-                      setState(() => selectedDisplay = idx),
-                  onTapVirtualDisplayManager: () => virtualManagerTapped = true,
-                  onRemoveVirtualDisplay: (slot) => removedSlot = slot,
-                  onTapHud: () => hudTapped = true,
-                  onTapPip: () => pipTapped = true,
-                  onTapControlCenter: () => ccTapped = true,
-                  onToggleCollapsed: () =>
-                      setState(() => collapsed = !collapsed),
-                ),
-              );
-            },
-          ),
-        );
-
-        expect(find.byKey(VibeIosTopBar.barKey), findsOneWidget);
-        expect(find.byKey(VibeIosTopBar.displayTabKey(0)), findsOneWidget);
-        expect(find.byKey(VibeIosTopBar.displayTabKey(1)), findsOneWidget);
-        expect(find.byKey(VibeIosTopBar.removeVirtualTabKey(1)), findsOneWidget);
-        expect(find.byKey(VibeIosTopBar.hudQosWarningKey), findsOneWidget);
-
-        await tester.tap(find.byKey(VibeIosTopBar.removeVirtualTabKey(1)));
-        expect(removedSlot, 1);
-
-        await tester.tap(find.byKey(VibeIosTopBar.addVirtualButtonKey));
-        expect(virtualManagerTapped, isTrue);
-
-        await tester.tap(find.byKey(VibeIosTopBar.hudPillKey));
-        expect(hudTapped, isTrue);
-
-        await tester.tap(find.byKey(VibeIosTopBar.pipButtonKey));
-        expect(pipTapped, isTrue);
-
-        await tester.tap(find.byKey(VibeIosTopBar.controlCenterButtonKey));
-        expect(ccTapped, isTrue);
-
-        // Collapse and expand back.
-        await tester.tap(find.byKey(VibeIosTopBar.collapseButtonKey));
-        await tester.pumpAndSettle();
-        expect(find.byKey(VibeIosTopBar.expandPillKey), findsOneWidget);
-
-        await tester.tap(find.byKey(VibeIosTopBar.expandPillKey));
-        await tester.pumpAndSettle();
-        expect(find.byKey(VibeIosTopBar.barKey), findsOneWidget);
-        expect(tester.takeException(), isNull);
-      },
-    );
-
-    testWidgets('VibeIosVirtualDisplaySheet creates preset and removes slots',
-        (tester) async {
-      VibeL10n.setTestLocale(VibeLocale.en);
-      await _setViewport(tester, const Size(393, 852));
-
-      VibeVirtualDisplayPreset? created;
-      int? removedSlot;
-      bool removedAll = false;
-
-      await tester.pumpWidget(
-        _wrapTestApp(
-          Align(
-            alignment: Alignment.bottomCenter,
-            child: VibeIosVirtualDisplaySheet(
-              presets: const [
-                VibeVirtualDisplayPreset(
-                  width: 1440,
-                  height: 900,
-                  hidpi: true,
-                  isMatchLocal: true,
-                ),
-                VibeVirtualDisplayPreset(width: 1920, height: 1080),
-              ],
-              virtualDisplays: const [
-                VibeMacosVirtualDisplayInfo(
-                  slot: 1,
-                  displayId: 101,
-                  name: '101',
-                  headless: false,
-                  width: 1920,
-                  height: 1080,
-                  hidpi: true,
-                ),
-                VibeMacosVirtualDisplayInfo(
-                  slot: 2,
-                  displayId: 102,
-                  name: '102',
-                  headless: false,
-                  width: 1440,
-                  height: 900,
-                  hidpi: true,
-                ),
-              ],
-              maxCount: 3,
-              onCreatePreset: (p) => created = p,
-              onRemoveSlot: (s) => removedSlot = s,
-              onRemoveAll: () => removedAll = true,
-              onClose: () {},
-            ),
-          ),
-          brightness: Brightness.dark,
-        ),
-      );
-
-      await tester.tap(find.byKey(VibeIosVirtualDisplaySheet.presetTileKey(1440, 900)));
-      expect(created?.width, 1440);
-
-      await tester.tap(find.byKey(VibeIosVirtualDisplaySheet.removeSlotKey(1)));
-      expect(removedSlot, 1);
-
-      await tester.tap(find.byKey(VibeIosVirtualDisplaySheet.removeAllButtonKey));
-      expect(removedAll, isTrue);
-      expect(tester.takeException(), isNull);
-    });
-  });
-
-  // -------------------------------------------------------------------------
-  // 3. Star-Core Control Center 5 Groups + Floating Orb + Multi-Viewport Zero Overflow
-  // -------------------------------------------------------------------------
-  group('VibeIosControlCenterSheet & VibeIosFloatingOrb', () {
-    Widget buildControlCenter({
-      required QualityMonitorModel quality,
-      VibeIosTouchMode touchMode = VibeIosTouchMode.trackpad,
-      ValueChanged<VibeIosTouchMode>? onTouchMode,
-      ValueChanged<Resolution>? onSelectRes,
-      VoidCallback? onRestoreRes,
-      ValueChanged<VibeQualityPreset>? onPreset,
-      ValueChanged<int>? onBitrate,
-      ValueChanged<VibeTargetFps>? onFps,
-      ValueChanged<bool>? onNativeMetal,
-      ValueChanged<String>? onScaling,
-      ValueChanged<int>? onCas,
-      VoidCallback? onPasteRemote,
-      ValueChanged<bool>? onPrivacy,
-      ValueChanged<bool>? onMute,
-      VoidCallback? onLockNow,
-      ValueChanged<bool>? onLockAfterEnd,
-      VoidCallback? onOpenDiag,
-      bool privacyActive = false,
-      bool nativeMetal = true,
-      bool isRetinaSupported = true,
-    }) {
-      return VibeIosControlCenterSheet(
-        onClose: () {},
-        qualityMonitorModel: quality,
-        touchMode: touchMode,
-        onSelectTouchMode: onTouchMode ?? (_) {},
-        autoHiDpiEnabled: true,
-        onToggleAutoHiDpi: (_) {},
-        currentResolutionLabel: '1280×720',
-        quickResolutions: [
-          Resolution(1280, 720),
-          Resolution(1440, 900),
-        ],
-        bestFitResolution: Resolution(1280, 720),
-        originalResolution: Resolution(2560, 1440),
-        onSelectResolution: onSelectRes ?? (_) {},
-        onRestoreOriginalResolution: onRestoreRes ?? () {},
-        onTapPip: () {},
-        orientationLock: VibeIosOrientationLock.auto,
-        onSelectOrientationLock: (_) {},
-        topBarVisible: true,
-        onToggleTopBarVisible: (_) {},
-        qualityPreset: VibeQualityPreset.balanced,
-        onSelectQualityPreset: onPreset ?? (_) {},
-        maxBitrateMbps: 16,
-        onBitrateChanged: onBitrate ?? (_) {},
-        targetFps: VibeTargetFps.fps60,
-        onSelectTargetFps: onFps ?? (_) {},
-        isRetinaSupported: isRetinaSupported,
-        retinaCaptureMode: VibeRetinaCaptureMode.auto,
-        onSelectRetinaCaptureMode: (_) {},
-        hudVisible: true,
-        onToggleHudVisible: (_) {},
-        nativeMetalEnabled: nativeMetal,
-        onToggleNativeMetal: onNativeMetal ?? (_) {},
-        metalScalingFilter: 'bicubic',
-        onSelectMetalScalingFilter: onScaling ?? (_) {},
-        metalCasPercent: 15,
-        onMetalCasPercentChanged: onCas ?? (_) {},
-        clipboardSyncEnabled: true,
-        onToggleClipboardSync: (_) {},
-        onPasteToRemote: onPasteRemote ?? () {},
-        onOpenSoftKeyboard: () {},
-        privacyModeActive: privacyActive,
-        privacyModeAvailable: true,
-        onTogglePrivacyMode: onPrivacy ?? (_) {},
-        remoteMuted: false,
-        onToggleRemoteMuted: onMute ?? (_) {},
-        onLockScreenNow: onLockNow ?? () {},
-        lockAfterDisconnect: false,
-        onToggleLockAfterDisconnect: onLockAfterEnd ?? (_) {},
-        onOpenPortForward: () {},
-        onOpenFileTransfer: () {},
-        onOpenTerminal: () {},
-        onOpenDiagnostics: onOpenDiag ?? () {},
-      );
-    }
-
-    testWidgets('5-group interactions invoke callbacks accurately',
-        (tester) async {
-      VibeL10n.setTestLocale(VibeLocale.zhCn);
-      await _setViewport(tester, const Size(1194, 834));
-
-      final quality = _makeQualityMonitor();
-      VibeIosTouchMode? pickedTouch;
-      Resolution? pickedRes;
-      bool restoredRes = false;
-      VibeQualityPreset? pickedPreset;
-      VibeTargetFps? pickedFps;
-      bool? metalToggled;
-      String? pickedScaling;
-      bool pastedRemote = false;
-      bool? privacyToggled;
-      bool? muteToggled;
-      bool lockedNow = false;
-      bool? lockAfterEndToggled;
-      bool openedDiag = false;
-
-      await tester.pumpWidget(
-        _wrapTestApp(
-          buildControlCenter(
-            quality: quality,
-            privacyActive: true,
-            onTouchMode: (m) => pickedTouch = m,
-            onSelectRes: (r) => pickedRes = r,
-            onRestoreRes: () => restoredRes = true,
-            onPreset: (p) => pickedPreset = p,
-            onFps: (f) => pickedFps = f,
-            onNativeMetal: (v) => metalToggled = v,
-            onScaling: (s) => pickedScaling = s,
-            onPasteRemote: () => pastedRemote = true,
-            onPrivacy: (v) => privacyToggled = v,
-            onMute: (v) => muteToggled = v,
-            onLockNow: () => lockedNow = true,
-            onLockAfterEnd: (v) => lockAfterEndToggled = v,
-            onOpenDiag: () => openedDiag = true,
-          ),
-        ),
-      );
-
-      // Verify iPad right-docked 360pt width + privacy badge.
-      final sheetSize = tester.getSize(
-        find.byKey(VibeIosControlCenterSheet.sheetKey),
-      );
-      expect(sheetSize.width, closeTo(360.0, 0.5));
-      expect(
-        find.byKey(VibeIosControlCenterSheet.privacyActiveBadgeKey),
-        findsOneWidget,
-      );
-
-      // Group 1
-      await tester.tap(find.byKey(VibeIosControlCenterSheet.touchModeDirectKey));
-      expect(pickedTouch, VibeIosTouchMode.direct);
-      await tester.tap(
-        find.byKey(VibeIosControlCenterSheet.quickResolutionKey(1440, 900)),
-      );
-      expect((pickedRes?.width, pickedRes?.height), equals((1440, 900)));
-      await tester.ensureVisible(
-        find.byKey(VibeIosControlCenterSheet.restoreResolutionKey),
-      );
-      await tester.tap(
-        find.byKey(VibeIosControlCenterSheet.restoreResolutionKey),
-      );
-      expect(restoredRes, isTrue);
-
-      // Group 2
-      await tester.ensureVisible(
-        find.byKey(VibeIosControlCenterSheet.presetCodeClarityKey),
-      );
-      await tester.tap(
-        find.byKey(VibeIosControlCenterSheet.presetCodeClarityKey),
-      );
-      expect(pickedPreset, VibeQualityPreset.codeClarity);
-
-      await tester.ensureVisible(find.byKey(VibeIosControlCenterSheet.fps120Key));
-      await tester.tap(find.byKey(VibeIosControlCenterSheet.fps120Key));
-      expect(pickedFps, VibeTargetFps.fps120);
-
-      expect(
-        find.byKey(VibeIosControlCenterSheet.retinaSectionKey),
-        findsOneWidget,
-      );
-
-      await tester.ensureVisible(
-        find.byKey(VibeIosControlCenterSheet.scalingBilinearKey),
-      );
-      await tester.tap(
-        find.byKey(VibeIosControlCenterSheet.scalingBilinearKey),
-      );
-      expect(pickedScaling, 'bilinear');
-
-      await tester.ensureVisible(
-        find.byKey(VibeIosControlCenterSheet.nativeMetalSwitchKey),
-      );
-      await tester.tap(
-        find.byKey(VibeIosControlCenterSheet.nativeMetalSwitchKey),
-      );
-      expect(metalToggled, isFalse);
-
-      // Group 3
-      await tester.ensureVisible(
-        find.byKey(VibeIosControlCenterSheet.pasteToRemoteButtonKey),
-      );
-      await tester.tap(
-        find.byKey(VibeIosControlCenterSheet.pasteToRemoteButtonKey),
-      );
-      expect(pastedRemote, isTrue);
-
-      // Group 4
-      await tester.ensureVisible(
-        find.byKey(VibeIosControlCenterSheet.privacySwitchKey),
-      );
-      await tester.tap(find.byKey(VibeIosControlCenterSheet.privacySwitchKey));
-      expect(privacyToggled, isFalse);
-
-      await tester.ensureVisible(
-        find.byKey(VibeIosControlCenterSheet.muteSwitchKey),
-      );
-      await tester.tap(find.byKey(VibeIosControlCenterSheet.muteSwitchKey));
-      expect(muteToggled, isTrue);
-
-      await tester.ensureVisible(
-        find.byKey(VibeIosControlCenterSheet.lockAfterDisconnectKey),
-      );
-      await tester.tap(
-        find.byKey(VibeIosControlCenterSheet.lockAfterDisconnectKey),
-      );
-      expect(lockAfterEndToggled, isTrue);
-
-      await tester.ensureVisible(
-        find.byKey(VibeIosControlCenterSheet.lockScreenNowKey),
-      );
-      await tester.tap(find.byKey(VibeIosControlCenterSheet.lockScreenNowKey));
-      expect(lockedNow, isTrue);
-
-      // Group 5
-      await tester.ensureVisible(
-        find.byKey(VibeIosControlCenterSheet.diagnosticsTileKey),
-      );
-      await tester.tap(
-        find.byKey(VibeIosControlCenterSheet.diagnosticsTileKey),
-      );
-      expect(openedDiag, isTrue);
-      expect(tester.takeException(), isNull);
-    });
-
-    testWidgets(
-      'zero overflow across iPhone 393x852, 852x393 and iPad 1194x834 in ZH & EN',
-      (tester) async {
-        final quality = _makeQualityMonitor();
-        final configs = <(Size, VibeLocale, Brightness)>[
-          (const Size(393, 852), VibeLocale.zhCn, Brightness.light),
-          (const Size(393, 852), VibeLocale.en, Brightness.dark),
-          (const Size(852, 393), VibeLocale.zhCn, Brightness.dark),
-          (const Size(852, 393), VibeLocale.en, Brightness.light),
-          (const Size(1194, 834), VibeLocale.zhCn, Brightness.light),
-          (const Size(1194, 834), VibeLocale.en, Brightness.dark),
-        ];
-
-        for (final (size, locale, brightness) in configs) {
-          VibeL10n.setTestLocale(locale);
-          await _setViewport(tester, size);
-          await tester.pumpWidget(
-            _wrapTestApp(
-              buildControlCenter(quality: quality),
-              brightness: brightness,
-            ),
-          );
-          await tester.pump();
-          expect(
-            tester.takeException(),
-            isNull,
-            reason: 'Overflow for $size $locale $brightness',
-          );
-        }
-      },
-    );
-
-    testWidgets('VibeIosFloatingOrb taps cleanly and meets 44x44pt hit target',
-        (tester) async {
-      await _setViewport(tester, const Size(852, 393));
-      bool tapped = false;
-      await tester.pumpWidget(
-        _wrapTestApp(
-          Stack(
-            children: [
-              VibeIosFloatingOrb(onTap: () => tapped = true),
-            ],
-          ),
-        ),
-      );
-
-      final orbFinder = find.byKey(VibeIosFloatingOrb.orbKey);
-      expect(orbFinder, findsOneWidget);
-      final orbSize = tester.getSize(orbFinder);
-      expect(orbSize.width, greaterThanOrEqualTo(44.0));
-      expect(orbSize.height, greaterThanOrEqualTo(44.0));
-
-      await tester.tap(orbFinder);
-      expect(tapped, isTrue);
-      // Advance past the 3s idle dim timer so no pending timers remain.
-      await tester.pump(const Duration(seconds: 4));
-    });
-  });
-
-  // -------------------------------------------------------------------------
-  // 4. Link & Punch Diagnostics Sheet
+  // 2. Link & Punch Diagnostics Sheet
   // -------------------------------------------------------------------------
   group('VibeIosDiagnosticsSheet', () {
     testWidgets(
@@ -1171,7 +719,7 @@ void main() {
     });
 
     testWidgets(
-      'disables Paste to Remote button when pasteToRemoteEnabled is false',
+      'disables Paste to Remote button in VibeIosActionSheet Peripherals when pasteToRemoteEnabled is false',
       (tester) async {
         await _setViewport(tester, const Size(1194, 834));
         VibeL10n.setTestLocale(VibeLocale.zhCn);
@@ -1180,24 +728,27 @@ void main() {
 
         await tester.pumpWidget(
           _wrapTestApp(
-            VibeIosControlCenterSheet(
+            VibeIosActionSheet(
               onClose: () {},
               qualityMonitorModel: qm,
+              onExitRemote: () {},
+              orientationLock: VibeIosOrientationLock.auto,
+              onCycleOrientationLock: () {},
+              remoteMuted: false,
+              onToggleRemoteMuted: (_) {},
+              viewOnly: false,
+              onToggleViewOnly: () {},
+              pipSupported: true,
+              pipActive: false,
+              onTapPip: () {},
+              shortcutStripPinned: false,
+              onToggleShortcutStripPinned: () {},
               touchMode: VibeIosTouchMode.trackpad,
               onSelectTouchMode: (_) {},
-              autoHiDpiEnabled: true,
-              onToggleAutoHiDpi: (_) {},
-              currentResolutionLabel: '1440×900',
-              quickResolutions: const [],
-              bestFitResolution: null,
-              originalResolution: null,
-              onSelectResolution: (_) {},
-              onRestoreOriginalResolution: null,
-              onTapPip: () {},
-              orientationLock: VibeIosOrientationLock.auto,
-              onSelectOrientationLock: (_) {},
-              topBarVisible: true,
-              onToggleTopBarVisible: (_) {},
+              showMouseButtons: false,
+              onToggleShowMouseButtons: (_) {},
+              pointerSensitivity: 1.0,
+              onPointerSensitivityChanged: (_) {},
               qualityPreset: VibeQualityPreset.balanced,
               onSelectQualityPreset: (_) {},
               maxBitrateMbps: 12,
@@ -1207,8 +758,6 @@ void main() {
               isRetinaSupported: false,
               retinaCaptureMode: VibeRetinaCaptureMode.auto,
               onSelectRetinaCaptureMode: (_) {},
-              hudVisible: true,
-              onToggleHudVisible: (_) {},
               nativeMetalEnabled: true,
               onToggleNativeMetal: (_) {},
               metalScalingFilter: 'bicubic',
@@ -1219,24 +768,31 @@ void main() {
               onToggleClipboardSync: (_) {},
               onPasteToRemote: () => pasted = true,
               pasteToRemoteEnabled: false,
-              onOpenSoftKeyboard: () {},
+              naturalScroll: true,
+              onToggleNaturalScroll: (_) {},
               privacyModeActive: false,
               privacyModeAvailable: true,
               onTogglePrivacyMode: (_) {},
-              remoteMuted: false,
-              onToggleRemoteMuted: (_) {},
-              onLockScreenNow: () {},
               lockAfterDisconnect: false,
               onToggleLockAfterDisconnect: (_) {},
+              onLockScreenNow: () {},
               onOpenPortForward: () {},
               onOpenFileTransfer: () {},
               onOpenTerminal: () {},
+              onOpenShortcutManager: () {},
+              onOpenLongPromptDrawer: () {},
               onOpenDiagnostics: () {},
+              pipAutoStart: false,
+              showSignalBadge: true,
+              onToggleShowSignalBadge: (_) {},
+              shortcutStripInKb: true,
+              onToggleShortcutStripInKb: (_) {},
+              initialSubpage: VibeIosActionSubpage.peripherals,
             ),
           ),
         );
 
-        final btn = find.byKey(VibeIosControlCenterSheet.pasteToRemoteButtonKey);
+        final btn = find.byKey(VibeIosActionSheet.pasteToRemoteButtonKey);
         await tester.ensureVisible(btn);
         await tester.tap(btn);
         expect(pasted, isFalse);
@@ -1276,11 +832,16 @@ void main() {
                         child: const SizedBox.expand(),
                       ),
                       if (!drawerOpen)
-                        VibeIosFloatingOrb(
-                          onTap: () {
-                            drawerOpen = true;
-                            uiRevision.value++;
-                          },
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton(
+                            key: const Key('test_blockable_open_drawer'),
+                            onPressed: () {
+                              drawerOpen = true;
+                              uiRevision.value++;
+                            },
+                            child: const Text('open'),
+                          ),
                         ),
                       if (drawerOpen)
                         const Center(
@@ -1308,8 +869,8 @@ void main() {
         await tester.pump();
         expect(viewportContainer().color, Colors.transparent);
 
-        // Tap orb -> uiRevision bump MUST open drawer inside OverlayEntry.
-        await tester.tap(find.byKey(VibeIosFloatingOrb.orbKey));
+        // Tap trigger -> uiRevision bump MUST open drawer inside OverlayEntry.
+        await tester.tap(find.byKey(const Key('test_blockable_open_drawer')));
         await tester.pump();
         expect(find.byKey(const Key('test_blockable_drawer')), findsOneWidget);
       },

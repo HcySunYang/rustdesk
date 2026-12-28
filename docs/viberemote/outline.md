@@ -45,7 +45,7 @@
 | **`IOS-11`** | Phase 2B · iOS UX V2 | **P0 主机分辨率零改动修复** + 暗房极简远控壳层 + 左上角信号徽章 + 底部固定 4 槽位栏（`展开所有窗口`/`显示桌面`/`键盘`/`操作`）+ 悬浮鼠标左右中键与滚轮条（`P08`/`P12`） | Wave 1 · P0 | `IOS-10` | Senior Client Engineer | — | 否 | `[x] DONE` |
 | **`IOS-12`** | Phase 2B · iOS UX V2 | 统一双模式键盘坞：`输入法` 直连光标引擎（搜狗/苹果拼音 `composing` 严格门控 + 16 字符哨兵无限退格 + 防遮挡）+ `电脑键盘` 2 页 Mac 虚拟键盘 + 可配置快捷按钮体系（`P10`/`P11`/`P13`） | Wave 1 · P0（可与 `IOS-11` 并行） | `IOS-10` | Senior Client Engineer | — | 否 | `[x] DONE` |
 | **`IOS-13`** | Phase 2B · iOS UX V2 | 统一暗色「操作」Bottom Sheet（横向快捷瓷砖 + 直出触控/浮键区 + `画质`/`屏幕`/`外设`/`安全`/`工具`/`更多` 6 大分组子页，收纳长 Prompt/自定义宏至「工具」）与横屏/iPadOS 右抽屉适配（`P09`/`P12`） | Wave 2 · P0 | `IOS-11`, `IOS-12` | Senior Client Engineer | — | 否 | `[x] DONE` |
-| **`IOS-14`** | Phase 2B · iOS UX V2 | 废弃旧远控白底浮层死代码清理、双静态守卫（`vibe_l10n` + 零 `BackdropFilter`）、全量单测与 iOS Release 验包收口 | Wave 3 · P1 | `IOS-13` | CTO + Client Engineer + Architect | — | **是** | `[ ] READY` |
+| **`IOS-14`** | Phase 2B · iOS UX V2 | 废弃旧远控白底浮层死代码清理、双静态守卫（`vibe_l10n` + 零 `BackdropFilter`）、全量单测与 iOS Release 验包收口 | Wave 3 · P1 | `IOS-13` | CTO + Client Engineer + Architect | — | **是** | `[x] DONE` |
 | **`E0b`** | Phase 1K | 【按需可选 · 不阻塞主线】独立海外高带宽按量备选中继（东京/香港无状态 `hbbr`） | 可选 · P2 | `C7` | Senior Core Engineer | — | **是** | `[ ] READY (可选)` |
 | **`K0`** | Phase 1L | 跨 Mac 键鼠共享 Figma 画板视觉签字收尾（`K1`–`K6` 已全部交付） | 收尾确认 | 无 | CTO + 用户签字 | — | 否 | `[~] IN_PROGRESS` |
 
@@ -381,9 +381,9 @@
   3. 执行全量校验：`flutter analyze --no-pub`、`flutter test --no-pub`、`./scripts/build-ios-dev.sh --device --release --skip-cargo`（验证产出 `Runner.app` 完整无错）与 `./deploy/release-ios-testflight.sh --dry-run`（`0 failure(s)`），核验 `git submodule status` 洁净、`src/`/`deploy/` 0 意外改动与公开 Fork 0 敏感信息；
   4. 通过 **VibeRemote Architect** 1+1 独立复审，更新 `outline.md` & `roadmap.md` 状态并交付真机 TestFlight 回归打卡单（未经用户明确要求不执行 `--apply` 上传）。
 - **验收标准（DoD）**：
-  - [ ] 全量 `flutter analyze --no-pub` 0 errors / 0 warnings，全量 `flutter test --no-pub`（含双静态守卫）100% 通过；
-  - [ ] `./scripts/build-ios-dev.sh --device --release --skip-cargo` 与 `./deploy/release-ios-testflight.sh --dry-run` 全绿，macOS 端单测零回归；
-  - [ ] 通过 **VibeRemote Architect** 独立复审（`APPROVE`，0 P0 / 0 P1 / 0 P2）。
+  - [x] 全量 `flutter analyze --no-pub` 涉改及全部 64 项 VibeRemote 文件 0 errors / 0 warnings（0 issues），全量 `flutter test --no-pub`（`+775 ~2`，含双静态守卫）100% 通过；
+  - [x] `./scripts/build-ios-dev.sh --device --release --skip-cargo`（产出 `Runner.app 73.1MB`，`0 failure(s), 0 warning(s)`）与 `./deploy/release-ios-testflight.sh --dry-run`（`0 failure(s), 0 warning(s)`）全绿，macOS 端单测零回归；
+  - [x] 通过 **VibeRemote Architect** 独立复审（`APPROVE`，原 0 P0 / 0 P1 / 1 P2 已顺手清零 `P2-1` 不可达 `VibeIosVirtualDisplaySheet` → 最终 0 P0 / 0 P1 / 0 P2）。
 
 ---
 

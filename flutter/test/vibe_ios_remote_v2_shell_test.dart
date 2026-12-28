@@ -1140,47 +1140,9 @@ void main() {
   });
 
   // -------------------------------------------------------------------------
-  // 7. Code-Review Regressions (P1-1, P1-2, P2-1)
+  // 7. Code-Review Regressions (P1-2, P2-1)
   // -------------------------------------------------------------------------
-  group('IOS-11 review regressions (P1-1, P1-2, P2-1)', () {
-    testWidgets(
-        'P1-1: VibeIosControlCenterDisconnectBar exposes >= 44pt Exit Remote button on phone & iPad',
-        (tester) async {
-      for (final (size, locale) in const [
-        (Size(393, 852), VibeLocale.zhCn),
-        (Size(1194, 834), VibeLocale.en),
-      ]) {
-        VibeL10n.setTestLocale(locale);
-        await _setViewport(tester, size);
-        var disconnects = 0;
-
-        await tester.pumpWidget(
-          _wrapViewportApp(
-            VibeIosDarkroomShellScope(
-              child: Align(
-                alignment: Alignment.bottomCenter,
-                child: VibeIosControlCenterDisconnectBar(
-                  onDisconnect: () => disconnects++,
-                ),
-              ),
-            ),
-            size: size,
-          ),
-        );
-        await tester.pump();
-        expect(tester.takeException(), isNull);
-
-        final btnFinder =
-            find.byKey(VibeIosControlCenterDisconnectBar.disconnectButtonKey);
-        expect(btnFinder, findsOneWidget);
-        expect(tester.getSize(btnFinder).height, greaterThanOrEqualTo(44));
-
-        await tester.tap(btnFinder);
-        await tester.pump();
-        expect(disconnects, 1);
-      }
-    });
-
+  group('IOS-11 review regressions (P1-2, P2-1)', () {
     testWidgets(
         'P1-2: VibeIosSoftKeyboardDismissBar renders 44pt strip with >= 44x44 dismiss target',
         (tester) async {

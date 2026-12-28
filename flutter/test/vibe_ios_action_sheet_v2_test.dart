@@ -6,8 +6,6 @@ import 'package:flutter_hbb/common/vibe_p2p_diagnostics.dart';
 import 'package:flutter_hbb/common/vibe_quality.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_action_sheet.dart';
-import 'package:flutter_hbb/mobile/widgets/vibe_ios_control_center_sheet.dart'
-    show VibeIosOrientationLock;
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_diagnostics_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_prompt_bar.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_touch_controller.dart';
