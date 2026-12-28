@@ -4,6 +4,7 @@
 > **功能规格真相源**：[spec.md](./spec.md) · [PRD.md](../PRD.md)（§4.3 & §6.2）
 > **视觉基准参照**：[macos-ui-spec.md](../design/macos-ui-spec.md) · [legacy-ui-cleanup-spec.md](../design/legacy-ui-cleanup-spec.md)
 > **状态**：`V1.2（IOS-0 全套 P01–P07 Light/Dark 16 块画板已于 2026-12-25 获用户视觉签字定稿，UI 视觉门禁已通过）`
+> **⚡ V2.0 远控会话接管声明（`2026-12-28`）**：基于首版 TestFlight 真机实测，**远控会话主视口、键盘/输入法、操作面板与主机分辨率策略**已由 [remote-ux-v2-spec.md](./remote-ux-v2-spec.md)（V2.0 · 暗房极简 × UU 对齐布局 × 直连输入法/电脑键盘 × 永不自动改主机分辨率，对应 Figma 新增 `Section I-03` `P08`–`P12` 与 `Phase 2B` 任务 `IOS-10`–`IOS-14`）正式替代原 `P03`/`P04` 远控白底顶栏/悬浮球/底部大 Prompt 框方案；本文件 `P01`/`P02`/`P05`/`P06`/`P07a`（认证、掌上星港、开发三件套、PiP & 账号中心）继续有效。
 
 ---
 
@@ -98,3 +99,10 @@
 | **`P07a-Dark` · iPadOS 分栏星港工作台（Dark）** | `1194 × 834` | `115:1976` | [打开 P07a-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=115-1976) |
 | **`P07b` · iPadOS + Magic Keyboard 便携远程 Mac 主视口（Light）** | `1194 × 834` | `115:2167` | [打开 P07b](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=115-2167) |
 | **`P07b-Dark` · iPadOS + Magic Keyboard 便携远程 Mac 主视口（Dark）** | `1194 × 834` | `115:2292` | [打开 P07b-Dark](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=115-2292) |
+| **Section I-03 · iOS Remote UX V2 · Darkroom & UU-Aligned（`P08`–`P13`）** | `2800 × 4040` | `120:1981` | [打开 Section I-03](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=120-1981) |
+| **`P08` · 暗房极简远控主视口（鼠标指针浮键态 vs 纯净直触态）** | `826 × 898` | `120:1998` | [打开 P08](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=120-1998) |
+| **`P09` · 统一「操作」Bottom Sheet 三联对照（快捷瓷砖 · 6 分组 · 屏幕二级页）** | `1245 × 898` | `120:2194` | [打开 P09](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=120-2194) |
+| **`P10` · 统一键盘坞 Tab 1「输入法」直连光标 + 信号诊断抽屉** | `826 × 898` | `122:1981` | [打开 P10](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=122-1981) |
+| **`P11` · 统一键盘坞 Tab 2「电脑键盘」Page 1 & Page 2（Mac 全键盘）** | `826 × 898` | `122:2182` | [打开 P11](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=122-2182) |
+| **`P12` · iPhone 横屏紧凑态 + 右抽屉 & iPadOS + Magic Keyboard 暗房态** | `2160 × 892` | `122:2496` | [打开 P12](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=122-2496) |
+| **`P13` · 可配置快捷按钮体系 4 屏全景（键盘坞快捷条 · 主视口钉选 · 管理模板 · 连按/短语编辑）** | `2680 × 910` | `125:1981` | [打开 P13](https://www.figma.com/design/WGLm5izQ0rOEUII8ELFRd2/VibeRemote?node-id=125-1981) |

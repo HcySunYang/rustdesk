@@ -6,7 +6,7 @@
 > - 领取并实施任务：调用 [claim-task.prompt.md](../../.github/prompts/claim-task.prompt.md)（传入任意任务编号如 `IOS-0`、`IOS-1`、`IOS-0+IOS-1`、`IOS-2`，留空自动领取下一个 `[ ] READY` 主线任务）；
 > - 独立只读深度审查：调用 [review-task.prompt.md](../../.github/prompts/review-task.prompt.md)（传入任务编号如 `IOS-1`、`IOS-2`，或留空自动审查当前工作区 diff）。
 >
-> **权威关联**：[PRD.md](./PRD.md) · [roadmap.md](./roadmap.md) · [ios/spec.md](./ios/spec.md) · [ios/ui-ux-spec.md](./ios/ui-ux-spec.md) · [uu-gap-diagnosis-and-roadmap.md](./uu-gap-diagnosis-and-roadmap.md) · [anti-regression-benchmark-spec.md](./anti-regression-benchmark-spec.md) · [../../AGENTS.md](../../AGENTS.md)
+> **权威关联**：[PRD.md](./PRD.md) · [roadmap.md](./roadmap.md) · [ios/spec.md](./ios/spec.md) · [ios/ui-ux-spec.md](./ios/ui-ux-spec.md) · [ios/remote-ux-v2-spec.md](./ios/remote-ux-v2-spec.md) · [uu-gap-diagnosis-and-roadmap.md](./uu-gap-diagnosis-and-roadmap.md) · [anti-regression-benchmark-spec.md](./anti-regression-benchmark-spec.md) · [../../AGENTS.md](../../AGENTS.md)
 
 ---
 
@@ -41,6 +41,11 @@
 | **`IOS-7`** | Phase 2 · iOS App | 移动开发提效三件套：一键端口转发 + 应用内 `SFSafariViewController` 真机测 H5 + `VibeGlass` 双向文件传输 + 移动辅助终端（`P05`） | Wave 4 · P1 | `IOS-2`, `IOS-5` | Senior Client + Core Engineer | — | 否（按需） | `[x] DONE` |
 | **`IOS-8`** | Phase 2 · iOS App | iOS 系统级画中画（PiP：`AVSampleBufferDisplayLayer` + `AVPictureInPictureController` 帧旁路 + 后台保活与暂停 Flutter 绘制防崩，`P06`） | Wave 4 · P1 | `IOS-4`, `IOS-5` | Senior Client + Core Engineer（iOS Native） | — | **是** | `[x] DONE` |
 | **`IOS-9`** | Phase 2 · iOS App | 静态双守卫扩展（`lib/mobile/vibe_*`）、端到端真机验收门禁与首版 TestFlight 内部发布就绪收口 | Wave 5 · P1 | `IOS-6`, `IOS-7`, `IOS-8` | CTO + Client + Core + Architect | `--all` | **是** | `[x] DONE` |
+| **`IOS-10`** | Phase 2B · iOS UX V2 | **Figma 先行**：iOS 远控暗房极简全套画板（`P08`–`P13`：UU 对齐 4 槽位底栏 + 悬浮鼠标键 + 统一「操作」Sheet + `输入法\|电脑键盘` 双模式键盘坞 + 可配置快捷按钮体系 + 横屏/iPadOS）与视觉签字 | Wave 0 · P0（UI 硬前置） | `IOS-9` | CTO + Senior Client Engineer | — | 否 | `[x] DONE` |
+| **`IOS-11`** | Phase 2B · iOS UX V2 | **P0 主机分辨率零改动修复** + 暗房极简远控壳层 + 左上角信号徽章 + 底部固定 4 槽位栏（`展开所有窗口`/`显示桌面`/`键盘`/`操作`）+ 悬浮鼠标左右中键与滚轮条（`P08`/`P12`） | Wave 1 · P0 | `IOS-10` | Senior Client Engineer | — | 否 | `[ ] READY` |
+| **`IOS-12`** | Phase 2B · iOS UX V2 | 统一双模式键盘坞：`输入法` 直连光标引擎（搜狗/苹果拼音 `composing` 严格门控 + 16 字符哨兵无限退格 + 防遮挡）+ `电脑键盘` 2 页 Mac 虚拟键盘 + 可配置快捷按钮体系（`P10`/`P11`/`P13`） | Wave 1 · P0（可与 `IOS-11` 并行） | `IOS-10` | Senior Client Engineer | — | 否 | `[ ] READY` |
+| **`IOS-13`** | Phase 2B · iOS UX V2 | 统一暗色「操作」Bottom Sheet（横向快捷瓷砖 + 直出触控/浮键区 + `画质`/`屏幕`/`外设`/`安全`/`工具`/`更多` 6 大分组子页，收纳长 Prompt/自定义宏至「工具」）与横屏/iPadOS 右抽屉适配（`P09`/`P12`） | Wave 2 · P0 | `IOS-11`, `IOS-12` | Senior Client Engineer | — | 否 | `[ ] PENDING` |
+| **`IOS-14`** | Phase 2B · iOS UX V2 | 废弃旧远控白底浮层死代码清理、双静态守卫（`vibe_l10n` + 零 `BackdropFilter`）、全量单测与 iOS Release 验包收口 | Wave 3 · P1 | `IOS-13` | CTO + Client Engineer + Architect | — | **是** | `[ ] PENDING` |
 | **`E0b`** | Phase 1K | 【按需可选 · 不阻塞主线】独立海外高带宽按量备选中继（东京/香港无状态 `hbbr`） | 可选 · P2 | `C7` | Senior Core Engineer | — | **是** | `[ ] READY (可选)` |
 | **`K0`** | Phase 1L | 跨 Mac 键鼠共享 Figma 画板视觉签字收尾（`K1`–`K6` 已全部交付） | 收尾确认 | 无 | CTO + 用户签字 | — | 否 | `[~] IN_PROGRESS` |
 
@@ -255,6 +260,130 @@
   - [x] `./scripts/run-anti-regression-bench.sh --all --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json` 核验零代码回归（`L2` 45/45 比特级 `+0.0000` `Mode B -> Mode B` PASS、`L1` `P1`/`P2`/`P3` 11/12 PASS；仅 `P0_LAN vri1_p99_ms = 10.256 ms` 在 `0` 传输代码改动下受宿主机负载 `3.55–9.88` 抖动超出相对 `+15%` 上限 `0.75 ms`，未改基线/阈值，于 `2026-12-28` 获用户显式批准结项）；
   - [x] 公开 Fork 秘密扫描 `0 hits`、`vr_assert_static_isolation deploy` `[OK]`、`deploy/release-ios-testflight.sh --dry-run` `0 failure(s)`（`--require-signing` 仅待首次 TestFlight 上传前由用户按 `ios/spec.md` §5.3 `T0` 自建本机 `0600` gitignored `flutter/ios/Flutter/LocalSigning.xcconfig`，获用户批准结项）；
   - [x] 通过 **VibeRemote Architect** 独立终审（代码与安全维度 **`APPROVE`，0 P0 / 0 P1 / 0 P2**）。
+
+---
+
+## 2B. 当前主力专项 · `Phase 2B · iOS / iPadOS 远控体验全面重构（Darkroom & UU-Aligned V2.0）`（`IOS-10` → `IOS-14`）
+
+> **关联规格**：[ios/remote-ux-v2-spec.md](./ios/remote-ux-v2-spec.md)（V2.0 单一真相源，含第一性原理诊断、主机分辨率零改动铁律、暗房令牌、双模式键盘算法与 Figma `P08`–`P12` 规划）· [ios/spec.md](./ios/spec.md) · [ios/ui-ux-spec.md](./ios/ui-ux-spec.md)
+
+### 2B.1 锁定跨层契约（Just-In-Time Contract · 0 Rust / 0 FRB / 0 Deploy 改动）
+
+1. **零底层侵入边界**：
+   - **0 改动 `src/`、`libs/base/`、`libs/hbb_common/`、`deploy/`，0 新增 FRB 导出**；100% 复用既有 `sessionInputString`（macOS `enigo::key_sequence` → `CGEventKeyboardSetUnicodeString` 原生直输中文/Unicode 光标）、`sessionInputKey`（`KEY_MAP` 完整覆盖 `VK_*` 与 `Control`/`Shift`/`Option`/`⌘`）、`IOS-4` 原生 `CAMetalLayer` 零拷贝挖洞、`IOS-7` 开发三件套与 `IOS-8` 系统级 PiP；
+   - **新增纯 Flutter 本地偏好键**（统一走 `bind.getLocalFlutterOption` / `bind.setLocalFlutterOption`）：
+     - `vibe-ios-show-mouse-buttons`（默认 `"Y"`）
+     - `vibe-ios-pointer-sensitivity`（默认 `"1.0"`，`0.5`–`2.0`）
+     - `vibe-ios-keyboard-tab`（默认 `"ime"`，可选 `"ime" | "virtual"`）
+     - `vibe-ios-natural-scroll`（默认 `"Y"`）
+     - `vibe-ios-show-signal-badge`（默认 `"Y"`）
+     - `vibe-ios-shortcut-strip-in-kb`（默认 `"Y"`，键盘坞内置 `38pt` 快捷按钮条）
+     - `vibe-ios-shortcut-strip-pinned`（默认 `"N"`，主视口 `📌` 钉选 `40pt` 快捷按钮条）。
+2. **P0 主机分辨率铁律**：
+   - iOS 远控建连、重连、旋屏、切屏路径**严禁自动调用 `bind.sessionChangeResolution`**；彻底移除 `_tryAutoMatchMobileHiDpi()` 自动调用并忽略存量本机遗留的 `vibe-ios-auto-hidpi = "Y"`；仅在「操作 → 屏幕 → 高级」保留用户显式手动调整入口。
+3. **纯暗房 + 性能 + 双语门禁**：
+   - 远控会话全浮层强制锁定暗房深色（`#000000` 画布 / `#0A0B0E` 底栏 / `#1C1E24` 面板 / `#4F7CFF` 激活态），不随系统浅色变白；0 每帧 `BackdropFilter`、100% `VibeL10n` 双语、全热区 `>= 44×44pt`。
+
+---
+
+### Task `IOS-10` · Figma 先行：iOS 远控暗房极简全套画板（`P08`–`P12`）与视觉签字（Wave 0 · P0 · UI 硬前置）
+
+- **前置依赖**：`IOS-9` ｜ **负责角色**：`CTO + VibeRemote Senior Client Engineer` ｜ **架构门禁**：用户视觉签字后解锁 `IOS-11`–`IOS-13`
+- **文件边界**：仅 Figma 文件 `WGLm5izQ0rOEUII8ELFRd2` 页面 `iOS & iPadOS · VibeGlass UI/UX`（`107:1473`）新增 `Section I-03 · iOS Remote UX V2 (Darkroom & UU-Aligned)` + 回填 [ios/remote-ux-v2-spec.md](./ios/remote-ux-v2-spec.md) 与 [ios/ui-ux-spec.md](./ios/ui-ux-spec.md) 节点索引（0 生产代码改动）
+- **动手前必读文档**：
+  - [ios/remote-ux-v2-spec.md](./ios/remote-ux-v2-spec.md)（§2–§5 暗房令牌、组件尺寸与 `P08`–`P12` 规划）
+  - [ios/ui-ux-spec.md](./ios/ui-ux-spec.md)（既有 `107:1473` 页面与 `Section I-01/I-02` 排布坐标）
+- **核心交付清单**：
+  1. 在 Figma `WGLm5izQ0rOEUII8ELFRd2` 页面 `107:1473` 的 `Section I-02` 下方新建 **`Section I-03 · iOS Remote UX V2 (Darkroom & UU-Aligned)`**；
+  2. 100% 落地 5 组高保真暗房画板（严格对齐 UU 远程清爽布局 + VibeRemote Apple-only 调性，零 Windows 游戏死键）：
+     - **`P08`**：iPhone `393×852` 暗房远控主视口双态对照（默认相对光标 + 悬浮鼠标左右中键 & 滚轮条 vs 隐藏浮键/直触态；纯黑画布、左上角 4 格信号徽章、底部 4 槽位固定栏）；
+     - **`P09`**：统一「操作」Bottom Sheet 三联展板（上半段快捷瓷砖 + 触控/浮键区；下半段 6 大分组列表；`屏幕` 二级页含「遵循电脑原生分辨率」+ `画质` 概览；上半屏 Mac 画面可见、底栏 4 键置底常驻）；
+     - **`P10`**：统一键盘坞 Tab 1 `输入法`（搜狗/系统输入法直连光标上屏无本地文本框 + 软键盘防遮挡标注 + 点击信号徽章展开链路诊断抽屉）；
+     - **`P11`**：统一键盘坞 Tab 2 `电脑键盘` 双页对照（Page 1 编程双标符号+数字+QWERTY；Page 2 Mac `F1–F12`/IDE 键/倒 T 方向键 + `组合键模式` 蓝高亮态）；
+     - **`P12`**：iPhone 横屏 `852×393` 紧凑底栏 + 右抽屉 & iPadOS `1194×834` + Magic Keyboard 暗房态；
+  3. 逐张执行 Figma `get_screenshot` 视觉自检（0 裁切/重叠/白底刺眼/灵动岛遮挡/敏感信息），回填全部 `node-id` 至 Spec 并交付用户视觉签字。
+- **验收标准（DoD）**：
+  - [x] `P08`–`P13` 全部画板（共 16 个屏态）已落地 Figma `Section I-03`（`120:1981`）并完成截图走查、细节抛光与全节点几何越界/碰撞审计（`16/16` `0 issues`）；
+  - [x] [ios/remote-ux-v2-spec.md](./ios/remote-ux-v2-spec.md) §5 与 [ios/ui-ux-spec.md](./ios/ui-ux-spec.md) §4 已回填全部 `node-id` 与直达链接；
+  - [x] 0 真实 IP/域名/手机号/凭据（已核验清零），已于 `2026-12-28` 获用户视觉签字通过，正式解锁 `IOS-11` 与 `IOS-12`。
+
+---
+
+### Task `IOS-11` · P0 主机分辨率零改动修复 + 暗房极简主视口壳层 + 4 槽位底栏 + 悬浮鼠标键/滚轮条（Wave 1 · P0）
+
+- **前置依赖**：`IOS-10` ｜ **负责角色**：`VibeRemote Senior Client Engineer`
+- **文件边界**：`flutter/lib/common/vibe_display_utils.dart`、`flutter/lib/consts.dart`、`flutter/lib/common/vibe_l10n/vibe_strings_ios.dart`、`flutter/lib/mobile/pages/vibe_ios_remote_page.dart`、`flutter/lib/mobile/widgets/{vibe_ios_signal_badge.dart,vibe_ios_bottom_action_bar.dart,vibe_ios_floating_mouse_overlay.dart,vibe_ios_touch_controller.dart}`（前 3 个新）、`flutter/test/vibe_ios_remote_v2_shell_test.dart`（新）
+- **动手前必读源码**：
+  - `flutter/lib/mobile/pages/vibe_ios_remote_page.dart`（`_tryAutoMatchMobileHiDpi`、Metal 挖洞同步、`VibeIosCanvasSafeAreaFrame`、手势与焦点的完整生命周期）
+  - `flutter/lib/common/vibe_display_utils.dart`（`VibeIosAutoHiDpiPreference`、`VibeIosAutoHiDpiMatcher`）
+  - `flutter/lib/mobile/widgets/vibe_ios_touch_controller.dart`（相对光标与平滑像素滚轮累加器）
+- **核心交付清单**：
+  1. **P0 彻底停止自动改 Mac 分辨率**：删除 `vibe_ios_remote_page.dart` 中 `_tryAutoMatchMobileHiDpi()` 的全部建连/监听触发；将 `VibeIosAutoHiDpiPreference` 设为废弃/默认 `false` 并对存量 `"Y"` 不再自动触发 `sessionChangeResolution`，新增断言单测确保建连/重连/旋屏 0 次调用 `sessionChangeResolution`；
+  2. **暗房极简主视口壳层（`P08`/`P12`）**：画布底色与安全区边框强制 `#000000`（保留 `IOS-4` Metal 透明挖洞与 `IOS-8` 后台暂停绘制 100% 兼容）；移除远控顶栏（`VibeIosTopBar`）、紫色悬浮球（`VibeIosFloatingOrb`）与底部强制白 Prompt 框（`VibeIosPromptBar`）；
+  3. **左上角极简 4 格信号徽章（`VibeIosSignalBadge`）**：安全区避让、按 P2P/Relay & RTT 着色（翡翠/琥珀/珊瑚红）、`44×44pt` 热区，点击展开 `VibeIosDiagnosticsSheet`（含暗房主题适配）；
+  4. **底部固定 4 槽位暗栏（`VibeIosBottomActionBar`）**：`展开所有窗口`（`Ctrl+↑`）、`显示桌面`（`⌘+F3`）、`键盘`（预留回调给 `IOS-12`）、`操作`（预留回调给 `IOS-13`），支持竖屏 `54pt`、横屏 `42pt` 紧凑可折与 iPadOS 浮岛形态；
+  5. **可开关悬浮鼠标按键与滚轮条（`VibeIosFloatingMouseOverlay`）**：相对光标态且开关开启时显示下方居中左右键（左键支持多指按住拖拽 + 必发 `mouseup` 防卡键）与右缘中键 + 连续像素滚轮滑条（支持自然/传统滚轮偏好），外接鼠标/键盘坞/操作面板打开时自动隐藏，指针灵敏度偏好接通 `VibeIosTouchGestureRegion`。
+- **验收标准（DoD）**：
+  - [ ] 新增 `flutter/test/vibe_ios_remote_v2_shell_test.dart`：断言建连/首帧/PeerInfo 刷新 **0 次**触发 `sessionChangeResolution`、暗房主题不受浅色系统影响、4 槽位热键分发正确、悬浮左键按住/取消防卡键与多指不冲突、滚轮条与信号徽章状态正确；
+  - [ ] `flutter analyze --no-pub` 0 errors / 0 warnings，全量 `flutter test --no-pub` 全绿（含双静态守卫，0 `BackdropFilter`、100% `VibeL10n`）。
+
+---
+
+### Task `IOS-12` · 统一双模式键盘坞：`输入法` 直连光标引擎 + `电脑键盘` 2 页 Mac 虚拟键盘 + 可配置快捷按钮体系（Wave 1 · P0）
+
+- **前置依赖**：`IOS-10`（可与 `IOS-11` 并行研发，并在 `vibe_ios_remote_page.dart` 汇合接线）｜ **负责角色**：`VibeRemote Senior Client Engineer`
+- **文件边界**：`flutter/lib/mobile/widgets/{vibe_ios_direct_ime_controller.dart,vibe_ios_virtual_mac_keyboard.dart,vibe_ios_keyboard_dock.dart,vibe_ios_quick_shortcut_strip.dart,vibe_ios_combo_editor_sheet.dart}`（前 4 个新，第 5 个升级）、`flutter/lib/mobile/pages/vibe_ios_remote_page.dart`、`flutter/lib/common/vibe_l10n/vibe_strings_ios.dart`、`flutter/test/vibe_ios_keyboard_v2_test.dart`（新）
+- **动手前必读源码**：
+  - [ios/remote-ux-v2-spec.md](./ios/remote-ux-v2-spec.md)（§3.2 严格 `composing` 门控算法、16 字符哨兵与 2 页 Mac 虚拟键盘键位映射；§3.4 可配置快捷按钮模型、连按与短语引擎）
+  - `flutter/lib/mobile/widgets/vibe_ios_combo_editor_sheet.dart`（向后兼容升级 `vibe-ios-custom-combos-json`）
+  - `flutter/lib/mobile/pages/vibe_ios_remote_page.dart`（`_onSoftKeyboardChanged`、`_applySoftKeyboardOcclusion`、焦点管理）
+  - `src/client.rs`（`KEY_MAP` 只读核对）与 `src/server/input_service.rs`（`process_chr`/`process_seq` 只读核对）
+- **核心交付清单**：
+  1. **直连光标系统输入法引擎（`VibeIosDirectImeController`）**：纯可测状态机 + 零占地隐藏输入宿主，落地 16 字符哨兵缓冲区（低水位静默补位实现无限退格）、严格 `composing` 未上屏前缀门控（搜狗九宫格/全键/苹果拼音选词阶段 0 误发，上屏原子发 `sessionInputString`）、换行拆 `VK_RETURN`、空格发 `VK_SPACE`、连续退格精准发 `VK_BACK`；点击画布移动光标时不意外收起已打开的输入法；
+  2. **2 页滑动暗黑 Mac 虚拟键盘（`VibeIosVirtualMacKeyboard`）**：顶部常驻 `[ ] 组合键模式` + `Control`/`Shift`/`Option`/`⌘`（单次轻锁自动释 vs 连续组合锁，关闭/切 Tab/退后台/断连 100% 强制清空防卡键）；Page 1 双标编程符号（Shift 动态切换并高亮上标）+ 数字 + QWERTY + `⌫`（长按连发）+ `Space` + `Enter`；Page 2 Mac 5×6 网格（`Esc`/`Tab`/`~`/`⌘L`/`⌘K`/`⌘S`/`F1–F12`/`⌘Tab`/`Home`/`PgUp`/`Del`/`End`/`PgDn`/`Caps`/`⌘Space`/倒 T 方向键长按连发）+ 底部 `• •` 页码指示点；横屏自动压缩高度不遮挡主画面；
+  3. **可配置快捷按钮体系（`VibeIosQuickShortcutStrip` + 升级 `vibe_ios_combo_editor_sheet.dart` · `P13`）**：
+     - 升级 `VibeIosQuickAction` 模型（100% 兼容旧 JSON）：支持 **`combo`（`0–3` 修饰键 + 主键 + `repeatCount: 1..10` 连按，如 `复制 ⌘C` / `粘贴 ⌘V` / `换行 ⇧↵` / `--- 3× -`）** 与 **`snippet`（`1–64` 字符文本/符号短语 + 后缀 `无|↵|⇧↵`，如 ```` ``` ```` + `⇧↵`）**，内置 8 枚开箱即用预设与常用模板库；
+     - 落地 `38pt` 键盘坞内置快捷条（`Focus(canRequestFocus: false)` 确保在搜狗输入法打开时点击不收起键盘）+ 主视口 `📌` 钉选停靠态（`40pt` 位于 4 槽位底栏上方，浮键自动上移 `42pt` 零重叠）；
+     - 落地暗房「快捷按钮管理（拖拽排序 + 模板库一键添加 + 恢复默认）」与「新建/编辑（实时预览 + 组合键/连按步进器 + 短语后缀 + 测试发送）」Sheet；
+  4. **统一键盘坞容器（`VibeIosKeyboardDock`）**：44pt 暗色头栏（`输入法` | `电脑键盘` | `×`）+ 38pt 快捷按钮条，记忆上次 Tab（`vibe-ios-keyboard-tab`），与 `computeVibeIosSoftKeyboardCanvasShift` 防遮挡上移及关闭归位无缝联动。
+- **验收标准（DoD）**：
+  - [ ] 新增 `flutter/test/vibe_ios_keyboard_v2_test.dart`：完整模拟搜狗九宫格 `composing` 多步选词上屏（0 拼音泄漏）、连续 30 次退格不撞墙、中英混排与多行 `\n` 拆分、Page 1 Shift 双标符号、单次组合键自动释锁 vs 组合键模式多键连按、关闭清锁与长按连发、**快捷按钮 `combo` 连按（如 `3× -` / `⇧↵` / `⌘C`/`⌘V`）、`snippet`+后缀、旧 JSON 向后兼容、不抢搜狗焦点与钉选上移布局**、393pt/横屏零溢出；
+  - [ ] `flutter analyze --no-pub` 0 errors / 0 warnings，全量 `flutter test --no-pub` 全绿（0 `BackdropFilter`、100% `VibeL10n`）。
+
+---
+
+### Task `IOS-13` · 统一暗色「操作」Bottom Sheet、6 大分组二级页与横屏/iPadOS 适配（Wave 2 · P0）
+
+- **前置依赖**：`IOS-11`, `IOS-12` ｜ **负责角色**：`VibeRemote Senior Client Engineer`
+- **文件边界**：`flutter/lib/mobile/widgets/vibe_ios_action_sheet.dart`（新，含 6 个内部子页构建器）、`flutter/lib/mobile/widgets/{vibe_ios_diagnostics_sheet.dart,vibe_ios_combo_editor_sheet.dart,vibe_ios_prompt_bar.dart}`（暗房样式与按需「工具」抽屉接入）、`flutter/lib/mobile/pages/vibe_ios_remote_page.dart`、`flutter/lib/common/vibe_l10n/vibe_strings_ios.dart`、`flutter/test/vibe_ios_action_sheet_v2_test.dart`（新）
+- **动手前必读源码**：
+  - [ios/remote-ux-v2-spec.md](./ios/remote-ux-v2-spec.md)（§3.3 统一「操作」Sheet 与 6 大分组完整映射）
+  - `flutter/lib/mobile/widgets/vibe_ios_control_center_sheet.dart`（逐项核对既有 5 组能力，确保 0 能力遗漏）
+  - `flutter/lib/mobile/pages/vibe_ios_remote_page.dart`（画质/Metal/CAS/PiP/虚拟屏/剪贴板/隐私屏/端口转发/文件/终端全部现有 handler）
+- **核心交付清单**：
+  1. 1:1 还原 Figma `P09` & `P12` 落地 `VibeIosActionSheet`（竖屏占高约 56%、底栏 4 键置底常驻、上半屏持续露出 Mac 画面；横屏与 iPad 为右侧 `360pt` 暗房抽屉）；
+  2. 完整实现主面板 3 段结构：顶部条件状态提示条（隐私/外设）+ 横向方圆快捷瓷砖（`退出远控`/`旋转屏幕`/`声音`/`仅观看`/`小窗`/`虚拟屏`）+ 「操作」直出区（`屏幕触控|鼠标指针` 分段、`显示鼠标按键` 开关、`指针灵敏度` 滑块，0 游戏废项）+ 6 大分组圆角卡（带实时状态摘要与 `>`）；
+  3. 完整实现 Sheet 内平滑切换的 6 大分组二级页（`< 返回` 头栏）：`画质`（全套预设/码率/FPS/Retina/Metal P3 & CAS/流量）、`屏幕`（主机原生分辨率只读声明 + 多屏 + Mac 虚拟屏 + 本地缩放 + 折叠手动分辨率）、`外设`（双向剪贴板 & 立即粘贴 + 外接键鼠状态 + 滚轮方向）、`安全`（隐私屏 + 断开锁屏 + 立即锁屏）、`工具`（端口转发 Safari / 文件传输 / 辅助终端 / 按需打开长 Prompt 语音抽屉与自定义快捷键宏）、`更多`（链路诊断 / 自动 PiP / 信号徽章开关 / 手势速查）；
+  4. 暗房视觉统一 `VibeIosDiagnosticsSheet`、`VibeIosReconnectCapsule` 与虚拟屏管理卡，确保远控全链路零浅色割裂。
+- **验收标准（DoD）**：
+  - [ ] 新增 `flutter/test/vibe_ios_action_sheet_v2_test.dart`：覆盖主面板与全部 6 个二级页导航、零游戏按键映射、快捷瓷砖状态联动、「屏幕」默认只读主机原生分辨率、以及 `393×852` / `852×393` / `1194×834` 中英双语零溢出；
+  - [ ] `flutter analyze --no-pub` 0 errors / 0 warnings，全量 `flutter test --no-pub` 全绿。
+
+---
+
+### Task `IOS-14` · 死代码清理、双静态守卫回归、iOS Release 验包与 Architect 复审收口（Wave 3 · P1）
+
+- **前置依赖**：`IOS-13` ｜ **负责角色**：`CTO + VibeRemote Senior Client Engineer + Architect` ｜ **🛑 必须经过 `VibeRemote Architect` 独立评审**
+- **文件边界**：`flutter/lib/mobile/widgets/{vibe_ios_top_bar.dart,vibe_ios_control_center_sheet.dart}`（按引用情况精简或清理死代码）、`flutter/test/{vibe_l10n_guard_test.dart,vibe_legacy_ui_guard_test.dart,vibe_ios_remote_ui_test.dart,vibe_ios_input_prompt_test.dart}`、`docs/viberemote/{outline.md,roadmap.md,ios/remote-ux-v2-spec.md}`
+- **核心交付清单**：
+  1. 清理不再被远控主视口引用的旧白底顶栏/旧悬浮球/旧 5 组长控制中心死代码与冗余词条（保留被「工具」抽屉复用的 `VibeIosComboEditorSheet` 与按需 Prompt 组件），保持 `flutter/lib/mobile/` 极简清晰；
+  2. 将全部新增 `vibe_ios_*` 远控组件纳入 `vibe_l10n_guard_test.dart` 与 `vibe_legacy_ui_guard_test.dart`（含零每帧 `BackdropFilter` 与零 `VibeGlassCard` 默认模糊守卫）；
+  3. 执行全量校验：`flutter analyze --no-pub`、`flutter test --no-pub`、`./scripts/build-ios-dev.sh --device --release --skip-cargo`（验证产出 `Runner.app` 完整无错）与 `./deploy/release-ios-testflight.sh --dry-run`（`0 failure(s)`），核验 `git submodule status` 洁净、`src/`/`deploy/` 0 意外改动与公开 Fork 0 敏感信息；
+  4. 通过 **VibeRemote Architect** 1+1 独立复审，更新 `outline.md` & `roadmap.md` 状态并交付真机 TestFlight 回归打卡单（未经用户明确要求不执行 `--apply` 上传）。
+- **验收标准（DoD）**：
+  - [ ] 全量 `flutter analyze --no-pub` 0 errors / 0 warnings，全量 `flutter test --no-pub`（含双静态守卫）100% 通过；
+  - [ ] `./scripts/build-ios-dev.sh --device --release --skip-cargo` 与 `./deploy/release-ios-testflight.sh --dry-run` 全绿，macOS 端单测零回归；
+  - [ ] 通过 **VibeRemote Architect** 独立复审（`APPROVE`，0 P0 / 0 P1 / 0 P2）。
 
 ---
 
