@@ -106,10 +106,12 @@ argument-hint: "留空自动判定，或指定目标（如 '发吧'、'仅发服
 
 ## 流水线 D · iOS / iPadOS TestFlight 发布（Phase 2）
 
-通过 `deploy/release-ios-testflight.sh` 执行（不调用会改动全局 Flutter SDK 的上游 `flutter/build_ios.sh`）：
-1. 运行 `flutter analyze` 与 `flutter test`。
-2. 递增 `CURRENT_PROJECT_VERSION`（`--bump-build`），执行 `--dry-run` 本地 Cloud Signing 预检（确认 `Apple Distribution` 签名、`TeamIdentifier` 匹配、`beta-reports-active = true`、`get-task-allow = false`、`ITSAppUsesNonExemptEncryption = false`、严格 ATS）。
-3. 经用户确认后执行 `--apply` 上传 App Store Connect（优先使用 `deploy/secrets/asc_api_key.p8` 的 Admin 角色 Key），等待 `Upload succeeded` 并提示用户 5–10 分钟后在 TestFlight 内部测试组更新。
+> 完整操作手册、首次 Apple 官网配置指引与故障速查见专属 Skill：[**`testflight-release`**](../testflight-release/SKILL.md)。
+
+通过 [`deploy/release-ios-testflight.sh`](../../../deploy/release-ios-testflight.sh) 执行（绝不调用会改动全局 Flutter SDK 的上游 `flutter/build_ios.sh`）：
+1. 运行 `./deploy/release-ios-testflight.sh --dry-run --require-signing` 完成配置、严格 ATS、1024px 图标、本机 `LocalSigning.xcconfig` 与双鉴权（优先 Admin ASC API Key，无配置时回退 Xcode Apple Account）只读预检；
+2. 可选先跑 `./deploy/release-ios-testflight.sh --apply --no-upload` 验证无注册设备归档（`CODE_SIGNING_ALLOWED=NO`）+ 本地 Cloud Signing 导出 `.ipa` 与全量签验（`Apple Distribution`、`TeamIdentifier`、`beta-reports-active=true`、`get-task-allow!=true`、`ITSAppUsesNonExemptEncryption=false`）；
+3. 经用户明确批准后执行 `./deploy/release-ios-testflight.sh --bump-build --apply`（升级营销版本时加 `--version <X.Y.Z>`）：自动运行双静态守卫 + iOS 单测 → 递增 `flutter/pubspec.yaml` Build 号 → 归档 + 本地验签 → `xcodebuild -exportArchive (destination=upload)` 直传 TestFlight，等待约 5–10 分钟后在 TestFlight 内部测试组安装/更新。
 
 ---
 

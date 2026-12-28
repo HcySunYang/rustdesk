@@ -12,7 +12,10 @@ DRY_RUN_EXPLICIT=0
 REQUIRE_SIGNING=0
 DO_BUILD_IN_DRY_RUN=0
 SKIP_BUILD=0
+SKIP_TESTS=0
 NO_UPLOAD=0
+BUMP_BUILD=0
+NEW_VERSION=""
 CUSTOM_IPA_PATH=""
 CUSTOM_APP_PATH=""
 CUSTOM_EXPORT_OPTIONS=""
@@ -34,6 +37,7 @@ LOCAL_SIGNING_XCCONFIG="${PROJECT_DIR}/Flutter/LocalSigning.xcconfig"
 EXPORT_OPTIONS_EXAMPLE="${PROJECT_DIR}/exportOptions.plist.example"
 INFO_PLIST="${PROJECT_DIR}/Runner/Info.plist"
 ENTITLEMENTS_FILE="${PROJECT_DIR}/Runner/Runner.entitlements"
+APP_ICON_1024="${PROJECT_DIR}/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024@1x.png"
 
 EFFECTIVE_DISPLAY_NAME=""
 EFFECTIVE_APP_NAME=""
@@ -44,7 +48,15 @@ EFFECTIVE_URL_SCHEME=""
 EFFECTIVE_ENTITLEMENTS=""
 EFFECTIVE_DEPLOYMENT_TARGET=""
 RESOLVED_ASC_KEY_PATH=""
+AUTH_MODE=""
+AUTH_DESC=""
+AUTH_ARGS=()
 APP_BUNDLE=""
+CUR_SHORT_VERSION=""
+CUR_BUILD_NUMBER=""
+TARGET_SHORT_VERSION=""
+TARGET_BUILD_NUMBER=""
+BUILT_ARCHIVE_PATH=""
 
 # Cleanup tracking for ephemeral staging directories
 WORK_TEMP_DIR=""
@@ -53,25 +65,32 @@ usage() {
   cat <<'EOF'
 Usage: deploy/release-ios-testflight.sh [options]
 
-Preflight, archive, Cloud Sign / export (.ipa), and upload VibeRemote for
-iOS / iPadOS (arm64) to App Store Connect / TestFlight.
+Preflight, archive (zero-registered-device Cloud Signing), export/verify (.ipa),
+and upload VibeRemote for iOS / iPadOS (arm64) to App Store Connect / TestFlight.
 
 Modes:
-  --dry-run                  Read-only preflight checks only (default; never archives
-                             for distribution, signs with Apple Distribution, or uploads)
-  --apply                    Execute full release Rust + iOS archive, Cloud Signing IPA
-                             export, bundle verification, and TestFlight upload
+  --dry-run                  Read-only preflight checks only (default; never modifies
+                             pubspec.yaml, signs with Apple Distribution, or uploads)
+  --apply                    Execute Flutter iOS/guard tests, Rust + iOS archive
+                             (CODE_SIGNING_ALLOWED=NO), local Cloud Signing IPA export
+                             & strict verification, and TestFlight upload
 
 Options:
+  --bump-build               Auto-increment the Flutter build number (+N) in
+                             flutter/pubspec.yaml during --apply (read-only preview
+                             in --dry-run)
+  --version <X.Y.Z>          Update the marketing version (X.Y.Z) in flutter/pubspec.yaml
+                             during --apply (read-only preview in --dry-run)
+  --skip-tests               Skip pre-release Flutter iOS & static guard tests in --apply
   --require-signing          In --dry-run mode, treat missing LocalSigning.xcconfig,
-                             placeholder Bundle ID, missing Team ID, or missing ASC
-                             API Key (.p8 / Key ID / Issuer ID) as FAIL
+                             placeholder Bundle ID, missing Team ID, or missing Apple
+                             credentials (ASC API Key / Xcode Account) as FAIL
   --build                    In --dry-run mode, run a local unsigned Release build first
                              (`scripts/build-ios-dev.sh --device --release`) and inspect
                              the resulting Runner.app bundle (no signing / no upload)
   --skip-build               In --apply mode, reuse an existing .ipa (`--ipa-path`) instead
                              of rebuilding from source
-  --no-upload                In --apply mode, build/export signed .ipa + .sha256 into
+  --no-upload                In --apply mode, build/Cloud-Sign/verify .ipa + .sha256 into
                              --output-dir without uploading to App Store Connect
   --ipa-path <path>          Inspect (dry-run) or upload (--apply --skip-build) a specific .ipa
   --app-path <path>          Inspect a specific unsigned/built Runner.app bundle in dry-run
@@ -92,6 +111,32 @@ while [[ $# -gt 0 ]]; do
       ;;
     --apply)
       APPLY_MODE=1
+      shift
+      ;;
+    --bump-build)
+      BUMP_BUILD=1
+      shift
+      ;;
+    --version)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "ERROR: --version requires a semantic version argument (e.g. 1.5.47)" >&2
+        usage >&2
+        exit 2
+      fi
+      NEW_VERSION="$2"
+      shift 2
+      ;;
+    --version=*)
+      NEW_VERSION="${1#*=}"
+      if [[ -z "$NEW_VERSION" ]]; then
+        echo "ERROR: --version requires a non-empty semantic version argument" >&2
+        usage >&2
+        exit 2
+      fi
+      shift
+      ;;
+    --skip-tests)
+      SKIP_TESTS=1
       shift
       ;;
     --require-signing)
@@ -244,6 +289,16 @@ fi
 
 if [[ "$APPLY_MODE" -eq 1 && "$SKIP_BUILD" -eq 1 && -z "$CUSTOM_IPA_PATH" ]]; then
   echo "ERROR: --apply --skip-build requires --ipa-path <path-to-.ipa>" >&2
+  exit 2
+fi
+
+if [[ -n "$NEW_VERSION" ]] && ! [[ "$NEW_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "ERROR: --version must use X.Y.Z format (e.g. 1.5.47), got '${NEW_VERSION}'" >&2
+  exit 2
+fi
+
+if [[ "$SKIP_BUILD" -eq 1 && ( "$BUMP_BUILD" -eq 1 || -n "$NEW_VERSION" ) ]]; then
+  echo "ERROR: --skip-build cannot be combined with --bump-build or --version" >&2
   exit 2
 fi
 
@@ -776,6 +831,79 @@ print("0.0.0+0")
 PY
 }
 
+resolve_target_version() {
+  local raw
+  raw="$(read_pubspec_version)"
+  if [[ "$raw" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\+([0-9]+)$ ]]; then
+    CUR_SHORT_VERSION="${BASH_REMATCH[1]}"
+    CUR_BUILD_NUMBER="${BASH_REMATCH[2]}"
+  else
+    fail "flutter/pubspec.yaml version '${raw}' must match X.Y.Z+N format for TestFlight builds"
+    CUR_SHORT_VERSION="0.0.0"
+    CUR_BUILD_NUMBER="0"
+    return 1
+  fi
+
+  TARGET_SHORT_VERSION="${NEW_VERSION:-$CUR_SHORT_VERSION}"
+  TARGET_BUILD_NUMBER="${CUR_BUILD_NUMBER}"
+  if [[ "$BUMP_BUILD" -eq 1 ]]; then
+    TARGET_BUILD_NUMBER="$((CUR_BUILD_NUMBER + 1))"
+  fi
+
+  if [[ "$TARGET_SHORT_VERSION" != "$CUR_SHORT_VERSION" || "$TARGET_BUILD_NUMBER" != "$CUR_BUILD_NUMBER" ]]; then
+    if [[ "$APPLY_MODE" -eq 1 ]]; then
+      ok "Planned iOS version update: ${CUR_SHORT_VERSION}+${CUR_BUILD_NUMBER} -> ${TARGET_SHORT_VERSION}+${TARGET_BUILD_NUMBER}"
+    else
+      ok "Current pubspec version: ${CUR_SHORT_VERSION}+${CUR_BUILD_NUMBER} (dry-run preview; --apply would bump to ${TARGET_SHORT_VERSION}+${TARGET_BUILD_NUMBER})"
+    fi
+  else
+    ok "Current pubspec version: ${CUR_SHORT_VERSION}+${CUR_BUILD_NUMBER}"
+  fi
+}
+
+apply_pubspec_version_update() {
+  if [[ "$TARGET_SHORT_VERSION" == "$CUR_SHORT_VERSION" && "$TARGET_BUILD_NUMBER" == "$CUR_BUILD_NUMBER" ]]; then
+    return 0
+  fi
+  echo "==> Updating flutter/pubspec.yaml version: ${CUR_SHORT_VERSION}+${CUR_BUILD_NUMBER} -> ${TARGET_SHORT_VERSION}+${TARGET_BUILD_NUMBER}"
+  python3 - "${REPO_ROOT}/flutter/pubspec.yaml" "${TARGET_SHORT_VERSION}+${TARGET_BUILD_NUMBER}" <<'PY'
+import pathlib, re, sys
+
+path = pathlib.Path(sys.argv[1])
+new_ver = sys.argv[2]
+text = path.read_text(encoding="utf-8")
+updated, count = re.subn(
+    r'^(version:\s*)[^\s#]+',
+    rf'\g<1>{new_ver}',
+    text,
+    count=1,
+    flags=re.MULTILINE,
+)
+if count != 1:
+    sys.stderr.write("Failed to locate unique version: line in flutter/pubspec.yaml\n")
+    sys.exit(1)
+path.write_text(updated, encoding="utf-8")
+PY
+  ok "Updated flutter/pubspec.yaml to version: ${TARGET_SHORT_VERSION}+${TARGET_BUILD_NUMBER} (remember to commit if desired)"
+}
+
+detect_xcode_apple_accounts() {
+  python3 - <<'PY'
+import plistlib, subprocess
+try:
+    raw = subprocess.check_output(
+        ["defaults", "export", "com.apple.dt.Xcode", "-"],
+        stderr=subprocess.DEVNULL,
+    )
+    data = plistlib.loads(raw)
+    lists = data.get("DVTDeveloperAccountManagerAppleIDLists", {})
+    prod = lists.get("IDE.Identifiers.Prod", []) if isinstance(lists, dict) else []
+    print(len(prod))
+except Exception:
+    print(0)
+PY
+}
+
 # ---------------------------------------------------------------------------
 # Preflight checks (shared by --dry-run and --apply)
 # ---------------------------------------------------------------------------
@@ -998,6 +1126,41 @@ PY
     check_ios_entitlements_file "$ENTITLEMENTS_FILE" "Source iOS Runner.entitlements" || true
   fi
 
+  # Verify 1024x1024 App Store icon is present and opaque (no alpha channel; avoids ITMS-90717)
+  if [[ ! -f "$APP_ICON_1024" ]]; then
+    fail "Missing 1024x1024 iOS App Store icon: ${APP_ICON_1024}"
+  else
+    local icon_err
+    if ! icon_err="$(python3 - "$APP_ICON_1024" <<'PY'
+import subprocess, sys
+out = subprocess.check_output(
+    ["sips", "-g", "pixelWidth", "-g", "pixelHeight", "-g", "hasAlpha", sys.argv[1]],
+    text=True,
+    stderr=subprocess.DEVNULL,
+)
+vals = {}
+for line in out.splitlines():
+    if ":" in line:
+        k, v = line.split(":", 1)
+        vals[k.strip()] = v.strip()
+issues = []
+if vals.get("pixelWidth") != "1024" or vals.get("pixelHeight") != "1024":
+    issues.append(f"size={vals.get('pixelWidth')}x{vals.get('pixelHeight')} (expected 1024x1024)")
+if vals.get("hasAlpha") != "no":
+    issues.append(f"hasAlpha={vals.get('hasAlpha')} (App Store Connect rejects transparent 1024px icons)")
+if issues:
+    print("; ".join(issues))
+    sys.exit(1)
+PY
+)"; then
+      fail "iOS AppIcon 1024x1024 check failed: ${icon_err}"
+    else
+      ok "iOS AppIcon 1024x1024 verified (opaque, no alpha channel)"
+    fi
+  fi
+
+  resolve_target_version || true
+
   # Load local config & optional vibe build env before checking Xcode/signing alignment
   init_local_configs
 
@@ -1133,25 +1296,42 @@ sys.exit(0 if ver >= (15, 0) else 1)
     signing_gate_issue "CODE_SIGN_STYLE is Manual, which requires --export-options <gitignored-plist> with provisioningProfiles (or set CODE_SIGN_STYLE = Automatic in LocalSigning.xcconfig for Cloud Signing)."
   fi
 
-  # App Store Connect API Key (required for Cloud Signing & TestFlight upload)
+  # Apple authentication: Priority 1 = App Store Connect Admin API Key (.p8),
+  # Priority 2 = automatic fallback to local signed-in Xcode Apple Account.
   local asc_key_candidate="${VR_ASC_KEY_PATH:-deploy/secrets/asc_api_key.p8}"
   local asc_key_abs
   asc_key_abs="$(resolve_repo_path "$asc_key_candidate")"
-  if [[ -f "$asc_key_abs" ]]; then
+  AUTH_MODE=""
+  AUTH_DESC=""
+  AUTH_ARGS=()
+  if [[ -f "$asc_key_abs" && -n "${VR_ASC_KEY_ID:-}" && -n "${VR_ASC_ISSUER_ID:-}" ]]; then
     local key_mode
     key_mode="$(get_file_mode "$asc_key_abs")"
     if [[ "$key_mode" != "600" && "$key_mode" != "400" ]]; then
       signing_gate_issue "ASC API key ${asc_key_abs} has mode ${key_mode}; must be 600 or 400 (run: chmod 600 '${asc_key_abs}')"
     elif ! grep -q "BEGIN PRIVATE KEY" "$asc_key_abs"; then
       signing_gate_issue "ASC API key ${asc_key_abs} does not look like a valid PKCS#8 .p8 private key"
-    elif [[ -n "${VR_ASC_KEY_ID:-}" && -n "${VR_ASC_ISSUER_ID:-}" ]]; then
-      RESOLVED_ASC_KEY_PATH="$asc_key_abs"
-      ok "App Store Connect API Key credentials configured (mode ${key_mode}, key/issuer redacted)"
     else
-      signing_gate_issue "ASC API key file exists (mode ${key_mode}), but VR_ASC_KEY_ID or VR_ASC_ISSUER_ID is missing in deploy/config.local.env."
+      RESOLVED_ASC_KEY_PATH="$asc_key_abs"
+      AUTH_MODE="api_key"
+      AUTH_DESC="App Store Connect API Key (mode ${key_mode}, key/issuer redacted)"
+      AUTH_ARGS=(
+        -authenticationKeyPath "${RESOLVED_ASC_KEY_PATH}"
+        -authenticationKeyID "${VR_ASC_KEY_ID}"
+        -authenticationKeyIssuerID "${VR_ASC_ISSUER_ID}"
+      )
+      ok "Apple auth ready: ${AUTH_DESC}"
     fi
   else
-    signing_gate_issue "App Store Connect API Key (.p8) not found at ${asc_key_abs}; place your 0600 .p8 key there and set VR_ASC_KEY_ID + VR_ASC_ISSUER_ID in deploy/config.local.env."
+    local xcode_acct_count
+    xcode_acct_count="$(detect_xcode_apple_accounts)"
+    if [[ "${xcode_acct_count}" -ge 1 ]]; then
+      AUTH_MODE="xcode_account"
+      AUTH_DESC="Xcode Apple Account (${xcode_acct_count} signed-in account(s))"
+      ok "Apple auth ready: ${AUTH_DESC} (fallback; recommend configuring an Admin ASC API Key .p8 for unattended uploads)"
+    else
+      signing_gate_issue "Neither App Store Connect API Key (deploy/secrets/asc_api_key.p8 + VR_ASC_KEY_ID + VR_ASC_ISSUER_ID in deploy/config.local.env) nor a signed-in Xcode Apple Account was found."
+    fi
   fi
 
   # 6. Optional dry-run local Release build & artifact inspection
@@ -1198,16 +1378,17 @@ sys.exit(0 if ver >= (15, 0) else 1)
 # ---------------------------------------------------------------------------
 generate_ephemeral_export_options() {
   local dest_plist="$1"
+  local destination_mode="${2:-export}"
   local signing_style_lc="automatic"
   if [[ "$(printf '%s' "${EFFECTIVE_CODE_SIGN_STYLE:-Automatic}" | tr '[:upper:]' '[:lower:]')" == "manual" ]]; then
     signing_style_lc="manual"
   fi
-  python3 - "$dest_plist" "$EFFECTIVE_TEAM_ID" "$signing_style_lc" <<'PY'
+  python3 - "$dest_plist" "$EFFECTIVE_TEAM_ID" "$signing_style_lc" "$destination_mode" <<'PY'
 import plistlib, sys
 
-dest, team_id, signing_style = sys.argv[1], sys.argv[2], sys.argv[3]
+dest, team_id, signing_style, destination_mode = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 payload = {
-    "destination": "export",
+    "destination": destination_mode,
     "manageAppVersionAndBuildNumber": False,
     "method": "app-store-connect",
     "signingStyle": signing_style,
@@ -1221,9 +1402,66 @@ PY
   chmod 600 "$dest_plist"
 }
 
+run_pre_release_ios_tests() {
+  if [[ "$SKIP_TESTS" -eq 1 ]]; then
+    warn "Skipping pre-release Flutter iOS & static guard tests (--skip-tests)"
+    return 0
+  fi
+  echo "==> Running pre-release Flutter static guard & iOS test suite..."
+  (
+    cd "${REPO_ROOT}/flutter"
+    local ios_tests=(
+      test/vibe_l10n_guard_test.dart
+      test/vibe_legacy_ui_guard_test.dart
+    )
+    local t
+    for t in test/vibe_ios_*.dart; do
+      [[ -f "$t" ]] && ios_tests+=("$t")
+    done
+    flutter test --no-pub --reporter compact "${ios_tests[@]}"
+  )
+  ok "Pre-release Flutter iOS & static guard tests passed"
+}
+
+assert_ipa_version_matches() {
+  local ipa_file="$1"
+  local expected_ver="$2"
+  local expected_bld="$3"
+  local ver_err
+  if ! ver_err="$(python3 - "$ipa_file" "$expected_ver" "$expected_bld" <<'PY'
+import plistlib, sys, zipfile
+
+ipa_path, exp_ver, exp_bld = sys.argv[1], sys.argv[2], sys.argv[3]
+with zipfile.ZipFile(ipa_path, "r") as zf:
+    plist_names = [
+        n for n in zf.namelist()
+        if n.startswith("Payload/") and n.endswith(".app/Info.plist") and n.count("/") == 2
+    ]
+    if not plist_names:
+        print("Payload/*.app/Info.plist missing")
+        sys.exit(1)
+    with zf.open(plist_names[0]) as f:
+        data = plistlib.load(f)
+
+act_ver = str(data.get("CFBundleShortVersionString") or "").strip()
+act_bld = str(data.get("CFBundleVersion") or "").strip()
+if act_ver != exp_ver or act_bld != exp_bld:
+    print(f"expected {exp_ver} ({exp_bld}), got {act_ver} ({act_bld})")
+    sys.exit(1)
+PY
+)"; then
+    echo "ERROR: Exported IPA version mismatch: ${ver_err}" >&2
+    exit 1
+  fi
+  ok "Exported IPA version verified: ${expected_ver} (${expected_bld})"
+}
+
 build_and_export_ipa() {
   setup_build_environment
   cd "$REPO_ROOT"
+
+  run_pre_release_ios_tests
+  apply_pubspec_version_update
 
   export VR_APP_NAME="${EFFECTIVE_APP_NAME:-VibeRemote}"
   echo "==> Building Rust iOS release static library (aarch64-apple-ios, VR_APP_NAME=${VR_APP_NAME})..."
@@ -1249,15 +1487,17 @@ build_and_export_ipa() {
   if [[ -n "$CUSTOM_EXPORT_OPTIONS" ]]; then
     export_plist="$(resolve_repo_path "$CUSTOM_EXPORT_OPTIONS")"
   else
-    export_plist="${WORK_TEMP_DIR}/exportOptions.plist"
-    generate_ephemeral_export_options "$export_plist"
+    export_plist="${WORK_TEMP_DIR}/exportOptions-export.plist"
+    generate_ephemeral_export_options "$export_plist" "export"
   fi
 
   local archive_path="${WORK_TEMP_DIR}/VibeRemote.xcarchive"
   local export_dir="${WORK_TEMP_DIR}/export"
   mkdir -p "$export_dir"
 
-  echo "==> Archiving iOS Release app with Xcode Cloud Signing..."
+  # Use CODE_SIGNING_ALLOWED=NO during archive so Cloud Signing works even when
+  # the Apple Developer team has zero registered development devices / local certs.
+  echo "==> Archiving iOS Release app (CODE_SIGNING_ALLOWED=NO, arm64)..."
   xcodebuild \
     -workspace "${WORKSPACE_FILE}" \
     -scheme Runner \
@@ -1265,23 +1505,24 @@ build_and_export_ipa() {
     -sdk iphoneos \
     -destination "generic/platform=iOS" \
     -archivePath "${archive_path}" \
-    -allowProvisioningUpdates \
-    -authenticationKeyPath "${RESOLVED_ASC_KEY_PATH}" \
-    -authenticationKeyID "${VR_ASC_KEY_ID}" \
-    -authenticationKeyIssuerID "${VR_ASC_ISSUER_ID}" \
+    CODE_SIGNING_ALLOWED=NO \
     "VR_RUST_LIB_PATH=${rust_lib}" \
     archive
 
-  echo "==> Exporting signed TestFlight IPA..."
+  if [[ -d "${archive_path}/Products/Applications/Runner.app" ]]; then
+    codesign --force --sign - --entitlements "${ENTITLEMENTS_FILE}" \
+      "${archive_path}/Products/Applications/Runner.app" >/dev/null 2>&1 || true
+  fi
+  BUILT_ARCHIVE_PATH="${archive_path}"
+
+  echo "==> Exporting signed TestFlight IPA via Xcode Cloud Signing (${AUTH_DESC})..."
   xcodebuild \
     -exportArchive \
     -archivePath "${archive_path}" \
     -exportPath "${export_dir}" \
     -exportOptionsPlist "${export_plist}" \
     -allowProvisioningUpdates \
-    -authenticationKeyPath "${RESOLVED_ASC_KEY_PATH}" \
-    -authenticationKeyID "${VR_ASC_KEY_ID}" \
-    -authenticationKeyIssuerID "${VR_ASC_ISSUER_ID}"
+    ${AUTH_ARGS[@]+"${AUTH_ARGS[@]}"}
 
   local built_ipa
   built_ipa="$(find "$export_dir" -maxdepth 1 -name '*.ipa' -print -quit)"
@@ -1309,11 +1550,34 @@ build_and_export_ipa() {
     echo "ERROR: Exported IPA failed post-build verification" >&2
     exit 1
   fi
+  assert_ipa_version_matches "$FINAL_IPA_PATH" "$TARGET_SHORT_VERSION" "$TARGET_BUILD_NUMBER"
   ok "Exported signed IPA: ${FINAL_IPA_PATH}"
+}
+
+upload_archive_to_testflight() {
+  local archive_path="$1"
+  local upload_plist="${WORK_TEMP_DIR}/exportOptions-upload.plist"
+  local upload_dir="${WORK_TEMP_DIR}/export-upload"
+  mkdir -p "$upload_dir"
+  generate_ephemeral_export_options "$upload_plist" "upload"
+
+  echo "==> Uploading VibeRemote ${TARGET_SHORT_VERSION} (${TARGET_BUILD_NUMBER}) to App Store Connect / TestFlight via xcodebuild -exportArchive..."
+  xcodebuild \
+    -exportArchive \
+    -archivePath "${archive_path}" \
+    -exportPath "${upload_dir}" \
+    -exportOptionsPlist "${upload_plist}" \
+    -allowProvisioningUpdates \
+    ${AUTH_ARGS[@]+"${AUTH_ARGS[@]}"}
+  ok "Uploaded VibeRemote ${TARGET_SHORT_VERSION} (${TARGET_BUILD_NUMBER}) to App Store Connect / TestFlight (check TestFlight after ~5-10 min processing)"
 }
 
 upload_ipa_to_testflight() {
   local ipa_file="$1"
+  if [[ "$AUTH_MODE" != "api_key" ]]; then
+    echo "ERROR: --skip-build --ipa-path upload requires App Store Connect API Key credentials (VR_ASC_KEY_ID / VR_ASC_ISSUER_ID / .p8)." >&2
+    exit 1
+  fi
   if [[ -z "$WORK_TEMP_DIR" || ! -d "$WORK_TEMP_DIR" ]]; then
     WORK_TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/vr-ios-upload.XXXXXX")"
     chmod 700 "$WORK_TEMP_DIR"
@@ -1365,7 +1629,7 @@ PY
     altool_args+=(--apple-id "${VR_APPLE_APP_ID}")
   fi
 
-  echo "==> Uploading IPA to App Store Connect / TestFlight (version=${ipa_short_ver} build=${ipa_bundle_ver})..."
+  echo "==> Uploading pre-built IPA to App Store Connect / TestFlight (version=${ipa_short_ver} build=${ipa_bundle_ver})..."
   API_PRIVATE_KEYS_DIR="$keys_dir" xcrun altool "${altool_args[@]}"
   ok "Uploaded IPA to App Store Connect / TestFlight (check TestFlight internal group after processing)"
 }
@@ -1387,7 +1651,11 @@ else
 fi
 
 if [[ "$NO_UPLOAD" -eq 0 ]]; then
-  upload_ipa_to_testflight "$FINAL_IPA_PATH"
+  if [[ -n "$BUILT_ARCHIVE_PATH" && -d "$BUILT_ARCHIVE_PATH" && -z "$CUSTOM_EXPORT_OPTIONS" ]]; then
+    upload_archive_to_testflight "$BUILT_ARCHIVE_PATH"
+  else
+    upload_ipa_to_testflight "$FINAL_IPA_PATH"
+  fi
 else
   ok "Skipping TestFlight upload (--no-upload). Signed IPA ready at: ${FINAL_IPA_PATH}"
 fi
