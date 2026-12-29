@@ -223,6 +223,59 @@ String resolveFriendlyDeviceName({
   return peerId.trim();
 }
 
+/// Maps raw OS / Rust file-transfer error strings to concise, bilingual
+/// end-user messages so internal errors never leak directly onto the queue UI.
+String formatVibeTransferError(String rawErr, [VibeStrings? l10n]) {
+  final trimmed = rawErr.trim();
+  if (trimmed.isEmpty) return '';
+  final s = l10n ?? VibeL10n.current;
+  final lower = trimmed.toLowerCase();
+
+  if (lower.contains('permission denied') ||
+      lower.contains('access denied') ||
+      lower.contains('operation not permitted') ||
+      lower.contains('eacces') ||
+      lower.contains('eperm')) {
+    return s.ftErrPermissionDenied;
+  }
+  if (lower.contains('no such file') ||
+      lower.contains('not found') ||
+      lower.contains('enoent') ||
+      lower.contains('does not exist')) {
+    return s.ftErrNotFound;
+  }
+  if (lower.contains('no space left') ||
+      lower.contains('disk full') ||
+      lower.contains('enospc') ||
+      lower.contains('not enough space')) {
+    return s.ftErrDiskFull;
+  }
+  if (lower.contains('already exists') || lower.contains('eexist')) {
+    return s.ftErrAlreadyExists;
+  }
+  if (lower.contains('is a directory') || lower.contains('eisdir')) {
+    return s.ftErrIsDirectory;
+  }
+  if (lower.contains('timed out') || lower.contains('timeout')) {
+    return s.ftErrTimeout;
+  }
+  if (lower.contains('connection reset') ||
+      lower.contains('broken pipe') ||
+      lower.contains('disconnected') ||
+      lower.contains('connection closed') ||
+      lower.contains('unexpected eof') ||
+      lower.contains('eof') ||
+      lower.contains('network')) {
+    return s.ftErrConnectionLost;
+  }
+  if (lower.contains('disabled') ||
+      lower.contains('not allowed') ||
+      lower.contains('forbidden')) {
+    return s.ftErrTransferDisabled;
+  }
+  return s.ftErrGeneric;
+}
+
 /// Estimates remaining transfer time from byte counters & throughput.
 String formatTransferEta({
   required int finishedBytes,
@@ -574,18 +627,17 @@ class _VibeRouteStatusPill extends StatelessWidget {
       animation: ffiModel,
       builder: (context, _) {
         final direct = ffiModel.direct;
-        final secure = ffiModel.secure;
         final String label;
         final Color dot;
         final Color bg;
         final Color fg;
         if (direct == true) {
-          label = secure == true ? l10n.ftRouteP2pE2ee : l10n.ftRouteP2p;
+          label = l10n.ftRouteP2p;
           dot = glass.mint;
           bg = glass.mintSoft;
           fg = glass.isDark ? const Color(0xFF6EE7B7) : const Color(0xFF047857);
         } else if (direct == false) {
-          label = secure == true ? l10n.ftRouteRelayE2ee : l10n.ftRouteRelay;
+          label = l10n.ftRouteRelay;
           dot = glass.brandOrbitStart;
           bg = glass.brandSoft;
           fg = glass.isDark ? const Color(0xFFC7D2FE) : const Color(0xFF4338CA);
@@ -1083,17 +1135,17 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
       void cancel() => close(false);
       return VibeGlassFileNameDialog(
         icon: Icons.create_new_folder_rounded,
-        title: translate('Create Folder'),
+        title: l10n.ftActionCreateFolder,
         subtitle: currentDir,
-        hintText: translate('Please enter the folder name'),
+        hintText: l10n.ftCreateFolderHint,
         helperText: l10n.dialogEnterSubmitHint,
-        cancelLabel: translate('Cancel'),
+        cancelLabel: l10n.commonCancel,
         confirmLabel: l10n.ftDialogCreateAction,
         validator: (value) {
           final raw = value.trim();
           if (raw.isEmpty) return '';
           if (!PathUtil.validName(raw, controller.options.value.isWindows)) {
-            return translate('Invalid folder name');
+            return l10n.ftInvalidFolderName;
           }
           return null;
         },
@@ -1400,13 +1452,14 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
   }
 
   Widget _buildToolbarRow(VibeGlassTheme glass) {
+    final l10n = context.vibeL10n;
     return Container(
       height: 42,
       padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
       child: Row(
         children: [
           _VibeToolbarIconBtn(
-            tooltip: translate('Back'),
+            tooltip: l10n.commonBack,
             icon: Icons.chevron_left_rounded,
             onPressed: () {
               selectedItems.clear();
@@ -1415,7 +1468,7 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
           ),
           const SizedBox(width: 4),
           _VibeToolbarIconBtn(
-            tooltip: translate('Parent directory'),
+            tooltip: l10n.ftToolbarParentDir,
             icon: Icons.arrow_upward_rounded,
             iconSize: 15,
             onPressed: () {
@@ -1425,7 +1478,7 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
           ),
           const SizedBox(width: 4),
           _VibeToolbarIconBtn(
-            tooltip: translate('Home'),
+            tooltip: l10n.ftToolbarHomeDir,
             icon: Icons.home_outlined,
             iconSize: 16,
             onPressed: () {
@@ -1435,7 +1488,7 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
           ),
           const SizedBox(width: 4),
           _VibeToolbarIconBtn(
-            tooltip: translate('Refresh File'),
+            tooltip: l10n.ftToolbarRefresh,
             icon: Icons.refresh_rounded,
             iconSize: 15,
             onPressed: () => controller.refresh(),
@@ -1455,7 +1508,7 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
           ),
           const SizedBox(width: 8),
           _VibeToolbarIconBtn(
-            tooltip: translate('Create Folder'),
+            tooltip: l10n.ftActionCreateFolder,
             icon: Icons.create_new_folder_outlined,
             iconSize: 16,
             onPressed: _showCreateFolderDialog,
@@ -1773,7 +1826,7 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
   Widget _buildMoreMenuButton(VibeGlassTheme glass) {
     return Builder(
       builder: (btnCtx) => _VibeToolbarIconBtn(
-        tooltip: translate('More'),
+        tooltip: context.vibeL10n.ftToolbarMore,
         icon: Icons.more_horiz_rounded,
         iconSize: 16,
         onPressed: () {
@@ -1796,7 +1849,7 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
             minWidth: 236,
             entries: [
               VibeGlassMenuToggleItem(
-                label: translate('Show Hidden Files'),
+                label: l10n.ftMenuShowHiddenFiles,
                 icon: Icons.visibility_outlined,
                 value: controller.options.value.showHidden,
                 style: VibeGlassMenuToggleStyle.checkmark,
@@ -1818,13 +1871,13 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
                 onTap: () => controller.refresh(),
               ),
               VibeGlassMenuItem(
-                label: translate('Select All'),
+                label: l10n.ftMenuSelectAll,
                 icon: Icons.check_box_outlined,
                 shortcut: '⌘ A',
                 onTap: () => selectedItems.selectAll(_filteredEntries()),
               ),
               VibeGlassMenuItem(
-                label: translate('Unselect All'),
+                label: l10n.ftMenuUnselectAll,
                 icon: Icons.check_box_outline_blank_rounded,
                 onTap: () => selectedItems.clear(),
               ),
@@ -2060,14 +2113,14 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
         ),
       if (canRename)
         VibeGlassMenuItem(
-          label: translate('Rename'),
+          label: context.vibeL10n.ftMenuRename,
           icon: Icons.drive_file_rename_outline_rounded,
           onTap: () => controller.renameAction(entry, isLocal),
         ),
       if (!entry.isDrive) ...[
         const VibeGlassMenuDivider(),
         VibeGlassMenuItem(
-          label: translate('Delete'),
+          label: context.vibeL10n.ftMenuDelete,
           icon: Icons.delete_outline_rounded,
           danger: true,
           onTap: () {
@@ -3050,6 +3103,7 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
     }
 
     if (job.state == JobState.error) {
+      final friendlyErr = formatVibeTransferError(job.err, l10n);
       return Row(
         children: [
           _statusPill(
@@ -3061,13 +3115,13 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
                 ? const Color(0xFFFDA4AF)
                 : const Color(0xFFBE123C),
           ),
-          if (job.err.isNotEmpty) ...[
+          if (friendlyErr.isNotEmpty) ...[
             const SizedBox(width: 8),
             Expanded(
               child: Tooltip(
-                message: job.err,
+                message: friendlyErr,
                 child: Text(
-                  job.err,
+                  friendlyErr,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 11, color: glass.textMuted),

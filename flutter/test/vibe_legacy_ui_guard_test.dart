@@ -64,6 +64,7 @@ const Set<String> _zeroBackdropFilterFiles = {
   'lib/desktop/widgets/vibe_kvm_setup_dialog.dart',
   'lib/desktop/widgets/vibe_desk_sync_shortcut_dialog.dart',
   'lib/desktop/widgets/vibe_desk_sync_settings_card.dart',
+  'lib/desktop/widgets/vibe_port_forward_popover.dart',
   'lib/desktop/widgets/vibe_tailscale_settings_card.dart',
   'lib/desktop/widgets/vibe_tailscale_security_dialogs.dart',
   // iOS / iPadOS remote-video overlays, sheets & devtools surfaces (IOS-3..IOS-14).
@@ -91,9 +92,10 @@ const Set<String> _zeroBackdropFilterFiles = {
   'lib/mobile/widgets/vibe_ios_virtual_mac_keyboard.dart',
 };
 
-/// iOS remote-video overlay modules must also avoid mounting `VibeGlassCard`
+/// Remote-video overlay modules must also avoid mounting `VibeGlassCard`
 /// (which applies a `BackdropFilter` by default) over 60/120fps remote frames.
-const Set<String> _iosZeroGlassCardOverlayFiles = {
+const Set<String> _zeroGlassCardOverlayFiles = {
+  'lib/desktop/widgets/vibe_port_forward_popover.dart',
   'lib/mobile/pages/vibe_ios_remote_page.dart',
   'lib/mobile/pages/vibe_ios_port_forward_sheet.dart',
   'lib/mobile/widgets/vibe_ios_action_sheet.dart',
@@ -437,10 +439,10 @@ const bad3 = MyTheme.accent;
       _ForbiddenLegacyRule(
         'VibeGlassCard-over-video',
         RegExp(r'\bVibeGlassCard\b'),
-        'Avoid mounting blurred VibeGlassCard directly over 60/120fps iOS remote video.',
+        'Avoid mounting blurred VibeGlassCard directly over 60/120fps remote video.',
       ),
     ];
-    for (final relPath in _iosZeroGlassCardOverlayFiles) {
+    for (final relPath in _zeroGlassCardOverlayFiles) {
       final file = File('${flutterRoot.path}/$relPath');
       expect(file.existsSync(), isTrue, reason: 'Missing expected file $relPath');
       violations.addAll(

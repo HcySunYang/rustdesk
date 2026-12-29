@@ -963,6 +963,7 @@ class _VibeKvmSetupDialogState extends State<VibeKvmSetupDialog> {
           const SizedBox(height: 12),
           // Permanent Hard Local Escape box
           Container(
+            key: const ValueKey('vibe-kvm-hard-escape-box'),
             padding: const EdgeInsets.all(11),
             decoration: BoxDecoration(
               color: glass.coralSoft,
@@ -992,7 +993,7 @@ class _VibeKvmSetupDialogState extends State<VibeKvmSetupDialog> {
                     Wrap(
                       spacing: 4,
                       children: [
-                        for (final cap in const ['Ctrl', 'Opt', 'Cmd', 'Esc'])
+                        for (final cap in const ['⌃', '⌥', '⌘', '⎋'])
                           Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 6,

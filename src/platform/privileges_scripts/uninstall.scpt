@@ -5,4 +5,4 @@ set sh2 to "/bin/rm -f /Library/LaunchDaemons/com.carriez.RustDesk_service.plist
 set sh3 to "/bin/rm -f /Library/LaunchAgents/com.carriez.RustDesk_server.plist " & quoted form of legacy_agent & ";"
 
 set sh to sh1 & sh2 & sh3
-do shell script sh with prompt "RustDesk wants to unload daemon" with administrator privileges
+do shell script sh with prompt "RustDesk wants to remove its background service" with administrator privileges

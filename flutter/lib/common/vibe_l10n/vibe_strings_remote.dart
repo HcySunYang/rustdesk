@@ -369,6 +369,13 @@ abstract interface class VibeRemoteStrings {
   String get pfRemovePortTooltip;
   String get pfCustomInputHint;
   String get pfCustomAddButton;
+  String get pfPresetNextJsTitle;
+  String get pfPresetNextJsTag;
+  String get pfPresetViteTitle;
+  String get pfPresetViteTag;
+  String get pfPresetApiTitle;
+  String get pfPresetApiTag;
+  String pfPresetRoute(int port);
   String get pfErrEmptyInput;
   String get pfErrInvalidPortRange;
   String get pfErrInvalidPairFormat;
@@ -421,13 +428,32 @@ abstract interface class VibeRemoteStrings {
   String ftSelectedCount(int count);
   String get ftLocalMacFallback;
   String get ftSessionReady;
-  String get ftRouteP2pE2ee;
   String get ftRouteP2p;
-  String get ftRouteRelayE2ee;
   String get ftRouteRelay;
   String get ftRouteConnecting;
   String get ftOpenDesktop;
   String get ftDropToSendHint;
+  String get ftActionCreateFolder;
+  String get ftCreateFolderHint;
+  String get ftInvalidFolderName;
+  String get ftToolbarParentDir;
+  String get ftToolbarHomeDir;
+  String get ftToolbarRefresh;
+  String get ftToolbarMore;
+  String get ftMenuShowHiddenFiles;
+  String get ftMenuSelectAll;
+  String get ftMenuUnselectAll;
+  String get ftMenuRename;
+  String get ftMenuDelete;
+  String get ftErrPermissionDenied;
+  String get ftErrNotFound;
+  String get ftErrDiskFull;
+  String get ftErrAlreadyExists;
+  String get ftErrIsDirectory;
+  String get ftErrTimeout;
+  String get ftErrConnectionLost;
+  String get ftErrTransferDisabled;
+  String get ftErrGeneric;
   String get ftSend;
   String ftSendCount(int count);
   String get ftReceive;
@@ -1302,18 +1328,17 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get pfWindowTitle => '端口转发';
   @override
-  String get pfStatusIsolatedTag => '独立隧道 · 主桌面隔离';
+  String get pfStatusIsolatedTag => '本机访问';
   @override
-  String get pfStatusStandaloneTag => '独立窗口 · 实时监听';
+  String get pfStatusStandaloneTag => '独立窗口';
   @override
   String get pfCustomRulesHeader => '自定义转发规则';
   @override
-  String get pfFooterNote =>
-      '仅映射远程 localhost 至本机 127.0.0.1；隧道异常或关闭与当前远控桌面会话隔离。';
+  String get pfFooterNote => '仅限本机访问（127.0.0.1），不影响远程桌面会话。';
   @override
-  String get pfPopoverTitle => '一键端口转发';
+  String get pfPopoverTitle => '端口转发';
   @override
-  String get pfPopoverSubtitle => '将远程 Mac localhost 实时映射至本机浏览';
+  String get pfPopoverSubtitle => '将远程 Mac 本地服务映射至本机浏览器';
   @override
   String get pfOpenStandaloneTooltip => '在独立窗口打开端口转发';
   @override
@@ -1323,9 +1348,9 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get pfBannerEmpty => '当前无活跃端口转发 · 开关任意端口即启用';
   @override
-  String get pfActivateSaved => '一键激活';
+  String get pfActivateSaved => '全部启用';
   @override
-  String get pfTunnelActiveHint => '隧道活跃 · 独立通道转发';
+  String get pfTunnelActiveHint => '转发已开启';
   @override
   String get pfOpenLocalBrowser => '本地浏览器打开 ↗';
   @override
@@ -1341,6 +1366,20 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get pfCustomAddButton => '+ 添加';
   @override
+  String get pfPresetNextJsTitle => 'Next.js Web 应用';
+  @override
+  String get pfPresetNextJsTag => '前端';
+  @override
+  String get pfPresetViteTitle => 'Vite 开发服务';
+  @override
+  String get pfPresetViteTag => '开发服务';
+  @override
+  String get pfPresetApiTitle => '本地 API 服务';
+  @override
+  String get pfPresetApiTag => '接口';
+  @override
+  String pfPresetRoute(int port) => '远端 :$port → 127.0.0.1:$port';
+  @override
   String get pfErrEmptyInput => '请输入端口号（如 4000 或 3001:3000）';
   @override
   String get pfErrInvalidPortRange => '端口号必须是 1–65535 的整数';
@@ -1353,12 +1392,12 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get pfErrInvalidFormat => '格式无效，请输入 端口、本地:远程 或 本地:主机:远程';
   @override
-  String pfErrTunnelStream(String detail) => '独立端口隧道异常：$detail';
+  String pfErrTunnelStream(String detail) => '端口转发连接异常：$detail';
   @override
-  String pfErrTunnelStartFailed(String detail) => '启动独立端口隧道失败：$detail';
+  String pfErrTunnelStartFailed(String detail) => '启动端口转发失败：$detail';
   @override
   String get pfErrPasswordRequired =>
-      '独立端口隧道需要设备密码验证，请使用独立端口窗口或确认本机信任设备';
+      '端口转发需要验证设备密码，请打开独立端口窗口或确认信任此设备';
   @override
   String pfErrLocalPortOccupiedByCustom(int port) =>
       '本地端口 :$port 已被自定义转发规则占用';
@@ -1451,19 +1490,57 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get ftSessionReady => '会话就绪';
   @override
-  String get ftRouteP2pE2ee => '直连 P2P · E2EE';
+  String get ftRouteP2p => '直连';
   @override
-  String get ftRouteP2p => '直连 P2P';
+  String get ftRouteRelay => '中继';
   @override
-  String get ftRouteRelayE2ee => '中继通道 · E2EE';
-  @override
-  String get ftRouteRelay => '中继通道';
-  @override
-  String get ftRouteConnecting => '加密通道建立中';
+  String get ftRouteConnecting => '连接中…';
   @override
   String get ftOpenDesktop => '进入桌面';
   @override
   String get ftDropToSendHint => '松开以发送到远端当前目录';
+  @override
+  String get ftActionCreateFolder => '新建文件夹';
+  @override
+  String get ftCreateFolderHint => '请输入文件夹名称';
+  @override
+  String get ftInvalidFolderName => '文件夹名称无效';
+  @override
+  String get ftToolbarParentDir => '上级目录';
+  @override
+  String get ftToolbarHomeDir => '主目录';
+  @override
+  String get ftToolbarRefresh => '刷新';
+  @override
+  String get ftToolbarMore => '更多';
+  @override
+  String get ftMenuShowHiddenFiles => '显示隐藏文件';
+  @override
+  String get ftMenuSelectAll => '全选';
+  @override
+  String get ftMenuUnselectAll => '取消全选';
+  @override
+  String get ftMenuRename => '重命名';
+  @override
+  String get ftMenuDelete => '删除';
+  @override
+  String get ftErrPermissionDenied => '无访问权限，请检查目录权限';
+  @override
+  String get ftErrNotFound => '找不到指定文件或目录';
+  @override
+  String get ftErrDiskFull => '目标磁盘空间不足';
+  @override
+  String get ftErrAlreadyExists => '目标位置已存在同名文件';
+  @override
+  String get ftErrIsDirectory => '目标路径为文件夹，无法写入';
+  @override
+  String get ftErrTimeout => '传输超时，请重试';
+  @override
+  String get ftErrConnectionLost => '连接中断，请重连后重试';
+  @override
+  String get ftErrTransferDisabled => '对端未开启文件传输权限';
+  @override
+  String get ftErrGeneric => '传输未能完成，请重试';
   @override
   String get ftSend => '发送';
   @override
@@ -1523,7 +1600,7 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get ftQueueIdle => '空闲就绪';
   @override
-  String get ftQueueReadyHint => '端到端加密通道已建立 · 随时可拖入文件';
+  String get ftQueueReadyHint => '可直接拖入文件开始传输';
   @override
   String get ftQueueResumeAll => '全部恢复';
   @override
@@ -1686,7 +1763,7 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get chatDefaultTitle => '远控消息';
   @override
-  String get chatHeaderSubtitle => '对端消息 · 可拖拽/折叠';
+  String get chatHeaderSubtitle => '会话消息';
   @override
   String get chatCollapseTooltip => '收起为胶囊';
   @override
@@ -1719,7 +1796,7 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   String canvasDropHeadline(String targetLabel) =>
       targetLabel == 'Desktop' ? '松手上传至远端桌面' : '松手上传至远端 $targetLabel';
   @override
-  String get canvasDropSubheadline => '支持文件与文件夹 · 独立加密通道传输，不中断当前画面';
+  String get canvasDropSubheadline => '支持文件与文件夹，不影响当前画面';
   @override
   String get canvasDropViewOnlyBlocked => '当前为只读模式，无法拖放上传文件';
   @override
@@ -1739,7 +1816,7 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get canvasDropConnectTimeout => '文件传输通道连接超时，请稍后重试';
   @override
-  String get canvasDropPasswordRequired => '独立文件传输需要设备密码，请使用「文件传输」窗口';
+  String get canvasDropPasswordRequired => '文件传输需要验证设备密码，请打开「文件传输」窗口';
   @override
   String get canvasDropNoValidFiles => '未找到可上传的本地文件或文件夹';
   @override
@@ -2548,14 +2625,14 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   @override
   String get pfWindowTitle => 'Port Forwarding';
   @override
-  String get pfStatusIsolatedTag => 'Isolated Tunnel';
+  String get pfStatusIsolatedTag => 'Local Only';
   @override
-  String get pfStatusStandaloneTag => 'Standalone · Live';
+  String get pfStatusStandaloneTag => 'Standalone';
   @override
   String get pfCustomRulesHeader => 'Custom Forwarding Rules';
   @override
   String get pfFooterNote =>
-      'Maps remote localhost to 127.0.0.1 only. Tunnel errors are isolated from your desktop session.';
+      'Accessible from this Mac only (127.0.0.1) without affecting your remote desktop session.';
   @override
   String get pfPopoverTitle => 'Port Forwarding';
   @override
@@ -2575,7 +2652,7 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   @override
   String get pfActivateSaved => 'Activate';
   @override
-  String get pfTunnelActiveHint => 'Tunnel active · Isolated channel';
+  String get pfTunnelActiveHint => 'Forwarding active';
   @override
   String get pfOpenLocalBrowser => 'Open in Browser ↗';
   @override
@@ -2590,6 +2667,20 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String get pfCustomInputHint => 'Enter port (e.g. 4000 or 3001:3000)…';
   @override
   String get pfCustomAddButton => '+ Add';
+  @override
+  String get pfPresetNextJsTitle => 'Next.js Web App';
+  @override
+  String get pfPresetNextJsTag => 'Frontend';
+  @override
+  String get pfPresetViteTitle => 'Vite Dev Server';
+  @override
+  String get pfPresetViteTag => 'Dev Server';
+  @override
+  String get pfPresetApiTitle => 'Local API Server';
+  @override
+  String get pfPresetApiTag => 'API';
+  @override
+  String pfPresetRoute(int port) => 'Remote :$port → 127.0.0.1:$port';
   @override
   String get pfErrEmptyInput => 'Enter a port (e.g. 4000 or 3001:3000)';
   @override
@@ -2607,13 +2698,13 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String get pfErrInvalidFormat =>
       'Invalid format. Use port, local:remote, or local:host:remote';
   @override
-  String pfErrTunnelStream(String detail) => 'Port tunnel error: $detail';
+  String pfErrTunnelStream(String detail) => 'Port forwarding error: $detail';
   @override
   String pfErrTunnelStartFailed(String detail) =>
-      'Failed to start port tunnel: $detail';
+      'Failed to start port forwarding: $detail';
   @override
   String get pfErrPasswordRequired =>
-      'Device password required for isolated tunnel. Open the standalone Ports window or trust this Mac.';
+      'Device password required for port forwarding. Open the standalone Ports window or trust this Mac.';
   @override
   String pfErrLocalPortOccupiedByCustom(int port) =>
       'Local port :$port is already used by a custom rule';
@@ -2707,19 +2798,58 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   @override
   String get ftSessionReady => 'Ready';
   @override
-  String get ftRouteP2pE2ee => 'Direct P2P · E2EE';
-  @override
-  String get ftRouteP2p => 'Direct P2P';
-  @override
-  String get ftRouteRelayE2ee => 'Relay · E2EE';
+  String get ftRouteP2p => 'Direct';
   @override
   String get ftRouteRelay => 'Relay';
   @override
-  String get ftRouteConnecting => 'Securing Channel…';
+  String get ftRouteConnecting => 'Connecting…';
   @override
   String get ftOpenDesktop => 'Open Desktop';
   @override
   String get ftDropToSendHint => 'Drop to send to remote folder';
+  @override
+  String get ftActionCreateFolder => 'New Folder';
+  @override
+  String get ftCreateFolderHint => 'Enter folder name';
+  @override
+  String get ftInvalidFolderName => 'Invalid folder name';
+  @override
+  String get ftToolbarParentDir => 'Parent Folder';
+  @override
+  String get ftToolbarHomeDir => 'Home';
+  @override
+  String get ftToolbarRefresh => 'Refresh';
+  @override
+  String get ftToolbarMore => 'More';
+  @override
+  String get ftMenuShowHiddenFiles => 'Show Hidden Files';
+  @override
+  String get ftMenuSelectAll => 'Select All';
+  @override
+  String get ftMenuUnselectAll => 'Deselect All';
+  @override
+  String get ftMenuRename => 'Rename';
+  @override
+  String get ftMenuDelete => 'Delete';
+  @override
+  String get ftErrPermissionDenied => 'Permission denied. Check folder access.';
+  @override
+  String get ftErrNotFound => 'File or folder not found';
+  @override
+  String get ftErrDiskFull => 'Not enough disk space';
+  @override
+  String get ftErrAlreadyExists => 'A file with the same name already exists';
+  @override
+  String get ftErrIsDirectory => 'Target path is a folder';
+  @override
+  String get ftErrTimeout => 'Transfer timed out. Please retry.';
+  @override
+  String get ftErrConnectionLost => 'Connection interrupted. Please retry.';
+  @override
+  String get ftErrTransferDisabled =>
+      'File transfer is disabled on the remote Mac';
+  @override
+  String get ftErrGeneric => 'Transfer could not be completed. Please retry.';
   @override
   String get ftSend => 'Send';
   @override
@@ -2785,7 +2915,7 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   @override
   String get ftQueueIdle => 'Idle';
   @override
-  String get ftQueueReadyHint => 'End-to-end encrypted · Ready for drag & drop';
+  String get ftQueueReadyHint => 'Drop files to start transferring';
   @override
   String get ftQueueResumeAll => 'Resume All';
   @override
@@ -2950,7 +3080,7 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   @override
   String get chatDefaultTitle => 'Remote Chat';
   @override
-  String get chatHeaderSubtitle => 'Peer chat · Drag or collapse';
+  String get chatHeaderSubtitle => 'Session Messages';
   @override
   String get chatCollapseTooltip => 'Collapse to pill';
   @override
@@ -2988,7 +3118,7 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
       'Drop to upload to remote $targetLabel';
   @override
   String get canvasDropSubheadline =>
-      'Files & folders supported · Isolated encrypted transfer';
+      'Supports files and folders without interrupting your session';
   @override
   String get canvasDropViewOnlyBlocked =>
       'Cannot upload files while View-Only mode is active';
@@ -3014,7 +3144,7 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
       'File transfer channel timed out. Please try again.';
   @override
   String get canvasDropPasswordRequired =>
-      'Isolated transfer requires device password. Use the File Transfer window.';
+      'File transfer requires the device password. Open the File Transfer window.';
   @override
   String get canvasDropNoValidFiles =>
       'No readable local files or folders were found';

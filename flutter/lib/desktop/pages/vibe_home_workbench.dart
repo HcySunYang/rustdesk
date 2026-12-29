@@ -4148,7 +4148,6 @@ class _VibeDeviceCard extends StatelessWidget {
           ? l10n.kvmStatusPausedLabel
           : (isTb ? l10n.kvmStatusThunderboltDirect : l10n.kvmStatusActiveLabel),
       if (routeLabel.isNotEmpty) routeLabel,
-      if (!isPaused) l10n.kvmStatusZeroVideo,
     ];
 
     return Container(

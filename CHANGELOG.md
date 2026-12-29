@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed
+- **macOS 进阶模块生产化脱敏与原生 Runner 清零（MAC-2）**：
+  - **Tailscale 设置卡**（`vibe_tailscale_settings_card.dart`、`vibe_strings_tailscale.dart`）：移除顶部技术探测层级徽章（`LocalAPI` / `tailscaled` / `CLI` / 仅网卡特征），未检测到运行态时收敛为紧凑单行提示，信任设备列表隐藏裸安全指纹，全面清洗「阿里云 / 我方服务器 / 我方信令 / 我方中继 / `utun` / `TOFU` / 钉扎 / `Ed25519 SHA-256`」等内部术语。
+  - **KVM 键鼠共享与 Desk Sync 联动作息**（`vibe_kvm_setup_dialog.dart`、`vibe_home_workbench.dart`、`vibe_strings_kvm.dart`、`vibe_strings_desk_sync.dart`）：移除状态条 `0 视频采集` 徽章，全面清洗 PRD 自夸/自辩与底层网卡术语（`3 秒启用`、`0 额外权限`、`0 权限`、`bridge0`、`绝不锁死`、`绝不弹紫色录屏标`、`零隐私风险`、`运行期即时热生效` 等），并将 KVM 硬逃逸键帽统一为 macOS 原生符号 `⌃ ⌥ ⌘ ⎋`。
+  - **端口转发**（`vibe_port_forward_popover.dart`、`vibe_port_forward_controller.dart`、`vibe_strings_remote.dart`）：移除 `' · Mux'` 协议后缀与架构自语，预设标题/标签/路由展示全面接入 `VibeL10n` 双语表，并将远控视频画布之上的 `VibeGlassCard` 替换为零 `BackdropFilter` 高拟真 `VibeGlass` 容器。
+  - **文件传输与轻聊天**（`vibe_file_transfer_view.dart`、`vibe_strings_remote.dart`）：将全部 15 处旧 `translate(...)` 迁出至 `VibeL10n`，通道状态胶囊去除 `E2EE` 后缀并收敛为「直连 / 中继 / 连接中…」，新增 `formatVibeTransferError()` 对原始 OS/Rust `job.err` 做友好双语映射，轻聊天副标题收敛为「会话消息 / Session Messages」。
+  - **macOS 原生 Runner 与授权提示层**（`Info.plist`、`MainMenu.xib`、`src/platform/privileges_scripts/{install,uninstall}.scpt`）：移除未使用的 `NSMicrophoneUsageDescription` 权限声明，将初始菜单项 `Preferences…` 更新为 `Settings…`，并将后台守护安装/卸载系统授权文案产品化为 `background service`。
 - **macOS 核心面生产化 UI 收口（MAC-1）**：
   - 将 `macos / MacOS` 重复系统前缀清洗下沉至 `VibeDeviceItem.metadataLine` 单一真相源（macOS 首页卡片、原生托盘 tooltip 与 iOS 卡片三端共用），并在 `main.dart` 为 macOS 跳过上游 RustDesk `checkUpdate()`。
   - 首页星港工作台顶栏在线态降噪（正常在线不展示冗余「服务正常」胶囊，仅在被控关闭/连接中/连接异常时展示零域名状态提示），清洗权限卡底脚、硬编码底栏及旧 `translate('Copied')` 至 `VibeL10n`，并移除同 Tailnet 发现设备列表中的裸密钥指纹。
@@ -22,6 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - 清洗全量 iOS PRD 自夸/防御性/架构解释文案及残留占位文案，并规范化 iOS 设备卡片 `macos / MacOS` 重复系统前缀展示。
 
 ### Fixed
+- **macOS 原生托盘首帧英文闪现与跨边拖拽取消提示本地化（MAC-2）**：在 `MainFlutterWindow.swift` 中为 `VibeStatusBarController` 与 `VibeKvmDragProgressOverlayController` 增加基于 `Locale.preferredLanguages` 的中/英默认回退文案，消除中文系统启动瞬间托盘菜单英文回退闪现，并使跨边拖拽取消按钮 tooltip 与 VoiceOver 无障碍描述（`setAccessibilityLabel`）完整消费 Flutter 本地化文本。
 - **macOS 存量升级原生 Metal 恢复与全链路路由/QoS 一致性（MAC-1）**：
   - 新增幂等 `normalizeLegacyVibeMacOsMetalOptions()` 并在 macOS 主窗与远控子窗启动时执行，将旧测试版遗留的非默认 Metal 开关/缩放/CAS 配置复位为 `Y` / `bicubic` / `0`（默认态或全新安装零写入）。
   - 在 `QualityMonitorModel`、`VibeNetworkHud`、`VibeP2pDiagnosticsCard` 与 `remote_page.dart` 全链路统一接入 `resolveIsDirectRoute()`，彻底修复 `TS/DERP` 与 `P2P/TS-Relay` 在 `direct = true` 下误判为直连、误亮 HUD 珊瑚红 QoS 告警以及从降级直连热切至 Tailscale 中继时残留告警横幅的缺陷。
@@ -29,5 +36,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **iOS 链路直连/中继判定一致性**：新增单一判定源 `resolveIsDirectRoute()`，统一 `VibeIosDiagnosticsSheet` 与 `VibeIosActionSheet` 的直连/中继判定，修复 Tailscale DERP / PeerRelay 在 `direct = true` 下被误判为绿色直连的问题。
 
 ### Added
+- 新增 macOS 全量生产化防回流静态守卫与默认组件不变量单测 `flutter/test/vibe_macos_production_guard_test.dart`（覆盖 17 个 macOS 生产 UI 文件、5 张 `vibe_strings_*.dart` 文案表、`Info.plist`、`MainMenu.xib`、`MainFlutterWindow.swift` 及 `privileges_scripts/*.scpt`），并将 `vibe_port_forward_popover.dart` 纳入 `vibe_legacy_ui_guard_test.dart` 的零 `BackdropFilter` / 零 `VibeGlassCard` 双重守卫（795 项 Flutter 单测与 756 项 Rust 核心单测全绿）。
 - 新增 `docs/viberemote/design/macos-production-polish-spec.md` 规格书及 `MAC-1` 回归单测，覆盖 `normalizeLegacyVibeMacOsMetalOptions` 幂等复位、`VibeDeviceItem.metadataLine` 跨端清洗、`QualityMonitorModel` / `VibeNetworkHud` / `VibeP2pDiagnosticsCard` 的 `TS/DERP` & `P2P/TS-Relay` 判定与默认隐藏 L3 跑分及脱敏报告零明文 IPv4（785 项 Flutter 测试与双静态守卫全绿）。
 - 新增 iOS 生产界面防回流静态守卫与回归单测，覆盖 TestFlight / `itms-beta://` / 私服域名 / 研发术语零泄露、`TS/DERP` 路由判定及遗留 Metal 配置启动复位（782 项 Flutter 测试全绿）。

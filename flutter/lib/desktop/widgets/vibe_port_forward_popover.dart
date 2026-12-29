@@ -164,87 +164,117 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
     final resolvedError =
         widget.lastErrorState?.localize(l10n) ?? widget.lastError;
     final inlineValidationText = _inlineValidationError?.localize(l10n);
+    final surfaceBg = glass.isDark
+        ? const Color.fromRGBO(22, 30, 48, 0.96)
+        : const Color.fromRGBO(249, 251, 255, 0.97);
+    final borderColor = glass.isDark
+        ? const Color.fromRGBO(255, 255, 255, 0.14)
+        : const Color.fromRGBO(15, 23, 42, 0.09);
 
-    return VibeGlassCard(
+    return Container(
       key: VibePortForwardCardView.cardKey,
-      elevated: true,
-      borderRadius: glass.panelRadius,
-      padding: const EdgeInsets.all(18),
-      child: Material(
-        type: MaterialType.transparency,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _buildHeader(glass, l10n),
-            const SizedBox(height: 12),
-            _buildStatusBanner(glass, l10n, activeCount),
-            if (resolvedError != null && resolvedError.trim().isNotEmpty) ...[
-              const SizedBox(height: 10),
-              _buildErrorBanner(glass, resolvedError),
-            ],
-            const SizedBox(height: 12),
-            Flexible(
-              child: SingleChildScrollView(
-                physics: const ClampingScrollPhysics(),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (var i = 0; i < kVibePortForwardPresets.length; i++) ...[
-                      _buildPresetCard(
-                        glass,
-                        l10n,
-                        kVibePortForwardPresets[i],
-                      ),
-                      if (i < kVibePortForwardPresets.length - 1)
-                        const SizedBox(height: 9),
-                    ],
-                    if (customEntries.isNotEmpty) ...[
-                      const SizedBox(height: 12),
-                      Text(
-                        l10n.pfCustomRulesHeader,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: glass.textSecondary,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      for (var i = 0; i < customEntries.length; i++) ...[
-                        _buildCustomEntryCard(glass, l10n, customEntries[i]),
-                        if (i < customEntries.length - 1)
+      decoration: BoxDecoration(
+        color: surfaceBg,
+        borderRadius: BorderRadius.circular(glass.panelRadius),
+        border: Border.all(color: borderColor, width: 1),
+        boxShadow: [
+          BoxShadow(
+            color: glass.isDark
+                ? const Color.fromRGBO(2, 6, 23, 0.60)
+                : const Color.fromRGBO(15, 23, 42, 0.16),
+            blurRadius: 30,
+            offset: const Offset(0, 12),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(glass.panelRadius - 1),
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Material(
+            type: MaterialType.transparency,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildHeader(glass, l10n),
+                const SizedBox(height: 12),
+                _buildStatusBanner(glass, l10n, activeCount),
+                if (resolvedError != null &&
+                    resolvedError.trim().isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  _buildErrorBanner(glass, resolvedError),
+                ],
+                const SizedBox(height: 12),
+                Flexible(
+                  child: SingleChildScrollView(
+                    physics: const ClampingScrollPhysics(),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (var i = 0;
+                            i < kVibePortForwardPresets.length;
+                            i++) ...[
+                          _buildPresetCard(
+                            glass,
+                            l10n,
+                            kVibePortForwardPresets[i],
+                          ),
+                          if (i < kVibePortForwardPresets.length - 1)
+                            const SizedBox(height: 9),
+                        ],
+                        if (customEntries.isNotEmpty) ...[
+                          const SizedBox(height: 12),
+                          Text(
+                            l10n.pfCustomRulesHeader,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: glass.textSecondary,
+                            ),
+                          ),
                           const SizedBox(height: 8),
+                          for (var i = 0; i < customEntries.length; i++) ...[
+                            _buildCustomEntryCard(
+                              glass,
+                              l10n,
+                              customEntries[i],
+                            ),
+                            if (i < customEntries.length - 1)
+                              const SizedBox(height: 8),
+                          ],
+                        ],
                       ],
-                    ],
-                  ],
+                    ),
+                  ),
                 ),
-              ),
-            ),
-            const SizedBox(height: 12),
-            _buildCustomInputRow(glass, l10n),
-            if (inlineValidationText != null) ...[
-              const SizedBox(height: 6),
-              Text(
-                inlineValidationText,
-                key: VibePortForwardCardView.customValidationErrorKey,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w500,
-                  color: glass.coral,
+                const SizedBox(height: 12),
+                _buildCustomInputRow(glass, l10n),
+                if (inlineValidationText != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    inlineValidationText,
+                    key: VibePortForwardCardView.customValidationErrorKey,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w500,
+                      color: glass.coral,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                Text(
+                  l10n.pfFooterNote,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: glass.textMuted,
+                    height: 1.35,
+                  ),
                 ),
-              ),
-            ],
-            const SizedBox(height: 10),
-            Text(
-              l10n.pfFooterNote,
-              style: TextStyle(
-                fontSize: 11,
-                color: glass.textMuted,
-                height: 1.35,
-              ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -407,7 +437,7 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
             Flexible(
               flex: 0,
               child: Text(
-                widget.muxEnabled ? '$rightTag · Mux' : rightTag,
+                rightTag,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: glass.monoStyle(
@@ -523,7 +553,7 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      preset.title,
+                      preset.localizedTitle(l10n),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -534,7 +564,7 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
                     ),
                     const SizedBox(height: 1),
                     Text(
-                      'remote:${preset.port} → 127.0.0.1:${preset.port}',
+                      l10n.pfPresetRoute(preset.port),
                       style: glass.monoStyle(
                         fontSize: 10.5,
                         color: glass.textMuted,
@@ -616,7 +646,7 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
                 ),
                 const Spacer(),
                 Text(
-                  preset.tag,
+                  preset.localizedTag(l10n),
                   style: glass.monoStyle(fontSize: 10.5, color: glass.textMuted),
                 ),
               ],

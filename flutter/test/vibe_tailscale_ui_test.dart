@@ -838,7 +838,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('已运行 · Direct 2 台'), findsOneWidget);
+      expect(find.text('已运行 · 直连 2 台'), findsOneWidget);
+      expect(find.textContaining('LocalAPI'), findsNothing);
       expect(
         find.byKey(VibeTailscaleSettingsCard.strictWarningKey),
         findsNothing,
@@ -890,8 +891,10 @@ void main() {
         findsNothing,
       );
 
-      // Forget single peer & clear all
+      // Forget single peer & clear all (raw fingerprints must stay hidden in list)
       expect(find.text('Studio-Mac'), findsOneWidget);
+      expect(find.text('A3F9-7C12-88B0-4E51'), findsNothing);
+      expect(find.text('9D21-4B88-C10F-77A2'), findsNothing);
       final forgetBtn =
           find.byKey(VibeTailscaleSettingsCard.forgetPeerKey('111222333'));
       await tester.ensureVisible(forgetBtn);

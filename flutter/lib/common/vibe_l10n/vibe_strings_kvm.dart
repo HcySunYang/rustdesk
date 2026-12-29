@@ -22,7 +22,6 @@ abstract interface class VibeKvmStrings {
   String get kvmStatusPausedLabel;
   String get kvmStatusConnectingLabel;
   String get kvmStatusThunderboltDirect;
-  String get kvmStatusZeroVideo;
   String kvmFocusBadge(String deviceName);
   String get kvmLocalDeviceName;
   String kvmRouteThunderbolt(int rttMs);
@@ -199,11 +198,9 @@ mixin VibeKvmStringsZhCn implements VibeKvmStrings {
   @override
   String get kvmStatusPausedLabel => '键鼠共享已暂停';
   @override
-  String get kvmStatusConnectingLabel => '正在建立无视频轻量会话…';
+  String get kvmStatusConnectingLabel => '正在建立键鼠共享连接…';
   @override
   String get kvmStatusThunderboltDirect => '雷雳网桥直连';
-  @override
-  String get kvmStatusZeroVideo => '0 视频采集';
   @override
   String kvmFocusBadge(String deviceName) => '焦点：$deviceName';
   @override
@@ -247,7 +244,7 @@ mixin VibeKvmStringsZhCn implements VibeKvmStrings {
   String get kvmPermOpenSettings => '前往授权 →';
   @override
   String get kvmPermZeroScreenRecordingNote =>
-      '零视频轻量会话：无需「录屏与系统录音」权限，绝不弹紫色录屏标';
+      '仅传输键鼠操作，无需「屏幕录制」权限';
   @override
   String get kvmPermRecheckAndContinue => '重新检测并继续';
 
@@ -317,7 +314,7 @@ mixin VibeKvmStringsZhCn implements VibeKvmStrings {
   @override
   String get kvmPrefEdgeSwitchTitle => '屏幕边缘滑动自动切换';
   @override
-  String get kvmPrefEdgeSwitchDesc => '关闭后仅保留快捷键切换，演示或专心写代码零误触';
+  String get kvmPrefEdgeSwitchDesc => '关闭后仅通过快捷键切换，避免写代码或演示时误触';
   @override
   String kvmPrefCornerDeadzoneTitle(int px) => '避开屏幕四角防误触死区 ($px px)';
   @override
@@ -325,18 +322,18 @@ mixin VibeKvmStringsZhCn implements VibeKvmStrings {
   @override
   String get kvmPrefDragDropTitle => '跨边缘原生拖拽文件进对端 App';
   @override
-  String get kvmPrefDragDropDesc => 'Finder 文件拖过边缘直投 Cursor / Chrome AI Chatbox';
+  String get kvmPrefDragDropDesc => '将 Finder 文件拖过屏幕边缘，直接投递到对端应用';
   @override
-  String get kvmPrefPreferThunderboltTitle => '优先 USB-C / 雷雳线直连 (bridge0)';
+  String get kvmPrefPreferThunderboltTitle => '优先使用 USB-C / 雷雳线直连';
   @override
-  String get kvmPrefPreferThunderboltDesc => '插线自动命中低延迟直连，不插自动走企业 Wi-Fi';
+  String get kvmPrefPreferThunderboltDesc => '插线时优先使用有线直连，未插线时自动使用 Wi-Fi';
 
   @override
-  String get kvmHotkeySectionTitle => '快捷键与本地防锁死逃逸';
+  String get kvmHotkeySectionTitle => '快捷键与紧急退出';
   @override
   String get kvmHotkeyToggleLabel => '快速切换焦点热键';
   @override
-  String get kvmHotkeyToggleHint => '点击键帽可重新录入（禁止覆盖硬逃逸键）';
+  String get kvmHotkeyToggleHint => '点击键帽可重新录入（不可覆盖紧急退出键）';
   @override
   String get kvmHotkeyNotSet => '点击录入热键';
   @override
@@ -345,14 +342,14 @@ mixin VibeKvmStringsZhCn implements VibeKvmStrings {
   String get kvmHotkeyClearTooltip => '清除切换热键';
   @override
   String get kvmHotkeyForbiddenEscapeError =>
-      '⌃⌥⌘Esc 与单独 Esc 为本地防锁死硬逃逸键，禁止覆写';
+      '⌃⌥⌘⎋ 与单独 Esc 为紧急退出保留快捷键，不可覆盖';
   @override
-  String get kvmHotkeyNeedModifierError => '请至少包含一个修饰键（Ctrl / Opt / Cmd / Shift）';
+  String get kvmHotkeyNeedModifierError => '请至少包含一个修饰键（⌃ / ⌥ / ⌘ / ⇧）';
   @override
-  String get kvmHotkeyHardEscapeTitle => '本地硬逃逸热键（永久独占）';
+  String get kvmHotkeyHardEscapeTitle => '紧急返回本机';
   @override
   String get kvmHotkeyHardEscapeDesc =>
-      '亦支持 600ms 内连按 3 次 Esc 或断连 1.5s 自动交还本机光标，绝不锁死。';
+      '也可在短时间内连按 3 次 Esc，或断连后自动交还本机光标控制权。';
 
   @override
   String get kvmAdvancedSectionTitle => '高级手感微调（滚动与边缘阻尼）';
@@ -370,13 +367,13 @@ mixin VibeKvmStringsZhCn implements VibeKvmStrings {
   String get kvmAdvancedResetDefaults => '恢复默认手感';
 
   @override
-  String get kvmSetupHotApplyHint => '所有摆位与偏好修改均支持运行期即时热生效，无需断线重连。';
+  String get kvmSetupHotApplyHint => '修改立即生效，无需重新连接。';
   @override
   String get kvmSetupSaveOnly => '仅保存配置';
   @override
   String get kvmSetupSaveAndStart => '保存并开始共享';
   @override
-  String get kvmSetupApplyLive => '应用并热生效';
+  String get kvmSetupApplyLive => '立即应用';
 
   @override
   String kvmTrayHeaderSharing(String peerName) => '键鼠共享中 · $peerName';
@@ -403,7 +400,7 @@ mixin VibeKvmStringsZhCn implements VibeKvmStrings {
   @override
   String get kvmCapsuleReturnedLocal => '← 已返回本机';
   @override
-  String get kvmCapsuleHardEscape => '已强制交还本机控制权 (⌃⌥⌘Esc)';
+  String get kvmCapsuleHardEscape => '已交还本机控制权 (⌃⌥⌘⎋)';
   @override
   String kvmCapsuleRelayWarn(int rttMs) =>
       '中继 $rttMs ms · 建议同 Wi-Fi 或插雷雳线';
@@ -430,7 +427,7 @@ mixin VibeKvmStringsZhCn implements VibeKvmStrings {
   @override
   String get kvmToastLayoutSaved => '键鼠共享摆位配置已保存';
   @override
-  String get kvmToastLayoutApplied => '摆位与偏好已即时热生效';
+  String get kvmToastLayoutApplied => '摆位与偏好已生效';
 
   @override
   String get kvmDragPhasePreparing => '正在准备拖拽文件…';
@@ -510,11 +507,9 @@ mixin VibeKvmStringsEn implements VibeKvmStrings {
   @override
   String get kvmStatusPausedLabel => 'Input Share Paused';
   @override
-  String get kvmStatusConnectingLabel => 'Starting zero-video lightweight session…';
+  String get kvmStatusConnectingLabel => 'Starting Input Share session…';
   @override
   String get kvmStatusThunderboltDirect => 'Thunderbolt Direct';
-  @override
-  String get kvmStatusZeroVideo => '0 Video Capture';
   @override
   String kvmFocusBadge(String deviceName) => 'Focus: $deviceName';
   @override
@@ -562,7 +557,7 @@ mixin VibeKvmStringsEn implements VibeKvmStrings {
   String get kvmPermOpenSettings => 'Authorize →';
   @override
   String get kvmPermZeroScreenRecordingNote =>
-      'Zero-video session: Screen Recording permission is NOT required and no purple indicator appears.';
+      'Transfers keyboard and mouse input only — Screen Recording permission is not required.';
   @override
   String get kvmPermRecheckAndContinue => 'Re-check & Continue';
 
@@ -636,7 +631,7 @@ mixin VibeKvmStringsEn implements VibeKvmStrings {
   String get kvmPrefEdgeSwitchTitle => 'Auto-switch at screen edge';
   @override
   String get kvmPrefEdgeSwitchDesc =>
-      'Turn off to switch via hotkey only — zero accidental triggers while coding';
+      'Turn off to switch via hotkey only and avoid accidental edge triggers';
   @override
   String kvmPrefCornerDeadzoneTitle(int px) =>
       'Avoid screen corners ($px px deadzone)';
@@ -647,21 +642,21 @@ mixin VibeKvmStringsEn implements VibeKvmStrings {
   String get kvmPrefDragDropTitle => 'Cross-edge native file drag & drop';
   @override
   String get kvmPrefDragDropDesc =>
-      'Drag Finder files across the edge straight into Cursor / Chrome AI Chatbox';
+      'Drag files from Finder across the screen edge into apps on the other Mac';
   @override
   String get kvmPrefPreferThunderboltTitle =>
-      'Prefer USB-C / Thunderbolt bridge (bridge0)';
+      'Prefer USB-C / Thunderbolt direct connection';
   @override
   String get kvmPrefPreferThunderboltDesc =>
-      'Auto-selects direct cable link when plugged in; falls back to Wi-Fi seamlessly';
+      'Uses direct cable when connected and falls back to Wi-Fi automatically';
 
   @override
-  String get kvmHotkeySectionTitle => 'Shortcuts & Anti-Lockout Escape';
+  String get kvmHotkeySectionTitle => 'Shortcuts & Escape';
   @override
   String get kvmHotkeyToggleLabel => 'Quick focus switch hotkey';
   @override
   String get kvmHotkeyToggleHint =>
-      'Click keycaps to record (cannot override hard escape)';
+      'Click keycaps to record (cannot override emergency escape)';
   @override
   String get kvmHotkeyNotSet => 'Click to record';
   @override
@@ -670,15 +665,15 @@ mixin VibeKvmStringsEn implements VibeKvmStrings {
   String get kvmHotkeyClearTooltip => 'Clear toggle hotkey';
   @override
   String get kvmHotkeyForbiddenEscapeError =>
-      'Ctrl+Opt+Cmd+Esc and bare Esc are permanently reserved for hard local escape';
+      '⌃⌥⌘⎋ and bare Esc are reserved for emergency escape';
   @override
   String get kvmHotkeyNeedModifierError =>
-      'Include at least one modifier (Ctrl / Opt / Cmd / Shift)';
+      'Include at least one modifier key (⌃ / ⌥ / ⌘ / ⇧)';
   @override
-  String get kvmHotkeyHardEscapeTitle => 'Hard Local Escape (Reserved)';
+  String get kvmHotkeyHardEscapeTitle => 'Return to This Mac';
   @override
   String get kvmHotkeyHardEscapeDesc =>
-      'Also supports triple-Esc within 600ms or 1.5s disconnect auto-return. Never locks out.';
+      'You can also press Esc three times quickly, or control returns automatically if disconnected.';
 
   @override
   String get kvmAdvancedSectionTitle => 'Advanced Tuning (Scroll & Edge Feel)';
@@ -697,13 +692,13 @@ mixin VibeKvmStringsEn implements VibeKvmStrings {
 
   @override
   String get kvmSetupHotApplyHint =>
-      'All layout and preference edits apply live without disconnecting.';
+      'Changes take effect immediately without reconnecting.';
   @override
   String get kvmSetupSaveOnly => 'Save Only';
   @override
   String get kvmSetupSaveAndStart => 'Save & Start Sharing';
   @override
-  String get kvmSetupApplyLive => 'Apply Live';
+  String get kvmSetupApplyLive => 'Apply';
 
   @override
   String kvmTrayHeaderSharing(String peerName) => 'Input Share · $peerName';
@@ -730,7 +725,7 @@ mixin VibeKvmStringsEn implements VibeKvmStrings {
   @override
   String get kvmCapsuleReturnedLocal => '← Returned to This Mac';
   @override
-  String get kvmCapsuleHardEscape => 'Forced Return to This Mac (⌃⌥⌘Esc)';
+  String get kvmCapsuleHardEscape => 'Returned control to This Mac (⌃⌥⌘⎋)';
   @override
   String kvmCapsuleRelayWarn(int rttMs) =>
       'Relay $rttMs ms · Use same Wi-Fi or Thunderbolt cable';
@@ -764,7 +759,7 @@ mixin VibeKvmStringsEn implements VibeKvmStrings {
   @override
   String get kvmToastLayoutSaved => 'Input Share layout saved';
   @override
-  String get kvmToastLayoutApplied => 'Layout & preferences applied live';
+  String get kvmToastLayoutApplied => 'Layout and preferences applied';
 
   @override
   String get kvmDragPhasePreparing => 'Preparing dragged files…';

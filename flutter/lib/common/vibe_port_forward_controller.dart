@@ -24,6 +24,20 @@ class VibePortForwardPreset {
   final int port;
   final String title;
   final String tag;
+
+  String localizedTitle(VibeStrings l10n) => switch (port) {
+        3000 => l10n.pfPresetNextJsTitle,
+        5173 => l10n.pfPresetViteTitle,
+        8080 => l10n.pfPresetApiTitle,
+        _ => title,
+      };
+
+  String localizedTag(VibeStrings l10n) => switch (port) {
+        3000 => l10n.pfPresetNextJsTag,
+        5173 => l10n.pfPresetViteTag,
+        8080 => l10n.pfPresetApiTag,
+        _ => tag,
+      };
 }
 
 const List<VibePortForwardPreset> kVibePortForwardPresets = [

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_file_transfer_view.dart';
 import 'package:flutter_hbb/models/file_model.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -166,6 +167,39 @@ void main() {
         '',
       );
     });
+
+    test('maps raw OS / Rust file transfer errors to friendly bilingual copy',
+        () {
+      expect(formatVibeTransferError('', VibeL10n.zhCn), '');
+      expect(
+        formatVibeTransferError('Permission denied (os error 13)', VibeL10n.zhCn),
+        VibeL10n.zhCn.ftErrPermissionDenied,
+      );
+      expect(
+        formatVibeTransferError('Permission denied (os error 13)', VibeL10n.en),
+        VibeL10n.en.ftErrPermissionDenied,
+      );
+      expect(
+        formatVibeTransferError('No such file or directory (os error 2)', VibeL10n.zhCn),
+        VibeL10n.zhCn.ftErrNotFound,
+      );
+      expect(
+        formatVibeTransferError('No space left on device (os error 28)', VibeL10n.en),
+        VibeL10n.en.ftErrDiskFull,
+      );
+      expect(
+        formatVibeTransferError('Connection reset by peer', VibeL10n.zhCn),
+        VibeL10n.zhCn.ftErrConnectionLost,
+      );
+      expect(
+        formatVibeTransferError('unexpected internal rust panic detail', VibeL10n.zhCn),
+        VibeL10n.zhCn.ftErrGeneric,
+      );
+      expect(
+        formatVibeTransferError('unexpected internal rust panic detail', VibeL10n.en),
+        VibeL10n.en.ftErrGeneric,
+      );
+    });
   });
 
   group('VibeTransferQueueCard widget', () {
@@ -268,6 +302,29 @@ void main() {
       expect(cancelledAll, 1);
       expect(resumedJob?.id, 3);
       expect(removedJob?.id, 2);
+    });
+
+    testWidgets('maps raw job.err to friendly copy in error rows',
+        (tester) async {
+      final errorJob = _makeJob(
+        id: 4,
+        fileName: 'secret.log',
+        state: JobState.error,
+        err: 'Permission denied (os error 13)',
+      );
+
+      await tester.pumpWidget(
+        _wrapWithGlass(
+          VibeTransferQueueCard(
+            jobs: [errorJob],
+            localHomePath: '/Users/dev',
+            remoteHomePath: '/Users/dev',
+          ),
+        ),
+      );
+
+      expect(find.text(VibeL10n.zhCn.ftErrPermissionDenied), findsOneWidget);
+      expect(find.textContaining('os error 13'), findsNothing);
     });
   });
 }

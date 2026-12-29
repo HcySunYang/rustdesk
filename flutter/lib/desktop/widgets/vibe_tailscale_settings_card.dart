@@ -92,21 +92,6 @@ class _VibeTailscaleSettingsCardState extends State<VibeTailscaleSettingsCard> {
     );
   }
 
-  String _tierLabel(String tier, VibeStrings l10n) {
-    switch (tier.trim().toLowerCase()) {
-      case 'localapi_standalone':
-        return l10n.tailscaleStatusTierStandalone;
-      case 'localapi_unix_socket':
-        return l10n.tailscaleStatusTierUnixSocket;
-      case 'cli_fallback':
-        return l10n.tailscaleStatusTierCli;
-      case 'interface_only':
-        return l10n.tailscaleStatusTierInterfaceOnly;
-      default:
-        return '';
-    }
-  }
-
   String _policyDescription(VibeTailscalePolicy policy, VibeStrings l10n) {
     return switch (policy) {
       VibeTailscalePolicy.auto => l10n.tailscalePolicyDescAuto,
@@ -136,7 +121,6 @@ class _VibeTailscaleSettingsCardState extends State<VibeTailscaleSettingsCard> {
           return _buildNotRunningCard(glass, l10n);
         }
 
-        final tierText = isRunning ? _tierLabel(status.detectionTier, l10n) : '';
         final isOff = config.policy == VibeTailscalePolicy.off;
         final isActiveBadge = isRunning && !isOff;
         final statusDotColor = isActiveBadge ? glass.mint : glass.textMuted;
@@ -231,26 +215,6 @@ class _VibeTailscaleSettingsCardState extends State<VibeTailscaleSettingsCard> {
                                 ],
                               ),
                             ),
-                            if (tierText.isNotEmpty)
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 7,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: glass.divider,
-                                  borderRadius:
-                                      BorderRadius.circular(glass.pillRadius),
-                                ),
-                                child: Text(
-                                  tierText,
-                                  style: glass.monoStyle(
-                                    fontSize: 10,
-                                    color: glass.textSecondary,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
                           ],
                         ),
                         const SizedBox(height: 3),
@@ -390,85 +354,73 @@ class _VibeTailscaleSettingsCardState extends State<VibeTailscaleSettingsCard> {
   }
 
   Widget _buildNotRunningCard(VibeGlassTheme glass, VibeStrings l10n) {
-    return Container(
-      key: VibeTailscaleSettingsCard.notRunningCardKey,
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: glass.glassSurface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: glass.isDark ? glass.glassBorderInner : glass.glassBorderOuter,
-          width: 1,
+    return Tooltip(
+      message: l10n.tailscaleStatusNotRunningHint,
+      waitDuration: const Duration(milliseconds: 400),
+      child: Container(
+        key: VibeTailscaleSettingsCard.notRunningCardKey,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: glass.glassSurface,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color:
+                glass.isDark ? glass.glassBorderInner : glass.glassBorderOuter,
+            width: 1,
+          ),
         ),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 30,
-            height: 30,
-            decoration: BoxDecoration(
-              color: glass.divider,
-              borderRadius: BorderRadius.circular(9),
+        child: Row(
+          children: [
+            Container(
+              width: 26,
+              height: 26,
+              decoration: BoxDecoration(
+                color: glass.divider,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              alignment: Alignment.center,
+              child: Icon(
+                Icons.route_rounded,
+                size: 14.5,
+                color: glass.textMuted,
+              ),
             ),
-            alignment: Alignment.center,
-            child: Icon(
-              Icons.route_rounded,
-              size: 16,
-              color: glass.textMuted,
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      l10n.tailscaleCardTitle,
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: glass.textPrimary,
-                      ),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: glass.divider,
-                        borderRadius: BorderRadius.circular(glass.pillRadius),
-                      ),
-                      child: Text(
-                        l10n.tailscaleStatusNotRunning,
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w600,
-                          color: glass.textMuted,
-                        ),
-                      ),
-                    ),
-                  ],
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                l10n.tailscaleCardTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: glass.textPrimary,
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  l10n.tailscaleStatusNotRunningHint,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    height: 1.4,
-                    color: glass.textSecondary,
-                  ),
-                ),
-              ],
+              ),
             ),
-          ),
-        ],
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 8,
+                vertical: 2.5,
+              ),
+              decoration: BoxDecoration(
+                color: glass.divider,
+                borderRadius: BorderRadius.circular(glass.pillRadius),
+              ),
+              child: Text(
+                l10n.tailscaleStatusNotRunning,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                  color: glass.textMuted,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -900,26 +852,14 @@ class _TrustedPeerRow extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 3),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 2,
-                  children: [
-                    Text(
-                      peer.primaryAddressMasked,
-                      style: glass.monoStyle(
-                        fontSize: 11,
-                        color: glass.textSecondary,
-                      ),
-                    ),
-                    if (peer.pkFingerprint.isNotEmpty)
-                      Text(
-                        peer.pkFingerprint,
-                        style: glass.monoStyle(
-                          fontSize: 11,
-                          color: glass.textMuted,
-                        ),
-                      ),
-                  ],
+                Text(
+                  peer.primaryAddressMasked,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: glass.monoStyle(
+                    fontSize: 11,
+                    color: glass.textSecondary,
+                  ),
                 ),
               ],
             ),

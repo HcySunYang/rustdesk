@@ -307,6 +307,17 @@ private final class VibePipWindowSnapshot: NSObject {
     }
 }
 
+private func vibeSystemPrefersChinese() -> Bool {
+    guard let primary = Locale.preferredLanguages.first?.lowercased() else {
+        return false
+    }
+    return primary.hasPrefix("zh")
+}
+
+private func vibeLocalizedFallback(zh: String, en: String) -> String {
+    return vibeSystemPrefersChinese() ? zh : en
+}
+
 private final class VibeStatusBarController: NSObject {
     private let statusItem: NSStatusItem
     private var currentAllowIncoming = true
@@ -451,15 +462,15 @@ private final class VibeStatusBarController: NSObject {
 
         let defaultSvcLabel: String
         if !allowIncoming {
-            defaultSvcLabel = "Incoming Paused"
+            defaultSvcLabel = vibeLocalizedFallback(zh: "已暂停被控", en: "Incoming Paused")
         } else {
             switch svcStatus {
             case "ready":
-                defaultSvcLabel = "Ready"
+                defaultSvcLabel = vibeLocalizedFallback(zh: "服务就绪", en: "Ready")
             case "connecting":
-                defaultSvcLabel = "Connecting…"
+                defaultSvcLabel = vibeLocalizedFallback(zh: "正在连接服务…", en: "Connecting…")
             default:
-                defaultSvcLabel = "Offline"
+                defaultSvcLabel = vibeLocalizedFallback(zh: "服务未就绪", en: "Offline")
             }
         }
         let svcStatusLabel = label("svcStatusLabel", fallback: defaultSvcLabel)
@@ -475,13 +486,16 @@ private final class VibeStatusBarController: NSObject {
                 } else {
                     let rawMeetingTitle = deskLabel(
                         "statusBarMeetingTitle",
-                        fallback: " 🔕 Meeting"
+                        fallback: vibeLocalizedFallback(zh: " 🔕 会议中", en: " 🔕 Meeting")
                     )
                     button.title = rawMeetingTitle.hasPrefix(" ")
                         ? rawMeetingTitle
                         : " \(rawMeetingTitle)"
                 }
-                let deskHeader = deskLabel("header", fallback: "VibeRemote · Desk Sync")
+                let deskHeader = deskLabel(
+                    "header",
+                    fallback: vibeLocalizedFallback(zh: "VibeRemote · 联动作息", en: "VibeRemote · Desk Sync")
+                )
                 button.toolTip = deskHeader
             } else if kvmActive {
                 switch kvmStatus {
@@ -494,13 +508,19 @@ private final class VibeStatusBarController: NSObject {
                 default:
                     button.title = activeIncomingCount > 0 ? " \(activeIncomingCount)" : " •"
                 }
-                let kvmHeader = kvmLabel("header", fallback: "VibeRemote · Input Share")
+                let kvmHeader = kvmLabel(
+                    "header",
+                    fallback: vibeLocalizedFallback(zh: "VibeRemote · 键鼠共享", en: "VibeRemote · Input Share")
+                )
                 let routeSummary = kvmLabel("routeSummary", fallback: "")
                 button.toolTip = routeSummary.isEmpty ? kvmHeader : "\(kvmHeader) · \(routeSummary)"
             } else {
                 button.title = activeIncomingCount > 0 ? " \(activeIncomingCount)" : ""
                 let fallbackTooltip = activeIncomingCount > 0
-                    ? "VibeRemote · \(activeIncomingCount) active"
+                    ? vibeLocalizedFallback(
+                        zh: "VibeRemote · \(activeIncomingCount) 个活跃连入",
+                        en: "VibeRemote · \(activeIncomingCount) active"
+                    )
                     : "VibeRemote"
                 button.toolTip = label("tooltip", fallback: fallbackTooltip)
             }
@@ -802,7 +822,10 @@ private final class VibeStatusBarController: NSObject {
         let devicesHeader = NSMenuItem(
             title: label(
                 "onlineDevicesHeader",
-                fallback: "Online Devices (Click for Desktop)"
+                fallback: vibeLocalizedFallback(
+                    zh: "在线设备（点击直连桌面）",
+                    en: "Online Devices (Click for Desktop)"
+                )
             ),
             action: nil,
             keyEquivalent: ""
@@ -812,7 +835,13 @@ private final class VibeStatusBarController: NSObject {
 
         if onlineDevices.isEmpty {
             let emptyItem = NSMenuItem(
-                title: label("noOnlineDevices", fallback: "No other online devices"),
+                title: label(
+                    "noOnlineDevices",
+                    fallback: vibeLocalizedFallback(
+                        zh: "暂无其他在线设备",
+                        en: "No other online devices"
+                    )
+                ),
                 action: nil,
                 keyEquivalent: ""
             )
@@ -841,17 +870,23 @@ private final class VibeStatusBarController: NSObject {
             }
 
             let moreItem = NSMenuItem(
-                title: label("moreActions", fallback: "File / Terminal / Port Forward"),
+                title: label(
+                    "moreActions",
+                    fallback: vibeLocalizedFallback(
+                        zh: "文件 / 终端 / 端口转发",
+                        en: "File / Terminal / Port Forward"
+                    )
+                ),
                 action: nil,
                 keyEquivalent: ""
             )
             let moreSubmenu = NSMenu()
             moreSubmenu.autoenablesItems = false
             let actionEntries: [(String, String, String)] = [
-                ("desktop", "actionDesktop", "Desktop"),
-                ("fileTransfer", "actionFileTransfer", "File Transfer"),
-                ("terminal", "actionTerminal", "Terminal"),
-                ("portForward", "actionPortForward", "Port Forward"),
+                ("desktop", "actionDesktop", vibeLocalizedFallback(zh: "进入桌面", en: "Desktop")),
+                ("fileTransfer", "actionFileTransfer", vibeLocalizedFallback(zh: "文件传输", en: "File Transfer")),
+                ("terminal", "actionTerminal", vibeLocalizedFallback(zh: "辅助终端", en: "Terminal")),
+                ("portForward", "actionPortForward", vibeLocalizedFallback(zh: "端口转发", en: "Port Forward")),
             ]
             for dev in onlineDevices {
                 let id = (dev["id"] as? String)?
@@ -882,7 +917,13 @@ private final class VibeStatusBarController: NSObject {
         menu.addItem(NSMenuItem.separator())
 
         let toggleItem = NSMenuItem(
-            title: label("allowIncoming", fallback: "Allow Incoming Connections"),
+            title: label(
+                "allowIncoming",
+                fallback: vibeLocalizedFallback(
+                    zh: "允许本设备被控",
+                    en: "Allow Incoming Connections"
+                )
+            ),
             action: #selector(handleToggleIncoming(_:)),
             keyEquivalent: ""
         )
@@ -893,7 +934,10 @@ private final class VibeStatusBarController: NSObject {
         let activeSessionsItem = NSMenuItem(
             title: label(
                 "activeSessions",
-                fallback: "Active incoming sessions: \(activeIncomingCount)"
+                fallback: vibeLocalizedFallback(
+                    zh: "当前活跃连入: \(activeIncomingCount)",
+                    en: "Active incoming sessions: \(activeIncomingCount)"
+                )
             ),
             action: nil,
             keyEquivalent: ""
@@ -904,7 +948,10 @@ private final class VibeStatusBarController: NSObject {
         menu.addItem(NSMenuItem.separator())
 
         let openItem = NSMenuItem(
-            title: label("openWorkbench", fallback: "Open Workbench"),
+            title: label(
+                "openWorkbench",
+                fallback: vibeLocalizedFallback(zh: "打开工作台", en: "Open Workbench")
+            ),
             action: #selector(handleOpenWorkbench(_:)),
             keyEquivalent: ""
         )
@@ -912,7 +959,10 @@ private final class VibeStatusBarController: NSObject {
         menu.addItem(openItem)
 
         let updateItem = NSMenuItem(
-            title: label("checkUpdates", fallback: "Check for Updates…"),
+            title: label(
+                "checkUpdates",
+                fallback: vibeLocalizedFallback(zh: "检查更新…", en: "Check for Updates…")
+            ),
             action: #selector(handleCheckForUpdates(_:)),
             keyEquivalent: ""
         )
@@ -920,7 +970,10 @@ private final class VibeStatusBarController: NSObject {
         menu.addItem(updateItem)
 
         let quitItem = NSMenuItem(
-            title: label("quit", fallback: "Quit VibeRemote"),
+            title: label(
+                "quit",
+                fallback: vibeLocalizedFallback(zh: "退出 VibeRemote", en: "Quit VibeRemote")
+            ),
             action: #selector(handleQuit(_:)),
             keyEquivalent: ""
         )
@@ -1569,8 +1622,10 @@ private final class VibeKvmDragProgressOverlayController: NSObject {
         let isDark = (payload["isDark"] as? Bool) ?? false
         let isThunderbolt = (payload["isThunderbolt"] as? Bool) ?? false
         let displayId = (payload["displayId"] as? NSNumber)?.uint32Value ?? 0
-        let cancelTooltip = ((payload["cancelTooltip"] as? String) ?? "Cancel transfer")
+        let defaultCancelTooltip = vibeLocalizedFallback(zh: "取消传输", en: "Cancel transfer")
+        let rawCancelTooltip = ((payload["cancelTooltip"] as? String) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        let cancelTooltip = rawCancelTooltip.isEmpty ? defaultCancelTooltip : rawCancelTooltip
         let autoHideDelayMs = max(0, (payload["autoHideDelayMs"] as? NSNumber)?.intValue ?? 0)
 
         currentDragId = dragId
@@ -1663,6 +1718,7 @@ private final class VibeKvmDragProgressOverlayController: NSObject {
         if let btn = cancelButton {
             btn.isHidden = isCompleted
             btn.toolTip = cancelTooltip
+            btn.setAccessibilityLabel(cancelTooltip)
             btn.contentTintColor = secondaryTextColor
             btn.layer?.backgroundColor = (
                 isDark
@@ -1825,8 +1881,10 @@ private final class VibeKvmDragProgressOverlayController: NSObject {
         cancelBtn.layer?.cornerRadius = 11.0
         cancelBtn.target = self
         cancelBtn.action = #selector(handleCancelClicked(_:))
+        let defaultCancelLabel = vibeLocalizedFallback(zh: "取消传输", en: "Cancel transfer")
+        cancelBtn.setAccessibilityLabel(defaultCancelLabel)
         if #available(macOS 11.0, *),
-           let img = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Cancel transfer") {
+           let img = NSImage(systemSymbolName: "xmark", accessibilityDescription: defaultCancelLabel) {
             let cfg = NSImage.SymbolConfiguration(pointSize: 10.0, weight: .semibold)
             cancelBtn.image = img.withSymbolConfiguration(cfg) ?? img
             cancelBtn.imagePosition = .imageOnly

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/vibe_control_center_state.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_port_forward_controller.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_home_workbench.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_control_center.dart';
@@ -320,7 +321,7 @@ void main() {
       );
       await Future<void>.delayed(Duration.zero);
 
-      expect(controller.lastError, contains('独立端口隧道需要设备密码验证'));
+      expect(controller.lastError, VibeL10n.zhCn.pfErrPasswordRequired);
       expect(controller.isTunnelRunning, isFalse);
       expect(mainSessionClosed, isFalse);
 
@@ -569,10 +570,11 @@ void main() {
         ),
       );
 
-      // 3 M05 presets visible
-      expect(find.text('Next.js Web App'), findsOneWidget);
-      expect(find.text('Vite HMR DevServer'), findsOneWidget);
-      expect(find.text('Local API / Gateway'), findsOneWidget);
+      // 3 M05 presets visible (localized via VibeL10n)
+      expect(find.text(VibeL10n.zhCn.pfPresetNextJsTitle), findsOneWidget);
+      expect(find.text(VibeL10n.zhCn.pfPresetViteTitle), findsOneWidget);
+      expect(find.text(VibeL10n.zhCn.pfPresetApiTitle), findsOneWidget);
+      expect(find.byType(BackdropFilter), findsNothing);
 
       // Error banner visible & dismissible
       expect(find.byKey(VibePortForwardCardView.errorBannerKey), findsOneWidget);

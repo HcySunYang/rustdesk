@@ -203,7 +203,7 @@ mixin VibeDeskSyncStringsZhCn implements VibeDeskSyncStrings {
       '🔇 双机已静音 · 对端未启用勿扰快捷指令';
   @override
   String get deskSyncCapsuleMeetingOnLocalNoDnd =>
-      '🔇 已静音 · 请在本机设置 3 秒启用系统勿扰';
+      '🔇 已静音 · 可在本机设置中启用系统勿扰';
   @override
   String get deskSyncCapsuleMeetingOffDual => '🔊 会议模式已结束 · 已恢复原声音与通知';
   @override
@@ -227,10 +227,10 @@ mixin VibeDeskSyncStringsZhCn implements VibeDeskSyncStrings {
   String deskSyncDurationHours(int hours) => '$hours 小时';
 
   @override
-  String get deskSyncCardTitle => '联动作息（Desk Sync）';
+  String get deskSyncCardTitle => '联动作息';
   @override
   String get deskSyncCardSubtitle =>
-      '通过键鼠共享加密长连接，同步多台 Mac 的锁屏、亮屏、静音与勿扰状态';
+      '同步多台 Mac 的锁屏、亮屏、静音与勿扰状态';
   @override
   String get deskSyncStatusEnabled => '已启用';
   @override
@@ -273,18 +273,18 @@ mixin VibeDeskSyncStringsZhCn implements VibeDeskSyncStrings {
   @override
   String get deskSyncWolTitle => '有线 Mac 深度休眠时尝试局域网唤醒（WoL）';
   @override
-  String get deskSyncWolSubtitle => '仅 Ethernet / 雷雳扩展坞有线连接有效；MAC 地址绝不写入日志';
+  String get deskSyncWolSubtitle => '仅在有线连接时生效';
 
   @override
   String get deskSyncSectionMeetingDnd => '会议模式与系统勿扰';
   @override
   String get deskSyncDndStatusLabel => '系统勿扰状态';
   @override
-  String get deskSyncDndStatusReady => '系统勿扰快捷指令已就绪 · 0 额外权限';
+  String get deskSyncDndStatusReady => '系统勿扰快捷指令已就绪';
   @override
   String get deskSyncDndStatusMissing => '尚未启用（会议模式当前仅静音）';
   @override
-  String get deskSyncDndSetupAction => '3 秒一键启用';
+  String get deskSyncDndSetupAction => '启用系统勿扰';
   @override
   String get deskSyncDndManageAction => '查看指引';
   @override
@@ -294,14 +294,14 @@ mixin VibeDeskSyncStringsZhCn implements VibeDeskSyncStrings {
   @override
   String get deskSyncMeetingManualOption => '直到手动关闭';
   @override
-  String get deskSyncFollowSystemDndTitle => '尝试跟随系统控制中心手动开关勿扰';
+  String get deskSyncFollowSystemDndTitle => '跟随系统控制中心手动开关勿扰';
   @override
-  String get deskSyncFollowSystemDndSubtitle => '尽力监听系统勿扰通知，不依赖完全磁盘访问权限';
+  String get deskSyncFollowSystemDndSubtitle => '手动在系统控制中心切换勿扰时同步到另一台 Mac';
 
   @override
   String get deskSyncSectionHotkeys => '全局快捷键';
   @override
-  String get deskSyncSectionHotkeysNote => '0 权限 · 跨机或单机随时生效，不抢占窗口焦点';
+  String get deskSyncSectionHotkeysNote => '单机或跨机均可随时触发';
   @override
   String get deskSyncHotkeyMeetingTitle => '一键会议模式（静音 + 勿扰）';
   @override
@@ -309,7 +309,7 @@ mixin VibeDeskSyncStringsZhCn implements VibeDeskSyncStrings {
   @override
   String get deskSyncHotkeyLockTitle => '一键锁全桌（双机锁屏 + 静音）';
   @override
-  String get deskSyncHotkeyLockSubtitle => '先通知对端再锁定本机，毫秒级同步';
+  String get deskSyncHotkeyLockSubtitle => '同步锁定并静音两台 Mac';
   @override
   String get deskSyncHotkeyNotSet => '未设置';
   @override
@@ -318,7 +318,7 @@ mixin VibeDeskSyncStringsZhCn implements VibeDeskSyncStrings {
   String get deskSyncHotkeyClearTooltip => '清除快捷键';
   @override
   String get deskSyncHotkeyErrHardEscape =>
-      '⌃⌥⌘Esc 与单独 Esc 已保留给键鼠共享紧急逃逸，请改用其他组合键';
+      '⌃⌥⌘⎋ 与单独 Esc 已保留给键鼠共享紧急退出，请改用其他组合键';
   @override
   String get deskSyncHotkeyErrSystemLock =>
       '⌃⌘Q 为 macOS 系统锁屏保留快捷键，请改用其他组合键';
@@ -329,10 +329,10 @@ mixin VibeDeskSyncStringsZhCn implements VibeDeskSyncStrings {
   String get deskSyncHotkeyErrDuplicateSlot => '该快捷键已被另一项联动作息占用，请选择不同组合';
 
   @override
-  String get deskSyncShortcutDialogTitle => '3 秒启用 macOS 系统勿扰联动';
+  String get deskSyncShortcutDialogTitle => '启用 macOS 系统勿扰联动';
   @override
   String get deskSyncShortcutDialogIntro =>
-      'macOS 限制第三方应用直接修改勿扰状态。我们采用苹果官方「快捷指令」方案——无需「完全磁盘访问权限」，零隐私风险：';
+      '通过系统「快捷指令」控制勿扰模式，配置后两台 Mac 将同步切换勿扰：';
   @override
   String get deskSyncShortcutOnTitle => '① 开启勿扰指令（VibeRemote Focus On）';
   @override
@@ -350,14 +350,14 @@ mixin VibeDeskSyncStringsZhCn implements VibeDeskSyncStrings {
       '两项系统勿扰快捷指令均已就绪！会议模式将同时联动系统静音与勿扰。';
   @override
   String get deskSyncShortcutTipNote =>
-      '提示：两台 Mac 各自点一次「添加」即可永久生效；暂不添加时，会议模式仍可 100% 联动双机系统静音。';
+      '提示：在两台 Mac 上各添加一次即可生效；暂不添加时，会议模式仍会自动同步系统静音。';
   @override
   String get deskSyncShortcutRecheckAction => '重新检测';
   @override
   String get deskSyncShortcutDoneAction => '完成';
 
   @override
-  String get deskSyncKvmQuickLinkTitle => '联动作息（Desk Sync）';
+  String get deskSyncKvmQuickLinkTitle => '联动作息';
   @override
   String get deskSyncKvmQuickLinkSubtitle =>
       '键鼠共享连接后，可同步双机锁屏、唤醒亮屏与一键会议静音/勿扰';
@@ -453,7 +453,7 @@ mixin VibeDeskSyncStringsEn implements VibeDeskSyncStrings {
       '🔇 Both Macs muted · Peer DND Shortcut not set up';
   @override
   String get deskSyncCapsuleMeetingOnLocalNoDnd =>
-      '🔇 Muted · Set up DND Shortcuts in Settings (3s)';
+      '🔇 Muted · Enable system Do Not Disturb in Settings';
   @override
   String get deskSyncCapsuleMeetingOffDual =>
       '🔊 Meeting Mode Ended · Audio & notifications restored';
@@ -486,7 +486,7 @@ mixin VibeDeskSyncStringsEn implements VibeDeskSyncStrings {
   String get deskSyncCardTitle => 'Desk Sync';
   @override
   String get deskSyncCardSubtitle =>
-      'Sync lock, display wake, mute, and Do Not Disturb across Macs over Input Share';
+      'Sync lock, display wake, mute, and Do Not Disturb across Macs';
   @override
   String get deskSyncStatusEnabled => 'Enabled';
   @override
@@ -537,19 +537,18 @@ mixin VibeDeskSyncStringsEn implements VibeDeskSyncStrings {
   String get deskSyncWolTitle =>
       'Try Wake-on-LAN (WoL) if wired Mac enters deep sleep';
   @override
-  String get deskSyncWolSubtitle =>
-      'Wired Ethernet / Thunderbolt docks only; MAC address is never logged';
+  String get deskSyncWolSubtitle => 'Applies to wired connections only';
 
   @override
   String get deskSyncSectionMeetingDnd => 'Meeting Mode & System DND';
   @override
   String get deskSyncDndStatusLabel => 'System DND Status';
   @override
-  String get deskSyncDndStatusReady => 'DND Shortcuts ready · 0 extra permissions';
+  String get deskSyncDndStatusReady => 'DND Shortcuts ready';
   @override
   String get deskSyncDndStatusMissing => 'Not set up (Meeting Mode mutes audio only)';
   @override
-  String get deskSyncDndSetupAction => '3-Sec Setup';
+  String get deskSyncDndSetupAction => 'Set Up DND';
   @override
   String get deskSyncDndManageAction => 'Setup Guide';
   @override
@@ -561,16 +560,15 @@ mixin VibeDeskSyncStringsEn implements VibeDeskSyncStrings {
   String get deskSyncMeetingManualOption => 'Until Turned Off';
   @override
   String get deskSyncFollowSystemDndTitle =>
-      'Follow manual Control Center DND toggles';
+      'Follow Control Center Do Not Disturb toggles';
   @override
   String get deskSyncFollowSystemDndSubtitle =>
-      'Best-effort system notification listener; zero Full Disk Access needed';
+      'Syncs when you toggle Do Not Disturb manually in Control Center';
 
   @override
   String get deskSyncSectionHotkeys => 'Global Hotkeys';
   @override
-  String get deskSyncSectionHotkeysNote =>
-      '0 permissions · Works linked or standalone without stealing window focus';
+  String get deskSyncSectionHotkeysNote => 'Works linked or standalone';
   @override
   String get deskSyncHotkeyMeetingTitle => 'Toggle Meeting Mode (Mute + DND)';
   @override
@@ -580,7 +578,7 @@ mixin VibeDeskSyncStringsEn implements VibeDeskSyncStrings {
   String get deskSyncHotkeyLockTitle => 'Lock Desk (Lock & Mute Both Macs)';
   @override
   String get deskSyncHotkeyLockSubtitle =>
-      'Signals linked Mac first, then locks this Mac';
+      'Locks and mutes both Macs together';
   @override
   String get deskSyncHotkeyNotSet => 'Not set';
   @override
@@ -589,7 +587,7 @@ mixin VibeDeskSyncStringsEn implements VibeDeskSyncStrings {
   String get deskSyncHotkeyClearTooltip => 'Clear hotkey';
   @override
   String get deskSyncHotkeyErrHardEscape =>
-      '⌃⌥⌘Esc and bare Esc are reserved for Input Share hard escape';
+      '⌃⌥⌘⎋ and bare Esc are reserved for Input Share escape';
   @override
   String get deskSyncHotkeyErrSystemLock =>
       '⌃⌘Q is reserved for macOS system lock screen';
@@ -601,10 +599,10 @@ mixin VibeDeskSyncStringsEn implements VibeDeskSyncStrings {
       'This shortcut is already assigned to the other Desk Sync action';
 
   @override
-  String get deskSyncShortcutDialogTitle => '3-Second macOS DND Setup';
+  String get deskSyncShortcutDialogTitle => 'Set Up macOS Do Not Disturb Sync';
   @override
   String get deskSyncShortcutDialogIntro =>
-      'macOS restricts third-party apps from toggling Do Not Disturb directly. We use official Apple Shortcuts — zero Full Disk Access, zero privacy risk:';
+      'Use macOS Shortcuts to toggle Do Not Disturb so both Macs stay in sync:';
   @override
   String get deskSyncShortcutOnTitle => '1. Enable DND (VibeRemote Focus On)';
   @override
@@ -624,7 +622,7 @@ mixin VibeDeskSyncStringsEn implements VibeDeskSyncStrings {
       'Both DND Shortcuts are ready! Meeting Mode now syncs mute and Do Not Disturb together.';
   @override
   String get deskSyncShortcutTipNote =>
-      'Tip: Click "Add to Shortcuts" once on each Mac. Even without Shortcuts, Meeting Mode still syncs system mute 100%.';
+      'Tip: Add these shortcuts once on each Mac. Even without them, Meeting Mode still syncs system mute.';
   @override
   String get deskSyncShortcutRecheckAction => 'Re-check';
   @override
