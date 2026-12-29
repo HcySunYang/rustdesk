@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
@@ -706,16 +707,10 @@ void main() {
     });
 
     testWidgets(
-        'escape switch, non-1:1 filter & CAS slider, and 1:1 bypass hint behave accurately with zero BackdropFilter',
+        'VibeControlCenterView omits developer Metal escape/filter/CAS UI in production',
         (tester) async {
-      var metalEnabled = true;
-      var filter = 'bicubic';
-      var casPct = 0;
-      double? physicalScale = 0.94;
-      int? lastCommittedCas;
-
-      Widget buildSubject() {
-        return MaterialApp(
+      await tester.pumpWidget(
+        MaterialApp(
           theme: ThemeData.dark().copyWith(
             extensions: const [VibeGlassTheme.dark],
           ),
@@ -724,117 +719,119 @@ void main() {
             body: SizedBox(
               width: 900,
               height: 780,
-              child: StatefulBuilder(
-                builder: (context, setState) {
-                  return VibeControlCenterView(
-                    orbState: const VibeOrbState(),
-                    hotkeyConfig: VibeHotkeyConfig.defaults,
-                    expanded: true,
-                    isFullscreen: false,
-                    isOriginalViewStyle: false,
-                    passThroughEnabled: true,
-                    privacyModeEnabled: false,
-                    muteEnabled: false,
-                    lockAfterSessionEndEnabled: false,
-                    hudEnabled: true,
-                    clipboardSyncEnabled: true,
-                    fileCopyPasteEnabled: false,
-                    canChangeResolution: false,
-                    showNativeMetalControls: true,
-                    nativeMetalCanvasEnabled: metalEnabled,
-                    metalScalingFilter: filter,
-                    metalCasPercent: casPct,
-                    metalPhysicalScale: physicalScale,
-                    onToggleNativeMetalCanvas: (v) =>
-                        setState(() => metalEnabled = v),
-                    onSelectMetalScalingFilter: (v) =>
-                        setState(() => filter = v),
-                    onChangeMetalCasPercent: (v) => setState(() => casPct = v),
-                    onCommitMetalCasPercent: (v) {
-                      lastCommittedCas = v;
-                      setState(() => casPct = v);
-                    },
-                    qualityPanelBuilder: (_) => const SizedBox.shrink(),
-                    onExpandedChanged: (_) {},
-                    onOrbStateChanged: (_) {},
-                    onToggleFullscreen: () {},
-                    onToggleViewStyle: () {},
-                    onEnterPip: () {},
-                    onTogglePassThrough: (_) {},
-                    onToggleClipboardSync: (_) {},
-                    onToggleFileCopyPaste: (_) {},
-                    onTogglePrivacyMode: (_) {},
-                    onToggleMute: (_) {},
-                    onToggleLockAfterSessionEnd: (_) {},
-                    onToggleHud: (_) {},
-                    onOpenPortForward: () {},
-                    onOpenFileTransfer: () {},
-                    onOpenTerminal: () {},
-                    onOpenHotkeyEditor: () {},
-                  );
-                },
+              child: VibeControlCenterView(
+                orbState: const VibeOrbState(),
+                hotkeyConfig: VibeHotkeyConfig.defaults,
+                expanded: true,
+                isFullscreen: false,
+                isOriginalViewStyle: false,
+                passThroughEnabled: true,
+                privacyModeEnabled: false,
+                muteEnabled: false,
+                lockAfterSessionEndEnabled: false,
+                hudEnabled: true,
+                clipboardSyncEnabled: true,
+                fileCopyPasteEnabled: false,
+                canChangeResolution: false,
+                qualityPanelBuilder: (_) => const SizedBox.shrink(),
+                onExpandedChanged: (_) {},
+                onOrbStateChanged: (_) {},
+                onToggleFullscreen: () {},
+                onToggleViewStyle: () {},
+                onEnterPip: () {},
+                onTogglePassThrough: (_) {},
+                onToggleClipboardSync: (_) {},
+                onToggleFileCopyPaste: (_) {},
+                onTogglePrivacyMode: (_) {},
+                onToggleMute: (_) {},
+                onToggleLockAfterSessionEnd: (_) {},
+                onToggleHud: (_) {},
+                onOpenPortForward: () {},
+                onOpenFileTransfer: () {},
+                onOpenTerminal: () {},
+                onOpenHotkeyEditor: () {},
               ),
             ),
           ),
-        );
-      }
-
-      // 1. Non-1:1 scaled viewport: Metal switch ON, 1:1 hint hidden, filter + CAS interactive.
-      await tester.pumpWidget(buildSubject());
+        ),
+      );
       await tester.pump();
       expect(find.byType(BackdropFilter), findsNothing);
-      expect(find.byKey(VibeControlCenterView.metalSectionKey), findsOneWidget);
-      expect(
-        find.byKey(VibeControlCenterView.metalOneToOneHintKey),
-        findsNothing,
-      );
-      expect(find.text('0%'), findsOneWidget);
+      expect(find.textContaining('FlutterTexture'), findsNothing);
+      expect(find.textContaining('Bicubic'), findsNothing);
+      expect(find.textContaining('Bilinear'), findsNothing);
+      expect(find.textContaining('CAS'), findsNothing);
+    });
 
-      final bilinearPill =
-          find.byKey(VibeControlCenterView.metalFilterBilinearKey);
-      await tester.ensureVisible(bilinearPill);
-      await tester.tap(bilinearPill);
-      await tester.pump();
-      expect(filter, 'bilinear');
-
-      final casSliderFinder =
-          find.byKey(VibeControlCenterView.metalCasSliderKey);
-      final casSlider = tester.widget<Slider>(casSliderFinder);
-      expect(casSlider.onChanged, isNotNull);
-      casSlider.onChanged!(25.0);
-      casSlider.onChangeEnd!(25.0);
-      await tester.pump();
-      expect(casPct, 25);
-      expect(lastCommittedCas, 25);
-      expect(find.text('25%'), findsOneWidget);
-
-      // 2. 1:1 physical pixel match: hint banner shown, filter & CAS disabled.
-      physicalScale = 1.0;
-      await tester.pumpWidget(buildSubject());
-      await tester.pump();
-      expect(
-        find.byKey(VibeControlCenterView.metalOneToOneHintKey),
-        findsOneWidget,
+    test(
+        'normalizeLegacyVibeMacOsMetalOptions idempotently resets legacy overrides and skips clean defaults',
+        () async {
+      // 1. Clean install (all empty) -> zero writes.
+      final cleanWrites = <String, String>{};
+      await normalizeLegacyVibeMacOsMetalOptions(
+        reader: (_) => '',
+        writer: (k, v) async => cleanWrites[k] = v,
       );
-      final disabledSlider = tester.widget<Slider>(
-        find.byKey(VibeControlCenterView.metalCasSliderKey),
-      );
-      expect(disabledSlider.onChanged, isNull);
+      expect(cleanWrites, isEmpty);
 
-      // 3. Escape switch turned OFF -> collapses filter/CAS sub-controls.
-      final metalSwitch =
-          find.byKey(VibeControlCenterView.nativeMetalSwitchKey);
-      await tester.ensureVisible(metalSwitch);
-      await tester.tap(metalSwitch);
-      await tester.pump();
-      expect(metalEnabled, isFalse);
-      expect(
-        find.byKey(VibeControlCenterView.metalCasSliderKey),
-        findsNothing,
+      // 2. Already default values -> zero writes.
+      final defaultStore = <String, String>{
+        kOptionVibeNativeMetalCanvas: 'Y',
+        kOptionVibeMetalScalingFilter: 'bicubic',
+        kOptionVibeMetalCasStrength: '0',
+      };
+      final defaultWrites = <String, String>{};
+      await normalizeLegacyVibeMacOsMetalOptions(
+        reader: (k) => defaultStore[k] ?? '',
+        writer: (k, v) async => defaultWrites[k] = v,
       );
+      expect(defaultWrites, isEmpty);
+
+      // 3. Legacy test build with disabled Metal + bilinear + 25% CAS -> resets all 3.
+      final legacyStore = <String, String>{
+        kOptionVibeNativeMetalCanvas: 'N',
+        kOptionVibeMetalScalingFilter: 'bilinear',
+        kOptionVibeMetalCasStrength: '25',
+      };
+      final firstPassWrites = <String, String>{};
+      await normalizeLegacyVibeMacOsMetalOptions(
+        reader: (k) => legacyStore[k] ?? '',
+        writer: (k, v) async {
+          firstPassWrites[k] = v;
+          legacyStore[k] = v;
+        },
+      );
+      expect(firstPassWrites, {
+        kOptionVibeNativeMetalCanvas: 'Y',
+        kOptionVibeMetalScalingFilter: 'bicubic',
+        kOptionVibeMetalCasStrength: '0',
+      });
+
+      // 4. Second pass is strictly idempotent (zero writes).
+      final secondPassWrites = <String, String>{};
+      await normalizeLegacyVibeMacOsMetalOptions(
+        reader: (k) => legacyStore[k] ?? '',
+        writer: (k, v) async => secondPassWrites[k] = v,
+      );
+      expect(secondPassWrites, isEmpty);
+
+      // 5. Verify main.dart wires startup normalization and skips upstream checkUpdate on macOS.
+      final mainSource = File('lib/main.dart').readAsStringSync();
       expect(
-        find.byKey(VibeControlCenterView.metalFilterBicubicKey),
-        findsNothing,
+        mainSource,
+        contains('await normalizeLegacyVibeMacOsMetalOptions();'),
+      );
+      final runMainStart = mainSource.indexOf('void runMainApp(');
+      final runMobileStart = mainSource.indexOf('void runMobileApp(');
+      final runMainBody = mainSource.substring(runMainStart, runMobileStart);
+      expect(
+        RegExp(
+          r'if\s*\(isMacOS\)\s*\{\s*await\s+normalizeLegacyVibeMacOsMetalOptions\(\);\s*\}\s*else\s*\{\s*checkUpdate\(\);\s*\}',
+          multiLine: true,
+        ).hasMatch(runMainBody),
+        isTrue,
+        reason:
+            'runMainApp must normalize legacy macOS Metal options and skip upstream RustDesk checkUpdate() on macOS',
       );
     });
 

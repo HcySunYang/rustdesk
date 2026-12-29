@@ -52,7 +52,8 @@ class VibeNetworkHud extends StatelessWidget {
     final transport = qualityMonitorModel.hudTransportLabel(l10n);
     final isUpgrading = qualityMonitorModel.isP2pUpgrading &&
         isRelayUpgradingLabel(transport, l10n);
-    final qosDegraded = data.qosDegraded;
+    final isDirectRoute = resolveIsDirectRoute(transportLabel: transport);
+    final qosDegraded = data.qosDegraded && isDirectRoute == true;
 
     final rttMs = data.delayMs ??
         (data.delay != null ? int.tryParse(data.delay!.trim()) : null);
@@ -337,14 +338,11 @@ class VibeNetworkHud extends StatelessWidget {
     bool isUpgrading = false,
   }) {
     if (isUpgrading) return glass.amber;
-    if (isTailscaleDerpLabel(transport)) return glass.amber;
     if (isTailscalePeerRelayLabel(transport)) return glass.brandOrbitEnd;
-    if (isP2pTransportLabel(transport)) return glass.textPrimary;
-    if (transport == 'Relay' || transport.startsWith('Relay · ')) {
-      return glass.amber;
-    }
-    if (transport == '-') return glass.textMuted;
-    return glass.textPrimary;
+    final isDirect = resolveIsDirectRoute(transportLabel: transport);
+    if (isDirect == true) return glass.textPrimary;
+    if (isDirect == false) return glass.amber;
+    return glass.textMuted;
   }
 
   static Color _statusDotColor(
@@ -356,14 +354,11 @@ class VibeNetworkHud extends StatelessWidget {
     if (severity == VibeMetricSeverity.critical) return glass.coral;
     if (severity == VibeMetricSeverity.warn) return glass.amber;
     if (isUpgrading) return glass.amber;
-    if (isTailscaleDerpLabel(transport)) return glass.amber;
     if (isTailscalePeerRelayLabel(transport)) return glass.brandOrbitEnd;
-    if (isP2pTransportLabel(transport)) return glass.mint;
-    if (transport == 'Relay' || transport.startsWith('Relay · ')) {
-      return glass.amber;
-    }
-    if (transport == '-') return glass.textMuted;
-    return glass.mint;
+    final isDirect = resolveIsDirectRoute(transportLabel: transport);
+    if (isDirect == true) return glass.mint;
+    if (isDirect == false) return glass.amber;
+    return glass.textMuted;
   }
 
   static Color _severityColor(

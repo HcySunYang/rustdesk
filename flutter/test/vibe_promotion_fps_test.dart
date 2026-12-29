@@ -428,7 +428,7 @@ void main() {
         VibeL10n.zhCn.qualityTargetFps120CodeClarityHint,
       );
 
-      // All 3 hint states across Light/Dark & zh/en without overflow.
+      // Both production hint states across Light/Dark & zh/en without overflow.
       final cases = <(VibeQualityPreset, bool, String Function(VibeStrings))>[
         (
           VibeQualityPreset.balanced,
@@ -439,11 +439,6 @@ void main() {
           VibeQualityPreset.codeClarity,
           true,
           (s) => s.qualityTargetFps120CodeClarityHint,
-        ),
-        (
-          VibeQualityPreset.balanced,
-          false,
-          (s) => s.qualityTargetFps120MetalDisabledHint,
         ),
       ];
       for (final (theme, locale) in [
@@ -550,8 +545,9 @@ void main() {
       expect(bridge.peerOptions[kOptionMaxBitrateMbps], '6');
       expect(find.byKey(VibeQualityPanel.targetFpsHintKey), findsNothing);
 
-      // Re-mount with persisted 60 fps + 40 Mbps + nativeMetalCanvasEnabled=false,
-      // then switch to 120 fps: keeps 40 Mbps intact and shows Metal disabled hint.
+      // Re-mount with persisted 60 fps + 40 Mbps, then switch to 120 fps:
+      // keeps 40 Mbps intact (never downgrades above-gate ceiling) and shows
+      // standard 120 fps hint (no developer Metal escape hint in production).
       bridge.peerOptions[kOptionVibeQualityPreset] = 'balanced';
       bridge.peerOptions[kOptionCustomFps] = '60';
       bridge.peerOptions[kOptionMaxBitrateMbps] = '40';
@@ -569,7 +565,6 @@ void main() {
                     ffi: ffi,
                     compact: true,
                     showTargetFpsSelector: true,
-                    nativeMetalCanvasEnabled: false,
                     bridge: bridge,
                   ),
                 ),
@@ -596,7 +591,7 @@ void main() {
       );
       expect(
         tester.widget<Text>(find.byKey(VibeQualityPanel.targetFpsHintKey)).data,
-        VibeL10n.zhCn.qualityTargetFps120MetalDisabledHint,
+        VibeL10n.zhCn.qualityTargetFps120Hint,
       );
       expect(tester.takeException(), isNull);
     });

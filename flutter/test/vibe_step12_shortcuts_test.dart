@@ -790,7 +790,6 @@ void main() {
 
       final fakeFfi = _FakeFFI();
       var status = VibeInputMonitoringStatus.missingPermission;
-      var switchCalls = 0;
 
       Widget buildView(StateSetter setState) {
         return _wrapApp(
@@ -803,10 +802,6 @@ void main() {
               isOriginalViewStyle: false,
               passThroughEnabled: true,
               inputMonitoringStatus: status,
-              onSwitchToGrabInputSource: () {
-                switchCalls++;
-                setState(() => status = VibeInputMonitoringStatus.ready);
-              },
               privacyModeEnabled: false,
               muteEnabled: false,
               lockAfterSessionEndEnabled: false,
@@ -851,17 +846,14 @@ void main() {
         ),
       );
 
-      // missingPermission banner only
+      // missingPermission banner is shown so the user can grant macOS permission.
       expect(
         find.byKey(VibeControlCenterView.inputMonitoringHintKey),
         findsOneWidget,
       );
-      expect(
-        find.byKey(VibeControlCenterView.flutterInputSourceHintKey),
-        findsNothing,
-      );
 
-      // Switch to flutterInputSource status -> distinct banner + action pill
+      // Internal flutterInputSource state is auto-recovered silently without
+      // exposing any internal "Flutter input source / Input source 1" banner.
       outerSetState(
         () => status = VibeInputMonitoringStatus.flutterInputSource,
       );
@@ -870,33 +862,8 @@ void main() {
         find.byKey(VibeControlCenterView.inputMonitoringHintKey),
         findsNothing,
       );
-      expect(
-        find.byKey(VibeControlCenterView.flutterInputSourceHintKey),
-        findsOneWidget,
-      );
-      expect(
-        find.byKey(VibeControlCenterView.switchGrabInputSourceButtonKey),
-        findsOneWidget,
-      );
-      expect(find.textContaining('Flutter 输入源'), findsOneWidget);
-      expect(find.text('立即切换'), findsOneWidget);
-
-      await tester.ensureVisible(
-        find.byKey(VibeControlCenterView.switchGrabInputSourceButtonKey),
-      );
-      await tester.tap(
-        find.byKey(VibeControlCenterView.switchGrabInputSourceButtonKey),
-      );
-      await tester.pump();
-      expect(switchCalls, 1);
-      expect(
-        find.byKey(VibeControlCenterView.flutterInputSourceHintKey),
-        findsNothing,
-      );
-      expect(
-        find.byKey(VibeControlCenterView.inputMonitoringHintKey),
-        findsNothing,
-      );
+      expect(find.textContaining('Flutter'), findsNothing);
+      expect(find.textContaining('Input source 1'), findsNothing);
     });
   });
 

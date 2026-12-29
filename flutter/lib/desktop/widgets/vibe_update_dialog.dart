@@ -387,22 +387,11 @@ class VibeUpdateDialog extends StatelessWidget {
           ),
           title: l10n.updateUpToDateTitle,
           subtitle: currentVer.isNotEmpty
-              ? Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    _buildVersionPill(
-                      glass,
-                      currentVer,
-                      backgroundColor: glass.mintSoft,
-                      textColor: glass.mint,
-                    ),
-                    Text(
-                      'macOS Apple Silicon',
-                      style: TextStyle(fontSize: 11.5, color: glass.textMuted),
-                    ),
-                  ],
+              ? _buildVersionPill(
+                  glass,
+                  currentVer,
+                  backgroundColor: glass.mintSoft,
+                  textColor: glass.mint,
                 )
               : null,
           state: state,

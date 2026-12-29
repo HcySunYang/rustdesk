@@ -49,6 +49,58 @@ String parseVibeMetalScalingFilter(String raw) {
   return normalized == 'bilinear' ? 'bilinear' : 'bicubic';
 }
 
+/// Normalizes legacy macOS native Metal local options on app startup after
+/// removing the developer Metal / scaling / CAS UI controls from production
+/// macOS builds (MAC-1).
+///
+/// Restores users upgrading from older test builds who had persisted
+/// `vibe-native-metal-canvas = "N"` (or non-default scaling / CAS overrides
+/// with no remaining UI to reset them) back to the production zero-copy Metal
+/// defaults (`Y` / `bicubic` / `0`). Performs zero writes on clean installs or
+/// already-default configurations.
+Future<void> normalizeLegacyVibeMacOsMetalOptions({
+  String Function(String key)? reader,
+  Future<void> Function(String key, String value)? writer,
+}) async {
+  String readOption(String key) {
+    try {
+      return (reader != null
+              ? reader(key)
+              : bind.mainGetLocalOption(key: key))
+          .trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<void> writeOption(String key, String value) async {
+    try {
+      if (writer != null) {
+        await writer(key, value);
+      } else {
+        await bind.mainSetLocalOption(key: key, value: value);
+      }
+    } catch (_) {
+      // Best-effort: never block startup if local storage is unavailable.
+    }
+  }
+
+  final rawMetal = readOption(kOptionVibeNativeMetalCanvas).toUpperCase();
+  if (rawMetal == 'N') {
+    await writeOption(kOptionVibeNativeMetalCanvas, 'Y');
+  }
+
+  final rawFilter = readOption(kOptionVibeMetalScalingFilter).toLowerCase();
+  if (rawFilter.isNotEmpty && rawFilter != 'bicubic') {
+    await writeOption(kOptionVibeMetalScalingFilter, 'bicubic');
+  }
+
+  final rawCas = readOption(kOptionVibeMetalCasStrength);
+  if (rawCas.isNotEmpty && parseVibeMetalCasStrength(rawCas) != 0.0) {
+    await writeOption(kOptionVibeMetalCasStrength, '0');
+  }
+}
+
 /// Returns `true` when [physicalScale] sits inside the Metal shader's 1:1
 /// physical pixel bypass band (`[0.999, 1.001]`), where scaling filters and
 /// CAS sharpening are automatically skipped for bit-exact text output.

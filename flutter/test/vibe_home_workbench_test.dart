@@ -200,8 +200,55 @@ void main() {
 
       expect(find.text('2/3 就绪'), findsOneWidget);
       expect(find.text('去授权'), findsOneWidget);
-      expect(find.text('服务正常'), findsOneWidget);
+      // Ready online state keeps the title bar clean (no redundant status capsule).
+      expect(
+        find.byKey(const ValueKey('vibe-titlebar-status-pill')),
+        findsNothing,
+      );
+      expect(find.text('服务正常'), findsNothing);
       expect(find.text('WSS'), findsNothing);
+
+      // Abnormal / paused incoming states surface a concise status capsule with zero gateway host.
+      await pumpWorkbench(
+        tester,
+        theme: MyTheme.darkTheme,
+        devices: const [],
+        permissions: const VibePermissionSnapshot.none(),
+        svcStopped: true,
+      );
+      expect(
+        find.byKey(const ValueKey('vibe-titlebar-status-pill')),
+        findsOneWidget,
+      );
+      expect(find.text('被控已关闭'), findsOneWidget);
+      expect(find.textContaining('example.com'), findsNothing);
+
+      // Restore ready state for remaining assertions.
+      await pumpWorkbench(
+        tester,
+        theme: MyTheme.darkTheme,
+        devices: const [
+          VibeDeviceItem(
+            id: '222333444',
+            alias: '家里 Mac Studio',
+            hostname: 'MacStudio.local',
+            platform: 'Mac OS',
+            os: 'macOS 15.3',
+            cpu: 'Apple M2 Ultra',
+            memory: '128 GB',
+            online: false,
+            inAddressBook: true,
+          ),
+        ],
+        permissions: const VibePermissionSnapshot(
+          screenRecording: true,
+          accessibility: false,
+          inputMonitoring: true,
+        ),
+        svcStopped: false,
+        onToggleService: (v) => toggledValue = v,
+        onRequestPermission: requestedPerms.add,
+      );
 
       // Tapping top-right allow-incoming switch disables service (true -> false).
       await tester

@@ -727,7 +727,8 @@ void main() {
         find.byKey(VibeHotkeyEditorDialog.passthroughInfoBoxKey),
         findsOneWidget,
       );
-      expect(find.textContaining('CGEventTap'), findsOneWidget);
+      expect(find.textContaining('系统级快捷键透传（已开启）'), findsOneWidget);
+      expect(find.textContaining('CGEventTap'), findsNothing);
 
       // Record Ctrl+Opt+D for openFileTransfer
       await tester.ensureVisible(
@@ -923,15 +924,18 @@ void main() {
       expect(find.text('开启隐私黑屏时自动静音本机扬声器'), findsOneWidget);
       expect(find.text('默认连入自动开启隐私黑屏'), findsOneWidget);
       expect(find.text('默认断开会话自动锁屏'), findsOneWidget);
-      expect(find.text('防系统休眠保活 (Caffeinate)'), findsOneWidget);
+      expect(find.text('空闲时防止系统休眠'), findsOneWidget);
       expect(find.byKey(VibeLocalSettingsView.clamshellTipKey), findsOneWidget);
       expect(find.byKey(VibeLocalSettingsView.preferencesCardKey), findsOneWidget);
       expect(find.text('v1.5.9'), findsOneWidget);
       expect(find.text('高级设置（原版）'), findsNothing);
       expect(find.text('打开高级网络设置'), findsNothing);
 
-      // Step 01 single-node gate: gateway details collapsed by default, ZERO fake Hong Kong / latency
+      // Production Settings omits Private Relay Gateway card, hostnames, WSS & backup relay.
+      expect(find.byKey(VibeLocalSettingsView.gatewayExpandButtonKey), findsNothing);
       expect(find.byKey(VibeLocalSettingsView.gatewayDetailsKey), findsNothing);
+      expect(find.textContaining('vr.example.test'), findsNothing);
+      expect(find.text('WSS'), findsNothing);
       expect(find.textContaining('38ms'), findsNothing);
       expect(find.textContaining('62ms'), findsNothing);
       expect(find.textContaining('香港'), findsNothing);
@@ -962,13 +966,12 @@ void main() {
       expect(snap.themeMode, ThemeMode.dark);
       expect(snap.languageCode, 'en');
 
-      // Expand gateway details (read-only sanitized summary, no legacy network jump)
-      await tester.ensureVisible(
+      // Production Settings never exposes gateway expand or details
+      expect(
         find.byKey(VibeLocalSettingsView.gatewayExpandButtonKey),
+        findsNothing,
       );
-      await tester.tap(find.byKey(VibeLocalSettingsView.gatewayExpandButtonKey));
-      await tester.pump();
-      expect(find.byKey(VibeLocalSettingsView.gatewayDetailsKey), findsOneWidget);
+      expect(find.byKey(VibeLocalSettingsView.gatewayDetailsKey), findsNothing);
 
       // Open custom hotkeys editor
       await tester.ensureVisible(

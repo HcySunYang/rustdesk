@@ -26,32 +26,10 @@ import 'package:package_info_plus/package_info_plus.dart';
 /// and iPad split-sidebar + 2-column grid layout (`>= 700`).
 const double kVibeIosTabletBreakpoint = 700.0;
 
-final RegExp _kRedundantMacOsPrefix =
-    RegExp(r'^macos\s*/\s*(?=mac\s*os\b)', caseSensitive: false);
-final RegExp _kMacOsCasePattern = RegExp(r'\bmac\s*os\b', caseSensitive: false);
-
-/// Formats an end-user-friendly metadata summary line for an iOS device card,
-/// cleaning redundant raw platform prefixes such as `macos / MacOS 15.7.9`.
-String formatVibeIosDeviceMetadataLine(VibeDeviceItem device) {
-  final parts = <String>[];
-  var cleanedOs = device.os.trim();
-  if (cleanedOs.isNotEmpty) {
-    cleanedOs = cleanedOs.replaceFirst(_kRedundantMacOsPrefix, '');
-    cleanedOs = cleanedOs.replaceAll(_kMacOsCasePattern, 'macOS');
-    parts.add(cleanedOs);
-  } else {
-    final trimmedPlatform = device.platform.trim();
-    if (trimmedPlatform.isNotEmpty && trimmedPlatform != device.hardwareBadge) {
-      parts.add(trimmedPlatform.replaceAll(_kMacOsCasePattern, 'macOS'));
-    }
-  }
-  final trimmedMem = device.memory.trim();
-  if (trimmedMem.isNotEmpty) {
-    parts.add(trimmedMem);
-  }
-  parts.add('ID ${formatID(device.id)}');
-  return parts.join(' · ');
-}
+/// Formats an end-user-friendly metadata summary line for an iOS device card
+/// using the shared [VibeDeviceItem.metadataLine] single source of truth.
+String formatVibeIosDeviceMetadataLine(VibeDeviceItem device) =>
+    device.metadataLine;
 
 /// Resolves iOS controller-only gateway health status from real observable
 /// signals (since iOS does not compile the desktop `rendezvous_mediator`

@@ -598,6 +598,8 @@ void main() {
         fastInputActive: true,
       );
 
+      // Production default: even when a benchmarkRecorder is passed, the L3
+      // benchmark section stays hidden unless showDeveloperBenchmark is true.
       await tester.pumpWidget(
         _wrapCard(
           l10n: VibeL10n.en,
@@ -606,6 +608,42 @@ void main() {
             qualityMonitorModel: model,
             currentlyDirect: true,
             onClose: () {},
+            benchmarkRecorder: recorder,
+            onCopyBenchmarkReport: (card) async {
+              copiedCard = card;
+            },
+          ),
+        ),
+      );
+      expect(
+        find.byKey(VibeP2pDiagnosticsCard.benchmarkSectionKey),
+        findsNothing,
+      );
+      expect(
+        shouldShowVibeDeveloperBenchmark(
+          optionKeyPressed: false,
+          debugMode: false,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldShowVibeDeveloperBenchmark(
+          optionKeyPressed: true,
+          debugMode: false,
+        ),
+        isTrue,
+      );
+
+      // Developer mode / Option-click reveals the L3 60s benchmark section.
+      await tester.pumpWidget(
+        _wrapCard(
+          l10n: VibeL10n.en,
+          child: VibeP2pDiagnosticsCard(
+            snapshot: snap,
+            qualityMonitorModel: model,
+            currentlyDirect: true,
+            onClose: () {},
+            showDeveloperBenchmark: true,
             benchmarkRecorder: recorder,
             onCopyBenchmarkReport: (card) async {
               copiedCard = card;

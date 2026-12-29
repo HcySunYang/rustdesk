@@ -2,7 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_hbb/common/vibe_devices_controller.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
+import 'package:flutter_hbb/common/vibe_tray_menu_state.dart';
+import 'package:flutter_hbb/mobile/pages/vibe_ios_home_page.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
+import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Peer _makePeer({
@@ -137,6 +141,45 @@ void main() {
       expect(renderedFields, isNot(contains('5120')));
       expect(renderedFields, isNot(contains('60fps')));
       expect(renderedFields, isNot(contains('WSS-HK')));
+    });
+
+    test(
+        'VibeDeviceItem.metadataLine normalizes redundant macos / MacOS prefix as single source of truth',
+        () {
+      const macWithDuplicatePrefix = VibeDeviceItem(
+        id: '111222333',
+        hostname: 'Work-MBP',
+        platform: 'Mac OS',
+        os: 'macos / MacOS 15.7.9',
+        memory: '36 GB',
+        online: true,
+      );
+      expect(
+        macWithDuplicatePrefix.metadataLine,
+        'macOS 15.7.9 · 36 GB · ID 111 222 333',
+      );
+      expect(
+        formatVibeIosDeviceMetadataLine(macWithDuplicatePrefix),
+        macWithDuplicatePrefix.metadataLine,
+      );
+      final traySnapshot = VibeTrayMenuSnapshot.fromDevices(
+        allowIncoming: true,
+        svcStatus: SvcStatus.ready,
+        activeIncomingCount: 0,
+        devices: const [macWithDuplicatePrefix],
+        locale: VibeLocale.zhCn,
+      );
+      expect(traySnapshot.devices.single.subtitle,
+          'macOS 15.7.9 · 36 GB · ID 111 222 333');
+      // Platform fallback also normalizes Mac OS casing when CPU badge differs.
+      const fallbackPlatform = VibeDeviceItem(
+        id: '444555666',
+        platform: 'Mac OS',
+        cpu: 'Apple M4',
+        os: '',
+        online: true,
+      );
+      expect(fallbackPlatform.metadataLine, 'macOS · ID 444 555 666');
     });
   });
 
@@ -540,7 +583,7 @@ void main() {
         sanitizeGatewayHost('relay.example.test', ''),
         'relay.example.test',
       );
-      expect(sanitizeGatewayHost('', ''), '未配置私有网关');
+      expect(sanitizeGatewayHost('', ''), '未配置');
     });
   });
 }

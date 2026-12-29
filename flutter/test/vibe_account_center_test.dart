@@ -445,7 +445,8 @@ void main() {
       expect(find.byKey(const ValueKey('vibe-sidebar-login-btn')), findsOneWidget);
       expect(find.byKey(const ValueKey('vibe-sidebar-admin-invites-card')),
           findsNothing);
-      expect(find.text('服务正常'), findsOneWidget);
+      expect(find.byKey(const ValueKey('vibe-titlebar-status-pill')), findsNothing);
+      expect(find.text('服务正常'), findsNothing);
       _expectNoForbiddenJargon(tester);
     });
 

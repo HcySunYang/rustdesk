@@ -930,7 +930,8 @@ void main() {
       await tester.pump();
 
       // 1. Default idle state
-      expect(find.text('macOS Apple Silicon · 专注办公'), findsOneWidget);
+      expect(find.text('macOS Apple Silicon · 专注办公'), findsNothing);
+      expect(find.byKey(VibeLocalSettingsView.checkUpdateButtonKey), findsOneWidget);
       expect(find.text('检查更新'), findsOneWidget);
       await tester.ensureVisible(
         find.byKey(VibeLocalSettingsView.checkUpdateButtonKey),

@@ -449,17 +449,6 @@ void main() {
         tailscalePolicy: 'auto',
       );
       expect(undetectedAutoSnap.showTailscaleSection, isFalse);
-      await tester.pumpWidget(
-        _wrapGlassApp(
-          child: VibeP2pDiagnosticsCard(
-            snapshot: undetectedAutoSnap,
-            qualityMonitorModel: ffi.qualityMonitorModel,
-            currentlyDirect: true,
-            onClose: () {},
-          ),
-        ),
-      );
-      expect(find.byKey(VibeP2pDiagnosticsCard.tailscaleSectionKey), findsNothing);
       final cleanReport = formatVibeSanitizedDiagnosticReport(
         snapshot: undetectedAutoSnap,
         telemetry: QualityMonitorData(),
@@ -468,29 +457,15 @@ void main() {
       );
       expect(cleanReport, isNot(contains('Tailscale 复用')));
 
-      // Hidden when Tailscale not detected and policy off
-      await tester.pumpWidget(
-        _wrapGlassApp(
-          child: VibeP2pDiagnosticsCard(
-            snapshot: const VibeP2pDiagnosticsSnapshot(
-              tailscaleDetected: false,
-              tailscaleZeroServer: false,
-              tailscalePolicy: 'off',
-            ),
-            qualityMonitorModel: ffi.qualityMonitorModel,
-            currentlyDirect: true,
-            onClose: () {},
-          ),
-        ),
-      );
-      expect(find.byKey(VibeP2pDiagnosticsCard.tailscaleSectionKey), findsNothing);
-
-      // Shown when detected & zero_server=true
-      var editClicked = false;
+      // Production Connection Status card classifies P2P/TS as green Tailscale
+      // Direct and TS/DERP (even when currentlyDirect == true) as amber Relay
+      // without showing cloud vendor / server cost leakage or false QoS alerts.
       final tsSnap = VibeP2pDiagnosticsSnapshot.fromJson(const {
         'peer_id_masked': '111***333',
         'stage': 'steady',
-        'active_transport': 'P2P/TS',
+        'active_transport': 'TS/DERP',
+        'qos_degraded': true,
+        'qos_degraded_reason': 'high_loss',
         'tailscale_detected': true,
         'tailscale_peer_path': 'derp',
         'tailscale_derp_region': 'hkg',
@@ -498,6 +473,7 @@ void main() {
         'tailscale_policy': 'strict_tailscale',
       });
 
+      ffi.ffiModel.setConnectionType('111222333', true, true, 'TS/DERP');
       await tester.pumpWidget(
         _wrapGlassApp(
           child: VibeP2pDiagnosticsCard(
@@ -505,29 +481,26 @@ void main() {
             qualityMonitorModel: ffi.qualityMonitorModel,
             currentlyDirect: true,
             onClose: () {},
-            onEditTailscalePolicy: () => editClicked = true,
           ),
+          glass: VibeGlassTheme.light,
         ),
       );
       await tester.pumpAndSettle();
 
+      // Amber relay badge, no false direct-UDP QoS alert, zero cloud vendor copy.
+      final badgeContainer = tester.widget<Container>(
+        find.byKey(VibeP2pDiagnosticsCard.transportBadgeKey),
+      );
       expect(
-        find.byKey(VibeP2pDiagnosticsCard.tailscaleSectionKey),
-        findsOneWidget,
+        (badgeContainer.decoration as BoxDecoration).color,
+        VibeGlassTheme.light.amberSoft,
       );
-      expect(find.text('DERP (hkg)'), findsOneWidget);
-      expect(
-        find.byKey(VibeP2pDiagnosticsCard.tailscaleZeroServerBadgeKey),
-        findsOneWidget,
-      );
-      expect(find.text('零服务端直连 · 阿里云中继 0 B'), findsOneWidget);
+      expect(find.text(VibeL10n.zhCn.p2pDiagRouteTailscaleRelay), findsOneWidget);
+      expect(find.byKey(VibeP2pDiagnosticsCard.qosAlertStripKey), findsNothing);
+      expect(find.textContaining('阿里云'), findsNothing);
+      expect(find.textContaining('我方服务器'), findsNothing);
 
-      await tester.tap(
-        find.byKey(VibeP2pDiagnosticsCard.tailscaleEditPolicyButtonKey),
-      );
-      expect(editClicked, isTrue);
-
-      // Sanitized diagnostic report includes Tailscale metadata and masks raw IPs
+      // Sanitized diagnostic report still preserves full Tailscale metadata and masks raw IPs.
       final report = formatVibeSanitizedDiagnosticReport(
         snapshot: tsSnap.copyWith(localEgressMasked: const ['100.64.12.34']),
         telemetry: QualityMonitorData(),
@@ -637,13 +610,14 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('vibe-tailscale-scan-button')));
       expect(scanTapped, isTrue);
 
-      // Discovered Macs section
+      // Discovered Macs section hides raw key fingerprints in list rows
       expect(
         find.byKey(const ValueKey('vibe-tailscale-discovered-section')),
         findsOneWidget,
       );
       expect(find.text('同 Tailnet 发现的 Mac'), findsOneWidget);
       expect(find.text('Lab-MacMini'), findsOneWidget);
+      expect(find.text('ABCD-1234-EF56-7890'), findsNothing);
 
       final connectDiscoveredBtn =
           find.byKey(const ValueKey('vibe-tailscale-discovered-connect-777888999'));

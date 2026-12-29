@@ -4557,8 +4557,17 @@ class QualityMonitorModel with ChangeNotifier {
     }
   }
 
+  bool? get _isDirectRoute {
+    final ffiModel = parent.target?.ffiModel;
+    if (ffiModel == null) return null;
+    return resolveIsDirectRoute(
+      transportLabel: hudTransportLabel(),
+      currentlyDirect: ffiModel.direct,
+    );
+  }
+
   void notifyTransportChanged() {
-    if (parent.target?.ffiModel.direct == false) {
+    if (_isDirectRoute == false) {
       _data.qosDegraded = false;
       _data.qosDegradedReason = null;
     }
@@ -4815,14 +4824,18 @@ class QualityMonitorModel with ChangeNotifier {
             streamType,
           );
           _p2pUpgrading = false;
-          if (!nextDirect) {
-            _data.qosDegraded = false;
-            _data.qosDegradedReason = null;
-          }
           final upgradedLabel = resolveTransportLabel(
             direct: nextDirect,
             streamType: streamType,
           );
+          if (resolveIsDirectRoute(
+                transportLabel: upgradedLabel,
+                currentlyDirect: nextDirect,
+              ) ==
+              false) {
+            _data.qosDegraded = false;
+            _data.qosDegradedReason = null;
+          }
           if (isP2pTransportLabel(upgradedLabel) &&
               (!wasP2pDirect || upgradeState == 'upgraded')) {
             _notifyP2pUpgraded(upgradedLabel);
@@ -4830,7 +4843,7 @@ class QualityMonitorModel with ChangeNotifier {
         }
       }
 
-      if (parent.target?.ffiModel.direct == false) {
+      if (_isDirectRoute == false) {
         _data.qosDegraded = false;
         _data.qosDegradedReason = null;
       }

@@ -7,6 +7,7 @@ abstract interface class VibeWorkbenchStrings {
   String get commonCancel;
   String get commonSave;
   String get commonCopy;
+  String get commonCopied;
   String get commonDone;
   String get commonRetry;
   String get deviceStatusOnline;
@@ -70,6 +71,7 @@ abstract interface class VibeWorkbenchStrings {
   String get workbenchEmptyDesc;
   String get workbenchEmptyDirectConnect;
   String get workbenchFooterEncrypted;
+  String get workbenchFooterBrand;
   String get workbenchBackToDevices;
   String get workbenchDeviceSelfBadge;
   String get workbenchDeviceFromAddressBook;
@@ -481,6 +483,8 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   @override
   String get commonCopy => '复制';
   @override
+  String get commonCopied => '已复制';
+  @override
   String get commonDone => '完成';
   @override
   String get commonRetry => '重试';
@@ -497,7 +501,7 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   @override
   String deviceActiveDaysAgo(int days) => '$days 天前活跃';
   @override
-  String get gatewayNotConfigured => '未配置私有网关';
+  String get gatewayNotConfigured => '未配置';
 
   // --- Home Workbench ---
   @override
@@ -561,7 +565,7 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   @override
   String get workbenchPermAuthorize => '去授权';
   @override
-  String get workbenchPermFooterReady => '签名公证后升级不掉权限';
+  String get workbenchPermFooterReady => '所有系统权限已就绪';
   @override
   String get workbenchPermFooterMissing => '点击缺失项前往系统设置授权';
   @override
@@ -605,6 +609,8 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   @override
   String get workbenchFooterEncrypted => 'VibeRemote · 全程安全加密连接';
   @override
+  String get workbenchFooterBrand => 'VibeRemote · macOS';
+  @override
   String get workbenchBackToDevices => '返回我的设备';
   @override
   String get workbenchDeviceSelfBadge => '本机';
@@ -645,7 +651,7 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   @override
   String get settingsTitle => '本机被控与隐私防窥';
   @override
-  String get settingsSubtitle => '工位防窥、安全凭据、外观偏好与私有中继路由';
+  String get settingsSubtitle => '被控偏好、隐私防窥与外观设置';
   @override
   String get settingsSvcReady => '已就绪';
   @override
@@ -665,57 +671,57 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   @override
   String get settingsDefaultLockTitle => '默认断开会话自动锁屏';
   @override
-  String get settingsDefaultLockSubtitle => '最后一个远控会话断开后，先复位 Gamma 再自动锁屏';
+  String get settingsDefaultLockSubtitle => '最后一个远控会话断开后，自动恢复显示并锁定屏幕';
   @override
-  String get settingsKeepAwakeTitle => '防系统休眠保活 (Caffeinate)';
+  String get settingsKeepAwakeTitle => '空闲时防止系统休眠';
   @override
-  String get settingsKeepAwakeSubtitle => '0 连接待机防系统休眠，允许熄屏省电';
+  String get settingsKeepAwakeSubtitle => '空闲待机时防止系统休眠，允许屏幕熄灭省电';
   @override
-  String get settingsDaemonTitle => '后台常驻守护服务 (LaunchDaemon / LaunchAgent)';
+  String get settingsDaemonTitle => '后台常驻服务';
   @override
   String get settingsDaemonInstalledBadge => '已安装';
   @override
   String get settingsDaemonNotInstalledBadge => '未安装';
   @override
   String get settingsDaemonCoverageDesc =>
-      '安装后支持退出 App、锁屏及重启后无人值守远控可达';
+      '安装后支持退出应用、锁屏及重启后持续可被远程连接';
   @override
   String get settingsDaemonFileVaultNote =>
-      'FileVault 说明：若本机已开启磁盘加密，重启后受 macOS 系统物理限制，需先在本地输入一次开机密码解锁磁盘，随后后台守护才会自动拉起。';
+      'FileVault 说明：若本机已开启磁盘加密，重启后需先在本地输入一次开机密码解锁磁盘，随后后台服务才会自动启动。';
   @override
-  String get settingsDaemonInstallBtn => '安装后台守护';
+  String get settingsDaemonInstallBtn => '安装后台服务';
   @override
   String get settingsDaemonInstallingBtn => '等待系统授权…';
   @override
-  String get settingsDaemonUninstallBtn => '卸载守护';
+  String get settingsDaemonUninstallBtn => '卸载服务';
   @override
   String get settingsDaemonUninstallingBtn => '正在卸载…';
   @override
   String get settingsDaemonNeedApplicationsHint =>
-      '请先将 VibeRemote 拖入「应用程序」(/Applications) 目录后再安装后台守护';
+      '请先将 VibeRemote 拖入「应用程序」(/Applications) 目录后再安装后台服务';
   @override
   String get settingsDaemonEnableIncomingFirstHint =>
-      '请先开启上方「允许本设备被控」后再安装后台守护';
+      '请先开启上方「允许本设备被控」后再安装后台服务';
   @override
   String get settingsDaemonInstallPromptToast =>
       '请在弹出的 macOS 系统授权窗口中输入密码完成安装';
   @override
-  String get settingsDaemonInstalledToast => '后台守护已安装并生效';
+  String get settingsDaemonInstalledToast => '后台服务已安装并生效';
   @override
-  String get settingsDaemonUninstallConfirmTitle => '卸载后台常驻守护服务？';
+  String get settingsDaemonUninstallConfirmTitle => '卸载后台常驻服务？';
   @override
   String get settingsDaemonUninstallConfirmBody =>
-      '卸载后将移除 macOS 系统级 LaunchDaemon / LaunchAgent 守护并停止后台被控服务，授权完成后应用窗口将自动重启。';
+      '卸载后将移除系统后台服务并停止后台被控，授权完成后应用窗口将自动重启。';
   @override
   String get settingsDaemonUninstallConfirmAction => '确认卸载';
   @override
   String get settingsDaemonUninstallPromptToast =>
-      '请在弹出的 macOS 系统授权窗口中确认卸载后台守护';
+      '请在弹出的 macOS 系统授权窗口中确认卸载后台服务';
   @override
-  String get settingsDaemonUninstalledToast => '后台守护已卸载';
+  String get settingsDaemonUninstalledToast => '后台服务已卸载';
   @override
   String get settingsClamshellTip =>
-      '合盖建议：搭配 Type-C 虚拟显示器欺骗器，或待 Phase 1.5 通过顶栏 + 创建软件虚拟屏';
+      '合盖使用建议：可在远控顶栏点击 + 创建虚拟扩展屏，或搭配外接显示适配器';
   @override
   String get settingsPermanentPasswordTitle => '固定访问密码';
   @override
@@ -753,11 +759,11 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   @override
   String get settingsUpdateViewProgress => '查看进度';
   @override
-  String get settingsAboutSubtitle => 'macOS Apple Silicon · 专注办公';
+  String get settingsAboutSubtitle => '专注远程办公';
   @override
   String get settingsUpdateCheck => '检查更新';
   @override
-  String get settingsGatewayTitle => '私有中继网关';
+  String get settingsGatewayTitle => '网络中继服务';
   @override
   String get settingsGatewayExpand => '展开网络详情';
   @override
@@ -828,7 +834,7 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   @override
   String get settingsContactCardTitle => '联系我们与支持';
   @override
-  String get settingsContactCardSubtitle => '商务合作、产品反馈或获取内测邀请码，欢迎添加作者微信交流';
+  String get settingsContactCardSubtitle => '商务合作、产品反馈或获取邀请码，欢迎添加微信交流';
 
   // --- Contact Modal ---
   @override
@@ -840,13 +846,13 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   @override
   String get contactQrSaveFailedNotice => '保存失败，请稍后重试或直接用手机微信扫码';
   @override
-  String get contactInviteTitle => '获取内测邀请码';
+  String get contactInviteTitle => '获取邀请码';
   @override
   String get contactInviteSubtitle => '微信扫码添加作者，备注「邀请码」即可领取体验资格';
   @override
-  String get contactGeneralSubtitle => '欢迎商务合作、产品交流，或扫码获取内测邀请码';
+  String get contactGeneralSubtitle => '欢迎商务合作、产品交流，或扫码获取邀请码';
   @override
-  String get contactChipInvite => '申请内测邀请码';
+  String get contactChipInvite => '申请邀请码';
   @override
   String get contactChipBusiness => '商务合作 · 反馈交流';
   @override
@@ -870,7 +876,7 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   @override
   String get authRegistrationClosedHint => '当前暂未开放新用户注册';
   @override
-  String get authRegistrationInviteHint => '受邀内测中 · 新用户注册需填写邀请码';
+  String get authRegistrationInviteHint => '当前仅对受邀用户开放注册 · 新用户需填写邀请码';
   @override
   String get authErrInvalidPhone => '请输入正确的 11 位中国大陆手机号';
   @override
@@ -920,7 +926,7 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   @override
   String get authErrCaptchaFailed => '未对齐目标框或拖动过快，请重新拖动';
   @override
-  String get authErrInviteIncomplete => '请输入完整的内测邀请码';
+  String get authErrInviteIncomplete => '请输入完整的邀请码';
   @override
   String authErrCodeLength(int length) => '请输入 $length 位短信验证码';
   @override
@@ -955,9 +961,9 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   @override
   String get authSkipSignIn => '暂不登录';
   @override
-  String get authInviteBadge => '内测邀请';
+  String get authInviteBadge => '受邀注册';
   @override
-  String get authInviteTitle => '输入内测邀请码';
+  String get authInviteTitle => '输入邀请码';
   @override
   String get authInviteSubtitle => '当前仅对受邀用户开放注册';
   @override
@@ -1432,6 +1438,8 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
   @override
   String get commonCopy => 'Copy';
   @override
+  String get commonCopied => 'Copied';
+  @override
   String get commonDone => 'Done';
   @override
   String get commonRetry => 'Retry';
@@ -1513,8 +1521,7 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
   @override
   String get workbenchPermAuthorize => 'Grant';
   @override
-  String get workbenchPermFooterReady =>
-      'Permissions persist across notarized updates';
+  String get workbenchPermFooterReady => 'All macOS permissions are ready';
   @override
   String get workbenchPermFooterMissing =>
       'Click missing items to open System Settings';
@@ -1563,6 +1570,8 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
   @override
   String get workbenchFooterEncrypted => 'VibeRemote · End-to-End Encrypted';
   @override
+  String get workbenchFooterBrand => 'VibeRemote for macOS';
+  @override
   String get workbenchBackToDevices => 'My Devices';
   @override
   String get workbenchDeviceSelfBadge => 'This Mac';
@@ -1608,7 +1617,7 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
   String get settingsTitle => 'Host & Privacy Settings';
   @override
   String get settingsSubtitle =>
-      'Privacy screen, credentials, appearance & private relay';
+      'Host preferences, privacy screen & appearance';
   @override
   String get settingsSvcReady => 'Ready';
   @override
@@ -1634,27 +1643,26 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
   String get settingsDefaultLockTitle => 'Lock screen on disconnect';
   @override
   String get settingsDefaultLockSubtitle =>
-      'Restores display gamma and locks after the last remote session disconnects';
+      'Automatically restores display and locks after the last remote session ends';
   @override
-  String get settingsKeepAwakeTitle => 'Keep Mac Awake (Caffeinate)';
+  String get settingsKeepAwakeTitle => 'Keep Mac Awake While Idle';
   @override
   String get settingsKeepAwakeSubtitle =>
       'Prevents system sleep while idle; display can still dim';
   @override
-  String get settingsDaemonTitle =>
-      'Background Daemon Service (LaunchDaemon / LaunchAgent)';
+  String get settingsDaemonTitle => 'Background Service';
   @override
   String get settingsDaemonInstalledBadge => 'Installed';
   @override
   String get settingsDaemonNotInstalledBadge => 'Not Installed';
   @override
   String get settingsDaemonCoverageDesc =>
-      'Keeps this Mac reachable for unattended access after quitting the app, locking the screen, or rebooting';
+      'Keeps this Mac reachable after quitting the app, locking the screen, or rebooting';
   @override
   String get settingsDaemonFileVaultNote =>
-      'FileVault note: On Macs with FileVault enabled, macOS physically requires one local disk-unlock password after a reboot before the background daemon can start.';
+      'FileVault note: On Macs with FileVault enabled, macOS requires one local password unlock after reboot before the background service can start.';
   @override
-  String get settingsDaemonInstallBtn => 'Install Daemon';
+  String get settingsDaemonInstallBtn => 'Install Service';
   @override
   String get settingsDaemonInstallingBtn => 'Authorizing…';
   @override
@@ -1663,33 +1671,33 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
   String get settingsDaemonUninstallingBtn => 'Uninstalling…';
   @override
   String get settingsDaemonNeedApplicationsHint =>
-      'Move VibeRemote into /Applications before installing the background daemon';
+      'Move VibeRemote into /Applications before installing the background service';
   @override
   String get settingsDaemonEnableIncomingFirstHint =>
-      'Enable "Allow Remote Control" above before installing the background daemon';
+      'Enable "Allow Remote Control" above before installing the background service';
   @override
   String get settingsDaemonInstallPromptToast =>
-      'Approve the macOS administrator prompt to finish installing the background daemon';
+      'Approve the macOS administrator prompt to finish installing the background service';
   @override
   String get settingsDaemonInstalledToast =>
-      'Background daemon installed and active';
+      'Background service installed and active';
   @override
   String get settingsDaemonUninstallConfirmTitle =>
-      'Uninstall background daemon service?';
+      'Uninstall background service?';
   @override
   String get settingsDaemonUninstallConfirmBody =>
-      'This removes the macOS LaunchDaemon / LaunchAgent service, stops background incoming access, and restarts the app window after administrator approval.';
+      'This removes the system background service, stops background incoming access, and restarts the app window after administrator approval.';
   @override
   String get settingsDaemonUninstallConfirmAction => 'Uninstall';
   @override
   String get settingsDaemonUninstallPromptToast =>
-      'Approve the macOS administrator prompt to uninstall the background daemon';
+      'Approve the macOS administrator prompt to uninstall the background service';
   @override
   String get settingsDaemonUninstalledToast =>
-      'Background daemon uninstalled';
+      'Background service uninstalled';
   @override
   String get settingsClamshellTip =>
-      'Clamshell tip: Use a USB-C display dummy plug, or create a virtual display from the top bar';
+      'Clamshell tip: Click + in the remote top bar to create a virtual display, or use an external display adapter';
   @override
   String get settingsPermanentPasswordTitle => 'Permanent Password';
   @override
@@ -1728,11 +1736,11 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
   @override
   String get settingsUpdateViewProgress => 'View Progress';
   @override
-  String get settingsAboutSubtitle => 'macOS Apple Silicon · Built for Focus';
+  String get settingsAboutSubtitle => 'Remote Desktop for Mac';
   @override
   String get settingsUpdateCheck => 'Check for Updates';
   @override
-  String get settingsGatewayTitle => 'Private Relay Gateway';
+  String get settingsGatewayTitle => 'Relay Service';
   @override
   String get settingsGatewayExpand => 'Details';
   @override
@@ -1814,7 +1822,7 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
   String get settingsContactCardTitle => 'Contact & Support';
   @override
   String get settingsContactCardSubtitle =>
-      'Partnerships, product feedback, or beta invite codes via WeChat';
+      'Partnerships, product feedback, or invite codes via WeChat';
 
   // --- Contact Modal ---
   @override
@@ -1834,7 +1842,7 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
       'Scan with WeChat and note "Invite Code" to request access';
   @override
   String get contactGeneralSubtitle =>
-      'Reach out for partnerships, feedback, or beta invite codes';
+      'Reach out for partnerships, feedback, or invite codes';
   @override
   String get contactChipInvite => 'Request Invite Code';
   @override
@@ -1864,7 +1872,7 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
       'New registrations are currently closed';
   @override
   String get authRegistrationInviteHint =>
-      'Invite-only beta · New accounts require an invite code';
+      'Invite-only registration · New accounts require an invite code';
   @override
   String get authErrInvalidPhone =>
       'Enter a valid 11-digit Mainland China phone number';
@@ -1973,7 +1981,7 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
   @override
   String get authSkipSignIn => 'Not Now';
   @override
-  String get authInviteBadge => 'Beta Invite';
+  String get authInviteBadge => 'Invite Only';
   @override
   String get authInviteTitle => 'Enter Invite Code';
   @override

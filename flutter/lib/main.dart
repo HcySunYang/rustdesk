@@ -33,6 +33,7 @@ import 'consts.dart';
 import 'mobile/pages/home_page.dart';
 import 'mobile/pages/server_page.dart';
 import 'mobile/widgets/deploy_dialog.dart';
+import 'models/desktop_render_texture.dart';
 import 'models/ios_render_texture.dart';
 import 'models/platform_model.dart';
 
@@ -145,7 +146,11 @@ Future<void> initEnv(String appType) async {
 void runMainApp(bool startService) async {
   // register uni links
   await initEnv(kAppTypeMain);
-  checkUpdate();
+  if (isMacOS) {
+    await normalizeLegacyVibeMacOsMetalOptions();
+  } else {
+    checkUpdate();
+  }
   // trigger connection status updater
   await bind.mainCheckConnectStatus();
   if (startService) {
@@ -211,6 +216,9 @@ void runMultiWindow(
   String appType,
 ) async {
   await initEnv(appType);
+  if (isMacOS && appType == kAppTypeDesktopRemote) {
+    await normalizeLegacyVibeMacOsMetalOptions();
+  }
   final title = getWindowName();
   // set prevent close to true, we handle close event manually
   WindowController.fromWindowId(kWindowId!).setPreventClose(true);

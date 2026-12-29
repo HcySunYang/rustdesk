@@ -527,17 +527,16 @@ version=1.5.18 time=12:34:56
         await tester.pump();
 
         expect(find.byKey(VibeP2pDiagnosticsCard.cardKey), findsOneWidget);
-        expect(find.byKey(VibeP2pDiagnosticsCard.topologyCardKey),
-            findsOneWidget);
-        expect(find.byKey(VibeP2pDiagnosticsCard.attemptsListKey),
-            findsOneWidget);
         expect(find.byKey(VibeP2pDiagnosticsCard.telemetryGridKey),
             findsOneWidget);
-        expect(find.text(l10n.hudRelayBackup), findsAtLeastNWidgets(1));
-        expect(find.text(l10n.p2pNatEdmRand), findsOneWidget);
-        expect(find.text(l10n.p2pNatEim), findsOneWidget);
-        expect(find.text('L0'), findsOneWidget);
-        expect(find.text('L5'), findsOneWidget);
+        expect(find.text(l10n.p2pDiagTitle), findsOneWidget);
+        expect(find.text(l10n.p2pDiagRouteRelay), findsOneWidget);
+        // Internal engineering topology / NAT / L0–L5 punch trajectory are kept
+        // out of the production UI and exported only in the sanitized report.
+        expect(find.text(l10n.p2pNatEdmRand), findsNothing);
+        expect(find.text(l10n.p2pNatEim), findsNothing);
+        expect(find.text('L0'), findsNothing);
+        expect(find.text('L5'), findsNothing);
 
         // Tap manual retry button.
         final retryFinder = find.byKey(VibeP2pDiagnosticsCard.retryButtonKey);
@@ -554,7 +553,8 @@ version=1.5.18 time=12:34:56
         await tester.pump();
         expect(bridge.callLog, contains('tempForceRelay:123456789:1'));
 
-        // Tap copy sanitized report button and confirm 0 raw IPv4 survives.
+        // Tap copy sanitized report button and confirm 0 raw IPv4 survives
+        // while preserving full engineering diagnostics (NAT / L0–L5).
         final copyFinder =
             find.byKey(VibeP2pDiagnosticsCard.copyReportButtonKey);
         await tester.ensureVisible(copyFinder);
@@ -567,6 +567,8 @@ version=1.5.18 time=12:34:56
           isFalse,
         );
         expect(copiedReport, contains('203.0.*.*'));
+        expect(copiedReport, contains('L0'));
+        expect(copiedReport, contains('L5'));
 
         // Tap close button.
         await tester.tap(find.byKey(VibeP2pDiagnosticsCard.closeButtonKey));
@@ -608,6 +610,104 @@ version=1.5.18 time=12:34:56
       await tester.tap(find.byKey(VibeNetworkHud.pillKey));
       await tester.pump();
       expect(taps, 1);
+    });
+
+    test(
+        'QualityMonitorModel suppresses direct-UDP QoS degradation on TS/DERP & P2P/TS-Relay (direct=true) and clears stale state on hot-swap',
+        () {
+      for (final relayStreamType in const ['TS/DERP', 'P2P/TS-Relay']) {
+        final ffi = _FakeFFI();
+        final model = ffi.qualityMonitorModel;
+        final callbacks = <String?>[];
+        model.onQosDegraded = callbacks.add;
+
+        // 1. Incoming qos_degraded=true while already on Tailscale relay with direct=true -> suppressed.
+        ffi.ffiModel.setConnectionType('123456789', true, true, relayStreamType);
+        model.updateQualityStatus({
+          'speed_bps': '1200000',
+          'delay': '65',
+          'qos_degraded': 'true',
+          'qos_degraded_reason': 'high_loss',
+        });
+        expect(model.qosDegraded, isFalse);
+        expect(model.qosDegradedReason, isNull);
+        expect(callbacks, isEmpty);
+
+        // 2. Degraded on direct p2p/udp -> hot-swap to Tailscale relay with direct=true clears QoS state.
+        ffi.ffiModel.setConnectionType('123456789', true, true, 'p2p/udp');
+        model.updateQualityStatus({
+          'speed_bps': '1200000',
+          'delay': '180',
+          'qos_degraded': 'true',
+          'qos_degraded_reason': 'high_loss',
+        });
+        expect(model.qosDegraded, isTrue);
+        expect(callbacks, ['high_loss']);
+
+        model.updateQualityStatus({
+          'speed_bps': '1400000',
+          'delay': '65',
+          'direct': 'true',
+          'stream_type': relayStreamType,
+        });
+        expect(model.qosDegraded, isFalse);
+        expect(model.qosDegradedReason, isNull);
+
+        // 3. Degraded on direct p2p/udp -> notifyTransportChanged after switching to Tailscale relay clears QoS state.
+        ffi.ffiModel.setConnectionType('123456789', true, true, 'p2p/udp');
+        model.updateQualityStatus({
+          'speed_bps': '1200000',
+          'qos_degraded': 'true',
+          'qos_degraded_reason': 'high_loss',
+        });
+        expect(model.qosDegraded, isTrue);
+
+        ffi.ffiModel.setConnectionType('123456789', true, true, relayStreamType);
+        model.notifyTransportChanged();
+        expect(model.qosDegraded, isFalse);
+        expect(model.qosDegradedReason, isNull);
+      }
+    });
+
+    testWidgets(
+        'VibeNetworkHud suppresses QoS warning icon and keeps amber/cyan dot on TS/DERP & P2P/TS-Relay even when direct=true & qos_degraded=true',
+        (tester) async {
+      final cases = <(String, Color)>[
+        ('TS/DERP', VibeGlassTheme.light.amber),
+        ('P2P/TS-Relay', VibeGlassTheme.light.brandOrbitEnd),
+      ];
+      for (final (streamType, expectedDotColor) in cases) {
+        final ffi = _FakeFFI();
+        ffi.ffiModel.setConnectionType('123456789', true, true, streamType);
+        ffi.qualityMonitorModel.setShow(true);
+        ffi.qualityMonitorModel.updateQualityStatus({
+          'speed_bps': '1800000',
+          'delay': '42',
+          'frame_delay_ms': '8',
+          'packet_loss_pct': '0.1',
+          'qos_degraded': 'true',
+          'qos_degraded_reason': 'high_loss',
+        });
+        // Even if data.qosDegraded were forcibly set true by a stale snapshot,
+        // VibeNetworkHud's resolveIsDirectRoute gate must still suppress the coral alert.
+        ffi.qualityMonitorModel.data.qosDegraded = true;
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            glass: VibeGlassTheme.light,
+            l10n: VibeL10n.zhCn,
+            child: VibeNetworkHud(
+              qualityMonitorModel: ffi.qualityMonitorModel,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.byKey(VibeNetworkHud.qosWarningIconKey), findsNothing);
+        final dot =
+            tester.widget<Container>(find.byKey(VibeNetworkHud.statusDotKey));
+        expect((dot.decoration as BoxDecoration).color, expectedDotColor);
+      }
     });
 
     testWidgets('VibeUdpQosAlertBanner triggers switch, details, and dismiss callbacks', (tester) async {
@@ -699,52 +799,15 @@ version=1.5.18 time=12:34:56
         ),
       );
 
-      // Collapsed initially.
+      // Production Settings never renders the private gateway card, hostnames,
+      // WSS badge, or backup relay controls (MAC-1).
+      expect(find.byKey(VibeLocalSettingsView.gatewayExpandButtonKey),
+          findsNothing);
+      expect(find.byKey(VibeLocalSettingsView.gatewayDetailsKey), findsNothing);
       expect(find.byKey(VibeLocalSettingsView.backupRelaySectionKey),
           findsNothing);
-
-      // Expand Gateway card.
-      final expandBtn = find.byKey(VibeLocalSettingsView.gatewayExpandButtonKey);
-      await tester.ensureVisible(expandBtn);
-      await tester.tap(expandBtn);
-      await tester.pumpAndSettle();
-
-      expect(find.byKey(VibeLocalSettingsView.backupRelaySectionKey),
-          findsOneWidget);
-
-      // Invalid scheme rejected with inline error, callback not called.
-      final input = find.byKey(VibeLocalSettingsView.backupRelayInputKey);
-      final saveBtn = find.byKey(VibeLocalSettingsView.backupRelaySaveButtonKey);
-      await tester.ensureVisible(input);
-      await tester.enterText(input, 'https://relay-tokyo.example.com:21117');
-      await tester.tap(saveBtn);
-      await tester.pump();
-      expect(find.byKey(VibeLocalSettingsView.backupRelayErrorKey),
-          findsOneWidget);
-      expect(savedRelays, isEmpty);
-
-      // Valid host:port clears error and invokes onSaveBackupRelay.
-      await tester.enterText(input, 'relay-tokyo.example.com:21117');
-      await tester.tap(saveBtn);
-      await tester.pump();
-      expect(
-          find.byKey(VibeLocalSettingsView.backupRelayErrorKey), findsNothing);
-      expect(savedRelays, ['relay-tokyo.example.com:21117']);
-
-      // Clear button resets to empty string.
-      await tester.tap(
-        find.byKey(VibeLocalSettingsView.backupRelayClearButtonKey),
-      );
-      await tester.pump();
-      expect(savedRelays, ['relay-tokyo.example.com:21117', '']);
-
-      // Auto-relay-on-QoS switch toggles cleanly.
-      final qosSwitch =
-          find.byKey(VibeLocalSettingsView.autoRelayOnQosSwitchKey);
-      await tester.ensureVisible(qosSwitch);
-      await tester.tap(qosSwitch);
-      await tester.pump();
-      expect(autoRelayToggles, [true]);
+      expect(find.text('WSS'), findsNothing);
+      expect(find.textContaining('example.com'), findsNothing);
     });
   });
 
@@ -1063,42 +1126,16 @@ version=1.5.18 time=12:34:56
         );
         await tester.pump();
 
-        expect(
-          find.byKey(VibeP2pDiagnosticsCard.fecProtectionStripKey),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(VibeP2pDiagnosticsCard.fecModeBadgeKey),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(VibeP2pDiagnosticsCard.fecLossComparisonKey),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(VibeP2pDiagnosticsCard.fecRecoveredBadgeKey),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(VibeP2pDiagnosticsCard.fastInputPillKey),
-          findsOneWidget,
-        );
-
-        // Primary Packet Loss metric shows post-FEC effective loss (0.2%) + raw subtitle.
+        // Primary Packet Loss metric shows post-FEC effective loss (0.2%)
+        // without exposing raw/FEC/Fast-Input plumbing in the production UI.
         expect(find.text('0.2%'), findsOneWidget);
-        expect(find.text(l10n.p2pDiagLossRawShort('3.8')), findsOneWidget);
-        expect(find.text(l10n.p2pDiagFecModeBadge('10:2')), findsOneWidget);
-        expect(
-          find.text(l10n.p2pDiagLossDualComparison('3.8', '0.2')),
-          findsOneWidget,
-        );
-        expect(find.text(l10n.p2pDiagFecRecovered(42)), findsOneWidget);
-        expect(find.text(l10n.p2pDiagFastInputBadge), findsOneWidget);
+        expect(find.text(l10n.p2pDiagFecModeBadge('10:2')), findsNothing);
+        expect(find.text(l10n.p2pDiagFastInputBadge), findsNothing);
       });
     }
 
     testWidgets(
-        'VibeP2pDiagnosticsCard renders Bypass mode cleanly without overflow on compact 360px viewport',
+        'VibeP2pDiagnosticsCard renders cleanly without overflow on compact 360px viewport',
         (tester) async {
       final ffi = _FakeFFI();
       ffi.ffiModel.setConnectionType('123456789', true, true, 'p2p/udp');
@@ -1107,6 +1144,7 @@ version=1.5.18 time=12:34:56
         'delay': '18',
         'frame_delay_ms': '6',
         'packet_loss_pct': '0.0',
+        'fps': '{"0": 60}',
       });
 
       final snap = VibeP2pDiagnosticsSnapshot.fromJson({
@@ -1137,63 +1175,58 @@ version=1.5.18 time=12:34:56
       );
       await tester.pump();
 
-      expect(
-        find.byKey(VibeP2pDiagnosticsCard.fecProtectionStripKey),
-        findsOneWidget,
-      );
-      expect(find.text(VibeL10n.en.p2pDiagFecBypassBadge), findsOneWidget);
-      expect(find.text(VibeL10n.en.p2pDiagFecZeroOverhead), findsOneWidget);
-      expect(
-        find.byKey(VibeP2pDiagnosticsCard.fecRecoveredBadgeKey),
-        findsNothing,
-      );
-      expect(
-        find.byKey(VibeP2pDiagnosticsCard.fastInputPillKey),
-        findsNothing,
-      );
+      expect(find.byKey(VibeP2pDiagnosticsCard.telemetryGridKey), findsOneWidget);
+      expect(find.text('60 fps'), findsOneWidget);
+      expect(find.text(VibeL10n.en.p2pDiagFecBypassBadge), findsNothing);
     });
 
     testWidgets(
-        'VibeP2pDiagnosticsCard hides protection strip completely when FEC & Fast Input are inactive',
+        'VibeP2pDiagnosticsCard uses resolveIsDirectRoute so TS/DERP & PeerRelay are amber Relay and suppress direct QoS alert',
         (tester) async {
-      final ffi = _FakeFFI();
-      ffi.ffiModel.setConnectionType('123456789', true, false, 'Relay');
-      ffi.qualityMonitorModel.updateQualityStatus({
-        'speed_bps': '1850000',
-        'delay': '68',
-        'frame_delay_ms': '12',
-        'packet_loss_pct': '0.5',
-      });
+      for (final streamType in const ['TS/DERP', 'P2P/TS-Relay']) {
+        final ffi = _FakeFFI();
+        ffi.ffiModel.setConnectionType('123456789', true, true, streamType);
+        ffi.qualityMonitorModel.updateQualityStatus({
+          'speed_bps': '1850000',
+          'delay': '68',
+          'frame_delay_ms': '12',
+          'packet_loss_pct': '4.5',
+          'qos_degraded': 'true',
+          'qos_degraded_reason': 'high_loss',
+        });
 
-      final snap = VibeP2pDiagnosticsSnapshot.fromJson({
-        ..._sampleFullPayload,
-        'active_transport': 'Relay',
-        'fec_enabled': false,
-        'fec_mode': 'off',
-        'fast_input_active': false,
-      });
+        final snap = VibeP2pDiagnosticsSnapshot.fromJson({
+          ..._sampleFullPayload,
+          'active_transport': streamType,
+          'qos_degraded': true,
+          'qos_degraded_reason': 'high_loss',
+        });
 
-      await tester.pumpWidget(
-        _wrapTestApp(
-          glass: VibeGlassTheme.light,
-          l10n: VibeL10n.zhCn,
-          child: VibeP2pDiagnosticsCard(
-            snapshot: snap,
-            qualityMonitorModel: ffi.qualityMonitorModel,
-            currentlyDirect: false,
-            onClose: () {},
+        await tester.pumpWidget(
+          _wrapTestApp(
+            glass: VibeGlassTheme.light,
+            l10n: VibeL10n.zhCn,
+            child: VibeP2pDiagnosticsCard(
+              snapshot: snap,
+              qualityMonitorModel: ffi.qualityMonitorModel,
+              currentlyDirect: true,
+              onClose: () {},
+            ),
           ),
-        ),
-      );
-      await tester.pump();
+        );
+        await tester.pump();
 
-      expect(
-        find.byKey(VibeP2pDiagnosticsCard.fecProtectionStripKey),
-        findsNothing,
-      );
-      expect(find.byKey(VibeP2pDiagnosticsCard.fecModeBadgeKey), findsNothing);
-      expect(find.byKey(VibeP2pDiagnosticsCard.fastInputPillKey), findsNothing);
-      expect(find.text('0.5%'), findsOneWidget);
+        final badge = tester.widget<Container>(
+          find.byKey(VibeP2pDiagnosticsCard.transportBadgeKey),
+        );
+        expect(
+          (badge.decoration as BoxDecoration).color,
+          VibeGlassTheme.light.amberSoft,
+        );
+        expect(find.text(VibeL10n.zhCn.p2pDiagRouteTailscaleRelay), findsOneWidget);
+        expect(find.byKey(VibeP2pDiagnosticsCard.qosAlertStripKey), findsNothing);
+        expect(find.byKey(VibeP2pDiagnosticsCard.retryButtonKey), findsOneWidget);
+      }
     });
   });
 
@@ -1263,11 +1296,11 @@ version=1.5.18 time=12:34:56
     test('localizes S4 QoS degraded reasons and gate_backup_relay_better in zh_CN and en', () {
       expect(
         localizeVibeQosDegradedReason('high_loss', VibeL10n.zhCn),
-        contains('>3%'),
+        VibeL10n.zhCn.p2pQosReasonHighLoss,
       );
       expect(
         localizeVibeQosDegradedReason('high_loss', VibeL10n.en),
-        contains('>3%'),
+        VibeL10n.en.p2pQosReasonHighLoss,
       );
       expect(
         localizeVibeQosDegradedReason('fec_saturated_loss', VibeL10n.zhCn),
@@ -1292,7 +1325,7 @@ version=1.5.18 time=12:34:56
       ('Dark en', VibeGlassTheme.dark, VibeL10n.en),
     ]) {
       testWidgets(
-          'VibeP2pDiagnosticsCard renders side-by-side path comparison, Preferred highlight, NIC pill, probe refresh & quick switch ($label)',
+          'VibeP2pDiagnosticsCard renders QoS alert strip with quick switch for direct route without internal NIC/score cards ($label)',
           (tester) async {
         final ffi = _FakeFFI();
         ffi.ffiModel.setConnectionType('123456789', true, true, 'p2p/udp');
@@ -1300,11 +1333,12 @@ version=1.5.18 time=12:34:56
           'speed_bps': '2100000',
           'delay': '165',
           'frame_delay_ms': '11',
-          'packet_loss_pct': '0.2',
+          'packet_loss_pct': '4.2',
+          'qos_degraded': 'true',
+          'qos_degraded_reason': 'high_loss',
           'rx_bytes_total': '${6 * 1024 * 1024}',
         });
 
-        final bridge = _MockP2pDiagnosticsBridge();
         var quickSwitchCount = 0;
 
         final snap = VibeP2pDiagnosticsSnapshot.fromJson({
@@ -1312,8 +1346,9 @@ version=1.5.18 time=12:34:56
           'local_egress_iface': 'en0 (ethernet)',
           'local_egress_masked': ['203.0.*.*'],
           'backup_relay_configured': true,
+          'qos_degraded': true,
+          'qos_degraded_reason': 'high_loss',
           'qos_path_score': 168.6,
-          'qos_switch_cooldown_ms': 32000,
           'backup_relay_probe_status': 'ok',
           'backup_relay_rtt_ms': 85,
           'backup_relay_score': 85.0,
@@ -1328,8 +1363,6 @@ version=1.5.18 time=12:34:56
               qualityMonitorModel: ffi.qualityMonitorModel,
               currentlyDirect: true,
               onClose: () {},
-              onProbeBackupRelay: ({bool force = false}) =>
-                  bridge.triggerBackupRelayProbe(force: force),
               onQuickSwitchRelay: () async => quickSwitchCount++,
             ),
           ),
@@ -1337,256 +1370,20 @@ version=1.5.18 time=12:34:56
         await tester.pump();
 
         expect(
-          find.byKey(VibeP2pDiagnosticsCard.localEgressIfaceKey),
+          find.byKey(VibeP2pDiagnosticsCard.qosAlertStripKey),
           findsOneWidget,
         );
-        expect(
-          find.text(l10n.p2pDiagPhysicalEgressIface('en0 (ethernet)')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(VibeP2pDiagnosticsCard.pathComparisonCardKey),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(VibeP2pDiagnosticsCard.currentPathTileKey),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(VibeP2pDiagnosticsCard.backupRelayTileKey),
-          findsOneWidget,
-        );
-        expect(find.text(l10n.p2pDiagPathScore(169)), findsOneWidget);
-        expect(find.text(l10n.p2pDiagPathScore(85)), findsOneWidget);
-        expect(find.text('85 ms · 0.0%'), findsOneWidget);
-        expect(find.text(l10n.p2pDiagPathPreferredBadge), findsOneWidget);
-        expect(
-          find.descendant(
-            of: find.byKey(VibeP2pDiagnosticsCard.backupRelayTileKey),
-            matching: find.text(l10n.p2pDiagPathPreferredBadge),
-          ),
-          findsOneWidget,
-        );
-        expect(find.text(l10n.p2pDiagSwitchCooldownBadge(32)), findsOneWidget);
+        expect(find.textContaining('en0'), findsNothing);
+        expect(find.text(l10n.p2pDiagPathScore(169)), findsNothing);
 
-        // Tap refresh probe button.
-        final probeBtn =
-            find.byKey(VibeP2pDiagnosticsCard.probeBackupRelayButtonKey);
-        await tester.ensureVisible(probeBtn);
-        await tester.tap(probeBtn);
-        await tester.pump();
-        expect(bridge.callLog, contains('probeBackupRelay:force=true'));
-
-        // Tap one-click Switch to Backup button.
         final switchBtn =
-            find.byKey(VibeP2pDiagnosticsCard.switchBackupRelayButtonKey);
+            find.byKey(VibeP2pDiagnosticsCard.qosSwitchRelayButtonKey);
         await tester.ensureVisible(switchBtn);
         await tester.tap(switchBtn);
         await tester.pump();
         expect(quickSwitchCount, 1);
       });
     }
-
-    testWidgets(
-        'VibeP2pDiagnosticsCard handles probing, unreachable, Active-on-backup, and unconfigured states',
-        (tester) async {
-      final ffi = _FakeFFI();
-      ffi.ffiModel.setConnectionType('123456789', true, true, 'p2p/udp');
-      ffi.qualityMonitorModel.updateQualityStatus({'delay': '42'});
-
-      // Probing state
-      final probingSnap = VibeP2pDiagnosticsSnapshot.fromJson({
-        ..._sampleFullPayload,
-        'backup_relay_configured': true,
-        'backup_relay_probe_status': 'probing',
-      });
-      await tester.pumpWidget(
-        _wrapTestApp(
-          glass: VibeGlassTheme.light,
-          l10n: VibeL10n.en,
-          child: VibeP2pDiagnosticsCard(
-            snapshot: probingSnap,
-            qualityMonitorModel: ffi.qualityMonitorModel,
-            currentlyDirect: true,
-            onClose: () {},
-          ),
-        ),
-      );
-      await tester.pump();
-      expect(find.text(VibeL10n.en.p2pDiagBackupProbeProbing), findsOneWidget);
-
-      // Unreachable state
-      final unreachableSnap = probingSnap.copyWith(
-        backupRelayProbeStatus: 'unreachable',
-      );
-      await tester.pumpWidget(
-        _wrapTestApp(
-          glass: VibeGlassTheme.dark,
-          l10n: VibeL10n.zhCn,
-          child: VibeP2pDiagnosticsCard(
-            snapshot: unreachableSnap,
-            qualityMonitorModel: ffi.qualityMonitorModel,
-            currentlyDirect: true,
-            onClose: () {},
-          ),
-        ),
-      );
-      await tester.pump();
-      expect(
-        find.text(VibeL10n.zhCn.p2pDiagBackupProbeUnreachable),
-        findsOneWidget,
-      );
-
-      // Active on Backup Relay -> shows Active badge instead of Switch button
-      final activeBackupSnap = VibeP2pDiagnosticsSnapshot.fromJson({
-        ..._sampleFullPayload,
-        'active_transport': 'Relay',
-        'active_relay_mode': 'backup',
-        'backup_relay_configured': true,
-        'backup_relay_probe_status': 'ok',
-        'backup_relay_rtt_ms': 62,
-        'backup_relay_score': 62.0,
-      });
-      await tester.pumpWidget(
-        _wrapTestApp(
-          glass: VibeGlassTheme.dark,
-          l10n: VibeL10n.en,
-          child: VibeP2pDiagnosticsCard(
-            snapshot: activeBackupSnap,
-            qualityMonitorModel: ffi.qualityMonitorModel,
-            currentlyDirect: false,
-            onClose: () {},
-          ),
-        ),
-      );
-      await tester.pump();
-      expect(find.text(VibeL10n.en.p2pDiagPathActiveBadge), findsOneWidget);
-      expect(
-        find.byKey(VibeP2pDiagnosticsCard.switchBackupRelayButtonKey),
-        findsNothing,
-      );
-
-      // Timeout state + Current Path preferred over Backup Relay on compact 360px viewport
-      final currentBetterSnap = VibeP2pDiagnosticsSnapshot.fromJson({
-        ..._sampleFullPayload,
-        'local_egress_iface': 'en0 (ethernet)',
-        'active_transport': 'Relay',
-        'active_relay_mode': 'default',
-        'backup_relay_configured': true,
-        'qos_path_score': 38.0,
-        'backup_relay_probe_status': 'ok',
-        'backup_relay_rtt_ms': 110,
-        'backup_relay_score': 110.0,
-      });
-      await tester.pumpWidget(
-        _wrapTestApp(
-          glass: VibeGlassTheme.light,
-          l10n: VibeL10n.zhCn,
-          child: SizedBox(
-            width: 360,
-            height: 460,
-            child: VibeP2pDiagnosticsCard(
-              snapshot: currentBetterSnap,
-              qualityMonitorModel: ffi.qualityMonitorModel,
-              currentlyDirect: false,
-              onClose: () {},
-            ),
-          ),
-        ),
-      );
-      await tester.pump();
-      expect(
-        find.descendant(
-          of: find.byKey(VibeP2pDiagnosticsCard.currentPathTileKey),
-          matching: find.text(VibeL10n.zhCn.p2pDiagPathPreferredBadge),
-        ),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(
-          of: find.byKey(VibeP2pDiagnosticsCard.backupRelayTileKey),
-          matching: find.text(VibeL10n.zhCn.p2pDiagPathPreferredBadge),
-        ),
-        findsNothing,
-      );
-      // On Default Relay with tempForceRelay == false -> Switch to Backup button is shown.
-      expect(
-        find.byKey(VibeP2pDiagnosticsCard.switchBackupRelayButtonKey),
-        findsOneWidget,
-      );
-
-      // On Default Relay with tempForceRelay == true (e.g. after fallback from unconfigured
-      // controlled host or manual temp-force-relay toggle) -> Switch to Backup button MUST
-      // remain visible and actionable instead of dead-ending the user.
-      var defaultTempRelaySwitchCount = 0;
-      final defaultRelayWithTempForceSnap = currentBetterSnap.copyWith(
-        tempForceRelay: true,
-        backupRelayRttMs: 85,
-        backupRelayScore: 85.0,
-      );
-      await tester.pumpWidget(
-        _wrapTestApp(
-          glass: VibeGlassTheme.light,
-          l10n: VibeL10n.zhCn,
-          child: VibeP2pDiagnosticsCard(
-            snapshot: defaultRelayWithTempForceSnap,
-            qualityMonitorModel: ffi.qualityMonitorModel,
-            currentlyDirect: false,
-            onClose: () {},
-            onQuickSwitchRelay: () async => defaultTempRelaySwitchCount++,
-          ),
-        ),
-      );
-      await tester.pump();
-      final defaultTempSwitchBtn =
-          find.byKey(VibeP2pDiagnosticsCard.switchBackupRelayButtonKey);
-      expect(defaultTempSwitchBtn, findsOneWidget);
-      await tester.ensureVisible(defaultTempSwitchBtn);
-      await tester.tap(defaultTempSwitchBtn);
-      await tester.pump();
-      expect(defaultTempRelaySwitchCount, 1);
-
-      // Timeout state
-      final timeoutSnap = currentBetterSnap.copyWith(
-        backupRelayProbeStatus: 'timeout',
-      );
-      await tester.pumpWidget(
-        _wrapTestApp(
-          glass: VibeGlassTheme.dark,
-          l10n: VibeL10n.en,
-          child: VibeP2pDiagnosticsCard(
-            snapshot: timeoutSnap,
-            qualityMonitorModel: ffi.qualityMonitorModel,
-            currentlyDirect: true,
-            onClose: () {},
-          ),
-        ),
-      );
-      await tester.pump();
-      expect(find.text(VibeL10n.en.p2pDiagBackupProbeTimeout), findsOneWidget);
-
-      // Unconfigured backup relay -> hides Path Comparison section
-      final unconfiguredSnap = activeBackupSnap.copyWith(
-        backupRelayConfigured: false,
-      );
-      await tester.pumpWidget(
-        _wrapTestApp(
-          glass: VibeGlassTheme.light,
-          l10n: VibeL10n.en,
-          child: VibeP2pDiagnosticsCard(
-            snapshot: unconfiguredSnap,
-            qualityMonitorModel: ffi.qualityMonitorModel,
-            currentlyDirect: true,
-            onClose: () {},
-          ),
-        ),
-      );
-      await tester.pump();
-      expect(
-        find.byKey(VibeP2pDiagnosticsCard.pathComparisonCardKey),
-        findsNothing,
-      );
-    });
 
     test('formatVibeSanitizedDiagnosticReport includes S4 iface, score & backup probe without leaking raw IPs or relay hostnames', () {
       final snap = VibeP2pDiagnosticsSnapshot.fromJson({
@@ -1707,7 +1504,7 @@ version=1.5.18 time=12:34:56
     });
 
     testWidgets(
-        'VibeP2pDiagnosticsCard displays active render pipeline badge, decode latency & sanitized report line',
+        'VibeP2pDiagnosticsCard hides internal render pipeline strip in UI while preserving full Metal & decode telemetry in sanitized report',
         (tester) async {
       final ffi = _FakeFFI();
       ffi.ffiModel.setConnectionType('123456789', true, true, 'p2p/udp');
@@ -1742,26 +1539,10 @@ version=1.5.18 time=12:34:56
       );
       await tester.pump();
 
-      expect(
-        find.byKey(VibeP2pDiagnosticsCard.renderPipelineStripKey),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(
-          of: find.byKey(VibeP2pDiagnosticsCard.renderPipelineBadgeKey),
-          matching: find.text('Metal · NV12 · Display P3'),
-        ),
-        findsOneWidget,
-      );
-      expect(
-        tester
-            .widget<Text>(
-              find.byKey(VibeP2pDiagnosticsCard.decodeLatencyValueKey),
-            )
-            .data,
-        '0.97 ms',
-      );
-      expect(find.text('P95 1.15 ms'), findsOneWidget);
+      // Production UI never renders internal Metal/FlutterTexture/PixelBuffer strings.
+      expect(find.text('Metal · NV12 · Display P3'), findsNothing);
+      expect(find.text('FlutterTexture · 32BGRA'), findsNothing);
+      expect(find.text('PixelBuffer'), findsNothing);
 
       final copyBtn = find.byKey(VibeP2pDiagnosticsCard.copyReportButtonKey);
       await tester.ensureVisible(copyBtn);
@@ -1773,27 +1554,11 @@ version=1.5.18 time=12:34:56
           '渲染管线: Metal · NV12 · Display P3 | decode 0.97 ms (P95 1.15 ms)',
         ),
       );
-
-      // Verify fallback pipeline transitions cleanly (FlutterTexture -> PixelBuffer).
-      ffi.qualityMonitorModel.updateQualityStatus({
-        'speed_bps': '2400000',
-        'decode_p50_ms': '2.49',
-        'decode_p95_ms': '2.85',
-        'render_pipeline': 'flutter_texture_bgra',
-      });
-      await tester.pump();
-      expect(find.text('FlutterTexture · 32BGRA'), findsOneWidget);
-      expect(find.text('2.49 ms'), findsOneWidget);
-
-      ffi.qualityMonitorModel.updateQualityStatus({
-        'speed_bps': '1800000',
-        'decode_p50_ms': '4.10',
-        'decode_p95_ms': '5.20',
-        'render_pipeline': 'pixel_buffer',
-      });
-      await tester.pump();
-      expect(find.text('PixelBuffer'), findsOneWidget);
-      expect(find.text('4.10 ms'), findsOneWidget);
+      expect(
+        RegExp(r'\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b')
+            .hasMatch(copiedReport!),
+        isFalse,
+      );
     });
   });
 }

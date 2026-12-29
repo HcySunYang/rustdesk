@@ -29,9 +29,8 @@ import '../../common/vibe_display_utils.dart';
 import '../../common/vibe_glass/vibe_glass_dialogs.dart';
 import '../../common/vibe_l10n/vibe_l10n.dart';
 import '../../common/vibe_p2p_diagnostics.dart';
-import '../../utils/multi_window_manager.dart';
-import 'vibe_home_workbench.dart';
 import '../../common/vibe_port_forward_controller.dart';
+import '../../common/vibe_quality.dart';
 import '../../utils/image.dart';
 import '../widgets/remote_toolbar.dart';
 import '../widgets/vibe_canvas_drop_overlay.dart';
@@ -147,10 +146,10 @@ class _RemotePageState extends State<RemotePage>
   final Rx<VibeHotkeyConfig> _vibeHotkeyConfig = VibeHotkeyConfig.defaults.obs;
   final RxBool _vibeControlCenterExpanded = false.obs;
   final RxBool _vibeDiagnosticsOpen = false.obs;
+  final RxBool _vibeDiagnosticsDevBenchmark = false.obs;
   final Rx<VibeP2pDiagnosticsSnapshot> _vibeDiagnosticsSnapshot =
       VibeP2pDiagnosticsSnapshot.empty.obs;
   final RxBool _vibeDiagnosticsRetrying = false.obs;
-  final RxBool _vibeProbingBackupRelay = false.obs;
   final RxBool _vibeQosBannerVisible = false.obs;
   final RxBool _vibeQosBannerDismissed = false.obs;
   final RxBool _vibeBackupRelayConfigured = false.obs;
@@ -843,11 +842,14 @@ class _RemotePageState extends State<RemotePage>
     }
   }
 
-  void _setVibeDiagnosticsOpen(bool open) {
+  void _setVibeDiagnosticsOpen(bool open, {bool optionKeyPressed = false}) {
     if (open && _vibeControlCenterExpanded.value) {
       _setVibeControlCenterExpanded(false);
     }
     if (_vibeDiagnosticsOpen.value == open) return;
+    _vibeDiagnosticsDevBenchmark.value = open
+        ? shouldShowVibeDeveloperBenchmark(optionKeyPressed: optionKeyPressed)
+        : false;
     _vibeDiagnosticsOpen.value = open;
     _setMacOSInputPaused(kVibePauseReasonDiagnostics, open);
     _vibeBackupProbeRefreshTimer?.cancel();
@@ -872,24 +874,11 @@ class _RemotePageState extends State<RemotePage>
     }
   }
 
-  Future<void> _handleVibeProbeBackupRelay({bool force = false}) async {
-    if (!mounted || _vibeProbingBackupRelay.value) return;
-    _vibeProbingBackupRelay.value = true;
-    try {
-      await _triggerVibeBackupRelayProbe(force: force);
-      if (!mounted) return;
-      await _refreshVibeDiagnosticsSnapshot();
-      _vibeBackupProbeRefreshTimer?.cancel();
-      _vibeBackupProbeRefreshTimer = Timer(
-        const Duration(milliseconds: 350),
-        () => unawaited(_refreshVibeDiagnosticsSnapshot()),
+  bool? _isVibeCurrentlyDirectRoute() => resolveIsDirectRoute(
+        transportLabel:
+            _ffi.qualityMonitorModel.hudTransportLabel(VibeL10n.current),
+        currentlyDirect: _ffi.ffiModel.direct,
       );
-    } finally {
-      if (mounted) {
-        _vibeProbingBackupRelay.value = false;
-      }
-    }
-  }
 
   Future<void> _refreshVibeDiagnosticsSnapshot() async {
     if (!mounted) return;
@@ -932,7 +921,7 @@ class _RemotePageState extends State<RemotePage>
         peerId: widget.id,
         sessionId: _ffi.sessionId,
         enabled: enabled,
-        currentlyDirect: _ffi.ffiModel.direct,
+        currentlyDirect: _isVibeCurrentlyDirectRoute(),
       );
       if (!mounted) return;
       _vibeDiagnosticsSnapshot.value = _vibeDiagnosticsSnapshot.value.copyWith(
@@ -967,7 +956,7 @@ class _RemotePageState extends State<RemotePage>
         peerId: widget.id,
         sessionId: _ffi.sessionId,
         enabled: true,
-        currentlyDirect: _ffi.ffiModel.direct,
+        currentlyDirect: _isVibeCurrentlyDirectRoute(),
         forceReconnect: backupConfigured && !alreadyOnBackup,
       );
       if (!mounted) return;
@@ -998,7 +987,8 @@ class _RemotePageState extends State<RemotePage>
 
   void _onVibeQualityMonitorChanged() {
     if (!mounted) return;
-    if (!_ffi.qualityMonitorModel.qosDegraded) {
+    if (!_ffi.qualityMonitorModel.qosDegraded ||
+        _isVibeCurrentlyDirectRoute() != true) {
       _vibeQosBannerVisible.value = false;
       _vibeQosBannerDismissed.value = false;
       _vibeAutoFallbackTriggeredForEpisode = false;
@@ -1007,6 +997,7 @@ class _RemotePageState extends State<RemotePage>
 
   void _onVibeQosDegraded(String? reason) {
     if (!mounted || !_useVibeMacOSChrome) return;
+    if (_isVibeCurrentlyDirectRoute() != true) return;
     _vibeQosBannerDismissed.value = false;
     _vibeQosBannerVisible.value = true;
     unawaited(_handleVibeQosDegradedProtection());
@@ -1021,7 +1012,7 @@ class _RemotePageState extends State<RemotePage>
     if (!backupConfigured ||
         !autoRelay ||
         _vibeAutoFallbackTriggeredForEpisode ||
-        _ffi.ffiModel.direct != true) {
+        _isVibeCurrentlyDirectRoute() != true) {
       return;
     }
     await _refreshVibeDiagnosticsSnapshot();
@@ -1029,7 +1020,7 @@ class _RemotePageState extends State<RemotePage>
     final snapshot = _vibeDiagnosticsSnapshot.value;
     if (snapshot.qosSwitchCooldownMs > 0 ||
         _vibeAutoFallbackTriggeredForEpisode ||
-        _ffi.ffiModel.direct != true) {
+        _isVibeCurrentlyDirectRoute() != true) {
       return;
     }
     _vibeAutoFallbackTriggeredForEpisode = true;
@@ -1931,7 +1922,10 @@ class _RemotePageState extends State<RemotePage>
           hotkeyConfig.switchDisplayNext?.formatMacKeycaps() ?? '',
       inputEscaped: inputEscaped,
       onResumeEscapedInput: _resumeVibeEscapedInput,
-      onHudTap: () => _setVibeDiagnosticsOpen(!_vibeDiagnosticsOpen.value),
+      onHudTap: () => _setVibeDiagnosticsOpen(
+        !_vibeDiagnosticsOpen.value,
+        optionKeyPressed: HardwareKeyboard.instance.isAltPressed,
+      ),
       diagnosticsOpen: diagnosticsOpen,
       onPopupMenuOpenChanged: onPopupMenuOpenChanged,
     );
@@ -2125,6 +2119,8 @@ class _RemotePageState extends State<RemotePage>
                                   snapshot: _vibeDiagnosticsSnapshot.value,
                                   qualityMonitorModel: _ffi.qualityMonitorModel,
                                   currentlyDirect: _ffi.ffiModel.direct,
+                                  showDeveloperBenchmark:
+                                      _vibeDiagnosticsDevBenchmark.value,
                                   isNativeMetalActive:
                                       _vibeMetalHoleActive.value,
                                   isGpuTextureActive: () {
@@ -2137,32 +2133,11 @@ class _RemotePageState extends State<RemotePage>
                                         .value;
                                   }(),
                                   isRetrying: _vibeDiagnosticsRetrying.value,
-                                  isProbingBackupRelay:
-                                      _vibeProbingBackupRelay.value,
                                   onClose: () => _setVibeDiagnosticsOpen(false),
                                   onManualRetry: _handleVibeManualRetryP2p,
-                                  onProbeBackupRelay:
-                                      _handleVibeProbeBackupRelay,
                                   onToggleTempForceRelay:
                                       _handleVibeToggleTempForceRelay,
                                   onQuickSwitchRelay: _switchToRelayFromQos,
-                                  onEditTailscalePolicy: () {
-                                    _setVibeDiagnosticsOpen(false);
-                                    if (VibeHomeWorkbench
-                                            .activeOpenTailscaleSettingsHandler !=
-                                        null) {
-                                      VibeHomeWorkbench
-                                          .activeOpenTailscaleSettingsHandler!();
-                                    } else {
-                                      unawaited(
-                                        rustDeskWinManager.call(
-                                          WindowType.Main,
-                                          kWindowOpenTailscaleSettings,
-                                          '',
-                                        ),
-                                      );
-                                    }
-                                  },
                                   benchmarkRecorder: _vibeBenchmarkRecorder,
                                   onStartBenchmark: _handleVibeStartBenchmark,
                                   onCopyBenchmarkReport: (card) async {

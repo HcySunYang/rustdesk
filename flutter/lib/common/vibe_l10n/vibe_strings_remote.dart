@@ -75,7 +75,6 @@ abstract interface class VibeRemoteStrings {
   String get qualityTargetFps120Short;
   String get qualityTargetFps120Hint;
   String get qualityTargetFps120CodeClarityHint;
-  String get qualityTargetFps120MetalDisabledHint;
   String get qualityHourlyUnlimited;
   String qualityHourlyMb(int mb);
   String qualityHourlyGb(String gb);
@@ -97,6 +96,10 @@ abstract interface class VibeRemoteStrings {
   String get p2pQosReasonGeneric;
   String get p2pDiagTitle;
   String get p2pDiagCloseTooltip;
+  String get p2pDiagRouteDirect;
+  String get p2pDiagRouteRelay;
+  String get p2pDiagRouteTailscaleDirect;
+  String get p2pDiagRouteTailscaleRelay;
   String get p2pDiagTopologySection;
   String get p2pDiagLocalNode;
   String get p2pDiagRemoteNode;
@@ -134,6 +137,7 @@ abstract interface class VibeRemoteStrings {
   String p2pDiagEgressMasked(String masked);
   String get p2pDiagMetricSpeed;
   String get p2pDiagMetricRtt;
+  String get p2pDiagMetricFps;
   String get p2pDiagMetricFrameDelay;
   String get p2pDiagMetricLoss;
   String get p2pDiagMetricTraffic;
@@ -284,23 +288,12 @@ abstract interface class VibeRemoteStrings {
   String get ccAutoHiDpiSubtitle;
   String get ccFullscreenAutoHideTopBarTitle;
   String get ccFullscreenAutoHideTopBarSubtitle;
-  String get ccNativeMetalTitle;
-  String get ccNativeMetalSubtitleOn;
-  String get ccNativeMetalSubtitleOff;
-  String get ccNativeMetalOneToOneHint;
-  String get ccNativeMetalFilterTitle;
-  String get ccNativeMetalFilterBicubic;
-  String get ccNativeMetalFilterBilinear;
-  String get ccNativeMetalCasTitle;
-  String get ccNativeMetalCasHint;
   String get ccGroupPeripherals;
   String get ccPassthroughTitle;
   String get ccCapsLockPassthroughTitle;
   String get ccCapsLockPassthroughSubtitle;
   String get ccEscapeHotkeyLabel;
   String get ccInputMonitoringHint;
-  String get ccFlutterInputSourceHint;
-  String get ccSwitchNow;
   String get ccClipboardTitle;
   String get ccClipboardSubtitle;
   String get ccFileCopyPasteTitle;
@@ -311,6 +304,7 @@ abstract interface class VibeRemoteStrings {
   String get ccPrivacyTitle;
   String get ccPrivacySubtitleAvailable;
   String get ccPrivacySubtitleUnavailable;
+  String get ccPrivacySwitchToPrimaryFirst;
   String get ccMuteRemoteTitle;
   String get ccMuteRemoteOn;
   String get ccMuteRemoteOff;
@@ -618,7 +612,7 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   String get remoteEscapeGrabToast => '已释放远程键盘抓取，点击画面恢复输入';
   @override
   String get remoteSettingKeepAwakeIdle =>
-      '允许待机时保持系统唤醒（0 连接防系统休眠，允许熄屏省电）';
+      '空闲时防止系统休眠（允许屏幕熄灭省电）';
   @override
   String get remoteSettingPrivacyAutoMute => '开启隐私黑屏时自动静音本机扬声器';
   @override
@@ -634,7 +628,7 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
       isPrimary ? '屏幕 $number · 主' : '屏幕 $number';
   @override
   String get displayVirtualComingSoonToast =>
-      'macOS 虚拟扩展屏将在 Phase 1.5 接入 CGVirtualDisplay 后支持';
+      '当前被控设备暂不支持创建虚拟扩展屏';
   @override
   String displaySwitchShortcutBoth(String prev, String next) =>
       '切屏快捷键：$prev / $next';
@@ -709,19 +703,19 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get qualityPresetBalancedShort => '均衡流畅';
   @override
-  String get qualityPresetBalancedSubtitle => 'VideoToolbox 硬编 H.265 · 60fps';
+  String get qualityPresetBalancedSubtitle => '兼顾清晰与顺滑，适合日常使用';
   @override
   String get qualityPresetCodeTitle => '代码清晰 4:4:4';
   @override
   String get qualityPresetCodeShort => '代码清晰';
   @override
-  String get qualityPresetCodeSubtitle => 'VP9 真彩 + 静态高清补帧 · 60fps';
+  String get qualityPresetCodeSubtitle => '文字与代码边缘更锐利，适合精细阅读';
   @override
   String get qualityPresetLowTitle => '极速省流';
   @override
   String get qualityPresetLowShort => '极速省流';
   @override
-  String get qualityPresetLowSubtitle => 'VideoToolbox 低码率 4:2:0 · 30fps';
+  String get qualityPresetLowSubtitle => '大幅节省流量，适合弱网环境';
   @override
   String get qualityRetinaCaptureTitle => '清晰度缩放';
   @override
@@ -732,11 +726,11 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   String get qualityRetinaModeRetinaShort => '原生 Retina';
   @override
   String get qualityRetinaModeAutoHint =>
-      '5K/6K 均衡流畅自动 1x 提速，代码清晰保留原生';
+      '高分屏在均衡模式下自动优化流畅度，代码清晰模式保留原生细腻度';
   @override
-  String get qualityRetinaMode1xHint => '始终按 1x 逻辑分辨率采集，像素降为 1/4 更低延迟';
+  String get qualityRetinaMode1xHint => '按标准分辨率传输，画面更省流、响应更快';
   @override
-  String get qualityRetinaModeRetinaHint => '保留 2x 原生像素采集，锐利最高但高分屏编码开销更高';
+  String get qualityRetinaModeRetinaHint => '保留完整 Retina 细节，文字最锐利，网络占用更高';
   @override
   String get qualityTargetFpsTitle => '目标帧率';
   @override
@@ -749,13 +743,10 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   String get qualityTargetFps120Short => '120 fps';
   @override
   String get qualityTargetFps120Hint =>
-      '仅 ≤2560×1600 HEVC 且 ≥20 Mbps、RTT <25 ms 直连生效，超分辨率或弱网自动回落 60 fps';
+      '高刷新率屏幕在网络良好时自动启用，网络波动时自动回落 60 fps';
   @override
   String get qualityTargetFps120CodeClarityHint =>
-      '「代码清晰（VP9 4:4:4）」不支持 120 fps，切至「均衡流畅（HEVC）」生效，当前自动回落 60 fps';
-  @override
-  String get qualityTargetFps120MetalDisabledHint =>
-      '需开启「原生 Metal 渲染（Display P3）」逃生开关，当前自动回落 60 fps';
+      '当前画质模式暂不支持 120 fps，切至「均衡流畅」即可启用';
   @override
   String get qualityHourlyUnlimited => '不限（满载）';
   @override
@@ -767,35 +758,43 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get hudRelayBackup => 'Relay · 备选';
   @override
-  String get hudClickForDiagnosticsTooltip => '点击查看链路与打洞诊断';
+  String get hudClickForDiagnosticsTooltip => '点击查看连接状态';
   @override
   String hudP2pUpgradedToast(String transport) => '已无感切换至直连 ($transport)';
 
   // P2P Diagnostics & QoS Protection (Phase P3)
   @override
-  String get p2pQosAlertTitle => '当前直连 UDP 线路波动较大，可一键切换中继';
+  String get p2pQosAlertTitle => '当前网络连接波动，可切换中继提升稳定性';
   @override
   String get p2pQosAlertSwitchRelay => '切换中继';
   @override
-  String get p2pQosAlertSwitchBackupRelay => '切换备选中继';
+  String get p2pQosAlertSwitchBackupRelay => '切换中继';
   @override
   String get p2pQosAlertDetails => '详情';
   @override
   String get p2pQosAlertDismissTooltip => '忽略本次提示';
   @override
-  String get p2pQosAutoSwitchedBackupToast => '检测到直连 UDP 线路波动，已自动切换至备选中继';
+  String get p2pQosAutoSwitchedBackupToast => '检测到网络波动，已自动切换至中继';
   @override
-  String get p2pQosReasonHighLoss => '持续残余丢包 (>3%)';
+  String get p2pQosReasonHighLoss => '持续丢包偏高';
   @override
-  String get p2pQosReasonFecSaturatedLoss => 'FEC 满载且原始高丢包 (>8%)';
+  String get p2pQosReasonFecSaturatedLoss => '网络丢包严重';
   @override
-  String get p2pQosReasonLowBitrateHighDelay => '低吞吐且帧延迟偏高';
+  String get p2pQosReasonLowBitrateHighDelay => '速率偏低且画面延迟升高';
   @override
-  String get p2pQosReasonGeneric => 'UDP 链路波动';
+  String get p2pQosReasonGeneric => '网络连接波动';
   @override
-  String get p2pDiagTitle => '链路与打洞诊断';
+  String get p2pDiagTitle => '连接状态';
   @override
   String get p2pDiagCloseTooltip => '关闭 (Esc)';
+  @override
+  String get p2pDiagRouteDirect => '直连';
+  @override
+  String get p2pDiagRouteRelay => '中继';
+  @override
+  String get p2pDiagRouteTailscaleDirect => 'Tailscale 直连';
+  @override
+  String get p2pDiagRouteTailscaleRelay => 'Tailscale 中继';
   @override
   String get p2pDiagTopologySection => '当前通道拓扑';
   @override
@@ -835,43 +834,45 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get p2pDiagAttemptsEmpty => '暂无打洞尝试记录，正在等待网络画像同步';
   @override
-  String get p2pDiagTelemetrySection => '实时传输遥测';
+  String get p2pDiagTelemetrySection => '连接指标';
   @override
   String get p2pDiagActionsSection => '快捷操作';
   @override
-  String get p2pDiagRetryButton => '重新尝试 P2P 直连';
+  String get p2pDiagRetryButton => '重新尝试直连';
   @override
-  String get p2pDiagRetryingButton => '正在探测直连…';
+  String get p2pDiagRetryingButton => '正在尝试直连…';
   @override
   String p2pDiagRetryCooldown(int seconds) => '请 ${seconds}s 后重试';
   @override
-  String get p2pDiagRetryTriggeredToast => '已触发后台 P2P 直连重探';
+  String get p2pDiagRetryTriggeredToast => '已开始尝试直连';
   @override
-  String get p2pDiagTempForceRelayTitle => '临时强制中继';
+  String get p2pDiagTempForceRelayTitle => '临时使用中继';
   @override
-  String get p2pDiagTempForceRelaySubtitle => '仅对当前会话生效，规避运营商 UDP 限速';
+  String get p2pDiagTempForceRelaySubtitle => '仅对当前会话生效，网络受限时可提升稳定性';
   @override
-  String get p2pDiagPolicyRelayLockedSubtitle => '已由策略永久锁定中继模式';
+  String get p2pDiagPolicyRelayLockedSubtitle => '已由策略锁定为中继模式';
   @override
-  String get p2pDiagTempForceRelayEnabledToast => '已开启临时强制中继';
+  String get p2pDiagTempForceRelayEnabledToast => '已切换为中继模式';
   @override
-  String get p2pDiagTempForceRelayDisabledToast => '已恢复自动 P2P 后台升级';
+  String get p2pDiagTempForceRelayDisabledToast => '已恢复自动直连';
   @override
-  String get p2pDiagCopyReportButton => '复制脱敏诊断报告';
+  String get p2pDiagCopyReportButton => '复制故障报告';
   @override
-  String get p2pDiagReportCopiedButton => '已复制脱敏报告';
+  String get p2pDiagReportCopiedButton => '已复制故障报告';
   @override
-  String get p2pDiagReportCopiedToast => '脱敏诊断报告已复制到剪贴板';
+  String get p2pDiagReportCopiedToast => '故障报告已复制到剪贴板';
   @override
-  String get p2pDiagUnreachableTitle => '当前网络环境物理不可直连 · 已启用中继保底';
+  String get p2pDiagUnreachableTitle => '当前网络环境暂不支持直连 · 已使用中继';
   @override
   String p2pDiagEgressMasked(String masked) => '出口 $masked';
   @override
-  String get p2pDiagMetricSpeed => '实时码率';
+  String get p2pDiagMetricSpeed => '实时速率';
   @override
-  String get p2pDiagMetricRtt => '往返延迟';
+  String get p2pDiagMetricRtt => '延迟';
   @override
-  String get p2pDiagMetricFrameDelay => '帧延迟';
+  String get p2pDiagMetricFps => '帧率';
+  @override
+  String get p2pDiagMetricFrameDelay => '画面延迟';
   @override
   String get p2pDiagMetricLoss => '丢包率';
   @override
@@ -1174,30 +1175,10 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get ccAutoHiDpiSubtitle => '连接后匹配本机逻辑分辨率，断开自动恢复';
   @override
-  String get ccFullscreenAutoHideTopBarTitle => '全屏隐藏顶栏（1:1 像素）';
+  String get ccFullscreenAutoHideTopBarTitle => '全屏自动隐藏顶栏';
   @override
   String get ccFullscreenAutoHideTopBarSubtitle =>
-      '释放 38px 高度实现全屏 1:1 清晰对齐，鼠标移至顶边浮出';
-  @override
-  String get ccNativeMetalTitle => '原生 Metal 渲染（Display P3）';
-  @override
-  String get ccNativeMetalSubtitleOn => '低延迟直出与广色域原彩；关闭可回退传统渲染';
-  @override
-  String get ccNativeMetalSubtitleOff =>
-      '已回退至 FlutterTexture (32BGRA) 传统渲染';
-  @override
-  String get ccNativeMetalOneToOneHint =>
-      '当前为 1:1 物理像素直出，已自动旁路缩放滤波与锐化';
-  @override
-  String get ccNativeMetalFilterTitle => '非 1:1 缩放采样';
-  @override
-  String get ccNativeMetalFilterBicubic => 'Bicubic 锐利';
-  @override
-  String get ccNativeMetalFilterBilinear => 'Bilinear 柔和';
-  @override
-  String get ccNativeMetalCasTitle => '轻度锐化（CAS）';
-  @override
-  String get ccNativeMetalCasHint => '仅非 1:1 缩放生效，默认 0%（推荐 ≤ 25%）';
+      '全屏时腾出完整屏幕空间，鼠标移至顶边浮出';
   @override
   String get ccGroupPeripherals => '外设与快捷键';
   @override
@@ -1212,11 +1193,6 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get ccInputMonitoringHint =>
       '需在系统设置授予「输入监控」权限以透传 Cmd+Tab / Ctrl+方向键';
-  @override
-  String get ccFlutterInputSourceHint =>
-      '当前为 Flutter 输入源，切回系统抓键（Input source 1）后系统键透传方可生效';
-  @override
-  String get ccSwitchNow => '立即切换';
   @override
   String get ccClipboardTitle => '双向剪贴板';
   @override
@@ -1238,6 +1214,8 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get ccPrivacySubtitleUnavailable => '当前会话不支持或无权限';
   @override
+  String get ccPrivacySwitchToPrimaryFirst => '请先切换至主显示器（屏幕 1）';
+  @override
   String get ccMuteRemoteTitle => '静音远程音频流';
   @override
   String get ccMuteRemoteOn => '已停收远程音频流（不改变工位扬声器）';
@@ -1258,7 +1236,7 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get ccTerminal => '辅助终端';
   @override
-  String get ccHudSubtitle => '顶栏实时展示 P2P/WSS、FPS、延迟与丢包';
+  String get ccHudSubtitle => '顶栏实时展示连接方式、帧率、延迟与丢包';
   @override
   String get ccHotkeyEditorSubtitle => '避开 Cursor / VS Code 常用组合键冲突';
   @override
@@ -1298,7 +1276,7 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get ccHotkeyClearTooltip => '清空热键';
   @override
-  String get ccHotkeyPassthroughOn => '系统级快捷键透传（已通过 CGEventTap 打通）';
+  String get ccHotkeyPassthroughOn => '系统级快捷键透传（已开启）';
   @override
   String get ccHotkeyPassthroughOff => '系统级快捷键透传（当前已关闭）';
 
@@ -1827,7 +1805,7 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
       'Keyboard grab released — click the canvas to resume';
   @override
   String get remoteSettingKeepAwakeIdle =>
-      'Keep Mac awake while idle (prevent sleep with 0 sessions; display may still dim)';
+      'Keep Mac awake while idle (display may still dim)';
   @override
   String get remoteSettingPrivacyAutoMute =>
       'Auto-mute speakers in Privacy Screen';
@@ -1844,7 +1822,7 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
       isPrimary ? 'Display $number · Main' : 'Display $number';
   @override
   String get displayVirtualComingSoonToast =>
-      'macOS virtual displays will arrive in Phase 1.5 via CGVirtualDisplay';
+      'Virtual displays are not supported on this remote device';
   @override
   String displaySwitchShortcutBoth(String prev, String next) =>
       'Switch display: $prev / $next';
@@ -1929,20 +1907,20 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String get qualityPresetBalancedShort => 'Balanced';
   @override
   String get qualityPresetBalancedSubtitle =>
-      'VideoToolbox H.265 hardware · 60fps';
+      'Sharp and smooth for everyday work';
   @override
   String get qualityPresetCodeTitle => 'Crisp Code 4:4:4';
   @override
   String get qualityPresetCodeShort => 'Crisp Code';
   @override
   String get qualityPresetCodeSubtitle =>
-      'VP9 4:4:4 true color + crisp static frames · 60fps';
+      'Sharper text and code edges for close reading';
   @override
   String get qualityPresetLowTitle => 'Data Saver';
   @override
   String get qualityPresetLowShort => 'Data Saver';
   @override
-  String get qualityPresetLowSubtitle => 'VideoToolbox low-bitrate 4:2:0 · 30fps';
+  String get qualityPresetLowSubtitle => 'Saves bandwidth on slower networks';
   @override
   String get qualityRetinaCaptureTitle => 'Resolution Scaling';
   @override
@@ -1953,13 +1931,13 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String get qualityRetinaModeRetinaShort => 'Native Retina';
   @override
   String get qualityRetinaModeAutoHint =>
-      'Auto 1x on 5K/6K for Balanced/Low; native for Crisp Code';
+      'Optimizes smoothness on 5K/6K displays; keeps full detail in Crisp Code';
   @override
   String get qualityRetinaMode1xHint =>
-      'Always capture at 1x logical resolution for lowest latency';
+      'Stream at standard resolution for lower latency and bandwidth';
   @override
   String get qualityRetinaModeRetinaHint =>
-      'Keep 2x native pixels for sharpest text at higher encode cost';
+      'Preserve full Retina detail for sharpest text with higher bandwidth';
   @override
   String get qualityTargetFpsTitle => 'Target frame rate';
   @override
@@ -1972,13 +1950,10 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String get qualityTargetFps120Short => '120 fps';
   @override
   String get qualityTargetFps120Hint =>
-      'Active only on ≤2560×1600 HEVC direct links with ≥20 Mbps & RTT <25 ms; auto-falls back to 60 fps otherwise';
+      'Automatically enabled on high-refresh displays with good network; falls back to 60 fps when needed';
   @override
   String get qualityTargetFps120CodeClarityHint =>
-      'Crisp Code (VP9 4:4:4) does not support 120 fps — switch to Balanced (HEVC); auto-falling back to 60 fps';
-  @override
-  String get qualityTargetFps120MetalDisabledHint =>
-      'Requires Native Metal Rendering (Display P3) enabled; auto-falling back to 60 fps';
+      '120 fps is not available in Crisp Code — switch to Balanced to enable it';
   @override
   String get qualityHourlyUnlimited => 'Unlimited (max)';
   @override
@@ -1991,7 +1966,7 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String get hudRelayBackup => 'Relay · Backup';
   @override
   String get hudClickForDiagnosticsTooltip =>
-      'Click for link & P2P diagnostics';
+      'Click to view connection status';
   @override
   String hudP2pUpgradedToast(String transport) =>
       'Switched to direct ($transport)';
@@ -1999,32 +1974,39 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   // P2P Diagnostics & QoS Protection (Phase P3)
   @override
   String get p2pQosAlertTitle =>
-      'Direct UDP path is unstable — switch to Relay';
+      'Connection is unstable — switch to Relay for stability';
   @override
   String get p2pQosAlertSwitchRelay => 'Switch to Relay';
   @override
-  String get p2pQosAlertSwitchBackupRelay => 'Switch to Backup Relay';
+  String get p2pQosAlertSwitchBackupRelay => 'Switch to Relay';
   @override
   String get p2pQosAlertDetails => 'Details';
   @override
   String get p2pQosAlertDismissTooltip => 'Dismiss alert';
   @override
   String get p2pQosAutoSwitchedBackupToast =>
-      'Direct UDP degraded — automatically switched to Backup Relay';
+      'Connection unstable — automatically switched to Relay';
   @override
-  String get p2pQosReasonHighLoss => 'Sustained residual packet loss (>3%)';
+  String get p2pQosReasonHighLoss => 'Sustained packet loss';
   @override
-  String get p2pQosReasonFecSaturatedLoss =>
-      'FEC saturated under heavy raw loss (>8%)';
+  String get p2pQosReasonFecSaturatedLoss => 'Heavy packet loss';
   @override
   String get p2pQosReasonLowBitrateHighDelay =>
-      'Low bitrate with high frame delay';
+      'Low speed with high frame delay';
   @override
-  String get p2pQosReasonGeneric => 'UDP path degradation';
+  String get p2pQosReasonGeneric => 'Network instability';
   @override
-  String get p2pDiagTitle => 'Link & P2P Diagnostics';
+  String get p2pDiagTitle => 'Connection Status';
   @override
   String get p2pDiagCloseTooltip => 'Close (Esc)';
+  @override
+  String get p2pDiagRouteDirect => 'Direct';
+  @override
+  String get p2pDiagRouteRelay => 'Relayed';
+  @override
+  String get p2pDiagRouteTailscaleDirect => 'Tailscale Direct';
+  @override
+  String get p2pDiagRouteTailscaleRelay => 'Tailscale Relay';
   @override
   String get p2pDiagTopologySection => 'Active Path Topology';
   @override
@@ -2065,47 +2047,49 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String get p2pDiagAttemptsEmpty =>
       'No punch attempts recorded yet; waiting for network profile';
   @override
-  String get p2pDiagTelemetrySection => 'Live Transport Telemetry';
+  String get p2pDiagTelemetrySection => 'Connection Metrics';
   @override
   String get p2pDiagActionsSection => 'Quick Actions';
   @override
-  String get p2pDiagRetryButton => 'Retry Direct P2P';
+  String get p2pDiagRetryButton => 'Retry Direct Connection';
   @override
-  String get p2pDiagRetryingButton => 'Probing P2P...';
+  String get p2pDiagRetryingButton => 'Retrying direct…';
   @override
   String p2pDiagRetryCooldown(int seconds) => 'Retry in ${seconds}s';
   @override
-  String get p2pDiagRetryTriggeredToast => 'Background P2P retry triggered';
+  String get p2pDiagRetryTriggeredToast => 'Retrying direct connection';
   @override
-  String get p2pDiagTempForceRelayTitle => 'Temporary Force Relay';
+  String get p2pDiagTempForceRelayTitle => 'Temporarily Use Relay';
   @override
   String get p2pDiagTempForceRelaySubtitle =>
-      'Session-only override to bypass UDP throttling';
+      'Session-only override for better stability on restricted networks';
   @override
   String get p2pDiagPolicyRelayLockedSubtitle =>
-      'Permanently enforced by relay policy';
+      'Enforced by relay policy';
   @override
   String get p2pDiagTempForceRelayEnabledToast =>
-      'Temporary force relay enabled';
+      'Switched to relay mode';
   @override
   String get p2pDiagTempForceRelayDisabledToast =>
-      'Automatic P2P upgrade resumed';
+      'Automatic direct connection resumed';
   @override
-  String get p2pDiagCopyReportButton => 'Copy Sanitized Report';
+  String get p2pDiagCopyReportButton => 'Copy Support Report';
   @override
-  String get p2pDiagReportCopiedButton => 'Sanitized Report Copied';
+  String get p2pDiagReportCopiedButton => 'Support Report Copied';
   @override
   String get p2pDiagReportCopiedToast =>
-      'Sanitized diagnostics report copied to clipboard';
+      'Support report copied to clipboard';
   @override
   String get p2pDiagUnreachableTitle =>
-      'Direct P2P unreachable on current network · Relay active';
+      'Direct connection unavailable on current network · Relay active';
   @override
   String p2pDiagEgressMasked(String masked) => 'Egress $masked';
   @override
-  String get p2pDiagMetricSpeed => 'Bitrate';
+  String get p2pDiagMetricSpeed => 'Speed';
   @override
-  String get p2pDiagMetricRtt => 'RTT';
+  String get p2pDiagMetricRtt => 'Latency';
+  @override
+  String get p2pDiagMetricFps => 'Frame Rate';
   @override
   String get p2pDiagMetricFrameDelay => 'Frame Delay';
   @override
@@ -2426,32 +2410,10 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
       'Match local HiDPI on connect; auto-restores on disconnect';
   @override
   String get ccFullscreenAutoHideTopBarTitle =>
-      'Auto-Hide Top Bar in Fullscreen (1:1)';
+      'Auto-Hide Top Bar in Fullscreen';
   @override
   String get ccFullscreenAutoHideTopBarSubtitle =>
-      'Reclaim 38px for true 1:1 pixels; hover top edge to reveal';
-  @override
-  String get ccNativeMetalTitle => 'Native Metal Canvas (Display P3)';
-  @override
-  String get ccNativeMetalSubtitleOn =>
-      'Low-latency direct output & wide gamut; turn off to fall back';
-  @override
-  String get ccNativeMetalSubtitleOff =>
-      'Fallback active: FlutterTexture (32BGRA)';
-  @override
-  String get ccNativeMetalOneToOneHint =>
-      '1:1 physical pixels active — scaling filter & CAS bypassed';
-  @override
-  String get ccNativeMetalFilterTitle => 'Non-1:1 Scaling Filter';
-  @override
-  String get ccNativeMetalFilterBicubic => 'Bicubic';
-  @override
-  String get ccNativeMetalFilterBilinear => 'Bilinear';
-  @override
-  String get ccNativeMetalCasTitle => 'Subtle Sharpening (CAS)';
-  @override
-  String get ccNativeMetalCasHint =>
-      'Applies only when scaled; default 0% (recommended ≤ 25%)';
+      'Maximizes screen space in fullscreen; hover top edge to reveal';
   @override
   String get ccGroupPeripherals => 'Peripherals & Shortcuts';
   @override
@@ -2466,11 +2428,6 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   @override
   String get ccInputMonitoringHint =>
       'Grant Input Monitoring in System Settings to forward Cmd+Tab and Ctrl+Arrows';
-  @override
-  String get ccFlutterInputSourceHint =>
-      'Using Flutter input source. Switch to Input source 1 to enable shortcut passthrough.';
-  @override
-  String get ccSwitchNow => 'Switch';
   @override
   String get ccClipboardTitle => 'Shared Clipboard';
   @override
@@ -2494,6 +2451,8 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String get ccPrivacySubtitleUnavailable =>
       'Not supported or unauthorized in this session';
   @override
+  String get ccPrivacySwitchToPrimaryFirst => 'Please switch to Display 1 first';
+  @override
   String get ccMuteRemoteTitle => 'Mute Remote Audio';
   @override
   String get ccMuteRemoteOn => 'Remote audio muted (host speakers unchanged)';
@@ -2515,7 +2474,8 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   @override
   String get ccTerminal => 'Terminal';
   @override
-  String get ccHudSubtitle => 'Live P2P/WSS, FPS, RTT, and packet loss in top bar';
+  String get ccHudSubtitle =>
+      'Live connection status, FPS, latency, and packet loss in top bar';
   @override
   String get ccHotkeyEditorSubtitle =>
       'Avoids common Cursor & VS Code shortcut conflicts';
@@ -2559,8 +2519,7 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   @override
   String get ccHotkeyClearTooltip => 'Clear hotkey';
   @override
-  String get ccHotkeyPassthroughOn =>
-      'System Shortcut Passthrough (active via CGEventTap)';
+  String get ccHotkeyPassthroughOn => 'System Shortcut Passthrough (On)';
   @override
   String get ccHotkeyPassthroughOff =>
       'System Shortcut Passthrough (currently off)';

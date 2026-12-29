@@ -96,17 +96,25 @@ class VibeDeviceItem {
     return '';
   }
 
-  /// Real metadata summary line combining only non-empty observed fields.
+  static final RegExp _redundantMacOsPrefix =
+      RegExp(r'^macos\s*/\s*(?=mac\s*os\b)', caseSensitive: false);
+  static final RegExp _macOsCasePattern =
+      RegExp(r'\bmac\s*os\b', caseSensitive: false);
+
+  /// Real metadata summary line combining only non-empty observed fields,
+  /// cleaning redundant raw platform prefixes such as `macos / MacOS 15.7.9`.
   String get metadataLine {
     final parts = <String>[];
-    final trimmedOs = os.trim();
+    var cleanedOs = os.trim();
     final trimmedMem = memory.trim();
     final trimmedPlatform = platform.trim();
-    if (trimmedOs.isNotEmpty) {
-      parts.add(trimmedOs);
+    if (cleanedOs.isNotEmpty) {
+      cleanedOs = cleanedOs.replaceFirst(_redundantMacOsPrefix, '');
+      cleanedOs = cleanedOs.replaceAll(_macOsCasePattern, 'macOS');
+      parts.add(cleanedOs);
     } else if (trimmedPlatform.isNotEmpty &&
         trimmedPlatform != hardwareBadge) {
-      parts.add(trimmedPlatform);
+      parts.add(trimmedPlatform.replaceAll(_macOsCasePattern, 'macOS'));
     }
     if (trimmedMem.isNotEmpty) {
       parts.add(trimmedMem);

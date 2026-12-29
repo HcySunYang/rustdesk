@@ -432,16 +432,13 @@ class _VibeQualityPanelState extends State<VibeQualityPanel> {
     final is120Selected = _selectedTargetFps == VibeTargetFps.fps120;
     final eligible120 = isVibePromotion120FpsEligibleClientSide(
       preset: _selectedPreset,
-      nativeMetalCanvasEnabled: widget.nativeMetalCanvasEnabled,
+      nativeMetalCanvasEnabled: true,
     );
     final String? hint120;
     final Color hintColor;
     if (!is120Selected) {
       hint120 = null;
       hintColor = glass.textMuted;
-    } else if (!widget.nativeMetalCanvasEnabled) {
-      hint120 = l10n.qualityTargetFps120MetalDisabledHint;
-      hintColor = glass.amber;
     } else if (_selectedPreset == VibeQualityPreset.codeClarity) {
       hint120 = l10n.qualityTargetFps120CodeClarityHint;
       hintColor = glass.amber;

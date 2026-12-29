@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "archived": [
+    {
+      "archivedAt": "2026-12-29T13:27:15.240Z",
+      "feature": {
+        "id": "ios-production-polish",
+        "title": "iOS 生产化体验收口",
+        "specs": [
+          "docs/viberemote/PRD.md",
+          "docs/viberemote/ios/spec.md",
+          "docs/viberemote/ios/remote-ux-v2-spec.md"
+        ],
+        "decisions": [
+          "本次严格仅针对 iOS / iPadOS 客户端，不改动 macOS 桌面端或后端协议",
+          "iOS 生产端彻底移除 TestFlight 更新提示、itms-beta:// 跳转与 macOS latest_release 误消费",
+          "iOS 生产端零私服域名与零私有网关概念暴露；在线态无噪音，仅连接异常/离线时提示状态",
+          "移除首页常驻本地网络权限黄条；本机设置页收敛为紧凑的系统权限入口",
+          "远控画质页移除原生 Metal / VideoToolbox / RGBA 故障逃生 / Bicubic / CAS 研发卡片，底层保持默认原生 Metal",
+          "远控诊断面板收敛为生产态网络与连接状态面板，底层 NAT / L0–L5 / Metal / FEC 细节仅保留于复制出的脱敏故障报告"
+        ],
+        "out_of_scope": [
+          "macOS 桌面端界面与设置改动",
+          "服务端 API / release_cache.py 协议改造",
+          "Windows / Linux / Android 客户端适配"
+        ],
+        "tasks": [
+          {
+            "id": "IOS-15",
+            "title": "iOS 生产化 UI 收口与内部信息清零",
+            "status": "done",
+            "depends": [],
+            "scope": "彻底清理 iOS 客户端中所有非生产用户可见内容：移除 TestFlight 横幅/设置项与 iOS 上游 checkUpdate 调用；移除首页顶栏/iPad 侧栏/本机设置页的私服域名与私有网关卡片；移除首页常驻本地网络权限横幅并精简设置页入口；移除远控画质页 Metal 逃生/采样/CAS 研发卡片；将远控诊断抽屉收口为简洁生产态连接状态面板（保留脱敏报告复制）；清洗全量 iOS PRD 自夸/防御性/内部架构文案与死文案，并清洗设备卡片重复 OS 前缀展示；同步更新 iOS 单测与静态守卫防止回流。",
+            "refs": [
+              "flutter/lib/mobile/pages/vibe_ios_home_page.dart",
+              "flutter/lib/mobile/pages/vibe_ios_settings_page.dart",
+              "flutter/lib/mobile/widgets/vibe_ios_action_sheet.dart",
+              "flutter/lib/mobile/widgets/vibe_ios_diagnostics_sheet.dart",
+              "flutter/lib/common/vibe_l10n/vibe_strings_ios.dart"
+            ],
+            "constraints": [
+              "100% 中英双语走 VibeL10n，必须通过 vibe_l10n_guard_test.dart 与 vibe_legacy_ui_guard_test.dart",
+              "零新增 FRB 导出、零改动 libs/hbb_common、零 BackdropFilter",
+              "不破坏底层原生 Metal 零拷贝渲染管线与脱敏支持报告复制能力"
+            ],
+            "out_of_scope": [
+              "macOS 桌面端 UI 改动",
+              "服务端接口改动"
+            ],
+            "verify": [
+              "(cd flutter && flutter analyze --no-pub)",
+              "(cd flutter && flutter test --no-pub)",
+              "静态守卫验证 iOS 生产界面无 TestFlight、itms-beta:// 及私服网关域名渲染"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

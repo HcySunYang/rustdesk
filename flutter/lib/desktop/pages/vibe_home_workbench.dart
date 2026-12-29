@@ -1261,7 +1261,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     final id = gFFI.serverModel.serverId.text.trim();
     if (id.isEmpty) return;
     await Clipboard.setData(ClipboardData(text: id));
-    showToast(translate('Copied'));
+    showToast(VibeL10n.current.commonCopied);
   }
 
   Future<void> _handleLogin() async {
@@ -1767,8 +1767,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
 
   Widget _buildTitleBar(BuildContext context, VibeGlassTheme glass) {
     final l10n = context.vibeL10n;
-    final (statusDotColor, statusBgColor, statusText) =
-        _resolveGatewayStatus(glass, l10n);
+    final statusPillData = _resolveGatewayStatus(glass, l10n);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1778,41 +1777,46 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
         final statusPills = Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // Gateway health capsule
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-              decoration: BoxDecoration(
-                color: statusBgColor,
-                borderRadius: BorderRadius.circular(glass.pillRadius),
-                border: Border.all(
-                  color: statusDotColor.withAlpha(glass.isDark ? 90 : 65),
-                  width: 1,
+            if (statusPillData != null) ...[
+              // Minimal status capsule shown only when incoming is off,
+              // connecting, or encountering a connection issue.
+              Container(
+                key: const ValueKey('vibe-titlebar-status-pill'),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                decoration: BoxDecoration(
+                  color: statusPillData.$2,
+                  borderRadius: BorderRadius.circular(glass.pillRadius),
+                  border: Border.all(
+                    color: statusPillData.$1.withAlpha(glass.isDark ? 90 : 65),
+                    width: 1,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 7,
+                      height: 7,
+                      decoration: BoxDecoration(
+                        color: statusPillData.$1,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 7),
+                    Text(
+                      statusPillData.$3,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: statusPillData.$1,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 7,
-                    height: 7,
-                    decoration: BoxDecoration(
-                      color: statusDotColor,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                  const SizedBox(width: 7),
-                  Text(
-                    statusText,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: statusDotColor,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 10),
+              const SizedBox(width: 10),
+            ],
 
             // Allow incoming remote control toggle pill
             Container(
@@ -1981,7 +1985,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
     );
   }
 
-  (Color, Color, String) _resolveGatewayStatus(
+  (Color, Color, String)? _resolveGatewayStatus(
     VibeGlassTheme glass,
     VibeStrings l10n,
   ) {
@@ -1990,7 +1994,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
     }
     switch (widget.svcStatus) {
       case SvcStatus.ready:
-        return (glass.mint, glass.mintSoft, l10n.workbenchSvcReady);
+        return null;
       case SvcStatus.connecting:
         return (glass.amber, glass.amberSoft, l10n.workbenchSvcConnecting);
       case SvcStatus.notReady:
@@ -3023,7 +3027,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
           ),
           const SizedBox(width: 12),
           Text(
-            'VibeRemote for macOS',
+            l10n.workbenchFooterBrand,
             style: glass.monoStyle(
               fontSize: 11,
               color: glass.textMuted,
@@ -4841,26 +4845,14 @@ class _VibeTailscaleDiscoveredSection extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 3),
-                Wrap(
-                  spacing: 10,
-                  runSpacing: 2,
-                  children: [
-                    Text(
-                      peer.displayAddress,
-                      style: glass.monoStyle(
-                        fontSize: 11.5,
-                        color: glass.textSecondary,
-                      ),
-                    ),
-                    if (peer.pkFingerprint.isNotEmpty)
-                      Text(
-                        peer.pkFingerprint,
-                        style: glass.monoStyle(
-                          fontSize: 11,
-                          color: glass.textMuted,
-                        ),
-                      ),
-                  ],
+                Text(
+                  peer.displayAddress,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: glass.monoStyle(
+                    fontSize: 11.5,
+                    color: glass.textSecondary,
+                  ),
                 ),
               ],
             ),

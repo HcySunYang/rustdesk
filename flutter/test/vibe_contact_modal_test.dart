@@ -241,7 +241,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('获取内测邀请码'), findsOneWidget);
+      expect(find.text('获取邀请码'), findsOneWidget);
       expect(find.text('返回填写邀请码'), findsOneWidget);
     });
 

@@ -7,14 +7,12 @@ import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
-import 'package:flutter_hbb/common/vibe_p2p_diagnostics.dart';
 import 'package:flutter_hbb/common/vibe_tailscale_controller.dart';
 import 'package:flutter_hbb/common/vibe_update_controller.dart';
 import 'package:flutter_hbb/common/vibe_window_geometry.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_desk_sync_controller.dart';
-import 'package:flutter_hbb/common/vibe_devices_controller.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_home_workbench.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_contact_modal.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_control_center.dart';
@@ -193,11 +191,6 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
   ThemeMode _themeMode = ThemeMode.system;
   String _languageCode = vibeFollowSystemLangCode;
   String _appVersion = '';
-  String _idServerSummary = '';
-  String _relayServerSummary = '';
-  String _apiServerSummary = '';
-  String _backupRelayServer = '';
-  bool _autoRelayOnQos = false;
   VibeHotkeyConfig _hotkeyConfig = VibeHotkeyConfig.defaults;
   bool _passThroughEnabled = true;
   bool _autoMatchHiDpi = false;
@@ -384,11 +377,6 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
     var themeMode = ThemeMode.system;
     var languageCode = vibeFollowSystemLangCode;
     var appVersion = '';
-    var idServer = '';
-    var relayServer = '';
-    var apiServer = '';
-    var backupRelayServer = '';
-    var autoRelayOnQos = false;
 
     try {
       privacyAutoMute =
@@ -465,24 +453,6 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
     try {
       appVersion = (await bind.mainGetVersion()).trim();
     } catch (_) {}
-    try {
-      final rawId = await bind.mainGetOption(key: 'custom-rendezvous-server');
-      final rawRelay = await bind.mainGetOption(key: 'relay-server');
-      final rawApi = await bind.mainGetApiServer();
-      idServer = rawId.trim().isEmpty ? '' : sanitizeGatewayHost(rawId, '');
-      relayServer =
-          rawRelay.trim().isEmpty ? '' : sanitizeGatewayHost(rawRelay, '');
-      apiServer = rawApi.trim().isEmpty ? '' : sanitizeGatewayHost('', rawApi);
-    } catch (_) {}
-    try {
-      backupRelayServer =
-          (await bind.mainGetOption(key: kOptionVibeBackupRelayServer)).trim();
-    } catch (_) {}
-    try {
-      autoRelayOnQos =
-          bind.mainGetLocalOption(key: kOptionVibeAutoRelayOnQos).trim().toUpperCase() ==
-              'Y';
-    } catch (_) {}
 
     final hotkeys = VibeHotkeyConfig.load();
     final passThrough = VibeSystemShortcutPassthrough.load();
@@ -509,11 +479,6 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
       _themeMode = themeMode;
       _languageCode = languageCode;
       _appVersion = appVersion;
-      _idServerSummary = idServer;
-      _relayServerSummary = relayServer;
-      _apiServerSummary = apiServer;
-      _backupRelayServer = backupRelayServer;
-      _autoRelayOnQos = autoRelayOnQos;
       _hotkeyConfig = hotkeys;
       _passThroughEnabled = passThrough;
       _autoMatchHiDpi = autoMatchHiDpi;
@@ -615,48 +580,6 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
     });
   }
 
-  Future<void> _handleSaveBackupRelay(String address) async {
-    final trimmed = address.trim();
-    if (validateVibeBackupRelayAddress(trimmed) != null) return;
-    final prev = _backupRelayServer;
-    setState(() => _backupRelayServer = trimmed);
-    try {
-      await bind.mainSetOption(
-        key: kOptionVibeBackupRelayServer,
-        value: trimmed,
-      );
-      if (mounted) {
-        showToast(
-          trimmed.isEmpty
-              ? VibeL10n.current.settingsBackupRelayClearedToast
-              : VibeL10n.current.settingsBackupRelaySavedToast,
-          tone: VibeToastTone.success,
-        );
-      }
-    } catch (e) {
-      debugPrint('Failed to persist $kOptionVibeBackupRelayServer: $e');
-      if (mounted) {
-        setState(() => _backupRelayServer = prev);
-      }
-    }
-  }
-
-  Future<void> _handleToggleAutoRelayOnQos(bool enabled) async {
-    final prev = _autoRelayOnQos;
-    setState(() => _autoRelayOnQos = enabled);
-    try {
-      await bind.mainSetLocalOption(
-        key: kOptionVibeAutoRelayOnQos,
-        value: enabled ? 'Y' : '',
-      );
-    } catch (e) {
-      debugPrint('Failed to persist $kOptionVibeAutoRelayOnQos: $e');
-      if (mounted) {
-        setState(() => _autoRelayOnQos = prev);
-      }
-    }
-  }
-
   Future<void> _handleToggleAutoMatchHiDpi(bool enabled) async {
     final prev = _autoMatchHiDpi;
     setState(() => _autoMatchHiDpi = enabled);
@@ -726,11 +649,6 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
           gatewayHost: widget.gatewayHost,
           wssEnabled: widget.wssEnabled,
           svcStatus: widget.svcStatus,
-          idServerSummary: _idServerSummary,
-          relayServerSummary: _relayServerSummary,
-          apiServerSummary: _apiServerSummary,
-          backupRelayServer: _backupRelayServer,
-          autoRelayOnQos: _autoRelayOnQos,
           autoMatchHiDpi: _autoMatchHiDpi,
           capsLockPassthrough: _capsLockPassthrough,
           rememberLastDisplay: _rememberLastDisplay,
@@ -772,8 +690,6 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
         onEditPermanentPassword: _handleEditPermanentPassword,
         onChangeThemeMode: _handleChangeThemeMode,
         onChangeLanguage: _handleChangeLanguage,
-        onSaveBackupRelay: _handleSaveBackupRelay,
-        onToggleAutoRelayOnQos: _handleToggleAutoRelayOnQos,
         onToggleAutoMatchHiDpi: _handleToggleAutoMatchHiDpi,
         onToggleCapsLockPassthrough: _handleToggleCapsLockPassthrough,
         onToggleRememberLastDisplay: _handleToggleRememberLastDisplay,
@@ -936,49 +852,6 @@ class VibeLocalSettingsView extends StatefulWidget {
 }
 
 class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
-  bool _gatewayExpanded = false;
-  late final TextEditingController _backupRelayController;
-  VibeBackupRelayValidationError? _backupRelayError;
-
-  @override
-  void initState() {
-    super.initState();
-    _backupRelayController =
-        TextEditingController(text: widget.snapshot.backupRelayServer);
-  }
-
-  @override
-  void didUpdateWidget(covariant VibeLocalSettingsView oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.snapshot.backupRelayServer !=
-            widget.snapshot.backupRelayServer &&
-        _backupRelayController.text.trim() !=
-            widget.snapshot.backupRelayServer.trim()) {
-      _backupRelayController.text = widget.snapshot.backupRelayServer;
-      _backupRelayError = null;
-    }
-  }
-
-  @override
-  void dispose() {
-    _backupRelayController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submitBackupRelay() async {
-    final trimmed = _backupRelayController.text.trim();
-    final err = validateVibeBackupRelayAddress(trimmed);
-    setState(() => _backupRelayError = err);
-    if (err != null) return;
-    await widget.onSaveBackupRelay?.call(trimmed);
-  }
-
-  Future<void> _clearBackupRelay() async {
-    _backupRelayController.clear();
-    setState(() => _backupRelayError = null);
-    await widget.onSaveBackupRelay?.call('');
-  }
-
   VibePermissionKind _nextPermissionTarget() {
     if (!widget.permissions.screenRecording) {
       return VibePermissionKind.screenRecording;
@@ -990,23 +863,6 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
       return VibePermissionKind.inputMonitoring;
     }
     return VibePermissionKind.screenRecording;
-  }
-
-  (Color, Color, String) _resolveSvcBadge(
-    VibeGlassTheme glass,
-    VibeStrings l10n,
-  ) {
-    if (!widget.snapshot.allowIncoming) {
-      return (glass.coral, glass.coralSoft, l10n.workbenchSvcIncomingOff);
-    }
-    switch (widget.snapshot.svcStatus) {
-      case SvcStatus.ready:
-        return (glass.mint, glass.mintSoft, l10n.settingsSvcReady);
-      case SvcStatus.connecting:
-        return (glass.amber, glass.amberSoft, l10n.settingsSvcConnecting);
-      case SvcStatus.notReady:
-        return (glass.coral, glass.coralSoft, l10n.settingsSvcNotReady);
-    }
   }
 
   @override
@@ -1044,8 +900,6 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               ],
               const SizedBox(height: 12),
               _buildPreferencesCard(glass, l10n, snap),
-              const SizedBox(height: 12),
-              _buildGatewayCard(glass, l10n, snap),
               if (widget.tailscaleController != null) ...[
                 const SizedBox(height: 12),
                 KeyedSubtree(
@@ -1494,32 +1348,15 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
         );
       case VibeUpdatePhase.idle:
       case VibeUpdatePhase.error:
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: Text(
-                l10n.settingsAboutSubtitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: glass.textMuted,
-                ),
-              ),
-            ),
-            if (widget.onCheckForUpdates != null) ...[
-              const SizedBox(width: 10),
-              VibeGlassCapsule(
-                key: VibeLocalSettingsView.checkUpdateButtonKey,
-                label: l10n.settingsUpdateCheck,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-                fontSize: 11.5,
-                onPressed: widget.onCheckForUpdates,
-              ),
-            ],
-          ],
+        if (widget.onCheckForUpdates == null) {
+          return const SizedBox.shrink();
+        }
+        return VibeGlassCapsule(
+          key: VibeLocalSettingsView.checkUpdateButtonKey,
+          label: l10n.settingsUpdateCheck,
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+          fontSize: 11.5,
+          onPressed: widget.onCheckForUpdates,
         );
     }
   }
@@ -1894,312 +1731,6 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
     );
   }
 
-  Widget _buildGatewayCard(
-    VibeGlassTheme glass,
-    VibeStrings l10n,
-    VibeLocalSettingsSnapshot snap,
-  ) {
-    final (badgeColor, badgeSoft, badgeText) = _resolveSvcBadge(glass, l10n);
-
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: glass.isDark
-            ? const Color.fromRGBO(255, 255, 255, 0.04)
-            : const Color.fromRGBO(255, 255, 255, 0.66),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: glass.glassBorderOuter, width: 1),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Icon(
-                Icons.dns_outlined,
-                size: 17,
-                color: glass.brandOrbitStart,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            l10n.settingsGatewayTitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: glass.textPrimary,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: badgeSoft,
-                            borderRadius:
-                                BorderRadius.circular(glass.pillRadius),
-                          ),
-                          child: Text(
-                            badgeText,
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
-                              color: badgeColor,
-                            ),
-                          ),
-                        ),
-                        if (snap.wssEnabled) ...[
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: glass.brandSoft,
-                              borderRadius: BorderRadius.circular(5),
-                            ),
-                            child: Text(
-                              'WSS',
-                              style: glass.monoStyle(
-                                fontSize: 10,
-                                color: glass.brandOrbitStart,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      snap.gatewayHost.isEmpty
-                          ? l10n.gatewayNotConfigured
-                          : snap.gatewayHost,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: glass.monoStyle(
-                        fontSize: 11.5,
-                        color: glass.textSecondary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              VibeGlassCapsule(
-                key: VibeLocalSettingsView.gatewayExpandButtonKey,
-                label: _gatewayExpanded
-                    ? l10n.settingsGatewayCollapse
-                    : l10n.settingsGatewayExpand,
-                icon: _gatewayExpanded
-                    ? Icons.expand_less_rounded
-                    : Icons.expand_more_rounded,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                fontSize: 11.5,
-                onPressed: () {
-                  setState(() => _gatewayExpanded = !_gatewayExpanded);
-                },
-              ),
-            ],
-          ),
-          if (_gatewayExpanded) ...[
-            const SizedBox(height: 11),
-            Divider(height: 1, color: glass.divider),
-            const SizedBox(height: 10),
-            Container(
-              key: VibeLocalSettingsView.gatewayDetailsKey,
-              padding: const EdgeInsets.all(11),
-              decoration: BoxDecoration(
-                color: glass.isDark
-                    ? const Color.fromRGBO(14, 19, 32, 0.5)
-                    : const Color.fromRGBO(243, 246, 252, 0.85),
-                borderRadius: BorderRadius.circular(11),
-                border: Border.all(color: glass.divider),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _GatewayMetaLine(
-                    label: l10n.settingsGatewayIdServer,
-                    value: snap.idServerSummary.isEmpty
-                        ? (snap.gatewayHost.isEmpty
-                            ? l10n.gatewayNotConfigured
-                            : snap.gatewayHost)
-                        : snap.idServerSummary,
-                  ),
-                  const SizedBox(height: 5),
-                  _GatewayMetaLine(
-                    label: l10n.settingsGatewayRelayServer,
-                    value: snap.relayServerSummary.isEmpty
-                        ? l10n.settingsGatewayRelayDefault
-                        : snap.relayServerSummary,
-                  ),
-                  const SizedBox(height: 5),
-                  _GatewayMetaLine(
-                    label: l10n.settingsGatewayApiServer,
-                    value: snap.apiServerSummary.isEmpty
-                        ? l10n.settingsGatewayUnconfigured
-                        : snap.apiServerSummary,
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 11),
-            Container(
-              key: VibeLocalSettingsView.backupRelaySectionKey,
-              padding: const EdgeInsets.all(11),
-              decoration: BoxDecoration(
-                color: glass.isDark
-                    ? const Color.fromRGBO(14, 19, 32, 0.5)
-                    : const Color.fromRGBO(243, 246, 252, 0.85),
-                borderRadius: BorderRadius.circular(11),
-                border: Border.all(color: glass.divider),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    l10n.settingsBackupRelayTitle,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: glass.textPrimary,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    l10n.settingsBackupRelaySubtitle,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: glass.textSecondary,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          key: VibeLocalSettingsView.backupRelayInputKey,
-                          controller: _backupRelayController,
-                          style: glass.monoStyle(
-                            fontSize: 12,
-                            color: glass.textPrimary,
-                          ),
-                          decoration: InputDecoration(
-                            isDense: true,
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 8,
-                            ),
-                            hintText: l10n.settingsBackupRelayHint,
-                            hintStyle: glass.monoStyle(
-                              fontSize: 11.5,
-                              color: glass.textMuted,
-                            ),
-                            filled: true,
-                            fillColor: glass.isDark
-                                ? const Color.fromRGBO(255, 255, 255, 0.05)
-                                : Colors.white,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(9),
-                              borderSide: BorderSide(color: glass.divider),
-                            ),
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(9),
-                              borderSide: BorderSide(
-                                color: _backupRelayError != null
-                                    ? glass.coral
-                                    : glass.divider,
-                              ),
-                            ),
-                            focusedBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(9),
-                              borderSide: BorderSide(
-                                color: _backupRelayError != null
-                                    ? glass.coral
-                                    : glass.brandOrbitStart,
-                              ),
-                            ),
-                          ),
-                          onChanged: (_) {
-                            if (_backupRelayError != null) {
-                              setState(() => _backupRelayError = null);
-                            }
-                          },
-                          onSubmitted: (_) => _submitBackupRelay(),
-                        ),
-                      ),
-                      const SizedBox(width: 7),
-                      VibeGlassCapsule(
-                        key: VibeLocalSettingsView.backupRelaySaveButtonKey,
-                        label: l10n.commonSave,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 11,
-                          vertical: 7,
-                        ),
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                        textColor: glass.brandOrbitStart,
-                        backgroundColor: glass.brandSoft,
-                        borderColor: glass.brandOrbitStart.withAlpha(85),
-                        onPressed: _submitBackupRelay,
-                      ),
-                      const SizedBox(width: 6),
-                      VibeGlassCapsule(
-                        key: VibeLocalSettingsView.backupRelayClearButtonKey,
-                        label: l10n.settingsBackupRelayClear,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 7,
-                        ),
-                        fontSize: 11.5,
-                        onPressed: _clearBackupRelay,
-                      ),
-                    ],
-                  ),
-                  if (_backupRelayError != null) ...[
-                    const SizedBox(height: 5),
-                    Text(
-                      localizeVibeBackupRelayError(_backupRelayError!, l10n),
-                      key: VibeLocalSettingsView.backupRelayErrorKey,
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: glass.coral,
-                      ),
-                    ),
-                  ],
-                  Divider(height: 18, color: glass.divider),
-                  _SettingSwitchRow(
-                    switchKey: VibeLocalSettingsView.autoRelayOnQosSwitchKey,
-                    title: l10n.settingsAutoRelayOnQosTitle,
-                    subtitle: l10n.settingsAutoRelayOnQosSubtitle,
-                    value: snap.autoRelayOnQos,
-                    activeColor: glass.brandOrbitStart,
-                    onChanged: (v) => widget.onToggleAutoRelayOnQos?.call(v),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
   Widget _buildHotkeysShortcutCard(VibeGlassTheme glass, VibeStrings l10n) {
     final summary =
         '${widget.hotkeyConfig.toggleOrb.formatMacKeycaps(separator: '')} · ${widget.hotkeyConfig.togglePip.formatMacKeycaps(separator: '')}';
@@ -2444,43 +1975,6 @@ class _SettingSwitchRow extends StatelessWidget {
               inactiveThumbColor: glass.textMuted,
               inactiveTrackColor: glass.divider,
               onChanged: onChanged,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _GatewayMetaLine extends StatelessWidget {
-  const _GatewayMetaLine({
-    required this.label,
-    required this.value,
-  });
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    final glass = VibeGlassTheme.of(context);
-    return Row(
-      children: [
-        Text(
-          label,
-          style: TextStyle(fontSize: 11.5, color: glass.textMuted),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Text(
-            value,
-            textAlign: TextAlign.right,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: glass.monoStyle(
-              fontSize: 11.5,
-              color: glass.textPrimary,
-              fontWeight: FontWeight.w600,
             ),
           ),
         ),

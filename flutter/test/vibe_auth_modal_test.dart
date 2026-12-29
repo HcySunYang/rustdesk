@@ -490,7 +490,7 @@ void main() {
       await _pumpModal(tester, service: service, theme: MyTheme.lightTheme);
 
       expect(find.text('登录 VibeRemote'), findsOneWidget);
-      expect(find.text('受邀内测中 · 新用户注册需填写邀请码'), findsOneWidget);
+      expect(find.text('当前仅对受邀用户开放注册 · 新用户需填写邀请码'), findsOneWidget);
 
       await tester.enterText(
           find.byKey(const ValueKey('vibe-auth-phone-input')), '13800138000');
@@ -586,7 +586,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Switched inline to Invite Code Gate (U02 · 01).
-      expect(find.text('输入内测邀请码'), findsOneWidget);
+      expect(find.text('输入邀请码'), findsOneWidget);
       expect(find.text('注册手机号：+86 138****8000'), findsOneWidget);
 
       await tester.enterText(
