@@ -99,12 +99,6 @@ class VibeIosActionSheet extends StatefulWidget {
     required this.isRetinaSupported,
     required this.retinaCaptureMode,
     required this.onSelectRetinaCaptureMode,
-    required this.nativeMetalEnabled,
-    required this.onToggleNativeMetal,
-    required this.metalScalingFilter,
-    required this.onSelectMetalScalingFilter,
-    required this.metalCasPercent,
-    required this.onMetalCasPercentChanged,
     // Display subpage
     this.currentDisplayNumber = 1,
     this.currentResolutionLabel = '',
@@ -193,12 +187,6 @@ class VibeIosActionSheet extends StatefulWidget {
   final bool isRetinaSupported;
   final VibeRetinaCaptureMode retinaCaptureMode;
   final ValueChanged<VibeRetinaCaptureMode> onSelectRetinaCaptureMode;
-  final bool nativeMetalEnabled;
-  final ValueChanged<bool> onToggleNativeMetal;
-  final String metalScalingFilter;
-  final ValueChanged<String> onSelectMetalScalingFilter;
-  final int metalCasPercent;
-  final ValueChanged<int> onMetalCasPercentChanged;
 
   // Display
   final int currentDisplayNumber;
@@ -315,10 +303,6 @@ class VibeIosActionSheet extends StatefulWidget {
   static const Key fps60Key = Key('vibe_ios_action_fps_60');
   static const Key fps120Key = Key('vibe_ios_action_fps_120');
   static const Key retinaSectionKey = Key('vibe_ios_action_retina_section');
-  static const Key nativeMetalSwitchKey = Key('vibe_ios_action_native_metal');
-  static const Key scalingBicubicKey = Key('vibe_ios_action_scaling_bicubic');
-  static const Key scalingBilinearKey = Key('vibe_ios_action_scaling_bilinear');
-  static const Key casSliderKey = Key('vibe_ios_action_cas_slider');
 
   // Display subpage Keys
   static const Key nativeResolutionCardKey =
@@ -455,10 +439,16 @@ class _VibeIosActionSheetState extends State<VibeIosActionSheet> {
     final data = widget.qualityMonitorModel.data;
     final rttMs = data.delayMs ??
         (data.delay != null ? int.tryParse(data.delay!.trim()) : null);
-    if (transport != '-' && rttMs != null) {
-      return '$transport ${rttMs}ms';
+    final isDirectRoute = resolveIsDirectRoute(transportLabel: transport);
+    final routeLabel = switch (isDirectRoute) {
+      true => l10n.iosDiagRouteDirect,
+      false => l10n.iosDiagRouteRelay,
+      null => '',
+    };
+    if (routeLabel.isNotEmpty && rttMs != null) {
+      return '$routeLabel ${rttMs}ms';
     }
-    if (transport != '-') return transport;
+    if (routeLabel.isNotEmpty) return routeLabel;
     if (rttMs != null) return '${rttMs}ms';
     return '-';
   }
@@ -1274,7 +1264,7 @@ class _VibeIosActionSheetState extends State<VibeIosActionSheet> {
   Widget _buildQualitySubpage(VibeStrings l10n) {
     final promotionEligible = isVibePromotion120FpsEligibleClientSide(
       preset: widget.qualityPreset,
-      nativeMetalCanvasEnabled: widget.nativeMetalEnabled,
+      nativeMetalCanvasEnabled: true,
     );
 
     return Column(
@@ -1326,7 +1316,14 @@ class _VibeIosActionSheetState extends State<VibeIosActionSheet> {
               ),
               const SizedBox(height: 6),
               Text(
-                widget.qualityPreset.localizedSubtitle(l10n),
+                switch (widget.qualityPreset) {
+                  VibeQualityPreset.balanced =>
+                    l10n.iosQualityPresetBalancedSubtitle,
+                  VibeQualityPreset.codeClarity =>
+                    l10n.iosQualityPresetCodeSubtitle,
+                  VibeQualityPreset.lowBandwidth =>
+                    l10n.iosQualityPresetLowSubtitle,
+                },
                 style: const TextStyle(
                   fontSize: 11.5,
                   color: VibeIosActionSheet.kTextSecondary,
@@ -1523,10 +1520,8 @@ class _VibeIosActionSheetState extends State<VibeIosActionSheet> {
                 const SizedBox(height: 6),
                 Text(
                   promotionEligible
-                      ? l10n.qualityTargetFps120Hint
-                      : (widget.qualityPreset == VibeQualityPreset.codeClarity
-                          ? l10n.qualityTargetFps120CodeClarityHint
-                          : l10n.qualityTargetFps120MetalDisabledHint),
+                      ? l10n.iosQualityFps120Hint
+                      : l10n.iosQualityFps120CodeClarityHint,
                   style: TextStyle(
                     fontSize: 11,
                     color: promotionEligible
@@ -1583,90 +1578,6 @@ class _VibeIosActionSheetState extends State<VibeIosActionSheet> {
                       ),
                     ),
                   ],
-                ),
-              ],
-            ],
-          ),
-        ),
-        const SizedBox(height: 10),
-        _DarkCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _DarkSwitchRow(
-                title: l10n.iosCcNativeMetalIosTitle,
-                subtitle: widget.nativeMetalEnabled
-                    ? l10n.iosCcNativeMetalIosSubtitleOn
-                    : l10n.iosCcNativeMetalIosSubtitleOff,
-                value: widget.nativeMetalEnabled,
-                switchKey: VibeIosActionSheet.nativeMetalSwitchKey,
-                onChanged: widget.onToggleNativeMetal,
-              ),
-              if (widget.nativeMetalEnabled) ...[
-                const SizedBox(height: 10),
-                Text(
-                  l10n.ccNativeMetalFilterTitle,
-                  style: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: VibeIosActionSheet.kTextPrimary,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _DarkSegmentButton(
-                        key: VibeIosActionSheet.scalingBicubicKey,
-                        label: l10n.ccNativeMetalFilterBicubic,
-                        selected: widget.metalScalingFilter != 'bilinear',
-                        onTap: () =>
-                            widget.onSelectMetalScalingFilter('bicubic'),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _DarkSegmentButton(
-                        key: VibeIosActionSheet.scalingBilinearKey,
-                        label: l10n.ccNativeMetalFilterBilinear,
-                        selected: widget.metalScalingFilter == 'bilinear',
-                        onTap: () =>
-                            widget.onSelectMetalScalingFilter('bilinear'),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        l10n.ccNativeMetalCasTitle,
-                        style: const TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: VibeIosActionSheet.kTextPrimary,
-                        ),
-                      ),
-                    ),
-                    Text(
-                      '${widget.metalCasPercent.clamp(0, 50)}%',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        fontFeatures: [FontFeature.tabularFigures()],
-                        color: VibeIosActionSheet.kAccentColor,
-                      ),
-                    ),
-                  ],
-                ),
-                Slider(
-                  key: VibeIosActionSheet.casSliderKey,
-                  value: widget.metalCasPercent.clamp(0, 50).toDouble(),
-                  min: 0,
-                  max: 50,
-                  divisions: 50,
-                  onChanged: (v) => widget.onMetalCasPercentChanged(v.round()),
                 ),
               ],
             ],

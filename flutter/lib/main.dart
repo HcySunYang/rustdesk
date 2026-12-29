@@ -33,6 +33,7 @@ import 'consts.dart';
 import 'mobile/pages/home_page.dart';
 import 'mobile/pages/server_page.dart';
 import 'mobile/widgets/deploy_dialog.dart';
+import 'models/ios_render_texture.dart';
 import 'models/platform_model.dart';
 
 /// Basic window and launch properties.
@@ -190,7 +191,12 @@ void runMainApp(bool startService) async {
 
 void runMobileApp() async {
   await initEnv(kAppTypeMain);
-  checkUpdate();
+  if (isIOS) {
+    await normalizeLegacyVibeIosMetalOptions();
+    gFFI.iosRenderTexture.refreshOption();
+  } else {
+    checkUpdate();
+  }
   if (isAndroid) androidChannelInit();
   if (isAndroid) platformFFI.syncAndroidServiceAppDirConfigPath();
   draggablePositions.load();

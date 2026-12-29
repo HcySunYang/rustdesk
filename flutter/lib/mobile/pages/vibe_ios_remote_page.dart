@@ -1094,10 +1094,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   VibeTargetFps _targetFps = VibeTargetFps.fps60;
   VibeRetinaCaptureMode _retinaCaptureMode = VibeRetinaCaptureMode.auto;
   String _viewStyle = kRemoteViewStyleAdaptive;
-  bool _nativeMetalEnabled = true;
-  String _metalScalingFilter = 'bicubic';
-  int _metalCasPercent = 0;
-  Timer? _casLiveThrottleTimer;
   bool _clipboardSyncEnabled = true;
   bool _remoteMuted = false;
   bool _lockAfterDisconnect = false;
@@ -1108,7 +1104,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   VibeP2pDiagnosticsSnapshot _diagSnapshot = VibeP2pDiagnosticsSnapshot.empty;
   Timer? _diagPollTimer;
   bool _isManualRetryingP2p = false;
-  bool _isProbingBackupRelay = false;
 
   InputModel get inputModel => gFFI.inputModel;
   SessionID get sessionId => gFFI.sessionId;
@@ -1139,16 +1134,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
           !gFFI.ffiModel.viewOnly &&
           gFFI.ffiModel.permissions['keyboard'] != false,
     );
-    _nativeMetalEnabled = isVibeIosNativeMetalCanvasOptionEnabled();
-    _metalScalingFilter = parseVibeIosMetalScalingFilter(
-      _safeLocalOption(kOptionVibeIosMetalScalingFilter),
-    );
-    _metalCasPercent = (parseVibeIosMetalCasStrength(
-              _safeLocalOption(kOptionVibeIosMetalCasStrength),
-            ) *
-            100)
-        .round()
-        .clamp(0, 50);
 
     _ownedSessionId = gFFI.sessionId;
     _pipController = VibeIosPipStateController()..addListener(_onPipStateChanged);
@@ -1237,8 +1222,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _iosEventsSubscription = null;
     _diagPollTimer?.cancel();
     _diagPollTimer = null;
-    _casLiveThrottleTimer?.cancel();
-    _casLiveThrottleTimer = null;
     _pendingAutoSwitchTimer?.cancel();
     _pendingAutoSwitchTimer = null;
     _softKbTimer?.cancel();
@@ -1313,8 +1296,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       _virtualKeyboardController.clearModifiers();
       _syncIosBackgroundRenderPause();
       _stopDiagnosticsPolling();
-      _casLiveThrottleTimer?.cancel();
-      _casLiveThrottleTimer = null;
       _cancelTouchScrollMomentum(emitEnd: false);
       _directDragGuard.resetWithoutSending();
       _iosMetalSyncScheduled = false;
@@ -1349,14 +1330,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       isPipActive: _pipController.snapshot.isActive,
     );
     gFFI.setIosBackgroundRenderPaused(shouldPause);
-  }
-
-  static String _safeLocalOption(String key) {
-    try {
-      return bind.mainGetLocalOption(key: key);
-    } catch (_) {
-      return '';
-    }
   }
 
   void _subscribeIosNativeEvents() {
@@ -1561,17 +1534,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     } catch (_) {
       _lockAfterDisconnect = false;
     }
-
-    _nativeMetalEnabled = isVibeIosNativeMetalCanvasOptionEnabled();
-    _metalScalingFilter = parseVibeIosMetalScalingFilter(
-      _safeLocalOption(kOptionVibeIosMetalScalingFilter),
-    );
-    _metalCasPercent = (parseVibeIosMetalCasStrength(
-              _safeLocalOption(kOptionVibeIosMetalCasStrength),
-            ) *
-            100)
-        .round()
-        .clamp(0, 50);
 
     if (mounted) {
       setState(() {});
@@ -2676,59 +2638,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     } catch (_) {}
   }
 
-  Future<void> _handleToggleNativeMetal(bool enabled) async {
-    setState(() => _nativeMetalEnabled = enabled);
-    try {
-      await bind.mainSetLocalOption(
-        key: kOptionVibeIosNativeMetalCanvas,
-        value: enabled ? 'Y' : 'N',
-      );
-      gFFI.iosRenderTexture.refreshOption();
-      final rawCustomFps = await bind.sessionGetPeerOption(
-        sessionId: sessionId,
-        name: kOptionCustomFps,
-      );
-      final parsedFps = int.tryParse(rawCustomFps.trim());
-      if (parsedFps != null && parsedFps > 60) {
-        await bind.sessionSetCustomFps(sessionId: sessionId, fps: parsedFps);
-      }
-      _scheduleIosMetalCanvasSync();
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          _nativeMetalEnabled = isVibeIosNativeMetalCanvasOptionEnabled();
-        });
-      }
-    }
-  }
-
-  Future<void> _handleSelectMetalScalingFilter(String filter) async {
-    final normalized = parseVibeIosMetalScalingFilter(filter);
-    setState(() => _metalScalingFilter = normalized);
-    try {
-      await bind.mainSetLocalOption(
-        key: kOptionVibeIosMetalScalingFilter,
-        value: normalized,
-      );
-      await gFFI.iosRenderTexture.syncShaderOptionsFromLocalConfig();
-    } catch (_) {}
-  }
-
-  void _handleCasPercentChanged(int pct) {
-    final clamped = pct.clamp(0, 50);
-    setState(() => _metalCasPercent = clamped);
-    _casLiveThrottleTimer?.cancel();
-    _casLiveThrottleTimer = Timer(const Duration(milliseconds: 60), () async {
-      try {
-        await bind.mainSetLocalOption(
-          key: kOptionVibeIosMetalCasStrength,
-          value: '$clamped',
-        );
-        await gFFI.iosRenderTexture.syncShaderOptionsFromLocalConfig();
-      } catch (_) {}
-    });
-  }
-
   Future<void> _handleToggleClipboardSync(bool enabled) async {
     setState(() => _clipboardSyncEnabled = enabled);
     try {
@@ -3136,17 +3045,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       await _fetchDiagnosticsOnce();
     } finally {
       if (mounted) setState(() => _isManualRetryingP2p = false);
-    }
-  }
-
-  Future<void> _handleProbeBackupRelay({bool force = true}) async {
-    if (_isProbingBackupRelay) return;
-    setState(() => _isProbingBackupRelay = true);
-    try {
-      await _diagBridge.triggerBackupRelayProbe(force: force);
-      await _fetchDiagnosticsOnce();
-    } finally {
-      if (mounted) setState(() => _isProbingBackupRelay = false);
     }
   }
 
@@ -3742,13 +3640,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
           isRetinaSupported: isRetinaSupported,
           retinaCaptureMode: _retinaCaptureMode,
           onSelectRetinaCaptureMode: (m) => unawaited(_handleSelectRetinaMode(m)),
-          nativeMetalEnabled: _nativeMetalEnabled,
-          onToggleNativeMetal: (v) => unawaited(_handleToggleNativeMetal(v)),
-          metalScalingFilter: _metalScalingFilter,
-          onSelectMetalScalingFilter: (f) =>
-              unawaited(_handleSelectMetalScalingFilter(f)),
-          metalCasPercent: _metalCasPercent,
-          onMetalCasPercentChanged: _handleCasPercentChanged,
           currentDisplayNumber: curIdx >= 0 ? curIdx + 1 : 1,
           currentResolutionLabel: currentResLabel,
           displays: displayItems,
@@ -3813,12 +3704,10 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         qualityMonitorModel: gFFI.qualityMonitorModel,
         currentlyDirect: gFFI.ffiModel.direct,
         isRetrying: _isManualRetryingP2p,
-        isProbingBackupRelay: _isProbingBackupRelay,
         isNativeMetalActive: useMetal,
         isGpuTextureActive: isGpuActive,
         onClose: _closeAllDrawers,
         onManualRetry: _handleManualRetryP2p,
-        onProbeBackupRelay: _handleProbeBackupRelay,
         onToggleTempForceRelay: _handleToggleTempForceRelay,
         onQuickSwitchRelay: _handleQuickSwitchRelay,
       );

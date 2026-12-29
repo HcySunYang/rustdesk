@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/vibe_auth_service.dart';
-import 'package:flutter_hbb/common/vibe_devices_controller.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
@@ -9,25 +8,19 @@ import 'package:flutter_hbb/common/vibe_update_controller.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
-/// Streamlined Apple-only VibeGlass Settings pane for iOS & iPadOS.
+/// Streamlined production Apple-only VibeGlass Settings pane for iOS & iPadOS.
 ///
-/// Excludes incoming-host toggles, Android/Windows/Linux options, and public
-/// server / gaming clutter. Contains zero `BackdropFilter` layers.
+/// Contains zero `BackdropFilter` layers, zero private server domains, and zero
+/// internal beta/TestFlight references.
 class VibeIosSettingsPage extends StatefulWidget {
   const VibeIosSettingsPage({
     super.key,
     required this.authService,
-    required this.gatewayHost,
-    required this.gatewayStatusLabel,
-    required this.gatewayOnline,
     required this.currentVersion,
-    this.currentBuildNumber = 0,
-    this.latestReleaseHint,
     required this.onOpenAccount,
     required this.onOpenAuth,
     required this.onOpenPassDialog,
     required this.onOpenAppSettings,
-    required this.onOpenTestFlight,
     this.themeModeOverride,
     this.onThemeModeChanged,
     this.currentLangOverride,
@@ -35,17 +28,11 @@ class VibeIosSettingsPage extends StatefulWidget {
   });
 
   final VibeAuthService authService;
-  final String gatewayHost;
-  final String gatewayStatusLabel;
-  final bool gatewayOnline;
   final String currentVersion;
-  final int currentBuildNumber;
-  final VibeReleaseHint? latestReleaseHint;
   final VoidCallback onOpenAccount;
   final VoidCallback onOpenAuth;
   final VoidCallback onOpenPassDialog;
   final Future<void> Function() onOpenAppSettings;
-  final Future<void> Function() onOpenTestFlight;
   final ThemeMode? themeModeOverride;
   final Future<void> Function(ThemeMode mode)? onThemeModeChanged;
   final String? currentLangOverride;
@@ -119,17 +106,6 @@ class _VibeIosSettingsPageState extends State<VibeIosSettingsPage> {
     try {
       await applyVibeLanguageChange(lang);
     } catch (_) {}
-  }
-
-  bool get _hasNewTestFlightBuild {
-    final hint = widget.latestReleaseHint;
-    if (hint == null) return false;
-    return isVibeTestFlightUpdateAvailable(
-      currentVersion: widget.currentVersion,
-      currentBuild: widget.currentBuildNumber,
-      remoteVersion: hint.version,
-      remoteBuild: hint.buildNumber,
-    );
   }
 
   @override
@@ -363,69 +339,61 @@ class _VibeIosSettingsPageState extends State<VibeIosSettingsPage> {
         ),
         const SizedBox(height: 12),
 
-        // 4. Private Gateway (read-only)
+        // 4. System Permissions (compact entry to iOS Settings)
         _SettingsGlassPanel(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          child: Row(
             children: [
-              _SettingsSectionTitle(
-                icon: Icons.dns_outlined,
-                title: l10n.iosSettingsGatewaySectionTitle,
+              Icon(
+                Icons.shield_outlined,
+                size: 20,
+                color: glass.brandOrbitStart,
               ),
-              const SizedBox(height: 10),
-              _ReadOnlyRow(
-                label: l10n.iosSettingsGatewayHostLabel,
-                value: widget.gatewayHost.isEmpty
-                    ? l10n.gatewayNotConfigured
-                    : widget.gatewayHost,
-                mono: true,
-              ),
-              const SizedBox(height: 8),
-              _ReadOnlyRow(
-                label: l10n.iosSettingsGatewayStatusLabel,
-                value: widget.gatewayStatusLabel,
-                valueColor: widget.gatewayOnline ? glass.mint : glass.amber,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                l10n.iosSettingsGatewayEncryptedNote,
-                style: TextStyle(fontSize: 11.5, color: glass.textMuted),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-
-        // 5. Local Network Permission
-        _SettingsGlassPanel(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _SettingsSectionTitle(
-                icon: Icons.wifi_tethering_rounded,
-                title: l10n.iosSettingsLocalNetworkTitle,
-              ),
-              const SizedBox(height: 6),
-              Text(
-                l10n.iosSettingsLocalNetworkDesc,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  height: 1.45,
-                  color: glass.textSecondary,
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      l10n.iosSettingsLocalNetworkTitle,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: glass.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      l10n.iosSettingsLocalNetworkDesc,
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.35,
+                        color: glass.textSecondary,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 10),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: VibeGlassCapsule(
+              const SizedBox(width: 8),
+              SizedBox(
+                height: 44,
+                child: TextButton(
                   key: const ValueKey('vibe-ios-settings-local-net-btn'),
-                  label: l10n.iosSettingsLocalNetworkBtn,
-                  icon: Icons.open_in_new_rounded,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 11,
-                  ),
                   onPressed: () => widget.onOpenAppSettings(),
+                  style: TextButton.styleFrom(
+                    backgroundColor: glass.brandSoft,
+                    foregroundColor: glass.brandOrbitStart,
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child: Text(
+                    l10n.iosSettingsLocalNetworkBtn,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                 ),
               ),
             ],
@@ -433,64 +401,35 @@ class _VibeIosSettingsPageState extends State<VibeIosSettingsPage> {
         ),
         const SizedBox(height: 12),
 
-        // 6. About & TestFlight
+        // 5. About
         _SettingsGlassPanel(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          child: Row(
             children: [
-              _SettingsSectionTitle(
-                icon: Icons.rocket_launch_outlined,
-                title: l10n.iosSettingsAboutTitle,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                l10n.iosSettingsVersionLabel(displayVersion),
-                style: glass.monoStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: glass.textPrimary,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                _hasNewTestFlightBuild
-                    ? l10n.iosSettingsTestFlightAvailable(
-                        formatVibeUpdateVersion(
-                          widget.latestReleaseHint!.version,
-                        ),
-                      )
-                    : l10n.iosSettingsTestFlightUpToDate,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  color: _hasNewTestFlightBuild
-                      ? glass.brandOrbitStart
-                      : glass.textSecondary,
-                  fontWeight: _hasNewTestFlightBuild
-                      ? FontWeight.w600
-                      : FontWeight.w400,
-                ),
-              ),
-              const SizedBox(height: 10),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: VibeGlassCapsule(
-                  key: const ValueKey('vibe-ios-settings-testflight-btn'),
-                  label: l10n.iosSettingsOpenTestFlightBtn,
-                  icon: Icons.system_update_alt_rounded,
-                  backgroundColor: _hasNewTestFlightBuild
-                      ? glass.brandSoft
-                      : null,
-                  textColor: _hasNewTestFlightBuild
-                      ? glass.brandOrbitStart
-                      : null,
-                  iconColor: _hasNewTestFlightBuild
-                      ? glass.brandOrbitStart
-                      : null,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 11,
-                  ),
-                  onPressed: () => widget.onOpenTestFlight(),
+              const VibeBotBadge(size: 36),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      l10n.iosSettingsAboutTitle,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: glass.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      l10n.iosSettingsVersionLabel(displayVersion),
+                      key: const ValueKey('vibe-ios-settings-version-label'),
+                      style: glass.monoStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: glass.textSecondary,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -556,53 +495,6 @@ class _SettingsSectionTitle extends StatelessWidget {
               fontWeight: FontWeight.w700,
               color: glass.textPrimary,
             ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _ReadOnlyRow extends StatelessWidget {
-  const _ReadOnlyRow({
-    required this.label,
-    required this.value,
-    this.mono = false,
-    this.valueColor,
-  });
-
-  final String label;
-  final String value;
-  final bool mono;
-  final Color? valueColor;
-
-  @override
-  Widget build(BuildContext context) {
-    final glass = VibeGlassTheme.of(context);
-    return Row(
-      children: [
-        Text(
-          label,
-          style: TextStyle(fontSize: 12.5, color: glass.textSecondary),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Text(
-            value,
-            textAlign: TextAlign.right,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: mono
-                ? glass.monoStyle(
-                    fontSize: 12.5,
-                    color: valueColor ?? glass.textPrimary,
-                    fontWeight: FontWeight.w600,
-                  )
-                : TextStyle(
-                    fontSize: 12.5,
-                    color: valueColor ?? glass.textPrimary,
-                    fontWeight: FontWeight.w600,
-                  ),
           ),
         ),
       ],

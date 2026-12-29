@@ -9,12 +9,15 @@ import 'package:flutter_hbb/common/vibe_p2p_diagnostics.dart';
 import 'package:flutter_hbb/common/vibe_quality.dart';
 import 'package:flutter_hbb/models/model.dart';
 
-/// Responsive Liquid Glass P2P Link & Punch Diagnostics drawer for iOS / iPadOS
-/// (`P04` Light & Dark).
+/// Responsive production Connection Status sheet for iOS / iPadOS.
 ///
 /// Renders as a Bottom Sheet on iPhone (`width < 700`) and a `380pt` right-edge
-/// floating glass drawer on iPad (`width >= 700`), with zero per-frame blur
-/// layers and `>= 44×44pt` touch targets.
+/// floating drawer on iPad (`width >= 700`), with zero per-frame blur layers
+/// and `>= 44×44pt` touch targets.
+///
+/// Shows only end-user-relevant connection metrics and controls on screen,
+/// while preserving the full sanitized diagnostic report inside the
+/// "Copy Support Report" action for troubleshooting.
 class VibeIosDiagnosticsSheet extends StatefulWidget {
   const VibeIosDiagnosticsSheet({
     super.key,
@@ -23,9 +26,7 @@ class VibeIosDiagnosticsSheet extends StatefulWidget {
     required this.currentlyDirect,
     required this.onClose,
     this.isRetrying = false,
-    this.isProbingBackupRelay = false,
     this.onManualRetry,
-    this.onProbeBackupRelay,
     this.onToggleTempForceRelay,
     this.onQuickSwitchRelay,
     this.onCopyReport,
@@ -37,10 +38,8 @@ class VibeIosDiagnosticsSheet extends StatefulWidget {
   final QualityMonitorModel qualityMonitorModel;
   final bool? currentlyDirect;
   final bool isRetrying;
-  final bool isProbingBackupRelay;
   final VoidCallback onClose;
   final Future<void> Function()? onManualRetry;
-  final Future<void> Function({bool force})? onProbeBackupRelay;
   final Future<void> Function(bool enabled)? onToggleTempForceRelay;
   final Future<void> Function()? onQuickSwitchRelay;
   final Future<void> Function(String sanitizedReport)? onCopyReport;
@@ -55,21 +54,7 @@ class VibeIosDiagnosticsSheet extends StatefulWidget {
   static const Key overviewStripKey = Key('vibe_ios_diag_overview_strip');
   static const Key qosAlertStripKey = Key('vibe_ios_diag_qos_strip');
   static const Key qosSwitchRelayButtonKey = Key('vibe_ios_diag_qos_switch');
-  static const Key renderPipelineStripKey = Key('vibe_ios_diag_pipeline_strip');
-  static const Key renderPipelineValueKey = Key('vibe_ios_diag_pipeline_value');
-  static const Key decodeLatencyValueKey = Key('vibe_ios_diag_decode_latency');
-  static const Key topologyCardKey = Key('vibe_ios_diag_topology');
-  static const Key localEgressIfaceKey = Key('vibe_ios_diag_local_egress_iface');
-  static const Key tailscaleSectionKey = Key('vibe_ios_diag_tailscale_section');
-  static const Key pathComparisonCardKey = Key('vibe_ios_diag_path_comparison');
-  static const Key probeBackupRelayButtonKey =
-      Key('vibe_ios_diag_probe_backup_btn');
-  static const Key switchBackupRelayButtonKey =
-      Key('vibe_ios_diag_switch_backup_btn');
-  static const Key attemptsListKey = Key('vibe_ios_diag_attempts');
   static const Key telemetryGridKey = Key('vibe_ios_diag_telemetry');
-  static const Key fecProtectionStripKey = Key('vibe_ios_diag_fec_strip');
-  static const Key fastInputPillKey = Key('vibe_ios_diag_fast_input_pill');
   static const Key retryButtonKey = Key('vibe_ios_diag_retry_btn');
   static const Key tempForceRelaySwitchKey =
       Key('vibe_ios_diag_temp_force_relay');
@@ -84,7 +69,6 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
   bool _copied = false;
   bool _togglingForceRelay = false;
   bool _switchingRelay = false;
-  bool _probingBackup = false;
   Timer? _copiedResetTimer;
 
   @override
@@ -95,12 +79,12 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
 
   Future<void> _handleCopyReport(
     VibeStrings l10n,
-    String transportLabel,
+    String internalTransportLabel,
   ) async {
     final report = formatVibeSanitizedDiagnosticReport(
       snapshot: widget.snapshot,
       telemetry: widget.qualityMonitorModel.data,
-      transportLabel: transportLabel,
+      transportLabel: internalTransportLabel,
       l10n: l10n,
       isNativeMetalActive: widget.isNativeMetalActive,
       isGpuTextureActive: widget.isGpuTextureActive,
@@ -143,21 +127,7 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
     }
   }
 
-  Future<void> _handleProbeBackupRelay() async {
-    if (_probingBackup ||
-        widget.isProbingBackupRelay ||
-        widget.onProbeBackupRelay == null) {
-      return;
-    }
-    setState(() => _probingBackup = true);
-    try {
-      await widget.onProbeBackupRelay!(force: true);
-    } finally {
-      if (mounted) setState(() => _probingBackup = false);
-    }
-  }
-
-  String _resolveTransportBadge(VibeStrings l10n) {
+  String _resolveInternalTransportLabel(VibeStrings l10n) {
     final hudLabel = widget.qualityMonitorModel.hudTransportLabel(l10n);
     if (hudLabel != '-') return hudLabel;
     final snapTransport = widget.snapshot.activeTransport.trim();
@@ -171,6 +141,30 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
       );
     }
     return hudLabel;
+  }
+
+  String _formatFriendlyRouteLabel(VibeStrings l10n, bool? isDirectRoute) {
+    return switch (isDirectRoute) {
+      true => l10n.iosDiagRouteDirect,
+      false => l10n.iosDiagRouteRelay,
+      null => '-',
+    };
+  }
+
+  Color _resolveRouteColor(VibeGlassTheme glass, bool? isDirectRoute) {
+    return switch (isDirectRoute) {
+      true => glass.mint,
+      false => glass.amber,
+      null => glass.textSecondary,
+    };
+  }
+
+  Color _resolveRouteBadgeBg(VibeGlassTheme glass, bool? isDirectRoute) {
+    return switch (isDirectRoute) {
+      true => glass.mintSoft,
+      false => glass.amberSoft,
+      null => glass.divider,
+    };
   }
 
   @override
@@ -196,7 +190,7 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
       constraints: BoxConstraints(
         maxHeight: isTablet
             ? screenSize.height * 0.90
-            : screenSize.height * 0.84,
+            : screenSize.height * 0.78,
       ),
       decoration: BoxDecoration(
         color: surfaceColor,
@@ -226,11 +220,19 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
           child: ListenableBuilder(
             listenable: widget.qualityMonitorModel,
             builder: (context, _) {
-              final transportLabel = _resolveTransportBadge(l10n);
+              final internalTransport = _resolveInternalTransportLabel(l10n);
+              final isDirectRoute = resolveIsDirectRoute(
+                transportLabel: internalTransport,
+                currentlyDirect: widget.currentlyDirect,
+              );
+              final routeLabel = _formatFriendlyRouteLabel(
+                l10n,
+                isDirectRoute,
+              );
               final qosDegraded =
                   (widget.qualityMonitorModel.qosDegraded ||
                           widget.snapshot.qosDegraded) &&
-                      widget.currentlyDirect == true;
+                      isDirectRoute == true;
 
               return Column(
                 mainAxisSize: MainAxisSize.min,
@@ -250,9 +252,20 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
                         ),
                       ),
                     ),
-                  _buildHeader(glass, l10n, transportLabel),
+                  _buildHeader(
+                    glass,
+                    l10n,
+                    routeLabel,
+                    isDirectRoute: isDirectRoute,
+                  ),
                   Divider(height: 1, color: glass.divider),
-                  _buildOverviewStrip(glass, l10n, transportLabel, sectionBg),
+                  _buildOverviewStrip(
+                    glass,
+                    l10n,
+                    routeLabel,
+                    sectionBg,
+                    isDirectRoute: isDirectRoute,
+                  ),
                   Divider(height: 1, color: glass.divider),
                   Flexible(
                     child: SingleChildScrollView(
@@ -264,52 +277,23 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
                             _buildQosAlertStrip(glass, l10n),
                             const SizedBox(height: 12),
                           ],
-                          _buildRenderPipelineStrip(glass, l10n, sectionBg),
-                          const SizedBox(height: 12),
-                          if (widget.snapshot.showTailscaleSection) ...[
-                            _sectionTitle(glass, l10n.p2pDiagTailscaleSection),
-                            const SizedBox(height: 6),
-                            _buildTailscaleSection(glass, l10n, sectionBg),
-                            const SizedBox(height: 12),
-                          ],
-                          _sectionTitle(glass, l10n.p2pDiagTopologySection),
+                          _sectionTitle(glass, l10n.iosDiagConnectionSection),
                           const SizedBox(height: 6),
-                          _buildTopologyCard(
+                          _buildTelemetrySection(
                             glass,
                             l10n,
                             sectionBg,
-                            transportLabel,
+                            routeLabel,
+                            isDirectRoute: isDirectRoute,
                           ),
-                          if (widget.snapshot.backupRelayConfigured) ...[
-                            const SizedBox(height: 12),
-                            _sectionTitle(
-                              glass,
-                              l10n.p2pDiagPathComparisonSection,
-                            ),
-                            const SizedBox(height: 6),
-                            _buildPathComparisonCard(
-                              glass,
-                              l10n,
-                              sectionBg,
-                              transportLabel,
-                            ),
-                          ],
                           const SizedBox(height: 12),
-                          _sectionTitle(glass, l10n.p2pDiagAttemptsSection),
-                          const SizedBox(height: 6),
-                          _buildAttemptsSection(glass, l10n, sectionBg),
-                          const SizedBox(height: 12),
-                          _sectionTitle(glass, l10n.p2pDiagTelemetrySection),
-                          const SizedBox(height: 6),
-                          _buildTelemetrySection(glass, l10n, sectionBg),
-                          const SizedBox(height: 12),
-                          _sectionTitle(glass, l10n.p2pDiagActionsSection),
+                          _sectionTitle(glass, l10n.iosDiagActionsSection),
                           const SizedBox(height: 6),
                           _buildActionsSection(
                             glass,
                             l10n,
                             sectionBg,
-                            transportLabel,
+                            internalTransport,
                           ),
                         ],
                       ),
@@ -359,23 +343,11 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
   Widget _buildHeader(
     VibeGlassTheme glass,
     VibeStrings l10n,
-    String transportLabel,
-  ) {
-    final isDirect = isP2pTransportLabel(transportLabel);
-    final isPeerRelay = isTailscalePeerRelayLabel(transportLabel, l10n);
-    final isRelay = isTailscaleDerpLabel(transportLabel) ||
-        transportLabel == 'Relay' ||
-        transportLabel.startsWith('Relay · ');
-    final badgeColor = isDirect
-        ? glass.mint
-        : (isPeerRelay
-            ? glass.brandOrbitEnd
-            : (isRelay ? glass.amber : glass.brandOrbitStart));
-    final badgeBg = isDirect
-        ? glass.mintSoft
-        : (isPeerRelay
-            ? glass.brandSoft
-            : (isRelay ? glass.amberSoft : glass.brandSoft));
+    String routeLabel, {
+    required bool? isDirectRoute,
+  }) {
+    final badgeColor = _resolveRouteColor(glass, isDirectRoute);
+    final badgeBg = _resolveRouteBadgeBg(glass, isDirectRoute);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
@@ -389,7 +361,7 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
               borderRadius: BorderRadius.circular(8),
             ),
             child: Icon(
-              Icons.hub_outlined,
+              Icons.network_check_rounded,
               size: 16,
               color: glass.brandOrbitStart,
             ),
@@ -397,7 +369,7 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
           const SizedBox(width: 9),
           Expanded(
             child: Text(
-              l10n.p2pDiagTitle,
+              l10n.iosDiagSheetTitle,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -408,28 +380,29 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
             ),
           ),
           const SizedBox(width: 6),
-          Container(
-            key: VibeIosDiagnosticsSheet.transportBadgeKey,
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-            decoration: BoxDecoration(
-              color: badgeBg,
-              borderRadius: BorderRadius.circular(glass.pillRadius),
-              border: Border.all(
-                color: badgeColor.withAlpha(glass.isDark ? 105 : 80),
-                width: 0.9,
+          if (routeLabel != '-')
+            Container(
+              key: VibeIosDiagnosticsSheet.transportBadgeKey,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: badgeBg,
+                borderRadius: BorderRadius.circular(glass.pillRadius),
+                border: Border.all(
+                  color: badgeColor.withAlpha(glass.isDark ? 105 : 80),
+                  width: 0.9,
+                ),
+              ),
+              child: Text(
+                routeLabel,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: badgeColor,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
-            child: Text(
-              transportLabel,
-              style: glass.monoStyle(
-                fontSize: 10.5,
-                color: badgeColor,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
           Tooltip(
-            message: l10n.p2pDiagCloseTooltip,
+            message: l10n.iosActionCloseTooltip,
             child: InkWell(
               key: VibeIosDiagnosticsSheet.closeButtonKey,
               onTap: widget.onClose,
@@ -455,9 +428,10 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
   Widget _buildOverviewStrip(
     VibeGlassTheme glass,
     VibeStrings l10n,
-    String transportLabel,
-    Color sectionBg,
-  ) {
+    String routeLabel,
+    Color sectionBg, {
+    required bool? isDirectRoute,
+  }) {
     final data = widget.qualityMonitorModel.data;
     final rttMs = data.delayMs ??
         (data.delay != null ? int.tryParse(data.delay!.trim()) : null);
@@ -467,14 +441,7 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
         : '-';
     final speedText = formatSpeedMbps(data.speedBps, data.speed);
     final trafficText = formatTrafficBytes(data.totalBytes);
-
-    final isDirect = isP2pTransportLabel(transportLabel);
-    final isRelay = isTailscaleDerpLabel(transportLabel) ||
-        transportLabel == 'Relay' ||
-        transportLabel.startsWith('Relay · ');
-    final transportColor = isDirect
-        ? glass.mint
-        : (isRelay ? glass.amber : glass.brandOrbitStart);
+    final routeColor = _resolveRouteColor(glass, isDirectRoute);
 
     Widget metricPill(String label, String value, {Color? valueColor}) {
       return Container(
@@ -522,18 +489,18 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
               decoration: BoxDecoration(
-                color: transportColor.withAlpha(28),
+                color: routeColor.withAlpha(28),
                 borderRadius: BorderRadius.circular(9),
                 border: Border.all(
-                  color: transportColor.withAlpha(95),
+                  color: routeColor.withAlpha(95),
                   width: 0.6,
                 ),
               ),
               child: Text(
-                transportLabel,
-                style: glass.monoStyle(
+                routeLabel,
+                style: TextStyle(
                   fontSize: 11,
-                  color: transportColor,
+                  color: routeColor,
                   fontWeight: FontWeight.w700,
                 ),
               ),
@@ -626,758 +593,86 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
     );
   }
 
-  Widget _buildRenderPipelineStrip(
-    VibeGlassTheme glass,
-    VibeStrings l10n,
-    Color sectionBg,
-  ) {
-    final data = widget.qualityMonitorModel.data;
-    final pipelineLabel = formatVibeRenderPipelineLabel(
-      data.renderPipeline,
-      isNativeMetalActive: widget.isNativeMetalActive,
-      isGpuTextureActive: widget.isGpuTextureActive,
-    );
-    final decodeText = formatVibeDecodeLatencyText(
-      p50Ms: data.decodeP50Ms ?? data.lastDecodeP50Ms,
-      p95Ms: data.decodeP95Ms ?? data.lastDecodeP95Ms,
-    );
-    final isMetal = pipelineLabel.startsWith('Metal');
-
-    return Container(
-      key: VibeIosDiagnosticsSheet.renderPipelineStripKey,
-      padding: const EdgeInsets.all(11),
-      decoration: BoxDecoration(
-        color: sectionBg,
-        borderRadius: BorderRadius.circular(13),
-        border: Border.all(
-          color: isMetal
-              ? glass.mint.withAlpha(glass.isDark ? 95 : 75)
-              : glass.divider,
-        ),
-      ),
-      child: Row(
-        children: [
-          Icon(
-            isMetal ? Icons.bolt_rounded : Icons.memory_rounded,
-            size: 17,
-            color: isMetal ? glass.mint : glass.amber,
-          ),
-          const SizedBox(width: 9),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  l10n.p2pDiagMetricRenderPipeline,
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    color: glass.textSecondary,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  pipelineLabel,
-                  key: VibeIosDiagnosticsSheet.renderPipelineValueKey,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: glass.monoStyle(
-                    fontSize: 11.5,
-                    color: isMetal ? glass.mint : glass.textPrimary,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(
-                l10n.p2pDiagMetricDecodeLatency,
-                style: TextStyle(
-                  fontSize: 10.5,
-                  color: glass.textSecondary,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                decodeText,
-                key: VibeIosDiagnosticsSheet.decodeLatencyValueKey,
-                style: glass.monoStyle(
-                  fontSize: 11,
-                  color: glass.textPrimary,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildTailscaleSection(
-    VibeGlassTheme glass,
-    VibeStrings l10n,
-    Color sectionBg,
-  ) {
-    final snap = widget.snapshot;
-    final pathRaw = (snap.tailscalePeerPath ?? '').trim().toLowerCase();
-    final pathText = localizeVibeTailscalePeerPath(
-      snap.tailscalePeerPath,
-      snap.tailscaleDerpRegion,
-      l10n,
-    );
-    final pathColor = switch (pathRaw) {
-      'direct' => glass.mint,
-      'peer_relay' || 'peerrelay' => glass.brandOrbitEnd,
-      'derp' => glass.amber,
-      _ => glass.textSecondary,
-    };
-
-    Widget row(String label, Widget trailing) => Row(
-          children: [
-            Text(
-              label,
-              style: TextStyle(fontSize: 11.5, color: glass.textSecondary),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Align(alignment: Alignment.centerRight, child: trailing),
-            ),
-          ],
-        );
-
-    return Container(
-      key: VibeIosDiagnosticsSheet.tailscaleSectionKey,
-      padding: const EdgeInsets.all(11),
-      decoration: BoxDecoration(
-        color: sectionBg,
-        borderRadius: BorderRadius.circular(13),
-        border: Border.all(
-          color: snap.tailscaleZeroServer
-              ? glass.mint.withAlpha(glass.isDark ? 95 : 70)
-              : glass.divider,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          row(
-            l10n.p2pDiagTailscaleStatusLabel,
-            Text(
-              snap.tailscaleDetected
-                  ? l10n.p2pDiagTailscaleStatusDetected
-                  : l10n.p2pDiagTailscaleStatusInactive,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-                color: snap.tailscaleDetected
-                    ? glass.textPrimary
-                    : glass.textMuted,
-              ),
-            ),
-          ),
-          const SizedBox(height: 6),
-          row(
-            l10n.p2pDiagTailscalePathLabel,
-            Text(
-              pathText,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: glass.monoStyle(
-                fontSize: 11,
-                color: pathColor,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-          const SizedBox(height: 6),
-          row(
-            l10n.p2pDiagTailscaleServerCostLabel,
-            Text(
-              snap.tailscaleZeroServer
-                  ? l10n.p2pDiagTailscaleZeroServerBadge
-                  : l10n.p2pDiagTailscaleServerAssisted,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w700,
-                color:
-                    snap.tailscaleZeroServer ? glass.mint : glass.textSecondary,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildTopologyCard(
-    VibeGlassTheme glass,
-    VibeStrings l10n,
-    Color sectionBg,
-    String transportLabel,
-  ) {
-    final snap = widget.snapshot;
-    final data = widget.qualityMonitorModel.data;
-    final rttMs = data.delayMs ??
-        (data.delay != null ? int.tryParse(data.delay!.trim()) : null) ??
-        snap.qosWindowRttP95Ms;
-    final rttText = rttMs != null ? '$rttMs ms' : '- ms';
-    final isDirect = isP2pTransportLabel(transportLabel);
-    final linkColor = isDirect ? glass.mint : glass.amber;
-
-    final sanitizedIface = snap.localEgressIface != null &&
-            snap.localEgressIface!.trim().isNotEmpty
-        ? sanitizeVibeDiagnosticText(snap.localEgressIface!.trim())
-        : null;
-
-    return Container(
-      key: VibeIosDiagnosticsSheet.topologyCardKey,
-      padding: const EdgeInsets.all(11),
-      decoration: BoxDecoration(
-        color: sectionBg,
-        borderRadius: BorderRadius.circular(13),
-        border: Border.all(color: glass.divider),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            flex: 5,
-            child: _TopologyColumn(
-              title: l10n.p2pDiagLocalNode,
-              nat: localizeVibeNatType(
-                snap.localNat,
-                l10n,
-                stride: snap.localStride,
-              ),
-              ipv6Ready: snap.localIpv6Ready,
-              upnpReady: snap.localUpnpReady,
-              egressHint: snap.localEgressMasked.isNotEmpty
-                  ? l10n.p2pDiagEgressMasked(snap.localEgressMasked.first)
-                  : null,
-              ifaceHint: sanitizedIface != null
-                  ? l10n.p2pDiagPhysicalEgressIface(sanitizedIface)
-                  : null,
-              ifaceKey: VibeIosDiagnosticsSheet.localEgressIfaceKey,
-              alignEnd: false,
-            ),
-          ),
-          Expanded(
-            flex: 4,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    transportLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: glass.monoStyle(
-                      fontSize: 10,
-                      color: linkColor,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Container(
-                          height: 1.6,
-                          color: linkColor.withAlpha(155),
-                        ),
-                      ),
-                      Icon(
-                        Icons.arrow_forward_rounded,
-                        size: 13,
-                        color: linkColor,
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    rttText,
-                    style: glass.monoStyle(
-                      fontSize: 10,
-                      color: glass.textSecondary,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          Expanded(
-            flex: 5,
-            child: _TopologyColumn(
-              title: l10n.p2pDiagRemoteNode,
-              nat: localizeVibeNatType(
-                snap.remoteNat,
-                l10n,
-                stride: snap.remoteStride,
-              ),
-              ipv6Ready: snap.remoteIpv6Ready,
-              upnpReady: snap.remoteUpnpReady,
-              egressHint: null,
-              ifaceHint: null,
-              ifaceKey: null,
-              alignEnd: true,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildPathComparisonCard(
-    VibeGlassTheme glass,
-    VibeStrings l10n,
-    Color sectionBg,
-    String transportLabel,
-  ) {
-    final snap = widget.snapshot;
-    final data = widget.qualityMonitorModel.data;
-    final currentRttMs = data.delayMs ??
-        (data.delay != null ? int.tryParse(data.delay!.trim()) : null) ??
-        snap.qosWindowRttP95Ms;
-    final currentLossPct =
-        snap.effectiveLossPct ?? data.packetLossPct ?? snap.qosWindowLossPct;
-    final currentScore = snap.qosPathScore ??
-        (currentRttMs != null
-            ? computeVibePathScore(currentRttMs, currentLossPct ?? 0.0)
-            : null);
-
-    final probeStatus = snap.backupRelayProbeStatus.trim().toLowerCase();
-    final isProbing =
-        widget.isProbingBackupRelay || _probingBackup || probeStatus == 'probing';
-    final backupRttMs = snap.backupRelayRttMs;
-    final backupScore = (!isProbing && probeStatus == 'ok')
-        ? (snap.backupRelayScore ??
-            (backupRttMs != null ? computeVibePathScore(backupRttMs, 0.0) : null))
-        : null;
-
-    final isOnBackupRelay =
-        snap.activeRelayMode.trim().toLowerCase() == 'backup' &&
-            widget.currentlyDirect != true;
-    final canSwitchToBackup = !isOnBackupRelay && !snap.policyRelay;
-
-    final tileSurface = glass.isDark
-        ? const Color.fromRGBO(255, 255, 255, 0.035)
-        : const Color.fromRGBO(255, 255, 255, 0.88);
-
-    return Container(
-      key: VibeIosDiagnosticsSheet.pathComparisonCardKey,
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: sectionBg,
-        borderRadius: BorderRadius.circular(13),
-        border: Border.all(color: glass.divider),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Container(
-                  padding: const EdgeInsets.all(9),
-                  decoration: BoxDecoration(
-                    color: tileSurface,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: glass.divider),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        l10n.p2pDiagCurrentPathLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w700,
-                          color: glass.textSecondary,
-                        ),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        transportLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: glass.monoStyle(
-                          fontSize: 10.5,
-                          color: isP2pTransportLabel(transportLabel)
-                              ? glass.mint
-                              : glass.amber,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        currentScore != null
-                            ? l10n.p2pDiagPathScore(currentScore.round())
-                            : '-',
-                        style: glass.monoStyle(
-                          fontSize: 10.5,
-                          color: glass.textPrimary,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Container(
-                  padding: const EdgeInsets.all(9),
-                  decoration: BoxDecoration(
-                    color: tileSurface,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: glass.divider),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              l10n.p2pDiagBackupRelayLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w700,
-                                color: glass.textSecondary,
-                              ),
-                            ),
-                          ),
-                          if (widget.onProbeBackupRelay != null)
-                            InkWell(
-                              key: VibeIosDiagnosticsSheet
-                                  .probeBackupRelayButtonKey,
-                              onTap:
-                                  isProbing ? null : _handleProbeBackupRelay,
-                              borderRadius: BorderRadius.circular(999),
-                              child: Padding(
-                                padding: const EdgeInsets.all(4),
-                                child: Icon(
-                                  Icons.refresh_rounded,
-                                  size: 15,
-                                  color: glass.brandOrbitStart,
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        isProbing
-                            ? l10n.p2pDiagBackupProbeProbing
-                            : (probeStatus == 'ok' && backupRttMs != null
-                                ? '$backupRttMs ms'
-                                : (probeStatus == 'timeout'
-                                    ? l10n.p2pDiagBackupProbeTimeout
-                                    : (probeStatus == 'unreachable'
-                                        ? l10n.p2pDiagBackupProbeUnreachable
-                                        : l10n.p2pDiagBackupProbeIdle))),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: glass.monoStyle(
-                          fontSize: 10.5,
-                          color: glass.textPrimary,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        backupScore != null
-                            ? l10n.p2pDiagPathScore(backupScore.round())
-                            : '-',
-                        style: glass.monoStyle(
-                          fontSize: 10.5,
-                          color: glass.mint,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-          if (canSwitchToBackup) ...[
-            const SizedBox(height: 8),
-            _IosDiagActionButton(
-              key: VibeIosDiagnosticsSheet.switchBackupRelayButtonKey,
-              label: l10n.p2pDiagSwitchToBackupButton,
-              icon: Icons.swap_horiz_rounded,
-              textColor: glass.brandOrbitStart,
-              backgroundColor: glass.brandSoft,
-              borderColor: glass.brandOrbitStart.withAlpha(110),
-              onPressed: _switchingRelay ? null : _handleQuickSwitchRelay,
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildAttemptsSection(
-    VibeGlassTheme glass,
-    VibeStrings l10n,
-    Color sectionBg,
-  ) {
-    final attempts = widget.snapshot.attempts;
-    return Container(
-      key: VibeIosDiagnosticsSheet.attemptsListKey,
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: sectionBg,
-        borderRadius: BorderRadius.circular(13),
-        border: Border.all(color: glass.divider),
-      ),
-      child: attempts.isEmpty
-          ? Text(
-              l10n.p2pDiagAttemptsEmpty,
-              style: TextStyle(fontSize: 11.5, color: glass.textMuted),
-            )
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (int i = 0; i < attempts.length; i++) ...[
-                  if (i > 0) Divider(height: 12, color: glass.divider),
-                  _buildAttemptRow(glass, l10n, attempts[i]),
-                ],
-              ],
-            ),
-    );
-  }
-
-  Widget _buildAttemptRow(
-    VibeGlassTheme glass,
-    VibeStrings l10n,
-    VibePunchAttempt a,
-  ) {
-    final st = a.status.trim().toLowerCase();
-    final Color statusColor;
-    final IconData statusIcon;
-    if (st == 'succeeded' || st == 'success' || st == 'ok') {
-      statusColor = glass.mint;
-      statusIcon = Icons.check_circle_rounded;
-    } else if (st == 'in_progress' || st == 'running' || st == 'probing') {
-      statusColor = glass.brandOrbitStart;
-      statusIcon = Icons.sync_rounded;
-    } else if (st == 'skipped' || st == 'cooldown') {
-      statusColor = glass.textMuted;
-      statusIcon = Icons.remove_circle_outline_rounded;
-    } else {
-      statusColor = glass.amber;
-      statusIcon = Icons.error_outline_rounded;
-    }
-
-    final statusLabel = localizeVibeAttemptStatus(a.status, l10n);
-    final reasonLabel = a.reasonCode.isNotEmpty
-        ? localizeVibeReasonCode(a.reasonCode, l10n)
-        : '';
-
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(top: 1),
-          child: Icon(statusIcon, size: 14, color: statusColor),
-        ),
-        const SizedBox(width: 7),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      a.layer,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: glass.monoStyle(
-                        fontSize: 11,
-                        color: glass.textPrimary,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  Text(
-                    a.durationMs > 0 ? '${a.durationMs}ms' : '',
-                    style: glass.monoStyle(
-                      fontSize: 10,
-                      color: glass.textMuted,
-                    ),
-                  ),
-                ],
-              ),
-              Text(
-                reasonLabel.isNotEmpty
-                    ? '$statusLabel · $reasonLabel'
-                    : statusLabel,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 10.5, color: glass.textSecondary),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
   Widget _buildTelemetrySection(
     VibeGlassTheme glass,
     VibeStrings l10n,
     Color sectionBg,
-  ) {
+    String routeLabel, {
+    required bool? isDirectRoute,
+  }) {
     final data = widget.qualityMonitorModel.data;
     final snap = widget.snapshot;
     final rttMs = data.delayMs ??
         (data.delay != null ? int.tryParse(data.delay!.trim()) : null);
     final effectiveLoss = snap.effectiveLossPct ?? data.packetLossPct;
-    final codecText = [
-      if (data.codecFormat != null && data.codecFormat!.trim().isNotEmpty)
-        data.codecFormat!.trim(),
-      if (data.chroma != null && data.chroma!.trim().isNotEmpty)
-        data.chroma!.trim(),
-    ].join(' ');
+    final fpsText = (data.fps != null && data.fps!.trim().isNotEmpty)
+        ? '${data.fps!.trim()} fps'
+        : '-';
 
-    final cells = <(String, String)>[
-      (l10n.p2pDiagMetricSpeed, formatSpeedMbps(data.speedBps, data.speed)),
-      (l10n.p2pDiagMetricRtt, rttMs != null ? '$rttMs ms' : '-'),
+    final cells = <(String, String, Color?)>[
       (
-        l10n.p2pDiagMetricFrameDelay,
-        data.frameDelayMs != null ? '${data.frameDelayMs} ms' : '-',
+        l10n.iosDiagRouteLabel,
+        routeLabel,
+        _resolveRouteColor(glass, isDirectRoute),
+      ),
+      (l10n.p2pDiagMetricRtt, rttMs != null ? '$rttMs ms' : '-', null),
+      (l10n.iosDiagOverviewFps, fpsText, null),
+      (
+        l10n.p2pDiagMetricSpeed,
+        formatSpeedMbps(data.speedBps, data.speed),
+        null,
       ),
       (
         l10n.p2pDiagMetricLoss,
         effectiveLoss != null ? '${effectiveLoss.toStringAsFixed(1)}%' : '-',
+        null,
       ),
-      (l10n.p2pDiagMetricTraffic, formatTrafficBytes(data.totalBytes)),
-      (l10n.p2pDiagMetricCodec, codecText.isNotEmpty ? codecText : '-'),
+      (l10n.p2pDiagMetricTraffic, formatTrafficBytes(data.totalBytes), null),
     ];
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Container(
-          key: VibeIosDiagnosticsSheet.telemetryGridKey,
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: sectionBg,
-            borderRadius: BorderRadius.circular(13),
-            border: Border.all(color: glass.divider),
-          ),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final (label, val) in cells)
-                SizedBox(
-                  width: 102,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 10,
-                          color: glass.textSecondary,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        val,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: glass.monoStyle(
-                          fontSize: 11.5,
-                          color: glass.textPrimary,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
+    return Container(
+      key: VibeIosDiagnosticsSheet.telemetryGridKey,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: sectionBg,
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(color: glass.divider),
+      ),
+      child: Wrap(
+        spacing: 12,
+        runSpacing: 10,
+        children: [
+          for (final (label, val, valColor) in cells)
+            SizedBox(
+              width: 102,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      color: glass.textSecondary,
+                    ),
                   ),
-                ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 8),
-        Container(
-          key: VibeIosDiagnosticsSheet.fecProtectionStripKey,
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          decoration: BoxDecoration(
-            color: sectionBg,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: glass.divider),
-          ),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Icon(
-                Icons.shield_outlined,
-                size: 14,
-                color: snap.fecEnabled ? glass.mint : glass.textSecondary,
-              ),
-              Text(
-                snap.fecEnabled
-                    ? l10n.p2pDiagFecModeBadge(snap.fecMode)
-                    : l10n.p2pDiagFecBypassBadge,
-                style: glass.monoStyle(
-                  fontSize: 10.5,
-                  color: snap.fecEnabled ? glass.mint : glass.textSecondary,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              if (snap.fecRecoveredPackets > 0)
-                Text(
-                  l10n.p2pDiagFecRecovered(snap.fecRecoveredPackets),
-                  style: TextStyle(fontSize: 10.5, color: glass.textSecondary),
-                ),
-              if (snap.fastInputActive)
-                Container(
-                  key: VibeIosDiagnosticsSheet.fastInputPillKey,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 7,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: glass.mintSoft,
-                    borderRadius: BorderRadius.circular(glass.pillRadius),
-                  ),
-                  child: Text(
-                    l10n.p2pDiagFastInputBadge,
+                  const SizedBox(height: 3),
+                  Text(
+                    val,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: glass.monoStyle(
-                      fontSize: 10,
-                      color: glass.mint,
+                      fontSize: 12,
+                      color: valColor ?? glass.textPrimary,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
-                ),
-            ],
-          ),
-        ),
-      ],
+                ],
+              ),
+            ),
+        ],
+      ),
     );
   }
 
@@ -1385,7 +680,7 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
     VibeGlassTheme glass,
     VibeStrings l10n,
     Color sectionBg,
-    String transportLabel,
+    String internalTransportLabel,
   ) {
     final snap = widget.snapshot;
     final cooldownSec = snap.manualRetryCooldownMs > 0
@@ -1401,7 +696,7 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
         ? l10n.p2pDiagRetryingButton
         : (cooldownSec > 0
             ? l10n.p2pDiagRetryCooldown(cooldownSec)
-            : l10n.p2pDiagRetryButton);
+            : l10n.iosDiagRetryDirectBtn);
 
     return Container(
       padding: const EdgeInsets.all(11),
@@ -1420,7 +715,7 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      l10n.p2pDiagTempForceRelayTitle,
+                      l10n.iosDiagForceRelayTitle,
                       style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,
@@ -1431,7 +726,7 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
                     Text(
                       snap.policyRelay
                           ? l10n.p2pDiagPolicyRelayLockedSubtitle
-                          : l10n.p2pDiagTempForceRelaySubtitle,
+                          : l10n.iosDiagForceRelaySubtitle,
                       style: TextStyle(
                         fontSize: 11,
                         color: glass.textSecondary,
@@ -1474,8 +769,8 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
                 child: _IosDiagActionButton(
                   key: VibeIosDiagnosticsSheet.copyReportButtonKey,
                   label: _copied
-                      ? l10n.p2pDiagReportCopiedButton
-                      : l10n.p2pDiagCopyReportButton,
+                      ? l10n.iosDiagCopiedReportBtn
+                      : l10n.iosDiagCopyReportBtn,
                   icon: _copied
                       ? Icons.check_rounded
                       : Icons.copy_all_rounded,
@@ -1485,128 +780,13 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
                   borderColor: _copied
                       ? glass.mint.withAlpha(110)
                       : glass.divider,
-                  onPressed: () => _handleCopyReport(l10n, transportLabel),
+                  onPressed: () =>
+                      _handleCopyReport(l10n, internalTransportLabel),
                 ),
               ),
             ],
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _TopologyColumn extends StatelessWidget {
-  const _TopologyColumn({
-    required this.title,
-    required this.nat,
-    required this.ipv6Ready,
-    required this.upnpReady,
-    required this.egressHint,
-    required this.ifaceHint,
-    required this.ifaceKey,
-    required this.alignEnd,
-  });
-
-  final String title;
-  final String nat;
-  final bool ipv6Ready;
-  final bool upnpReady;
-  final String? egressHint;
-  final String? ifaceHint;
-  final Key? ifaceKey;
-  final bool alignEnd;
-
-  @override
-  Widget build(BuildContext context) {
-    final glass = VibeGlassTheme.of(context);
-    final align = alignEnd ? CrossAxisAlignment.end : CrossAxisAlignment.start;
-    final textAlign = alignEnd ? TextAlign.end : TextAlign.start;
-
-    return Column(
-      crossAxisAlignment: align,
-      children: [
-        Text(
-          title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          textAlign: textAlign,
-          style: TextStyle(
-            fontSize: 10.5,
-            fontWeight: FontWeight.w700,
-            color: glass.textSecondary,
-          ),
-        ),
-        const SizedBox(height: 3),
-        Text(
-          nat,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          textAlign: textAlign,
-          style: TextStyle(
-            fontSize: 11.5,
-            fontWeight: FontWeight.w700,
-            color: glass.textPrimary,
-          ),
-        ),
-        const SizedBox(height: 4),
-        Wrap(
-          alignment: alignEnd ? WrapAlignment.end : WrapAlignment.start,
-          spacing: 4,
-          runSpacing: 4,
-          children: [
-            _MiniTag(label: 'IPv6', active: ipv6Ready),
-            _MiniTag(label: 'UPnP', active: upnpReady),
-          ],
-        ),
-        if (ifaceHint != null) ...[
-          const SizedBox(height: 4),
-          Text(
-            ifaceHint!,
-            key: ifaceKey,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: textAlign,
-            style: glass.monoStyle(fontSize: 9.5, color: glass.textSecondary),
-          ),
-        ],
-        if (egressHint != null) ...[
-          const SizedBox(height: 2),
-          Text(
-            egressHint!,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: textAlign,
-            style: glass.monoStyle(fontSize: 9.5, color: glass.textMuted),
-          ),
-        ],
-      ],
-    );
-  }
-}
-
-class _MiniTag extends StatelessWidget {
-  const _MiniTag({required this.label, required this.active});
-
-  final String label;
-  final bool active;
-
-  @override
-  Widget build(BuildContext context) {
-    final glass = VibeGlassTheme.of(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-      decoration: BoxDecoration(
-        color: active ? glass.mintSoft : glass.divider,
-        borderRadius: BorderRadius.circular(5),
-      ),
-      child: Text(
-        label,
-        style: glass.monoStyle(
-          fontSize: 9,
-          color: active ? glass.mint : glass.textMuted,
-          fontWeight: FontWeight.w700,
-        ),
       ),
     );
   }

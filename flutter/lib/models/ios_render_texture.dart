@@ -46,6 +46,58 @@ String parseVibeIosMetalScalingFilter(String raw) {
   return normalized == 'bilinear' ? 'bilinear' : 'bicubic';
 }
 
+/// Normalizes legacy iOS native Metal local options on app startup after
+/// removing the developer Metal / scaling / CAS UI controls from production
+/// iOS builds (IOS-15).
+///
+/// Restores users upgrading from older TestFlight builds who had persisted
+/// `vibe-ios-native-metal-canvas = "N"` (or non-default scaling / CAS overrides
+/// with no remaining UI to reset them) back to the production zero-copy Metal
+/// defaults so Rust `LocalConfig` and Flutter `IosRenderTextureController`
+/// remain aligned with the UI's always-on Metal assumption.
+Future<void> normalizeLegacyVibeIosMetalOptions({
+  String Function(String key)? reader,
+  Future<void> Function(String key, String value)? writer,
+}) async {
+  String readOption(String key) {
+    try {
+      return (reader != null
+              ? reader(key)
+              : bind.mainGetLocalOption(key: key))
+          .trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<void> writeOption(String key, String value) async {
+    try {
+      if (writer != null) {
+        await writer(key, value);
+      } else {
+        await bind.mainSetLocalOption(key: key, value: value);
+      }
+    } catch (_) {
+      // Best-effort: never block startup if local storage is unavailable.
+    }
+  }
+
+  final rawMetal = readOption(kOptionVibeIosNativeMetalCanvas).toUpperCase();
+  if (rawMetal == 'N') {
+    await writeOption(kOptionVibeIosNativeMetalCanvas, 'Y');
+  }
+
+  final rawFilter = readOption(kOptionVibeIosMetalScalingFilter).toLowerCase();
+  if (rawFilter.isNotEmpty && rawFilter != 'bicubic') {
+    await writeOption(kOptionVibeIosMetalScalingFilter, 'bicubic');
+  }
+
+  final rawCas = readOption(kOptionVibeIosMetalCasStrength);
+  if (rawCas.isNotEmpty && parseVibeIosMetalCasStrength(rawCas) != 0.0) {
+    await writeOption(kOptionVibeIosMetalCasStrength, '0');
+  }
+}
+
 /// Pure activation gate for the iOS native `CAMetalLayer` underlay canvas.
 bool shouldUseVibeIosNativeMetalCanvas({
   required bool isIOSHost,

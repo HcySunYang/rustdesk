@@ -432,6 +432,25 @@ String resolveTransportLabel({
 bool isP2pTransportLabel(String label) =>
     label == 'P2P' || label.startsWith('P2P · ');
 
+/// Single source of truth for classifying whether an active connection route is
+/// direct (`true`), relayed (`false`), or not yet known (`null`).
+///
+/// When [transportLabel] is known (non-empty and not `'-'`), classification
+/// strictly follows [isP2pTransportLabel] so Tailscale DERP (`Tailscale · DERP`)
+/// and Tailscale Peer Relay (`Tailscale · PeerRelay`) are never disguised as
+/// direct even when Rust reports `direct == true`. Falls back to
+/// [currentlyDirect] only when [transportLabel] is unavailable (`''` or `'-'`).
+bool? resolveIsDirectRoute({
+  required String transportLabel,
+  bool? currentlyDirect,
+}) {
+  final trimmed = transportLabel.trim();
+  if (trimmed.isNotEmpty && trimmed != '-') {
+    return isP2pTransportLabel(trimmed);
+  }
+  return currentlyDirect;
+}
+
 /// Returns `true` when [label] represents a Tailscale Direct (`P2P/TS`) badge.
 bool isTailscaleDirectLabel(String label) => label == 'P2P · Tailscale';
 

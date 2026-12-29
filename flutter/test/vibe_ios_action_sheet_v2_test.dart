@@ -138,12 +138,6 @@ VibeIosActionSheet _buildSheet({
   bool isRetinaSupported = true,
   VibeRetinaCaptureMode retinaCaptureMode = VibeRetinaCaptureMode.auto,
   ValueChanged<VibeRetinaCaptureMode>? onSelectRetinaCaptureMode,
-  bool nativeMetalEnabled = true,
-  ValueChanged<bool>? onToggleNativeMetal,
-  String metalScalingFilter = 'bicubic',
-  ValueChanged<String>? onSelectMetalScalingFilter,
-  int metalCasPercent = 10,
-  ValueChanged<int>? onMetalCasPercentChanged,
   int currentDisplayNumber = 1,
   String currentResolutionLabel = '2560×1440',
   List<VibeIosActionDisplayItem> displays = const [
@@ -258,12 +252,6 @@ VibeIosActionSheet _buildSheet({
     isRetinaSupported: isRetinaSupported,
     retinaCaptureMode: retinaCaptureMode,
     onSelectRetinaCaptureMode: onSelectRetinaCaptureMode ?? (_) {},
-    nativeMetalEnabled: nativeMetalEnabled,
-    onToggleNativeMetal: onToggleNativeMetal ?? (_) {},
-    metalScalingFilter: metalScalingFilter,
-    onSelectMetalScalingFilter: onSelectMetalScalingFilter ?? (_) {},
-    metalCasPercent: metalCasPercent,
-    onMetalCasPercentChanged: onMetalCasPercentChanged ?? (_) {},
     currentDisplayNumber: currentDisplayNumber,
     currentResolutionLabel: currentResolutionLabel,
     displays: displays,
@@ -580,8 +568,6 @@ void main() {
       final quality = _makeQualityMonitor();
       VibeQualityPreset? pickedPreset;
       VibeTargetFps? pickedFps;
-      bool? metalToggled;
-      String? filterPicked;
 
       await tester.pumpWidget(
         _wrapLightHost(
@@ -589,8 +575,6 @@ void main() {
             qualityMonitorModel: quality,
             onSelectQualityPreset: (p) => pickedPreset = p,
             onSelectTargetFps: (f) => pickedFps = f,
-            onToggleNativeMetal: (v) => metalToggled = v,
-            onSelectMetalScalingFilter: (f) => filterPicked = f,
           ),
           size: const Size(393, 852),
         ),
@@ -611,20 +595,9 @@ void main() {
       expect(pickedFps, VibeTargetFps.fps120);
 
       expect(find.byKey(VibeIosActionSheet.retinaSectionKey), findsOneWidget);
-
-      await tester.ensureVisible(
-        find.byKey(VibeIosActionSheet.scalingBilinearKey),
-      );
-      await tester.tap(find.byKey(VibeIosActionSheet.scalingBilinearKey));
-      await tester.pump();
-      expect(filterPicked, 'bilinear');
-
-      await tester.ensureVisible(
-        find.byKey(VibeIosActionSheet.nativeMetalSwitchKey),
-      );
-      await tester.tap(find.byKey(VibeIosActionSheet.nativeMetalSwitchKey));
-      await tester.pump();
-      expect(metalToggled, isFalse);
+      // Production iOS UI hides developer GPU/Metal escape switches.
+      expect(find.textContaining('VideoToolbox'), findsNothing);
+      expect(find.textContaining('RGBA'), findsNothing);
 
       await tester.tap(find.byKey(VibeIosActionSheet.backButtonKey));
       await tester.pumpAndSettle();

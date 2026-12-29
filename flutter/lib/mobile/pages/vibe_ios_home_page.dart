@@ -12,7 +12,6 @@ import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_port_forward_controller.dart';
-import 'package:flutter_hbb/common/vibe_update_controller.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/mobile/pages/vibe_ios_port_forward_sheet.dart';
@@ -22,11 +21,37 @@ import 'package:flutter_hbb/mobile/widgets/vibe_ios_auth_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_pass_dialog.dart';
 import 'package:flutter_hbb/utils/http_service.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 /// Responsive width breakpoint separating iPhone single-column layout (`< 700`)
 /// and iPad split-sidebar + 2-column grid layout (`>= 700`).
 const double kVibeIosTabletBreakpoint = 700.0;
+
+final RegExp _kRedundantMacOsPrefix =
+    RegExp(r'^macos\s*/\s*(?=mac\s*os\b)', caseSensitive: false);
+final RegExp _kMacOsCasePattern = RegExp(r'\bmac\s*os\b', caseSensitive: false);
+
+/// Formats an end-user-friendly metadata summary line for an iOS device card,
+/// cleaning redundant raw platform prefixes such as `macos / MacOS 15.7.9`.
+String formatVibeIosDeviceMetadataLine(VibeDeviceItem device) {
+  final parts = <String>[];
+  var cleanedOs = device.os.trim();
+  if (cleanedOs.isNotEmpty) {
+    cleanedOs = cleanedOs.replaceFirst(_kRedundantMacOsPrefix, '');
+    cleanedOs = cleanedOs.replaceAll(_kMacOsCasePattern, 'macOS');
+    parts.add(cleanedOs);
+  } else {
+    final trimmedPlatform = device.platform.trim();
+    if (trimmedPlatform.isNotEmpty && trimmedPlatform != device.hardwareBadge) {
+      parts.add(trimmedPlatform.replaceAll(_kMacOsCasePattern, 'macOS'));
+    }
+  }
+  final trimmedMem = device.memory.trim();
+  if (trimmedMem.isNotEmpty) {
+    parts.add(trimmedMem);
+  }
+  parts.add('ID ${formatID(device.id)}');
+  return parts.join(' · ');
+}
 
 /// Resolves iOS controller-only gateway health status from real observable
 /// signals (since iOS does not compile the desktop `rendezvous_mediator`
@@ -135,15 +160,11 @@ class VibeIosHomePage extends StatefulWidget {
     this.devicesController,
     this.passLinkCoordinator,
     this.enableLiveRuntime = true,
-    this.initialGatewayHost,
     this.initialSvcStatus,
     this.currentAppVersion,
-    this.currentAppBuildNumber = 0,
-    this.showLocalNetworkHintInitially = true,
     this.onConnectAction,
     this.onPortForward,
     this.onOpenAppSettings,
-    this.onOpenTestFlight,
     this.onNotice,
     this.themeModeOverride,
     this.onThemeModeChanged,
@@ -155,15 +176,11 @@ class VibeIosHomePage extends StatefulWidget {
   final VibeDevicesController? devicesController;
   final VibePassLinkCoordinator? passLinkCoordinator;
   final bool enableLiveRuntime;
-  final String? initialGatewayHost;
   final SvcStatus? initialSvcStatus;
   final String? currentAppVersion;
-  final int currentAppBuildNumber;
-  final bool showLocalNetworkHintInitially;
   final VibeIosConnectCallback? onConnectAction;
   final Future<void> Function(VibeDeviceItem device)? onPortForward;
   final Future<void> Function()? onOpenAppSettings;
-  final Future<void> Function()? onOpenTestFlight;
   final ValueChanged<String>? onNotice;
   final ThemeMode? themeModeOverride;
   final Future<void> Function(ThemeMode mode)? onThemeModeChanged;
@@ -188,15 +205,11 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
 
   VibeIosNavTab _activeTab = VibeIosNavTab.devices;
   bool _quickConnectExpanded = false;
-  bool _localNetworkHintVisible = true;
-  String _dismissedTestFlightKey = '';
   bool _passDialogOpen = false;
   bool _pollingStatus = false;
 
-  String _gatewayHost = '';
   SvcStatus _svcStatus = SvcStatus.connecting;
   String _resolvedAppVersion = '';
-  int _resolvedAppBuildNumber = 0;
 
   @override
   void initState() {
@@ -204,8 +217,6 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
     _authService = widget.authService ?? VibeAuthService.instance;
     _passLinkCoordinator =
         widget.passLinkCoordinator ?? VibePassLinkCoordinator.instance;
-    _localNetworkHintVisible = widget.showLocalNetworkHintInitially;
-    _gatewayHost = widget.initialGatewayHost ?? '';
     _svcStatus = widget.initialSvcStatus ??
         (widget.enableLiveRuntime ? stateGlobal.svcStatus.value : SvcStatus.ready);
 
@@ -230,7 +241,7 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
       unawaited(_devicesController.refresh());
       unawaited(_refreshAuthProfile());
       unawaited(_pollRuntimeGateway());
-      if (widget.currentAppBuildNumber <= 0 && appBuildNumber <= 0) {
+      if (widget.currentAppVersion == null) {
         unawaited(_resolveLocalPackageInfo());
       }
       _statusTimer = Timer.periodic(
@@ -315,19 +326,17 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
       if (parsedBuild > 0 && appBuildNumber <= 0) {
         appBuildNumber = parsedBuild;
       }
-      if (info.version.trim().isNotEmpty && version.trim().isEmpty) {
-        version = info.version.trim();
+      final trimmedVer = info.version.trim();
+      if (trimmedVer.isNotEmpty && version.trim().isEmpty) {
+        version = trimmedVer;
       }
-      if (mounted &&
-          (_resolvedAppVersion != info.version.trim() ||
-              _resolvedAppBuildNumber != parsedBuild)) {
+      if (mounted && _resolvedAppVersion != trimmedVer) {
         setState(() {
-          _resolvedAppVersion = info.version.trim();
-          _resolvedAppBuildNumber = parsedBuild;
+          _resolvedAppVersion = trimmedVer;
         });
       }
     } catch (_) {
-      // Best-effort: fallback keeps SemVer-only update comparison safe.
+      // Best-effort version hydration for the About section.
     }
   }
 
@@ -368,12 +377,6 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
 
       final hasConfiguredGateway =
           rendezvous.isNotEmpty || apiServer.isNotEmpty || apiBase.isNotEmpty;
-      final nextHost = hasConfiguredGateway
-          ? sanitizeGatewayHost(
-              rendezvous,
-              apiServer.isNotEmpty ? apiServer : apiBase,
-            )
-          : '';
 
       bool? healthProbeOk;
       if (!hasConfiguredGateway) {
@@ -401,10 +404,9 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
       );
       stateGlobal.svcStatus.value = nextStatus;
 
-      if (mounted && (nextStatus != _svcStatus || nextHost != _gatewayHost)) {
+      if (mounted && nextStatus != _svcStatus) {
         setState(() {
           _svcStatus = nextStatus;
-          _gatewayHost = nextHost;
         });
       }
     } finally {
@@ -437,56 +439,6 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
     final globalVer = version.trim();
     if (globalVer.isNotEmpty) return globalVer;
     return '0.0.0';
-  }
-
-  int get _effectiveAppBuildNumber {
-    if (widget.currentAppBuildNumber > 0) return widget.currentAppBuildNumber;
-    if (_resolvedAppBuildNumber > 0) return _resolvedAppBuildNumber;
-    if (appBuildNumber > 0) return appBuildNumber;
-    return 0;
-  }
-
-  VibeReleaseHint? get _activeTestFlightUpdate {
-    final hint = _devicesController.latestReleaseHint;
-    if (hint == null) return null;
-    final releaseKey = buildVibeReleaseKey(hint.version, hint.buildNumber);
-    if (releaseKey.isNotEmpty && releaseKey == _dismissedTestFlightKey) {
-      return null;
-    }
-    final isNewer = isVibeTestFlightUpdateAvailable(
-      currentVersion: _effectiveAppVersion,
-      currentBuild: _effectiveAppBuildNumber,
-      remoteVersion: hint.version,
-      remoteBuild: hint.buildNumber,
-    );
-    return isNewer ? hint : null;
-  }
-
-  Future<void> _openTestFlight() async {
-    if (widget.onOpenTestFlight != null) {
-      await widget.onOpenTestFlight!();
-      return;
-    }
-    final uri = Uri.parse('itms-beta://');
-    try {
-      final launched = await launchUrl(
-        uri,
-        mode: LaunchMode.externalApplication,
-      );
-      if (!launched && mounted) {
-        _emitNotice(
-          context.vibeL10n.iosTestFlightOpenFailedToast,
-          tone: VibeToastTone.warning,
-        );
-      }
-    } catch (_) {
-      if (mounted) {
-        _emitNotice(
-          context.vibeL10n.iosTestFlightOpenFailedToast,
-          tone: VibeToastTone.warning,
-        );
-      }
-    }
   }
 
   Future<void> _openAppSettings() async {
@@ -818,60 +770,49 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
                 onTap: () => setState(() => _activeTab = VibeIosNavTab.settings),
               ),
               const Spacer(),
-              // Gateway status mini card
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: glass.isDark
-                      ? const Color.fromRGBO(255, 255, 255, 0.05)
-                      : const Color.fromRGBO(243, 246, 252, 0.90),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: glass.divider),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: gwColor,
-                          ),
+              // Show subtle service status only when connecting or offline (never expose domains)
+              if (_svcStatus != SvcStatus.ready) ...[
+                Container(
+                  key: const ValueKey('vibe-ios-connection-status-pill'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 9,
+                  ),
+                  decoration: BoxDecoration(
+                    color: glass.isDark
+                        ? const Color.fromRGBO(255, 255, 255, 0.05)
+                        : const Color.fromRGBO(243, 246, 252, 0.90),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: glass.divider),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: gwColor,
                         ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            _gatewayStatusText(l10n),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: glass.textPrimary,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      _gatewayHost.isEmpty
-                          ? l10n.gatewayNotConfigured
-                          : _gatewayHost,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: glass.monoStyle(
-                        fontSize: 11.5,
-                        color: glass.textSecondary,
                       ),
-                    ),
-                  ],
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          _gatewayStatusText(l10n),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: glass.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              const SizedBox(height: 10),
+                const SizedBox(height: 10),
+              ],
               // Account entry button
               GestureDetector(
                 key: const ValueKey('vibe-ios-account-avatar-btn'),
@@ -949,9 +890,6 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
     final user = _authService.currentUser;
     final isSignedIn = _authService.isLoggedIn && user != null;
     final gwColor = _gatewayStatusColor(glass);
-    final gwLabel = _gatewayHost.isEmpty
-        ? _gatewayStatusText(l10n)
-        : _gatewayHost;
 
     return Padding(
       padding: EdgeInsets.fromLTRB(16, compact ? 8 : 12, 16, 8),
@@ -970,51 +908,55 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
           ),
           const SizedBox(width: 8),
           Expanded(
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Container(
-                key: const ValueKey('vibe-ios-gateway-pill'),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                decoration: BoxDecoration(
-                  color: glass.isDark
-                      ? const Color.fromRGBO(28, 36, 56, 0.85)
-                      : const Color.fromRGBO(255, 255, 255, 0.86),
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(
-                    color: glass.isDark
-                        ? glass.glassBorderInner
-                        : glass.glassBorderOuter,
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 7,
-                      height: 7,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: gwColor,
+            child: _svcStatus != SvcStatus.ready
+                ? Align(
+                    alignment: Alignment.centerLeft,
+                    child: Container(
+                      key: const ValueKey('vibe-ios-connection-status-pill'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 5,
                       ),
-                    ),
-                    const SizedBox(width: 5),
-                    Flexible(
-                      child: Text(
-                        gwLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: glass.monoStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: glass.textSecondary,
+                      decoration: BoxDecoration(
+                        color: glass.isDark
+                            ? const Color.fromRGBO(28, 36, 56, 0.85)
+                            : const Color.fromRGBO(255, 255, 255, 0.86),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: glass.isDark
+                              ? glass.glassBorderInner
+                              : glass.glassBorderOuter,
                         ),
                       ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: gwColor,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Flexible(
+                            child: Text(
+                              _gatewayStatusText(l10n),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: glass.textSecondary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ],
-                ),
-              ),
-            ),
+                  )
+                : const SizedBox.shrink(),
           ),
           const SizedBox(width: 6),
           Semantics(
@@ -1082,7 +1024,6 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
     required bool isTablet,
   }) {
     final devices = _devicesController.devices;
-    final updateHint = _activeTestFlightUpdate;
     final isSignedIn = _authService.isLoggedIn;
 
     return RefreshIndicator(
@@ -1189,18 +1130,6 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
             _buildQuickConnectBar(glass, l10n),
           ],
 
-          // TestFlight Update Banner
-          if (updateHint != null) ...[
-            const SizedBox(height: 10),
-            _buildTestFlightBanner(glass, l10n, updateHint),
-          ],
-
-          // Local Network Permission Banner (iOS-only guidance)
-          if (_localNetworkHintVisible) ...[
-            const SizedBox(height: 10),
-            _buildLocalNetworkBanner(glass, l10n),
-          ],
-
           // Signed-out prompt banner
           if (!isSignedIn) ...[
             const SizedBox(height: 10),
@@ -1270,170 +1199,6 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
             label: l10n.iosQuickConnectButton,
             minHeight: 44,
             onPressed: _submitQuickConnect,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildTestFlightBanner(
-    VibeGlassTheme glass,
-    VibeStrings l10n,
-    VibeReleaseHint hint,
-  ) {
-    final versionLabel = formatVibeUpdateVersion(hint.version);
-    return Container(
-      key: const ValueKey('vibe-ios-testflight-banner'),
-      padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
-      decoration: BoxDecoration(
-        color: glass.brandSoft,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: glass.brandOrbitStart.withAlpha(85)),
-      ),
-      child: Row(
-        children: [
-          Icon(
-            Icons.rocket_launch_rounded,
-            size: 19,
-            color: glass.brandOrbitStart,
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  l10n.iosTestFlightUpdateTitle(versionLabel),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: glass.textPrimary,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  l10n.iosTestFlightUpdateSubtitle,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 11.5, color: glass.textSecondary),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 6),
-          SizedBox(
-            height: 44,
-            child: TextButton(
-              key: const ValueKey('vibe-ios-testflight-open-btn'),
-              onPressed: () => unawaited(_openTestFlight()),
-              style: TextButton.styleFrom(
-                backgroundColor: glass.brandOrbitStart,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-              child: Text(
-                l10n.iosTestFlightOpenBtn,
-                style: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          ),
-          SizedBox(
-            width: 44,
-            height: 44,
-            child: IconButton(
-              key: const ValueKey('vibe-ios-testflight-dismiss-btn'),
-              tooltip: l10n.commonCancel,
-              onPressed: () => setState(() {
-                _dismissedTestFlightKey =
-                    buildVibeReleaseKey(hint.version, hint.buildNumber);
-              }),
-              icon: Icon(Icons.close_rounded, size: 17, color: glass.textMuted),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildLocalNetworkBanner(VibeGlassTheme glass, VibeStrings l10n) {
-    return Container(
-      key: const ValueKey('vibe-ios-local-network-banner'),
-      padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
-      decoration: BoxDecoration(
-        color: glass.amberSoft,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: glass.amber.withAlpha(85)),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.wifi_tethering_rounded, size: 19, color: glass.amber),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  l10n.iosLocalNetworkTitle,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: glass.textPrimary,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  l10n.iosLocalNetworkSubtitle,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    height: 1.35,
-                    color: glass.textSecondary,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 6),
-          SizedBox(
-            height: 44,
-            child: TextButton(
-              key: const ValueKey('vibe-ios-local-net-settings-btn'),
-              onPressed: () => unawaited(_openAppSettings()),
-              style: TextButton.styleFrom(
-                backgroundColor: glass.isDark
-                    ? const Color.fromRGBO(255, 255, 255, 0.08)
-                    : Colors.white.withAlpha(220),
-                foregroundColor: glass.textPrimary,
-                padding: const EdgeInsets.symmetric(horizontal: 11),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-              child: Text(
-                l10n.iosLocalNetworkOpenSettingsBtn,
-                style: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ),
-          SizedBox(
-            width: 44,
-            height: 44,
-            child: IconButton(
-              key: const ValueKey('vibe-ios-local-net-dismiss-btn'),
-              tooltip: l10n.iosLocalNetworkDismissTooltip,
-              onPressed: () => setState(() => _localNetworkHintVisible = false),
-              icon: Icon(Icons.close_rounded, size: 17, color: glass.textMuted),
-            ),
           ),
         ],
       ),
@@ -1701,7 +1466,7 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      device.metadataLine,
+                      formatVibeIosDeviceMetadataLine(device),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: glass.monoStyle(
@@ -1790,17 +1555,11 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
   Widget _buildSettingsBody(VibeStrings l10n) {
     return VibeIosSettingsPage(
       authService: _authService,
-      gatewayHost: _gatewayHost,
-      gatewayStatusLabel: _gatewayStatusText(l10n),
-      gatewayOnline: _svcStatus == SvcStatus.ready,
       currentVersion: _effectiveAppVersion,
-      currentBuildNumber: _effectiveAppBuildNumber,
-      latestReleaseHint: _devicesController.latestReleaseHint,
       onOpenAccount: _openAccountSheet,
       onOpenAuth: _openAuthSheet,
       onOpenPassDialog: _openManualPassDialog,
       onOpenAppSettings: _openAppSettings,
-      onOpenTestFlight: _openTestFlight,
       themeModeOverride: widget.themeModeOverride,
       onThemeModeChanged: widget.onThemeModeChanged,
       currentLangOverride: widget.currentLangOverride,

@@ -7,7 +7,6 @@ import 'package:flutter_hbb/common/vibe_devices_controller.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_form_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
-import 'package:flutter_hbb/common/vibe_update_controller.dart';
 import 'package:flutter_hbb/mobile/pages/vibe_ios_home_page.dart';
 import 'package:flutter_hbb/mobile/pages/vibe_ios_settings_page.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_account_sheet.dart';
@@ -502,10 +501,8 @@ void main() {
                     devicesController: controller,
                     passLinkCoordinator: VibePassLinkCoordinator(),
                     enableLiveRuntime: false,
-                    initialGatewayHost: 'vr.example.com:9443',
                     initialSvcStatus: SvcStatus.ready,
                     currentAppVersion: '1.5.46',
-                    currentAppBuildNumber: 114,
                     themeModeOverride: mode,
                     currentLangOverride: locale.configCode,
                   ),
@@ -517,11 +514,18 @@ void main() {
               expect(find.text('Office MacBook Pro'), findsOneWidget);
               expect(find.text('Home Mac Studio'), findsOneWidget);
               expect(find.text('Apple M3 Max'), findsOneWidget);
+              // Production iOS UI must never render TestFlight, local network
+              // nagging banners, or private gateway domain pills when online.
               expect(find.byKey(const ValueKey('vibe-ios-testflight-banner')),
-                  findsOneWidget);
+                  findsNothing);
               expect(
                   find.byKey(const ValueKey('vibe-ios-local-network-banner')),
-                  findsOneWidget);
+                  findsNothing);
+              expect(find.byKey(const ValueKey('vibe-ios-gateway-pill')),
+                  findsNothing);
+              expect(
+                  find.byKey(const ValueKey('vibe-ios-connection-status-pill')),
+                  findsNothing);
 
               if (isTablet) {
                 expect(find.byKey(const ValueKey('vibe-ios-tablet-layout')),
@@ -547,8 +551,8 @@ void main() {
     }
   });
 
-  group('Workbench interactions: 4 quick actions, quick connect, TestFlight & local network', () {
-    testWidgets('device card triggers desktop/file/terminal/portForward and banners work',
+  group('Workbench interactions: 4 quick actions, quick connect & production cleanliness', () {
+    testWidgets('device card triggers desktop/file/terminal/portForward without beta/nag banners',
         (tester) async {
       VibeL10n.setTestLocale(VibeLocale.zhCn);
       tester.view.physicalSize = const Size(393, 852);
@@ -583,7 +587,6 @@ void main() {
       await controller.refresh();
 
       final triggered = <(String, VibeIosConnectAction)>[];
-      var openedTestFlight = false;
       var openedAppSettings = false;
 
       await tester.pumpWidget(
@@ -593,39 +596,23 @@ void main() {
             devicesController: controller,
             passLinkCoordinator: VibePassLinkCoordinator(),
             enableLiveRuntime: false,
-            initialGatewayHost: 'vr.example.com',
             initialSvcStatus: SvcStatus.ready,
             currentAppVersion: '1.5.46',
-            currentAppBuildNumber: 114,
             onConnectAction: (id, action, {device}) async {
               triggered.add((id, action));
             },
-            onOpenTestFlight: () async => openedTestFlight = true,
             onOpenAppSettings: () async => openedAppSettings = true,
           ),
         ),
       );
       await tester.pumpAndSettle();
 
-      // TestFlight CTA + dismiss
-      await tester.tap(find.byKey(const ValueKey('vibe-ios-testflight-open-btn')));
-      await tester.pump();
-      expect(openedTestFlight, isTrue);
-      await tester.tap(find.byKey(const ValueKey('vibe-ios-testflight-dismiss-btn')));
-      await tester.pumpAndSettle();
+      // Zero TestFlight or local network banners on production home page.
       expect(find.byKey(const ValueKey('vibe-ios-testflight-banner')),
           findsNothing);
-
-      // Local network settings CTA + dismiss
-      await tester
-          .tap(find.byKey(const ValueKey('vibe-ios-local-net-settings-btn')));
-      await tester.pump();
-      expect(openedAppSettings, isTrue);
-      await tester
-          .tap(find.byKey(const ValueKey('vibe-ios-local-net-dismiss-btn')));
-      await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('vibe-ios-local-network-banner')),
           findsNothing);
+      expect(find.textContaining('TestFlight'), findsNothing);
 
       // Quick Connect expand & submit
       await tester
@@ -659,10 +646,19 @@ void main() {
         await tester.pump();
         expect(triggered, contains(('128490317', expectedAction)));
       }
+
+      // Open Settings tab and verify compact System Permissions entry works
+      await tester.tap(find.byKey(const ValueKey('vibe-ios-nav-settings')));
+      await tester.pumpAndSettle();
+      await tester
+          .tap(find.byKey(const ValueKey('vibe-ios-settings-local-net-btn')));
+      await tester.pump();
+      expect(openedAppSettings, isTrue);
+      expect(find.textContaining('TestFlight'), findsNothing);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('port forward shows VibeGlass placeholder notice when no handler is injected',
+    testWidgets('port forward shows VibeGlass sheet when no handler is injected',
         (tester) async {
       VibeL10n.setTestLocale(VibeLocale.en);
       tester.view.physicalSize = const Size(393, 852);
@@ -698,7 +694,6 @@ void main() {
             devicesController: controller,
             passLinkCoordinator: VibePassLinkCoordinator(),
             enableLiveRuntime: false,
-            showLocalNetworkHintInitially: false,
           ),
         ),
       );
@@ -1164,20 +1159,11 @@ void main() {
           child: Scaffold(
             body: VibeIosSettingsPage(
               authService: auth,
-              gatewayHost: 'vr.example.com:9443',
-              gatewayStatusLabel: 'Online',
-              gatewayOnline: true,
               currentVersion: '1.5.46',
-              currentBuildNumber: 114,
-              latestReleaseHint: const VibeReleaseHint(
-                version: '1.6.0',
-                buildNumber: 120,
-              ),
               onOpenAccount: () {},
               onOpenAuth: () {},
               onOpenPassDialog: () {},
               onOpenAppSettings: () async {},
-              onOpenTestFlight: () async {},
               themeModeOverride: ThemeMode.system,
               onThemeModeChanged: (m) async => selectedTheme = m,
               currentLangOverride: 'zh-cn',
@@ -1195,6 +1181,12 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('vibe-ios-lang-en')));
       await tester.pump();
       expect(selectedLang, 'en');
+      expect(
+        find.byKey(const ValueKey('vibe-ios-settings-version-label')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('TestFlight'), findsNothing);
+      expect(find.textContaining('私有网关'), findsNothing);
       expect(tester.takeException(), isNull);
     });
 
@@ -1285,50 +1277,59 @@ void main() {
       }
     });
 
-    test('P1-1: isVibeTestFlightUpdateAvailable avoids false positives when currentBuild is 0', () {
-      // Same SemVer with unknown local buildNumber (0) must NOT falsely prompt.
-      expect(
-        isVibeTestFlightUpdateAvailable(
-          currentVersion: '1.5.46',
-          currentBuild: 0,
-          remoteVersion: '1.5.46',
-          remoteBuild: 114,
-        ),
-        isFalse,
-      );
-      // Strictly newer SemVer still prompts even when local buildNumber is 0.
-      expect(
-        isVibeTestFlightUpdateAvailable(
-          currentVersion: '1.5.46',
-          currentBuild: 0,
-          remoteVersion: '1.5.47',
-          remoteBuild: 115,
-        ),
-        isTrue,
-      );
-      // When local buildNumber is known, exact SemVer + build comparison applies.
-      expect(
-        isVibeTestFlightUpdateAvailable(
-          currentVersion: '1.5.46',
-          currentBuild: 114,
-          remoteVersion: '1.5.46',
-          remoteBuild: 114,
-        ),
-        isFalse,
+    test('IOS-15: formatVibeIosDeviceMetadataLine cleans redundant macos / MacOS prefixes', () {
+      const dev = VibeDeviceItem(
+        id: '261100200',
+        platform: 'Mac OS',
+        os: 'macos / MacOS 15.7.9',
+        memory: '32GB',
       );
       expect(
-        isVibeTestFlightUpdateAvailable(
-          currentVersion: '1.5.46',
-          currentBuild: 114,
-          remoteVersion: '1.5.46',
-          remoteBuild: 115,
-        ),
-        isTrue,
+        formatVibeIosDeviceMetadataLine(dev),
+        'macOS 15.7.9 · 32GB · ID 261 100 200',
       );
     });
 
+    test('IOS-15: production iOS UI files contain zero TestFlight, itms-beta, or gateway host leakage', () {
+      final root = Directory('lib').existsSync()
+          ? Directory('lib')
+          : Directory('flutter/lib');
+      const iosUiFiles = [
+        'mobile/pages/vibe_ios_home_page.dart',
+        'mobile/pages/vibe_ios_settings_page.dart',
+        'mobile/widgets/vibe_ios_action_sheet.dart',
+        'mobile/widgets/vibe_ios_diagnostics_sheet.dart',
+        'common/vibe_l10n/vibe_strings_ios.dart',
+      ];
+      final forbidden = <RegExp>[
+        RegExp(r'TestFlight', caseSensitive: false),
+        RegExp(r'itms-beta://', caseSensitive: false),
+        RegExp(r'\b_gatewayHost\b|\bgatewayHost\b'),
+        RegExp(r'VideoToolbox', caseSensitive: false),
+        RegExp(r'故障逃生'),
+        RegExp(r'私有网关'),
+      ];
+
+      for (final rel in iosUiFiles) {
+        final file = File('${root.path}/$rel');
+        expect(file.existsSync(), isTrue, reason: 'Missing $rel');
+        final codeOnly = file
+            .readAsStringSync()
+            .split('\n')
+            .where((line) => !line.trimLeft().startsWith('//'))
+            .join('\n');
+        for (final re in forbidden) {
+          expect(
+            re.hasMatch(codeOnly),
+            isFalse,
+            reason: '$rel matched forbidden production leak pattern ${re.pattern}',
+          );
+        }
+      }
+    });
+
     testWidgets(
-        'P1-1: VibeIosHomePage with default buildNumber (0) does not falsely show TestFlight banner for same SemVer',
+        'IOS-15: VibeIosHomePage shows offline status pill without domain when disconnected, and hides it when online',
         (tester) async {
       VibeL10n.setTestLocale(VibeLocale.zhCn);
       tester.view.physicalSize = const Size(393, 852);
@@ -1338,10 +1339,6 @@ void main() {
         tester.view.resetDevicePixelRatio();
       });
 
-      final prevBuild = appBuildNumber;
-      appBuildNumber = 0;
-      addTearDown(() => appBuildNumber = prevBuild);
-
       final auth = VibeAuthService(
         client: _FakeIosAuthClient(),
         persistence: _MemoryIosPersistence(),
@@ -1349,8 +1346,8 @@ void main() {
       final controller = _buildTestDevicesController(
         devices: _sampleDevices,
         latestRelease: const VibeReleaseHint(
-          version: '1.5.46',
-          buildNumber: 114,
+          version: '1.5.99',
+          buildNumber: 999,
         ),
       );
       addTearDown(controller.dispose);
@@ -1362,17 +1359,22 @@ void main() {
             authService: auth,
             devicesController: controller,
             enableLiveRuntime: false,
+            initialSvcStatus: SvcStatus.notReady,
             currentAppVersion: '1.5.46',
-            // Default currentAppBuildNumber = 0
           ),
         ),
       );
       await tester.pumpAndSettle();
 
       expect(
-        find.byKey(const ValueKey('vibe-ios-testflight-banner')),
-        findsNothing,
+        find.byKey(const ValueKey('vibe-ios-connection-status-pill')),
+        findsOneWidget,
       );
+      expect(find.text('网络未连接'), findsOneWidget);
+      expect(find.byKey(const ValueKey('vibe-ios-testflight-banner')),
+          findsNothing);
+      expect(find.byKey(const ValueKey('vibe-ios-local-network-banner')),
+          findsNothing);
       expect(tester.takeException(), isNull);
     });
 

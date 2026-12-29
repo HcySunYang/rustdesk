@@ -18,23 +18,6 @@ abstract interface class VibeIosStrings {
   String get iosQuickConnectButton;
   String get iosQuickConnectInvalidId;
 
-  // --- TestFlight Update Banner ---
-  String iosTestFlightUpdateTitle(String version);
-  String get iosTestFlightUpdateSubtitle;
-  String get iosTestFlightOpenBtn;
-  String get iosTestFlightOpenFailedToast;
-
-  // --- iOS Local Network Permission Guidance ---
-  String get iosLocalNetworkTitle;
-  String get iosLocalNetworkSubtitle;
-  String get iosLocalNetworkOpenSettingsBtn;
-  String get iosLocalNetworkDismissTooltip;
-
-  // --- Port Forward Placeholder Dialog (IOS-7 Mount Point) ---
-  String get iosPortForwardNoticeTitle;
-  String iosPortForwardNoticeBody(String deviceTitle);
-  String get iosPortForwardNoticeAction;
-
   // --- iOS Auth / Pass / Account ---
   String get iosAuthDeviceNameDefault;
   String get iosAuthOnboardingSubtitle;
@@ -54,18 +37,11 @@ abstract interface class VibeIosStrings {
   String get iosSettingsAccountSignedOutSubtitle;
   String get iosSettingsAccountManageBtn;
   String get iosSettingsAccountSignInBtn;
-  String get iosSettingsGatewaySectionTitle;
-  String get iosSettingsGatewayHostLabel;
-  String get iosSettingsGatewayStatusLabel;
-  String get iosSettingsGatewayEncryptedNote;
   String get iosSettingsLocalNetworkTitle;
   String get iosSettingsLocalNetworkDesc;
   String get iosSettingsLocalNetworkBtn;
   String get iosSettingsAboutTitle;
   String iosSettingsVersionLabel(String version);
-  String get iosSettingsTestFlightUpToDate;
-  String iosSettingsTestFlightAvailable(String version);
-  String get iosSettingsOpenTestFlightBtn;
 
   // --- iOS Remote Virtual Displays (IOS-5 / IOS-13) ---
   String get iosRemoteVirtualSheetTitle;
@@ -86,9 +62,11 @@ abstract interface class VibeIosStrings {
   String get iosCcOrientationAuto;
   String get iosCcOrientationLandscape;
   String get iosCcOrientationPortrait;
-  String get iosCcNativeMetalIosTitle;
-  String get iosCcNativeMetalIosSubtitleOn;
-  String get iosCcNativeMetalIosSubtitleOff;
+  String get iosQualityPresetBalancedSubtitle;
+  String get iosQualityPresetCodeSubtitle;
+  String get iosQualityPresetLowSubtitle;
+  String get iosQualityFps120Hint;
+  String get iosQualityFps120CodeClarityHint;
   String get iosCcPasteToRemoteBtn;
   String get iosCcPasteToRemoteSubtitle;
   String get iosCcPasteToRemoteSentTextToast;
@@ -96,11 +74,21 @@ abstract interface class VibeIosStrings {
   String get iosCcPasteToRemoteEmptyToast;
   String get iosCcPasteToRemoteFailedToast;
   String get iosCcExternalPeripheralsHintTitle;
-  String get iosCcExternalPeripheralsHintBody;
   String get iosCcLockScreenNowBtn;
   String get iosCcLockScreenNowToast;
   String get iosCcDiagnosticsTile;
   String get iosCcDiagnosticsSubtitle;
+  String get iosDiagSheetTitle;
+  String get iosDiagConnectionSection;
+  String get iosDiagRouteLabel;
+  String get iosDiagRouteDirect;
+  String get iosDiagRouteRelay;
+  String get iosDiagActionsSection;
+  String get iosDiagRetryDirectBtn;
+  String get iosDiagForceRelayTitle;
+  String get iosDiagForceRelaySubtitle;
+  String get iosDiagCopyReportBtn;
+  String get iosDiagCopiedReportBtn;
 
   // --- iOS Touch, External Peripherals, Prompt Direct Bar & Combos (IOS-6) ---
   String get iosExternalInputBadge;
@@ -369,11 +357,11 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   @override
   String get iosAccountAvatarTooltip => '账号与登录';
   @override
-  String get iosGatewayConnected => '网关在线';
+  String get iosGatewayConnected => '已连接';
   @override
   String get iosGatewayConnecting => '连接中';
   @override
-  String get iosGatewayOffline => '未连接';
+  String get iosGatewayOffline => '网络未连接';
   @override
   String iosOnlineDevicesCount(int online, int total) =>
       '$online 台在线 · 共 $total 台';
@@ -393,33 +381,6 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   String get iosQuickConnectButton => '直连';
   @override
   String get iosQuickConnectInvalidId => '请输入有效的设备 ID';
-
-  @override
-  String iosTestFlightUpdateTitle(String version) => 'TestFlight 发现新版本 $version';
-  @override
-  String get iosTestFlightUpdateSubtitle => '前往 TestFlight 一键升级体验最新能力';
-  @override
-  String get iosTestFlightOpenBtn => '前往更新';
-  @override
-  String get iosTestFlightOpenFailedToast => '未检测到 TestFlight，请先在 App Store 安装';
-
-  @override
-  String get iosLocalNetworkTitle => '本地网络权限提示';
-  @override
-  String get iosLocalNetworkSubtitle =>
-      '开启 iOS「本地网络」权限后，同局域网 Mac 可自动走超低延迟 P2P 直连';
-  @override
-  String get iosLocalNetworkOpenSettingsBtn => '去设置';
-  @override
-  String get iosLocalNetworkDismissTooltip => '收起提示';
-
-  @override
-  String get iosPortForwardNoticeTitle => '移动端一键端口转发';
-  @override
-  String iosPortForwardNoticeBody(String deviceTitle) =>
-      '已为「$deviceTitle」预留移动端端口转发与应用内 Safari 预览入口（将于下阶段移动开发三件套上线）。';
-  @override
-  String get iosPortForwardNoticeAction => '知道了';
 
   @override
   String get iosAuthDeviceNameDefault => '我的 iPhone';
@@ -446,7 +407,7 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   String get iosAccountSignOutConfirmBody => '退出后将暂停同步「我的设备」列表，可随时重新登录。';
 
   @override
-  String get iosSettingsSubtitle => '仅保留 Apple 端高频控制项 · 极简零冗余';
+  String get iosSettingsSubtitle => '外观、语言与账号偏好';
   @override
   String get iosSettingsAccountSignedOutTitle => '未登录 VibeRemote 账号';
   @override
@@ -456,29 +417,15 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   @override
   String get iosSettingsAccountSignInBtn => '登录 / 通行码';
   @override
-  String get iosSettingsGatewaySectionTitle => '私有网关与传输';
+  String get iosSettingsLocalNetworkTitle => '系统权限';
   @override
-  String get iosSettingsGatewayHostLabel => '当前网关';
+  String get iosSettingsLocalNetworkDesc => '在 iOS 设置中管理本地网络等权限';
   @override
-  String get iosSettingsGatewayStatusLabel => '连接状态';
+  String get iosSettingsLocalNetworkBtn => '前往设置';
   @override
-  String get iosSettingsGatewayEncryptedNote => '全程 TLS 加密 · 私有网关与 P2P 通道自动调度';
+  String get iosSettingsAboutTitle => '关于 VibeRemote';
   @override
-  String get iosSettingsLocalNetworkTitle => '本地网络权限';
-  @override
-  String get iosSettingsLocalNetworkDesc => '用于局域网设备发现与低延迟 P2P 直连，可在系统设置中随时开启';
-  @override
-  String get iosSettingsLocalNetworkBtn => '前往系统设置';
-  @override
-  String get iosSettingsAboutTitle => '关于与 TestFlight 版本';
-  @override
-  String iosSettingsVersionLabel(String version) => '当前版本 $version';
-  @override
-  String get iosSettingsTestFlightUpToDate => '当前已是最新测试版';
-  @override
-  String iosSettingsTestFlightAvailable(String version) => '发现新版本 $version';
-  @override
-  String get iosSettingsOpenTestFlightBtn => '打开 TestFlight';
+  String iosSettingsVersionLabel(String version) => '版本 $version';
 
   @override
   String get iosRemoteVirtualSheetTitle => 'Mac 虚拟扩展屏';
@@ -515,11 +462,16 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   @override
   String get iosCcOrientationPortrait => '竖屏';
   @override
-  String get iosCcNativeMetalIosTitle => '原生 Metal Display P3 直渲';
+  String get iosQualityPresetBalancedSubtitle => '兼顾画面清晰与操作顺滑，适合日常使用';
   @override
-  String get iosCcNativeMetalIosSubtitleOn => '零拷贝 VideoToolbox + Metal 广色域已开启';
+  String get iosQualityPresetCodeSubtitle => '文字与代码边缘更锐利，适合精细阅读';
   @override
-  String get iosCcNativeMetalIosSubtitleOff => '已回退软件 RGBA 渲染（故障逃生模式）';
+  String get iosQualityPresetLowSubtitle => '大幅节省流量，适合移动网络或弱网环境';
+  @override
+  String get iosQualityFps120Hint => '高刷新率设备在网络良好时自动启用，网络波动时自动回落 60 fps';
+  @override
+  String get iosQualityFps120CodeClarityHint =>
+      '当前画质模式暂不支持 120 fps，切至「均衡流畅」即可启用';
   @override
   String get iosCcPasteToRemoteBtn => '立即粘贴到远程';
   @override
@@ -533,18 +485,37 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   @override
   String get iosCcPasteToRemoteFailedToast => '发送剪贴板失败，请稍后重试';
   @override
-  String get iosCcExternalPeripheralsHintTitle => '外接键鼠与开发组合键';
-  @override
-  String get iosCcExternalPeripheralsHintBody =>
-      '外接蓝牙键鼠 / 妙控键盘直通与自定义开发组合键条已预留挂载点';
+  String get iosCcExternalPeripheralsHintTitle => '外接键鼠';
   @override
   String get iosCcLockScreenNowBtn => '立即锁屏';
   @override
   String get iosCcLockScreenNowToast => '已向远程 Mac 发送锁屏指令';
   @override
-  String get iosCcDiagnosticsTile => '链路与打洞诊断';
+  String get iosCcDiagnosticsTile => '连接状态';
   @override
-  String get iosCcDiagnosticsSubtitle => 'NAT 拓扑 · L0–L5 轨迹 · Metal 管线与脱敏报告';
+  String get iosCcDiagnosticsSubtitle => '查看实时延迟、帧率与连接方式';
+  @override
+  String get iosDiagSheetTitle => '连接状态';
+  @override
+  String get iosDiagConnectionSection => '当前连接';
+  @override
+  String get iosDiagRouteLabel => '连接方式';
+  @override
+  String get iosDiagRouteDirect => '直连';
+  @override
+  String get iosDiagRouteRelay => '中继';
+  @override
+  String get iosDiagActionsSection => '连接操作';
+  @override
+  String get iosDiagRetryDirectBtn => '重新尝试直连';
+  @override
+  String get iosDiagForceRelayTitle => '临时使用中继';
+  @override
+  String get iosDiagForceRelaySubtitle => '直连波动时可临时切换中继线路，仅对本次会话生效';
+  @override
+  String get iosDiagCopyReportBtn => '复制故障报告';
+  @override
+  String get iosDiagCopiedReportBtn => '已复制故障报告';
 
   @override
   String get iosExternalInputBadge => '外接键鼠直通中';
@@ -620,17 +591,17 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   @override
   String get iosPfEnableAndPreviewBtn => '开启并预览';
   @override
-  String get iosPfInAppSafariBannerTitle => '应用内 Safari 保持前台隧道活跃';
+  String get iosPfInAppSafariBannerTitle => '应用内浏览器预览';
   @override
   String get iosPfInAppSafariBannerSubtitle =>
-      '预览本地 127.0.0.1 服务时不跳出 App，避免 iOS 后台挂起隧道与 HMR 热重载';
+      '直接在应用内预览本地 127.0.0.1 服务，保持连接稳定';
   @override
-  String get iosPfSafariBlockedUrlToast => '安全拦截：仅允许预览 127.0.0.1 回环端口或 HTTPS 链接';
+  String get iosPfSafariBlockedUrlToast => '仅允许预览本机 127.0.0.1 端口或 HTTPS 链接';
   @override
-  String get iosPfSafariOpenFailedToast => '拉起应用内 Safari 失败，请重试';
+  String get iosPfSafariOpenFailedToast => '打开应用内预览失败，请重试';
   @override
   String get iosPfLoopbackSecurityNote =>
-      '监听严格绑定本机 127.0.0.1，隧道与主远控会话完全隔离，断开互不影响';
+      '仅在本机 127.0.0.1 监听，安全且独立运行';
 
   @override
   String get iosFtSegmentRemote => '远端 Mac';
@@ -744,7 +715,7 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   @override
   String get iosBottomExpandTooltip => '展开底栏';
   @override
-  String get iosSignalBadgeTooltip => '查看链路状态与诊断';
+  String get iosSignalBadgeTooltip => '查看连接状态';
   @override
   String get iosSignalBadgeGoodLabel => '链路优良';
   @override
@@ -973,10 +944,9 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   @override
   String get iosActionSummaryTools => '端口 / 文件 / 终端';
   @override
-  String get iosActionDisplayNativeTitle => '遵循电脑原生分辨率 · 不修改电脑显示';
+  String get iosActionDisplayNativeTitle => '保持远端原生显示';
   @override
-  String get iosActionDisplayNativeSubtitle =>
-      '手机端仅做本地适应与无损缩放，绝不改动电脑物理显示设置';
+  String get iosActionDisplayNativeSubtitle => '在当前设备自适应缩放画面';
   @override
   String get iosActionDisplaySwitchSection => '多屏切换';
   @override
@@ -984,10 +954,9 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   @override
   String get iosActionDisplayResetZoomBtn => '重置缩放';
   @override
-  String get iosActionDisplayAdvancedTitle => '高级 · 手动临时切分辨率';
+  String get iosActionDisplayAdvancedTitle => '临时调整远端分辨率';
   @override
-  String get iosActionDisplayAdvancedDisclaimer =>
-      '仅在你主动点击下方尺寸时临时切换，绝不自动更改电脑分辨率';
+  String get iosActionDisplayAdvancedDisclaimer => '点选下方尺寸将临时切换远端屏幕分辨率';
   @override
   String get iosActionScrollDirectionTitle => '滚轮与双指滚动方向';
   @override
@@ -995,25 +964,24 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   @override
   String get iosActionScrollTraditional => '传统滚动';
   @override
-  String get iosActionToolsPortForwardSubtitle =>
-      '映射本机 127.0.0.1 并在应用内 Safari 预览 H5';
+  String get iosActionToolsPortForwardSubtitle => '映射本机 127.0.0.1 并在应用内预览网页';
   @override
   String get iosActionToolsFileTransferSubtitle => 'Mac 与 iPhone 双向文件与相册传输';
   @override
-  String get iosActionToolsTerminalSubtitle => '打开独立 SSH/PTY 辅助终端';
+  String get iosActionToolsTerminalSubtitle => '打开远程命令行终端';
   @override
   String get iosActionToolsShortcutsSubtitle =>
       '自定义 ⌘C / ⌘V / ⇧↵ / --- 等一键快捷按钮';
   @override
-  String get iosActionToolsLongPromptTitle => '语音 / 长 Prompt 粘贴抽屉';
+  String get iosActionToolsLongPromptTitle => '长文本与语音输入';
   @override
-  String get iosActionToolsLongPromptSubtitle => '按需打开大段文本/听写输入，不占日常主视口';
+  String get iosActionToolsLongPromptSubtitle => '支持语音听写与多行内容快速发送';
   @override
-  String get iosLongPromptTitle => '语音 / 长 Prompt 发送';
+  String get iosLongPromptTitle => '长文本与语音输入';
   @override
-  String get iosLongPromptSubtitle => '支持原生键盘听写与多行编辑，可直输或剪贴板 ⌘V 发送';
+  String get iosLongPromptSubtitle => '支持原生键盘听写与多行编辑，可直输或粘贴发送';
   @override
-  String get iosLongPromptHint => '在此输入或语音听写整段 Prompt、代码片段…';
+  String get iosLongPromptHint => '输入或语音听写要发送的内容…';
   @override
   String get iosLongPromptClearBtn => '清空';
   @override
@@ -1023,7 +991,7 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   @override
   String get iosActionMoreSignalBadgeTitle => '左上角网络信号徽章';
   @override
-  String get iosActionMoreSignalBadgeSubtitle => '点击可随时展开链路质量与打洞诊断';
+  String get iosActionMoreSignalBadgeSubtitle => '点击可随时查看实时延迟与连接状态';
   @override
   String get iosActionMoreShortcutInKbTitle => '键盘坞内置快捷按钮条';
   @override
@@ -1060,7 +1028,7 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   @override
   String get iosAccountAvatarTooltip => 'Account & Sign In';
   @override
-  String get iosGatewayConnected => 'Gateway Online';
+  String get iosGatewayConnected => 'Connected';
   @override
   String get iosGatewayConnecting => 'Connecting';
   @override
@@ -1085,36 +1053,6 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   String get iosQuickConnectButton => 'Connect';
   @override
   String get iosQuickConnectInvalidId => 'Please enter a valid device ID';
-
-  @override
-  String iosTestFlightUpdateTitle(String version) =>
-      'New TestFlight build $version available';
-  @override
-  String get iosTestFlightUpdateSubtitle =>
-      'Open TestFlight to update to the latest release';
-  @override
-  String get iosTestFlightOpenBtn => 'Update';
-  @override
-  String get iosTestFlightOpenFailedToast =>
-      'TestFlight not found. Install it from the App Store first.';
-
-  @override
-  String get iosLocalNetworkTitle => 'Local Network Permission';
-  @override
-  String get iosLocalNetworkSubtitle =>
-      'Enable Local Network access in iOS Settings for ultra-low-latency LAN P2P direct connections';
-  @override
-  String get iosLocalNetworkOpenSettingsBtn => 'Settings';
-  @override
-  String get iosLocalNetworkDismissTooltip => 'Dismiss tip';
-
-  @override
-  String get iosPortForwardNoticeTitle => 'Mobile Port Forwarding';
-  @override
-  String iosPortForwardNoticeBody(String deviceTitle) =>
-      'Port forwarding and in-app Safari preview for "$deviceTitle" is reserved for the upcoming mobile dev toolkit rollout.';
-  @override
-  String get iosPortForwardNoticeAction => 'Got It';
 
   @override
   String get iosAuthDeviceNameDefault => 'My iPhone';
@@ -1143,7 +1081,7 @@ mixin VibeIosStringsEn implements VibeIosStrings {
       'Device sync will pause until you sign in again.';
 
   @override
-  String get iosSettingsSubtitle => 'Focused Apple controls · Zero clutter';
+  String get iosSettingsSubtitle => 'Appearance, language & account preferences';
   @override
   String get iosSettingsAccountSignedOutTitle => 'Not signed in';
   @override
@@ -1154,32 +1092,16 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   @override
   String get iosSettingsAccountSignInBtn => 'Sign In / Pass';
   @override
-  String get iosSettingsGatewaySectionTitle => 'Private Gateway & Transport';
-  @override
-  String get iosSettingsGatewayHostLabel => 'Gateway';
-  @override
-  String get iosSettingsGatewayStatusLabel => 'Status';
-  @override
-  String get iosSettingsGatewayEncryptedNote =>
-      'End-to-end TLS encrypted · Private relay & P2P routing';
-  @override
-  String get iosSettingsLocalNetworkTitle => 'Local Network Permission';
+  String get iosSettingsLocalNetworkTitle => 'System Permissions';
   @override
   String get iosSettingsLocalNetworkDesc =>
-      'Enables LAN peer discovery and low-latency P2P direct links in iOS Settings';
+      'Manage Local Network and app permissions in iOS Settings';
   @override
-  String get iosSettingsLocalNetworkBtn => 'Open Settings';
+  String get iosSettingsLocalNetworkBtn => 'Settings';
   @override
-  String get iosSettingsAboutTitle => 'About & TestFlight';
+  String get iosSettingsAboutTitle => 'About VibeRemote';
   @override
-  String iosSettingsVersionLabel(String version) => 'Current version $version';
-  @override
-  String get iosSettingsTestFlightUpToDate => 'Up to date with latest build';
-  @override
-  String iosSettingsTestFlightAvailable(String version) =>
-      'Update $version available';
-  @override
-  String get iosSettingsOpenTestFlightBtn => 'Open TestFlight';
+  String iosSettingsVersionLabel(String version) => 'Version $version';
 
   @override
   String get iosRemoteVirtualSheetTitle => 'Mac Virtual Displays';
@@ -1222,13 +1144,20 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   @override
   String get iosCcOrientationPortrait => 'Portrait';
   @override
-  String get iosCcNativeMetalIosTitle => 'Native Metal Display P3';
+  String get iosQualityPresetBalancedSubtitle =>
+      'Smooth and clear for everyday work';
   @override
-  String get iosCcNativeMetalIosSubtitleOn =>
-      'Zero-copy VideoToolbox + Metal wide color active';
+  String get iosQualityPresetCodeSubtitle =>
+      'Sharper text and code edges for close reading';
   @override
-  String get iosCcNativeMetalIosSubtitleOff =>
-      'Software RGBA fallback active (escape mode)';
+  String get iosQualityPresetLowSubtitle =>
+      'Saves data on cellular or slower networks';
+  @override
+  String get iosQualityFps120Hint =>
+      'Enabled automatically on high-refresh displays under stable networks; falls back to 60 fps when congested';
+  @override
+  String get iosQualityFps120CodeClarityHint =>
+      '120 fps is unavailable in Code Clarity mode; switch to Balanced to enable';
   @override
   String get iosCcPasteToRemoteBtn => 'Paste to Remote Now';
   @override
@@ -1246,20 +1175,38 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   String get iosCcPasteToRemoteFailedToast =>
       'Failed to send clipboard, please retry';
   @override
-  String get iosCcExternalPeripheralsHintTitle =>
-      'External Peripherals & Combos';
-  @override
-  String get iosCcExternalPeripheralsHintBody =>
-      'Bluetooth/Magic Keyboard passthrough and custom dev combos slot ready';
+  String get iosCcExternalPeripheralsHintTitle => 'External Peripherals';
   @override
   String get iosCcLockScreenNowBtn => 'Lock Screen Now';
   @override
   String get iosCcLockScreenNowToast => 'Sent lock screen command to remote Mac';
   @override
-  String get iosCcDiagnosticsTile => 'Link & Punch Diagnostics';
+  String get iosCcDiagnosticsTile => 'Connection Status';
   @override
-  String get iosCcDiagnosticsSubtitle =>
-      'NAT topology · L0–L5 trace · Metal pipeline & report';
+  String get iosCcDiagnosticsSubtitle => 'View live latency, frame rate & route';
+  @override
+  String get iosDiagSheetTitle => 'Connection Status';
+  @override
+  String get iosDiagConnectionSection => 'Current Connection';
+  @override
+  String get iosDiagRouteLabel => 'Route';
+  @override
+  String get iosDiagRouteDirect => 'Direct';
+  @override
+  String get iosDiagRouteRelay => 'Relay';
+  @override
+  String get iosDiagActionsSection => 'Actions';
+  @override
+  String get iosDiagRetryDirectBtn => 'Retry Direct';
+  @override
+  String get iosDiagForceRelayTitle => 'Use Relay for This Session';
+  @override
+  String get iosDiagForceRelaySubtitle =>
+      'Switch to relay temporarily if direct connection fluctuates';
+  @override
+  String get iosDiagCopyReportBtn => 'Copy Support Report';
+  @override
+  String get iosDiagCopiedReportBtn => 'Support Report Copied';
 
   @override
   String get iosExternalInputBadge => 'External Input';
@@ -1347,20 +1294,19 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   @override
   String get iosPfEnableAndPreviewBtn => 'Start & Open';
   @override
-  String get iosPfInAppSafariBannerTitle =>
-      'In-App Safari Keeps Tunnel Active';
+  String get iosPfInAppSafariBannerTitle => 'In-App Browser Preview';
   @override
   String get iosPfInAppSafariBannerSubtitle =>
-      'Preview 127.0.0.1 services without leaving the app so iOS never suspends tunnels or HMR';
+      'Preview local 127.0.0.1 services without leaving the app';
   @override
   String get iosPfSafariBlockedUrlToast =>
-      'Blocked URL: only 127.0.0.1 loopback ports or HTTPS links are allowed';
+      'Only local 127.0.0.1 ports or HTTPS links are allowed';
   @override
   String get iosPfSafariOpenFailedToast =>
-      'Could not open in-app Safari preview';
+      'Could not open in-app preview';
   @override
   String get iosPfLoopbackSecurityNote =>
-      'Listeners bind strictly to 127.0.0.1 on an isolated session separate from remote video';
+      'Bound strictly to local 127.0.0.1 on an independent tunnel';
 
   @override
   String get iosFtSegmentRemote => 'Remote Mac';
@@ -1477,7 +1423,7 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   @override
   String get iosBottomExpandTooltip => 'Show toolbar';
   @override
-  String get iosSignalBadgeTooltip => 'View link status & diagnostics';
+  String get iosSignalBadgeTooltip => 'View connection status';
   @override
   String get iosSignalBadgeGoodLabel => 'Link excellent';
   @override
@@ -1718,11 +1664,10 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   @override
   String get iosActionSummaryTools => 'Ports / Files / Term';
   @override
-  String get iosActionDisplayNativeTitle =>
-      'Follows Mac Native Resolution';
+  String get iosActionDisplayNativeTitle => 'Native Remote Resolution';
   @override
   String get iosActionDisplayNativeSubtitle =>
-      'Mobile scales locally without altering your Mac display settings';
+      'Scales smoothly to fit this screen';
   @override
   String get iosActionDisplaySwitchSection => 'Displays';
   @override
@@ -1730,10 +1675,10 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   @override
   String get iosActionDisplayResetZoomBtn => 'Reset Zoom';
   @override
-  String get iosActionDisplayAdvancedTitle => 'Advanced · Manual Resolution';
+  String get iosActionDisplayAdvancedTitle => 'Temporary Remote Resolution';
   @override
   String get iosActionDisplayAdvancedDisclaimer =>
-      'Only changes temporarily when you explicitly tap a size below; never auto-changes Mac resolution';
+      'Tap a size below to temporarily change the remote screen resolution';
   @override
   String get iosActionScrollDirectionTitle => 'Scroll Direction';
   @override
@@ -1742,29 +1687,28 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   String get iosActionScrollTraditional => 'Classic';
   @override
   String get iosActionToolsPortForwardSubtitle =>
-      'Map 127.0.0.1 & preview H5 in Safari';
+      'Map 127.0.0.1 & preview web pages in-app';
   @override
   String get iosActionToolsFileTransferSubtitle =>
       'Bidirectional files & photos transfer';
   @override
   String get iosActionToolsTerminalSubtitle =>
-      'Open dedicated SSH/PTY terminal';
+      'Open remote command-line terminal';
   @override
   String get iosActionToolsShortcutsSubtitle =>
       'Customize ⌘C / ⌘V / ⇧↵ / --- quick buttons';
   @override
-  String get iosActionToolsLongPromptTitle => 'Voice / Long Prompt Drawer';
+  String get iosActionToolsLongPromptTitle => 'Long Text & Dictation';
   @override
   String get iosActionToolsLongPromptSubtitle =>
-      'On-demand multi-line dictation & paste drawer';
+      'Dictate or edit multi-line text before sending';
   @override
-  String get iosLongPromptTitle => 'Voice / Long Prompt';
+  String get iosLongPromptTitle => 'Long Text & Dictation';
   @override
   String get iosLongPromptSubtitle =>
-      'Supports dictation & multi-line text via Type or Clipboard ⌘V';
+      'Dictate or edit multi-line text and send to your Mac';
   @override
-  String get iosLongPromptHint =>
-      'Dictate or type your prompt or code snippet here…';
+  String get iosLongPromptHint => 'Dictate or type text to send…';
   @override
   String get iosLongPromptClearBtn => 'Clear';
   @override
@@ -1775,7 +1719,7 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   String get iosActionMoreSignalBadgeTitle => 'Top-Left Signal Badge';
   @override
   String get iosActionMoreSignalBadgeSubtitle =>
-      'Tap anytime to open link diagnostics';
+      'Tap anytime to view live latency & connection status';
   @override
   String get iosActionMoreShortcutInKbTitle => 'Shortcuts Strip in Keyboard';
   @override

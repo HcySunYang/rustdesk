@@ -419,7 +419,7 @@ void main() {
   // -------------------------------------------------------------------------
   group('VibeIosDiagnosticsSheet', () {
     testWidgets(
-      'displays NAT topology, Metal pipeline, Tailscale, backup relay, L0-L5 trace, retry & sanitized report',
+      'displays clean production connection metrics, QoS alert, relay switch, retry & full sanitized support report',
       (tester) async {
         VibeL10n.setTestLocale(VibeLocale.en);
         await _setViewport(tester, const Size(1194, 834));
@@ -479,7 +479,6 @@ void main() {
         );
 
         bool manualRetried = false;
-        bool probedBackup = false;
         bool? forceRelaySet;
         String? copiedReport;
 
@@ -493,8 +492,6 @@ void main() {
               isGpuTextureActive: true,
               onClose: () {},
               onManualRetry: () async => manualRetried = true,
-              onProbeBackupRelay: ({bool force = false}) async =>
-                  probedBackup = true,
               onToggleTempForceRelay: (v) async => forceRelaySet = v,
               onCopyReport: (r) async => copiedReport = r,
             ),
@@ -508,39 +505,16 @@ void main() {
           findsOneWidget,
         );
         expect(
-          find.text('Metal · NV12 · Display P3'),
+          find.byKey(VibeIosDiagnosticsSheet.telemetryGridKey),
           findsOneWidget,
         );
-        expect(
-          find.byKey(VibeIosDiagnosticsSheet.tailscaleSectionKey),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(VibeIosDiagnosticsSheet.topologyCardKey),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(VibeIosDiagnosticsSheet.pathComparisonCardKey),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(VibeIosDiagnosticsSheet.attemptsListKey),
-          findsOneWidget,
-        );
-        expect(find.text('L0_LAN'), findsOneWidget);
-        expect(find.text('L3_UDP'), findsOneWidget);
-        expect(
-          find.byKey(VibeIosDiagnosticsSheet.fastInputPillKey),
-          findsOneWidget,
-        );
+        expect(find.text('Connection Status'), findsOneWidget);
+        expect(find.text('Direct'), findsWidgets);
 
-        await tester.ensureVisible(
-          find.byKey(VibeIosDiagnosticsSheet.probeBackupRelayButtonKey),
-        );
-        await tester.tap(
-          find.byKey(VibeIosDiagnosticsSheet.probeBackupRelayButtonKey),
-        );
-        expect(probedBackup, isTrue);
+        // Internal engineering telemetry must NOT be rendered on screen.
+        expect(find.text('Metal · NV12 · Display P3'), findsNothing);
+        expect(find.text('L0_LAN'), findsNothing);
+        expect(find.text('L3_UDP'), findsNothing);
 
         await tester.ensureVisible(
           find.byKey(VibeIosDiagnosticsSheet.retryButtonKey),
@@ -564,6 +538,7 @@ void main() {
         );
         await tester.pump();
         expect(copiedReport, isNotNull);
+        // Full sanitized technical report is still preserved in copied text for support.
         expect(copiedReport, contains('Metal · NV12 · Display P3'));
         // Verify zero unmasked IPv4 addresses appear in the copied report.
         expect(
@@ -575,6 +550,147 @@ void main() {
         // Flush the 2s copied reset timer cleanly.
         await tester.pump(const Duration(seconds: 3));
         expect(tester.takeException(), isNull);
+      },
+    );
+
+    test(
+      'IOS-15 P1-1: resolveIsDirectRoute classifies TS/DERP & PeerRelay as relay even when currentlyDirect is true',
+      () {
+        expect(
+          resolveIsDirectRoute(
+            transportLabel: 'Tailscale · DERP',
+            currentlyDirect: true,
+          ),
+          isFalse,
+        );
+        expect(
+          resolveIsDirectRoute(
+            transportLabel: 'Tailscale · PeerRelay',
+            currentlyDirect: true,
+          ),
+          isFalse,
+        );
+        expect(
+          resolveIsDirectRoute(
+            transportLabel: 'P2P · Tailscale',
+            currentlyDirect: true,
+          ),
+          isTrue,
+        );
+        expect(
+          resolveIsDirectRoute(
+            transportLabel: 'P2P · LAN',
+            currentlyDirect: false,
+          ),
+          isTrue,
+        );
+        expect(
+          resolveIsDirectRoute(
+            transportLabel: '-',
+            currentlyDirect: true,
+          ),
+          isTrue,
+        );
+        expect(
+          resolveIsDirectRoute(
+            transportLabel: '-',
+            currentlyDirect: false,
+          ),
+          isFalse,
+        );
+        expect(
+          resolveIsDirectRoute(
+            transportLabel: '-',
+            currentlyDirect: null,
+          ),
+          isNull,
+        );
+      },
+    );
+
+    testWidgets(
+      'IOS-15 P1-1: TS/DERP with currentlyDirect=true renders amber Relay badge (never green Direct)',
+      (tester) async {
+        VibeL10n.setTestLocale(VibeLocale.en);
+        await _setViewport(tester, const Size(393, 852));
+
+        final quality = _makeQualityMonitor(
+          direct: true,
+          streamType: 'TS/DERP',
+          qosDegraded: true,
+          qosDegradedReason: 'high_loss',
+        );
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            VibeIosDiagnosticsSheet(
+              snapshot: const VibeP2pDiagnosticsSnapshot(
+                peerIdMasked: '128***317',
+                activeTransport: 'ts/derp',
+                qosDegraded: true,
+                qosDegradedReason: 'high_loss',
+              ),
+              qualityMonitorModel: quality,
+              currentlyDirect: true,
+              onClose: () {},
+            ),
+            brightness: Brightness.dark,
+          ),
+        );
+
+        final badgeFinder = find.byKey(
+          VibeIosDiagnosticsSheet.transportBadgeKey,
+        );
+        expect(badgeFinder, findsOneWidget);
+        final badgeText = tester.widget<Text>(
+          find.descendant(of: badgeFinder, matching: find.byType(Text)),
+        );
+        expect(badgeText.data, 'Relay');
+        expect(badgeText.style?.color, VibeGlassTheme.dark.amber);
+        expect(find.text('Direct'), findsNothing);
+        // Relayed sessions must not show the direct-UDP QoS degraded alert.
+        expect(
+          find.byKey(VibeIosDiagnosticsSheet.qosAlertStripKey),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'IOS-15 P1-1: P2P activeTransport with stale currentlyDirect=false renders consistent mint Direct badge',
+      (tester) async {
+        VibeL10n.setTestLocale(VibeLocale.en);
+        await _setViewport(tester, const Size(393, 852));
+
+        final quality = _makeQualityMonitor(
+          direct: true,
+          streamType: 'p2p/udp',
+        );
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            VibeIosDiagnosticsSheet(
+              snapshot: const VibeP2pDiagnosticsSnapshot(
+                peerIdMasked: '128***317',
+                activeTransport: 'p2p/udp',
+              ),
+              qualityMonitorModel: quality,
+              currentlyDirect: false,
+              onClose: () {},
+            ),
+            brightness: Brightness.dark,
+          ),
+        );
+
+        final badgeFinder = find.byKey(
+          VibeIosDiagnosticsSheet.transportBadgeKey,
+        );
+        expect(badgeFinder, findsOneWidget);
+        final badgeText = tester.widget<Text>(
+          find.descendant(of: badgeFinder, matching: find.byType(Text)),
+        );
+        expect(badgeText.data, 'Direct');
+        expect(badgeText.style?.color, VibeGlassTheme.dark.mint);
       },
     );
   });
@@ -838,12 +954,6 @@ void main() {
               isRetinaSupported: false,
               retinaCaptureMode: VibeRetinaCaptureMode.auto,
               onSelectRetinaCaptureMode: (_) {},
-              nativeMetalEnabled: true,
-              onToggleNativeMetal: (_) {},
-              metalScalingFilter: 'bicubic',
-              onSelectMetalScalingFilter: (_) {},
-              metalCasPercent: 0,
-              onMetalCasPercentChanged: (_) {},
               clipboardSyncEnabled: false,
               onToggleClipboardSync: (_) {},
               onPasteToRemote: () => pasted = true,

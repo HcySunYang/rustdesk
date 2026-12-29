@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
@@ -896,5 +897,73 @@ void main() {
       expect(ffi.cursorModel.y, closeTo(initialCursorY + 30.0, 1e-4));
       expect(ffi.fakeInputModel.movedPositions.length, 1);
     });
+
+    test(
+      'IOS-15 P1-2: normalizeLegacyVibeIosMetalOptions restores legacy disabled Metal, scaling & CAS overrides idempotently',
+      () async {
+        final store = <String, String>{
+          kOptionVibeIosNativeMetalCanvas: 'N',
+          kOptionVibeIosMetalScalingFilter: 'bilinear',
+          kOptionVibeIosMetalCasStrength: '25',
+        };
+        final writes = <(String, String)>[];
+
+        expect(
+          isVibeIosNativeMetalCanvasOptionEnabled(
+            reader: (k) => store[k] ?? '',
+          ),
+          isFalse,
+        );
+
+        await normalizeLegacyVibeIosMetalOptions(
+          reader: (k) => store[k] ?? '',
+          writer: (k, v) async {
+            writes.add((k, v));
+            store[k] = v;
+          },
+        );
+
+        expect(store[kOptionVibeIosNativeMetalCanvas], 'Y');
+        expect(store[kOptionVibeIosMetalScalingFilter], 'bicubic');
+        expect(store[kOptionVibeIosMetalCasStrength], '0');
+        expect(writes.length, 3);
+        expect(
+          isVibeIosNativeMetalCanvasOptionEnabled(
+            reader: (k) => store[k] ?? '',
+          ),
+          isTrue,
+        );
+
+        // Second run on already-normalized defaults performs zero writes.
+        writes.clear();
+        await normalizeLegacyVibeIosMetalOptions(
+          reader: (k) => store[k] ?? '',
+          writer: (k, v) async {
+            writes.add((k, v));
+            store[k] = v;
+          },
+        );
+        expect(writes, isEmpty);
+
+        // Fresh install (empty options) also performs zero writes.
+        final freshStore = <String, String>{};
+        await normalizeLegacyVibeIosMetalOptions(
+          reader: (k) => freshStore[k] ?? '',
+          writer: (k, v) async {
+            writes.add((k, v));
+            freshStore[k] = v;
+          },
+        );
+        expect(writes, isEmpty);
+
+        // Startup hook guard: runMobileApp normalizes legacy Metal options on iOS.
+        final root = Directory('lib').existsSync()
+            ? Directory('lib')
+            : Directory('flutter/lib');
+        final mainDart = File('${root.path}/main.dart').readAsStringSync();
+        expect(mainDart, contains('await normalizeLegacyVibeIosMetalOptions();'));
+        expect(mainDart, contains('gFFI.iosRenderTexture.refreshOption();'));
+      },
+    );
   });
 }
