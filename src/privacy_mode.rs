@@ -386,6 +386,7 @@ fn turn_on_privacy_sync(
     Some(privacy_mode.turn_on_privacy(conn_id))
 }
 
+#[cfg(not(target_os = "ios"))]
 pub(crate) enum RemotePrivacyAdmission {
     AllowNormal,
     Transferred {
@@ -453,6 +454,7 @@ pub(crate) fn close_other_remote_connections_for_privacy(owner_id: i32) {
 /// Global lock order is strictly `PRIVACY_MODE -> AUTHED_CONNS`, matching
 /// `close_other_remote_connections_for_privacy` and preventing AB-BA / main-queue cycles.
 /// Any transfer failure or unexpected concurrent owner state fails closed (`RejectOccupied`).
+#[cfg(not(target_os = "ios"))]
 fn admit_or_transfer_remote_owner_on(
     pm_mutex: &Mutex<Option<Box<dyn PrivacyMode>>>,
     authed_conns: &Mutex<Vec<crate::server::AuthedConn>>,
@@ -554,6 +556,7 @@ fn admit_or_transfer_remote_owner_on(
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 pub(crate) fn admit_or_transfer_remote_owner(
     my_conn_id: i32,
     my_peer_id: &str,

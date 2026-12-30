@@ -460,6 +460,7 @@ VibeIosViewportSnapPlan computeVibeIosViewportSnapTarget({
   required double minScale,
   required double maxScale,
   double bottomOcclusionHeight = 0.0,
+  double persistentBottomInset = 0.0,
   double? baseCanvasY,
   double? baseCanvasScale,
   double? cursorScreenY,
@@ -542,10 +543,24 @@ VibeIosViewportSnapPlan computeVibeIosViewportSnapTarget({
       baseCanvasY: effectiveBaseY,
     );
     targetY = occlusionPlan.targetCanvasY;
-  } else if (targetH <= viewportHeight + 1e-3) {
-    targetY = (viewportHeight - targetH) / 2.0;
   } else {
-    targetY = refY.clamp(viewportHeight - targetH, 0.0).toDouble();
+    final safePersistentBottom = (persistentBottomInset.isFinite &&
+            persistentBottomInset > 0.0)
+        ? persistentBottomInset
+            .clamp(0.0, math.max(0.0, viewportHeight - 40.0))
+            .toDouble()
+        : 0.0;
+    final visibleBottom = math.max(40.0, viewportHeight - safePersistentBottom);
+    if (targetH <= visibleBottom + 1e-3) {
+      final fullCenteredY = (viewportHeight - targetH) / 2.0;
+      if (fullCenteredY + targetH <= visibleBottom + 1e-3) {
+        targetY = fullCenteredY;
+      } else {
+        targetY = (visibleBottom - targetH) / 2.0;
+      }
+    } else {
+      targetY = refY.clamp(visibleBottom - targetH, 0.0).toDouble();
+    }
   }
 
   final posChanged = (targetX - currentX).abs() > 0.5 ||
@@ -557,6 +572,595 @@ VibeIosViewportSnapPlan computeVibeIosViewportSnapTarget({
     targetX: targetX,
     targetY: targetY,
   );
+}
+
+/// Computes the unobstructed bottom inset (`activeBottomInset`, logical pt)
+/// shared between zoomed Edge-Push panning, Drag Edge-Crawl, off-screen cursor
+/// recall, and §3.6 viewport snap boundaries (`IOS-18` §3.7.2):
+/// - When a bottom panel (Keyboard Dock or portrait Action Sheet) is open
+///   (`bottomPanelOcclusionHeight > 0.5`), uses that exact occlusion height.
+/// - Otherwise includes the pinned quick-shortcut strip + bottom action bar
+///   height, or `0.0` when the landscape bar is collapsed with no pinned strip.
+double computeVibeIosEffectiveBottomInset({
+  required double viewportHeight,
+  required double bottomPanelOcclusionHeight,
+  required double reservedBottomBarHeight,
+  required bool isLandscapeBarCollapsed,
+  required bool showPinnedShortcutStrip,
+  required double pinnedShortcutStripHeight,
+}) {
+  if (!viewportHeight.isFinite || viewportHeight <= 40.0) {
+    return 0.0;
+  }
+  final maxInset = math.max(0.0, viewportHeight - 40.0);
+  if (bottomPanelOcclusionHeight.isFinite && bottomPanelOcclusionHeight > 0.5) {
+    return bottomPanelOcclusionHeight.clamp(0.0, maxInset).toDouble();
+  }
+  final safeBar = (reservedBottomBarHeight.isFinite &&
+          reservedBottomBarHeight > 0.0)
+      ? reservedBottomBarHeight
+      : 0.0;
+  if (showPinnedShortcutStrip) {
+    final safeStrip = (pinnedShortcutStripHeight.isFinite &&
+            pinnedShortcutStripHeight > 0.0)
+        ? pinnedShortcutStripHeight
+        : 0.0;
+    return (safeBar + safeStrip).clamp(0.0, maxInset).toDouble();
+  }
+  if (isLandscapeBarCollapsed) {
+    return 0.0;
+  }
+  return safeBar.clamp(0.0, maxInset).toDouble();
+}
+
+/// Immutable output of [computeVibeIosEdgePushPan] (`IOS-18` §3.7.2).
+@immutable
+class VibeIosEdgePushResult {
+  const VibeIosEdgePushResult({
+    required this.panDelta,
+    required this.nextCursorScreen,
+    required this.nextRemote,
+    required this.recalled,
+    required this.effectiveViewport,
+  });
+
+  /// Screen-space canvas translation delta to add to `(canvasX, canvasY)`.
+  /// Guaranteed `Offset.zero` inside the interior free zone or when locked.
+  final Offset panDelta;
+
+  /// Cursor hotspot screen coordinates after applying [panDelta] and physical
+  /// desktop bounds clamping.
+  final Offset nextCursorScreen;
+
+  /// Corresponding remote desktop coordinates `(remoteX, remoteY)`.
+  final Offset nextRemote;
+
+  /// Whether an off-screen cursor was recalled into the visible viewport before
+  /// applying the finger delta.
+  final bool recalled;
+
+  /// Effective unobstructed viewport `V` used for edge-push and recall bounds.
+  final Rect effectiveViewport;
+}
+
+({double start, bool recalled}) _recallAxisIfOffScreen({
+  required double cursorScreen,
+  required double vMin,
+  required double vMax,
+  required double margin,
+  required double canvasStart,
+  required double canvasEnd,
+}) {
+  if (cursorScreen >= vMin && cursorScreen <= vMax) {
+    return (start: cursorScreen, recalled: false);
+  }
+  final safeMin = math.max(vMin + margin, canvasStart);
+  final safeMax = math.min(vMax - margin, canvasEnd);
+  if (safeMin <= safeMax) {
+    return (
+      start: cursorScreen.clamp(safeMin, safeMax).toDouble(),
+      recalled: true,
+    );
+  }
+  final visMin = math.max(vMin, canvasStart);
+  final visMax = math.min(vMax, canvasEnd);
+  if (visMin <= visMax) {
+    return (
+      start: cursorScreen.clamp(visMin, visMax).toDouble(),
+      recalled: true,
+    );
+  }
+  return (
+    start: cursorScreen.clamp(canvasStart, canvasEnd).toDouble(),
+    recalled: true,
+  );
+}
+
+({double pan, double nextCursorScreen}) _solveEdgePushAxis({
+  required double cursorScreen,
+  required double deltaScreen,
+  required double canvasPos,
+  required double scaledLen,
+  required double vMin,
+  required double vMax,
+  required double margin,
+  required bool canvasLocked,
+}) {
+  final double pan;
+  final double rawNextCursor;
+  if (deltaScreen > 0.0) {
+    final remainingPos =
+        canvasLocked ? 0.0 : math.max(0.0, (canvasPos + scaledLen) - vMax);
+    final threshold = math.max(cursorScreen, vMax - margin);
+    final excess = math.max(0.0, (cursorScreen + deltaScreen) - threshold);
+    final panMag = math.min(excess, remainingPos);
+    pan = -panMag;
+    rawNextCursor = (cursorScreen + deltaScreen) - panMag;
+  } else if (deltaScreen < 0.0) {
+    final remainingNeg = canvasLocked ? 0.0 : math.max(0.0, vMin - canvasPos);
+    final threshold = math.min(cursorScreen, vMin + margin);
+    final excess = math.max(0.0, threshold - (cursorScreen + deltaScreen));
+    final panMag = math.min(excess, remainingNeg);
+    pan = panMag;
+    rawNextCursor = (cursorScreen + deltaScreen) + panMag;
+  } else {
+    pan = 0.0;
+    rawNextCursor = cursorScreen;
+  }
+
+  final nextCanvasMin = canvasPos + pan;
+  final nextCanvasMax = nextCanvasMin + scaledLen;
+  final clampedCursor =
+      rawNextCursor.clamp(nextCanvasMin, nextCanvasMax).toDouble();
+  return (pan: pan, nextCursorScreen: clampedCursor);
+}
+
+/// Pure finger-coupled Edge-Push panning & off-screen cursor recall solver for
+/// zoomed iOS / iPadOS remote viewports (`docs/viberemote/ios/remote-ux-v2-spec.md`
+/// §3.7.2):
+/// - Interior free zone (`[marginX, W - marginX] × [marginY, V.bottom - marginY]`):
+///   `panDelta == Offset.zero`, background remains 100% stationary.
+/// - Four symmetrical edge strips (`margin = min(28, 0.12 * dim)`): 1:1
+///   finger-coupled reveal while off-screen desktop headroom remains.
+/// - Seamless boundary handoff: when headroom exhausts mid-frame, the exact
+///   residual delta continues carrying the cursor smoothly into corners / menu
+///   bar / Dock with zero stall.
+/// - Off-screen cursor recall: when `!isDragActive` and the cursor sits outside
+///   `V` (e.g. after two-finger panning the viewport away), recalls the cursor
+///   back into `V`'s safe zone intersected with the desktop rect before
+///   applying [deltaScreen].
+VibeIosEdgePushResult computeVibeIosEdgePushPan({
+  required Offset deltaScreen,
+  required double cursorRemoteX,
+  required double cursorRemoteY,
+  required double displayOriginX,
+  required double displayOriginY,
+  required double displayWidth,
+  required double displayHeight,
+  required double canvasX,
+  required double canvasY,
+  required double canvasScale,
+  double adjustY = 0.0,
+  required double viewportWidth,
+  required double viewportHeight,
+  double activeBottomInset = 0.0,
+  bool canvasLocked = false,
+  bool isDragActive = false,
+}) {
+  final safeViewportW =
+      (viewportWidth.isFinite && viewportWidth > 0.0) ? viewportWidth : 1.0;
+  final safeViewportH =
+      (viewportHeight.isFinite && viewportHeight > 0.0) ? viewportHeight : 40.0;
+  final safeBottomInset = (activeBottomInset.isFinite && activeBottomInset > 0.0)
+      ? activeBottomInset
+          .clamp(0.0, math.max(0.0, safeViewportH - 40.0))
+          .toDouble()
+      : 0.0;
+  final vBottom = math.max(40.0, safeViewportH - safeBottomInset);
+  final effectiveViewport = Rect.fromLTRB(0.0, 0.0, safeViewportW, vBottom);
+
+  if (!canvasScale.isFinite ||
+      canvasScale <= 0.0 ||
+      !displayWidth.isFinite ||
+      !displayHeight.isFinite ||
+      displayWidth <= 0.0 ||
+      displayHeight <= 0.0 ||
+      !canvasX.isFinite ||
+      !canvasY.isFinite ||
+      !adjustY.isFinite ||
+      !cursorRemoteX.isFinite ||
+      !cursorRemoteY.isFinite ||
+      !deltaScreen.dx.isFinite ||
+      !deltaScreen.dy.isFinite) {
+    return VibeIosEdgePushResult(
+      panDelta: Offset.zero,
+      nextCursorScreen: Offset.zero,
+      nextRemote: Offset(cursorRemoteX, cursorRemoteY),
+      recalled: false,
+      effectiveViewport: effectiveViewport,
+    );
+  }
+
+  final scaledWidth = displayWidth * canvasScale;
+  final scaledHeight = displayHeight * canvasScale;
+  final canvasTop = canvasY + adjustY;
+  final marginX = math.min(28.0, effectiveViewport.width * 0.12);
+  final marginY = math.min(28.0, effectiveViewport.height * 0.12);
+
+  var startScreenX = (cursorRemoteX - displayOriginX) * canvasScale + canvasX;
+  var startScreenY = (cursorRemoteY - displayOriginY) * canvasScale + canvasTop;
+  var recalled = false;
+
+  if (!isDragActive) {
+    final recallX = _recallAxisIfOffScreen(
+      cursorScreen: startScreenX,
+      vMin: effectiveViewport.left,
+      vMax: effectiveViewport.right,
+      margin: marginX,
+      canvasStart: canvasX,
+      canvasEnd: canvasX + scaledWidth,
+    );
+    final recallY = _recallAxisIfOffScreen(
+      cursorScreen: startScreenY,
+      vMin: effectiveViewport.top,
+      vMax: effectiveViewport.bottom,
+      margin: marginY,
+      canvasStart: canvasTop,
+      canvasEnd: canvasTop + scaledHeight,
+    );
+    startScreenX = recallX.start;
+    startScreenY = recallY.start;
+    recalled = recallX.recalled || recallY.recalled;
+  }
+
+  final solvedX = _solveEdgePushAxis(
+    cursorScreen: startScreenX,
+    deltaScreen: deltaScreen.dx,
+    canvasPos: canvasX,
+    scaledLen: scaledWidth,
+    vMin: effectiveViewport.left,
+    vMax: effectiveViewport.right,
+    margin: marginX,
+    canvasLocked: canvasLocked,
+  );
+  final solvedY = _solveEdgePushAxis(
+    cursorScreen: startScreenY,
+    deltaScreen: deltaScreen.dy,
+    canvasPos: canvasTop,
+    scaledLen: scaledHeight,
+    vMin: effectiveViewport.top,
+    vMax: effectiveViewport.bottom,
+    margin: marginY,
+    canvasLocked: canvasLocked,
+  );
+
+  final nextCanvasX = canvasX + solvedX.pan;
+  final nextCanvasTop = canvasTop + solvedY.pan;
+  final nextRemoteX =
+      (displayOriginX + (solvedX.nextCursorScreen - nextCanvasX) / canvasScale)
+          .clamp(displayOriginX, displayOriginX + displayWidth)
+          .toDouble();
+  final nextRemoteY =
+      (displayOriginY + (solvedY.nextCursorScreen - nextCanvasTop) / canvasScale)
+          .clamp(displayOriginY, displayOriginY + displayHeight)
+          .toDouble();
+
+  return VibeIosEdgePushResult(
+    panDelta: Offset(solvedX.pan, solvedY.pan),
+    nextCursorScreen:
+        Offset(solvedX.nextCursorScreen, solvedY.nextCursorScreen),
+    nextRemote: Offset(nextRemoteX, nextRemoteY),
+    recalled: recalled,
+    effectiveViewport: effectiveViewport,
+  );
+}
+
+/// Clamps an active Direct-Touch drag coordinate [localPos] (which may extend
+/// past physical iOS bezels `< 0` / `> viewportWidth` / `> vBottom` while the
+/// user holds their finger at the edge) into the intersection of the
+/// unobstructed effective viewport `V` and the current scaled desktop rect, and
+/// converts it to remote desktop coordinates (`IOS-18` P1-2).
+({Offset clampedScreen, Offset remote})? resolveVibeIosDirectDragTarget({
+  required Offset localPos,
+  required double displayOriginX,
+  required double displayOriginY,
+  required double displayWidth,
+  required double displayHeight,
+  required double canvasX,
+  required double canvasY,
+  required double canvasScale,
+  double adjustY = 0.0,
+  required double viewportWidth,
+  required double viewportHeight,
+  double activeBottomInset = 0.0,
+}) {
+  if (!localPos.dx.isFinite ||
+      !localPos.dy.isFinite ||
+      !canvasScale.isFinite ||
+      canvasScale <= 0.0 ||
+      !displayWidth.isFinite ||
+      !displayHeight.isFinite ||
+      displayWidth <= 0.0 ||
+      displayHeight <= 0.0 ||
+      !canvasX.isFinite ||
+      !canvasY.isFinite ||
+      !adjustY.isFinite ||
+      !viewportWidth.isFinite ||
+      !viewportHeight.isFinite ||
+      viewportWidth <= 0.0 ||
+      viewportHeight <= 0.0) {
+    return null;
+  }
+
+  final safeBottomInset = (activeBottomInset.isFinite && activeBottomInset > 0.0)
+      ? activeBottomInset
+          .clamp(0.0, math.max(0.0, viewportHeight - 40.0))
+          .toDouble()
+      : 0.0;
+  final vBottom = math.max(40.0, viewportHeight - safeBottomInset);
+
+  final deskLeft = canvasX;
+  final deskRight = canvasX + displayWidth * canvasScale;
+  final deskTop = canvasY + adjustY;
+  final deskBottom = deskTop + displayHeight * canvasScale;
+
+  final interMinX = math.max(0.0, deskLeft);
+  final interMaxX = math.min(viewportWidth, deskRight);
+  final clampedScreenX = (interMinX <= interMaxX
+          ? localPos.dx.clamp(interMinX, interMaxX)
+          : localPos.dx.clamp(deskLeft, deskRight))
+      .toDouble();
+
+  final interMinY = math.max(0.0, deskTop);
+  final interMaxY = math.min(vBottom, deskBottom);
+  final clampedScreenY = (interMinY <= interMaxY
+          ? localPos.dy.clamp(interMinY, interMaxY)
+          : localPos.dy.clamp(deskTop, deskBottom))
+      .toDouble();
+
+  final remoteX =
+      (displayOriginX + (clampedScreenX - canvasX) / canvasScale)
+          .clamp(displayOriginX, displayOriginX + displayWidth)
+          .toDouble();
+  final remoteY =
+      (displayOriginY + (clampedScreenY - deskTop) / canvasScale)
+          .clamp(displayOriginY, displayOriginY + displayHeight)
+          .toDouble();
+
+  return (
+    clampedScreen: Offset(clampedScreenX, clampedScreenY),
+    remote: Offset(remoteX, remoteY),
+  );
+}
+
+/// Computes the signed screen-space drag edge-crawl velocity (`pt/s`, positive
+/// toward right/bottom so canvas pans opposite) for active drags (`IOS-18`
+/// §3.7.2).
+///
+/// Strictly returns `Offset.zero` whenever `!isDragActive` (non-drag hover
+/// NEVER auto-crawls), `canvasLocked`, cursor is outside the edge strip, or
+/// remaining off-screen headroom in that direction is `<= 0.5 pt`.
+///
+/// Includes a bounded round-trip & integer-echo quantization tolerance
+/// (`min(max(1e-3, 0.5 * canvasScale + 1e-3), margin * 0.25)`) so IEEE-754
+/// `screen <-> remote` round-tripping and macOS integer `CursorPosition`
+/// echoes never spuriously break edge-strip membership at the trigger line,
+/// while `depth ∈ [0, 1]` stays strictly monotonic (`0.0` in the tolerance
+/// band, `140 + 280 * depth^2 pt/s` inside the strip).
+Offset computeVibeIosEdgeCrawlVelocity({
+  required bool isDragActive,
+  required bool canvasLocked,
+  required Offset cursorScreen,
+  required double viewportWidth,
+  required double viewportHeight,
+  double activeBottomInset = 0.0,
+  required double canvasX,
+  required double canvasY,
+  double adjustY = 0.0,
+  required double scaledWidth,
+  required double scaledHeight,
+  double canvasScale = 1.0,
+}) {
+  if (!isDragActive ||
+      canvasLocked ||
+      !cursorScreen.dx.isFinite ||
+      !cursorScreen.dy.isFinite ||
+      !viewportWidth.isFinite ||
+      !viewportHeight.isFinite ||
+      viewportWidth <= 0.0 ||
+      viewportHeight <= 0.0 ||
+      !canvasX.isFinite ||
+      !canvasY.isFinite ||
+      !adjustY.isFinite ||
+      !scaledWidth.isFinite ||
+      !scaledHeight.isFinite ||
+      scaledWidth <= 0.0 ||
+      scaledHeight <= 0.0) {
+    return Offset.zero;
+  }
+
+  final safeBottomInset = (activeBottomInset.isFinite && activeBottomInset > 0.0)
+      ? activeBottomInset
+          .clamp(0.0, math.max(0.0, viewportHeight - 40.0))
+          .toDouble()
+      : 0.0;
+  final vBottom = math.max(40.0, viewportHeight - safeBottomInset);
+  final marginX = math.min(28.0, viewportWidth * 0.12);
+  final marginY = math.min(28.0, vBottom * 0.12);
+  final canvasTop = canvasY + adjustY;
+  final safeScale =
+      (canvasScale.isFinite && canvasScale > 0.0) ? canvasScale : 1.0;
+  final rawTol = math.max(1e-3, 0.5 * safeScale + 1e-3);
+
+  const minHeadroom = VibeIosEdgeCrawlController.kMinHeadroomPt;
+  const baseSpeed = VibeIosEdgeCrawlController.kBaseSpeedPtPerSec;
+  const boostSpeed = VibeIosEdgeCrawlController.kDepthBoostPtPerSec;
+
+  double solveAxis({
+    required double pos,
+    required double vMin,
+    required double vMax,
+    required double margin,
+    required double canvasStart,
+    required double canvasEnd,
+  }) {
+    if (margin <= 0.0) return 0.0;
+    final tol = math.min(rawTol, margin * 0.25);
+    final remNeg = math.max(0.0, vMin - canvasStart);
+    final remPos = math.max(0.0, canvasEnd - vMax);
+    if (pos <= (vMin + margin) + tol && remNeg > minHeadroom) {
+      final depth = ((vMin + margin - pos) / margin).clamp(0.0, 1.0).toDouble();
+      return -(baseSpeed + boostSpeed * depth * depth);
+    }
+    if (pos >= (vMax - margin) - tol && remPos > minHeadroom) {
+      final depth = ((pos - (vMax - margin)) / margin).clamp(0.0, 1.0).toDouble();
+      return baseSpeed + boostSpeed * depth * depth;
+    }
+    return 0.0;
+  }
+
+  final vx = solveAxis(
+    pos: cursorScreen.dx,
+    vMin: 0.0,
+    vMax: viewportWidth,
+    margin: marginX,
+    canvasStart: canvasX,
+    canvasEnd: canvasX + scaledWidth,
+  );
+  final vy = solveAxis(
+    pos: cursorScreen.dy,
+    vMin: 0.0,
+    vMax: vBottom,
+    margin: marginY,
+    canvasStart: canvasTop,
+    canvasEnd: canvasTop + scaledHeight,
+  );
+  return Offset(vx, vy);
+}
+
+/// Lifecycle phase of [VibeIosEdgeCrawlController].
+enum VibeIosEdgeCrawlPhase {
+  idle,
+  dwelling,
+  crawling,
+}
+
+/// Deterministic, 0ms-stoppable Drag Edge-Crawl controller (`IOS-18` §3.7.2).
+///
+/// Enforces a `120ms` dwell debounce before auto-scrolling when a drag pushes
+/// into an eligible viewport edge strip, ticks smoothly at ~60Hz using the
+/// quadratic `140 + 280 * depth^2 pt/s` curve, and stops immediately (`0ms`) on
+/// leaving the edge zone, hitting the real desktop boundary, finger lift,
+/// multi-finger interruption, backgrounding, View-Only, or `dispose`.
+class VibeIosEdgeCrawlController {
+  VibeIosEdgeCrawlController({
+    required this.queryCrawlVelocity,
+    required this.onCrawlStep,
+    this.scheduleOneShot,
+    this.schedulePeriodic,
+    this.nowMs,
+  });
+
+  static const Duration kDwellDuration = Duration(milliseconds: 120);
+  static const Duration kTickInterval = Duration(milliseconds: 16);
+  static const double kMinHeadroomPt = 0.5;
+  static const double kBaseSpeedPtPerSec = 140.0;
+  static const double kDepthBoostPtPerSec = 280.0;
+  static const double kMinTickDtSec = 0.004;
+  static const double kMaxTickDtSec = 0.050;
+
+  final Offset Function() queryCrawlVelocity;
+  final void Function(Offset deltaScreen) onCrawlStep;
+  final Timer Function(Duration duration, VoidCallback callback)?
+      scheduleOneShot;
+  final Timer Function(Duration duration, void Function(Timer timer) callback)?
+      schedulePeriodic;
+  final int Function()? nowMs;
+
+  VibeIosEdgeCrawlPhase _phase = VibeIosEdgeCrawlPhase.idle;
+  Timer? _dwellTimer;
+  Timer? _tickTimer;
+  int _lastTickMs = 0;
+  bool _disposed = false;
+
+  VibeIosEdgeCrawlPhase get phase => _phase;
+  bool get isActive => _phase != VibeIosEdgeCrawlPhase.idle;
+  bool get isCrawling => _phase == VibeIosEdgeCrawlPhase.crawling;
+
+  int _currentTimeMs() =>
+      nowMs != null ? nowMs!() : DateTime.now().millisecondsSinceEpoch;
+
+  /// Re-evaluates edge-crawl eligibility after drag movement or state changes.
+  void update() {
+    if (_disposed) return;
+    final velocity = queryCrawlVelocity();
+    if (velocity == Offset.zero) {
+      stop();
+      return;
+    }
+    if (_phase == VibeIosEdgeCrawlPhase.idle) {
+      _phase = VibeIosEdgeCrawlPhase.dwelling;
+      final oneShot = scheduleOneShot ?? Timer.new;
+      _dwellTimer = oneShot(kDwellDuration, _onDwellExpired);
+    }
+  }
+
+  void _onDwellExpired() {
+    _dwellTimer = null;
+    if (_disposed || _phase != VibeIosEdgeCrawlPhase.dwelling) {
+      return;
+    }
+    final velocity = queryCrawlVelocity();
+    if (velocity == Offset.zero) {
+      stop();
+      return;
+    }
+    _phase = VibeIosEdgeCrawlPhase.crawling;
+    _lastTickMs = _currentTimeMs();
+    final periodic = schedulePeriodic ?? Timer.periodic;
+    _tickTimer = periodic(kTickInterval, (_) => _onTick());
+  }
+
+  void _onTick() {
+    if (_disposed || _phase != VibeIosEdgeCrawlPhase.crawling) {
+      stop();
+      return;
+    }
+    final velocity = queryCrawlVelocity();
+    if (velocity == Offset.zero) {
+      stop();
+      return;
+    }
+    final now = _currentTimeMs();
+    final rawDtSec = _lastTickMs > 0 ? (now - _lastTickMs) / 1000.0 : 0.016;
+    final dtSec = rawDtSec.clamp(kMinTickDtSec, kMaxTickDtSec).toDouble();
+    _lastTickMs = now;
+
+    onCrawlStep(Offset(velocity.dx * dtSec, velocity.dy * dtSec));
+
+    // If that step reached the physical desktop edge, stop immediately on the
+    // same tick without waiting for another timer firing.
+    if (!_disposed &&
+        _phase == VibeIosEdgeCrawlPhase.crawling &&
+        queryCrawlVelocity() == Offset.zero) {
+      stop();
+    }
+  }
+
+  /// Synchronously stops dwell debounce and crawl ticking (`0ms`).
+  void stop() {
+    _dwellTimer?.cancel();
+    _dwellTimer = null;
+    _tickTimer?.cancel();
+    _tickTimer = null;
+    _lastTickMs = 0;
+    _phase = VibeIosEdgeCrawlPhase.idle;
+  }
+
+  void dispose() {
+    _disposed = true;
+    stop();
+  }
 }
 
 /// Per-frame absolute scroll clamp (in remote pixel units) to prevent abnormal
@@ -963,6 +1567,7 @@ bool shouldStartVibeIosScrollMomentum({
 class VibeIosTouchCallbacks {
   const VibeIosTouchCallbacks({
     this.onTouchDown,
+    this.onTouchSequenceEnd,
     this.onRelativeCursorMove,
     this.onLeftClick,
     this.onLeftDoubleClick,
@@ -988,6 +1593,7 @@ class VibeIosTouchCallbacks {
   });
 
   final VoidCallback? onTouchDown;
+  final VoidCallback? onTouchSequenceEnd;
   final void Function(Offset delta, Offset localPosition)? onRelativeCursorMove;
   final VoidCallback? onLeftClick;
   final VoidCallback? onLeftDoubleClick;
@@ -1187,6 +1793,7 @@ class VibeIosTouchGestureStateMachine {
     _lastSingleTapUpMs = null;
     _lastSingleTapLocal = null;
     _lastTwoFingerTapUpMs = null;
+    callbacks.onTouchSequenceEnd?.call();
   }
 
   void handlePointerDown({
@@ -1234,6 +1841,7 @@ class VibeIosTouchGestureStateMachine {
     } else if (_phase == _TouchPhase.directDrag) {
       callbacks.onDirectDragEnd?.call();
     }
+    callbacks.onTouchSequenceEnd?.call();
     _pendingSecondTapWindow = false;
     _lastSingleTapUpMs = null;
     _lastSingleTapLocal = null;
@@ -1475,6 +2083,7 @@ class VibeIosTouchGestureStateMachine {
 
       _phase = _TouchPhase.idle;
       _pendingSecondTapWindow = false;
+      callbacks.onTouchSequenceEnd?.call();
       return;
     }
 

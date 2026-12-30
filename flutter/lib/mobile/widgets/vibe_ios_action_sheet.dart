@@ -89,6 +89,8 @@ class VibeIosActionSheet extends StatefulWidget {
     required this.onToggleShowMouseButtons,
     required this.pointerSensitivity,
     required this.onPointerSensitivityChanged,
+    this.cursorSize = VibeIosCursorSizePreset.medium,
+    this.onSelectCursorSize,
     // Quality subpage
     required this.qualityPreset,
     required this.onSelectQualityPreset,
@@ -177,6 +179,8 @@ class VibeIosActionSheet extends StatefulWidget {
   final ValueChanged<bool> onToggleShowMouseButtons;
   final double pointerSensitivity;
   final ValueChanged<double> onPointerSensitivityChanged;
+  final VibeIosCursorSizePreset cursorSize;
+  final ValueChanged<VibeIosCursorSizePreset>? onSelectCursorSize;
 
   // Quality
   final VibeQualityPreset qualityPreset;
@@ -286,6 +290,12 @@ class VibeIosActionSheet extends StatefulWidget {
       Key('vibe_ios_action_show_mouse_buttons');
   static const Key pointerSensitivitySliderKey =
       Key('vibe_ios_action_pointer_sensitivity');
+  static const Key cursorSizeSmallKey =
+      Key('vibe_ios_action_cursor_size_small');
+  static const Key cursorSizeMediumKey =
+      Key('vibe_ios_action_cursor_size_medium');
+  static const Key cursorSizeLargeKey =
+      Key('vibe_ios_action_cursor_size_large');
 
   // 6 Category group entry Keys
   static const Key groupQualityKey = Key('vibe_ios_action_group_quality');
@@ -1174,6 +1184,63 @@ class _VibeIosActionSheetState extends State<VibeIosActionSheet> {
               final rounded = (v * 10).round() / 10.0;
               widget.onPointerSensitivityChanged(rounded.clamp(0.5, 2.0));
             },
+          ),
+          const Divider(
+            height: 8,
+            thickness: 0.5,
+            color: VibeIosActionSheet.kDividerColor,
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 4, bottom: 8),
+            child: Text(
+              l10n.iosActionCursorSizeTitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: VibeIosActionSheet.kTextPrimary,
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _DarkSegmentButton(
+                    key: VibeIosActionSheet.cursorSizeSmallKey,
+                    label: l10n.iosActionCursorSizeSmall,
+                    selected:
+                        widget.cursorSize == VibeIosCursorSizePreset.small,
+                    onTap: () => widget.onSelectCursorSize
+                        ?.call(VibeIosCursorSizePreset.small),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: _DarkSegmentButton(
+                    key: VibeIosActionSheet.cursorSizeMediumKey,
+                    label: l10n.iosActionCursorSizeMedium,
+                    selected:
+                        widget.cursorSize == VibeIosCursorSizePreset.medium,
+                    onTap: () => widget.onSelectCursorSize
+                        ?.call(VibeIosCursorSizePreset.medium),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: _DarkSegmentButton(
+                    key: VibeIosActionSheet.cursorSizeLargeKey,
+                    label: l10n.iosActionCursorSizeLarge,
+                    selected:
+                        widget.cursorSize == VibeIosCursorSizePreset.large,
+                    onTap: () => widget.onSelectCursorSize
+                        ?.call(VibeIosCursorSizePreset.large),
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       ),

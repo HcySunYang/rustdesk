@@ -22,7 +22,7 @@ import 'package:flutter_hbb/common/widgets/toolbar.dart'
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/mobile/pages/file_manager_page.dart';
 import 'package:flutter_hbb/mobile/pages/remote_page.dart'
-    show CursorPaint, ImagePaint, handleMobileLocalKeyEvent;
+    show ImagePaint, handleMobileLocalKeyEvent;
 import 'package:flutter_hbb/mobile/pages/terminal_page.dart';
 import 'package:flutter_hbb/mobile/pages/vibe_ios_home_page.dart'
     show VibeIosHostBridge;
@@ -30,6 +30,7 @@ import 'package:flutter_hbb/mobile/pages/vibe_ios_port_forward_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_action_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_bottom_action_bar.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_combo_editor_sheet.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_cursor_paint.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_diagnostics_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_direct_ime_controller.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_floating_mouse_overlay.dart';
@@ -1129,6 +1130,11 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       VibeIosSmoothScrollAccumulator();
   final VibeIosDirectDragGuard _directDragGuard = VibeIosDirectDragGuard();
   bool _isTouchLeftDragDown = false;
+  bool _isFloatingLeftButtonDown = false;
+  bool _isDirectDragActive = false;
+  Offset? _lastDirectDragLocalPos;
+  bool _isSingleFingerTrackpadMoving = false;
+  late final VibeIosEdgeCrawlController _edgeCrawlController;
   Timer? _touchScrollMomentumTimer;
   int _touchScrollMomentumLastUs = 0;
   int _lastScrollReceiveWallUs = 0;
@@ -1182,6 +1188,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   VibeIosTouchMode _touchMode = VibeIosTouchMode.trackpad;
   bool _showMouseButtons = true;
   double _pointerSensitivity = kVibeIosDefaultPointerSensitivity;
+  VibeIosCursorSizePreset _cursorSizePreset = VibeIosCursorSizePreset.medium;
   bool _naturalScroll = true;
   bool _showSignalBadge = true;
   VibeIosOrientationLock _orientationLock = VibeIosOrientationLock.auto;
@@ -1214,6 +1221,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _touchMode = VibeIosTouchModePreference.load();
     _showMouseButtons = VibeIosRemoteV2Preferences.loadShowMouseButtons();
     _pointerSensitivity = VibeIosRemoteV2Preferences.loadPointerSensitivity();
+    _cursorSizePreset = VibeIosRemoteV2Preferences.loadCursorSize();
     _naturalScroll = VibeIosRemoteV2Preferences.loadNaturalScroll();
     _showSignalBadge = VibeIosRemoteV2Preferences.loadShowSignalBadge();
     _keyboardDockTab = VibeIosKeyboardDockTab.parse(
@@ -1238,6 +1246,10 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     );
 
     _ownedSessionId = gFFI.sessionId;
+    _edgeCrawlController = VibeIosEdgeCrawlController(
+      queryCrawlVelocity: _queryDragEdgeCrawlVelocity,
+      onCrawlStep: _handleDragEdgeCrawlStep,
+    );
     _viewportSnapController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 240),
@@ -1302,6 +1314,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     gFFI.canvasModel.addListener(_onIosCanvasModelChanged);
     gFFI.ffiModel.addListener(_onFfiModelChanged);
     _iosDisplayWorker = ever(CurrentDisplayState.find(widget.id), (int d) {
+      _edgeCrawlController.stop();
       _cancelViewportSnapAnimation();
       gFFI.iosRenderTexture.updateCurrentDisplay(d);
       _scheduleIosMetalCanvasSync();
@@ -1331,6 +1344,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
 
   @override
   Future<void> dispose() async {
+    _edgeCrawlController.dispose();
     _cancelViewportSnapAnimation();
     _releaseActiveTouchDrags(sendUp: !_handedOffToFileTransfer);
     _endActiveTouchScroll(
@@ -1427,6 +1441,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _appLifecycleState = state;
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
+      _edgeCrawlController.stop();
       _cancelViewportSnapAnimation();
       _virtualKeyboardController.clearModifiers();
       _syncIosBackgroundRenderPause();
@@ -1436,6 +1451,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       _iosMetalSyncScheduled = false;
     } else if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.detached) {
+      _edgeCrawlController.stop();
       _cancelViewportSnapAnimation();
       _virtualKeyboardController.clearModifiers();
       _endActiveTouchScroll(emitEnd: true, allowMomentum: false);
@@ -1575,6 +1591,9 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   void _applyExternalPeripheralState(VibeIosExternalPeripheralState next) {
     if (!mounted || next == _externalPeripherals) return;
     final prev = _externalPeripherals;
+    if (next.hasExternalMouse) {
+      _edgeCrawlController.stop();
+    }
     if (next.hasExternalMouse && !inputModel.isPhysicalMouse.value) {
       inputModel.isPhysicalMouse.value = true;
     } else if (prev.hasExternalMouse &&
@@ -2462,6 +2481,12 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     unawaited(VibeIosRemoteV2Preferences.savePointerSensitivity(clamped));
   }
 
+  void _handleSelectCursorSize(VibeIosCursorSizePreset preset) {
+    if (_cursorSizePreset == preset) return;
+    setState(() => _cursorSizePreset = preset);
+    unawaited(VibeIosRemoteV2Preferences.saveCursorSize(preset));
+  }
+
   void _handleToggleNaturalScroll(bool v) {
     setState(() => _naturalScroll = v);
     unawaited(VibeIosRemoteV2Preferences.saveNaturalScroll(v));
@@ -2694,6 +2719,16 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   }
 
   void _releaseActiveTouchDrags({required bool sendUp}) {
+    _edgeCrawlController.stop();
+    _isDirectDragActive = false;
+    _lastDirectDragLocalPos = null;
+    _isSingleFingerTrackpadMoving = false;
+    if (_isFloatingLeftButtonDown) {
+      _isFloatingLeftButtonDown = false;
+      if (sendUp) {
+        unawaited(inputModel.sendMouse('up', MouseButtons.left));
+      }
+    }
     if (_isTouchLeftDragDown) {
       _isTouchLeftDragDown = false;
       if (sendUp) {
@@ -2709,6 +2744,311 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     } else {
       _directDragGuard.resetWithoutSending();
     }
+  }
+
+  bool get _isPinnedShortcutStripVisible =>
+      _shortcutStripPinned &&
+      !_keyboardDockOpen &&
+      !_controlCenterOpen &&
+      !_diagnosticsOpen &&
+      !_shortcutManagerOpen &&
+      !_longPromptSheetOpen &&
+      widget.bottomSlot == null;
+
+  bool get _isTrackpadDragActive =>
+      _isTouchLeftDragDown ||
+      (_isFloatingLeftButtonDown && _isSingleFingerTrackpadMoving);
+
+  bool get _isAnyEdgeCrawlDragActive =>
+      _isTrackpadDragActive ||
+      (_isDirectDragActive && _lastDirectDragLocalPos != null);
+
+  double _resolveActiveBottomInset({
+    required double viewportHeight,
+    required bool includeBottomPanel,
+  }) {
+    final mediaSize =
+        MediaQuery.maybeSizeOf(context) ?? Size(0.0, viewportHeight);
+    final mediaPadding =
+        MediaQuery.maybePaddingOf(context) ?? EdgeInsets.zero;
+    final reservedBottomHeight =
+        VibeIosBottomActionBar.computeReservedBottomHeight(
+      viewportSize: mediaSize,
+      viewPadding: mediaPadding,
+      landscapeCollapsed: _bottomBarLandscapeCollapsed,
+    );
+    final panelOcclusion = includeBottomPanel &&
+            _currentBottomOcclusionSource(mediaSize) !=
+                _VibeIosBottomOcclusionSource.none
+        ? _resolveEffectiveBottomOcclusion(_pendingKeyboardOcclusionFallback)
+        : 0.0;
+    final isLandscapeBarCollapsed =
+        resolveVibeIosBottomBarLayoutMode(mediaSize) ==
+                VibeIosBottomBarLayoutMode.phoneLandscape &&
+            _bottomBarLandscapeCollapsed;
+    return computeVibeIosEffectiveBottomInset(
+      viewportHeight: viewportHeight,
+      bottomPanelOcclusionHeight: panelOcclusion,
+      reservedBottomBarHeight: reservedBottomHeight,
+      isLandscapeBarCollapsed: isLandscapeBarCollapsed,
+      showPinnedShortcutStrip: _isPinnedShortcutStripVisible,
+      pinnedShortcutStripHeight: VibeIosQuickShortcutStrip.kInteractiveHeight,
+    );
+  }
+
+  void _handleRelativeCursorMoveWithEdgePush(
+    Offset deltaScreen, {
+    required bool isDragActive,
+  }) {
+    if (!mounted || gFFI.ffiModel.viewOnly || !gFFI.hasActiveVideoFrame) {
+      return;
+    }
+    final canvas = gFFI.canvasModel;
+    final rect = gFFI.ffiModel.rect;
+    if (rect == null || canvas.scale <= 0.0 || !canvas.scale.isFinite) {
+      return;
+    }
+    final viewportSize = _resolveActiveCanvasViewportSize();
+    if (viewportSize.width <= 0.0 || viewportSize.height <= 0.0) {
+      return;
+    }
+    final activeBottomInset = _resolveActiveBottomInset(
+      viewportHeight: viewportSize.height,
+      includeBottomPanel: true,
+    );
+    final adjustY = canvas.getAdjustY();
+    final cursor = gFFI.cursorModel;
+    final result = computeVibeIosEdgePushPan(
+      deltaScreen: deltaScreen,
+      cursorRemoteX: cursor.offset.dx,
+      cursorRemoteY: cursor.offset.dy,
+      displayOriginX: rect.left,
+      displayOriginY: rect.top,
+      displayWidth: rect.width,
+      displayHeight: rect.height,
+      canvasX: canvas.x,
+      canvasY: canvas.y,
+      canvasScale: canvas.scale,
+      adjustY: adjustY,
+      viewportWidth: viewportSize.width,
+      viewportHeight: viewportSize.height,
+      activeBottomInset: activeBottomInset,
+      canvasLocked: canvas.locked,
+      isDragActive: isDragActive,
+    );
+
+    if (result.panDelta != Offset.zero) {
+      canvas.isMobileCanvasChanged = true;
+      canvas.update(
+        canvas.x + result.panDelta.dx,
+        canvas.y + result.panDelta.dy,
+        canvas.scale,
+      );
+      _syncIosMetalCanvasNow();
+    }
+
+    _commitClampedRemoteCursor(
+      rect: rect,
+      rawRemoteX: result.nextRemote.dx,
+      rawRemoteY: result.nextRemote.dy,
+      preferredScreenX: result.nextCursorScreen.dx,
+      preferredScreenY: result.nextCursorScreen.dy,
+      adjustY: adjustY,
+    );
+  }
+
+  void _commitClampedRemoteCursor({
+    required Rect rect,
+    required double rawRemoteX,
+    required double rawRemoteY,
+    required double preferredScreenX,
+    required double preferredScreenY,
+    required double adjustY,
+  }) {
+    final canvas = gFFI.canvasModel;
+    final clampedPoint = InputModel.getPointInRemoteRect(
+      false,
+      gFFI.ffiModel.pi.platform,
+      kPointerEventKindMouse,
+      kMouseEventTypeDefault,
+      rawRemoteX,
+      rawRemoteY,
+      rect,
+    );
+    final maxRemoteX = rect.left +
+        math.max(
+          0.0,
+          rect.width -
+              (gFFI.ffiModel.pi.platform == kPeerPlatformWindows ? 0.0 : 1.0),
+        );
+    final maxRemoteY = rect.top +
+        math.max(
+          0.0,
+          rect.height -
+              (gFFI.ffiModel.pi.platform == kPeerPlatformWindows ? 0.0 : 1.0),
+        );
+    final remoteX = clampedPoint != null
+        ? clampedPoint.x
+        : rawRemoteX.clamp(rect.left, maxRemoteX).toDouble();
+    final remoteY = clampedPoint != null
+        ? clampedPoint.y
+        : rawRemoteY.clamp(rect.top, maxRemoteY).toDouble();
+
+    final finalScreenX = (remoteX - rawRemoteX).abs() <= 1e-9
+        ? preferredScreenX
+        : (remoteX - rect.left) * canvas.scale + canvas.x;
+    final finalScreenY = (remoteY - rawRemoteY).abs() <= 1e-9
+        ? preferredScreenY
+        : (remoteY - rect.top) * canvas.scale + canvas.y + adjustY;
+    gFFI.cursorModel.moveLocal(finalScreenX, finalScreenY, adjust: adjustY);
+    unawaited(
+      inputModel.moveMouse(remoteX.roundToDouble(), remoteY.roundToDouble()),
+    );
+  }
+
+  void _syncDirectDragCursor(Offset localPos) {
+    if (!mounted || gFFI.ffiModel.viewOnly || !gFFI.hasActiveVideoFrame) {
+      return;
+    }
+    final canvas = gFFI.canvasModel;
+    final rect = gFFI.ffiModel.rect;
+    if (rect == null || canvas.scale <= 0.0 || !canvas.scale.isFinite) {
+      return;
+    }
+    final viewportSize = _resolveActiveCanvasViewportSize();
+    if (viewportSize.width <= 0.0 || viewportSize.height <= 0.0) {
+      return;
+    }
+    final activeBottomInset = _resolveActiveBottomInset(
+      viewportHeight: viewportSize.height,
+      includeBottomPanel: true,
+    );
+    final adjustY = canvas.getAdjustY();
+    final target = resolveVibeIosDirectDragTarget(
+      localPos: localPos,
+      displayOriginX: rect.left,
+      displayOriginY: rect.top,
+      displayWidth: rect.width,
+      displayHeight: rect.height,
+      canvasX: canvas.x,
+      canvasY: canvas.y,
+      canvasScale: canvas.scale,
+      adjustY: adjustY,
+      viewportWidth: viewportSize.width,
+      viewportHeight: viewportSize.height,
+      activeBottomInset: activeBottomInset,
+    );
+    if (target == null) return;
+    _commitClampedRemoteCursor(
+      rect: rect,
+      rawRemoteX: target.remote.dx,
+      rawRemoteY: target.remote.dy,
+      preferredScreenX: target.clampedScreen.dx,
+      preferredScreenY: target.clampedScreen.dy,
+      adjustY: adjustY,
+    );
+  }
+
+  Offset _queryDragEdgeCrawlVelocity() {
+    if (!mounted ||
+        gFFI.ffiModel.viewOnly ||
+        !gFFI.hasActiveVideoFrame ||
+        !_isAnyEdgeCrawlDragActive ||
+        gFFI.canvasModel.locked) {
+      return Offset.zero;
+    }
+    final canvas = gFFI.canvasModel;
+    final rect = gFFI.ffiModel.rect;
+    if (rect == null || canvas.scale <= 0.0 || !canvas.scale.isFinite) {
+      return Offset.zero;
+    }
+    final viewportSize = _resolveActiveCanvasViewportSize();
+    if (viewportSize.width <= 0.0 || viewportSize.height <= 0.0) {
+      return Offset.zero;
+    }
+    final activeBottomInset = _resolveActiveBottomInset(
+      viewportHeight: viewportSize.height,
+      includeBottomPanel: true,
+    );
+    final adjustY = canvas.getAdjustY();
+    final Offset cursorScreen;
+    if (_isDirectDragActive && _lastDirectDragLocalPos != null) {
+      cursorScreen = _lastDirectDragLocalPos!;
+    } else {
+      final offset = gFFI.cursorModel.offset;
+      cursorScreen = Offset(
+        (offset.dx - rect.left) * canvas.scale + canvas.x,
+        (offset.dy - rect.top) * canvas.scale + canvas.y + adjustY,
+      );
+    }
+    return computeVibeIosEdgeCrawlVelocity(
+      isDragActive: true,
+      canvasLocked: canvas.locked,
+      cursorScreen: cursorScreen,
+      viewportWidth: viewportSize.width,
+      viewportHeight: viewportSize.height,
+      activeBottomInset: activeBottomInset,
+      canvasX: canvas.x,
+      canvasY: canvas.y,
+      adjustY: adjustY,
+      scaledWidth: rect.width * canvas.scale,
+      scaledHeight: rect.height * canvas.scale,
+      canvasScale: canvas.scale,
+    );
+  }
+
+  void _handleDragEdgeCrawlStep(Offset deltaScreen) {
+    if (!mounted ||
+        gFFI.ffiModel.viewOnly ||
+        !gFFI.hasActiveVideoFrame ||
+        gFFI.canvasModel.locked) {
+      _edgeCrawlController.stop();
+      return;
+    }
+    if (_isDirectDragActive && _lastDirectDragLocalPos != null) {
+      final canvas = gFFI.canvasModel;
+      final rect = gFFI.ffiModel.rect;
+      if (rect == null || canvas.scale <= 0.0 || !canvas.scale.isFinite) {
+        _edgeCrawlController.stop();
+        return;
+      }
+      final viewportSize = _resolveActiveCanvasViewportSize();
+      final activeBottomInset = _resolveActiveBottomInset(
+        viewportHeight: viewportSize.height,
+        includeBottomPanel: true,
+      );
+      final vBottom = math.max(40.0, viewportSize.height - activeBottomInset);
+      final adjustY = canvas.getAdjustY();
+      final scaledW = rect.width * canvas.scale;
+      final scaledH = rect.height * canvas.scale;
+      final remLeft = math.max(0.0, -canvas.x);
+      final remRight = math.max(0.0, (canvas.x + scaledW) - viewportSize.width);
+      final remTop = math.max(0.0, -(canvas.y + adjustY));
+      final remBottom =
+          math.max(0.0, (canvas.y + adjustY + scaledH) - vBottom);
+
+      final panX = deltaScreen.dx > 0.0
+          ? -math.min(deltaScreen.dx, remRight)
+          : (deltaScreen.dx < 0.0 ? math.min(-deltaScreen.dx, remLeft) : 0.0);
+      final panY = deltaScreen.dy > 0.0
+          ? -math.min(deltaScreen.dy, remBottom)
+          : (deltaScreen.dy < 0.0 ? math.min(-deltaScreen.dy, remTop) : 0.0);
+
+      if (panX != 0.0 || panY != 0.0) {
+        canvas.isMobileCanvasChanged = true;
+        canvas.update(canvas.x + panX, canvas.y + panY, canvas.scale);
+        _syncIosMetalCanvasNow();
+        _syncDirectDragCursor(_lastDirectDragLocalPos!);
+      } else {
+        _edgeCrawlController.stop();
+      }
+      return;
+    }
+    if (_isTrackpadDragActive) {
+      _handleRelativeCursorMoveWithEdgePush(deltaScreen, isDragActive: true);
+      return;
+    }
+    _edgeCrawlController.stop();
   }
 
   Size _resolveActiveCanvasViewportSize() {
@@ -2737,6 +3077,10 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
             _VibeIosBottomOcclusionSource.none
         ? _resolveEffectiveBottomOcclusion(_pendingKeyboardOcclusionFallback)
         : 0.0;
+    final persistentBottomInset = _resolveActiveBottomInset(
+      viewportHeight: viewportSize.height,
+      includeBottomPanel: false,
+    );
     final plan = computeVibeIosViewportSnapTarget(
       viewportWidth: viewportSize.width,
       viewportHeight: viewportSize.height,
@@ -2748,6 +3092,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       minScale: bounds.minScale,
       maxScale: bounds.maxScale,
       bottomOcclusionHeight: activeOcclusion,
+      persistentBottomInset: persistentBottomInset,
       baseCanvasY: _preKeyboardCanvasY,
       baseCanvasScale: _preKeyboardCanvasScale,
     );
@@ -3008,8 +3353,22 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         _cancelViewportSnapAnimation();
         _cancelTouchScrollMomentum(emitEnd: true);
       },
+      onTouchSequenceEnd: () {
+        _isSingleFingerTrackpadMoving = false;
+        _edgeCrawlController.stop();
+      },
       onRelativeCursorMove: (delta, localPos) {
-        unawaited(gFFI.cursorModel.updatePan(delta, localPos, false));
+        _isSingleFingerTrackpadMoving = true;
+        final dragActive = _isTrackpadDragActive;
+        _handleRelativeCursorMoveWithEdgePush(
+          delta,
+          isDragActive: dragActive,
+        );
+        if (dragActive) {
+          _edgeCrawlController.update();
+        } else {
+          _edgeCrawlController.stop();
+        }
       },
       onLeftClick: () => unawaited(
         _virtualKeyboardController.runWithOneShotModifiers(
@@ -3022,6 +3381,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         unawaited(inputModel.sendMouse('down', MouseButtons.left));
       },
       onLeftDragEnd: () {
+        _edgeCrawlController.stop();
         if (!_isTouchLeftDragDown) return;
         _isTouchLeftDragDown = false;
         unawaited(inputModel.sendMouse('up', MouseButtons.left));
@@ -3055,17 +3415,34 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         }
       },
       onDirectDragStart: (localPos) {
+        _isDirectDragActive = true;
+        _lastDirectDragLocalPos = localPos;
         unawaited(
           _directDragGuard.start(
-            moveCursor: () => gFFI.cursorModel.move(localPos.dx, localPos.dy),
+            moveCursor: () async {
+              final moved =
+                  await gFFI.cursorModel.move(localPos.dx, localPos.dy);
+              if (!moved && mounted) {
+                _isDirectDragActive = false;
+                _lastDirectDragLocalPos = null;
+                _edgeCrawlController.stop();
+              }
+              return moved;
+            },
             sendLeftDown: () => inputModel.sendMouse('down', MouseButtons.left),
           ),
         );
       },
       onDirectDragUpdate: (localPos) {
-        unawaited(gFFI.cursorModel.move(localPos.dx, localPos.dy));
+        if (!_isDirectDragActive) return;
+        _lastDirectDragLocalPos = localPos;
+        _syncDirectDragCursor(localPos);
+        _edgeCrawlController.update();
       },
       onDirectDragEnd: () {
+        _edgeCrawlController.stop();
+        _isDirectDragActive = false;
+        _lastDirectDragLocalPos = null;
         unawaited(
           _directDragGuard.end(
             sendLeftUp: () => inputModel.sendMouse('up', MouseButtons.left),
@@ -3074,11 +3451,15 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       },
       onTwoFingerScrollLockHaptic: () =>
           unawaited(HapticFeedback.mediumImpact()),
-      onTwoFingerScrollStart: _handleTwoFingerScrollStart,
+      onTwoFingerScrollStart: () {
+        _edgeCrawlController.stop();
+        _handleTwoFingerScrollStart();
+      },
       onTwoFingerScrollUpdate: _handleTwoFingerScrollUpdate,
       onTwoFingerScrollEnd: _handleTwoFingerScrollEnd,
       onTwoFingerScrollCancel: _handleTwoFingerScrollCancel,
       onPinchZoom: (scaleRatio, focalPoint, focalDelta) {
+        _edgeCrawlController.stop();
         if (gFFI.canvasModel.locked) return;
         _cancelViewportSnapAnimation();
         final canvas = gFFI.canvasModel;
@@ -3107,6 +3488,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       },
       onPinchEnd: _handlePinchEnd,
       onResetZoom: () {
+        _edgeCrawlController.stop();
         if (gFFI.canvasModel.locked) return;
         _cancelViewportSnapAnimation();
         gFFI.canvasModel.reset();
@@ -3121,6 +3503,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   }
 
   Future<void> _handleSelectTouchMode(VibeIosTouchMode mode) async {
+    _edgeCrawlController.stop();
     setState(() => _touchMode = mode);
     await VibeIosTouchModePreference.save(mode);
     try {
@@ -3705,14 +4088,24 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     );
   }
 
-  Widget _buildCanvasStack({required bool useNativeMetal}) {
+  Widget _buildCanvasStack({
+    required bool useNativeMetal,
+    required VibeIosEffectiveInputMode effectiveInputMode,
+  }) {
     final paints = <Widget>[
       useNativeMetal
           ? const SizedBox.expand()
           : ImagePaint(ffiModel: gFFI.ffiModel),
     ];
     if (_showCursorPaint) {
-      paints.add(CursorPaint(widget.id));
+      paints.add(
+        VibeIosCursorPaint(
+          id: widget.id,
+          sizePreset: _cursorSizePreset,
+          isPeripheralPassthrough: effectiveInputMode ==
+              VibeIosEffectiveInputMode.peripheralPassthrough,
+        ),
+      );
     }
     return Container(
       color: useNativeMetal ? Colors.transparent : kColorCanvas,
@@ -3820,6 +4213,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
               builder: (ctx, orientation) {
                 if (_currentOrientation != orientation) {
                   _currentOrientation = orientation;
+                  _edgeCrawlController.stop();
                   _cancelViewportSnapAnimation();
                   Timer(const Duration(milliseconds: 200), () async {
                     if (!mounted) return;
@@ -3840,7 +4234,10 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
                     isCanvasZoomed: _isCanvasZoomedNow,
                     shouldIgnoreTouch: inputModel.shouldIgnoreTouchTap,
                     callbacks: _buildTouchCallbacks(),
-                    child: _buildCanvasStack(useNativeMetal: useNativeMetal),
+                    child: _buildCanvasStack(
+                      useNativeMetal: useNativeMetal,
+                      effectiveInputMode: effectiveInputMode,
+                    ),
                   ),
                 );
               },
@@ -3908,10 +4305,15 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
                   ? VibeIosQuickShortcutStrip.kPinnedFloatingMouseOffset
                   : 0.0,
               naturalScroll: _naturalScroll,
-              onLeftDown: () =>
-                  unawaited(inputModel.sendMouse('down', MouseButtons.left)),
-              onLeftUp: () =>
-                  unawaited(inputModel.sendMouse('up', MouseButtons.left)),
+              onLeftDown: () {
+                _isFloatingLeftButtonDown = true;
+                unawaited(inputModel.sendMouse('down', MouseButtons.left));
+              },
+              onLeftUp: () {
+                _isFloatingLeftButtonDown = false;
+                _edgeCrawlController.stop();
+                unawaited(inputModel.sendMouse('up', MouseButtons.left));
+              },
               onRightDown: () =>
                   unawaited(inputModel.sendMouse('down', MouseButtons.right)),
               onRightUp: () =>
@@ -4234,6 +4636,8 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
           },
           pointerSensitivity: _pointerSensitivity,
           onPointerSensitivityChanged: _handlePointerSensitivityChanged,
+          cursorSize: _cursorSizePreset,
+          onSelectCursorSize: _handleSelectCursorSize,
           qualityPreset: _qualityPreset,
           onSelectQualityPreset: (p) => unawaited(_handleSelectQualityPreset(p)),
           maxBitrateMbps: _maxBitrateMbps,

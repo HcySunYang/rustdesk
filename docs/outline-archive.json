@@ -335,6 +335,94 @@
           }
         ]
       }
+    },
+    {
+      "archivedAt": "2026-12-30T08:38:24.029Z",
+      "feature": {
+        "id": "privacy-mode-resilience",
+        "title": "隐私模式生命周期根治：无阻塞连接体验、同设备无缝接管与防黑屏锁死",
+        "specs": [
+          "docs/viberemote/privacy-mode-resilience-spec.md",
+          "docs/viberemote/PRD.md"
+        ],
+        "decisions": [
+          "D1/D2：隐私模式准入判定后移至身份认证通过之后：同一控制端设备（已通过密码/SameAccountTicket/2FA/recent session 鉴权且 peer_id 一致）重连时，执行原子所有权交接（ACTIVE_CONN_ID old -> new）并静默逐出旧僵尸连接，全程不断黑屏、不闪屏、不误锁屏；陌生设备或未鉴权 Click-approve 请求在隐私模式激活期间依然拒绝",
+          "D3：被控端服务端补齐与控制端对称的快速死链探测（KCP peer_silent_for 8s 门限 + TCP/Relay 未应答 TestDelay 12s 静默超时），并在 on_close 入口第一时间退出隐私屏，避免异常断连后 Mac 长时间黑屏失联",
+          "D4/D5：macOS 原生 CGEventTap 增设本地应急逃逸热键 ⌃⌥⌘Esc 直接触发异步安全退屏恢复 Gamma/输入/音量（与全屏透传逃逸键 ⌃⌥Esc 零冲突），同时将 MacSetPrivacyMode(true) 与 false 统一收口到主队列加锁以彻底消除与 RunBlackoutMonitor 的 AB-BA 死锁隐患",
+          "D6：隐私模式正常开启/关闭（PrvOnSucceeded / PrvOffSucceeded）严禁弹出阻塞模态确认框，移除盲延迟 3s 的 showPrivacyFailedDialog；自动连入/重连完全静默更新盾牌状态，手动开关切换与真实错误走非阻塞 VibeGlass Toast（2s 自动消失，带会话存活守卫）",
+          "遵守纯 Apple 生态、零新增 FRB 导出、默认零改动 libs/hbb_common 与 VibeL10n 双静态守卫"
+        ],
+        "out_of_scope": [
+          "Windows / Linux / Android 隐私模式实现改造",
+          "跨不同设备的同账号强制抢占（仅限同一控制端设备 peer_id 鉴权重连无缝接管，异设备仍由快速死链回收兜底）",
+          "iOS 后台主动断开长连接策略改造（保持短暂切后台快速切回无感恢复体验）"
+        ],
+        "tasks": [
+          {
+            "id": "PM1.1",
+            "title": "被控端隐私模式原子所有权交接、快速死链回收与 macOS 本地防锁死逃逸",
+            "status": "done",
+            "depends": [],
+            "scope": "按 docs/viberemote/privacy-mode-resilience-spec.md Contract A/B/C 重构被控端（Rust + macOS ObjC++）隐私模式所有权与连接生命周期：1）在 src/privacy_mode.rs 与 src/privacy_mode/macos.rs 新增原子所有权转移原语 transfer_privacy_owner(from_conn_id, to_conn_id)，仅变更归属 ID 而不反复开关 Gamma/EventTap/静音仲裁器；2）重构 src/server/connection.rs：将 check_privacy_mode_on 从 LoginRequest 鉴权前移至鉴权通过后的 send_logon_response_and_keep_alive（仅保留未鉴权 Click-approve 早退，防止黑屏弹窗无人可点），当已鉴权远程连接的 peer_id 与当前隐私模式持有连接一致时，原子接管隐私模式、向新连接同步 PrvOnSucceeded、并以静默逐出信号立即终止旧僵尸连接（不阻塞写死 socket、不发 PrvOnByOther、不触发旧连接退屏或误锁屏）；3）在 Connection::start_with_kcp 补齐服务端死链快速探测（KCP 对齐 8s peer_silent_for 门限；TCP/Relay 在 TestDelay 发出后持续 12s 无入站包直接断开），并确保 on_close 在锁屏/虚拟屏重置前第一时间释放隐私模式；4）在 src/platform/macos.mm 将 MacSetPrivacyMode(true) 同样收口至主队列执行消除与 RunBlackoutMonitor 的潜在 AB-BA 死锁，并在 MyEventTapCallback 中增加本地应急逃逸热键 ⌃⌥⌘Esc 直接调用 ScheduleAsyncPrivacyModeShutdown。",
+            "refs": [
+              "docs/viberemote/privacy-mode-resilience-spec.md#21-contract-a--隐私模式所有权与同设备原子交接srcprivacy_moders--srcprivacy_modemacosrs--srcserverconnectionrs",
+              "docs/viberemote/privacy-mode-resilience-spec.md#22-contract-b--被控端对称快速死链探测与即时退屏srcserverconnectionrs",
+              "docs/viberemote/privacy-mode-resilience-spec.md#23-contract-c--macos-原生防锁死与线程安全srcplatformmacosmm",
+              "src/server/connection.rs",
+              "src/privacy_mode.rs",
+              "src/privacy_mode/macos.rs",
+              "src/platform/macos.mm"
+            ],
+            "constraints": [
+              "严禁向 src/flutter_ffi.rs 新增 FRB 导出，默认零改动 libs/hbb_common",
+              "Rust 生产代码禁止 unwrap()/expect()，高频路径禁止无节流 info!/debug!",
+              "严格保持 macOS 安全状态机不变量：隐私屏联动静音、断开锁屏先退屏再锁屏、异常退出 Drop/atexit 兜底恢复 Gamma 与音量",
+              "未鉴权连接与非同一设备（peer_id 不一致）在隐私模式激活且持有者存活期间绝不可绕过隐私保护"
+            ],
+            "out_of_scope": [
+              "Windows 虚拟屏/Magnifier 隐私模式分支",
+              "Flutter 客户端弹窗与 UI 提示改造（归属 PM1.2）"
+            ],
+            "verify": [
+              "cargo test --offline -p base && cargo test --offline --lib（新增隐私模式原子交接、僵尸连接静默逐出不退屏不误锁、陌生设备拒绝、服务端 KCP 8s / TCP 12s 快速死链判定单测全绿）",
+              "cargo check --offline --bin service",
+              "若触及 connection.rs 收发循环热路径，须执行 ./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json 确认 exit 0"
+            ]
+          },
+          {
+            "id": "PM1.2",
+            "title": "控制端（iOS / macOS）去阻塞隐私模式弹窗与状态同步收口",
+            "status": "done",
+            "depends": [
+              "PM1.1"
+            ],
+            "scope": "按 docs/viberemote/privacy-mode-resilience-spec.md Contract D 根治控制端（Rust client io_loop + Flutter iOS/macOS）每次连接与重连弹出阻塞模态框的问题：1）在 src/client/io_loop.rs 中移除 PrvOnSucceeded（Enter privacy mode）与 PrvOffSucceeded（Exit privacy mode）的阻塞式 msgbox('custom-nocancel', ...) 调用，改为纯状态同步 update_privacy_mode；2）在 flutter/lib/models/model.dart 中移除无条件盲延迟 3000ms 且不检查会话存活状态的 showPrivacyFailedDialog：自动进入/重连同步完全静默更新 PrivacyModeState 盾牌图标与开关，所有手动开关入口记录短时效操作意图并在同步完成后弹出 2s 自动消失的非阻塞 VibeGlass Toast（双语文案收口至 VibeL10n），真实失败/被拒/本机 ⌃⌥⌘Esc 退出走带会话存活守卫的非阻塞错误/提示 Toast；3）校验 iOS/macOS 在无感重连与被控端原子交接后的隐私模式状态同步一致，无残留弹窗。",
+            "refs": [
+              "docs/viberemote/privacy-mode-resilience-spec.md#24-contract-d--控制端ios--macos无阻塞隐私状态反馈srcclientio_looprs--flutterlibmodelsmodeldart--flutterlibcommonvibe_l10n",
+              "docs/viberemote/privacy-mode-resilience-spec.md#4-验收矩阵与测试基线",
+              "src/client/io_loop.rs",
+              "flutter/lib/models/model.dart",
+              "flutter/lib/common/vibe_l10n/",
+              "flutter/lib/mobile/pages/vibe_ios_remote_page.dart",
+              "flutter/lib/desktop/widgets/vibe_control_center.dart"
+            ],
+            "constraints": [
+              "遵守 ui-copy-discipline 与 VibeL10n 强类型双语规范，严禁修改上游 src/lang/*.rs，必须通过 vibe_l10n_guard_test.dart 与 vibe_legacy_ui_guard_test.dart",
+              "远控视频画布之上严禁新增每帧重算的 BackdropFilter",
+              "零新增 FRB 导出"
+            ],
+            "out_of_scope": [
+              "修改上游 Sciter UI 逻辑",
+              "重构 iOS Action Sheet 或 macOS Control Center 整体布局"
+            ],
+            "verify": [
+              "cargo test --offline --lib（覆盖 handle_back_msg_privacy_mode 对 PrvOnSucceeded/PrvOffSucceeded 不触发阻塞 msgbox、错误状态仍正确上报的单测）",
+              "(cd flutter && flutter analyze --no-pub && flutter test --no-pub)（含新增隐私模式自动静默/手动 Toast/存活守卫单测、vibe_l10n_guard_test.dart 与 vibe_legacy_ui_guard_test.dart 全绿）",
+              "./scripts/build-macos-dev.sh --release --test 与 ./scripts/build-ios-dev.sh --check 通过"
+            ]
+          }
+        ]
+      }
     }
   ]
 }

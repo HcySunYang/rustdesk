@@ -316,6 +316,80 @@
 
 ---
 
+### 3.7 移动端高精度大指针与放大态边缘推屏协议（HiDPI Enlarged Cursor & Zoomed Edge-Push Viewport · `IOS-18`）
+
+> **设计目标**：从源码根因彻底根治 iPhone/iPad 远控实测暴露的两大核心指针交互缺陷——① 鼠标指针在手机端过小几乎看不见（且上游 `CursorPaint` 放大存在热点偏移与整数像素截断抖动）；② 双指放大后，相对鼠标移至屏幕中线即被锁死在屏幕中央、背后桌面反向滑移（「手指左移、屏幕右移」）的糟糕体验——以**纯 Flutter 零 Rust 侵入**方式交付清晰锐利、热点零漂移、对标 UU 远程的移动端大指针与边缘推屏体验。
+
+#### 根因诊断（First-Principles Diagnosis）
+1. **光标过小 + 热点偏移 + 步进抖动**：
+   - 上游 `flutter/lib/mobile/pages/remote_page.dart::CursorPaint` 将整个光标位图外框硬编码下限为 `minSize = 12.0 pt`；而 macOS 标准箭头实际可见字形仅占 `32×32 pt` 逻辑外框的约一半（透明留白与阴影占其余面积），在 iPhone `393pt` 竖屏下箭头实际仅 **`~5 × 8 pt`**（不到 `1.5 mm`），暗色 IDE 下极难辨认；
+   - 上游坐标公式 `((m.x - hotx) * (s / s2) + c.x / s2) * pixelScale` 展开后热点真实落点为 `m.x * s + c.x + hotx * (s2 - s)`，只要放大（`s2 > s`）即引入 **`+hotx * (s2 - s)` 热点偏移 Bug**（I-Beam / 手型 / 缩放光标点击明显偏离目视落点）；
+   - 上游 `ImagePainter.paint` 使用 `Offset(x.toInt().toDouble(), y.toInt().toDouble())` 在源像素坐标系做整数截断且仅 `FilterQuality.medium`，低速移动时抖动发糊。
+2. **中线锁死 + 反向滑屏 + 边界卡顿 + Metal 滞后**：
+   - 上游 `CursorModel.updatePan` 将平移触发阈值硬编码在视口正中线 `cx = r.center.dx`、`cy = r.center.dy`；放大后光标一跨中线便被 `canvasModel.panX(-dx * scale)` 钉死在屏幕中心，背后桌面反向滑移，用户甚至无法把光标点向当前可视屏幕的右半/下半区域；
+   - 接近桌面真实边界时直接 `dx = min(dx, maxCanvasCanMove)` 截断丢弃残余光标位移，产生边界顿挫；
+   - `getVisibleRect()` 未扣除底部 4 槽位操作栏 / 钉选快捷条 / 键盘坞 / 操作 Sheet 遮挡，导致光标钻入底栏下方且 Mac Dock 难以推入可视区；
+   - `updatePan` 触发 `panX/panY` 后未同帧同步原生 `CAMetalLayer`，导致 Metal 画面较 Flutter 光标滞后 1 帧；
+   - 双指平移视口把光标甩至屏外后，单指滑动不会将光标召回可视区，用户只能盲划找鼠标。
+
+#### 锁定决策台账（`IOS-18` Decision Ledger）
+
+| 编号 | 决策项 | 锁定方案 | 理由与约束 |
+| :--- | :--- | :--- | :--- |
+| **C1** | **移动端指针放大策略** | **独立高精度 `VibeIosCursorPaint` + 默认放大 + 3 档轻量可调**：iPhone 默认 **`标准 28pt`** 外框（约旧版 `2.33×`），iPad 默认 `24pt`，外接物理鼠标/妙控板直通时自动收敛至桌面比例（`18pt`）；在「操作 → 鼠标指针」卡片内提供 **`指针大小`** 3 档分段（`小` \| `标准` \| `大`），持久 key `vibe-ios-cursor-size` | 开箱即达 UU 远程一眼可见的清晰度，同时兼顾 6.1" / 6.9" iPhone 与 iPad 不同视距偏好；零误差热点公式彻底根治放大点偏 |
+| **C2** | **放大态边缘移屏模型** | **手指耦合边缘推屏（Edge-Push）+ 拖拽抵边自动滚屏（Drag Edge-Crawl）+ 屏外光标智能召回** | 视口内部 `80%+` 自由区背景 100% 静止、光标精准随指；推抵四边触发带时手指与画面 1:1 实时耦合（手停画停、无意外滑跑），触达真实桌面边缘无缝把光标送抵角部菜单栏/Dock；仅在长按拖拽选字/拖窗抵边时启用渐进自动滚屏，解决单指划到玻璃边无法松手痛点 |
+| **C3** | **纯 Flutter 零跨层侵入** | 0 Rust 改动、0 FRB 导出、0 `libs/hbb_common` 改动、0 上游 `remote_page.dart` / `CursorModel.updatePan` 遗留路径破坏；完整复用 macOS 端既有的 `MacGetCurrentCursorRgba2x` 2× Retina 光标数据 | 无需重编 iOS Rust 静态库，不触及编码/传输/渲染热路径；独立 iOS 组件与纯函数算法 100% 可单测 |
+
+#### 1. 高精度零漂移大指针渲染（`VibeIosCursorPaint` & `computeVibeIosCursorGeometry`）
+- **3 档尺寸映射（`VibeIosCursorSizePreset`）**：
+  - 持久化键 `vibe-ios-cursor-size`：`'small'` \| `'medium'`（默认）\| `'large'`（非法/空值安全回退 `'medium'`）。
+  - 目标最小视觉外框 `minBoxPt`：
+    - **iPhone（`shortestSide < 600`）**：`small = 20.0 pt`、`medium = 28.0 pt`、`large = 36.0 pt`；
+    - **iPad（`shortestSide >= 600`）**：`small = 18.0 pt`、`medium = 24.0 pt`、`large = 32.0 pt`；
+    - **外接实体键鼠直通（`effectiveMode == peripheralPassthrough`）**：锁定桌面自然下限 `18.0 pt`（外设断开瞬间恢复用户所选触屏档位）。
+- **归一化渲染倍率与上限护栏**：
+  - 设远端光标逻辑宽高 `W_log = image.width / pixelScale`、`H_log = image.height / pixelScale`（`pixelScale = peerPixelScale > 1.01 ? peerPixelScale : 1.0`），`maxDim = max(W_log, H_log)`；
+  - 归一化基准 `normDim = clamp(maxDim, 16.0, 48.0)`（常规 `24–32pt` 箭头 / I-Beam / 手型 / 双向缩放光标统一放大到目标可见尺寸，同时避免超大自定义光标二次畸形膨胀）；
+  - `targetMinScale = minBoxPt / normDim`，上限 `maxRenderScale = max(minBoxPt * 1.6, 52.0) / maxDim`，最终渲染倍率 `renderScale = clamp(max(canvasScale, targetMinScale), targetMinScale, maxRenderScale)`。
+- **零误差热点锚定（Hard Invariant）**：
+  - 热点在视口中的真实屏幕坐标：`anchorX = m.x * canvasScale + canvasX`，`anchorY = m.y * canvasScale + canvasY + adjustY`；
+  - 绘制目标矩形：`dstRect = Rect.fromLTWH(anchorX - hotxLogical * renderScale, anchorY - hotyLogical * renderScale, W_log * renderScale, H_log * renderScale)`；
+  - 采用 `canvas.drawImageRect(image, srcRect, dstRect, Paint()..filterQuality = FilterQuality.high..isAntiAlias = true)`，在任何缩放倍率与任意光标形状下热点误差恒为 **`0.00 pt`**，亚像素平滑零抖动。
+- **UI 入口（「操作」Bottom Sheet 直出区）**：
+  - 在 `VibeIosActionSheet` 主面板「操作」直出区 `_buildPointerControlsCard`（紧随 `显示鼠标按键` 与 `指针灵敏度`）新增 1 行紧凑 **`指针大小`** 3 档分段控件（`小` \| `标准` \| `大`），热区高度充分、双语走 `VibeL10n`、切换即刻生效且持久化保存；`VibeIosCursorPaint` 对 `trackpad` 与 `direct` 模式渲染统一生效。
+
+#### 2. 放大态边缘推屏、拖拽自动滚边与屏外光标召回（`computeVibeIosEdgePushPan` & `VibeIosEdgeCrawlController`）
+- **统一无遮挡有效视口边界（`V`）**：
+  - `V.left = 0`，`V.right = viewportWidth`，`V.top = 0`，`V.bottom = max(40.0, viewportHeight - activeBottomInset)`；
+  - `activeBottomInset`：底部面板（键盘坞或竖屏操作 Sheet）开启时取 §3.5 实测/兜底 `bottomOcclusionHeight`；否则在垂直溢出态取底部 4 槽位栏高度 + 钉选快捷条高度（若已钉选，横屏折叠时为 `0`）；
+  - 同步联动 §3.6 `computeVibeIosViewportSnapTarget`：当放大导致垂直溢出（`targetH > V.height`）且未开启底部面板时，垂直回弹下限 `minCanvasY` 同步扩展至 `V.bottom - targetH`，保证双指拖画布与单指边缘推屏边界 100% 统一，放大后始终可将 Mac Dock 与终端底行完整推入底栏上方。
+- **内部自由区 + 四边对称边缘推屏（`computeVibeIosEdgePushPan`）**：
+  - 边缘触发内边距：`marginX = min(28.0, V.width * 0.12)`、`marginY = min(28.0, V.height * 0.12)`；
+  - 光标位于内部自由区 `[V.left + marginX, V.right - marginX] × [V.top + marginY, V.bottom - marginY]` 时：**`panDelta == Offset.zero`**，背景画面 100% 静止；
+  - X / Y 两轴独立求解（支持丝滑斜向推屏）；以向右（`deltaScreenX > 0`）为例（左/上/下 100% 对称）：
+    - 屏外可揭示余量 `remainingRight = canvasLocked ? 0.0 : max(0.0, (canvasX + scaledWidth) - V.right)`；
+    - 触发基准 `threshold = max(cursorScreenX, V.right - marginX)`（确保光标本就靠近边沿时 1:1 跟手、绝不回跳）；
+    - 推屏量 `panMag = min(max(0.0, (cursorScreenX + deltaScreenX) - threshold), remainingRight)`，`panX = -panMag`；
+    - 光标新屏幕坐标 `nextCursorScreenX = (cursorScreenX + deltaScreenX) - panMag`，并钳位于更新后画布的远端桌面真实物理边界 `[canvasX + panX, canvasX + panX + scaledWidth]`；
+    - **零顿挫边界交接**：触达 Mac 真实边界瞬间，`remainingRight` 耗尽，当帧残余位移 `deltaScreenX - panMag` 100% 无损继续把光标平滑送达桌面最边角（菜单栏 `y = 0`、苹果图标 `(0, 0)`、Dock、窗口角落按钮 100% 可点）；手指反向移动瞬间立刻脱离边缘进入自由区，画面纹丝不动。
+- **屏外光标智能召回（Off-Screen Cursor Recall）**：
+  - 仅在 `!isDragActive`（非拖拽态）且当前光标屏幕坐标落在有效视口 `V` 之外时，收到单指相对移动即自动将光标起跳点钳回 `V` 内边缘安全区与当前画面矩形的交集内，随后叠加本次手指位移并同步远端 Mac 光标，彻底告别双指移走视口后盲找鼠标。
+- **拖拽抵边持续自动滚屏（Drag Edge-Crawl · 仅 `isDragActive == true`）**：
+  - 覆盖放大态下全部主动拖拽路径：`trackpad` 单指长按拖拽（`longPressDrag`）、双击不放拖拽（`tapAndDrag`）、悬浮左键按住 + 划屏拖拽，以及 `direct` 单指拖拽（`directDrag`）；
+  - 仅当 `isDragActive == true`、`!canvasLocked`、光标落入任一边触发带（距可视边 `<= margin`）且该方向仍有屏外余量 `> 0.5pt` 时生效；
+  - 施加 **`120ms` 滞留防抖**防止掠边误滚，激活后按侵入边缘深度 `depth ∈ [0, 1]` 以二次缓升速度 `140 + 280 * depth² pt/s` 平滑持续滚屏并同步推进远端光标坐标；
+  - 手指移离边缘带、触达桌面真实边界、松手结束拖拽、多指打断、切后台、切 View-Only 或 `dispose` 时 **0ms 即刻停止**。
+- **Metal 零帧差同帧同步**：
+  - 每次边缘推屏或拖拽自动滚边产生非零 `panDelta` 时，同帧调用 `_syncIosMetalCanvasNow()`，使原生 `CAMetalLayer` 视频画面与 Flutter 大指针严格同帧贴齐、零抖动。
+
+#### 3. 明确边界（Explicit Non-Goals）
+- 不改动 Rust 核心、FRB 导出、`libs/hbb_common` 或服务端协议；
+- 不开启「非拖拽普通悬停即自动边缘滚屏」（避免用户瞄准屏幕边缘按钮时画面意外滑跑）；
+- 不绘制人工发光圆圈/准星去覆盖或破坏 macOS 原生多态光标字形（保持原生黑底白边 Arrow / I-Beam / Hand / Resize 高清原貌）；
+- 不修改上游 `remote_page.dart`（Android / 遗留页）行为，不在远控视频画布之上添加 `BackdropFilter`。
+
+---
+
 ## 4. 跨层契约与零回归配置键（Locked Contract）
 
 - **0 新增 FRB、0 改动 `libs/hbb_common`、0 改动 `src/`、0 改动 `deploy/`**。
@@ -325,6 +399,7 @@
 | :--- | :--- | :--- |
 | `vibe-ios-show-mouse-buttons` | `"Y"` | 相对光标模式下是否展示悬浮鼠标左右中键与滚轮条 |
 | `vibe-ios-pointer-sensitivity` | `"1.0"` | 相对光标移动灵敏度倍数（`0.5`–`2.0`） |
+| `vibe-ios-cursor-size` | `"medium"` | 移动端鼠标指针视觉尺寸档位：`"small"`（小）\| `"medium"`（标准，默认）\| `"large"`（大） |
 | `vibe-ios-keyboard-tab` | `"ime"` | 键盘坞上次打开的 Tab：`"ime"`（系统输入法）\| `"virtual"`（电脑键盘） |
 | `vibe-ios-natural-scroll` | `"Y"` | 滚轮条与双指滚动是否采用 macOS 自然滚动方向 |
 | `vibe-ios-show-signal-badge` | `"Y"` | 是否在左上角显示极简 4 格网络信号微标 |
@@ -379,3 +454,4 @@
 5. **统一「操作」Sheet 全能力零回归**：验证 `退出远控` / `旋转屏幕` / `声音` / `仅观看` / `小窗 PiP` / `屏幕触控↔鼠标指针` / `显示鼠标按键` 及 6 大分组子页（画质 Metal Display P3 & CAS、多屏与虚拟屏、剪贴板粘贴、隐私黑屏与锁屏、端口转发应用内 Safari / 文件 / 终端 / 长 Prompt 工具、链路诊断）全部畅通。
 6. **底部面板磁吸紧贴与零黑缝回归（`IOS-16`）**：竖屏下依次验证弹出「输入法」（搜狗/苹果拼音及其高度变化）、切换「电脑键盘」、开关内嵌快捷条、展开「操作」Bottom Sheet 并切换 6 大子页——Mac 画面底边始终零缝隙紧贴面板顶边（绝不顶到最上方留黑洞），收起后平滑复位；横屏与捏合放大态同样零黑缝，双指双击复位与缩放后关闭不跳位。
 7. **触控手势物理手感与视口缩放回归（`IOS-17`）**：① 竖屏/横屏双指捏合缩小至小于屏幕宽/适配区时呈现明显阻尼感，松手瞬间触发「碰」震动并平滑弹回最小适配尺寸（绝不悬空缩成小块），放大后拖出边界松手平滑归位；② 鼠标指针与屏幕触控双模式下，单指长按震动后滑动即可精准框选文字与拖动窗口，松手/多指打断零卡左键；③ 双指直接捏/拖流畅缩放与平移画布绝不误滚，双指轻点触发右键，双指长按震动后上下左右畅快滚动且一划距离与惯性媲美 Mac 触控板。
+8. **高精度大指针与放大态边缘推屏回归（`IOS-18`）**：① 手机连入 Mac 后指针开箱即清晰大号易见（Arrow / I-Beam / Hand / Resize 均锐利无锯齿且点击落点与热点 0px 偏移），可在「操作 → 鼠标指针」流畅切换 `小 / 标准 / 大` 3 档且持久化生效，iPad 外接物理键鼠直通自动回归自然桌面尺寸；② 双指放大屏幕后，在画面内部 80%+ 区域移动鼠标时背景屏幕 100% 静止、绝无中线锁死与反向滑屏；光标推抵四边边缘带且屏外仍有内容时，屏外画面随手指 1:1 丝滑滑入（手停即停），触达 Mac 真实边界后光标无缝抵达菜单栏与底栏上方 Dock；③ 长按拖拽选字/拖窗抵边后经 120ms 滞留平滑自动滚屏，松手即停；双指拖走视口后单指滑动立刻召回屏外光标，Metal 画面与光标零帧差对齐。

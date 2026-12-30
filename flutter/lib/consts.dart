@@ -232,6 +232,7 @@ const String kOptionVibeIosTouchMode = 'vibe-ios-touch-mode';
 const String kOptionVibeIosCustomCombosJson = 'vibe-ios-custom-combos-json';
 const String kOptionVibeIosShowMouseButtons = 'vibe-ios-show-mouse-buttons';
 const String kOptionVibeIosPointerSensitivity = 'vibe-ios-pointer-sensitivity';
+const String kOptionVibeIosCursorSize = 'vibe-ios-cursor-size';
 const String kOptionVibeIosKeyboardTab = 'vibe-ios-keyboard-tab';
 const String kOptionVibeIosNaturalScroll = 'vibe-ios-natural-scroll';
 const String kOptionVibeIosShowSignalBadge = 'vibe-ios-show-signal-badge';

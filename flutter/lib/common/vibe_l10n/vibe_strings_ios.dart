@@ -299,6 +299,10 @@ abstract interface class VibeIosStrings {
   String get iosActionShowMouseButtonsTitle;
   String get iosActionShowMouseButtonsSubtitle;
   String get iosActionPointerSensitivityTitle;
+  String get iosActionCursorSizeTitle;
+  String get iosActionCursorSizeSmall;
+  String get iosActionCursorSizeMedium;
+  String get iosActionCursorSizeLarge;
   String get iosActionGroupQuality;
   String get iosActionGroupDisplay;
   String get iosActionGroupPeripherals;
@@ -916,6 +920,14 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   String get iosActionShowMouseButtonsSubtitle => '在画布展示悬浮左右中键与滚轮条';
   @override
   String get iosActionPointerSensitivityTitle => '指针灵敏度';
+  @override
+  String get iosActionCursorSizeTitle => '指针大小';
+  @override
+  String get iosActionCursorSizeSmall => '小';
+  @override
+  String get iosActionCursorSizeMedium => '标准';
+  @override
+  String get iosActionCursorSizeLarge => '大';
   @override
   String get iosActionGroupQuality => '画质';
   @override
@@ -1639,6 +1651,14 @@ mixin VibeIosStringsEn implements VibeIosStrings {
       'Show floating left/right/middle keys & scroll rail';
   @override
   String get iosActionPointerSensitivityTitle => 'Pointer Sensitivity';
+  @override
+  String get iosActionCursorSizeTitle => 'Pointer Size';
+  @override
+  String get iosActionCursorSizeSmall => 'Small';
+  @override
+  String get iosActionCursorSizeMedium => 'Standard';
+  @override
+  String get iosActionCursorSizeLarge => 'Large';
   @override
   String get iosActionGroupQuality => 'Quality';
   @override

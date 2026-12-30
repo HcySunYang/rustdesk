@@ -933,6 +933,33 @@ const double kVibeIosDefaultPointerSensitivity = 1.0;
 const String kVibeIosKeyboardTabIme = 'ime';
 const String kVibeIosKeyboardTabVirtual = 'virtual';
 
+/// Visual cursor size presets for iOS / iPadOS remote desktop sessions (`IOS-18`).
+///
+/// Persisted via pure-Flutter local option `vibe-ios-cursor-size`
+/// (`'small'` | `'medium'` | `'large'`), defaulting to [medium].
+enum VibeIosCursorSizePreset {
+  small('small'),
+  medium('medium'),
+  large('large');
+
+  const VibeIosCursorSizePreset(this.storageValue);
+
+  final String storageValue;
+
+  static VibeIosCursorSizePreset parse(String? raw) {
+    final normalized = (raw ?? '').trim().toLowerCase();
+    switch (normalized) {
+      case 'small':
+        return VibeIosCursorSizePreset.small;
+      case 'large':
+        return VibeIosCursorSizePreset.large;
+      case 'medium':
+      default:
+        return VibeIosCursorSizePreset.medium;
+    }
+  }
+}
+
 /// Pure Flutter local preferences for Phase 2B iOS/iPadOS Darkroom Remote UX
 /// (`bind.getLocalFlutterOption` / `bind.setLocalFlutterOption`).
 class VibeIosRemoteV2Preferences {
@@ -1026,6 +1053,29 @@ class VibeIosRemoteV2Preferences {
     return _writeOption(
       kOptionVibeIosPointerSensitivity,
       clamped.toStringAsFixed(2),
+      writer: writer,
+    );
+  }
+
+  static VibeIosCursorSizePreset loadCursorSize({
+    String Function(String key)? reader,
+  }) {
+    try {
+      return VibeIosCursorSizePreset.parse(
+        _readOption(kOptionVibeIosCursorSize, reader: reader),
+      );
+    } catch (_) {
+      return VibeIosCursorSizePreset.medium;
+    }
+  }
+
+  static Future<void> saveCursorSize(
+    VibeIosCursorSizePreset preset, {
+    Future<void> Function(String key, String value)? writer,
+  }) {
+    return _writeOption(
+      kOptionVibeIosCursorSize,
+      preset.storageValue,
       writer: writer,
     );
   }
