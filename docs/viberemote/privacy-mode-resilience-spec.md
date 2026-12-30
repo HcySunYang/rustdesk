@@ -150,7 +150,7 @@
 ## 5. 显式非目标（Non-Goals / Out-of-Scope）
 
 - **不做** Windows / Linux / Android 隐私模式实现或弹窗兼容改造；
-- **不做** 不同控制端设备之间的同账号强制抢占隐私会话（异设备场景依赖 8–12s 快速死链回收，避免双端误抢导致当前操控者被打断）；
+- **不做** 不同控制端设备之间的隐式静默抢占隐私会话（注：经强身份鉴权且用户显式确认后的异设备「接管设备」能力已由 [`session-takeover-spec.md`](./session-takeover-spec.md) 统一定义）；
 - **不做** iOS 切后台立即主动断连（保留短暂切后台查看验证码/消息后切回秒续的顺滑体验）；
 - **不改** 上游 `src/lang/*.rs` 50+ 翻译文件（新增双语文案全部收口在 `flutter/lib/common/vibe_l10n/`）；
 - **不改** `libs/hbb_common` 子模块，**不新增** FRB 导出。
@@ -162,7 +162,7 @@
 | 编号 | 锁定决策 | 依据与取舍 |
 |---|---|---|
 | **D1** | 隐私模式准入校验后移至身份鉴权之后，同设备（`peer_id` 一致）重连执行原子所有权交接并静默逐出旧僵尸连接 | 根治切后台/切网/强杀重连自锁；仅改 `ACTIVE_CONN_ID` 不开关 Gamma/静音，实现零闪屏、零漏音、零误锁屏 |
-| **D2** | 仅允许同一控制端设备（`peer_id` 一致且鉴权通过）接管，不做异设备强制抢占 | 兼顾安全与不打断原则；异设备在原设备离线时由 D3 快速死链回收兜底 |
+| **D2** | 仅允许同一控制端设备（`peer_id` 一致且鉴权通过）**静默**接管；异设备严禁隐式抢占（*后续演进*：已鉴权且用户显式确认后的异设备「接管设备」由 [`session-takeover-spec.md`](./session-takeover-spec.md) D2 统一承接） | 兼顾安全与不打断原则；异设备无显式确认时绝不打断当前控制者，离线时由 D3 快速死链回收兜底 |
 | **D3** | 服务端补齐 KCP `8s`（`peer_silent_for`）与 TCP/Relay `12s`（未应答 `TestDelay`）快速死链回收，并在 `on_close` 入口立即退隐私屏 | 与客户端 `KCP_PEER_SILENCE_LIMIT = 8s` 对称，消除 12～42s 飘忽黑屏锁死窗口 |
 | **D4** | macOS 本地应急退出隐私屏热键锁定为 **`⌃⌥⌘Esc`**（用户已确认） | 三修饰键 + Esc 零日常误触，不与全屏透传本地逃逸热键 `⌃⌥Esc` 冲突 |
 | **D5** | `MacSetPrivacyMode(true)` 与 `false` 统一在主队列获取 `g_privacyModeMutex` | 单一化锁序 `MainQueue -> g_privacyModeMutex`，根除与 `RunBlackoutMonitor` 潜在 AB-BA 死锁 |

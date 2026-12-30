@@ -37,6 +37,19 @@ const WEBRTC_SUSPECT_GRACE: Duration = Duration::from_secs(3);
 // KCP gets no such hint, only how long since a packet arrived; its endpoint pings an idle peer
 // about every 2s, so this is several missed pings, and matches the 8s WebRTC arrives at.
 const KCP_PEER_SILENCE_LIMIT: Duration = Duration::from_secs(8);
+
+#[inline]
+pub(crate) fn classify_close_reason_msgbox(reason: &str) -> (&'static str, &'static str, &str) {
+    if let Some(payload) = reason.strip_prefix(client::VIBE_TAKEN_OVER_PREFIX) {
+        ("vibe-taken-over", "Session Taken Over", payload)
+    } else if reason == client::VIBE_DISCONNECTED_BY_OWNER
+        || reason == "Closed manually by web console"
+    {
+        ("vibe-disconnected-by-owner", "Disconnected", "")
+    } else {
+        ("error", "Connection Error", reason)
+    }
+}
 #[cfg(feature = "unix-file-copy-paste")]
 use crate::{clipboard::try_empty_clipboard_files, clipboard_file::unix_file_clip};
 use base::{
@@ -3269,7 +3282,8 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                     Some(misc::Union::CloseReason(c)) => {
                         self.sent_close_reason = true; // The controlled end will close, no need to send close reason
-                        self.handler.msgbox("error", "Connection Error", &c, "");
+                        let (msgtype, title, text) = classify_close_reason_msgbox(&c);
+                        self.handler.msgbox(msgtype, title, text, "");
                         return false;
                     }
                     Some(misc::Union::BackNotification(notification)) => {
@@ -4993,6 +5007,28 @@ mod privacy_mode_tests {
                 "Someone turns on privacy mode, exit".to_owned(),
                 String::new(),
             )]
+        );
+    }
+
+    #[test]
+    fn classify_close_reason_routes_takeover_and_remote_disconnect() {
+        let taken_payload = r#"{"by_name":"iPhone 16 Pro","by_platform":"iOS"}"#;
+        let taken_reason = format!("{}{}", crate::client::VIBE_TAKEN_OVER_PREFIX, taken_payload);
+        assert_eq!(
+            classify_close_reason_msgbox(&taken_reason),
+            ("vibe-taken-over", "Session Taken Over", taken_payload)
+        );
+        assert_eq!(
+            classify_close_reason_msgbox(crate::client::VIBE_DISCONNECTED_BY_OWNER),
+            ("vibe-disconnected-by-owner", "Disconnected", "")
+        );
+        assert_eq!(
+            classify_close_reason_msgbox("Closed manually by web console"),
+            ("vibe-disconnected-by-owner", "Disconnected", "")
+        );
+        assert_eq!(
+            classify_close_reason_msgbox("Closed manually by the peer"),
+            ("error", "Connection Error", "Closed manually by the peer")
         );
     }
 }

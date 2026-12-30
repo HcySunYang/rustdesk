@@ -1,6 +1,9 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
@@ -9,7 +12,11 @@ use crate::{common::API_LOG_INTERVAL, ui_interface::get_builtin_option, Connecti
 use hbb_common::{
     config::{self, Config, LocalConfig},
     log,
-    tokio::{self, sync::broadcast, time::Instant},
+    tokio::{
+        self,
+        sync::{broadcast, Notify},
+        time::Instant,
+    },
 };
 use base::config::keys;
 use serde::{Deserialize, Serialize};
@@ -17,6 +24,57 @@ use serde_json::{json, Value};
 
 const UPLOAD_SYSINFO_TIMEOUT: Duration = Duration::from_secs(120);
 const TIME_CONN: Duration = Duration::from_secs(3);
+#[cfg(any(not(target_os = "ios"), test))]
+const SESSION_CHANGE_DEBOUNCE: Duration = Duration::from_millis(500);
+
+#[cfg(any(not(target_os = "ios"), test))]
+lazy_static::lazy_static! {
+    static ref SESSION_CHANGE_NOTIFY: Arc<Notify> = Arc::new(Notify::new());
+}
+#[cfg(any(not(target_os = "ios"), test))]
+static SESSION_CHANGE_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// Signals the heartbeat loop that active video remote sessions changed (connect, disconnect,
+/// `disable_video` transition, or privacy mode toggle). Coalesced with a >=500ms debounce window.
+#[cfg(not(target_os = "ios"))]
+pub fn notify_sessions_changed() {
+    SESSION_CHANGE_PENDING.store(true, Ordering::Release);
+    SESSION_CHANGE_NOTIFY.notify_one();
+}
+
+#[cfg(target_os = "ios")]
+pub fn notify_sessions_changed() {}
+
+#[cfg(any(not(target_os = "ios"), test))]
+async fn wait_for_session_change_debounced(
+    notify: &Notify,
+    pending: &AtomicBool,
+    debounce: Duration,
+) {
+    loop {
+        notify.notified().await;
+        if !pending.load(Ordering::Acquire) {
+            continue;
+        }
+        tokio::time::sleep(debounce).await;
+        pending.swap(false, Ordering::AcqRel);
+        return;
+    }
+}
+
+#[cfg(any(not(target_os = "ios"), test))]
+fn should_send_heartbeat(
+    url: &str,
+    conns_empty: bool,
+    remote_sessions_empty: bool,
+    last_reported_had_remote: bool,
+    last_sent: Option<&(String, Instant)>,
+) -> bool {
+    if !conns_empty || !remote_sessions_empty || last_reported_had_remote {
+        return true;
+    }
+    idle_heartbeat_due(url, last_sent)
+}
 
 #[cfg(any(not(target_os = "ios"), test))]
 fn idle_heartbeat_interval() -> Duration {
@@ -105,25 +163,33 @@ async fn start_hbbs_sync_async() {
         TIME_CONN,
     ));
     let mut last_sent = None;
+    let mut last_reported_had_remote = false;
     let mut info_uploaded = InfoUploaded::default();
     let mut sysinfo_ver = "".to_owned();
     loop {
         tokio::select! {
             _ = interval.tick() => {
-                let url = heartbeat_url();
-                let id = Config::get_id();
-                if url.is_empty() {
-                    *PRO.lock().unwrap() = false;
-                    continue;
-                }
-                if config::option2bool("stop-service", &Config::get_option("stop-service")) {
-                    continue;
-                }
-                let conns = Connection::alive_conns();
-                if info_uploaded.uploaded && (url != info_uploaded.url || id != info_uploaded.id) {
-                    info_uploaded.uploaded = false;
-                    *PRO.lock().unwrap() = false;
-                }
+                SESSION_CHANGE_PENDING.swap(false, Ordering::AcqRel);
+            }
+            _ = wait_for_session_change_debounced(
+                &SESSION_CHANGE_NOTIFY,
+                &SESSION_CHANGE_PENDING,
+                SESSION_CHANGE_DEBOUNCE,
+            ) => {}
+        }
+        let url = heartbeat_url();
+        let id = Config::get_id();
+        if url.is_empty() {
+            *PRO.lock().unwrap_or_else(|e| e.into_inner()) = false;
+            continue;
+        }
+        if config::option2bool("stop-service", &Config::get_option("stop-service")) {
+            continue;
+        }
+        if info_uploaded.uploaded && (url != info_uploaded.url || id != info_uploaded.id) {
+            info_uploaded.uploaded = false;
+            *PRO.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        }
                 // For Windows:
                 // We can't skip uploading sysinfo when the username is empty, because the username may
                 // always be empty before login. We also need to upload the other sysinfo info.
@@ -240,7 +306,15 @@ async fn start_hbbs_sync_async() {
                         }
                     }
                 }
-                if conns.is_empty() && !idle_heartbeat_due(&url, last_sent.as_ref()) {
+                let conns = Connection::alive_conns();
+                let remote_sessions = crate::privacy_mode::snapshot_active_remote_sessions();
+                if !should_send_heartbeat(
+                    &url,
+                    conns.is_empty(),
+                    remote_sessions.is_empty(),
+                    last_reported_had_remote,
+                    last_sent.as_ref(),
+                ) {
                     continue;
                 }
                 last_sent = Some((url.clone(), Instant::now()));
@@ -251,9 +325,15 @@ async fn start_hbbs_sync_async() {
                 if !conns.is_empty() {
                     v["conns"] = json!(conns);
                 }
+                v["remote_sessions"] = json!(remote_sessions);
                 let modified_at = LocalConfig::get_option("strategy_timestamp").parse::<i64>().unwrap_or(0);
                 v["modified_at"] = json!(modified_at);
                 let response = crate::post_request(url, v.to_string(), "").await;
+                if response.is_ok() {
+                    last_reported_had_remote = !remote_sessions.is_empty();
+                } else if !remote_sessions.is_empty() {
+                    last_reported_had_remote = true;
+                }
                 if let Err(err) = &response {
                     hbb_common::throttled_log!(API_LOG_INTERVAL, warn, "Heartbeat failed: {err:?}");
                 }
@@ -266,7 +346,7 @@ async fn start_hbbs_sync_async() {
                         }
                         if let Some(conns)  = rsp.remove("disconnect") {
                                 if let Ok(conns) = serde_json::from_value::<Vec<i32>>(conns) {
-                                    SENDER.lock().unwrap().send(conns).ok();
+                                    SENDER.lock().unwrap_or_else(|e| e.into_inner()).send(conns).ok();
                                 }
                         }
                         if let Some(strategy) = rsp.remove("strategy") {
@@ -293,8 +373,6 @@ async fn start_hbbs_sync_async() {
                         }
                     }
                 }
-            }
-        }
     }
 }
 
@@ -542,7 +620,9 @@ mod tests {
 #[cfg(test)]
 mod heartbeat_tests {
     use super::{
-        config::OVERWRITE_SETTINGS, idle_heartbeat_due, idle_heartbeat_interval, keys, Instant,
+        config::OVERWRITE_SETTINGS, idle_heartbeat_due, idle_heartbeat_interval, keys,
+        should_send_heartbeat, wait_for_session_change_debounced, AtomicBool, Duration, Instant,
+        Notify, Ordering, SESSION_CHANGE_DEBOUNCE,
     };
 
     #[tokio::test(start_paused = true)]
@@ -555,6 +635,86 @@ mod heartbeat_tests {
             "https://b.example/api/heartbeat",
             Some(&last_sent)
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn active_to_idle_transition_forces_immediate_clear_heartbeat() {
+        let url = "https://a.example/api/heartbeat";
+        let last_sent = (url.to_owned(), Instant::now());
+        tokio::time::advance(Duration::from_secs(1)).await;
+
+        // While idle with no previously reported remote sessions, 15s idle interval holds.
+        assert!(!should_send_heartbeat(
+            url,
+            true,
+            true,
+            false,
+            Some(&last_sent)
+        ));
+
+        // Active -> idle transition (last_reported_had_remote == true) MUST bypass the 15s
+        // idle interval so the server immediately clears remote_sessions to [].
+        assert!(should_send_heartbeat(
+            url,
+            true,
+            true,
+            true,
+            Some(&last_sent)
+        ));
+
+        // Non-empty remote_sessions or alive conns always send.
+        assert!(should_send_heartbeat(
+            url,
+            true,
+            false,
+            false,
+            Some(&last_sent)
+        ));
+        assert!(should_send_heartbeat(
+            url,
+            false,
+            true,
+            false,
+            Some(&last_sent)
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn session_change_notify_coalesces_bursts_with_debounce() {
+        let notify = std::sync::Arc::new(Notify::new());
+        let pending = std::sync::Arc::new(AtomicBool::new(false));
+
+        let n = notify.clone();
+        let p = pending.clone();
+        let handle = tokio::spawn(async move {
+            wait_for_session_change_debounced(&n, &p, SESSION_CHANGE_DEBOUNCE).await;
+        });
+
+        // Burst two rapid notifications (e.g. atomic takeover new-conn + old-conn drop).
+        pending.store(true, Ordering::Release);
+        notify.notify_one();
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(100)).await;
+        pending.store(true, Ordering::Release);
+        notify.notify_one();
+
+        // Still inside the 500ms debounce window.
+        assert!(!handle.is_finished());
+
+        tokio::time::advance(Duration::from_millis(400)).await;
+        handle.await.unwrap();
+        assert!(!pending.load(Ordering::Acquire));
+
+        // Leftover permit from the second notify_one() must NOT trigger a duplicate wakeup
+        // because pending is already false.
+        let n2 = notify.clone();
+        let p2 = pending.clone();
+        let second = tokio::time::timeout(
+            Duration::from_millis(600),
+            wait_for_session_change_debounced(&n2, &p2, SESSION_CHANGE_DEBOUNCE),
+        )
+        .await;
+        assert!(second.is_err(), "stale permit without pending must not wake");
     }
 
     #[test]

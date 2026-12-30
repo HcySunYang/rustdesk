@@ -19,7 +19,7 @@ use std::{
     ops::Deref,
     str::FromStr,
     sync::{
-        atomic::{AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc::{self, RecvTimeoutError},
         Arc, Mutex, RwLock,
     },
@@ -121,6 +121,11 @@ pub const LOGIN_MSG_2FA_WRONG: &str = "Wrong 2FA Code";
 pub const REQUIRE_2FA: &'static str = "2FA Required";
 pub const LOGIN_MSG_NO_PASSWORD_ACCESS: &str = "No Password Access";
 pub const LOGIN_MSG_OFFLINE: &str = "Offline";
+#[allow(dead_code)]
+pub const VIBE_TAKEOVER_ACTIVE_SESSION_KEY: &str = "vibe-takeover-active-session";
+pub const VIBE_REMOTE_OCCUPIED_PREFIX: &str = "VIBE_REMOTE_OCCUPIED:";
+pub const VIBE_TAKEN_OVER_PREFIX: &str = "VIBE_TAKEN_OVER:";
+pub const VIBE_DISCONNECTED_BY_OWNER: &str = "VIBE_DISCONNECTED_BY_OWNER";
 pub const LOGIN_SCREEN_WAYLAND: &str = "Wayland login screen is not supported";
 #[cfg(target_os = "linux")]
 pub const SCRAP_UBUNTU_HIGHER_REQUIRED: &str = "ubuntu-21-04-required";
@@ -3765,6 +3770,14 @@ pub struct LoginConfigHandler {
     pub record_state: bool,
     pub record_permission: bool,
     pub disable_video: bool,
+    /// Ephemeral, in-memory one-shot flag armed by `session_set_common` for the
+    /// next connection handshake (`Hash` round). Never persisted to disk.
+    pending_takeover_active_session: AtomicBool,
+    /// In-flight handshake takeover state moved from `pending_takeover_active_session`
+    /// at the start of `handle_hash`. Survives same-connection password/2FA retries
+    /// and is deterministically reset on the next `begin_login_handshake()`,
+    /// `handle_peer_info()`, or terminal `handle_login_error()`.
+    active_login_takeover: AtomicBool,
 }
 
 impl Deref for LoginConfigHandler {
@@ -4752,6 +4765,7 @@ impl LoginConfigHandler {
     /// * `username` - The name of the peer.
     /// * `pi` - The peer info.
     pub fn handle_peer_info(&mut self, pi: &PeerInfo) {
+        self.clear_active_login_takeover();
         if !pi.version.is_empty() {
             self.version = hbb_common::get_version_number(&pi.version);
         }
@@ -4865,6 +4879,43 @@ impl LoginConfigHandler {
         serde_json::to_string::<HashMap<String, String>>(&x).unwrap_or_default()
     }
 
+    /// Arm or clear the ephemeral one-shot takeover flag for the next video desktop handshake.
+    #[inline]
+    pub fn set_takeover_active_session(&self, takeover: bool) {
+        self.pending_takeover_active_session
+            .store(takeover, Ordering::SeqCst);
+        if !takeover {
+            self.active_login_takeover.store(false, Ordering::SeqCst);
+        }
+    }
+
+    #[inline]
+    pub fn is_takeover_active_session(&self) -> bool {
+        self.pending_takeover_active_session.load(Ordering::SeqCst)
+    }
+
+    /// Atomically binds the armed one-shot takeover flag to this single connection handshake
+    /// (`Hash` round). Any subsequent reconnect starts a new handshake with `active = false`
+    /// unless explicitly re-armed.
+    #[inline]
+    pub fn begin_login_handshake(&self) -> bool {
+        let armed = self
+            .pending_takeover_active_session
+            .swap(false, Ordering::SeqCst);
+        self.active_login_takeover.store(armed, Ordering::SeqCst);
+        armed
+    }
+
+    #[inline]
+    pub fn is_active_login_takeover(&self) -> bool {
+        self.active_login_takeover.load(Ordering::SeqCst)
+    }
+
+    #[inline]
+    pub fn clear_active_login_takeover(&self) {
+        self.active_login_takeover.store(false, Ordering::SeqCst);
+    }
+
     /// Create a [`Message`] for login.
     fn create_login_msg(
         &self,
@@ -4946,13 +4997,32 @@ impl LoginConfigHandler {
         } else {
             Default::default()
         };
+        let mut option = self.get_option_message(true);
+        if self.conn_type == ConnType::DEFAULT_CONN && !self.disable_video {
+            // Read the handshake-scoped takeover state (bound once in `handle_hash`), so
+            // same-connection retries after `LOGIN_MSG_PASSWORD_WRONG` or empty-password
+            // probes keep the confirmed intent while new connections never inherit stale state.
+            let takeover = if self.skips_saved_password() {
+                self.clear_active_login_takeover();
+                false
+            } else {
+                self.is_active_login_takeover()
+            };
+            let opt = option.get_or_insert_with(OptionMessage::new);
+            opt.takeover_active_session = if takeover {
+                BoolOption::Yes
+            } else {
+                BoolOption::No
+            }
+            .into();
+        }
         let mut lr = LoginRequest {
             username: pure_id,
             password: password.into(),
             my_id,
             my_name: display_name,
             my_platform,
-            option: self.get_option_message(true).into(),
+            option: option.into(),
             session_id: self.session_id,
             version: crate::VERSION.to_string(),
             os_login,
@@ -5720,6 +5790,13 @@ pub fn handle_login_error(
     err: &str,
     interface: &impl Interface,
 ) -> bool {
+    if let Some(payload) = err.strip_prefix(VIBE_REMOTE_OCCUPIED_PREFIX) {
+        lc.read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear_active_login_takeover();
+        interface.msgbox("vibe-remote-occupied", "Remote Occupied", payload, "");
+        return false;
+    }
     if err == LOGIN_MSG_PASSWORD_EMPTY {
         lc.write().unwrap().password = Default::default();
         interface.msgbox("input-password", "Password Required", "", "");
@@ -5751,6 +5828,11 @@ pub fn handle_login_error(
         true
     } else if LOGIN_ERROR_MAP.contains_key(err) {
         if let Some(msgbox_info) = LOGIN_ERROR_MAP.get(err) {
+            if !msgbox_info.try_again {
+                lc.read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear_active_login_takeover();
+            }
             interface.msgbox(
                 msgbox_info.msgtype,
                 msgbox_info.title,
@@ -5760,9 +5842,15 @@ pub fn handle_login_error(
             msgbox_info.try_again
         } else {
             // unreachable!
+            lc.read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear_active_login_takeover();
             false
         }
     } else {
+        lc.read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear_active_login_takeover();
         if err.contains(SCRAP_X11_REQUIRED) {
             interface.msgbox("error", "Login Error", err, SCRAP_X11_REF_URL);
         } else {
@@ -5867,7 +5955,11 @@ pub async fn handle_hash(
     trust: &mut crate::trusted_devices::client::Session,
     peer: &mut Stream,
 ) -> bool {
-    lc.write().unwrap().hash = hash.clone();
+    {
+        let mut guard = lc.write().unwrap_or_else(|e| e.into_inner());
+        guard.hash = hash.clone();
+        guard.begin_login_handshake();
+    }
     // Take care of password application order
 
     // switch_uuid
@@ -7634,6 +7726,335 @@ mod auto_login_tests {
         // Runtime privacy off must stay memory-only and not write false back to disk.
         lc.set_session_privacy_mode("privacy_mode_impl_macos".to_owned(), false);
         assert!(!lc.get_toggle_option("privacy-mode"));
+    }
+
+    #[test]
+    fn takeover_active_session_one_shot_and_conn_type_negotiation() {
+        struct PeerConfigCleanup(String);
+        impl Drop for PeerConfigCleanup {
+            fn drop(&mut self) {
+                PeerConfig::remove(&self.0);
+            }
+        }
+        let peer_id = format!("vibe_takeover_oneshot_test_{}", std::process::id());
+        PeerConfig::remove(&peer_id);
+        let _cleanup = PeerConfigCleanup(peer_id.clone());
+
+        let mut lc = LoginConfigHandler::default();
+        lc.id = peer_id;
+        lc.conn_type = ConnType::DEFAULT_CONN;
+
+        // 1. Default video desktop handshake declares protocol support via BoolOption::No.
+        assert!(!lc.begin_login_handshake());
+        let msg0 = lc.create_login_msg(String::new(), String::new(), vec![1, 2, 3]);
+        assert_eq!(
+            msg0.login_request()
+                .option
+                .takeover_active_session
+                .enum_value(),
+            Ok(BoolOption::No)
+        );
+
+        // 2. Arming one-shot takeover:
+        //    - get_option_message() (used by runtime P2P upgrade) MUST NOT consume flag or set it.
+        //    - begin_login_handshake() atomically moves pending -> active and consumes pending.
+        //    - create_login_msg() within this handshake emits BoolOption::Yes.
+        //    - handle_peer_info() clears active; next reconnect's begin_login_handshake() emits No.
+        lc.set_takeover_active_session(true);
+        let runtime_opt = lc.get_option_message(true).expect("expected OptionMessage");
+        assert_eq!(
+            runtime_opt.takeover_active_session.enum_value(),
+            Ok(BoolOption::NotSet)
+        );
+        assert!(lc.is_takeover_active_session());
+
+        assert!(lc.begin_login_handshake());
+        assert!(!lc.is_takeover_active_session());
+        assert!(lc.is_active_login_takeover());
+
+        let msg1 = lc.create_login_msg(String::new(), String::new(), vec![1, 2, 3]);
+        assert_eq!(
+            msg1.login_request()
+                .option
+                .takeover_active_session
+                .enum_value(),
+            Ok(BoolOption::Yes)
+        );
+        lc.handle_peer_info(&PeerInfo::default());
+        assert!(!lc.is_active_login_takeover());
+
+        // Subsequent ordinary reconnect starts a new handshake without re-arming -> No.
+        assert!(!lc.begin_login_handshake());
+        let msg2 = lc.create_login_msg(String::new(), String::new(), vec![1, 2, 3]);
+        assert_eq!(
+            msg2.login_request()
+                .option
+                .takeover_active_session
+                .enum_value(),
+            Ok(BoolOption::No)
+        );
+
+        // 3. Dropped empty-password probe MUST NOT leak takeover into a subsequent reconnect:
+        //    even if neither handle_peer_info nor handle_login_error runs before disconnect,
+        //    the next connection's begin_login_handshake() resets active_login_takeover to false.
+        lc.set_takeover_active_session(true);
+        assert!(lc.begin_login_handshake());
+        let probe = lc.create_login_msg(String::new(), String::new(), Vec::new());
+        assert_eq!(
+            probe
+                .login_request()
+                .option
+                .takeover_active_session
+                .enum_value(),
+            Ok(BoolOption::Yes)
+        );
+        assert!(!lc.is_takeover_active_session());
+        assert!(lc.is_active_login_takeover());
+        // Simulate connection drop and subsequent ordinary reconnect (no re-arm).
+        assert!(!lc.begin_login_handshake());
+        assert!(!lc.is_active_login_takeover());
+        let reconnect_msg = lc.create_login_msg(String::new(), String::new(), vec![9, 9, 9]);
+        assert_eq!(
+            reconnect_msg
+                .login_request()
+                .option
+                .takeover_active_session
+                .enum_value(),
+            Ok(BoolOption::No)
+        );
+
+        // 4. Request-approval (Click) must never emit BoolOption::Yes even if armed.
+        lc.set_takeover_active_session(true);
+        assert!(lc.begin_login_handshake());
+        assert!(lc.set_login_method("request-approval"));
+        let click_msg = lc.create_login_msg(String::new(), String::new(), Vec::new());
+        assert_eq!(
+            click_msg
+                .login_request()
+                .option
+                .takeover_active_session
+                .enum_value(),
+            Ok(BoolOption::No)
+        );
+        assert!(!lc.is_active_login_takeover());
+        lc.login_method = login_method::LoginMethod::Automatic;
+
+        // 5. KVM (disable_video=true) and non-desktop ConnTypes leave takeover_active_session NotSet.
+        lc.set_takeover_active_session(true);
+        assert!(lc.begin_login_handshake());
+        lc.disable_video = true;
+        let kvm_msg = lc.create_login_msg(String::new(), String::new(), vec![1]);
+        assert_eq!(
+            kvm_msg
+                .login_request()
+                .option
+                .takeover_active_session
+                .enum_value(),
+            Ok(BoolOption::NotSet)
+        );
+        lc.disable_video = false;
+        for conn_type in [
+            ConnType::FILE_TRANSFER,
+            ConnType::TERMINAL,
+            ConnType::PORT_FORWARD,
+            ConnType::VIEW_CAMERA,
+        ] {
+            lc.conn_type = conn_type;
+            let aux_msg = lc.create_login_msg(String::new(), String::new(), vec![1]);
+            assert_eq!(
+                aux_msg
+                    .login_request()
+                    .option
+                    .takeover_active_session
+                    .enum_value(),
+                Ok(BoolOption::NotSet)
+            );
+        }
+    }
+
+    #[test]
+    fn handle_login_error_routes_vibe_remote_occupied_and_preserves_same_conn_retry_takeover() {
+        #[derive(Clone)]
+        struct MockLoginInterface {
+            lc: Arc<RwLock<LoginConfigHandler>>,
+            msgboxes: Arc<Mutex<Vec<(String, String, String, String)>>>,
+        }
+
+        #[async_trait]
+        impl Interface for MockLoginInterface {
+            fn send(&self, _data: Data) {}
+            fn msgbox(&self, msgtype: &str, title: &str, text: &str, link: &str) {
+                self.msgboxes.lock().unwrap().push((
+                    msgtype.to_owned(),
+                    title.to_owned(),
+                    text.to_owned(),
+                    link.to_owned(),
+                ));
+            }
+            fn handle_login_error(&self, _err: &str) -> bool {
+                false
+            }
+            fn handle_peer_info(&self, _pi: PeerInfo) {}
+            fn set_multiple_windows_session(&self, _sessions: Vec<WindowsSession>) {}
+            fn get_lch(&self) -> Arc<RwLock<LoginConfigHandler>> {
+                self.lc.clone()
+            }
+            async fn handle_hash(
+                &self,
+                _pass: &str,
+                _hash: Hash,
+                _trust: &mut crate::trusted_devices::client::Session,
+                _peer: &mut Stream,
+            ) -> bool {
+                false
+            }
+            async fn handle_login_from_ui(
+                &self,
+                _os_username: String,
+                _os_password: String,
+                _password: String,
+                _remember: bool,
+                _trust: &mut crate::trusted_devices::client::Session,
+                _peer: &mut Stream,
+            ) {
+            }
+            async fn handle_test_delay(&self, _t: TestDelay, _peer: &mut Stream) {}
+        }
+
+        struct PeerConfigCleanup(String);
+        impl Drop for PeerConfigCleanup {
+            fn drop(&mut self) {
+                PeerConfig::remove(&self.0);
+            }
+        }
+        let peer_id = format!("vibe_takeover_retry_test_{}", std::process::id());
+        PeerConfig::remove(&peer_id);
+        let _cleanup = PeerConfigCleanup(peer_id.clone());
+
+        let lc = Arc::new(RwLock::new(LoginConfigHandler::default()));
+        {
+            let mut guard = lc.write().unwrap();
+            guard.id = peer_id;
+            guard.conn_type = ConnType::DEFAULT_CONN;
+        }
+        let iface = MockLoginInterface {
+            lc: lc.clone(),
+            msgboxes: Arc::new(Mutex::new(Vec::new())),
+        };
+
+        // 1. Same-connection password/VrTicket retry preserves active_login_takeover:
+        //    armed -> begin_login_handshake -> first LoginRequest(Yes) -> LOGIN_MSG_PASSWORD_WRONG
+        //    -> manual retry create_login_msg(valid_pw) STILL emits BoolOption::Yes -> handle_peer_info clears.
+        {
+            let mut guard = lc.write().unwrap();
+            guard.set_takeover_active_session(true);
+            guard.password_source = PasswordSource::VrTicket;
+            assert!(guard.begin_login_handshake());
+            let first = guard.create_login_msg(String::new(), String::new(), vec![1, 2, 3]);
+            assert_eq!(
+                first
+                    .login_request()
+                    .option
+                    .takeover_active_session
+                    .enum_value(),
+                Ok(BoolOption::Yes)
+            );
+        }
+        assert!(handle_login_error(lc.clone(), LOGIN_MSG_PASSWORD_WRONG, &iface));
+        assert!(lc.read().unwrap().is_active_login_takeover());
+        assert!(!lc.read().unwrap().is_takeover_active_session());
+        {
+            let mut guard = lc.write().unwrap();
+            let retry = guard.create_login_msg(String::new(), String::new(), vec![4, 5, 6]);
+            assert_eq!(
+                retry
+                    .login_request()
+                    .option
+                    .takeover_active_session
+                    .enum_value(),
+                Ok(BoolOption::Yes)
+            );
+            guard.handle_peer_info(&PeerInfo::default());
+            assert!(!guard.is_active_login_takeover());
+        }
+        iface.msgboxes.lock().unwrap().clear();
+
+        // 2. VIBE_REMOTE_OCCUPIED routes to msgbox("vibe-remote-occupied", ...), clears active
+        //    handshake takeover, and does NOT clobber a pending flag armed for the next reconnect.
+        {
+            let guard = lc.read().unwrap();
+            guard.set_takeover_active_session(true);
+            assert!(guard.begin_login_handshake());
+            // Re-arm pending as if user confirmed takeover for next reconnect.
+            guard.set_takeover_active_session(true);
+        }
+        let payload = r#"{"count":1,"controllers":[{"name":"MacBook Air","platform":"macOS"}],"privacy_mode":true}"#;
+        let err = format!("{VIBE_REMOTE_OCCUPIED_PREFIX}{payload}");
+        assert!(!handle_login_error(lc.clone(), &err, &iface));
+        assert!(!lc.read().unwrap().is_active_login_takeover());
+        assert!(lc.read().unwrap().is_takeover_active_session());
+        assert_eq!(
+            *iface.msgboxes.lock().unwrap(),
+            vec![(
+                "vibe-remote-occupied".to_owned(),
+                "Remote Occupied".to_owned(),
+                payload.to_owned(),
+                String::new(),
+            )]
+        );
+    }
+
+    #[cfg(feature = "flutter")]
+    #[test]
+    fn session_set_common_arms_and_clears_one_shot_takeover() {
+        let remote_id = hbb_common::config::LocalConfig::get_remote_id();
+        let session_id = uuid::Uuid::new_v4();
+        let peer_id = format!("takeover-ffi-{}", session_id);
+        let result = crate::flutter_ffi::session_add_sync(
+            session_id,
+            peer_id,
+            false,
+            false,
+            false,
+            false,
+            false,
+            String::new(),
+            false,
+            String::new(),
+            false,
+            None,
+            String::new(),
+        );
+        assert!(result.0.is_empty(), "{}", result.0);
+
+        crate::flutter_ffi::session_set_common(
+            session_id,
+            VIBE_TAKEOVER_ACTIVE_SESSION_KEY.to_owned(),
+            "Y".to_owned(),
+        );
+        let armed = crate::flutter::sessions::get_session_by_session_id(&session_id)
+            .expect("session should exist")
+            .lc
+            .read()
+            .unwrap()
+            .is_takeover_active_session();
+        assert!(armed);
+
+        crate::flutter_ffi::session_set_common(
+            session_id,
+            VIBE_TAKEOVER_ACTIVE_SESSION_KEY.to_owned(),
+            "N".to_owned(),
+        );
+        let cleared = crate::flutter::sessions::get_session_by_session_id(&session_id)
+            .expect("session should exist")
+            .lc
+            .read()
+            .unwrap()
+            .is_takeover_active_session();
+        assert!(!cleared);
+
+        crate::flutter::sessions::remove_session_by_session_id(&session_id);
+        hbb_common::config::LocalConfig::set_remote_id(&remote_id);
     }
 }
 

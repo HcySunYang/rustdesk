@@ -367,6 +367,11 @@ impl SessionKey {
     pub(crate) fn peer_id(&self) -> &str {
         &self.peer_id
     }
+
+    #[inline]
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -621,6 +626,8 @@ const SEC30: Duration = Duration::from_secs(30);
 const SERVER_KCP_PEER_SILENCE_LIMIT: Duration = Duration::from_secs(8);
 const SERVER_UNANSWERED_PROBE_TIMEOUT: Duration = Duration::from_secs(12);
 const PRIVACY_MODE_OCCUPIED_LOGIN_ERROR: &str = "Someone turns on privacy mode, exit";
+const REMOTE_OCCUPIED_UNAUTHORIZED_LOGIN_ERROR: &str = "Another device is controlling this computer";
+const TAKEOVER_CLOSE_SEND_TIMEOUT_MS: u64 = 500;
 const H1: Duration = Duration::from_secs(3600);
 const MILLI1: Duration = Duration::from_millis(1);
 const SEND_TIMEOUT_VIDEO: u64 = 12_000;
@@ -667,6 +674,23 @@ fn should_reject_unauthed_click_approve_in_privacy_mode(
         || (approve_mode == ApproveMode::Both && !has_valid_password)
 }
 
+#[inline]
+fn format_taken_over_close_reason(by_name: &str, by_platform: &str) -> String {
+    #[derive(serde::Serialize)]
+    struct TakenOverPayload<'a> {
+        by_name: &'a str,
+        by_platform: &'a str,
+    }
+    let payload = TakenOverPayload {
+        by_name,
+        by_platform,
+    };
+    let json = serde_json::to_string(&payload)
+        .unwrap_or_else(|_| r#"{"by_name":"","by_platform":""}"#.to_owned());
+    format!("{}{}", crate::client::VIBE_TAKEN_OVER_PREFIX, json)
+}
+
+#[cfg(test)]
 #[inline]
 fn can_enable_video_in_privacy_mode(my_conn_id: i32, privacy_owner_id: Option<i32>) -> bool {
     !matches!(
@@ -1635,8 +1659,11 @@ impl Connection {
                 },
                 Ok(conns) = hbbs_rx.recv() => {
                     if conns.contains(&id) {
-                        conn.send_close_reason_no_retry("Closed manually by web console").await;
-                        conn.on_close("web console", true).await;
+                        conn.send_close_reason_no_retry_timeout(
+                            crate::client::VIBE_DISCONNECTED_BY_OWNER,
+                            TAKEOVER_CLOSE_SEND_TIMEOUT_MS,
+                        ).await;
+                        conn.on_close("disconnected remotely by owner", true).await;
                         break;
                     }
                 }
@@ -1652,6 +1679,19 @@ impl Connection {
                         }
                         ipc::Data::CloseSuperseded => {
                             conn.on_close("superseded by reconnect", false).await;
+                            break;
+                        }
+                        ipc::Data::CloseTakenOver { by_name, by_platform } => {
+                            let reason = format_taken_over_close_reason(&by_name, &by_platform);
+                            conn.send_close_reason_no_retry_timeout(
+                                &reason,
+                                TAKEOVER_CLOSE_SEND_TIMEOUT_MS,
+                            ).await;
+                            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                            if conn.peer_keyboard_enabled() {
+                                input_service::release_device_modifiers();
+                            }
+                            conn.on_close("taken over by another device", false).await;
                             break;
                         }
                         #[cfg(windows)]
@@ -2179,6 +2219,15 @@ impl Connection {
                 .is_some_and(|o| o.disable_video.enum_value() == Ok(BoolOption::Yes))
     }
 
+    #[inline]
+    fn requested_takeover_active_session(&self) -> BoolOption {
+        self.options_in_login
+            .as_ref()
+            .or(self.lr.option.as_ref())
+            .and_then(|o| o.takeover_active_session.enum_value().ok())
+            .unwrap_or(BoolOption::NotSet)
+    }
+
     async fn check_whitelist(&mut self, addr: &SocketAddr) -> bool {
         let whitelist = ip_whitelist_entries(&Config::get_option("whitelist"));
         if !whitelist.is_empty()
@@ -2679,29 +2728,53 @@ impl Connection {
             self.disable_video = true;
         }
         let my_id = self.inner.id();
-        // Enforce privacy mode across ALL `AuthConnType::Remote` sessions (including
-        // `disable_video == true` KVM sessions, which still have input/clipboard access and
-        // can toggle `disable_video` at runtime). Only authenticated non-Click video-remote
-        // connections from the same device (`peer_id`) may take over an active owner.
-        let allow_privacy_takeover =
-            !self.disable_video && self.conn_audit_primary_auth != ConnAuditPrimaryAuth::Click;
+        // Unified single-control exclusivity and privacy mode admission under a single
+        // PRIVACY_MODE -> AUTHED_CONNS lock order. Only strongly authenticated (non-Click)
+        // video-remote sessions may learn active controller details or take over control
+        // (silently for same-device reconnects, or with explicit `takeover_active_session == Yes`
+        // for another device).
+        let is_strong_auth = self.conn_audit_primary_auth != ConnAuditPrimaryAuth::Click;
+        let takeover_intent = self.requested_takeover_active_session();
+        let by_name =
+            privacy_mode::sanitize_peer_field(&self.lr.my_name, privacy_mode::PEER_NAME_MAX_CHARS);
+        let by_platform = privacy_mode::sanitize_peer_field(
+            &self.lr.my_platform,
+            privacy_mode::PEER_PLATFORM_MAX_CHARS,
+        );
         #[cfg(target_os = "macos")]
-        let prefer_adopt_orphan =
-            allow_privacy_takeover && self.privacy_mode && self.keyboard && Self::host_auto_privacy_on_incoming();
+        let prefer_adopt_orphan = !self.disable_video
+            && is_strong_auth
+            && self.privacy_mode
+            && self.keyboard
+            && Self::host_auto_privacy_on_incoming();
         #[cfg(not(target_os = "macos"))]
         let prefer_adopt_orphan = false;
         if auth_conn_type == AuthConnType::Remote {
-            let pre_check = privacy_mode::admit_or_transfer_remote_owner(
+            let pre_check = privacy_mode::admit_or_transfer_remote_session(
                 my_id,
                 &self.lr.my_id,
-                allow_privacy_takeover,
+                self.disable_video,
+                is_strong_auth,
+                takeover_intent,
                 prefer_adopt_orphan,
                 false,
             );
-            if matches!(pre_check, privacy_mode::RemotePrivacyAdmission::RejectOccupied) {
-                self.send_login_error(PRIVACY_MODE_OCCUPIED_LOGIN_ERROR)
-                    .await;
-                return false;
+            match pre_check {
+                privacy_mode::RemoteSessionAdmission::RejectOccupied(payload) => {
+                    self.send_login_error(payload.to_login_error()).await;
+                    return false;
+                }
+                privacy_mode::RemoteSessionAdmission::RejectLegacyPrivacyOccupied => {
+                    self.send_login_error(PRIVACY_MODE_OCCUPIED_LOGIN_ERROR)
+                        .await;
+                    return false;
+                }
+                privacy_mode::RemoteSessionAdmission::RejectUnauthorizedOccupied => {
+                    self.send_login_error(REMOTE_OCCUPIED_UNAUTHORIZED_LOGIN_ERROR)
+                        .await;
+                    return false;
+                }
+                _ => {}
             }
         }
         self.authorized = true;
@@ -2725,28 +2798,66 @@ impl Connection {
         ));
         let mut privacy_taken_over_impl_key: Option<String> = None;
         if auth_conn_type == AuthConnType::Remote {
-            match privacy_mode::admit_or_transfer_remote_owner(
+            let dispatch_evictions =
+                |evict_superseded: Vec<mpsc::UnboundedSender<ipc::Data>>,
+                 evict_taken_over: Vec<mpsc::UnboundedSender<ipc::Data>>| {
+                    for sender in evict_superseded {
+                        let _ = sender.send(ipc::Data::CloseSuperseded);
+                    }
+                    for sender in evict_taken_over {
+                        let _ = sender.send(ipc::Data::CloseTakenOver {
+                            by_name: by_name.clone(),
+                            by_platform: by_platform.clone(),
+                        });
+                    }
+                };
+            match privacy_mode::admit_or_transfer_remote_session(
                 my_id,
                 &self.lr.my_id,
-                allow_privacy_takeover,
+                self.disable_video,
+                is_strong_auth,
+                takeover_intent,
                 prefer_adopt_orphan,
                 true,
             ) {
-                privacy_mode::RemotePrivacyAdmission::AllowNormal => {}
-                privacy_mode::RemotePrivacyAdmission::Transferred {
-                    owner_id,
-                    old_sender,
-                    impl_key,
+                privacy_mode::RemoteSessionAdmission::AllowNormal => {}
+                privacy_mode::RemoteSessionAdmission::Evict {
+                    evict_superseded,
+                    evict_taken_over,
                 } => {
-                    let _ = old_sender.send(ipc::Data::CloseSuperseded);
-                    privacy_taken_over_impl_key = Some(impl_key);
+                    let taken_count = evict_taken_over.len();
+                    let sup_count = evict_superseded.len();
+                    dispatch_evictions(evict_superseded, evict_taken_over);
                     log::info!(
-                        "#{} atomically took over privacy mode from #{}",
+                        "#{} took exclusive desktop control (superseded={}, taken_over={})",
                         my_id,
-                        owner_id
+                        sup_count,
+                        taken_count
                     );
                 }
-                privacy_mode::RemotePrivacyAdmission::AdoptedOrphan { owner_id, impl_key } => {
+                privacy_mode::RemoteSessionAdmission::TransferredPrivacy {
+                    owner_id,
+                    impl_key,
+                    evict_superseded,
+                    evict_taken_over,
+                } => {
+                    let taken_count = evict_taken_over.len();
+                    dispatch_evictions(evict_superseded, evict_taken_over);
+                    privacy_taken_over_impl_key = Some(impl_key);
+                    log::info!(
+                        "#{} atomically took over privacy mode from #{} (taken_over={})",
+                        my_id,
+                        owner_id,
+                        taken_count
+                    );
+                }
+                privacy_mode::RemoteSessionAdmission::AdoptedOrphanPrivacy {
+                    owner_id,
+                    impl_key,
+                    evict_superseded,
+                    evict_taken_over,
+                } => {
+                    dispatch_evictions(evict_superseded, evict_taken_over);
                     privacy_taken_over_impl_key = Some(impl_key);
                     log::info!(
                         "#{} adopted orphaned privacy mode from #{}",
@@ -2754,10 +2865,23 @@ impl Connection {
                         owner_id
                     );
                 }
-                privacy_mode::RemotePrivacyAdmission::RejectOccupied => {
+                privacy_mode::RemoteSessionAdmission::RejectOccupied(payload) => {
+                    self.authed_conn_id = None;
+                    self.authorized = false;
+                    self.send_login_error(payload.to_login_error()).await;
+                    return false;
+                }
+                privacy_mode::RemoteSessionAdmission::RejectLegacyPrivacyOccupied => {
                     self.authed_conn_id = None;
                     self.authorized = false;
                     self.send_login_error(PRIVACY_MODE_OCCUPIED_LOGIN_ERROR)
+                        .await;
+                    return false;
+                }
+                privacy_mode::RemoteSessionAdmission::RejectUnauthorizedOccupied => {
+                    self.authed_conn_id = None;
+                    self.authorized = false;
+                    self.send_login_error(REMOTE_OCCUPIED_UNAUTHORIZED_LOGIN_ERROR)
                         .await;
                     return false;
                 }
@@ -6307,12 +6431,9 @@ impl Connection {
                         );
                     }
                 } else if !next && self.disable_video {
-                    if !can_enable_video_in_privacy_mode(
-                        self.inner.id(),
-                        privacy_mode::get_privacy_mode_conn_id(),
-                    ) {
+                    if !privacy_mode::try_enable_video_for_remote(self.inner.id()) {
                         log::warn!(
-                            "#{} rejected disable_video=No while privacy mode is owned by another connection",
+                            "#{} rejected disable_video=No while privacy mode or single-control desktop is owned by another connection",
                             self.inner.id()
                         );
                     } else {
@@ -6323,7 +6444,7 @@ impl Connection {
                         }
                         if let Some(authed) = self.authed_conn_id.as_mut() {
                             authed.ensure_video_qos_registered();
-                            authed.set_disable_video(false);
+                            authed.notify_video_state_changed();
                         }
                         #[cfg(target_os = "macos")]
                         wake_macos_display_for_video_session();
@@ -6977,6 +7098,19 @@ impl Connection {
         let mut msg_out = Message::new();
         msg_out.set_misc(misc);
         self.send(msg_out).await;
+        raii::AuthedConnID::check_remove_session(self.inner.id(), self.session_key());
+    }
+
+    async fn send_close_reason_no_retry_timeout(&mut self, reason: &str, timeout_ms: u64) {
+        let mut misc = Misc::new();
+        if reason.is_empty() {
+            misc.set_close_reason("Closed manually by the peer".to_string());
+        } else {
+            misc.set_close_reason(reason.to_string());
+        }
+        let mut msg_out = Message::new();
+        msg_out.set_misc(misc);
+        let _ = hbb_common::timeout(timeout_ms, self.stream.send(&msg_out)).await;
         raii::AuthedConnID::check_remove_session(self.inner.id(), self.session_key());
     }
 
@@ -7647,6 +7781,7 @@ impl Connection {
             && Self::is_bool_option_not_set(option.terminal_persistent)
             && Self::is_bool_option_not_set(option.show_my_cursor)
             && Self::is_bool_option_not_set(option.disable_video)
+            && Self::is_bool_option_not_set(option.takeover_active_session)
     }
 
     fn is_connection_housekeeping_message(msg: &Message) -> bool {
@@ -7793,7 +7928,8 @@ impl Connection {
             && Self::is_bool_option_not_set(option.disable_camera)
             && Self::is_bool_option_not_set(option.terminal_persistent)
             && Self::is_bool_option_not_set(option.show_my_cursor)
-            && Self::is_bool_option_not_set(option.disable_video))
+            && Self::is_bool_option_not_set(option.disable_video)
+            && Self::is_bool_option_not_set(option.takeover_active_session))
     }
 
     fn option_has_non_terminal_login_field(option: &OptionMessage) -> bool {
@@ -7818,6 +7954,7 @@ impl Connection {
             || !Self::is_bool_option_not_set(option.disable_camera)
             || !Self::is_bool_option_not_set(option.show_my_cursor)
             || !Self::is_bool_option_not_set(option.disable_video)
+            || !Self::is_bool_option_not_set(option.takeover_active_session)
     }
 
     fn option_has_any_field(option: &OptionMessage) -> bool {
@@ -8561,6 +8698,9 @@ pub struct AuthedConn {
     pub conn_type: AuthConnType,
     pub disable_video: bool,
     pub session_key: SessionKey,
+    pub peer_name: String,
+    pub platform: String,
+    pub connected_at: i64,
     pub sender: mpsc::UnboundedSender<Data>,
     pub printer: bool,
 }
@@ -8618,15 +8758,30 @@ pub mod raii {
                 && lr.my_platform == hbb_common::whoami::Platform::Windows.to_string();
             let disable_video =
                 conn_type == crate::server::AuthConnType::Remote && !register_video_qos;
+            let peer_name = privacy_mode::sanitize_peer_field(
+                &lr.my_name,
+                privacy_mode::PEER_NAME_MAX_CHARS,
+            );
+            let platform = privacy_mode::sanitize_peer_field(
+                &lr.my_platform,
+                privacy_mode::PEER_PLATFORM_MAX_CHARS,
+            );
+            let connected_at = hbb_common::get_time() / 1000;
             AUTHED_CONNS.lock().unwrap().push(AuthedConn {
                 conn_id,
                 conn_type,
                 disable_video,
                 session_key,
+                peer_name,
+                platform,
+                connected_at,
                 sender,
                 printer,
             });
             Self::check_wake_lock();
+            if conn_type == crate::server::AuthConnType::Remote && !disable_video {
+                crate::hbbs_http::sync::notify_sessions_changed();
+            }
             use std::sync::Once;
             static _ONCE: Once = Once::new();
             _ONCE.call_once(|| {
@@ -8682,6 +8837,14 @@ pub mod raii {
             }
             if changed {
                 Self::check_wake_lock();
+                crate::hbbs_http::sync::notify_sessions_changed();
+            }
+        }
+
+        pub fn notify_video_state_changed(&self) {
+            if self.1 == AuthConnType::Remote {
+                Self::check_wake_lock();
+                crate::hbbs_http::sync::notify_sessions_changed();
             }
         }
 
@@ -8801,11 +8964,15 @@ pub mod raii {
 
     impl Drop for AuthedConnID {
         fn drop(&mut self) {
+            let was_video_remote = self.1 == AuthConnType::Remote && self.2;
             self.unregister_video_qos();
             // Clear per-connection state to avoid stale behavior if conn ids are reused.
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             clear_relative_mouse_active(self.0);
             AUTHED_CONNS.lock().unwrap().retain(|c| c.conn_id != self.0);
+            if was_video_remote {
+                crate::hbbs_http::sync::notify_sessions_changed();
+            }
             let remote_count = AUTHED_CONNS
                 .lock()
                 .unwrap()
@@ -11012,6 +11179,9 @@ mod test {
             conn_type,
             disable_video: false,
             session_key,
+            peer_name: String::new(),
+            platform: String::new(),
+            connected_at: 0,
             sender: mpsc::unbounded_channel().0,
             printer: false,
         };
@@ -11093,6 +11263,9 @@ mod test {
                 name: String::new(),
                 session_id: conn_id as u64,
             },
+            peer_name: String::new(),
+            platform: String::new(),
+            connected_at: 0,
             sender: mpsc::unbounded_channel().0,
             printer: false,
         };
@@ -11280,6 +11453,9 @@ mod test {
                 name: String::new(),
                 session_id: conn_id as u64,
             },
+            peer_name: String::new(),
+            platform: String::new(),
+            connected_at: 0,
             sender: tx.clone(),
             printer: false,
         };
@@ -11328,6 +11504,9 @@ mod test {
                     name: "iPhone".to_owned(),
                     session_id: 1001,
                 },
+                peer_name: "iPhone".to_owned(),
+                platform: "iOS".to_owned(),
+                connected_at: 1_767_100_000,
                 sender: old_tx.clone(),
                 printer: false,
             },
@@ -11340,6 +11519,9 @@ mod test {
                     name: "iPhone".to_owned(),
                     session_id: 2002,
                 },
+                peer_name: "iPhone".to_owned(),
+                platform: "iOS".to_owned(),
+                connected_at: 1_767_100_010,
                 sender: new_tx,
                 printer: false,
             },
@@ -11370,6 +11552,71 @@ mod test {
             false,
             false,
             old_other_count,
+        ));
+    }
+
+    #[test]
+    fn takeover_active_session_option_scope_and_close_lock_rules() {
+        // 1. OptionMessage.takeover_active_session scope classification.
+        let mut decoding_only = OptionMessage::new();
+        decoding_only.supported_decoding = Some(SupportedDecoding::new()).into();
+        assert!(Connection::is_supported_decoding_only_option(&decoding_only));
+
+        let mut decoding_with_takeover = decoding_only.clone();
+        decoding_with_takeover.takeover_active_session = BoolOption::Yes.into();
+        assert!(!Connection::is_supported_decoding_only_option(
+            &decoding_with_takeover
+        ));
+
+        let mut takeover_only = OptionMessage::new();
+        takeover_only.takeover_active_session = BoolOption::Yes.into();
+        assert!(Connection::option_has_any_field(&takeover_only));
+
+        let (scoped, violation) =
+            Connection::scoped_login_option(AuthConnType::Remote, &takeover_only);
+        assert_eq!(violation, None);
+        assert_eq!(
+            scoped.unwrap().takeover_active_session.enum_value(),
+            Ok(BoolOption::Yes)
+        );
+
+        for limited in [
+            AuthConnType::ViewCamera,
+            AuthConnType::Terminal,
+            AuthConnType::FileTransfer,
+            AuthConnType::PortForward,
+        ] {
+            let (scoped, violation) = Connection::scoped_login_option(limited, &takeover_only);
+            assert!(
+                scoped.is_none(),
+                "{limited:?} must strip takeover_active_session"
+            );
+            assert_eq!(
+                violation,
+                Some("login.option"),
+                "{limited:?} must report scope violation"
+            );
+        }
+        assert!(!Connection::is_view_camera_scoped_option(&takeover_only));
+        assert!(!Connection::is_terminal_scoped_option(&takeover_only));
+
+        // 2. VIBE_TAKEN_OVER structured CloseReason formatting.
+        assert_eq!(
+            format_taken_over_close_reason("iPhone 16 Pro", "iOS"),
+            r#"VIBE_TAKEN_OVER:{"by_name":"iPhone 16 Pro","by_platform":"iOS"}"#
+        );
+
+        // 3. CloseTakenOver exits with lock=false (and new conn already registered -> other_count=1)
+        //    so host MUST NOT lock screen; hbbs_rx remote disconnect exits with lock=true and
+        //    other_count=0 so host DOES lock screen when lock_after_session_end is enabled.
+        assert!(!Connection::should_lock_on_close(
+            false, true, true, true, true, false, false, 1
+        ));
+        assert!(!Connection::should_lock_on_close(
+            false, true, true, true, true, false, false, 0
+        ));
+        assert!(Connection::should_lock_on_close(
+            true, true, true, true, true, false, false, 0
         ));
     }
 

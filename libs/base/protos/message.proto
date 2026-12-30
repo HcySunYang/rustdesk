@@ -708,6 +708,7 @@ message OptionMessage {
   optional uint32 preferred_virtual_width = 22;
   optional uint32 preferred_virtual_height = 23;
   BoolOption disable_video = 24;
+  BoolOption takeover_active_session = 25;
 }
 
 message TestDelay {

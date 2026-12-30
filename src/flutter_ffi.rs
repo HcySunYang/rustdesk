@@ -3247,6 +3247,12 @@ pub fn session_set_common(session_id: SessionID, key: String, value: String) {
             s.continue_insecure_connection(value == "Y");
             return;
         }
+        if key == crate::client::VIBE_TAKEOVER_ACTIVE_SESSION_KEY {
+            s.lc.read()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_takeover_active_session(value == "Y");
+            return;
+        }
         if key == "vibe-ios-send-clipboard" {
             s.send_ios_upstream_clipboard_json(&value);
             return;

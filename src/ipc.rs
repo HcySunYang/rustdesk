@@ -383,6 +383,12 @@ pub enum Data {
     /// Internal silent eviction signal sent to a superseded zombie connection when the same
     /// authenticated peer reconnects and atomically takes over privacy mode ownership.
     CloseSuperseded,
+    /// Internal eviction signal sent to an active remote session when another authenticated
+    /// device explicitly takes over desktop control.
+    CloseTakenOver {
+        by_name: String,
+        by_platform: String,
+    },
     #[cfg(windows)]
     SAS,
     UserSid(Option<u32>),

@@ -475,6 +475,59 @@
           }
         ]
       }
+    },
+    {
+      "archivedAt": "2026-12-30T13:18:34.541Z",
+      "feature": {
+        "id": "ios-quick-space-switch",
+        "title": "iOS 远控一键切桌面空间（底栏双半键 + 三指左右滑 · IOS-19）",
+        "specs": [
+          "docs/viberemote/ios/remote-ux-v2-spec.md#3.1",
+          "docs/viberemote/ios/remote-ux-v2-spec.md#3.3",
+          "docs/viberemote/ios/remote-ux-v2-spec.md#3.8",
+          "docs/viberemote/ios/remote-ux-v2-spec.md#6"
+        ],
+        "decisions": [
+          "S1：采用方案 A 的 A2 布局，保持底部 4 槽位视觉节奏，将 Slot 1 升级为双半键切桌面控件 [◀ | ▶]（左发 Ctrl+Left、右发 Ctrl+Right，双半键各自 >= 44×44pt 热区，支持极速连点与轻触觉反馈），其余三槽为 展开所有窗口 (Ctrl+Up) | 键盘 | 操作；低频的「显示桌面 (Cmd+F3)」迁移至「操作」面板快捷瓷砖行",
+          "S2：在 VibeIosTouchGestureStateMachine 补齐三指（及四指）水平左右轻扫切换桌面空间，方向跟随 naturalScroll 偏好（默认自然滚动：左滑切右空间 Ctrl+Right、右滑切左空间 Ctrl+Left），并与原有三指上下扫（横屏底栏展开/收起）按主轴干净解耦",
+          "S3：纯 Flutter 零跨层侵入（0 Rust 改动、0 FRB 导出、0 libs/hbb_common 改动、0 BackdropFilter），复用既有 macOS Legacy press 修饰键链路"
+        ],
+        "out_of_scope": [
+          "macOS 私有 Spaces SPI 或 Rust 服务端改动",
+          "在远控视频画布之上添加常驻悬浮切屏按钮",
+          "底栏横向滑动切空间（避开 iOS Home Indicator 误触）"
+        ],
+        "tasks": [
+          {
+            "id": "IOS-19",
+            "title": "实现 iOS 远控底栏双半键切桌面（A2）与三指左右滑切空间",
+            "status": "done",
+            "depends": [],
+            "scope": "1) 升级 VibeIosBottomActionBar 为 A2 4 槽位节奏：[◀ | ▶]（切桌面双半键，独立按压态与 >=44×44pt 热区，兼容竖屏/横屏/iPad 浮岛）| 展开所有窗口 | 键盘 | 操作；2) 将「显示桌面 (Cmd+F3)」迁入 VibeIosActionSheet 快捷瓷砖行（tileShowDesktopKey），点击触发并自动收起面板；3) 扩展 VibeIosBottomHotkeyAction 与 dispatchVibeIosBottomHotkey 支持 spacePrev (Ctrl+Left) / spaceNext (Ctrl+Right) 并在 VibeIosTouchGestureStateMachine 补齐三指左右轻扫回调（按主轴与三指上下扫解耦）及自然方向映射纯函数 resolveVibeIosThreeFingerSpaceAction；4) 补全 VibeL10n 中英双语文案（含手势速查）与全覆盖单测，通过 flutter analyze、全量 flutter test 与双静态守卫。",
+            "refs": [
+              "docs/viberemote/ios/remote-ux-v2-spec.md#3.1",
+              "docs/viberemote/ios/remote-ux-v2-spec.md#3.3",
+              "docs/viberemote/ios/remote-ux-v2-spec.md#3.8",
+              "docs/viberemote/ios/remote-ux-v2-spec.md#6"
+            ],
+            "constraints": [
+              "零新增 FRB 导出、零改动 src/ 与 libs/hbb_common、远控画布之上 0 BackdropFilter",
+              "底栏双半键的左/右独立可点热区在竖屏/横屏/iPad 浮岛全形态下均严格 >= 44×44pt",
+              "所有新增与修改的用户可见文案 100% 走 VibeL10n 双语且严格符合端用户视角，通过 vibe_l10n_guard_test.dart 与 vibe_legacy_ui_guard_test.dart",
+              "三指左右滑不得干扰单指/双指既定手势或三指上下滑横屏底栏控制，且严格遵守 viewOnly 与键盘权限门控"
+            ],
+            "out_of_scope": [
+              "改动上游 flutter/lib/mobile/pages/remote_page.dart",
+              "修改 macOS 被控端 Rust 输入服务或新增跨端协议"
+            ],
+            "verify": [
+              "flutter analyze --no-pub（在 flutter/ 下 0 errors/warnings）",
+              "flutter test --no-pub（全量单测含底栏 A2 双半键热区/连续点击、操作面板显示桌面瓷砖、三指左右/上下主轴解耦与自然方向映射、viewOnly 门控及双静态守卫全部通过）",
+              "按 docs/viberemote/ios/remote-ux-v2-spec.md#6 第 9 条完成核心场景核验"
+            ]
+          }
+        ]
+      }
     }
   ]
 }
