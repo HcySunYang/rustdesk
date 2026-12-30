@@ -1075,6 +1075,7 @@ class VibeIosRemotePage extends StatefulWidget {
     this.password,
     this.isSharedPassword,
     this.forceRelay,
+    this.takeoverActiveSession = false,
     this.bottomSlot,
   });
 
@@ -1083,6 +1084,7 @@ class VibeIosRemotePage extends StatefulWidget {
   final String? password;
   final bool? isSharedPassword;
   final bool? forceRelay;
+  final bool takeoverActiveSession;
 
   /// Reserved bottom overlay slot for IOS-6 (Voice/Prompt direct bar & custom
   /// dev combos bar).
@@ -1298,10 +1300,12 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       password: widget.password,
       isSharedPassword: widget.isSharedPassword,
       forceRelay: widget.forceRelay,
+      takeoverActiveSession: widget.takeoverActiveSession,
     );
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
+      if (!mounted || gFFI.ffiModel.isVibeAutoReconnectBlocked) return;
       gFFI.dialogManager
           .showLoading(translate('Connecting...'), onCancel: closeConnection);
     });

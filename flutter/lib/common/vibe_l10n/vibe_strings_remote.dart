@@ -630,6 +630,20 @@ abstract interface class VibeRemoteStrings {
   String get remoteCloseConfirmMessageMultiple;
   String get remoteCloseConfirmCheckbox;
   String get remoteCloseConfirmAction;
+
+  // Session Takeover & Remote Disconnect Dialogs
+  String get takeoverConfirmTitle;
+  String takeoverConfirmBodyWithName(String controllerName);
+  String takeoverConfirmBodyMultiple(int count);
+  String get takeoverConfirmBodyGeneric;
+  String get takeoverConfirmButton;
+  String get takenOverDialogTitle;
+  String takenOverDialogBodyWithName(String byName);
+  String get takenOverDialogBodyGeneric;
+  String get takenOverTakeBackButton;
+  String get disconnectedByOwnerDialogTitle;
+  String get disconnectedByOwnerDialogBody;
+  String get disconnectedByOwnerReconnectButton;
 }
 
 mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
@@ -1889,6 +1903,34 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   String get remoteCloseConfirmCheckbox => '关闭窗口前再次确认';
   @override
   String get remoteCloseConfirmAction => '断开连接';
+
+  // Session Takeover & Remote Disconnect Dialogs
+  @override
+  String get takeoverConfirmTitle => '接管设备';
+  @override
+  String takeoverConfirmBodyWithName(String controllerName) =>
+      '「$controllerName」正在控制此电脑。接管后，对方连接将自动断开。';
+  @override
+  String takeoverConfirmBodyMultiple(int count) =>
+      '当前有 $count 台设备正在控制此电脑。接管后，现有远程连接将自动断开。';
+  @override
+  String get takeoverConfirmBodyGeneric => '当前有其他设备正在控制此电脑。接管后，对方连接将自动断开。';
+  @override
+  String get takeoverConfirmButton => '接管设备';
+  @override
+  String get takenOverDialogTitle => '连接已断开';
+  @override
+  String takenOverDialogBodyWithName(String byName) => '当前电脑已被「$byName」接管。';
+  @override
+  String get takenOverDialogBodyGeneric => '当前电脑已被其他设备接管。';
+  @override
+  String get takenOverTakeBackButton => '重新接管';
+  @override
+  String get disconnectedByOwnerDialogTitle => '远程连接已断开';
+  @override
+  String get disconnectedByOwnerDialogBody => '已从其他设备断开此远程连接。';
+  @override
+  String get disconnectedByOwnerReconnectButton => '重新连接';
 }
 
 mixin VibeRemoteStringsEn implements VibeRemoteStrings {
@@ -3242,4 +3284,36 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String get remoteCloseConfirmCheckbox => 'Confirm before closing window';
   @override
   String get remoteCloseConfirmAction => 'Disconnect';
+
+  // Session Takeover & Remote Disconnect Dialogs
+  @override
+  String get takeoverConfirmTitle => 'Take Over';
+  @override
+  String takeoverConfirmBodyWithName(String controllerName) =>
+      '"$controllerName" is currently controlling this computer. Taking over will disconnect it.';
+  @override
+  String takeoverConfirmBodyMultiple(int count) =>
+      '$count devices are currently controlling this computer. Taking over will disconnect them.';
+  @override
+  String get takeoverConfirmBodyGeneric =>
+      'Another device is currently controlling this computer. Taking over will disconnect it.';
+  @override
+  String get takeoverConfirmButton => 'Take Over';
+  @override
+  String get takenOverDialogTitle => 'Session Ended';
+  @override
+  String takenOverDialogBodyWithName(String byName) =>
+      'Control was taken over by "$byName".';
+  @override
+  String get takenOverDialogBodyGeneric =>
+      'Control was taken over by another device.';
+  @override
+  String get takenOverTakeBackButton => 'Take Back';
+  @override
+  String get disconnectedByOwnerDialogTitle => 'Session Disconnected';
+  @override
+  String get disconnectedByOwnerDialogBody =>
+      'This remote session was disconnected remotely.';
+  @override
+  String get disconnectedByOwnerReconnectButton => 'Reconnect';
 }

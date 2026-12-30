@@ -11,6 +11,7 @@ import 'package:flutter_hbb/common/vibe_auth_service.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_takeover_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_tailscale_controller.dart';
 import 'package:flutter_hbb/common/vibe_tray_menu_state.dart';
@@ -120,6 +121,7 @@ class VibeHomeWorkbench extends StatefulWidget {
     this.passLinkCoordinator,
     this.devicesController,
     this.onNotice,
+    this.onConnectExecutor,
     this.bindNativeMenuChannel = true,
     this.enableLiveRuntime = true,
   });
@@ -143,6 +145,11 @@ class VibeHomeWorkbench extends StatefulWidget {
   final VibePassLinkCoordinator? passLinkCoordinator;
   final VibeDevicesController? devicesController;
   final ValueChanged<String>? onNotice;
+  final Future<void> Function(
+    String peerId,
+    VibeConnectAction action, {
+    required bool takeoverActiveSession,
+  })? onConnectExecutor;
   final bool bindNativeMenuChannel;
   final bool enableLiveRuntime;
 
@@ -251,14 +258,13 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       _devicesController.refresh();
     }
 
-    if (isMacOS &&
-        !isWeb &&
-        widget.bindNativeMenuChannel &&
-        widget.enableLiveRuntime) {
+    if (isMacOS && !isWeb && widget.bindNativeMenuChannel) {
       _macHostChannel.setMethodCallHandler(_handleMacHostMethodCall);
       _boundNativeMenuChannel = true;
-      unawaited(_drainPendingMacHostMethod());
-      _syncNativeStatusBarMenu(force: true);
+      if (widget.enableLiveRuntime) {
+        unawaited(_drainPendingMacHostMethod());
+        _syncNativeStatusBarMenu(force: true);
+      }
     }
 
     _authService.addListener(_onAuthChanged);
@@ -723,7 +729,11 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       final action = _parseTrayConnectAction(
         arguments['action']?.toString() ?? 'desktop',
       );
-      await _handleConnect(id, action);
+      // Native status-bar quick connect dispatches with `activateWindow: false`
+      // while the main workbench may be hidden; never await a modal dialog in
+      // an invisible main window — open the visible remote window directly and
+      // let the P2P `vibe-remote-occupied` handshake present the takeover modal.
+      await _handleConnect(id, action, skipCardPreCheck: true);
       return;
     }
     if (method == 'vibeTrayToggleIncoming') {
@@ -1229,16 +1239,78 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     }
   }
 
-  Future<void> _handleConnect(String peerId, VibeConnectAction action) async {
+  String get _effectiveLocalDeviceId {
+    final fromController = _devicesController.myDeviceId;
+    if (fromController.isNotEmpty) return fromController;
+    if (widget.enableLiveRuntime) {
+      return trimID(gFFI.serverModel.serverId.text);
+    }
+    return '';
+  }
+
+  Future<void> _handleConnect(
+    String peerId,
+    VibeConnectAction action, {
+    bool takeoverActiveSession = false,
+    bool skipCardPreCheck = false,
+  }) async {
     final trimmed = trimID(peerId);
     if (trimmed.isEmpty) return;
+
+    var resolvedTakeover = takeoverActiveSession;
+    if (!skipCardPreCheck &&
+        !resolvedTakeover &&
+        action == VibeConnectAction.desktop) {
+      final target = _devicesController.devices
+          .firstWhereOrNull((d) => trimID(d.id) == trimmed);
+      final otherSessions =
+          target?.otherRemoteSessions(_effectiveLocalDeviceId) ?? const [];
+      if (otherSessions.isNotEmpty && mounted) {
+        final confirmed = await showVibeTakeoverConfirmDialog(
+          context,
+          payload:
+              VibeRemoteOccupiedPayload.fromRemoteSessions(otherSessions),
+        );
+        if (!confirmed || !mounted) return;
+        resolvedTakeover = true;
+      }
+    }
+
+    if (widget.onConnectExecutor != null) {
+      await widget.onConnectExecutor!(
+        trimmed,
+        action,
+        takeoverActiveSession: resolvedTakeover,
+      );
+      return;
+    }
+
     await connect(
       context,
       trimmed,
       isFileTransfer: action == VibeConnectAction.fileTransfer,
       isTerminal: action == VibeConnectAction.terminal,
       isTcpTunneling: action == VibeConnectAction.portForward,
+      takeoverActiveSession: resolvedTakeover,
     );
+  }
+
+  Future<void> _handleDisconnectAllRemoteSessions(VibeDeviceItem device) async {
+    final result =
+        await _devicesController.disconnectAllRemoteSessions(device.id);
+    if (!mounted) return;
+    final l10n = context.vibeL10n;
+    if (result.ok) {
+      if (!result.online) {
+        _emitNotice(l10n.deviceDisconnectAllOfflineToast);
+      } else if (result.cleared) {
+        _emitNotice(l10n.deviceDisconnectAllSuccessToast);
+      } else {
+        _emitNotice(l10n.deviceDisconnectAllQueuedToast);
+      }
+    } else if (result.errorCode != 'IN_PROGRESS') {
+      _emitNotice(l10n.deviceDisconnectAllFailedToast);
+    }
   }
 
   Future<void> _handleToggleService(
@@ -1391,6 +1463,18 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       onToggleService: _handleToggleService,
       onRefreshDevices: () => _devicesController.refresh(),
       onConnect: _handleConnect,
+      onConnectWithTakeover: (peerId, action, {required bool takeoverActiveSession}) {
+        unawaited(
+          _handleConnect(
+            peerId,
+            action,
+            takeoverActiveSession: takeoverActiveSession,
+            skipCardPreCheck: true,
+          ),
+        );
+      },
+      disconnectingDeviceIds: _devicesController.disconnectingDeviceIds,
+      onDisconnectAllRemoteSessions: _handleDisconnectAllRemoteSessions,
       onCopyMyId: _handleCopyMyId,
       onLogin: _handleLogin,
       onLogout: _handleLogout,
@@ -1528,6 +1612,9 @@ class VibeHomeWorkbenchView extends StatefulWidget {
     required this.onToggleService,
     required this.onRefreshDevices,
     required this.onConnect,
+    this.onConnectWithTakeover,
+    this.disconnectingDeviceIds = const <String>{},
+    this.onDisconnectAllRemoteSessions,
     required this.onCopyMyId,
     required this.onLogin,
     required this.onLogout,
@@ -1592,6 +1679,14 @@ class VibeHomeWorkbenchView extends StatefulWidget {
   final ValueChanged<bool> onToggleService;
   final VoidCallback onRefreshDevices;
   final void Function(String peerId, VibeConnectAction action) onConnect;
+  final void Function(
+    String peerId,
+    VibeConnectAction action, {
+    required bool takeoverActiveSession,
+  })? onConnectWithTakeover;
+  final Set<String> disconnectingDeviceIds;
+  final Future<void> Function(VibeDeviceItem device)?
+      onDisconnectAllRemoteSessions;
   final VoidCallback onCopyMyId;
   final VoidCallback onLogin;
   final VoidCallback onLogout;
@@ -1685,8 +1780,60 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
     final targets = _shortcutTargets;
     if (idx >= targets.length) return false;
 
-    widget.onConnect(targets[idx].id, VibeConnectAction.desktop);
+    unawaited(_dispatchConnect(
+      targets[idx].id,
+      VibeConnectAction.desktop,
+      device: targets[idx],
+    ));
     return true;
+  }
+
+  Future<void> _dispatchConnect(
+    String peerId,
+    VibeConnectAction action, {
+    VibeDeviceItem? device,
+  }) async {
+    final cleanId = trimID(peerId);
+    if (cleanId.isEmpty) return;
+
+    var takeoverActiveSession = false;
+    if (action == VibeConnectAction.desktop) {
+      final target = device ??
+          _remoteDevices.firstWhereOrNull((d) => trimID(d.id) == cleanId);
+      final otherSessions =
+          target?.otherRemoteSessions(widget.myId) ?? const [];
+      if (otherSessions.isNotEmpty) {
+        final confirmed = await showVibeTakeoverConfirmDialog(
+          context,
+          payload:
+              VibeRemoteOccupiedPayload.fromRemoteSessions(otherSessions),
+        );
+        if (!confirmed || !mounted) return;
+        takeoverActiveSession = true;
+      }
+    }
+
+    if (widget.onConnectWithTakeover != null) {
+      widget.onConnectWithTakeover!(
+        cleanId,
+        action,
+        takeoverActiveSession: takeoverActiveSession,
+      );
+    } else {
+      widget.onConnect(cleanId, action);
+    }
+  }
+
+  Future<void> _confirmAndDisconnectAll(VibeDeviceItem device) async {
+    final handler = widget.onDisconnectAllRemoteSessions;
+    if (handler == null) return;
+    final confirmed = await showVibeDisconnectAllConfirmDialog(
+      context,
+      deviceTitle: device.displayTitle,
+      sessionCount: device.remoteSessions.length,
+    );
+    if (!confirmed || !mounted) return;
+    await handler(device);
   }
 
   void _toggleQuickConnect() {
@@ -1703,7 +1850,7 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
   void _submitQuickConnect(VibeConnectAction action) {
     final id = _quickIdController.id;
     if (id.isEmpty) return;
-    widget.onConnect(id, action);
+    unawaited(_dispatchConnect(id, action));
   }
 
   List<VibeDeviceItem> get _remoteDevices {
@@ -2823,13 +2970,26 @@ class _VibeHomeWorkbenchViewState extends State<VibeHomeWorkbenchView> {
                             widget.svcStatus != SvcStatus.ready;
                         return _VibeDeviceCard(
                           device: device,
+                          localDeviceId: widget.myId,
                           serverTime: widget.serverTime,
                           shortcutIndex: shortcutMap[device.id],
+                          isDisconnecting: widget.disconnectingDeviceIds
+                              .contains(trimID(device.id)),
+                          onDisconnectAll:
+                              widget.onDisconnectAllRemoteSessions != null
+                                  ? () =>
+                                      unawaited(_confirmAndDisconnectAll(device))
+                                  : null,
                           tailnetReachable: tailnetTrusted,
                           tailnetOfflineDirect: tailnetTrusted &&
                               (!device.online || gatewayOffline),
-                          onConnect: (action) =>
-                              widget.onConnect(device.id, action),
+                          onConnect: (action) => unawaited(
+                            _dispatchConnect(
+                              device.id,
+                              action,
+                              device: device,
+                            ),
+                          ),
                           kvmState: widget.kvmState,
                           kvmSupported: widget.kvmSupported,
                           onKvmPrimaryAction:
@@ -3698,9 +3858,12 @@ bool _isMacOsKvmEligibleDevice(VibeDeviceItem device) {
 class _VibeDeviceCard extends StatelessWidget {
   const _VibeDeviceCard({
     required this.device,
+    this.localDeviceId = '',
     required this.serverTime,
     required this.shortcutIndex,
     required this.onConnect,
+    this.isDisconnecting = false,
+    this.onDisconnectAll,
     this.tailnetReachable = false,
     this.tailnetOfflineDirect = false,
     this.kvmState = const VibeKvmState(),
@@ -3713,9 +3876,12 @@ class _VibeDeviceCard extends StatelessWidget {
   });
 
   final VibeDeviceItem device;
+  final String localDeviceId;
   final int serverTime;
   final int? shortcutIndex;
   final ValueChanged<VibeConnectAction> onConnect;
+  final bool isDisconnecting;
+  final VoidCallback? onDisconnectAll;
   final bool tailnetReachable;
   final bool tailnetOfflineDirect;
   final VibeKvmState kvmState;
@@ -3947,6 +4113,16 @@ class _VibeDeviceCard extends StatelessWidget {
               ),
             ],
           ),
+          if (device.isRemotelyControlled) ...[
+            const SizedBox(height: 12),
+            VibeDeviceControlledStrip(
+              deviceId: device.id,
+              sessions: device.remoteSessions,
+              localDeviceId: localDeviceId,
+              isDisconnecting: isDisconnecting,
+              onDisconnectAll: onDisconnectAll,
+            ),
+          ],
           if (_isKvmRunningForThisCard || _isKvmErrorForThisCard) ...[
             const SizedBox(height: 12),
             _buildKvmStatusBanner(context, glass, l10n),
@@ -4351,7 +4527,7 @@ class _VibeDeviceCard extends StatelessWidget {
   }
 
   String _buildRightCaption(VibeStrings l10n) {
-    if (device.activeConnCount > 0) {
+    if (!device.isRemotelyControlled && device.activeConnCount > 0) {
       return l10n.workbenchDeviceActiveConns(device.activeConnCount);
     }
     if (device.inAddressBook) {

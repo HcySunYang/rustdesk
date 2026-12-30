@@ -13,6 +13,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter_hbb/common/vibe_display_utils.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_form_dialogs.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_takeover_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_quality.dart';
 import 'package:flutter_hbb/common/vibe_reconnect_state.dart';
@@ -193,6 +194,29 @@ class FfiModel with ChangeNotifier {
   DateTime? _lastWakeReconnectAt;
   bool _vibeSilentReconnectInProgress = false;
   bool _sessionDisconnected = false;
+  bool _vibeAutoReconnectBlocked = false;
+
+  /// True after a terminal takeover / remote-disconnect signal suppressed all
+  /// automatic reconnect attempts until the user explicitly chooses to reconnect.
+  bool get isVibeAutoReconnectBlocked => _vibeAutoReconnectBlocked;
+
+  /// Clears the terminal takeover / remote-disconnect auto-reconnect guard when
+  /// starting or resetting a fresh user-initiated session.
+  void resetVibeAutoReconnectBlocked() {
+    _vibeAutoReconnectBlocked = false;
+  }
+
+  /// Resets per-session `FfiModel` fields when reusing the singleton mobile
+  /// `FFI` across back-to-back connections (`FFI.mobileReset`).
+  void resetForNewMobileSession() {
+    resetRestartReconnectState();
+    resetVibeAutoReconnectBlocked();
+    waitForFirstImage.value = true;
+    isRefreshing = false;
+    waitForImageDialogShow.value = true;
+    waitForImageTimer?.cancel();
+    waitForImageTimer = null;
+  }
   static const Duration kManualPrivacyToggleIntentTtl = Duration(seconds: 5);
   static const Duration kPrivacyToggleToastDuration = Duration(seconds: 2);
   static const Duration kPrivacyNoticeToastDuration = Duration(seconds: 3);
@@ -436,6 +460,7 @@ class FfiModel with ChangeNotifier {
     _reconnectAttempt = 0;
     _vibeSilentReconnectInProgress = false;
     _sessionDisconnected = false;
+    _vibeAutoReconnectBlocked = false;
     clearManualPrivacyToggleIntent();
     vibeReconnectState.value = VibeReconnectState.idle;
     _androidDocumentPickerActive = false;
@@ -1176,6 +1201,23 @@ class FfiModel with ChangeNotifier {
       _sessionDisconnected = true;
       clearManualPrivacyToggleIntent();
       showRelayHintDialog(sessionId, type, title, text, dialogManager, peerId);
+    } else if (type == kVibeMsgTypeRemoteOccupied) {
+      _haltAllAutoReconnectForSessionTermination();
+      showVibeRemoteOccupiedDialog(
+        sessionId,
+        text?.toString() ?? '',
+        dialogManager,
+      );
+    } else if (type == kVibeMsgTypeTakenOver) {
+      _haltAllAutoReconnectForSessionTermination();
+      showVibeTakenOverDialog(
+        sessionId,
+        text?.toString() ?? '',
+        dialogManager,
+      );
+    } else if (type == kVibeMsgTypeDisconnectedByOwner) {
+      _haltAllAutoReconnectForSessionTermination();
+      showVibeDisconnectedByOwnerDialog(sessionId, dialogManager);
     } else if (text == kMsgboxTextWaitingForImage) {
       showConnectedWaitingForImage(dialogManager, sessionId, type, title, text);
     } else if (title == 'Privacy mode') {
@@ -1192,6 +1234,151 @@ class FfiModel with ChangeNotifier {
   void resetRestartReconnectState() {
     _restartReconnectDelayTimer?.cancel();
     _restartReconnectDelayTimer = null;
+  }
+
+  /// Stops every pending auto-reconnect timer and suppresses wake/network-change
+  /// auto-reconnects after `vibe-remote-occupied`, `vibe-taken-over`, or
+  /// `vibe-disconnected-by-owner` so two devices can never ping-pong.
+  void _haltAllAutoReconnectForSessionTermination() {
+    _sessionDisconnected = true;
+    _vibeAutoReconnectBlocked = true;
+    clearManualPrivacyToggleIntent();
+    _timer?.cancel();
+    _timer = null;
+    _vibeCountdownTimer?.cancel();
+    _vibeCountdownTimer = null;
+    resetRestartReconnectState();
+    _cancelPendingMonitorRestore();
+    waitForImageTimer?.cancel();
+    waitForImageTimer = null;
+    _vibeSilentReconnectInProgress = false;
+    vibeReconnectState.value = VibeReconnectState.idle;
+    _reconnects = 1;
+    _reconnectAttempt = 0;
+    _offlineReconnectStartTime = null;
+    parent.target?.inputModel.setRelativeMouseMode(false);
+  }
+
+  /// Injects the one-shot takeover confirmation flag into the active Rust
+  /// session prior to dialing/reconnecting (`TO-1` Contract A).
+  Future<void> armTakeoverForNextConnect(SessionID sessionId) {
+    return bind.sessionSetCommon(
+      sessionId: sessionId,
+      key: kVibeTakeoverActiveSessionKey,
+      value: 'Y',
+    );
+  }
+
+  /// Closes the current remote desktop session/window after a user dismisses a
+  /// takeover or remote-disconnect dialog.
+  void closeSessionAfterTakeoverNotice() {
+    closeConnection();
+  }
+
+  /// Arms the one-shot takeover flag in Rust and immediately triggers a
+  /// user-confirmed reconnect.
+  Future<void> reconnectWithTakeover(
+    OverlayDialogManager dialogManager,
+    SessionID sessionId,
+    bool forceRelay,
+  ) async {
+    _vibeAutoReconnectBlocked = false;
+    try {
+      await armTakeoverForNextConnect(sessionId);
+    } catch (e) {
+      debugPrint('Failed to arm one-shot session takeover: $e');
+    }
+    if (parent.target?.closed == true) return;
+    reconnect(dialogManager, sessionId, forceRelay);
+  }
+
+  /// Shows the unified "Take Over" confirmation dialog when the P2P handshake
+  /// returns `vibe-remote-occupied` (fallback when home card had stale data or
+  /// the user dialed directly by ID).
+  void showVibeRemoteOccupiedDialog(
+    SessionID sessionId,
+    String rawPayload,
+    OverlayDialogManager dialogManager,
+  ) {
+    final payload = VibeRemoteOccupiedPayload.parse(rawPayload);
+    dialogManager.dismissAll();
+    dialogManager.show(
+      tag: '$sessionId-$kVibeMsgTypeRemoteOccupied',
+      (setState, close, context) => VibeTakeoverConfirmDialog(
+        payload: payload,
+        onConfirm: () {
+          close();
+          unawaited(
+            reconnectWithTakeover(
+              dialogManager,
+              sessionId,
+              parent.target?.initialForceRelay ?? false,
+            ),
+          );
+        },
+        onCancel: () {
+          close();
+          closeSessionAfterTakeoverNotice();
+        },
+      ),
+    );
+  }
+
+  /// Shows the calm info-tone dialog when another device takes over control
+  /// (`vibe-taken-over`), offering "Take Back" and "Close" with zero auto-retry.
+  void showVibeTakenOverDialog(
+    SessionID sessionId,
+    String rawPayload,
+    OverlayDialogManager dialogManager,
+  ) {
+    final payload = VibeTakenOverPayload.parse(rawPayload);
+    dialogManager.dismissAll();
+    dialogManager.show(
+      tag: '$sessionId-$kVibeMsgTypeTakenOver',
+      (setState, close, context) => VibeTakenOverDialog(
+        payload: payload,
+        onTakeBack: () {
+          close();
+          unawaited(
+            reconnectWithTakeover(
+              dialogManager,
+              sessionId,
+              parent.target?.initialForceRelay ?? false,
+            ),
+          );
+        },
+        onClose: () {
+          close();
+          closeSessionAfterTakeoverNotice();
+        },
+      ),
+    );
+  }
+
+  /// Shows the calm info-tone dialog when the session was disconnected remotely
+  /// from another device (`vibe-disconnected-by-owner`), with zero auto-retry.
+  void showVibeDisconnectedByOwnerDialog(
+    SessionID sessionId,
+    OverlayDialogManager dialogManager,
+  ) {
+    dialogManager.dismissAll();
+    dialogManager.show(
+      tag: '$sessionId-$kVibeMsgTypeDisconnectedByOwner',
+      (setState, close, context) => VibeDisconnectedByOwnerDialog(
+        onReconnect: () {
+          close();
+          reconnect(
+            dialogManager,
+            sessionId,
+            parent.target?.initialForceRelay ?? false,
+          );
+        },
+        onClose: () {
+          close();
+          closeSessionAfterTakeoverNotice();
+        },
+      ),
+    );
   }
 
   /// Arms the non-blocking reconnect countdown and auto-reconnect timer on
@@ -1255,6 +1442,7 @@ class FfiModel with ChangeNotifier {
     _reconnects = 1;
     _reconnectAttempt = 0;
     _sessionDisconnected = false;
+    _vibeAutoReconnectBlocked = false;
     vibeReconnectState.value = VibeReconnectState.idle;
     _offlineReconnectStartTime = null;
     resetRestartReconnectState();
@@ -1463,6 +1651,7 @@ class FfiModel with ChangeNotifier {
       bool forceRelay,
       {bool silent = false, String triggerReason = ''}) {
     _sessionDisconnected = true;
+    _vibeAutoReconnectBlocked = false;
     clearManualPrivacyToggleIntent();
     _timer?.cancel();
     _timer = null;
@@ -1520,6 +1709,7 @@ class FfiModel with ChangeNotifier {
   /// to recover active remote desktop sessions silently in `< 3s`.
   void onSystemWakeOrNetworkChanged(String reason) {
     if (!(isMacOS || isIOS) || isWeb) return;
+    if (_vibeAutoReconnectBlocked) return;
     final target = parent.target;
     if (target == null ||
         target.closed ||
@@ -5297,12 +5487,7 @@ class FFI {
 
   /// Mobile reuse FFI
   void mobileReset() {
-    ffiModel.resetRestartReconnectState();
-    ffiModel.waitForFirstImage.value = true;
-    ffiModel.isRefreshing = false;
-    ffiModel.waitForImageDialogShow.value = true;
-    ffiModel.waitForImageTimer?.cancel();
-    ffiModel.waitForImageTimer = null;
+    ffiModel.resetForNewMobileSession();
     qualityMonitorModel.resetSessionStats();
   }
 
@@ -5323,8 +5508,10 @@ class FFI {
     int? display,
     List<int>? displays,
     String loginMethod = '',
+    bool takeoverActiveSession = false,
   }) {
     closed = false;
+    ffiModel.resetVibeAutoReconnectBlocked();
     fixedDisplay = display;
     initialForceRelay = forceRelay ?? false;
     if (isMobile) mobileReset();
@@ -5411,154 +5598,178 @@ class FFI {
       inputModel.updateTrackpadSpeed();
     }
 
-    // CAUTION: `sessionStart()` and `sessionStartWithDisplays()` are an async functions.
-    // Though the stream is returned immediately, the stream may not be ready.
-    // Any operations that depend on the stream should be carefully handled.
-    late final Stream<EventToUI> stream;
-    if (isNewPeer || display == null || displays == null) {
-      stream = bind.sessionStart(sessionId: sessionId, id: id);
-    } else {
-      // We have to put displays in `sessionStart()` to make sure the stream is ready
-      // and then the displays' capturing requests can be sent.
-      stream = bind.sessionStartWithDisplays(
-          sessionId: sessionId, id: id, displays: Int32List.fromList(displays));
-    }
+    // Bind `this.id` synchronously so callers reading `ffi.id` right after
+    // `start()` always observe the peer ID, even when one-shot takeover
+    // injection awaits `sessionSetCommon` before invoking `sessionStart`.
+    this.id = id;
 
-    if (isWeb) {
-      platformFFI.setCursorDataCallback(ffiModel.handleCursorData);
-      platformFFI.setRgbaCallback((int display, Uint8List data) {
-        onEvent2UIRgba();
-        imageModel.onRgba(display, data);
-      });
-      platformFFI.setVideoFrameCallback((int display, ui.Image image,
-          bool Function() isCurrentSession) async {
-        if (!isCurrentSession()) {
-          image.dispose();
-          return;
-        }
-        await onEvent2UIRgba();
-        await imageModel.onImage(display, image, isCurrentSession);
-      });
-      this.id = id;
-      return;
-    }
-
-    final cb = ffiModel.startEventListener(sessionId, id);
-
-    imageModel.updateUserTextureRender();
-    final hasGpuTextureRender = bind.mainHasGpuTextureRender();
-    final SimpleWrapper<bool> isToNewWindowNotified = SimpleWrapper(false);
-    // Preserved for the rgba data.
-    stream.listen((message) {
+    void startAndListenStream() {
       if (closed) return;
-      if (tabWindowId != null && !isToNewWindowNotified.value) {
-        // Session is read to be moved to a new window.
-        // Get the cached data and handle the cached data.
-        Future.delayed(Duration.zero, () async {
-          final args = jsonEncode({'id': id, 'close': display == null});
-          final cachedData = await DesktopMultiWindow.invokeMethod(
-              tabWindowId, kWindowEventGetCachedSessionData, args);
-          if (cachedData == null) {
-            // unreachable
-            debugPrint('Unreachable, the cached data is empty.');
-            return;
-          }
-          final data = CachedPeerData.fromString(cachedData);
-          if (data == null) {
-            debugPrint('Unreachable, the cached data cannot be decoded.');
-            return;
-          }
-          ffiModel.setPermissions(data.permissions);
-          await ffiModel.handleCachedPeerData(data, id);
-          await sessionRefreshVideo(sessionId, ffiModel.pi);
-          await bind.sessionRequestNewDisplayInitMsgs(
-              sessionId: sessionId, display: ffiModel.pi.currentDisplay);
-        });
-        isToNewWindowNotified.value = true;
+      // CAUTION: `sessionStart()` and `sessionStartWithDisplays()` are an async functions.
+      // Though the stream is returned immediately, the stream may not be ready.
+      // Any operations that depend on the stream should be carefully handled.
+      late final Stream<EventToUI> stream;
+      if (isNewPeer || display == null || displays == null) {
+        stream = bind.sessionStart(sessionId: sessionId, id: id);
+      } else {
+        // We have to put displays in `sessionStart()` to make sure the stream is ready
+        // and then the displays' capturing requests can be sent.
+        stream = bind.sessionStartWithDisplays(
+            sessionId: sessionId,
+            id: id,
+            displays: Int32List.fromList(displays));
       }
-      () async {
-        if (message is EventToUI_Event) {
-          if (message.field0 == "close") {
-            closed = true;
-            debugPrint('Exit session event loop');
-            return;
-          }
 
-          Map<String, dynamic>? event;
-          try {
-            event = json.decode(message.field0);
-          } catch (e) {
-            debugPrint('json.decode fail1(): $e, ${message.field0}');
-          }
-          if (event != null) {
-            await cb(event);
-          }
-        } else if (message is EventToUI_Rgba) {
-          final display = message.field0;
-          // Fetch the image buffer from rust codes.
-          final sz = platformFFI.getRgbaSize(sessionId, display);
-          if (sz == 0) {
-            platformFFI.nextRgba(sessionId, display);
+      if (isWeb) {
+        platformFFI.setCursorDataCallback(ffiModel.handleCursorData);
+        platformFFI.setRgbaCallback((int display, Uint8List data) {
+          onEvent2UIRgba();
+          imageModel.onRgba(display, data);
+        });
+        platformFFI.setVideoFrameCallback((int display, ui.Image image,
+            bool Function() isCurrentSession) async {
+          if (!isCurrentSession()) {
+            image.dispose();
             return;
           }
-          final rgba = platformFFI.getRgba(sessionId, display, sz);
-          if (rgba != null) {
-            if (isIOS) {
-              iosRenderTexture.onSoftRgbaEvent(display);
-              final pipCb = iosPipSoftFrameCallback;
-              if (pipCb != null) {
-                final rect = ffiModel.pi.getDisplayRect(display);
-                final w = rect?.width.toInt() ?? 0;
-                final h = rect?.height.toInt() ?? 0;
-                if (w > 0 && h > 0) {
-                  pipCb(display, rgba, w, h);
+          await onEvent2UIRgba();
+          await imageModel.onImage(display, image, isCurrentSession);
+        });
+        return;
+      }
+
+      final cb = ffiModel.startEventListener(sessionId, id);
+
+      imageModel.updateUserTextureRender();
+      final hasGpuTextureRender = bind.mainHasGpuTextureRender();
+      final SimpleWrapper<bool> isToNewWindowNotified = SimpleWrapper(false);
+      // Preserved for the rgba data.
+      stream.listen((message) {
+        if (closed) return;
+        if (tabWindowId != null && !isToNewWindowNotified.value) {
+          // Session is read to be moved to a new window.
+          // Get the cached data and handle the cached data.
+          Future.delayed(Duration.zero, () async {
+            final args = jsonEncode({'id': id, 'close': display == null});
+            final cachedData = await DesktopMultiWindow.invokeMethod(
+                tabWindowId, kWindowEventGetCachedSessionData, args);
+            if (cachedData == null) {
+              // unreachable
+              debugPrint('Unreachable, the cached data is empty.');
+              return;
+            }
+            final data = CachedPeerData.fromString(cachedData);
+            if (data == null) {
+              debugPrint('Unreachable, the cached data cannot be decoded.');
+              return;
+            }
+            ffiModel.setPermissions(data.permissions);
+            await ffiModel.handleCachedPeerData(data, id);
+            await sessionRefreshVideo(sessionId, ffiModel.pi);
+            await bind.sessionRequestNewDisplayInitMsgs(
+                sessionId: sessionId, display: ffiModel.pi.currentDisplay);
+          });
+          isToNewWindowNotified.value = true;
+        }
+        () async {
+          if (message is EventToUI_Event) {
+            if (message.field0 == "close") {
+              closed = true;
+              debugPrint('Exit session event loop');
+              return;
+            }
+
+            Map<String, dynamic>? event;
+            try {
+              event = json.decode(message.field0);
+            } catch (e) {
+              debugPrint('json.decode fail1(): $e, ${message.field0}');
+            }
+            if (event != null) {
+              await cb(event);
+            }
+          } else if (message is EventToUI_Rgba) {
+            final display = message.field0;
+            // Fetch the image buffer from rust codes.
+            final sz = platformFFI.getRgbaSize(sessionId, display);
+            if (sz == 0) {
+              platformFFI.nextRgba(sessionId, display);
+              return;
+            }
+            final rgba = platformFFI.getRgba(sessionId, display, sz);
+            if (rgba != null) {
+              if (isIOS) {
+                iosRenderTexture.onSoftRgbaEvent(display);
+                final pipCb = iosPipSoftFrameCallback;
+                if (pipCb != null) {
+                  final rect = ffiModel.pi.getDisplayRect(display);
+                  final w = rect?.width.toInt() ?? 0;
+                  final h = rect?.height.toInt() ?? 0;
+                  if (w > 0 && h > 0) {
+                    pipCb(display, rgba, w, h);
+                  }
+                }
+                if (iosBackgroundRenderPaused) {
+                  platformFFI.nextRgba(sessionId, display);
+                  return;
                 }
               }
-              if (iosBackgroundRenderPaused) {
-                platformFFI.nextRgba(sessionId, display);
-                return;
-              }
+              onEvent2UIRgba();
+              await imageModel.onRgba(display, rgba);
+            } else {
+              platformFFI.nextRgba(sessionId, display);
+            }
+          } else if (message is EventToUI_Cursor) {
+            if (isIOS &&
+                deferIosCursorIfBackgroundPaused(
+                  id: message.id,
+                  hotx: message.hotx,
+                  hoty: message.hoty,
+                  width: message.width,
+                  height: message.height,
+                  colors: message.colors,
+                )) {
+              return;
+            }
+            await ffiModel.handleCursorData(message.id, message.hotx,
+                message.hoty, message.width, message.height, message.colors);
+          } else if (message is EventToUI_Texture) {
+            final display = message.field0;
+            final gpuTexture = message.field1;
+            debugPrint(
+                "EventToUI_Texture display:$display, gpuTexture:$gpuTexture");
+            if (gpuTexture && !hasGpuTextureRender) {
+              debugPrint('the gpuTexture is not supported.');
+              return;
+            }
+            if (isIOS) {
+              iosRenderTexture.onGpuTextureEvent(display, gpuTexture);
+            } else {
+              textureModel.setTextureType(
+                  display: display, gpuTexture: gpuTexture);
             }
             onEvent2UIRgba();
-            await imageModel.onRgba(display, rgba);
-          } else {
-            platformFFI.nextRgba(sessionId, display);
           }
-        } else if (message is EventToUI_Cursor) {
-          if (isIOS &&
-              deferIosCursorIfBackgroundPaused(
-                id: message.id,
-                hotx: message.hotx,
-                hoty: message.hoty,
-                width: message.width,
-                height: message.height,
-                colors: message.colors,
-              )) {
-            return;
-          }
-          await ffiModel.handleCursorData(message.id, message.hotx,
-              message.hoty, message.width, message.height, message.colors);
-        } else if (message is EventToUI_Texture) {
-          final display = message.field0;
-          final gpuTexture = message.field1;
-          debugPrint(
-              "EventToUI_Texture display:$display, gpuTexture:$gpuTexture");
-          if (gpuTexture && !hasGpuTextureRender) {
-            debugPrint('the gpuTexture is not supported.');
-            return;
-          }
-          if (isIOS) {
-            iosRenderTexture.onGpuTextureEvent(display, gpuTexture);
-          } else {
-            textureModel.setTextureType(
-                display: display, gpuTexture: gpuTexture);
-          }
-          onEvent2UIRgba();
-        }
-      }();
-    });
-    // every instance will bind a stream
-    this.id = id;
+        }();
+      });
+    }
+
+    if (isNewPeer &&
+        takeoverActiveSession &&
+        connType == ConnType.defaultConn &&
+        !isWeb) {
+      unawaited(
+        ffiModel.armTakeoverForNextConnect(sessionId).then(
+          (_) => startAndListenStream(),
+          onError: (Object e) {
+            debugPrint('Failed to inject takeover flag before connect: $e');
+            startAndListenStream();
+          },
+        ),
+      );
+    } else {
+      startAndListenStream();
+    }
   }
 
   Future<void> onEvent2UIRgba() async {

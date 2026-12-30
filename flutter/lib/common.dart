@@ -38,6 +38,7 @@ import '../consts.dart';
 import 'common/widgets/overlay.dart';
 import 'mobile/pages/file_manager_page.dart';
 import 'mobile/pages/remote_page.dart';
+import 'mobile/pages/vibe_ios_remote_page.dart';
 import 'mobile/pages/view_camera_page.dart';
 import 'mobile/pages/terminal_page.dart';
 import 'desktop/pages/remote_page.dart' as desktop_remote;
@@ -2757,7 +2758,8 @@ connectMainDesktop(String id,
     String? password,
     String? connToken,
     bool? isSharedPassword,
-    String loginMethod = ''}) async {
+    String loginMethod = '',
+    bool takeoverActiveSession = false}) async {
   if (isFileTransfer) {
     await rustDeskWinManager.newFileTransfer(id,
         loginMethod: loginMethod,
@@ -2791,7 +2793,8 @@ connectMainDesktop(String id,
         loginMethod: loginMethod,
         password: password,
         isSharedPassword: isSharedPassword,
-        forceRelay: forceRelay);
+        forceRelay: forceRelay,
+        takeoverActiveSession: takeoverActiveSession);
   }
 }
 
@@ -2810,7 +2813,8 @@ connect(BuildContext context, String id,
     String? password,
     String? connToken,
     bool? isSharedPassword,
-    String loginMethod = ''}) async {
+    String loginMethod = '',
+    bool takeoverActiveSession = false}) async {
   if (id == '') return;
   if (!isDesktop || desktopType == DesktopType.main) {
     try {
@@ -2844,6 +2848,7 @@ connect(BuildContext context, String id,
         password: password,
         isSharedPassword: isSharedPassword,
         forceRelay: forceRelay,
+        takeoverActiveSession: takeoverActiveSession,
       );
     } else {
       await rustDeskWinManager.call(WindowType.Main, kWindowConnect, {
@@ -2858,6 +2863,7 @@ connect(BuildContext context, String id,
         'forceRelay': forceRelay,
         'connToken': connToken,
         'loginMethod': loginMethod,
+        'takeoverActiveSession': takeoverActiveSession,
       });
     }
   } else {
@@ -2942,6 +2948,19 @@ connect(BuildContext context, String id,
               password: password,
               isSharedPassword: isSharedPassword,
             ),
+          ),
+        );
+      } else if (isIOS) {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (BuildContext context) => VibeIosRemotePage(
+                id: id,
+                loginMethod: loginMethod,
+                password: password,
+                isSharedPassword: isSharedPassword,
+                forceRelay: forceRelay,
+                takeoverActiveSession: takeoverActiveSession),
           ),
         );
       } else {

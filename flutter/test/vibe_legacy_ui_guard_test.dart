@@ -53,6 +53,7 @@ const Set<String> _zeroBackdropFilterFiles = {
   'lib/common/vibe_glass/vibe_glass_form_dialogs.dart',
   'lib/common/vibe_glass/vibe_glass_menu.dart',
   'lib/common/vibe_glass/vibe_glass_chat_overlay.dart',
+  'lib/common/vibe_glass/vibe_takeover_dialogs.dart',
   'lib/desktop/widgets/vibe_network_hud.dart',
   'lib/desktop/widgets/vibe_control_center.dart',
   'lib/desktop/widgets/vibe_p2p_diagnostics_card.dart',
@@ -96,6 +97,7 @@ const Set<String> _zeroBackdropFilterFiles = {
 /// Remote-video overlay modules must also avoid mounting `VibeGlassCard`
 /// (which applies a `BackdropFilter` by default) over 60/120fps remote frames.
 const Set<String> _zeroGlassCardOverlayFiles = {
+  'lib/common/vibe_glass/vibe_takeover_dialogs.dart',
   'lib/desktop/widgets/vibe_port_forward_popover.dart',
   'lib/mobile/pages/vibe_ios_remote_page.dart',
   'lib/mobile/pages/vibe_ios_port_forward_sheet.dart',

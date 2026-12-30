@@ -10,6 +10,7 @@ import 'package:flutter_hbb/common/vibe_devices_controller.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_takeover_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_port_forward_controller.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -64,6 +65,13 @@ typedef VibeIosConnectCallback = Future<void> Function(
   String peerId,
   VibeIosConnectAction action, {
   VibeDeviceItem? device,
+});
+
+typedef VibeIosConnectWithTakeoverCallback = Future<void> Function(
+  String peerId,
+  VibeIosConnectAction action, {
+  VibeDeviceItem? device,
+  bool takeoverActiveSession,
 });
 
 /// Native iOS MethodChannel bridge (`viberemote/ios_host`) aligned with
@@ -141,6 +149,7 @@ class VibeIosHomePage extends StatefulWidget {
     this.initialSvcStatus,
     this.currentAppVersion,
     this.onConnectAction,
+    this.onConnectWithTakeover,
     this.onPortForward,
     this.onOpenAppSettings,
     this.onNotice,
@@ -157,6 +166,7 @@ class VibeIosHomePage extends StatefulWidget {
   final SvcStatus? initialSvcStatus;
   final String? currentAppVersion;
   final VibeIosConnectCallback? onConnectAction;
+  final VibeIosConnectWithTakeoverCallback? onConnectWithTakeover;
   final Future<void> Function(VibeDeviceItem device)? onPortForward;
   final Future<void> Function()? onOpenAppSettings;
   final ValueChanged<String>? onNotice;
@@ -540,6 +550,59 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
     );
   }
 
+  String get _effectiveLocalDeviceId {
+    final fromController = _devicesController.myDeviceId;
+    if (fromController.isNotEmpty) return fromController;
+    if (widget.enableLiveRuntime) {
+      return trimID(gFFI.serverModel.serverId.text);
+    }
+    return '';
+  }
+
+  VibeDeviceItem? _findDeviceById(String cleanId) {
+    for (final item in _devicesController.devices) {
+      if (trimID(item.id) == cleanId) return item;
+    }
+    return null;
+  }
+
+  Future<void> _handleDisconnectAllRemoteSessions(VibeDeviceItem device) async {
+    final confirmed = await showVibeDisconnectAllConfirmDialog(
+      context,
+      deviceTitle: device.displayTitle,
+      sessionCount: device.remoteSessions.length,
+    );
+    if (!confirmed || !mounted) return;
+
+    final result =
+        await _devicesController.disconnectAllRemoteSessions(device.id);
+    if (!mounted) return;
+    final l10n = context.vibeL10n;
+    if (result.ok) {
+      if (!result.online) {
+        _emitNotice(
+          l10n.deviceDisconnectAllOfflineToast,
+          tone: VibeToastTone.neutral,
+        );
+      } else if (result.cleared) {
+        _emitNotice(
+          l10n.deviceDisconnectAllSuccessToast,
+          tone: VibeToastTone.success,
+        );
+      } else {
+        _emitNotice(
+          l10n.deviceDisconnectAllQueuedToast,
+          tone: VibeToastTone.neutral,
+        );
+      }
+    } else if (result.errorCode != 'IN_PROGRESS') {
+      _emitNotice(
+        l10n.deviceDisconnectAllFailedToast,
+        tone: VibeToastTone.error,
+      );
+    }
+  }
+
   Future<void> _triggerConnect(
     String peerId,
     VibeIosConnectAction action, {
@@ -554,24 +617,60 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
       return;
     }
 
+    final targetDevice = device ?? _findDeviceById(cleanId);
+
     if (action == VibeIosConnectAction.portForward) {
-      if (widget.onPortForward != null && device != null) {
-        await widget.onPortForward!(device);
+      if (widget.onPortForward != null && targetDevice != null) {
+        await widget.onPortForward!(targetDevice);
+        return;
+      }
+      if (widget.onConnectWithTakeover != null) {
+        await widget.onConnectWithTakeover!(
+          cleanId,
+          action,
+          device: targetDevice,
+          takeoverActiveSession: false,
+        );
         return;
       }
       if (widget.onConnectAction != null) {
-        await widget.onConnectAction!(cleanId, action, device: device);
+        await widget.onConnectAction!(cleanId, action, device: targetDevice);
         return;
       }
       await _openPortForwardSheet(
         peerId: cleanId,
-        deviceTitle: device?.displayTitle ?? formatID(cleanId),
+        deviceTitle: targetDevice?.displayTitle ?? formatID(cleanId),
+      );
+      return;
+    }
+
+    var takeoverActiveSession = false;
+    if (action == VibeIosConnectAction.desktop && targetDevice != null) {
+      final otherSessions =
+          targetDevice.otherRemoteSessions(_effectiveLocalDeviceId);
+      if (otherSessions.isNotEmpty) {
+        final confirmed = await showVibeTakeoverConfirmDialog(
+          context,
+          payload:
+              VibeRemoteOccupiedPayload.fromRemoteSessions(otherSessions),
+        );
+        if (!confirmed || !mounted) return;
+        takeoverActiveSession = true;
+      }
+    }
+
+    if (widget.onConnectWithTakeover != null) {
+      await widget.onConnectWithTakeover!(
+        cleanId,
+        action,
+        device: targetDevice,
+        takeoverActiveSession: takeoverActiveSession,
       );
       return;
     }
 
     if (widget.onConnectAction != null) {
-      await widget.onConnectAction!(cleanId, action, device: device);
+      await widget.onConnectAction!(cleanId, action, device: targetDevice);
       return;
     }
 
@@ -580,6 +679,7 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
       cleanId,
       isFileTransfer: action == VibeIosConnectAction.fileTransfer,
       isTerminal: action == VibeIosConnectAction.terminal,
+      takeoverActiveSession: takeoverActiveSession,
     );
   }
 
@@ -1457,6 +1557,19 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
               ),
             ],
           ),
+          if (device.isRemotelyControlled) ...[
+            const SizedBox(height: 10),
+            VibeDeviceControlledStrip(
+              deviceId: device.id,
+              sessions: device.remoteSessions,
+              localDeviceId: _effectiveLocalDeviceId,
+              isDisconnecting: _devicesController.isDisconnecting(device.id),
+              compact: true,
+              onDisconnectAll: () => unawaited(
+                _handleDisconnectAllRemoteSessions(device),
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
           // Primary CTA: Enter Desktop (>= 44pt)
           SizedBox(

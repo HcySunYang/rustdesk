@@ -37,6 +37,12 @@ const List<String> _kNonRetryableDisconnectKeywords = [
   'restricted',
   'mismatch',
   'someone turns on privacy mode',
+  'vibe_remote_occupied',
+  'vibe_taken_over',
+  'vibe_disconnected_by_owner',
+  'taken over',
+  'disconnected remotely',
+  'remote occupied',
 ];
 
 const Set<String> _kNonRetryableMsgTypes = {
@@ -48,6 +54,9 @@ const Set<String> _kNonRetryableMsgTypes = {
   'on-uac',
   'on-foreground-elevated',
   'wait-uac',
+  'vibe-remote-occupied',
+  'vibe-taken-over',
+  'vibe-disconnected-by-owner',
 };
 
 /// Returns `true` if a disconnect msgbox represents a transient network or

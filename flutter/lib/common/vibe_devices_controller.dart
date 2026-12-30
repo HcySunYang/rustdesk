@@ -20,6 +20,128 @@ enum VibePresenceSource {
   unknown,
 }
 
+/// Active desktop video remote session reported by a controlled Mac via
+/// `/api/heartbeat` -> `/api/vr/devices`.
+@immutable
+class VibeRemoteSessionInfo {
+  const VibeRemoteSessionInfo({
+    required this.connId,
+    this.peerId = '',
+    this.peerName = '',
+    this.platform = '',
+    this.privacyMode = false,
+    this.connectedAt = 0,
+  });
+
+  final int connId;
+  final String peerId;
+  final String peerName;
+  final String platform;
+  final bool privacyMode;
+  final int connectedAt;
+
+  /// End-user display label for the controlling device.
+  String displayLabel([VibeStrings? l10n]) {
+    final trimmedName = peerName.trim();
+    if (trimmedName.isNotEmpty) return trimmedName;
+    final cleanId = trimID(peerId);
+    if (cleanId.isNotEmpty) return formatID(cleanId);
+    return (l10n ?? VibeL10n.current).deviceSessionUnknownController;
+  }
+
+  static VibeRemoteSessionInfo? tryFromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final rawConnId = raw['conn_id'];
+    final connId = rawConnId is num
+        ? rawConnId.toInt()
+        : int.tryParse(rawConnId?.toString() ?? '') ?? 0;
+    final peerId = trimID((raw['peer_id'] ?? '').toString());
+    final peerName = (raw['peer_name'] ?? '').toString().trim();
+    final platform = (raw['platform'] ?? '').toString().trim();
+    final privacyMode = raw['privacy_mode'] == true;
+    final rawConnectedAt = raw['connected_at'];
+    final connectedAt = rawConnectedAt is num
+        ? rawConnectedAt.toInt()
+        : int.tryParse(rawConnectedAt?.toString() ?? '') ?? 0;
+
+    if (connId <= 0 && peerId.isEmpty && peerName.isEmpty) {
+      return null;
+    }
+    return VibeRemoteSessionInfo(
+      connId: connId,
+      peerId: peerId,
+      peerName: peerName,
+      platform: platform,
+      privacyMode: privacyMode,
+      connectedAt: connectedAt < 0 ? 0 : connectedAt,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is VibeRemoteSessionInfo &&
+        other.connId == connId &&
+        other.peerId == peerId &&
+        other.peerName == peerName &&
+        other.platform == platform &&
+        other.privacyMode == privacyMode &&
+        other.connectedAt == connectedAt;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        connId,
+        peerId,
+        peerName,
+        platform,
+        privacyMode,
+        connectedAt,
+      );
+}
+
+/// Result of `POST <apiServer>/api/vr/devices/{device_id}/disconnect-all`.
+@immutable
+class VibeDisconnectAllResult {
+  const VibeDisconnectAllResult({
+    required this.ok,
+    this.queued = false,
+    this.online = false,
+    this.sessionCount = 0,
+    this.cleared = false,
+    this.statusCode = 0,
+    this.errorCode = '',
+  });
+
+  final bool ok;
+  final bool queued;
+  final bool online;
+  final int sessionCount;
+  final bool cleared;
+  final int statusCode;
+  final String errorCode;
+
+  VibeDisconnectAllResult copyWith({
+    bool? ok,
+    bool? queued,
+    bool? online,
+    int? sessionCount,
+    bool? cleared,
+    int? statusCode,
+    String? errorCode,
+  }) {
+    return VibeDisconnectAllResult(
+      ok: ok ?? this.ok,
+      queued: queued ?? this.queued,
+      online: online ?? this.online,
+      sessionCount: sessionCount ?? this.sessionCount,
+      cleared: cleared ?? this.cleared,
+      statusCode: statusCode ?? this.statusCode,
+      errorCode: errorCode ?? this.errorCode,
+    );
+  }
+}
+
 /// Unified, telemetry-honest view model for a device shown on the macOS
 /// Starport Workbench ("我的设备").
 ///
@@ -44,6 +166,7 @@ class VibeDeviceItem {
     this.online = false,
     this.lastHeartbeatAt = 0,
     this.activeConns = const [],
+    this.remoteSessions = const [],
     this.presenceSource = VibePresenceSource.unknown,
     this.vrApiBacked = false,
   });
@@ -65,10 +188,29 @@ class VibeDeviceItem {
   final bool online;
   final int lastHeartbeatAt;
   final List<String> activeConns;
+  final List<VibeRemoteSessionInfo> remoteSessions;
   final VibePresenceSource presenceSource;
   final bool vrApiBacked;
 
   int get activeConnCount => activeConns.length;
+
+  /// Whether this online device currently has at least one active desktop
+  /// video remote session reported by `/api/vr/devices`.
+  bool get isRemotelyControlled => online && remoteSessions.isNotEmpty;
+
+  /// Returns active remote desktop sessions owned by devices other than
+  /// [localDeviceId] so same-device reconnects never trigger foreign takeover
+  /// confirmation prompts.
+  List<VibeRemoteSessionInfo> otherRemoteSessions(String localDeviceId) {
+    if (!online || remoteSessions.isEmpty) return const [];
+    final normalizedLocal = trimID(localDeviceId);
+    if (normalizedLocal.isEmpty) {
+      return remoteSessions;
+    }
+    return remoteSessions
+        .where((s) => s.peerId.isEmpty || trimID(s.peerId) != normalizedLocal)
+        .toList(growable: false);
+  }
 
   /// Primary display label: alias > hostname > formatted peer ID.
   String get displayTitle {
@@ -199,6 +341,18 @@ class VibeDeviceItem {
 
     final online = json['online'] == true;
 
+    final rawSessions = json['remote_sessions'];
+    final remoteSessions = <VibeRemoteSessionInfo>[];
+    if (online && rawSessions is List) {
+      final seenConnIds = <int>{};
+      for (final entry in rawSessions) {
+        final parsed = VibeRemoteSessionInfo.tryFromJson(entry);
+        if (parsed == null) continue;
+        if (parsed.connId > 0 && !seenConnIds.add(parsed.connId)) continue;
+        remoteSessions.add(parsed);
+      }
+    }
+
     return VibeDeviceItem(
       id: rawId,
       alias: (json['alias'] ?? '').toString(),
@@ -213,7 +367,8 @@ class VibeDeviceItem {
       inAddressBook: json['in_address_book'] == true,
       online: online,
       lastHeartbeatAt: lastHeartbeatAt,
-      activeConns: activeConns,
+      activeConns: online ? activeConns : const [],
+      remoteSessions: List<VibeRemoteSessionInfo>.unmodifiable(remoteSessions),
       presenceSource: VibePresenceSource.vrApi,
       vrApiBacked: true,
     );
@@ -358,6 +513,9 @@ class VibeDevicesMerger {
       if (dev.activeConns.isNotEmpty) {
         acc.activeConns = dev.activeConns;
       }
+      if (dev.remoteSessions.isNotEmpty) {
+        acc.remoteSessions = dev.remoteSessions;
+      }
     }
 
     for (final peer in abPeers) {
@@ -419,7 +577,12 @@ class VibeDevicesMerger {
         isSelf: false,
         online: online,
         lastHeartbeatAt: acc.lastHeartbeatAt,
-        activeConns: List<String>.unmodifiable(acc.activeConns),
+        activeConns: online
+            ? List<String>.unmodifiable(acc.activeConns)
+            : const <String>[],
+        remoteSessions: online
+            ? List<VibeRemoteSessionInfo>.unmodifiable(acc.remoteSessions)
+            : const <VibeRemoteSessionInfo>[],
         presenceSource: presenceSource,
         vrApiBacked: acc.vrApiBacked,
       ));
@@ -512,6 +675,7 @@ class _DeviceAccumulator {
   bool peerOnline = false;
   int lastHeartbeatAt = 0;
   List<String> activeConns = const [];
+  List<VibeRemoteSessionInfo> remoteSessions = const [];
 
   void takePrimaryMetadata({
     required String alias,
@@ -591,8 +755,11 @@ class VrDevicesUnauthorizedException implements Exception {
 
 typedef VrDevicesFetcher = Future<VrDevicesResponse?> Function();
 typedef HbbsOnlineQuerier = Future<void> Function(List<String> ids);
+typedef VrDisconnectAllExecutor = Future<VibeDisconnectAllResult> Function(
+  String deviceId,
+);
 
-/// Reactive controller managing the merged macOS device feed and presence
+/// Reactive controller managing the merged macOS/iOS device feed and presence
 /// updates from `vr/api` + Address Book + Favorites + Recent peers.
 class VibeDevicesController extends ChangeNotifier {
   VibeDevicesController({
@@ -607,9 +774,12 @@ class VibeDevicesController extends ChangeNotifier {
     required List<Peer> Function() getAbPeers,
     required List<Peer> Function() getFavPeers,
     required List<Peer> Function() getRecentPeers,
+    VrDisconnectAllExecutor? disconnectAllExecutor,
     VoidCallback? onUnauthorized,
     ValueChanged<VibeReleaseHint>? onReleaseHint,
     this.refreshInterval = const Duration(seconds: 12),
+    this.disconnectPollInterval = const Duration(milliseconds: 1500),
+    this.disconnectPollTimeout = const Duration(seconds: 8),
   })  : _fetchVrDevices = fetchVrDevices,
         _queryHbbsOnlines = queryHbbsOnlines,
         _loadLocalPeers = loadLocalPeers,
@@ -621,6 +791,7 @@ class VibeDevicesController extends ChangeNotifier {
         _getAbPeers = getAbPeers,
         _getFavPeers = getFavPeers,
         _getRecentPeers = getRecentPeers,
+        _disconnectAllExecutor = disconnectAllExecutor ?? _disconnectAllLive,
         _onUnauthorized = onUnauthorized,
         _onReleaseHint = onReleaseHint;
 
@@ -651,6 +822,7 @@ class VibeDevicesController extends ChangeNotifier {
       getAbPeers: () => List<Peer>.from(gFFI.abModel.currentAbPeers),
       getFavPeers: () => List<Peer>.from(gFFI.favoritePeersModel.peers),
       getRecentPeers: () => List<Peer>.from(gFFI.recentPeersModel.peers),
+      disconnectAllExecutor: _disconnectAllLive,
       onUnauthorized: onUnauthorized,
       onReleaseHint: onReleaseHint,
     );
@@ -670,15 +842,19 @@ class VibeDevicesController extends ChangeNotifier {
   final List<Peer> Function() _getAbPeers;
   final List<Peer> Function() _getFavPeers;
   final List<Peer> Function() _getRecentPeers;
+  final VrDisconnectAllExecutor _disconnectAllExecutor;
   final VoidCallback? _onUnauthorized;
   final ValueChanged<VibeReleaseHint>? _onReleaseHint;
   final Duration refreshInterval;
+  final Duration disconnectPollInterval;
+  final Duration disconnectPollTimeout;
 
   List<VibeDeviceItem> _devices = const [];
   List<VibeDeviceItem> _vrApiDevices = const [];
   VibeReleaseHint? _latestReleaseHint;
   final Set<String> _hbbsOnlineIds = <String>{};
   final Set<String> _hbbsOfflineIds = <String>{};
+  final Set<String> _disconnectingDeviceIds = <String>{};
 
   String _resolvedMyId = '';
   int _serverTime = 0;
@@ -701,6 +877,11 @@ class VibeDevicesController extends ChangeNotifier {
   bool get isRefreshing => _isRefreshing;
   bool get hasLoadedOnce => _hasLoadedOnce;
   int get onlineCount => _devices.where((d) => d.online).length;
+  String get myDeviceId => trimID(_effectiveMyId);
+  Set<String> get disconnectingDeviceIds =>
+      Set<String>.unmodifiable(_disconnectingDeviceIds);
+  bool isDisconnecting(String deviceId) =>
+      _disconnectingDeviceIds.contains(trimID(deviceId));
 
   /// Whether `hbbs` online probing (`bind.queryOnlines`) is allowed right now.
   ///
@@ -729,6 +910,175 @@ class VibeDevicesController extends ChangeNotifier {
       debugPrint('Failed to fetch /api/vr/devices: $e');
       return null;
     }
+  }
+
+  static Future<VibeDisconnectAllResult> _disconnectAllLive(
+    String deviceId,
+  ) async {
+    final cleanId = trimID(deviceId);
+    if (cleanId.isEmpty) {
+      return const VibeDisconnectAllResult(
+        ok: false,
+        statusCode: 400,
+        errorCode: 'INVALID_DEVICE_ID',
+      );
+    }
+    if (!gFFI.userModel.isLogin ||
+        bind.mainGetLocalOption(key: 'access_token').trim().isEmpty) {
+      return const VibeDisconnectAllResult(
+        ok: false,
+        statusCode: 401,
+        errorCode: 'UNAUTHORIZED',
+      );
+    }
+    final base = await VibeAuthService.resolveLiveApiBaseUrl();
+    if (base.isEmpty) {
+      return const VibeDisconnectAllResult(
+        ok: false,
+        errorCode: 'API_NOT_CONFIGURED',
+      );
+    }
+    final uri = Uri.tryParse(
+      '$base/api/vr/devices/${Uri.encodeComponent(cleanId)}/disconnect-all',
+    );
+    if (uri == null) {
+      return const VibeDisconnectAllResult(
+        ok: false,
+        errorCode: 'INVALID_URI',
+      );
+    }
+    try {
+      final resp = await http.post(uri, headers: getHttpHeaders());
+      if (resp.statusCode == 401) {
+        throw const VrDevicesUnauthorizedException();
+      }
+      final body = decode_http_response(resp);
+      Map<String, dynamic>? decoded;
+      try {
+        final raw = jsonDecode(body);
+        if (raw is Map<String, dynamic>) {
+          decoded = raw;
+        }
+      } catch (_) {}
+      if (resp.statusCode == 200 && decoded != null) {
+        final rawCount = decoded['session_count'];
+        final sessionCount = rawCount is num
+            ? rawCount.toInt()
+            : int.tryParse(rawCount?.toString() ?? '') ?? 0;
+        return VibeDisconnectAllResult(
+          ok: decoded['ok'] == true,
+          queued: decoded['queued'] == true,
+          online: decoded['online'] == true,
+          sessionCount: sessionCount < 0 ? 0 : sessionCount,
+          statusCode: 200,
+        );
+      }
+      final errCode =
+          (decoded?['code'] ?? decoded?['error_code'] ?? '').toString();
+      return VibeDisconnectAllResult(
+        ok: false,
+        statusCode: resp.statusCode,
+        errorCode: errCode,
+      );
+    } on VrDevicesUnauthorizedException {
+      rethrow;
+    } catch (e) {
+      debugPrint('Failed to call /api/vr/devices/$cleanId/disconnect-all: $e');
+      return const VibeDisconnectAllResult(
+        ok: false,
+        errorCode: 'NETWORK_ERROR',
+      );
+    }
+  }
+
+  /// Requests remote disconnection of all active desktop video sessions on
+  /// [deviceId] via `POST /api/vr/devices/{device_id}/disconnect-all`, then
+  /// performs bounded short-interval polling (default every 1.5s up to 8s)
+  /// until the device reports zero active remote sessions or goes offline.
+  Future<VibeDisconnectAllResult> disconnectAllRemoteSessions(
+    String deviceId,
+  ) async {
+    final cleanId = trimID(deviceId);
+    if (_disposed || cleanId.isEmpty) {
+      return const VibeDisconnectAllResult(
+        ok: false,
+        statusCode: 400,
+        errorCode: 'INVALID_DEVICE_ID',
+      );
+    }
+    if (_disconnectingDeviceIds.contains(cleanId)) {
+      return const VibeDisconnectAllResult(
+        ok: false,
+        errorCode: 'IN_PROGRESS',
+      );
+    }
+
+    _disconnectingDeviceIds.add(cleanId);
+    notifyListeners();
+    try {
+      final VibeDisconnectAllResult result;
+      try {
+        result = await _disconnectAllExecutor(cleanId);
+      } on VrDevicesUnauthorizedException {
+        if (!_disposed) {
+          _vrApiDevices = const [];
+          _serverTime = 0;
+          _vrApiActive = false;
+          recompute(notify: false);
+          _onUnauthorized?.call();
+        }
+        return const VibeDisconnectAllResult(
+          ok: false,
+          statusCode: 401,
+          errorCode: 'UNAUTHORIZED',
+        );
+      }
+
+      if (_disposed || !result.ok) {
+        return result;
+      }
+
+      if (!result.queued) {
+        await refresh(quiet: true);
+        return result.copyWith(
+          cleared: result.online && _isRemoteSessionsCleared(cleanId),
+        );
+      }
+
+      final sw = Stopwatch()..start();
+      var cleared = false;
+      while (!_disposed) {
+        final remaining = disconnectPollTimeout - sw.elapsed;
+        if (remaining <= Duration.zero) {
+          break;
+        }
+        final delay = disconnectPollInterval < remaining
+            ? disconnectPollInterval
+            : remaining;
+        if (delay > Duration.zero) {
+          await Future<void>.delayed(delay);
+        }
+        if (_disposed) break;
+        await refresh(quiet: true);
+        if (_disposed) break;
+        if (_isRemoteSessionsCleared(cleanId)) {
+          cleared = true;
+          break;
+        }
+      }
+      return result.copyWith(cleared: cleared);
+    } finally {
+      _disconnectingDeviceIds.remove(cleanId);
+      if (!_disposed) {
+        notifyListeners();
+      }
+    }
+  }
+
+  bool _isRemoteSessionsCleared(String cleanId) {
+    final target = _devices.firstWhereOrNull((d) => trimID(d.id) == cleanId);
+    if (target == null) return true;
+    return !target.online || target.remoteSessions.isEmpty;
   }
 
   /// Attaches live RustDesk event & model listeners and starts periodic sync.

@@ -88,6 +88,20 @@ abstract interface class VibeWorkbenchStrings {
   String get workbenchToastAccountLoadFailed;
   String workbenchToastInviteCopied(String code);
 
+  // --- Device Card Remote Session Status & Remote Disconnect ---
+  String get deviceInUseBadge;
+  String deviceInUseSummary(int count);
+  String get deviceInUseCurrentDeviceTag;
+  String get deviceSessionUnknownController;
+  String get deviceDisconnectAllButton;
+  String get deviceDisconnectingLabel;
+  String get deviceDisconnectAllConfirmTitle;
+  String deviceDisconnectAllConfirmBody(String deviceTitle, int count);
+  String get deviceDisconnectAllSuccessToast;
+  String get deviceDisconnectAllQueuedToast;
+  String get deviceDisconnectAllOfflineToast;
+  String get deviceDisconnectAllFailedToast;
+
   // --- Local Settings ---
   String get settingsLangFollowSystem;
   String get settingsLangZhCn;
@@ -640,6 +654,35 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   String get workbenchToastAccountLoadFailed => '暂时无法获取账号信息，请稍后重试';
   @override
   String workbenchToastInviteCopied(String code) => '已复制邀请码 $code';
+
+  // --- Device Card Remote Session Status & Remote Disconnect ---
+  @override
+  String get deviceInUseBadge => '被控中';
+  @override
+  String deviceInUseSummary(int count) => '当前有 $count 台设备正在控制此电脑';
+  @override
+  String get deviceInUseCurrentDeviceTag => '本机';
+  @override
+  String get deviceSessionUnknownController => '其他设备';
+  @override
+  String get deviceDisconnectAllButton => '断开所有远控';
+  @override
+  String get deviceDisconnectingLabel => '断开中…';
+  @override
+  String get deviceDisconnectAllConfirmTitle => '断开所有远控';
+  @override
+  String deviceDisconnectAllConfirmBody(String deviceTitle, int count) =>
+      count <= 1
+          ? '确定要断开「$deviceTitle」当前的远程控制连接吗？'
+          : '确定要断开「$deviceTitle」当前的 $count 个远程控制连接吗？';
+  @override
+  String get deviceDisconnectAllSuccessToast => '已断开所有远控';
+  @override
+  String get deviceDisconnectAllQueuedToast => '已发送断开请求，正在断开…';
+  @override
+  String get deviceDisconnectAllOfflineToast => '该设备当前已离线';
+  @override
+  String get deviceDisconnectAllFailedToast => '断开远控失败，请稍后重试';
 
   // --- Local Settings ---
   @override
@@ -1605,6 +1648,41 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
       'Unable to load account info. Please try again.';
   @override
   String workbenchToastInviteCopied(String code) => 'Copied invite code $code';
+
+  // --- Device Card Remote Session Status & Remote Disconnect ---
+  @override
+  String get deviceInUseBadge => 'In Use';
+  @override
+  String deviceInUseSummary(int count) => count == 1
+      ? '1 device controlling this Mac'
+      : '$count devices controlling this Mac';
+  @override
+  String get deviceInUseCurrentDeviceTag => 'This device';
+  @override
+  String get deviceSessionUnknownController => 'Another device';
+  @override
+  String get deviceDisconnectAllButton => 'Disconnect All';
+  @override
+  String get deviceDisconnectingLabel => 'Disconnecting…';
+  @override
+  String get deviceDisconnectAllConfirmTitle => 'Disconnect All Sessions';
+  @override
+  String deviceDisconnectAllConfirmBody(String deviceTitle, int count) =>
+      count <= 1
+          ? 'Disconnect the active remote session on "$deviceTitle"?'
+          : 'Disconnect all $count active remote sessions on "$deviceTitle"?';
+  @override
+  String get deviceDisconnectAllSuccessToast =>
+      'All remote sessions disconnected';
+  @override
+  String get deviceDisconnectAllQueuedToast =>
+      'Disconnect requested, closing sessions…';
+  @override
+  String get deviceDisconnectAllOfflineToast =>
+      'This device is currently offline';
+  @override
+  String get deviceDisconnectAllFailedToast =>
+      'Failed to disconnect remote sessions. Please try again.';
 
   // --- Local Settings ---
   @override
