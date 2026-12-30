@@ -80,6 +80,7 @@ class VibeIosActionSheet extends StatefulWidget {
     required this.onTapPip,
     required this.shortcutStripPinned,
     required this.onToggleShortcutStripPinned,
+    this.onTapShowDesktop,
     this.canCreateVirtualDisplay = false,
     this.onOpenVirtualDisplay,
     // Direct controls section
@@ -169,6 +170,7 @@ class VibeIosActionSheet extends StatefulWidget {
   final VoidCallback onTapPip;
   final bool shortcutStripPinned;
   final VoidCallback onToggleShortcutStripPinned;
+  final VoidCallback? onTapShowDesktop;
   final bool canCreateVirtualDisplay;
   final VoidCallback? onOpenVirtualDisplay;
 
@@ -280,6 +282,8 @@ class VibeIosActionSheet extends StatefulWidget {
   static const Key tilePipKey = Key('vibe_ios_action_tile_pip');
   static const Key tileShortcutStripKey =
       Key('vibe_ios_action_tile_shortcut_strip');
+  static const Key tileShowDesktopKey =
+      Key('vibe_ios_action_tile_show_desktop');
   static const Key tileVirtualDisplayKey =
       Key('vibe_ios_action_tile_virtual_display');
 
@@ -1057,6 +1061,13 @@ class _VibeIosActionSheetState extends State<VibeIosActionSheet> {
         label: l10n.iosActionTileShortcutStrip,
         active: widget.shortcutStripPinned,
         onTap: widget.onToggleShortcutStripPinned,
+      ),
+      _QuickTile(
+        key: VibeIosActionSheet.tileShowDesktopKey,
+        icon: Icons.desktop_mac_rounded,
+        label: l10n.iosBottomShowDesktop,
+        active: false,
+        onTap: () => widget.onTapShowDesktop?.call(),
       ),
       if (widget.canCreateVirtualDisplay)
         _QuickTile(

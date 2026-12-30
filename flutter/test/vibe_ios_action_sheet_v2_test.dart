@@ -121,6 +121,7 @@ VibeIosActionSheet _buildSheet({
   VoidCallback? onTapPip,
   bool shortcutStripPinned = false,
   VoidCallback? onToggleShortcutStripPinned,
+  VoidCallback? onTapShowDesktop,
   bool canCreateVirtualDisplay = true,
   VoidCallback? onOpenVirtualDisplay,
   VibeIosTouchMode touchMode = VibeIosTouchMode.trackpad,
@@ -236,6 +237,7 @@ VibeIosActionSheet _buildSheet({
     onTapPip: onTapPip ?? () {},
     shortcutStripPinned: shortcutStripPinned,
     onToggleShortcutStripPinned: onToggleShortcutStripPinned ?? () {},
+    onTapShowDesktop: onTapShowDesktop ?? () {},
     canCreateVirtualDisplay: canCreateVirtualDisplay,
     onOpenVirtualDisplay: onOpenVirtualDisplay,
     touchMode: touchMode,
@@ -408,6 +410,7 @@ void main() {
       var viewOnlyCalls = 0;
       var pipCalls = 0;
       var pinCalls = 0;
+      var showDesktopCalls = 0;
       var virtualCalls = 0;
 
       await tester.pumpWidget(
@@ -425,6 +428,7 @@ void main() {
             onToggleViewOnly: () => viewOnlyCalls++,
             onTapPip: () => pipCalls++,
             onToggleShortcutStripPinned: () => pinCalls++,
+            onTapShowDesktop: () => showDesktopCalls++,
             onOpenVirtualDisplay: () => virtualCalls++,
           ),
           size: const Size(393, 852),
@@ -448,7 +452,7 @@ void main() {
         expect(mat.color, VibeIosActionSheet.kAccentColor);
       }
 
-      // Tap all 7 tiles (scrolling horizontally as needed).
+      // Tap all 8 tiles (scrolling horizontally as needed).
       for (final key in const [
         VibeIosActionSheet.tileExitKey,
         VibeIosActionSheet.tileRotateKey,
@@ -456,6 +460,7 @@ void main() {
         VibeIosActionSheet.tileViewOnlyKey,
         VibeIosActionSheet.tilePipKey,
         VibeIosActionSheet.tileShortcutStripKey,
+        VibeIosActionSheet.tileShowDesktopKey,
         VibeIosActionSheet.tileVirtualDisplayKey,
       ]) {
         await tester.ensureVisible(find.byKey(key));
@@ -470,6 +475,7 @@ void main() {
       expect(viewOnlyCalls, 1);
       expect(pipCalls, 1);
       expect(pinCalls, 1);
+      expect(showDesktopCalls, 1);
       expect(virtualCalls, 1);
 
       // When canCreateVirtualDisplay is false, Virtual tile is hidden.

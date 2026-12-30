@@ -187,6 +187,9 @@ abstract interface class VibeIosStrings {
   String get iosTermClipboardEmptyToast;
 
   // --- iOS Remote UX V2 Darkroom Shell, Signal Badge & Floating Mouse (IOS-11) ---
+  String get iosBottomSpaceSwitch;
+  String get iosBottomSpacePrevTooltip;
+  String get iosBottomSpaceNextTooltip;
   String get iosBottomMissionControl;
   String get iosBottomShowDesktop;
   String get iosBottomKeyboard;
@@ -707,6 +710,12 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   String get iosTermClipboardEmptyToast => '剪贴板为空';
 
   @override
+  String get iosBottomSpaceSwitch => '切桌面';
+  @override
+  String get iosBottomSpacePrevTooltip => '左侧桌面';
+  @override
+  String get iosBottomSpaceNextTooltip => '右侧桌面';
+  @override
   String get iosBottomMissionControl => '展开所有窗口';
   @override
   String get iosBottomShowDesktop => '显示桌面';
@@ -1027,7 +1036,8 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   String get iosActionGestureHoldLeftDrag =>
       '按住悬浮左键 + 另一指滑动：轻松拖选代码或窗口；右侧滚轮条可单手滚动';
   @override
-  String get iosActionGestureThreeFingerSwipe => '三指上 / 下轻扫：展开或收起横屏底栏';
+  String get iosActionGestureThreeFingerSwipe =>
+      '三指左 / 右轻扫：切换桌面空间；上 / 下轻扫：展开或收起横屏底栏';
   @override
   String get iosExitRemoteConfirmTitle => '退出远程控制';
   @override
@@ -1427,6 +1437,12 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   String get iosTermClipboardEmptyToast => 'Clipboard is empty';
 
   @override
+  String get iosBottomSpaceSwitch => 'Spaces';
+  @override
+  String get iosBottomSpacePrevTooltip => 'Previous Space';
+  @override
+  String get iosBottomSpaceNextTooltip => 'Next Space';
+  @override
   String get iosBottomMissionControl => 'Windows';
   @override
   String get iosBottomShowDesktop => 'Desktop';
@@ -1770,7 +1786,7 @@ mixin VibeIosStringsEn implements VibeIosStrings {
       'Hold floating Left + drag: Select text or drag window; use right rail for 1-hand scroll';
   @override
   String get iosActionGestureThreeFingerSwipe =>
-      '3-finger swipe up/down: Toggle landscape bar';
+      '3-finger swipe left/right: Switch Spaces; swipe up/down: Toggle landscape bar';
   @override
   String get iosExitRemoteConfirmTitle => 'Exit Remote Session';
   @override

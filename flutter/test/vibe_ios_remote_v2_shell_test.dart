@@ -231,8 +231,9 @@ void main() {
                       right: 0,
                       bottom: 0,
                       child: VibeIosBottomActionBar(
+                        onTapSpacePrev: () {},
+                        onTapSpaceNext: () {},
                         onTapMissionControl: () {},
-                        onTapShowDesktop: () {},
                         onTapKeyboard: () {},
                         onTapActions: () {},
                       ),
@@ -404,8 +405,9 @@ void main() {
 
       for (final locale in const [VibeLocale.zhCn, VibeLocale.en]) {
         VibeL10n.setTestLocale(locale);
+        var spacePrevTaps = 0;
+        var spaceNextTaps = 0;
         var missionTaps = 0;
-        var desktopTaps = 0;
         var keyboardTaps = 0;
         var actionsTaps = 0;
 
@@ -415,8 +417,9 @@ void main() {
               alignment: Alignment.bottomCenter,
               child: VibeIosBottomActionBar(
                 actionsActive: true,
+                onTapSpacePrev: () => spacePrevTaps++,
+                onTapSpaceNext: () => spaceNextTaps++,
                 onTapMissionControl: () => missionTaps++,
-                onTapShowDesktop: () => desktopTaps++,
                 onTapKeyboard: () => keyboardTaps++,
                 onTapActions: () => actionsTaps++,
               ),
@@ -429,8 +432,9 @@ void main() {
         expect(tester.takeException(), isNull);
 
         for (final key in const [
+          VibeIosBottomActionBar.spacePrevKey,
+          VibeIosBottomActionBar.spaceNextKey,
           VibeIosBottomActionBar.missionControlKey,
-          VibeIosBottomActionBar.showDesktopKey,
           VibeIosBottomActionBar.keyboardKey,
           VibeIosBottomActionBar.actionsKey,
         ]) {
@@ -439,16 +443,45 @@ void main() {
           expect(size.height, greaterThanOrEqualTo(44));
         }
 
+        // Rapid consecutive taps on Space Prev / Next must fire every single tap.
+        await tester.tap(find.byKey(VibeIosBottomActionBar.spacePrevKey));
+        await tester.tap(find.byKey(VibeIosBottomActionBar.spacePrevKey));
+        await tester.tap(find.byKey(VibeIosBottomActionBar.spaceNextKey));
+        await tester.tap(find.byKey(VibeIosBottomActionBar.spaceNextKey));
+        await tester.tap(find.byKey(VibeIosBottomActionBar.spaceNextKey));
         await tester.tap(find.byKey(VibeIosBottomActionBar.missionControlKey));
-        await tester.tap(find.byKey(VibeIosBottomActionBar.showDesktopKey));
         await tester.tap(find.byKey(VibeIosBottomActionBar.keyboardKey));
         await tester.tap(find.byKey(VibeIosBottomActionBar.actionsKey));
         await tester.pump();
 
+        expect(spacePrevTaps, 2);
+        expect(spaceNextTaps, 3);
         expect(missionTaps, 1);
-        expect(desktopTaps, 1);
         expect(keyboardTaps, 1);
         expect(actionsTaps, 1);
+
+        // Press feedback highlights only the pressed half arrow in accent #4F7CFF.
+        final prevCenter =
+            tester.getCenter(find.byKey(VibeIosBottomActionBar.spacePrevKey));
+        final pressGesture = await tester.startGesture(prevCenter);
+        await tester.pump();
+        final leftChevronDown = tester.widget<Icon>(
+          find.descendant(
+            of: find.byKey(VibeIosBottomActionBar.spaceSwitchGroupKey),
+            matching: find.byIcon(Icons.chevron_left_rounded),
+          ),
+        );
+        final rightChevronDown = tester.widget<Icon>(
+          find.descendant(
+            of: find.byKey(VibeIosBottomActionBar.spaceSwitchGroupKey),
+            matching: find.byIcon(Icons.chevron_right_rounded),
+          ),
+        );
+        expect(leftChevronDown.color, VibeIosBottomActionBar.kAccentActive);
+        expect(rightChevronDown.color, VibeIosBottomActionBar.kTextPrimary);
+        await pressGesture.up();
+        await tester.pump();
+        expect(spacePrevTaps, 3);
 
         // Actions slot icon highlights with accent #4F7CFF when active.
         final actionsIcon = tester.widget<Icon>(
@@ -468,6 +501,8 @@ void main() {
       await _setViewport(tester, const Size(852, 393));
 
       var collapsed = false;
+      var spacePrevTaps = 0;
+      var spaceNextTaps = 0;
       await tester.pumpWidget(
         _wrapViewportApp(
           StatefulBuilder(
@@ -477,8 +512,9 @@ void main() {
                 landscapeCollapsed: collapsed,
                 onToggleLandscapeCollapsed: () =>
                     setState(() => collapsed = !collapsed),
+                onTapSpacePrev: () => spacePrevTaps++,
+                onTapSpaceNext: () => spaceNextTaps++,
                 onTapMissionControl: () {},
-                onTapShowDesktop: () {},
                 onTapKeyboard: () {},
                 onTapActions: () {},
               ),
@@ -492,8 +528,9 @@ void main() {
       expect(tester.takeException(), isNull);
 
       for (final key in const [
+        VibeIosBottomActionBar.spacePrevKey,
+        VibeIosBottomActionBar.spaceNextKey,
         VibeIosBottomActionBar.missionControlKey,
-        VibeIosBottomActionBar.showDesktopKey,
         VibeIosBottomActionBar.keyboardKey,
         VibeIosBottomActionBar.actionsKey,
         VibeIosBottomActionBar.landscapeCollapseKey,
@@ -502,6 +539,12 @@ void main() {
         expect(size.width, greaterThanOrEqualTo(44));
         expect(size.height, greaterThanOrEqualTo(44));
       }
+
+      await tester.tap(find.byKey(VibeIosBottomActionBar.spacePrevKey));
+      await tester.tap(find.byKey(VibeIosBottomActionBar.spaceNextKey));
+      await tester.pump();
+      expect(spacePrevTaps, 1);
+      expect(spaceNextTaps, 1);
 
       // Collapse to bottom-right expand handle.
       await tester.tap(find.byKey(VibeIosBottomActionBar.landscapeCollapseKey));
@@ -522,7 +565,7 @@ void main() {
       );
       await tester.pump();
       expect(
-        find.byKey(VibeIosBottomActionBar.missionControlKey),
+        find.byKey(VibeIosBottomActionBar.spacePrevKey),
         findsOneWidget,
       );
     });
@@ -537,8 +580,9 @@ void main() {
           Align(
             alignment: Alignment.bottomCenter,
             child: VibeIosBottomActionBar(
+              onTapSpacePrev: () {},
+              onTapSpaceNext: () {},
               onTapMissionControl: () {},
-              onTapShowDesktop: () {},
               onTapKeyboard: () {},
               onTapActions: () {},
             ),
@@ -555,6 +599,18 @@ void main() {
       expect(islandSize.width, VibeIosBottomActionBar.kIpadIslandWidth);
       expect(islandSize.height, VibeIosBottomActionBar.kIpadIslandHeight);
 
+      for (final key in const [
+        VibeIosBottomActionBar.spacePrevKey,
+        VibeIosBottomActionBar.spaceNextKey,
+        VibeIosBottomActionBar.missionControlKey,
+        VibeIosBottomActionBar.keyboardKey,
+        VibeIosBottomActionBar.actionsKey,
+      ]) {
+        final size = tester.getSize(find.byKey(key));
+        expect(size.width, greaterThanOrEqualTo(44));
+        expect(size.height, greaterThanOrEqualTo(44));
+      }
+
       expect(
         VibeIosBottomActionBar.computeReservedBottomHeight(
           viewportSize: const Size(1194, 834),
@@ -564,76 +620,128 @@ void main() {
       );
     });
 
-    test('dispatchVibeIosBottomHotkey sends Ctrl+Up / Cmd+F3 and respects viewOnly',
+    test(
+        'dispatchVibeIosBottomHotkey sends Space Prev/Next, Mission Control & Show Desktop and respects viewOnly',
         () {
       final sent = <({String name, bool ctrl, bool command})>[];
       var deniedCount = 0;
 
-      final okMission = dispatchVibeIosBottomHotkey(
-        action: VibeIosBottomHotkeyAction.missionControl,
-        viewOnly: false,
-        keyboardPermissionAllowed: true,
-        sendKey: ({
-          required String name,
-          required bool ctrl,
-          required bool command,
-        }) async {
-          sent.add((name: name, ctrl: ctrl, command: command));
-        },
-        onDenied: () => deniedCount++,
+      Future<void> record({
+        required String name,
+        required bool ctrl,
+        required bool command,
+      }) async {
+        sent.add((name: name, ctrl: ctrl, command: command));
+      }
+
+      expect(
+        dispatchVibeIosBottomHotkey(
+          action: VibeIosBottomHotkeyAction.spacePrev,
+          viewOnly: false,
+          keyboardPermissionAllowed: true,
+          sendKey: record,
+          onDenied: () => deniedCount++,
+        ),
+        isTrue,
       );
-      final okDesktop = dispatchVibeIosBottomHotkey(
-        action: VibeIosBottomHotkeyAction.showDesktop,
-        viewOnly: false,
-        keyboardPermissionAllowed: true,
-        sendKey: ({
-          required String name,
-          required bool ctrl,
-          required bool command,
-        }) async {
-          sent.add((name: name, ctrl: ctrl, command: command));
-        },
-        onDenied: () => deniedCount++,
+      expect(
+        dispatchVibeIosBottomHotkey(
+          action: VibeIosBottomHotkeyAction.spaceNext,
+          viewOnly: false,
+          keyboardPermissionAllowed: true,
+          sendKey: record,
+          onDenied: () => deniedCount++,
+        ),
+        isTrue,
       );
-      expect(okMission, isTrue);
-      expect(okDesktop, isTrue);
+      expect(
+        dispatchVibeIosBottomHotkey(
+          action: VibeIosBottomHotkeyAction.missionControl,
+          viewOnly: false,
+          keyboardPermissionAllowed: true,
+          sendKey: record,
+          onDenied: () => deniedCount++,
+        ),
+        isTrue,
+      );
+      expect(
+        dispatchVibeIosBottomHotkey(
+          action: VibeIosBottomHotkeyAction.showDesktop,
+          viewOnly: false,
+          keyboardPermissionAllowed: true,
+          sendKey: record,
+          onDenied: () => deniedCount++,
+        ),
+        isTrue,
+      );
       expect(sent, [
+        (name: 'VK_LEFT', ctrl: true, command: false),
+        (name: 'VK_RIGHT', ctrl: true, command: false),
         (name: 'VK_UP', ctrl: true, command: false),
         (name: 'VK_F3', ctrl: false, command: true),
       ]);
       expect(deniedCount, 0);
 
       // Blocked when viewOnly or keyboard permission denied.
-      final blockedViewOnly = dispatchVibeIosBottomHotkey(
-        action: VibeIosBottomHotkeyAction.missionControl,
-        viewOnly: true,
-        keyboardPermissionAllowed: true,
-        sendKey: ({
-          required String name,
-          required bool ctrl,
-          required bool command,
-        }) async {
-          sent.add((name: name, ctrl: ctrl, command: command));
-        },
-        onDenied: () => deniedCount++,
+      expect(
+        dispatchVibeIosBottomHotkey(
+          action: VibeIosBottomHotkeyAction.spaceNext,
+          viewOnly: true,
+          keyboardPermissionAllowed: true,
+          sendKey: record,
+          onDenied: () => deniedCount++,
+        ),
+        isFalse,
       );
-      final blockedNoPerm = dispatchVibeIosBottomHotkey(
-        action: VibeIosBottomHotkeyAction.showDesktop,
-        viewOnly: false,
-        keyboardPermissionAllowed: false,
-        sendKey: ({
-          required String name,
-          required bool ctrl,
-          required bool command,
-        }) async {
-          sent.add((name: name, ctrl: ctrl, command: command));
-        },
-        onDenied: () => deniedCount++,
+      expect(
+        dispatchVibeIosBottomHotkey(
+          action: VibeIosBottomHotkeyAction.spacePrev,
+          viewOnly: false,
+          keyboardPermissionAllowed: false,
+          sendKey: record,
+          onDenied: () => deniedCount++,
+        ),
+        isFalse,
       );
-      expect(blockedViewOnly, isFalse);
-      expect(blockedNoPerm, isFalse);
       expect(deniedCount, 2);
-      expect(sent.length, 2);
+      expect(sent.length, 4);
+    });
+
+    test(
+        'resolveVibeIosThreeFingerSpaceAction aligns with macOS naturalScroll preference',
+        () {
+      // Natural scroll ON (default, matches MacBook trackpad):
+      // swipe left -> next Space (Ctrl+Right), swipe right -> prev Space (Ctrl+Left).
+      expect(
+        resolveVibeIosThreeFingerSpaceAction(
+          isSwipeLeft: true,
+          naturalScroll: true,
+        ),
+        VibeIosBottomHotkeyAction.spaceNext,
+      );
+      expect(
+        resolveVibeIosThreeFingerSpaceAction(
+          isSwipeLeft: false,
+          naturalScroll: true,
+        ),
+        VibeIosBottomHotkeyAction.spacePrev,
+      );
+
+      // Natural scroll OFF (traditional): inverted mapping.
+      expect(
+        resolveVibeIosThreeFingerSpaceAction(
+          isSwipeLeft: true,
+          naturalScroll: false,
+        ),
+        VibeIosBottomHotkeyAction.spacePrev,
+      );
+      expect(
+        resolveVibeIosThreeFingerSpaceAction(
+          isSwipeLeft: false,
+          naturalScroll: false,
+        ),
+        VibeIosBottomHotkeyAction.spaceNext,
+      );
     });
   });
 
@@ -1236,8 +1344,9 @@ void main() {
           Align(
             alignment: Alignment.bottomCenter,
             child: VibeIosBottomActionBar(
+              onTapSpacePrev: () {},
+              onTapSpaceNext: () {},
               onTapMissionControl: () => missionTaps++,
-              onTapShowDesktop: () {},
               onTapKeyboard: () {},
               onTapActions: () {},
               onToggleLandscapeCollapsed: () => collapseTaps++,

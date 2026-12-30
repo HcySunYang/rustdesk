@@ -998,14 +998,36 @@ class VibeIosSoftKeyboardDismissBar extends StatelessWidget {
   }
 }
 
-/// macOS desktop hotkey shortcuts dispatched from the 4-slot bottom action bar.
+/// macOS desktop hotkey shortcuts dispatched from the bottom bar, three-finger
+/// swipe, and action sheet (`IOS-11` / `IOS-19`).
 enum VibeIosBottomHotkeyAction {
+  spacePrev,
+  spaceNext,
   missionControl,
   showDesktop,
 }
 
-/// Dispatches `Ctrl+Up` (Mission Control) or `Cmd+F3` (Show Desktop) while
-/// enforcing `viewOnly` and remote keyboard permission checks.
+/// Resolves the macOS Space-switch action for a 3-finger horizontal swipe on
+/// the remote canvas (`IOS-19`).
+///
+/// Mirrors native macOS trackpad Space switching:
+/// - Natural scroll ON (default): swipe left -> Next Space (`Ctrl+Right`),
+///   swipe right -> Previous Space (`Ctrl+Left`).
+/// - Natural scroll OFF: swipe left -> Previous Space (`Ctrl+Left`),
+///   swipe right -> Next Space (`Ctrl+Right`).
+VibeIosBottomHotkeyAction resolveVibeIosThreeFingerSpaceAction({
+  required bool isSwipeLeft,
+  required bool naturalScroll,
+}) {
+  final goNext = naturalScroll ? isSwipeLeft : !isSwipeLeft;
+  return goNext
+      ? VibeIosBottomHotkeyAction.spaceNext
+      : VibeIosBottomHotkeyAction.spacePrev;
+}
+
+/// Dispatches `Ctrl+Left` / `Ctrl+Right` (Spaces), `Ctrl+Up` (Mission Control),
+/// or `Cmd+F3` (Show Desktop) while enforcing `viewOnly` and remote keyboard
+/// permission checks.
 bool dispatchVibeIosBottomHotkey({
   required VibeIosBottomHotkeyAction action,
   required bool viewOnly,
@@ -1022,6 +1044,12 @@ bool dispatchVibeIosBottomHotkey({
     return false;
   }
   switch (action) {
+    case VibeIosBottomHotkeyAction.spacePrev:
+      unawaited(sendKey(name: 'VK_LEFT', ctrl: true, command: false));
+      return true;
+    case VibeIosBottomHotkeyAction.spaceNext:
+      unawaited(sendKey(name: 'VK_RIGHT', ctrl: true, command: false));
+      return true;
     case VibeIosBottomHotkeyAction.missionControl:
       unawaited(sendKey(name: 'VK_UP', ctrl: true, command: false));
       return true;
@@ -2669,10 +2697,13 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     }
   }
 
-  void _handleBottomHotkey(VibeIosBottomHotkeyAction action) {
+  bool _handleBottomHotkey(
+    VibeIosBottomHotkeyAction action, {
+    bool useGestureHaptic = false,
+  }) {
     final l10n = VibeL10n.current;
     final ffiModel = gFFI.ffiModel;
-    dispatchVibeIosBottomHotkey(
+    final sent = dispatchVibeIosBottomHotkey(
       action: action,
       viewOnly: ffiModel.viewOnly,
       keyboardPermissionAllowed: ffiModel.permissions['keyboard'] != false,
@@ -2696,6 +2727,14 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         tone: VibeToastTone.error,
       ),
     );
+    if (sent) {
+      unawaited(
+        useGestureHaptic
+            ? HapticFeedback.lightImpact()
+            : HapticFeedback.selectionClick(),
+      );
+    }
+    return sent;
   }
 
   // -------------------------------------------------------------------------
@@ -3498,6 +3537,15 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       },
       onThreeFingerSwipe: (isSwipeUp) {
         setState(() => _bottomBarLandscapeCollapsed = !isSwipeUp);
+      },
+      onThreeFingerHorizontalSwipe: (isSwipeLeft) {
+        _handleBottomHotkey(
+          resolveVibeIosThreeFingerSpaceAction(
+            isSwipeLeft: isSwipeLeft,
+            naturalScroll: _naturalScroll,
+          ),
+          useGestureHaptic: true,
+        );
       },
     );
   }
@@ -4432,11 +4480,14 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
               right: 0,
               bottom: 0,
               child: VibeIosBottomActionBar(
+                onTapSpacePrev: () => _handleBottomHotkey(
+                  VibeIosBottomHotkeyAction.spacePrev,
+                ),
+                onTapSpaceNext: () => _handleBottomHotkey(
+                  VibeIosBottomHotkeyAction.spaceNext,
+                ),
                 onTapMissionControl: () => _handleBottomHotkey(
                   VibeIosBottomHotkeyAction.missionControl,
-                ),
-                onTapShowDesktop: () => _handleBottomHotkey(
-                  VibeIosBottomHotkeyAction.showDesktop,
                 ),
                 onTapKeyboard: _openKeyboardDock,
                 onTapActions: _handleToggleActionsSheet,
@@ -4626,6 +4677,14 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
           onTapPip: () => unawaited(_handleTapPip()),
           shortcutStripPinned: _shortcutStripPinned,
           onToggleShortcutStripPinned: _handleTogglePinShortcutStrip,
+          onTapShowDesktop: () {
+            final sent = _handleBottomHotkey(
+              VibeIosBottomHotkeyAction.showDesktop,
+            );
+            if (sent) {
+              _closeAllDrawers();
+            }
+          },
           canCreateVirtualDisplay: canCreateVirtualDisplay,
           touchMode: _touchMode,
           onSelectTouchMode: (m) => unawaited(_handleSelectTouchMode(m)),

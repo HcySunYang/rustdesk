@@ -1590,6 +1590,7 @@ class VibeIosTouchCallbacks {
     this.onPinchEnd,
     this.onResetZoom,
     this.onThreeFingerSwipe,
+    this.onThreeFingerHorizontalSwipe,
   });
 
   final VoidCallback? onTouchDown;
@@ -1627,6 +1628,7 @@ class VibeIosTouchCallbacks {
   final VoidCallback? onPinchEnd;
   final VoidCallback? onResetZoom;
   final void Function(bool isSwipeUp)? onThreeFingerSwipe;
+  final void Function(bool isSwipeLeft)? onThreeFingerHorizontalSwipe;
 }
 
 enum _TouchPhase {
@@ -1701,6 +1703,7 @@ class VibeIosTouchGestureStateMachine {
   static const double kTwoFingerViewportSpanRatioThreshold = 0.10;
   static const int kTwoFingerDoubleTapWindowMs = 340;
   static const double kThreeFingerSwipeThresholdPt = 36.0;
+  static const double kThreeFingerAxisDominanceRatio = 1.2;
 
   VibeIosTouchMode _mode;
   VibeIosTouchCallbacks callbacks;
@@ -1729,8 +1732,10 @@ class VibeIosTouchGestureStateMachine {
   Timer? _twoFingerLongPressScrollTimer;
   Timer? _deferredTwoFingerRightClickTimer;
 
-  // Three-finger gesture memory.
-  Offset _threeFingerStartCentroid = Offset.zero;
+  // Three-finger (and 4-finger) gesture memory using incremental centroid delta
+  // tracking so pointer membership changes (3 <-> 4) never inject a centroid jump.
+  Offset _threeFingerLastCentroid = Offset.zero;
+  Offset _threeFingerAccumulatedDelta = Offset.zero;
 
   VibeIosTouchMode get mode => _mode;
 
@@ -1793,6 +1798,8 @@ class VibeIosTouchGestureStateMachine {
     _lastSingleTapUpMs = null;
     _lastSingleTapLocal = null;
     _lastTwoFingerTapUpMs = null;
+    _threeFingerLastCentroid = Offset.zero;
+    _threeFingerAccumulatedDelta = Offset.zero;
     callbacks.onTouchSequenceEnd?.call();
   }
 
@@ -1870,8 +1877,13 @@ class VibeIosTouchGestureStateMachine {
         callbacks.onPinchEnd?.call();
       }
       _cancelDeferredTwoFingerRightClick();
-      _threeFingerStartCentroid = _centroidOfActivePointers();
+      _threeFingerLastCentroid = _centroidOfActivePointers();
+      _threeFingerAccumulatedDelta = Offset.zero;
       _phase = _TouchPhase.threeFingerPending;
+    } else if (count > 3 && _phase == _TouchPhase.threeFingerPending) {
+      // Re-anchor only the reference centroid when an extra finger lands before
+      // swipe commit so accumulated motion is preserved with zero jump.
+      _threeFingerLastCentroid = _centroidOfActivePointers();
     }
   }
 
@@ -1995,8 +2007,23 @@ class VibeIosTouchGestureStateMachine {
 
     if (count >= 3 && _phase == _TouchPhase.threeFingerPending) {
       final centroid = _centroidOfActivePointers();
-      final dy = centroid.dy - _threeFingerStartCentroid.dy;
-      if (dy.abs() >= kThreeFingerSwipeThresholdPt) {
+      _threeFingerAccumulatedDelta += centroid - _threeFingerLastCentroid;
+      _threeFingerLastCentroid = centroid;
+      final dx = _threeFingerAccumulatedDelta.dx;
+      final dy = _threeFingerAccumulatedDelta.dy;
+      final absDx = dx.abs();
+      final absDy = dy.abs();
+      final fallbackThreshold = kThreeFingerSwipeThresholdPt * 1.5;
+      final dominantHorizontal = absDx >= kThreeFingerSwipeThresholdPt &&
+          (absDx >= absDy * kThreeFingerAxisDominanceRatio ||
+              (absDx >= fallbackThreshold && absDx >= absDy));
+      final dominantVertical = absDy >= kThreeFingerSwipeThresholdPt &&
+          (absDy >= absDx * kThreeFingerAxisDominanceRatio ||
+              (absDy >= fallbackThreshold && absDy > absDx));
+      if (dominantHorizontal) {
+        _phase = _TouchPhase.threeFingerConsumed;
+        callbacks.onThreeFingerHorizontalSwipe?.call(dx < 0);
+      } else if (dominantVertical) {
         _phase = _TouchPhase.threeFingerConsumed;
         callbacks.onThreeFingerSwipe?.call(dy < 0);
       }
@@ -2083,7 +2110,17 @@ class VibeIosTouchGestureStateMachine {
 
       _phase = _TouchPhase.idle;
       _pendingSecondTapWindow = false;
+      _threeFingerLastCentroid = Offset.zero;
+      _threeFingerAccumulatedDelta = Offset.zero;
       callbacks.onTouchSequenceEnd?.call();
+      return;
+    }
+
+    // Re-anchor reference centroid when lifting a finger while still >= 3
+    // pointers down (e.g. 4 -> 3 staggered lift) so removing an outer finger
+    // never creates a discontinuous centroid jump.
+    if (remaining >= 3 && _phase == _TouchPhase.threeFingerPending) {
+      _threeFingerLastCentroid = _centroidOfActivePointers();
       return;
     }
 

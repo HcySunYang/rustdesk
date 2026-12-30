@@ -490,6 +490,407 @@ void main() {
     });
 
     test(
+        'IOS-19: 3-finger (and 4-finger) horizontal swipe disambiguates cleanly from vertical swipe with zero residual pointer leak',
+        () {
+      final horizontalSwipes = <bool>[];
+      final verticalSwipes = <bool>[];
+      var relativeMoves = 0;
+      var pinchUpdates = 0;
+      var scrollDeltas = 0;
+      var leftClicks = 0;
+      var rightClicks = 0;
+
+      final machine = VibeIosTouchGestureStateMachine(
+        mode: VibeIosTouchMode.trackpad,
+        callbacks: VibeIosTouchCallbacks(
+          onRelativeCursorMove: (_, __) => relativeMoves++,
+          onLeftClick: () => leftClicks++,
+          onRightClick: () => rightClicks++,
+          onPinchZoom: (_, __, ___) => pinchUpdates++,
+          onTwoFingerScrollUpdate: (_, __) => scrollDeltas++,
+          onThreeFingerHorizontalSwipe: horizontalSwipes.add,
+          onThreeFingerSwipe: verticalSwipes.add,
+        ),
+      );
+
+      void runMultiFingerSwipe({
+        required List<int> pointers,
+        required Offset delta,
+        int baseMs = 100,
+        bool extraContinuationMove = false,
+      }) {
+        for (var i = 0; i < pointers.length; i++) {
+          final start = Offset(100.0 + i * 40.0, 220.0);
+          machine.handlePointerDown(
+            pointer: pointers[i],
+            kind: PointerDeviceKind.touch,
+            localPosition: start,
+            globalPosition: start,
+            timestampMs: baseMs + i * 5,
+          );
+        }
+        for (var i = 0; i < pointers.length; i++) {
+          final moved = Offset(100.0 + i * 40.0 + delta.dx, 220.0 + delta.dy);
+          machine.handlePointerMove(
+            pointer: pointers[i],
+            kind: PointerDeviceKind.touch,
+            localPosition: moved,
+            globalPosition: moved,
+            timestampMs: baseMs + 40 + i * 5,
+          );
+        }
+        if (extraContinuationMove) {
+          for (var i = 0; i < pointers.length; i++) {
+            final moved2 = Offset(
+              100.0 + i * 40.0 + delta.dx * 2.0,
+              220.0 + delta.dy * 2.0,
+            );
+            machine.handlePointerMove(
+              pointer: pointers[i],
+              kind: PointerDeviceKind.touch,
+              localPosition: moved2,
+              globalPosition: moved2,
+              timestampMs: baseMs + 80 + i * 5,
+            );
+          }
+        }
+        // Staggered lift + residual pointer movement must not leak 1/2-finger events.
+        for (var i = 0; i < pointers.length; i++) {
+          final end = Offset(100.0 + i * 40.0 + delta.dx, 220.0 + delta.dy);
+          machine.handlePointerUp(
+            pointer: pointers[i],
+            kind: PointerDeviceKind.touch,
+            localPosition: end,
+            timestampMs: baseMs + 120 + i * 10,
+          );
+          if (i < pointers.length - 1) {
+            final residual = Offset(
+              100.0 + (i + 1) * 40.0 + delta.dx + 25.0,
+              220.0 + delta.dy + 15.0,
+            );
+            machine.handlePointerMove(
+              pointer: pointers[i + 1],
+              kind: PointerDeviceKind.touch,
+              localPosition: residual,
+              globalPosition: residual,
+              timestampMs: baseMs + 125 + i * 10,
+            );
+          }
+        }
+      }
+
+      // 1. 3-finger swipe left (slight vertical drift) -> single horizontal left.
+      runMultiFingerSwipe(
+        pointers: const [1, 2, 3],
+        delta: const Offset(-48, 12),
+        baseMs: 100,
+        extraContinuationMove: true,
+      );
+      expect(horizontalSwipes, [true]);
+      expect(verticalSwipes, isEmpty);
+
+      // 2. Consecutive 3-finger swipe right -> horizontal right.
+      runMultiFingerSwipe(
+        pointers: const [4, 5, 6],
+        delta: const Offset(48, -10),
+        baseMs: 400,
+      );
+      expect(horizontalSwipes, [true, false]);
+      expect(verticalSwipes, isEmpty);
+
+      // 3. 3-finger swipe down (slight horizontal drift) -> vertical down only.
+      runMultiFingerSwipe(
+        pointers: const [7, 8, 9],
+        delta: const Offset(10, 48),
+        baseMs: 700,
+      );
+      expect(horizontalSwipes, [true, false]);
+      expect(verticalSwipes, [false]);
+
+      // 4. 4-finger swipe left also switches Spaces seamlessly.
+      runMultiFingerSwipe(
+        pointers: const [10, 11, 12, 13],
+        delta: const Offset(-50, 5),
+        baseMs: 1000,
+      );
+      expect(horizontalSwipes, [true, false, true]);
+      expect(verticalSwipes, [false]);
+
+      // 5. Diagonal ~45° swipe waits past 36pt until 1.5x fallback (54pt),
+      //    then resolves cleanly to dominant axis instead of dropping.
+      for (var i = 0; i < 3; i++) {
+        final start = Offset(100.0 + i * 40.0, 220.0);
+        machine.handlePointerDown(
+          pointer: 20 + i,
+          kind: PointerDeviceKind.touch,
+          localPosition: start,
+          globalPosition: start,
+          timestampMs: 1300 + i * 5,
+        );
+      }
+      for (var i = 0; i < 3; i++) {
+        // |dx| = 40, |dy| = 38 -> ratio 1.05 < 1.2 and < 54pt -> still pending.
+        final mid = Offset(100.0 + i * 40.0 - 40.0, 220.0 - 38.0);
+        machine.handlePointerMove(
+          pointer: 20 + i,
+          kind: PointerDeviceKind.touch,
+          localPosition: mid,
+          globalPosition: mid,
+          timestampMs: 1330 + i * 5,
+        );
+      }
+      expect(horizontalSwipes.length, 3);
+      expect(verticalSwipes.length, 1);
+
+      for (var i = 0; i < 3; i++) {
+        // Extend to |dx| = 58, |dy| = 55 -> exceeds 54pt fallback & |dx| >= |dy|.
+        final far = Offset(100.0 + i * 40.0 - 58.0, 220.0 - 55.0);
+        machine.handlePointerMove(
+          pointer: 20 + i,
+          kind: PointerDeviceKind.touch,
+          localPosition: far,
+          globalPosition: far,
+          timestampMs: 1360 + i * 5,
+        );
+      }
+      expect(horizontalSwipes, [true, false, true, true]);
+      expect(verticalSwipes, [false]);
+      for (var i = 0; i < 3; i++) {
+        machine.handlePointerUp(
+          pointer: 20 + i,
+          kind: PointerDeviceKind.touch,
+          localPosition: Offset(100.0 + i * 40.0 - 58.0, 220.0 - 55.0),
+          timestampMs: 1390 + i * 5,
+        );
+      }
+
+      // Zero leaked 1-finger or 2-finger events across all multi-finger swipes.
+      expect(relativeMoves, 0);
+      expect(pinchUpdates, 0);
+      expect(scrollDeltas, 0);
+      expect(leftClicks, 0);
+      expect(rightClicks, 0);
+      machine.dispose();
+    });
+
+    test(
+        'IOS-19 P1 regression: 4-finger staggered outer-finger lift never spuriously fires Space swipe, while real 4->3 and 3->4 swipes still trigger cleanly once',
+        () {
+      final horizontalSwipes = <bool>[];
+      final verticalSwipes = <bool>[];
+
+      final machine = VibeIosTouchGestureStateMachine(
+        mode: VibeIosTouchMode.trackpad,
+        callbacks: VibeIosTouchCallbacks(
+          onThreeFingerHorizontalSwipe: horizontalSwipes.add,
+          onThreeFingerSwipe: verticalSwipes.add,
+        ),
+      );
+
+      // (a) Realistic iPad 4-finger hand span [100, 180, 260, 340]: touch down,
+      // lift outermost finger first (centroid jumps -40pt if uncompensated!),
+      // then micro-jitter remaining 3 fingers -> MUST emit 0 swipes.
+      const ipadXs = [100.0, 180.0, 260.0, 340.0];
+      for (var i = 0; i < 4; i++) {
+        final pos = Offset(ipadXs[i], 300.0);
+        machine.handlePointerDown(
+          pointer: 100 + i,
+          kind: PointerDeviceKind.touch,
+          localPosition: pos,
+          globalPosition: pos,
+          timestampMs: 100 + i * 4,
+        );
+      }
+      // Lift rightmost outer finger (x = 340).
+      machine.handlePointerUp(
+        pointer: 103,
+        kind: PointerDeviceKind.touch,
+        localPosition: const Offset(340.0, 300.0),
+        timestampMs: 140,
+      );
+      // Micro-jitter on remaining 3 fingers before lifting them.
+      for (var i = 0; i < 3; i++) {
+        final jitter = Offset(ipadXs[i] - 0.5, 300.5);
+        machine.handlePointerMove(
+          pointer: 100 + i,
+          kind: PointerDeviceKind.touch,
+          localPosition: jitter,
+          globalPosition: jitter,
+          timestampMs: 150 + i * 2,
+        );
+      }
+      for (var i = 0; i < 3; i++) {
+        machine.handlePointerUp(
+          pointer: 100 + i,
+          kind: PointerDeviceKind.touch,
+          localPosition: Offset(ipadXs[i] - 0.5, 300.5),
+          timestampMs: 170 + i * 4,
+        );
+      }
+      expect(horizontalSwipes, isEmpty);
+      expect(verticalSwipes, isEmpty);
+
+      // (b) Narrower iPhone 4-finger span [80, 130, 180, 230] with aborted 16pt
+      // nudge followed by outer-finger lift + micro-jitter -> MUST emit 0 swipes.
+      const phoneXs = [80.0, 130.0, 180.0, 230.0];
+      for (var i = 0; i < 4; i++) {
+        final pos = Offset(phoneXs[i], 280.0);
+        machine.handlePointerDown(
+          pointer: 200 + i,
+          kind: PointerDeviceKind.touch,
+          localPosition: pos,
+          globalPosition: pos,
+          timestampMs: 400 + i * 4,
+        );
+      }
+      for (var i = 0; i < 4; i++) {
+        final nudged = Offset(phoneXs[i] - 16.0, 280.0);
+        machine.handlePointerMove(
+          pointer: 200 + i,
+          kind: PointerDeviceKind.touch,
+          localPosition: nudged,
+          globalPosition: nudged,
+          timestampMs: 430 + i * 2,
+        );
+      }
+      // Lift rightmost finger (230 - 16 = 214), then jitter remaining 3 by -1pt.
+      machine.handlePointerUp(
+        pointer: 203,
+        kind: PointerDeviceKind.touch,
+        localPosition: const Offset(214.0, 280.0),
+        timestampMs: 450,
+      );
+      for (var i = 0; i < 3; i++) {
+        final jitter = Offset(phoneXs[i] - 17.0, 280.0);
+        machine.handlePointerMove(
+          pointer: 200 + i,
+          kind: PointerDeviceKind.touch,
+          localPosition: jitter,
+          globalPosition: jitter,
+          timestampMs: 460 + i * 2,
+        );
+      }
+      for (var i = 0; i < 3; i++) {
+        machine.handlePointerUp(
+          pointer: 200 + i,
+          kind: PointerDeviceKind.touch,
+          localPosition: Offset(phoneXs[i] - 17.0, 280.0),
+          timestampMs: 480 + i * 4,
+        );
+      }
+      expect(horizontalSwipes, isEmpty);
+      expect(verticalSwipes, isEmpty);
+
+      // (c) Real 4-finger swipe left where 1 finger lifts early at -20pt and
+      // remaining 3 fingers continue another -22pt (total -42pt >= 36pt) ->
+      // triggers smoothly exactly once.
+      for (var i = 0; i < 4; i++) {
+        final pos = Offset(ipadXs[i], 300.0);
+        machine.handlePointerDown(
+          pointer: 300 + i,
+          kind: PointerDeviceKind.touch,
+          localPosition: pos,
+          globalPosition: pos,
+          timestampMs: 700 + i * 4,
+        );
+      }
+      for (var i = 0; i < 4; i++) {
+        final mid = Offset(ipadXs[i] - 20.0, 300.0);
+        machine.handlePointerMove(
+          pointer: 300 + i,
+          kind: PointerDeviceKind.touch,
+          localPosition: mid,
+          globalPosition: mid,
+          timestampMs: 730 + i * 2,
+        );
+      }
+      expect(horizontalSwipes, isEmpty);
+      // Outer finger lifts early during the swipe.
+      machine.handlePointerUp(
+        pointer: 300,
+        kind: PointerDeviceKind.touch,
+        localPosition: Offset(ipadXs[0] - 20.0, 300.0),
+        timestampMs: 745,
+      );
+      // Remaining 3 fingers continue moving left by another 22pt.
+      for (var i = 1; i < 4; i++) {
+        final end = Offset(ipadXs[i] - 42.0, 300.0);
+        machine.handlePointerMove(
+          pointer: 300 + i,
+          kind: PointerDeviceKind.touch,
+          localPosition: end,
+          globalPosition: end,
+          timestampMs: 760 + i * 2,
+        );
+      }
+      expect(horizontalSwipes, [true]);
+      expect(verticalSwipes, isEmpty);
+      for (var i = 1; i < 4; i++) {
+        machine.handlePointerUp(
+          pointer: 300 + i,
+          kind: PointerDeviceKind.touch,
+          localPosition: Offset(ipadXs[i] - 42.0, 300.0),
+          timestampMs: 790 + i * 4,
+        );
+      }
+
+      // (d) Real 3-finger swipe right where 4th finger lands mid-swipe at +20pt
+      // and all 4 continue another +20pt (total +40pt) -> preserves prior
+      // motion and triggers once.
+      for (var i = 0; i < 3; i++) {
+        final pos = Offset(ipadXs[i], 300.0);
+        machine.handlePointerDown(
+          pointer: 400 + i,
+          kind: PointerDeviceKind.touch,
+          localPosition: pos,
+          globalPosition: pos,
+          timestampMs: 1000 + i * 4,
+        );
+      }
+      for (var i = 0; i < 3; i++) {
+        final mid = Offset(ipadXs[i] + 20.0, 300.0);
+        machine.handlePointerMove(
+          pointer: 400 + i,
+          kind: PointerDeviceKind.touch,
+          localPosition: mid,
+          globalPosition: mid,
+          timestampMs: 1030 + i * 2,
+        );
+      }
+      // 4th finger lands mid-swipe.
+      machine.handlePointerDown(
+        pointer: 403,
+        kind: PointerDeviceKind.touch,
+        localPosition: Offset(ipadXs[3] + 20.0, 300.0),
+        globalPosition: Offset(ipadXs[3] + 20.0, 300.0),
+        timestampMs: 1045,
+      );
+      expect(horizontalSwipes, [true]);
+      for (var i = 0; i < 4; i++) {
+        final end = Offset(ipadXs[i] + 40.0, 300.0);
+        machine.handlePointerMove(
+          pointer: 400 + i,
+          kind: PointerDeviceKind.touch,
+          localPosition: end,
+          globalPosition: end,
+          timestampMs: 1060 + i * 2,
+        );
+      }
+      expect(horizontalSwipes, [true, false]);
+      expect(verticalSwipes, isEmpty);
+      for (var i = 0; i < 4; i++) {
+        machine.handlePointerUp(
+          pointer: 400 + i,
+          kind: PointerDeviceKind.touch,
+          localPosition: Offset(ipadXs[i] + 40.0, 300.0),
+          timestampMs: 1090 + i * 4,
+        );
+      }
+
+      machine.dispose();
+    });
+
+    test(
         'IOS-17 G2: direct touch mode tap, 380ms long-press haptic drag (no right-click), immediate drag & 2-finger tap right-click',
         () {
       final events = <String>[];

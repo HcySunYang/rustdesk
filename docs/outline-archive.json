@@ -423,6 +423,58 @@
           }
         ]
       }
+    },
+    {
+      "archivedAt": "2026-12-30T12:52:06.263Z",
+      "feature": {
+        "id": "ios-cursor-and-edge-pan",
+        "title": "iOS 远控高精度大指针与放大态边缘推屏体验升级（IOS-18）",
+        "specs": [
+          "docs/viberemote/ios/remote-ux-v2-spec.md#3.7",
+          "docs/viberemote/ios/remote-ux-v2-spec.md#4",
+          "docs/viberemote/ios/remote-ux-v2-spec.md#6"
+        ],
+        "decisions": [
+          "C1：独立高精度 VibeIosCursorPaint 渲染（零误差热点锚定 + FilterQuality.high 亚像素绘制），iPhone 默认标准 28pt 外框（iPad 24pt，外接键鼠直通自动收敛至 18pt），并在「操作→鼠标指针」增加「指针大小」3 档分段（小 / 标准 / 大，key: vibe-ios-cursor-size）",
+          "C2：废除 iOS 端中线锁死逻辑，改为「内部 80%+ 自由区静止 + 四边手指耦合边缘推屏（Edge-Push）+ 拖拽抵边 120ms 滞留渐进自动滚屏（Drag Edge-Crawl）+ 屏外光标智能召回」，底边联动底栏/键盘坞/操作面板安全区与 §3.6 回弹边界，每次平移同帧同步原生 CAMetalLayer",
+          "C3：纯 Flutter 零 Rust 侵入（0 Rust 改动、0 FRB 导出、0 libs/hbb_common 改动、不破坏上游 Android/遗留 remote_page.dart 路径）"
+        ],
+        "out_of_scope": [
+          "非拖拽普通悬停即自动边缘滚屏（避免瞄准屏幕边缘按钮时画面意外滑跑）",
+          "人工发光圆圈/准星覆盖 macOS 原生多态光标字形",
+          "Rust 核心、FRB 导出、libs/hbb_common、deploy/ 或 Windows/Linux/Android 适配"
+        ],
+        "tasks": [
+          {
+            "id": "IOS-18",
+            "title": "实现 iOS 高精度零漂移大指针（含 3 档可调）与放大态边缘推屏/拖拽滚边/屏外召回",
+            "status": "done",
+            "depends": [],
+            "scope": "1) 新增 VibeIosCursorSizePreset（small/medium/large）与本地偏好读写（vibe-ios-cursor-size）及独立高精度 VibeIosCursorPaint / VibeIosCursorPainter + 纯函数 computeVibeIosCursorGeometry，修复上游热点偏移 hotx*(s2-s) 与整型截断抖动，按 iPhone/iPad/外接键鼠直通自适应放大并在 VibeIosActionSheet「操作→鼠标指针」新增 3 档「指针大小」分段及双语 VibeL10n；2) 新增纯函数边缘推屏算法 computeVibeIosEdgePushPan（内部自由区静止 + 四边手指耦合推屏 + 真实边界零顿挫交接 + 屏外光标智能召回）与拖拽抵边自动滚屏控制器（120ms 滞留防抖 + 二次缓升速率 + 全生命周期即时停止），统一无遮挡可视底边并联动 computeVibeIosViewportSnapTarget 与原生 Metal 同帧同步；3) 在 flutter/test/ 补齐光标几何/热点零误差、3 档设置与 UI 切换、边缘推屏/边界交接/斜滑/屏外召回/锁画布/拖拽滚边/底栏避让全覆盖单测，并通过 flutter analyze、全量 flutter test 与双静态守卫。",
+            "refs": [
+              "docs/viberemote/ios/remote-ux-v2-spec.md#3.7",
+              "docs/viberemote/ios/remote-ux-v2-spec.md#4",
+              "docs/viberemote/ios/remote-ux-v2-spec.md#6"
+            ],
+            "constraints": [
+              "零新增 FRB 导出、禁跑 flutter_rust_bridge_codegen、零改动 src/ 与 libs/hbb_common",
+              "任何渲染倍率与任意光标形状（Arrow/I-Beam/Hand/Resize）下热点落点误差恒为 0.00pt，远控视频画布之上 0 个 BackdropFilter",
+              "所有新增用户可见文案 100% 走 VibeL10n 中英双语且符合端用户视角，不泄露底层术语，通过 vibe_l10n_guard_test.dart 与 vibe_legacy_ui_guard_test.dart",
+              "放大态每次边缘推屏或拖拽自动滚边产生画布平移后必须同帧调用 _syncIosMetalCanvasNow()，且拖拽滚边在松手/多指打断/切后台/View-Only/dispose 时 0ms 停止"
+            ],
+            "out_of_scope": [
+              "修改上游 flutter/lib/mobile/pages/remote_page.dart 与 CursorModel.updatePan 遗留路径",
+              "普通非拖拽悬停自动边缘滚屏",
+              "新增除指针大小 3 档外的复杂指针样式/触发边距调参项"
+            ],
+            "verify": [
+              "flutter analyze --no-pub（在 flutter/ 下 0 errors/warnings）",
+              "flutter test --no-pub（全量单测含新增光标几何/边缘推屏/拖拽滚边/屏外召回/UI 3 档切换测试与 vibe_l10n_guard_test.dart / vibe_legacy_ui_guard_test.dart 全部通过）",
+              "按 docs/viberemote/ios/remote-ux-v2-spec.md#6 第 8 条完成核心场景核验"
+            ]
+          }
+        ]
+      }
     }
   ]
 }

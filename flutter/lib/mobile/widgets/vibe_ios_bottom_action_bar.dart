@@ -24,17 +24,19 @@ VibeIosBottomBarLayoutMode resolveVibeIosBottomBarLayoutMode(
       : VibeIosBottomBarLayoutMode.phonePortrait;
 }
 
-/// Fixed 4-slot darkroom bottom action bar (`P08` / `P12`):
-/// `Windows` (`Ctrl+Up`) | `Desktop` (`Cmd+F3`) | `Keyboard` | `Actions`.
+/// Fixed 4-slot darkroom bottom action bar (`P08` / `P12` · `IOS-19` A2):
+/// `[◀ | ▶]` (`Ctrl+Left` / `Ctrl+Right`) | `Windows` (`Ctrl+Up`) | `Keyboard` | `Actions`.
 ///
 /// Always uses locked darkroom palette tokens regardless of system Light/Dark
-/// mode, guarantees `>= 44 × 44 pt` hit targets for every slot, and renders
-/// zero per-frame blur layers over remote video.
+/// mode, guarantees `>= 44 × 44 pt` hit targets for every interactive button
+/// (including both halves of the space-switch dual key), and renders zero
+/// per-frame blur layers over remote video.
 class VibeIosBottomActionBar extends StatelessWidget {
   const VibeIosBottomActionBar({
     super.key,
+    required this.onTapSpacePrev,
+    required this.onTapSpaceNext,
     required this.onTapMissionControl,
-    required this.onTapShowDesktop,
     required this.onTapKeyboard,
     required this.onTapActions,
     this.keyboardActive = false,
@@ -43,8 +45,9 @@ class VibeIosBottomActionBar extends StatelessWidget {
     this.onToggleLandscapeCollapsed,
   });
 
+  final VoidCallback onTapSpacePrev;
+  final VoidCallback onTapSpaceNext;
   final VoidCallback onTapMissionControl;
-  final VoidCallback onTapShowDesktop;
   final VoidCallback onTapKeyboard;
   final VoidCallback onTapActions;
   final bool keyboardActive;
@@ -54,6 +57,9 @@ class VibeIosBottomActionBar extends StatelessWidget {
 
   static const Color kBarBackground = Color(0xFF0A0B0E);
   static const Color kBarBorder = Color(0xFF222630);
+  static const Color kDualKeySurface = Color(0xFF171A23);
+  static const Color kDualKeyBorder = Color(0xFF2C3140);
+  static const Color kDualKeyPressedFill = Color.fromRGBO(79, 124, 255, 0.24);
   static const Color kAccentActive = Color(0xFF4F7CFF);
   static const Color kTextPrimary = Color(0xFFF3F5F9);
   static const Color kTextSecondary = Color(0xFF9CA3B2);
@@ -68,8 +74,10 @@ class VibeIosBottomActionBar extends StatelessWidget {
 
   static const Key barKey = Key('vibe_ios_bottom_action_bar');
   static const Key islandKey = Key('vibe_ios_bottom_action_island');
+  static const Key spaceSwitchGroupKey = Key('vibe_ios_bottom_space_switch');
+  static const Key spacePrevKey = Key('vibe_ios_bottom_space_prev');
+  static const Key spaceNextKey = Key('vibe_ios_bottom_space_next');
   static const Key missionControlKey = Key('vibe_ios_bottom_mission_control');
-  static const Key showDesktopKey = Key('vibe_ios_bottom_show_desktop');
   static const Key keyboardKey = Key('vibe_ios_bottom_keyboard');
   static const Key actionsKey = Key('vibe_ios_bottom_actions');
   static const Key landscapeCollapseKey =
@@ -137,6 +145,18 @@ class VibeIosBottomActionBar extends StatelessWidget {
         child: Row(
           children: [
             Expanded(
+              flex: 12,
+              child: _PortraitSpaceSwitchSlot(
+                key: spaceSwitchGroupKey,
+                label: l10n.iosBottomSpaceSwitch,
+                prevTooltip: l10n.iosBottomSpacePrevTooltip,
+                nextTooltip: l10n.iosBottomSpaceNextTooltip,
+                onTapPrev: onTapSpacePrev,
+                onTapNext: onTapSpaceNext,
+              ),
+            ),
+            Expanded(
+              flex: 10,
               child: _PortraitSlotButton(
                 key: missionControlKey,
                 icon: Icons.grid_view_rounded,
@@ -146,15 +166,7 @@ class VibeIosBottomActionBar extends StatelessWidget {
               ),
             ),
             Expanded(
-              child: _PortraitSlotButton(
-                key: showDesktopKey,
-                icon: Icons.desktop_mac_rounded,
-                label: l10n.iosBottomShowDesktop,
-                active: false,
-                onTap: onTapShowDesktop,
-              ),
-            ),
-            Expanded(
+              flex: 10,
               child: _PortraitSlotButton(
                 key: keyboardKey,
                 icon: Icons.keyboard_rounded,
@@ -164,6 +176,7 @@ class VibeIosBottomActionBar extends StatelessWidget {
               ),
             ),
             Expanded(
+              flex: 10,
               child: _PortraitSlotButton(
                 key: actionsKey,
                 icon: Icons.tune_rounded,
@@ -213,6 +226,17 @@ class VibeIosBottomActionBar extends StatelessWidget {
             child: Row(
               children: [
                 Expanded(
+                  flex: 12,
+                  child: _LandscapeSpaceSwitchSlot(
+                    key: spaceSwitchGroupKey,
+                    prevTooltip: l10n.iosBottomSpacePrevTooltip,
+                    nextTooltip: l10n.iosBottomSpaceNextTooltip,
+                    onTapPrev: onTapSpacePrev,
+                    onTapNext: onTapSpaceNext,
+                  ),
+                ),
+                Expanded(
+                  flex: 10,
                   child: _LandscapeSlotButton(
                     key: missionControlKey,
                     icon: Icons.grid_view_rounded,
@@ -222,15 +246,7 @@ class VibeIosBottomActionBar extends StatelessWidget {
                   ),
                 ),
                 Expanded(
-                  child: _LandscapeSlotButton(
-                    key: showDesktopKey,
-                    icon: Icons.desktop_mac_rounded,
-                    label: l10n.iosBottomShowDesktop,
-                    active: false,
-                    onTap: onTapShowDesktop,
-                  ),
-                ),
-                Expanded(
+                  flex: 10,
                   child: _LandscapeSlotButton(
                     key: keyboardKey,
                     icon: Icons.keyboard_rounded,
@@ -240,6 +256,7 @@ class VibeIosBottomActionBar extends StatelessWidget {
                   ),
                 ),
                 Expanded(
+                  flex: 10,
                   child: _LandscapeSlotButton(
                     key: actionsKey,
                     icon: Icons.tune_rounded,
@@ -353,6 +370,18 @@ class VibeIosBottomActionBar extends StatelessWidget {
             key: barKey,
             children: [
               Expanded(
+                flex: 12,
+                child: _PortraitSpaceSwitchSlot(
+                  key: spaceSwitchGroupKey,
+                  label: l10n.iosBottomSpaceSwitch,
+                  prevTooltip: l10n.iosBottomSpacePrevTooltip,
+                  nextTooltip: l10n.iosBottomSpaceNextTooltip,
+                  onTapPrev: onTapSpacePrev,
+                  onTapNext: onTapSpaceNext,
+                ),
+              ),
+              Expanded(
+                flex: 10,
                 child: _PortraitSlotButton(
                   key: missionControlKey,
                   icon: Icons.grid_view_rounded,
@@ -362,15 +391,7 @@ class VibeIosBottomActionBar extends StatelessWidget {
                 ),
               ),
               Expanded(
-                child: _PortraitSlotButton(
-                  key: showDesktopKey,
-                  icon: Icons.desktop_mac_rounded,
-                  label: l10n.iosBottomShowDesktop,
-                  active: false,
-                  onTap: onTapShowDesktop,
-                ),
-              ),
-              Expanded(
+                flex: 10,
                 child: _PortraitSlotButton(
                   key: keyboardKey,
                   icon: Icons.keyboard_rounded,
@@ -380,6 +401,7 @@ class VibeIosBottomActionBar extends StatelessWidget {
                 ),
               ),
               Expanded(
+                flex: 10,
                 child: _PortraitSlotButton(
                   key: actionsKey,
                   icon: Icons.tune_rounded,
@@ -389,6 +411,296 @@ class VibeIosBottomActionBar extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PortraitSpaceSwitchSlot extends StatefulWidget {
+  const _PortraitSpaceSwitchSlot({
+    super.key,
+    required this.label,
+    required this.prevTooltip,
+    required this.nextTooltip,
+    required this.onTapPrev,
+    required this.onTapNext,
+  });
+
+  final String label;
+  final String prevTooltip;
+  final String nextTooltip;
+  final VoidCallback onTapPrev;
+  final VoidCallback onTapNext;
+
+  @override
+  State<_PortraitSpaceSwitchSlot> createState() =>
+      _PortraitSpaceSwitchSlotState();
+}
+
+class _PortraitSpaceSwitchSlotState extends State<_PortraitSpaceSwitchSlot> {
+  bool _leftPressed = false;
+  bool _rightPressed = false;
+
+  void _setLeftPressed(bool value) {
+    if (_leftPressed != value && mounted) {
+      setState(() => _leftPressed = value);
+    }
+  }
+
+  void _setRightPressed(bool value) {
+    if (_rightPressed != value && mounted) {
+      setState(() => _rightPressed = value);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        IgnorePointer(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _DualArrowCapsule(
+                  height: 24,
+                  iconSize: 18,
+                  leftPressed: _leftPressed,
+                  rightPressed: _rightPressed,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  widget.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  softWrap: false,
+                  style: const TextStyle(
+                    fontSize: 10.5,
+                    height: 1.15,
+                    fontWeight: FontWeight.w500,
+                    color: VibeIosBottomActionBar.kTextPrimary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: _SpaceSwitchHalfHitTarget(
+                key: VibeIosBottomActionBar.spacePrevKey,
+                tooltip: widget.prevTooltip,
+                onPressedChanged: _setLeftPressed,
+                onTap: widget.onTapPrev,
+              ),
+            ),
+            Expanded(
+              child: _SpaceSwitchHalfHitTarget(
+                key: VibeIosBottomActionBar.spaceNextKey,
+                tooltip: widget.nextTooltip,
+                onPressedChanged: _setRightPressed,
+                onTap: widget.onTapNext,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _LandscapeSpaceSwitchSlot extends StatefulWidget {
+  const _LandscapeSpaceSwitchSlot({
+    super.key,
+    required this.prevTooltip,
+    required this.nextTooltip,
+    required this.onTapPrev,
+    required this.onTapNext,
+  });
+
+  final String prevTooltip;
+  final String nextTooltip;
+  final VoidCallback onTapPrev;
+  final VoidCallback onTapNext;
+
+  @override
+  State<_LandscapeSpaceSwitchSlot> createState() =>
+      _LandscapeSpaceSwitchSlotState();
+}
+
+class _LandscapeSpaceSwitchSlotState extends State<_LandscapeSpaceSwitchSlot> {
+  bool _leftPressed = false;
+  bool _rightPressed = false;
+
+  void _setLeftPressed(bool value) {
+    if (_leftPressed != value && mounted) {
+      setState(() => _leftPressed = value);
+    }
+  }
+
+  void _setRightPressed(bool value) {
+    if (_rightPressed != value && mounted) {
+      setState(() => _rightPressed = value);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        IgnorePointer(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 136),
+                child: _DualArrowCapsule(
+                  height: 30,
+                  iconSize: 19,
+                  leftPressed: _leftPressed,
+                  rightPressed: _rightPressed,
+                ),
+              ),
+            ),
+          ),
+        ),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: _SpaceSwitchHalfHitTarget(
+                key: VibeIosBottomActionBar.spacePrevKey,
+                tooltip: widget.prevTooltip,
+                onPressedChanged: _setLeftPressed,
+                onTap: widget.onTapPrev,
+              ),
+            ),
+            Expanded(
+              child: _SpaceSwitchHalfHitTarget(
+                key: VibeIosBottomActionBar.spaceNextKey,
+                tooltip: widget.nextTooltip,
+                onPressedChanged: _setRightPressed,
+                onTap: widget.onTapNext,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _DualArrowCapsule extends StatelessWidget {
+  const _DualArrowCapsule({
+    required this.height,
+    required this.iconSize,
+    required this.leftPressed,
+    required this.rightPressed,
+  });
+
+  final double height;
+  final double iconSize;
+  final bool leftPressed;
+  final bool rightPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: height,
+      decoration: BoxDecoration(
+        color: VibeIosBottomActionBar.kDualKeySurface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: VibeIosBottomActionBar.kDualKeyBorder,
+          width: 0.7,
+        ),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(7.3),
+        child: Row(
+          children: [
+            Expanded(
+              child: ColoredBox(
+                color: leftPressed
+                    ? VibeIosBottomActionBar.kDualKeyPressedFill
+                    : Colors.transparent,
+                child: Center(
+                  child: Icon(
+                    Icons.chevron_left_rounded,
+                    size: iconSize,
+                    color: leftPressed
+                        ? VibeIosBottomActionBar.kAccentActive
+                        : VibeIosBottomActionBar.kTextPrimary,
+                  ),
+                ),
+              ),
+            ),
+            Container(
+              width: 0.7,
+              height: height * 0.58,
+              color: VibeIosBottomActionBar.kDualKeyBorder,
+            ),
+            Expanded(
+              child: ColoredBox(
+                color: rightPressed
+                    ? VibeIosBottomActionBar.kDualKeyPressedFill
+                    : Colors.transparent,
+                child: Center(
+                  child: Icon(
+                    Icons.chevron_right_rounded,
+                    size: iconSize,
+                    color: rightPressed
+                        ? VibeIosBottomActionBar.kAccentActive
+                        : VibeIosBottomActionBar.kTextPrimary,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SpaceSwitchHalfHitTarget extends StatelessWidget {
+  const _SpaceSwitchHalfHitTarget({
+    super.key,
+    required this.tooltip,
+    required this.onPressedChanged,
+    required this.onTap,
+  });
+
+  final String tooltip;
+  final ValueChanged<bool> onPressedChanged;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: true,
+        label: tooltip,
+        child: Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (_) => onPressedChanged(true),
+          onPointerUp: (_) => onPressedChanged(false),
+          onPointerCancel: (_) => onPressedChanged(false),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            ),
           ),
         ),
       ),
