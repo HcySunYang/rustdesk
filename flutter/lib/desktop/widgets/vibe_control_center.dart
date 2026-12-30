@@ -425,6 +425,7 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
     if (privacyModeImpls == null) {
       if (!checkDisplayAllowed(kPrivacyModeImplMag)) return;
       togglePrivacyModeTime = DateTime.now();
+      ffiModel.recordManualPrivacyToggleIntent(targetOn);
       unawaited(
         bind.sessionToggleOption(sessionId: sessionId, value: 'privacy-mode'),
       );
@@ -440,6 +441,7 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
     }
     if (!checkDisplayAllowed(implKey)) return;
     togglePrivacyModeTime = DateTime.now();
+    ffiModel.recordManualPrivacyToggleIntent(targetOn);
     unawaited(
       bind.sessionTogglePrivacyMode(
         sessionId: sessionId,

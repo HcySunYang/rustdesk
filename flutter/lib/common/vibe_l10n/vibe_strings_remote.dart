@@ -305,6 +305,14 @@ abstract interface class VibeRemoteStrings {
   String get ccPrivacySubtitleAvailable;
   String get ccPrivacySubtitleUnavailable;
   String get ccPrivacySwitchToPrimaryFirst;
+  String get privacyToastEnabled;
+  String get privacyToastDisabled;
+  String get privacyToastPeerExited;
+  String get privacyToastTurnedOff;
+  String get privacyToastDenied;
+  String get privacyToastUnsupported;
+  String get privacyToastEnableFailed;
+  String get privacyToastDisableFailed;
   String get ccMuteRemoteTitle;
   String get ccMuteRemoteOn;
   String get ccMuteRemoteOff;
@@ -1241,6 +1249,22 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   String get ccPrivacySubtitleUnavailable => '当前会话不支持或无权限';
   @override
   String get ccPrivacySwitchToPrimaryFirst => '请先切换至主显示器（屏幕 1）';
+  @override
+  String get privacyToastEnabled => '已开启隐私模式';
+  @override
+  String get privacyToastDisabled => '已关闭隐私模式';
+  @override
+  String get privacyToastPeerExited => '对方已退出隐私模式';
+  @override
+  String get privacyToastTurnedOff => '隐私模式已关闭';
+  @override
+  String get privacyToastDenied => '对方未允许开启隐私模式';
+  @override
+  String get privacyToastUnsupported => '对方设备不支持隐私模式';
+  @override
+  String get privacyToastEnableFailed => '开启隐私模式失败';
+  @override
+  String get privacyToastDisableFailed => '关闭隐私模式失败';
   @override
   String get ccMuteRemoteTitle => '静音远程音频流';
   @override
@@ -2529,6 +2553,23 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
       'Not supported or unauthorized in this session';
   @override
   String get ccPrivacySwitchToPrimaryFirst => 'Please switch to Display 1 first';
+  @override
+  String get privacyToastEnabled => 'Privacy mode enabled';
+  @override
+  String get privacyToastDisabled => 'Privacy mode turned off';
+  @override
+  String get privacyToastPeerExited => 'Privacy mode turned off on remote device';
+  @override
+  String get privacyToastTurnedOff => 'Privacy mode was turned off';
+  @override
+  String get privacyToastDenied => 'Remote device denied privacy mode';
+  @override
+  String get privacyToastUnsupported =>
+      'Privacy mode is not supported on remote device';
+  @override
+  String get privacyToastEnableFailed => 'Failed to enable privacy mode';
+  @override
+  String get privacyToastDisableFailed => 'Failed to turn off privacy mode';
   @override
   String get ccMuteRemoteTitle => 'Mute Remote Audio';
   @override

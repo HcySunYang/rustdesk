@@ -3322,6 +3322,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
             as List<dynamic>?;
     if (privacyModeImpls == null) {
       togglePrivacyModeTime = DateTime.now();
+      ffiModel.recordManualPrivacyToggleIntent(targetOn);
       unawaited(
         bind.sessionToggleOption(sessionId: sessionId, value: 'privacy-mode'),
       );
@@ -3336,6 +3337,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       implKey = (privacyModeImpls.first as List<dynamic>)[0] as String;
     }
     togglePrivacyModeTime = DateTime.now();
+    ffiModel.recordManualPrivacyToggleIntent(targetOn);
     unawaited(
       bind.sessionTogglePrivacyMode(
         sessionId: sessionId,

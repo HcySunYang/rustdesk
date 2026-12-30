@@ -3669,16 +3669,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 self.update_privacy_mode(impl_key, false);
             }
             back_notification::PrivacyModeState::PrvOnSucceeded => {
-                let already_on = self.privacy_mode_confirmed_on;
                 self.privacy_mode_confirmed_on = true;
-                if !already_on {
-                    self.handler.msgbox(
-                        "custom-nocancel",
-                        "Privacy mode",
-                        "Enter privacy mode",
-                        "",
-                    );
-                }
                 self.update_privacy_mode(impl_key, true);
             }
             back_notification::PrivacyModeState::PrvOnFailedDenied => {
@@ -3704,8 +3695,6 @@ impl<T: InvokeUiSession> Remote<T> {
             }
             back_notification::PrivacyModeState::PrvOffSucceeded => {
                 self.privacy_mode_confirmed_on = false;
-                self.handler
-                    .msgbox("custom-nocancel", "Privacy mode", "Exit privacy mode", "");
                 self.update_privacy_mode(impl_key, false);
             }
             back_notification::PrivacyModeState::PrvOffByPeer => {
@@ -4722,6 +4711,289 @@ mod tests {
             .read()
             .unwrap()
             .get_toggle_option("privacy-mode"));
+    }
+}
+
+#[cfg(test)]
+mod privacy_mode_tests {
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct RecordingPrivacyUiHandler {
+        msgboxes: Arc<std::sync::Mutex<Vec<(String, String, String, String)>>>,
+        privacy_updates: Arc<AtomicUsize>,
+    }
+
+    impl RecordingPrivacyUiHandler {
+        fn take_msgboxes(&self) -> Vec<(String, String, String, String)> {
+            std::mem::take(&mut *self.msgboxes.lock().unwrap())
+        }
+
+        fn privacy_update_count(&self) -> usize {
+            self.privacy_updates.load(Ordering::SeqCst)
+        }
+    }
+
+    impl InvokeUiSession for RecordingPrivacyUiHandler {
+        fn set_cursor_data(&self, _cd: CursorData) {}
+        fn set_cursor_id(&self, _id: String) {}
+        fn set_cursor_position(&self, _cp: CursorPosition) {}
+        fn set_display(
+            &self,
+            _x: i32,
+            _y: i32,
+            _w: i32,
+            _h: i32,
+            _cursor_embedded: bool,
+            _scale: f64,
+        ) {
+        }
+        fn switch_display(&self, _display: &SwitchDisplay) {}
+        fn set_peer_info(&self, _peer_info: &PeerInfo) {}
+        fn set_displays(&self, _displays: &Vec<DisplayInfo>) {}
+        fn set_platform_additions(&self, _data: &str) {}
+        fn on_connected(&self, _conn_type: ConnType) {}
+        fn update_privacy_mode(&self) {
+            self.privacy_updates.fetch_add(1, Ordering::SeqCst);
+        }
+        fn set_permission(&self, _name: &str, _value: bool) {}
+        fn close_success(&self) {}
+        fn update_quality_status(&self, _qs: QualityStatus) {}
+        fn set_connection_type(&self, _is_secured: bool, _direct: bool, _stream_type: &str) {}
+        fn set_fingerprint(&self, _fingerprint: String) {}
+        fn job_error(&self, _id: i32, _err: String, _file_num: i32) {}
+        fn job_done(&self, _id: i32, _file_num: i32) {}
+        fn clear_all_jobs(&self) {}
+        fn new_message(&self, _msg: String) {}
+        fn update_transfer_list(&self) {}
+        fn load_last_job(&self, _cnt: i32, _job_json: &str, _auto_start: bool) {}
+        fn update_folder_files(
+            &self,
+            _id: i32,
+            _entries: &Vec<FileEntry>,
+            _path: String,
+            _is_local: bool,
+            _only_count: bool,
+        ) {
+        }
+        fn confirm_delete_files(&self, _id: i32, _i: i32, _name: String) {}
+        fn override_file_confirm(
+            &self,
+            _id: i32,
+            _file_num: i32,
+            _to: String,
+            _is_upload: bool,
+            _is_identical: bool,
+        ) {
+        }
+        fn update_block_input_state(&self, _on: bool) {}
+        fn job_progress(&self, _id: i32, _file_num: i32, _speed: f64, _finished_size: f64) {}
+        fn adapt_size(&self) {}
+        fn on_rgba(&self, _display: usize, _rgba: &mut scrap::ImageRgb) {}
+        fn msgbox(&self, msgtype: &str, title: &str, text: &str, link: &str, _retry: bool) {
+            self.msgboxes.lock().unwrap().push((
+                msgtype.to_owned(),
+                title.to_owned(),
+                text.to_owned(),
+                link.to_owned(),
+            ));
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        fn clipboard(&self, _content: String) {}
+        fn cancel_msgbox(&self, _tag: &str) {}
+        fn switch_back(&self, _id: &str) {}
+        fn portable_service_running(&self, _running: bool) {}
+        fn on_voice_call_started(&self) {}
+        fn on_voice_call_closed(&self, _reason: &str) {}
+        fn on_voice_call_waiting(&self) {}
+        fn on_voice_call_incoming(&self) {}
+        fn get_rgba(&self, _display: usize) -> *const u8 {
+            std::ptr::null()
+        }
+        fn next_rgba(&self, _display: usize) {}
+        #[cfg(all(
+            any(feature = "vram", target_os = "macos", target_os = "ios"),
+            feature = "flutter"
+        ))]
+        fn on_texture(&self, _display: usize, _texture: *mut c_void) {}
+        fn set_multiple_windows_session(&self, _sessions: Vec<WindowsSession>) {}
+        fn set_current_display(&self, _disp_idx: i32) {}
+        #[cfg(feature = "flutter")]
+        fn is_multi_ui_session(&self) -> bool {
+            false
+        }
+        fn update_record_status(&self, _start: bool) {}
+        fn printer_request(&self, _id: i32, _path: String) {}
+        fn handle_screenshot_resp(&self, _sid: String, _msg: String) {}
+        fn handle_terminal_response(&self, _response: TerminalResponse) {}
+    }
+
+    #[tokio::test]
+    async fn privacy_mode_succeeded_syncs_state_without_blocking_msgbox_and_errors_still_report() {
+        let ui = RecordingPrivacyUiHandler::default();
+        let session = Session::<RecordingPrivacyUiHandler> {
+            ui_handler: ui.clone(),
+            ..Default::default()
+        };
+        let (sender, receiver) = mpsc::unbounded_channel::<Data>();
+        let mut remote = Remote::new(session, receiver, sender);
+
+        // 1. PrvOnSucceeded (initial & repeated/reconnect sync) must NOT emit any msgbox.
+        assert!(
+            remote
+                .handle_back_msg_privacy_mode(
+                    back_notification::PrivacyModeState::PrvOnSucceeded,
+                    String::new(),
+                    "privacy_mode_impl_macos".to_owned(),
+                )
+                .await
+        );
+        assert!(remote.privacy_mode_confirmed_on);
+        assert_eq!(ui.privacy_update_count(), 1);
+        assert!(
+            ui.take_msgboxes().is_empty(),
+            "PrvOnSucceeded must not emit a blocking msgbox"
+        );
+
+        assert!(
+            remote
+                .handle_back_msg_privacy_mode(
+                    back_notification::PrivacyModeState::PrvOnSucceeded,
+                    String::new(),
+                    "privacy_mode_impl_macos".to_owned(),
+                )
+                .await
+        );
+        assert!(remote.privacy_mode_confirmed_on);
+        assert_eq!(ui.privacy_update_count(), 2);
+        assert!(ui.take_msgboxes().is_empty());
+
+        // 2. PrvOffSucceeded must NOT emit any msgbox and must sync state to off.
+        assert!(
+            remote
+                .handle_back_msg_privacy_mode(
+                    back_notification::PrivacyModeState::PrvOffSucceeded,
+                    String::new(),
+                    "privacy_mode_impl_macos".to_owned(),
+                )
+                .await
+        );
+        assert!(!remote.privacy_mode_confirmed_on);
+        assert_eq!(ui.privacy_update_count(), 3);
+        assert!(
+            ui.take_msgboxes().is_empty(),
+            "PrvOffSucceeded must not emit a blocking msgbox"
+        );
+
+        // 3. Real error / passive exit states must still report msgbox events accurately.
+        let error_cases = [
+            (
+                back_notification::PrivacyModeState::PrvNotSupported,
+                "",
+                "Unsupported",
+                true,
+            ),
+            (
+                back_notification::PrivacyModeState::PrvOnFailedDenied,
+                "",
+                "Peer denied",
+                true,
+            ),
+            (
+                back_notification::PrivacyModeState::PrvOnFailed,
+                "",
+                "Failed",
+                true,
+            ),
+            (
+                back_notification::PrivacyModeState::PrvOnFailedPlugin,
+                "custom-plugin-err",
+                "custom-plugin-err",
+                true,
+            ),
+            (
+                back_notification::PrivacyModeState::PrvOffByPeer,
+                "",
+                "Peer exit",
+                true,
+            ),
+            (
+                back_notification::PrivacyModeState::PrvOffUnknown,
+                "",
+                "Turned off",
+                true,
+            ),
+        ];
+
+        let mut expected_updates = 3;
+        for (state, details, expected_text, expected_continue) in error_cases {
+            remote.privacy_mode_confirmed_on = true;
+            assert_eq!(
+                remote
+                    .handle_back_msg_privacy_mode(
+                        state,
+                        details.to_owned(),
+                        "privacy_mode_impl_macos".to_owned(),
+                    )
+                    .await,
+                expected_continue
+            );
+            expected_updates += 1;
+            assert!(!remote.privacy_mode_confirmed_on);
+            assert_eq!(ui.privacy_update_count(), expected_updates);
+            assert_eq!(
+                ui.take_msgboxes(),
+                vec![(
+                    "custom-error".to_owned(),
+                    "Privacy mode".to_owned(),
+                    expected_text.to_owned(),
+                    String::new(),
+                )]
+            );
+        }
+
+        // 4. PrvOffFailed reports error without clearing confirmed_on or emitting update_privacy_mode.
+        remote.privacy_mode_confirmed_on = true;
+        assert!(
+            remote
+                .handle_back_msg_privacy_mode(
+                    back_notification::PrivacyModeState::PrvOffFailed,
+                    String::new(),
+                    "privacy_mode_impl_macos".to_owned(),
+                )
+                .await
+        );
+        assert!(remote.privacy_mode_confirmed_on);
+        assert_eq!(ui.privacy_update_count(), expected_updates);
+        assert_eq!(
+            ui.take_msgboxes(),
+            vec![(
+                "custom-error".to_owned(),
+                "Privacy mode".to_owned(),
+                "Failed to turn off".to_owned(),
+                String::new(),
+            )]
+        );
+
+        // 5. PrvOnByOther reports fatal connection error and returns false.
+        assert!(
+            !remote
+                .handle_back_msg_privacy_mode(
+                    back_notification::PrivacyModeState::PrvOnByOther,
+                    String::new(),
+                    "privacy_mode_impl_macos".to_owned(),
+                )
+                .await
+        );
+        assert_eq!(
+            ui.take_msgboxes(),
+            vec![(
+                "error".to_owned(),
+                "Connecting...".to_owned(),
+                "Someone turns on privacy mode, exit".to_owned(),
+                String::new(),
+            )]
+        );
     }
 }
 

@@ -76,6 +76,52 @@ String translateVibeToastText(String rawText, [VibeStrings? l10n]) {
   };
 }
 
+/// Resolves a Rust `title == 'Privacy mode'` message into a non-blocking
+/// VibeGlass toast payload via [VibeL10n].
+///
+/// Legacy success messages (`Enter privacy mode` / `Exit privacy mode`) return
+/// `null` as defense-in-depth so they are silently ignored without blocking UX.
+({String message, VibeToastTone tone})? resolveVibePrivacyModeNotice(
+  String rawText, [
+  VibeStrings? l10n,
+]) {
+  final normalized = rawText.trim();
+  if (normalized == 'Enter privacy mode' || normalized == 'Exit privacy mode') {
+    return null;
+  }
+  final s = l10n ?? VibeL10n.current;
+  return switch (normalized) {
+    'Peer exit' => (
+        message: s.privacyToastPeerExited,
+        tone: VibeToastTone.warning,
+      ),
+    'Turned off' => (
+        message: s.privacyToastTurnedOff,
+        tone: VibeToastTone.warning,
+      ),
+    'Peer denied' => (
+        message: s.privacyToastDenied,
+        tone: VibeToastTone.error,
+      ),
+    'Unsupported' => (
+        message: s.privacyToastUnsupported,
+        tone: VibeToastTone.error,
+      ),
+    'Failed' || '' => (
+        message: s.privacyToastEnableFailed,
+        tone: VibeToastTone.error,
+      ),
+    'Failed to turn off' => (
+        message: s.privacyToastDisableFailed,
+        tone: VibeToastTone.error,
+      ),
+    _ => (
+        message: translate(normalized),
+        tone: VibeToastTone.error,
+      ),
+  };
+}
+
 class CachedPeerData {
   Map<String, dynamic> updatePrivacyMode = {};
   Map<String, dynamic> peerInfo = {};
@@ -147,8 +193,76 @@ class FfiModel with ChangeNotifier {
   DateTime? _lastWakeReconnectAt;
   bool _vibeSilentReconnectInProgress = false;
   bool _sessionDisconnected = false;
+  static const Duration kManualPrivacyToggleIntentTtl = Duration(seconds: 5);
+  static const Duration kPrivacyToggleToastDuration = Duration(seconds: 2);
+  static const Duration kPrivacyNoticeToastDuration = Duration(seconds: 3);
+  bool? _pendingManualPrivacyToggleTarget;
+  DateTime? _pendingManualPrivacyToggleAt;
   final Rx<VibeReconnectState> vibeReconnectState =
       VibeReconnectState.idle.obs;
+
+  @visibleForTesting
+  DateTime Function() privacyClock = DateTime.now;
+
+  @visibleForTesting
+  void Function(
+    String text, {
+    required VibeToastTone tone,
+    required Duration duration,
+  })? privacyToastHandler;
+
+  /// Records a short-lived manual privacy mode toggle intent so the matching
+  /// `update_privacy_mode` sync emits a 2s non-blocking confirmation toast,
+  /// while automatic connect/reconnect state syncs remain completely silent.
+  void recordManualPrivacyToggleIntent(bool targetOn) {
+    _pendingManualPrivacyToggleTarget = targetOn;
+    _pendingManualPrivacyToggleAt = privacyClock();
+  }
+
+  /// Clears any pending manual privacy toggle intent (e.g. on disconnect,
+  /// reconnect, error, or disposal).
+  void clearManualPrivacyToggleIntent() {
+    _pendingManualPrivacyToggleTarget = null;
+    _pendingManualPrivacyToggleAt = null;
+  }
+
+  bool _consumeMatchingManualPrivacyToggleIntent(bool syncedOn) {
+    final target = _pendingManualPrivacyToggleTarget;
+    final recordedAt = _pendingManualPrivacyToggleAt;
+    if (target == null || recordedAt == null) {
+      return false;
+    }
+    final age = privacyClock().difference(recordedAt);
+    if (age < Duration.zero || age > kManualPrivacyToggleIntentTtl) {
+      clearManualPrivacyToggleIntent();
+      return false;
+    }
+    if (target != syncedOn) {
+      return false;
+    }
+    clearManualPrivacyToggleIntent();
+    return true;
+  }
+
+  void _emitPrivacyToast(
+    String text, {
+    required VibeToastTone tone,
+    required Duration duration,
+  }) {
+    if (parent.target == null || parent.target!.closed) {
+      return;
+    }
+    final handler = privacyToastHandler;
+    if (handler != null) {
+      handler(text, tone: tone, duration: duration);
+      return;
+    }
+    showToast(
+      text,
+      timeout: duration,
+      tone: tone,
+    );
+  }
 
   /// True while the session has entered the remote desktop (`PeerInfo` received)
   /// and is neither reconnecting nor terminated with a connection error.
@@ -322,6 +436,7 @@ class FfiModel with ChangeNotifier {
     _reconnectAttempt = 0;
     _vibeSilentReconnectInProgress = false;
     _sessionDisconnected = false;
+    clearManualPrivacyToggleIntent();
     vibeReconnectState.value = VibeReconnectState.idle;
     _androidDocumentPickerActive = false;
     _androidDocumentPickerInterruptedConnection = false;
@@ -341,6 +456,7 @@ class FfiModel with ChangeNotifier {
     _pendingRestoreTimer = null;
     _restartReconnectDelayTimer?.cancel();
     _restartReconnectDelayTimer = null;
+    clearManualPrivacyToggleIntent();
     waitForImageTimer?.cancel();
     timerScreenshot?.cancel();
     super.dispose();
@@ -1024,6 +1140,7 @@ class FfiModel with ChangeNotifier {
           sessionId, dialogManager, 'terminal-admin-login-tip');
     } else if (type == 'restarting') {
       _sessionDisconnected = true;
+      clearManualPrivacyToggleIntent();
       // Treat restart messages as reconnect control events. Rust still sends
       // title/text for legacy UI and translation reuse; Flutter keeps the last
       // frame briefly, then shows the Connecting overlay.
@@ -1057,13 +1174,12 @@ class FfiModel with ChangeNotifier {
       showElevationError(sessionId, type, title, text, dialogManager);
     } else if (type == 'relay-hint' || type == 'relay-hint2') {
       _sessionDisconnected = true;
+      clearManualPrivacyToggleIntent();
       showRelayHintDialog(sessionId, type, title, text, dialogManager, peerId);
     } else if (text == kMsgboxTextWaitingForImage) {
       showConnectedWaitingForImage(dialogManager, sessionId, type, title, text);
     } else if (title == 'Privacy mode') {
-      final hasRetry = evt['hasRetry'] == 'true';
-      showPrivacyFailedDialog(
-          sessionId, type, title, text, link, hasRetry, dialogManager);
+      handlePrivacyModeMsgBox(text?.toString() ?? '');
     } else {
       var hasRetry = evt['hasRetry'] == 'true';
       if (!hasRetry) {
@@ -1092,6 +1208,7 @@ class FfiModel with ChangeNotifier {
     _timer = null;
     _vibeCountdownTimer?.cancel();
     _vibeCountdownTimer = null;
+    clearManualPrivacyToggleIntent();
     dialogManager.dismissAll();
     vibeReconnectState.value = VibeReconnectState(
       active: true,
@@ -1249,6 +1366,7 @@ class FfiModel with ChangeNotifier {
         type == 'error' ||
         type == 'restarting') {
       _sessionDisconnected = true;
+      clearManualPrivacyToggleIntent();
     }
     final noteAllowed = parent.target != null &&
         allowAskForNoteAtEndOfConnection(parent.target, false) &&
@@ -1345,6 +1463,7 @@ class FfiModel with ChangeNotifier {
       bool forceRelay,
       {bool silent = false, String triggerReason = ''}) {
     _sessionDisconnected = true;
+    clearManualPrivacyToggleIntent();
     _timer?.cancel();
     _timer = null;
     _vibeCountdownTimer?.cancel();
@@ -1562,20 +1681,20 @@ class FfiModel with ChangeNotifier {
     bind.sessionOnWaitingForImageDialogShow(sessionId: sessionId);
   }
 
-  void showPrivacyFailedDialog(
-      SessionID sessionId,
-      String type,
-      String title,
-      String text,
-      String link,
-      bool hasRetry,
-      OverlayDialogManager dialogManager) {
-    // There are display changes on the remote side,
-    // which will cause some messages to refresh the canvas and dismiss dialogs.
-    // So we add a delay here to ensure the dialog is displayed.
-    Future.delayed(Duration(milliseconds: 3000), () {
-      showMsgBox(sessionId, type, title, text, link, hasRetry, dialogManager);
-    });
+  void handlePrivacyModeMsgBox(String rawText) {
+    final notice = resolveVibePrivacyModeNotice(rawText);
+    if (notice == null) {
+      return;
+    }
+    clearManualPrivacyToggleIntent();
+    if (parent.target == null || parent.target!.closed) {
+      return;
+    }
+    _emitPrivacyToast(
+      notice.message,
+      tone: notice.tone,
+      duration: kPrivacyNoticeToastDuration,
+    );
   }
 
   _updateSessionWidthHeight(SessionID sessionId) {
@@ -2198,22 +2317,50 @@ class FfiModel with ChangeNotifier {
     }
   }
 
+  void applyPrivacyModeSync(
+    String peerId, {
+    required bool isOn,
+    String? implKey,
+  }) {
+    if (parent.target?.closed == true) {
+      return;
+    }
+    try {
+      if (isOn) {
+        // For compatibility, version < 1.2.4, the default value is 'privacy_mode_impl_mag'.
+        const initDefaultPrivacyMode = 'privacy_mode_impl_mag';
+        PrivacyModeState.find(peerId).value =
+            (implKey != null && implKey.isNotEmpty)
+                ? implKey
+                : initDefaultPrivacyMode;
+      } else {
+        PrivacyModeState.find(peerId).value = '';
+      }
+    } catch (e) {
+      //
+    }
+    if (_consumeMatchingManualPrivacyToggleIntent(isOn)) {
+      final l10n = VibeL10n.current;
+      _emitPrivacyToast(
+        isOn ? l10n.privacyToastEnabled : l10n.privacyToastDisabled,
+        tone: isOn ? VibeToastTone.success : VibeToastTone.neutral,
+        duration: kPrivacyToggleToastDuration,
+      );
+    }
+  }
+
   updatePrivacyMode(
       Map<String, dynamic> evt, SessionID sessionId, String peerId) async {
     notifyListeners();
     try {
       final isOn = bind.sessionGetToggleOptionSync(
           sessionId: sessionId, arg: 'privacy-mode');
+      String? privacyModeImpl;
       if (isOn) {
-        var privacyModeImpl = await bind.sessionGetOption(
+        privacyModeImpl = await bind.sessionGetOption(
             sessionId: sessionId, arg: 'privacy-mode-impl-key');
-        // For compatibility, version < 1.2.4, the default value is 'privacy_mode_impl_mag'.
-        final initDefaultPrivacyMode = 'privacy_mode_impl_mag';
-        PrivacyModeState.find(peerId).value =
-            privacyModeImpl ?? initDefaultPrivacyMode;
-      } else {
-        PrivacyModeState.find(peerId).value = '';
       }
+      applyPrivacyModeSync(peerId, isOn: isOn, implKey: privacyModeImpl);
     } catch (e) {
       //
     }

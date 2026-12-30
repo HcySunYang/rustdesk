@@ -630,26 +630,32 @@ void registerSessionShortcutActions(
         null) {
       // Older peers use the legacy option instead of a named implementation.
       if (!checkPrivacyModeAllowed(kPrivacyModeImplMag)) return;
+      final targetOn = PrivacyModeState.find(ffi.id).value.isEmpty;
+      ffi.ffiModel.recordManualPrivacyToggleIntent(targetOn);
       bind.sessionToggleOption(sessionId: sessionId, value: 'privacy-mode');
       return;
     }
     final implKey = findPrivacyImpl('privacy_mode_impl_mag_tip');
     if (implKey == null) return;
     if (!checkPrivacyModeAllowed(implKey)) return;
+    final targetOn = PrivacyModeState.find(ffi.id).value != implKey;
+    ffi.ffiModel.recordManualPrivacyToggleIntent(targetOn);
     bind.sessionTogglePrivacyMode(
       sessionId: sessionId,
       implKey: implKey,
-      on: PrivacyModeState.find(ffi.id).value != implKey,
+      on: targetOn,
     );
   });
   ffi.shortcutModel.register(kShortcutActionPrivacyMode2, () {
     final implKey = findPrivacyImpl('privacy_mode_impl_virtual_display_tip');
     if (implKey == null) return;
     if (!checkPrivacyModeAllowed(implKey)) return;
+    final targetOn = PrivacyModeState.find(ffi.id).value != implKey;
+    ffi.ffiModel.recordManualPrivacyToggleIntent(targetOn);
     bind.sessionTogglePrivacyMode(
       sessionId: sessionId,
       implKey: implKey,
-      on: PrivacyModeState.find(ffi.id).value != implKey,
+      on: targetOn,
     );
   });
 

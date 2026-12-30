@@ -55,7 +55,7 @@
         {
           "id": "PM1.2",
           "title": "控制端（iOS / macOS）去阻塞隐私模式弹窗与状态同步收口",
-          "status": "todo",
+          "status": "done",
           "depends": [
             "PM1.1"
           ],

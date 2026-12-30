@@ -1294,8 +1294,10 @@ List<TToggleMenu> toolbarPrivacyMode(
   if (privacyModeImpls == null) {
     return [
       getDefaultMenu((sid, opt) async {
-        bind.sessionToggleOption(sessionId: sid, value: opt);
+        final targetOn = privacyModeState.isEmpty;
         togglePrivacyModeTime = DateTime.now();
+        ffiModel.recordManualPrivacyToggleIntent(targetOn);
+        bind.sessionToggleOption(sessionId: sid, value: opt);
       }, kPrivacyModeImplMag)
     ];
   }
@@ -1307,9 +1309,11 @@ List<TToggleMenu> toolbarPrivacyMode(
     final implKey = (privacyModeImpls[0] as List<dynamic>)[0] as String;
     return [
       getDefaultMenu((sid, opt) async {
-        bind.sessionTogglePrivacyMode(
-            sessionId: sid, implKey: implKey, on: privacyModeState.isEmpty);
+        final targetOn = privacyModeState.isEmpty;
         togglePrivacyModeTime = DateTime.now();
+        ffiModel.recordManualPrivacyToggleIntent(targetOn);
+        bind.sessionTogglePrivacyMode(
+            sessionId: sid, implKey: implKey, on: targetOn);
       }, implKey)
     ];
   } else {
@@ -1335,6 +1339,7 @@ List<TToggleMenu> toolbarPrivacyMode(
                     return;
                   }
                   togglePrivacyModeTime = DateTime.now();
+                  ffiModel.recordManualPrivacyToggleIntent(value);
                   bind.sessionTogglePrivacyMode(
                       sessionId: sessionId, implKey: implKey, on: value);
                 }
