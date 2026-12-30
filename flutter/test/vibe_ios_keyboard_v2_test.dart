@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/gestures.dart';
@@ -709,6 +710,257 @@ void main() {
       expect(find.text('Esc'), findsOneWidget);
       expect(keys, isEmpty);
       expect(strings, isEmpty);
+    });
+
+    testWidgets(
+        'KBD-1 live modifier hold lifecycle: one-shot avoids bare Shift taps, Combo Lock holds remote modifiers for Ctrl+Left / Cmd+Tab and releases cleanly',
+        (tester) async {
+      VibeL10n.setTestLocale(VibeLocale.en);
+      await _setViewport(tester, const Size(393, 852));
+
+      final holds = <({VibeIosVirtualModifier mod, bool down})>[];
+      final keys = <({String name, bool ctrl, bool shift, bool alt, bool cmd})>[];
+      final strings = <String>[];
+      var inputAllowed = true;
+
+      final controller = VibeIosVirtualMacKeyboardController(
+        onModifierHoldChange: (mod, down) => holds.add((mod: mod, down: down)),
+        isInputAllowed: () => inputAllowed,
+      );
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(
+        _wrapDarkroomApp(
+          Align(
+            alignment: Alignment.bottomCenter,
+            child: VibeIosVirtualMacKeyboard(
+              controller: controller,
+              onSendKey: ({
+                required name,
+                required ctrl,
+                required shift,
+                required alt,
+                required command,
+              }) =>
+                  keys.add((
+                name: name,
+                ctrl: ctrl,
+                shift: shift,
+                alt: alt,
+                cmd: command,
+              )),
+              onSendString: strings.add,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // 1. One-shot mode: toggling Shift on and cancelling sends 0 remote holds
+      // (never triggers bare Shift CJK IME toggle on macOS).
+      await tester.tap(find.byKey(VibeIosVirtualMacKeyboard.modShiftKey));
+      await tester.tap(find.byKey(VibeIosVirtualMacKeyboard.modShiftKey));
+      await tester.pump();
+      expect(holds, isEmpty);
+
+      // 2. One-shot Option + Z dispatches atomic key with alt=true and 0 live holds.
+      await tester.tap(find.byKey(VibeIosVirtualMacKeyboard.modAltKey));
+      await tester.tap(find.byKey(VibeIosVirtualMacKeyboard.keycapKey('letter_z')));
+      await tester.pump();
+      expect(holds, isEmpty);
+      expect(keys, [(name: 'z', ctrl: false, shift: false, alt: true, cmd: false)]);
+      expect(controller.alt, isFalse);
+
+      // 3. One-shot Cmd + canvas click wraps click with Meta down -> action -> Meta up.
+      keys.clear();
+      final clickTrace = <String>[];
+      await tester.tap(find.byKey(VibeIosVirtualMacKeyboard.modCmdKey));
+      await tester.pump();
+      await controller.runWithOneShotModifiers(() async {
+        clickTrace.add('click:${holds.length}');
+      });
+      expect(clickTrace, ['click:1']);
+      expect(holds, [
+        (mod: VibeIosVirtualModifier.command, down: true),
+        (mod: VibeIosVirtualModifier.command, down: false),
+      ]);
+      expect(controller.command, isFalse);
+
+      // 4. Combo Lock + Control on Page 2: holds VK_CONTROL remotely across repeated
+      // Left/Right Space switches so Control is never released prematurely.
+      holds.clear();
+      keys.clear();
+      await tester.tap(find.byKey(VibeIosVirtualMacKeyboard.pageDotKey(1)));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(VibeIosVirtualMacKeyboard.comboLockKey));
+      await tester.tap(find.byKey(VibeIosVirtualMacKeyboard.modCtrlKey));
+      await tester.pump();
+      expect(holds, [(mod: VibeIosVirtualModifier.ctrl, down: true)]);
+      expect(controller.liveHeldModifiers, {VibeIosVirtualModifier.ctrl});
+
+      await tester.tap(find.byKey(VibeIosVirtualMacKeyboard.keycapKey('left')));
+      await tester.tap(find.byKey(VibeIosVirtualMacKeyboard.keycapKey('right')));
+      await tester.pump();
+      // Since Control is already live-held remotely, primary arrow events pass ctrl=false
+      // so Rust Map dispatch does not release Control after the first arrow press.
+      expect(keys, [
+        (name: 'VK_LEFT', ctrl: false, shift: false, alt: false, cmd: false),
+        (name: 'VK_RIGHT', ctrl: false, shift: false, alt: false, cmd: false),
+      ]);
+
+      // Tapping ⌘L while Control is live-held adds only Command (not Control).
+      keys.clear();
+      await tester.tap(find.byKey(VibeIosVirtualMacKeyboard.keycapKey('cmd_l')));
+      await tester.pump();
+      expect(keys, [(name: 'l', ctrl: false, shift: false, alt: false, cmd: true)]);
+
+      // 5. Combo Lock + ⌘ + repeated Tab keeps ⌘ held for macOS App Switcher cycling.
+      keys.clear();
+      await tester.tap(find.byKey(VibeIosVirtualMacKeyboard.modCtrlKey));
+      await tester.tap(find.byKey(VibeIosVirtualMacKeyboard.modCmdKey));
+      await tester.pump();
+      expect(holds.skip(1).toList(), [
+        (mod: VibeIosVirtualModifier.ctrl, down: false),
+        (mod: VibeIosVirtualModifier.command, down: true),
+      ]);
+
+      await tester.tap(find.byKey(VibeIosVirtualMacKeyboard.keycapKey('cmd_tab')));
+      await tester.tap(find.byKey(VibeIosVirtualMacKeyboard.keycapKey('tab')));
+      await tester.pump();
+      expect(keys, [
+        (name: 'VK_TAB', ctrl: false, shift: false, alt: false, cmd: false),
+        (name: 'VK_TAB', ctrl: false, shift: false, alt: false, cmd: false),
+      ]);
+      // Quick shortcut filtering also respects live-held ⌘.
+      final filtered = controller.filterOutLiveHeldModifiers(
+        ctrl: false,
+        shift: true,
+        alt: false,
+        command: true,
+      );
+      expect(filtered, (ctrl: false, shift: true, alt: false, command: false));
+
+      // 6. clearModifiers() releases all live-held modifiers in reverse canonical order.
+      holds.clear();
+      await tester.tap(find.byKey(VibeIosVirtualMacKeyboard.modShiftKey));
+      await tester.pump();
+      expect(holds, [(mod: VibeIosVirtualModifier.shift, down: true)]);
+      holds.clear();
+      controller.clearModifiers();
+      await tester.pump();
+      expect(holds, [
+        (mod: VibeIosVirtualModifier.command, down: false),
+        (mod: VibeIosVirtualModifier.shift, down: false),
+      ]);
+      expect(controller.liveHeldModifiers, isEmpty);
+      expect(controller.comboLock, isFalse);
+
+      // 7. View-only / denied keyboard permission never presses remote modifiers.
+      holds.clear();
+      inputAllowed = false;
+      controller.setComboLock(true);
+      controller.toggleCtrl();
+      expect(holds, isEmpty);
+      expect(controller.liveHeldModifiers, isEmpty);
+      controller.clearModifiers();
+    });
+
+    test(
+        'KBD-1 P1 regressions: runWithOneShotModifiers strictly serializes async down -> click -> up, and clearModifiersAndWait completes before sessionClose',
+        () async {
+      final trace = <String>[];
+      final downGate = Completer<void>();
+      final upGate = Completer<void>();
+
+      final controller = VibeIosVirtualMacKeyboardController(
+        onModifierHoldChange: (mod, down) async {
+          trace.add('${mod.keyName}:${down ? 'down_start' : 'up_start'}');
+          if (down && !downGate.isCompleted) {
+            await downGate.future;
+          } else if (!down && !upGate.isCompleted) {
+            await upGate.future;
+          }
+          trace.add('${mod.keyName}:${down ? 'down_done' : 'up_done'}');
+        },
+      );
+      addTearDown(controller.dispose);
+
+      // 1. One-shot Cmd + Click must NOT start action() until Meta down completes,
+      // and must wait for Meta up before resolving.
+      controller.toggleCommand();
+      var actionStarted = false;
+      final clickFuture = controller.runWithOneShotModifiers(() async {
+        actionStarted = true;
+        trace.add('mouse_click');
+      });
+
+      await Future<void>.delayed(Duration.zero);
+      expect(actionStarted, isFalse);
+      expect(trace, ['Meta:down_start']);
+
+      downGate.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(actionStarted, isTrue);
+      expect(trace, ['Meta:down_start', 'Meta:down_done', 'mouse_click', 'Meta:up_start']);
+
+      upGate.complete();
+      await clickFuture;
+      expect(trace, [
+        'Meta:down_start',
+        'Meta:down_done',
+        'mouse_click',
+        'Meta:up_start',
+        'Meta:up_done',
+      ]);
+      expect(controller.command, isFalse);
+
+      // 2. Combo Lock teardown: clearModifiersAndWait() finishes all async releases
+      // strictly before a chained sessionClose executes.
+      final teardownTrace = <String>[];
+      final releaseGate = Completer<void>();
+      final c2 = VibeIosVirtualMacKeyboardController(
+        onModifierHoldChange: (mod, down) async {
+          teardownTrace.add('${mod.keyName}:${down ? 'down' : 'up_start'}');
+          if (!down) {
+            await releaseGate.future;
+            teardownTrace.add('${mod.keyName}:up_done');
+          }
+        },
+      );
+      addTearDown(c2.dispose);
+
+      c2.setComboLock(true);
+      c2.toggleCtrl();
+      c2.toggleCommand();
+      expect(c2.liveHeldModifiers, {
+        VibeIosVirtualModifier.ctrl,
+        VibeIosVirtualModifier.command,
+      });
+
+      var sessionClosed = false;
+      final closeChain = c2.clearModifiersAndWait().whenComplete(() {
+        sessionClosed = true;
+        teardownTrace.add('session_close');
+      });
+
+      await Future<void>.delayed(Duration.zero);
+      expect(sessionClosed, isFalse);
+      expect(c2.liveHeldModifiers, isEmpty);
+      expect(c2.comboLock, isFalse);
+
+      releaseGate.complete();
+      await closeChain;
+      expect(sessionClosed, isTrue);
+      expect(teardownTrace.last, 'session_close');
+      expect(
+        teardownTrace.indexOf('Meta:up_done'),
+        lessThan(teardownTrace.indexOf('session_close')),
+      );
+      expect(
+        teardownTrace.indexOf('VK_CONTROL:up_done'),
+        lessThan(teardownTrace.indexOf('session_close')),
+      );
     });
   });
 

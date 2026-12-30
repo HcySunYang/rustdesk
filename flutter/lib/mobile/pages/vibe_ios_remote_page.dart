@@ -1080,8 +1080,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   // IOS-12: Unified Dual-Mode Keyboard Dock (Direct-Cursor IME + 2-Page Mac
   // Virtual Keyboard + Configurable Quick Shortcut System).
   late final VibeIosDirectImeController _directImeController;
-  final VibeIosVirtualMacKeyboardController _virtualKeyboardController =
-      VibeIosVirtualMacKeyboardController();
+  late final VibeIosVirtualMacKeyboardController _virtualKeyboardController;
   bool _keyboardDockOpen = false;
   VibeIosKeyboardDockTab _keyboardDockTab = VibeIosKeyboardDockTab.ime;
   bool _shortcutStripInKb = true;
@@ -1096,6 +1095,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   final GlobalKey _canvasViewportKey = GlobalKey();
   Worker? _iosDisplayWorker;
   Worker? _iosOutputPtrWorker;
+  Worker? _iosReconnectWorker;
   bool _iosMetalSyncScheduled = false;
 
   // IOS-5 native network/wake EventChannel stream.
@@ -1220,6 +1220,12 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
           !gFFI.ffiModel.viewOnly &&
           gFFI.ffiModel.permissions['keyboard'] != false,
     );
+    _virtualKeyboardController = VibeIosVirtualMacKeyboardController(
+      onModifierHoldChange: _handleVirtualModifierHoldChange,
+      isInputAllowed: () =>
+          !gFFI.ffiModel.viewOnly &&
+          gFFI.ffiModel.permissions['keyboard'] != false,
+    );
 
     _ownedSessionId = gFFI.sessionId;
     _pipController = VibeIosPipStateController()..addListener(_onPipStateChanged);
@@ -1295,6 +1301,14 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         ),
       );
     });
+    _iosReconnectWorker = ever(
+      gFFI.ffiModel.vibeReconnectState,
+      (state) {
+        if (state.active) {
+          _virtualKeyboardController.clearModifiers();
+        }
+      },
+    );
 
     _subscribeIosNativeEvents();
     unawaited(_queryInitialExternalPeripherals());
@@ -1323,10 +1337,16 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _iosDisplayWorker = null;
     _iosOutputPtrWorker?.dispose();
     _iosOutputPtrWorker = null;
+    _iosReconnectWorker?.dispose();
+    _iosReconnectWorker = null;
     _pipController.removeListener(_onPipStateChanged);
 
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
     WidgetsBinding.instance.removeObserver(this);
+
+    final hadLiveHeldMods =
+        _virtualKeyboardController.liveHeldModifiers.isNotEmpty;
+    final releaseModsFuture = _virtualKeyboardController.clearModifiersAndWait();
 
     final handedOff = _handedOffToFileTransfer;
     if (!handedOff) {
@@ -1335,11 +1355,19 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       unawaited(_pipController.stopPip(teardown: true));
       unawaited(gFFI.iosRenderTexture.hideAll());
       // Synchronously dispatch teardown before any awaits so backgrounding
-      // during pop cannot leak an active session.
-      unawaited(bind.sessionClose(sessionId: _ownedSessionId));
+      // during pop cannot leak an active session; when virtual modifiers were
+      // held remotely, await their key-up delivery strictly before closing.
+      if (hadLiveHeldMods) {
+        unawaited(
+          releaseModsFuture.whenComplete(
+            () => bind.sessionClose(sessionId: _ownedSessionId),
+          ),
+        );
+      } else {
+        unawaited(bind.sessionClose(sessionId: _ownedSessionId));
+      }
     }
     _pipController.dispose();
-    _virtualKeyboardController.clearModifiers();
     super.dispose();
 
     _mobileFocusNode.dispose();
@@ -1385,7 +1413,9 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       _cancelTouchScrollMomentum(emitEnd: false);
       _directDragGuard.resetWithoutSending();
       _iosMetalSyncScheduled = false;
-    } else if (state == AppLifecycleState.inactive) {
+    } else if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      _virtualKeyboardController.clearModifiers();
       _iosMetalSyncScheduled = false;
     } else if (state == AppLifecycleState.resumed) {
       gFFI.setIosBackgroundRenderPaused(false);
@@ -2027,6 +2057,28 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     );
   }
 
+  Future<void> _handleVirtualModifierHoldChange(
+    VibeIosVirtualModifier modifier,
+    bool down,
+  ) {
+    if (down) {
+      final ffiModel = gFFI.ffiModel;
+      if (ffiModel.viewOnly || ffiModel.permissions['keyboard'] == false) {
+        return Future<void>.value();
+      }
+    }
+    return bind.sessionInputKey(
+      sessionId: _ownedSessionId,
+      name: modifier.keyName,
+      down: down,
+      press: false,
+      alt: false,
+      ctrl: false,
+      shift: false,
+      command: false,
+    );
+  }
+
   void _handleVirtualKeyboardSendKey({
     required String name,
     required bool ctrl,
@@ -2163,17 +2215,25 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         required bool shift,
         required bool alt,
         required bool command,
-      }) =>
-          bind.sessionInputKey(
-        sessionId: _ownedSessionId,
-        name: name,
-        down: false,
-        press: true,
-        alt: alt,
-        ctrl: ctrl,
-        shift: shift,
-        command: command,
-      ),
+      }) {
+        final effective =
+            _virtualKeyboardController.filterOutLiveHeldModifiers(
+          ctrl: ctrl,
+          shift: shift,
+          alt: alt,
+          command: command,
+        );
+        return bind.sessionInputKey(
+          sessionId: _ownedSessionId,
+          name: name,
+          down: false,
+          press: true,
+          alt: effective.alt,
+          ctrl: effective.ctrl,
+          shift: effective.shift,
+          command: effective.command,
+        );
+      },
       sendString: (text) =>
           bind.sessionInputString(sessionId: _ownedSessionId, value: text),
       onDenied: () => showToast(
@@ -2732,17 +2792,27 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       onRelativeCursorMove: (delta, localPos) {
         unawaited(gFFI.cursorModel.updatePan(delta, localPos, false));
       },
-      onLeftClick: () => unawaited(inputModel.tap(MouseButtons.left)),
+      onLeftClick: () => unawaited(
+        _virtualKeyboardController.runWithOneShotModifiers(
+          () => inputModel.tap(MouseButtons.left),
+        ),
+      ),
       onLeftDoubleClick: () => unawaited(inputModel.tap(MouseButtons.left)),
       onLeftDragStart: () =>
           unawaited(inputModel.sendMouse('down', MouseButtons.left)),
       onLeftDragEnd: () =>
           unawaited(inputModel.sendMouse('up', MouseButtons.left)),
-      onRightClick: () => unawaited(inputModel.tap(MouseButtons.right)),
+      onRightClick: () => unawaited(
+        _virtualKeyboardController.runWithOneShotModifiers(
+          () => inputModel.tap(MouseButtons.right),
+        ),
+      ),
       onDirectTap: (localPos) async {
         final moved = await gFFI.cursorModel.move(localPos.dx, localPos.dy);
         if (moved) {
-          await inputModel.tap(MouseButtons.left);
+          await _virtualKeyboardController.runWithOneShotModifiers(
+            () => inputModel.tap(MouseButtons.left),
+          );
         }
       },
       onDirectDoubleTap: (localPos) async {
@@ -2754,7 +2824,9 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       onDirectRightClick: (localPos) async {
         final moved = await gFFI.cursorModel.move(localPos.dx, localPos.dy);
         if (moved) {
-          await inputModel.tap(MouseButtons.right);
+          await _virtualKeyboardController.runWithOneShotModifiers(
+            () => inputModel.tap(MouseButtons.right),
+          );
         }
       },
       onDirectDragStart: (localPos) {
@@ -3174,10 +3246,13 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _iosDisplayWorker = null;
     _iosOutputPtrWorker?.dispose();
     _iosOutputPtrWorker = null;
+    _iosReconnectWorker?.dispose();
+    _iosReconnectWorker = null;
     _pipController.removeListener(_onPipStateChanged);
     gFFI.iosPipSoftFrameCallback = null;
     gFFI.setIosBackgroundRenderPaused(false);
     await _pipController.stopPip(teardown: true);
+    await _virtualKeyboardController.clearModifiersAndWait();
 
     // Complete desktop session teardown synchronously before pushReplacement so
     // delayed `dispose()` never clobbers FileManagerPage's active session.

@@ -3,7 +3,7 @@
 > **文档定位**：针对首版 TestFlight（`Phase 2 · IOS-1..IOS-9`）真机实测暴露的 4 项严重体验问题，从第一性原理出发重构 VibeRemote 移动端**远控会话主视口、键盘/输入法体系、操作面板组织与主机分辨率策略**的单一真相源（Spec SSOT）。
 >
 > **执行纪律**：严格遵循 **「Figma 先行（`IOS-10` 视觉签字）→ 规格落地 → 编码交付（`IOS-11`–`IOS-14`）」**。
-> **关联文档**：[outline.md](../outline.md)（Phase 2B `IOS-10`–`IOS-14`）· [roadmap.md](../roadmap.md) · [spec.md](./spec.md) · [ui-ux-spec.md](./ui-ux-spec.md) · [PRD.md](../PRD.md) · [anti-regression-benchmark-spec.md](../anti-regression-benchmark-spec.md)
+> **关联文档**：[outline.md](../outline.md)（Phase 2B `IOS-10`–`IOS-14`）· [roadmap.md](../roadmap.md) · [spec.md](./spec.md) · [ui-ux-spec.md](./ui-ux-spec.md) · [keyboard-fidelity-spec.md](../keyboard-fidelity-spec.md) · [PRD.md](../PRD.md) · [anti-regression-benchmark-spec.md](../anti-regression-benchmark-spec.md)
 
 ---
 

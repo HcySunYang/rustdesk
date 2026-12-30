@@ -2011,6 +2011,11 @@ fn get_control_key_value(key_event: &KeyEvent) -> i32 {
 
 #[inline]
 fn has_hotkey_modifiers(key_event: &KeyEvent) -> bool {
+    #[cfg(target_os = "macos")]
+    let allow_alt_hotkey = matches!(
+        key_event.union,
+        Some(key_event::Union::Chr(chr)) if (0x20..=0x7E).contains(&chr)
+    );
     key_event.modifiers.iter().any(|ck| {
         let v = ck.value();
         v == ControlKey::Control.value()
@@ -2024,7 +2029,10 @@ fn has_hotkey_modifiers(key_event: &KeyEvent) -> bool {
                 }
                 #[cfg(target_os = "macos")]
                 {
-                    false
+                    allow_alt_hotkey
+                        && (v == ControlKey::Alt.value()
+                            || v == ControlKey::RAlt.value()
+                            || v == ControlKey::Option.value())
                 }
             }
     })
@@ -2447,18 +2455,34 @@ fn release_shift_for_char_input(en: &mut Enigo) {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+#[inline]
+fn is_pure_unicode_seq_event(evt: &KeyEvent) -> bool {
+    matches!(evt.union, Some(key_event::Union::Seq(_))) && evt.modifiers.is_empty()
+}
+
 fn legacy_keyboard_mode(evt: &KeyEvent) {
     #[cfg(windows)]
     crate::platform::windows::try_change_desktop();
     let mut to_release: Vec<Key> = Vec::new();
 
     let mut en = ENIGO.lock().unwrap();
+    #[cfg(target_os = "macos")]
+    if is_pure_unicode_seq_event(evt) {
+        if let Some(key_event::Union::Seq(ref seq)) = evt.union {
+            process_seq(&mut en, seq);
+        }
+        return;
+    }
+
     sync_modifiers(&mut en, &evt, &mut to_release);
 
     let down = evt.down;
     match evt.union {
         Some(key_event::Union::ControlKey(ck)) => {
             if is_function_key(&ck) {
+                #[cfg(target_os = "macos")]
+                en.reset_flag();
                 return;
             }
             let record_key = ck.value() as u64;
@@ -2486,6 +2510,11 @@ fn legacy_keyboard_mode(evt: &KeyEvent) {
         }
         Some(key_event::Union::Seq(ref seq)) => process_seq(&mut en, seq),
         _ => {}
+    }
+
+    #[cfg(target_os = "macos")]
+    if !down {
+        en.reset_flag();
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -2787,8 +2816,12 @@ pub fn handle_key_(evt: &KeyEvent) {
         _ => {
             // All key down events are started from here,
             // so we can reset the flag of last legacy mode here.
+            // Keep `LAST_KEY_LEGACY_MODE` intact for pure Unicode `Seq` text injection so
+            // held `Map` modifiers continue propagating to mouse clicks.
             #[cfg(target_os = "macos")]
-            set_last_legacy_mode(true);
+            if !is_pure_unicode_seq_event(evt) {
+                set_last_legacy_mode(true);
+            }
             legacy_keyboard_mode(evt);
         }
     }
@@ -3206,6 +3239,37 @@ mod cursor_shape_tests {
 
     fn active_state_eq(active: &bool, expected: bool) -> bool {
         *active == expected
+    }
+
+    #[test]
+    fn macos_hotkey_modifiers_allow_ascii_option_and_preserve_non_ascii_text() {
+        // Option + 'z' (VS Code word wrap) and Option + 'b' (terminal word back) must be hotkeys.
+        let mut opt_z = KeyEvent::new();
+        opt_z.set_chr('z' as u32);
+        opt_z.modifiers.push(ControlKey::Alt.into());
+        assert!(has_hotkey_modifiers(&opt_z));
+
+        // Option + '/' must be a hotkey.
+        let mut opt_slash = KeyEvent::new();
+        opt_slash.set_chr('/' as u32);
+        opt_slash.modifiers.push(ControlKey::Option.into());
+        assert!(has_hotkey_modifiers(&opt_slash));
+
+        // Non-ASCII pre-translated character (e.g., Euro sign from European layout) stays text.
+        let mut alt_euro = KeyEvent::new();
+        alt_euro.set_chr('€' as u32);
+        alt_euro.modifiers.push(ControlKey::Alt.into());
+        assert!(!has_hotkey_modifiers(&alt_euro));
+
+        // Pure Unicode Seq without modifiers is detected so LAST_KEY_LEGACY_MODE stays intact.
+        let mut pure_seq = KeyEvent::new();
+        pure_seq.set_seq("abc".to_owned());
+        assert!(is_pure_unicode_seq_event(&pure_seq));
+
+        let mut mod_seq = KeyEvent::new();
+        mod_seq.set_seq("abc".to_owned());
+        mod_seq.modifiers.push(ControlKey::Control.into());
+        assert!(!is_pure_unicode_seq_event(&mod_seq));
     }
 }
 

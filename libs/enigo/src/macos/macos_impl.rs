@@ -161,33 +161,34 @@ impl Enigo {
     pub fn add_flag(&mut self, key: &Key) {
         let flag = match key {
             &Key::CapsLock => CGEventFlags::CGEventFlagAlphaShift,
-            &Key::Shift => CGEventFlags::CGEventFlagShift,
-            &Key::Control => CGEventFlags::CGEventFlagControl,
-            &Key::Alt => CGEventFlags::CGEventFlagAlternate,
-            &Key::Meta => CGEventFlags::CGEventFlagCommand,
+            &Key::Shift | &Key::RightShift => CGEventFlags::CGEventFlagShift,
+            &Key::Control | &Key::RightControl => CGEventFlags::CGEventFlagControl,
+            &Key::Alt | &Key::Option | &Key::RightAlt => CGEventFlags::CGEventFlagAlternate,
+            &Key::Meta | &Key::RWin | &Key::Command | &Key::Super | &Key::Windows => {
+                CGEventFlags::CGEventFlagCommand
+            }
             &Key::NumLock => CGEventFlags::CGEventFlagNumericPad,
             _ => CGEventFlags::CGEventFlagNull,
         };
         self.flags |= flag;
     }
 
-    // Just check F11 for minimal changes.
-    // Since enigo (legacy mode) is deprecated, it is currently in maintenance only.
-    fn post(&self, event: CGEvent, keycode: Option<u16>) {
-        if keycode == Some(kVK_F11) {
-            // Some key events require the flags to work.
-            // We can't simply set the flag to `CGEventFlags::CGEventFlagNull`.
-            // eg. `F11` requires flags `CGEventFlags::CGEventFlagSecondaryFn | 0x20000000` to work.
-            self.post_event(event, false);
-        } else {
-            // macOS system may use the previous event flag to generate the next event.
-            // Only found this issue when locking the screen.
-            // When we use enigo to lock the screen, the next mouse event will have the flag
-            // `CGEventFlagControl | CGEventFlagCommand | 0x20000000`.
-            // The key event will also have the flag `CGEventFlagControl | CGEventFlagCommand | 0x20000000`.
-            // Therefore, we need to set the flag to `event.set_flags(self.flags)` to avoid this.
-            self.post_event(event, true);
+    fn post(&self, event: CGEvent, _keycode: Option<u16>) {
+        // macOS system may use the previous event flag to generate the next event.
+        // Only found this issue when locking the screen.
+        // When we use enigo to lock the screen, the next mouse event will have the flag
+        // `CGEventFlagControl | CGEventFlagCommand | 0x20000000`.
+        // The key event will also have the flag `CGEventFlagControl | CGEventFlagCommand | 0x20000000`.
+        // Therefore, we need to set the flag to `event.set_flags(self.flags)` to avoid this.
+        self.post_event(event, true);
+    }
+
+    fn post_key(&self, event: CGEvent, keycode: u16, key_down: bool) {
+        if !self.ignore_flags && !is_macos_modifier_keycode(keycode) {
+            event.set_flags(compute_macos_key_event_flags(self.flags, keycode, key_down));
         }
+        event.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, ENIGO_INPUT_EXTRA_VALUE);
+        event.post(CGEventTapLocation::HID);
     }
 
     fn post_event(&self, event: CGEvent, force_flags: bool) {
@@ -412,7 +413,12 @@ impl KeyboardControllable for Enigo {
             if let Some(src) = self.event_source.as_ref() {
                 if let Ok(event) = CGEvent::new_keyboard_event(src.clone(), 0, true) {
                     event.set_string(cluster);
-                    self.post(event, None);
+                    event.set_flags(CGEventFlags::CGEventFlagNull);
+                    event.set_integer_value_field(
+                        EventField::EVENT_SOURCE_USER_DATA,
+                        ENIGO_INPUT_EXTRA_VALUE,
+                    );
+                    event.post(CGEventTapLocation::HID);
                 } else {
                     hbb_common::throttled_log!(
                         KEYBOARD_ERROR_LOG_INTERVAL,
@@ -443,7 +449,7 @@ impl KeyboardControllable for Enigo {
 
         if let Some(src) = self.event_source.as_ref() {
             if let Ok(event) = CGEvent::new_keyboard_event(src.clone(), keycode, true) {
-                self.post(event, Some(keycode));
+                self.post_key(event, keycode, true);
             } else {
                 hbb_common::throttled_log!(
                     KEYBOARD_ERROR_LOG_INTERVAL,
@@ -453,7 +459,7 @@ impl KeyboardControllable for Enigo {
             }
 
             if let Ok(event) = CGEvent::new_keyboard_event(src.clone(), keycode, false) {
-                self.post(event, Some(keycode));
+                self.post_key(event, keycode, false);
             } else {
                 hbb_common::throttled_log!(
                     KEYBOARD_ERROR_LOG_INTERVAL,
@@ -477,7 +483,7 @@ impl KeyboardControllable for Enigo {
         }
         if let Some(src) = self.event_source.as_ref() {
             if let Ok(event) = CGEvent::new_keyboard_event(src.clone(), code, true) {
-                self.post(event, Some(code));
+                self.post_key(event, code, true);
             }
         }
         Ok(())
@@ -491,10 +497,11 @@ impl KeyboardControllable for Enigo {
                 error,
                 "Cannot map macOS Enigo key-up to a keycode"
             );
+            return;
         }
         if let Some(src) = self.event_source.as_ref() {
             if let Ok(event) = CGEvent::new_keyboard_event(src.clone(), code, false) {
-                self.post(event, Some(code));
+                self.post_key(event, code, false);
             } else {
                 hbb_common::throttled_log!(
                     KEYBOARD_ERROR_LOG_INTERVAL,
@@ -870,6 +877,68 @@ impl Enigo {
 }
 
 #[inline]
+#[allow(non_upper_case_globals)]
+fn is_macos_modifier_keycode(keycode: u16) -> bool {
+    matches!(
+        keycode,
+        kVK_Command
+            | kVK_RIGHT_COMMAND
+            | kVK_Shift
+            | kVK_RightShift
+            | kVK_Option
+            | kVK_RightOption
+            | kVK_Control
+            | kVK_RightControl
+            | kVK_CapsLock
+            | kVK_Function
+    )
+}
+
+/// Returns macOS CoreGraphics intrinsic modifier flags that hardware keyboards attach to
+/// arrow/navigation/function/keypad keys (required by WindowServer Symbolic Hotkeys such as
+/// `Ctrl+Left/Right` Space switching, `Ctrl+Up` Mission Control, `F11` / `Cmd+F3` Show Desktop).
+#[inline]
+#[allow(non_upper_case_globals)]
+fn macos_intrinsic_key_flags(keycode: u16) -> CGEventFlags {
+    match keycode {
+        kVK_UpArrow | kVK_DownArrow | kVK_LeftArrow | kVK_RightArrow => {
+            CGEventFlags::CGEventFlagSecondaryFn | CGEventFlags::CGEventFlagNumericPad
+        }
+        kVK_F1 | kVK_F2 | kVK_F3 | kVK_F4 | kVK_F5 | kVK_F6 | kVK_F7 | kVK_F8 | kVK_F9
+        | kVK_F10 | kVK_F11 | kVK_F12 | kVK_F13 | kVK_F14 | kVK_F15 | kVK_F16 | kVK_F17
+        | kVK_F18 | kVK_F19 | kVK_F20 | kVK_Home | kVK_End | kVK_PageUp | kVK_PageDown
+        | kVK_ForwardDelete | kVK_ANSI_KeypadClear => CGEventFlags::CGEventFlagSecondaryFn,
+        kVK_Help => CGEventFlags::CGEventFlagSecondaryFn | CGEventFlags::CGEventFlagHelp,
+        kVK_ANSI_Keypad0 | kVK_ANSI_Keypad1 | kVK_ANSI_Keypad2 | kVK_ANSI_Keypad3
+        | kVK_ANSI_Keypad4 | kVK_ANSI_Keypad5 | kVK_ANSI_Keypad6 | kVK_ANSI_Keypad7
+        | kVK_ANSI_Keypad8 | kVK_ANSI_Keypad9 | kVK_ANSI_KeypadDecimal
+        | kVK_ANSI_KeypadMultiply | kVK_ANSI_KeypadPlus | kVK_ANSI_KeypadDivide
+        | kVK_ANSI_KeypadEnter | kVK_ANSI_KeypadMinus | kVK_ANSI_KeypadEquals => {
+            CGEventFlags::CGEventFlagNumericPad
+        }
+        _ => CGEventFlags::CGEventFlagNull,
+    }
+}
+
+/// Computes effective `CGEventFlags` for a macOS `Enigo` keyboard event:
+/// - KeyDown merges caller modifier flags with `macos_intrinsic_key_flags(keycode)`.
+/// - KeyUp clears intrinsic `SecondaryFn`/`NumericPad`/`Help` bits so they never stick in
+///   macOS `CombinedSessionState`.
+#[inline]
+fn compute_macos_key_event_flags(
+    base_flags: CGEventFlags,
+    keycode: u16,
+    key_down: bool,
+) -> CGEventFlags {
+    let intrinsic = macos_intrinsic_key_flags(keycode);
+    if key_down {
+        base_flags | intrinsic
+    } else {
+        base_flags - intrinsic
+    }
+}
+
+#[inline]
 fn normalize_scroll_delta(delta: i32) -> i32 {
     delta
         .saturating_neg()
@@ -1081,5 +1150,79 @@ mod tests {
             );
             CFRelease(ev as *const std::ffi::c_void);
         }
+    }
+
+    #[test]
+    fn macos_key_event_flags_preserve_intrinsic_on_down_and_clear_on_up() {
+        // Ctrl + LeftArrow down must carry Control | SecondaryFn | NumericPad for Space switching.
+        let down = compute_macos_key_event_flags(
+            CGEventFlags::CGEventFlagControl,
+            kVK_LeftArrow,
+            true,
+        );
+        assert!(down.contains(CGEventFlags::CGEventFlagControl));
+        assert!(down.contains(CGEventFlags::CGEventFlagSecondaryFn));
+        assert!(down.contains(CGEventFlags::CGEventFlagNumericPad));
+
+        // KeyUp clears SecondaryFn & NumericPad to avoid sticky Fn/NumericPad in macOS.
+        let up = compute_macos_key_event_flags(
+            CGEventFlags::CGEventFlagControl,
+            kVK_LeftArrow,
+            false,
+        );
+        assert!(up.contains(CGEventFlags::CGEventFlagControl));
+        assert!(!up.contains(CGEventFlags::CGEventFlagSecondaryFn));
+        assert!(!up.contains(CGEventFlags::CGEventFlagNumericPad));
+
+        // Cmd + F3 / F11 carry SecondaryFn on down and clear on up.
+        let f3_down =
+            compute_macos_key_event_flags(CGEventFlags::CGEventFlagCommand, kVK_F3, true);
+        assert_eq!(
+            f3_down,
+            CGEventFlags::CGEventFlagCommand | CGEventFlags::CGEventFlagSecondaryFn
+        );
+        let f11_down =
+            compute_macos_key_event_flags(CGEventFlags::CGEventFlagNull, kVK_F11, true);
+        assert_eq!(f11_down, CGEventFlags::CGEventFlagSecondaryFn);
+        let f11_up =
+            compute_macos_key_event_flags(CGEventFlags::CGEventFlagNull, kVK_F11, false);
+        assert_eq!(f11_up, CGEventFlags::CGEventFlagNull);
+
+        // Plain letter Q has no intrinsic SecondaryFn/NumericPad.
+        let q_down = compute_macos_key_event_flags(
+            CGEventFlags::CGEventFlagControl | CGEventFlags::CGEventFlagCommand,
+            kVK_ANSI_Q,
+            true,
+        );
+        assert_eq!(
+            q_down,
+            CGEventFlags::CGEventFlagControl | CGEventFlags::CGEventFlagCommand
+        );
+
+        // Modifier keycodes are identified so post_key preserves CoreGraphics FlagsChanged masks.
+        assert!(is_macos_modifier_keycode(kVK_Control));
+        assert!(is_macos_modifier_keycode(kVK_Command));
+        assert!(is_macos_modifier_keycode(kVK_Option));
+        assert!(is_macos_modifier_keycode(kVK_Shift));
+        assert!(!is_macos_modifier_keycode(kVK_LeftArrow));
+        assert!(!is_macos_modifier_keycode(kVK_ANSI_Q));
+    }
+
+    #[test]
+    fn enigo_add_flag_covers_option_and_right_side_modifiers() {
+        let mut en = Enigo::default();
+        en.reset_flag();
+        en.add_flag(&Key::Option);
+        assert!(en.flags.contains(CGEventFlags::CGEventFlagAlternate));
+
+        en.reset_flag();
+        en.add_flag(&Key::RightShift);
+        en.add_flag(&Key::RightControl);
+        en.add_flag(&Key::RightAlt);
+        en.add_flag(&Key::RWin);
+        assert!(en.flags.contains(CGEventFlags::CGEventFlagShift));
+        assert!(en.flags.contains(CGEventFlags::CGEventFlagControl));
+        assert!(en.flags.contains(CGEventFlags::CGEventFlagAlternate));
+        assert!(en.flags.contains(CGEventFlags::CGEventFlagCommand));
     }
 }

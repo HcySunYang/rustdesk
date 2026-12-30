@@ -36,7 +36,7 @@ use std::{
     ops::{Deref, DerefMut},
     str::FromStr,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU8, AtomicUsize, Ordering},
         Arc, Mutex, RwLock,
     },
     time::SystemTime,
@@ -79,6 +79,11 @@ pub struct Session<T: InvokeUiSession> {
     pub reconnect_count: Arc<AtomicUsize>,
     pub last_audit_note: Arc<Mutex<String>>,
     pub audit_guid: Arc<Mutex<String>>,
+    // Session-scoped bitmask of virtual keyboard modifiers currently held down via
+    // `Session::input_key(..., press: false)` so `Session::send_mouse` includes them in
+    // `MouseEvent.modifiers` (preventing macOS `fix_modifiers` from force-releasing held
+    // modifiers on `MOUSE_TYPE_DOWN`).
+    pub held_virtual_modifiers: Arc<AtomicU8>,
     // Every cursor shape as the peer sent it, compressed, by the id the UI knows it by. The
     // peer sends a shape once, and a window asks for it whenever it has to draw it again.
     #[cfg(feature = "flutter")]
@@ -953,6 +958,18 @@ impl<T: InvokeUiSession> Session<T> {
         keyboard::client::change_grab_status(GrabState::Wait, &keyboard_mode, session_id);
     }
 
+    fn should_use_macos_map_for_input_key(&self) -> bool {
+        let platform = self.peer_platform();
+        if !is_macos_peer_platform(&platform) {
+            return false;
+        }
+        crate::common::is_keyboard_mode_supported(
+            &KeyboardMode::Map,
+            self.get_peer_version(),
+            &platform,
+        )
+    }
+
     // flutter only TODO new input
     pub fn input_key(
         &self,
@@ -964,6 +981,17 @@ impl<T: InvokeUiSession> Session<T> {
         shift: bool,
         command: bool,
     ) {
+        update_virtual_modifier_mask(&self.held_virtual_modifiers, name, down, press);
+        if self.should_use_macos_map_for_input_key() {
+            if let Some(events) =
+                build_macos_map_key_events(name, down, press, alt, ctrl, shift, command)
+            {
+                for event in &events {
+                    self.send_key_event(event);
+                }
+                return;
+            }
+        }
         let chars: Vec<char> = name.chars().collect();
         if chars.len() == 1 {
             let key = Key::_Raw(chars[0] as _);
@@ -1360,6 +1388,13 @@ impl<T: InvokeUiSession> Session<T> {
         // #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let (alt, ctrl, shift, command) =
             keyboard::client::get_modifiers_state(alt, ctrl, shift, command);
+        let (alt, ctrl, shift, command) = merge_virtual_modifiers_into_mouse(
+            self.held_virtual_modifiers.load(Ordering::SeqCst),
+            alt,
+            ctrl,
+            shift,
+            command,
+        );
         let is_left = (mask & (MOUSE_BUTTON_LEFT << 3)) > 0;
         let is_right = (mask & (MOUSE_BUTTON_RIGHT << 3)) > 0;
         if event_type != MOUSE_TYPE_WHEEL
@@ -1427,6 +1462,7 @@ impl<T: InvokeUiSession> Session<T> {
             lc.policy_relay = true;
             lc.peer_relay = true;
         }
+        self.held_virtual_modifiers.store(0, Ordering::SeqCst);
         self.lc.write().unwrap().peer_info = None;
         self.reconnect_count.fetch_add(1, Ordering::SeqCst);
         let mut lock = self.thread.lock().unwrap();
@@ -1517,6 +1553,7 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn close(&self) {
+        self.held_virtual_modifiers.store(0, Ordering::SeqCst);
         self.send(Data::Close);
     }
 
@@ -2223,8 +2260,10 @@ pub async fn io_loop<T: InvokeUiSession>(handler: Session<T>, round: u32) {
         crate::port_forward::wait_for_tunnel_close_reasons().await;
         return;
     }
+    let held_virtual_modifiers = handler.held_virtual_modifiers.clone();
     let mut remote = Remote::new(handler, receiver, sender);
     remote.io_loop(&key, &token, round).await;
+    held_virtual_modifiers.store(0, Ordering::SeqCst);
     let _ = remote.sync_jobs_status_to_local().await;
 }
 
@@ -2421,6 +2460,251 @@ fn resolve_switch_display_resolution(
     persisted.unwrap_or((0, 0))
 }
 
+const VIRTUAL_MOD_ALT: u8 = 1 << 0;
+const VIRTUAL_MOD_CTRL: u8 = 1 << 1;
+const VIRTUAL_MOD_SHIFT: u8 = 1 << 2;
+const VIRTUAL_MOD_COMMAND: u8 = 1 << 3;
+
+#[inline]
+fn virtual_modifier_bit_for_input_key(name: &str) -> u8 {
+    match name {
+        "VK_MENU" | "RAlt" | "Alt_L" | "Alt_R" => VIRTUAL_MOD_ALT,
+        "VK_CONTROL" | "RControl" | "Control_L" | "Control_R" => VIRTUAL_MOD_CTRL,
+        "VK_SHIFT" | "RShift" | "Shift_L" | "Shift_R" => VIRTUAL_MOD_SHIFT,
+        "Meta" | "RWin" | "Meta_L" | "Meta_R" => VIRTUAL_MOD_COMMAND,
+        _ => 0,
+    }
+}
+
+#[inline]
+fn update_virtual_modifier_mask(mask: &AtomicU8, name: &str, down: bool, press: bool) {
+    if press {
+        return;
+    }
+    let bit = virtual_modifier_bit_for_input_key(name);
+    if bit == 0 {
+        return;
+    }
+    if down {
+        mask.fetch_or(bit, Ordering::SeqCst);
+    } else {
+        mask.fetch_and(!bit, Ordering::SeqCst);
+    }
+}
+
+#[inline]
+fn merge_virtual_modifiers_into_mouse(
+    mask: u8,
+    alt: bool,
+    ctrl: bool,
+    shift: bool,
+    command: bool,
+) -> (bool, bool, bool, bool) {
+    (
+        alt || (mask & VIRTUAL_MOD_ALT) != 0,
+        ctrl || (mask & VIRTUAL_MOD_CTRL) != 0,
+        shift || (mask & VIRTUAL_MOD_SHIFT) != 0,
+        command || (mask & VIRTUAL_MOD_COMMAND) != 0,
+    )
+}
+
+const MAC_VK_COMMAND: u16 = 0x37;
+const MAC_VK_RIGHT_COMMAND: u16 = 0x36;
+const MAC_VK_SHIFT: u16 = 0x38;
+const MAC_VK_RIGHT_SHIFT: u16 = 0x3C;
+const MAC_VK_OPTION: u16 = 0x3A;
+const MAC_VK_RIGHT_OPTION: u16 = 0x3D;
+const MAC_VK_CONTROL: u16 = 0x3B;
+const MAC_VK_RIGHT_CONTROL: u16 = 0x3E;
+
+#[inline]
+fn is_macos_peer_platform(platform: &str) -> bool {
+    let trimmed = platform.trim();
+    trimmed.eq_ignore_ascii_case("Mac OS") || trimmed.eq_ignore_ascii_case("macos")
+}
+
+/// Maps `session_input_key` names (Flutter/RustDesk `KEY_MAP` names, modifier aliases, and
+/// lowercase ASCII base keys) to macOS Carbon/CoreGraphics virtual keycodes (`kVK_*`).
+fn macos_virtual_keycode_for_input_key(name: &str) -> Option<u16> {
+    match name {
+        // Letters (lowercase base keys & VK_A..VK_Z)
+        "a" | "VK_A" => Some(0x00),
+        "s" | "VK_S" => Some(0x01),
+        "d" | "VK_D" => Some(0x02),
+        "f" | "VK_F" => Some(0x03),
+        "h" | "VK_H" => Some(0x04),
+        "g" | "VK_G" => Some(0x05),
+        "z" | "VK_Z" => Some(0x06),
+        "x" | "VK_X" => Some(0x07),
+        "c" | "VK_C" => Some(0x08),
+        "v" | "VK_V" => Some(0x09),
+        "b" | "VK_B" => Some(0x0B),
+        "q" | "VK_Q" => Some(0x0C),
+        "w" | "VK_W" => Some(0x0D),
+        "e" | "VK_E" => Some(0x0E),
+        "r" | "VK_R" => Some(0x0F),
+        "y" | "VK_Y" => Some(0x10),
+        "t" | "VK_T" => Some(0x11),
+        "o" | "VK_O" => Some(0x1F),
+        "u" | "VK_U" => Some(0x20),
+        "i" | "VK_I" => Some(0x22),
+        "p" | "VK_P" => Some(0x23),
+        "l" | "VK_L" => Some(0x25),
+        "j" | "VK_J" => Some(0x26),
+        "k" | "VK_K" => Some(0x28),
+        "n" | "VK_N" => Some(0x2D),
+        "m" | "VK_M" => Some(0x2E),
+        // Digits
+        "1" | "VK_1" => Some(0x12),
+        "2" | "VK_2" => Some(0x13),
+        "3" | "VK_3" => Some(0x14),
+        "4" | "VK_4" => Some(0x15),
+        "6" | "VK_6" => Some(0x16),
+        "5" | "VK_5" => Some(0x17),
+        "9" | "VK_9" => Some(0x19),
+        "7" | "VK_7" => Some(0x1A),
+        "8" | "VK_8" => Some(0x1C),
+        "0" | "VK_0" => Some(0x1D),
+        // ANSI punctuation
+        "=" | "VK_PLUS" => Some(0x18),
+        "-" | "VK_MINUS" => Some(0x1B),
+        "]" | "VK_RBRACKET" => Some(0x1E),
+        "[" | "VK_LBRACKET" => Some(0x21),
+        "'" | "VK_QUOTE" => Some(0x27),
+        ";" | "VK_SEMICOLON" => Some(0x29),
+        "\\" | "VK_BACKSLASH" => Some(0x2A),
+        "," | "VK_COMMA" => Some(0x2B),
+        "/" | "VK_SLASH" => Some(0x2C),
+        "." => Some(0x2F),
+        "`" => Some(0x32),
+        // Editing, whitespace, navigation, arrows
+        "VK_RETURN" | "VK_ENTER" => Some(0x24),
+        "VK_TAB" => Some(0x30),
+        "VK_SPACE" | " " => Some(0x31),
+        "VK_BACK" => Some(0x33),
+        "VK_ESCAPE" => Some(0x35),
+        "VK_CAPITAL" => Some(0x39),
+        "VK_HELP" => Some(0x72),
+        "VK_HOME" => Some(0x73),
+        "VK_PRIOR" => Some(0x74),
+        "VK_DELETE" => Some(0x75),
+        "VK_END" => Some(0x77),
+        "VK_NEXT" => Some(0x79),
+        "VK_LEFT" => Some(0x7B),
+        "VK_RIGHT" => Some(0x7C),
+        "VK_DOWN" => Some(0x7D),
+        "VK_UP" => Some(0x7E),
+        // Function keys F1-F12
+        "VK_F1" => Some(0x7A),
+        "VK_F2" => Some(0x78),
+        "VK_F3" => Some(0x63),
+        "VK_F4" => Some(0x76),
+        "VK_F5" => Some(0x60),
+        "VK_F6" => Some(0x61),
+        "VK_F7" => Some(0x62),
+        "VK_F8" => Some(0x64),
+        "VK_F9" => Some(0x65),
+        "VK_F10" => Some(0x6D),
+        "VK_F11" => Some(0x67),
+        "VK_F12" => Some(0x6F),
+        // Modifiers (both RustDesk KEY_MAP names and Flutter/X11 release aliases)
+        "Meta" | "Meta_L" => Some(MAC_VK_COMMAND),
+        "RWin" | "Meta_R" => Some(MAC_VK_RIGHT_COMMAND),
+        "VK_SHIFT" | "Shift_L" => Some(MAC_VK_SHIFT),
+        "RShift" | "Shift_R" => Some(MAC_VK_RIGHT_SHIFT),
+        "VK_MENU" | "Alt_L" => Some(MAC_VK_OPTION),
+        "RAlt" | "Alt_R" => Some(MAC_VK_RIGHT_OPTION),
+        "VK_CONTROL" | "Control_L" => Some(MAC_VK_CONTROL),
+        "RControl" | "Control_R" => Some(MAC_VK_RIGHT_CONTROL),
+        // Numpad
+        "VK_DECIMAL" => Some(0x41),
+        "VK_MULTIPLY" => Some(0x43),
+        "VK_ADD" => Some(0x45),
+        "VK_CLEAR" => Some(0x47),
+        "VK_DIVIDE" => Some(0x4B),
+        "VK_SUBTRACT" => Some(0x4E),
+        "VK_NUMPAD0" => Some(0x52),
+        "VK_NUMPAD1" => Some(0x53),
+        "VK_NUMPAD2" => Some(0x54),
+        "VK_NUMPAD3" => Some(0x55),
+        "VK_NUMPAD4" => Some(0x56),
+        "VK_NUMPAD5" => Some(0x57),
+        "VK_NUMPAD6" => Some(0x58),
+        "VK_NUMPAD7" => Some(0x59),
+        "VK_NUMPAD8" => Some(0x5B),
+        "VK_NUMPAD9" => Some(0x5C),
+        _ => None,
+    }
+}
+
+#[inline]
+fn make_macos_map_key_event(keycode: u16, down: bool) -> KeyEvent {
+    let mut evt = KeyEvent::new();
+    evt.mode = KeyboardMode::Map.into();
+    evt.set_chr(keycode as u32);
+    evt.down = down;
+    evt
+}
+
+/// Builds hardware-identical macOS `KeyboardMode::Map` events for `Session::input_key`.
+/// Returns `None` for non-keycode keys (e.g. `LOCK_SCREEN`, `CTRL_ALT_DEL`, or bare uppercase/
+/// Unicode chars without hotkey modifiers) so callers fall back cleanly to `KeyboardMode::Legacy`.
+fn build_macos_map_key_events(
+    name: &str,
+    down: bool,
+    press: bool,
+    alt: bool,
+    ctrl: bool,
+    shift: bool,
+    command: bool,
+) -> Option<Vec<KeyEvent>> {
+    let has_any_mod = alt || ctrl || shift || command;
+    let keycode = macos_virtual_keycode_for_input_key(name).or_else(|| {
+        if has_any_mod && name.len() == 1 {
+            let b = name.as_bytes()[0];
+            if b.is_ascii_uppercase() {
+                let lower = [b.to_ascii_lowercase()];
+                std::str::from_utf8(&lower)
+                    .ok()
+                    .and_then(macos_virtual_keycode_for_input_key)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    })?;
+
+    if !press {
+        return Some(vec![make_macos_map_key_event(keycode, down)]);
+    }
+
+    let mut mods: Vec<u16> = Vec::with_capacity(4);
+    if ctrl && keycode != MAC_VK_CONTROL && keycode != MAC_VK_RIGHT_CONTROL {
+        mods.push(MAC_VK_CONTROL);
+    }
+    if alt && keycode != MAC_VK_OPTION && keycode != MAC_VK_RIGHT_OPTION {
+        mods.push(MAC_VK_OPTION);
+    }
+    if shift && keycode != MAC_VK_SHIFT && keycode != MAC_VK_RIGHT_SHIFT {
+        mods.push(MAC_VK_SHIFT);
+    }
+    if command && keycode != MAC_VK_COMMAND && keycode != MAC_VK_RIGHT_COMMAND {
+        mods.push(MAC_VK_COMMAND);
+    }
+
+    let mut events = Vec::with_capacity(mods.len() * 2 + 2);
+    for &m in &mods {
+        events.push(make_macos_map_key_event(m, true));
+    }
+    events.push(make_macos_map_key_event(keycode, true));
+    events.push(make_macos_map_key_event(keycode, false));
+    for &m in mods.iter().rev() {
+        events.push(make_macos_map_key_event(m, false));
+    }
+    Some(events)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2612,6 +2896,216 @@ mod tests {
             (1920, 1080)
         );
         assert_eq!(resolve_switch_display_resolution(true, None), (0, 0));
+    }
+
+    #[test]
+    fn macos_map_key_events_cover_combos_live_modifiers_and_legacy_fallback() {
+        assert!(is_macos_peer_platform("Mac OS"));
+        assert!(is_macos_peer_platform("macos"));
+        assert!(!is_macos_peer_platform("Windows"));
+        assert!(!is_macos_peer_platform("Linux"));
+
+        // 1. Ctrl + LeftArrow (Switch Space Left) emits Control down -> Left down/up -> Control up
+        let ctrl_left =
+            build_macos_map_key_events("VK_LEFT", false, true, false, true, false, false).unwrap();
+        let seq: Vec<(KeyboardMode, u32, bool)> = ctrl_left
+            .iter()
+            .map(|e| (e.mode.enum_value().unwrap(), e.chr(), e.down))
+            .collect();
+        assert_eq!(
+            seq,
+            vec![
+                (KeyboardMode::Map, MAC_VK_CONTROL as u32, true),
+                (KeyboardMode::Map, 0x7B, true),
+                (KeyboardMode::Map, 0x7B, false),
+                (KeyboardMode::Map, MAC_VK_CONTROL as u32, false),
+            ]
+        );
+
+        // 2. Ctrl + Cmd + Q (Lock Screen) releases modifiers in strict reverse order
+        let ctrl_cmd_q =
+            build_macos_map_key_events("q", false, true, false, true, false, true).unwrap();
+        let seq_q: Vec<(u32, bool)> = ctrl_cmd_q.iter().map(|e| (e.chr(), e.down)).collect();
+        assert_eq!(
+            seq_q,
+            vec![
+                (MAC_VK_CONTROL as u32, true),
+                (MAC_VK_COMMAND as u32, true),
+                (0x0C, true),
+                (0x0C, false),
+                (MAC_VK_COMMAND as u32, false),
+                (MAC_VK_CONTROL as u32, false),
+            ]
+        );
+
+        // 3. Option + Shift + F (VS Code / Cursor Format Document)
+        let opt_shift_f =
+            build_macos_map_key_events("f", false, true, true, false, true, false).unwrap();
+        let seq_f: Vec<(u32, bool)> = opt_shift_f.iter().map(|e| (e.chr(), e.down)).collect();
+        assert_eq!(
+            seq_f,
+            vec![
+                (MAC_VK_OPTION as u32, true),
+                (MAC_VK_SHIFT as u32, true),
+                (0x03, true),
+                (0x03, false),
+                (MAC_VK_SHIFT as u32, false),
+                (MAC_VK_OPTION as u32, false),
+            ]
+        );
+
+        // 4. Explicit modifier hold/release (press == false) for Combo Lock mode
+        let cmd_down =
+            build_macos_map_key_events("Meta", true, false, false, false, false, false).unwrap();
+        assert_eq!(cmd_down.len(), 1);
+        assert_eq!(cmd_down[0].chr(), MAC_VK_COMMAND as u32);
+        assert!(cmd_down[0].down);
+        assert_eq!(cmd_down[0].mode.enum_value(), Ok(KeyboardMode::Map));
+
+        let cmd_up =
+            build_macos_map_key_events("Meta", false, false, false, false, false, false).unwrap();
+        assert_eq!(cmd_up.len(), 1);
+        assert_eq!(cmd_up[0].chr(), MAC_VK_COMMAND as u32);
+        assert!(!cmd_up[0].down);
+
+        // 5. All virtual keyboard keys & function keys map to non-None macOS keycodes
+        for key in [
+            "VK_MINUS",
+            "VK_PLUS",
+            "VK_LBRACKET",
+            "VK_RBRACKET",
+            "VK_BACKSLASH",
+            "VK_SEMICOLON",
+            "VK_QUOTE",
+            "VK_COMMA",
+            ".",
+            "VK_SLASH",
+            "`",
+            "VK_ESCAPE",
+            "VK_TAB",
+            "VK_SPACE",
+            "VK_RETURN",
+            "VK_BACK",
+            "VK_DELETE",
+            "VK_HOME",
+            "VK_END",
+            "VK_PRIOR",
+            "VK_NEXT",
+            "VK_CAPITAL",
+            "VK_UP",
+            "VK_DOWN",
+            "VK_LEFT",
+            "VK_RIGHT",
+            "VK_F1",
+            "VK_F2",
+            "VK_F3",
+            "VK_F4",
+            "VK_F5",
+            "VK_F6",
+            "VK_F7",
+            "VK_F8",
+            "VK_F9",
+            "VK_F10",
+            "VK_F11",
+            "VK_F12",
+            "VK_CONTROL",
+            "VK_SHIFT",
+            "VK_MENU",
+            "Meta",
+            "Control_L",
+            "Meta_R",
+        ] {
+            assert!(
+                macos_virtual_keycode_for_input_key(key).is_some(),
+                "missing macOS virtual keycode for {key}"
+            );
+        }
+
+        // 6. Non-keycode special function keys & bare uppercase / Unicode fall back cleanly to Legacy
+        assert!(build_macos_map_key_events("LOCK_SCREEN", true, false, false, false, false, false).is_none());
+        assert!(build_macos_map_key_events("CTRL_ALT_DEL", true, false, false, false, false, false).is_none());
+        assert!(build_macos_map_key_events("A", false, true, false, false, false, false).is_none());
+        assert!(build_macos_map_key_events("A", false, true, false, false, false, true).is_some());
+        assert!(build_macos_map_key_events("中", false, true, false, false, false, false).is_none());
+    }
+
+    #[test]
+    fn held_virtual_modifiers_sync_into_mouse_events_and_clear_on_release() {
+        let mask = AtomicU8::new(0);
+
+        // Atomic press (press == true) does not latch session-held modifier bits.
+        update_virtual_modifier_mask(&mask, "Meta", false, true);
+        assert_eq!(mask.load(Ordering::SeqCst), 0);
+
+        // Explicit hold (press == false, down == true) sets modifier bits and merges into mouse.
+        update_virtual_modifier_mask(&mask, "Meta", true, false);
+        update_virtual_modifier_mask(&mask, "VK_SHIFT", true, false);
+        assert_eq!(
+            merge_virtual_modifiers_into_mouse(
+                mask.load(Ordering::SeqCst),
+                false,
+                false,
+                false,
+                false,
+            ),
+            (false, false, true, true)
+        );
+        // Caller-supplied modifiers (e.g., physical keyboard) OR cleanly with virtual bits.
+        assert_eq!(
+            merge_virtual_modifiers_into_mouse(
+                mask.load(Ordering::SeqCst),
+                true,
+                false,
+                false,
+                false,
+            ),
+            (true, false, true, true)
+        );
+
+        // Non-modifier keys leave the mask unchanged.
+        update_virtual_modifier_mask(&mask, "VK_LEFT", true, false);
+        update_virtual_modifier_mask(&mask, "VK_LEFT", false, false);
+        assert_eq!(
+            merge_virtual_modifiers_into_mouse(
+                mask.load(Ordering::SeqCst),
+                false,
+                false,
+                false,
+                false,
+            ),
+            (false, false, true, true)
+        );
+
+        // Explicit release clears only the released modifier.
+        update_virtual_modifier_mask(&mask, "Meta", false, false);
+        assert_eq!(
+            merge_virtual_modifiers_into_mouse(
+                mask.load(Ordering::SeqCst),
+                false,
+                false,
+                false,
+                false,
+            ),
+            (false, false, true, false)
+        );
+
+        // Control/Option aliases work symmetrically and clear cleanly.
+        update_virtual_modifier_mask(&mask, "VK_CONTROL", true, false);
+        update_virtual_modifier_mask(&mask, "VK_MENU", true, false);
+        assert_eq!(
+            merge_virtual_modifiers_into_mouse(
+                mask.load(Ordering::SeqCst),
+                false,
+                false,
+                false,
+                false,
+            ),
+            (true, true, true, false)
+        );
+        update_virtual_modifier_mask(&mask, "Shift_L", false, false);
+        update_virtual_modifier_mask(&mask, "Control_L", false, false);
+        update_virtual_modifier_mask(&mask, "Alt_L", false, false);
+        assert_eq!(mask.load(Ordering::SeqCst), 0);
     }
 }
 

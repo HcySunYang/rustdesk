@@ -159,6 +159,63 @@
       ]
     },
     {
+      "id": "macos-keyboard-fidelity",
+      "title": "全保真硬件级 Mac 键盘与组合键修复（iOS 电脑键盘 + macOS 被控端）",
+      "specs": [
+        "docs/viberemote/keyboard-fidelity-spec.md",
+        "docs/viberemote/ios/remote-ux-v2-spec.md#3.2"
+      ],
+      "decisions": [
+        "客户端 Session::input_key 面向 macOS 对端且支持 KeyboardMode::Map 时统一走硬件级 Map 虚拟键码（kVK_*）派发，天然兼容已部署 macOS 被控端并复用既有 VirtualInput 管线",
+        "iOS 电脑键盘区分单发模式（本地预锁防误触中文输入法单按 Shift，触发主键或画布点击时原子按放）与组合键模式（点亮即实时按住远端修饰键，支持 ⌘+Tab 常驻切应用、Ctrl+←/→ 连按切屏与 ⌘/⇧/⌥/⌃+Click，并在全退出路径 100% 释放防粘键）",
+        "macOS 被控端同步根治 Enigo/Legacy：保留并合并 SecondaryFn/NumericPad/Help 固有标志位并在 KeyUp 清除、补全 add_flag、ASCII Option 快捷键放行、Legacy press 补齐修饰键按放并清零 en.flags，且 KeyEvent::Seq 不覆写 LAST_KEY_LEGACY_MODE"
+      ],
+      "out_of_scope": [
+        "新增 FRB 导出、运行 flutter_rust_bridge_codegen 或修改 libs/hbb_common",
+        "Windows / Linux / Android 键盘适配",
+        "改动 VirtualInputState 的 CGEventTapLocation::Session 隔离策略",
+        "改动 iOS 系统输入法 Tab（VibeIosDirectImeController）的中文上屏算法"
+      ],
+      "tasks": [
+        {
+          "id": "KBD-1",
+          "title": "全链路打通 iOS 电脑键盘原生 Mac Map 键码、实时修饰键生命周期与 macOS Enigo 根因修复",
+          "status": "done",
+          "depends": [],
+          "scope": "按 docs/viberemote/keyboard-fidelity-spec.md 三层架构彻底根治 Ctrl+←/→ 切屏、Mission Control、F1–F12、⌘+Tab、Option 快捷键、修饰键+画布点击与 Enigo 会话态残留：1) Rust 客户端 src/ui_session_interface.rs 为 macOS 对端实现全量键名到 kVK_* 映射与 KeyboardMode::Map 原子/显式按放派发（支持修饰键与全部字母/数字/符号/方向/导航/功能键，无 kVK 映射的功能键透明回落 Legacy）；2) Flutter iOS 端 vibe_ios_virtual_mac_keyboard.dart 与 vibe_ios_remote_page.dart 落地组合键模式实时远端按住/抬起（含 liveHeld 过滤防主键误放、快捷条联动、单发修饰键+画布点击、及关坞/切页/抽屉/退后台/断连/dispose 全路径防粘键释放）；3) macOS 被控端 libs/enigo/src/macos/macos_impl.rs、src/server/input_service.rs 与 src/server/connection.rs 修复固有 flags（SecondaryFn/NumericPad/Help）保留与 KeyUp 清理、补全 add_flag、放行 macOS ASCII Option 快捷键、补齐 Legacy press 修饰键按放与 en.flags 复位，并阻止 KeyEvent::Seq 篡改 LAST_KEY_LEGACY_MODE；4) 补齐 Rust 与 Flutter 单元/Widget 回归测试并执行全量门禁与防劣化基准检查。",
+          "refs": [
+            "docs/viberemote/keyboard-fidelity-spec.md#2",
+            "docs/viberemote/keyboard-fidelity-spec.md#3",
+            "src/ui_session_interface.rs",
+            "libs/enigo/src/macos/macos_impl.rs",
+            "src/server/input_service.rs",
+            "src/server/connection.rs",
+            "flutter/lib/mobile/widgets/vibe_ios_virtual_mac_keyboard.dart",
+            "flutter/lib/mobile/pages/vibe_ios_remote_page.dart",
+            "flutter/test/vibe_ios_keyboard_v2_test.dart"
+          ],
+          "constraints": [
+            "零新增 FRB 导出、零改动 libs/hbb_common、纯 Apple 范围（macOS + iOS/iPadOS）",
+            "生产 Rust 代码禁止 unwrap()/expect()，高频输入路径零无节流 debug!/info!",
+            "100% 通过 cargo test --offline -p base && cargo test --offline --lib && cargo check --offline --bin service",
+            "100% 通过 flutter analyze --no-pub && flutter test --no-pub（含 vibe_l10n_guard_test 与 vibe_legacy_ui_guard_test）",
+            "触及 src/server/input_service.rs 高频输入敏感面，交付前必须运行 ./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json 且仅 exit 0 放行"
+          ],
+          "out_of_scope": [
+            "Windows / Linux / Android 逻辑改动",
+            "iOS TestFlight / macOS DMG 线上发布（待代码验收后按需走 release / testflight-release 流程）"
+          ],
+          "verify": [
+            "cargo test --offline -p base && cargo test --offline --lib && cargo check --offline --bin service",
+            "(cd flutter && flutter analyze --no-pub && flutter test --no-pub)",
+            "./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json",
+            "Rust 单测覆盖：全量键名 kVK_* 映射、Map 原子组合键按放顺序、显式修饰键 down/up、Enigo 固有 flags KeyDown 保留与 KeyUp 清理、add_flag 全修饰键、macOS ASCII Option 快捷键识别与 Seq 不覆写 LAST_KEY_LEGACY_MODE",
+            "Flutter 单测覆盖：单发模式零提前下发修饰键、组合键模式实时按下/抬起与 liveHeld 过滤（⌘+Tab/Ctrl+← 连按不提前释放）、单发修饰键+画布点击、以及关坞/切 Tab/退后台/dispose 全路径释放防粘键"
+          ]
+        }
+      ]
+    },
+    {
       "id": "next-milestone",
       "title": "待规划 · 新阶段需求池",
       "specs": [

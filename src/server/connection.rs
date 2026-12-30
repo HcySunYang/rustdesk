@@ -1933,10 +1933,34 @@ impl Connection {
                             msg.down = true;
                         }
                         CLICK_TIME.store(get_time(), Ordering::SeqCst);
+                        #[cfg(target_os = "macos")]
+                        let legacy_press_mods =
+                            collect_macos_legacy_press_modifiers(&msg, press);
+                        #[cfg(target_os = "macos")]
+                        {
+                            let mut active_mods = Vec::with_capacity(legacy_press_mods.len());
+                            for &mod_ck in &legacy_press_mods {
+                                let mut m_evt = KeyEvent::new();
+                                m_evt.mode = KeyboardMode::Legacy.into();
+                                m_evt.set_control_key(mod_ck);
+                                m_evt.modifiers = active_mods.clone();
+                                m_evt.down = true;
+                                handle_key(&m_evt);
+                                active_mods.push(mod_ck.into());
+                            }
+                        }
                         handle_key(&msg);
                         if press {
                             msg.down = false;
                             handle_key(&msg);
+                        }
+                        #[cfg(target_os = "macos")]
+                        for &mod_ck in legacy_press_mods.iter().rev() {
+                            let mut m_evt = KeyEvent::new();
+                            m_evt.mode = KeyboardMode::Legacy.into();
+                            m_evt.set_control_key(mod_ck);
+                            m_evt.down = false;
+                            handle_key(&m_evt);
                         }
                     }
                     MessageInput::Pointer((msg, id)) => {
@@ -9280,6 +9304,48 @@ fn reset_transport_keepalive_on_hot_swap(
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn collect_macos_legacy_press_modifiers(msg: &KeyEvent, press: bool) -> Vec<ControlKey> {
+    if !press {
+        return Vec::new();
+    }
+    if msg.mode.enum_value_or(KeyboardMode::Legacy) != KeyboardMode::Legacy {
+        return Vec::new();
+    }
+    if matches!(
+        msg.union,
+        Some(key_event::Union::Seq(_)) | Some(key_event::Union::Unicode(_))
+    ) {
+        return Vec::new();
+    }
+    let primary_ck = match msg.union {
+        Some(key_event::Union::ControlKey(ck)) => ck.enum_value().ok(),
+        _ => None,
+    };
+    let mut mods = Vec::with_capacity(msg.modifiers.len());
+    for raw in &msg.modifiers {
+        let Ok(ck) = raw.enum_value() else {
+            continue;
+        };
+        let normalized = match ck {
+            ControlKey::Control | ControlKey::RControl => ControlKey::Control,
+            ControlKey::Shift | ControlKey::RShift => ControlKey::Shift,
+            ControlKey::Alt | ControlKey::RAlt | ControlKey::Option | ControlKey::Menu => {
+                ControlKey::Alt
+            }
+            ControlKey::Meta | ControlKey::RWin => ControlKey::Meta,
+            _ => continue,
+        };
+        if primary_ck == Some(ck) || primary_ck == Some(normalized) {
+            continue;
+        }
+        if !mods.contains(&normalized) {
+            mods.push(normalized);
+        }
+    }
+    mods
+}
+
 #[cfg(test)]
 mod test {
     #[allow(unused)]
@@ -9291,6 +9357,34 @@ mod test {
 
     fn unauthorized_count() -> usize {
         UNAUTHORIZED_CONNS.lock().unwrap().len()
+    }
+
+    #[test]
+    fn test_collect_macos_legacy_press_modifiers_handles_dedup_and_mode_filtering() {
+        // Legacy press with Ctrl + Meta on LeftArrow collects both modifiers in order.
+        let mut evt = KeyEvent::new();
+        evt.mode = KeyboardMode::Legacy.into();
+        evt.set_control_key(ControlKey::LeftArrow);
+        evt.modifiers.push(ControlKey::Control.into());
+        evt.modifiers.push(ControlKey::Meta.into());
+        evt.modifiers.push(ControlKey::RControl.into()); // deduped into Control
+        assert_eq!(
+            collect_macos_legacy_press_modifiers(&evt, true),
+            vec![ControlKey::Control, ControlKey::Meta]
+        );
+        // press == false returns empty.
+        assert!(collect_macos_legacy_press_modifiers(&evt, false).is_empty());
+
+        // Map mode returns empty (client sends explicit modifier down/up).
+        evt.mode = KeyboardMode::Map.into();
+        assert!(collect_macos_legacy_press_modifiers(&evt, true).is_empty());
+
+        // Pure Seq returns empty.
+        let mut seq_evt = KeyEvent::new();
+        seq_evt.mode = KeyboardMode::Legacy.into();
+        seq_evt.set_seq("hello".to_owned());
+        seq_evt.modifiers.push(ControlKey::Shift.into());
+        assert!(collect_macos_legacy_press_modifiers(&seq_evt, true).is_empty());
     }
 
     #[test]

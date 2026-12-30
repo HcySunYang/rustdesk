@@ -15,6 +15,25 @@ typedef VibeIosVirtualSendKey = void Function({
 
 typedef VibeIosVirtualSendString = void Function(String text);
 
+/// Modifier keys exposed in the fixed modifier bar of [VibeIosVirtualMacKeyboard].
+enum VibeIosVirtualModifier {
+  ctrl('VK_CONTROL'),
+  shift('VK_SHIFT'),
+  alt('VK_MENU'),
+  command('Meta');
+
+  const VibeIosVirtualModifier(this.keyName);
+
+  /// RustDesk `KEY_MAP` / macOS `KeyboardMode::Map` key name accepted by
+  /// `bind.sessionInputKey`.
+  final String keyName;
+}
+
+typedef VibeIosVirtualModifierHoldCallback = FutureOr<void> Function(
+  VibeIosVirtualModifier modifier,
+  bool down,
+);
+
 /// Initial delay before long-press repeat starts on `⌫`, `Del`, and arrows.
 const Duration kVibeIosVirtualKeyRepeatInitialDelay =
     Duration(milliseconds: 380);
@@ -180,19 +199,41 @@ const VibeIosDualLegendKeySpec kVibeIosVirtualTildeKey =
 
 /// Testable modifier-latch & dispatch controller for [VibeIosVirtualMacKeyboard].
 ///
-/// - Default `comboLock == false` (one-shot latch): tapping `⌘` highlights it,
-///   tapping `C` sends `⌘+C` and automatically releases all latched modifiers.
-/// - `comboLock == true`: keeps modifiers latched across multiple key presses
-///   until toggled off or `comboLock` is unchecked.
+/// - Default `comboLock == false` (one-shot latch): tapping `⌘` highlights it
+///   locally without sending a bare modifier tap to macOS (preventing unwanted
+///   CJK IME switches when cancelling `Shift`); tapping `C` dispatches an atomic
+///   `⌘+C` combo and automatically releases all latched modifiers.
+/// - `comboLock == true`: when [onModifierHoldChange] is provided, toggling
+///   modifiers immediately holds/releases the corresponding real Mac modifier
+///   keys on the remote host so `⌘+Tab` App Switcher cycling, repeated
+///   `Ctrl+←/→` Space switching, and `⌘/⇧/⌥/⌃+Click` work identically to a
+///   physical Mac keyboard.
 /// - Call [clearModifiers] on dock close, tab switch to IME, drawer open, app
 ///   pause/hidden, and disconnect/dispose so modifiers can never stick.
 class VibeIosVirtualMacKeyboardController extends ChangeNotifier {
+  VibeIosVirtualMacKeyboardController({
+    this.onModifierHoldChange,
+    this.isInputAllowed,
+  });
+
+  final VibeIosVirtualModifierHoldCallback? onModifierHoldChange;
+  final bool Function()? isInputAllowed;
+
+  static const List<VibeIosVirtualModifier> _kCanonicalModifierOrder = [
+    VibeIosVirtualModifier.ctrl,
+    VibeIosVirtualModifier.alt,
+    VibeIosVirtualModifier.shift,
+    VibeIosVirtualModifier.command,
+  ];
+
   bool _comboLock = false;
   bool _ctrl = false;
   bool _shift = false;
   bool _alt = false;
   bool _command = false;
   bool _capsLock = false;
+  final Set<VibeIosVirtualModifier> _liveHeldModifiers =
+      <VibeIosVirtualModifier>{};
 
   bool get comboLock => _comboLock;
   bool get ctrl => _ctrl;
@@ -200,10 +241,81 @@ class VibeIosVirtualMacKeyboardController extends ChangeNotifier {
   bool get alt => _alt;
   bool get command => _command;
   bool get capsLock => _capsLock;
+  Set<VibeIosVirtualModifier> get liveHeldModifiers =>
+      Set<VibeIosVirtualModifier>.unmodifiable(_liveHeldModifiers);
 
   bool get hasAnyModifier => _ctrl || _shift || _alt || _command;
   bool get hasNonShiftModifier => _ctrl || _alt || _command;
   bool get isShiftOnly => _shift && !hasNonShiftModifier;
+
+  bool _canPressRemoteModifier() {
+    if (onModifierHoldChange == null) return false;
+    final guard = isInputAllowed;
+    return guard == null || guard();
+  }
+
+  bool _isModifierSelected(VibeIosVirtualModifier mod) {
+    switch (mod) {
+      case VibeIosVirtualModifier.ctrl:
+        return _ctrl;
+      case VibeIosVirtualModifier.shift:
+        return _shift;
+      case VibeIosVirtualModifier.alt:
+        return _alt;
+      case VibeIosVirtualModifier.command:
+        return _command;
+    }
+  }
+
+  void _syncLiveHeldModifiers() {
+    final cb = onModifierHoldChange;
+    if (cb == null) return;
+
+    final target = <VibeIosVirtualModifier>{};
+    if (_comboLock && _canPressRemoteModifier()) {
+      for (final mod in _kCanonicalModifierOrder) {
+        if (_isModifierSelected(mod)) {
+          target.add(mod);
+        }
+      }
+    }
+
+    // Release modifiers no longer held in reverse canonical order.
+    for (final mod in _kCanonicalModifierOrder.reversed) {
+      if (_liveHeldModifiers.contains(mod) && !target.contains(mod)) {
+        _liveHeldModifiers.remove(mod);
+        final res = cb(mod, false);
+        if (res is Future<void>) unawaited(res);
+      }
+    }
+
+    // Press newly held modifiers in canonical order.
+    for (final mod in _kCanonicalModifierOrder) {
+      if (target.contains(mod) && !_liveHeldModifiers.contains(mod)) {
+        _liveHeldModifiers.add(mod);
+        final res = cb(mod, true);
+        if (res is Future<void>) unawaited(res);
+      }
+    }
+  }
+
+  List<Future<void>> _releaseAllLiveHeldModifiers() {
+    final cb = onModifierHoldChange;
+    if (cb == null || _liveHeldModifiers.isEmpty) {
+      _liveHeldModifiers.clear();
+      return const <Future<void>>[];
+    }
+    final pending = <Future<void>>[];
+    for (final mod in _kCanonicalModifierOrder.reversed) {
+      if (_liveHeldModifiers.remove(mod)) {
+        final res = cb(mod, false);
+        if (res is Future<void>) {
+          pending.add(res);
+        }
+      }
+    }
+    return pending;
+  }
 
   void setComboLock(bool enabled) {
     if (_comboLock == enabled) return;
@@ -214,6 +326,7 @@ class VibeIosVirtualMacKeyboardController extends ChangeNotifier {
       _alt = false;
       _command = false;
     }
+    _syncLiveHeldModifiers();
     notifyListeners();
   }
 
@@ -221,21 +334,25 @@ class VibeIosVirtualMacKeyboardController extends ChangeNotifier {
 
   void toggleCtrl() {
     _ctrl = !_ctrl;
+    _syncLiveHeldModifiers();
     notifyListeners();
   }
 
   void toggleShift() {
     _shift = !_shift;
+    _syncLiveHeldModifiers();
     notifyListeners();
   }
 
   void toggleAlt() {
     _alt = !_alt;
+    _syncLiveHeldModifiers();
     notifyListeners();
   }
 
   void toggleCommand() {
     _command = !_command;
+    _syncLiveHeldModifiers();
     notifyListeners();
   }
 
@@ -244,17 +361,28 @@ class VibeIosVirtualMacKeyboardController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Releases all latched modifiers and resets `comboLock`.
-  void clearModifiers() {
-    if (!_comboLock && !_ctrl && !_shift && !_alt && !_command) {
-      return;
+  /// Releases all latched & remotely held modifiers and resets `comboLock`.
+  /// Returns a [Future] that completes once all remote modifier release calls
+  /// finish (completing immediately when no modifiers were remotely held).
+  Future<void> clearModifiersAndWait() {
+    final hadHeld = _liveHeldModifiers.isNotEmpty;
+    if (!_comboLock && !_ctrl && !_shift && !_alt && !_command && !hadHeld) {
+      return Future<void>.value();
     }
     _comboLock = false;
     _ctrl = false;
     _shift = false;
     _alt = false;
     _command = false;
+    final pending = _releaseAllLiveHeldModifiers();
     notifyListeners();
+    if (pending.isEmpty) return Future<void>.value();
+    return Future.wait(pending).then((_) {});
+  }
+
+  /// Releases all latched & remotely held modifiers and resets `comboLock`.
+  void clearModifiers() {
+    unawaited(clearModifiersAndWait());
   }
 
   void releaseOneShotModifiersIfNeeded() {
@@ -266,12 +394,62 @@ class VibeIosVirtualMacKeyboardController extends ChangeNotifier {
     notifyListeners();
   }
 
-  ({bool ctrl, bool shift, bool alt, bool command}) snapshotModifiers() => (
+  /// Filters out modifiers already held down on the remote Mac in Combo Lock
+  /// mode so atomic key presses never prematurely release a held modifier.
+  ({bool ctrl, bool shift, bool alt, bool command})
+      filterOutLiveHeldModifiers({
+    required bool ctrl,
+    required bool shift,
+    required bool alt,
+    required bool command,
+  }) =>
+          (
+            ctrl: ctrl &&
+                !_liveHeldModifiers.contains(VibeIosVirtualModifier.ctrl),
+            shift: shift &&
+                !_liveHeldModifiers.contains(VibeIosVirtualModifier.shift),
+            alt: alt &&
+                !_liveHeldModifiers.contains(VibeIosVirtualModifier.alt),
+            command: command &&
+                !_liveHeldModifiers.contains(VibeIosVirtualModifier.command),
+          );
+
+  ({bool ctrl, bool shift, bool alt, bool command}) snapshotModifiers() =>
+      filterOutLiveHeldModifiers(
         ctrl: _ctrl,
         shift: _shift,
         alt: _alt,
         command: _command,
       );
+
+  /// Wraps a remote mouse click action with any one-shot latched modifiers
+  /// (e.g. tapping `⌘` then tapping a symbol on the canvas triggers `⌘+Click`).
+  /// In Combo Lock mode modifiers are already held remotely, so [action] runs
+  /// directly.
+  Future<void> runWithOneShotModifiers(Future<void> Function() action) async {
+    if (_comboLock || !hasAnyModifier || !_canPressRemoteModifier()) {
+      await action();
+      return;
+    }
+    final cb = onModifierHoldChange!;
+    final mods = <VibeIosVirtualModifier>[
+      for (final mod in _kCanonicalModifierOrder)
+        if (_isModifierSelected(mod)) mod,
+    ];
+    final pressed = <VibeIosVirtualModifier>[];
+    try {
+      for (final mod in mods) {
+        await cb(mod, true);
+        pressed.add(mod);
+      }
+      await action();
+    } finally {
+      for (final mod in pressed.reversed) {
+        await cb(mod, false);
+      }
+      releaseOneShotModifiersIfNeeded();
+    }
+  }
 
   /// Dispatches a dual-legend symbol/digit keycap (Row 1, Row 2, or `` ~ ` ``).
   void dispatchDualLegendKey({
@@ -280,12 +458,13 @@ class VibeIosVirtualMacKeyboardController extends ChangeNotifier {
     required VibeIosVirtualSendString onSendString,
   }) {
     if (hasNonShiftModifier) {
+      final mods = snapshotModifiers();
       onSendKey(
         name: spec.baseKeyCode,
-        ctrl: _ctrl,
-        shift: _shift,
-        alt: _alt,
-        command: _command,
+        ctrl: mods.ctrl,
+        shift: mods.shift,
+        alt: mods.alt,
+        command: mods.command,
       );
     } else if (_shift) {
       onSendString(spec.shiftedChar);
@@ -304,12 +483,13 @@ class VibeIosVirtualMacKeyboardController extends ChangeNotifier {
   }) {
     final lower = lowerLetter.toLowerCase();
     if (hasNonShiftModifier) {
+      final mods = snapshotModifiers();
       onSendKey(
         name: lower,
-        ctrl: _ctrl,
-        shift: _shift,
-        alt: _alt,
-        command: _command,
+        ctrl: mods.ctrl,
+        shift: mods.shift,
+        alt: mods.alt,
+        command: mods.command,
       );
     } else {
       final uppercase = _shift ^ _capsLock;
@@ -329,16 +509,31 @@ class VibeIosVirtualMacKeyboardController extends ChangeNotifier {
     bool extraCommand = false,
     bool releaseModifiers = true,
   }) {
-    onSendKey(
-      name: keyCode,
+    final mods = filterOutLiveHeldModifiers(
       ctrl: _ctrl || extraCtrl,
       shift: _shift || extraShift,
       alt: _alt || extraAlt,
       command: _command || extraCommand,
     );
+    onSendKey(
+      name: keyCode,
+      ctrl: mods.ctrl,
+      shift: mods.shift,
+      alt: mods.alt,
+      command: mods.command,
+    );
     if (releaseModifiers) {
       releaseOneShotModifiersIfNeeded();
     }
+  }
+
+  @override
+  void dispose() {
+    final pending = _releaseAllLiveHeldModifiers();
+    if (pending.isNotEmpty) {
+      unawaited(Future.wait(pending));
+    }
+    super.dispose();
   }
 }
 
