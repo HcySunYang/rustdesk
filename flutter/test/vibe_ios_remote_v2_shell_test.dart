@@ -915,9 +915,11 @@ void main() {
       var middleUp = 0;
       var scrollStarts = 0;
       var scrollEnds = 0;
+      var scrollCancels = 0;
       final scrollUpdates = <double>[];
       final scrollSteps = <double>[];
       var naturalScroll = true;
+      var visible = true;
       late StateSetter setHostState;
 
       await tester.pumpWidget(
@@ -926,7 +928,7 @@ void main() {
             builder: (ctx, setState) {
               setHostState = setState;
               return VibeIosFloatingMouseOverlay(
-                visible: true,
+                visible: visible,
                 reservedBottomHeight: 54,
                 naturalScroll: naturalScroll,
                 onLeftDown: () {},
@@ -938,6 +940,7 @@ void main() {
                 onScrollStart: () => scrollStarts++,
                 onScrollUpdate: (dy, _) => scrollUpdates.add(dy),
                 onScrollEnd: () => scrollEnds++,
+                onScrollCancel: () => scrollCancels++,
                 onScrollStep: (step) => scrollSteps.add(step),
               );
             },
@@ -1003,8 +1006,37 @@ void main() {
       await tester.pumpAndSettle();
       expect(scrollStarts, 2);
       expect(scrollEnds, 2);
+      expect(scrollCancels, 0);
       expect(scrollUpdates, isNotEmpty);
       expect(scrollUpdates.every((dy) => dy < 0), isTrue);
+
+      // IOS-17 P1-2: pointerCancel & hiding overlay mid-scroll invoke
+      // onScrollCancel (never onScrollEnd so momentum cannot launch).
+      final gCancel = await tester.startGesture(
+        thumbCenter,
+        pointer: 33,
+        kind: PointerDeviceKind.touch,
+      );
+      await gCancel.moveBy(const Offset(0, 14));
+      await gCancel.cancel();
+      await tester.pumpAndSettle();
+      expect(scrollStarts, 3);
+      expect(scrollEnds, 2);
+      expect(scrollCancels, 1);
+
+      final gHide = await tester.startGesture(
+        thumbCenter,
+        pointer: 34,
+        kind: PointerDeviceKind.touch,
+      );
+      await gHide.moveBy(const Offset(0, 14));
+      setHostState(() => visible = false);
+      await tester.pump();
+      await gHide.up();
+      await tester.pumpAndSettle();
+      expect(scrollStarts, 4);
+      expect(scrollEnds, 2);
+      expect(scrollCancels, 2);
 
       // In iPhone landscape (852x393), Left/Right buttons shift to left thumb zone.
       await _setViewport(tester, const Size(852, 393));

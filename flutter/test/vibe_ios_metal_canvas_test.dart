@@ -806,7 +806,8 @@ void main() {
       );
     });
 
-    test('resolveVibeMobileScaleBounds computes display-backed bounds and safe fallback',
+    test(
+        'IOS-17: resolveVibeMobileScaleBounds enforces s_fit floor, 0.72x overshoot & safe fallback',
         () {
       // 2560x1600 Mac display viewed on iPhone landscape 852x393 viewport.
       final landscape = resolveVibeMobileScaleBounds(
@@ -815,8 +816,28 @@ void main() {
         frameWidth: 2560,
         frameHeight: 1600,
       );
-      expect(landscape.minScale, closeTo((393 / 1600) / 1.5, 1e-6));
+      const expectedLandscapeFit = 393 / 1600;
+      expect(landscape.minScale, closeTo(expectedLandscapeFit, 1e-6));
+      expect(
+        landscape.minOvershootScale,
+        closeTo(expectedLandscapeFit * kVibeIosPinchOvershootFactor, 1e-6),
+      );
       expect(landscape.maxScale, closeTo(1.5, 1e-6));
+
+      // Portrait 393x793 viewing 2560x1600 Mac -> width-bound s_fit = 393/2560.
+      final portrait = resolveVibeMobileScaleBounds(
+        viewportWidth: 393,
+        viewportHeight: 793,
+        frameWidth: 2560,
+        frameHeight: 1600,
+      );
+      const expectedPortraitFit = 393 / 2560;
+      expect(portrait.minScale, closeTo(expectedPortraitFit, 1e-6));
+      expect(
+        portrait.minOvershootScale,
+        closeTo(expectedPortraitFit * 0.72, 1e-6),
+      );
+      expect(portrait.maxScale, closeTo(1.5, 1e-6));
 
       // Non-positive or non-finite inputs fall back to 1.5 safely.
       final fallback = resolveVibeMobileScaleBounds(
@@ -826,7 +847,18 @@ void main() {
         frameHeight: 1600,
       );
       expect(fallback.minScale, 1.5);
+      expect(fallback.minOvershootScale, 1.5);
       expect(fallback.maxScale, 1.5);
+
+      final nanFallback = resolveVibeMobileScaleBounds(
+        viewportWidth: double.nan,
+        viewportHeight: 393,
+        frameWidth: 2560,
+        frameHeight: 1600,
+      );
+      expect(nanFallback.minScale, 1.5);
+      expect(nanFallback.minOvershootScale, 1.5);
+      expect(nanFallback.maxScale, 1.5);
     });
 
     testWidgets(
@@ -881,6 +913,10 @@ void main() {
         frameHeight: 1600,
       );
       expect(ffi.imageModel.minScale, closeTo(expectedBounds.minScale, 1e-6));
+      expect(
+        ffi.imageModel.minOvershootScale,
+        closeTo(expectedBounds.minOvershootScale, 1e-6),
+      );
       expect(ffi.imageModel.minScale, lessThan(1.0));
       expect(ffi.imageModel.maxScale, closeTo(expectedBounds.maxScale, 1e-6));
 
@@ -889,6 +925,26 @@ void main() {
       expect(ffi.canvasModel.scale, closeTo(0.7, 1e-6));
       expect(ffi.canvasModel.x, closeTo(-80.0, 1e-6));
       expect(ffi.canvasModel.y, closeTo(-60.0, 1e-6));
+
+      // IOS-17: updateMobilePinch allows rubber-band overshoot down to
+      // minOvershootScale (0.72 * s_fit) with panDelta and clamps safely.
+      final overshootTarget = expectedBounds.minScale * 0.85;
+      ffi.canvasModel.updateMobilePinch(
+        targetScale: overshootTarget,
+        focalPoint: const Offset(200, 150),
+        panDelta: const Offset(10, -5),
+      );
+      expect(ffi.canvasModel.scale, closeTo(overshootTarget, 1e-6));
+      ffi.canvasModel.updateMobilePinch(
+        targetScale: expectedBounds.minOvershootScale * 0.5,
+        focalPoint: const Offset(200, 150),
+      );
+      expect(
+        ffi.canvasModel.scale,
+        closeTo(expectedBounds.minOvershootScale, 1e-6),
+      );
+      // Restore scale to 0.7 for subsequent cursor pan check.
+      ffi.canvasModel.update(0, 0, 0.7);
 
       // Mouse-mode pan moves remote cursor coordinates and dispatches moveMouse.
       await ffi.cursorModel

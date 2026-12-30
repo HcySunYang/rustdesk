@@ -1003,13 +1003,17 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   @override
   String get iosActionMoreGesturesTitle => '触控与浮键手势速查';
   @override
-  String get iosActionGestureSingleFinger => '单指滑动 / 轻点：移动光标或点击';
+  String get iosActionGestureSingleFinger =>
+      '单指滑动 / 轻点：移动光标或点击；单指长按震动后滑动：拖选文字或窗口';
   @override
-  String get iosActionGestureTwoFingerScroll => '双指滑动：平滑滚动；双指轻点：右键';
+  String get iosActionGestureTwoFingerScroll =>
+      '双指长按震动后滑动：上下左右平滑滚动；双指轻点：右键';
   @override
-  String get iosActionGesturePinchZoom => '双指捏合：本地无损缩放；双指双击：重置缩放';
+  String get iosActionGesturePinchZoom =>
+      '双指捏合 / 拖动：缩放与平移画面；双指双击：重置缩放';
   @override
-  String get iosActionGestureHoldLeftDrag => '按住悬浮左键 + 另一指滑动：无压力拖选代码/窗口';
+  String get iosActionGestureHoldLeftDrag =>
+      '按住悬浮左键 + 另一指滑动：轻松拖选代码或窗口；右侧滚轮条可单手滚动';
   @override
   String get iosActionGestureThreeFingerSwipe => '三指上 / 下轻扫：展开或收起横屏底栏';
   @override
@@ -1734,16 +1738,16 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   String get iosActionMoreGesturesTitle => 'Touch & Mouse Gestures';
   @override
   String get iosActionGestureSingleFinger =>
-      '1-finger drag / tap: Move cursor or click';
+      '1-finger drag / tap: Move or click; hold until buzz + drag: Select text or move window';
   @override
   String get iosActionGestureTwoFingerScroll =>
-      '2-finger drag: Smooth scroll; 2-finger tap: Right-click';
+      '2-finger hold until buzz + drag: Smooth 2D scroll; 2-finger tap: Right-click';
   @override
   String get iosActionGesturePinchZoom =>
-      'Pinch: Lossless zoom; 2-finger double-tap: Reset zoom';
+      '2-finger pinch / drag: Zoom & pan view; 2-finger double-tap: Reset zoom';
   @override
   String get iosActionGestureHoldLeftDrag =>
-      'Hold floating Left + drag canvas: Select text / drag window';
+      'Hold floating Left + drag: Select text or drag window; use right rail for 1-hand scroll';
   @override
   String get iosActionGestureThreeFingerSwipe =>
       '3-finger swipe up/down: Toggle landscape bar';

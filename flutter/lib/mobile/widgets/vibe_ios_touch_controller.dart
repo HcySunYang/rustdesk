@@ -361,11 +361,297 @@ double computeVibeIosBottomOcclusionRestoreY({
   return currentCanvasY.clamp(minY, 0.0).toDouble();
 }
 
-/// Sub-pixel continuous scroll accumulator and macOS `NSScrollView`-matched
-/// exponential-decay momentum stepper (`tau = 0.325s`) for two-finger smooth
-/// scrolling on iOS / iPadOS.
+/// Computes the next pinch scale with progressive UIScrollView-like rubber-band
+/// damping when shrinking below steady-state [minScale] (`s_fit`) toward
+/// [minOvershootScale] (`0.72 * s_fit`), while preserving exact 1:1 scaling
+/// inside `[minScale, maxScale]` and smooth zero-jump outward recovery
+/// (`docs/viberemote/ios/remote-ux-v2-spec.md` §3.6).
+double computeVibeIosRubberBandPinchScale({
+  required double currentScale,
+  required double scaleRatio,
+  required double minScale,
+  required double minOvershootScale,
+  required double maxScale,
+}) {
+  final safeMin = (minScale.isFinite && minScale > 0.0) ? minScale : 1.0;
+  final safeMax = (maxScale.isFinite && maxScale > 0.0) ? maxScale : safeMin;
+  final effectiveMin = math.min(safeMin, safeMax);
+  final effectiveMax = math.max(safeMin, safeMax);
+  final effectiveOvershoot =
+      (minOvershootScale.isFinite && minOvershootScale > 0.0)
+          ? math.min(minOvershootScale, effectiveMin)
+          : effectiveMin;
+
+  if (!currentScale.isFinite || currentScale <= 0.0) {
+    return effectiveMin;
+  }
+  if (!scaleRatio.isFinite || scaleRatio <= 0.0) {
+    return currentScale.clamp(effectiveOvershoot, effectiveMax).toDouble();
+  }
+
+  final rawNext = currentScale * scaleRatio;
+
+  // Outward pinch (spreading fingers) or steady-state zoom inside [min, max]:
+  // exact 1:1 response with zero jump when leaving the rubber-band zone.
+  if (scaleRatio >= 1.0) {
+    return rawNext.clamp(effectiveOvershoot, effectiveMax).toDouble();
+  }
+  if (currentScale >= effectiveMin && rawNext >= effectiveMin) {
+    return rawNext.clamp(effectiveMin, effectiveMax).toDouble();
+  }
+
+  // Shrinking into or inside [effectiveOvershoot, effectiveMin):
+  // frame-rate-invariant power-law damping (k = 1.5) whose resistance increases
+  // progressively as headroom toward effectiveOvershoot shrinks.
+  final band = effectiveMin - effectiveOvershoot;
+  if (band <= 1e-6) {
+    return effectiveMin;
+  }
+
+  final baseScale = currentScale >= effectiveMin ? effectiveMin : currentScale;
+  final effectiveRatio = currentScale >= effectiveMin
+      ? (rawNext / effectiveMin)
+      : scaleRatio;
+  final headroom = (baseScale - effectiveOvershoot).clamp(0.0, band);
+  final dampedHeadroom =
+      headroom * math.pow(effectiveRatio.clamp(0.0, 1.0), 1.5).toDouble();
+  return (effectiveOvershoot + dampedHeadroom)
+      .clamp(effectiveOvershoot, effectiveMax)
+      .toDouble();
+}
+
+/// Output of [computeVibeIosViewportSnapTarget].
+@immutable
+class VibeIosViewportSnapPlan {
+  const VibeIosViewportSnapPlan({
+    required this.needsSnap,
+    required this.shouldTriggerHaptic,
+    required this.targetScale,
+    required this.targetX,
+    required this.targetY,
+  });
+
+  final bool needsSnap;
+  final bool shouldTriggerHaptic;
+  final double targetScale;
+  final double targetX;
+  final double targetY;
+}
+
+/// Computes the post-pinch viewport snap target (`targetScale`, `targetX`,
+/// `targetY`) and haptic flag upon finger lift
+/// (`docs/viberemote/ios/remote-ux-v2-spec.md` §3.6):
+/// - Undershoot (`currentScale < minScale - 1e-4`): triggers one
+///   `HapticFeedback.mediumImpact()` and snaps back to `minScale` (`s_fit`).
+/// - Horizontal axis: centers when `W_img <= W_v`, otherwise clamps to
+///   `[W_v - W_img, 0]`.
+/// - Vertical axis: coordinates directly with §3.5
+///   [computeVibeIosSoftKeyboardCanvasShift] whenever a bottom panel is open
+///   (`bottomOcclusionHeight > 0.5`), otherwise centers when `H_img <= H_v` or
+///   clamps to `[H_v - H_img, 0]`.
+VibeIosViewportSnapPlan computeVibeIosViewportSnapTarget({
+  required double viewportWidth,
+  required double viewportHeight,
+  required double displayWidth,
+  required double displayHeight,
+  required double currentScale,
+  required double currentX,
+  required double currentY,
+  required double minScale,
+  required double maxScale,
+  double bottomOcclusionHeight = 0.0,
+  double? baseCanvasY,
+  double? baseCanvasScale,
+  double? cursorScreenY,
+}) {
+  if (!viewportWidth.isFinite ||
+      !viewportHeight.isFinite ||
+      !displayWidth.isFinite ||
+      !displayHeight.isFinite ||
+      !currentScale.isFinite ||
+      !currentX.isFinite ||
+      !currentY.isFinite ||
+      !minScale.isFinite ||
+      !maxScale.isFinite ||
+      viewportWidth <= 0.0 ||
+      viewportHeight <= 0.0 ||
+      displayWidth <= 0.0 ||
+      displayHeight <= 0.0 ||
+      currentScale <= 0.0 ||
+      minScale <= 0.0 ||
+      maxScale <= 0.0) {
+    return VibeIosViewportSnapPlan(
+      needsSnap: false,
+      shouldTriggerHaptic: false,
+      targetScale: currentScale,
+      targetX: currentX,
+      targetY: currentY,
+    );
+  }
+
+  final effectiveMin = math.min(minScale, maxScale);
+  final effectiveMax = math.max(minScale, maxScale);
+  final isUndershot = currentScale < effectiveMin - 1e-4;
+  final isOvershotMax = currentScale > effectiveMax + 1e-4;
+  final targetScale = isUndershot
+      ? effectiveMin
+      : (isOvershotMax ? effectiveMax : currentScale);
+  final scaleChanged = (targetScale - currentScale).abs() > 1e-4;
+
+  final targetW = displayWidth * targetScale;
+  final targetH = displayHeight * targetScale;
+
+  final refX = scaleChanged
+      ? viewportWidth / 2.0 -
+          (viewportWidth / 2.0 - currentX) * (targetScale / currentScale)
+      : currentX;
+  final refY = scaleChanged
+      ? viewportHeight / 2.0 -
+          (viewportHeight / 2.0 - currentY) * (targetScale / currentScale)
+      : currentY;
+
+  final double targetX;
+  if (targetW <= viewportWidth + 1e-3) {
+    targetX = (viewportWidth - targetW) / 2.0;
+  } else {
+    targetX = refX.clamp(viewportWidth - targetW, 0.0).toDouble();
+  }
+
+  final double targetY;
+  if (bottomOcclusionHeight.isFinite && bottomOcclusionHeight > 0.5) {
+    final visibleBottom = math.max(40.0, viewportHeight - bottomOcclusionHeight);
+    final effectiveCursorY =
+        (cursorScreenY != null && cursorScreenY.isFinite)
+            ? cursorScreenY
+            : visibleBottom * 0.475;
+    final effectiveBaseY = (baseCanvasY != null &&
+            baseCanvasY.isFinite &&
+            (baseCanvasScale == null ||
+                !baseCanvasScale.isFinite ||
+                (targetScale - baseCanvasScale).abs() <= 0.005))
+        ? baseCanvasY
+        : null;
+    final occlusionPlan = computeVibeIosSoftKeyboardCanvasShift(
+      viewportHeight: viewportHeight,
+      keyboardInsetBottom: bottomOcclusionHeight,
+      promptBarHeight: 0.0,
+      topBarHeight: 0.0,
+      cursorScreenY: effectiveCursorY,
+      currentCanvasY: refY,
+      scaledContentHeight: targetH,
+      baseCanvasY: effectiveBaseY,
+    );
+    targetY = occlusionPlan.targetCanvasY;
+  } else if (targetH <= viewportHeight + 1e-3) {
+    targetY = (viewportHeight - targetH) / 2.0;
+  } else {
+    targetY = refY.clamp(viewportHeight - targetH, 0.0).toDouble();
+  }
+
+  final posChanged = (targetX - currentX).abs() > 0.5 ||
+      (targetY - currentY).abs() > 0.5;
+  return VibeIosViewportSnapPlan(
+    needsSnap: scaleChanged || posChanged,
+    shouldTriggerHaptic: isUndershot,
+    targetScale: targetScale,
+    targetX: targetX,
+    targetY: targetY,
+  );
+}
+
+/// Per-frame absolute scroll clamp (in remote pixel units) to prevent abnormal
+/// timestamp spikes from jumping documents wildly (`IOS-17`).
+const double kVibeIosScrollMaxStepPx = 240.0;
+
+/// Computes viewport-aware scroll compensation (`clamp(0.65 / sqrt(max(scale, 0.08)), 1.25, 2.4)`)
+/// so scrolling on scaled-down mobile viewports feels proportional to visible
+/// screen height (`docs/viberemote/ios/remote-ux-v2-spec.md` §3.6).
+double computeVibeIosScrollViewportBoost(double canvasScale) {
+  final safeScale = (canvasScale.isFinite && canvasScale > 0.0)
+      ? math.max(canvasScale, 0.08)
+      : 1.0;
+  return (0.65 / math.sqrt(safeScale)).clamp(1.25, 2.4).toDouble();
+}
+
+/// Computes macOS-trackpad-like nonlinear accelerated scroll delta from touch
+/// input (`docs/viberemote/ios/remote-ux-v2-spec.md` §3.6):
+/// - Slow precision (`<= 100 pt/s`): `1.25x -> 1.8x`
+/// - Medium browse (`100 – 550 pt/s`): smooth Hermite ramp `1.8x -> 4.2x`
+/// - Fast flick (`> 550 pt/s`): smooth ramp capped at `6.0x`
+/// - Multiplied by viewport compensation (`viewportBoost / 1.25`) and clamped
+///   to `±240px` per frame on each axis.
+Offset computeVibeIosScrollDelta(
+  Offset rawDelta, {
+  required int dtUs,
+  double canvasScale = 1.0,
+}) {
+  if (rawDelta == Offset.zero ||
+      !rawDelta.dx.isFinite ||
+      !rawDelta.dy.isFinite) {
+    return Offset.zero;
+  }
+  final dist = rawDelta.distance;
+  if (dist <= 0.0) return Offset.zero;
+
+  final safeDtSec =
+      (dtUs <= 0 ? 16000 : dtUs.clamp(4000, 100000)) / 1000000.0;
+  final speedPtPerSec = dist / safeDtSec;
+
+  final double speedGain;
+  if (speedPtPerSec <= 100.0) {
+    speedGain = 1.25 + 0.55 * (speedPtPerSec / 100.0);
+  } else if (speedPtPerSec <= 550.0) {
+    final t = ((speedPtPerSec - 100.0) / 450.0).clamp(0.0, 1.0);
+    final smooth = t * t * (3.0 - 2.0 * t);
+    speedGain = 1.8 + 2.4 * smooth;
+  } else {
+    final extra = ((speedPtPerSec - 550.0) / 950.0).clamp(0.0, 1.0);
+    speedGain = 4.2 + 1.8 * extra;
+  }
+
+  final viewportFactor = computeVibeIosScrollViewportBoost(canvasScale) / 1.25;
+  final factor = speedGain * viewportFactor;
+
+  return Offset(
+    (rawDelta.dx * factor)
+        .clamp(-kVibeIosScrollMaxStepPx, kVibeIosScrollMaxStepPx)
+        .toDouble(),
+    (rawDelta.dy * factor)
+        .clamp(-kVibeIosScrollMaxStepPx, kVibeIosScrollMaxStepPx)
+        .toDouble(),
+  );
+}
+
+/// Formats a RustDesk macOS pixel-level `trackpad` JSON payload with explicit
+/// `"inverted"` scroll direction metadata (`"true"` for natural scrolling,
+/// `"false"` for traditional scrolling) matching `src/flutter_ffi.rs`.
+String buildVibeIosTrackpadScrollMessage({
+  required int x,
+  required int y,
+  String? phase,
+  required bool naturalScroll,
+}) {
+  final inverted = naturalScroll ? 'true' : 'false';
+  if (phase != null && phase.isNotEmpty) {
+    return '{"type": "trackpad", "x": "$x", "y": "$y", "phase": "$phase", "inverted": "$inverted"}';
+  }
+  return '{"type": "trackpad", "x": "$x", "y": "$y", "inverted": "$inverted"}';
+}
+
+/// Smart dominant-axis lock state for two-finger 2D scrolling (`IOS-17`).
+enum VibeIosScrollAxisLock {
+  undecided,
+  vertical,
+  horizontal,
+  free,
+}
+
+/// Sub-pixel continuous scroll accumulator, smart dominant-axis filter,
+/// anti-tail-drop `70ms` velocity window, and macOS `NSScrollView`-matched
+/// exponential-decay momentum stepper (`tau = 0.36s`) for two-finger & scroll
+/// rail smooth scrolling on iOS / iPadOS (`IOS-17`).
 class VibeIosSmoothScrollAccumulator {
-  static const double kMomentumTauSec = 0.325;
+  static const double kMomentumTauSec = 0.36;
   static const double kMomentumStartSpeedPxPerSec = 60.0;
   static const double kMomentumStopSpeedPxPerSec = 15.0;
   static const int kMinVelocityDtUs = 4000;
@@ -373,22 +659,47 @@ class VibeIosSmoothScrollAccumulator {
   static const int kMinMomentumDtUs = 4000;
   static const int kMaxMomentumDtUs = 50000;
   static const double kDefaultInitialDtSec = 0.016;
+  static const int kVelocityWindowUs = 70000;
+  static const double kTailDropSpeedRatio = 0.25;
+  static const double kMaxReleaseVelocityPxPerSec = 6000.0;
+  static const double kAxisLockDecisionDistancePt = 12.0;
+  static const double kAxisLockAngleDeg = 20.0;
+  static const double kAxisUnlockOrthogonalPt = 24.0;
+  static final double _kTanAxisLockAngle =
+      math.tan(kAxisLockAngleDeg * math.pi / 180.0);
 
   Offset _scrollUnsent = Offset.zero;
   Offset _flingUnsent = Offset.zero;
-  Offset _velocityPxPerSec = Offset.zero;
   int _lastUpdateUs = 0;
+  int _lastFrameDtUs = 0;
+  Offset _frameRawDelta = Offset.zero;
+  Offset _frameEffectiveDelta = Offset.zero;
   bool _scrollBegan = false;
   bool _momentumBegan = false;
 
-  Offset get velocityPxPerSec => _velocityPxPerSec;
+  VibeIosScrollAxisLock _axisLock = VibeIosScrollAxisLock.undecided;
+  Offset _axisAccum = Offset.zero;
+  double _orthogonalAccum = 0.0;
+
+  final List<({int timestampUs, Offset velocity})> _velocitySamples =
+      <({int timestampUs, Offset velocity})>[];
+
+  Offset get velocityPxPerSec => computeReleaseVelocity();
+  int get lastUpdateUs => _lastUpdateUs;
   bool get scrollBegan => _scrollBegan;
+  VibeIosScrollAxisLock get axisLock => _axisLock;
 
   void resetGesture() {
     _scrollUnsent = Offset.zero;
     _scrollBegan = false;
-    _velocityPxPerSec = Offset.zero;
     _lastUpdateUs = 0;
+    _lastFrameDtUs = 0;
+    _frameRawDelta = Offset.zero;
+    _frameEffectiveDelta = Offset.zero;
+    _axisLock = VibeIosScrollAxisLock.undecided;
+    _axisAccum = Offset.zero;
+    _orthogonalAccum = 0.0;
+    _velocitySamples.clear();
   }
 
   void resetMomentum() {
@@ -396,32 +707,125 @@ class VibeIosSmoothScrollAccumulator {
     _momentumBegan = false;
   }
 
+  Offset _filterAxisDelta(Offset rawDelta) {
+    if (_axisLock == VibeIosScrollAxisLock.undecided) {
+      _axisAccum += rawDelta;
+      if (_axisAccum.distance >= kAxisLockDecisionDistancePt) {
+        final ax = _axisAccum.dx.abs();
+        final ay = _axisAccum.dy.abs();
+        if (ay > 0.0 && ax / ay < _kTanAxisLockAngle) {
+          _axisLock = VibeIosScrollAxisLock.vertical;
+          _orthogonalAccum = 0.0;
+        } else if (ax > 0.0 && ay / ax < _kTanAxisLockAngle) {
+          _axisLock = VibeIosScrollAxisLock.horizontal;
+          _orthogonalAccum = 0.0;
+        } else {
+          _axisLock = VibeIosScrollAxisLock.free;
+        }
+      }
+    }
+
+    switch (_axisLock) {
+      case VibeIosScrollAxisLock.undecided:
+      case VibeIosScrollAxisLock.free:
+        return rawDelta;
+      case VibeIosScrollAxisLock.vertical:
+        _orthogonalAccum += rawDelta.dx;
+        if (_orthogonalAccum.abs() >= kAxisUnlockOrthogonalPt) {
+          _axisLock = VibeIosScrollAxisLock.free;
+          return rawDelta;
+        }
+        return Offset(0.0, rawDelta.dy);
+      case VibeIosScrollAxisLock.horizontal:
+        _orthogonalAccum += rawDelta.dy;
+        if (_orthogonalAccum.abs() >= kAxisUnlockOrthogonalPt) {
+          _axisLock = VibeIosScrollAxisLock.free;
+          return rawDelta;
+        }
+        return Offset(rawDelta.dx, 0.0);
+    }
+  }
+
   ({int x, int y, String phase})? consumeMacTrackpadScroll(
     Offset delta, {
     required int timestampUs,
+    double canvasScale = 1.0,
+    bool applyAxisLock = true,
+    bool applyAcceleration = true,
   }) {
-    final double dtSec;
-    if (_lastUpdateUs <= 0) {
-      dtSec = kDefaultInitialDtSec;
-    } else {
-      final rawDtUs = timestampUs - _lastUpdateUs;
-      dtSec = rawDtUs <= 0
-          ? kDefaultInitialDtSec
-          : rawDtUs.clamp(kMinVelocityDtUs, kMaxVelocityDtUs) / 1000000.0;
-    }
-    _lastUpdateUs = timestampUs;
+    final filteredDelta = applyAxisLock ? _filterAxisDelta(delta) : delta;
 
-    final instantVelocity = Offset(delta.dx / dtSec, delta.dy / dtSec);
-    if (_velocityPxPerSec == Offset.zero) {
-      _velocityPxPerSec = instantVelocity;
-    } else {
-      _velocityPxPerSec = Offset(
-        0.6 * instantVelocity.dx + 0.4 * _velocityPxPerSec.dx,
-        0.6 * instantVelocity.dy + 0.4 * _velocityPxPerSec.dy,
+    // On real iOS / iPadOS (60Hz / 120Hz ProMotion), UIKit delivers both
+    // fingers' `PointerMoveEvent`s from the same `UIEvent` with an identical
+    // `timestampUs`, each carrying ~1/2 of the frame's centroid movement.
+    // Coalesce same-frame deltas against the frame's true `_lastFrameDtUs` so
+    // acceleration gain and release velocity match single-frame motion 1:1.
+    final isSameFrameCoalesce =
+        _lastUpdateUs > 0 && _lastFrameDtUs > 0 && timestampUs <= _lastUpdateUs;
+
+    final Offset emitDelta;
+    if (isSameFrameCoalesce) {
+      final dtUs = _lastFrameDtUs;
+      final dtSec = dtUs / 1000000.0;
+      _frameRawDelta += filteredDelta;
+      final nextFrameEffective = applyAcceleration
+          ? computeVibeIosScrollDelta(
+              _frameRawDelta,
+              dtUs: dtUs,
+              canvasScale: canvasScale,
+            )
+          : _frameRawDelta;
+      emitDelta = nextFrameEffective - _frameEffectiveDelta;
+      _frameEffectiveDelta = nextFrameEffective;
+
+      final frameVelocity = Offset(
+        nextFrameEffective.dx / dtSec,
+        nextFrameEffective.dy / dtSec,
       );
+      if (_velocitySamples.isNotEmpty &&
+          _velocitySamples.last.timestampUs == _lastUpdateUs) {
+        _velocitySamples[_velocitySamples.length - 1] = (
+          timestampUs: _lastUpdateUs,
+          velocity: frameVelocity,
+        );
+      } else {
+        _velocitySamples.add((
+          timestampUs: _lastUpdateUs,
+          velocity: frameVelocity,
+        ));
+      }
+    } else {
+      final int dtUs;
+      if (_lastUpdateUs <= 0) {
+        dtUs = (kDefaultInitialDtSec * 1000000).round();
+      } else {
+        final rawDtUs = timestampUs - _lastUpdateUs;
+        dtUs = rawDtUs.clamp(kMinVelocityDtUs, kMaxVelocityDtUs);
+      }
+      final dtSec = dtUs / 1000000.0;
+      _lastUpdateUs = timestampUs;
+      _lastFrameDtUs = dtUs;
+      _frameRawDelta = filteredDelta;
+
+      final effectiveDelta = applyAcceleration
+          ? computeVibeIosScrollDelta(
+              _frameRawDelta,
+              dtUs: dtUs,
+              canvasScale: canvasScale,
+            )
+          : _frameRawDelta;
+      _frameEffectiveDelta = effectiveDelta;
+      emitDelta = effectiveDelta;
+
+      final instantVelocity =
+          Offset(effectiveDelta.dx / dtSec, effectiveDelta.dy / dtSec);
+      _velocitySamples
+          .add((timestampUs: timestampUs, velocity: instantVelocity));
+      final cutoffUs = timestampUs - kVelocityWindowUs;
+      _velocitySamples.removeWhere((s) => s.timestampUs < cutoffUs);
     }
 
-    _scrollUnsent += delta;
+    _scrollUnsent += emitDelta;
     final x = _scrollUnsent.dx.truncate();
     final y = _scrollUnsent.dy.truncate();
     _scrollUnsent -= Offset(x.toDouble(), y.toDouble());
@@ -430,6 +834,55 @@ class VibeIosSmoothScrollAccumulator {
     final phase = _scrollBegan ? 'changed' : 'began';
     _scrollBegan = true;
     return (x: x, y: y, phase: phase);
+  }
+
+  /// Computes anti-tail-drop release velocity across the recent `70ms` window,
+  /// filtering sudden lift-off speed drops caused by staggered finger lift,
+  /// while returning `Offset.zero` if fingers paused longer than `70ms`.
+  Offset computeReleaseVelocity({int? releaseTimestampUs}) {
+    if (_velocitySamples.isEmpty) return Offset.zero;
+    final refUs = releaseTimestampUs ?? _lastUpdateUs;
+    final cutoffUs = refUs - kVelocityWindowUs;
+
+    final recent = <Offset>[];
+    var maxSpeed = 0.0;
+    for (final sample in _velocitySamples) {
+      if (sample.timestampUs < cutoffUs) continue;
+      final speed = sample.velocity.distance;
+      if (speed > maxSpeed) maxSpeed = speed;
+      recent.add(sample.velocity);
+    }
+    if (recent.isEmpty || maxSpeed <= 0.0) {
+      return Offset.zero;
+    }
+
+    final minKeepSpeed = maxSpeed * kTailDropSpeedRatio;
+    final valid = <Offset>[
+      for (final v in recent)
+        if (v.distance >= minKeepSpeed) v,
+    ];
+    if (valid.isEmpty) return Offset.zero;
+
+    final anchor = valid.last;
+    var sumX = 0.0;
+    var sumY = 0.0;
+    var count = 0;
+    for (final v in valid) {
+      if (v.dx * anchor.dx + v.dy * anchor.dy >= 0.0) {
+        sumX += v.dx;
+        sumY += v.dy;
+        count++;
+      }
+    }
+    if (count == 0) return Offset.zero;
+
+    var avg = Offset(sumX / count, sumY / count);
+    final speed = avg.distance;
+    if (speed > kMaxReleaseVelocityPxPerSec && speed > 0.0) {
+      final scale = kMaxReleaseVelocityPxPerSec / speed;
+      avg = Offset(avg.dx * scale, avg.dy * scale);
+    }
+    return avg;
   }
 
   ({
@@ -491,14 +944,31 @@ class VibeIosSmoothScrollAccumulator {
   }
 }
 
+/// Pure gate deciding whether a scroll gesture completion is permitted to launch
+/// post-lift momentum (`IOS-17` anti-dangling-momentum invariant).
+bool shouldStartVibeIosScrollMomentum({
+  required bool allowMomentum,
+  required bool isViewOnly,
+  required AppLifecycleState lifecycleState,
+  required Offset releaseVelocity,
+}) {
+  return allowMomentum &&
+      !isViewOnly &&
+      lifecycleState == AppLifecycleState.resumed &&
+      releaseVelocity.distance >
+          VibeIosSmoothScrollAccumulator.kMomentumStartSpeedPxPerSec;
+}
+
 /// Callbacks emitted by [VibeIosTouchGestureStateMachine].
 class VibeIosTouchCallbacks {
   const VibeIosTouchCallbacks({
+    this.onTouchDown,
     this.onRelativeCursorMove,
     this.onLeftClick,
     this.onLeftDoubleClick,
     this.onLeftDragStart,
     this.onLeftDragEnd,
+    this.onLongPressDragHaptic,
     this.onRightClick,
     this.onDirectTap,
     this.onDirectDoubleTap,
@@ -506,19 +976,24 @@ class VibeIosTouchCallbacks {
     this.onDirectDragStart,
     this.onDirectDragUpdate,
     this.onDirectDragEnd,
+    this.onTwoFingerScrollLockHaptic,
     this.onTwoFingerScrollStart,
     this.onTwoFingerScrollUpdate,
     this.onTwoFingerScrollEnd,
+    this.onTwoFingerScrollCancel,
     this.onPinchZoom,
+    this.onPinchEnd,
     this.onResetZoom,
     this.onThreeFingerSwipe,
   });
 
+  final VoidCallback? onTouchDown;
   final void Function(Offset delta, Offset localPosition)? onRelativeCursorMove;
   final VoidCallback? onLeftClick;
   final VoidCallback? onLeftDoubleClick;
   final VoidCallback? onLeftDragStart;
   final VoidCallback? onLeftDragEnd;
+  final VoidCallback? onLongPressDragHaptic;
   final VoidCallback? onRightClick;
 
   final void Function(Offset localPosition)? onDirectTap;
@@ -528,12 +1003,22 @@ class VibeIosTouchCallbacks {
   final void Function(Offset localPosition)? onDirectDragUpdate;
   final VoidCallback? onDirectDragEnd;
 
+  final VoidCallback? onTwoFingerScrollLockHaptic;
   final VoidCallback? onTwoFingerScrollStart;
   final void Function(Offset delta, int timestampUs)? onTwoFingerScrollUpdate;
+
+  /// Fired when the user naturally lifts fingers from locked two-finger scroll
+  /// (momentum fling allowed).
   final VoidCallback? onTwoFingerScrollEnd;
+
+  /// Fired when locked two-finger scroll is interrupted/cancelled (3rd finger,
+  /// `pointerCancel`, `isViewOnly = true`, mode switch, peripheral passthrough,
+  /// or `dispose`): closes `phase: "ended"` without launching momentum.
+  final VoidCallback? onTwoFingerScrollCancel;
 
   final void Function(double scaleRatio, Offset focalPoint, Offset focalDelta)?
       onPinchZoom;
+  final VoidCallback? onPinchEnd;
   final VoidCallback? onResetZoom;
   final void Function(bool isSwipeUp)? onThreeFingerSwipe;
 }
@@ -543,10 +1028,11 @@ enum _TouchPhase {
   oneFingerPending,
   oneFingerMove,
   tapAndDrag,
+  longPressDrag,
   directDrag,
   twoFingerPending,
+  twoFingerViewport,
   twoFingerScroll,
-  twoFingerPinch,
   threeFingerPending,
   threeFingerConsumed,
 }
@@ -569,25 +1055,28 @@ class _ActiveTouchPoint {
   int lastTimeMs;
 }
 
-/// Pure pointer-driven multi-touch gesture state machine supporting:
+/// Pure pointer-driven multi-touch gesture state machine (`IOS-17`):
 /// - **Trackpad Mode** (iPhone default): accelerated single-finger relative
 ///   cursor, single tap left click, double tap left double click, tap-and-drag
-///   left drag, two-finger tap right click, two-finger continuous pixel scroll,
-///   two-finger pinch lossless zoom, two-finger double tap zoom reset, and
+///   & 380ms single-finger long-press haptic left drag, two-finger direct
+///   pinch/pan local viewport, two-finger tap right click / double-tap zoom
+///   reset, two-finger 260ms hold haptic-locked 2D remote scroll, and
 ///   three-finger swipe toggle.
 /// - **Direct Touch Mode** (iPad optional): direct tap, direct double tap,
-///   direct long-press right click, direct drag, plus full 2-finger & 3-finger
-///   multi-touch gestures.
+///   380ms single-finger long-press haptic left drag & immediate direct drag,
+///   plus identical UU-disambiguated 2-finger & 3-finger gestures (right-click
+///   unified via two-finger tap).
 class VibeIosTouchGestureStateMachine {
   VibeIosTouchGestureStateMachine({
     required VibeIosTouchMode mode,
     required this.callbacks,
     this.baseSensitivity = 1.0,
-    this.isViewOnly = false,
+    bool isViewOnly = false,
     this.isCanvasZoomed,
     this.shouldIgnoreTouch,
     this.scheduleTimer,
-  }) : _mode = mode;
+  })  : _mode = mode,
+        _isViewOnly = isViewOnly;
 
   static const int kTapMaxDurationMs = 260;
   static const double kTapMaxMovementPt = 10.0;
@@ -595,19 +1084,22 @@ class VibeIosTouchGestureStateMachine {
   static const double kDoubleTapMaxDistancePt = 28.0;
   static const double kMoveStartThresholdPt = 6.0;
   static const double kTapAndDragThresholdPt = 8.0;
-  static const int kDirectLongPressMs = 420;
+  static const int kLongPressDragMs = 380;
   static const int kTwoFingerTapMaxDurationMs = 280;
   static const double kTwoFingerTapMaxMovePt = 14.0;
-  static const double kTwoFingerPinchSpanDeltaPt = 18.0;
-  static const double kTwoFingerPinchRatioThreshold = 0.12;
-  static const double kTwoFingerScrollStartPt = 10.0;
+  static const int kTwoFingerLongPressScrollMs = 260;
+  static const double kTwoFingerLongPressMaxMovePt = 12.0;
+  static const double kTwoFingerLongPressMaxSpanDeltaPt = 14.0;
+  static const double kTwoFingerViewportMoveThresholdPt = 10.0;
+  static const double kTwoFingerViewportSpanDeltaPt = 14.0;
+  static const double kTwoFingerViewportSpanRatioThreshold = 0.10;
   static const int kTwoFingerDoubleTapWindowMs = 340;
   static const double kThreeFingerSwipeThresholdPt = 36.0;
 
   VibeIosTouchMode _mode;
   VibeIosTouchCallbacks callbacks;
   double baseSensitivity;
-  bool isViewOnly;
+  bool _isViewOnly;
   bool Function()? isCanvasZoomed;
   bool Function(Offset globalPosition)? shouldIgnoreTouch;
   Timer Function(Duration duration, VoidCallback callback)? scheduleTimer;
@@ -615,12 +1107,11 @@ class VibeIosTouchGestureStateMachine {
   final Map<int, _ActiveTouchPoint> _pointers = <int, _ActiveTouchPoint>{};
   _TouchPhase _phase = _TouchPhase.idle;
 
-  // Single-finger tap / double-tap / tap-and-drag memory.
+  // Single-finger tap / double-tap / tap-and-drag / long-press drag memory.
   int? _lastSingleTapUpMs;
   Offset? _lastSingleTapLocal;
   bool _pendingSecondTapWindow = false;
-  bool _directLongPressFired = false;
-  Timer? _directLongPressTimer;
+  Timer? _longPressDragTimer;
 
   // Two-finger gesture memory.
   int _twoFingerStartMs = 0;
@@ -629,6 +1120,7 @@ class VibeIosTouchGestureStateMachine {
   double _twoFingerStartSpan = 0.0;
   double _twoFingerLastSpan = 0.0;
   int? _lastTwoFingerTapUpMs;
+  Timer? _twoFingerLongPressScrollTimer;
   Timer? _deferredTwoFingerRightClickTimer;
 
   // Three-finger gesture memory.
@@ -636,10 +1128,26 @@ class VibeIosTouchGestureStateMachine {
 
   VibeIosTouchMode get mode => _mode;
 
+  bool get isViewOnly => _isViewOnly;
+
+  set isViewOnly(bool value) {
+    if (_isViewOnly == value) return;
+    if (value) {
+      // Release any active drag or scroll before entering view-only so remote
+      // buttons/scroll phases can never stick down.
+      cancelAll();
+    }
+    _isViewOnly = value;
+  }
+
   bool get isDragActive =>
-      _phase == _TouchPhase.tapAndDrag || _phase == _TouchPhase.directDrag;
+      _phase == _TouchPhase.tapAndDrag ||
+      _phase == _TouchPhase.longPressDrag ||
+      _phase == _TouchPhase.directDrag;
 
   bool get isTwoFingerScrollActive => _phase == _TouchPhase.twoFingerScroll;
+
+  bool get isTwoFingerViewportActive => _phase == _TouchPhase.twoFingerViewport;
 
   void updateMode(VibeIosTouchMode nextMode) {
     if (_mode == nextMode) return;
@@ -651,20 +1159,31 @@ class VibeIosTouchGestureStateMachine {
     cancelAll();
   }
 
+  void _emitTwoFingerScrollCancel() {
+    if (callbacks.onTwoFingerScrollCancel != null) {
+      callbacks.onTwoFingerScrollCancel!.call();
+    } else {
+      callbacks.onTwoFingerScrollEnd?.call();
+    }
+  }
+
   void cancelAll() {
-    _cancelDirectLongPressTimer();
+    _cancelLongPressDragTimer();
+    _cancelTwoFingerLongPressScrollTimer();
     _cancelDeferredTwoFingerRightClick();
-    if (_phase == _TouchPhase.tapAndDrag) {
+    if (_phase == _TouchPhase.tapAndDrag ||
+        _phase == _TouchPhase.longPressDrag) {
       callbacks.onLeftDragEnd?.call();
     } else if (_phase == _TouchPhase.directDrag) {
       callbacks.onDirectDragEnd?.call();
     } else if (_phase == _TouchPhase.twoFingerScroll) {
-      callbacks.onTwoFingerScrollEnd?.call();
+      _emitTwoFingerScrollCancel();
+    } else if (_phase == _TouchPhase.twoFingerViewport) {
+      callbacks.onPinchEnd?.call();
     }
     _pointers.clear();
     _phase = _TouchPhase.idle;
     _pendingSecondTapWindow = false;
-    _directLongPressFired = false;
     _lastSingleTapUpMs = null;
     _lastSingleTapLocal = null;
     _lastTwoFingerTapUpMs = null;
@@ -680,6 +1199,8 @@ class VibeIosTouchGestureStateMachine {
     if (!isVibeIosTouchPointerKind(kind)) return;
     if (shouldIgnoreTouch?.call(globalPosition) == true) return;
 
+    callbacks.onTouchDown?.call();
+
     _pointers[pointer] = _ActiveTouchPoint(
       pointer: pointer,
       startLocal: localPosition,
@@ -691,7 +1212,6 @@ class VibeIosTouchGestureStateMachine {
 
     final count = _pointers.length;
     if (count == 1) {
-      _directLongPressFired = false;
       final withinDoubleWindow = _lastSingleTapUpMs != null &&
           _lastSingleTapLocal != null &&
           (timestampMs - _lastSingleTapUpMs!) <= kDoubleTapWindowMs &&
@@ -700,15 +1220,16 @@ class VibeIosTouchGestureStateMachine {
       _pendingSecondTapWindow = withinDoubleWindow;
       _phase = _TouchPhase.oneFingerPending;
 
-      if (_mode == VibeIosTouchMode.direct && !isViewOnly) {
-        _scheduleDirectLongPressTimer(pointer, localPosition);
+      if (!_isViewOnly) {
+        _scheduleLongPressDragTimer(pointer);
       }
       return;
     }
 
     // Upgrading from 1-finger to 2+ fingers: cleanly release any active drag.
-    _cancelDirectLongPressTimer();
-    if (_phase == _TouchPhase.tapAndDrag) {
+    _cancelLongPressDragTimer();
+    if (_phase == _TouchPhase.tapAndDrag ||
+        _phase == _TouchPhase.longPressDrag) {
       callbacks.onLeftDragEnd?.call();
     } else if (_phase == _TouchPhase.directDrag) {
       callbacks.onDirectDragEnd?.call();
@@ -727,12 +1248,18 @@ class VibeIosTouchGestureStateMachine {
       _twoFingerStartSpan = span;
       _twoFingerLastSpan = span;
       _phase = _TouchPhase.twoFingerPending;
+      if (!_isViewOnly) {
+        _scheduleTwoFingerLongPressScrollTimer();
+      }
       return;
     }
 
     if (count == 3) {
+      _cancelTwoFingerLongPressScrollTimer();
       if (_phase == _TouchPhase.twoFingerScroll) {
-        callbacks.onTwoFingerScrollEnd?.call();
+        _emitTwoFingerScrollCancel();
+      } else if (_phase == _TouchPhase.twoFingerViewport) {
+        callbacks.onPinchEnd?.call();
       }
       _cancelDeferredTwoFingerRightClick();
       _threeFingerStartCentroid = _centroidOfActivePointers();
@@ -764,23 +1291,30 @@ class VibeIosTouchGestureStateMachine {
       if (_mode == VibeIosTouchMode.trackpad) {
         if (_phase == _TouchPhase.oneFingerPending) {
           if (_pendingSecondTapWindow && totalMove >= kTapAndDragThresholdPt) {
-            _phase = _TouchPhase.tapAndDrag;
+            _cancelLongPressDragTimer();
             _pendingSecondTapWindow = false;
             _lastSingleTapUpMs = null;
             _lastSingleTapLocal = null;
-            if (!isViewOnly) {
+            if (!_isViewOnly) {
+              _phase = _TouchPhase.tapAndDrag;
               callbacks.onLeftDragStart?.call();
+            } else {
+              _phase = _TouchPhase.oneFingerMove;
             }
           } else if (!_pendingSecondTapWindow &&
               totalMove >= kMoveStartThresholdPt) {
+            _cancelLongPressDragTimer();
             _phase = _TouchPhase.oneFingerMove;
             _lastSingleTapUpMs = null;
             _lastSingleTapLocal = null;
+          } else if (totalMove > kTapMaxMovementPt) {
+            _cancelLongPressDragTimer();
           }
         }
         if ((_phase == _TouchPhase.oneFingerMove ||
-                _phase == _TouchPhase.tapAndDrag) &&
-            !isViewOnly) {
+                _phase == _TouchPhase.tapAndDrag ||
+                _phase == _TouchPhase.longPressDrag) &&
+            !_isViewOnly) {
           final accelerated = computeVibeIosTrackpadDelta(
             rawDelta,
             dtMs: dtMs,
@@ -793,18 +1327,19 @@ class VibeIosTouchGestureStateMachine {
       } else {
         // Direct touch mode
         if (_phase == _TouchPhase.oneFingerPending &&
-            !_directLongPressFired &&
             totalMove >= kTapAndDragThresholdPt) {
-          _cancelDirectLongPressTimer();
-          _phase = _TouchPhase.directDrag;
+          _cancelLongPressDragTimer();
           _pendingSecondTapWindow = false;
           _lastSingleTapUpMs = null;
           _lastSingleTapLocal = null;
-          if (!isViewOnly) {
+          if (!_isViewOnly) {
+            _phase = _TouchPhase.directDrag;
             callbacks.onDirectDragStart?.call(active.startLocal);
             callbacks.onDirectDragUpdate?.call(localPosition);
+          } else {
+            _phase = _TouchPhase.oneFingerMove;
           }
-        } else if (_phase == _TouchPhase.directDrag && !isViewOnly) {
+        } else if (_phase == _TouchPhase.directDrag && !_isViewOnly) {
           callbacks.onDirectDragUpdate?.call(localPosition);
         }
       }
@@ -823,24 +1358,22 @@ class VibeIosTouchGestureStateMachine {
           : 0.0;
 
       if (_phase == _TouchPhase.twoFingerPending) {
-        if (totalSpanDelta >= kTwoFingerPinchSpanDeltaPt ||
-            ratioChange >= kTwoFingerPinchRatioThreshold) {
+        if (totalCentroidMove >= kTwoFingerViewportMoveThresholdPt ||
+            totalSpanDelta >= kTwoFingerViewportSpanDeltaPt ||
+            ratioChange >= kTwoFingerViewportSpanRatioThreshold) {
+          _cancelTwoFingerLongPressScrollTimer();
           _cancelDeferredTwoFingerRightClick();
-          _phase = _TouchPhase.twoFingerPinch;
-        } else if (totalCentroidMove >= kTwoFingerScrollStartPt) {
-          _cancelDeferredTwoFingerRightClick();
-          _phase = _TouchPhase.twoFingerScroll;
-          if (!isViewOnly) {
-            callbacks.onTwoFingerScrollStart?.call();
-          }
+          _phase = _TouchPhase.twoFingerViewport;
         }
       }
 
-      if (_phase == _TouchPhase.twoFingerPinch) {
+      if (_phase == _TouchPhase.twoFingerViewport) {
         final safePrevSpan = math.max(_twoFingerLastSpan, 1.0);
         final scaleRatio = span / safePrevSpan;
         callbacks.onPinchZoom?.call(scaleRatio, centroid, centroidDelta);
-      } else if (_phase == _TouchPhase.twoFingerScroll && !isViewOnly) {
+      } else if (_phase == _TouchPhase.twoFingerScroll && !_isViewOnly) {
+        // Locked remote 2D scroll: finger span changes are ignored completely
+        // so scrolling can never accidentally trigger pinch zoom.
         callbacks.onTwoFingerScrollUpdate?.call(
           centroidDelta,
           timestampUs ?? (timestampMs * 1000),
@@ -875,27 +1408,26 @@ class VibeIosTouchGestureStateMachine {
     final remaining = _pointers.length;
 
     if (remaining == 0) {
-      _cancelDirectLongPressTimer();
+      _cancelLongPressDragTimer();
+      _cancelTwoFingerLongPressScrollTimer();
       final elapsed = timestampMs - active.downTimeMs;
       final totalMove = (localPosition - active.startLocal).distance;
 
       switch (_phase) {
         case _TouchPhase.oneFingerPending:
-          if (!_directLongPressFired &&
-              elapsed <= kTapMaxDurationMs &&
-              totalMove <= kTapMaxMovementPt) {
+          if (elapsed <= kTapMaxDurationMs && totalMove <= kTapMaxMovementPt) {
             if (_mode == VibeIosTouchMode.trackpad) {
               if (_pendingSecondTapWindow) {
                 _pendingSecondTapWindow = false;
                 _lastSingleTapUpMs = null;
                 _lastSingleTapLocal = null;
-                if (!isViewOnly) {
+                if (!_isViewOnly) {
                   callbacks.onLeftDoubleClick?.call();
                 }
               } else {
                 _lastSingleTapUpMs = timestampMs;
                 _lastSingleTapLocal = localPosition;
-                if (!isViewOnly) {
+                if (!_isViewOnly) {
                   callbacks.onLeftClick?.call();
                 }
               }
@@ -905,13 +1437,13 @@ class VibeIosTouchGestureStateMachine {
                 _pendingSecondTapWindow = false;
                 _lastSingleTapUpMs = null;
                 _lastSingleTapLocal = null;
-                if (!isViewOnly) {
+                if (!_isViewOnly) {
                   callbacks.onDirectDoubleTap?.call(localPosition);
                 }
               } else {
                 _lastSingleTapUpMs = timestampMs;
                 _lastSingleTapLocal = localPosition;
-                if (!isViewOnly) {
+                if (!_isViewOnly) {
                   callbacks.onDirectTap?.call(localPosition);
                 }
               }
@@ -919,26 +1451,23 @@ class VibeIosTouchGestureStateMachine {
           }
           break;
         case _TouchPhase.tapAndDrag:
-          if (!isViewOnly) {
-            callbacks.onLeftDragEnd?.call();
-          }
+        case _TouchPhase.longPressDrag:
+          callbacks.onLeftDragEnd?.call();
           break;
         case _TouchPhase.directDrag:
-          if (!isViewOnly) {
-            callbacks.onDirectDragEnd?.call();
-          }
+          callbacks.onDirectDragEnd?.call();
           break;
         case _TouchPhase.twoFingerPending:
-          _handleTwoFingerTapComplete(timestampMs);
+          _handleTwoFingerTapComplete(timestampMs, active, localPosition);
+          break;
+        case _TouchPhase.twoFingerViewport:
+          callbacks.onPinchEnd?.call();
           break;
         case _TouchPhase.twoFingerScroll:
-          if (!isViewOnly) {
-            callbacks.onTwoFingerScrollEnd?.call();
-          }
+          callbacks.onTwoFingerScrollEnd?.call();
           break;
         case _TouchPhase.idle:
         case _TouchPhase.oneFingerMove:
-        case _TouchPhase.twoFingerPinch:
         case _TouchPhase.threeFingerPending:
         case _TouchPhase.threeFingerConsumed:
           break;
@@ -946,18 +1475,18 @@ class VibeIosTouchGestureStateMachine {
 
       _phase = _TouchPhase.idle;
       _pendingSecondTapWindow = false;
-      _directLongPressFired = false;
       return;
     }
 
     // One finger lifted while another remains down during a 2-finger gesture:
-    // end scroll immediately so residual 1-finger lift doesn't jump cursor.
+    // cancel the 260ms hold timer and end scroll or viewport pinch immediately
+    // so the residual single finger enters consumed state without jumping cursor.
+    _cancelTwoFingerLongPressScrollTimer();
     if (_phase == _TouchPhase.twoFingerScroll) {
-      if (!isViewOnly) {
-        callbacks.onTwoFingerScrollEnd?.call();
-      }
+      callbacks.onTwoFingerScrollEnd?.call();
       _phase = _TouchPhase.threeFingerConsumed;
-    } else if (_phase == _TouchPhase.twoFingerPinch) {
+    } else if (_phase == _TouchPhase.twoFingerViewport) {
+      callbacks.onPinchEnd?.call();
       _phase = _TouchPhase.threeFingerConsumed;
     }
   }
@@ -971,14 +1500,20 @@ class VibeIosTouchGestureStateMachine {
     cancelAll();
   }
 
-  void _handleTwoFingerTapComplete(int timestampMs) {
+  void _handleTwoFingerTapComplete(
+    int timestampMs,
+    _ActiveTouchPoint lastLifted,
+    Offset lastLiftedLocal,
+  ) {
     final elapsed = timestampMs - _twoFingerStartMs;
     final centroidMove =
         (_twoFingerLastCentroid - _twoFingerStartCentroid).distance;
     final spanDelta = (_twoFingerLastSpan - _twoFingerStartSpan).abs();
+    final residualMove = (lastLiftedLocal - lastLifted.startLocal).distance;
     if (elapsed > kTwoFingerTapMaxDurationMs ||
         centroidMove > kTwoFingerTapMaxMovePt ||
-        spanDelta > kTwoFingerPinchSpanDeltaPt) {
+        spanDelta > kTwoFingerViewportSpanDeltaPt ||
+        residualMove > kTwoFingerTapMaxMovePt) {
       return;
     }
 
@@ -995,7 +1530,7 @@ class VibeIosTouchGestureStateMachine {
     _lastTwoFingerTapUpMs = timestampMs;
     final tapCentroid = _twoFingerStartCentroid;
     void emitRightClick() {
-      if (isViewOnly) return;
+      if (_isViewOnly) return;
       if (_mode == VibeIosTouchMode.direct) {
         callbacks.onDirectRightClick?.call(tapCentroid);
       } else {
@@ -1020,33 +1555,77 @@ class VibeIosTouchGestureStateMachine {
     }
   }
 
-  void _scheduleDirectLongPressTimer(int pointer, Offset localPosition) {
-    _cancelDirectLongPressTimer();
+  void _scheduleLongPressDragTimer(int pointer) {
+    _cancelLongPressDragTimer();
     final factory = scheduleTimer ?? Timer.new;
-    _directLongPressTimer = factory(
-      const Duration(milliseconds: kDirectLongPressMs),
+    _longPressDragTimer = factory(
+      const Duration(milliseconds: kLongPressDragMs),
       () {
-        _directLongPressTimer = null;
-        if (_phase != _TouchPhase.oneFingerPending) return;
+        _longPressDragTimer = null;
+        if (_phase != _TouchPhase.oneFingerPending ||
+            _pointers.length != 1 ||
+            _isViewOnly) {
+          return;
+        }
         final active = _pointers[pointer];
         if (active == null) return;
         if ((active.local - active.startLocal).distance > kTapMaxMovementPt) {
           return;
         }
-        _directLongPressFired = true;
         _pendingSecondTapWindow = false;
         _lastSingleTapUpMs = null;
         _lastSingleTapLocal = null;
-        if (!isViewOnly) {
-          callbacks.onDirectRightClick?.call(active.local);
+        callbacks.onLongPressDragHaptic?.call();
+        if (_mode == VibeIosTouchMode.trackpad) {
+          _phase = _TouchPhase.longPressDrag;
+          callbacks.onLeftDragStart?.call();
+        } else {
+          _phase = _TouchPhase.directDrag;
+          callbacks.onDirectDragStart?.call(active.local);
         }
       },
     );
   }
 
-  void _cancelDirectLongPressTimer() {
-    _directLongPressTimer?.cancel();
-    _directLongPressTimer = null;
+  void _cancelLongPressDragTimer() {
+    _longPressDragTimer?.cancel();
+    _longPressDragTimer = null;
+  }
+
+  void _scheduleTwoFingerLongPressScrollTimer() {
+    _cancelTwoFingerLongPressScrollTimer();
+    final factory = scheduleTimer ?? Timer.new;
+    _twoFingerLongPressScrollTimer = factory(
+      const Duration(milliseconds: kTwoFingerLongPressScrollMs),
+      () {
+        _twoFingerLongPressScrollTimer = null;
+        if (_phase != _TouchPhase.twoFingerPending ||
+            _pointers.length != 2 ||
+            _isViewOnly) {
+          return;
+        }
+        final pts = _pointers.values.toList(growable: false);
+        final centroid = (pts[0].local + pts[1].local) / 2.0;
+        final span = (pts[0].local - pts[1].local).distance;
+        final centroidMove = (centroid - _twoFingerStartCentroid).distance;
+        final spanDelta = (span - _twoFingerStartSpan).abs();
+        if (centroidMove > kTwoFingerLongPressMaxMovePt ||
+            spanDelta > kTwoFingerLongPressMaxSpanDeltaPt) {
+          return;
+        }
+        _cancelDeferredTwoFingerRightClick();
+        callbacks.onTwoFingerScrollLockHaptic?.call();
+        _phase = _TouchPhase.twoFingerScroll;
+        _twoFingerLastCentroid = centroid;
+        _twoFingerLastSpan = span;
+        callbacks.onTwoFingerScrollStart?.call();
+      },
+    );
+  }
+
+  void _cancelTwoFingerLongPressScrollTimer() {
+    _twoFingerLongPressScrollTimer?.cancel();
+    _twoFingerLongPressScrollTimer = null;
   }
 
   void _cancelDeferredTwoFingerRightClick() {

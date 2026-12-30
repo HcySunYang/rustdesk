@@ -1064,7 +1064,7 @@ class VibeIosRemotePage extends StatefulWidget {
 }
 
 class _VibeIosRemotePageState extends State<VibeIosRemotePage>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   static const MethodChannel _iosHostChannel =
       MethodChannel('viberemote/ios_host');
   static const EventChannel _iosEventsChannel =
@@ -1122,15 +1122,25 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   VibeIosPromptDeliveryMode _promptDeliveryMode =
       VibeIosPromptDeliveryMode.directInput;
 
-  // IOS-6 / IOS-11: External peripherals & touch scroll.
+  // IOS-6 / IOS-11 / IOS-17: External peripherals, touch scroll & viewport snap.
   VibeIosExternalPeripheralState _externalPeripherals =
       VibeIosExternalPeripheralState.none;
   final VibeIosSmoothScrollAccumulator _touchScrollAccumulator =
       VibeIosSmoothScrollAccumulator();
   final VibeIosDirectDragGuard _directDragGuard = VibeIosDirectDragGuard();
+  bool _isTouchLeftDragDown = false;
   Timer? _touchScrollMomentumTimer;
   int _touchScrollMomentumLastUs = 0;
+  int _lastScrollReceiveWallUs = 0;
   double _nonMacScrollIntegral = 0.0;
+
+  late final AnimationController _viewportSnapController;
+  double _snapFromScale = 1.0;
+  double _snapFromX = 0.0;
+  double _snapFromY = 0.0;
+  double _snapToScale = 1.0;
+  double _snapToX = 0.0;
+  double _snapToY = 0.0;
 
   // IOS-6 / IOS-16: Bottom-panel (keyboard dock & portrait action sheet)
   // flush-docking & anti-occlusion canvas pan state.
@@ -1228,6 +1238,10 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     );
 
     _ownedSessionId = gFFI.sessionId;
+    _viewportSnapController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 240),
+    )..addListener(_onViewportSnapTick);
     _pipController = VibeIosPipStateController()..addListener(_onPipStateChanged);
     gFFI.iosPipSoftFrameCallback = _pipController.onSoftRgbaFrame;
     unawaited(
@@ -1288,6 +1302,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     gFFI.canvasModel.addListener(_onIosCanvasModelChanged);
     gFFI.ffiModel.addListener(_onFfiModelChanged);
     _iosDisplayWorker = ever(CurrentDisplayState.find(widget.id), (int d) {
+      _cancelViewportSnapAnimation();
       gFFI.iosRenderTexture.updateCurrentDisplay(d);
       _scheduleIosMetalCanvasSync();
     });
@@ -1316,8 +1331,12 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
 
   @override
   Future<void> dispose() async {
-    _directDragGuard.resetWithoutSending();
-    _cancelTouchScrollMomentum(emitEnd: false);
+    _cancelViewportSnapAnimation();
+    _releaseActiveTouchDrags(sendUp: !_handedOffToFileTransfer);
+    _endActiveTouchScroll(
+      emitEnd: !_handedOffToFileTransfer,
+      allowMomentum: false,
+    );
     _iosEventsSubscription?.cancel();
     _iosEventsSubscription = null;
     _diagPollTimer?.cancel();
@@ -1367,6 +1386,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         unawaited(bind.sessionClose(sessionId: _ownedSessionId));
       }
     }
+    _viewportSnapController.dispose();
     _pipController.dispose();
     super.dispose();
 
@@ -1407,15 +1427,19 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _appLifecycleState = state;
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
+      _cancelViewportSnapAnimation();
       _virtualKeyboardController.clearModifiers();
       _syncIosBackgroundRenderPause();
       _stopDiagnosticsPolling();
-      _cancelTouchScrollMomentum(emitEnd: false);
-      _directDragGuard.resetWithoutSending();
+      _endActiveTouchScroll(emitEnd: true, allowMomentum: false);
+      _releaseActiveTouchDrags(sendUp: true);
       _iosMetalSyncScheduled = false;
     } else if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.detached) {
+      _cancelViewportSnapAnimation();
       _virtualKeyboardController.clearModifiers();
+      _endActiveTouchScroll(emitEnd: true, allowMomentum: false);
+      _releaseActiveTouchDrags(sendUp: true);
       _iosMetalSyncScheduled = false;
     } else if (state == AppLifecycleState.resumed) {
       gFFI.setIosBackgroundRenderPaused(false);
@@ -1972,6 +1996,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     final scaledContentHeight = displayHeight * canvas.scale;
 
     if (occlusionBottom <= 0) {
+      _cancelViewportSnapAnimation();
       _clearBottomOcclusionGeometrySnapshot();
       final savedY = _preKeyboardCanvasY;
       final savedScale = _preKeyboardCanvasScale;
@@ -2028,6 +2053,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       baseCanvasY: effectiveBaseY,
     );
     if (plan.deltaY.abs() > 0.5) {
+      _cancelViewportSnapAnimation();
       _applyingBottomOcclusion = true;
       try {
         canvas.panY(plan.deltaY);
@@ -2369,10 +2395,12 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     final pi = gFFI.ffiModel.pi;
     if (index < 0 || index >= pi.displays.length) return;
     if (index == pi.currentDisplay) return;
+    _cancelViewportSnapAnimation();
     openMonitorInTheSameTab(index, gFFI, pi, updateCursorPos: false);
   }
 
   Future<void> _handleSelectViewStyle(String style) async {
+    _cancelViewportSnapAnimation();
     final normalized = style == kRemoteViewStyleOriginal
         ? kRemoteViewStyleOriginal
         : kRemoteViewStyleAdaptive;
@@ -2391,9 +2419,10 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
 
   void _handleResetZoom() {
     if (gFFI.canvasModel.locked) return;
+    _cancelViewportSnapAnimation();
     gFFI.canvasModel.reset();
     _resetBottomOcclusionBaselineAndResync();
-    _scheduleIosMetalCanvasSync();
+    _syncIosMetalCanvasNow();
     showToast(VibeL10n.current.iosTouchZoomResetToast);
   }
 
@@ -2405,6 +2434,10 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         value: kOptionToggleViewOnly,
       );
       gFFI.ffiModel.setViewOnly(widget.id, next);
+      if (next) {
+        _endActiveTouchScroll(emitEnd: true, allowMomentum: false);
+        _releaseActiveTouchDrags(sendUp: true);
+      }
       if (mounted) setState(() {});
       final l10n = VibeL10n.current;
       showToast(
@@ -2641,8 +2674,96 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   }
 
   // -------------------------------------------------------------------------
-  // IOS-6: Touch Gestures, Continuous Pixel Scroll, Prompt Direct & Combos
+  // IOS-6 / IOS-17: Touch Gestures, Viewport Snap, Smooth 2D Scroll & Haptics
   // -------------------------------------------------------------------------
+
+  void _cancelViewportSnapAnimation() {
+    if (_viewportSnapController.isAnimating) {
+      _viewportSnapController.stop();
+    }
+  }
+
+  void _onViewportSnapTick() {
+    if (!mounted) return;
+    final t = Curves.easeOutCubic.transform(_viewportSnapController.value);
+    final nextX = _snapFromX + (_snapToX - _snapFromX) * t;
+    final nextY = _snapFromY + (_snapToY - _snapFromY) * t;
+    final nextScale = _snapFromScale + (_snapToScale - _snapFromScale) * t;
+    gFFI.canvasModel.update(nextX, nextY, nextScale);
+    _syncIosMetalCanvasNow();
+  }
+
+  void _releaseActiveTouchDrags({required bool sendUp}) {
+    if (_isTouchLeftDragDown) {
+      _isTouchLeftDragDown = false;
+      if (sendUp) {
+        unawaited(inputModel.sendMouse('up', MouseButtons.left));
+      }
+    }
+    if (sendUp) {
+      unawaited(
+        _directDragGuard.end(
+          sendLeftUp: () => inputModel.sendMouse('up', MouseButtons.left),
+        ),
+      );
+    } else {
+      _directDragGuard.resetWithoutSending();
+    }
+  }
+
+  Size _resolveActiveCanvasViewportSize() {
+    final renderObj = _canvasViewportKey.currentContext?.findRenderObject();
+    if (renderObj is RenderBox && renderObj.hasSize) {
+      return renderObj.size;
+    }
+    return gFFI.canvasModel.getSize();
+  }
+
+  void _handlePinchEnd() {
+    if (!mounted || gFFI.canvasModel.locked) return;
+    final canvas = gFFI.canvasModel;
+    final viewportSize = _resolveActiveCanvasViewportSize();
+    final displayWidth = canvas.getDisplayWidth().toDouble();
+    final displayHeight = canvas.getDisplayHeight().toDouble();
+    final bounds = resolveVibeMobileScaleBounds(
+      viewportWidth: viewportSize.width,
+      viewportHeight: viewportSize.height,
+      frameWidth: displayWidth,
+      frameHeight: displayHeight,
+    );
+    final activeOcclusion = _currentBottomOcclusionSource(
+              MediaQuery.maybeSizeOf(context),
+            ) !=
+            _VibeIosBottomOcclusionSource.none
+        ? _resolveEffectiveBottomOcclusion(_pendingKeyboardOcclusionFallback)
+        : 0.0;
+    final plan = computeVibeIosViewportSnapTarget(
+      viewportWidth: viewportSize.width,
+      viewportHeight: viewportSize.height,
+      displayWidth: displayWidth,
+      displayHeight: displayHeight,
+      currentScale: canvas.scale,
+      currentX: canvas.x,
+      currentY: canvas.y,
+      minScale: bounds.minScale,
+      maxScale: bounds.maxScale,
+      bottomOcclusionHeight: activeOcclusion,
+      baseCanvasY: _preKeyboardCanvasY,
+      baseCanvasScale: _preKeyboardCanvasScale,
+    );
+    if (plan.shouldTriggerHaptic) {
+      unawaited(HapticFeedback.mediumImpact());
+    }
+    if (!plan.needsSnap) return;
+    _cancelViewportSnapAnimation();
+    _snapFromScale = canvas.scale;
+    _snapFromX = canvas.x;
+    _snapFromY = canvas.y;
+    _snapToScale = plan.targetScale;
+    _snapToX = plan.targetX;
+    _snapToY = plan.targetY;
+    _viewportSnapController.forward(from: 0.0);
+  }
 
   void _cancelTouchScrollMomentum({bool emitEnd = true}) {
     _touchScrollMomentumTimer?.cancel();
@@ -2651,8 +2772,12 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       unawaited(
         bind.sessionSendMouse(
           sessionId: _ownedSessionId,
-          msg:
-              '{"type": "trackpad", "x": "0", "y": "0", "phase": "momentum_end"}',
+          msg: buildVibeIosTrackpadScrollMessage(
+            x: 0,
+            y: 0,
+            phase: 'momentum_end',
+            naturalScroll: _naturalScroll,
+          ),
         ),
       );
     }
@@ -2660,14 +2785,18 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
 
   void _scheduleTouchScrollMomentum(Offset velocity) {
     if (!mounted ||
+        gFFI.ffiModel.viewOnly ||
+        _appLifecycleState != AppLifecycleState.resumed ||
         velocity.distance <
             VibeIosSmoothScrollAccumulator.kMomentumStopSpeedPxPerSec) {
-      _cancelTouchScrollMomentum(emitEnd: true);
+      _cancelTouchScrollMomentum(emitEnd: mounted);
       return;
     }
     _touchScrollMomentumTimer = Timer(const Duration(milliseconds: 8), () {
-      if (!mounted) {
-        _cancelTouchScrollMomentum(emitEnd: false);
+      if (!mounted ||
+          gFFI.ffiModel.viewOnly ||
+          _appLifecycleState != AppLifecycleState.resumed) {
+        _cancelTouchScrollMomentum(emitEnd: mounted);
         return;
       }
       final nowUs = DateTime.now().microsecondsSinceEpoch;
@@ -2681,8 +2810,12 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         unawaited(
           bind.sessionSendMouse(
             sessionId: _ownedSessionId,
-            msg:
-                '{"type": "trackpad", "x": "${res.x}", "y": "${res.y}", "phase": "${res.phase}"}',
+            msg: buildVibeIosTrackpadScrollMessage(
+              x: res.x,
+              y: res.y,
+              phase: res.phase,
+              naturalScroll: _naturalScroll,
+            ),
           ),
         );
       }
@@ -2692,8 +2825,12 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
           unawaited(
             bind.sessionSendMouse(
               sessionId: _ownedSessionId,
-              msg:
-                  '{"type": "trackpad", "x": "0", "y": "0", "phase": "momentum_end"}',
+              msg: buildVibeIosTrackpadScrollMessage(
+                x: 0,
+                y: 0,
+                phase: 'momentum_end',
+                naturalScroll: _naturalScroll,
+              ),
             ),
           );
         }
@@ -2706,6 +2843,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   void _handleTwoFingerScrollStart() {
     _cancelTouchScrollMomentum(emitEnd: true);
     _touchScrollAccumulator.resetGesture();
+    _lastScrollReceiveWallUs = 0;
     _nonMacScrollIntegral = 0.0;
   }
 
@@ -2713,26 +2851,45 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     final adjustedDelta = _naturalScroll
         ? delta
         : Offset(-delta.dx, -delta.dy);
-    _dispatchContinuousScroll(adjustedDelta, timestampUs);
+    _dispatchContinuousScroll(
+      adjustedDelta,
+      timestampUs,
+      applyAxisLock: true,
+    );
   }
 
   void _handleScrollRailUpdate(double signedDy, int timestampUs) {
-    _dispatchContinuousScroll(Offset(0, signedDy), timestampUs);
+    _dispatchContinuousScroll(
+      Offset(0, signedDy),
+      timestampUs,
+      applyAxisLock: false,
+    );
   }
 
-  void _dispatchContinuousScroll(Offset delta, int timestampUs) {
+  void _dispatchContinuousScroll(
+    Offset delta,
+    int timestampUs, {
+    required bool applyAxisLock,
+  }) {
     if (gFFI.ffiModel.viewOnly) return;
+    _lastScrollReceiveWallUs = DateTime.now().microsecondsSinceEpoch;
     if (gFFI.ffiModel.pi.platform == kPeerPlatformMacOS) {
       final scroll = _touchScrollAccumulator.consumeMacTrackpadScroll(
         delta,
         timestampUs: timestampUs,
+        canvasScale: gFFI.canvasModel.scale,
+        applyAxisLock: applyAxisLock,
       );
       if (scroll != null) {
         unawaited(
           bind.sessionSendMouse(
             sessionId: _ownedSessionId,
-            msg:
-                '{"type": "trackpad", "x": "${scroll.x}", "y": "${scroll.y}", "phase": "${scroll.phase}"}',
+            msg: buildVibeIosTrackpadScrollMessage(
+              x: scroll.x,
+              y: scroll.y,
+              phase: scroll.phase,
+              naturalScroll: _naturalScroll,
+            ),
           ),
         );
       }
@@ -2749,10 +2906,19 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   void _handleScrollRailStep(double stepDy) {
     if (gFFI.ffiModel.viewOnly) return;
     if (gFFI.ffiModel.pi.platform == kPeerPlatformMacOS) {
+      final viewportFactor =
+          computeVibeIosScrollViewportBoost(gFFI.canvasModel.scale) / 1.25;
+      final boostedStep = (stepDy * viewportFactor)
+          .clamp(-kVibeIosScrollMaxStepPx, kVibeIosScrollMaxStepPx)
+          .round();
       unawaited(
         bind.sessionSendMouse(
           sessionId: _ownedSessionId,
-          msg: '{"type": "trackpad", "x": "0", "y": "${stepDy.round()}"}',
+          msg: buildVibeIosTrackpadScrollMessage(
+            x: 0,
+            y: boostedStep,
+            naturalScroll: _naturalScroll,
+          ),
         ),
       );
       return;
@@ -2763,32 +2929,85 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     }
   }
 
-  void _handleTwoFingerScrollEnd() {
+  void _endActiveTouchScroll({
+    required bool emitEnd,
+    required bool allowMomentum,
+  }) {
     if (gFFI.ffiModel.pi.platform != kPeerPlatformMacOS) {
       _nonMacScrollIntegral = 0.0;
+      _touchScrollAccumulator.resetGesture();
+      _lastScrollReceiveWallUs = 0;
+      _cancelTouchScrollMomentum(emitEnd: false);
       return;
     }
+
     final scrollBegan = _touchScrollAccumulator.scrollBegan;
-    final releaseVelocity = _touchScrollAccumulator.velocityPxPerSec;
+    Offset releaseVelocity = Offset.zero;
+    if (allowMomentum &&
+        mounted &&
+        !gFFI.ffiModel.viewOnly &&
+        _appLifecycleState == AppLifecycleState.resumed) {
+      int? releaseTimestampUs;
+      if (_lastScrollReceiveWallUs > 0 &&
+          _touchScrollAccumulator.lastUpdateUs > 0) {
+        final elapsedUs = math.max(
+          0,
+          DateTime.now().microsecondsSinceEpoch - _lastScrollReceiveWallUs,
+        );
+        releaseTimestampUs = _touchScrollAccumulator.lastUpdateUs + elapsedUs;
+      }
+      releaseVelocity = _touchScrollAccumulator.computeReleaseVelocity(
+        releaseTimestampUs: releaseTimestampUs,
+      );
+    }
+
     _touchScrollAccumulator.resetGesture();
-    if (scrollBegan) {
+    _lastScrollReceiveWallUs = 0;
+
+    if (scrollBegan && emitEnd) {
       unawaited(
         bind.sessionSendMouse(
           sessionId: _ownedSessionId,
-          msg: '{"type": "trackpad", "x": "0", "y": "0", "phase": "ended"}',
+          msg: buildVibeIosTrackpadScrollMessage(
+            x: 0,
+            y: 0,
+            phase: 'ended',
+            naturalScroll: _naturalScroll,
+          ),
         ),
       );
     }
-    if (releaseVelocity.distance >
-        VibeIosSmoothScrollAccumulator.kMomentumStartSpeedPxPerSec) {
-      _touchScrollAccumulator.resetMomentum();
-      _touchScrollMomentumLastUs = DateTime.now().microsecondsSinceEpoch;
-      _scheduleTouchScrollMomentum(releaseVelocity);
+
+    if (!mounted ||
+        !shouldStartVibeIosScrollMomentum(
+          allowMomentum: allowMomentum,
+          isViewOnly: gFFI.ffiModel.viewOnly,
+          lifecycleState: _appLifecycleState,
+          releaseVelocity: releaseVelocity,
+        )) {
+      _cancelTouchScrollMomentum(emitEnd: emitEnd);
+      return;
     }
+
+    _touchScrollAccumulator.resetMomentum();
+    _touchScrollMomentumLastUs = DateTime.now().microsecondsSinceEpoch;
+    _scheduleTouchScrollMomentum(releaseVelocity);
+  }
+
+  void _handleTwoFingerScrollEnd() {
+    _endActiveTouchScroll(emitEnd: true, allowMomentum: true);
+  }
+
+  void _handleTwoFingerScrollCancel() {
+    _endActiveTouchScroll(emitEnd: true, allowMomentum: false);
   }
 
   VibeIosTouchCallbacks _buildTouchCallbacks() {
     return VibeIosTouchCallbacks(
+      onTouchDown: () {
+        _cancelViewportSnapAnimation();
+        _cancelTouchScrollMomentum(emitEnd: true);
+      },
       onRelativeCursorMove: (delta, localPos) {
         unawaited(gFFI.cursorModel.updatePan(delta, localPos, false));
       },
@@ -2798,10 +3017,16 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         ),
       ),
       onLeftDoubleClick: () => unawaited(inputModel.tap(MouseButtons.left)),
-      onLeftDragStart: () =>
-          unawaited(inputModel.sendMouse('down', MouseButtons.left)),
-      onLeftDragEnd: () =>
-          unawaited(inputModel.sendMouse('up', MouseButtons.left)),
+      onLeftDragStart: () {
+        _isTouchLeftDragDown = true;
+        unawaited(inputModel.sendMouse('down', MouseButtons.left));
+      },
+      onLeftDragEnd: () {
+        if (!_isTouchLeftDragDown) return;
+        _isTouchLeftDragDown = false;
+        unawaited(inputModel.sendMouse('up', MouseButtons.left));
+      },
+      onLongPressDragHaptic: () => unawaited(HapticFeedback.mediumImpact()),
       onRightClick: () => unawaited(
         _virtualKeyboardController.runWithOneShotModifiers(
           () => inputModel.tap(MouseButtons.right),
@@ -2847,19 +3072,46 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
           ),
         );
       },
+      onTwoFingerScrollLockHaptic: () =>
+          unawaited(HapticFeedback.mediumImpact()),
       onTwoFingerScrollStart: _handleTwoFingerScrollStart,
       onTwoFingerScrollUpdate: _handleTwoFingerScrollUpdate,
       onTwoFingerScrollEnd: _handleTwoFingerScrollEnd,
+      onTwoFingerScrollCancel: _handleTwoFingerScrollCancel,
       onPinchZoom: (scaleRatio, focalPoint, focalDelta) {
         if (gFFI.canvasModel.locked) return;
-        gFFI.canvasModel.updateScale(scaleRatio, focalPoint);
-        gFFI.canvasModel.panX(focalDelta.dx);
-        gFFI.canvasModel.panY(focalDelta.dy);
+        _cancelViewportSnapAnimation();
+        final canvas = gFFI.canvasModel;
+        final viewportSize = _resolveActiveCanvasViewportSize();
+        final bounds = resolveVibeMobileScaleBounds(
+          viewportWidth: viewportSize.width,
+          viewportHeight: viewportSize.height,
+          frameWidth: canvas.getDisplayWidth().toDouble(),
+          frameHeight: canvas.getDisplayHeight().toDouble(),
+        );
+        final targetScale = computeVibeIosRubberBandPinchScale(
+          currentScale: canvas.scale,
+          scaleRatio: scaleRatio,
+          minScale: bounds.minScale,
+          minOvershootScale: bounds.minOvershootScale,
+          maxScale: bounds.maxScale,
+        );
+        canvas.updateMobilePinch(
+          targetScale: targetScale,
+          focalPoint: focalPoint,
+          panDelta: focalDelta,
+          minOvershootScale: bounds.minOvershootScale,
+          maxScale: bounds.maxScale,
+        );
+        _syncIosMetalCanvasNow();
       },
+      onPinchEnd: _handlePinchEnd,
       onResetZoom: () {
         if (gFFI.canvasModel.locked) return;
+        _cancelViewportSnapAnimation();
         gFFI.canvasModel.reset();
         _resetBottomOcclusionBaselineAndResync();
+        _syncIosMetalCanvasNow();
         showToast(VibeL10n.current.iosTouchZoomResetToast);
       },
       onThreeFingerSwipe: (isSwipeUp) {
@@ -3236,8 +3488,9 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     // FileManagerPage taking over the global `gFFI` singleton during transition.
     _portForwardController?.dispose();
     _portForwardController = null;
-    _directDragGuard.resetWithoutSending();
-    _cancelTouchScrollMomentum(emitEnd: false);
+    _cancelViewportSnapAnimation();
+    _releaseActiveTouchDrags(sendUp: true);
+    _endActiveTouchScroll(emitEnd: true, allowMomentum: false);
     _iosEventsSubscription?.cancel();
     _iosEventsSubscription = null;
     gFFI.canvasModel.removeListener(_onIosCanvasModelChanged);
@@ -3426,16 +3679,20 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     return RawPointerMouseRegion(
       cursor: ffiModel.keyboard ? SystemMouseCursors.none : MouseCursor.defer,
       inputModel: inputModel,
-      onPointerDown: (_) => handleVibeIosCanvasPointerDownFocus(
-        comboEditorOpen: _shortcutManagerOpen ||
-            _longPromptSheetOpen ||
-            (_keyboardDockOpen &&
-                _keyboardDockTab == VibeIosKeyboardDockTab.ime),
-        promptFieldFocused: false,
-        physicalFocusNode: _physicalFocusNode,
-        mobileFocusNode: _mobileFocusNode,
-        chatInputNode: gFFI.chatModel.inputNode,
-      ),
+      onPointerDown: (_) {
+        _cancelViewportSnapAnimation();
+        _cancelTouchScrollMomentum(emitEnd: true);
+        handleVibeIosCanvasPointerDownFocus(
+          comboEditorOpen: _shortcutManagerOpen ||
+              _longPromptSheetOpen ||
+              (_keyboardDockOpen &&
+                  _keyboardDockTab == VibeIosKeyboardDockTab.ime),
+          promptFieldFocused: false,
+          physicalFocusNode: _physicalFocusNode,
+          mobileFocusNode: _mobileFocusNode,
+          chatInputNode: gFFI.chatModel.inputNode,
+        );
+      },
       child: gFFI.ffiModel.pi.isSet.isTrue
           ? RawKeyFocusScope(
               focusNode: _physicalFocusNode,
@@ -3561,6 +3818,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
               builder: (ctx, orientation) {
                 if (_currentOrientation != orientation) {
                   _currentOrientation = orientation;
+                  _cancelViewportSnapAnimation();
                   Timer(const Duration(milliseconds: 200), () async {
                     if (!mounted) return;
                     await gFFI.canvasModel.updateViewStyle();
@@ -3663,6 +3921,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
               onScrollStart: _handleTwoFingerScrollStart,
               onScrollUpdate: _handleScrollRailUpdate,
               onScrollEnd: _handleTwoFingerScrollEnd,
+              onScrollCancel: _handleTwoFingerScrollCancel,
               onScrollStep: _handleScrollRailStep,
             ),
           ),

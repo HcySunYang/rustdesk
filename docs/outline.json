@@ -2,215 +2,55 @@
   "version": 1,
   "features": [
     {
-      "id": "macos-production-polish",
-      "title": "macOS 生产化 UI 收口与内部信息清零",
+      "id": "ios-touch-gesture-physics",
+      "title": "iOS 远控触控手势物理手感与视口缩放体验升级",
       "specs": [
-        "docs/viberemote/design/macos-production-polish-spec.md",
-        "docs/viberemote/PRD.md",
-        "docs/viberemote/design/macos-ui-spec.md"
+        "docs/viberemote/ios/remote-ux-v2-spec.md#3.6"
       ],
       "decisions": [
-        "严格对标 IOS-15 生产化标准，仅改造 macOS 可见 UI 与文案层，不改动服务端协议、Rust 核心编解码/渲染/P2P 逻辑或 iOS 页面行为",
-        "本机设置页彻底移除「私有中继网关」卡片、ID/Relay/API 私服域名、WSS 标签与「备选高带宽中继」配置区，底层配置键保留兼容",
-        "远控控制中心彻底移除原生 Metal 逃生开关、Bicubic/Bilinear 缩放与 CAS 滑块及 Flutter 输入源修复横幅，并在 macOS 启动入口做存量选项幂等归一化",
-        "远控诊断浮窗收敛为生产态「连接状态」面板（接入 resolveIsDirectRoute 单一真相源修复 TS/DERP 误判），完整工程遥测保留于脱敏故障报告复制，L3 60 秒防劣化跑分默认隐藏仅在开发模式/Option 键触发可见",
-        "保留 Tailscale 复用功能与管理员专属邀请码/VIP 直通链接管理，全面清除云厂商名（阿里云）、我方服务器、探测层级徽章、utun/TOFU/钉扎及列表裸指纹展示",
-        "VibeDeviceItem.metadataLine 作为双端单一真相源统一清洗 macos / MacOS 重复系统前缀，macOS 跳过上游 RustDesk checkUpdate()",
-        "端口转发弹窗替换 VibeGlassCard 为零 BackdropFilter 容器并纳入静态守卫"
+        "双指手势采用 UU 纯净零歧义模型（G1）：双指直接捏/拖专职控制本地视口缩放与平移，双指轻点触发右键（双击重置缩放），双指长按停顿 ~260ms 触发震动后锁定进入远端上下左右全向滚动，彻底消除滚页面与拖画布/捏缩放冲突",
+        "单指长按采用双模式统一语义（G2）：鼠标指针（trackpad）与屏幕触控（direct）模式下，单指长按 ~380ms 触发震动均进入左键按住拖拽（选文字/拖窗口），右键统一由双指轻点触发，并兼容保留双击不放与悬浮左键拖拽",
+        "缩放底线与物理吸附（G3）：稳态最小缩放锁定为适应比例 s_fit = min(W_v/W_d, H_v/H_d)，捏合中允许非线性阻尼过冲至 0.72×s_fit，松手触发 HapticFeedback.mediumImpact() 并以 ~240ms 弹性缓动吸附回 s_fit；放大态超界平移松手亦平滑回弹至合法四边边界并同帧同步原生 Metal",
+        "纯 Flutter 客户端零跨层侵入（G4）：0 Rust 改动、0 FRB 导出、0 libs/hbb_common 改动，复用既有 macOS 双轴像素级 trackpad 与 inverted 协议字段"
       ],
       "out_of_scope": [
-        "iOS / iPadOS 页面行为改动（仅允许复用 VibeDeviceItem.metadataLine）",
-        "服务端 deploy/api、中继服务或 Rust 核心传输/编解码/渲染协议改动",
-        "新增 FRB 导出、运行 flutter_rust_bridge_codegen 或修改 libs/hbb_common",
-        "Windows / Linux / Android 客户端适配"
+        "Rust 核心编解码/传输/输入服务（src/ / libs/enigo / libs/hbb_common）改动或新增 FRB 导出",
+        "新增用户可见的手势灵敏度/长按时长等冗余设置项",
+        "修改旧版上游 remote_page.dart / view_camera_page.dart 行为或适配 Android / Windows / Linux"
       ],
       "tasks": [
         {
-          "id": "MAC-1",
-          "title": "macOS 核心面生产化收口（首页 / 设置 / 控制中心 / 画质 / 连接状态）与存量归一化",
+          "id": "IOS-17",
+          "title": "iOS 远控缩放阻尼吸附、双模式长按震动拖拽与双指长按全向畅滚引擎",
           "status": "done",
           "depends": [],
-          "scope": "按 macos-production-polish-spec.md §2.1–§2.4 收口 macOS 核心可见面：1) 将 macos / MacOS 重复系统前缀清洗下沉至 VibeDeviceItem.metadataLine 单一真相源（macOS 首页/托盘与 iOS 共用），在 main.dart 为 macOS 跳过上游 checkUpdate() 并新增幂等 normalizeLegacyVibeMacOsMetalOptions() 复位旧测试版 Metal/缩放/CAS 遗留配置；2) 首页顶栏在线态降噪（零私服域名，仅异常/连接中/关闭被控提示），清洗权限卡底脚、硬编码底栏及 translate('Copied')，移除同 Tailnet 发现列表裸指纹；3) 本机设置页彻底移除「私有中继网关」及备选中继卡片，清除过时 Phase 1.5 提示、LaunchDaemon/LaunchAgent、Caffeinate、Gamma、未本地化 macOS Apple Silicon 标签与内测/Beta 字样；4) 远控控制中心移除 _buildNativeMetalSection（Metal 逃生/Bicubic/Bilinear/CAS）与 Flutter 输入源横幅（开启透传时静默保证系统抓键），清洗画质预设/120fps/CGEventTap/38px/Phase 1.5 死文案并将硬编码英文弹窗迁入 VibeL10n；5) 将 VibeP2pDiagnosticsCard 收敛为生产态「连接状态」浮窗（复用 resolveIsDirectRoute 修复 TS/DERP & PeerRelay 误判，保留完整脱敏故障报告复制，L3 60 秒跑分收口至开发模式/Option 键隐藏入口），同步更新对应单测。",
+          "scope": "按 docs/viberemote/ios/remote-ux-v2-spec.md §3.6 在纯 Flutter 客户端一次性交付三大触控物理手感升级：1) 视口缩放底线与物理吸附：升级 ios_render_texture.dart::resolveVibeMobileScaleBounds（稳态 minScale = s_fit，增加 0.72×s_fit 阻尼过冲下限），在 vibe_ios_touch_controller.dart 新增 computeVibeIosRubberBandPinchScale、computeVibeIosViewportSnapTarget 与 onPinchEnd 回调，在 vibe_ios_remote_page.dart 实现松手越界缩小触发 HapticFeedback.mediumImpact() 并以 ~240ms 可打断缓动动画回弹至 s_fit（同帧同步 _syncIosMetalCanvasNow() 且与 §3.5 底部面板磁吸紧贴协同），放大态超界平移松手同步平滑归位；2) 双模式统一长按震动拖拽：在 VibeIosTouchGestureStateMachine 为 trackpad 与 direct 模式统一实现 380ms 单指长按震动进入左键按住拖拽（选文字/拖窗口），松手/取消/多指介入/切模式/viewOnly/dispose 全路径 100% 释放左键防卡键，保留双击不放与悬浮左键拖拽，移除旧 direct 长按右键分支并统一由双指轻点触发右键；3) 双指纯净解耦与全向畅滚引擎：落地 UU 零歧义双指状态机（直接捏/拖控本地视口，双指轻点右键/双击重置，260ms 长按震动锁定远端上下左右全向滚动且屏蔽误缩放），升级 VibeIosSmoothScrollAccumulator 接入视口感知补偿、类 Mac 非线性速度加速曲线（computeVibeIosScrollDelta）、智能主轴防抖与抗尾帧掉速 70ms 窗口惯性，补齐 trackpad JSON 的 inverted 元数据并协同悬浮滚轮条，同步更新 VibeL10n 中英文手势速查文案并补齐完整单元与 Widget 回归测试。",
           "refs": [
-            "docs/viberemote/design/macos-production-polish-spec.md#2.1",
-            "docs/viberemote/design/macos-production-polish-spec.md#2.2",
-            "docs/viberemote/design/macos-production-polish-spec.md#2.3",
-            "docs/viberemote/design/macos-production-polish-spec.md#2.4",
-            "flutter/lib/main.dart",
-            "flutter/lib/models/desktop_render_texture.dart",
-            "flutter/lib/common/vibe_devices_controller.dart",
-            "flutter/lib/desktop/pages/vibe_home_workbench.dart",
-            "flutter/lib/desktop/widgets/vibe_local_settings_panel.dart",
-            "flutter/lib/desktop/widgets/vibe_control_center.dart",
-            "flutter/lib/desktop/widgets/vibe_quality_panel.dart",
-            "flutter/lib/desktop/widgets/vibe_p2p_diagnostics_card.dart",
-            "flutter/lib/desktop/widgets/vibe_network_hud.dart",
-            "flutter/lib/desktop/widgets/vibe_update_dialog.dart"
-          ],
-          "constraints": [
-            "100% 中英双语走 VibeL10n，必须通过 vibe_l10n_guard_test.dart 与 vibe_legacy_ui_guard_test.dart",
-            "零新增 FRB 导出、零改动 libs/hbb_common、远控浮层零 BackdropFilter",
-            "不破坏底层原生 Metal 零拷贝渲染管线、脱敏故障报告完整工程字段及开发态 L3 60 秒防劣化打卡能力",
-            "纯 UI/文案与启动配置归一化不改写编码/传输/渲染热路径，豁免 L1/L2 跑分门禁"
-          ],
-          "out_of_scope": [
-            "KVM / Desk Sync / Tailscale 设置卡 / 端口转发 / 文件传输专项文案与原生 Runner 清理（归属 MAC-2）",
-            "服务端接口或 Rust 传输/编解码逻辑改动"
-          ],
-          "verify": [
-            "(cd flutter && flutter analyze --no-pub)",
-            "(cd flutter && flutter test --no-pub)",
-            "回归单测覆盖：normalizeLegacyVibeMacOsMetalOptions 幂等复位、VibeDeviceItem.metadataLine 清洗、VibeP2pDiagnosticsCard TS/DERP 中继判定与默认隐藏 L3 跑分（开发模式可展开）、脱敏故障报告零明文 IPv4 且保留工程字段"
-          ]
-        },
-        {
-          "id": "MAC-2",
-          "title": "macOS 进阶模块脱敏、零 BackdropFilter 补齐、原生 Runner 清零与防回流静态守卫",
-          "status": "done",
-          "depends": [
-            "MAC-1"
-          ],
-          "scope": "按 macos-production-polish-spec.md §2.5–§2.6 与 §3 完成剩余桌面模块、原生层收口与全量防回流守卫闭环：1) Tailscale 设置卡移除顶部技术探测层级徽章（LocalAPI/Socket/CLI/仅网卡特征），未检测到时折叠为紧凑提示，信任列表隐藏裸指纹，全面清洗「阿里云 / 我方服务器 / utun / TOFU / 钉扎」等文案；2) KVM 与 Desk Sync 清洗所有 PRD 自夸/自辩/底层网卡术语（0 视频采集、3 秒启用、0 权限、bridge0、绝不锁死、绝不弹紫色录屏标、零隐私风险等），KVM 逃逸键帽统一为 macOS 符号（⌃⌥⌘⎋）；3) 端口转发移除 ' · Mux' 后缀与架构自语、预设与路由全面走 VibeL10n，并将 vibe_port_forward_popover.dart 的 VibeGlassCard 替换为零 BackdropFilter 容器并纳入 vibe_legacy_ui_guard_test.dart 守卫；4) 文件传输迁出全部 15 处旧 translate(...) 至 VibeL10n、去除 E2EE/加密通道冗余自语、对原始 job.err 做双语友好映射，精简轻聊天副标题；5) macOS 原生层清零：Info.plist 移除残留 NSMicrophoneUsageDescription、MainMenu.xib 更新 Preferences… 为 Settings…、MainFlutterWindow.swift 修复托盘启动英文回退闪现与跨边拖拽取消提示本地化、privileges_scripts/{install,uninstall}.scpt 授权文案产品化；6) 新增 vibe_macos_production_guard_test.dart 覆盖全部 macOS UI 文件、5 张文案表及 Info.plist 的零内部信息泄露静态门禁。",
-          "refs": [
-            "docs/viberemote/design/macos-production-polish-spec.md#2.5",
-            "docs/viberemote/design/macos-production-polish-spec.md#2.6",
-            "docs/viberemote/design/macos-production-polish-spec.md#3",
-            "flutter/lib/desktop/widgets/vibe_tailscale_settings_card.dart",
-            "flutter/lib/desktop/widgets/vibe_desk_sync_settings_card.dart",
-            "flutter/lib/desktop/widgets/vibe_kvm_setup_dialog.dart",
-            "flutter/lib/desktop/widgets/vibe_port_forward_popover.dart",
-            "flutter/lib/common/vibe_port_forward_controller.dart",
-            "flutter/lib/desktop/widgets/vibe_file_transfer_view.dart",
-            "flutter/lib/common/vibe_l10n/",
-            "flutter/macos/Runner/Info.plist",
-            "flutter/macos/Runner/Base.lproj/MainMenu.xib",
-            "flutter/macos/Runner/MainFlutterWindow.swift",
-            "src/platform/privileges_scripts/install.scpt",
-            "src/platform/privileges_scripts/uninstall.scpt",
-            "flutter/test/vibe_legacy_ui_guard_test.dart"
-          ],
-          "constraints": [
-            "100% 中英双语走 VibeL10n，必须通过 vibe_l10n_guard_test.dart、vibe_legacy_ui_guard_test.dart 及新增的 vibe_macos_production_guard_test.dart",
-            "零新增 FRB 导出、零改动 libs/hbb_common、vibe_port_forward_popover.dart 纳入零 BackdropFilter 守卫",
-            "不破坏 Tailscale 复用、KVM 跨边拖拽、Desk Sync 快捷指令与后台守护安装/卸载的真实功能行为"
-          ],
-          "out_of_scope": [
-            "服务端 API 改动与 iOS 页面改动",
-            "重绘 VibeGlass 视觉规范或新增功能特性"
-          ],
-          "verify": [
-            "(cd flutter && flutter analyze --no-pub)",
-            "(cd flutter && flutter test --no-pub)",
-            "cargo test --offline --lib",
-            "vibe_macos_production_guard_test.dart 静态门禁验证 macOS 生产界面、5 张文案表与 Info.plist 零内部术语/私服域名/过时排期/麦克风权限残留",
-            "vibe_legacy_ui_guard_test.dart 验证 vibe_port_forward_popover.dart 零 BackdropFilter"
-          ]
-        }
-      ]
-    },
-    {
-      "id": "ios-bottom-dock-flush-layout",
-      "title": "iOS 远控底部面板磁吸紧贴与零黑缝防遮挡",
-      "specs": [
-        "docs/viberemote/ios/remote-ux-v2-spec.md#3.5"
-      ],
-      "decisions": [
-        "采用方案 A：统一覆盖键盘坞（输入法 / 电脑键盘 / 内嵌快捷条）与竖屏「操作」Bottom Sheet（横屏及 iPad 右侧抽屉不触发底部垂直避让）",
-        "采用两态统一紧贴模型：整屏可容纳态（scaledContentHeight <= visibleHeight）以 max(safeTop, min(baseCanvasY, visibleBottom - scaledContentHeight)) 磁吸紧贴面板顶边、杜绝画面与面板间黑空；溢出态在 [visibleBottom - scaledContentHeight, safeTop] 无黑缝区间内维持光标 40%–55% 黄金带",
-        "布局上缘以 post-frame RenderBox.localToGlobal 实测值优先、纯计算公式兜底，并配合 SizeChangedLayoutNotifier 实时追踪子页与输入法高度变化，同帧直调 _syncIosMetalCanvasNow() 消除 1 帧 Metal 滞后"
-      ],
-      "out_of_scope": [
-        "Rust 核心编解码/传输/渲染协议改动、FRB 导出或 libs/hbb_common 修改",
-        "修改被控 Mac 物理分辨率或 macOS 桌面端 UI 布局",
-        "全屏管理型模态框（链路诊断、快捷按钮管理、长 Prompt 抽屉）的画布推移"
-      ],
-      "tasks": [
-        {
-          "id": "IOS-16",
-          "title": "iOS 底部面板（键盘坞 / 竖屏操作面板）画布磁吸紧贴与零黑缝防遮挡修复",
-          "status": "done",
-          "depends": [],
-          "scope": "按 remote-ux-v2-spec.md §3.5 根治 iOS 远控弹出键盘坞或竖屏操作面板时画面顶到最上方、与面板间出现大片黑空的布局缺陷：1) 升级 vibe_ios_touch_controller.dart::computeVibeIosSoftKeyboardCanvasShift，引入可选 baseCanvasY 参数并实现两态统一紧贴模型（态 A 整屏可容纳时磁吸紧贴面板顶边且不向下方抖动；态 B 溢出时在 [visibleBottom - scaledContentHeight, safeTop] 无黑缝区间内执行光标黄金带平移并强制钳位防黑缝）；2) 在 vibe_ios_remote_page.dart 将键盘坞（输入法/电脑键盘/快捷条）与竖屏 VibeIosActionSheet 纳入统一底部遮挡管线，通过 GlobalKey + SizeChangedLayoutNotifier 实测面板上缘真值（纯公式兜底）、缓存最新待同步高度消除动画丢帧、同帧直调 _syncIosMetalCanvasNow() 消除 1 帧 Metal 滞后；3) 闭环双击复位（onResetZoom）、面板展开期间手动捏合缩放后关闭、以及横竖屏切换后的基线恢复逻辑；4) 在 flutter/test/vibe_ios_input_prompt_test.dart 与 flutter/test/vibe_ios_keyboard_v2_test.dart 补齐完整回归单测。",
-          "refs": [
+            "docs/viberemote/ios/remote-ux-v2-spec.md#3.6",
             "docs/viberemote/ios/remote-ux-v2-spec.md#3.5",
+            "flutter/lib/models/ios_render_texture.dart",
+            "flutter/lib/models/model.dart",
             "flutter/lib/mobile/widgets/vibe_ios_touch_controller.dart",
             "flutter/lib/mobile/pages/vibe_ios_remote_page.dart",
-            "flutter/lib/mobile/widgets/vibe_ios_action_sheet.dart",
-            "flutter/lib/mobile/widgets/vibe_ios_keyboard_dock.dart",
+            "flutter/lib/mobile/widgets/vibe_ios_floating_mouse_overlay.dart",
+            "flutter/lib/common/vibe_l10n/vibe_strings_ios.dart",
             "flutter/test/vibe_ios_input_prompt_test.dart",
-            "flutter/test/vibe_ios_keyboard_v2_test.dart"
+            "flutter/test/vibe_ios_metal_canvas_test.dart"
           ],
           "constraints": [
-            "0 新增 FRB、0 改动 src/ / libs/hbb_common / deploy/、远控视频画布之上 0 BackdropFilter",
-            "保持既有 computeVibeIosSoftKeyboardCanvasShift 调用方与横屏放大态黄金带测试 100% 向后兼容",
-            "必须通过 flutter analyze --no-pub、flutter test --no-pub 及 vibe_l10n_guard_test / vibe_legacy_ui_guard_test 双静态守卫",
-            "纯 Flutter 客户端视图偏移修复不触及采集/编解码/传输/Shader 热路径，豁免 L1/L2 性能跑分门禁"
+            "0 新增 FRB、0 改动 src/ / libs/ / deploy/、远控视频画布之上 0 BackdropFilter",
+            "100% 中英双语文案走 VibeL10n，必须通过 vibe_l10n_guard_test.dart 与 vibe_legacy_ui_guard_test.dart",
+            "所有拖拽与滚动路径在抬手、取消、多指打断、退后台、切模式与 dispose 时必须成对释放左键与滚动 phase，严禁卡键或悬空动量",
+            "纯 Flutter 客户端触控与视口交互重构不触及 Rust 采集/编解码/传输/渲染 Shader 热路径，豁免 L1/L2 跑分门禁"
           ],
           "out_of_scope": [
-            "Android / Windows / Linux 适配",
-            "修改上游 CanvasModel.getSize() 影响旧版 remote_page / view_camera_page 行为"
+            "Rust / Enigo / 服务端协议改动",
+            "新增 UI 设置项或修改 macOS 桌面端页面"
           ],
           "verify": [
             "(cd flutter && flutter analyze --no-pub)",
             "(cd flutter && flutter test --no-pub)",
-            "单测覆盖：竖屏适应态弹出输入法/电脑键盘/开关快捷条/高度缩放回落均零黑缝紧贴且动画初帧不向下跳动、横屏与放大态保持黄金带且底边不留黑缝、竖屏操作面板打开与切子页及横屏/iPad 右抽屉零垂直误移、缩放/复位后状态收口"
-          ]
-        }
-      ]
-    },
-    {
-      "id": "macos-keyboard-fidelity",
-      "title": "全保真硬件级 Mac 键盘与组合键修复（iOS 电脑键盘 + macOS 被控端）",
-      "specs": [
-        "docs/viberemote/keyboard-fidelity-spec.md",
-        "docs/viberemote/ios/remote-ux-v2-spec.md#3.2"
-      ],
-      "decisions": [
-        "客户端 Session::input_key 面向 macOS 对端且支持 KeyboardMode::Map 时统一走硬件级 Map 虚拟键码（kVK_*）派发，天然兼容已部署 macOS 被控端并复用既有 VirtualInput 管线",
-        "iOS 电脑键盘区分单发模式（本地预锁防误触中文输入法单按 Shift，触发主键或画布点击时原子按放）与组合键模式（点亮即实时按住远端修饰键，支持 ⌘+Tab 常驻切应用、Ctrl+←/→ 连按切屏与 ⌘/⇧/⌥/⌃+Click，并在全退出路径 100% 释放防粘键）",
-        "macOS 被控端同步根治 Enigo/Legacy：保留并合并 SecondaryFn/NumericPad/Help 固有标志位并在 KeyUp 清除、补全 add_flag、ASCII Option 快捷键放行、Legacy press 补齐修饰键按放并清零 en.flags，且 KeyEvent::Seq 不覆写 LAST_KEY_LEGACY_MODE"
-      ],
-      "out_of_scope": [
-        "新增 FRB 导出、运行 flutter_rust_bridge_codegen 或修改 libs/hbb_common",
-        "Windows / Linux / Android 键盘适配",
-        "改动 VirtualInputState 的 CGEventTapLocation::Session 隔离策略",
-        "改动 iOS 系统输入法 Tab（VibeIosDirectImeController）的中文上屏算法"
-      ],
-      "tasks": [
-        {
-          "id": "KBD-1",
-          "title": "全链路打通 iOS 电脑键盘原生 Mac Map 键码、实时修饰键生命周期与 macOS Enigo 根因修复",
-          "status": "done",
-          "depends": [],
-          "scope": "按 docs/viberemote/keyboard-fidelity-spec.md 三层架构彻底根治 Ctrl+←/→ 切屏、Mission Control、F1–F12、⌘+Tab、Option 快捷键、修饰键+画布点击与 Enigo 会话态残留：1) Rust 客户端 src/ui_session_interface.rs 为 macOS 对端实现全量键名到 kVK_* 映射与 KeyboardMode::Map 原子/显式按放派发（支持修饰键与全部字母/数字/符号/方向/导航/功能键，无 kVK 映射的功能键透明回落 Legacy）；2) Flutter iOS 端 vibe_ios_virtual_mac_keyboard.dart 与 vibe_ios_remote_page.dart 落地组合键模式实时远端按住/抬起（含 liveHeld 过滤防主键误放、快捷条联动、单发修饰键+画布点击、及关坞/切页/抽屉/退后台/断连/dispose 全路径防粘键释放）；3) macOS 被控端 libs/enigo/src/macos/macos_impl.rs、src/server/input_service.rs 与 src/server/connection.rs 修复固有 flags（SecondaryFn/NumericPad/Help）保留与 KeyUp 清理、补全 add_flag、放行 macOS ASCII Option 快捷键、补齐 Legacy press 修饰键按放与 en.flags 复位，并阻止 KeyEvent::Seq 篡改 LAST_KEY_LEGACY_MODE；4) 补齐 Rust 与 Flutter 单元/Widget 回归测试并执行全量门禁与防劣化基准检查。",
-          "refs": [
-            "docs/viberemote/keyboard-fidelity-spec.md#2",
-            "docs/viberemote/keyboard-fidelity-spec.md#3",
-            "src/ui_session_interface.rs",
-            "libs/enigo/src/macos/macos_impl.rs",
-            "src/server/input_service.rs",
-            "src/server/connection.rs",
-            "flutter/lib/mobile/widgets/vibe_ios_virtual_mac_keyboard.dart",
-            "flutter/lib/mobile/pages/vibe_ios_remote_page.dart",
-            "flutter/test/vibe_ios_keyboard_v2_test.dart"
-          ],
-          "constraints": [
-            "零新增 FRB 导出、零改动 libs/hbb_common、纯 Apple 范围（macOS + iOS/iPadOS）",
-            "生产 Rust 代码禁止 unwrap()/expect()，高频输入路径零无节流 debug!/info!",
-            "100% 通过 cargo test --offline -p base && cargo test --offline --lib && cargo check --offline --bin service",
-            "100% 通过 flutter analyze --no-pub && flutter test --no-pub（含 vibe_l10n_guard_test 与 vibe_legacy_ui_guard_test）",
-            "触及 src/server/input_service.rs 高频输入敏感面，交付前必须运行 ./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json 且仅 exit 0 放行"
-          ],
-          "out_of_scope": [
-            "Windows / Linux / Android 逻辑改动",
-            "iOS TestFlight / macOS DMG 线上发布（待代码验收后按需走 release / testflight-release 流程）"
-          ],
-          "verify": [
-            "cargo test --offline -p base && cargo test --offline --lib && cargo check --offline --bin service",
-            "(cd flutter && flutter analyze --no-pub && flutter test --no-pub)",
-            "./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json",
-            "Rust 单测覆盖：全量键名 kVK_* 映射、Map 原子组合键按放顺序、显式修饰键 down/up、Enigo 固有 flags KeyDown 保留与 KeyUp 清理、add_flag 全修饰键、macOS ASCII Option 快捷键识别与 Seq 不覆写 LAST_KEY_LEGACY_MODE",
-            "Flutter 单测覆盖：单发模式零提前下发修饰键、组合键模式实时按下/抬起与 liveHeld 过滤（⌘+Tab/Ctrl+← 连按不提前释放）、单发修饰键+画布点击、以及关坞/切 Tab/退后台/dispose 全路径释放防粘键"
+            "单测覆盖：resolveVibeMobileScaleBounds 适应底线与阻尼过冲曲线、computeVibeIosViewportSnapTarget 缩小越界回弹（含 §3.5 底部面板展开协同）与放大四边夹紧、双模式单指 380ms 长按震动左键拖拽与全路径释放防卡键、双指直接捏/拖控视口 vs 260ms 长按震动锁定全向滚动（期间间距变化不误缩放）、类 Mac 速度增益曲线/智能主轴锁定/抗尾帧掉速惯性、以及 trackpad inverted 字段与双语手势速查文案守卫"
           ]
         }
       ]

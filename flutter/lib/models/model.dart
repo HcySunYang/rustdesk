@@ -2461,6 +2461,19 @@ class ImageModel with ChangeNotifier {
     ).minScale;
   }
 
+  // mobile only
+  double get minOvershootScale {
+    final dims = _resolveMobileFrameDimensions();
+    if (dims == null) return 1.5;
+    final size = parent.target!.canvasModel.getSize();
+    return resolveVibeMobileScaleBounds(
+      viewportWidth: size.width,
+      viewportHeight: size.height,
+      frameWidth: dims.width,
+      frameHeight: dims.height,
+    ).minOvershootScale;
+  }
+
   updateUserTextureRender() {
     final preValue = _useTextureRender;
     _useTextureRender = isDesktop && bind.mainGetUseTextureRender();
@@ -3200,6 +3213,42 @@ class CanvasModel with ChangeNotifier {
     // (focalPoint.dy - _y_1 - adjust) / s1 + displayOriginY = (focalPoint.dy - _y_2 - adjust) / s2 + displayOriginY
     // _y_2 = focalPoint.dy - adjust - (focalPoint.dy - _y_1 - adjust) / s1 * s2
     _y = focalPoint.dy - adjust - (focalPoint.dy - _y - adjust) / s * _scale;
+    if (isMobile) {
+      isMobileCanvasChanged = true;
+    }
+    notifyListeners();
+  }
+
+  /// Atomically applies a rubber-banded mobile pinch target scale around
+  /// [focalPoint] plus an optional two-finger centroid [panDelta], allowing
+  /// active pinch overshoot down to [minOvershootScale] (or `imageModel.minOvershootScale`)
+  /// before finger-lift snap-back (`IOS-17`).
+  void updateMobilePinch({
+    required double targetScale,
+    required Offset focalPoint,
+    Offset panDelta = Offset.zero,
+    double? minOvershootScale,
+    double? maxScale,
+  }) {
+    if (parent.target?.hasActiveVideoFrame != true) return;
+    if (!targetScale.isFinite || targetScale <= 0) return;
+    final prevScale = _scale;
+    if (!prevScale.isFinite || prevScale <= 0) return;
+    final effectiveMax = maxScale ?? parent.target?.imageModel.maxScale ?? 1.5;
+    final effectiveMin =
+        minOvershootScale ?? parent.target?.imageModel.minOvershootScale ?? 1.5;
+    final lower = min(effectiveMin, effectiveMax);
+    final upper = max(effectiveMin, effectiveMax);
+    final nextScale = targetScale.clamp(lower, upper).toDouble();
+    final adjust = getAdjustY();
+    _x = focalPoint.dx -
+        (focalPoint.dx - _x) / prevScale * nextScale +
+        panDelta.dx;
+    _y = focalPoint.dy -
+        adjust -
+        (focalPoint.dy - _y - adjust) / prevScale * nextScale +
+        panDelta.dy;
+    _scale = nextScale;
     if (isMobile) {
       isMobileCanvasChanged = true;
     }

@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed
+- **iOS 远控缩放阻尼吸附、双模式长按震动拖拽与双指长按全向畅滚引擎（IOS-17）**：
+  - **视口缩放底线与松手震动吸附**（`ios_render_texture.dart`、`model.dart`、`vibe_ios_touch_controller.dart`、`vibe_ios_remote_page.dart`）：升级 `resolveVibeMobileScaleBounds` 锁定稳态 `minScale = s_fit` 并暴露 `0.72×s_fit` 阻尼过冲下限；新增 `CanvasModel.updateMobilePinch`、`computeVibeIosRubberBandPinchScale`（帧率无关渐进阻尼）与 `computeVibeIosViewportSnapTarget`（越界缩小触发 `HapticFeedback.mediumImpact()` 并以 `240ms` 可打断缓动动画吸附回 `s_fit` 且与 §3.5 底部面板磁吸紧贴协同，放大态超界平移松手平滑夹紧四边边界，逐帧同帧同步 `_syncIosMetalCanvasNow()`）。
+  - **双模式统一 380ms 单指长按震动左键拖拽**（`vibe_ios_touch_controller.dart`、`vibe_ios_remote_page.dart`）：在 `trackpad` 与 `direct` 模式统一实现 `380ms` 单指静止长按震动进入左键按住拖拽（选文字 / 拖窗口），移除旧 `direct` 长按右键冲突分支并统一由双指轻点触发右键；保留双击不放与悬浮左键拖拽，全路径（抬手 / `pointerCancel` / 多指打断 / 切模式 / 切 `viewOnly` / 外接键鼠接管 / 退后台 / `dispose`）成对释放左键防卡键。
+  - **UU 纯净零歧义双指状态机与全向畅滚引擎**（`vibe_ios_touch_controller.dart`、`vibe_ios_floating_mouse_overlay.dart`、`vibe_ios_remote_page.dart`、`vibe_strings_ios.dart`）：双指直接捏/拖专职控本地视口缩放与平移，双指轻点右键 / 双击重置，双指静止长按 `260ms` 震动锁定远端上下左右 2D 全向滚动且彻底屏蔽间距变化误缩放；升级 `VibeIosSmoothScrollAccumulator` 接入视口感知补偿、类 Mac 非线性速度加速曲线（`computeVibeIosScrollDelta`）、智能主轴防抖、60Hz/120Hz 同帧多指增量合并与抗尾帧掉速 `70ms` 窗口惯性（`tau = 0.36s`）；全部 `trackpad` JSON 显式携带 `"inverted"` 元数据，显式解耦自然抬手 `onTwoFingerScrollEnd` 与取消/打断 `onTwoFingerScrollCancel` / `onScrollCancel` 并经 `_endActiveTouchScroll` + `shouldStartVibeIosScrollMomentum` 杜绝悬空动量与未闭合滚动 phase；同步更新中英文 `VibeL10n` 手势速查文案。
+- **版本与官网同步至 `v1.5.50+122`**：同步 `Cargo.toml` / `Cargo.lock`、`flutter/pubspec.yaml`、`portal/package.json`、`portal/*.html` 至 `v1.5.50` / `1.5.50+122`，并在 `docs/viberemote/infra/deployment-log.md` 留存 macOS `v1.5.50` 公证 DMG 官网发布记录。
 - **版本、官网与 TestFlight 构建号同步至 `v1.5.49+121`**：同步 `Cargo.toml` / `Cargo.lock`、`flutter/pubspec.yaml`、`portal/package.json`、`portal/*.html` 至 `v1.5.49` / `1.5.49+121`，并在 `docs/viberemote/infra/deployment-log.md` 留存 `KBD-1` macOS 公证 DMG 官网发布与 iOS TestFlight 上传记录。
 - **iOS TestFlight 构建号与发布留证同步至 `v1.5.48+120`**：同步 `flutter/pubspec.yaml` 至 `1.5.48+120`，并在 `docs/viberemote/infra/deployment-log.md` 留存 `IOS-16` TestFlight 上传记录。
 - **版本与官网同步至 `v1.5.48+119`**：同步 `Cargo.toml` / `Cargo.lock`、`flutter/pubspec.yaml`、`portal/package.json`、`portal/*.html` 至 `v1.5.48`，并在 `docs/viberemote/infra/deployment-log.md` 留存 macOS `v1.5.48` 公证 DMG 官网发布记录。
@@ -49,6 +54,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **iOS 链路直连/中继判定一致性**：新增单一判定源 `resolveIsDirectRoute()`，统一 `VibeIosDiagnosticsSheet` 与 `VibeIosActionSheet` 的直连/中继判定，修复 Tailscale DERP / PeerRelay 在 `direct = true` 下被误判为绿色直连的问题。
 
 ### Added
+- 在 `docs/viberemote/ios/remote-ux-v2-spec.md` 新增 §3.6「触控手势物理手感与视口缩放协议（`IOS-17`）」，并在 `vibe_ios_input_prompt_test.dart`、`vibe_ios_metal_canvas_test.dart`、`vibe_ios_remote_v2_shell_test.dart` 补齐缩放阻尼过冲、松手震动吸附与 §3.5 底部面板协同、双模式 380ms 长按左键拖拽防卡键、UU 双指状态机与 260ms 锁定全向畅滚、60Hz/120Hz 同帧多指合并、取消/中断禁起动量及 `inverted` 元数据与双语手势速查回归测试（Flutter 全量 `+816 ~2` 与双静态守卫全绿）。
 - 新增全保真硬件级 Mac 键盘规格书 `docs/viberemote/keyboard-fidelity-spec.md`（关联至 `docs/viberemote/ios/remote-ux-v2-spec.md`），并补齐 Rust 与 Flutter 回归单测（`base` 25/25、`enigo --lib` 5/5、`--lib` 762/762、Flutter 全量 `+803 ~2` 含双静态守卫全绿）。
 - 在 `docs/viberemote/ios/remote-ux-v2-spec.md` 新增 §3.5「底部面板磁吸紧贴与零黑缝防遮挡协议」，并在 `vibe_ios_input_prompt_test.dart`、`vibe_ios_keyboard_v2_test.dart`、`vibe_ios_action_sheet_v2_test.dart` 补齐竖屏磁吸紧贴、溢出态缩矮无黑缝、缩放恢复、`panelKey` 实测与几何变更重贴合判定单测（801 项 Flutter 全量单测全绿）。
 - 新增 macOS 全量生产化防回流静态守卫与默认组件不变量单测 `flutter/test/vibe_macos_production_guard_test.dart`（覆盖 17 个 macOS 生产 UI 文件、5 张 `vibe_strings_*.dart` 文案表、`Info.plist`、`MainMenu.xib`、`MainFlutterWindow.swift` 及 `privileges_scripts/*.scpt`），并将 `vibe_port_forward_popover.dart` 纳入 `vibe_legacy_ui_guard_test.dart` 的零 `BackdropFilter` / 零 `VibeGlassCard` 双重守卫（795 项 Flutter 单测与 756 项 Rust 核心单测全绿）。

@@ -141,11 +141,20 @@ bool resolveVibeHasActiveVideoFrame({
   return hasSoftImage || (isIOSHost && isIosGpuTextureActive && isPeerInfoSet);
 }
 
-/// Computes mobile pinch-zoom `[minScale, maxScale]` bounds from viewport and
-/// active frame dimensions (matching upstream `ImageModel.minScale`/`maxScale`,
-/// while supporting iOS zero-copy mode where `_image == null` and dimensions
-/// come from `CanvasModel.getDisplayWidth()` / `getDisplayHeight()`).
-({double minScale, double maxScale}) resolveVibeMobileScaleBounds({
+/// Lower overshoot multiplier allowed during active pinch-zoom rubber-banding
+/// below the steady-state fit scale `s_fit` (`docs/viberemote/ios/remote-ux-v2-spec.md` §3.6).
+const double kVibeIosPinchOvershootFactor = 0.72;
+
+/// Computes mobile pinch-zoom bounds from viewport and active frame dimensions
+/// (`docs/viberemote/ios/remote-ux-v2-spec.md` §3.6):
+/// - `minScale`: steady-state fit scale `s_fit = min(W_v / W_d, H_v / H_d)`
+/// - `minOvershootScale`: rubber-band overshoot floor `0.72 * s_fit`
+/// - `maxScale`: `max(1.5, max(W_v / W_d, H_v / H_d))`
+///
+/// Supports iOS zero-copy mode where `ImageModel.image == null` and dimensions
+/// come from `CanvasModel.getDisplayWidth()` / `getDisplayHeight()`.
+({double minScale, double minOvershootScale, double maxScale})
+    resolveVibeMobileScaleBounds({
   required double viewportWidth,
   required double viewportHeight,
   required double frameWidth,
@@ -159,12 +168,14 @@ bool resolveVibeHasActiveVideoFrame({
       viewportHeight <= 0.0 ||
       frameWidth <= 0.0 ||
       frameHeight <= 0.0) {
-    return (minScale: 1.5, maxScale: 1.5);
+    return (minScale: 1.5, minOvershootScale: 1.5, maxScale: 1.5);
   }
   final xscale = viewportWidth / frameWidth;
   final yscale = viewportHeight / frameHeight;
+  final fitScale = math.min(xscale, yscale);
   return (
-    minScale: math.min(xscale, yscale) / 1.5,
+    minScale: fitScale,
+    minOvershootScale: fitScale * kVibeIosPinchOvershootFactor,
     maxScale: math.max(1.5, math.max(xscale, yscale)),
   );
 }

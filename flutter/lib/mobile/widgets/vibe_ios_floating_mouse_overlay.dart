@@ -62,6 +62,7 @@ class VibeIosFloatingMouseOverlay extends StatefulWidget {
     required this.onScrollStart,
     required this.onScrollUpdate,
     required this.onScrollEnd,
+    this.onScrollCancel,
     required this.onScrollStep,
     this.bottomExtraOffset = 0.0,
     this.naturalScroll = true,
@@ -84,6 +85,7 @@ class VibeIosFloatingMouseOverlay extends StatefulWidget {
   final VoidCallback onScrollStart;
   final void Function(double dy, int timestampUs) onScrollUpdate;
   final VoidCallback onScrollEnd;
+  final VoidCallback? onScrollCancel;
   final void Function(double stepDy) onScrollStep;
 
   static const Color kButtonFillIdle = Color.fromRGBO(30, 34, 43, 0.78);
@@ -178,7 +180,7 @@ class _VibeIosFloatingMouseOverlayState
     if (releaseLeft) widget.onLeftUp();
     if (releaseRight) widget.onRightUp();
     if (releaseMiddle) widget.onMiddleUp();
-    if (releaseScroll) widget.onScrollEnd();
+    if (releaseScroll) (widget.onScrollCancel ?? widget.onScrollEnd)();
   }
 
   void _handleMouseButtonDown(VibeIosMouseButtonRole role, int pointer) {
@@ -309,7 +311,7 @@ class _VibeIosFloatingMouseOverlayState
     _scrollPointerId = null;
     _scrollDragging = false;
     if (wasDragging) {
-      widget.onScrollEnd();
+      (widget.onScrollCancel ?? widget.onScrollEnd)();
     }
     _animateThumbBackToCenter();
   }

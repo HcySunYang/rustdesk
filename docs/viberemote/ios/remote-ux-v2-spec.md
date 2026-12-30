@@ -253,6 +253,69 @@
 
 ---
 
+### 3.6 触控手势物理手感与视口缩放协议（Touch Gesture Physics & Viewport Snap · `IOS-17`）
+
+> **设计目标**：根治手机端远控实测暴露的 3 项核心手感缺陷——① 画布可被缩到比手机屏幕还窄且无回弹吸附；② 无法通过单指长按后滑动实现选字与拖动窗口；③ 双指滚动划距与远端滚距比例严重失调且易与缩放/拖画布冲突——以**纯 Flutter 零 Rust 侵入**方式交付接近苹果原生物理质感与 UU 远程零歧义肌肉记忆的移动端触控体验。
+
+#### 锁定决策台账（`IOS-17` Decision Ledger）
+
+| 编号 | 决策项 | 锁定方案 | 理由与约束 |
+| :--- | :--- | :--- | :--- |
+| **G1** | **双指手势意图解耦** | **UU 纯净零歧义模型**：双指直接捏/拖专职控制本地视口（缩放 + 放大后自由拖画布）；双指轻点 = 右键（双击 = 重置缩放）；**双指长按停顿 `~260ms` + 触觉震动**锁定进入远端全向滚动（上下 + 左右） | 彻底消除「滚页面 vs 拖画布 vs 捏缩放」三方几何冲突；长按震动锁定后即便两指间距自然张合也绝不误触发缩放；单手高频竖滚可随时使用右侧悬浮滚轮条免等待 |
+| **G2** | **单指长按语义** | **双模式统一为左键按住拖拽**：无论「鼠标指针（`trackpad`）」还是「屏幕触控（`direct`）」模式，单指长按 `~380ms` + 触觉震动均触发按住鼠标左键进入拖拽态（选文字 / 拖窗口）；右键统一为双指轻点 | 消除双模式心智分裂，与 Mac 触控板右键肌肉记忆 100% 一致；`trackpad` 仍保留双击不放与悬浮左键拖拽，`direct` 仍保留直接滑动拖拽 |
+| **G3** | **缩放下限与物理吸附** | 稳态缩放下限锁定为适应比例 $s_{\text{fit}} = \min(W_v/W_d,\; H_v/H_d)$；捏合中允许非线性阻尼过冲下探至 `0.72 × s_fit`，松手触发一次 `HapticFeedback.mediumImpact()` 并以 `~240ms` 弹性缓动吸附回 $s_{\text{fit}}$；放大态超界平移松手亦平滑回弹至合法四边边界 | 竖屏确保画面最小不窄于手机屏幕，横屏确保完整适配可视区；既提供苹果 `UIScrollView` 式物理拉扯感，又杜绝缩成邮票或把画面拖出视口丢失 |
+| **G4** | **纯 Flutter 零跨层侵入** | 0 Rust 改动、0 FRB 导出、0 `libs/hbb_common` 改动；完整复用既有 macOS 被控端双轴像素级 `trackpad`（含 6 阶段 `scroll_phase` / `momentum_phase`）与 `"inverted"` 协议字段 | 无需重编 iOS Rust 静态库，不触及服务端及 Rust 编码/传输/输入热路径 |
+
+#### 1. 视口缩放底线、阻尼过冲与松手震动吸附
+- **适应比例与缩放区间**：
+  - 设视口可用尺寸为 $(W_v, H_v)$，远程桌面逻辑尺寸为 $(W_d, H_d)$，适应比例 $s_{\text{fit}} = \min(W_v / W_d,\; H_v / H_d)$，放大上限 $s_{\max} = \max(1.5,\; \max(W_v / W_d,\; H_v / H_d))$。
+  - **稳态合法缩放区间**：$[s_{\text{fit}},\; s_{\max}]$（`resolveVibeMobileScaleBounds` 暴露 `minScale = s_fit`、`minOvershootScale = 0.72 * s_fit`、`maxScale = s_max`，对非法/零尺寸保持既有安全兜底）。
+- **捏合中阻尼过冲（`computeVibeIosRubberBandPinchScale`）**：
+  - 当缩放比例位于 $[s_{\text{fit}},\; s_{\max}]$ 时执行 `1:1` 精准双指锚点缩放；
+  - 当向内捏合使目标比例落入 $[s_{\text{overshoot}},\; s_{\text{fit}})$ 时，施加随接近下限而递减的渐进阻尼系数（绝不低于 $s_{\text{overshoot}} = 0.72 \times s_{\text{fit}}$）；反向张开时平滑无跳变恢复至 $s_{\text{fit}}$ 以上。
+- **松手回弹、触觉反馈与四边边界夹紧（`onPinchEnd` + `computeVibeIosViewportSnapTarget`）**：
+  - 双指视口手势在**任一手指抬起或双指全部抬起**时立即触发 `onPinchEnd()`（不再等待剩余单指抬起，且残余单指切入消费态防跳光标）：
+    1. **缩小越界（`scale < s_fit - 1e-4`）**：立即触发一次 `HapticFeedback.mediumImpact()`（"碰"的一下），并启动约 `240ms` 阻尼缓动动画（`Curves.easeOutCubic`）将画布平滑弹性吸附至 `targetScale = s_fit` 及目标位置 `(targetX, targetY)`；
+    2. **平移边界夹紧（任意稳态 `scale >= s_fit`）**：
+       - 水平轴：若 $W_{\text{img}} \le W_v$ 则居中 $X_{\text{target}} = (W_v - W_{\text{img}}) / 2$；否则钳入 $[W_v - W_{\text{img}},\; 0]$；
+       - 垂直轴：若底部面板处于展开态（§3.5 活跃），直接联动 `computeVibeIosSoftKeyboardCanvasShift` 对齐磁吸紧贴 / 无黑缝区间；否则若 $H_{\text{img}} \le H_v$ 则居中 $Y_{\text{target}} = (H_v - H_{\text{img}}) / 2$，否则钳入 $[H_v - H_{\text{img}},\; 0]$；
+       - 若实际偏移超 `0.5pt` 则平滑动画归位（纯平移归位不重复震动）。
+    3. **Metal 零帧滞后与可打断性**：回弹动画每帧更新 `CanvasModel.update(x, y, scale)` 并同帧调用 `_syncIosMetalCanvasNow()`；动画期间若用户再次触碰屏幕（`onPointerDown`）或发生旋屏 / 切屏 / `dispose`，立即中止动画把控制权无延迟归还手指。
+
+#### 2. 双模式统一单指长按震动左键拖拽（选文字 / 拖窗口）
+- **触发条件**：单指按下后在 `kLongPressDragMs = 380ms` 内保持累计位移 `<= kTapMaxMovementPt (10.0pt)` 且 `!isViewOnly`。
+- **触发与拖动行为**：
+  - 定时器命中时立即触发 `onLongPressDragHaptic`（绑定 `HapticFeedback.mediumImpact()`）：
+    - **`trackpad`（鼠标指针模式）**：状态切入 `_TouchPhase.longPressDrag`（纳入 `isDragActive == true`），调用 `onLeftDragStart()` 发送 `mousedown(left)`；随后单指滑动持续通过 `onRelativeCursorMove` 驱动远端光标移动，低速段（`<= 120 pt/s`）保持 `0.85×–1.0×` 精准倍率便于按字框选；
+    - **`direct`（屏幕触控模式）**：状态切入 `_TouchPhase.directDrag`（纳入 `isDragActive == true`），调用 `onDirectDragStart(active.local)` 经 `VibeIosDirectDragGuard` 串行发送 `move -> mousedown(left)`，随后单指滑动持续调用 `onDirectDragUpdate(localPosition)` 精准拖选或拖窗。
+- **零卡键安全兜底**：
+  - 长按震动后若原地直接松手，正常触发 `onLeftDragEnd` / `onDirectDragEnd` 发送 `mouseup(left)`（自然退化为一次干净左键点击）；
+  - 手指抬起、`pointerCancel`、第二指落下、切换模式、切入 `viewOnly`、外接物理鼠键接管或 `dispose` 全路径 **100% 取消定时器并成对释放左键**，绝不向远端 Mac 留下悬空按下态；
+  - 既有「双击不放（`tapAndDrag`）」、「按住悬浮左键 + 另一指划屏」与 `direct` 模式直接滑动拖拽全部兼容保留；右键统一由双指轻点（与悬浮右键按钮）触发，彻底移除旧 `direct` 长按弹右键的冲突分支。
+
+#### 3. 双指长按震动锁定全向滚动 & 类 Mac 畅滚引擎
+- **双指状态机（选项 A · 纯净解耦）**：
+  - 2 指落屏进入 `_TouchPhase.twoFingerPending`（记录起始质心、起始间距与时间戳），在 `!isViewOnly` 时启动 `kTwoFingerLongPressScrollMs = 260ms` 定时器：
+    1. **直接捏/拖 → 本地视口控制（`_TouchPhase.twoFingerViewport`）**：在 `260ms` 到期前，只要质心位移 `>= 10pt`、间距变化 `>= 14pt` 或间距比例变化 `>= 10%`，立即取消长按定时器与延迟右键定时器，切入 `_TouchPhase.twoFingerViewport`，持续派发 `onPinchZoom(scaleRatio, centroid, centroidDelta)` 实现流畅缩放 + 放大态自由拖画布，任一指离屏即触发 `onPinchEnd()`；
+    2. **轻点 → 右键 / 双击 → 重置**：在 `280ms` 内基本静止并双指抬起，维持既有「双指轻点 = 右键」「双指双击 = 重置缩放」（放大态延迟防误弹右键护栏完整保留）；
+    3. **长按停顿 `260ms` → 震动锁定远端滚动（`_TouchPhase.twoFingerScroll`）**：到期时两指仍在屏上且质心位移 `<= 12pt`、间距变化 `<= 14pt`，立即取消延迟右键定时器、触发 `HapticFeedback.mediumImpact()`、切入 `_TouchPhase.twoFingerScroll`、调用 `onTwoFingerScrollStart()` 并将基准质心重置为当前位置；此后双指任意上下、左右或斜向滑动均 100% 走 `onTwoFingerScrollUpdate(delta, timestampUs)`，**期间即使两指间距自然变化也绝不跳回缩放**；任一指抬起或取消时立即触发 `onTwoFingerScrollEnd()` 进入惯性滑行并将残余单指切入消费态。
+- **全向畅滚增益、智能主轴防抖与抗尾帧掉速惯性**：
+  - **视口感知补偿**：`viewportBoost = clamp(0.65 / sqrt(max(canvasScale, 0.08)), 1.25, 2.4)`，消除小屏缩小视口下 1:1 透传导致的视觉滚距缩水；
+  - **类 Mac 速度加速曲线（`computeVibeIosScrollDelta`）**：
+    - 慢速精调（`<= 100 pt/s`）：`1.25× → 1.8×`（逐行精读不飘）；
+    - 中速浏览（`100 – 550 pt/s`）：平滑 Hermite 升至 `4.2×`（一划稳过半屏至一屏）；
+    - 快速甩动（`> 550 pt/s`）：平滑渐进至上限 `6.0×`，单帧步长上限钳位 `±240px` 防异常时间戳毛刺；
+  - **上下左右双轴 + 智能主轴防抖**：初始累积 `12pt` 判定方向，与水平或垂直轴夹角 `< 20°` 时温和锁定主轴防上下翻代码时左右乱晃；若正交位移持续超过 `24pt` 或初始即为斜滑，平滑解锁自由 2D 全向滚动；
+  - **抗尾帧掉速惯性**：在近 `70ms` 时间窗口内缓存有效速度样本，过滤松手前最后一两帧因一指早离屏造成的骤降零速样本，抬手后以 `tau = 0.36s` 指数衰减发送 `momentum_begin` → `momentum_continue` → `momentum_end`，任意新触摸落屏立即中止惯性；
+  - **方向元数据与滚轮条协同**：发送 `trackpad` JSON 显式携带 `"inverted": "${_naturalScroll ? 'true' : 'false'}"` 令被控 Mac AppKit 方向元数据 100% 准确；右侧悬浮滚轮条复用增益曲线保持顺滑一致；同步更新「操作 → 更多 → 触控与浮键手势速查」双语 `VibeL10n` 文案。
+
+#### 4. 明确边界（Explicit Non-Goals）
+- 不改动 Rust 核心、FRB 导出、`libs/hbb_common` 或服务端协议；
+- 不新增用户可见的手势灵敏度/时长配置滑块或设置项噪音（出厂参数直接调至最佳默认值）；
+- 不修改旧版上游 `remote_page.dart` / `view_camera_page.dart` 行为，不引入 Android / Windows / Linux 触控适配，不在远控视频画布之上添加 `BackdropFilter`。
+
+---
+
 ## 4. 跨层契约与零回归配置键（Locked Contract）
 
 - **0 新增 FRB、0 改动 `libs/hbb_common`、0 改动 `src/`、0 改动 `deploy/`**。
@@ -315,3 +378,4 @@
 4. **内置 2 页 Mac 电脑键盘**：切至「电脑键盘」，Page 1 输入编程符号（`{}` `[]` `=>` `_`）、单次点 `⌘`+`C`/`V`/`Z` 自动释锁、勾选「组合键模式」连按多组快捷键、`×` 关闭后绝无卡键；左滑至 Page 2 验证 `Esc`/`Tab`/`⌘L`/`⌘K`/`F1–F12`/方向键长按连发。
 5. **统一「操作」Sheet 全能力零回归**：验证 `退出远控` / `旋转屏幕` / `声音` / `仅观看` / `小窗 PiP` / `屏幕触控↔鼠标指针` / `显示鼠标按键` 及 6 大分组子页（画质 Metal Display P3 & CAS、多屏与虚拟屏、剪贴板粘贴、隐私黑屏与锁屏、端口转发应用内 Safari / 文件 / 终端 / 长 Prompt 工具、链路诊断）全部畅通。
 6. **底部面板磁吸紧贴与零黑缝回归（`IOS-16`）**：竖屏下依次验证弹出「输入法」（搜狗/苹果拼音及其高度变化）、切换「电脑键盘」、开关内嵌快捷条、展开「操作」Bottom Sheet 并切换 6 大子页——Mac 画面底边始终零缝隙紧贴面板顶边（绝不顶到最上方留黑洞），收起后平滑复位；横屏与捏合放大态同样零黑缝，双指双击复位与缩放后关闭不跳位。
+7. **触控手势物理手感与视口缩放回归（`IOS-17`）**：① 竖屏/横屏双指捏合缩小至小于屏幕宽/适配区时呈现明显阻尼感，松手瞬间触发「碰」震动并平滑弹回最小适配尺寸（绝不悬空缩成小块），放大后拖出边界松手平滑归位；② 鼠标指针与屏幕触控双模式下，单指长按震动后滑动即可精准框选文字与拖动窗口，松手/多指打断零卡左键；③ 双指直接捏/拖流畅缩放与平移画布绝不误滚，双指轻点触发右键，双指长按震动后上下左右畅快滚动且一划距离与惯性媲美 Mac 触控板。
