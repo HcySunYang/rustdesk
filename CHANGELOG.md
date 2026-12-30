@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed
+- **版本、官网与 TestFlight 构建号同步至 `v1.5.49+121`**：同步 `Cargo.toml` / `Cargo.lock`、`flutter/pubspec.yaml`、`portal/package.json`、`portal/*.html` 至 `v1.5.49` / `1.5.49+121`，并在 `docs/viberemote/infra/deployment-log.md` 留存 `KBD-1` macOS 公证 DMG 官网发布与 iOS TestFlight 上传记录。
 - **iOS TestFlight 构建号与发布留证同步至 `v1.5.48+120`**：同步 `flutter/pubspec.yaml` 至 `1.5.48+120`，并在 `docs/viberemote/infra/deployment-log.md` 留存 `IOS-16` TestFlight 上传记录。
 - **版本与官网同步至 `v1.5.48+119`**：同步 `Cargo.toml` / `Cargo.lock`、`flutter/pubspec.yaml`、`portal/package.json`、`portal/*.html` 至 `v1.5.48`，并在 `docs/viberemote/infra/deployment-log.md` 留存 macOS `v1.5.48` 公证 DMG 官网发布记录。
 - **macOS 进阶模块生产化脱敏与原生 Runner 清零（MAC-2）**：
@@ -30,6 +31,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - 清洗全量 iOS PRD 自夸/防御性/架构解释文案及残留占位文案，并规范化 iOS 设备卡片 `macos / MacOS` 重复系统前缀展示。
 
 ### Fixed
+- **共享键鼠连接成功瞬间与断开时误触发自动锁屏根治**（`src/server/connection.rs`、`src/client.rs`）：
+  - **服务端收紧认证前与会话类型锁屏边界**：`Connection::start_with_kcp` 无条件初始化 `lock_after_session_end = false`，改为在 `send_logon_response_and_keep_alive` 完成鉴权且确认 `AuthConnType::Remote && !disable_video` 后再装载宿主机 `host_auto_lock_on_disconnect()` 策略，并在动态切换 `disable_video` 时同步清零/重载；`should_lock_on_close` 显式要求 `authorized && !disable_video`，新增 `count_other_video_remote_conns` 仅统计活跃视频远控会话，虚拟屏回收同步受 `authorized && is_remote() && !disable_video` 守卫，彻底杜绝多路径 P2P 竞速败者/未鉴权连接关闭或无视频 KVM 会话误锁宿主机与误触虚拟屏。
+  - **客户端显式清零 KVM 隐私/锁屏语义并向下兼容旧对端**：`LoginConfigHandler::enable_kvm_headless_mode()` 在内存中清零 `privacy_mode` 与 `lock_after_session_end`（不污染磁盘 `peers/<id>.toml`），并在 `disable_video` 的 `OptionMessage` 中显式发送 `lock_after_session_end = BoolOption::No`，同步补齐服务端与客户端回归单测。
 - **全保真硬件级 Mac 键盘与组合键修复（KBD-1）**：
   - **Rust 客户端原生 `KeyboardMode::Map` 派发与会话虚拟修饰键同步**（`src/ui_session_interface.rs`）：面向 macOS 对端且支持 `Map` 模式时，将 `Session::input_key` 统一映射至硬件虚拟键码（`kVK_*`，覆盖全量字母/数字/编程符号/方向导航/`F1–F12`/`CapsLock`/左右修饰键），`press == true` 按真实硬件时序发送 `修饰键 Down → 主键 Down/Up → 修饰键 Up（逆序）`，`press == false` 直发单条 `Map(kVK_*, down)`；新增无锁 `Session::held_virtual_modifiers`（`Arc<AtomicU8>`）并在 `Session::send_mouse` 中合并入 `MouseEvent.modifiers`（在 `close` / `reconnect` / `io_loop` 退出清零），消除 macOS `fix_modifiers` 在点击/拖拽前误释放虚拟修饰键的缺陷。
   - **iOS「电脑键盘」真实修饰键按放与防粘键闭环**（`vibe_ios_virtual_mac_keyboard.dart`、`vibe_ios_remote_page.dart`）：单发模式保持本地预锁（避免取消 `Shift` 误切远端中文输入法），点击画布时经 `runWithOneShotModifiers` 严格串行 `await` 修饰键按下 → 点击 → 抬起；组合键模式实时向远端发送修饰键 `down`/`up` 并经 `liveHeldModifiers` 过滤防提前释放，支持 `Ctrl+←/→` 连按切屏、`⌘+Tab` 常驻切应用与 `⌘/⇧/⌥/⌃+Click/Drag`；在 `dispose()` 与文件传输交接中先 `clearModifiersAndWait()` 完成释放再 `sessionClose`，并订阅 `vibeReconnectState` 在断连重连及关坞/切页/退后台全路径防粘键。

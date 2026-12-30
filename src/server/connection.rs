@@ -719,9 +719,6 @@ impl Connection {
             last_test_delay: None,
             pending_test_delay_id: None,
             network_delay: 0,
-            #[cfg(target_os = "macos")]
-            lock_after_session_end: Self::host_auto_lock_on_disconnect(),
-            #[cfg(not(target_os = "macos"))]
             lock_after_session_end: false,
             show_remote_cursor: false,
             follow_remote_cursor: false,
@@ -3023,6 +3020,10 @@ impl Connection {
         let mut msg_out = Message::new();
         msg_out.set_login_response(res);
         self.send(msg_out).await;
+        #[cfg(target_os = "macos")]
+        if self.authed_conn_type() == Some(AuthConnType::Remote) && !self.disable_video {
+            self.lock_after_session_end = Self::host_auto_lock_on_disconnect();
+        }
         self.update_scoped_login_options().await;
         if let Some((dir, show_hidden)) = self.file_transfer.clone() {
             self.keyboard = false;
@@ -6107,6 +6108,7 @@ impl Connection {
                 let next = q == BoolOption::Yes;
                 if next && !self.disable_video {
                     self.disable_video = true;
+                    self.lock_after_session_end = false;
                     if let Some(authed) = self.authed_conn_id.as_mut() {
                         authed.unregister_video_qos();
                         authed.set_disable_video(true);
@@ -6136,6 +6138,10 @@ impl Connection {
                     }
                 } else if !next && self.disable_video {
                     self.disable_video = false;
+                    #[cfg(target_os = "macos")]
+                    if self.authed_conn_type() == Some(AuthConnType::Remote) {
+                        self.lock_after_session_end = Self::host_auto_lock_on_disconnect();
+                    }
                     if let Some(authed) = self.authed_conn_id.as_mut() {
                         authed.ensure_video_qos_registered();
                         authed.set_disable_video(false);
@@ -6195,9 +6201,11 @@ impl Connection {
                 ));
             }
         }
-        if let Ok(q) = o.lock_after_session_end.enum_value() {
-            if q != BoolOption::NotSet {
-                self.lock_after_session_end = q == BoolOption::Yes;
+        if !self.disable_video {
+            if let Ok(q) = o.lock_after_session_end.enum_value() {
+                if q != BoolOption::NotSet {
+                    self.lock_after_session_end = q == BoolOption::Yes;
+                }
             }
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -6671,19 +6679,33 @@ impl Connection {
     }
 
     #[inline]
+    fn count_other_video_remote_conns(conns: &[AuthedConn], my_id: i32) -> usize {
+        conns
+            .iter()
+            .filter(|c| {
+                c.conn_type == AuthConnType::Remote && !c.disable_video && c.conn_id != my_id
+            })
+            .count()
+    }
+
+    #[inline]
     fn should_lock_on_close(
         lock: bool,
+        authorized: bool,
         lock_after_session_end: bool,
         keyboard: bool,
         is_remote: bool,
+        disable_video: bool,
         session_reconnected: bool,
-        other_remote_count: usize,
+        other_video_remote_count: usize,
     ) -> bool {
-        lock && lock_after_session_end
+        lock && authorized
+            && lock_after_session_end
             && keyboard
             && is_remote
+            && !disable_video
             && !session_reconnected
-            && other_remote_count == 0
+            && other_video_remote_count == 0
     }
 
     async fn on_close(&mut self, reason: &str, lock: bool) {
@@ -6713,19 +6735,17 @@ impl Connection {
         crate::audio_service::set_voice_call_input_device(None, true);
         log::info!("#{} Connection closed: {}", self.inner.id(), reason);
         let my_id = self.inner.id();
-        let other_remote_count = AUTHED_CONNS
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|c| c.conn_type == AuthConnType::Remote && c.conn_id != my_id)
-            .count();
+        let other_video_remote_count =
+            Self::count_other_video_remote_conns(&AUTHED_CONNS.lock().unwrap(), my_id);
         if Self::should_lock_on_close(
             lock,
+            self.authorized,
             self.lock_after_session_end,
             self.keyboard,
             self.is_remote(),
+            self.disable_video,
             raii::AuthedConnID::session_reconnected(my_id, &self.session_key()),
-            other_remote_count,
+            other_video_remote_count,
         ) {
             #[cfg(target_os = "macos")]
             privacy_mode::macos::turn_off_before_lock(my_id);
@@ -6747,7 +6767,12 @@ impl Connection {
         }
         #[cfg(target_os = "macos")]
         {
-            if other_remote_count == 0 && virtual_display_manager::macos::has_any_active() {
+            if self.authorized
+                && self.is_remote()
+                && !self.disable_video
+                && other_video_remote_count == 0
+                && virtual_display_manager::macos::has_any_active()
+            {
                 let _ = tokio::task::spawn_blocking(virtual_display_manager::reset_all).await;
             }
         }
@@ -11024,25 +11049,68 @@ mod test {
             ""
         ));
 
-        // Lock only when the last active remote session closes cleanly (not reconnected, not auxiliary).
+        // Lock only when the last active *authorized video* remote session closes cleanly
+        // (never for unauthenticated transport-race losers, failed logins, auxiliary sessions,
+        // or headless KVM/Input Share sessions).
         assert!(Connection::should_lock_on_close(
-            true, true, true, true, false, 0
+            true, true, true, true, true, false, false, 0
+        ));
+        // Unauthenticated connection (e.g. P2P multi-path race loser dropped before login)
+        // must NEVER lock the host screen.
+        assert!(!Connection::should_lock_on_close(
+            true, false, true, true, true, false, false, 0
+        ));
+        // Headless KVM (disable_video = true) must NEVER trigger remote-desktop disconnect lock.
+        assert!(!Connection::should_lock_on_close(
+            true, true, true, true, true, true, false, 0
         ));
         assert!(!Connection::should_lock_on_close(
-            true, true, true, true, false, 1
+            true, true, true, true, true, false, false, 1
         ));
         assert!(!Connection::should_lock_on_close(
-            true, true, true, false, false, 0
+            true, true, true, true, false, false, false, 0
         ));
         assert!(!Connection::should_lock_on_close(
-            true, true, true, true, true, 0
+            true, true, true, true, true, false, true, 0
         ));
         assert!(!Connection::should_lock_on_close(
-            true, false, true, true, false, 0
+            true, true, false, true, true, false, false, 0
         ));
         assert!(!Connection::should_lock_on_close(
-            false, true, true, true, false, 0
+            false, true, true, true, true, false, false, 0
         ));
+
+        // Only other active video remote sessions count toward multi-window suppression;
+        // persistent headless KVM and auxiliary sessions must not count.
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mk = |conn_id, conn_type, disable_video| AuthedConn {
+            conn_id,
+            conn_type,
+            disable_video,
+            session_key: SessionKey {
+                peer_id: format!("peer-{conn_id}"),
+                name: String::new(),
+                session_id: conn_id as u64,
+            },
+            sender: tx.clone(),
+            printer: false,
+        };
+        let conns = vec![
+            mk(1, AuthConnType::Remote, false),
+            mk(2, AuthConnType::Remote, true),
+            mk(3, AuthConnType::FileTransfer, false),
+            mk(4, AuthConnType::Remote, false),
+        ];
+        assert_eq!(Connection::count_other_video_remote_conns(&conns, 1), 1);
+        assert_eq!(Connection::count_other_video_remote_conns(&conns, 2), 2);
+        let only_self_and_kvm = vec![
+            mk(1, AuthConnType::Remote, false),
+            mk(2, AuthConnType::Remote, true),
+        ];
+        assert_eq!(
+            Connection::count_other_video_remote_conns(&only_self_and_kvm, 1),
+            0
+        );
     }
 }
 

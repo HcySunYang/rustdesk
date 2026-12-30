@@ -3788,6 +3788,8 @@ impl LoginConfigHandler {
         self.config.disable_clipboard.v = false;
         self.config.enable_file_copy_paste.v = true;
         self.config.view_only.v = false;
+        self.config.privacy_mode.v = false;
+        self.config.lock_after_session_end.v = false;
     }
 
     pub(crate) fn hot_swap_binding_inputs(&self) -> (u64, String, String) {
@@ -4355,6 +4357,7 @@ impl LoginConfigHandler {
             msg.disable_keyboard = BoolOption::No.into();
             msg.disable_clipboard = BoolOption::No.into();
             msg.enable_file_transfer = BoolOption::Yes.into();
+            msg.lock_after_session_end = BoolOption::No.into();
             return Some(msg);
         }
         let public_non_direct = using_public_server && self.direct != Some(true);
@@ -7528,11 +7531,23 @@ mod auto_login_tests {
         saved.view_only.v = true;
         saved.disable_clipboard.v = true;
         saved.disable_audio.v = false;
+        saved.privacy_mode.v = true;
+        saved.lock_after_session_end.v = true;
         saved.store(&peer_id);
 
         let mut lc = LoginConfigHandler::default();
         lc.id = peer_id.clone();
+        lc.config = saved.clone();
         lc.enable_kvm_headless_mode();
+
+        let kvm_opt = lc.get_option_message(true).expect("expected KVM OptionMessage");
+        assert_eq!(kvm_opt.disable_video.enum_value(), Ok(BoolOption::Yes));
+        assert_eq!(
+            kvm_opt.lock_after_session_end.enum_value(),
+            Ok(BoolOption::No)
+        );
+        assert!(!lc.get_toggle_option("privacy-mode"));
+        assert!(!lc.get_toggle_option("lock-after-session-end"));
 
         let mut pi = PeerInfo::default();
         pi.username = "tester".to_owned();
@@ -7546,12 +7561,16 @@ mod auto_login_tests {
         assert!(!lc.disable_clipboard.v);
         assert!(!lc.view_only.v);
         assert!(lc.disable_audio.v);
+        assert!(!lc.privacy_mode.v);
+        assert!(!lc.lock_after_session_end.v);
 
         let reloaded = PeerConfig::load(&peer_id);
         assert!(!reloaded.enable_file_copy_paste.v);
         assert!(reloaded.view_only.v);
         assert!(reloaded.disable_clipboard.v);
         assert!(!reloaded.disable_audio.v);
+        assert!(reloaded.privacy_mode.v);
+        assert!(reloaded.lock_after_session_end.v);
     }
 
     #[test]
