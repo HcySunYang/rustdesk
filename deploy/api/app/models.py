@@ -85,6 +85,12 @@ class Device(Base):
     platform: Mapped[str] = mapped_column(String(32), nullable=False, default="")
     last_ip: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     active_conns_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    remote_sessions_json: Mapped[str] = mapped_column(
+        Text, nullable=False, default="[]", server_default="[]"
+    )
+    pending_disconnect_json: Mapped[str] = mapped_column(
+        Text, nullable=False, default="{}", server_default="{}"
+    )
     sysinfo_reported: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     sysinfo_updated_at: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     last_heartbeat_at: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)

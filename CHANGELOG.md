@@ -70,6 +70,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **iOS 链路直连/中继判定一致性**：新增单一判定源 `resolveIsDirectRoute()`，统一 `VibeIosDiagnosticsSheet` 与 `VibeIosActionSheet` 的直连/中继判定，修复 Tailscale DERP / PeerRelay 在 `direct = true` 下被误判为绿色直连的问题。
 
 ### Added
+- **`vr/api` 活跃远控状态存储与「断开所有远控」服务端接口（TO-2）**：
+  - **数据模型与零停机 Alembic 迁移**（`deploy/api/app/models.py`、`deploy/api/alembic/versions/0003_device_remote_sessions.py`）：在 `devices` 表新增 `remote_sessions_json`（默认 `'[]'`）与 `pending_disconnect_json`（默认 `'{}'`）两列，兼容 PostgreSQL 18 零停机加列与 SQLite 升降级回滚。
+  - **心跳会话清洗存储与待断开指令原子消费**（`deploy/api/app/db.py`、`deploy/api/app/main.py`）：扩展 `POST /api/heartbeat` 对可选 `remote_sessions` 执行上限 `16` 条、6 字段白名单、ASCII 控制字符清理与长度截断（`peer_id ≤ 64`、`peer_name ≤ 64`、`platform ≤ 32`），100% 兼容旧版仅上报 `conns` 客户端；同事务原子读取并消费未过期的 `pending_disconnect_json`（`disconnect_all` 合并本次活跃远控 `conn_id`，去重排序通过 `"disconnect": [int]` 下发并即时清空，过期自动丢弃清理）。
+  - **多租户设备状态展示与一键断开接口**（`deploy/api/app/main.py`、`deploy/api/app/db.py`）：扩展 `GET /api/vr/devices` 仅对当前账号已绑定且在线设备返回 `remote_sessions`，离线或未绑定设备强制返回空 `remote_sessions` 与 `active_conns`；新增 `POST /api/vr/devices/{device_id}/disconnect-all` 严格校验登录态（`401`）、`device_id` 格式（`400`）与 `UserDevice` 归属（`403 DEVICE_NOT_BOUND`），在线设备写入 `30s` TTL 待断开指令，离线设备幂等返回。
+  - **服务端单元与集成测试**（`deploy/api/tests/test_remote_sessions.py`）：补齐 Alembic `0003` 存量升级/回滚与 PostgreSQL 离线 DDL、白名单清洗、旧端兼容、多租户隔离与离线清零、`disconnect-all` 鉴权与幂等、TTL 边界/UUID 防伪造及多线程并发单次下发测试（`pytest deploy/api/tests/` 全量 `70/70` 通过）。
 - **远程桌面单控独占、原子接管协议与心跳活跃远控同步（TO-1）**：
   - 新增跨层规格书 `docs/viberemote/session-takeover-spec.md`（同步索引至 `AGENTS.md`、修订 `docs/viberemote/privacy-mode-resilience-spec.md` D2 策略，并在 `docs/outline.json` / `docs/outline-archive.json` 归档既有已完成特性并登记 `session-takeover` 特性 `TO-1 ~ TO-3`）。
   - **Protobuf 零版本硬编码三态协商**（`libs/base/protos/message.proto`、`src/server/connection.rs`）：在 `OptionMessage` 新增 `BoolOption takeover_active_session = 25`（`NotSet` 旧版兼容 / `No` 探询 / `Yes` 显式确认接管），同步纳入 `is_supported_decoding_only_option`、`option_has_non_view_camera_login_field` 与 `option_has_non_terminal_login_field` 作用域白名单守卫（零改动 `libs/hbb_common`）。

@@ -26,12 +26,15 @@ from app.db import (
     AccountDisabledError,
     Database,
     DeviceLimitExceededError,
+    DeviceNotBoundError,
     DeviceOwnershipMismatchError,
     DeviceQuotaExceededError,
     InvalidInviteError,
     InviteRequiredError,
+    PENDING_DISCONNECT_TTL_SECONDS,
     PhoneAlreadyRegisteredError,
     RegistrationClosedError,
+    sanitize_remote_sessions,
 )
 from app.security import (
     ACCESS_PASS_RE,
@@ -2140,14 +2143,19 @@ def create_app(
                 if isinstance(entry, int) and not isinstance(entry, bool):
                     active_conns.append(entry)
 
+        remote_sessions: list[dict[str, Any]] | None = None
+        if "remote_sessions" in payload and isinstance(payload["remote_sessions"], list):
+            remote_sessions = sanitize_remote_sessions(payload["remote_sessions"])
+
         client_ip = get_client_ip(request)
         try:
-            has_sysinfo = await asyncio.to_thread(
+            has_sysinfo, disconnect_ids = await asyncio.to_thread(
                 db.upsert_heartbeat,
                 device_id=device_id,
                 device_uuid=device_uuid,
                 active_conns=active_conns,
                 last_ip=client_ip,
+                remote_sessions=remote_sessions,
             )
         except DeviceOwnershipMismatchError:
             return _error_response(
@@ -2158,9 +2166,10 @@ def create_app(
         except DeviceLimitExceededError:
             return _error_response(429, "Device limit exceeded", "DEVICE_LIMIT_EXCEEDED")
 
-        if not has_sysinfo:
-            return JSONResponse(status_code=200, content={"sysinfo": 1})
-        return JSONResponse(status_code=200, content={"modified_at": 0})
+        resp_content: dict[str, Any] = {"sysinfo": 1} if not has_sysinfo else {"modified_at": 0}
+        if disconnect_ids:
+            resp_content["disconnect"] = disconnect_ids
+        return JSONResponse(status_code=200, content=resp_content)
 
     @app.post("/api/audit")
     @app.post("/api/audit/{typ}")
@@ -2222,7 +2231,8 @@ def create_app(
                     "in_address_book": peer is not None,
                     "online": online,
                     "last_heartbeat_at": last_hb,
-                    "active_conns": list(dev["active_conns"]) if dev else [],
+                    "active_conns": list(dev["active_conns"]) if (dev and online) else [],
+                    "remote_sessions": list(dev["remote_sessions"]) if (dev and online) else [],
                     "alias": alias,
                     "hostname": (
                         str(peer.get("hostname", ""))
@@ -2312,6 +2322,49 @@ def create_app(
                 "offline": offline,
                 "ttl_seconds": cfg.heartbeat_ttl_seconds,
                 "server_time": now,
+            },
+        )
+
+    @app.post("/api/vr/devices/{device_id}/disconnect-all")
+    async def vr_device_disconnect_all(request: Request, device_id: str) -> JSONResponse:
+        auth = await authenticate_async(request)
+        if auth is None:
+            return unauthorized_response()
+        _tok, _sess, user = auth
+
+        if not DEVICE_ID_RE.fullmatch(device_id):
+            return _error_response(400, "Invalid device_id", "INVALID_DEVICE_ID")
+
+        try:
+            queued, online, session_count = await asyncio.to_thread(
+                db.queue_device_disconnect_all,
+                user_id=user["id"],
+                device_id=device_id,
+                heartbeat_ttl_seconds=cfg.heartbeat_ttl_seconds,
+                disconnect_ttl_seconds=PENDING_DISCONNECT_TTL_SECONDS,
+            )
+        except DeviceNotBoundError:
+            return _error_response(
+                403,
+                "Device is not bound to current account",
+                "DEVICE_NOT_BOUND",
+            )
+
+        logger.info(
+            "User uid=%s disconnect-all device_id=%s online=%s queued=%s session_count=%d",
+            user["id"],
+            device_id,
+            online,
+            queued,
+            session_count,
+        )
+        return JSONResponse(
+            status_code=200,
+            content={
+                "ok": True,
+                "queued": queued,
+                "online": online,
+                "session_count": session_count,
             },
         )
 

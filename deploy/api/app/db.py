@@ -36,6 +36,14 @@ from app.models import (
 
 STALE_DEVICE_EVICTION_SECONDS = 30 * 86400
 MAX_CONNECT_TICKETS_PER_USER = 64
+MAX_REMOTE_SESSIONS_ITEMS = 16
+MAX_REMOTE_SESSION_SCAN_ITEMS = 64
+MAX_REMOTE_SESSION_PEER_ID_LEN = 64
+MAX_REMOTE_SESSION_PEER_NAME_LEN = 64
+MAX_REMOTE_SESSION_PLATFORM_LEN = 32
+PENDING_DISCONNECT_TTL_SECONDS = 30
+_MAX_I32 = 2_147_483_647
+_MAX_UNIX_TS = 9_999_999_999
 AVATAR_COLORS = ("orbit", "aurora", "prism", "nebula", "cobalt", "jade")
 
 
@@ -69,6 +77,10 @@ class PhoneAlreadyRegisteredError(Exception):
 
 class DeviceOwnershipMismatchError(Exception):
     """Raised when a device_id is presented with a missing or mismatched hardware device_uuid."""
+
+
+class DeviceNotBoundError(Exception):
+    """Raised when a user attempts to operate on a device not bound to their account."""
 
 
 class AccessPassNotFoundError(Exception):
@@ -153,6 +165,97 @@ def _session_to_dict(sess: UserSession) -> dict[str, Any]:
     }
 
 
+def _clean_session_str(value: Any, max_len: int) -> str:
+    if not isinstance(value, str):
+        return ""
+    bounded = value[: max_len * 4]
+    cleaned = "".join(ch for ch in bounded if ord(ch) >= 32 and ord(ch) != 127).strip()
+    return cleaned[:max_len]
+
+
+def _is_valid_conn_id(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= _MAX_I32
+
+
+def sanitize_remote_sessions(raw: Any) -> list[dict[str, Any]]:
+    """Validate and sanitize optional heartbeat `remote_sessions` with strict field whitelist."""
+    if not isinstance(raw, list):
+        return []
+    cleaned: list[dict[str, Any]] = []
+    seen_conn_ids: set[int] = set()
+    for entry in raw[:MAX_REMOTE_SESSION_SCAN_ITEMS]:
+        if len(cleaned) >= MAX_REMOTE_SESSIONS_ITEMS:
+            break
+        if not isinstance(entry, dict):
+            continue
+        raw_cid = entry.get("conn_id")
+        if not _is_valid_conn_id(raw_cid):
+            continue
+        conn_id = int(raw_cid)
+        if conn_id in seen_conn_ids:
+            continue
+        seen_conn_ids.add(conn_id)
+
+        raw_privacy = entry.get("privacy_mode")
+        privacy_mode = raw_privacy if isinstance(raw_privacy, bool) else False
+
+        raw_ts = entry.get("connected_at")
+        if isinstance(raw_ts, int) and not isinstance(raw_ts, bool) and 0 <= raw_ts <= _MAX_UNIX_TS:
+            connected_at = int(raw_ts)
+        else:
+            connected_at = 0
+
+        cleaned.append(
+            {
+                "conn_id": conn_id,
+                "peer_id": _clean_session_str(entry.get("peer_id"), MAX_REMOTE_SESSION_PEER_ID_LEN),
+                "peer_name": _clean_session_str(
+                    entry.get("peer_name"), MAX_REMOTE_SESSION_PEER_NAME_LEN
+                ),
+                "platform": _clean_session_str(
+                    entry.get("platform"), MAX_REMOTE_SESSION_PLATFORM_LEN
+                ),
+                "privacy_mode": privacy_mode,
+                "connected_at": connected_at,
+            }
+        )
+    return cleaned
+
+
+def _parse_remote_sessions_json(raw: str | None) -> list[dict[str, Any]]:
+    if not raw or raw == "[]":
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    return sanitize_remote_sessions(parsed)
+
+
+def _parse_pending_disconnect_json(raw: str | None, now: int) -> tuple[bool, list[int]] | None:
+    """Parse `pending_disconnect_json` and return `(disconnect_all, conn_ids)` if unexpired."""
+    if not raw or raw == "{}":
+        return None
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, dict) or not parsed:
+        return None
+    expires_at = parsed.get("expires_at")
+    if not isinstance(expires_at, int) or isinstance(expires_at, bool) or expires_at <= now:
+        return None
+    raw_disconnect_all = parsed.get("disconnect_all")
+    disconnect_all = raw_disconnect_all if isinstance(raw_disconnect_all, bool) else False
+    raw_conn_ids = parsed.get("conn_ids")
+    conn_ids: list[int] = []
+    if isinstance(raw_conn_ids, list):
+        for entry in raw_conn_ids[:MAX_REMOTE_SESSION_SCAN_ITEMS]:
+            if _is_valid_conn_id(entry):
+                conn_ids.append(int(entry))
+    return disconnect_all, sorted(set(conn_ids))
+
+
 def _device_to_dict(dev: Device) -> dict[str, Any]:
     try:
         conns = json.loads(dev.active_conns_json or "[]")
@@ -173,6 +276,7 @@ def _device_to_dict(dev: Device) -> dict[str, Any]:
         "platform": dev.platform,
         "last_ip": dev.last_ip,
         "active_conns": [int(c) for c in conns if isinstance(c, int) and not isinstance(c, bool)],
+        "remote_sessions": _parse_remote_sessions_json(dev.remote_sessions_json),
         "sysinfo_reported": int(dev.sysinfo_reported),
         "sysinfo_updated_at": int(dev.sysinfo_updated_at),
         "last_heartbeat_at": int(dev.last_heartbeat_at),
@@ -426,6 +530,8 @@ class Database:
                         platform="",
                         last_ip="",
                         active_conns_json="[]",
+                        remote_sessions_json="[]",
+                        pending_disconnect_json="{}",
                         sysinfo_reported=0,
                         sysinfo_updated_at=0,
                         last_heartbeat_at=0,
@@ -1274,6 +1380,8 @@ class Database:
                 platform=platform,
                 last_ip=last_ip,
                 active_conns_json="[]",
+                remote_sessions_json="[]",
+                pending_disconnect_json="{}",
                 sysinfo_reported=1,
                 sysinfo_updated_at=now,
                 last_heartbeat_at=0,
@@ -1311,9 +1419,31 @@ class Database:
         device_uuid: str,
         active_conns: list[int],
         last_ip: str,
-    ) -> bool:
+        remote_sessions: list[dict[str, Any]] | None = None,
+    ) -> tuple[bool, list[int]]:
+        """Persist device heartbeat + optional remote_sessions and atomically consume pending_disconnect."""
         now = self.now()
         conns_json = json.dumps(active_conns, separators=(",", ":"))
+        sanitized_sessions: list[dict[str, Any]] | None = (
+            sanitize_remote_sessions(remote_sessions) if remote_sessions is not None else None
+        )
+        insert_sessions_json = (
+            json.dumps(sanitized_sessions, separators=(",", ":"), ensure_ascii=False)
+            if sanitized_sessions is not None
+            else "[]"
+        )
+        update_fields: dict[str, Any] = {
+            "uuid": device_uuid,
+            "last_ip": last_ip,
+            "active_conns_json": conns_json,
+            "last_heartbeat_at": now,
+            "updated_at": now,
+        }
+        if sanitized_sessions is not None:
+            update_fields["remote_sessions_json"] = insert_sessions_json
+        elif not active_conns:
+            update_fields["remote_sessions_json"] = "[]"
+
         with self._session_factory() as db_sess:
             existing_dev = db_sess.get(Device, device_id)
             if (
@@ -1335,6 +1465,8 @@ class Database:
                 platform="",
                 last_ip=last_ip,
                 active_conns_json=conns_json,
+                remote_sessions_json=insert_sessions_json,
+                pending_disconnect_json="{}",
                 sysinfo_reported=0,
                 sysinfo_updated_at=0,
                 last_heartbeat_at=now,
@@ -1343,22 +1475,96 @@ class Database:
             )
             stmt = stmt.on_conflict_do_update(
                 index_elements=["id"],
-                set_={
-                    "uuid": device_uuid,
-                    "last_ip": last_ip,
-                    "active_conns_json": conns_json,
-                    "last_heartbeat_at": now,
-                    "updated_at": now,
-                },
+                set_=update_fields,
                 where=or_(Device.uuid == "", Device.uuid == device_uuid),
             )
             res = db_sess.execute(stmt)
             if res.rowcount == 0:
                 db_sess.rollback()
                 raise DeviceOwnershipMismatchError("Device UUID mismatch")
-            reported = db_sess.scalar(select(Device.sysinfo_reported).where(Device.id == device_id))
+
+            row = db_sess.execute(
+                select(
+                    Device.sysinfo_reported,
+                    Device.remote_sessions_json,
+                    Device.pending_disconnect_json,
+                ).where(Device.id == device_id)
+            ).one()
+            reported = int(row.sysinfo_reported)
+            current_sessions_json = row.remote_sessions_json
+            raw_pending_json = row.pending_disconnect_json
+
+            disconnect_ids: list[int] = []
+            if raw_pending_json and raw_pending_json != "{}":
+                pending = _parse_pending_disconnect_json(raw_pending_json, now)
+                db_sess.execute(
+                    update(Device)
+                    .where(Device.id == device_id)
+                    .values(pending_disconnect_json="{}")
+                )
+                if pending is not None:
+                    disconnect_all, pending_conn_ids = pending
+                    merged_ids: set[int] = set(pending_conn_ids)
+                    if disconnect_all:
+                        active_remote = (
+                            sanitized_sessions
+                            if sanitized_sessions is not None
+                            else _parse_remote_sessions_json(current_sessions_json)
+                        )
+                        for sess_item in active_remote:
+                            merged_ids.add(int(sess_item["conn_id"]))
+                    disconnect_ids = sorted(merged_ids)
+
             db_sess.commit()
-            return bool(reported == 1)
+            return bool(reported == 1), disconnect_ids
+
+    def queue_device_disconnect_all(
+        self,
+        *,
+        user_id: str,
+        device_id: str,
+        heartbeat_ttl_seconds: int,
+        disconnect_ttl_seconds: int = PENDING_DISCONNECT_TTL_SECONDS,
+    ) -> tuple[bool, bool, int]:
+        """Queue a 30s-TTL disconnect-all command for a user-bound online device.
+
+        Returns `(queued, online, session_count)`.
+        Raises `DeviceNotBoundError` if `(user_id, device_id)` is not in `user_devices`.
+        """
+        now = self.now()
+        with self._session_factory() as db_sess:
+            ud = db_sess.get(UserDevice, (user_id, device_id))
+            if ud is None:
+                raise DeviceNotBoundError("Device is not bound to current user")
+
+            dev_stmt = select(Device).where(Device.id == device_id)
+            if not self._is_sqlite:
+                dev_stmt = dev_stmt.with_for_update()
+            dev = db_sess.scalar(dev_stmt)
+            if dev is None:
+                return False, False, 0
+
+            last_hb = int(dev.last_heartbeat_at)
+            online = last_hb > 0 and (now - last_hb) <= heartbeat_ttl_seconds
+            if not online:
+                return False, False, 0
+
+            sessions = _parse_remote_sessions_json(dev.remote_sessions_json)
+            merged_conn_ids: set[int] = {int(s["conn_id"]) for s in sessions}
+            existing_pending = _parse_pending_disconnect_json(dev.pending_disconnect_json, now)
+            if existing_pending is not None:
+                _, prev_ids = existing_pending
+                merged_conn_ids.update(prev_ids)
+
+            payload = {
+                "disconnect_all": True,
+                "conn_ids": sorted(merged_conn_ids),
+                "expires_at": now + disconnect_ttl_seconds,
+            }
+            dev.pending_disconnect_json = json.dumps(payload, separators=(",", ":"))
+            dev.updated_at = now
+            db_sess.commit()
+            return True, True, len(sessions)
 
     def get_devices_map_for_ids(self, device_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
         ids = {d for d in device_ids if d}

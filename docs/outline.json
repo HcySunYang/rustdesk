@@ -56,7 +56,7 @@
         {
           "id": "TO-2",
           "title": "vr/api 活跃远控状态存储与「断开所有远控」服务端接口",
-          "status": "todo",
+          "status": "done",
           "depends": [],
           "scope": "1) 在 deploy/api/app/models.py 的 Device 表新增 remote_sessions_json 与 pending_disconnect_json 两列，并编写向后兼容的 Alembic 迁移 0003_device_remote_sessions.py（PostgreSQL 18 + SQLite 双兼容）；2) 扩展 deploy/api/app/db.py 与 deploy/api/app/main.py 的 POST /api/heartbeat：校验清洗可选 remote_sessions（限 16 条、字段白名单与长度截断），同一事务内原子消费未过期的 pending_disconnect_json（disconnect_all 合并本次活跃远控 conn_id）并在心跳响应返回 disconnect: [int]；3) 扩展 GET /api/vr/devices：仅对当前用户已绑定且在线设备返回 remote_sessions，离线设备强制返回空 remote_sessions 与 active_conns；4) 新增 POST /api/vr/devices/{device_id}/disconnect-all：严格校验登录态与 UserDevice 归属，在线设备写入 30s TTL 待断开指令，离线幂等返回；5) 补齐 pytest 单元测试与集成测试。",
           "refs": [
