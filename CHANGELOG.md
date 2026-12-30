@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed
+- **版本与官网同步至 `v1.5.48+119`**：同步 `Cargo.toml` / `Cargo.lock`、`flutter/pubspec.yaml`、`portal/package.json`、`portal/*.html` 至 `v1.5.48`，并在 `docs/viberemote/infra/deployment-log.md` 留存 macOS `v1.5.48` 公证 DMG 官网发布记录。
 - **macOS 进阶模块生产化脱敏与原生 Runner 清零（MAC-2）**：
   - **Tailscale 设置卡**（`vibe_tailscale_settings_card.dart`、`vibe_strings_tailscale.dart`）：移除顶部技术探测层级徽章（`LocalAPI` / `tailscaled` / `CLI` / 仅网卡特征），未检测到运行态时收敛为紧凑单行提示，信任设备列表隐藏裸安全指纹，全面清洗「阿里云 / 我方服务器 / 我方信令 / 我方中继 / `utun` / `TOFU` / 钉扎 / `Ed25519 SHA-256`」等内部术语。
   - **KVM 键鼠共享与 Desk Sync 联动作息**（`vibe_kvm_setup_dialog.dart`、`vibe_home_workbench.dart`、`vibe_strings_kvm.dart`、`vibe_strings_desk_sync.dart`）：移除状态条 `0 视频采集` 徽章，全面清洗 PRD 自夸/自辩与底层网卡术语（`3 秒启用`、`0 额外权限`、`0 权限`、`bridge0`、`绝不锁死`、`绝不弹紫色录屏标`、`零隐私风险`、`运行期即时热生效` 等），并将 KVM 硬逃逸键帽统一为 macOS 原生符号 `⌃ ⌥ ⌘ ⎋`。
@@ -28,6 +29,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - 清洗全量 iOS PRD 自夸/防御性/架构解释文案及残留占位文案，并规范化 iOS 设备卡片 `macos / MacOS` 重复系统前缀展示。
 
 ### Fixed
+- **iOS 远控底部面板磁吸紧贴与零黑缝防遮挡（IOS-16）**：
+  - 升级 `computeVibeIosSoftKeyboardCanvasShift`（`vibe_ios_touch_controller.dart`）为两态统一紧贴模型：竖屏适应态（整屏可容纳于面板上方时）彻底移除将 `canvas.y` 钳死至 `0.0` 留下大片黑空的缺陷，改为按 `max(safeTop, min(baseCanvasY, visibleBottom - scaledContentHeight))` 与面板顶边零缝隙磁吸紧贴；横屏/放大溢出态保持光标 `40%–55%` 黄金带且强制底边不留黑缝；新增 `computeVibeIosBottomOcclusionRestoreY` 处理面板开启期间捏合缩放后的安全收口。
+  - 在 `vibe_ios_remote_page.dart` 与 `vibe_ios_action_sheet.dart` 将统一键盘坞（`输入法` / `电脑键盘` / 快捷条）与竖屏「操作」Bottom Sheet（横屏及 iPad 右抽屉零垂直误推）纳入同一套 `RenderBox` 上缘实测 + `SizeChangedLayoutNotifier` 联动管线，消除动画丢帧与原生 `CAMetalLayer` 1 帧滞后；并以 `CanvasModel` 权威几何快照 `(viewStyle, displayScale, devicePixelRatio)` 精确驱动同屏切分辨率/异分辨率切屏重贴合，避免同分辨率切屏或手动捏合平移被误劫持。
 - **macOS 原生托盘首帧英文闪现与跨边拖拽取消提示本地化（MAC-2）**：在 `MainFlutterWindow.swift` 中为 `VibeStatusBarController` 与 `VibeKvmDragProgressOverlayController` 增加基于 `Locale.preferredLanguages` 的中/英默认回退文案，消除中文系统启动瞬间托盘菜单英文回退闪现，并使跨边拖拽取消按钮 tooltip 与 VoiceOver 无障碍描述（`setAccessibilityLabel`）完整消费 Flutter 本地化文本。
 - **macOS 存量升级原生 Metal 恢复与全链路路由/QoS 一致性（MAC-1）**：
   - 新增幂等 `normalizeLegacyVibeMacOsMetalOptions()` 并在 macOS 主窗与远控子窗启动时执行，将旧测试版遗留的非默认 Metal 开关/缩放/CAS 配置复位为 `Y` / `bicubic` / `0`（默认态或全新安装零写入）。
@@ -36,6 +40,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **iOS 链路直连/中继判定一致性**：新增单一判定源 `resolveIsDirectRoute()`，统一 `VibeIosDiagnosticsSheet` 与 `VibeIosActionSheet` 的直连/中继判定，修复 Tailscale DERP / PeerRelay 在 `direct = true` 下被误判为绿色直连的问题。
 
 ### Added
+- 在 `docs/viberemote/ios/remote-ux-v2-spec.md` 新增 §3.5「底部面板磁吸紧贴与零黑缝防遮挡协议」，并在 `vibe_ios_input_prompt_test.dart`、`vibe_ios_keyboard_v2_test.dart`、`vibe_ios_action_sheet_v2_test.dart` 补齐竖屏磁吸紧贴、溢出态缩矮无黑缝、缩放恢复、`panelKey` 实测与几何变更重贴合判定单测（801 项 Flutter 全量单测全绿）。
 - 新增 macOS 全量生产化防回流静态守卫与默认组件不变量单测 `flutter/test/vibe_macos_production_guard_test.dart`（覆盖 17 个 macOS 生产 UI 文件、5 张 `vibe_strings_*.dart` 文案表、`Info.plist`、`MainMenu.xib`、`MainFlutterWindow.swift` 及 `privileges_scripts/*.scpt`），并将 `vibe_port_forward_popover.dart` 纳入 `vibe_legacy_ui_guard_test.dart` 的零 `BackdropFilter` / 零 `VibeGlassCard` 双重守卫（795 项 Flutter 单测与 756 项 Rust 核心单测全绿）。
 - 新增 `docs/viberemote/design/macos-production-polish-spec.md` 规格书及 `MAC-1` 回归单测，覆盖 `normalizeLegacyVibeMacOsMetalOptions` 幂等复位、`VibeDeviceItem.metadataLine` 跨端清洗、`QualityMonitorModel` / `VibeNetworkHud` / `VibeP2pDiagnosticsCard` 的 `TS/DERP` & `P2P/TS-Relay` 判定与默认隐藏 L3 跑分及脱敏报告零明文 IPv4（785 项 Flutter 测试与双静态守卫全绿）。
 - 新增 iOS 生产界面防回流静态守卫与回归单测，覆盖 TestFlight / `itms-beta://` / 私服域名 / 研发术语零泄露、`TS/DERP` 路由判定及遗留 Metal 配置启动复位（782 项 Flutter 测试全绿）。

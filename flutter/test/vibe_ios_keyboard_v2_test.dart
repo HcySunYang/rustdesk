@@ -6,12 +6,14 @@ import 'package:flutter_hbb/common/vibe_display_utils.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/mobile/pages/vibe_ios_remote_page.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_combo_editor_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_direct_ime_controller.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_floating_mouse_overlay.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_keyboard_dock.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_quick_shortcut_strip.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_virtual_mac_keyboard.dart';
+import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Widget _wrapDarkroomApp(
@@ -1301,6 +1303,195 @@ void main() {
         VibeIosKeyboardDock.kHeaderHeight +
             VibeIosVirtualMacKeyboard.kLandscapeContentHeight +
             21,
+      );
+    });
+
+    test(
+        'IOS-16: computeVibeIosBottomPanelFallbackOcclusionHeight covers keyboard dock and portrait action sheet while skipping side drawers',
+        () {
+      // Closed -> 0
+      expect(
+        computeVibeIosBottomPanelFallbackOcclusionHeight(
+          keyboardDockOpen: false,
+          keyboardDockTab: VibeIosKeyboardDockTab.ime,
+          showShortcutStrip: true,
+          systemKeyboardInsetBottom: 0,
+          actionSheetOpen: false,
+          reservedBottomHeight: 88,
+          viewportSize: const Size(393, 852),
+          viewPadding: const EdgeInsets.only(bottom: 34),
+        ),
+        0.0,
+      );
+
+      // Keyboard dock active -> delegates to dock occlusion helper
+      expect(
+        computeVibeIosBottomPanelFallbackOcclusionHeight(
+          keyboardDockOpen: true,
+          keyboardDockTab: VibeIosKeyboardDockTab.ime,
+          showShortcutStrip: true,
+          systemKeyboardInsetBottom: 336,
+          actionSheetOpen: false,
+          reservedBottomHeight: 88,
+          viewportSize: const Size(393, 852),
+          viewPadding: const EdgeInsets.only(bottom: 34),
+        ),
+        336 +
+            VibeIosKeyboardDock.kHeaderHeight +
+            VibeIosQuickShortcutStrip.kInteractiveHeight,
+      );
+
+      // Portrait phone Action Sheet -> reserves bar + sheet height
+      final portraitSheetOcclusion =
+          computeVibeIosBottomPanelFallbackOcclusionHeight(
+        keyboardDockOpen: false,
+        keyboardDockTab: VibeIosKeyboardDockTab.ime,
+        showShortcutStrip: true,
+        systemKeyboardInsetBottom: 0,
+        actionSheetOpen: true,
+        reservedBottomHeight: 88,
+        viewportSize: const Size(393, 852),
+        viewPadding: const EdgeInsets.only(bottom: 34),
+      );
+      expect(portraitSheetOcclusion, closeTo(88 + 852 * 0.56, 0.1));
+
+      // Landscape phone Action Sheet (right-side drawer) -> 0 vertical push
+      expect(
+        computeVibeIosBottomPanelFallbackOcclusionHeight(
+          keyboardDockOpen: false,
+          keyboardDockTab: VibeIosKeyboardDockTab.ime,
+          showShortcutStrip: true,
+          systemKeyboardInsetBottom: 0,
+          actionSheetOpen: true,
+          reservedBottomHeight: 65,
+          viewportSize: const Size(852, 393),
+          viewPadding: const EdgeInsets.only(bottom: 21),
+        ),
+        0.0,
+      );
+
+      // iPad Action Sheet (right-side drawer) -> 0 vertical push
+      expect(
+        computeVibeIosBottomPanelFallbackOcclusionHeight(
+          keyboardDockOpen: false,
+          keyboardDockTab: VibeIosKeyboardDockTab.ime,
+          showShortcutStrip: true,
+          systemKeyboardInsetBottom: 0,
+          actionSheetOpen: true,
+          reservedBottomHeight: 86,
+          viewportSize: const Size(1194, 834),
+          viewPadding: const EdgeInsets.only(bottom: 20),
+        ),
+        0.0,
+      );
+    });
+
+    test(
+        'IOS-16: shouldResyncVibeIosBottomOcclusionForGeometryChange triggers on same-display resolution/scale changes and ignores same-resolution switches or pinch/pan',
+        () {
+      final res2560 = ViewStyle(
+        style: kRemoteViewStyleAdaptive,
+        width: 393,
+        height: 793,
+        displayWidth: 2560,
+        displayHeight: 1600,
+      );
+      final res1920 = ViewStyle(
+        style: kRemoteViewStyleAdaptive,
+        width: 393,
+        height: 793,
+        displayWidth: 1920,
+        displayHeight: 1080,
+      );
+      final originalStyle = ViewStyle(
+        style: kRemoteViewStyleOriginal,
+        width: 393,
+        height: 793,
+        displayWidth: 2560,
+        displayHeight: 1600,
+      );
+
+      // No recorded snapshot (panel closed) -> false
+      expect(
+        shouldResyncVibeIosBottomOcclusionForGeometryChange(
+          previousViewStyle: null,
+          previousDisplayScale: null,
+          previousDevicePixelRatio: null,
+          currentViewStyle: res2560,
+          currentDisplayScale: 2.0,
+          currentDevicePixelRatio: 3.0,
+        ),
+        isFalse,
+      );
+
+      // Scenario A: same-display resolution change (2560x1600 -> 1920x1080) -> true
+      expect(
+        shouldResyncVibeIosBottomOcclusionForGeometryChange(
+          previousViewStyle: res2560,
+          previousDisplayScale: 2.0,
+          previousDevicePixelRatio: 3.0,
+          currentViewStyle: res1920,
+          currentDisplayScale: 2.0,
+          currentDevicePixelRatio: 3.0,
+        ),
+        isTrue,
+      );
+
+      // ViewStyle switch (adaptive -> original) -> true
+      expect(
+        shouldResyncVibeIosBottomOcclusionForGeometryChange(
+          previousViewStyle: res2560,
+          previousDisplayScale: 2.0,
+          previousDevicePixelRatio: 3.0,
+          currentViewStyle: originalStyle,
+          currentDisplayScale: 2.0,
+          currentDevicePixelRatio: 3.0,
+        ),
+        isTrue,
+      );
+
+      // Display scale (Retina 1x <-> 2x) or DPR change -> true
+      expect(
+        shouldResyncVibeIosBottomOcclusionForGeometryChange(
+          previousViewStyle: res2560,
+          previousDisplayScale: 2.0,
+          previousDevicePixelRatio: 3.0,
+          currentViewStyle: res2560,
+          currentDisplayScale: 1.0,
+          currentDevicePixelRatio: 3.0,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldResyncVibeIosBottomOcclusionForGeometryChange(
+          previousViewStyle: res2560,
+          previousDisplayScale: 2.0,
+          previousDevicePixelRatio: 3.0,
+          currentViewStyle: res2560,
+          currentDisplayScale: 2.0,
+          currentDevicePixelRatio: 2.0,
+        ),
+        isTrue,
+      );
+
+      // Scenario B: same-resolution multi-display switch or manual pinch/pan
+      // (viewStyle, displayScale, DPR unchanged) -> false (never hijacks gesture)
+      expect(
+        shouldResyncVibeIosBottomOcclusionForGeometryChange(
+          previousViewStyle: res2560,
+          previousDisplayScale: 2.0,
+          previousDevicePixelRatio: 3.0,
+          currentViewStyle: ViewStyle(
+            style: kRemoteViewStyleAdaptive,
+            width: 393,
+            height: 793,
+            displayWidth: 2560,
+            displayHeight: 1600,
+          ),
+          currentDisplayScale: 2.0,
+          currentDevicePixelRatio: 3.0,
+        ),
+        isFalse,
       );
     });
 

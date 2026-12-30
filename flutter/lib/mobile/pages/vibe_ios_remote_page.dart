@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -139,6 +140,79 @@ VibeIosClipboardPreflightStatus validateVibeIosClipboardPayload({
     return VibeIosClipboardPreflightStatus.ok;
   }
   return VibeIosClipboardPreflightStatus.invalidFormat;
+}
+
+/// Computes the estimated bottom-panel occlusion height (logical px) for the
+/// iOS remote canvas across both the unified Keyboard Dock (`输入法` / `电脑键盘`)
+/// and the portrait Action Sheet (`操作`), returning `0.0` when closed or when
+/// the Action Sheet docks as a landscape / iPad right-side drawer.
+///
+/// Serves as the pre-layout fallback and change-detection signal; once laid
+/// out, `VibeIosRemotePage` prefers the exact `RenderBox` top-edge measurement
+/// so the remote screen stays pixel-flush above dynamic-height panels.
+double computeVibeIosBottomPanelFallbackOcclusionHeight({
+  required bool keyboardDockOpen,
+  required VibeIosKeyboardDockTab keyboardDockTab,
+  required bool showShortcutStrip,
+  required double systemKeyboardInsetBottom,
+  required bool actionSheetOpen,
+  required double reservedBottomHeight,
+  required Size viewportSize,
+  required EdgeInsets viewPadding,
+}) {
+  if (keyboardDockOpen) {
+    return computeVibeIosKeyboardDockOcclusionHeight(
+      isOpen: true,
+      activeTab: keyboardDockTab,
+      showShortcutStrip: showShortcutStrip,
+      systemKeyboardInsetBottom: systemKeyboardInsetBottom,
+      viewportSize: viewportSize,
+      viewPadding: viewPadding,
+    );
+  }
+  if (actionSheetOpen && !VibeIosActionSheet.useSideDrawerLayout(viewportSize)) {
+    final availAboveBar =
+        math.max(0.0, viewportSize.height - reservedBottomHeight);
+    final maxSheetHeight = math.min(viewportSize.height * 0.56, availAboveBar);
+    return math.min(
+      viewportSize.height,
+      reservedBottomHeight + math.max(220.0, maxSheetHeight),
+    );
+  }
+  return 0.0;
+}
+
+enum _VibeIosBottomOcclusionSource {
+  none,
+  keyboardDock,
+  portraitActionSheet,
+}
+
+/// Returns `true` when `CanvasModel.updateViewStyle()` has genuinely recomputed
+/// canvas geometry since the last bottom-panel occlusion sync (e.g. same-display
+/// resolution change, cross-display switch with different dimensions, virtual
+/// display change, view-style toggle, or HiDPI/DPR change), requiring the saved
+/// baseline to refresh and re-dock.
+///
+/// Returns `false` when no snapshot is active or when geometry is unchanged
+/// (e.g. same-resolution multi-display switch or user manual pinch/pan),
+/// ensuring manual gestures are never hijacked.
+bool shouldResyncVibeIosBottomOcclusionForGeometryChange({
+  required ViewStyle? previousViewStyle,
+  required double? previousDisplayScale,
+  required double? previousDevicePixelRatio,
+  required ViewStyle currentViewStyle,
+  required double? currentDisplayScale,
+  required double currentDevicePixelRatio,
+}) {
+  if (previousViewStyle == null) return false;
+  if (previousViewStyle != currentViewStyle) return true;
+  if (previousDisplayScale != currentDisplayScale) return true;
+  if (previousDevicePixelRatio != null &&
+      (previousDevicePixelRatio - currentDevicePixelRatio).abs() > 0.001) {
+    return true;
+  }
+  return false;
 }
 
 /// Aligns the iOS remote video canvas viewport 1:1 with `CanvasModel.getSize()`
@@ -1058,10 +1132,22 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   int _touchScrollMomentumLastUs = 0;
   double _nonMacScrollIntegral = 0.0;
 
-  // IOS-6: Soft-keyboard anti-occlusion canvas pan state.
+  // IOS-6 / IOS-16: Bottom-panel (keyboard dock & portrait action sheet)
+  // flush-docking & anti-occlusion canvas pan state.
+  final GlobalKey _keyboardDockPanelKey = GlobalKey();
+  final GlobalKey _actionSheetPanelKey = GlobalKey();
   double? _preKeyboardCanvasY;
+  double? _preKeyboardCanvasScale;
   double _lastAppliedKeyboardInset = 0.0;
+  double _pendingKeyboardOcclusionFallback = 0.0;
+  _VibeIosBottomOcclusionSource _lastAppliedOcclusionSource =
+      _VibeIosBottomOcclusionSource.none;
   bool _keyboardOcclusionSyncScheduled = false;
+  bool _forceKeyboardOcclusionSync = false;
+  bool _applyingBottomOcclusion = false;
+  ViewStyle? _lastOcclusionViewStyle;
+  double? _lastOcclusionDisplayScale;
+  double? _lastOcclusionDevicePixelRatio;
 
   // Sub-route & handoff lifecycle guards (P1-1 & P2-1).
   bool _handedOffToFileTransfer = false;
@@ -1570,8 +1656,45 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     );
   }
 
+  double? _currentActiveDisplayScale() {
+    final pi = gFFI.ffiModel.pi;
+    if (pi.currentDisplay == kAllDisplayValue) return null;
+    return pi.tryGetDisplayIfNotAllDisplay()?.scale;
+  }
+
+  void _recordBottomOcclusionGeometrySnapshot() {
+    final canvas = gFFI.canvasModel;
+    _lastOcclusionViewStyle = canvas.viewStyle;
+    _lastOcclusionDisplayScale = _currentActiveDisplayScale();
+    _lastOcclusionDevicePixelRatio = canvas.devicePixelRatio;
+  }
+
+  void _clearBottomOcclusionGeometrySnapshot() {
+    _lastOcclusionViewStyle = null;
+    _lastOcclusionDisplayScale = null;
+    _lastOcclusionDevicePixelRatio = null;
+  }
+
   void _onIosCanvasModelChanged() {
-    if (!mounted || !isIOS) return;
+    if (!mounted) return;
+    if (!_applyingBottomOcclusion &&
+        _currentBottomOcclusionSource(MediaQuery.maybeSizeOf(context)) !=
+            _VibeIosBottomOcclusionSource.none) {
+      final canvas = gFFI.canvasModel;
+      final currentDisplayScale = _currentActiveDisplayScale();
+      if (shouldResyncVibeIosBottomOcclusionForGeometryChange(
+        previousViewStyle: _lastOcclusionViewStyle,
+        previousDisplayScale: _lastOcclusionDisplayScale,
+        previousDevicePixelRatio: _lastOcclusionDevicePixelRatio,
+        currentViewStyle: canvas.viewStyle,
+        currentDisplayScale: currentDisplayScale,
+        currentDevicePixelRatio: canvas.devicePixelRatio,
+      )) {
+        _recordBottomOcclusionGeometrySnapshot();
+        _resetBottomOcclusionBaselineAndResync();
+      }
+    }
+    if (!isIOS) return;
     _scheduleIosMetalCanvasSync();
   }
 
@@ -1710,52 +1833,159 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     if (mounted) setState(() {});
   }
 
-  void _scheduleSoftKeyboardOcclusionSync(double occlusionBottom) {
+  _VibeIosBottomOcclusionSource _currentBottomOcclusionSource(
+    Size? mediaSize,
+  ) {
+    if (_keyboardDockOpen) {
+      return _VibeIosBottomOcclusionSource.keyboardDock;
+    }
+    if (_controlCenterOpen &&
+        mediaSize != null &&
+        !VibeIosActionSheet.useSideDrawerLayout(mediaSize)) {
+      return _VibeIosBottomOcclusionSource.portraitActionSheet;
+    }
+    return _VibeIosBottomOcclusionSource.none;
+  }
+
+  double _resolveEffectiveBottomOcclusion(double fallbackOcclusion) {
+    final source = _currentBottomOcclusionSource(MediaQuery.maybeSizeOf(context));
+    final GlobalKey activePanelKey;
+    switch (source) {
+      case _VibeIosBottomOcclusionSource.none:
+        return 0.0;
+      case _VibeIosBottomOcclusionSource.keyboardDock:
+        activePanelKey = _keyboardDockPanelKey;
+        break;
+      case _VibeIosBottomOcclusionSource.portraitActionSheet:
+        activePanelKey = _actionSheetPanelKey;
+        break;
+    }
+
+    final viewportObj = _canvasViewportKey.currentContext?.findRenderObject();
+    final panelObj = activePanelKey.currentContext?.findRenderObject();
+    if (viewportObj is RenderBox &&
+        viewportObj.hasSize &&
+        panelObj is RenderBox &&
+        panelObj.hasSize) {
+      final viewportBottomGlobalY =
+          viewportObj.localToGlobal(Offset.zero).dy + viewportObj.size.height;
+      final panelTopGlobalY = panelObj.localToGlobal(Offset.zero).dy;
+      final measured = viewportBottomGlobalY - panelTopGlobalY;
+      if (measured.isFinite && measured > 0) {
+        return measured.clamp(0.0, viewportObj.size.height).toDouble();
+      }
+    }
+    return fallbackOcclusion;
+  }
+
+  void _resetBottomOcclusionBaselineAndResync() {
+    _preKeyboardCanvasY = null;
+    _preKeyboardCanvasScale = null;
+    _scheduleSoftKeyboardOcclusionSync(
+      _pendingKeyboardOcclusionFallback,
+      force: true,
+    );
+  }
+
+  void _scheduleSoftKeyboardOcclusionSync(
+    double fallbackOcclusionBottom, {
+    bool force = false,
+  }) {
     if (!mounted) return;
-    if ((occlusionBottom - _lastAppliedKeyboardInset).abs() < 0.5 &&
-        (occlusionBottom <= 0 || _preKeyboardCanvasY != null)) {
+    _pendingKeyboardOcclusionFallback = fallbackOcclusionBottom;
+    final source = _currentBottomOcclusionSource(MediaQuery.maybeSizeOf(context));
+    final sourceChanged = source != _lastAppliedOcclusionSource;
+    if (force || sourceChanged) {
+      _forceKeyboardOcclusionSync = true;
+    }
+    if (!_forceKeyboardOcclusionSync &&
+        (fallbackOcclusionBottom - _lastAppliedKeyboardInset).abs() < 0.5 &&
+        (fallbackOcclusionBottom <= 0 || _preKeyboardCanvasY != null)) {
       return;
     }
     if (_keyboardOcclusionSyncScheduled) return;
     _keyboardOcclusionSyncScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _keyboardOcclusionSyncScheduled = false;
+      final forced = _forceKeyboardOcclusionSync;
+      _forceKeyboardOcclusionSync = false;
       if (!mounted) return;
-      _applySoftKeyboardOcclusion(occlusionBottom);
+      _applySoftKeyboardOcclusion(
+        _resolveEffectiveBottomOcclusion(_pendingKeyboardOcclusionFallback),
+        force: forced,
+      );
     });
   }
 
-  void _applySoftKeyboardOcclusion(double occlusionBottom) {
+  void _applySoftKeyboardOcclusion(
+    double occlusionBottom, {
+    bool force = false,
+  }) {
+    final source = _currentBottomOcclusionSource(MediaQuery.maybeSizeOf(context));
+    if (!force &&
+        source == _lastAppliedOcclusionSource &&
+        (occlusionBottom - _lastAppliedKeyboardInset).abs() < 0.5 &&
+        (occlusionBottom <= 0 || _preKeyboardCanvasY != null)) {
+      return;
+    }
+    _lastAppliedOcclusionSource =
+        occlusionBottom <= 0 ? _VibeIosBottomOcclusionSource.none : source;
     _lastAppliedKeyboardInset = occlusionBottom;
     final canvas = gFFI.canvasModel;
+    final renderObj = _canvasViewportKey.currentContext?.findRenderObject();
+    final viewportHeight = (renderObj is RenderBox && renderObj.hasSize)
+        ? renderObj.size.height
+        : (MediaQuery.maybeSizeOf(context)?.height ?? 0.0);
+    final rect = gFFI.ffiModel.rect;
+    final displayOriginY = rect?.top ?? 0.0;
+    final displayHeight = rect?.height ?? viewportHeight;
+    final scaledContentHeight = displayHeight * canvas.scale;
+
     if (occlusionBottom <= 0) {
+      _clearBottomOcclusionGeometrySnapshot();
       final savedY = _preKeyboardCanvasY;
+      final savedScale = _preKeyboardCanvasScale;
       _preKeyboardCanvasY = null;
+      _preKeyboardCanvasScale = null;
       if (savedY != null) {
-        final restoreDelta = savedY - canvas.y;
+        final restoreY = computeVibeIosBottomOcclusionRestoreY(
+          viewportHeight: viewportHeight,
+          currentCanvasY: canvas.y,
+          currentScale: canvas.scale,
+          scaledContentHeight: scaledContentHeight,
+          savedBaseCanvasY: savedY,
+          savedBaseScale: savedScale,
+        );
+        final restoreDelta = restoreY - canvas.y;
         if (restoreDelta.abs() > 0.5) {
-          canvas.panY(restoreDelta);
-          _scheduleIosMetalCanvasSync();
+          _applyingBottomOcclusion = true;
+          try {
+            canvas.panY(restoreDelta);
+          } finally {
+            _applyingBottomOcclusion = false;
+          }
+          _syncIosMetalCanvasNow();
         }
       }
       return;
     }
 
-    _preKeyboardCanvasY ??= canvas.y;
-    final renderObj = _canvasViewportKey.currentContext?.findRenderObject();
-    final viewportHeight = (renderObj is RenderBox && renderObj.hasSize)
-        ? renderObj.size.height
-        : (MediaQuery.maybeSizeOf(context)?.height ?? 0.0);
+    if (_preKeyboardCanvasY == null) {
+      _preKeyboardCanvasY = canvas.y;
+      _preKeyboardCanvasScale = canvas.scale;
+    }
+    _recordBottomOcclusionGeometrySnapshot();
     if (viewportHeight <= 0) return;
 
-    final rect = gFFI.ffiModel.rect;
-    final displayOriginY = rect?.top ?? 0.0;
-    final displayHeight = rect?.height ?? viewportHeight;
     final cursorOffset = gFFI.cursorModel.offset;
     final cursorScreenY =
         (cursorOffset.dy - displayOriginY) * canvas.scale +
             canvas.y +
             canvas.getAdjustY();
+    final effectiveBaseY = (_preKeyboardCanvasScale != null &&
+            (canvas.scale - _preKeyboardCanvasScale!).abs() <= 0.005)
+        ? _preKeyboardCanvasY
+        : null;
 
     final plan = computeVibeIosSoftKeyboardCanvasShift(
       viewportHeight: viewportHeight,
@@ -1764,11 +1994,17 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       topBarHeight: 0.0,
       cursorScreenY: cursorScreenY,
       currentCanvasY: canvas.y,
-      scaledContentHeight: displayHeight * canvas.scale,
+      scaledContentHeight: scaledContentHeight,
+      baseCanvasY: effectiveBaseY,
     );
     if (plan.deltaY.abs() > 0.5) {
-      canvas.panY(plan.deltaY);
-      _scheduleIosMetalCanvasSync();
+      _applyingBottomOcclusion = true;
+      try {
+        canvas.panY(plan.deltaY);
+      } finally {
+        _applyingBottomOcclusion = false;
+      }
+      _syncIosMetalCanvasNow();
     }
   }
 
@@ -2086,7 +2322,9 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         sessionId: sessionId,
         value: normalized,
       );
-      gFFI.canvasModel.updateViewStyle();
+      await gFFI.canvasModel.updateViewStyle();
+      if (!mounted) return;
+      _resetBottomOcclusionBaselineAndResync();
       _scheduleIosMetalCanvasSync();
     } catch (_) {}
   }
@@ -2094,6 +2332,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   void _handleResetZoom() {
     if (gFFI.canvasModel.locked) return;
     gFFI.canvasModel.reset();
+    _resetBottomOcclusionBaselineAndResync();
     _scheduleIosMetalCanvasSync();
     showToast(VibeL10n.current.iosTouchZoomResetToast);
   }
@@ -2548,6 +2787,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       onResetZoom: () {
         if (gFFI.canvasModel.locked) return;
         gFFI.canvasModel.reset();
+        _resetBottomOcclusionBaselineAndResync();
         showToast(VibeL10n.current.iosTouchZoomResetToast);
       },
       onThreeFingerSwipe: (isSwipeUp) {
@@ -3186,25 +3426,28 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     final keyboardInset = MediaQuery.viewInsetsOf(overlayContext).bottom;
     final mediaSize = MediaQuery.sizeOf(overlayContext);
     final mediaPadding = MediaQuery.paddingOf(overlayContext);
-    final dockOcclusionHeight = computeVibeIosKeyboardDockOcclusionHeight(
-      isOpen: _keyboardDockOpen,
-      activeTab: _keyboardDockTab,
-      showShortcutStrip: _shortcutStripInKb,
-      systemKeyboardInsetBottom: keyboardInset,
-      viewportSize: mediaSize,
-      viewPadding: mediaPadding,
-    );
-    _scheduleSoftKeyboardOcclusionSync(dockOcclusionHeight);
-
-    final l10n = VibeL10n.of(overlayContext);
-    final externalBadgeText = _externalPeripheralBadgeText(l10n);
-    final isKeyboardOpen = _keyboardDockOpen;
     final reservedBottomHeight =
         VibeIosBottomActionBar.computeReservedBottomHeight(
       viewportSize: mediaSize,
       viewPadding: mediaPadding,
       landscapeCollapsed: _bottomBarLandscapeCollapsed,
     );
+    final bottomPanelOcclusionFallback =
+        computeVibeIosBottomPanelFallbackOcclusionHeight(
+      keyboardDockOpen: _keyboardDockOpen,
+      keyboardDockTab: _keyboardDockTab,
+      showShortcutStrip: _shortcutStripInKb,
+      systemKeyboardInsetBottom: keyboardInset,
+      actionSheetOpen: _controlCenterOpen,
+      reservedBottomHeight: reservedBottomHeight,
+      viewportSize: mediaSize,
+      viewPadding: mediaPadding,
+    );
+    _scheduleSoftKeyboardOcclusionSync(bottomPanelOcclusionFallback);
+
+    final l10n = VibeL10n.of(overlayContext);
+    final externalBadgeText = _externalPeripheralBadgeText(l10n);
+    final isKeyboardOpen = _keyboardDockOpen;
     final showPinnedShortcutStrip = _shortcutStripPinned &&
         !isKeyboardOpen &&
         !_controlCenterOpen &&
@@ -3243,9 +3486,11 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
               builder: (ctx, orientation) {
                 if (_currentOrientation != orientation) {
                   _currentOrientation = orientation;
-                  Timer(const Duration(milliseconds: 200), () {
+                  Timer(const Duration(milliseconds: 200), () async {
                     if (!mounted) return;
-                    gFFI.canvasModel.updateViewStyle();
+                    await gFFI.canvasModel.updateViewStyle();
+                    if (!mounted) return;
+                    _resetBottomOcclusionBaselineAndResync();
                     _scheduleIosMetalCanvasSync();
                   });
                 }
@@ -3390,7 +3635,16 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
                       ),
                     ),
                   ),
-                  _buildControlCenterOverlay(overlayContext),
+                  NotificationListener<SizeChangedLayoutNotification>(
+                    onNotification: (_) {
+                      _scheduleSoftKeyboardOcclusionSync(
+                        _pendingKeyboardOcclusionFallback,
+                        force: true,
+                      );
+                      return false;
+                    },
+                    child: _buildControlCenterOverlay(overlayContext),
+                  ),
                 ],
               ),
             ),
@@ -3403,23 +3657,35 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
               bottom: _keyboardDockTab == VibeIosKeyboardDockTab.ime
                   ? keyboardInset
                   : 0.0,
-              child: VibeIosKeyboardDock(
-                activeTab: _keyboardDockTab,
-                onSelectTab: _handleSwitchKeyboardDockTab,
-                onClose: _closeKeyboardDock,
-                imeController: _directImeController,
-                imeFocusNode: _mobileFocusNode,
-                virtualController: _virtualKeyboardController,
-                onVirtualSendKey: _handleVirtualKeyboardSendKey,
-                onVirtualSendString: _handleVirtualKeyboardSendString,
-                showShortcutStrip: _shortcutStripInKb,
-                quickActions: _quickActions,
-                shortcutStripPinned: _shortcutStripPinned,
-                onTriggerQuickAction: (a) =>
-                    unawaited(_handleTriggerQuickAction(a)),
-                onTapManageShortcuts: _openShortcutManager,
-                onTogglePinShortcuts: _handleTogglePinShortcutStrip,
-                systemKeyboardInsetBottom: keyboardInset,
+              child: NotificationListener<SizeChangedLayoutNotification>(
+                onNotification: (_) {
+                  _scheduleSoftKeyboardOcclusionSync(
+                    _pendingKeyboardOcclusionFallback,
+                    force: true,
+                  );
+                  return false;
+                },
+                child: SizeChangedLayoutNotifier(
+                  key: _keyboardDockPanelKey,
+                  child: VibeIosKeyboardDock(
+                    activeTab: _keyboardDockTab,
+                    onSelectTab: _handleSwitchKeyboardDockTab,
+                    onClose: _closeKeyboardDock,
+                    imeController: _directImeController,
+                    imeFocusNode: _mobileFocusNode,
+                    virtualController: _virtualKeyboardController,
+                    onVirtualSendKey: _handleVirtualKeyboardSendKey,
+                    onVirtualSendString: _handleVirtualKeyboardSendString,
+                    showShortcutStrip: _shortcutStripInKb,
+                    quickActions: _quickActions,
+                    shortcutStripPinned: _shortcutStripPinned,
+                    onTriggerQuickAction: (a) =>
+                        unawaited(_handleTriggerQuickAction(a)),
+                    onTapManageShortcuts: _openShortcutManager,
+                    onTogglePinShortcuts: _handleTogglePinShortcutStrip,
+                    systemKeyboardInsetBottom: keyboardInset,
+                  ),
+                ),
               ),
             )
           else
@@ -3606,6 +3872,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
                 !gFFI.ffiModel.viewOnly;
 
         return VibeIosActionSheet(
+          panelKey: _actionSheetPanelKey,
           onClose: _closeAllDrawers,
           qualityMonitorModel: gFFI.qualityMonitorModel,
           onExitRemote: () => unawaited(_handleExitRemote()),

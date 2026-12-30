@@ -600,6 +600,152 @@ void main() {
       expect(alreadyCentered.active, isTrue);
       expect(alreadyCentered.deltaY, 0.0);
     });
+
+    test(
+        'IOS-16: portrait Adaptive fit docks flush above keyboard/panel with zero black gap',
+        () {
+      // iPhone 393x852 portrait (59pt top safe area -> viewportHeight=793),
+      // 16:10 Mac screen scaledContentHeight=255, centered baseCanvasY=269.
+      const viewportHeight = 793.0;
+      const contentHeight = 255.0;
+      const centeredBaseY = (viewportHeight - contentHeight) / 2.0; // 269.0
+
+      // 1. System IME + dock header + shortcut strip (424pt) -> visibleBottom=369.
+      // Must NOT clamp to 0.0 (which leaves a 114pt black void); must dock flush
+      // so targetCanvasY + contentHeight == visibleBottom (114 + 255 == 369).
+      final imePlan = computeVibeIosSoftKeyboardCanvasShift(
+        viewportHeight: viewportHeight,
+        keyboardInsetBottom: 424.0,
+        promptBarHeight: 0.0,
+        topBarHeight: 0.0,
+        cursorScreenY: centeredBaseY + 200.0,
+        currentCanvasY: centeredBaseY,
+        scaledContentHeight: contentHeight,
+        baseCanvasY: centeredBaseY,
+      );
+      expect(imePlan.active, isTrue);
+      expect(imePlan.visibleBottom, closeTo(369.0, 0.01));
+      expect(imePlan.targetCanvasY, closeTo(114.0, 0.01));
+      expect(
+        imePlan.targetCanvasY + contentHeight,
+        closeTo(imePlan.visibleBottom, 0.01),
+      );
+
+      // 2. Switching to shorter Virtual Mac Keyboard (394pt -> visibleBottom=399)
+      // must follow the dock back down using baseCanvasY -> zero black gap!
+      final virtualPlan = computeVibeIosSoftKeyboardCanvasShift(
+        viewportHeight: viewportHeight,
+        keyboardInsetBottom: 394.0,
+        promptBarHeight: 0.0,
+        topBarHeight: 0.0,
+        cursorScreenY: imePlan.targetCanvasY + 120.0,
+        currentCanvasY: imePlan.targetCanvasY,
+        scaledContentHeight: contentHeight,
+        baseCanvasY: centeredBaseY,
+      );
+      expect(virtualPlan.targetCanvasY, closeTo(144.0, 0.01));
+      expect(virtualPlan.deltaY, closeTo(30.0, 0.01));
+      expect(
+        virtualPlan.targetCanvasY + contentHeight,
+        closeTo(virtualPlan.visibleBottom, 0.01),
+      );
+
+      // 3. Initial frame before IME rises (or thin hardware-keyboard bar: 122pt,
+      // visibleBottom=671 > centered bottom 524) must NOT jolt downward.
+      final preContactPlan = computeVibeIosSoftKeyboardCanvasShift(
+        viewportHeight: viewportHeight,
+        keyboardInsetBottom: 122.0,
+        promptBarHeight: 0.0,
+        topBarHeight: 0.0,
+        cursorScreenY: centeredBaseY + 100.0,
+        currentCanvasY: centeredBaseY,
+        scaledContentHeight: contentHeight,
+        baseCanvasY: centeredBaseY,
+      );
+      expect(preContactPlan.targetCanvasY, closeTo(centeredBaseY, 0.01));
+      expect(preContactPlan.deltaY, closeTo(0.0, 0.01));
+
+      // 4. Without baseCanvasY, docks flush directly above the panel.
+      final noBasePlan = computeVibeIosSoftKeyboardCanvasShift(
+        viewportHeight: viewportHeight,
+        keyboardInsetBottom: 424.0,
+        promptBarHeight: 0.0,
+        topBarHeight: 0.0,
+        cursorScreenY: 500.0,
+        currentCanvasY: 0.0,
+        scaledContentHeight: contentHeight,
+      );
+      expect(noBasePlan.targetCanvasY, closeTo(114.0, 0.01));
+    });
+
+    test(
+        'IOS-16: overflow regime clamps bottom edge flush when panel shrinks even if cursor is in golden band',
+        () {
+      // Zoomed-in content (600pt) in 793pt viewport; keyboard shrank so
+      // visibleBottom rose to 400pt -> minCanvasY = 400 - 600 = -200.
+      // Previous canvasY was -250 (bottom at 350, 50pt black gap above dock).
+      final shrunkPlan = computeVibeIosSoftKeyboardCanvasShift(
+        viewportHeight: 793.0,
+        keyboardInsetBottom: 393.0,
+        promptBarHeight: 0.0,
+        topBarHeight: 0.0,
+        cursorScreenY: 190.0, // inside [160, 220] golden band
+        currentCanvasY: -250.0,
+        scaledContentHeight: 600.0,
+        baseCanvasY: 0.0,
+      );
+      expect(shrunkPlan.active, isTrue);
+      expect(shrunkPlan.targetCanvasY, closeTo(-200.0, 0.01));
+      expect(shrunkPlan.deltaY, closeTo(50.0, 0.01));
+      expect(
+        shrunkPlan.targetCanvasY + 600.0,
+        closeTo(shrunkPlan.visibleBottom, 0.01),
+      );
+    });
+
+    test(
+        'IOS-16: computeVibeIosBottomOcclusionRestoreY restores base when unzoomed and clamps safely after pinch zoom',
+        () {
+      // Unchanged scale -> exact baseline restore
+      expect(
+        computeVibeIosBottomOcclusionRestoreY(
+          viewportHeight: 793.0,
+          currentCanvasY: 114.0,
+          currentScale: 0.25,
+          scaledContentHeight: 255.0,
+          savedBaseCanvasY: 269.0,
+          savedBaseScale: 0.25,
+        ),
+        closeTo(269.0, 0.01),
+      );
+
+      // User pinched to zoom in while keyboard open -> keep zoomed pan clamped
+      // inside [viewportHeight - scaledContentHeight, 0.0] instead of jumping to +269.
+      expect(
+        computeVibeIosBottomOcclusionRestoreY(
+          viewportHeight: 793.0,
+          currentCanvasY: -500.0,
+          currentScale: 0.90,
+          scaledContentHeight: 1100.0,
+          savedBaseCanvasY: 269.0,
+          savedBaseScale: 0.25,
+        ),
+        closeTo(-307.0, 0.01),
+      );
+
+      // User zoomed out while keyboard open so content fits -> re-center cleanly.
+      expect(
+        computeVibeIosBottomOcclusionRestoreY(
+          viewportHeight: 793.0,
+          currentCanvasY: 80.0,
+          currentScale: 0.20,
+          scaledContentHeight: 200.0,
+          savedBaseCanvasY: 269.0,
+          savedBaseScale: 0.25,
+        ),
+        closeTo(296.5, 0.01),
+      );
+    });
   });
 
   group('Custom 2–4 key dev combos serialization & validation', () {

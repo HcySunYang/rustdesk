@@ -109,6 +109,56 @@
       ]
     },
     {
+      "id": "ios-bottom-dock-flush-layout",
+      "title": "iOS 远控底部面板磁吸紧贴与零黑缝防遮挡",
+      "specs": [
+        "docs/viberemote/ios/remote-ux-v2-spec.md#3.5"
+      ],
+      "decisions": [
+        "采用方案 A：统一覆盖键盘坞（输入法 / 电脑键盘 / 内嵌快捷条）与竖屏「操作」Bottom Sheet（横屏及 iPad 右侧抽屉不触发底部垂直避让）",
+        "采用两态统一紧贴模型：整屏可容纳态（scaledContentHeight <= visibleHeight）以 max(safeTop, min(baseCanvasY, visibleBottom - scaledContentHeight)) 磁吸紧贴面板顶边、杜绝画面与面板间黑空；溢出态在 [visibleBottom - scaledContentHeight, safeTop] 无黑缝区间内维持光标 40%–55% 黄金带",
+        "布局上缘以 post-frame RenderBox.localToGlobal 实测值优先、纯计算公式兜底，并配合 SizeChangedLayoutNotifier 实时追踪子页与输入法高度变化，同帧直调 _syncIosMetalCanvasNow() 消除 1 帧 Metal 滞后"
+      ],
+      "out_of_scope": [
+        "Rust 核心编解码/传输/渲染协议改动、FRB 导出或 libs/hbb_common 修改",
+        "修改被控 Mac 物理分辨率或 macOS 桌面端 UI 布局",
+        "全屏管理型模态框（链路诊断、快捷按钮管理、长 Prompt 抽屉）的画布推移"
+      ],
+      "tasks": [
+        {
+          "id": "IOS-16",
+          "title": "iOS 底部面板（键盘坞 / 竖屏操作面板）画布磁吸紧贴与零黑缝防遮挡修复",
+          "status": "done",
+          "depends": [],
+          "scope": "按 remote-ux-v2-spec.md §3.5 根治 iOS 远控弹出键盘坞或竖屏操作面板时画面顶到最上方、与面板间出现大片黑空的布局缺陷：1) 升级 vibe_ios_touch_controller.dart::computeVibeIosSoftKeyboardCanvasShift，引入可选 baseCanvasY 参数并实现两态统一紧贴模型（态 A 整屏可容纳时磁吸紧贴面板顶边且不向下方抖动；态 B 溢出时在 [visibleBottom - scaledContentHeight, safeTop] 无黑缝区间内执行光标黄金带平移并强制钳位防黑缝）；2) 在 vibe_ios_remote_page.dart 将键盘坞（输入法/电脑键盘/快捷条）与竖屏 VibeIosActionSheet 纳入统一底部遮挡管线，通过 GlobalKey + SizeChangedLayoutNotifier 实测面板上缘真值（纯公式兜底）、缓存最新待同步高度消除动画丢帧、同帧直调 _syncIosMetalCanvasNow() 消除 1 帧 Metal 滞后；3) 闭环双击复位（onResetZoom）、面板展开期间手动捏合缩放后关闭、以及横竖屏切换后的基线恢复逻辑；4) 在 flutter/test/vibe_ios_input_prompt_test.dart 与 flutter/test/vibe_ios_keyboard_v2_test.dart 补齐完整回归单测。",
+          "refs": [
+            "docs/viberemote/ios/remote-ux-v2-spec.md#3.5",
+            "flutter/lib/mobile/widgets/vibe_ios_touch_controller.dart",
+            "flutter/lib/mobile/pages/vibe_ios_remote_page.dart",
+            "flutter/lib/mobile/widgets/vibe_ios_action_sheet.dart",
+            "flutter/lib/mobile/widgets/vibe_ios_keyboard_dock.dart",
+            "flutter/test/vibe_ios_input_prompt_test.dart",
+            "flutter/test/vibe_ios_keyboard_v2_test.dart"
+          ],
+          "constraints": [
+            "0 新增 FRB、0 改动 src/ / libs/hbb_common / deploy/、远控视频画布之上 0 BackdropFilter",
+            "保持既有 computeVibeIosSoftKeyboardCanvasShift 调用方与横屏放大态黄金带测试 100% 向后兼容",
+            "必须通过 flutter analyze --no-pub、flutter test --no-pub 及 vibe_l10n_guard_test / vibe_legacy_ui_guard_test 双静态守卫",
+            "纯 Flutter 客户端视图偏移修复不触及采集/编解码/传输/Shader 热路径，豁免 L1/L2 性能跑分门禁"
+          ],
+          "out_of_scope": [
+            "Android / Windows / Linux 适配",
+            "修改上游 CanvasModel.getSize() 影响旧版 remote_page / view_camera_page 行为"
+          ],
+          "verify": [
+            "(cd flutter && flutter analyze --no-pub)",
+            "(cd flutter && flutter test --no-pub)",
+            "单测覆盖：竖屏适应态弹出输入法/电脑键盘/开关快捷条/高度缩放回落均零黑缝紧贴且动画初帧不向下跳动、横屏与放大态保持黄金带且底边不留黑缝、竖屏操作面板打开与切子页及横屏/iPad 右抽屉零垂直误移、缩放/复位后状态收口"
+          ]
+        }
+      ]
+    },
+    {
       "id": "next-milestone",
       "title": "待规划 · 新阶段需求池",
       "specs": [

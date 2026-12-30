@@ -229,9 +229,23 @@ class VibeIosKeyboardOcclusionPlan {
   final double visibleBottom;
 }
 
-/// Computes the vertical canvas translation needed to keep the remote cursor
-/// centered inside the `40%–55%` vertical golden band of the unobstructed
-/// viewport above the iOS soft keyboard and bottom Prompt bar.
+/// Computes the vertical canvas translation for bottom-panel occlusion
+/// (unified Keyboard Dock and portrait Action Sheet) using a two-regime
+/// flush-docking model (`docs/viberemote/ios/remote-ux-v2-spec.md` §3.5):
+///
+/// 1. **Fit regime** (`scaledContentHeight <= visibleHeight`, e.g. portrait
+///    Adaptive mode): magnetically docks the bottom edge of the remote screen
+///    flush against `visibleBottom` (`visibleBottom - scaledContentHeight`),
+///    eliminating the black gap between the remote screen and keyboard/sheet.
+///    When [baseCanvasY] is supplied (saved before the panel opened), uses
+///    `max(safeTop, min(baseCanvasY, flushY))` so the screen never flickers
+///    downward before a rising panel reaches it, yet follows panel shrink
+///    bidirectionally without leaving a gap.
+/// 2. **Overflow regime** (`scaledContentHeight > visibleHeight`, e.g.
+///    landscape, zoomed-in, or tall sheet): constrains the canvas inside
+///    `[visibleBottom - scaledContentHeight, safeTop]` (zero black gap above
+///    the panel) while centering the remote cursor inside the `40%–55%`
+///    golden band.
 VibeIosKeyboardOcclusionPlan computeVibeIosSoftKeyboardCanvasShift({
   required double viewportHeight,
   required double keyboardInsetBottom,
@@ -240,6 +254,7 @@ VibeIosKeyboardOcclusionPlan computeVibeIosSoftKeyboardCanvasShift({
   required double cursorScreenY,
   required double currentCanvasY,
   required double scaledContentHeight,
+  double? baseCanvasY,
 }) {
   if (keyboardInsetBottom <= 0 || viewportHeight <= 0) {
     return VibeIosKeyboardOcclusionPlan(
@@ -255,26 +270,50 @@ VibeIosKeyboardOcclusionPlan computeVibeIosSoftKeyboardCanvasShift({
   final rawBottom = viewportHeight - keyboardInsetBottom - promptBarHeight;
   final visibleBottom = math.max(safeTop + 40.0, rawBottom);
   final visibleHeight = math.max(40.0, visibleBottom - safeTop);
+  final contentHeight = math.max(scaledContentHeight, 0.0);
 
-  // Per ios/ui-ux-spec.md §4.3: golden vertical band 40%–55%, target 47.5%.
+  // Regime A: Entire remote screen fits above the bottom panel -> flush-dock
+  // right on top of the panel with zero black gap.
+  if (contentHeight <= visibleHeight) {
+    final flushY = visibleBottom - contentHeight;
+    final double targetY;
+    if (baseCanvasY != null && baseCanvasY.isFinite) {
+      targetY = math.max(safeTop, math.min(baseCanvasY, flushY));
+    } else {
+      targetY = math.max(safeTop, flushY);
+    }
+    return VibeIosKeyboardOcclusionPlan(
+      active: true,
+      targetCanvasY: targetY,
+      deltaY: targetY - currentCanvasY,
+      visibleTop: safeTop,
+      visibleBottom: visibleBottom,
+    );
+  }
+
+  // Regime B: Remote screen exceeds unobstructed height -> keep bottom edge
+  // flush/covered (never leaving a gap above the panel) and center cursor in
+  // the 40%–55% golden band (target 47.5%).
+  final minCanvasY = visibleBottom - contentHeight;
+  final maxCanvasY = safeTop;
+
   final goldenLow = safeTop + visibleHeight * 0.40;
   final goldenHigh = safeTop + visibleHeight * 0.55;
   final goldenMid = safeTop + visibleHeight * 0.475;
 
   if (cursorScreenY >= goldenLow && cursorScreenY <= goldenHigh) {
+    final clampedCurrentY =
+        currentCanvasY.clamp(minCanvasY, maxCanvasY).toDouble();
     return VibeIosKeyboardOcclusionPlan(
       active: true,
-      targetCanvasY: currentCanvasY,
-      deltaY: 0.0,
+      targetCanvasY: clampedCurrentY,
+      deltaY: clampedCurrentY - currentCanvasY,
       visibleTop: safeTop,
       visibleBottom: visibleBottom,
     );
   }
 
   final desiredRawY = currentCanvasY + (goldenMid - cursorScreenY);
-  final minCanvasY =
-      math.min(0.0, visibleBottom - math.max(scaledContentHeight, 0.0));
-  final maxCanvasY = math.max(0.0, safeTop);
   final clampedY = desiredRawY.clamp(minCanvasY, maxCanvasY).toDouble();
 
   return VibeIosKeyboardOcclusionPlan(
@@ -284,6 +323,42 @@ VibeIosKeyboardOcclusionPlan computeVibeIosSoftKeyboardCanvasShift({
     visibleTop: safeTop,
     visibleBottom: visibleBottom,
   );
+}
+
+/// Computes the restored vertical canvas offset when bottom-panel occlusion
+/// closes (`occlusionBottom <= 0`).
+///
+/// Restores [savedBaseCanvasY] directly when zoom scale did not change while
+/// the panel was open. If the user manually pinched/zoomed while the panel was
+/// open, avoids jumping back to a stale pre-zoom offset: re-centers if the new
+/// scaled content fits inside [viewportHeight], or clamps cleanly within
+/// `[viewportHeight - scaledContentHeight, 0.0]` otherwise.
+double computeVibeIosBottomOcclusionRestoreY({
+  required double viewportHeight,
+  required double currentCanvasY,
+  required double currentScale,
+  required double scaledContentHeight,
+  required double? savedBaseCanvasY,
+  required double? savedBaseScale,
+}) {
+  if (savedBaseCanvasY == null || !savedBaseCanvasY.isFinite) {
+    return currentCanvasY;
+  }
+  final scaleUnchanged = savedBaseScale == null ||
+      !savedBaseScale.isFinite ||
+      (currentScale - savedBaseScale).abs() <= 0.005;
+  if (scaleUnchanged) {
+    return savedBaseCanvasY;
+  }
+  if (viewportHeight <= 0 || !scaledContentHeight.isFinite) {
+    return currentCanvasY;
+  }
+  final contentHeight = math.max(scaledContentHeight, 0.0);
+  if (contentHeight <= viewportHeight) {
+    return (viewportHeight - contentHeight) / 2.0;
+  }
+  final minY = viewportHeight - contentHeight;
+  return currentCanvasY.clamp(minY, 0.0).toDouble();
 }
 
 /// Sub-pixel continuous scroll accumulator and macOS `NSScrollView`-matched

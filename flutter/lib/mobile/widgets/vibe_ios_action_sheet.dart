@@ -148,6 +148,7 @@ class VibeIosActionSheet extends StatefulWidget {
     required this.shortcutStripInKb,
     required this.onToggleShortcutStripInKb,
     this.initialSubpage = VibeIosActionSubpage.root,
+    this.panelKey,
   });
 
   final VoidCallback onClose;
@@ -241,6 +242,7 @@ class VibeIosActionSheet extends StatefulWidget {
   final bool shortcutStripInKb;
   final ValueChanged<bool> onToggleShortcutStripInKb;
   final VibeIosActionSubpage initialSubpage;
+  final GlobalKey? panelKey;
 
   // Locked Darkroom Palette (`remote-ux-v2-spec.md` §2)
   static const Color kSurfaceColor = Color.fromRGBO(28, 30, 36, 0.97);
@@ -608,6 +610,13 @@ class _VibeIosActionSheetState extends State<VibeIosActionSheet> {
             ),
           );
 
+          final Widget measuredPanel = widget.panelKey == null
+              ? SizeChangedLayoutNotifier(child: panel)
+              : KeyedSubtree(
+                  key: widget.panelKey,
+                  child: SizeChangedLayoutNotifier(child: panel),
+                );
+
           if (isSideDrawer) {
             return Align(
               alignment: Alignment.centerRight,
@@ -616,13 +625,13 @@ class _VibeIosActionSheetState extends State<VibeIosActionSheet> {
                   top: viewPadding.top,
                   right: viewPadding.right,
                 ),
-                child: panel,
+                child: measuredPanel,
               ),
             );
           }
           return Align(
             alignment: Alignment.bottomCenter,
-            child: panel,
+            child: measuredPanel,
           );
         },
       ),

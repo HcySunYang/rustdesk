@@ -219,6 +219,7 @@ VibeIosActionSheet _buildSheet({
   bool shortcutStripInKb = true,
   ValueChanged<bool>? onToggleShortcutStripInKb,
   VibeIosActionSubpage initialSubpage = VibeIosActionSubpage.root,
+  GlobalKey? panelKey,
 }) {
   return VibeIosActionSheet(
     onClose: onClose ?? () {},
@@ -295,6 +296,7 @@ VibeIosActionSheet _buildSheet({
     shortcutStripInKb: shortcutStripInKb,
     onToggleShortcutStripInKb: onToggleShortcutStripInKb ?? (_) {},
     initialSubpage: initialSubpage,
+    panelKey: panelKey,
   );
 }
 
@@ -1215,6 +1217,55 @@ void main() {
       );
       final deco = sheetContainer.decoration! as BoxDecoration;
       expect(deco.color, const Color.fromRGBO(28, 30, 36, 0.97));
+    });
+
+    testWidgets(
+        'IOS-16: VibeIosActionSheet panelKey measures actual sheet top edge and notifies on subpage height change',
+        (tester) async {
+      VibeL10n.setTestLocale(VibeLocale.zhCn);
+      await _setViewport(tester, const Size(393, 852));
+
+      final quality = _makeQualityMonitor(direct: true, delayMs: 18);
+      final panelKey = GlobalKey();
+      var sizeChangeNotifications = 0;
+
+      await tester.pumpWidget(
+        _wrapLightHost(
+          NotificationListener<SizeChangedLayoutNotification>(
+            onNotification: (_) {
+              sizeChangeNotifications++;
+              return false;
+            },
+            child: _buildSheet(
+              qualityMonitorModel: quality,
+              panelKey: panelKey,
+            ),
+          ),
+          size: const Size(393, 852),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final rootBox =
+          panelKey.currentContext!.findRenderObject()! as RenderBox;
+      final rootTop = rootBox.localToGlobal(Offset.zero).dy;
+      final rootHeight = rootBox.size.height;
+      // Portrait panel docks at bottom (top > 0, height <= 56% of 852).
+      expect(rootTop, greaterThan(200.0));
+      expect(rootHeight, lessThanOrEqualTo(852 * 0.56 + 1.0));
+
+      // Navigate into shorter Security subpage -> panel height changes and
+      // SizeChangedLayoutNotification fires so remote canvas re-docks flush.
+      final securityEntry = find.byKey(VibeIosActionSheet.groupSecurityKey);
+      await tester.ensureVisible(securityEntry);
+      await tester.tap(securityEntry);
+      await tester.pumpAndSettle();
+
+      final secBox =
+          panelKey.currentContext!.findRenderObject()! as RenderBox;
+      final secHeight = secBox.size.height;
+      expect(secHeight, lessThan(rootHeight));
+      expect(sizeChangeNotifications, greaterThan(0));
     });
   });
 }
