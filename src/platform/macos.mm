@@ -479,6 +479,7 @@ static bool g_privacyModeActive = false;
 // issues with unregistering a callback from within itself, which is not explicitly
 // guaranteed to be safe by Apple documentation.
 static bool g_privacyModeShutdownRequested = false;
+static bool g_privacyModeShutdownByLocalEscape = false;
 
 // Timestamp of the last display reconfiguration event (in milliseconds).
 // Used for debouncing rapid successive changes (e.g., multiple resolution changes).
@@ -586,7 +587,7 @@ static bool ApplyBlackoutToDisplay(CGDirectDisplayID display) {
     return false;
 }
 
-using MacPrivacyAsyncShutdownCallback = void (*)(void);
+using MacPrivacyAsyncShutdownCallback = void (*)(bool by_local_escape);
 static std::atomic<MacPrivacyAsyncShutdownCallback> g_privacyAsyncShutdownCallback{nullptr};
 
 extern "C" void MacSetPrivacyAsyncShutdownCallback(MacPrivacyAsyncShutdownCallback cb) {
@@ -599,34 +600,42 @@ static bool TurnOffPrivacyModeInternal();
 
 // Helper function to schedule asynchronous shutdown of privacy mode.
 // This is called from DisplayReconfigurationCallback when an error occurs,
+// or from MyEventTapCallback when the local emergency escape hotkey is pressed,
 // instead of calling TurnOffPrivacyModeInternal() directly. This avoids
-// potential issues with unregistering a callback from within itself.
+// potential issues with unregistering callbacks/event taps from within themselves.
 // Note: This function should be called while holding g_privacyModeMutex.
-static void ScheduleAsyncPrivacyModeShutdown(const char* reason) {
+static void ScheduleAsyncPrivacyModeShutdown(const char* reason, bool byLocalEscape = false) {
     if (g_privacyModeShutdownRequested) {
+        if (byLocalEscape) {
+            g_privacyModeShutdownByLocalEscape = true;
+        }
         // Already requested, no need to schedule again
         return;
     }
     g_privacyModeShutdownRequested = true;
+    g_privacyModeShutdownByLocalEscape = byLocalEscape;
     NSLog(@"Privacy mode shutdown requested: %s", reason);
     
     // Schedule the actual shutdown on the main queue asynchronously
     // This ensures we're outside the callback when we unregister it
     dispatch_async(dispatch_get_main_queue(), ^{
         bool didTurnOff = false;
+        bool escapedLocally = false;
         {
             std::lock_guard<std::mutex> lock(g_privacyModeMutex);
             if (g_privacyModeShutdownRequested && g_privacyModeActive) {
                 NSLog(@"Executing deferred privacy mode shutdown");
+                escapedLocally = g_privacyModeShutdownByLocalEscape;
                 TurnOffPrivacyModeInternal();
                 didTurnOff = true;
             }
             g_privacyModeShutdownRequested = false;
+            g_privacyModeShutdownByLocalEscape = false;
         }
         if (didTurnOff) {
             auto cb = g_privacyAsyncShutdownCallback.load(std::memory_order_acquire);
             if (cb != nullptr) {
-                cb();
+                cb(escapedLocally);
             }
         }
     });
@@ -869,8 +878,24 @@ CGEventRef MyEventTapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRe
     if (userData == ENIGO_INPUT_EXTRA_VALUE) {
         return event;
     }
-    // Block local physical HID input.
+    // Block local physical HID input, except intercept the local emergency escape hotkey
+    // (Ctrl+Opt+Cmd+Esc) to exit privacy mode safely without letting Esc reach foreground apps.
     if (CGEventGetIntegerValueField(event, kCGEventSourceStateID) == kCGEventSourceStateHIDSystemState) {
+        if (type == kCGEventKeyDown) {
+            int64_t keycode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+            CGEventFlags flags = CGEventGetFlags(event);
+            static constexpr CGEventFlags kEmergencyEscapeModifiers =
+                kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand;
+            if (keycode == kVK_Escape
+                && (flags & kEmergencyEscapeModifiers) == kEmergencyEscapeModifiers) {
+                std::lock_guard<std::mutex> lock(g_privacyModeMutex);
+                if (g_privacyModeActive) {
+                    ScheduleAsyncPrivacyModeShutdown(
+                        "local emergency escape hotkey (Ctrl+Opt+Cmd+Esc)",
+                        true);
+                }
+            }
+        }
         return NULL;
     }
     return event;
@@ -914,15 +939,8 @@ static bool SetupEventTapOnMainThread() {
     };
     
     // Execute on main thread to ensure CFRunLoop operations are safe.
-    // Use dispatch_sync if not on main thread, otherwise execute directly to avoid deadlock.
-    //
-    // IMPORTANT: Potential deadlock consideration:
-    // Using dispatch_sync while holding g_privacyModeMutex could deadlock if the main thread
-    // tries to acquire g_privacyModeMutex. Currently this is safe because:
-    // 1. MacSetPrivacyMode (which holds the mutex) is only called from background threads
-    // 2. The main thread never directly calls MacSetPrivacyMode
-    // If this assumption changes in the future, consider releasing the mutex before dispatch_sync
-    // or restructuring the locking strategy.
+    // Callers enter MacSetPrivacyMode on the main queue before locking g_privacyModeMutex,
+    // so the lock order is uniformly MainQueue -> g_privacyModeMutex and setupBlock runs directly.
     if ([NSThread isMainThread]) {
         setupBlock();
     } else {
@@ -946,19 +964,8 @@ static void TeardownEventTapOnMainThread() {
     };
     
     // Execute on main thread to ensure CFRunLoop operations are safe.
-    //
-    // NOTE: We use dispatch_sync here instead of dispatch_async because:
-    // 1. TurnOffPrivacyModeInternal() expects EventTap to be fully torn down before
-    //    proceeding with gamma restoration - using async would cause race conditions.
-    // 2. The caller (MacSetPrivacyMode) needs deterministic cleanup order.
-    //
-    // IMPORTANT: Potential deadlock consideration (same as SetupEventTapOnMainThread):
-    // Using dispatch_sync while holding g_privacyModeMutex could deadlock if the main thread
-    // tries to acquire g_privacyModeMutex. Currently this is safe because:
-    // 1. MacSetPrivacyMode (which holds the mutex) is only called from background threads
-    // 2. The main thread never directly calls MacSetPrivacyMode
-    // If this assumption changes in the future, consider releasing the mutex before dispatch_sync
-    // or restructuring the locking strategy.
+    // Callers enter MacSetPrivacyMode / TurnOffPrivacyModeInternal on the main queue before
+    // locking g_privacyModeMutex, preserving the global MainQueue -> g_privacyModeMutex order.
     if ([NSThread isMainThread]) {
         teardownBlock();
     } else {
@@ -991,6 +998,7 @@ static bool TurnOffPrivacyModeInternal() {
     g_originalGammas.clear();
     g_privacyModeActive = false;
     g_privacyModeShutdownRequested = false;
+    g_privacyModeShutdownByLocalEscape = false;
     g_lastReconfigTimestamp = 0;
     g_blackoutReapplicationScheduled = false;
     
@@ -998,19 +1006,20 @@ static bool TurnOffPrivacyModeInternal() {
 }
 
 extern "C" bool MacSetPrivacyMode(bool on) {
-    if (!on && ![NSThread isMainThread]) {
+    if (![NSThread isMainThread]) {
         {
             std::lock_guard<std::mutex> lock(g_privacyModeMutex);
-            if (!g_privacyModeActive) {
+            if (g_privacyModeActive == on) {
                 return true;
             }
         }
-        // The blackout monitor, the reconfiguration callback and the deferred shutdown lock
-        // g_privacyModeMutex on the main thread, so the teardown must not wait for the main
-        // queue while holding the mutex. Turn privacy mode off on the main queue instead.
-        __block bool result = true;
+        // The blackout monitor, the reconfiguration callback, the event tap escape hotkey, and
+        // the deferred shutdown lock g_privacyModeMutex on the main thread. Dispatch both turn-on
+        // and turn-off onto the main queue before locking so lock acquisition order is globally
+        // MainQueue -> g_privacyModeMutex (eliminating AB-BA deadlocks).
+        __block bool result = false;
         dispatch_sync(dispatch_get_main_queue(), ^{
-            result = MacSetPrivacyMode(false);
+            result = MacSetPrivacyMode(on);
         });
         return result;
     }
@@ -1153,6 +1162,7 @@ extern "C" void MacRestorePrivacyModeSilent() {
     g_originalGammas.clear();
     g_privacyModeActive = false;
     g_privacyModeShutdownRequested = false;
+    g_privacyModeShutdownByLocalEscape = false;
     g_lastReconfigTimestamp = 0;
     g_blackoutReapplicationScheduled = false;
 }

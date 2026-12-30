@@ -12,7 +12,7 @@
 - **产品需求总纲**：[`docs/viberemote/PRD.md`](docs/viberemote/PRD.md)
 - **性能与画质防劣化基准（硬门禁）**：[`docs/viberemote/anti-regression-benchmark-spec.md`](docs/viberemote/anti-regression-benchmark-spec.md)（当前锁定基线 `docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json`）
 - **阿里云三项目零侵入隔离规范与运维留证**：[`docs/viberemote/infra/aliyun-resource-spec.md`](docs/viberemote/infra/aliyun-resource-spec.md) · [`docs/viberemote/infra/deployment-log.md`](docs/viberemote/infra/deployment-log.md)
-- **专项技术与 UI 规格**：`docs/viberemote/` 下的 `p2p-traversal-spec.md`、`low-latency-spec.md`、`client-excellence-spec.md`、`user-system-spec.md`、`auto-update-spec.md`、`i18n-spec.md`、`ios/`、`input-share/`、`desk-sync/`、`tailscale-reuse/`、`vip-pass/`、`design/`
+- **专项技术与 UI 规格**：`docs/viberemote/` 下的 `p2p-traversal-spec.md`、`low-latency-spec.md`、`client-excellence-spec.md`、`keyboard-fidelity-spec.md`、`privacy-mode-resilience-spec.md`、`user-system-spec.md`、`auto-update-spec.md`、`i18n-spec.md`、`ios/`、`input-share/`、`desk-sync/`、`tailscale-reuse/`、`vip-pass/`、`design/`
 
 ## 技术栈与代码布局
 
@@ -42,7 +42,7 @@
      `./scripts/run-anti-regression-bench.sh --l1|--l2|--all --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json`（适用 `L3` 时运行 `python3 scripts/check-anti-regression.py --baseline <l3_base.json> --current <l3_cur.json> --layers l3`）并附 Markdown Diff 与退出码。
    - **三态退出码协议**：仅 **`exit 0`（`ALL GATES PASS`）** 可放行；`exit 1` 硬阻断；`exit 2`（`HEVC_REALTIME_TIER_SHIFT`）绝不当 PASS，须待稳态重跑同档对比。未经用户明确批准严禁 `--write-baseline` 或放宽阈值。
 6. **macOS 原生安全状态机**
-   - 隐私屏开启联动被控端静音；断开锁屏必须遵循 `turn_off_before_lock` 先退隐私屏恢复 Gamma 与音量再锁屏；异常退出/断连经 `Drop` 或静默钩子兜底恢复 Gamma 表与原 HiDPI 分辨率，防止锁死本地 Mac。
+   - 隐私屏开启联动被控端静音；断开锁屏必须遵循 `turn_off_before_lock` 先退隐私屏恢复 Gamma 与音量再锁屏；异常退出/断连经 `Drop` 或静默钩子兜底恢复 Gamma 表与原 HiDPI 分辨率，防止锁死本地 Mac；隐私黑屏必须保留本机应急逃逸热键 **`⌃⌥⌘Esc`** 且 `MacSetPrivacyMode` 统一主队列加锁，支持同设备鉴权重连原子交接所有权。
    - 全屏系统快捷键透传必须保留明确本地逃逸热键（如 `⌃⌥Esc`）；防休眠 `IOPMAssertion` 须在停服或退出时释放。
 7. **Flutter Apple 双静态守卫与用户视角文案红线**
    - UI 100% 中英双语走强类型 `VibeL10n`（`flutter/lib/common/vibe_l10n/`，禁改 50+ 上游 `src/lang/*.rs`），必须通过 `vibe_l10n_guard_test.dart`。

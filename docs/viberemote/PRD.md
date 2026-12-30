@@ -263,7 +263,8 @@
 - **防窥模式 + 被控端自动静音联动（主控 + 被控双侧生效）**：
   - 基于 [src/privacy_mode/macos.rs](../../src/privacy_mode/macos.rs)（Gamma 黑屏 + 本地输入屏蔽 + 被控端物理扬声器自动静音 `enable-privacy-mode-auto-mute`），提供「默认连入自动开启隐私黑屏」开关，同时写入主控端全局默认（`UserDefaultConfig` 键 `privacy_mode`）与被控端本地策略（`Config` 键 `allow-auto-privacy-on-incoming`，通过 IPC 同步至后台守护服务，并向下兼容仅写入 `privacy_mode` 的历史配置）。
   - **主控侧**：每次新建远控会话（`LoginConfigHandler::initialize`）直接以全局默认开关初始化本次会话状态，不受历史 `peers/<id>.toml` 固化的 `false` 屏蔽；会话内手动开关隐私屏或收到退出/失败通知仅更新当前会话内存态，绝不回写 `peers/<id>.toml` 污染下次连入。
-  - **被控侧**：无论主控端是 macOS 还是 iOS / iPadOS，只要被控 Mac 开启本机自动隐私黑屏且允许隐私模式（`enable-privacy-mode` 未禁用），在远控视频会话认证并订阅屏幕服务后即自动开启隐私黑屏并向主控端下发 `PrvOnSucceeded` 同步控制中心状态（幂等去重，防重复弹窗；会话中主控端仍可随时手动关闭）。
+  - **被控侧**：无论主控端是 macOS 还是 iOS / iPadOS，只要被控 Mac 开启本机自动隐私黑屏且允许隐私模式（`enable-privacy-mode` 未禁用），在远控视频会话认证并订阅屏幕服务后即自动开启隐私黑屏并向主控端下发 `PrvOnSucceeded` 同步控制中心状态（自动连入完全静默零弹窗，手动切换以非阻塞 Toast 反馈；会话中主控端仍可随时手动关闭）。
+  - **生命周期与防锁死规格（详见 [privacy-mode-resilience-spec.md](./privacy-mode-resilience-spec.md)）**：隐私模式准入后移至鉴权之后，同设备（`peer_id` 一致）重连执行原子所有权交接并静默逐出旧僵尸连接（零闪屏、零误报「其他用户使用隐私模式」、零误锁屏）；被控端对齐 KCP `8s` / TCP `12s` 快速死链回收，macOS 本机支持 **`⌃⌥⌘Esc`** 本地应急退出热键并统一主队列加锁消除死锁隐患。
 - **断开自动锁屏（双侧兜底 + 多窗保护 + macOS 原生锁屏）**：
   - 「默认断开会话自动锁屏」同步写入主控端全局默认（`UserDefaultConfig` 键 `lock_after_session_end`）与被控端本地策略（`Config` 键 `allow-auto-lock-on-disconnect`，向下兼容仅写入 `lock_after_session_end` 的历史配置）。
   - 主控端每次新建会话直接按全局默认构造登录 `OptionMessage`（会话内悬浮控制中心切换仅影响本次会话，若显式切关则发送 `BoolOption::No` 覆盖本次会话）；被控端按本机策略初始化 `lock_after_session_end`，确保手机/平板或其他未开启开关的设备连入公司 Mac 断开后仍受保护。

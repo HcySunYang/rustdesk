@@ -353,6 +353,22 @@ pub struct SessionKey {
     session_id: u64,
 }
 
+impl SessionKey {
+    #[cfg(test)]
+    pub(crate) fn new_for_test(peer_id: &str, name: &str, session_id: u64) -> Self {
+        Self {
+            peer_id: peer_id.to_owned(),
+            name: name.to_owned(),
+            session_id,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn peer_id(&self) -> &str {
+        &self.peer_id
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Session {
     last_recv_time: Arc<Mutex<Instant>>,
@@ -602,11 +618,63 @@ impl Subscriber for ConnInner {
 
 const TEST_DELAY_TIMEOUT: Duration = Duration::from_secs(1);
 const SEC30: Duration = Duration::from_secs(30);
+const SERVER_KCP_PEER_SILENCE_LIMIT: Duration = Duration::from_secs(8);
+const SERVER_UNANSWERED_PROBE_TIMEOUT: Duration = Duration::from_secs(12);
+const PRIVACY_MODE_OCCUPIED_LOGIN_ERROR: &str = "Someone turns on privacy mode, exit";
 const H1: Duration = Duration::from_secs(3600);
 const MILLI1: Duration = Duration::from_millis(1);
 const SEND_TIMEOUT_VIDEO: u64 = 12_000;
 const SEND_TIMEOUT_OTHER: u64 = SEND_TIMEOUT_VIDEO * 10;
 const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[inline]
+fn server_dead_link_timeout_reason(
+    kcp_peer_silent: Option<Duration>,
+    last_recv_elapsed: Duration,
+    pending_test_delay_elapsed: Option<Duration>,
+    authorized: bool,
+    is_port_forward: bool,
+) -> Option<&'static str> {
+    if kcp_peer_silent.is_some_and(|silent| silent >= SERVER_KCP_PEER_SILENCE_LIMIT) {
+        return Some("Peer silent timeout");
+    }
+    if authorized
+        && !is_port_forward
+        && pending_test_delay_elapsed
+            .is_some_and(|elapsed| elapsed >= SERVER_UNANSWERED_PROBE_TIMEOUT)
+        && last_recv_elapsed >= SERVER_UNANSWERED_PROBE_TIMEOUT
+    {
+        return Some("TestDelay timeout");
+    }
+    if last_recv_elapsed >= SEC30 {
+        return Some("Timeout");
+    }
+    None
+}
+
+#[inline]
+fn should_reject_unauthed_click_approve_in_privacy_mode(
+    is_remote: bool,
+    privacy_mode_active: bool,
+    approve_mode: ApproveMode,
+    allow_logon_screen_password: bool,
+    has_valid_password: bool,
+) -> bool {
+    if !is_remote || !privacy_mode_active {
+        return false;
+    }
+    (approve_mode == ApproveMode::Click && !allow_logon_screen_password)
+        || (approve_mode == ApproveMode::Both && !has_valid_password)
+}
+
+#[inline]
+fn can_enable_video_in_privacy_mode(my_conn_id: i32, privacy_owner_id: Option<i32>) -> bool {
+    !matches!(
+        privacy_owner_id,
+        Some(owner_id)
+            if owner_id != privacy_mode::INVALID_PRIVACY_MODE_CONN_ID && owner_id != my_conn_id
+    )
+}
 
 /// Whether the DRM backend can serve a Wayland login screen here.
 ///
@@ -1091,11 +1159,21 @@ impl Connection {
                     }
                 }
                 _ = test_delay_timer.tick() => {
-                    if last_recv_time.elapsed() >= SEC30 {
-                        conn.on_close("Timeout", true).await;
+                    let now = Instant::now();
+                    let kcp_peer_silent = active_kcp.as_ref().and_then(|k| k.peer_silent_for());
+                    let pending_test_delay_elapsed = conn
+                        .last_test_delay
+                        .map(|sent_at| now.saturating_duration_since(sent_at));
+                    if let Some(reason) = server_dead_link_timeout_reason(
+                        kcp_peer_silent,
+                        now.saturating_duration_since(last_recv_time),
+                        pending_test_delay_elapsed,
+                        conn.authorized,
+                        conn.is_port_forward(),
+                    ) {
+                        conn.on_close(reason, true).await;
                         break;
                     }
-                    let now = Instant::now();
                     let is_vibe_p2p = active_kcp.as_ref().is_some_and(|k| k.is_vibe_p2p());
                     let fast_active = active_kcp
                         .as_ref()
@@ -1572,6 +1650,10 @@ impl Connection {
                             conn.on_close("privacy mode", false).await;
                             break;
                         }
+                        ipc::Data::CloseSuperseded => {
+                            conn.on_close("superseded by reconnect", false).await;
+                            break;
+                        }
                         #[cfg(windows)]
                         ipc::Data::PrivacyModeState((_, privacy_mode::PrivacyModeState::OffUnknown, impl_key)) => {
                             if privacy_mode::get_cur_impl_key().as_deref() == Some(impl_key.as_str()) {
@@ -1588,10 +1670,12 @@ impl Connection {
                                 privacy_mode::PrivacyModeState::OffSucceeded => {
                                     Some(back_notification::PrivacyModeState::PrvOffSucceeded)
                                 }
+                                privacy_mode::PrivacyModeState::OffByPeer => {
+                                    Some(back_notification::PrivacyModeState::PrvOffByPeer)
+                                }
                                 privacy_mode::PrivacyModeState::OffUnknown => {
                                     Some(back_notification::PrivacyModeState::PrvOffUnknown)
                                 }
-                                _ => None,
                             };
                             if let Some(proto_state) = proto_state {
                                 if privacy_mode::get_cur_impl_key().as_deref()
@@ -2085,14 +2169,14 @@ impl Connection {
         self.send(msg_out).await;
     }
 
-    async fn check_privacy_mode_on(&mut self) -> bool {
-        if privacy_mode::is_in_privacy_mode() {
-            self.send_login_error("Someone turns on privacy mode, exit")
-                .await;
-            false
-        } else {
-            true
-        }
+    #[inline]
+    fn requested_disable_video(&self) -> bool {
+        self.disable_video
+            || self
+                .options_in_login
+                .as_ref()
+                .or(self.lr.option.as_ref())
+                .is_some_and(|o| o.disable_video.enum_value() == Ok(BoolOption::Yes))
     }
 
     async fn check_whitelist(&mut self, addr: &SocketAddr) -> bool {
@@ -2580,15 +2664,6 @@ impl Connection {
             return false;
         }
         self.lr.trusted_device_v2_token.clear();
-        self.authorized = true;
-        self.unauthorized_id = None;
-        // One-time means gone once it has let a peer in, not once that peer
-        // leaves. This session's later logins come in on the password the
-        // session remembers, so they are not affected.
-        password::update_temporary_password();
-        // Releases the budget `check_id_whitelist` charges against this address: only a peer
-        // that got this far proved more than a self-reported id.
-        self.clear_id_whitelist_failures();
         let (conn_type, auth_conn_type) = if self.file_transfer.is_some() {
             (1, AuthConnType::FileTransfer)
         } else if self.is_port_forward() {
@@ -2600,23 +2675,94 @@ impl Connection {
         } else {
             (0, AuthConnType::Remote)
         };
+        if auth_conn_type == AuthConnType::Remote && self.requested_disable_video() {
+            self.disable_video = true;
+        }
+        let my_id = self.inner.id();
+        // Enforce privacy mode across ALL `AuthConnType::Remote` sessions (including
+        // `disable_video == true` KVM sessions, which still have input/clipboard access and
+        // can toggle `disable_video` at runtime). Only authenticated non-Click video-remote
+        // connections from the same device (`peer_id`) may take over an active owner.
+        let allow_privacy_takeover =
+            !self.disable_video && self.conn_audit_primary_auth != ConnAuditPrimaryAuth::Click;
+        #[cfg(target_os = "macos")]
+        let prefer_adopt_orphan =
+            allow_privacy_takeover && self.privacy_mode && self.keyboard && Self::host_auto_privacy_on_incoming();
+        #[cfg(not(target_os = "macos"))]
+        let prefer_adopt_orphan = false;
         if auth_conn_type == AuthConnType::Remote {
-            if let Some(o) = self.options_in_login.as_ref().or(self.lr.option.as_ref()) {
-                if o.disable_video.enum_value() == Ok(BoolOption::Yes) {
-                    self.disable_video = true;
-                }
+            let pre_check = privacy_mode::admit_or_transfer_remote_owner(
+                my_id,
+                &self.lr.my_id,
+                allow_privacy_takeover,
+                prefer_adopt_orphan,
+                false,
+            );
+            if matches!(pre_check, privacy_mode::RemotePrivacyAdmission::RejectOccupied) {
+                self.send_login_error(PRIVACY_MODE_OCCUPIED_LOGIN_ERROR)
+                    .await;
+                return false;
             }
         }
+        self.authorized = true;
+        self.unauthorized_id = None;
+        // One-time means gone once it has let a peer in, not once that peer
+        // leaves. This session's later logins come in on the password the
+        // session remembers, so they are not affected.
+        password::update_temporary_password();
+        // Releases the budget `check_id_whitelist` charges against this address: only a peer
+        // that got this far proved more than a self-reported id.
+        self.clear_id_whitelist_failures();
         let register_video_qos = (auth_conn_type == AuthConnType::Remote && !self.disable_video)
             || auth_conn_type == AuthConnType::ViewCamera;
         self.authed_conn_id = Some(self::raii::AuthedConnID::new(
-            self.inner.id(),
+            my_id,
             auth_conn_type,
             register_video_qos,
             self.session_key(),
             self.tx_from_authed.clone(),
             self.lr.clone(),
         ));
+        let mut privacy_taken_over_impl_key: Option<String> = None;
+        if auth_conn_type == AuthConnType::Remote {
+            match privacy_mode::admit_or_transfer_remote_owner(
+                my_id,
+                &self.lr.my_id,
+                allow_privacy_takeover,
+                prefer_adopt_orphan,
+                true,
+            ) {
+                privacy_mode::RemotePrivacyAdmission::AllowNormal => {}
+                privacy_mode::RemotePrivacyAdmission::Transferred {
+                    owner_id,
+                    old_sender,
+                    impl_key,
+                } => {
+                    let _ = old_sender.send(ipc::Data::CloseSuperseded);
+                    privacy_taken_over_impl_key = Some(impl_key);
+                    log::info!(
+                        "#{} atomically took over privacy mode from #{}",
+                        my_id,
+                        owner_id
+                    );
+                }
+                privacy_mode::RemotePrivacyAdmission::AdoptedOrphan { owner_id, impl_key } => {
+                    privacy_taken_over_impl_key = Some(impl_key);
+                    log::info!(
+                        "#{} adopted orphaned privacy mode from #{}",
+                        my_id,
+                        owner_id
+                    );
+                }
+                privacy_mode::RemotePrivacyAdmission::RejectOccupied => {
+                    self.authed_conn_id = None;
+                    self.authorized = false;
+                    self.send_login_error(PRIVACY_MODE_OCCUPIED_LOGIN_ERROR)
+                        .await;
+                    return false;
+                }
+            }
+        }
         if register_video_qos {
             #[cfg(target_os = "macos")]
             wake_macos_display_for_video_session();
@@ -3063,17 +3209,25 @@ impl Connection {
             if !wait_session_id_confirm {
                 self.try_sub_monitor_services();
             }
-            #[cfg(target_os = "macos")]
-            if !wait_session_id_confirm
-                && !self.disable_video
-                && self.is_remote()
-                && self.privacy_mode
-                && self.keyboard
-                && !privacy_mode::is_in_privacy_mode()
-                && Self::host_auto_privacy_on_incoming()
-            {
-                self.turn_on_privacy(privacy_mode::DEFAULT_PRIVACY_MODE_IMPL.to_owned())
-                    .await;
+            if let Some(impl_key) = privacy_taken_over_impl_key {
+                self.send(crate::common::make_privacy_mode_msg(
+                    back_notification::PrivacyModeState::PrvOnSucceeded,
+                    impl_key,
+                ))
+                .await;
+            } else {
+                #[cfg(target_os = "macos")]
+                if !wait_session_id_confirm
+                    && !self.disable_video
+                    && self.is_remote()
+                    && self.privacy_mode
+                    && self.keyboard
+                    && !privacy_mode::is_in_privacy_mode()
+                    && Self::host_auto_privacy_on_incoming()
+                {
+                    self.turn_on_privacy(privacy_mode::DEFAULT_PRIVACY_MODE_IMPL.to_owned())
+                        .await;
+                }
             }
             #[cfg(target_os = "macos")]
             if self.disable_video && self.peer_keyboard_enabled() {
@@ -3833,11 +3987,7 @@ impl Connection {
                     let (addr, _is_rdp) = Self::normalize_port_forward_target(&mut pf);
                     self.port_forward_address = addr;
                 }
-                _ => {
-                    if !self.check_privacy_mode_on().await {
-                        return false;
-                    }
-                }
+                _ => {}
             }
 
             self.stream.set_send_timeout(
@@ -3899,6 +4049,9 @@ impl Connection {
             let allow_logon_screen_password =
                 crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
                     && is_logon();
+            let is_remote_login = self.is_remote() && self.port_forward_address.is_empty();
+            let suppress_unauthed_cm_for_privacy =
+                is_remote_login && privacy_mode::is_in_privacy_mode();
 
             if !(password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password) {
                 if let Some(vr_ticket) = crate::vibe_auth::decode_connect_ticket(&lr.password) {
@@ -3918,7 +4071,9 @@ impl Connection {
                         self.update_failure_with_scope(failure, false, 0, FailureScope::Default);
                         self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_WRONG)
                             .await;
-                        self.try_start_cm(lr.my_id, lr.my_name, false);
+                        if !suppress_unauthed_cm_for_privacy {
+                            self.try_start_cm(lr.my_id, lr.my_name, false);
+                        }
                     } else {
                         self.update_failure_with_scope(failure, true, 0, FailureScope::Default);
                         self.set_conn_audit_primary_auth(ConnAuditPrimaryAuth::SameAccountTicket);
@@ -3934,6 +4089,17 @@ impl Connection {
             if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
                 || password::approve_mode() == ApproveMode::Both && !password::has_valid_password()
             {
+                if should_reject_unauthed_click_approve_in_privacy_mode(
+                    is_remote_login,
+                    privacy_mode::is_in_privacy_mode(),
+                    password::approve_mode(),
+                    allow_logon_screen_password,
+                    password::has_valid_password(),
+                ) {
+                    self.send_login_error(PRIVACY_MODE_OCCUPIED_LOGIN_ERROR)
+                        .await;
+                    return false;
+                }
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 if should_use_terminal_os_login_scope(self.terminal, &lr.os_login.username) {
                     if let Some(keep_alive) = self.prepare_terminal_login_for_authorization().await
@@ -3962,7 +4128,9 @@ impl Connection {
                         return keep_alive;
                     }
                 }
-                self.try_start_cm(lr.my_id, lr.my_name, false);
+                if !suppress_unauthed_cm_for_privacy {
+                    self.try_start_cm(lr.my_id, lr.my_name, false);
+                }
             } else {
                 let (failure, res) = self.check_failure(0).await;
                 if !res {
@@ -3973,7 +4141,9 @@ impl Connection {
                     self.check_update_temporary_password(false);
                     self.send_login_error(crate::client::LOGIN_MSG_PASSWORD_WRONG)
                         .await;
-                    self.try_start_cm(lr.my_id, lr.my_name, false);
+                    if !suppress_unauthed_cm_for_privacy {
+                        self.try_start_cm(lr.my_id, lr.my_name, false);
+                    }
                 } else {
                     self.update_failure_with_scope(failure, true, 0, FailureScope::Default);
                     if !self.begin_trusted_device().await {
@@ -6137,25 +6307,35 @@ impl Connection {
                         );
                     }
                 } else if !next && self.disable_video {
-                    self.disable_video = false;
-                    #[cfg(target_os = "macos")]
-                    if self.authed_conn_type() == Some(AuthConnType::Remote) {
-                        self.lock_after_session_end = Self::host_auto_lock_on_disconnect();
+                    if !can_enable_video_in_privacy_mode(
+                        self.inner.id(),
+                        privacy_mode::get_privacy_mode_conn_id(),
+                    ) {
+                        log::warn!(
+                            "#{} rejected disable_video=No while privacy mode is owned by another connection",
+                            self.inner.id()
+                        );
+                    } else {
+                        self.disable_video = false;
+                        #[cfg(target_os = "macos")]
+                        if self.authed_conn_type() == Some(AuthConnType::Remote) {
+                            self.lock_after_session_end = Self::host_auto_lock_on_disconnect();
+                        }
+                        if let Some(authed) = self.authed_conn_id.as_mut() {
+                            authed.ensure_video_qos_registered();
+                            authed.set_disable_video(false);
+                        }
+                        #[cfg(target_os = "macos")]
+                        wake_macos_display_for_video_session();
+                        {
+                            let mut qos = video_service::VIDEO_QOS.lock().unwrap();
+                            qos.user_set_relay(self.inner.id(), self.is_relay);
+                            qos.user_video_ack_required(self.inner.id(), self.video_ack_required);
+                        }
+                        crate::vibe_kvm::host::unregister_connection(self.inner.id());
+                        #[cfg(target_os = "macos")]
+                        crate::vibe_desk_sync::on_host_peer_disconnected(self.inner.id());
                     }
-                    if let Some(authed) = self.authed_conn_id.as_mut() {
-                        authed.ensure_video_qos_registered();
-                        authed.set_disable_video(false);
-                    }
-                    #[cfg(target_os = "macos")]
-                    wake_macos_display_for_video_session();
-                    {
-                        let mut qos = video_service::VIDEO_QOS.lock().unwrap();
-                        qos.user_set_relay(self.inner.id(), self.is_relay);
-                        qos.user_video_ack_required(self.inner.id(), self.video_ack_required);
-                    }
-                    crate::vibe_kvm::host::unregister_connection(self.inner.id());
-                    #[cfg(target_os = "macos")]
-                    crate::vibe_desk_sync::on_host_peer_disconnected(self.inner.id());
                 }
             }
         }
@@ -6735,6 +6915,14 @@ impl Connection {
         crate::audio_service::set_voice_call_input_device(None, true);
         log::info!("#{} Connection closed: {}", self.inner.id(), reason);
         let my_id = self.inner.id();
+        // Release privacy mode immediately at on_close entry (before lock_screen and
+        // virtual_display_manager::reset_all) so the host never lingers blacked out and
+        // lock shortcuts / display resets never race an active EventTap or gamma table.
+        if privacy_mode::get_privacy_mode_conn_id() == Some(my_id) {
+            if let Some(Err(e)) = privacy_mode::turn_off_privacy(my_id, None) {
+                log::error!("Failed to turn off privacy mode on close: {}", e);
+            }
+        }
         let other_video_remote_count =
             Self::count_other_video_remote_conns(&AUTHED_CONNS.lock().unwrap(), my_id);
         if Self::should_lock_on_close(
@@ -11110,6 +11298,225 @@ mod test {
         assert_eq!(
             Connection::count_other_video_remote_conns(&only_self_and_kvm, 1),
             0
+        );
+    }
+
+    #[test]
+    fn runtime_enable_video_and_silent_eviction_privacy_guards() {
+        // 1. Defense-in-depth: a disable_video=true connection MUST NOT flip back to video
+        //    while another connection owns privacy mode; allowed only when inactive or self-owned.
+        assert!(can_enable_video_in_privacy_mode(200, None));
+        assert!(can_enable_video_in_privacy_mode(
+            200,
+            Some(privacy_mode::INVALID_PRIVACY_MODE_CONN_ID)
+        ));
+        assert!(can_enable_video_in_privacy_mode(200, Some(200)));
+        assert!(!can_enable_video_in_privacy_mode(200, Some(101)));
+
+        // 2. Silent eviction keeps old zombie connection from locking the screen even if its
+        //    session_id changed (e.g. app force-kill + relaunch) because new_conn is already
+        //    registered in AUTHED_CONNS before CloseSuperseded is dispatched.
+        let (old_tx, mut old_rx) = mpsc::unbounded_channel();
+        let (new_tx, _new_rx) = mpsc::unbounded_channel();
+        let both_conns = vec![
+            AuthedConn {
+                conn_id: 101,
+                conn_type: AuthConnType::Remote,
+                disable_video: false,
+                session_key: SessionKey {
+                    peer_id: "iphone-device-A".to_owned(),
+                    name: "iPhone".to_owned(),
+                    session_id: 1001,
+                },
+                sender: old_tx.clone(),
+                printer: false,
+            },
+            AuthedConn {
+                conn_id: 102,
+                conn_type: AuthConnType::Remote,
+                disable_video: false,
+                session_key: SessionKey {
+                    peer_id: "iphone-device-A".to_owned(),
+                    name: "iPhone".to_owned(),
+                    session_id: 2002,
+                },
+                sender: new_tx,
+                printer: false,
+            },
+        ];
+        old_tx.send(ipc::Data::CloseSuperseded).unwrap();
+        assert!(matches!(
+            old_rx.try_recv(),
+            Ok(ipc::Data::CloseSuperseded)
+        ));
+        let old_other_count = Connection::count_other_video_remote_conns(&both_conns, 101);
+        assert_eq!(old_other_count, 1);
+        assert!(!Connection::should_lock_on_close(
+            false,
+            true,
+            true,
+            true,
+            true,
+            false,
+            false,
+            old_other_count,
+        ));
+        assert!(!Connection::should_lock_on_close(
+            true,
+            true,
+            true,
+            true,
+            true,
+            false,
+            false,
+            old_other_count,
+        ));
+    }
+
+    #[test]
+    fn unauthed_click_approve_rejects_early_when_privacy_mode_active() {
+        // ApproveMode::Click without logon-screen password -> reject early for ALL remote logins
+        // (including clients that set disable_video=Yes).
+        assert!(should_reject_unauthed_click_approve_in_privacy_mode(
+            true,
+            true,
+            ApproveMode::Click,
+            false,
+            true,
+        ));
+        // ApproveMode::Click with logon-screen password -> allow password validation path.
+        assert!(!should_reject_unauthed_click_approve_in_privacy_mode(
+            true,
+            true,
+            ApproveMode::Click,
+            true,
+            true,
+        ));
+        // ApproveMode::Both without valid password -> reject early.
+        assert!(should_reject_unauthed_click_approve_in_privacy_mode(
+            true,
+            true,
+            ApproveMode::Both,
+            false,
+            false,
+        ));
+        // ApproveMode::Both with valid password -> allow password validation path.
+        assert!(!should_reject_unauthed_click_approve_in_privacy_mode(
+            true,
+            true,
+            ApproveMode::Both,
+            false,
+            true,
+        ));
+        // ApproveMode::Password -> never reject pre-auth.
+        assert!(!should_reject_unauthed_click_approve_in_privacy_mode(
+            true,
+            true,
+            ApproveMode::Password,
+            false,
+            false,
+        ));
+        // Non-remote or privacy mode off -> never reject.
+        assert!(!should_reject_unauthed_click_approve_in_privacy_mode(
+            false,
+            true,
+            ApproveMode::Click,
+            false,
+            false,
+        ));
+        assert!(!should_reject_unauthed_click_approve_in_privacy_mode(
+            true,
+            false,
+            ApproveMode::Click,
+            false,
+            false,
+        ));
+    }
+
+    #[test]
+    fn server_dead_link_timeout_covers_kcp_8s_tcp_12s_and_sec30_fallback() {
+        // KCP peer silence: 7s stays alive, 8s closes immediately.
+        assert_eq!(
+            server_dead_link_timeout_reason(
+                Some(Duration::from_secs(7)),
+                Duration::from_secs(7),
+                Some(Duration::from_secs(7)),
+                true,
+                false,
+            ),
+            None
+        );
+        assert_eq!(
+            server_dead_link_timeout_reason(
+                Some(Duration::from_secs(8)),
+                Duration::from_secs(2),
+                None,
+                true,
+                false,
+            ),
+            Some("Peer silent timeout")
+        );
+
+        // TCP / Relay unanswered TestDelay: 11s stays alive, 12s with 12s inbound silence closes.
+        assert_eq!(
+            server_dead_link_timeout_reason(
+                None,
+                Duration::from_secs(11),
+                Some(Duration::from_secs(11)),
+                true,
+                false,
+            ),
+            None
+        );
+        assert_eq!(
+            server_dead_link_timeout_reason(
+                None,
+                Duration::from_secs(12),
+                Some(Duration::from_secs(12)),
+                true,
+                false,
+            ),
+            Some("TestDelay timeout")
+        );
+
+        // Active inbound traffic suppresses 12s TestDelay timeout even if TestDelay reply was delayed.
+        assert_eq!(
+            server_dead_link_timeout_reason(
+                None,
+                Duration::from_secs(3),
+                Some(Duration::from_secs(15)),
+                true,
+                false,
+            ),
+            None
+        );
+
+        // Port-forward and unauthorized connections bypass the 12s probe timeout.
+        assert_eq!(
+            server_dead_link_timeout_reason(
+                None,
+                Duration::from_secs(15),
+                Some(Duration::from_secs(15)),
+                true,
+                true,
+            ),
+            None
+        );
+        assert_eq!(
+            server_dead_link_timeout_reason(
+                None,
+                Duration::from_secs(15),
+                Some(Duration::from_secs(15)),
+                false,
+                false,
+            ),
+            None
+        );
+
+        // SEC30 fallback hard cap still triggers if no probe was ever sent.
+        assert_eq!(
+            server_dead_link_timeout_reason(None, SEC30, None, true, false),
+            Some("Timeout")
         );
     }
 }

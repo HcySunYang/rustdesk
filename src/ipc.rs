@@ -380,6 +380,9 @@ pub enum Data {
     MouseMoveTime(i64),
     Authorize,
     Close,
+    /// Internal silent eviction signal sent to a superseded zombie connection when the same
+    /// authenticated peer reconnects and atomically takes over privacy mode ownership.
+    CloseSuperseded,
     #[cfg(windows)]
     SAS,
     UserSid(Option<u32>),

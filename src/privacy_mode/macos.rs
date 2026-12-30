@@ -54,7 +54,7 @@ impl MacAudioMuteSnapshot {
 extern "C" {
     fn MacSetPrivacyMode(on: bool) -> bool;
     fn MacRestorePrivacyModeSilent();
-    fn MacSetPrivacyAsyncShutdownCallback(cb: Option<extern "C" fn()>);
+    fn MacSetPrivacyAsyncShutdownCallback(cb: Option<extern "C" fn(bool)>);
     fn MacCaptureAndMuteDefaultOutput(out_snapshot: *mut MacAudioMuteSnapshot) -> bool;
     fn MacRestoreOutputMute(snapshot: *const MacAudioMuteSnapshot, silent: bool) -> bool;
 }
@@ -194,6 +194,26 @@ impl<B: MacPrivacyBackend, A: AudioMuteBackend> PrivacyMode for MacPrivacyContro
         Ok(())
     }
 
+    fn transfer_owner(&mut self, from_conn_id: i32, to_conn_id: i32) -> ResultType<bool> {
+        if from_conn_id == INVALID_PRIVACY_MODE_CONN_ID
+            || to_conn_id == INVALID_PRIVACY_MODE_CONN_ID
+        {
+            return Ok(false);
+        }
+        if from_conn_id == to_conn_id {
+            return Ok(self.conn_id.load(Ordering::SeqCst) == from_conn_id);
+        }
+        Ok(self
+            .conn_id
+            .compare_exchange(
+                from_conn_id,
+                to_conn_id,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok())
+    }
+
     fn pre_conn_id(&self) -> i32 {
         self.conn_id.load(Ordering::SeqCst)
     }
@@ -257,10 +277,19 @@ fn restore_privacy_silent_with<B: MacPrivacyBackend, A: AudioMuteBackend>(
     audio_arbiter.restore_all_silent();
 }
 
-extern "C" fn on_async_privacy_shutdown() {
+#[inline]
+fn async_shutdown_state(by_local_escape: bool) -> PrivacyModeState {
+    if by_local_escape {
+        PrivacyModeState::OffByPeer
+    } else {
+        PrivacyModeState::OffUnknown
+    }
+}
+
+extern "C" fn on_async_privacy_shutdown(by_local_escape: bool) {
     let owner_id = handle_async_shutdown_with(&ACTIVE_CONN_ID, &GLOBAL_AUDIO_MUTE_ARBITER);
     if owner_id != INVALID_PRIVACY_MODE_CONN_ID {
-        notify_privacy_mode_off(owner_id, PrivacyModeState::OffUnknown);
+        notify_privacy_mode_off(owner_id, async_shutdown_state(by_local_escape));
     }
 }
 
@@ -310,6 +339,10 @@ impl PrivacyMode for PrivacyModeImpl {
         state: Option<PrivacyModeState>,
     ) -> ResultType<()> {
         self.0.turn_off_privacy(conn_id, state)
+    }
+
+    fn transfer_owner(&mut self, from_conn_id: i32, to_conn_id: i32) -> ResultType<bool> {
+        self.0.transfer_owner(from_conn_id, to_conn_id)
     }
 
     fn pre_conn_id(&self) -> i32 {
@@ -809,5 +842,84 @@ mod tests {
             backend2.state.lock().unwrap().restore_calls,
             vec![(unmuted_snapshot(), false)]
         );
+    }
+
+    #[test]
+    fn transfer_owner_updates_conn_id_without_toggling_blackout_or_audio() {
+        let backend = MockBackend::new();
+        let (mut ctrl, _, _) = new_controller(backend.clone());
+
+        // Transferring while inactive must fail cleanly.
+        assert!(!ctrl.transfer_owner(10, 20).unwrap());
+        assert_eq!(ctrl.pre_conn_id(), INVALID_PRIVACY_MODE_CONN_ID);
+
+        assert!(ctrl.turn_on_privacy(10).unwrap());
+        assert_eq!(ctrl.pre_conn_id(), 10);
+
+        // Wrong owner or invalid IDs must be rejected without touching state.
+        assert!(!ctrl.transfer_owner(11, 20).unwrap());
+        assert!(!ctrl.transfer_owner(INVALID_PRIVACY_MODE_CONN_ID, 20).unwrap());
+        assert!(!ctrl.transfer_owner(10, INVALID_PRIVACY_MODE_CONN_ID).unwrap());
+        assert_eq!(ctrl.pre_conn_id(), 10);
+
+        // Same-ID transfer is idempotent.
+        assert!(ctrl.transfer_owner(10, 10).unwrap());
+        assert_eq!(ctrl.pre_conn_id(), 10);
+
+        // Atomic handover from old owner 10 to new owner 20: zero set_privacy_mode or audio calls.
+        assert!(ctrl.transfer_owner(10, 20).unwrap());
+        assert_eq!(ctrl.pre_conn_id(), 20);
+        {
+            let st = backend.state.lock().unwrap();
+            assert_eq!(st.set_calls, vec![true]);
+            assert_eq!(st.capture_calls, 1);
+            assert!(st.restore_calls.is_empty());
+        }
+
+        // Old owner can no longer turn off privacy mode.
+        let err = ctrl.turn_off_privacy(10, None).unwrap_err();
+        assert!(err.to_string().contains(TURN_OFF_OTHER_ID));
+        assert_eq!(ctrl.pre_conn_id(), 20);
+        assert!(backend.state.lock().unwrap().restore_calls.is_empty());
+
+        // New owner turning off tears down blackout and restores original audio snapshot once.
+        ctrl.turn_off_privacy(20, None).unwrap();
+        assert_eq!(ctrl.pre_conn_id(), INVALID_PRIVACY_MODE_CONN_ID);
+        let st = backend.state.lock().unwrap();
+        assert_eq!(st.set_calls, vec![true, false]);
+        assert_eq!(st.restore_calls, vec![(unmuted_snapshot(), false)]);
+    }
+
+    #[test]
+    fn transfer_owner_and_async_shutdown_linearize_cleanly() {
+        // Case 1: async shutdown wins first -> transfer_owner must NOT resurrect privacy mode.
+        let backend1 = MockBackend::new();
+        let (mut ctrl1, conn_id1, arbiter1) = new_controller(backend1.clone());
+        assert!(ctrl1.turn_on_privacy(60).unwrap());
+        assert_eq!(handle_async_shutdown_with(&conn_id1, &arbiter1), 60);
+        assert!(!ctrl1.transfer_owner(60, 61).unwrap());
+        assert_eq!(ctrl1.pre_conn_id(), INVALID_PRIVACY_MODE_CONN_ID);
+
+        // Case 2: transfer_owner wins first -> async shutdown returns the new owner id.
+        let backend2 = MockBackend::new();
+        let (mut ctrl2, conn_id2, arbiter2) = new_controller(backend2.clone());
+        assert!(ctrl2.turn_on_privacy(70).unwrap());
+        assert!(ctrl2.transfer_owner(70, 71).unwrap());
+        assert_eq!(handle_async_shutdown_with(&conn_id2, &arbiter2), 71);
+        assert_eq!(ctrl2.pre_conn_id(), INVALID_PRIVACY_MODE_CONN_ID);
+        assert_eq!(
+            backend2.state.lock().unwrap().restore_calls,
+            vec![(unmuted_snapshot(), false)]
+        );
+
+        // Async shutdown state mapping distinguishes local escape hotkey vs display errors.
+        assert!(matches!(
+            async_shutdown_state(true),
+            PrivacyModeState::OffByPeer
+        ));
+        assert!(matches!(
+            async_shutdown_state(false),
+            PrivacyModeState::OffUnknown
+        ));
     }
 }

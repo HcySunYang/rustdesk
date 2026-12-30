@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed
+- **iOS TestFlight 构建号与发布留证同步至 `v1.5.50+123`**：同步 `flutter/pubspec.yaml` 至 `1.5.50+123`，并在 `docs/viberemote/infra/deployment-log.md` 留存 `IOS-17` TestFlight 上传记录。
 - **iOS 远控缩放阻尼吸附、双模式长按震动拖拽与双指长按全向畅滚引擎（IOS-17）**：
   - **视口缩放底线与松手震动吸附**（`ios_render_texture.dart`、`model.dart`、`vibe_ios_touch_controller.dart`、`vibe_ios_remote_page.dart`）：升级 `resolveVibeMobileScaleBounds` 锁定稳态 `minScale = s_fit` 并暴露 `0.72×s_fit` 阻尼过冲下限；新增 `CanvasModel.updateMobilePinch`、`computeVibeIosRubberBandPinchScale`（帧率无关渐进阻尼）与 `computeVibeIosViewportSnapTarget`（越界缩小触发 `HapticFeedback.mediumImpact()` 并以 `240ms` 可打断缓动动画吸附回 `s_fit` 且与 §3.5 底部面板磁吸紧贴协同，放大态超界平移松手平滑夹紧四边边界，逐帧同帧同步 `_syncIosMetalCanvasNow()`）。
   - **双模式统一 380ms 单指长按震动左键拖拽**（`vibe_ios_touch_controller.dart`、`vibe_ios_remote_page.dart`）：在 `trackpad` 与 `direct` 模式统一实现 `380ms` 单指静止长按震动进入左键按住拖拽（选文字 / 拖窗口），移除旧 `direct` 长按右键冲突分支并统一由双指轻点触发右键；保留双击不放与悬浮左键拖拽，全路径（抬手 / `pointerCancel` / 多指打断 / 切模式 / 切 `viewOnly` / 外接键鼠接管 / 退后台 / `dispose`）成对释放左键防卡键。
@@ -36,6 +37,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - 清洗全量 iOS PRD 自夸/防御性/架构解释文案及残留占位文案，并规范化 iOS 设备卡片 `macos / MacOS` 重复系统前缀展示。
 
 ### Fixed
+- **被控端隐私模式原子所有权交接、服务端对称快速死链回收与 macOS 防锁死逃逸（PM1.1）**：
+  - **统一锁序单临界区原子接管与隐私边界严守**（`src/privacy_mode.rs`、`src/privacy_mode/macos.rs`、`src/server/connection.rs`、`src/ipc.rs`）：新增 `PrivacyMode::transfer_owner`、`transfer_privacy_owner` 与统一 `PRIVACY_MODE -> AUTHED_CONNS` 单向锁序原语 `admit_or_transfer_remote_owner`（消除与 `close_other_remote_connections_for_privacy` / 主队列的 AB-BA 死锁，任何移交失败严格 fail-closed）；将隐私模式准入判定从 `LoginRequest` 鉴权前移至鉴权后并覆盖全部 `AuthConnType::Remote`（保留未鉴权 Click-approve / 无有效密码早退保护，并在 `update_options` 切回视频态时追加持有者校验防 `disable_video` 绕过）；同设备（`peer_id` 一致且非 `Click` 鉴权）视频远控重连时直接原子移交 `ACTIVE_CONN_ID`（不反复开关 Gamma / EventTap / `AudioMuteArbiter`），通过新增内部静默逐出信号 `ipc::Data::CloseSuperseded` 无写包终止旧僵尸连接且不退屏不误锁屏，并向新连接同步 `PrvOnSucceeded`。
+  - **服务端对称快速死链探测与入口即时退屏**（`src/server/connection.rs`）：在 `test_delay_timer.tick()` 新增 `server_dead_link_timeout_reason`（KCP 对齐 `8s` `peer_silent_for` 门限、TCP/Relay 已认证非端口转发会话未应答 `TestDelay` 且入站静默 `12s` 快速断开，保留 `SEC30` 兜底）；在 `Connection::on_close()` 入口、`lock_screen()` 与 `virtual_display_manager::reset_all` 之前第一时间释放归属自身的隐私模式。
+  - **macOS 原生 `⌃⌥⌘Esc` 本地应急逃逸与主队列统一加锁**（`src/platform/macos.mm`、`src/privacy_mode/macos.rs`）：在 `MyEventTapCallback` 吞掉本地物理 HID 事件前捕获 `⌃⌥⌘Esc` 触发 `ScheduleAsyncPrivacyModeShutdown(..., true)` 并向远端同步 `OffByPeer` / `PrvOffByPeer`；将 `MacSetPrivacyMode(true)` 与 `false` 统一收口为非主线程先释放锁再 `dispatch_sync(dispatch_get_main_queue(), ...)`，消除与 `RunBlackoutMonitor` 的潜在 AB-BA 死锁，同时保持 `MacRestorePrivacyModeSilent` 的无日志非阻塞 `try_to_lock` 语义。
 - **共享键鼠连接成功瞬间与断开时误触发自动锁屏根治**（`src/server/connection.rs`、`src/client.rs`）：
   - **服务端收紧认证前与会话类型锁屏边界**：`Connection::start_with_kcp` 无条件初始化 `lock_after_session_end = false`，改为在 `send_logon_response_and_keep_alive` 完成鉴权且确认 `AuthConnType::Remote && !disable_video` 后再装载宿主机 `host_auto_lock_on_disconnect()` 策略，并在动态切换 `disable_video` 时同步清零/重载；`should_lock_on_close` 显式要求 `authorized && !disable_video`，新增 `count_other_video_remote_conns` 仅统计活跃视频远控会话，虚拟屏回收同步受 `authorized && is_remote() && !disable_video` 守卫，彻底杜绝多路径 P2P 竞速败者/未鉴权连接关闭或无视频 KVM 会话误锁宿主机与误触虚拟屏。
   - **客户端显式清零 KVM 隐私/锁屏语义并向下兼容旧对端**：`LoginConfigHandler::enable_kvm_headless_mode()` 在内存中清零 `privacy_mode` 与 `lock_after_session_end`（不污染磁盘 `peers/<id>.toml`），并在 `disable_video` 的 `OptionMessage` 中显式发送 `lock_after_session_end = BoolOption::No`，同步补齐服务端与客户端回归单测。
@@ -54,6 +59,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **iOS 链路直连/中继判定一致性**：新增单一判定源 `resolveIsDirectRoute()`，统一 `VibeIosDiagnosticsSheet` 与 `VibeIosActionSheet` 的直连/中继判定，修复 Tailscale DERP / PeerRelay 在 `direct = true` 下被误判为绿色直连的问题。
 
 ### Added
+- 新增隐私模式生命周期与无阻塞体验规格书 `docs/viberemote/privacy-mode-resilience-spec.md`（同步索引至 `AGENTS.md`、`docs/viberemote/PRD.md` 与 `docs/outline.json` / `docs/outline-archive.json`），并补齐 `privacy_mode` 单临界区原子移交/fail-closed/多线程零死锁压测、`privacy_mode::macos` 与 `server::connection` 回归单测（`base` 25/25、`--lib` 767/767、`--bin service` 与 `--features flutter --lib` 全绿）。
 - 在 `docs/viberemote/ios/remote-ux-v2-spec.md` 新增 §3.6「触控手势物理手感与视口缩放协议（`IOS-17`）」，并在 `vibe_ios_input_prompt_test.dart`、`vibe_ios_metal_canvas_test.dart`、`vibe_ios_remote_v2_shell_test.dart` 补齐缩放阻尼过冲、松手震动吸附与 §3.5 底部面板协同、双模式 380ms 长按左键拖拽防卡键、UU 双指状态机与 260ms 锁定全向畅滚、60Hz/120Hz 同帧多指合并、取消/中断禁起动量及 `inverted` 元数据与双语手势速查回归测试（Flutter 全量 `+816 ~2` 与双静态守卫全绿）。
 - 新增全保真硬件级 Mac 键盘规格书 `docs/viberemote/keyboard-fidelity-spec.md`（关联至 `docs/viberemote/ios/remote-ux-v2-spec.md`），并补齐 Rust 与 Flutter 回归单测（`base` 25/25、`enigo --lib` 5/5、`--lib` 762/762、Flutter 全量 `+803 ~2` 含双静态守卫全绿）。
 - 在 `docs/viberemote/ios/remote-ux-v2-spec.md` 新增 §3.5「底部面板磁吸紧贴与零黑缝防遮挡协议」，并在 `vibe_ios_input_prompt_test.dart`、`vibe_ios_keyboard_v2_test.dart`、`vibe_ios_action_sheet_v2_test.dart` 补齐竖屏磁吸紧贴、溢出态缩矮无黑缝、缩放恢复、`panelKey` 实测与几何变更重贴合判定单测（801 项 Flutter 全量单测全绿）。

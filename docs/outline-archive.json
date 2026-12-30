@@ -278,6 +278,63 @@
           }
         ]
       }
+    },
+    {
+      "archivedAt": "2026-12-30T06:06:40.840Z",
+      "feature": {
+        "id": "ios-touch-gesture-physics",
+        "title": "iOS 远控触控手势物理手感与视口缩放体验升级",
+        "specs": [
+          "docs/viberemote/ios/remote-ux-v2-spec.md#3.6"
+        ],
+        "decisions": [
+          "双指手势采用 UU 纯净零歧义模型（G1）：双指直接捏/拖专职控制本地视口缩放与平移，双指轻点触发右键（双击重置缩放），双指长按停顿 ~260ms 触发震动后锁定进入远端上下左右全向滚动，彻底消除滚页面与拖画布/捏缩放冲突",
+          "单指长按采用双模式统一语义（G2）：鼠标指针（trackpad）与屏幕触控（direct）模式下，单指长按 ~380ms 触发震动均进入左键按住拖拽（选文字/拖窗口），右键统一由双指轻点触发，并兼容保留双击不放与悬浮左键拖拽",
+          "缩放底线与物理吸附（G3）：稳态最小缩放锁定为适应比例 s_fit = min(W_v/W_d, H_v/H_d)，捏合中允许非线性阻尼过冲至 0.72×s_fit，松手触发 HapticFeedback.mediumImpact() 并以 ~240ms 弹性缓动吸附回 s_fit；放大态超界平移松手亦平滑回弹至合法四边边界并同帧同步原生 Metal",
+          "纯 Flutter 客户端零跨层侵入（G4）：0 Rust 改动、0 FRB 导出、0 libs/hbb_common 改动，复用既有 macOS 双轴像素级 trackpad 与 inverted 协议字段"
+        ],
+        "out_of_scope": [
+          "Rust 核心编解码/传输/输入服务（src/ / libs/enigo / libs/hbb_common）改动或新增 FRB 导出",
+          "新增用户可见的手势灵敏度/长按时长等冗余设置项",
+          "修改旧版上游 remote_page.dart / view_camera_page.dart 行为或适配 Android / Windows / Linux"
+        ],
+        "tasks": [
+          {
+            "id": "IOS-17",
+            "title": "iOS 远控缩放阻尼吸附、双模式长按震动拖拽与双指长按全向畅滚引擎",
+            "status": "done",
+            "depends": [],
+            "scope": "按 docs/viberemote/ios/remote-ux-v2-spec.md §3.6 在纯 Flutter 客户端一次性交付三大触控物理手感升级：1) 视口缩放底线与物理吸附：升级 ios_render_texture.dart::resolveVibeMobileScaleBounds（稳态 minScale = s_fit，增加 0.72×s_fit 阻尼过冲下限），在 vibe_ios_touch_controller.dart 新增 computeVibeIosRubberBandPinchScale、computeVibeIosViewportSnapTarget 与 onPinchEnd 回调，在 vibe_ios_remote_page.dart 实现松手越界缩小触发 HapticFeedback.mediumImpact() 并以 ~240ms 可打断缓动动画回弹至 s_fit（同帧同步 _syncIosMetalCanvasNow() 且与 §3.5 底部面板磁吸紧贴协同），放大态超界平移松手同步平滑归位；2) 双模式统一长按震动拖拽：在 VibeIosTouchGestureStateMachine 为 trackpad 与 direct 模式统一实现 380ms 单指长按震动进入左键按住拖拽（选文字/拖窗口），松手/取消/多指介入/切模式/viewOnly/dispose 全路径 100% 释放左键防卡键，保留双击不放与悬浮左键拖拽，移除旧 direct 长按右键分支并统一由双指轻点触发右键；3) 双指纯净解耦与全向畅滚引擎：落地 UU 零歧义双指状态机（直接捏/拖控本地视口，双指轻点右键/双击重置，260ms 长按震动锁定远端上下左右全向滚动且屏蔽误缩放），升级 VibeIosSmoothScrollAccumulator 接入视口感知补偿、类 Mac 非线性速度加速曲线（computeVibeIosScrollDelta）、智能主轴防抖与抗尾帧掉速 70ms 窗口惯性，补齐 trackpad JSON 的 inverted 元数据并协同悬浮滚轮条，同步更新 VibeL10n 中英文手势速查文案并补齐完整单元与 Widget 回归测试。",
+            "refs": [
+              "docs/viberemote/ios/remote-ux-v2-spec.md#3.6",
+              "docs/viberemote/ios/remote-ux-v2-spec.md#3.5",
+              "flutter/lib/models/ios_render_texture.dart",
+              "flutter/lib/models/model.dart",
+              "flutter/lib/mobile/widgets/vibe_ios_touch_controller.dart",
+              "flutter/lib/mobile/pages/vibe_ios_remote_page.dart",
+              "flutter/lib/mobile/widgets/vibe_ios_floating_mouse_overlay.dart",
+              "flutter/lib/common/vibe_l10n/vibe_strings_ios.dart",
+              "flutter/test/vibe_ios_input_prompt_test.dart",
+              "flutter/test/vibe_ios_metal_canvas_test.dart"
+            ],
+            "constraints": [
+              "0 新增 FRB、0 改动 src/ / libs/ / deploy/、远控视频画布之上 0 BackdropFilter",
+              "100% 中英双语文案走 VibeL10n，必须通过 vibe_l10n_guard_test.dart 与 vibe_legacy_ui_guard_test.dart",
+              "所有拖拽与滚动路径在抬手、取消、多指打断、退后台、切模式与 dispose 时必须成对释放左键与滚动 phase，严禁卡键或悬空动量",
+              "纯 Flutter 客户端触控与视口交互重构不触及 Rust 采集/编解码/传输/渲染 Shader 热路径，豁免 L1/L2 跑分门禁"
+            ],
+            "out_of_scope": [
+              "Rust / Enigo / 服务端协议改动",
+              "新增 UI 设置项或修改 macOS 桌面端页面"
+            ],
+            "verify": [
+              "(cd flutter && flutter analyze --no-pub)",
+              "(cd flutter && flutter test --no-pub)",
+              "单测覆盖：resolveVibeMobileScaleBounds 适应底线与阻尼过冲曲线、computeVibeIosViewportSnapTarget 缩小越界回弹（含 §3.5 底部面板展开协同）与放大四边夹紧、双模式单指 380ms 长按震动左键拖拽与全路径释放防卡键、双指直接捏/拖控视口 vs 260ms 长按震动锁定全向滚动（期间间距变化不误缩放）、类 Mac 速度增益曲线/智能主轴锁定/抗尾帧掉速惯性、以及 trackpad inverted 字段与双语手势速查文案守卫"
+            ]
+          }
+        ]
+      }
     }
   ]
 }
