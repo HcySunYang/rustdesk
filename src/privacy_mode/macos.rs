@@ -79,6 +79,20 @@ lazy_static::lazy_static! {
     static ref ACTIVE_CONN_ID: Arc<AtomicI32> = Arc::new(AtomicI32::new(INVALID_PRIVACY_MODE_CONN_ID));
 }
 
+/// Lock-free query of whether macOS privacy mode (local physical HID EventTap isolation)
+/// is currently active. Safe to invoke from `Queue::main()` / AppKit main thread without
+/// acquiring `PRIVACY_MODE`, preventing AB-BA deadlock with `MacSetPrivacyMode`'s
+/// `dispatch_sync(dispatch_get_main_queue(), ...)`.
+#[inline]
+pub fn is_privacy_mode_active_lockfree() -> bool {
+    ACTIVE_CONN_ID.load(Ordering::SeqCst) != INVALID_PRIVACY_MODE_CONN_ID
+}
+
+#[cfg(test)]
+pub(crate) fn swap_active_conn_id_for_test(conn_id: i32) -> i32 {
+    ACTIVE_CONN_ID.swap(conn_id, Ordering::SeqCst)
+}
+
 trait MacPrivacyBackend: Send + Sync {
     fn set_privacy_mode(&self, on: bool) -> bool;
     fn is_auto_mute_enabled(&self) -> bool;
@@ -151,10 +165,10 @@ impl<B: MacPrivacyBackend, A: AudioMuteBackend> PrivacyMode for MacPrivacyContro
     }
 
     fn clear(&mut self) {
-        let _ = self.backend.set_privacy_mode(false);
-        self.restore_audio_snapshot(false);
         self.conn_id
             .store(INVALID_PRIVACY_MODE_CONN_ID, Ordering::SeqCst);
+        let _ = self.backend.set_privacy_mode(false);
+        self.restore_audio_snapshot(false);
     }
 
     fn turn_on_privacy(&mut self, conn_id: i32) -> ResultType<bool> {
@@ -182,15 +196,20 @@ impl<B: MacPrivacyBackend, A: AudioMuteBackend> PrivacyMode for MacPrivacyContro
         // (see win_topmost_window.rs). macOS currently has a simpler single-mode implementation
         // without the need for such cross-component state synchronization.
         self.check_off_conn_id(conn_id)?;
+        // Clear the lock-free active flag BEFORE tearing down the CGEventTap so Queue::main()
+        // ghost-button inspection can never observe privacy_active=true once local physical
+        // HID input is unblocked. Restore only if teardown itself fails.
+        let prev_conn_id = self
+            .conn_id
+            .swap(INVALID_PRIVACY_MODE_CONN_ID, Ordering::SeqCst);
         let success = self.backend.set_privacy_mode(false);
         // Always attempt to restore audio even if blackout teardown failed so physical
         // speakers are never left permanently muted.
         self.restore_audio_snapshot(false);
         if !success {
+            self.conn_id.store(prev_conn_id, Ordering::SeqCst);
             return Err(anyhow!("Failed to turn off privacy mode"));
         }
-        self.conn_id
-            .store(INVALID_PRIVACY_MODE_CONN_ID, Ordering::SeqCst);
         Ok(())
     }
 
@@ -921,5 +940,81 @@ mod tests {
             async_shutdown_state(false),
             PrivacyModeState::OffUnknown
         ));
+    }
+
+    #[test]
+    fn turn_off_and_clear_drop_lockfree_active_flag_before_teardown_and_rollback_on_failure() {
+        struct ObservingBackend {
+            conn_id: Arc<AtomicI32>,
+            observed_during_set_off: Arc<Mutex<Vec<i32>>>,
+            set_off_result: Arc<std::sync::atomic::AtomicBool>,
+        }
+
+        impl MacPrivacyBackend for ObservingBackend {
+            fn set_privacy_mode(&self, on: bool) -> bool {
+                if on {
+                    true
+                } else {
+                    self.observed_during_set_off
+                        .lock()
+                        .unwrap()
+                        .push(self.conn_id.load(Ordering::SeqCst));
+                    self.set_off_result.load(Ordering::SeqCst)
+                }
+            }
+
+            fn is_auto_mute_enabled(&self) -> bool {
+                false
+            }
+
+            fn restore_privacy_mode_silent(&self) {}
+        }
+
+        let conn_id = Arc::new(AtomicI32::new(INVALID_PRIVACY_MODE_CONN_ID));
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let set_off_ok = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let backend = ObservingBackend {
+            conn_id: Arc::clone(&conn_id),
+            observed_during_set_off: Arc::clone(&observed),
+            set_off_result: Arc::clone(&set_off_ok),
+        };
+        let audio_backend = MockBackend::new();
+        let arbiter = Arc::new(AudioMuteArbiter::new(audio_backend));
+        let mut ctrl = MacPrivacyController::with_shared_state(
+            PRIVACY_MODE_IMPL,
+            backend,
+            Arc::clone(&conn_id),
+            arbiter,
+        );
+
+        // 1. turn_off_privacy succeeds: conn_id must ALREADY be cleared before EventTap teardown.
+        assert!(ctrl.turn_on_privacy(88).unwrap());
+        assert_eq!(conn_id.load(Ordering::SeqCst), 88);
+        ctrl.turn_off_privacy(88, None).unwrap();
+        assert_eq!(*observed.lock().unwrap(), vec![INVALID_PRIVACY_MODE_CONN_ID]);
+        assert_eq!(conn_id.load(Ordering::SeqCst), INVALID_PRIVACY_MODE_CONN_ID);
+
+        // 2. turn_off_privacy fails: conn_id cleared during teardown attempt, then rolled back to 89.
+        assert!(ctrl.turn_on_privacy(89).unwrap());
+        set_off_ok.store(false, Ordering::SeqCst);
+        assert!(ctrl.turn_off_privacy(89, None).is_err());
+        assert_eq!(
+            *observed.lock().unwrap(),
+            vec![INVALID_PRIVACY_MODE_CONN_ID, INVALID_PRIVACY_MODE_CONN_ID]
+        );
+        assert_eq!(conn_id.load(Ordering::SeqCst), 89);
+
+        // 3. clear() clears conn_id before calling set_privacy_mode(false).
+        set_off_ok.store(true, Ordering::SeqCst);
+        ctrl.clear();
+        assert_eq!(
+            *observed.lock().unwrap(),
+            vec![
+                INVALID_PRIVACY_MODE_CONN_ID,
+                INVALID_PRIVACY_MODE_CONN_ID,
+                INVALID_PRIVACY_MODE_CONN_ID
+            ]
+        );
+        assert_eq!(conn_id.load(Ordering::SeqCst), INVALID_PRIVACY_MODE_CONN_ID);
     }
 }

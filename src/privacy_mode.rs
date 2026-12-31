@@ -1143,12 +1143,19 @@ pub fn get_privacy_mode_conn_id() -> Option<i32> {
 
 #[inline]
 pub fn is_in_privacy_mode() -> bool {
-    PRIVACY_MODE
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|pm| pm.pre_conn_id() != INVALID_PRIVACY_MODE_CONN_ID)
-        .unwrap_or(false)
+    #[cfg(target_os = "macos")]
+    {
+        macos::is_privacy_mode_active_lockfree()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        PRIVACY_MODE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|pm| pm.pre_conn_id() != INVALID_PRIVACY_MODE_CONN_ID)
+            .unwrap_or(false)
+    }
 }
 
 #[cfg(test)]
@@ -2014,5 +2021,59 @@ mod tests {
         t1.join().unwrap();
         t2.join().unwrap();
         t3.join().unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_is_in_privacy_mode_does_not_block_while_privacy_mode_mutex_is_held() {
+        use std::sync::mpsc as std_mpsc;
+        use std::time::Duration;
+
+        struct ActiveConnGuard(i32);
+        impl Drop for ActiveConnGuard {
+            fn drop(&mut self) {
+                macos::swap_active_conn_id_for_test(self.0);
+            }
+        }
+
+        let (locked_tx, locked_rx) = std_mpsc::channel();
+        let (release_tx, release_rx) = std_mpsc::channel();
+
+        // Hold global PRIVACY_MODE mutex on a worker thread (simulating turn_on_privacy /
+        // turn_off_privacy calling MacSetPrivacyMode -> dispatch_sync(main_queue)).
+        let holder = std::thread::spawn(move || {
+            let _guard = PRIVACY_MODE.lock().unwrap_or_else(|e| e.into_inner());
+            locked_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+        });
+
+        locked_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("worker thread failed to acquire PRIVACY_MODE");
+
+        // While PRIVACY_MODE is held, query is_in_privacy_mode() from another thread (simulating
+        // Queue::main() input handler) and verify it never blocks and observes atomic transitions.
+        let (probe_tx, probe_rx) = std_mpsc::channel();
+        let probe = std::thread::spawn(move || {
+            let prev = macos::swap_active_conn_id_for_test(INVALID_PRIVACY_MODE_CONN_ID);
+            let _restore = ActiveConnGuard(prev);
+            let off_initial = is_in_privacy_mode();
+            macos::swap_active_conn_id_for_test(77);
+            let on_active = is_in_privacy_mode();
+            macos::swap_active_conn_id_for_test(INVALID_PRIVACY_MODE_CONN_ID);
+            let off_after = is_in_privacy_mode();
+            probe_tx.send((off_initial, on_active, off_after)).unwrap();
+        });
+
+        let (off_initial, on_active, off_after) = probe_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("is_in_privacy_mode() deadlocked on PRIVACY_MODE mutex!");
+        assert!(!off_initial);
+        assert!(on_active);
+        assert!(!off_after);
+
+        let _ = release_tx.send(());
+        probe.join().unwrap();
+        holder.join().unwrap();
     }
 }

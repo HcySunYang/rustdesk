@@ -539,9 +539,21 @@ impl Enigo {
         self.mouse_move_to_impl(x, y, Some((dx, dy)));
     }
 
+    /// Returns the current macOS `NSEvent.pressedMouseButtons` bitmask
+    /// (bit 0 = Left, bit 1 = Right, bit 2 = Middle, bit 3 = Back, bit 4 = Forward).
+    pub fn pressed_buttons_mask(&self) -> usize {
+        Self::pressed_buttons()
+    }
+
     /// Returns true if the primary (left) mouse button is currently pressed.
     pub fn is_left_button_pressed(&self) -> bool {
-        (Self::pressed_buttons() & 1) != 0
+        (self.pressed_buttons_mask() & 1) != 0
+    }
+
+    /// Cancels any dangling continuous trackpad scroll / companion fluid-swipe gesture
+    /// (`CG_SCROLL_PHASE_CANCELLED`) with zero displacement.
+    pub fn cancel_trackpad_scroll_gesture(&mut self) {
+        self.mouse_scroll_xy(0, 0, true, CG_SCROLL_PHASE_CANCELLED, 0, false);
     }
 
     /// Normalizes a macOS scroll delta into CoreGraphics's negated, clamped range.

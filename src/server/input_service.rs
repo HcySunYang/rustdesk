@@ -1363,6 +1363,8 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
         MOUSE_TYPE_MOVE => {
             // Switching back to absolute movement implicitly disables relative mouse mode.
             set_relative_mouse_active(conn, false);
+            #[cfg(target_os = "macos")]
+            inspect_and_heal_ghost_mouse_buttons(conn, &mut en);
             // On Wayland with uinput, the client sends coordinates in the layout it was
             // told at session init. If the compositor has since moved a monitor, correct
             // them onto the current layout. https://github.com/rustdesk/rustdesk/issues/15601
@@ -1454,41 +1456,80 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
             pending_kvm_return = edge_return;
             pending_kvm_drag_return = host_drag_return;
         }
-        MOUSE_TYPE_DOWN => match buttons {
-            MOUSE_BUTTON_LEFT => {
-                allow_err!(en.mouse_down(MouseButton::Left));
+        MOUSE_TYPE_DOWN => {
+            #[cfg(target_os = "macos")]
+            maybe_cancel_dangling_scroll_gesture_for_conn(conn, &mut en, "mouse_down");
+            match buttons {
+                MOUSE_BUTTON_LEFT => {
+                    if let Err(err) = en.mouse_down(MouseButton::Left) {
+                        log::error!("Failed to inject mouse_down Left: {}", err);
+                    } else {
+                        #[cfg(target_os = "macos")]
+                        record_remote_mouse_button_down(conn, MOUSE_BUTTON_LEFT);
+                    }
+                }
+                MOUSE_BUTTON_RIGHT => {
+                    if let Err(err) = en.mouse_down(MouseButton::Right) {
+                        log::error!("Failed to inject mouse_down Right: {}", err);
+                    } else {
+                        #[cfg(target_os = "macos")]
+                        record_remote_mouse_button_down(conn, MOUSE_BUTTON_RIGHT);
+                    }
+                }
+                MOUSE_BUTTON_WHEEL => {
+                    if let Err(err) = en.mouse_down(MouseButton::Middle) {
+                        log::error!("Failed to inject mouse_down Middle: {}", err);
+                    } else {
+                        #[cfg(target_os = "macos")]
+                        record_remote_mouse_button_down(conn, MOUSE_BUTTON_WHEEL);
+                    }
+                }
+                MOUSE_BUTTON_BACK => {
+                    if let Err(err) = en.mouse_down(MouseButton::Back) {
+                        log::error!("Failed to inject mouse_down Back: {}", err);
+                    } else {
+                        #[cfg(target_os = "macos")]
+                        record_remote_mouse_button_down(conn, MOUSE_BUTTON_BACK);
+                    }
+                }
+                MOUSE_BUTTON_FORWARD => {
+                    if let Err(err) = en.mouse_down(MouseButton::Forward) {
+                        log::error!("Failed to inject mouse_down Forward: {}", err);
+                    } else {
+                        #[cfg(target_os = "macos")]
+                        record_remote_mouse_button_down(conn, MOUSE_BUTTON_FORWARD);
+                    }
+                }
+                _ => {}
             }
-            MOUSE_BUTTON_RIGHT => {
-                allow_err!(en.mouse_down(MouseButton::Right));
-            }
-            MOUSE_BUTTON_WHEEL => {
-                allow_err!(en.mouse_down(MouseButton::Middle));
-            }
-            MOUSE_BUTTON_BACK => {
-                allow_err!(en.mouse_down(MouseButton::Back));
-            }
-            MOUSE_BUTTON_FORWARD => {
-                allow_err!(en.mouse_down(MouseButton::Forward));
-            }
-            _ => {}
-        },
+        }
         MOUSE_TYPE_UP => match buttons {
             MOUSE_BUTTON_LEFT => {
                 #[cfg(target_os = "macos")]
                 crate::platform::macos::kvm_drag_notify_left_up();
                 en.mouse_up(MouseButton::Left);
+                #[cfg(target_os = "macos")]
+                record_remote_mouse_button_up(conn, MOUSE_BUTTON_LEFT);
             }
             MOUSE_BUTTON_RIGHT => {
                 en.mouse_up(MouseButton::Right);
+                #[cfg(target_os = "macos")]
+                record_remote_mouse_button_up(conn, MOUSE_BUTTON_RIGHT);
             }
             MOUSE_BUTTON_WHEEL => {
                 en.mouse_up(MouseButton::Middle);
+                #[cfg(target_os = "macos")]
+                record_remote_mouse_button_up(conn, MOUSE_BUTTON_WHEEL);
             }
             MOUSE_BUTTON_BACK => {
                 en.mouse_up(MouseButton::Back);
+                #[cfg(target_os = "macos")]
+                record_remote_mouse_button_up(conn, MOUSE_BUTTON_BACK);
             }
             MOUSE_BUTTON_FORWARD => {
                 en.mouse_up(MouseButton::Forward);
+                #[cfg(target_os = "macos")]
+                record_remote_mouse_button_up(conn, MOUSE_BUTTON_FORWARD);
             }
             _ => {}
         },
@@ -1512,6 +1553,7 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
                         momentum_phase,
                         is_direction_inverted,
                     );
+                    record_macos_scroll_gesture_phase(conn, is_track_pad, scroll_phase);
                 }
             }
 
@@ -1826,11 +1868,330 @@ pub fn handle_key(evt: &KeyEvent) {
     key_sleep();
 }
 
+#[cfg(any(target_os = "macos", test))]
+const MACOS_INPUT_DIAG_LOG_INTERVAL: Duration = Duration::from_secs(5);
+#[cfg(any(target_os = "macos", test))]
+const MACOS_CG_SCROLL_PHASE_BEGAN: u32 = 1;
+#[cfg(any(target_os = "macos", test))]
+const MACOS_CG_SCROLL_PHASE_ENDED: u32 = 4;
+#[cfg(any(target_os = "macos", test))]
+const MACOS_CG_SCROLL_PHASE_CANCELLED: u32 = 8;
+#[cfg(any(target_os = "macos", test))]
+const REMOTE_MOUSE_KNOWN_BUTTONS_MASK: u8 = 0x1F;
+#[cfg(any(target_os = "macos", test))]
+const REMOTE_MOUSE_BUTTON_SPECS: [(u8, MouseButton); 5] = [
+    (MOUSE_BUTTON_LEFT as u8, MouseButton::Left),
+    (MOUSE_BUTTON_RIGHT as u8, MouseButton::Right),
+    (MOUSE_BUTTON_WHEEL as u8, MouseButton::Middle),
+    (MOUSE_BUTTON_BACK as u8, MouseButton::Back),
+    (MOUSE_BUTTON_FORWARD as u8, MouseButton::Forward),
+];
+
+#[cfg(any(target_os = "macos", test))]
+#[inline]
+fn mouse_button_bit(buttons: i32) -> u8 {
+    match buttons {
+        MOUSE_BUTTON_LEFT => MOUSE_BUTTON_LEFT as u8,
+        MOUSE_BUTTON_RIGHT => MOUSE_BUTTON_RIGHT as u8,
+        MOUSE_BUTTON_WHEEL => MOUSE_BUTTON_WHEEL as u8,
+        MOUSE_BUTTON_BACK => MOUSE_BUTTON_BACK as u8,
+        MOUSE_BUTTON_FORWARD => MOUSE_BUTTON_FORWARD as u8,
+        _ => 0,
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+struct RemoteMouseButtonTracker {
+    by_conn: HashMap<i32, u8>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl RemoteMouseButtonTracker {
+    fn on_down(&mut self, conn_id: i32, buttons: i32) {
+        let bit = mouse_button_bit(buttons);
+        if bit == 0 {
+            return;
+        }
+        *self.by_conn.entry(conn_id).or_insert(0) |= bit;
+    }
+
+    fn on_up(&mut self, conn_id: i32, buttons: i32) {
+        let bit = mouse_button_bit(buttons);
+        if bit == 0 {
+            return;
+        }
+        if let Some(mask) = self.by_conn.get_mut(&conn_id) {
+            *mask &= !bit;
+            if *mask == 0 {
+                self.by_conn.remove(&conn_id);
+            }
+        }
+    }
+
+    /// Removes `conn_id`'s tracked buttons and returns only the bits not still held by any
+    /// other active remote connection.
+    fn take_unshared_mask_for_conn(&mut self, conn_id: i32) -> u8 {
+        let taken = self.by_conn.remove(&conn_id).unwrap_or(0);
+        if taken == 0 {
+            return 0;
+        }
+        let still_held = self.any_pressed_mask();
+        taken & !still_held
+    }
+
+    fn any_pressed_mask(&self) -> u8 {
+        self.by_conn.values().fold(0u8, |acc, &m| acc | m)
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GhostMouseButtonAction {
+    None,
+    HealButtons(u8),
+    WarnOnly,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn evaluate_ghost_mouse_buttons(
+    sys_pressed: usize,
+    remote_any_pressed: u8,
+    privacy_active: bool,
+) -> GhostMouseButtonAction {
+    if sys_pressed == 0 || remote_any_pressed != 0 {
+        return GhostMouseButtonAction::None;
+    }
+    if privacy_active {
+        let heal_mask = (sys_pressed as u8) & REMOTE_MOUSE_KNOWN_BUTTONS_MASK;
+        if heal_mask != 0 {
+            GhostMouseButtonAction::HealButtons(heal_mask)
+        } else {
+            GhostMouseButtonAction::WarnOnly
+        }
+    } else {
+        GhostMouseButtonAction::WarnOnly
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn compute_disconnect_release_mask(tracked_unshared_mask: u8, sys_pressed: usize) -> u8 {
+    tracked_unshared_mask & ((sys_pressed as u8) & REMOTE_MOUSE_KNOWN_BUTTONS_MASK)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn update_macos_scroll_gesture_state(
+    active: &mut Option<i32>,
+    conn_id: i32,
+    is_track_pad: bool,
+    scroll_phase: u32,
+) {
+    if !is_track_pad {
+        return;
+    }
+    match scroll_phase {
+        MACOS_CG_SCROLL_PHASE_BEGAN => {
+            *active = Some(conn_id);
+        }
+        MACOS_CG_SCROLL_PHASE_ENDED | MACOS_CG_SCROLL_PHASE_CANCELLED => {
+            *active = None;
+        }
+        _ => {}
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn take_dangling_scroll_gesture_for_conn(active: &mut Option<i32>, conn_id: i32) -> bool {
+    if *active == Some(conn_id) {
+        *active = None;
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn take_any_dangling_scroll_gesture(active: &mut Option<i32>) -> Option<i32> {
+    active.take()
+}
+
+#[cfg(any(target_os = "macos", test))]
+lazy_static::lazy_static! {
+    static ref REMOTE_PRESSED_MOUSE_BUTTONS: Mutex<RemoteMouseButtonTracker> = Default::default();
+}
+
+#[cfg(any(target_os = "macos", test))]
+static MACOS_SCROLL_GESTURE_ACTIVE: Mutex<Option<i32>> = Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+fn record_remote_mouse_button_down(conn_id: i32, buttons: i32) {
+    REMOTE_PRESSED_MOUSE_BUTTONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .on_down(conn_id, buttons);
+}
+
+#[cfg(target_os = "macos")]
+fn record_remote_mouse_button_up(conn_id: i32, buttons: i32) {
+    REMOTE_PRESSED_MOUSE_BUTTONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .on_up(conn_id, buttons);
+}
+
+#[cfg(target_os = "macos")]
+fn record_macos_scroll_gesture_phase(conn_id: i32, is_track_pad: bool, scroll_phase: u32) {
+    let mut active = MACOS_SCROLL_GESTURE_ACTIVE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    update_macos_scroll_gesture_state(&mut active, conn_id, is_track_pad, scroll_phase);
+}
+
+#[cfg(target_os = "macos")]
+fn maybe_cancel_dangling_scroll_gesture_for_conn(conn_id: i32, en: &mut Enigo, reason: &str) {
+    let should_cancel = {
+        let mut active = MACOS_SCROLL_GESTURE_ACTIVE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        take_dangling_scroll_gesture_for_conn(&mut active, conn_id)
+    };
+    if should_cancel {
+        en.cancel_trackpad_scroll_gesture();
+        hbb_common::throttled_log!(
+            MACOS_INPUT_DIAG_LOG_INTERVAL,
+            warn,
+            "macos input: auto-cancelled dangling trackpad scroll gesture (reason={}, conn_id={})",
+            reason,
+            conn_id,
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn inspect_and_heal_ghost_mouse_buttons(conn_id: i32, en: &mut Enigo) {
+    let sys_pressed = en.pressed_buttons_mask();
+    if sys_pressed == 0 {
+        return;
+    }
+    let remote_any_pressed = REMOTE_PRESSED_MOUSE_BUTTONS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .any_pressed_mask();
+    if remote_any_pressed != 0 {
+        return;
+    }
+    let privacy_active = crate::privacy_mode::is_in_privacy_mode();
+    match evaluate_ghost_mouse_buttons(sys_pressed, remote_any_pressed, privacy_active) {
+        GhostMouseButtonAction::None => {}
+        GhostMouseButtonAction::HealButtons(heal_mask) => {
+            for &(bit, btn) in &REMOTE_MOUSE_BUTTON_SPECS {
+                if (heal_mask & bit) != 0 {
+                    if bit == MOUSE_BUTTON_LEFT as u8 {
+                        crate::platform::macos::kvm_drag_notify_left_up();
+                    }
+                    en.mouse_up(btn);
+                }
+            }
+            hbb_common::throttled_log!(
+                MACOS_INPUT_DIAG_LOG_INTERVAL,
+                warn,
+                "macos input: auto-healed ghost pressedMouseButtons=0x{:x} (healed_mask=0x{:x}, conn_id={}, privacy_active=true)",
+                sys_pressed,
+                heal_mask,
+                conn_id,
+            );
+        }
+        GhostMouseButtonAction::WarnOnly => {
+            let kvm_remote_focus = crate::vibe_kvm::host::has_active_remote_focus();
+            hbb_common::throttled_log!(
+                MACOS_INPUT_DIAG_LOG_INTERVAL,
+                warn,
+                "macos input: detected unowned pressedMouseButtons=0x{:x} during MOUSE_TYPE_MOVE (conn_id={}, privacy_active={}, kvm_remote_focus={}); skipping auto-release",
+                sys_pressed,
+                conn_id,
+                privacy_active,
+                kvm_remote_focus,
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn release_remote_mouse_buttons_for_conn(conn_id: i32) {
+    QUEUE.exec_async(move || release_remote_mouse_buttons_for_conn_sync(conn_id));
+}
+
+#[cfg(target_os = "macos")]
+fn release_remote_mouse_buttons_for_conn_sync(conn_id: i32) {
+    let tracked_unshared = {
+        let mut tracker = REMOTE_PRESSED_MOUSE_BUTTONS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        tracker.take_unshared_mask_for_conn(conn_id)
+    };
+    let dangling_scroll = {
+        let mut active = MACOS_SCROLL_GESTURE_ACTIVE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        take_dangling_scroll_gesture_for_conn(&mut active, conn_id)
+    };
+    if tracked_unshared == 0 && !dangling_scroll {
+        return;
+    }
+    let mut en = ENIGO.lock().unwrap_or_else(|e| e.into_inner());
+    if tracked_unshared != 0 {
+        let sys_pressed = en.pressed_buttons_mask();
+        let to_release = compute_disconnect_release_mask(tracked_unshared, sys_pressed);
+        if to_release != 0 {
+            for &(bit, btn) in &REMOTE_MOUSE_BUTTON_SPECS {
+                if (to_release & bit) != 0 {
+                    if bit == MOUSE_BUTTON_LEFT as u8 {
+                        crate::platform::macos::kvm_drag_notify_left_up();
+                    }
+                    en.mouse_up(btn);
+                }
+            }
+            log::warn!(
+                "macos input: released stuck remote mouse buttons on disconnect (conn_id={}, tracked_mask=0x{:x}, sys_pressed=0x{:x}, released_mask=0x{:x})",
+                conn_id,
+                tracked_unshared,
+                sys_pressed,
+                to_release,
+            );
+        }
+    }
+    if dangling_scroll {
+        en.cancel_trackpad_scroll_gesture();
+        hbb_common::throttled_log!(
+            MACOS_INPUT_DIAG_LOG_INTERVAL,
+            warn,
+            "macos input: auto-cancelled dangling trackpad scroll gesture on disconnect (conn_id={})",
+            conn_id,
+        );
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[inline]
 fn reset_input() {
     if let Some((mag, phase)) = reset_macos_magnify_active() {
         crate::platform::macos::post_magnify_gesture(mag, phase);
+    }
+    let dangling_scroll_owner = {
+        let mut active = MACOS_SCROLL_GESTURE_ACTIVE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        take_any_dangling_scroll_gesture(&mut active)
+    };
+    if let Some(owner_conn) = dangling_scroll_owner {
+        let mut en = ENIGO.lock().unwrap_or_else(|e| e.into_inner());
+        en.cancel_trackpad_scroll_gesture();
+        hbb_common::throttled_log!(
+            MACOS_INPUT_DIAG_LOG_INTERVAL,
+            warn,
+            "macos input: auto-cancelled dangling trackpad scroll gesture on reset_input (owner_conn={})",
+            owner_conn,
+        );
     }
     MACOS_CAPSLOCK_HANDLED_ON_DOWN.store(false, Ordering::SeqCst);
     unsafe {
@@ -3270,6 +3631,125 @@ mod cursor_shape_tests {
         mod_seq.set_seq("abc".to_owned());
         mod_seq.modifiers.push(ControlKey::Control.into());
         assert!(!is_pure_unicode_seq_event(&mod_seq));
+    }
+
+    #[test]
+    fn remote_mouse_button_tracker_isolates_conns_and_computes_disconnect_release_mask() {
+        let mut tracker = RemoteMouseButtonTracker::default();
+        assert_eq!(tracker.any_pressed_mask(), 0);
+
+        // Conn 10 presses Left + Right; Conn 20 presses Left + Middle.
+        tracker.on_down(10, MOUSE_BUTTON_LEFT);
+        tracker.on_down(10, MOUSE_BUTTON_RIGHT);
+        tracker.on_down(20, MOUSE_BUTTON_LEFT);
+        tracker.on_down(20, MOUSE_BUTTON_WHEEL);
+        assert_eq!(
+            tracker.any_pressed_mask(),
+            (MOUSE_BUTTON_LEFT | MOUSE_BUTTON_RIGHT | MOUSE_BUTTON_WHEEL) as u8
+        );
+
+        // Conn 10 disconnects: Left is still held by Conn 20, so ONLY Right is unshared.
+        let unshared_10 = tracker.take_unshared_mask_for_conn(10);
+        assert_eq!(unshared_10, MOUSE_BUTTON_RIGHT as u8);
+        assert_eq!(
+            tracker.any_pressed_mask(),
+            (MOUSE_BUTTON_LEFT | MOUSE_BUTTON_WHEEL) as u8
+        );
+
+        // If macOS reports Right+Left pressed, only Right is released for Conn 10.
+        assert_eq!(
+            compute_disconnect_release_mask(unshared_10, (MOUSE_BUTTON_LEFT | MOUSE_BUTTON_RIGHT) as usize),
+            MOUSE_BUTTON_RIGHT as u8
+        );
+        // If macOS already cleared Right (sys_pressed == 0), nothing is redundantly released.
+        assert_eq!(compute_disconnect_release_mask(unshared_10, 0), 0);
+
+        // Conn 20 releases Left cleanly, then disconnects while still holding Middle.
+        tracker.on_up(20, MOUSE_BUTTON_LEFT);
+        assert_eq!(tracker.any_pressed_mask(), MOUSE_BUTTON_WHEEL as u8);
+        let unshared_20 = tracker.take_unshared_mask_for_conn(20);
+        assert_eq!(unshared_20, MOUSE_BUTTON_WHEEL as u8);
+        assert_eq!(
+            compute_disconnect_release_mask(unshared_20, MOUSE_BUTTON_WHEEL as usize),
+            MOUSE_BUTTON_WHEEL as u8
+        );
+        assert_eq!(tracker.any_pressed_mask(), 0);
+
+        // Repeat disconnect is idempotent.
+        assert_eq!(tracker.take_unshared_mask_for_conn(20), 0);
+    }
+
+    #[test]
+    fn ghost_mouse_button_evaluation_heals_only_in_privacy_mode_without_remote_owner() {
+        // Normal case: no system button pressed -> None.
+        assert_eq!(
+            evaluate_ghost_mouse_buttons(0, 0, true),
+            GhostMouseButtonAction::None
+        );
+        assert_eq!(
+            evaluate_ghost_mouse_buttons(0, 0, false),
+            GhostMouseButtonAction::None
+        );
+
+        // Active remote session holds a button -> intentional drag, never treat as ghost.
+        assert_eq!(
+            evaluate_ghost_mouse_buttons(MOUSE_BUTTON_LEFT as usize, MOUSE_BUTTON_LEFT as u8, true),
+            GhostMouseButtonAction::None
+        );
+        assert_eq!(
+            evaluate_ghost_mouse_buttons(MOUSE_BUTTON_RIGHT as usize, MOUSE_BUTTON_LEFT as u8, false),
+            GhostMouseButtonAction::None
+        );
+
+        // Privacy mode ON + remote owns nothing + ghost Right/Middle stuck -> auto-heal exact bits.
+        let stuck = (MOUSE_BUTTON_RIGHT | MOUSE_BUTTON_WHEEL) as usize;
+        assert_eq!(
+            evaluate_ghost_mouse_buttons(stuck, 0, true),
+            GhostMouseButtonAction::HealButtons((MOUSE_BUTTON_RIGHT | MOUSE_BUTTON_WHEEL) as u8)
+        );
+
+        // Privacy mode OFF + remote owns nothing -> WarnOnly (NEVER release local physical mouse!).
+        assert_eq!(
+            evaluate_ghost_mouse_buttons(stuck, 0, false),
+            GhostMouseButtonAction::WarnOnly
+        );
+
+        // Privacy mode ON + only non-standard high bit (>bit 4) -> WarnOnly, no invalid button release.
+        assert_eq!(
+            evaluate_ghost_mouse_buttons(1 << 6, 0, true),
+            GhostMouseButtonAction::WarnOnly
+        );
+    }
+
+    #[test]
+    fn macos_scroll_gesture_state_tracks_began_ended_and_cancels_dangling_on_click_or_disconnect() {
+        let mut active: Option<i32> = None;
+
+        // Non-trackpad wheel events never arm companion gesture state.
+        update_macos_scroll_gesture_state(&mut active, 10, false, MACOS_CG_SCROLL_PHASE_BEGAN);
+        assert_eq!(active, None);
+
+        // Trackpad BEGAN arms active owner; CHANGED keeps it; ENDED clears cleanly.
+        update_macos_scroll_gesture_state(&mut active, 10, true, MACOS_CG_SCROLL_PHASE_BEGAN);
+        assert_eq!(active, Some(10));
+        update_macos_scroll_gesture_state(&mut active, 10, true, 2); // CHANGED
+        assert_eq!(active, Some(10));
+        update_macos_scroll_gesture_state(&mut active, 10, true, MACOS_CG_SCROLL_PHASE_ENDED);
+        assert_eq!(active, None);
+        assert!(!take_dangling_scroll_gesture_for_conn(&mut active, 10));
+
+        // Dangling BEGAN without ENDED: unrelated conn does NOT cancel it; same conn click/disconnect DOES.
+        update_macos_scroll_gesture_state(&mut active, 10, true, MACOS_CG_SCROLL_PHASE_BEGAN);
+        assert!(!take_dangling_scroll_gesture_for_conn(&mut active, 99));
+        assert_eq!(active, Some(10));
+        assert!(take_dangling_scroll_gesture_for_conn(&mut active, 10));
+        assert_eq!(active, None);
+        assert!(!take_dangling_scroll_gesture_for_conn(&mut active, 10));
+
+        // Global reset_input clears any dangling gesture regardless of conn_id.
+        update_macos_scroll_gesture_state(&mut active, 42, true, MACOS_CG_SCROLL_PHASE_BEGAN);
+        assert_eq!(take_any_dangling_scroll_gesture(&mut active), Some(42));
+        assert_eq!(take_any_dangling_scroll_gesture(&mut active), None);
     }
 }
 

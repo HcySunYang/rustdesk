@@ -537,6 +537,12 @@ impl<T: InvokeUiSession> Remote<T> {
                     } else {
                         None
                     };
+                let mut fast_input_fallback_rx: Option<mpsc::Receiver<Message>> =
+                    if conn_type == ConnType::DEFAULT_CONN {
+                        kcp.as_mut().and_then(|k| k.take_fast_input_fallback_rx())
+                    } else {
+                        None
+                    };
                 let mut video_rx: Option<
                     mpsc::Receiver<crate::vibe_p2p::video_channel::VideoChannelInbound>,
                 > = if conn_type == ConnType::DEFAULT_CONN {
@@ -560,6 +566,20 @@ impl<T: InvokeUiSession> Remote<T> {
                     match rx.as_mut() {
                         Some(rx) => rx.recv().await,
                         None => std::future::pending().await,
+                    }
+                }
+
+                async fn recv_fast_input_fallback(
+                    rx: &mut Option<mpsc::Receiver<Message>>,
+                ) -> Message {
+                    loop {
+                        match rx.as_mut() {
+                            Some(inner) => match inner.recv().await {
+                                Some(msg) => return msg,
+                                None => *rx = None,
+                            },
+                            None => return std::future::pending().await,
+                        }
                     }
                 }
 
@@ -604,6 +624,12 @@ impl<T: InvokeUiSession> Remote<T> {
                                     }
                                     fast_input_rx = if conn_type == ConnType::DEFAULT_CONN {
                                         kcp.as_mut().and_then(|k| k.take_fast_input_rx())
+                                    } else {
+                                        None
+                                    };
+                                    fast_input_fallback_rx = if conn_type == ConnType::DEFAULT_CONN
+                                    {
+                                        kcp.as_mut().and_then(|k| k.take_fast_input_fallback_rx())
                                     } else {
                                         None
                                     };
@@ -754,7 +780,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                         self.data_count.fetch_add(bytes.len(), Ordering::Relaxed);
                                         self.rx_bytes_total
                                             .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-                                        if !self.handle_msg_from_peer(bytes, &mut peer).await {
+                                        if !self.handle_msg_from_peer(bytes, &mut peer, kcp.as_ref()).await {
                                             break
                                         }
                                     }
@@ -779,6 +805,13 @@ impl<T: InvokeUiSession> Remote<T> {
                                 }
                             }
                         }
+                        fallback_msg = recv_fast_input_fallback(&mut fast_input_fallback_rx) => {
+                            if self.is_connected {
+                                if !self.send_peer_msg(&mut peer, &fallback_msg, true).await {
+                                    break;
+                                }
+                            }
+                        }
                         Some(fast_msg) = recv_fast_input(&mut fast_input_rx) => {
                             if let Some(message::Union::TestDelay(mut t)) = fast_msg.union {
                                 last_recv_time = Instant::now();
@@ -787,6 +820,11 @@ impl<T: InvokeUiSession> Remote<T> {
                                         self.relay_rtt_ms.store(t.last_delay, Ordering::Relaxed);
                                         self.net_rtt_ring
                                             .push_us(t.last_delay.saturating_mul(1000));
+                                        if let Some(ref k) = kcp {
+                                            k.observe_fast_input_rtt(Duration::from_millis(
+                                                t.last_delay as u64,
+                                            ));
+                                        }
                                     }
                                     if let Some(stages) =
                                         crate::vibe_p2p::telemetry::extract_server_stages_from_test_delay(&t)
@@ -2576,7 +2614,12 @@ impl<T: InvokeUiSession> Remote<T> {
         true
     }
 
-    async fn handle_msg_from_peer(&mut self, data: &[u8], peer: &mut Stream) -> bool {
+    async fn handle_msg_from_peer(
+        &mut self,
+        data: &[u8],
+        peer: &mut Stream,
+        kcp: Option<&crate::kcp_stream::KcpStream>,
+    ) -> bool {
         if let Ok(msg_in) = Message::parse_from_bytes(&data) {
             match msg_in.union {
                 Some(message::Union::VideoFrame(vf)) => {
@@ -3413,6 +3456,11 @@ impl<T: InvokeUiSession> Remote<T> {
                             self.relay_rtt_ms.store(t.last_delay, Ordering::Relaxed);
                             self.net_rtt_ring
                                 .push_us(t.last_delay.saturating_mul(1000));
+                            if let Some(k) = kcp {
+                                k.observe_fast_input_rtt(Duration::from_millis(
+                                    t.last_delay as u64,
+                                ));
+                            }
                         }
                         if let Some(stages) =
                             crate::vibe_p2p::telemetry::extract_server_stages_from_test_delay(&t)
@@ -4430,7 +4478,7 @@ mod tests {
         });
         let bytes = incoming.write_to_bytes().unwrap();
 
-        let keep_running = remote.handle_msg_from_peer(&bytes, &mut peer).await;
+        let keep_running = remote.handle_msg_from_peer(&bytes, &mut peer, None).await;
         assert!(
             !keep_running,
             "handle_msg_from_peer must return false when echoing TestDelay times out"
@@ -4459,7 +4507,7 @@ mod tests {
         });
         let bytes = incoming.write_to_bytes().unwrap();
 
-        assert!(remote.handle_msg_from_peer(&bytes, &mut peer).await);
+        assert!(remote.handle_msg_from_peer(&bytes, &mut peer, None).await);
         assert_eq!(remote.net_rtt_ring.take_p50_p95_us(), Some((35_000, 35_000)));
         let (stages, _) = remote
             .last_server_stages

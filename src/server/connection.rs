@@ -922,7 +922,7 @@ impl Connection {
         conn.stream.set_send_timeout(SEND_TIMEOUT_VIDEO);
 
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        std::thread::spawn(move || Self::handle_input(_rx_input, tx_cloned));
+        std::thread::spawn(move || Self::handle_input(id, _rx_input, tx_cloned));
         let mut second_timer = crate::rustdesk_interval(time::interval(Duration::from_secs(1)));
 
         #[cfg(feature = "unix-file-copy-paste")]
@@ -2017,7 +2017,7 @@ impl Connection {
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    fn handle_input(receiver: std_mpsc::Receiver<MessageInput>, tx: Sender) {
+    fn handle_input(#[allow(unused)] conn_id: i32, receiver: std_mpsc::Receiver<MessageInput>, tx: Sender) {
         let mut block_input_mode = false;
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
@@ -2122,6 +2122,8 @@ impl Connection {
                 }
             }
         }
+        #[cfg(target_os = "macos")]
+        input_service::release_remote_mouse_buttons_for_conn(conn_id);
         #[cfg(target_os = "linux")]
         clear_remapped_keycode();
         log::debug!("Input thread exited");
@@ -4407,7 +4409,25 @@ impl Connection {
                             MOUSE_MOVE_TIME.store(get_time(), Ordering::SeqCst);
                         }
                         #[cfg(target_os = "macos")]
-                        self.retina.on_mouse_event(&mut me, self.display_idx);
+                        {
+                            let raw_x = me.x;
+                            let raw_y = me.y;
+                            self.retina.on_mouse_event(&mut me, self.display_idx);
+                            if self.retina.is_mouse_move_out_of_logical_bounds(&me) {
+                                hbb_common::throttled_log!(
+                                    std::time::Duration::from_secs(5),
+                                    warn,
+                                    "macos input: MouseEvent MOVE outside logical display bounds (conn_id={}, display_idx={}, raw=({},{}), scaled=({},{}), displays={})",
+                                    self.inner.id(),
+                                    self.display_idx,
+                                    raw_x,
+                                    raw_y,
+                                    me.x,
+                                    me.y,
+                                    self.retina.displays.len(),
+                                );
+                            }
+                        }
                         self.input_mouse(
                             me,
                             self.inner.id(),
@@ -4426,6 +4446,19 @@ impl Connection {
                             self.peer_argb,
                             false,
                             true,
+                        );
+                    } else if should_warn_dropped_mouse_event(
+                        self.peer_keyboard_enabled(),
+                        self.show_my_cursor,
+                    ) {
+                        hbb_common::throttled_log!(
+                            std::time::Duration::from_secs(5),
+                            warn,
+                            "input: dropped MouseEvent due to disabled keyboard/mouse permission (conn_id={}, evt_type={}, keyboard={}, disable_keyboard={})",
+                            self.inner.id(),
+                            me.mask & crate::input::MOUSE_TYPE_MASK,
+                            self.keyboard,
+                            self.disable_keyboard,
                         );
                     }
                     self.update_auto_disconnect_timer();
@@ -7014,6 +7047,8 @@ impl Connection {
             return;
         }
         self.closed = true;
+        #[cfg(target_os = "macos")]
+        input_service::release_remote_mouse_buttons_for_conn(self.inner.id());
         if crate::vibe_kvm::host::unregister_connection(self.inner.id())
             && self.peer_keyboard_enabled()
         {
@@ -8633,6 +8668,37 @@ impl Retina {
             e.x = d.x + ((e.x - d.x) as f64 / s) as i32;
             e.y = d.y + ((e.y - d.y) as f64 / s) as i32;
         }
+    }
+
+    #[inline]
+    fn is_logical_point_in_display(x: i32, y: i32, d: &DisplayInfo) -> bool {
+        if d.width <= 0 || d.height <= 0 {
+            return false;
+        }
+        let scale = if d.scale.is_finite() && d.scale > 1.0 {
+            d.scale
+        } else {
+            1.0
+        };
+        let logical_w = (d.width as f64 / scale).round() as i64;
+        let logical_h = (d.height as f64 / scale).round() as i64;
+        let x64 = x as i64;
+        let y64 = y as i64;
+        let dx = d.x as i64;
+        let dy = d.y as i64;
+        x64 >= dx && x64 < dx + logical_w && y64 >= dy && y64 < dy + logical_h
+    }
+
+    #[inline]
+    fn is_mouse_move_out_of_logical_bounds(&self, me: &MouseEvent) -> bool {
+        let evt_type = me.mask & crate::input::MOUSE_TYPE_MASK;
+        if evt_type != crate::input::MOUSE_TYPE_MOVE || self.displays.is_empty() {
+            return false;
+        }
+        !self
+            .displays
+            .iter()
+            .any(|d| Self::is_logical_point_in_display(me.x, me.y, d))
     }
 
     #[inline]
@@ -11766,6 +11832,113 @@ mod test {
             Some("Timeout")
         );
     }
+
+    #[test]
+    fn dropped_mouse_event_permission_diagnostic_triggers_only_when_control_and_cursor_disabled() {
+        assert!(!should_warn_dropped_mouse_event(true, false));
+        assert!(!should_warn_dropped_mouse_event(true, true));
+        assert!(!should_warn_dropped_mouse_event(false, true));
+        assert!(should_warn_dropped_mouse_event(false, false));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn retina_logical_bounds_check_uses_scaled_width_height_and_ignores_non_move_events() {
+        let mut retina = Retina::default();
+        let displays = vec![
+            // Primary Retina 2x display: physical 3024x1964 => logical [0, 1512) x [0, 982).
+            DisplayInfo {
+                x: 0,
+                y: 0,
+                width: 3024,
+                height: 1964,
+                scale: 2.0,
+                ..Default::default()
+            },
+            // Secondary external 1x display positioned to the left: logical [-1920, 0) x [0, 1080).
+            DisplayInfo {
+                x: -1920,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                scale: 1.0,
+                ..Default::default()
+            },
+        ];
+        retina.set_displays(&displays);
+
+        // Normal Retina MOVE: raw physical (2000, 1000) -> scaled logical (1000, 500), inside [0, 1512) x [0, 982).
+        let mut in_retina = MouseEvent {
+            mask: crate::input::MOUSE_TYPE_MOVE,
+            x: 2000,
+            y: 1000,
+            ..Default::default()
+        };
+        retina.on_mouse_event(&mut in_retina, 0);
+        assert_eq!((in_retina.x, in_retina.y), (1000, 500));
+        assert!(!retina.is_mouse_move_out_of_logical_bounds(&in_retina));
+
+        // Exact inclusive inner corner (1511, 981) is inside; exclusive outer edge (1512, 500) is out of bounds!
+        let inner_edge = MouseEvent {
+            mask: crate::input::MOUSE_TYPE_MOVE,
+            x: 1511,
+            y: 981,
+            ..Default::default()
+        };
+        assert!(!retina.is_mouse_move_out_of_logical_bounds(&inner_edge));
+
+        // Crucial HiDPI invariant: x=2000 is < physical 3024, but >= logical 1512 -> MUST be flagged out-of-bounds!
+        let unscaled_physical_oob = MouseEvent {
+            mask: crate::input::MOUSE_TYPE_MOVE,
+            x: 2000,
+            y: 500,
+            ..Default::default()
+        };
+        assert!(retina.is_mouse_move_out_of_logical_bounds(&unscaled_physical_oob));
+
+        let exact_outer_edge = MouseEvent {
+            mask: crate::input::MOUSE_TYPE_MOVE,
+            x: 1512,
+            y: 500,
+            ..Default::default()
+        };
+        assert!(retina.is_mouse_move_out_of_logical_bounds(&exact_outer_edge));
+
+        // Point inside secondary display [-1920, 0) x [0, 1080) is in bounds; x=-1921 is out of bounds.
+        let secondary_ok = MouseEvent {
+            mask: crate::input::MOUSE_TYPE_MOVE,
+            x: -500,
+            y: 400,
+            ..Default::default()
+        };
+        assert!(!retina.is_mouse_move_out_of_logical_bounds(&secondary_ok));
+        let secondary_oob = MouseEvent {
+            mask: crate::input::MOUSE_TYPE_MOVE,
+            x: -1921,
+            y: 400,
+            ..Default::default()
+        };
+        assert!(retina.is_mouse_move_out_of_logical_bounds(&secondary_oob));
+
+        // Non-MOVE events (e.g., MOUSE_TYPE_TRACKPAD delta or MOUSE_TYPE_DOWN) are never flagged.
+        let trackpad_delta = MouseEvent {
+            mask: crate::input::MOUSE_TYPE_TRACKPAD,
+            x: 9999,
+            y: 9999,
+            ..Default::default()
+        };
+        assert!(!retina.is_mouse_move_out_of_logical_bounds(&trackpad_delta));
+
+        // Empty displays list does not spuriously warn.
+        let empty_retina = Retina::default();
+        assert!(!empty_retina.is_mouse_move_out_of_logical_bounds(&exact_outer_edge));
+    }
+}
+
+#[inline]
+#[cfg(any(not(any(target_os = "android", target_os = "ios")), test))]
+fn should_warn_dropped_mouse_event(peer_keyboard_enabled: bool, show_my_cursor: bool) -> bool {
+    !peer_keyboard_enabled && !show_my_cursor
 }
 
 #[inline]

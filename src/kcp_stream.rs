@@ -619,8 +619,10 @@ pub struct KcpStream {
     fec_stats: Arc<KcpFecSharedStats>,
     send_congestion: Arc<KcpSendCongestionStats>,
     epoch: Instant,
+    initial_rtt: Option<Duration>,
     fast_input: Arc<Mutex<Option<Arc<FastInputChannel>>>>,
     fast_input_rx: Mutex<Option<mpsc::Receiver<Message>>>,
+    fast_input_fallback_rx: Mutex<Option<mpsc::Receiver<Message>>>,
     video_channel: Arc<Mutex<Option<Arc<VideoChannel>>>>,
     video_rx: Mutex<Option<mpsc::Receiver<VideoChannelInbound>>>,
     video_events_rx: Mutex<Option<mpsc::Receiver<VideoChannelEvent>>>,
@@ -794,7 +796,12 @@ impl KcpStream {
         if self.profile != KcpTuningProfile::VibeP2p || !self.vibe_options.fast_input_enabled {
             return;
         }
-        let (channel, rx) = FastInputChannel::new(key_mat, is_initiator, self.udp_socket.clone());
+        let (channel, rx, fallback_rx) = FastInputChannel::new_with_initial_rtt(
+            key_mat,
+            is_initiator,
+            self.udp_socket.clone(),
+            self.initial_rtt,
+        );
         let prev = {
             let mut slot = self.fast_input.lock().unwrap_or_else(|e| e.into_inner());
             slot.replace(channel)
@@ -803,11 +810,24 @@ impl KcpStream {
             old.deactivate();
         }
         *self.fast_input_rx.lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
+        *self
+            .fast_input_fallback_rx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(fallback_rx);
     }
 
     /// Takes the receiver for decrypted, validated inbound `VRI1` messages.
     pub fn take_fast_input_rx(&self) -> Option<mpsc::Receiver<Message>> {
         self.fast_input_rx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
+    /// Takes the receiver for unacked `VRI1` release/phase-end messages that must be resent
+    /// over the reliable KCP `Stream`.
+    pub fn take_fast_input_fallback_rx(&self) -> Option<mpsc::Receiver<Message>> {
+        self.fast_input_fallback_rx
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
@@ -828,6 +848,11 @@ impl KcpStream {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
+        let _ = self
+            .fast_input_fallback_rx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
     }
 
     pub fn is_fast_input_active(&self) -> bool {
@@ -835,7 +860,7 @@ impl KcpStream {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .is_some_and(|ch| ch.is_active())
+            .is_some_and(|ch| ch.is_active() && !ch.is_circuit_open())
     }
 
     /// Attempts to transmit a small `MouseEvent`, `KeyEvent`, or `TestDelay` over `VRI1`.
@@ -847,6 +872,18 @@ impl KcpStream {
             .unwrap_or_else(|e| e.into_inner())
             .clone()?;
         ch.try_send(&self.udp_socket, msg)
+    }
+
+    /// Feeds a measured path RTT sample into `VRI1`'s adaptive ACK grace estimator.
+    pub fn observe_fast_input_rtt(&self, rtt: Duration) {
+        if let Some(ch) = self
+            .fast_input
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            ch.observe_rtt_sample(rtt);
+        }
     }
 
     /// Activates the encrypted `VRV1` frame-level UDP video channel once E2EE handshake succeeds.
@@ -1092,8 +1129,10 @@ impl KcpStream {
                     fec_stats,
                     send_congestion,
                     epoch,
+                    initial_rtt: None,
                     fast_input,
                     fast_input_rx: Mutex::new(None),
+                    fast_input_fallback_rx: Mutex::new(None),
                     video_channel,
                     video_rx: Mutex::new(None),
                     video_events_rx: Mutex::new(None),
@@ -1169,7 +1208,14 @@ impl KcpStream {
         )
         .await;
 
+        let connect_started = Instant::now();
         let conn_id = endpoint.connect(timeout, 0, 0, Bytes::new()).await?;
+        let connect_rtt = connect_started.elapsed();
+        let initial_rtt = if connect_rtt.is_zero() {
+            None
+        } else {
+            Some(connect_rtt)
+        };
         if let Some(stream) = stream::KcpStream::new(&endpoint, conn_id) {
             let local_addr = udp_socket.local_addr().ok();
             Ok((
@@ -1184,8 +1230,10 @@ impl KcpStream {
                     fec_stats,
                     send_congestion,
                     epoch,
+                    initial_rtt,
                     fast_input,
                     fast_input_rx: Mutex::new(None),
+                    fast_input_fallback_rx: Mutex::new(None),
                     video_channel,
                     video_rx: Mutex::new(None),
                     video_events_rx: Mutex::new(None),
@@ -2712,5 +2760,233 @@ mod tests {
         st_s.send_bytes(payload.clone()).await.unwrap();
         let got = st_c.next_timeout(2_000).await.unwrap().unwrap();
         assert_eq!(&got[..], &payload[..]);
+    }
+
+    #[tokio::test]
+    async fn test_vri1_logical_blackhole_rescues_release_via_fallback_rx_and_degrades_to_kcp() {
+        use base::message_proto::{message, MouseEvent};
+
+        let opts = KcpVibeOptions {
+            fec_enabled: false,
+            fast_input_enabled: true,
+            video_udp_enabled: false,
+            mtu_override: None,
+        };
+        let a = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let b = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        a.connect(b.local_addr().unwrap()).await.unwrap();
+        b.connect(a.local_addr().unwrap()).await.unwrap();
+
+        let (acc, con) = tokio::join!(
+            KcpStream::accept_with_vibe_options(b, Duration::from_secs(5), None, KcpTuningProfile::VibeP2p, opts),
+            KcpStream::connect_with_vibe_options(a, Duration::from_secs(5), KcpTuningProfile::VibeP2p, opts),
+        );
+        let (_kcp_server, mut st_server) = acc.unwrap();
+        let (kcp_client, mut st_client) = con.unwrap();
+
+        // Client arms VRI1 while server intentionally does NOT arm VRI1 (simulating a logical
+        // VRI1 blackhole / hot-swap desync while underlying KCP stream remains healthy).
+        let mat = FastInputKeyMaterial::from_handshake(
+            &hbb_common::sodiumoxide::crypto::secretbox::Key([0x44; 32]),
+            &[0x11; 32],
+            &[0x22; 32],
+        )
+        .unwrap();
+        kcp_client.arm_fast_input(&mat, true);
+        let mut fallback_rx = kcp_client
+            .take_fast_input_fallback_rx()
+            .expect("expected fallback_rx after arm_fast_input");
+        assert!(kcp_client.is_fast_input_active());
+
+        let mut down = Message::new();
+        down.set_mouse_event(MouseEvent {
+            mask: crate::common::input::MOUSE_TYPE_DOWN
+                | (crate::common::input::MOUSE_BUTTON_LEFT << 3),
+            ..Default::default()
+        });
+        let mut up = Message::new();
+        up.set_mouse_event(MouseEvent {
+            mask: crate::common::input::MOUSE_TYPE_UP
+                | (crate::common::input::MOUSE_BUTTON_LEFT << 3),
+            ..Default::default()
+        });
+
+        assert!(kcp_client.try_send_fast_input(&down).is_some());
+        assert!(kcp_client.try_send_fast_input(&down).is_some());
+        assert!(kcp_client.try_send_fast_input(&up).is_some());
+
+        // Rescued MouseUp must emerge from fallback_rx and deliver over healthy KCP Stream!
+        let rescued = tokio::time::timeout(Duration::from_millis(400), fallback_rx.recv())
+            .await
+            .expect("fallback_rx timed out")
+            .expect("fallback_rx closed");
+        assert!(matches!(
+            rescued.union,
+            Some(message::Union::MouseEvent(ref m))
+                if m.mask == (crate::common::input::MOUSE_TYPE_UP | (crate::common::input::MOUSE_BUTTON_LEFT << 3))
+        ));
+
+        st_client.send(&rescued).await.unwrap();
+        let bytes = st_server.next_timeout(2_000).await.unwrap().unwrap();
+        let received: Message =
+            hbb_common::protobuf::Message::parse_from_bytes(&bytes).unwrap();
+        assert_eq!(received, rescued);
+
+        // Circuit breaker must have opened and degraded subsequent fast-input sends to KCP.
+        let mut degraded = false;
+        for _ in 0..20 {
+            if !kcp_client.is_fast_input_active() {
+                degraded = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(degraded, "expected VRI1 circuit breaker to open on logical blackhole");
+        assert!(kcp_client.try_send_fast_input(&down).is_none());
+    }
+
+    #[tokio::test]
+    async fn test_vri1_cold_start_140ms_rtt_kcp_handshake_seeds_grace_with_zero_warmup_scroll_and_click()
+    {
+        use base::message_proto::MouseEvent;
+        use crate::common::input::*;
+
+        // Build a 0%-loss, 140ms RTT (70ms one-way) UDP proxy pair so KCP handshake itself
+        // experiences real 140ms RTT and seeds `KcpStream.initial_rtt` automatically.
+        let ep_c = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let ep_s = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let proxy_c = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let proxy_s = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        ep_c.connect(proxy_c.local_addr().unwrap()).await.unwrap();
+        proxy_c.connect(ep_c.local_addr().unwrap()).await.unwrap();
+        ep_s.connect(proxy_s.local_addr().unwrap()).await.unwrap();
+        proxy_s.connect(ep_s.local_addr().unwrap()).await.unwrap();
+
+        let one_way = Duration::from_millis(70);
+        let proxy_c_tx = proxy_c.clone();
+        let proxy_s_tx = proxy_s.clone();
+        let proxy_task = tokio::spawn(async move {
+            let mut buf_c = vec![0u8; 2048];
+            let mut buf_s = vec![0u8; 2048];
+            loop {
+                tokio::select! {
+                    res = proxy_c.recv(&mut buf_c) => {
+                        let Ok(n) = res else { break };
+                        let pkt = buf_c[..n].to_vec();
+                        let dst = proxy_s_tx.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(one_way).await;
+                            let _ = dst.send(&pkt).await;
+                        });
+                    }
+                    res = proxy_s.recv(&mut buf_s) => {
+                        let Ok(n) = res else { break };
+                        let pkt = buf_s[..n].to_vec();
+                        let dst = proxy_c_tx.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(one_way).await;
+                            let _ = dst.send(&pkt).await;
+                        });
+                    }
+                }
+            }
+        });
+
+        let opts = KcpVibeOptions {
+            fec_enabled: false,
+            fast_input_enabled: true,
+            video_udp_enabled: false,
+            mtu_override: None,
+        };
+        let (acc, con) = tokio::join!(
+            KcpStream::accept_with_vibe_options(
+                ep_s,
+                Duration::from_secs(5),
+                None,
+                KcpTuningProfile::VibeP2p,
+                opts,
+            ),
+            KcpStream::connect_with_vibe_options(
+                ep_c,
+                Duration::from_secs(5),
+                KcpTuningProfile::VibeP2p,
+                opts,
+            ),
+        );
+        let (kcp_server, _st_server) = acc.unwrap();
+        let (kcp_client, _st_client) = con.unwrap();
+        assert!(
+            kcp_client
+                .initial_rtt
+                .is_some_and(|d| d >= Duration::from_millis(120)),
+            "expected KCP 1-RTT connect handshake to capture >=120ms initial_rtt, got {:?}",
+            kcp_client.initial_rtt
+        );
+
+        let mat = FastInputKeyMaterial::from_handshake(
+            &hbb_common::sodiumoxide::crypto::secretbox::Key([0x55; 32]),
+            &[0x33; 32],
+            &[0x44; 32],
+        )
+        .unwrap();
+        kcp_client.arm_fast_input(&mat, true);
+        kcp_server.arm_fast_input(&mat, false);
+        let mut rx_server = kcp_server.take_fast_input_rx().unwrap();
+        let mut fallback_rx = kcp_client.take_fast_input_fallback_rx().unwrap();
+
+        // NO warmup sleep and NO manual observe_fast_input_rtt call: immediately fire a 60Hz
+        // Trackpad scroll burst + a 30ms MouseDown/MouseUp click!
+        let phases = [
+            MOUSE_SCROLL_PHASE_BEGAN,
+            MOUSE_SCROLL_PHASE_CHANGED,
+            MOUSE_SCROLL_PHASE_CHANGED,
+            MOUSE_SCROLL_PHASE_CHANGED,
+            MOUSE_SCROLL_PHASE_CHANGED,
+            MOUSE_SCROLL_PHASE_ENDED,
+        ];
+        for phase in phases {
+            let mut tp = Message::new();
+            tp.set_mouse_event(MouseEvent {
+                mask: MOUSE_TYPE_TRACKPAD | (phase << MOUSE_SCROLL_PHASE_SHIFT),
+                y: 16,
+                ..Default::default()
+            });
+            assert!(kcp_client.try_send_fast_input(&tp).is_some());
+            tokio::time::sleep(Duration::from_millis(17)).await;
+        }
+        let mut down = Message::new();
+        down.set_mouse_event(MouseEvent {
+            mask: MOUSE_TYPE_DOWN | (MOUSE_BUTTON_LEFT << 3),
+            ..Default::default()
+        });
+        let mut up = Message::new();
+        up.set_mouse_event(MouseEvent {
+            mask: MOUSE_TYPE_UP | (MOUSE_BUTTON_LEFT << 3),
+            ..Default::default()
+        });
+        assert!(kcp_client.try_send_fast_input(&down).is_some());
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(kcp_client.try_send_fast_input(&up).is_some());
+
+        // Wait past full 140ms RTT + margin: zero spurious KCP fallback and circuit stays closed!
+        let spurious = tokio::time::timeout(Duration::from_millis(300), fallback_rx.recv()).await;
+        assert!(
+            spurious.is_err(),
+            "cold-start 140ms RTT KcpStream must emit zero spurious KCP fallbacks"
+        );
+        assert!(
+            kcp_client.is_fast_input_active(),
+            "cold-start 140ms RTT 60Hz scroll must not trip VRI1 circuit breaker"
+        );
+
+        let mut delivered = 0usize;
+        while rx_server.try_recv().is_ok() {
+            delivered += 1;
+        }
+        assert_eq!(delivered, 8, "all 6 trackpad events + down + up must arrive");
+
+        kcp_client.deactivate_fast_input();
+        kcp_server.deactivate_fast_input();
+        proxy_task.abort();
     }
 }

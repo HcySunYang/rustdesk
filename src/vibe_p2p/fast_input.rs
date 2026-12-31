@@ -1,4 +1,4 @@
-use base::message_proto::{message, Message};
+use base::message_proto::{key_event, message, Message};
 use hbb_common::{
     log,
     protobuf::Message as ProtoMessage,
@@ -12,10 +12,10 @@ use hbb_common::{
 };
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     fmt,
     sync::{
-        atomic::{compiler_fence, AtomicBool, Ordering},
+        atomic::{compiler_fence, AtomicBool, AtomicU32, Ordering},
         Arc, Mutex,
     },
     time::{Duration as StdDuration, Instant as StdInstant},
@@ -43,9 +43,18 @@ const DOMAIN_S2C_NONCE: &[u8] = b"vr-vri1-s2c-nonce-v1\0";
 
 const RETRY_FIRST_DELAY: Duration = Duration::from_millis(10);
 const RETRY_RELEASE_DELAY: Duration = Duration::from_millis(35);
+const ACK_FALLBACK_GRACE: Duration = Duration::from_millis(80);
+const ACK_FALLBACK_GRACE_MAX: Duration = Duration::from_millis(500);
+const RTT_SAFETY_MARGIN: Duration = Duration::from_millis(20);
+const MAX_RTT_SAMPLE: Duration = Duration::from_secs(1);
+const VRI1_BLACKHOLE_THRESHOLD: u32 = 3;
 const MAX_PENDING_RETRIES: usize = 64;
+const MAX_RECENT_SENT_TIMES: usize = 64;
 const RETRY_CMD_CHANNEL_CAP: usize = 128;
 const INBOUND_MSG_CHANNEL_CAP: usize = 256;
+const FALLBACK_MSG_CHANNEL_CAP: usize = 64;
+const MAX_TRACKED_PRESS_TARGETS: usize = 256;
+const VRI1_FALLBACK_LOG_INTERVAL: StdDuration = StdDuration::from_secs(5);
 
 #[inline]
 fn zeroize_bytes(buf: &mut [u8]) {
@@ -185,7 +194,14 @@ pub fn classify_fast_input(msg: &Message) -> Option<(u8, bool)> {
             {
                 Some((VRI1_KIND_MOUSE_MOVE, false))
             } else {
-                let is_release = mouse_type == crate::common::input::MOUSE_TYPE_UP;
+                let is_release = mouse_type == crate::common::input::MOUSE_TYPE_UP
+                    || (mouse_type == crate::common::input::MOUSE_TYPE_TRACKPAD
+                        && matches!(
+                            (me.mask >> crate::common::input::MOUSE_SCROLL_PHASE_SHIFT)
+                                & crate::common::input::MOUSE_SCROLL_PHASE_MASK,
+                            crate::common::input::MOUSE_SCROLL_PHASE_ENDED
+                                | crate::common::input::MOUSE_SCROLL_PHASE_MOMENTUM_END
+                        ));
                 Some((VRI1_KIND_RELIABLE_INPUT, is_release))
             }
         }
@@ -196,6 +212,130 @@ pub fn classify_fast_input(msg: &Message) -> Option<(u8, bool)> {
         message::Union::TestDelay(_) => Some((VRI1_KIND_TEST_DELAY, false)),
         _ => None,
     }
+}
+
+/// Lightweight logical target identifier used to prevent stale release fallbacks
+/// from clobbering a newer press/began event on the same mouse button, key, or scroll gesture.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum ReleaseTarget {
+    MouseButton(i32),
+    TrackpadScroll,
+    TrackpadMomentum,
+    KeyControl(i32),
+    KeyChr(u32),
+    KeyUnicode(u32),
+    KeyWin2Win(u32),
+    KeySeq(String),
+    KeyUnknown,
+}
+
+fn key_event_target(ke: &base::message_proto::KeyEvent) -> ReleaseTarget {
+    match ke.union.as_ref() {
+        Some(key_event::Union::ControlKey(ck)) => ReleaseTarget::KeyControl(ck.value()),
+        Some(key_event::Union::Chr(v)) => ReleaseTarget::KeyChr(*v),
+        Some(key_event::Union::Unicode(v)) => ReleaseTarget::KeyUnicode(*v),
+        Some(key_event::Union::Win2winHotkey(v)) => ReleaseTarget::KeyWin2Win(*v),
+        Some(key_event::Union::Seq(s)) => ReleaseTarget::KeySeq(s.clone()),
+        _ => ReleaseTarget::KeyUnknown,
+    }
+}
+
+fn extract_release_target(msg: &Message) -> Option<ReleaseTarget> {
+    match msg.union.as_ref()? {
+        message::Union::MouseEvent(me) => {
+            let mouse_type = me.mask & crate::common::input::MOUSE_TYPE_MASK;
+            if mouse_type == crate::common::input::MOUSE_TYPE_UP {
+                let button = (me.mask >> 3) & 0x1f;
+                Some(ReleaseTarget::MouseButton(button))
+            } else if mouse_type == crate::common::input::MOUSE_TYPE_TRACKPAD {
+                let phase = (me.mask >> crate::common::input::MOUSE_SCROLL_PHASE_SHIFT)
+                    & crate::common::input::MOUSE_SCROLL_PHASE_MASK;
+                match phase {
+                    crate::common::input::MOUSE_SCROLL_PHASE_ENDED => {
+                        Some(ReleaseTarget::TrackpadScroll)
+                    }
+                    crate::common::input::MOUSE_SCROLL_PHASE_MOMENTUM_END => {
+                        Some(ReleaseTarget::TrackpadMomentum)
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        }
+        message::Union::KeyEvent(ke) if !ke.down && !ke.press => Some(key_event_target(ke)),
+        _ => None,
+    }
+}
+
+fn extract_press_targets(msg: &Message) -> Option<(ReleaseTarget, Option<ReleaseTarget>)> {
+    match msg.union.as_ref()? {
+        message::Union::MouseEvent(me) => {
+            let mouse_type = me.mask & crate::common::input::MOUSE_TYPE_MASK;
+            if mouse_type == crate::common::input::MOUSE_TYPE_DOWN {
+                let button = (me.mask >> 3) & 0x1f;
+                Some((ReleaseTarget::MouseButton(button), None))
+            } else if mouse_type == crate::common::input::MOUSE_TYPE_TRACKPAD {
+                let phase = (me.mask >> crate::common::input::MOUSE_SCROLL_PHASE_SHIFT)
+                    & crate::common::input::MOUSE_SCROLL_PHASE_MASK;
+                match phase {
+                    crate::common::input::MOUSE_SCROLL_PHASE_BEGAN => Some((
+                        ReleaseTarget::TrackpadScroll,
+                        Some(ReleaseTarget::TrackpadMomentum),
+                    )),
+                    crate::common::input::MOUSE_SCROLL_PHASE_MOMENTUM_BEGIN => {
+                        Some((ReleaseTarget::TrackpadMomentum, None))
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        }
+        message::Union::KeyEvent(ke) if ke.down => Some((key_event_target(ke), None)),
+        _ => None,
+    }
+}
+
+fn record_press_target(map: &mut HashMap<ReleaseTarget, u64>, target: ReleaseTarget, seq: u64) {
+    if let Some(existing) = map.get_mut(&target) {
+        if seq > *existing {
+            *existing = seq;
+        }
+        return;
+    }
+    if map.len() >= MAX_TRACKED_PRESS_TARGETS {
+        if let Some(oldest_key) = map
+            .iter()
+            .min_by_key(|(_, &v)| v)
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&oldest_key);
+        }
+    }
+    map.insert(target, seq);
+}
+
+fn record_press_targets(
+    last_press_seq: &Mutex<HashMap<ReleaseTarget, u64>>,
+    targets: (ReleaseTarget, Option<ReleaseTarget>),
+    seq: u64,
+) {
+    let mut map = last_press_seq.lock().unwrap_or_else(|e| e.into_inner());
+    record_press_target(&mut map, targets.0, seq);
+    if let Some(second) = targets.1 {
+        record_press_target(&mut map, second, seq);
+    }
+}
+
+fn should_emit_release_fallback(
+    release_seq: u64,
+    target: &ReleaseTarget,
+    last_press_seq: &Mutex<HashMap<ReleaseTarget, u64>>,
+) -> bool {
+    let map = last_press_seq.lock().unwrap_or_else(|e| e.into_inner());
+    let latest_press = map.get(target).copied().unwrap_or(0);
+    release_seq > latest_press
 }
 
 pub struct FastInputTx {
@@ -512,72 +652,268 @@ enum RetryCmd {
         packet: Vec<u8>,
         reliable: bool,
         is_release: bool,
+        release_target: Option<ReleaseTarget>,
+        fallback_msg: Option<Message>,
     },
     Schedule {
         seq: u64,
         packet: Vec<u8>,
         is_release: bool,
+        release_target: Option<ReleaseTarget>,
+        fallback_msg: Option<Message>,
     },
     Ack(u64),
+    ObserveRtt(Duration),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RetryStage {
+    FirstRetry { second_retry_at: Option<Instant> },
+    SecondRetry,
+    GraceWait { started_at: Instant },
 }
 
 struct PendingRetry {
     seq: u64,
     packet: Vec<u8>,
-    next_fire: Instant,
-    second_fire: Option<Instant>,
+    deadline: Instant,
+    stage: RetryStage,
+    release_target: Option<ReleaseTarget>,
+    fallback_msg: Option<Message>,
 }
 
-async fn run_retry_task(udp: Arc<UdpSocket>, mut cmd_rx: mpsc::Receiver<RetryCmd>) {
+/// Lightweight RFC 6298-style EWMA RTT estimator fed by `VRI1` `INPUT_ACK` (and optional
+/// `TestDelay` RTT hints) so `ACK_FALLBACK_GRACE` stays at `80ms` on LAN/low-RTT/cold-start
+/// while adapting smoothly up to `500ms` on healthy high-RTT cellular/cross-region WAN links.
+#[derive(Debug, Default, Clone, Copy)]
+struct RttEstimator {
+    srtt_us: Option<u64>,
+    rttvar_us: u64,
+}
+
+impl RttEstimator {
+    fn observe(&mut self, sample: Duration) {
+        let clamped_us = sample.min(MAX_RTT_SAMPLE).as_micros() as u64;
+        match self.srtt_us {
+            None => {
+                self.srtt_us = Some(clamped_us);
+                self.rttvar_us = clamped_us / 2;
+            }
+            Some(srtt) => {
+                let diff = srtt.abs_diff(clamped_us);
+                self.rttvar_us = (self.rttvar_us.saturating_mul(3).saturating_add(diff)) / 4;
+                self.srtt_us = Some((srtt.saturating_mul(7).saturating_add(clamped_us)) / 8);
+            }
+        }
+    }
+
+    fn effective_grace(&self) -> Duration {
+        let Some(srtt_us) = self.srtt_us else {
+            return ACK_FALLBACK_GRACE;
+        };
+        let rto_us = srtt_us
+            .saturating_add(self.rttvar_us.saturating_mul(4))
+            .saturating_add(RTT_SAFETY_MARGIN.as_micros() as u64);
+        Duration::from_micros(rto_us).clamp(ACK_FALLBACK_GRACE, ACK_FALLBACK_GRACE_MAX)
+    }
+}
+
+fn record_recent_sent_time(recent: &mut VecDeque<(u64, Instant)>, seq: u64, sent_at: Instant) {
+    if recent.len() >= MAX_RECENT_SENT_TIMES {
+        recent.pop_front();
+    }
+    recent.push_back((seq, sent_at));
+}
+
+fn take_recent_sent_time(recent: &mut VecDeque<(u64, Instant)>, ack_seq: u64) -> Option<Instant> {
+    let pos = recent.iter().position(|&(seq, _)| seq == ack_seq)?;
+    recent.remove(pos).map(|(_, sent_at)| sent_at)
+}
+
+fn extend_active_grace_deadlines(pending: &mut VecDeque<PendingRetry>, grace: Duration) {
+    for entry in pending.iter_mut() {
+        if let RetryStage::GraceWait { started_at } = entry.stage {
+            let desired = started_at + grace;
+            if desired > entry.deadline {
+                entry.deadline = desired;
+            }
+        }
+    }
+}
+
+fn push_pending_retry(
+    pending: &mut VecDeque<PendingRetry>,
+    recent_sent: &mut VecDeque<(u64, Instant)>,
+    seq: u64,
+    packet: Vec<u8>,
+    is_release: bool,
+    release_target: Option<ReleaseTarget>,
+    fallback_msg: Option<Message>,
+    now: Instant,
+) {
+    record_recent_sent_time(recent_sent, seq, now);
+    if pending.len() >= MAX_PENDING_RETRIES {
+        // Prefer evicting the oldest non-release entry so release fallbacks are not starved by
+        // high-rate scroll/down bursts.
+        if let Some(pos) = pending.iter().position(|p| p.fallback_msg.is_none()) {
+            pending.remove(pos);
+        } else {
+            pending.pop_front();
+        }
+    }
+    pending.push_back(PendingRetry {
+        seq,
+        packet,
+        deadline: now + RETRY_FIRST_DELAY,
+        stage: RetryStage::FirstRetry {
+            second_retry_at: if is_release {
+                Some(now + RETRY_RELEASE_DELAY)
+            } else {
+                None
+            },
+        },
+        release_target,
+        fallback_msg,
+    });
+}
+
+fn handle_unacked_reliable(
+    entry: PendingRetry,
+    last_press_seq: &Mutex<HashMap<ReleaseTarget, u64>>,
+    fallback_tx: &mpsc::Sender<Message>,
+    consecutive_unacked: &AtomicU32,
+    circuit_open: &AtomicBool,
+) {
+    if let (Some(target), Some(msg)) = (entry.release_target, entry.fallback_msg) {
+        if should_emit_release_fallback(entry.seq, &target, last_press_seq) {
+            match fallback_tx.try_send(msg) {
+                Ok(()) => {
+                    hbb_common::throttled_log!(
+                        VRI1_FALLBACK_LOG_INTERVAL,
+                        warn,
+                        "vri1: release event unacked after retries+grace; falling back to reliable KCP (seq={}, target={:?})",
+                        entry.seq,
+                        target,
+                    );
+                }
+                Err(_) => {
+                    hbb_common::throttled_log!(
+                        VRI1_FALLBACK_LOG_INTERVAL,
+                        warn,
+                        "vri1: release fallback channel full or closed; dropping KCP fallback (seq={}, target={:?})",
+                        entry.seq,
+                        target,
+                    );
+                }
+            }
+        } else {
+            log::trace!(
+                "vri1: suppressed stale release fallback (seq={}, target={:?}) superseded by newer press",
+                entry.seq,
+                target,
+            );
+        }
+    }
+
+    let count = consecutive_unacked
+        .fetch_add(1, Ordering::AcqRel)
+        .saturating_add(1);
+    if count >= VRI1_BLACKHOLE_THRESHOLD && !circuit_open.swap(true, Ordering::AcqRel) {
+        log::warn!(
+            "vri1: circuit breaker opened after {} consecutive unacked reliable inputs; degrading to reliable KCP for current stream",
+            count,
+        );
+    }
+}
+
+async fn apply_retry_cmd(
+    cmd: RetryCmd,
+    udp: &UdpSocket,
+    pending: &mut VecDeque<PendingRetry>,
+    recent_sent: &mut VecDeque<(u64, Instant)>,
+    rtt: &mut RttEstimator,
+) {
+    match cmd {
+        RetryCmd::SendNow {
+            seq,
+            packet,
+            reliable,
+            is_release,
+            release_target,
+            fallback_msg,
+        } => {
+            let _ = udp.send(&packet).await;
+            if reliable {
+                push_pending_retry(
+                    pending,
+                    recent_sent,
+                    seq,
+                    packet,
+                    is_release,
+                    release_target,
+                    fallback_msg,
+                    Instant::now(),
+                );
+            }
+        }
+        RetryCmd::Schedule {
+            seq,
+            packet,
+            is_release,
+            release_target,
+            fallback_msg,
+        } => {
+            push_pending_retry(
+                pending,
+                recent_sent,
+                seq,
+                packet,
+                is_release,
+                release_target,
+                fallback_msg,
+                Instant::now(),
+            );
+        }
+        RetryCmd::Ack(ack_seq) => {
+            if let Some(sent_at) = take_recent_sent_time(recent_sent, ack_seq) {
+                rtt.observe(Instant::now().saturating_duration_since(sent_at));
+                extend_active_grace_deadlines(pending, rtt.effective_grace());
+            }
+            pending.retain(|p| p.seq != ack_seq);
+        }
+        RetryCmd::ObserveRtt(sample) => {
+            if !sample.is_zero() {
+                rtt.observe(sample);
+                extend_active_grace_deadlines(pending, rtt.effective_grace());
+            }
+        }
+    }
+}
+
+async fn run_retry_task(
+    udp: Arc<UdpSocket>,
+    mut cmd_rx: mpsc::Receiver<RetryCmd>,
+    fallback_tx: mpsc::Sender<Message>,
+    last_press_seq: Arc<Mutex<HashMap<ReleaseTarget, u64>>>,
+    consecutive_unacked: Arc<AtomicU32>,
+    circuit_open: Arc<AtomicBool>,
+    initial_rtt: Option<Duration>,
+) {
     let mut pending: VecDeque<PendingRetry> = VecDeque::with_capacity(MAX_PENDING_RETRIES);
+    let mut recent_sent: VecDeque<(u64, Instant)> = VecDeque::with_capacity(MAX_RECENT_SENT_TIMES);
+    let mut rtt = RttEstimator::default();
+    if let Some(sample) = initial_rtt.filter(|d| !d.is_zero()) {
+        rtt.observe(sample);
+    }
 
     loop {
-        let next_deadline = pending.iter().map(|p| p.next_fire).min();
+        let next_deadline = pending.iter().map(|p| p.deadline).min();
         tokio::select! {
             maybe_cmd = cmd_rx.recv() => {
                 let Some(cmd) = maybe_cmd else {
                     break;
                 };
-                match cmd {
-                    RetryCmd::SendNow { seq, packet, reliable, is_release } => {
-                        let _ = udp.send(&packet).await;
-                        if reliable {
-                            let now = Instant::now();
-                            if pending.len() >= MAX_PENDING_RETRIES {
-                                pending.pop_front();
-                            }
-                            pending.push_back(PendingRetry {
-                                seq,
-                                packet,
-                                next_fire: now + RETRY_FIRST_DELAY,
-                                second_fire: if is_release {
-                                    Some(now + RETRY_RELEASE_DELAY)
-                                } else {
-                                    None
-                                },
-                            });
-                        }
-                    }
-                    RetryCmd::Schedule { seq, packet, is_release } => {
-                        let now = Instant::now();
-                        if pending.len() >= MAX_PENDING_RETRIES {
-                            pending.pop_front();
-                        }
-                        pending.push_back(PendingRetry {
-                            seq,
-                            packet,
-                            next_fire: now + RETRY_FIRST_DELAY,
-                            second_fire: if is_release {
-                                Some(now + RETRY_RELEASE_DELAY)
-                            } else {
-                                None
-                            },
-                        });
-                    }
-                    RetryCmd::Ack(ack_seq) => {
-                        pending.retain(|p| p.seq != ack_seq);
-                    }
-                }
+                apply_retry_cmd(cmd, &udp, &mut pending, &mut recent_sent, &mut rtt).await;
             }
             _ = async {
                 if let Some(deadline) = next_deadline {
@@ -586,16 +922,46 @@ async fn run_retry_task(udp: Arc<UdpSocket>, mut cmd_rx: mpsc::Receiver<RetryCmd
                     std::future::pending::<()>().await;
                 }
             } => {
+                // Drain any already-queued ACKs/commands before evaluating expired entries so
+                // an ACK that arrived right before the deadline is never misclassified as unacked.
+                while let Ok(cmd) = cmd_rx.try_recv() {
+                    apply_retry_cmd(cmd, &udp, &mut pending, &mut recent_sent, &mut rtt).await;
+                }
                 let now = Instant::now();
+                let grace = rtt.effective_grace();
                 let mut i = 0;
                 while i < pending.len() {
-                    if pending[i].next_fire <= now {
-                        let _ = udp.send(&pending[i].packet).await;
-                        if let Some(second) = pending[i].second_fire.take() {
-                            pending[i].next_fire = second;
-                            i += 1;
-                        } else {
-                            pending.remove(i);
+                    if pending[i].deadline <= now {
+                        match pending[i].stage {
+                            RetryStage::FirstRetry {
+                                second_retry_at: Some(second),
+                            } => {
+                                let _ = udp.send(&pending[i].packet).await;
+                                pending[i].deadline = second;
+                                pending[i].stage = RetryStage::SecondRetry;
+                                i += 1;
+                            }
+                            RetryStage::FirstRetry {
+                                second_retry_at: None,
+                            }
+                            | RetryStage::SecondRetry => {
+                                let _ = udp.send(&pending[i].packet).await;
+                                pending[i].packet.clear();
+                                pending[i].deadline = now + grace;
+                                pending[i].stage = RetryStage::GraceWait { started_at: now };
+                                i += 1;
+                            }
+                            RetryStage::GraceWait { .. } => {
+                                if let Some(entry) = pending.remove(i) {
+                                    handle_unacked_reliable(
+                                        entry,
+                                        &last_press_seq,
+                                        &fallback_tx,
+                                        &consecutive_unacked,
+                                        &circuit_open,
+                                    );
+                                }
+                            }
                         }
                     } else {
                         i += 1;
@@ -719,19 +1085,44 @@ pub struct FastInputChannel {
     retry_tx: mpsc::Sender<RetryCmd>,
     retry_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     inbound_tx: mpsc::Sender<Message>,
+    last_press_seq: Arc<Mutex<HashMap<ReleaseTarget, u64>>>,
+    consecutive_unacked_reliable: Arc<AtomicU32>,
+    circuit_open: Arc<AtomicBool>,
     active: AtomicBool,
 }
 
 impl FastInputChannel {
+    #[cfg(test)]
     pub fn new(
         key_mat: &FastInputKeyMaterial,
         is_initiator: bool,
         udp: Arc<UdpSocket>,
-    ) -> (Arc<Self>, mpsc::Receiver<Message>) {
+    ) -> (Arc<Self>, mpsc::Receiver<Message>, mpsc::Receiver<Message>) {
+        Self::new_with_initial_rtt(key_mat, is_initiator, udp, None)
+    }
+
+    pub fn new_with_initial_rtt(
+        key_mat: &FastInputKeyMaterial,
+        is_initiator: bool,
+        udp: Arc<UdpSocket>,
+        initial_rtt: Option<Duration>,
+    ) -> (Arc<Self>, mpsc::Receiver<Message>, mpsc::Receiver<Message>) {
         let _ = apply_interactive_wmm_qos(&udp, is_initiator);
         let (retry_tx, retry_rx) = mpsc::channel(RETRY_CMD_CHANNEL_CAP);
         let (inbound_tx, inbound_rx) = mpsc::channel(INBOUND_MSG_CHANNEL_CAP);
-        let retry_handle = tokio::spawn(run_retry_task(udp, retry_rx));
+        let (fallback_tx, fallback_rx) = mpsc::channel(FALLBACK_MSG_CHANNEL_CAP);
+        let last_press_seq = Arc::new(Mutex::new(HashMap::new()));
+        let consecutive_unacked_reliable = Arc::new(AtomicU32::new(0));
+        let circuit_open = Arc::new(AtomicBool::new(false));
+        let retry_handle = tokio::spawn(run_retry_task(
+            udp,
+            retry_rx,
+            fallback_tx,
+            last_press_seq.clone(),
+            consecutive_unacked_reliable.clone(),
+            circuit_open.clone(),
+            initial_rtt,
+        ));
 
         let ch = Arc::new(Self {
             tx: Mutex::new(FastInputTx::new(key_mat, is_initiator)),
@@ -739,13 +1130,30 @@ impl FastInputChannel {
             retry_tx,
             retry_task: Mutex::new(Some(retry_handle)),
             inbound_tx,
+            last_press_seq,
+            consecutive_unacked_reliable,
+            circuit_open,
             active: AtomicBool::new(true),
         });
-        (ch, inbound_rx)
+        (ch, inbound_rx, fallback_rx)
     }
 
     pub fn is_active(&self) -> bool {
         self.active.load(Ordering::Acquire)
+    }
+
+    pub fn is_circuit_open(&self) -> bool {
+        self.circuit_open.load(Ordering::Acquire)
+    }
+
+    /// Feeds an external RTT measurement (e.g. `TestDelay.last_delay`) into the retry task's
+    /// adaptive ACK grace estimator so high-RTT cellular/WAN links are already calibrated before
+    /// the first reliable input burst arrives.
+    pub fn observe_rtt_sample(&self, rtt: Duration) {
+        if !self.is_active() || rtt.is_zero() {
+            return;
+        }
+        let _ = self.retry_tx.try_send(RetryCmd::ObserveRtt(rtt));
     }
 
     /// Attempts to encrypt and transmit a fast-path `MouseEvent`, `KeyEvent`, or `TestDelay` over
@@ -756,6 +1164,16 @@ impl FastInputChannel {
             return None;
         }
         let (kind, is_release) = classify_fast_input(msg)?;
+        if self.is_circuit_open() {
+            // Even after circuit breaker opens and outbound presses fall back to KCP, advance
+            // `last_press_seq` so no in-flight stale VRI1 release can fire after a newer KCP press.
+            if kind == VRI1_KIND_RELIABLE_INPUT {
+                if let Some(press_targets) = extract_press_targets(msg) {
+                    record_press_targets(&self.last_press_seq, press_targets, u64::MAX);
+                }
+            }
+            return None;
+        }
         let payload = msg.write_to_bytes().ok()?;
         if payload.len() > VRI1_MAX_PAYLOAD_LEN {
             return None;
@@ -764,6 +1182,16 @@ impl FastInputChannel {
             let mut tx = self.tx.lock().unwrap_or_else(|e| e.into_inner());
             tx.seal_payload(kind, &payload)?
         };
+        if kind == VRI1_KIND_RELIABLE_INPUT {
+            if let Some(press_targets) = extract_press_targets(msg) {
+                record_press_targets(&self.last_press_seq, press_targets, seq);
+            }
+        }
+        let release_target = if is_release {
+            extract_release_target(msg)
+        } else {
+            None
+        };
         match udp.try_send(&packet) {
             Ok(n) if n == packet.len() => {
                 if kind == VRI1_KIND_RELIABLE_INPUT {
@@ -771,6 +1199,8 @@ impl FastInputChannel {
                         seq,
                         packet,
                         is_release,
+                        release_target,
+                        fallback_msg: if is_release { Some(msg.clone()) } else { None },
                     });
                 }
                 Some(payload.len())
@@ -783,6 +1213,8 @@ impl FastInputChannel {
                         packet,
                         reliable: kind == VRI1_KIND_RELIABLE_INPUT,
                         is_release,
+                        release_target,
+                        fallback_msg: if is_release { Some(msg.clone()) } else { None },
                     })
                     .is_ok()
                 {
@@ -861,6 +1293,7 @@ impl FastInputChannel {
 
         match decrypted {
             DecryptedFastInput::InputAck { ack_seq } => {
+                self.consecutive_unacked_reliable.store(0, Ordering::Release);
                 let _ = self.retry_tx.try_send(RetryCmd::Ack(ack_seq));
                 ReceiveFastInputOutcome::AckHandled
             }
@@ -1098,7 +1531,7 @@ mod tests {
 
         let mat = test_key_material(0x66);
         let mut c_tx = FastInputTx::new(&mat, true);
-        let (ch_s, mut rx_s) = FastInputChannel::new(&mat, false, b.clone());
+        let (ch_s, mut rx_s, _fb_s) = FastInputChannel::new(&mat, false, b.clone());
         let t0 = StdInstant::now();
 
         let mut key_down = Message::new();
@@ -1219,8 +1652,8 @@ mod tests {
         b.connect(a.local_addr().unwrap()).await.unwrap();
 
         let mat = test_key_material(0x55);
-        let (ch_c, _rx_c) = FastInputChannel::new(&mat, true, a.clone());
-        let (ch_s, mut rx_s) = FastInputChannel::new(&mat, false, b.clone());
+        let (ch_c, _rx_c, _fb_c) = FastInputChannel::new(&mat, true, a.clone());
+        let (ch_s, mut rx_s, _fb_s) = FastInputChannel::new(&mat, false, b.clone());
 
         // 1. KeyDown: drop 1st copy, verify 10ms retry still delivers!
         let mut key_down = Message::new();
@@ -1386,8 +1819,8 @@ mod tests {
         let mat = test_key_material(0x5A);
         let init_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
         let resp_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
-        let (ch_init, _rx_init) = FastInputChannel::new(&mat, true, init_sock.clone());
-        let (ch_resp, _rx_resp) = FastInputChannel::new(&mat, false, resp_sock.clone());
+        let (ch_init, _rx_init, _fb_init) = FastInputChannel::new(&mat, true, init_sock.clone());
+        let (ch_resp, _rx_resp, _fb_resp) = FastInputChannel::new(&mat, false, resp_sock.clone());
         assert_eq!(
             read_service_type(&init_sock, "FastInputChannel initiator"),
             MACOS_NET_SERVICE_TYPE_VO
@@ -1398,5 +1831,555 @@ mod tests {
         );
         ch_init.deactivate();
         ch_resp.deactivate();
+    }
+
+    #[test]
+    fn classify_fast_input_marks_trackpad_ended_and_momentum_end_as_release() {
+        use crate::common::input::*;
+
+        let make_trackpad = |phase: i32| {
+            let mut msg = Message::new();
+            msg.set_mouse_event(MouseEvent {
+                mask: MOUSE_TYPE_TRACKPAD | (phase << MOUSE_SCROLL_PHASE_SHIFT),
+                ..Default::default()
+            });
+            msg
+        };
+
+        assert_eq!(
+            classify_fast_input(&make_trackpad(MOUSE_SCROLL_PHASE_BEGAN)),
+            Some((VRI1_KIND_RELIABLE_INPUT, false))
+        );
+        assert_eq!(
+            classify_fast_input(&make_trackpad(MOUSE_SCROLL_PHASE_CHANGED)),
+            Some((VRI1_KIND_RELIABLE_INPUT, false))
+        );
+        assert_eq!(
+            classify_fast_input(&make_trackpad(MOUSE_SCROLL_PHASE_ENDED)),
+            Some((VRI1_KIND_RELIABLE_INPUT, true))
+        );
+        assert_eq!(
+            classify_fast_input(&make_trackpad(MOUSE_SCROLL_PHASE_MOMENTUM_BEGIN)),
+            Some((VRI1_KIND_RELIABLE_INPUT, false))
+        );
+        assert_eq!(
+            classify_fast_input(&make_trackpad(MOUSE_SCROLL_PHASE_MOMENTUM_CONTINUE)),
+            Some((VRI1_KIND_RELIABLE_INPUT, false))
+        );
+        assert_eq!(
+            classify_fast_input(&make_trackpad(MOUSE_SCROLL_PHASE_MOMENTUM_END)),
+            Some((VRI1_KIND_RELIABLE_INPUT, true))
+        );
+    }
+
+    #[tokio::test]
+    async fn release_fallback_delivers_unacked_mouse_up_key_up_and_trackpad_ended_over_fallback_rx() {
+        use crate::common::input::*;
+
+        let a = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let b = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        a.connect(b.local_addr().unwrap()).await.unwrap();
+        b.connect(a.local_addr().unwrap()).await.unwrap();
+
+        let mat = test_key_material(0x71);
+        let (ch_c, _rx_c, mut fb_c) = FastInputChannel::new(&mat, true, a.clone());
+
+        // Drop 100% of UDP packets (peer never ACKs): MouseUp, KeyUp, Trackpad ended must each
+        // emit onto fallback_rx after retries (35ms) + ACK grace (80ms) = ~115ms.
+        let mut mouse_up = Message::new();
+        mouse_up.set_mouse_event(MouseEvent {
+            mask: MOUSE_TYPE_UP | (MOUSE_BUTTON_RIGHT << 3),
+            ..Default::default()
+        });
+        let mut key_up = Message::new();
+        key_up.set_key_event(KeyEvent {
+            down: false,
+            press: false,
+            union: Some(key_event::Union::Chr('a' as u32)),
+            ..Default::default()
+        });
+        let mut trackpad_ended = Message::new();
+        trackpad_ended.set_mouse_event(MouseEvent {
+            mask: MOUSE_TYPE_TRACKPAD | (MOUSE_SCROLL_PHASE_ENDED << MOUSE_SCROLL_PHASE_SHIFT),
+            ..Default::default()
+        });
+
+        assert!(ch_c.try_send(&a, &mouse_up).is_some());
+        assert!(ch_c.try_send(&a, &key_up).is_some());
+        assert!(ch_c.try_send(&a, &trackpad_ended).is_some());
+
+        // Should NOT fire prematurely before retries + grace (~115ms)
+        assert!(
+            time::timeout(Duration::from_millis(60), fb_c.recv())
+                .await
+                .is_err(),
+            "release fallback must wait for retries + 80ms ACK grace window"
+        );
+
+        let fb1 = time::timeout(Duration::from_millis(300), fb_c.recv())
+            .await
+            .expect("mouse_up fallback timed out")
+            .expect("fallback channel closed");
+        let fb2 = time::timeout(Duration::from_millis(300), fb_c.recv())
+            .await
+            .expect("key_up fallback timed out")
+            .expect("fallback channel closed");
+        let fb3 = time::timeout(Duration::from_millis(300), fb_c.recv())
+            .await
+            .expect("trackpad_ended fallback timed out")
+            .expect("fallback channel closed");
+
+        assert!(matches!(
+            fb1.union,
+            Some(message::Union::MouseEvent(m))
+                if m.mask == (MOUSE_TYPE_UP | (MOUSE_BUTTON_RIGHT << 3))
+        ));
+        assert!(matches!(
+            fb2.union,
+            Some(message::Union::KeyEvent(k))
+                if !k.down && !k.press && k.union == Some(key_event::Union::Chr('a' as u32))
+        ));
+        assert!(matches!(
+            fb3.union,
+            Some(message::Union::MouseEvent(m))
+                if m.mask == (MOUSE_TYPE_TRACKPAD | (MOUSE_SCROLL_PHASE_ENDED << MOUSE_SCROLL_PHASE_SHIFT))
+        ));
+
+        ch_c.deactivate();
+    }
+
+    #[tokio::test]
+    async fn release_fallback_suppresses_stale_release_when_same_target_repressed_but_keeps_other_target() {
+        use crate::common::input::*;
+
+        let a = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let b = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        a.connect(b.local_addr().unwrap()).await.unwrap();
+        b.connect(a.local_addr().unwrap()).await.unwrap();
+
+        let mat = test_key_material(0x72);
+        let (ch_c, _rx_c, mut fb_c) = FastInputChannel::new(&mat, true, a.clone());
+
+        // Left Down (seq 1) -> Left Up (seq 2, unacked) -> Right Up (seq 3, unacked) ->
+        // Left Down again (seq 4, supersedes seq 2!).
+        let mut left_down = Message::new();
+        left_down.set_mouse_event(MouseEvent {
+            mask: MOUSE_TYPE_DOWN | (MOUSE_BUTTON_LEFT << 3),
+            ..Default::default()
+        });
+        let mut left_up = Message::new();
+        left_up.set_mouse_event(MouseEvent {
+            mask: MOUSE_TYPE_UP | (MOUSE_BUTTON_LEFT << 3),
+            ..Default::default()
+        });
+        let mut right_up = Message::new();
+        right_up.set_mouse_event(MouseEvent {
+            mask: MOUSE_TYPE_UP | (MOUSE_BUTTON_RIGHT << 3),
+            ..Default::default()
+        });
+
+        assert!(ch_c.try_send(&a, &left_down).is_some());
+        assert!(ch_c.try_send(&a, &left_up).is_some());
+        assert!(ch_c.try_send(&a, &right_up).is_some());
+        // Repress Left during the 80ms grace window: stale Left Up MUST be suppressed,
+        // while unrelated Right Up MUST still be delivered over fallback_rx.
+        assert!(ch_c.try_send(&a, &left_down).is_some());
+
+        let fb = time::timeout(Duration::from_millis(350), fb_c.recv())
+            .await
+            .expect("right_up fallback timed out")
+            .expect("fallback channel closed");
+        assert!(matches!(
+            fb.union,
+            Some(message::Union::MouseEvent(m))
+                if m.mask == (MOUSE_TYPE_UP | (MOUSE_BUTTON_RIGHT << 3))
+        ));
+
+        // Ensure stale Left Up was NOT emitted!
+        let extra = time::timeout(Duration::from_millis(180), fb_c.recv()).await;
+        assert!(
+            extra.is_err(),
+            "stale Left Up superseded by newer Left Down must be suppressed"
+        );
+
+        ch_c.deactivate();
+    }
+
+    #[tokio::test]
+    async fn clean_network_acks_produce_zero_fallback_and_never_open_circuit_breaker() {
+        use crate::common::input::*;
+
+        let a = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let b = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        a.connect(b.local_addr().unwrap()).await.unwrap();
+        b.connect(a.local_addr().unwrap()).await.unwrap();
+
+        let mat = test_key_material(0x73);
+        let (ch_c, _rx_c, mut fb_c) = FastInputChannel::new(&mat, true, a.clone());
+        let (ch_s, mut rx_s, _fb_s) = FastInputChannel::new(&mat, false, b.clone());
+
+        let mut buf = [0u8; 1024];
+        for i in 0..5 {
+            let mut msg = Message::new();
+            msg.set_mouse_event(MouseEvent {
+                mask: if i % 2 == 0 {
+                    MOUSE_TYPE_DOWN | (MOUSE_BUTTON_LEFT << 3)
+                } else {
+                    MOUSE_TYPE_UP | (MOUSE_BUTTON_LEFT << 3)
+                },
+                ..Default::default()
+            });
+            assert!(ch_c.try_send(&a, &msg).is_some());
+            let n = time::timeout(Duration::from_millis(200), b.recv(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            let ack = ch_s.on_udp_packet(&buf[..n]).expect("expected ACK");
+            let _ = rx_s.recv().await.unwrap();
+            assert!(ch_c.on_udp_packet(&ack).is_none());
+        }
+
+        // Wait past retry + grace window to confirm zero spurious fallbacks and closed circuit.
+        let extra = time::timeout(Duration::from_millis(180), fb_c.recv()).await;
+        assert!(extra.is_err(), "clean ACKed network must produce zero KCP fallbacks");
+        assert!(!ch_c.is_circuit_open(), "clean ACKed network must keep circuit closed");
+
+        ch_c.deactivate();
+        ch_s.deactivate();
+    }
+
+    #[tokio::test]
+    async fn three_consecutive_unacked_reliable_inputs_open_circuit_and_reset_on_ack() {
+        use crate::common::input::*;
+
+        let a = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let b = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        a.connect(b.local_addr().unwrap()).await.unwrap();
+        b.connect(a.local_addr().unwrap()).await.unwrap();
+
+        let mat = test_key_material(0x74);
+        let (ch_c, _rx_c, mut fb_c) = FastInputChannel::new(&mat, true, a.clone());
+        let (ch_s, mut rx_s, _fb_s) = FastInputChannel::new(&mat, false, b.clone());
+
+        let mut down = Message::new();
+        down.set_mouse_event(MouseEvent {
+            mask: MOUSE_TYPE_DOWN | (MOUSE_BUTTON_LEFT << 3),
+            ..Default::default()
+        });
+        let mut up = Message::new();
+        up.set_mouse_event(MouseEvent {
+            mask: MOUSE_TYPE_UP | (MOUSE_BUTTON_LEFT << 3),
+            ..Default::default()
+        });
+        let mut move_msg = Message::new();
+        move_msg.set_mouse_event(MouseEvent {
+            mask: MOUSE_TYPE_MOVE,
+            x: 100,
+            y: 200,
+            ..Default::default()
+        });
+        let mut probe = Message::new();
+        probe.set_test_delay(TestDelay {
+            time: 1234,
+            ..Default::default()
+        });
+
+        // 2 consecutive unacked Downs (non-release -> no KCP fallback, count=2 < 3)
+        assert!(ch_c.try_send(&a, &down).is_some());
+        assert!(ch_c.try_send(&a, &down).is_some());
+        time::sleep(Duration::from_millis(150)).await;
+        assert!(!ch_c.is_circuit_open(), "2 unacked must not open threshold-3 circuit");
+        assert!(fb_c.try_recv().is_err(), "stale Down must never emit KCP fallback");
+
+        // Drain UDP socket and deliver a 3rd packet WITH ACK -> resets consecutive counter to 0!
+        let mut buf = [0u8; 1024];
+        while b.try_recv(&mut buf).is_ok() {}
+        assert!(ch_c.try_send(&a, &down).is_some());
+        let n = time::timeout(Duration::from_millis(200), b.recv(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let ack = ch_s.on_udp_packet(&buf[..n]).expect("expected ACK");
+        let _ = rx_s.try_recv();
+        assert!(ch_c.on_udp_packet(&ack).is_none());
+
+        // Now simulate a VRI1 blackhole: 3 consecutive unacked reliable inputs (2 Downs + 1 Up).
+        assert!(ch_c.try_send(&a, &down).is_some());
+        assert!(ch_c.try_send(&a, &down).is_some());
+        assert!(ch_c.try_send(&a, &up).is_some());
+
+        // The Up must still be rescued via fallback_rx, and circuit must open after the 3rd expires!
+        let rescued_up = time::timeout(Duration::from_millis(350), fb_c.recv())
+            .await
+            .expect("Up fallback timed out")
+            .expect("fallback channel closed");
+        assert!(matches!(
+            rescued_up.union,
+            Some(message::Union::MouseEvent(m))
+                if m.mask == (MOUSE_TYPE_UP | (MOUSE_BUTTON_LEFT << 3))
+        ));
+
+        // Poll briefly for atomic circuit_open update right after fallback send.
+        let mut opened = false;
+        for _ in 0..20 {
+            if ch_c.is_circuit_open() {
+                opened = true;
+                break;
+            }
+            time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            opened,
+            "3 consecutive unacked reliable inputs must open VRI1 circuit breaker"
+        );
+
+        // Once circuit_open == true, ALL outbound fast-input types return None (transparent KCP fallback).
+        assert!(ch_c.try_send(&a, &move_msg).is_none());
+        assert!(ch_c.try_send(&a, &down).is_none());
+        assert!(ch_c.try_send(&a, &up).is_none());
+        assert!(ch_c.try_send(&a, &probe).is_none());
+
+        ch_c.deactivate();
+        ch_s.deactivate();
+    }
+
+    #[test]
+    fn rtt_estimator_enforces_80ms_floor_500ms_ceiling_and_tracks_cellular_rtt() {
+        let mut est = RttEstimator::default();
+        // Cold start stays at 80ms floor.
+        assert_eq!(est.effective_grace(), ACK_FALLBACK_GRACE);
+
+        // Low-RTT LAN stays clamped at 80ms floor.
+        est.observe(Duration::from_millis(2));
+        assert_eq!(est.effective_grace(), ACK_FALLBACK_GRACE);
+
+        // Cellular 130ms RTT adapts cleanly above 130ms and converges around 150-200ms.
+        let mut cell = RttEstimator::default();
+        cell.observe(Duration::from_millis(130));
+        let first = cell.effective_grace();
+        assert!(
+            first >= Duration::from_millis(150) && first <= ACK_FALLBACK_GRACE_MAX,
+            "first 130ms sample grace={first:?}"
+        );
+        for _ in 0..16 {
+            cell.observe(Duration::from_millis(130));
+        }
+        let steady = cell.effective_grace();
+        assert!(
+            steady >= Duration::from_millis(145) && steady <= Duration::from_millis(220),
+            "steady 130ms grace={steady:?}"
+        );
+
+        // Extreme RTT is capped at 500ms ceiling so blackhole detection remains bounded.
+        let mut slow = RttEstimator::default();
+        slow.observe(Duration::from_millis(800));
+        assert_eq!(slow.effective_grace(), ACK_FALLBACK_GRACE_MAX);
+    }
+
+    #[tokio::test]
+    async fn high_rtt_130ms_60hz_trackpad_scroll_and_click_produce_zero_fallback_and_stay_closed() {
+        use crate::common::input::*;
+
+        let a = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let b = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        a.connect(b.local_addr().unwrap()).await.unwrap();
+        b.connect(a.local_addr().unwrap()).await.unwrap();
+
+        let mat = test_key_material(0x75);
+        let (ch_c, _rx_c, mut fb_c) = FastInputChannel::new(&mat, true, a.clone());
+        let (ch_s, mut rx_s, _fb_s) = FastInputChannel::new(&mat, false, b.clone());
+
+        // Background task simulates a 0%-loss, 130ms RTT cellular/WAN link (65ms each way).
+        let b_rx = b.clone();
+        let ch_s_bg = ch_s.clone();
+        let ch_c_bg = ch_c.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let relay = tokio::spawn(async move {
+            let mut buf = [0u8; 1024];
+            while !stop_bg.load(Ordering::Relaxed) {
+                match time::timeout(Duration::from_millis(20), b_rx.recv(&mut buf)).await {
+                    Ok(Ok(n)) => {
+                        let pkt = buf[..n].to_vec();
+                        let ch_s_in = ch_s_bg.clone();
+                        let ch_c_in = ch_c_bg.clone();
+                        let stop_in = stop_bg.clone();
+                        tokio::spawn(async move {
+                            time::sleep(Duration::from_millis(65)).await;
+                            if stop_in.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            if let Some(ack_pkt) = ch_s_in.on_udp_packet(&pkt) {
+                                time::sleep(Duration::from_millis(65)).await;
+                                if !stop_in.load(Ordering::Relaxed) {
+                                    let _ = ch_c_in.on_udp_packet(&ack_pkt);
+                                }
+                            }
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        // 1. Single initial click warms RttEstimator naturally via real 130ms INPUT_ACK.
+        let mut down = Message::new();
+        down.set_mouse_event(MouseEvent {
+            mask: MOUSE_TYPE_DOWN | (MOUSE_BUTTON_LEFT << 3),
+            ..Default::default()
+        });
+        assert!(ch_c.try_send(&a, &down).is_some());
+        time::sleep(Duration::from_millis(180)).await;
+        assert!(!ch_c.is_circuit_open());
+
+        // 2. 60Hz Trackpad scroll burst (17ms spacing) + ENDED + MouseDown/MouseUp on 130ms RTT.
+        let phases = [
+            MOUSE_SCROLL_PHASE_BEGAN,
+            MOUSE_SCROLL_PHASE_CHANGED,
+            MOUSE_SCROLL_PHASE_CHANGED,
+            MOUSE_SCROLL_PHASE_CHANGED,
+            MOUSE_SCROLL_PHASE_CHANGED,
+            MOUSE_SCROLL_PHASE_ENDED,
+        ];
+        for phase in phases {
+            let mut tp = Message::new();
+            tp.set_mouse_event(MouseEvent {
+                mask: MOUSE_TYPE_TRACKPAD | (phase << MOUSE_SCROLL_PHASE_SHIFT),
+                y: 12,
+                ..Default::default()
+            });
+            assert!(ch_c.try_send(&a, &tp).is_some());
+            time::sleep(Duration::from_millis(17)).await;
+        }
+        let mut up = Message::new();
+        up.set_mouse_event(MouseEvent {
+            mask: MOUSE_TYPE_UP | (MOUSE_BUTTON_LEFT << 3),
+            ..Default::default()
+        });
+        assert!(ch_c.try_send(&a, &down).is_some());
+        time::sleep(Duration::from_millis(17)).await;
+        assert!(ch_c.try_send(&a, &up).is_some());
+
+        // Wait past full 130ms RTT + margin: verify ZERO redundant KCP fallback & circuit stays closed!
+        let spurious = time::timeout(Duration::from_millis(260), fb_c.recv()).await;
+        assert!(
+            spurious.is_err(),
+            "0%-loss 130ms RTT link must emit zero redundant KCP fallbacks"
+        );
+        assert!(
+            !ch_c.is_circuit_open(),
+            "0%-loss 130ms RTT 60Hz scroll must never trip circuit breaker"
+        );
+
+        // Drain delivered server messages to confirm end-to-end delivery.
+        let mut delivered = 0usize;
+        while rx_s.try_recv().is_ok() {
+            delivered += 1;
+        }
+        assert!(delivered >= 8, "expected all scroll+click events delivered, got {delivered}");
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = relay.await;
+        ch_c.deactivate();
+        ch_s.deactivate();
+    }
+
+    #[tokio::test]
+    async fn high_rtt_130ms_channel_still_rescues_release_and_opens_circuit_on_blackhole() {
+        use crate::common::input::*;
+
+        let a = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let b = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        a.connect(b.local_addr().unwrap()).await.unwrap();
+        b.connect(a.local_addr().unwrap()).await.unwrap();
+
+        let mat = test_key_material(0x76);
+        let (ch_c, _rx_c, mut fb_c) = FastInputChannel::new(&mat, true, a.clone());
+
+        // Seed steady 130ms RTT samples (converges effective_grace to ~150-200ms).
+        for _ in 0..8 {
+            ch_c.observe_rtt_sample(Duration::from_millis(130));
+        }
+
+        // Now enter a 100% blackhole (peer drops all packets, zero ACKs returned).
+        let mut down = Message::new();
+        down.set_mouse_event(MouseEvent {
+            mask: MOUSE_TYPE_DOWN | (MOUSE_BUTTON_LEFT << 3),
+            ..Default::default()
+        });
+        let mut up = Message::new();
+        up.set_mouse_event(MouseEvent {
+            mask: MOUSE_TYPE_UP | (MOUSE_BUTTON_LEFT << 3),
+            ..Default::default()
+        });
+
+        assert!(ch_c.try_send(&a, &down).is_some());
+        assert!(ch_c.try_send(&a, &down).is_some());
+        assert!(ch_c.try_send(&a, &up).is_some());
+
+        // Release must still be rescued via fallback_rx within bounded adaptive grace (<= 535ms).
+        let rescued = time::timeout(Duration::from_millis(750), fb_c.recv())
+            .await
+            .expect("blackhole release fallback timed out on 130ms-calibrated channel")
+            .expect("fallback channel closed");
+        assert!(matches!(
+            rescued.union,
+            Some(message::Union::MouseEvent(m))
+                if m.mask == (MOUSE_TYPE_UP | (MOUSE_BUTTON_LEFT << 3))
+        ));
+
+        let mut opened = false;
+        for _ in 0..30 {
+            if ch_c.is_circuit_open() {
+                opened = true;
+                break;
+            }
+            time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            opened,
+            "130ms-calibrated channel must still open circuit breaker on 3 consecutive blackhole inputs"
+        );
+        assert!(ch_c.try_send(&a, &down).is_none());
+
+        ch_c.deactivate();
+    }
+
+    #[tokio::test]
+    async fn lan_2ms_initial_rtt_keeps_80ms_floor_for_fast_blackhole_fallback() {
+        use crate::common::input::*;
+
+        let a = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let b = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        a.connect(b.local_addr().unwrap()).await.unwrap();
+        b.connect(a.local_addr().unwrap()).await.unwrap();
+
+        let mat = test_key_material(0x77);
+        let (ch_c, _rx_c, mut fb_c) = FastInputChannel::new_with_initial_rtt(
+            &mat,
+            true,
+            a.clone(),
+            Some(Duration::from_millis(2)),
+        );
+
+        let mut up = Message::new();
+        up.set_mouse_event(MouseEvent {
+            mask: MOUSE_TYPE_UP | (MOUSE_BUTTON_LEFT << 3),
+            ..Default::default()
+        });
+        assert!(ch_c.try_send(&a, &up).is_some());
+
+        // Must stay at 80ms floor (35ms retry + 80ms grace = ~115ms), NOT slowed down.
+        let rescued = time::timeout(Duration::from_millis(250), fb_c.recv())
+            .await
+            .expect("LAN 2ms initial_rtt must keep fast ~115ms fallback")
+            .expect("fallback channel closed");
+        assert!(matches!(
+            rescued.union,
+            Some(message::Union::MouseEvent(m))
+                if m.mask == (MOUSE_TYPE_UP | (MOUSE_BUTTON_LEFT << 3))
+        ));
+
+        ch_c.deactivate();
     }
 }
