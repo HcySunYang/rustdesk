@@ -4714,7 +4714,9 @@ class CursorModel with ChangeNotifier {
 
   clear() {
     _x = -10000;
-    _x = -10000;
+    _y = -10000;
+    _displayOriginX = 0;
+    _displayOriginY = 0;
     _image = null;
     _firstUpdateMouseTime = null;
     gotMouseControl = true;

@@ -531,6 +531,125 @@ bool shouldPauseVibeIosFlutterRendering({
       lifecycleState == AppLifecycleState.hidden;
 }
 
+/// Returns `true` when [state] represents an iOS app lifecycle transition away
+/// from the active foreground (`inactive`, `paused`, `hidden`, `detached`) that
+/// must immediately clear held touch pointers, gesture timers, and floating
+/// mouse buttons.
+bool shouldResetVibeIosInputForLifecycle(AppLifecycleState state) {
+  return state == AppLifecycleState.inactive ||
+      state == AppLifecycleState.paused ||
+      state == AppLifecycleState.hidden ||
+      state == AppLifecycleState.detached;
+}
+
+/// Coordinates external lifecycle, reconnect, and display-switch resets across
+/// [VibeIosTouchGestureRegion] and [VibeIosFloatingMouseOverlay], executing
+/// synchronously even when backgrounded without a frame pump and strictly
+/// deduplicating floating Left-button `up` releases against page-level drag
+/// teardown (`docs/viberemote/input-resilience-spec.md` §2.3).
+class VibeIosRemoteInputResetCoordinator {
+  final ValueNotifier<int> touchResetSignal = ValueNotifier<int>(0);
+  final ValueNotifier<int> floatingMouseResetSignal = ValueNotifier<int>(0);
+
+  bool _isFloatingLeftButtonDown = false;
+  bool _isTouchLeftDragDown = false;
+  bool _disposed = false;
+
+  bool get isFloatingLeftButtonDown => _isFloatingLeftButtonDown;
+  bool get isTouchLeftDragDown => _isTouchLeftDragDown;
+
+  void handleFloatingLeftDown(VoidCallback sendLeftDown) {
+    _isFloatingLeftButtonDown = true;
+    sendLeftDown();
+  }
+
+  /// Releases a held floating Left mouse button at most once.
+  void handleFloatingLeftUp({
+    required VoidCallback sendLeftUp,
+    VoidCallback? onStopEdgeCrawl,
+  }) {
+    onStopEdgeCrawl?.call();
+    if (!_isFloatingLeftButtonDown) return;
+    _isFloatingLeftButtonDown = false;
+    sendLeftUp();
+  }
+
+  void handleTouchLeftDragStart(VoidCallback sendLeftDown) {
+    _isTouchLeftDragDown = true;
+    sendLeftDown();
+  }
+
+  /// Releases an active touch-gesture Left drag at most once.
+  void handleTouchLeftDragEnd({
+    required VoidCallback sendLeftUp,
+    VoidCallback? onStopEdgeCrawl,
+  }) {
+    onStopEdgeCrawl?.call();
+    if (!_isTouchLeftDragDown) return;
+    _isTouchLeftDragDown = false;
+    sendLeftUp();
+  }
+
+  /// Synchronously resets [VibeIosTouchGestureRegion] (e.g. display switch).
+  void resetTouchGestureRegion() {
+    if (_disposed) return;
+    touchResetSignal.value++;
+  }
+
+  /// Synchronously resets [VibeIosFloatingMouseOverlay] so all held button &
+  /// scroll-rail pointer IDs clear and emit `up` / `scrollCancel` immediately.
+  void resetFloatingMouseOverlay() {
+    if (_disposed) return;
+    floatingMouseResetSignal.value++;
+  }
+
+  /// Coordinates full teardown for background lifecycle, reconnect activation,
+  /// view-only lock, or page disposal while guaranteeing a held floating Left
+  /// button never emits duplicate `MouseUp` events.
+  void resetForLifecycleOrReconnect({
+    required bool sendUp,
+    required void Function(bool sendUp) releaseResidualDrags,
+    required void Function(bool emitEnd) endResidualScroll,
+  }) {
+    if (sendUp) {
+      resetFloatingMouseOverlay();
+      resetTouchGestureRegion();
+    } else {
+      _isFloatingLeftButtonDown = false;
+      _isTouchLeftDragDown = false;
+    }
+    endResidualScroll(sendUp);
+    releaseResidualDrags(sendUp);
+  }
+
+  /// Fallback release invoked inside `_releaseActiveTouchDrags` for any held
+  /// left-button state not already cleared by widget-level reset callbacks.
+  void releaseResidualLeftButtons({
+    required bool sendUp,
+    required VoidCallback sendLeftUp,
+  }) {
+    if (_isFloatingLeftButtonDown) {
+      _isFloatingLeftButtonDown = false;
+      if (sendUp) {
+        sendLeftUp();
+      }
+    }
+    if (_isTouchLeftDragDown) {
+      _isTouchLeftDragDown = false;
+      if (sendUp) {
+        sendLeftUp();
+      }
+    }
+  }
+
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    touchResetSignal.dispose();
+    floatingMouseResetSignal.dispose();
+  }
+}
+
 /// Testable state machine orchestrating iOS PiP lifecycle, auto-start sync,
 /// native event transitions, and throttled single-flight software BGRA bypass.
 class VibeIosPipStateController extends ChangeNotifier {
@@ -1159,8 +1278,8 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   final VibeIosSmoothScrollAccumulator _touchScrollAccumulator =
       VibeIosSmoothScrollAccumulator();
   final VibeIosDirectDragGuard _directDragGuard = VibeIosDirectDragGuard();
-  bool _isTouchLeftDragDown = false;
-  bool _isFloatingLeftButtonDown = false;
+  final VibeIosRemoteInputResetCoordinator _inputResetCoordinator =
+      VibeIosRemoteInputResetCoordinator();
   bool _isDirectDragActive = false;
   Offset? _lastDirectDragLocalPos;
   bool _isSingleFingerTrackpadMoving = false;
@@ -1348,6 +1467,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _iosDisplayWorker = ever(CurrentDisplayState.find(widget.id), (int d) {
       _edgeCrawlController.stop();
       _cancelViewportSnapAnimation();
+      _inputResetCoordinator.resetTouchGestureRegion();
       gFFI.iosRenderTexture.updateCurrentDisplay(d);
       _scheduleIosMetalCanvasSync();
     });
@@ -1366,6 +1486,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       (state) {
         if (state.active) {
           _virtualKeyboardController.clearModifiers();
+          _resetRemoteInputForLifecycleOrReconnect(sendUp: true);
         }
       },
     );
@@ -1376,13 +1497,8 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
 
   @override
   Future<void> dispose() async {
+    _resetRemoteInputForLifecycleOrReconnect(sendUp: !_handedOffToFileTransfer);
     _edgeCrawlController.dispose();
-    _cancelViewportSnapAnimation();
-    _releaseActiveTouchDrags(sendUp: !_handedOffToFileTransfer);
-    _endActiveTouchScroll(
-      emitEnd: !_handedOffToFileTransfer,
-      allowMomentum: false,
-    );
     _iosEventsSubscription?.cancel();
     _iosEventsSubscription = null;
     _diagPollTimer?.cancel();
@@ -1440,6 +1556,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _physicalFocusNode.dispose();
     _directImeController.dispose();
     _virtualKeyboardController.dispose();
+    _inputResetCoordinator.dispose();
     _uiRevision.dispose();
     WakelockManager.disable(_uniqueKey);
     await _keyboardSubscription.cancel();
@@ -1471,23 +1588,14 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _appLifecycleState = state;
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.hidden) {
-      _edgeCrawlController.stop();
-      _cancelViewportSnapAnimation();
+    if (shouldResetVibeIosInputForLifecycle(state)) {
       _virtualKeyboardController.clearModifiers();
-      _syncIosBackgroundRenderPause();
-      _stopDiagnosticsPolling();
-      _endActiveTouchScroll(emitEnd: true, allowMomentum: false);
-      _releaseActiveTouchDrags(sendUp: true);
-      _iosMetalSyncScheduled = false;
-    } else if (state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.detached) {
-      _edgeCrawlController.stop();
-      _cancelViewportSnapAnimation();
-      _virtualKeyboardController.clearModifiers();
-      _endActiveTouchScroll(emitEnd: true, allowMomentum: false);
-      _releaseActiveTouchDrags(sendUp: true);
+      if (state == AppLifecycleState.paused ||
+          state == AppLifecycleState.hidden) {
+        _syncIosBackgroundRenderPause();
+        _stopDiagnosticsPolling();
+      }
+      _resetRemoteInputForLifecycleOrReconnect(sendUp: true);
       _iosMetalSyncScheduled = false;
     } else if (state == AppLifecycleState.resumed) {
       gFFI.setIosBackgroundRenderPaused(false);
@@ -2486,8 +2594,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       );
       gFFI.ffiModel.setViewOnly(widget.id, next);
       if (next) {
-        _endActiveTouchScroll(emitEnd: true, allowMomentum: false);
-        _releaseActiveTouchDrags(sendUp: true);
+        _resetRemoteInputForLifecycleOrReconnect(sendUp: true);
       }
       if (mounted) setState(() {});
       final l10n = VibeL10n.current;
@@ -2761,23 +2868,29 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _syncIosMetalCanvasNow();
   }
 
+  void _resetRemoteInputForLifecycleOrReconnect({required bool sendUp}) {
+    _edgeCrawlController.stop();
+    _cancelViewportSnapAnimation();
+    _inputResetCoordinator.resetForLifecycleOrReconnect(
+      sendUp: sendUp,
+      endResidualScroll: (emitEnd) => _endActiveTouchScroll(
+        emitEnd: emitEnd,
+        allowMomentum: false,
+      ),
+      releaseResidualDrags: (emitUp) =>
+          _releaseActiveTouchDrags(sendUp: emitUp),
+    );
+  }
+
   void _releaseActiveTouchDrags({required bool sendUp}) {
     _edgeCrawlController.stop();
     _isDirectDragActive = false;
     _lastDirectDragLocalPos = null;
     _isSingleFingerTrackpadMoving = false;
-    if (_isFloatingLeftButtonDown) {
-      _isFloatingLeftButtonDown = false;
-      if (sendUp) {
-        unawaited(inputModel.sendMouse('up', MouseButtons.left));
-      }
-    }
-    if (_isTouchLeftDragDown) {
-      _isTouchLeftDragDown = false;
-      if (sendUp) {
-        unawaited(inputModel.sendMouse('up', MouseButtons.left));
-      }
-    }
+    _inputResetCoordinator.releaseResidualLeftButtons(
+      sendUp: sendUp,
+      sendLeftUp: () => unawaited(inputModel.sendMouse('up', MouseButtons.left)),
+    );
     if (sendUp) {
       unawaited(
         _directDragGuard.end(
@@ -2799,8 +2912,9 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       widget.bottomSlot == null;
 
   bool get _isTrackpadDragActive =>
-      _isTouchLeftDragDown ||
-      (_isFloatingLeftButtonDown && _isSingleFingerTrackpadMoving);
+      _inputResetCoordinator.isTouchLeftDragDown ||
+      (_inputResetCoordinator.isFloatingLeftButtonDown &&
+          _isSingleFingerTrackpadMoving);
 
   bool get _isAnyEdgeCrawlDragActive =>
       _isTrackpadDragActive ||
@@ -3419,16 +3533,14 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         ),
       ),
       onLeftDoubleClick: () => unawaited(inputModel.tap(MouseButtons.left)),
-      onLeftDragStart: () {
-        _isTouchLeftDragDown = true;
-        unawaited(inputModel.sendMouse('down', MouseButtons.left));
-      },
-      onLeftDragEnd: () {
-        _edgeCrawlController.stop();
-        if (!_isTouchLeftDragDown) return;
-        _isTouchLeftDragDown = false;
-        unawaited(inputModel.sendMouse('up', MouseButtons.left));
-      },
+      onLeftDragStart: () => _inputResetCoordinator.handleTouchLeftDragStart(
+        () => unawaited(inputModel.sendMouse('down', MouseButtons.left)),
+      ),
+      onLeftDragEnd: () => _inputResetCoordinator.handleTouchLeftDragEnd(
+        onStopEdgeCrawl: _edgeCrawlController.stop,
+        sendLeftUp: () =>
+            unawaited(inputModel.sendMouse('up', MouseButtons.left)),
+      ),
       onLongPressDragHaptic: () => unawaited(HapticFeedback.mediumImpact()),
       onRightClick: () => unawaited(
         _virtualKeyboardController.runWithOneShotModifiers(
@@ -3925,9 +4037,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     // FileManagerPage taking over the global `gFFI` singleton during transition.
     _portForwardController?.dispose();
     _portForwardController = null;
-    _cancelViewportSnapAnimation();
-    _releaseActiveTouchDrags(sendUp: true);
-    _endActiveTouchScroll(emitEnd: true, allowMomentum: false);
+    _resetRemoteInputForLifecycleOrReconnect(sendUp: true);
     _iosEventsSubscription?.cancel();
     _iosEventsSubscription = null;
     gFFI.canvasModel.removeListener(_onIosCanvasModelChanged);
@@ -4285,6 +4395,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
                     isViewOnly: gFFI.ffiModel.viewOnly,
                     isCanvasZoomed: _isCanvasZoomedNow,
                     shouldIgnoreTouch: inputModel.shouldIgnoreTouchTap,
+                    resetListenable: _inputResetCoordinator.touchResetSignal,
                     callbacks: _buildTouchCallbacks(),
                     child: _buildCanvasStack(
                       useNativeMetal: useNativeMetal,
@@ -4357,15 +4468,15 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
                   ? VibeIosQuickShortcutStrip.kPinnedFloatingMouseOffset
                   : 0.0,
               naturalScroll: _naturalScroll,
-              onLeftDown: () {
-                _isFloatingLeftButtonDown = true;
-                unawaited(inputModel.sendMouse('down', MouseButtons.left));
-              },
-              onLeftUp: () {
-                _isFloatingLeftButtonDown = false;
-                _edgeCrawlController.stop();
-                unawaited(inputModel.sendMouse('up', MouseButtons.left));
-              },
+              resetListenable: _inputResetCoordinator.floatingMouseResetSignal,
+              onLeftDown: () => _inputResetCoordinator.handleFloatingLeftDown(
+                () => unawaited(inputModel.sendMouse('down', MouseButtons.left)),
+              ),
+              onLeftUp: () => _inputResetCoordinator.handleFloatingLeftUp(
+                onStopEdgeCrawl: _edgeCrawlController.stop,
+                sendLeftUp: () =>
+                    unawaited(inputModel.sendMouse('up', MouseButtons.left)),
+              ),
               onRightDown: () =>
                   unawaited(inputModel.sendMouse('down', MouseButtons.right)),
               onRightUp: () =>

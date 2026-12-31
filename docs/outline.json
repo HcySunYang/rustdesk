@@ -49,7 +49,7 @@
         {
           "id": "IR-2",
           "title": "iOS 触控状态机与悬浮鼠标键生命周期清理及 CursorModel 笔误修复",
-          "status": "todo",
+          "status": "done",
           "depends": [],
           "scope": "按 docs/viberemote/input-resilience-spec.md §2.3 落地 Flutter / iOS 端状态清理与回归测试：(1) flutter/lib/mobile/widgets/vibe_ios_touch_controller.dart 与 flutter/lib/mobile/pages/vibe_ios_remote_page.dart：为 VibeIosTouchGestureRegion 增加外部复位信号，在 didChangeAppLifecycleState(inactive/paused/hidden/detached)、重连态激活（vibeReconnectState.active）与切屏时主动调用 _machine.cancelAll() 清空残留多指指针与定时器；(2) flutter/lib/mobile/widgets/vibe_ios_floating_mouse_overlay.dart 与 vibe_ios_remote_page.dart：为悬浮鼠标层增加外部复位信号，在 App 切后台或进入重连态时清空内部左/右/中键与滚轮槽 pointerId 并补发对应 up / scrollCancel，且与 _releaseActiveTouchDrags 协调去重防止悬浮左键重复补发两次 up；(3) flutter/lib/models/model.dart：修复 CursorModel.clear() 重复赋值 _x = -10000 的笔误，完整复位 _x、_y、_displayOriginX、_displayOriginY；(4) 在 flutter/test/*_test.dart 补齐针对上述生命周期复位、悬浮左键防重与 CursorModel.clear() 的回归单测。",
           "refs": [

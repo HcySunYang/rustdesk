@@ -2307,6 +2307,8 @@ class VibeIosTouchGestureRegion extends StatefulWidget {
     required this.child,
     this.shouldIgnoreTouch,
     this.baseSensitivity = 1.0,
+    this.resetRevision = 0,
+    this.resetListenable,
   });
 
   final VibeIosEffectiveInputMode effectiveMode;
@@ -2315,6 +2317,15 @@ class VibeIosTouchGestureRegion extends StatefulWidget {
   final VibeIosTouchCallbacks callbacks;
   final bool Function(Offset globalPosition)? shouldIgnoreTouch;
   final double baseSensitivity;
+
+  /// Monotonically incremented revision that triggers `_machine.cancelAll()`
+  /// whenever its value changes across rebuilds.
+  final int resetRevision;
+
+  /// Optional synchronous external reset signal whose notifications immediately
+  /// invoke `_machine.cancelAll()` even when the app is backgrounded without a
+  /// pending frame pump.
+  final Listenable? resetListenable;
   final Widget child;
 
   @override
@@ -2330,6 +2341,10 @@ class _VibeIosTouchGestureRegionState extends State<VibeIosTouchGestureRegion> {
           ? VibeIosTouchMode.direct
           : VibeIosTouchMode.trackpad;
 
+  void _handleExternalReset() {
+    _machine.cancelAll();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -2341,27 +2356,36 @@ class _VibeIosTouchGestureRegionState extends State<VibeIosTouchGestureRegion> {
       isCanvasZoomed: widget.isCanvasZoomed,
       shouldIgnoreTouch: widget.shouldIgnoreTouch,
     );
+    widget.resetListenable?.addListener(_handleExternalReset);
   }
 
   @override
   void didUpdateWidget(covariant VibeIosTouchGestureRegion oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.resetListenable != widget.resetListenable) {
+      oldWidget.resetListenable?.removeListener(_handleExternalReset);
+      widget.resetListenable?.addListener(_handleExternalReset);
+    }
+    _machine
+      ..callbacks = widget.callbacks
+      ..baseSensitivity = widget.baseSensitivity
+      ..isCanvasZoomed = widget.isCanvasZoomed
+      ..shouldIgnoreTouch = widget.shouldIgnoreTouch;
+    if (widget.resetRevision != oldWidget.resetRevision) {
+      _machine.cancelAll();
+    }
     if (widget.effectiveMode ==
         VibeIosEffectiveInputMode.peripheralPassthrough) {
       _machine.cancelAll();
     } else if (_machine.mode != _resolvedTouchMode) {
       _machine.updateMode(_resolvedTouchMode);
     }
-    _machine
-      ..callbacks = widget.callbacks
-      ..baseSensitivity = widget.baseSensitivity
-      ..isViewOnly = widget.isViewOnly
-      ..isCanvasZoomed = widget.isCanvasZoomed
-      ..shouldIgnoreTouch = widget.shouldIgnoreTouch;
+    _machine.isViewOnly = widget.isViewOnly;
   }
 
   @override
   void dispose() {
+    widget.resetListenable?.removeListener(_handleExternalReset);
     _machine.dispose();
     super.dispose();
   }

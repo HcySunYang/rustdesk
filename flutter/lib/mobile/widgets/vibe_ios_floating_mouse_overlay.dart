@@ -66,6 +66,8 @@ class VibeIosFloatingMouseOverlay extends StatefulWidget {
     required this.onScrollStep,
     this.bottomExtraOffset = 0.0,
     this.naturalScroll = true,
+    this.resetRevision = 0,
+    this.resetListenable,
   });
 
   final bool visible;
@@ -74,6 +76,15 @@ class VibeIosFloatingMouseOverlay extends StatefulWidget {
   /// Extra bottom offset reserved for `IOS-12` pinned quick-shortcut strip.
   final double bottomExtraOffset;
   final bool naturalScroll;
+
+  /// Monotonically incremented revision that clears all held pointer IDs and
+  /// emits corresponding button-up / scroll-cancel callbacks across rebuilds.
+  final int resetRevision;
+
+  /// Optional synchronous external reset signal whose notifications immediately
+  /// clear all held pointer IDs and release controls even when backgrounded
+  /// without a pending frame pump.
+  final Listenable? resetListenable;
 
   final VoidCallback onLeftDown;
   final VoidCallback onLeftUp;
@@ -131,6 +142,10 @@ class _VibeIosFloatingMouseOverlayState
   late final AnimationController _thumbReturnController;
   Animation<double>? _thumbReturnAnim;
 
+  void _handleExternalReset() {
+    _releaseAllHeldControls(notifyVisual: true);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -143,18 +158,25 @@ class _VibeIosFloatingMouseOverlayState
           setState(() => _scrollThumbOffset = anim.value);
         }
       });
+    widget.resetListenable?.addListener(_handleExternalReset);
   }
 
   @override
   void didUpdateWidget(covariant VibeIosFloatingMouseOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.visible && !widget.visible) {
+    if (oldWidget.resetListenable != widget.resetListenable) {
+      oldWidget.resetListenable?.removeListener(_handleExternalReset);
+      widget.resetListenable?.addListener(_handleExternalReset);
+    }
+    if ((oldWidget.visible && !widget.visible) ||
+        oldWidget.resetRevision != widget.resetRevision) {
       _releaseAllHeldControls(notifyVisual: false);
     }
   }
 
   @override
   void dispose() {
+    widget.resetListenable?.removeListener(_handleExternalReset);
     _releaseAllHeldControls(notifyVisual: false);
     _thumbReturnController.dispose();
     super.dispose();
@@ -165,7 +187,14 @@ class _VibeIosFloatingMouseOverlayState
     final releaseRight = _rightPointerId != null;
     final releaseMiddle = _middlePointerId != null;
     final releaseScroll = _scrollDragging;
+    final hadHeldOrVisualState = releaseLeft ||
+        releaseRight ||
+        releaseMiddle ||
+        _scrollPointerId != null ||
+        releaseScroll ||
+        _scrollThumbOffset != 0.0;
 
+    _thumbReturnController.stop();
     _leftPointerId = null;
     _rightPointerId = null;
     _middlePointerId = null;
@@ -173,7 +202,7 @@ class _VibeIosFloatingMouseOverlayState
     _scrollDragging = false;
     _scrollThumbOffset = 0.0;
 
-    if (notifyVisual && mounted) {
+    if (notifyVisual && hadHeldOrVisualState && mounted) {
       setState(() {});
     }
 
