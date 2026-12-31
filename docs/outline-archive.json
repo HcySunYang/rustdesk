@@ -528,6 +528,117 @@
           }
         ]
       }
+    },
+    {
+      "archivedAt": "2026-12-30T23:48:44.004Z",
+      "feature": {
+        "id": "session-takeover",
+        "title": "远程桌面单控独占、会话接管与远程断开（TO-1 ~ TO-3）",
+        "specs": [
+          "docs/viberemote/session-takeover-spec.md#1",
+          "docs/viberemote/session-takeover-spec.md#2",
+          "docs/viberemote/session-takeover-spec.md#3",
+          "docs/viberemote/session-takeover-spec.md#4"
+        ],
+        "decisions": [
+          "D1：统一单控独占（覆盖隐私与非隐私模式），仅活跃桌面视频远控（AuthConnType::Remote && !disable_video）参与独占与被控态展示，不误伤文件传输/终端/端口转发与非隐私 KVM",
+          "D2：强身份鉴权（SameAccountTicket/密码/recent_session/2FA，严禁未鉴权或 Click-approve）+ 用户显式确认（OptionMessage.takeover_active_session = Yes）后允许异设备原子接管；同设备重连仍保持无感静默交接",
+          "D3：双层协同——设备卡片预知「被控中」状态（含控制端设备名）+ 一键「断开所有远控」+ P2P 握手期权威返回 VIBE_REMOTE_OCCUPIED 兜底弹窗",
+          "D4：利用 OptionMessage.takeover_active_session 三态（NotSet 旧版兼容 / No 探询 / Yes 已确认接管）实现零版本硬编码协议协商，控制端内存单次消费",
+          "D5：被接管端收到 VIBE_TAKEN_OVER 后立即禁止自动重连，弹出平静信息态提示（告知接管方设备名）并提供「重新接管」与「关闭」"
+        ],
+        "out_of_scope": [
+          "观看模式 / 多人只读旁观",
+          "独立设备二级详情页与被控端桌面缩略图预览",
+          "按单个连接粒度的精细踢人 UI",
+          "Windows / Linux / Android 适配、新增 FRB 导出、改动 libs/hbb_common 与上游 src/lang/*.rs"
+        ],
+        "tasks": [
+          {
+            "id": "TO-1",
+            "title": "Rust 单控独占、原子接管协议与心跳活跃远控同步",
+            "status": "done",
+            "depends": [],
+            "scope": "1) 在 libs/base/protos/message.proto 的 OptionMessage 新增 BoolOption takeover_active_session = 25；2) 扩展 AuthedConn 记录 peer_name/platform/connected_at，在 src/privacy_mode.rs 与 src/server/connection.rs 中以单一全局锁序（PRIVACY_MODE -> AUTHED_CONNS）统一隐私与非隐私模式下的视频远控准入与原子接管（同设备静默 CloseSuperseded、异设备未确认返回 VIBE_REMOTE_OCCUPIED JSON、已确认且非 Click 强鉴权时先注册新连接再原子 transfer_owner 零闪屏交接隐私屏并向旧连接发送 ipc::Data::CloseTakenOver）；旧连接短超时下发 VIBE_TAKEN_OVER CloseReason、释放残留修饰键并以 lock=false 退出；update_options disable_video 切换追加纵深防御；hbbs_rx 远程断开下发 VIBE_DISCONNECTED_BY_OWNER 并以 lock=true 退出；3) 扩展 src/hbbs_http/sync.rs 上报活跃视频远控 remote_sessions，并在视频远控建连/断连（含活跃→空闲清零跃迁）时通过 Notify 合并防抖立即唤醒心跳；4) 在 src/client.rs、src/client/io_loop.rs 与 src/flutter_ffi.rs 通过既有 session_set_common('vibe-takeover-active-session') 注入单次消费接管标志，并将 VIBE_REMOTE_OCCUPIED / VIBE_TAKEN_OVER / VIBE_DISCONNECTED_BY_OWNER 经 msgbox 通道路由给 Flutter；5) 补齐完整 Rust 单测并跑通 L1 防劣化门禁。",
+            "refs": [
+              "docs/viberemote/session-takeover-spec.md#1.2",
+              "docs/viberemote/session-takeover-spec.md#2.2",
+              "docs/viberemote/session-takeover-spec.md#2.3",
+              "docs/viberemote/session-takeover-spec.md#4.1"
+            ],
+            "constraints": [
+              "严禁向 src/flutter_ffi.rs 新增 FRB 导出、严禁运行 flutter_rust_bridge_codegen、零改动 libs/hbb_common",
+              "严格保持单一锁序 PRIVACY_MODE -> AUTHED_CONNS；隐私模式接管期间禁止调用 MacSetPrivacyMode(false/true) 或释放静音快照，旧连接以 lock=false 退出绝不误锁屏",
+              "生产代码禁止 unwrap()/expect()、禁止持锁跨 .await、禁止高频无节流日志；NotSet 时严格保持旧版控制端向后兼容",
+              "因触及 src/server/connection.rs 热路径，交付前必须执行 L1 防劣化跑分门禁且严格 exit 0（ALL GATES PASS）"
+            ],
+            "out_of_scope": [
+              "deploy/api 服务端存储与 HTTP 端点（见 TO-2）",
+              "Flutter iOS/macOS UI 弹窗与设备卡片改动（见 TO-3）",
+              "Windows / Linux / Android 平台适配"
+            ],
+            "verify": [
+              "cargo test --offline -p base && cargo test --offline --lib（含同设备静默重连、异设备 VIBE_REMOTE_OCCUPIED、takeover=Yes 原子接管、隐私模式零闪屏转移、Click 禁止接管、NotSet 旧端兼容、CloseTakenOver 不锁屏、hbbs_rx 锁屏、心跳 remote_sessions 过滤与清零唤醒、客户端信令路由与单次消费全套单测通过）",
+              "cargo check --offline --bin service",
+              "./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json 严格 exit 0（ALL GATES PASS）"
+            ]
+          },
+          {
+            "id": "TO-2",
+            "title": "vr/api 活跃远控状态存储与「断开所有远控」服务端接口",
+            "status": "done",
+            "depends": [],
+            "scope": "1) 在 deploy/api/app/models.py 的 Device 表新增 remote_sessions_json 与 pending_disconnect_json 两列，并编写向后兼容的 Alembic 迁移 0003_device_remote_sessions.py（PostgreSQL 18 + SQLite 双兼容）；2) 扩展 deploy/api/app/db.py 与 deploy/api/app/main.py 的 POST /api/heartbeat：校验清洗可选 remote_sessions（限 16 条、字段白名单与长度截断），同一事务内原子消费未过期的 pending_disconnect_json（disconnect_all 合并本次活跃远控 conn_id）并在心跳响应返回 disconnect: [int]；3) 扩展 GET /api/vr/devices：仅对当前用户已绑定且在线设备返回 remote_sessions，离线设备强制返回空 remote_sessions 与 active_conns；4) 新增 POST /api/vr/devices/{device_id}/disconnect-all：严格校验登录态与 UserDevice 归属，在线设备写入 30s TTL 待断开指令，离线幂等返回；5) 补齐 pytest 单元测试与集成测试。",
+            "refs": [
+              "docs/viberemote/session-takeover-spec.md#1.2",
+              "docs/viberemote/session-takeover-spec.md#2.3",
+              "docs/viberemote/session-takeover-spec.md#4.1"
+            ],
+            "constraints": [
+              "严格多租户隔离：未绑定到当前用户的设备绝不返回 remote_sessions，POST disconnect-all 跨账号/未绑定必须返回 403",
+              "保持对旧版 macOS 客户端（仅发 conns、不发 remote_sessions）100% 向后兼容；Alembic 迁移具备安全默认值支持零停机升级",
+              "遵循 AGENTS.md 公开 Fork 零敏感信息入库与阿里云共享宿主机隔离红线，不在本任务内执行线上 --apply 部署"
+            ],
+            "out_of_scope": [
+              "Rust 客户端/被控端代码（见 TO-1）",
+              "Flutter 双端 UI（见 TO-3）",
+              "阿里云 ECS 线上部署执行（需后续走 release Skill 经用户授权）"
+            ],
+            "verify": [
+              "pytest deploy/api/tests/（全量通过，含 Alembic 0003 迁移、心跳 remote_sessions 清洗与 pending_disconnect 原子消费/TTL 过期、GET /api/vr/devices 离线清零与多租户隔离、POST disconnect-all 401/403/在线/离线测试）"
+            ]
+          },
+          {
+            "id": "TO-3",
+            "title": "Flutter 双端（iOS & macOS）被控态卡片、断开远控、双重接管弹窗与防乒乓退场",
+            "status": "done",
+            "depends": [
+              "TO-1",
+              "TO-2"
+            ],
+            "scope": "1) 在 flutter/lib/common/vibe_devices_controller.dart 新增 VibeRemoteSessionInfo 模型、remote_sessions 解析、otherRemoteSessions(localId) 过滤与 disconnectAllRemoteSessions(deviceId) 接口及断开后短轮询刷新；2) 在 flutter/lib/common/vibe_reconnect_state.dart 将 vibe-remote-occupied、vibe-taken-over、vibe-disconnected-by-owner 纳入不可自动重试黑名单，根绝自动重连乒乓循环；3) 在 flutter/lib/common.dart 与 flutter/lib/models/model.dart 支持 takeoverActiveSession 跨窗/会话透传并在首次连接前经 session_set_common('vibe-takeover-active-session', 'Y') 注入；实现统一的「接管设备」确认框（覆盖卡片预知与握手兜底 vibe-remote-occupied）、被接管方平静退场弹窗（vibe-taken-over，含接管方设备名与「重新接管 / 关闭」）及被远程断开提示弹窗（vibe-disconnected-by-owner）；4) 在 flutter/lib/mobile/pages/vibe_ios_home_page.dart 与 flutter/lib/desktop/pages/vibe_home_workbench.dart 设备卡片上呈现 VibeGlass「被控中」状态横条（控制端数量、展开查看设备名与平台、「断开所有远控」按钮及二次确认）；5) 所有新增中英双语文案收口至 flutter/lib/common/vibe_l10n/，补齐全面 Dart 单测并通过静态分析、双静态守卫与构建预检。",
+            "refs": [
+              "docs/viberemote/session-takeover-spec.md#2.4",
+              "docs/viberemote/session-takeover-spec.md#3",
+              "docs/viberemote/session-takeover-spec.md#4"
+            ],
+            "constraints": [
+              "100% 中英双语走强类型 VibeL10n，严格符合 ui-copy-discipline 端用户视角，零底层术语/PRD 文案泄露，禁改 src/lang/*.rs",
+              "通过 vibe_l10n_guard_test.dart 与 vibe_legacy_ui_guard_test.dart；远控视频画布之上 0 个 BackdropFilter",
+              "被接管端（vibe-taken-over）与远程断开（vibe-disconnected-by-owner）必须 0 次自动重连；卡片上同设备自身连接（peer_id == 本机 ID）不误弹异设备接管确认框"
+            ],
+            "out_of_scope": [
+              "独立设备二级详情页、桌面缩略图预览与观看模式",
+              "改动上游 flutter/lib/mobile/pages/remote_page.dart 遗留路径或新增 FRB 导出"
+            ],
+            "verify": [
+              "(cd flutter && flutter analyze --no-pub && flutter test --no-pub) 全绿（含 VibeReconnectState 不可重试单测、VibeDeviceItem remote_sessions 解析与过滤单测、iOS/macOS 卡片被控态与断开远控单测、双重接管与被接管退场流程单测、vibe_l10n_guard_test.dart 与 vibe_legacy_ui_guard_test.dart）",
+              "./scripts/build-macos-dev.sh --release --test 与 ./scripts/build-ios-dev.sh --check 通过",
+              "按 docs/viberemote/session-takeover-spec.md#4.2 完成 Mac A + Mac B + iPhone 真机端到端验收"
+            ]
+          }
+        ]
+      }
     }
   ]
 }

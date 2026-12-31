@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed
+- **全端版本同步与 `v1.5.52+126` 线上联发留证**：同步 `Cargo.toml` / `Cargo.lock`、`flutter/pubspec.yaml`、`portal/package.json` 及 `portal/*.html` 至 `v1.5.52` / `1.5.52+126`，并在 `docs/viberemote/infra/deployment-log.md` 留存 ECS `vr` 服务端（`vr-20261230T235222Z`，含 Alembic `0003` 迁移）、macOS 公证 DMG 官网发布（`TaskId=34153578151`）与 iOS TestFlight 上传（`1.5.52+126`）记录。
 - **iOS 远控一键切桌面空间（底栏 A2 双半键 + 三指/四指左右轻扫 · IOS-19）**：
   - **底栏 A2 双半键 `[◀ | ▶] 切桌面` 与「显示桌面」迁移**（`vibe_ios_bottom_action_bar.dart`、`vibe_ios_action_sheet.dart`、`vibe_ios_remote_page.dart`、`vibe_strings_ios.dart`）：保持底部 4 槽位暗房视觉节奏，将 Slot 1 升级为独立双半键 `[◀ | ▶] 切桌面`（左发 `Ctrl+←`、右发 `Ctrl+→`，在 iPhone 竖屏、横屏与 iPadOS 浮岛下左右独立热区均 `>= 44×44 pt`，`Listener` 0ms 单侧按压微高亮 + `selectionClick` 轻震动，支持无延迟连点跨屏）；原「显示桌面 (`⌘F3`)」无损迁移至「操作」面板快捷瓷砖行（`tileShowDesktopKey`，点击发送并自动收起面板）；统一扩展 `VibeIosBottomHotkeyAction` 与 `dispatchVibeIosBottomHotkey` 强制执行 `viewOnly` 与键盘权限门控，补全中英双语 `VibeL10n` 文案与手势速查。
   - **三指 / 四指左右轻扫切空间与增量质心追踪**（`vibe_ios_touch_controller.dart`、`vibe_ios_remote_page.dart`）：在 `VibeIosTouchGestureStateMachine` 补齐 `onThreeFingerHorizontalSwipe` 水平主轴判定（`1.2×` 优势比 + `1.5×` 斜滑兜底，与三指上下滑收放横屏底栏干净解耦），并采用增量质心累计位移（`_threeFingerLastCentroid` + `_threeFingerAccumulatedDelta`）确保 3↔4 指错峰落屏/抬起零质心跳变与零残余手指泄漏；新增 `resolveVibeIosThreeFingerSpaceAction` 遵循 `naturalScroll` 方向偏好（默认左滑切右空间、右滑切左空间）并触发 `lightImpact` 震动，补齐 `vibe_ios_remote_v2_shell_test.dart`、`vibe_ios_action_sheet_v2_test.dart` 与 `vibe_ios_input_prompt_test.dart` 全覆盖回归单测。
