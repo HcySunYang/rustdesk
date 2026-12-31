@@ -712,6 +712,88 @@
           }
         ]
       }
+    },
+    {
+      "archivedAt": "2026-12-31T12:58:14.563Z",
+      "feature": {
+        "id": "portal-v4-apple-minimal",
+        "title": "官网 Portal v4 重构（Apple 极简风 · 全量人话能力 · 真实客户端高保真视觉）",
+        "specs": [
+          "docs/viberemote/design/portal-v4-apple-minimal-spec.md#1",
+          "docs/viberemote/design/portal-v4-apple-minimal-spec.md#2",
+          "docs/viberemote/design/portal-v4-apple-minimal-spec.md#3"
+        ],
+        "decisions": [
+          "受众面向所有多设备用户，全站用户可见文案零底层技术黑话、零 Emoji（统一 1.75px 线性矢量 SVG）",
+          "视觉严格对齐 Figma Portal v4 Apple Minimal（页面 71:209），采用 #FFFFFF / #F5F5F7 交替大留白与胶囊按钮",
+          "全面淘汰旧版锁屏壁纸截图，改为精绘高保真界面并 100% 贴合真实发布客户端（浅色双行顶栏、浅色磨玻璃控制中心 + 蓝圆悬浮球、左侧边栏工作台、对称双栏快传、浅色防窥开关、K03/D01 双机协作）",
+          "全站 3 处 iPhone 暗房产品图统一复刻单一组件 Component/iPhone Remote Darkroom（82:314）",
+          "多端口径清晰：macOS 直接下载、iPhone/iPad 已开放 TestFlight 联系获取、Windows/Android 筹备内测联系预约",
+          "顶栏收口为 5 项，保留 /network.html 与 /tailscale.html 可访问并移至页脚进阶文档入口"
+        ],
+        "out_of_scope": [
+          "不重写 /network.html 与 /tailscale.html（含 tailscale-agent-guide.md）既有技术文档正文",
+          "不引入 React/Vue/Tailwind 等重型前端框架或外链字体 CDN",
+          "不修改 deploy/ 发布脚本，不执行线上 OSS/CDN --apply 部署",
+          "不修改 Rust / Flutter 客户端业务代码"
+        ],
+        "tasks": [
+          {
+            "id": "PV4.1",
+            "title": "按 Figma v4 1:1 落地 Apple 极简样式体系、6 屏首页与 8 模块全部功能页",
+            "status": "done",
+            "depends": [],
+            "scope": "重构 portal/src/styles/（Apple 极简令牌与桌面/平板/390px 响应式样式）、portal/index.html（统一 5 项导航、6 屏叙事、三层真实客户端 Hero 舞台、3 卡 Bento、iPhone/iPad 专屏、K03/D01 双 Mac 协作双卡、日常细节 6 格、4 端下载矩阵与联系区）、portal/features.html（严格覆盖 8 大全量能力并保持与首页同一套高保真客户端界面与统一 iPhone 暗房视觉组件）及 portal/src/main.ts 交互逻辑。",
+            "refs": [
+              "docs/viberemote/design/portal-v4-apple-minimal-spec.md#2",
+              "docs/viberemote/design/portal-v4-apple-minimal-spec.md#3",
+              "docs/viberemote/design/portal-v4-apple-minimal-spec.md#4"
+            ],
+            "constraints": [
+              "首页与全部功能页 0 底层技术黑话、0 系统 Emoji，图标全部为统一线宽内联 SVG",
+              "所有客户端界面视觉严格贴合真实发布版本（浅色控制中心非暗色、带左侧边栏工作台、3 处 iPhone 暗房结构 100% 统一）",
+              "完整保留 /releases/latest.json 动态水合钩子（data-download-link / data-release-*）与移动端复制链接行为",
+              "不引入外链字体、第三方图标 CDN 或重型框架，零横向溢出"
+            ],
+            "out_of_scope": [
+              "本任务不修改 faq.html、network.html、tailscale.html（归入 PV4.2 收口）",
+              "不执行线上 OSS/CDN 部署"
+            ],
+            "verify": [
+              "(cd portal && npm run check) 通过且退出码为 0",
+              "对 portal/index.html、portal/features.html、portal/src/main.ts 执行禁用技术黑话与 Emoji 正则扫描，结果均为 0 命中",
+              "浏览器实测 1440px / 800px / 390px 下首页与全部功能页无横向溢出、顶栏单行不换行、3 处 iPhone 暗房视觉布局完全一致、双机联动切换交互正常"
+            ]
+          },
+          {
+            "id": "PV4.2",
+            "title": "重构常见问题页、统一全站多端联系弹窗与子页导航，并完成全站质量门禁验收",
+            "status": "done",
+            "depends": [
+              "PV4.1"
+            ],
+            "scope": "按 Figma 03/04 画板重构 portal/faq.html（2×2 四大分类 12 条人话问答，覆盖多端支持与内测、多端接管、连接流量、防窥与双机协作），在全站 5 页统一新版 5 项顶栏、页脚链接与多端内测联系弹窗（#contact-modal），统一 network.html 与 tailscale.html 的壳层导航与品牌口径，并完成全站构建、静态扫雷与多视口浏览器验收。",
+            "refs": [
+              "docs/viberemote/design/portal-v4-apple-minimal-spec.md#3",
+              "docs/viberemote/design/portal-v4-apple-minimal-spec.md#5"
+            ],
+            "constraints": [
+              "portal/faq.html 0 底层技术黑话、0 Emoji，准确反映 Mac + iPhone/iPad 已开放与 Windows/Android 筹备内测",
+              "保留 /network.html、/tailscale.html 与 /tailscale-agent-guide.md 既有技术正文与交互功能零破坏",
+              "全站所有页面共享同一套顶栏、页脚与多端联系弹窗体验，无死链与控制台报错"
+            ],
+            "out_of_scope": [
+              "不重写 network.html / tailscale.html 技术文档主体内容",
+              "不执行 git add / commit / push，不执行线上发布"
+            ],
+            "verify": [
+              "(cd portal && npm run check) 通过且 5 个 HTML 入口全部正常产出至 portal/dist/",
+              "对 portal/index.html、portal/features.html、portal/faq.html、portal/src/main.ts 执行技术黑话与 Emoji 全量扫描均为 0 命中",
+              "本地预览逐页检查 index/features/faq/network/tailscale 与 #contact-modal，确认控制台 0 报错、所有页内与跨页链接正常、390px/800px/1440px 布局清晰无裁切"
+            ]
+          }
+        ]
+      }
     }
   ]
 }

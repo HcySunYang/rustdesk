@@ -128,6 +128,8 @@ pub struct NatProfilePayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub port_stride: Option<i32>,
     pub ipv6_ready: bool,
+    #[serde(default)]
+    pub ipv6_udp_reachable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upnp_mapped: Option<UpnpMappedPayload>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -985,16 +987,18 @@ mod tests {
         let parsed: NatProfilePayload = serde_json::from_str(legacy_json).unwrap();
         assert!(parsed.tailscale_ips.is_empty());
         assert_eq!(parsed.tailscale_port, None);
+        assert!(!parsed.ipv6_udp_reachable);
 
         // Empty tailscale fields are omitted during serialization.
         let serialized_empty = serde_json::to_string(&parsed).unwrap();
         assert!(!serialized_empty.contains("tailscale_ips"));
         assert!(!serialized_empty.contains("tailscale_port"));
 
-        // Populated tailscale fields round-trip cleanly.
+        // Populated tailscale + ipv6_udp_reachable fields round-trip cleanly.
         let with_ts = NatProfilePayload {
             udp_nat: "edm_rand".to_owned(),
             ipv6_ready: true,
+            ipv6_udp_reachable: true,
             tailscale_ips: vec!["100.64.0.20".to_owned()],
             tailscale_port: Some(21120),
             ..Default::default()

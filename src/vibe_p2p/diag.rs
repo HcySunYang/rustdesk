@@ -48,6 +48,12 @@ pub struct P2pDiagnosticSnapshot {
     pub local_nat: String,
     pub local_stride: Option<i32>,
     pub local_ipv6_ready: bool,
+    #[serde(default)]
+    pub local_nat64_active: bool,
+    #[serde(default)]
+    pub local_ipv6_udp_reachable: bool,
+    #[serde(default)]
+    pub local_ipv6_npt_detected: bool,
     pub local_upnp_ready: bool,
     pub local_lan_count: usize,
     pub local_egress_masked: Vec<String>,
@@ -56,6 +62,8 @@ pub struct P2pDiagnosticSnapshot {
     pub remote_nat: Option<String>,
     pub remote_stride: Option<i32>,
     pub remote_ipv6_ready: Option<bool>,
+    #[serde(default)]
+    pub remote_ipv6_udp_reachable: Option<bool>,
     pub remote_upnp_ready: Option<bool>,
     pub remote_capabilities: Vec<String>,
     pub stage: String,
@@ -104,6 +112,7 @@ struct PeerDiagState {
     remote_nat: Option<String>,
     remote_stride: Option<i32>,
     remote_ipv6_ready: Option<bool>,
+    remote_ipv6_udp_reachable: Option<bool>,
     remote_upnp_ready: Option<bool>,
     remote_capabilities: Vec<String>,
     stage: String,
@@ -138,6 +147,7 @@ impl Default for PeerDiagState {
             remote_nat: None,
             remote_stride: None,
             remote_ipv6_ready: None,
+            remote_ipv6_udp_reachable: None,
             remote_upnp_ready: None,
             remote_capabilities: Vec::new(),
             stage: "stage1".to_owned(),
@@ -842,6 +852,7 @@ pub fn update_remote_profile(
     remote_nat: Option<&str>,
     remote_stride: Option<i32>,
     ipv6_ready: Option<bool>,
+    ipv6_udp_reachable: Option<bool>,
     upnp_ready: Option<bool>,
     capabilities: Vec<String>,
 ) {
@@ -854,6 +865,7 @@ pub fn update_remote_profile(
     entry.remote_nat = remote_nat.map(str::to_owned);
     entry.remote_stride = remote_stride;
     entry.remote_ipv6_ready = ipv6_ready;
+    entry.remote_ipv6_udp_reachable = ipv6_udp_reachable;
     entry.remote_upnp_ready = upnp_ready;
     entry.remote_capabilities = capabilities;
 }
@@ -1033,6 +1045,9 @@ pub fn get_diagnostic_snapshot(peer_id: &str) -> P2pDiagnosticSnapshot {
         local_nat,
         local_stride,
         local_ipv6_ready,
+        local_nat64_active,
+        local_ipv6_udp_reachable,
+        local_ipv6_npt_detected,
         local_profile_upnp,
         local_lan_count,
         local_egress_masked,
@@ -1055,7 +1070,10 @@ pub fn get_diagnostic_snapshot(peer_id: &str) -> P2pDiagnosticSnapshot {
             (
                 p.udp_nat.as_wire_str().to_owned(),
                 p.udp_nat.port_stride(),
-                !p.ipv6_addrs.is_empty(),
+                p.has_any_ipv6(),
+                p.nat64_prefix.is_some(),
+                p.ipv6_udp_reachable,
+                p.ipv6_npt_detected,
                 p.upnp_available,
                 p.lan_ipv4s.len(),
                 masked,
@@ -1066,6 +1084,9 @@ pub fn get_diagnostic_snapshot(peer_id: &str) -> P2pDiagnosticSnapshot {
         None => (
             "unknown".to_owned(),
             None,
+            false,
+            false,
+            false,
             false,
             false,
             0,
@@ -1151,6 +1172,9 @@ pub fn get_diagnostic_snapshot(peer_id: &str) -> P2pDiagnosticSnapshot {
         local_nat,
         local_stride,
         local_ipv6_ready,
+        local_nat64_active,
+        local_ipv6_udp_reachable,
+        local_ipv6_npt_detected,
         local_upnp_ready: is_local_upnp_ready() || local_profile_upnp,
         local_lan_count,
         local_egress_masked,
@@ -1159,6 +1183,7 @@ pub fn get_diagnostic_snapshot(peer_id: &str) -> P2pDiagnosticSnapshot {
         remote_nat: stored.remote_nat,
         remote_stride: stored.remote_stride,
         remote_ipv6_ready: stored.remote_ipv6_ready,
+        remote_ipv6_udp_reachable: stored.remote_ipv6_udp_reachable,
         remote_upnp_ready: stored.remote_upnp_ready,
         remote_capabilities: stored.remote_capabilities,
         stage,
@@ -1379,6 +1404,7 @@ mod tests {
             None,
             Some(false),
             Some(false),
+            Some(false),
             vec!["hot_swap_v1".to_owned()],
         );
         update_reachability(peer, true, Some("dual_edm_rand_no_ipv6_upnp"));
@@ -1413,6 +1439,10 @@ mod tests {
         assert_eq!(parsed["qos_switch_cooldown_ms"], 42_000);
         assert!(parsed.get("backup_relay_probe_status").is_some());
         assert!(parsed.get("local_physical_ifaces").is_some());
+        assert_eq!(parsed["local_nat64_active"], false);
+        assert_eq!(parsed["local_ipv6_udp_reachable"], false);
+        assert_eq!(parsed["local_ipv6_npt_detected"], false);
+        assert_eq!(parsed["remote_ipv6_udp_reachable"], false);
     }
 
     #[test]
@@ -1549,5 +1579,21 @@ mod tests {
         record_path_switch(peer);
         let rem = path_switch_cooldown_remaining_ms(peer);
         assert!(rem > 0 && rem <= PATH_SWITCH_COOLDOWN.as_millis() as u64);
+    }
+
+    #[test]
+    fn diagnostic_snapshot_deserializes_legacy_json_without_nat64_and_ipv6_stun_fields() {
+        let mut val = serde_json::to_value(get_diagnostic_snapshot("900100333")).unwrap();
+        let obj = val.as_object_mut().unwrap();
+        obj.remove("local_nat64_active");
+        obj.remove("local_ipv6_udp_reachable");
+        obj.remove("local_ipv6_npt_detected");
+        obj.remove("remote_ipv6_udp_reachable");
+
+        let parsed: P2pDiagnosticSnapshot = serde_json::from_value(val).unwrap();
+        assert!(!parsed.local_nat64_active);
+        assert!(!parsed.local_ipv6_udp_reachable);
+        assert!(!parsed.local_ipv6_npt_detected);
+        assert_eq!(parsed.remote_ipv6_udp_reachable, None);
     }
 }

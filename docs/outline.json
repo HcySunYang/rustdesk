@@ -2,80 +2,79 @@
   "version": 1,
   "features": [
     {
-      "id": "portal-v4-apple-minimal",
-      "title": "官网 Portal v4 重构（Apple 极简风 · 全量人话能力 · 真实客户端高保真视觉）",
+      "id": "cellular-ipv6-p2p-resilience",
+      "title": "蜂窝网络与 IPv6/NPTv6 全场景 P2P 根治（NAT64 感知探测 · 双向 L1 IPv6 打洞 · 防毒化状态机）",
       "specs": [
-        "docs/viberemote/design/portal-v4-apple-minimal-spec.md#1",
-        "docs/viberemote/design/portal-v4-apple-minimal-spec.md#2",
-        "docs/viberemote/design/portal-v4-apple-minimal-spec.md#3"
+        "docs/viberemote/cellular-ipv6-p2p-spec.md#1",
+        "docs/viberemote/cellular-ipv6-p2p-spec.md#2",
+        "docs/viberemote/cellular-ipv6-p2p-spec.md#3"
       ],
       "decisions": [
-        "受众面向所有多设备用户，全站用户可见文案零底层技术黑话、零 Emoji（统一 1.75px 线性矢量 SVG）",
-        "视觉严格对齐 Figma Portal v4 Apple Minimal（页面 71:209），采用 #FFFFFF / #F5F5F7 交替大留白与胶囊按钮",
-        "全面淘汰旧版锁屏壁纸截图，改为精绘高保真界面并 100% 贴合真实发布客户端（浅色双行顶栏、浅色磨玻璃控制中心 + 蓝圆悬浮球、左侧边栏工作台、对称双栏快传、浅色防窥开关、K03/D01 双机协作）",
-        "全站 3 处 iPhone 暗房产品图统一复刻单一组件 Component/iPhone Remote Darkroom（82:314）",
-        "多端口径清晰：macOS 直接下载、iPhone/iPad 已开放 TestFlight 联系获取、Windows/Android 筹备内测联系预约",
-        "顶栏收口为 5 项，保留 /network.html 与 /tailscale.html 可访问并移至页脚进阶文档入口"
+        "D1: 以 L1 双向 IPv6（VRP1 + 纯数字 IPv6 STUN + KcpStream）作为 IPv6 穿透主引擎，不向 DEFAULT_VIBE_ICE_SERVERS 塞入数字 IPv6 STUN（规避 webrtc-rs 0.13 剥离方括号解析失败且零改动 libs/hbb_common）",
+        "D2: 在 nat_probe.rs 执行 RFC 7050 NAT64 /96 前缀一次提取，O(1) 合成服务于 IPv4 STUN、L2 UPnP 与 L4/L5 穿透，使 IPv6-only 蜂窝端可直连纯 IPv4 对端",
+        "D3: 正交拆分 IPv4 与 IPv6 UDP 画像；UdpBlocked/Unknown 改走 15s/30s 短负缓存杜绝 300s 毒化；存在可用 IPv6 路径时绝不因 IPv4 UdpBlocked 缩减 Stage 1 偏好窗口或判定 physically_unreachable",
+        "D4: 通过新增 bidir_ipv6_v1 能力位与 #[serde(default)] 信令字段实现 100% 前后向兼容，零改动 deploy/api 与 FRB"
       ],
       "out_of_scope": [
-        "不重写 /network.html 与 /tailscale.html（含 tailscale-agent-guide.md）既有技术文档正文",
-        "不引入 React/Vue/Tailwind 等重型前端框架或外链字体 CDN",
-        "不修改 deploy/ 发布脚本，不执行线上 OSS/CDN --apply 部署",
-        "不修改 Rust / Flutter 客户端业务代码"
+        "不修改 libs/hbb_common 子模块，不 fork 或升级 webrtc-rs",
+        "不修改 deploy/api 或阿里云 ECS vr 服务端容器配置",
+        "不新增任何 FRB 导出，不运行 flutter_rust_bridge_codegen",
+        "不自建公网 IPv6 STUN 服务器，暂不实现端口随机型 NAT66 生日攻击"
       ],
       "tasks": [
         {
-          "id": "PV4.1",
-          "title": "按 Figma v4 1:1 落地 Apple 极简样式体系、6 屏首页与 8 模块全部功能页",
+          "id": "C6.1",
+          "title": "Rust 核心根治：正交 IPv4/IPv6 + NAT64 NAT 画像、防毒化负缓存、可达性矩阵与 L1 双向 IPv6 同时打洞",
           "status": "done",
           "depends": [],
-          "scope": "重构 portal/src/styles/（Apple 极简令牌与桌面/平板/390px 响应式样式）、portal/index.html（统一 5 项导航、6 屏叙事、三层真实客户端 Hero 舞台、3 卡 Bento、iPhone/iPad 专屏、K03/D01 双 Mac 协作双卡、日常细节 6 格、4 端下载矩阵与联系区）、portal/features.html（严格覆盖 8 大全量能力并保持与首页同一套高保真客户端界面与统一 iPhone 暗房视觉组件）及 portal/src/main.ts 交互逻辑。",
+          "scope": "改造 src/vibe_p2p/nat_probe.rs（并发 IPv6 纯数字 STUN 反射地址与 NPTv6 检测、RFC 7050 NAT64 /96 前缀发现与 O(1) 目标合成、UdpBlocked/Unknown 15s/30s 短负缓存）、src/vibe_p2p/mod.rs 与 src/vibe_p2p/upgrade.rs（正交 IPv6 路径判定，修复 UdpBlocked 误杀 Stage 1 偏好窗口与 Stage 2 可达性）、src/vibe_p2p/signaling.rs 与 src/vibe_p2p/punch.rs（新增 bidir_ipv6_v1 能力位与 OfferPayload.ipv6_candidates、单 Socket IPv6 STUN 反射采集、双向 VRP1 同时打洞含 NPTv6 跨前缀 HMAC 源地址学习、L2/L4/L5 NAT64 透明拨号及新旧双向兼容）、src/vibe_p2p/diag.rs（补充 NAT64 / IPv6 STUN / NPTv6 脱敏诊断字段），并补齐单元测与 [::1] IPv6 环回集成测试。",
           "refs": [
-            "docs/viberemote/design/portal-v4-apple-minimal-spec.md#2",
-            "docs/viberemote/design/portal-v4-apple-minimal-spec.md#3",
-            "docs/viberemote/design/portal-v4-apple-minimal-spec.md#4"
+            "docs/viberemote/cellular-ipv6-p2p-spec.md#2.1",
+            "docs/viberemote/cellular-ipv6-p2p-spec.md#2.2",
+            "docs/viberemote/cellular-ipv6-p2p-spec.md#2.3",
+            "docs/viberemote/cellular-ipv6-p2p-spec.md#2.4"
           ],
           "constraints": [
-            "首页与全部功能页 0 底层技术黑话、0 系统 Emoji，图标全部为统一线宽内联 SVG",
-            "所有客户端界面视觉严格贴合真实发布版本（浅色控制中心非暗色、带左侧边栏工作台、3 处 iPhone 暗房结构 100% 统一）",
-            "完整保留 /releases/latest.json 动态水合钩子（data-download-link / data-release-*）与移动端复制链接行为",
-            "不引入外链字体、第三方图标 CDN 或重型框架，零横向溢出"
+            "零改动 libs/hbb_common 与 deploy/api，零新增 FRB 导出",
+            "生产代码零 unwrap()/expect()（除互斥锁防中毒），严禁持锁跨 .await 或高频路径无节流日志",
+            "L1 IPv6 的 STUN 反射探测、双向 VRP1 打洞与 KcpStream 必须全程复用同一已绑定 [::]:P Socket",
+            "NPTv6 跨前缀源地址学习必须严格校验 VRP1 HMAC-SHA256（punch_secret + trace_id），绝不放宽鉴权",
+            "Stage 1 控制端与被控端 IPv6 STUN 探测须与 WebRTC/WSS 初始化并发执行，不拖慢 TTFF"
           ],
           "out_of_scope": [
-            "本任务不修改 faq.html、network.html、tailscale.html（归入 PV4.2 收口）",
-            "不执行线上 OSS/CDN 部署"
+            "本任务不改动 Flutter Dart UI 与文案（归入 C6.2）",
+            "不改动 DEFAULT_VIBE_ICE_SERVERS 中的 webrtc-rs STUN 列表"
           ],
           "verify": [
-            "(cd portal && npm run check) 通过且退出码为 0",
-            "对 portal/index.html、portal/features.html、portal/src/main.ts 执行禁用技术黑话与 Emoji 正则扫描，结果均为 0 命中",
-            "浏览器实测 1440px / 800px / 390px 下首页与全部功能页无横向溢出、顶栏单行不换行、3 处 iPhone 暗房视觉布局完全一致、双机联动切换交互正常"
+            "cargo test --offline -p base && cargo test --offline --lib 全部通过（含 NAT64 /96 合成、IPv6 STUN/NPTv6、负缓存 TTL、可达性矩阵与 4 组 [::1] 双向 L1 IPv6 环回集成测试）",
+            "cargo check --offline --bin service 编译通过且零新增告警",
+            "git diff libs/hbb_common deploy/api src/flutter_ffi.rs 为空"
           ]
         },
         {
-          "id": "PV4.2",
-          "title": "重构常见问题页、统一全站多端联系弹窗与子页导航，并完成全站质量门禁验收",
-          "status": "done",
+          "id": "C6.2",
+          "title": "Flutter 脱敏诊断对齐、双静态守卫、iOS 构建预检与防劣化 L1 验收门禁",
+          "status": "todo",
           "depends": [
-            "PV4.1"
+            "C6.1"
           ],
-          "scope": "按 Figma 03/04 画板重构 portal/faq.html（2×2 四大分类 12 条人话问答，覆盖多端支持与内测、多端接管、连接流量、防窥与双机协作），在全站 5 页统一新版 5 项顶栏、页脚链接与多端内测联系弹窗（#contact-modal），统一 network.html 与 tailscale.html 的壳层导航与品牌口径，并完成全站构建、静态扫雷与多视口浏览器验收。",
+          "scope": "更新 flutter/lib/common/vibe_p2p_diagnostics.dart、flutter/lib/common/vibe_l10n/ 及诊断展示卡片/报告导出，解析并脱敏展示 NAT64 / IPv6 反射可达 / NPTv6 状态且确保用户视角文案零底层协议黑话泄露；补齐 flutter/test/vibe_p2p_diagnostics_test.dart 单测，并执行全量 Flutter 分析与单测、iOS 预检及防劣化 L1 跑分门禁验证。",
           "refs": [
-            "docs/viberemote/design/portal-v4-apple-minimal-spec.md#3",
-            "docs/viberemote/design/portal-v4-apple-minimal-spec.md#5"
+            "docs/viberemote/cellular-ipv6-p2p-spec.md#2.5",
+            "docs/viberemote/cellular-ipv6-p2p-spec.md#3"
           ],
           "constraints": [
-            "portal/faq.html 0 底层技术黑话、0 Emoji，准确反映 Mac + iPhone/iPad 已开放与 Windows/Android 筹备内测",
-            "保留 /network.html、/tailscale.html 与 /tailscale-agent-guide.md 既有技术正文与交互功能零破坏",
-            "全站所有页面共享同一套顶栏、页脚与多端联系弹窗体验，无死链与控制台报错"
+            "100% 中英双语走强类型 VibeL10n，必须通过 vibe_l10n_guard_test.dart 与 vibe_legacy_ui_guard_test.dart",
+            "用户界面卡片严禁泄露 NPTv6 / NAT64 / STUN 等底层架构术语，仅在技术诊断文本报告中以脱敏标记输出",
+            "防劣化跑分必须拿到 exit 0（ALL GATES PASS），严禁修改基线文件或放宽阈值"
           ],
           "out_of_scope": [
-            "不重写 network.html / tailscale.html 技术文档主体内容",
-            "不执行 git add / commit / push，不执行线上发布"
+            "不执行线上发布、TestFlight 上传或 git commit/push"
           ],
           "verify": [
-            "(cd portal && npm run check) 通过且 5 个 HTML 入口全部正常产出至 portal/dist/",
-            "对 portal/index.html、portal/features.html、portal/faq.html、portal/src/main.ts 执行技术黑话与 Emoji 全量扫描均为 0 命中",
-            "本地预览逐页检查 index/features/faq/network/tailscale 与 #contact-modal，确认控制台 0 报错、所有页内与跨页链接正常、390px/800px/1440px 布局清晰无裁切"
+            "(cd flutter && flutter analyze --no-pub && flutter test --no-pub) 全量通过",
+            "./scripts/build-ios-dev.sh --check 预检通过",
+            "./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json 返回 exit 0（ALL GATES PASS）"
           ]
         }
       ]

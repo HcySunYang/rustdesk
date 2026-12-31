@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex as StdMutex,
@@ -34,8 +34,10 @@ use uuid::Uuid;
 
 use super::{
     nat_probe::{
-        collect_lan_candidates, is_usable_public_stun_ipv4, probe_socket_external_addr,
-        LocalNatProfile, NatProfileCache, UdpNatType, DEFAULT_NUMERIC_STUN_ADDRS,
+        build_l1_ipv6_candidates, collect_lan_candidates, is_public_unicast_ipv6,
+        is_usable_public_stun_ipv4, maybe_synthesize_nat64_target,
+        probe_socket_external_addr_with_nat64, probe_socket_external_ipv6_addrs, LocalNatProfile,
+        NatProfileCache, UdpNatType, DEFAULT_NUMERIC_STUN_ADDRS,
     },
     signaling::{
         NatProfilePayload, SignalEnvelope, SignalSession, UpnpMappedPayload,
@@ -407,6 +409,8 @@ struct OfferPayload {
     nat_profile: NatProfilePayload,
     #[serde(default)]
     upgrade_mode: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ipv6_candidates: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -493,6 +497,20 @@ impl Drop for WebRtcGuard {
     }
 }
 
+/// Extracts tri-state IPv6 UDP reachability from a peer's `NatProfilePayload`:
+/// - `Some(true)`: peer confirmed IPv6 UDP STUN reachability;
+/// - `Some(false)`: new peer (`bidir_ipv6_v1`) reported IPv6 UDP unreachable;
+/// - `None`: legacy peer without `bidir_ipv6_v1` (treated conservatively as unknown/possibly reachable).
+pub(crate) fn remote_ipv6_udp_reachable(profile: &NatProfilePayload) -> Option<bool> {
+    if profile.ipv6_udp_reachable {
+        Some(true)
+    } else if profile.capabilities.iter().any(|c| c == CAP_BIDIR_IPV6_V1) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn record_remote_nat_profile_from_payload(
     peer_id: &str,
     profile: &NatProfilePayload,
@@ -503,6 +521,7 @@ pub(crate) fn record_remote_nat_profile_from_payload(
         remote_nat,
         profile.port_stride,
         Some(profile.ipv6_ready),
+        remote_ipv6_udp_reachable(profile),
         Some(profile.upnp_mapped.is_some()),
         profile.capabilities.clone(),
     );
@@ -511,6 +530,7 @@ pub(crate) fn record_remote_nat_profile_from_payload(
 pub const CAP_KCP_FEC_V1: &str = "kcp_fec_v1";
 pub const CAP_INPUT_FASTPATH_V1: &str = "input_fastpath_v1";
 pub const CAP_VIDEO_FRAME_UDP_V1: &str = "video_frame_udp_v1";
+pub const CAP_BIDIR_IPV6_V1: &str = "bidir_ipv6_v1";
 
 pub(crate) fn is_vibe_video_udp_enabled() -> bool {
     Config::get_option(base::config::keys::OPTION_VIBE_VIDEO_UDP) != "N"
@@ -526,6 +546,7 @@ pub(crate) fn vibe_p2p_capabilities_with_flags(
         "birthday_v1".to_owned(),
         "hot_swap_v1".to_owned(),
         CAP_KCP_FEC_V1.to_owned(),
+        CAP_BIDIR_IPV6_V1.to_owned(),
     ];
     if allow_fast_input {
         caps.push(CAP_INPUT_FASTPATH_V1.to_owned());
@@ -646,7 +667,8 @@ pub(crate) fn build_nat_profile_payload_with_options(
     NatProfilePayload {
         udp_nat: profile.udp_nat.as_wire_str().to_owned(),
         port_stride: profile.udp_nat.port_stride(),
-        ipv6_ready: !profile.ipv6_addrs.is_empty(),
+        ipv6_ready: profile.has_any_ipv6(),
+        ipv6_udp_reachable: profile.ipv6_udp_reachable,
         upnp_mapped: upnp_addr.map(|a| UpnpMappedPayload {
             ip: a.ip().to_string(),
             port: a.port(),
@@ -699,6 +721,27 @@ async fn complete_confirm_wait(
     secret: &[u8],
     trace_id: &str,
 ) -> ResultType<(Arc<UdpSocket>, SocketAddr, Option<BytesMut>)> {
+    complete_confirm_wait_cancellable(
+        socket,
+        peer_addr,
+        our_nonce,
+        peer_nonce,
+        secret,
+        trace_id,
+        None,
+    )
+    .await
+}
+
+async fn complete_confirm_wait_cancellable(
+    socket: Arc<UdpSocket>,
+    peer_addr: SocketAddr,
+    our_nonce: &[u8; PUNCH_NONCE_LEN],
+    peer_nonce: &[u8; PUNCH_NONCE_LEN],
+    secret: &[u8],
+    trace_id: &str,
+    mut cancel_rx: Option<&mut watch::Receiver<bool>>,
+) -> ResultType<(Arc<UdpSocket>, SocketAddr, Option<BytesMut>)> {
     let ack = build_punch_packet(PUNCH_KIND_ACK, peer_nonce, secret, trace_id);
     let _ = socket.send_to(&ack, peer_addr).await;
 
@@ -708,11 +751,26 @@ async fn complete_confirm_wait(
     let mut buf = [0u8; 1500];
 
     loop {
+        if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+            bail!("cancelled");
+        }
         let rem = deadline.saturating_duration_since(time::Instant::now());
         if rem.is_zero() {
             bail!("symmetric punch CONFIRM timeout");
         }
+        let cancel_fut = async {
+            if let Some(rx) = cancel_rx.as_mut() {
+                let _ = rx.changed().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
         tokio::select! {
+            _ = cancel_fut => {
+                if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                    bail!("cancelled");
+                }
+            }
             _ = resend.tick() => {
                 let _ = socket.send_to(&ack, peer_addr).await;
             }
@@ -747,6 +805,115 @@ async fn complete_confirm_wait(
                     return Ok((socket, peer_addr, Some(BytesMut::from(&buf[..n]))));
                 }
                 log::trace!("vibe_p2p symmetric punch dropped unauthenticated datagram during confirm");
+            }
+        }
+    }
+}
+
+/// Parses, filters to global unicast IPv6 with non-zero port, deduplicates, and caps remote L1
+/// IPv6 signaling candidates at `MAX_UDP_CANDIDATES_PER_LAYER`.
+pub(crate) fn parse_public_ipv6_candidates(raw: &[String]) -> Vec<SocketAddr> {
+    let mut out = Vec::new();
+    let mut seen: HashSet<SocketAddr> = HashSet::new();
+    for s in raw {
+        if out.len() >= MAX_UDP_CANDIDATES_PER_LAYER {
+            break;
+        }
+        let Ok(addr) = s.trim().parse::<SocketAddr>() else {
+            continue;
+        };
+        if let SocketAddr::V6(sa6) = addr {
+            if sa6.port() > 0 && is_public_unicast_ipv6(*sa6.ip()) && seen.insert(addr) {
+                out.push(addr);
+            }
+        }
+    }
+    out
+}
+
+/// Bidirectional simultaneous L1 IPv6 UDP punch over a single pre-bound `[::]:P` socket.
+///
+/// Periodically transmits HMAC-SHA256 authenticated `VRP1 SYN(our_nonce)` every 150ms to all
+/// `remote_candidates` to punch through NPTv6 and RFC 6092 stateful IPv6 firewalls while listening
+/// on the exact same socket.
+///
+/// Security & NPTv6 cross-prefix source learning:
+/// Accepts inbound datagrams from any valid IPv6 address with non-zero port (supporting NPTv6
+/// prefix rewriting where inbound `from.ip()` differs from advertised candidates) ONLY after
+/// constant-time HMAC-SHA256 verification (`punch_secret` + `trace_id`) passes.
+pub async fn execute_bidir_ipv6_punch(
+    socket: Arc<UdpSocket>,
+    remote_candidates: Vec<SocketAddr>,
+    secret: &[u8],
+    trace_id: &str,
+    peer_supports_bidir: bool,
+    mut cancel_rx: watch::Receiver<bool>,
+    timeout_dur: Duration,
+) -> ResultType<(Arc<UdpSocket>, SocketAddr, Option<BytesMut>)> {
+    if remote_candidates.is_empty() {
+        bail!("empty remote IPv6 candidates for bidir L1 punch");
+    }
+    let mut our_nonce = [0u8; PUNCH_NONCE_LEN];
+    rand::thread_rng().fill_bytes(&mut our_nonce);
+    let syn = build_punch_packet(PUNCH_KIND_SYN, &our_nonce, secret, trace_id);
+
+    let deadline = time::Instant::now() + timeout_dur;
+    let mut resend = time::interval(UDP_SYN_INTERVAL);
+    let mut buf = [0u8; 1500];
+
+    loop {
+        if *cancel_rx.borrow() {
+            bail!("cancelled");
+        }
+        let rem = deadline.saturating_duration_since(time::Instant::now());
+        if rem.is_zero() {
+            bail!("bidir IPv6 punch timeout");
+        }
+        tokio::select! {
+            changed = cancel_rx.changed() => {
+                if changed.is_err() || *cancel_rx.borrow() {
+                    bail!("cancelled");
+                }
+            }
+            _ = resend.tick() => {
+                for &target in &remote_candidates {
+                    if let Err(err) = socket.send_to(&syn, target).await {
+                        log::trace!("vibe_p2p bidir_ipv6 SYN send error: {err}");
+                    }
+                }
+            }
+            res = time::timeout(rem, socket.recv_from(&mut buf)) => {
+                let (n, from) = res.map_err(|_| anyhow!("bidir IPv6 punch timeout"))??;
+                if !from.is_ipv6() || from.port() == 0 {
+                    continue;
+                }
+                if let Some(ack_nonce) = verify_punch_packet(&buf[..n], PUNCH_KIND_ACK, secret, trace_id) {
+                    if ct_eq(&ack_nonce, &our_nonce) {
+                        if peer_supports_bidir {
+                            send_confirm_twice(&socket, from, &our_nonce, secret, trace_id).await;
+                        }
+                        socket.connect(from).await?;
+                        return Ok((socket, from, None));
+                    }
+                    continue;
+                }
+                if peer_supports_bidir {
+                    if let Some(peer_nonce) =
+                        verify_punch_packet(&buf[..n], PUNCH_KIND_SYN, secret, trace_id)
+                    {
+                        return complete_confirm_wait_cancellable(
+                            socket,
+                            from,
+                            &our_nonce,
+                            &peer_nonce,
+                            secret,
+                            trace_id,
+                            Some(&mut cancel_rx),
+                        )
+                        .await;
+                    }
+                }
+                log::trace!("vibe_p2p bidir_ipv6 dropped unauthenticated UDP datagram");
             }
         }
     }
@@ -1028,9 +1195,9 @@ pub fn compute_safe_pool_size(
     }
 }
 
-/// Opens up to `count` UDP sockets bound to `bind_ip:0`, strictly preserving FD headroom so the
-/// host process never hits `EMFILE`. Any bind error aborts and drops all sockets immediately.
-pub async fn bind_socket_pool(bind_ip: Ipv4Addr, count: usize) -> ResultType<SocketPoolGuard> {
+/// Opens up to `count` UDP sockets bound to `bind_ip:0` (supports IPv4 `0.0.0.0` or IPv6 `[::]`
+/// for NAT64 cellular paths), strictly preserving FD headroom so the host process never hits `EMFILE`.
+pub async fn bind_socket_pool_ip(bind_ip: IpAddr, count: usize) -> ResultType<SocketPoolGuard> {
     let soft_limit = ensure_nofile_soft_limit();
     #[cfg(unix)]
     let open_fds = count_open_fds();
@@ -1048,7 +1215,7 @@ pub async fn bind_socket_pool(bind_ip: Ipv4Addr, count: usize) -> ResultType<Soc
 
     let mut sockets = Vec::with_capacity(safe_count);
     for _ in 0..safe_count {
-        match UdpSocket::bind(SocketAddr::new(IpAddr::V4(bind_ip), 0)).await {
+        match UdpSocket::bind(SocketAddr::new(bind_ip, 0)).await {
             Ok(sock) => sockets.push(Arc::new(sock)),
             Err(err) => {
                 // Fail-closed: drop every socket already bound instead of leaving the process
@@ -1064,6 +1231,51 @@ pub async fn bind_socket_pool(bind_ip: Ipv4Addr, count: usize) -> ResultType<Soc
     Ok(SocketPoolGuard::new(sockets))
 }
 
+/// Opens up to `count` IPv4 UDP sockets bound to `bind_ip:0`.
+#[allow(dead_code)]
+pub async fn bind_socket_pool(bind_ip: Ipv4Addr, count: usize) -> ResultType<SocketPoolGuard> {
+    bind_socket_pool_ip(IpAddr::V4(bind_ip), count).await
+}
+
+async fn bind_v4_or_nat64_socket(nat64_prefix: Option<[u8; 12]>) -> ResultType<Arc<UdpSocket>> {
+    let bind_addr = if nat64_prefix.is_some() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
+    Ok(Arc::new(UdpSocket::bind(bind_addr).await?))
+}
+
+async fn bind_hard_side_pool_for_nat64(
+    nat64_prefix: Option<[u8; 12]>,
+    count: usize,
+) -> ResultType<SocketPoolGuard> {
+    let bind_ip = if nat64_prefix.is_some() {
+        IpAddr::V6(Ipv6Addr::UNSPECIFIED)
+    } else {
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+    };
+    bind_socket_pool_ip(bind_ip, count).await
+}
+
+pub(crate) fn synthesize_target_rounds(
+    rounds: Vec<Vec<SocketAddr>>,
+    nat64_prefix: Option<[u8; 12]>,
+) -> Vec<Vec<SocketAddr>> {
+    let Some(prefix) = nat64_prefix else {
+        return rounds;
+    };
+    rounds
+        .into_iter()
+        .map(|round| {
+            round
+                .into_iter()
+                .map(|addr| maybe_synthesize_nat64_target(Some(prefix), addr))
+                .collect()
+        })
+        .collect()
+}
+
 /// Probes distinct public numeric STUN servers in parallel across pool sockets (bounded by
 /// 450ms) so destination-hashed ECMP NAT pools (e.g. enterprise dual-egress gateways) reliably
 /// surface all egress IPs, then merges with `profile.external_ipv4s` capped at `MAX_BIRTHDAY_HARD_IPS`.
@@ -1072,9 +1284,11 @@ async fn collect_hard_side_egress_ips(
     profile: &LocalNatProfile,
 ) -> Vec<Ipv4Addr> {
     let mut observed: Vec<Ipv4Addr> = Vec::new();
+    let nat64_prefix = profile.nat64_prefix;
     let targets: Vec<SocketAddr> = DEFAULT_NUMERIC_STUN_ADDRS
         .iter()
         .filter_map(|s| s.parse::<SocketAddr>().ok())
+        .map(|addr| maybe_synthesize_nat64_target(nat64_prefix, addr))
         .collect();
 
     let mut futs = Vec::with_capacity(targets.len());
@@ -1636,6 +1850,7 @@ impl ControlledResponder {
         }
 
         let profile = super::global_nat_cache().snapshot_and_refresh_bg();
+        let nat64_prefix = profile.nat64_prefix;
         let (sock, peer_addr, init_pkt) =
             match (plan.strategy.as_str(), plan.controller_role.as_str()) {
                 ("birthday", "easy") => {
@@ -1650,7 +1865,7 @@ impl ControlledResponder {
                         .ok_or_else(|| anyhow!("missing or invalid easy_endpoint"))?;
 
                     let mut pool =
-                        bind_socket_pool(Ipv4Addr::UNSPECIFIED, BIRTHDAY_HARD_SOCKETS).await?;
+                        bind_hard_side_pool_for_nat64(nat64_prefix, BIRTHDAY_HARD_SOCKETS).await?;
                     let hard_ips = collect_hard_side_egress_ips(&pool, &profile).await;
                     if hard_ips.is_empty() {
                         send_reject("no_egress_ip");
@@ -1680,7 +1895,7 @@ impl ControlledResponder {
                     }
                     execute_symmetric_hard_side(
                         &mut pool,
-                        easy_ep,
+                        maybe_synthesize_nat64_target(nat64_prefix, easy_ep),
                         &secret,
                         &trace_id,
                         BIRTHDAY_HARD_PACE_DURATION,
@@ -1700,8 +1915,10 @@ impl ControlledResponder {
                         send_reject("no_hard_ips");
                         bail!("missing valid hard_ips in birthday punch_plan");
                     }
-                    let sock = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
-                    let Some(easy_ep) = probe_socket_external_addr(&sock).await else {
+                    let sock = bind_v4_or_nat64_socket(nat64_prefix).await?;
+                    let Some(easy_ep) =
+                        probe_socket_external_addr_with_nat64(&sock, nat64_prefix).await
+                    else {
                         send_reject("stun_failed");
                         bail!("easy-side failed to probe external STUN endpoint");
                     };
@@ -1727,7 +1944,8 @@ impl ControlledResponder {
                     // Give the remote Hard side ~180ms (cross-border WSS OWD + start of 256-socket
                     // outbound SYN pacing) so NAT pinholes open before Round 1 spray arrives.
                     time::sleep(Duration::from_millis(180)).await;
-                    let rounds = build_birthday_target_rounds(&hard_ips);
+                    let rounds =
+                        synthesize_target_rounds(build_birthday_target_rounds(&hard_ips), nat64_prefix);
                     execute_symmetric_easy_side(
                         sock,
                         rounds,
@@ -1752,8 +1970,10 @@ impl ControlledResponder {
                         .stride
                         .or_else(|| profile.udp_nat.port_stride())
                         .unwrap_or(1);
-                    let sock = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
-                    let Some(base_ep) = probe_socket_external_addr(&sock).await else {
+                    let sock = bind_v4_or_nat64_socket(nat64_prefix).await?;
+                    let Some(base_ep) =
+                        probe_socket_external_addr_with_nat64(&sock, nat64_prefix).await
+                    else {
                         send_reject("stun_failed");
                         bail!("seq-side failed to probe external STUN endpoint");
                     };
@@ -1780,7 +2000,7 @@ impl ControlledResponder {
                     let mut pool = SocketPoolGuard::new(vec![sock]);
                     execute_symmetric_hard_side(
                         &mut pool,
-                        easy_ep,
+                        maybe_synthesize_nat64_target(nat64_prefix, easy_ep),
                         &secret,
                         &trace_id,
                         PORT_PRED_PACE_DURATION,
@@ -1799,8 +2019,10 @@ impl ControlledResponder {
                         .predicted_port
                         .filter(|&p| p >= 1024)
                         .ok_or_else(|| anyhow!("missing predicted_port in port_pred"))?;
-                    let sock = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
-                    let Some(easy_ep) = probe_socket_external_addr(&sock).await else {
+                    let sock = bind_v4_or_nat64_socket(nat64_prefix).await?;
+                    let Some(easy_ep) =
+                        probe_socket_external_addr_with_nat64(&sock, nat64_prefix).await
+                    else {
                         send_reject("stun_failed");
                         bail!("easy-side failed to probe external STUN endpoint");
                     };
@@ -1825,7 +2047,10 @@ impl ControlledResponder {
                         .map_err(|_| anyhow!("signal channel closed before punch_sync"))?;
                     time::sleep(Duration::from_millis(30)).await;
                     let window = generate_port_prediction_targets(hard_ip, predicted_port);
-                    let rounds = vec![window.clone(), window.clone(), window];
+                    let rounds = synthesize_target_rounds(
+                        vec![window.clone(), window.clone(), window],
+                        nat64_prefix,
+                    );
                     execute_symmetric_easy_side(
                         sock,
                         rounds,
@@ -1848,8 +2073,10 @@ impl ControlledResponder {
                         .filter(|&p| p >= 1024)
                         .ok_or_else(|| anyhow!("missing predicted_port in bi_port_pred"))?;
                     let local_stride = profile.udp_nat.port_stride().unwrap_or(1);
-                    let sock = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
-                    let Some(base_ep) = probe_socket_external_addr(&sock).await else {
+                    let sock = bind_v4_or_nat64_socket(nat64_prefix).await?;
+                    let Some(base_ep) =
+                        probe_socket_external_addr_with_nat64(&sock, nat64_prefix).await
+                    else {
                         send_reject("stun_failed");
                         bail!("bi-seq side failed to probe external STUN endpoint");
                     };
@@ -1876,7 +2103,10 @@ impl ControlledResponder {
                         .map_err(|_| anyhow!("signal channel closed before punch_sync"))?;
                     time::sleep(Duration::from_millis(30)).await;
                     let window = generate_port_prediction_targets(remote_ip, remote_pred);
-                    let rounds = vec![window.clone(), window.clone(), window];
+                    let rounds = synthesize_target_rounds(
+                        vec![window.clone(), window.clone(), window],
+                        nat64_prefix,
+                    );
                     execute_symmetric_easy_side(
                         sock,
                         rounds,
@@ -1948,10 +2178,50 @@ impl ControlledResponder {
         // P1-2: Never block `offer -> answer` on a 3.5s STUN/DNS refresh when the 300s cache
         // expires; return the stale snapshot immediately and refresh single-flight in background.
         let profile = super::global_nat_cache().snapshot_and_refresh_bg();
+        let offer_v6_addrs = parse_public_ipv6_candidates(&offer.ipv6_candidates);
+        let peer_supports_bidir_v6 = offer
+            .nat_profile
+            .capabilities
+            .iter()
+            .any(|c| c == CAP_BIDIR_IPV6_V1)
+            && !offer_v6_addrs.is_empty();
 
-        // Prepare L3 WebRTC answerer
-        let webrtc_stream =
-            WebRTCStream::new(&offer.webrtc_sdp_offer, false, CONNECT_TIMEOUT).await?;
+        // Prepare L3 WebRTC answerer CONCURRENTLY with single-socket L1 IPv6 STUN reflexive probe
+        // so IPv6 STUN adds zero serial TTFF latency.
+        let prepare_l1_fut = async {
+            let should_bind_v6 = profile.has_any_ipv6()
+                || !offer_v6_addrs.is_empty()
+                || (profile.udp_nat == UdpNatType::Unknown && offer.nat_profile.ipv6_ready);
+            if !should_bind_v6 {
+                return (None, Vec::new(), false);
+            }
+            let Ok(sock) = UdpSocket::bind("[::]:0").await else {
+                return (None, Vec::new(), false);
+            };
+            let local_port = sock.local_addr().map(|a| a.port()).unwrap_or(0);
+            if local_port == 0 {
+                return (None, Vec::new(), false);
+            }
+            let sock = Arc::new(sock);
+            let reflexive = probe_socket_external_ipv6_addrs(&sock).await;
+            let stun_ok = !reflexive.is_empty();
+            let cands = build_l1_ipv6_candidates(
+                &reflexive,
+                &profile.ipv6_addrs,
+                local_port,
+                MAX_UDP_CANDIDATES_PER_LAYER,
+            );
+            if cands.is_empty() && offer_v6_addrs.is_empty() {
+                return (None, Vec::new(), false);
+            }
+            (Some(sock), cands, stun_ok)
+        };
+
+        let (webrtc_res, (l1_socket, ipv6_candidates, l1_v6_stun_ok)) = tokio::join!(
+            WebRTCStream::new(&offer.webrtc_sdp_offer, false, CONNECT_TIMEOUT),
+            prepare_l1_fut,
+        );
+        let webrtc_stream = webrtc_res?;
         let webrtc_answer = webrtc_stream.local_endpoint().to_owned();
         let webrtc_session_key = webrtc_stream.session_key().to_owned();
         let local_ice_rx = webrtc_stream.take_local_ice_rx();
@@ -1964,28 +2234,6 @@ impl ControlledResponder {
             .and_then(|s| s.local_addr().ok())
             .map(|a| collect_lan_candidates(a.port()))
             .unwrap_or_default();
-
-        // Prepare L1 IPv6 UDP listener if global unicast IPv6 is present
-        let (l1_socket, ipv6_candidates) = if !profile.ipv6_addrs.is_empty() {
-            match UdpSocket::bind("[::]:0").await {
-                Ok(sock) => {
-                    let port = sock.local_addr().map(|a| a.port()).unwrap_or(0);
-                    if port > 0 {
-                        let cands: Vec<String> = profile
-                            .ipv6_addrs
-                            .iter()
-                            .map(|ip| SocketAddr::new(IpAddr::V6(*ip), port).to_string())
-                            .collect();
-                        (Some(Arc::new(sock)), cands)
-                    } else {
-                        (None, Vec::new())
-                    }
-                }
-                Err(_) => (None, Vec::new()),
-            }
-        } else {
-            (None, Vec::new())
-        };
 
         // Prepare L2 UPnP UDP listener if verified, non-expired mapping matches latest STUN IP
         let (l2_socket, l2_permit, upnp_addr) = {
@@ -2006,10 +2254,17 @@ impl ControlledResponder {
         };
 
         // Send answer envelope (`ice_route_guard` stays armed and cleans up on any exit path)
+        let mut answer_nat_profile = build_nat_profile_payload(&profile, &lan_addrs, upnp_addr);
+        if !ipv6_candidates.is_empty() {
+            answer_nat_profile.ipv6_ready = true;
+        }
+        if l1_v6_stun_ok {
+            answer_nat_profile.ipv6_udp_reachable = true;
+        }
         let answer_payload = AnswerPayload {
             webrtc_sdp_answer: webrtc_answer,
             session_key: webrtc_session_key.clone(),
-            nat_profile: build_nat_profile_payload(&profile, &lan_addrs, upnp_addr),
+            nat_profile: answer_nat_profile,
             lan_candidates: lan_addrs.iter().map(|a| a.to_string()).collect(),
             ipv6_candidates,
             upnp_candidate: upnp_addr.map(|a| a.to_string()),
@@ -2116,18 +2371,32 @@ impl ControlledResponder {
             );
         }
 
-        // Spawn L1 IPv6 listener
+        // Spawn L1 IPv6 leg: bidirectional simultaneous VRP1 punching when peer supports
+        // `bidir_ipv6_v1` and advertised IPv6 candidates; otherwise passive accept for 100%
+        // backward compatibility with legacy controllers.
         if let Some(sock) = l1_socket {
-            spawn_controlled_udp_leg(
-                "P2P/IPv6",
-                sock,
-                secret.clone(),
-                trace_id.clone(),
-                self.server.clone(),
-                None,
-                offer.upgrade_mode,
-                vibe_options,
-            );
+            if peer_supports_bidir_v6 {
+                spawn_controlled_bidir_ipv6_leg(
+                    sock,
+                    offer_v6_addrs,
+                    secret.clone(),
+                    trace_id.clone(),
+                    self.server.clone(),
+                    offer.upgrade_mode,
+                    vibe_options,
+                );
+            } else {
+                spawn_controlled_udp_leg(
+                    "P2P/IPv6",
+                    sock,
+                    secret.clone(),
+                    trace_id.clone(),
+                    self.server.clone(),
+                    None,
+                    offer.upgrade_mode,
+                    vibe_options,
+                );
+            }
         }
 
         // Spawn L2 UPnP listener
@@ -2202,6 +2471,71 @@ impl ControlledResponder {
 
         Ok(())
     }
+}
+
+#[cfg(not(target_os = "ios"))]
+#[allow(clippy::too_many_arguments)]
+fn spawn_controlled_bidir_ipv6_leg(
+    socket: Arc<UdpSocket>,
+    remote_candidates: Vec<SocketAddr>,
+    secret: Vec<u8>,
+    trace_id: String,
+    server: ServerPtr,
+    upgrade_mode: bool,
+    vibe_options: KcpVibeOptions,
+) {
+    tokio::spawn(async move {
+        let (_never_tx, never_rx) = watch::channel(false);
+        let Ok((connected_sock, peer_addr, init_packet)) = execute_bidir_ipv6_punch(
+            socket,
+            remote_candidates,
+            &secret,
+            &trace_id,
+            true,
+            never_rx,
+            STAGE1_CONTROLLED_TIMEOUT,
+        )
+        .await
+        else {
+            return;
+        };
+
+        let Ok((kcp, stream)) = KcpStream::accept_with_vibe_options(
+            connected_sock,
+            KCP_HANDSHAKE_TIMEOUT,
+            init_packet,
+            KcpTuningProfile::VibeP2p,
+            vibe_options,
+        )
+        .await
+        else {
+            return;
+        };
+
+        log::info!(
+            "vibe_p2p controlled accepted transport=P2P/IPv6 mode=bidir upgrade_mode={upgrade_mode} fec={} fast_input={}",
+            vibe_options.fec_enabled,
+            vibe_options.fast_input_enabled
+        );
+        if upgrade_mode {
+            if let Err(err) = super::upgrade::handle_controlled_hot_swap(stream, Some(kcp)).await {
+                log::debug!("vibe_p2p controlled P2P/IPv6 hot-swap ended: {err}");
+            }
+            return;
+        }
+        if let Err(err) = crate::server::create_tcp_connection_with_kcp(
+            server,
+            stream,
+            Some(kcp),
+            peer_addr,
+            true,
+            ConnectionMeta::default(),
+        )
+        .await
+        {
+            log::debug!("vibe_p2p controlled P2P/IPv6 session ended: {err}");
+        }
+    });
 }
 
 #[cfg(not(target_os = "ios"))]
@@ -2447,13 +2781,49 @@ async fn race_l0_to_l3_inner(
 
     let local_profile = nat_cache.snapshot_stale_ok().unwrap_or_default();
 
-    let webrtc = WebRTCStream::new("", false, CONNECT_TIMEOUT).await?;
+    // Concurrently prepare WebRTC offerer, WSS signaling session, AND single-socket L1 IPv6 STUN
+    // reflexive discovery so IPv6 STUN never adds serial TTFF latency.
+    let prepare_ctrl_l1_fut = async {
+        let should_try_v6 =
+            local_profile.has_any_ipv6() || local_profile.udp_nat == UdpNatType::Unknown;
+        if !should_try_v6 {
+            return (None, Vec::new(), false);
+        }
+        let Ok(sock) = UdpSocket::bind("[::]:0").await else {
+            return (None, Vec::new(), false);
+        };
+        let local_port = sock.local_addr().map(|a| a.port()).unwrap_or(0);
+        if local_port == 0 {
+            return (None, Vec::new(), false);
+        }
+        let sock = Arc::new(sock);
+        let reflexive = probe_socket_external_ipv6_addrs(&sock).await;
+        let stun_ok = !reflexive.is_empty();
+        let cands = build_l1_ipv6_candidates(
+            &reflexive,
+            &local_profile.ipv6_addrs,
+            local_port,
+            MAX_UDP_CANDIDATES_PER_LAYER,
+        );
+        if cands.is_empty() {
+            return (None, Vec::new(), false);
+        }
+        (Some(sock), cands, stun_ok)
+    };
+
+    let (webrtc_res, session_res, (ctrl_l1_sock, ctrl_ipv6_candidates, ctrl_v6_stun_ok)) = tokio::join!(
+        WebRTCStream::new("", false, CONNECT_TIMEOUT),
+        SignalSession::connect(ws_url, access_token, my_device_id),
+        prepare_ctrl_l1_fut,
+    );
+    // Wrap WebRTC in RAII guard BEFORE inspecting `session_res` so a signaling failure never leaks it.
+    let webrtc = webrtc_res?;
     let offer_sdp = webrtc.local_endpoint().to_owned();
     let session_key = webrtc.session_key().to_owned();
     let local_ice_rx = webrtc.take_local_ice_rx();
     let webrtc_guard = WebRtcGuard::new(webrtc);
 
-    let mut session = match SignalSession::connect(ws_url, access_token, my_device_id).await {
+    let mut session = match session_res {
         Ok(s) => s,
         Err(err) => {
             super::diag::record_attempt(
@@ -2469,17 +2839,21 @@ async fn race_l0_to_l3_inner(
     };
     let out_tx = session.sender();
 
+    let mut offer_nat_profile =
+        build_nat_profile_payload_with_options(&local_profile, &[], None, allow_fast_input);
+    if !ctrl_ipv6_candidates.is_empty() {
+        offer_nat_profile.ipv6_ready = true;
+    }
+    if ctrl_v6_stun_ok {
+        offer_nat_profile.ipv6_udp_reachable = true;
+    }
     let offer_payload = OfferPayload {
         webrtc_sdp_offer: offer_sdp,
         session_key: session_key.clone(),
         punch_secret_b64,
-        nat_profile: build_nat_profile_payload_with_options(
-            &local_profile,
-            &[],
-            None,
-            allow_fast_input,
-        ),
+        nat_profile: offer_nat_profile,
         upgrade_mode,
+        ipv6_candidates: ctrl_ipv6_candidates,
     };
     let offer_env = SignalEnvelope::new(
         "offer",
@@ -2891,29 +3265,55 @@ async fn race_l0_to_l3_inner(
         super::diag::record_attempt(diag_peer_id, stage_label, "L0", "skipped", 0, "no_lan_match");
     }
 
-    // L1 Public IPv6 (tiny 60ms stagger when L0 LAN candidates exist so same-LAN wins cleanly)
-    let v6_addrs: Vec<SocketAddr> = answer
-        .ipv6_candidates
+    // L1 Public IPv6 (single-socket bidirectional simultaneous VRP1 punching with NPTv6 source
+    // learning; tiny 60ms stagger when L0 LAN candidates exist so same-LAN wins cleanly)
+    let v6_addrs = parse_public_ipv6_candidates(&answer.ipv6_candidates);
+    let remote_supports_bidir_v6 = answer
+        .nat_profile
+        .capabilities
         .iter()
-        .filter_map(|s| s.parse::<SocketAddr>().ok())
-        .filter(|a| match a.ip() {
-            IpAddr::V6(v6) => super::nat_probe::is_public_unicast_ipv6(v6),
-            IpAddr::V4(_) => false,
-        })
-        .collect();
+        .any(|c| c == CAP_BIDIR_IPV6_V1);
     if !v6_addrs.is_empty() {
         let secret_v6 = secret_vec.clone();
         let tid_v6 = trace_id.clone();
         let diag_peer = diag_peer_id.to_owned();
+        let l1_sock_opt = ctrl_l1_sock;
         race_futs.push(
             async move {
                 if has_lan_candidates {
                     time::sleep(Duration::from_millis(60)).await;
                 }
                 let t0 = Instant::now();
-                let res =
-                    race_udp_candidates(v6_addrs, secret_v6, tid_v6, "P2P/IPv6", vibe_options)
-                        .await;
+                let res = async {
+                    let (sock, bidir) = match l1_sock_opt {
+                        Some(sock) => (sock, remote_supports_bidir_v6),
+                        None => (Arc::new(UdpSocket::bind("[::]:0").await?), false),
+                    };
+                    let (_never_tx, never_rx) = watch::channel(false);
+                    let (connected_sock, _peer_addr, _init_pkt) = execute_bidir_ipv6_punch(
+                        sock,
+                        v6_addrs,
+                        &secret_v6,
+                        &tid_v6,
+                        bidir,
+                        never_rx,
+                        STAGE1_UDP_PUNCH_TIMEOUT,
+                    )
+                    .await?;
+                    let (kcp, stream) = KcpStream::connect_with_vibe_options(
+                        connected_sock,
+                        KCP_HANDSHAKE_TIMEOUT,
+                        KcpTuningProfile::VibeP2p,
+                        vibe_options,
+                    )
+                    .await?;
+                    Ok(P2pTransportWinner {
+                        stream,
+                        kcp: Some(kcp),
+                        stream_type: "P2P/IPv6",
+                    })
+                }
+                .await;
                 let elapsed = t0.elapsed().as_millis() as u64;
                 match &res {
                     Ok(_) => super::diag::record_attempt(
@@ -2938,6 +3338,7 @@ async fn race_l0_to_l3_inner(
             .boxed(),
         );
     } else {
+        drop(ctrl_l1_sock);
         super::diag::record_attempt(
             diag_peer_id,
             stage_label,
@@ -2948,7 +3349,8 @@ async fn race_l0_to_l3_inner(
         );
     }
 
-    // L2 UPnP / PCP / NAT-PMP (tiny 60ms stagger when L0 LAN candidates exist)
+    // L2 UPnP / PCP / NAT-PMP (supports NAT64 /96 transparent dialing from IPv6-only cellular;
+    // tiny 60ms stagger when L0 LAN candidates exist)
     if let Some(upnp_addr) = answer
         .upnp_candidate
         .as_deref()
@@ -2958,6 +3360,7 @@ async fn race_l0_to_l3_inner(
             IpAddr::V6(_) => false,
         })
     {
+        let dial_upnp_addr = maybe_synthesize_nat64_target(local_profile.nat64_prefix, upnp_addr);
         let tid_upnp = trace_id.clone();
         let diag_peer = diag_peer_id.to_owned();
         race_futs.push(
@@ -2967,7 +3370,7 @@ async fn race_l0_to_l3_inner(
                 }
                 let t0 = Instant::now();
                 let res = race_udp_candidates(
-                    vec![upnp_addr],
+                    vec![dial_upnp_addr],
                     secret_vec,
                     tid_upnp,
                     "P2P/UPnP",
@@ -3280,11 +3683,12 @@ async fn run_symmetric_punch_upgrade_inner(
     let punch_secret_b64 = BASE64_STANDARD.encode(punch_secret);
 
     let mut session = SignalSession::connect(ws_url, access_token, my_device_id).await?;
+    let nat64_prefix = local_profile.nat64_prefix;
 
     let (sock, peer_caps) = match strategy {
         SymmetricStrategy::Birthday { easy_is_local: true } => {
-            let sock = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
-            let easy_ep = probe_socket_external_addr(&sock)
+            let sock = bind_v4_or_nat64_socket(nat64_prefix).await?;
+            let easy_ep = probe_socket_external_addr_with_nat64(&sock, nat64_prefix)
                 .await
                 .ok_or_else(|| anyhow!("L5 easy-side STUN probe failed"))?;
             let plan = PunchPlanPayload {
@@ -3322,7 +3726,8 @@ async fn run_symmetric_punch_upgrade_inner(
             if sync.start_after_ms > 0 {
                 time::sleep(Duration::from_millis(sync.start_after_ms.min(500))).await;
             }
-            let rounds = build_birthday_target_rounds(&hard_ips);
+            let rounds =
+                synthesize_target_rounds(build_birthday_target_rounds(&hard_ips), nat64_prefix);
             let (connected, _, _) = execute_symmetric_easy_side(
                 sock,
                 rounds,
@@ -3337,15 +3742,17 @@ async fn run_symmetric_punch_upgrade_inner(
         SymmetricStrategy::Birthday {
             easy_is_local: false,
         } => {
-            let mut pool = bind_socket_pool(Ipv4Addr::UNSPECIFIED, BIRTHDAY_HARD_SOCKETS).await?;
+            let mut pool =
+                bind_hard_side_pool_for_nat64(nat64_prefix, BIRTHDAY_HARD_SOCKETS).await?;
             let hard_ips = collect_hard_side_egress_ips(&pool, local_profile).await;
             if hard_ips.is_empty() {
                 bail!("L5 hard-side could not determine public egress IP");
             }
             log::info!(
-                "vibe_p2p L5 birthday starting role=hard sockets={} egress_ips={}",
+                "vibe_p2p L5 birthday starting role=hard sockets={} egress_ips={} nat64={}",
                 pool.len(),
-                hard_ips.len()
+                hard_ips.len(),
+                nat64_prefix.is_some()
             );
             let plan = PunchPlanPayload {
                 strategy: "birthday".to_owned(),
@@ -3380,7 +3787,7 @@ async fn run_symmetric_punch_upgrade_inner(
                 .ok_or_else(|| anyhow!("peer punch_sync returned invalid easy_endpoint"))?;
             let (connected, _, _) = execute_symmetric_hard_side(
                 &mut pool,
-                easy_ep,
+                maybe_synthesize_nat64_target(nat64_prefix, easy_ep),
                 &punch_secret,
                 &trace_id,
                 BIRTHDAY_HARD_PACE_DURATION,
@@ -3393,8 +3800,8 @@ async fn run_symmetric_punch_upgrade_inner(
             easy_is_local: true,
             stride,
         } => {
-            let sock = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
-            let easy_ep = probe_socket_external_addr(&sock)
+            let sock = bind_v4_or_nat64_socket(nat64_prefix).await?;
+            let easy_ep = probe_socket_external_addr_with_nat64(&sock, nat64_prefix)
                 .await
                 .ok_or_else(|| anyhow!("L4 easy-side STUN probe failed"))?;
             let plan = PunchPlanPayload {
@@ -3430,7 +3837,10 @@ async fn run_symmetric_punch_upgrade_inner(
                 .filter(|&p| p >= 1024)
                 .ok_or_else(|| anyhow!("peer punch_sync missing predicted_port"))?;
             let window = generate_port_prediction_targets(hard_ip, predicted);
-            let rounds = vec![window.clone(), window.clone(), window];
+            let rounds = synthesize_target_rounds(
+                vec![window.clone(), window.clone(), window],
+                nat64_prefix,
+            );
             let (connected, _, _) = execute_symmetric_easy_side(
                 sock,
                 rounds,
@@ -3446,8 +3856,8 @@ async fn run_symmetric_punch_upgrade_inner(
             easy_is_local: false,
             stride,
         } => {
-            let sock = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
-            let base_ep = probe_socket_external_addr(&sock)
+            let sock = bind_v4_or_nat64_socket(nat64_prefix).await?;
+            let base_ep = probe_socket_external_addr_with_nat64(&sock, nat64_prefix)
                 .await
                 .ok_or_else(|| anyhow!("L4 seq-side STUN probe failed"))?;
             let predicted = (base_ep.port() as i32 + stride).clamp(1024, 65535) as u16;
@@ -3485,7 +3895,7 @@ async fn run_symmetric_punch_upgrade_inner(
             let mut pool = SocketPoolGuard::new(vec![sock]);
             let (connected, _, _) = execute_symmetric_hard_side(
                 &mut pool,
-                easy_ep,
+                maybe_synthesize_nat64_target(nat64_prefix, easy_ep),
                 &punch_secret,
                 &trace_id,
                 PORT_PRED_PACE_DURATION,
@@ -3495,8 +3905,8 @@ async fn run_symmetric_punch_upgrade_inner(
             (connected, sync.capabilities)
         }
         SymmetricStrategy::BidirectionalPortPrediction { local_stride, .. } => {
-            let sock = Arc::new(UdpSocket::bind("0.0.0.0:0").await?);
-            let base_ep = probe_socket_external_addr(&sock)
+            let sock = bind_v4_or_nat64_socket(nat64_prefix).await?;
+            let base_ep = probe_socket_external_addr_with_nat64(&sock, nat64_prefix)
                 .await
                 .ok_or_else(|| anyhow!("L4 bi-seq STUN probe failed"))?;
             let local_pred = (base_ep.port() as i32 + local_stride).clamp(1024, 65535) as u16;
@@ -3533,7 +3943,10 @@ async fn run_symmetric_punch_upgrade_inner(
                 .filter(|&p| p >= 1024)
                 .ok_or_else(|| anyhow!("peer punch_sync missing remote predicted_port"))?;
             let window = generate_port_prediction_targets(remote_ip, remote_pred);
-            let rounds = vec![window.clone(), window.clone(), window];
+            let rounds = synthesize_target_rounds(
+                vec![window.clone(), window.clone(), window],
+                nat64_prefix,
+            );
             let (connected, _, _) = execute_symmetric_easy_side(
                 sock,
                 rounds,
@@ -4358,5 +4771,471 @@ mod tests {
         let (tb_off, lan_off) = split_l0_tb_and_lan_candidates(&raw, false);
         assert!(tb_off.is_empty());
         assert_eq!(lan_off, split.lan_addrs);
+    }
+
+    #[test]
+    fn bidir_ipv6_capability_offer_payload_compat_and_nat64_target_rounds() {
+        let caps = vibe_p2p_capabilities();
+        assert!(caps.iter().any(|c| c == CAP_BIDIR_IPV6_V1));
+
+        // Legacy OfferPayload without `ipv6_candidates` deserializes cleanly.
+        let legacy_offer: OfferPayload = serde_json::from_value(serde_json::json!({
+            "webrtc_sdp_offer": "v=0",
+            "session_key": "sk-1",
+            "punch_secret_b64": "AAAA",
+            "nat_profile": {
+                "udp_nat": "eim",
+                "ipv6_ready": true,
+                "capabilities": ["hot_swap_v1"]
+            }
+        }))
+        .unwrap();
+        assert!(legacy_offer.ipv6_candidates.is_empty());
+        assert_eq!(remote_ipv6_udp_reachable(&legacy_offer.nat_profile), None);
+        let serialized_legacy = serde_json::to_string(&legacy_offer).unwrap();
+        assert!(!serialized_legacy.contains("ipv6_candidates"));
+
+        // New OfferPayload with `ipv6_candidates` and `bidir_ipv6_v1` round-trips cleanly.
+        let new_offer = OfferPayload {
+            webrtc_sdp_offer: "v=0".to_owned(),
+            session_key: "sk-2".to_owned(),
+            punch_secret_b64: "BBBB".to_owned(),
+            nat_profile: NatProfilePayload {
+                udp_nat: "udp_blocked".to_owned(),
+                ipv6_ready: true,
+                ipv6_udp_reachable: true,
+                capabilities: vec![CAP_BIDIR_IPV6_V1.to_owned()],
+                ..Default::default()
+            },
+            upgrade_mode: true,
+            ipv6_candidates: vec!["[2404:f801:8050:1::abcd]:51234".to_owned()],
+        };
+        assert_eq!(remote_ipv6_udp_reachable(&new_offer.nat_profile), Some(true));
+        let json = serde_json::to_string(&new_offer).unwrap();
+        assert!(json.contains("ipv6_candidates"));
+        let parsed: OfferPayload = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.ipv6_candidates, new_offer.ipv6_candidates);
+
+        // NAT64 target round synthesis transforms IPv4 targets into RFC 6052 /96 IPv6 targets.
+        let wkp = [0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0];
+        let v4_rounds = vec![vec![
+            "203.0.113.10:40000".parse::<SocketAddr>().unwrap(),
+            "198.51.100.7:51234".parse::<SocketAddr>().unwrap(),
+        ]];
+        let nat64_rounds = synthesize_target_rounds(v4_rounds.clone(), Some(wkp));
+        assert_eq!(
+            nat64_rounds,
+            vec![vec![
+                "[64:ff9b::cb00:710a]:40000".parse::<SocketAddr>().unwrap(),
+                "[64:ff9b::c633:6407]:51234".parse::<SocketAddr>().unwrap(),
+            ]]
+        );
+        assert_eq!(synthesize_target_rounds(v4_rounds.clone(), None), v4_rounds);
+    }
+
+    /// (a) Real `[::1]` IPv6 UDP loopback: simultaneous crossed `VRP1 SYN` convergence on single
+    /// pre-bound sockets, forged packet rejection, and full bidirectional KCP data exchange.
+    #[tokio::test]
+    async fn loopback_ipv6_bidir_simultaneous_syn_cross_and_kcp_exchange() {
+        let sock_ctrl = Arc::new(UdpSocket::bind("[::1]:0").await.unwrap());
+        let sock_host = Arc::new(UdpSocket::bind("[::1]:0").await.unwrap());
+        let addr_ctrl = sock_ctrl.local_addr().unwrap();
+        let addr_host = sock_host.local_addr().unwrap();
+
+        let secret = [0x61u8; PUNCH_SECRET_LEN];
+        let trace_id = "ipv6-bidir-cross-a";
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+
+        // Inject forged VRP1 packets from an attacker socket to prove HMAC enforcement.
+        let attacker = UdpSocket::bind("[::1]:0").await.unwrap();
+        let forged_syn = build_punch_packet(
+            PUNCH_KIND_SYN,
+            &[0xaa; PUNCH_NONCE_LEN],
+            &[0x99u8; PUNCH_SECRET_LEN],
+            trace_id,
+        );
+        let _ = attacker.send_to(&forged_syn, addr_ctrl).await;
+        let _ = attacker.send_to(&forged_syn, addr_host).await;
+
+        let ctrl_fut = execute_bidir_ipv6_punch(
+            sock_ctrl.clone(),
+            vec![addr_host],
+            &secret,
+            trace_id,
+            true,
+            cancel_rx.clone(),
+            Duration::from_secs(3),
+        );
+        let host_fut = execute_bidir_ipv6_punch(
+            sock_host.clone(),
+            vec![addr_ctrl],
+            &secret,
+            trace_id,
+            true,
+            cancel_rx,
+            Duration::from_secs(3),
+        );
+
+        let (ctrl_res, host_res) = tokio::join!(ctrl_fut, host_fut);
+        let (ctrl_win, ctrl_peer, _) = ctrl_res.expect("controller bidir IPv6 punch must succeed");
+        let (host_win, host_peer, host_init) = host_res.expect("host bidir IPv6 punch must succeed");
+
+        // Single-socket invariant: exact same pre-bound ports & Arcs preserved through KCP.
+        assert_eq!(ctrl_win.local_addr().unwrap(), addr_ctrl);
+        assert_eq!(host_win.local_addr().unwrap(), addr_host);
+        assert_eq!(ctrl_peer, addr_host);
+        assert_eq!(host_peer, addr_ctrl);
+
+        let opts = KcpVibeOptions::default();
+        let (kcp_ctrl, kcp_host) = tokio::join!(
+            KcpStream::connect_with_vibe_options(
+                ctrl_win,
+                Duration::from_secs(3),
+                KcpTuningProfile::VibeP2p,
+                opts
+            ),
+            KcpStream::accept_with_vibe_options(
+                host_win,
+                Duration::from_secs(3),
+                host_init,
+                KcpTuningProfile::VibeP2p,
+                opts
+            ),
+        );
+        let (_kc, mut s_ctrl) = kcp_ctrl.expect("IPv6 KCP connect");
+        let (_kh, mut s_host) = kcp_host.expect("IPv6 KCP accept");
+
+        s_ctrl
+            .send_bytes(bytes::Bytes::from_static(b"ipv6-bidir-c2s"))
+            .await
+            .unwrap();
+        let got_host = s_host.next_timeout(3000).await.unwrap().unwrap();
+        assert_eq!(&got_host[..], b"ipv6-bidir-c2s");
+
+        s_host
+            .send_bytes(bytes::Bytes::from_static(b"ipv6-bidir-s2c"))
+            .await
+            .unwrap();
+        let got_ctrl = s_ctrl.next_timeout(3000).await.unwrap().unwrap();
+        assert_eq!(&got_ctrl[..], b"ipv6-bidir-s2c");
+    }
+
+    /// (b) Real `[::1]` IPv6 UDP loopback: simulates a one-sided RFC 6092 stateful IPv6 firewall
+    /// dropping all controller -> host packets until the host actively sends outbound to open the
+    /// pinhole, proving bidirectional punching succeeds where unidirectional L1 would time out.
+    #[tokio::test]
+    async fn loopback_ipv6_bidir_punches_through_one_sided_stateful_firewall() {
+        let sock_ctrl = Arc::new(UdpSocket::bind("[::1]:0").await.unwrap());
+        let sock_host = Arc::new(UdpSocket::bind("[::1]:0").await.unwrap());
+        let fw_ext = Arc::new(UdpSocket::bind("[::1]:0").await.unwrap());
+        let fw_int = Arc::new(UdpSocket::bind("[::1]:0").await.unwrap());
+
+        let addr_ctrl = sock_ctrl.local_addr().unwrap();
+        let addr_host = sock_host.local_addr().unwrap();
+        let fw_ext_addr = fw_ext.local_addr().unwrap();
+        let fw_int_addr = fw_int.local_addr().unwrap();
+
+        let dropped_before_pinhole = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let dropped_c = dropped_before_pinhole.clone();
+        let pinhole_open = Arc::new(AtomicBool::new(false));
+        let pinhole_c = pinhole_open.clone();
+
+        // Stateful firewall proxy: blocks ext->int until host sends int->ext to open pinhole.
+        let fw_task = AbortOnDrop(tokio::spawn(async move {
+            let mut ext_buf = [0u8; 2048];
+            let mut int_buf = [0u8; 2048];
+            loop {
+                tokio::select! {
+                    res = fw_ext.recv_from(&mut ext_buf) => {
+                        let Ok((n, from)) = res else { break; };
+                        if from != addr_ctrl {
+                            continue;
+                        }
+                        if pinhole_c.load(Ordering::Acquire) {
+                            let _ = fw_int.send_to(&ext_buf[..n], addr_host).await;
+                        } else {
+                            dropped_c.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    res = fw_int.recv_from(&mut int_buf) => {
+                        let Ok((n, from)) = res else { break; };
+                        if from != addr_host {
+                            continue;
+                        }
+                        pinhole_c.store(true, Ordering::Release);
+                        let _ = fw_ext.send_to(&int_buf[..n], addr_ctrl).await;
+                    }
+                }
+            }
+        }));
+
+        let secret = [0x62u8; PUNCH_SECRET_LEN];
+        let trace_id = "ipv6-bidir-fw-b";
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+
+        // Controller starts immediately and hits the closed stateful firewall first.
+        let ctrl_fut = execute_bidir_ipv6_punch(
+            sock_ctrl.clone(),
+            vec![fw_ext_addr],
+            &secret,
+            trace_id,
+            true,
+            cancel_rx.clone(),
+            Duration::from_secs(3),
+        );
+        // Host starts 180ms later (guaranteeing >=1 controller SYN is dropped by the firewall!),
+        // then sends outbound through `fw_int_addr` to punch open the pinhole!
+        let host_fut = async {
+            time::sleep(Duration::from_millis(180)).await;
+            execute_bidir_ipv6_punch(
+                sock_host.clone(),
+                vec![fw_int_addr],
+                &secret,
+                trace_id,
+                true,
+                cancel_rx,
+                Duration::from_secs(3),
+            )
+            .await
+        };
+
+        let (ctrl_res, host_res) = tokio::join!(ctrl_fut, host_fut);
+        assert!(
+            dropped_before_pinhole.load(Ordering::Relaxed) >= 1,
+            "stateful firewall must have dropped >=1 initial controller SYN before pinhole opened"
+        );
+        let (ctrl_win, _, _) = ctrl_res.expect("controller must punch through after pinhole opens");
+        let (host_win, _, host_init) = host_res.expect("host must punch through stateful firewall");
+
+        let opts = KcpVibeOptions::default();
+        let (kcp_ctrl, kcp_host) = tokio::join!(
+            KcpStream::connect_with_vibe_options(
+                ctrl_win,
+                Duration::from_secs(3),
+                KcpTuningProfile::VibeP2p,
+                opts
+            ),
+            KcpStream::accept_with_vibe_options(
+                host_win,
+                Duration::from_secs(3),
+                host_init,
+                KcpTuningProfile::VibeP2p,
+                opts
+            ),
+        );
+        let (_kc, mut s_ctrl) = kcp_ctrl.expect("KCP connect through stateful firewall");
+        let (_kh, mut s_host) = kcp_host.expect("KCP accept through stateful firewall");
+        s_ctrl
+            .send_bytes(bytes::Bytes::from_static(b"fw-punched-ok"))
+            .await
+            .unwrap();
+        let got = s_host.next_timeout(3000).await.unwrap().unwrap();
+        assert_eq!(&got[..], b"fw-punched-ok");
+        drop(fw_task);
+    }
+
+    /// (c) Real `[::1]` IPv6 UDP loopback: simulates NPTv6 cross-prefix source address rewriting
+    /// where the advertised candidate endpoint differs from the actual inbound source endpoint.
+    /// Proves forged datagrams from the alternate source are rejected while HMAC-authenticated
+    /// datagrams trigger source learning, complete 3-way handshake, and carry KCP traffic.
+    #[tokio::test]
+    async fn loopback_ipv6_bidir_nptv6_cross_source_hmac_learning_and_forgery_rejection() {
+        let sock_ctrl = Arc::new(UdpSocket::bind("[::1]:0").await.unwrap());
+        let sock_host_npt_egress = Arc::new(UdpSocket::bind("[::1]:0").await.unwrap());
+        // Unused blackhole socket representing an unreachable pre-NPTv6 advertised candidate.
+        let unreachable_advertised = UdpSocket::bind("[::1]:0").await.unwrap();
+
+        let addr_ctrl = sock_ctrl.local_addr().unwrap();
+        let addr_host_real = sock_host_npt_egress.local_addr().unwrap();
+        let addr_advertised_stale = unreachable_advertised.local_addr().unwrap();
+        assert_ne!(addr_host_real, addr_advertised_stale);
+
+        let secret = [0x63u8; PUNCH_SECRET_LEN];
+        let trace_id = "ipv6-bidir-nptv6-c";
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+
+        // First send a forged SYN from an attacker socket with wrong secret -> MUST NOT be learned!
+        let attacker = UdpSocket::bind("[::1]:0").await.unwrap();
+        let forged = build_punch_packet(
+            PUNCH_KIND_SYN,
+            &[0x55; PUNCH_NONCE_LEN],
+            &[0x00u8; PUNCH_SECRET_LEN],
+            trace_id,
+        );
+        let _ = attacker.send_to(&forged, addr_ctrl).await;
+
+        // Controller only knows the stale/pre-NPTv6 candidate (`addr_advertised_stale`),
+        // while Host punches outbound from its real NPTv6-rewritten egress (`addr_host_real`).
+        let ctrl_fut = execute_bidir_ipv6_punch(
+            sock_ctrl.clone(),
+            vec![addr_advertised_stale],
+            &secret,
+            trace_id,
+            true,
+            cancel_rx.clone(),
+            Duration::from_secs(3),
+        );
+        let host_fut = execute_bidir_ipv6_punch(
+            sock_host_npt_egress.clone(),
+            vec![addr_ctrl],
+            &secret,
+            trace_id,
+            true,
+            cancel_rx,
+            Duration::from_secs(3),
+        );
+
+        let (ctrl_res, host_res) = tokio::join!(ctrl_fut, host_fut);
+        let (ctrl_win, learned_peer, _) =
+            ctrl_res.expect("controller must learn HMAC-verified NPTv6 source address");
+        let (host_win, _, host_init) = host_res.expect("host NPTv6 egress must converge");
+
+        assert_eq!(
+            learned_peer, addr_host_real,
+            "controller must lock onto the real HMAC-verified NPTv6 source, never the stale candidate or attacker"
+        );
+
+        let opts = KcpVibeOptions::default();
+        let (kcp_ctrl, kcp_host) = tokio::join!(
+            KcpStream::connect_with_vibe_options(
+                ctrl_win,
+                Duration::from_secs(3),
+                KcpTuningProfile::VibeP2p,
+                opts
+            ),
+            KcpStream::accept_with_vibe_options(
+                host_win,
+                Duration::from_secs(3),
+                host_init,
+                KcpTuningProfile::VibeP2p,
+                opts
+            ),
+        );
+        let (_kc, mut s_ctrl) = kcp_ctrl.expect("NPTv6 learned KCP connect");
+        let (_kh, mut s_host) = kcp_host.expect("NPTv6 learned KCP accept");
+        s_ctrl
+            .send_bytes(bytes::Bytes::from_static(b"nptv6-learned-ok"))
+            .await
+            .unwrap();
+        let got = s_host.next_timeout(3000).await.unwrap().unwrap();
+        assert_eq!(&got[..], b"nptv6-learned-ok");
+    }
+
+    /// (d) Real `[::1]` IPv6 UDP loopback: verifies 100% new <-> legacy compatibility in BOTH
+    /// directions (new controller <-> legacy passive controlled, and legacy controller <-> new
+    /// controlled degrading to passive accept) including KCP stream exchange.
+    #[tokio::test]
+    async fn loopback_ipv6_new_and_legacy_bidirectional_compatibility() {
+        let secret = [0x64u8; PUNCH_SECRET_LEN];
+        let opts = KcpVibeOptions::default();
+
+        // Direction 1: New controller (`peer_supports_bidir = false`) <-> Legacy controlled (`accept_authenticated_udp_punch`)
+        {
+            let sock_ctrl = Arc::new(UdpSocket::bind("[::1]:0").await.unwrap());
+            let sock_legacy_host = Arc::new(UdpSocket::bind("[::1]:0").await.unwrap());
+            let addr_host = sock_legacy_host.local_addr().unwrap();
+            let trace_id = "ipv6-compat-new-ctrl-old-host";
+            let (_cancel_tx, cancel_rx) = watch::channel(false);
+
+            let host_task = tokio::spawn(accept_authenticated_udp_punch(
+                sock_legacy_host.clone(),
+                secret.to_vec(),
+                trace_id.to_owned(),
+                cancel_rx.clone(),
+                Duration::from_secs(3),
+            ));
+
+            let (ctrl_win, ctrl_peer, _) = execute_bidir_ipv6_punch(
+                sock_ctrl,
+                vec![addr_host],
+                &secret,
+                trace_id,
+                false, // legacy host lacks `bidir_ipv6_v1`
+                cancel_rx,
+                Duration::from_secs(3),
+            )
+            .await
+            .expect("new controller must succeed against legacy controlled");
+            assert_eq!(ctrl_peer, addr_host);
+
+            let connect_fut = KcpStream::connect_with_vibe_options(
+                ctrl_win,
+                Duration::from_secs(3),
+                KcpTuningProfile::VibeP2p,
+                opts,
+            );
+            let accept_fut = async {
+                let (_peer_addr, init_pkt) = host_task.await.unwrap().unwrap();
+                KcpStream::accept_with_vibe_options(
+                    sock_legacy_host,
+                    Duration::from_secs(3),
+                    init_pkt,
+                    KcpTuningProfile::VibeP2p,
+                    opts,
+                )
+                .await
+            };
+            let (kc_res, kh_res) = tokio::join!(connect_fut, accept_fut);
+            let (_kc, mut s_ctrl) = kc_res.expect("compat-1 KCP connect");
+            let (_kh, mut s_host) = kh_res.expect("compat-1 KCP accept");
+            s_ctrl
+                .send_bytes(bytes::Bytes::from_static(b"compat-new-to-old"))
+                .await
+                .unwrap();
+            let got = s_host.next_timeout(3000).await.unwrap().unwrap();
+            assert_eq!(&got[..], b"compat-new-to-old");
+        }
+
+        // Direction 2: Legacy controller (`dial_authenticated_udp_punch`) <-> New controlled (passive fallback)
+        {
+            let sock_new_host = Arc::new(UdpSocket::bind("[::1]:0").await.unwrap());
+            let addr_host = sock_new_host.local_addr().unwrap();
+            let trace_id = "ipv6-compat-old-ctrl-new-host";
+            let (_cancel_tx, cancel_rx) = watch::channel(false);
+
+            let host_task = tokio::spawn(accept_authenticated_udp_punch(
+                sock_new_host.clone(),
+                secret.to_vec(),
+                trace_id.to_owned(),
+                cancel_rx,
+                Duration::from_secs(3),
+            ));
+
+            let legacy_ctrl_sock = dial_authenticated_udp_punch(
+                addr_host,
+                &secret,
+                trace_id,
+                Duration::from_secs(3),
+            )
+            .await
+            .expect("legacy controller must succeed against new controlled fallback");
+
+            let connect_fut = KcpStream::connect_with_vibe_options(
+                legacy_ctrl_sock,
+                Duration::from_secs(3),
+                KcpTuningProfile::VibeP2p,
+                opts,
+            );
+            let accept_fut = async {
+                let (_peer_addr, init_pkt) = host_task.await.unwrap().unwrap();
+                KcpStream::accept_with_vibe_options(
+                    sock_new_host,
+                    Duration::from_secs(3),
+                    init_pkt,
+                    KcpTuningProfile::VibeP2p,
+                    opts,
+                )
+                .await
+            };
+            let (kc_res, kh_res) = tokio::join!(connect_fut, accept_fut);
+            let (_kc, mut s_ctrl) = kc_res.expect("compat-2 KCP connect");
+            let (_kh, mut s_host) = kh_res.expect("compat-2 KCP accept");
+            s_ctrl
+                .send_bytes(bytes::Bytes::from_static(b"compat-old-to-new"))
+                .await
+                .unwrap();
+            let got = s_host.next_timeout(3000).await.unwrap().unwrap();
+            assert_eq!(&got[..], b"compat-old-to-new");
+        }
     }
 }

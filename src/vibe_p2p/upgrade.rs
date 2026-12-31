@@ -1221,6 +1221,13 @@ pub(crate) fn has_plausible_lan_or_overlay_path(
     )
 }
 
+pub(crate) fn has_ipv6_udp_path(local: &LocalNatProfile, remote: &NatProfilePayload) -> bool {
+    if !local.has_ipv6_udp_candidate() || !remote.ipv6_ready {
+        return false;
+    }
+    !matches!(super::punch::remote_ipv6_udp_reachable(remote), Some(false))
+}
+
 fn is_physically_unreachable(
     local_nat: UdpNatType,
     remote_nat: UdpNatType,
@@ -1228,16 +1235,13 @@ fn is_physically_unreachable(
     has_upnp: bool,
     has_lan: bool,
 ) -> bool {
-    if has_lan {
+    if has_lan || has_ipv6 {
         return false;
     }
     if local_nat == UdpNatType::UdpBlocked || remote_nat == UdpNatType::UdpBlocked {
         return true;
     }
-    local_nat == UdpNatType::EdmRand
-        && remote_nat == UdpNatType::EdmRand
-        && !has_ipv6
-        && !has_upnp
+    local_nat == UdpNatType::EdmRand && remote_nat == UdpNatType::EdmRand && !has_upnp
 }
 
 fn should_try_stage2_l0_l3(
@@ -1247,13 +1251,13 @@ fn should_try_stage2_l0_l3(
     has_upnp: bool,
     has_lan: bool,
 ) -> bool {
-    if has_lan {
+    if has_lan || has_ipv6 {
         return true;
     }
     if local_nat == UdpNatType::UdpBlocked || remote_nat == UdpNatType::UdpBlocked {
         return false;
     }
-    if has_ipv6 || has_upnp {
+    if has_upnp {
         return true;
     }
     matches!(
@@ -1705,6 +1709,7 @@ pub fn spawn_p2p_upgrader(
                     Some(&remote_profile.udp_nat),
                     remote_profile.port_stride,
                     Some(remote_profile.ipv6_ready),
+                    super::punch::remote_ipv6_udp_reachable(&remote_profile),
                     Some(remote_profile.upnp_mapped.is_some()),
                     remote_profile.capabilities.clone(),
                 );
@@ -1785,8 +1790,7 @@ pub fn spawn_p2p_upgrader(
                     };
                     let remote_nat =
                         UdpNatType::from_wire(&remote_profile.udp_nat, remote_profile.port_stride);
-                    let has_ipv6 =
-                        !local_profile.ipv6_addrs.is_empty() && remote_profile.ipv6_ready;
+                    let has_ipv6 = has_ipv6_udp_path(&local_profile, &remote_profile);
                     let has_upnp = remote_profile.upnp_mapped.is_some();
                     let ts_config = super::tailscale::load_config();
                     let both_have_overlay = local_profile
@@ -1842,10 +1846,12 @@ pub fn spawn_p2p_upgrader(
                         super::diag::update_reachability(&peer_id, false, None);
                     }
                     log::info!(
-                        "vibe_p2p Stage 2 plan: local_nat={} remote_nat={} ipv6={} upnp={} lan={} unreachable={}",
+                        "vibe_p2p Stage 2 plan: local_nat={} remote_nat={} nat64={} ipv6={} ipv6_port_preserved={} upnp={} lan={} unreachable={}",
                         local_profile.udp_nat.as_wire_str(),
                         remote_nat.as_wire_str(),
+                        local_profile.nat64_prefix.is_some(),
                         has_ipv6,
+                        local_profile.ipv6_port_preserved,
                         has_upnp,
                         has_lan,
                         unreachable
@@ -4100,5 +4106,92 @@ mod tests {
             Some(21125)
         ));
         assert!(has_new_remote_tailscale_endpoints(None, &[ip1], Some(21120)));
+    }
+
+    #[test]
+    fn orthogonal_ipv6_reachability_matrix_never_killed_by_ipv4_udp_blocked() {
+        let v6: std::net::Ipv6Addr = "2409:8a00:1234::1".parse().unwrap();
+
+        // 1. iPhone cellular (IPv4 UdpBlocked, IPv6 STUN ok) <-> Corp Mac (EdmRand, IPv6 STUN ok)
+        let local_cellular = LocalNatProfile {
+            udp_nat: UdpNatType::UdpBlocked,
+            ipv6_addrs: vec![v6],
+            ipv6_udp_reachable: true,
+            ipv6_stun_probed: true,
+            ..Default::default()
+        };
+        let remote_corp = NatProfilePayload {
+            udp_nat: "edm_rand".to_owned(),
+            ipv6_ready: true,
+            ipv6_udp_reachable: true,
+            capabilities: vec![
+                "hot_swap_v1".to_owned(),
+                super::super::punch::CAP_BIDIR_IPV6_V1.to_owned(),
+            ],
+            ..Default::default()
+        };
+        let has_ipv6 = has_ipv6_udp_path(&local_cellular, &remote_corp);
+        assert!(has_ipv6, "orthogonal IPv6 UDP path must be detected");
+        assert!(!is_physically_unreachable(
+            UdpNatType::UdpBlocked,
+            UdpNatType::EdmRand,
+            has_ipv6,
+            false,
+            false
+        ));
+        assert!(should_try_stage2_l0_l3(
+            UdpNatType::UdpBlocked,
+            UdpNatType::EdmRand,
+            has_ipv6,
+            false,
+            false
+        ));
+
+        // 2. Legacy remote peer (no bidir_ipv6_v1, ipv6_ready = true, omits ipv6_udp_reachable) -> conservatively reachable!
+        let remote_legacy = NatProfilePayload {
+            udp_nat: "edm_rand".to_owned(),
+            ipv6_ready: true,
+            ipv6_udp_reachable: false,
+            capabilities: vec!["hot_swap_v1".to_owned()],
+            ..Default::default()
+        };
+        assert!(has_ipv6_udp_path(&local_cellular, &remote_legacy));
+
+        // 3. New remote peer with IPv6 UDP confirmed blocked -> has_ipv6_udp_path == false!
+        let remote_v6_blocked = NatProfilePayload {
+            udp_nat: "edm_rand".to_owned(),
+            ipv6_ready: true,
+            ipv6_udp_reachable: false,
+            capabilities: vec![
+                "hot_swap_v1".to_owned(),
+                super::super::punch::CAP_BIDIR_IPV6_V1.to_owned(),
+            ],
+            ..Default::default()
+        };
+        assert!(!has_ipv6_udp_path(&local_cellular, &remote_v6_blocked));
+        assert!(is_physically_unreachable(
+            UdpNatType::UdpBlocked,
+            UdpNatType::EdmRand,
+            false,
+            false,
+            false
+        ));
+        assert!(!should_try_stage2_l0_l3(
+            UdpNatType::UdpBlocked,
+            UdpNatType::EdmRand,
+            false,
+            false,
+            false
+        ));
+
+        // 4. Local IPv6 UDP confirmed blocked (all-UDP-blocked enterprise firewall) -> has_ipv6_udp_path == false!
+        let local_all_blocked = LocalNatProfile {
+            udp_nat: UdpNatType::UdpBlocked,
+            ipv6_addrs: vec![v6],
+            ipv6_udp_reachable: false,
+            ipv6_stun_probed: true,
+            ..Default::default()
+        };
+        assert!(!has_ipv6_udp_path(&local_all_blocked, &remote_corp));
     }
 }

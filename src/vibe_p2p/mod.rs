@@ -88,14 +88,17 @@ pub fn is_enabled_for_client_peer(peer_id: &str, is_policy_relay: bool) -> bool 
 }
 
 /// Adaptive Stage 1 preference window: holds an early Relay result for `1800ms` when UDP P2P is
-/// viable, or drops to `200ms` when UDP is blocked or dual random-symmetric without IPv6/UPnP.
+/// viable (including orthogonal IPv6 paths when IPv4 is `UdpBlocked`), or drops to `200ms` when
+/// UDP is blocked with no IPv6 path, or dual random-symmetric without IPv6/UPnP.
 pub fn compute_stage1_grace_ms(
     local_nat: UdpNatType,
     remote_nat: Option<UdpNatType>,
     has_ipv6: bool,
     has_upnp: bool,
 ) -> u64 {
-    if local_nat == UdpNatType::UdpBlocked || remote_nat == Some(UdpNatType::UdpBlocked) {
+    if (local_nat == UdpNatType::UdpBlocked || remote_nat == Some(UdpNatType::UdpBlocked))
+        && !has_ipv6
+    {
         return STAGE1_GRACE_FAST_FALLBACK_MS;
     }
     if local_nat == UdpNatType::EdmRand
@@ -115,7 +118,7 @@ pub fn stage1_grace_window_ms() -> u64 {
     compute_stage1_grace_ms(
         cached.udp_nat,
         None,
-        !cached.ipv6_addrs.is_empty(),
+        cached.has_ipv6_udp_candidate(),
         cached.upnp_available,
     )
 }
@@ -179,13 +182,23 @@ mod tests {
             compute_stage1_grace_ms(UdpNatType::Unknown, None, false, false),
             STAGE1_GRACE_UDP_REACHABLE_MS
         );
+        // IPv4 UdpBlocked WITHOUT IPv6 fast-falls back to 200ms.
         assert_eq!(
-            compute_stage1_grace_ms(UdpNatType::UdpBlocked, None, true, true),
+            compute_stage1_grace_ms(UdpNatType::UdpBlocked, None, false, true),
             STAGE1_GRACE_FAST_FALLBACK_MS
         );
         assert_eq!(
-            compute_stage1_grace_ms(UdpNatType::Eim, Some(UdpNatType::UdpBlocked), true, true),
+            compute_stage1_grace_ms(UdpNatType::Eim, Some(UdpNatType::UdpBlocked), false, true),
             STAGE1_GRACE_FAST_FALLBACK_MS
+        );
+        // Orthogonal IPv6 path: IPv4 UdpBlocked WITH IPv6 MUST keep full 1800ms grace window for L1!
+        assert_eq!(
+            compute_stage1_grace_ms(UdpNatType::UdpBlocked, None, true, false),
+            STAGE1_GRACE_UDP_REACHABLE_MS
+        );
+        assert_eq!(
+            compute_stage1_grace_ms(UdpNatType::Eim, Some(UdpNatType::UdpBlocked), true, false),
+            STAGE1_GRACE_UDP_REACHABLE_MS
         );
         assert_eq!(
             compute_stage1_grace_ms(UdpNatType::EdmRand, Some(UdpNatType::EdmRand), false, false),

@@ -13,7 +13,7 @@ use hbb_common::{
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         RwLock,
@@ -29,6 +29,13 @@ pub const DEFAULT_NUMERIC_STUN_ADDRS: &[&str] = &[
     "46.225.95.169:443",   // Nextcloud UDP-443 STUN
 ];
 
+pub const DEFAULT_NUMERIC_IPV6_STUN_ADDRS: &[&str] = &[
+    "[2606:4700:49::]:3478",            // Cloudflare Anycast IPv6 STUN
+    "[2001:4860:4864:5:8000::1]:19302", // Google Anycast IPv6 STUN
+    "[2a01:4f8:1c1e:d769::1]:443",      // Nextcloud UDP/443 IPv6 STUN
+    "[2001:41d0:8:8a6d::1]:3478",       // Antisip IPv6 STUN
+];
+
 pub const DEFAULT_STUN_HOSTS: &[&str] = &[
     "stun.miwifi.com:3478",
     "stun.cloudflare.com:3478",
@@ -36,6 +43,9 @@ pub const DEFAULT_STUN_HOSTS: &[&str] = &[
     "stun.nextcloud.com:443",
     "stun.antisip.com:3478",
 ];
+
+pub const RFC7050_IPV4ONLY_WKA_1: Ipv4Addr = Ipv4Addr::new(192, 0, 0, 170);
+pub const RFC7050_IPV4ONLY_WKA_2: Ipv4Addr = Ipv4Addr::new(192, 0, 0, 171);
 
 const STUN_HEADER_LEN: usize = 20;
 const STUN_BINDING_REQUEST: u16 = 0x0001;
@@ -52,10 +62,19 @@ const STUN_RETRY_AFTER: Duration = Duration::from_millis(350);
 const STUN_MULTI_EGRESS_SETTLE: Duration = Duration::from_millis(550);
 const STUN_EARLY_SETTLE_AFTER: Duration = Duration::from_millis(900);
 const SOCKET_EXTERNAL_PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
+const IPV6_STUN_PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
+const IPV6_STUN_RETRY_AFTER: Duration = Duration::from_millis(300);
+const IPV6_STUN_SETTLE_AFTER: Duration = Duration::from_millis(500);
+const SOCKET_IPV6_STUN_EARLY_SETTLE: Duration = Duration::from_millis(250);
+const SOCKET_IPV6_STUN_RETRY_AFTER: Duration = Duration::from_millis(180);
+const SOCKET_IPV6_STUN_MAX_TIMEOUT: Duration = Duration::from_millis(450);
+const NAT64_DISCOVERY_TIMEOUT: Duration = Duration::from_millis(600);
 const NAT_CACHE_TTL: Duration = Duration::from_secs(300);
 const NAT_NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(15);
+const NAT_PARTIAL_NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(30);
 const MAX_LAN_CANDIDATES: usize = 8;
 const MAX_EXTERNAL_IPV4S: usize = 6;
+const MAX_IPV6_REFLEXIVE_ADDRS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UdpNatType {
@@ -103,7 +122,13 @@ pub struct LocalNatProfile {
     pub udp_nat: UdpNatType,
     pub external_ipv4: Option<Ipv4Addr>,
     pub external_ipv4s: Vec<Ipv4Addr>,
+    pub nat64_prefix: Option<[u8; 12]>,
     pub ipv6_addrs: Vec<Ipv6Addr>,
+    pub ipv6_reflexive_addrs: Vec<Ipv6Addr>,
+    pub ipv6_udp_reachable: bool,
+    pub ipv6_port_preserved: bool,
+    pub ipv6_npt_detected: bool,
+    pub ipv6_stun_probed: bool,
     pub lan_ipv4s: Vec<Ipv4Addr>,
     pub upnp_available: bool,
     pub egress_iface: Option<String>,
@@ -117,7 +142,13 @@ impl Default for LocalNatProfile {
             udp_nat: UdpNatType::Unknown,
             external_ipv4: None,
             external_ipv4s: Vec::new(),
+            nat64_prefix: None,
             ipv6_addrs: Vec::new(),
+            ipv6_reflexive_addrs: Vec::new(),
+            ipv6_udp_reachable: false,
+            ipv6_port_preserved: false,
+            ipv6_npt_detected: false,
+            ipv6_stun_probed: false,
             lan_ipv4s: Vec::new(),
             upnp_available: false,
             egress_iface: None,
@@ -125,6 +156,263 @@ impl Default for LocalNatProfile {
             probed_at: Instant::now(),
         }
     }
+}
+
+impl LocalNatProfile {
+    /// Returns true if the local host has any global unicast IPv6 address (interface or reflexive).
+    pub fn has_any_ipv6(&self) -> bool {
+        !self.ipv6_addrs.is_empty() || !self.ipv6_reflexive_addrs.is_empty()
+    }
+
+    /// Returns true when local IPv6 candidates exist and IPv6 UDP has not been confirmed
+    /// unreachable by an IPv6 STUN probe.
+    pub fn has_ipv6_udp_candidate(&self) -> bool {
+        self.has_any_ipv6() && (!self.ipv6_stun_probed || self.ipv6_udp_reachable)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ipv6StunProbeResult {
+    pub reflexive_addrs: Vec<Ipv6Addr>,
+    pub udp_reachable: bool,
+    pub port_preserved: bool,
+    pub npt_detected: bool,
+}
+
+/// Rejects special non-NAT64 IPv6 prefixes (`::/96`, `::ffff:0:0/96`, link-local, multicast),
+/// while permitting RFC 6052 Well-Known Prefix `64:ff9b::/96`, ULA, and carrier GUA `/96`.
+fn is_valid_nat64_prefix_96(prefix: &[u8; 12]) -> bool {
+    if *prefix == [0u8; 12] {
+        return false;
+    }
+    if prefix[0..10] == [0u8; 10] && prefix[10] == 0xff && prefix[11] == 0xff {
+        return false;
+    }
+    if prefix[0] == 0xff {
+        return false;
+    }
+    if prefix[0] == 0xfe && (prefix[1] & 0xc0) == 0x80 {
+        return false;
+    }
+    true
+}
+
+/// Extracts an RFC 6052 / RFC 7050 `/96` NAT64 prefix from resolved `SocketAddr`s by requiring
+/// at least two distinct expected IPv4 addresses (e.g. `192.0.0.170` & `192.0.0.171`) to match
+/// the trailing 4 octets (`[12..16]`) under the exact same 12-byte IPv6 prefix.
+///
+/// Non-`/96` prefixes (`/32`, `/40`, `/48`, `/56`, `/64`), single-sample coincidences,
+/// IPv4-only answers, and invalid prefixes fail closed to `None`.
+pub fn extract_nat64_prefix_96(
+    resolved: &[SocketAddr],
+    expected_v4s: &[Ipv4Addr],
+) -> Option<[u8; 12]> {
+    let mut distinct_expected: Vec<Ipv4Addr> = Vec::new();
+    for &ip in expected_v4s {
+        if !distinct_expected.contains(&ip) {
+            distinct_expected.push(ip);
+        }
+    }
+    if distinct_expected.len() < 2 {
+        return None;
+    }
+
+    let mut prefix_order: Vec<[u8; 12]> = Vec::new();
+    let mut prefix_matches: HashMap<[u8; 12], HashSet<Ipv4Addr>> = HashMap::new();
+
+    for &addr in resolved {
+        let SocketAddr::V6(sa6) = addr else {
+            continue;
+        };
+        let ip6 = *sa6.ip();
+        if ip6.is_loopback() || ip6.is_unspecified() || ip6.is_multicast() {
+            continue;
+        }
+        let octets = ip6.octets();
+        let mut prefix = [0u8; 12];
+        prefix.copy_from_slice(&octets[0..12]);
+        if !is_valid_nat64_prefix_96(&prefix) {
+            continue;
+        }
+        let tail_v4 = Ipv4Addr::new(octets[12], octets[13], octets[14], octets[15]);
+        if !distinct_expected.contains(&tail_v4) {
+            continue;
+        }
+        let set = prefix_matches.entry(prefix).or_insert_with(|| {
+            prefix_order.push(prefix);
+            HashSet::new()
+        });
+        set.insert(tail_v4);
+    }
+
+    for prefix in prefix_order {
+        if prefix_matches
+            .get(&prefix)
+            .is_some_and(|matched| matched.len() >= 2)
+        {
+            return Some(prefix);
+        }
+    }
+    None
+}
+
+/// Zero-allocation O(1) RFC 6052 `/96` NAT64 synthesis: embeds the 4 IPv4 octets into the
+/// trailing 32 bits of `prefix` while preserving `target.port()`.
+pub fn synthesize_nat64_addr(prefix: [u8; 12], target: SocketAddrV4) -> SocketAddrV6 {
+    let mut octets = [0u8; 16];
+    octets[0..12].copy_from_slice(&prefix);
+    octets[12..16].copy_from_slice(&target.ip().octets());
+    SocketAddrV6::new(Ipv6Addr::from(octets), target.port(), 0, 0)
+}
+
+/// Synthesizes an IPv4 `SocketAddr` into a NAT64 `SocketAddr::V6` when `nat64_prefix` is active.
+pub fn maybe_synthesize_nat64_target(
+    nat64_prefix: Option<[u8; 12]>,
+    target: SocketAddr,
+) -> SocketAddr {
+    match (nat64_prefix, target) {
+        (Some(prefix), SocketAddr::V4(v4)) => SocketAddr::V6(synthesize_nat64_addr(prefix, v4)),
+        _ => target,
+    }
+}
+
+/// Parses verified pure-numeric public IPv6 STUN servers (0ms DNS, immune to Fake-IP DNS).
+pub fn numeric_ipv6_stun_targets() -> Vec<SocketAddr> {
+    let mut out = Vec::new();
+    let mut seen: HashSet<Ipv6Addr> = HashSet::new();
+    for raw in DEFAULT_NUMERIC_IPV6_STUN_ADDRS {
+        if let Ok(SocketAddr::V6(sa6)) = raw.parse::<SocketAddr>() {
+            if sa6.port() > 0 && is_public_unicast_ipv6(*sa6.ip()) && seen.insert(*sa6.ip()) {
+                out.push(SocketAddr::V6(sa6));
+            }
+        }
+    }
+    out
+}
+
+/// Ranks observed public unicast IPv6 reflexive addresses by descending frequency, tie-broken
+/// by first-seen order, deduplicated and capped at `cap`.
+pub fn rank_reflexive_ipv6s(samples: &[SocketAddr], cap: usize) -> Vec<Ipv6Addr> {
+    let mut stats: HashMap<Ipv6Addr, (usize, usize)> = HashMap::new();
+    for (order_idx, addr) in samples.iter().enumerate() {
+        if let SocketAddr::V6(sa6) = addr {
+            if sa6.port() == 0 || !is_public_unicast_ipv6(*sa6.ip()) {
+                continue;
+            }
+            stats
+                .entry(*sa6.ip())
+                .and_modify(|(count, _first)| *count += 1)
+                .or_insert((1, order_idx));
+        }
+    }
+    let mut ranked: Vec<(Ipv6Addr, usize, usize)> = stats
+        .into_iter()
+        .map(|(ip, (count, first))| (ip, count, first))
+        .collect();
+    ranked.sort_by_key(|&(_, count, first)| (Reverse(count), first));
+    ranked
+        .into_iter()
+        .take(cap)
+        .map(|(ip, _, _)| ip)
+        .collect()
+}
+
+/// Ranks observed public unicast IPv6 reflexive endpoints (`[ip]:port`) by descending frequency,
+/// tie-broken by first-seen order, deduplicated and capped at `cap`.
+pub fn rank_reflexive_ipv6_endpoints(samples: &[SocketAddr], cap: usize) -> Vec<SocketAddr> {
+    let mut stats: HashMap<SocketAddr, (usize, usize)> = HashMap::new();
+    for (order_idx, &addr) in samples.iter().enumerate() {
+        if let SocketAddr::V6(sa6) = addr {
+            if sa6.port() == 0 || !is_public_unicast_ipv6(*sa6.ip()) {
+                continue;
+            }
+            stats
+                .entry(addr)
+                .and_modify(|(count, _first)| *count += 1)
+                .or_insert((1, order_idx));
+        }
+    }
+    let mut ranked: Vec<(SocketAddr, usize, usize)> = stats
+        .into_iter()
+        .map(|(ep, (count, first))| (ep, count, first))
+        .collect();
+    ranked.sort_by_key(|&(_, count, first)| (Reverse(count), first));
+    ranked
+        .into_iter()
+        .take(cap)
+        .map(|(ep, _, _)| ep)
+        .collect()
+}
+
+/// Summarizes IPv6 STUN samples into reflexive addresses, reachability, port-preservation, and
+/// NPTv6 prefix-rewrite detection (`reflexive` absent from local interface `ipv6_addrs`).
+pub fn summarize_ipv6_stun_samples(
+    local_port: u16,
+    local_v6_addrs: &[Ipv6Addr],
+    samples: &[SocketAddr],
+) -> Ipv6StunProbeResult {
+    let valid: Vec<SocketAddr> = samples
+        .iter()
+        .copied()
+        .filter(|addr| match addr {
+            SocketAddr::V6(sa6) => sa6.port() > 0 && is_public_unicast_ipv6(*sa6.ip()),
+            SocketAddr::V4(_) => false,
+        })
+        .collect();
+    if valid.is_empty() {
+        return Ipv6StunProbeResult::default();
+    }
+    let reflexive_addrs = rank_reflexive_ipv6s(&valid, MAX_IPV6_REFLEXIVE_ADDRS);
+    let port_preserved = local_port > 0 && valid.iter().all(|a| a.port() == local_port);
+    let npt_detected = reflexive_addrs
+        .iter()
+        .any(|ip| !local_v6_addrs.contains(ip));
+    Ipv6StunProbeResult {
+        reflexive_addrs,
+        udp_reachable: true,
+        port_preserved,
+        npt_detected,
+    }
+}
+
+/// Builds deduplicated, priority-ordered L1 IPv6 candidates for signaling:
+/// `[reflexive_v6]:port` (highest priority, NPTv6 multi-egress aware) -> `[local_gua_v6]:port`
+/// (same-subnet / non-NPTv6 fallback), capped at `cap`.
+pub fn build_l1_ipv6_candidates(
+    reflexive: &[SocketAddr],
+    local_v6_addrs: &[Ipv6Addr],
+    local_port: u16,
+    cap: usize,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen: HashSet<SocketAddr> = HashSet::new();
+
+    for &addr in reflexive {
+        if out.len() >= cap {
+            break;
+        }
+        if let SocketAddr::V6(sa6) = addr {
+            if sa6.port() > 0 && is_public_unicast_ipv6(*sa6.ip()) && seen.insert(addr) {
+                out.push(addr.to_string());
+            }
+        }
+    }
+
+    if local_port > 0 {
+        for &ip in local_v6_addrs {
+            if out.len() >= cap {
+                break;
+            }
+            if is_public_unicast_ipv6(ip) {
+                let ep = SocketAddr::new(IpAddr::V6(ip), local_port);
+                if seen.insert(ep) {
+                    out.push(ep.to_string());
+                }
+            }
+        }
+    }
+
+    out
 }
 
 /// Returns true if `ip` falls in known Enterprise ZTNA / Proxy Fake-IP ranges
@@ -1199,7 +1487,128 @@ async fn resolve_stun_hosts_doh_fallback(hosts: &[&str], budget: Duration) -> Ve
     filter_stun_targets(all).0
 }
 
-async fn resolve_fallback_stun_targets(extra_tx: mpsc::Sender<SocketAddr>) {
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn resolve_literal_via_getaddrinfo(ip_literal: &str, port: u16) -> Vec<SocketAddr> {
+    use hbb_common::libc;
+    use std::ffi::CString;
+
+    let Ok(node) = CString::new(ip_literal) else {
+        return Vec::new();
+    };
+    let Ok(service) = CString::new(port.to_string()) else {
+        return Vec::new();
+    };
+
+    // SAFETY: `addrinfo` is a C POD struct; leaving `ai_flags = 0` (without `AI_NUMERICHOST`)
+    // allows Apple Darwin's `libinfo` to synthesize NAT64 IPv6 addresses from IPv4 literals.
+    let mut hints: libc::addrinfo = unsafe { std::mem::zeroed() };
+    hints.ai_family = libc::AF_UNSPEC;
+    hints.ai_socktype = libc::SOCK_DGRAM;
+    hints.ai_flags = 0;
+
+    let mut res: *mut libc::addrinfo = std::ptr::null_mut();
+    let rc = unsafe { libc::getaddrinfo(node.as_ptr(), service.as_ptr(), &hints, &mut res) };
+    if rc != 0 || res.is_null() {
+        return Vec::new();
+    }
+
+    struct AddrInfoGuard(*mut libc::addrinfo);
+    impl Drop for AddrInfoGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { libc::freeaddrinfo(self.0) };
+            }
+        }
+    }
+    let _guard = AddrInfoGuard(res);
+
+    let mut out = Vec::new();
+    let mut cur = res;
+    while !cur.is_null() {
+        let ai = unsafe { &*cur };
+        cur = ai.ai_next;
+        if ai.ai_addr.is_null() {
+            continue;
+        }
+        if ai.ai_family == libc::AF_INET6 {
+            let sin6 =
+                unsafe { std::ptr::read_unaligned(ai.ai_addr as *const libc::sockaddr_in6) };
+            let ip6 = Ipv6Addr::from(sin6.sin6_addr.s6_addr);
+            let p = u16::from_be(sin6.sin6_port);
+            out.push(SocketAddr::V6(SocketAddrV6::new(ip6, p, 0, 0)));
+        } else if ai.ai_family == libc::AF_INET {
+            let sin = unsafe { std::ptr::read_unaligned(ai.ai_addr as *const libc::sockaddr_in) };
+            let ip4 = Ipv4Addr::from(sin.sin_addr.s_addr.to_ne_bytes());
+            let p = u16::from_be(sin.sin_port);
+            out.push(SocketAddr::V4(SocketAddrV4::new(ip4, p)));
+        }
+    }
+    out
+}
+
+/// Discovers an active RFC 7050 / RFC 6052 `/96` NAT64 prefix on IPv6-only networks.
+/// On Apple platforms, first probes Darwin's local `getaddrinfo` literal synthesis (0ms DNS),
+/// then falls back to RFC 7050 `ipv4only.arpa` resolution.
+pub async fn discover_nat64_prefix() -> Option<[u8; 12]> {
+    let expected = [RFC7050_IPV4ONLY_WKA_1, RFC7050_IPV4ONLY_WKA_2];
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        let literal_res = time::timeout(
+            NAT64_DISCOVERY_TIMEOUT,
+            tokio::task::spawn_blocking(|| {
+                let mut addrs = resolve_literal_via_getaddrinfo("192.0.0.170", 3478);
+                addrs.extend(resolve_literal_via_getaddrinfo("192.0.0.171", 3478));
+                addrs
+            }),
+        )
+        .await;
+        if let Ok(Ok(addrs)) = literal_res {
+            if let Some(prefix) = extract_nat64_prefix_96(&addrs, &expected) {
+                return Some(prefix);
+            }
+        }
+    }
+
+    if let Ok(Ok(iter)) =
+        time::timeout(NAT64_DISCOVERY_TIMEOUT, tokio::net::lookup_host("ipv4only.arpa:80")).await
+    {
+        let addrs: Vec<SocketAddr> = iter.collect();
+        if let Some(prefix) = extract_nat64_prefix_96(&addrs, &expected) {
+            return Some(prefix);
+        }
+    }
+
+    None
+}
+
+fn is_route_unreachable_err(err: &std::io::Error) -> bool {
+    if err.kind() == std::io::ErrorKind::AddrNotAvailable {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use hbb_common::libc;
+        matches!(
+            err.raw_os_error(),
+            Some(
+                libc::ENETUNREACH
+                    | libc::EHOSTUNREACH
+                    | libc::EADDRNOTAVAIL
+                    | libc::EAFNOSUPPORT
+            )
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+async fn resolve_fallback_stun_targets(
+    extra_tx: mpsc::Sender<SocketAddr>,
+    nat64_prefix: Option<[u8; 12]>,
+) {
     let (dns_tx, mut dns_rx) = mpsc::channel::<Vec<SocketAddr>>(DEFAULT_STUN_HOSTS.len());
     for &host in DEFAULT_STUN_HOSTS {
         let tx = dns_tx.clone();
@@ -1207,7 +1616,7 @@ async fn resolve_fallback_stun_targets(extra_tx: mpsc::Sender<SocketAddr>) {
             let resolved = match time::timeout(STUN_RESOLVE_TIMEOUT, tokio::net::lookup_host(host))
                 .await
             {
-                Ok(Ok(iter)) => iter.filter(|a| a.is_ipv4()).collect::<Vec<_>>(),
+                Ok(Ok(iter)) => iter.collect::<Vec<_>>(),
                 _ => Vec::new(),
             };
             let _ = tx.send(resolved).await;
@@ -1234,9 +1643,30 @@ async fn resolve_fallback_stun_targets(extra_tx: mpsc::Sender<SocketAddr>) {
         }
     }
 
-    let (valid_dns, fake_count) = filter_stun_targets(raw_addrs);
+    // When operating over NAT64, recover embedded IPv4 addresses from DNS64-synthesized AAAA records
+    // matching our verified `/96` prefix so Fake-IP filtering & deduplication still apply uniformly.
+    let mut normalized_v4: Vec<SocketAddr> = Vec::with_capacity(raw_addrs.len());
+    for addr in raw_addrs {
+        match addr {
+            SocketAddr::V4(_) => normalized_v4.push(addr),
+            SocketAddr::V6(sa6) => {
+                if let Some(prefix) = nat64_prefix {
+                    let octets = sa6.ip().octets();
+                    if octets[0..12] == prefix {
+                        let embedded_v4 =
+                            Ipv4Addr::new(octets[12], octets[13], octets[14], octets[15]);
+                        normalized_v4
+                            .push(SocketAddr::V4(SocketAddrV4::new(embedded_v4, sa6.port())));
+                    }
+                }
+            }
+        }
+    }
+
+    let (valid_dns, fake_count) = filter_stun_targets(normalized_v4);
     for addr in &valid_dns {
-        if extra_tx.send(*addr).await.is_err() {
+        let target = maybe_synthesize_nat64_target(nat64_prefix, *addr);
+        if extra_tx.send(target).await.is_err() {
             return;
         }
     }
@@ -1248,20 +1678,26 @@ async fn resolve_fallback_stun_targets(extra_tx: mpsc::Sender<SocketAddr>) {
             fake_count,
             valid_dns.len()
         );
-        let doh_targets = resolve_stun_hosts_doh_fallback(DEFAULT_STUN_HOSTS, STUN_DOH_TIMEOUT).await;
+        let doh_targets =
+            resolve_stun_hosts_doh_fallback(DEFAULT_STUN_HOSTS, STUN_DOH_TIMEOUT).await;
         for addr in doh_targets {
-            if extra_tx.send(addr).await.is_err() {
+            let target = maybe_synthesize_nat64_target(nat64_prefix, addr);
+            if extra_tx.send(target).await.is_err() {
                 return;
             }
         }
     }
 }
 
-/// Fast single-socket STUN external address probe against verified numeric public STUN nodes.
+/// Fast single-socket STUN external address probe against verified numeric public STUN nodes,
+/// with optional RFC 6052 `/96` NAT64 target synthesis when `socket` is bound to `[::]:0`.
 /// Probes sequentially (one target at a time, 300ms per step, 1200ms total cap) so sequential
 /// symmetric NATs (`EdmSeq`) consume only 1 port mapping instead of N, keeping L4 port
 /// prediction centered with zero stride drift.
-pub async fn probe_socket_external_addr(socket: &UdpSocket) -> Option<SocketAddr> {
+pub async fn probe_socket_external_addr_with_nat64(
+    socket: &UdpSocket,
+    nat64_prefix: Option<[u8; 12]>,
+) -> Option<SocketAddr> {
     const PER_TARGET_WAIT: Duration = Duration::from_millis(300);
     let targets = numeric_stun_targets();
     if targets.is_empty() {
@@ -1272,11 +1708,12 @@ pub async fn probe_socket_external_addr(socket: &UdpSocket) -> Option<SocketAddr
     let mut pending: HashMap<[u8; 12], SocketAddr> = HashMap::with_capacity(targets.len());
     let mut buf = [0u8; 512];
 
-    for target in targets {
+    for raw_target in targets {
         let now = time::Instant::now();
         if now >= deadline {
             return None;
         }
+        let target = maybe_synthesize_nat64_target(nat64_prefix, raw_target);
         let mut tx_id = [0u8; 12];
         rand::thread_rng().fill_bytes(&mut tx_id);
         let req = build_stun_binding_request(&tx_id);
@@ -1316,33 +1753,198 @@ pub async fn probe_socket_external_addr(socket: &UdpSocket) -> Option<SocketAddr
     None
 }
 
-pub async fn probe_udp_nat_single_socket() -> (UdpNatType, Vec<Ipv4Addr>) {
-    let Ok(socket) = UdpSocket::bind("0.0.0.0:0").await else {
-        return (UdpNatType::Unknown, Vec::new());
-    };
+/// Fast single-socket STUN external IPv4 address probe (native IPv4 socket).
+#[allow(dead_code)]
+pub async fn probe_socket_external_addr(socket: &UdpSocket) -> Option<SocketAddr> {
+    probe_socket_external_addr_with_nat64(socket, None).await
+}
 
+async fn probe_socket_ipv6_stun_samples(
+    socket: &UdpSocket,
+    early_settle: Duration,
+    retry_after: Duration,
+    total_timeout: Duration,
+) -> Vec<SocketAddr> {
+    let targets = numeric_ipv6_stun_targets();
+    if targets.is_empty() {
+        return Vec::new();
+    }
+
+    let mut pending: HashMap<[u8; 12], SocketAddr> = HashMap::with_capacity(targets.len());
+    for target in targets {
+        let mut tx_id = [0u8; 12];
+        rand::thread_rng().fill_bytes(&mut tx_id);
+        let req = build_stun_binding_request(&tx_id);
+        if socket.send_to(&req, target).await.is_ok() {
+            pending.insert(tx_id, target);
+        }
+    }
+    if pending.is_empty() {
+        return Vec::new();
+    }
+
+    let started = Instant::now();
+    let deadline = time::Instant::now() + total_timeout;
+    let mut retried = false;
+    let mut responded_servers: HashSet<SocketAddr> = HashSet::with_capacity(pending.len());
+    let mut samples: Vec<SocketAddr> = Vec::with_capacity(pending.len());
+    let mut buf = [0u8; 512];
+
+    while !pending.is_empty() {
+        let now = time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        if responded_servers.len() >= 2 && started.elapsed() >= early_settle {
+            break;
+        }
+
+        let next_wait = if !retried {
+            let retry_at = time::Instant::from_std(started) + retry_after;
+            if now >= retry_at {
+                retried = true;
+                if responded_servers.len() < 2 {
+                    for (tx_id, target) in &pending {
+                        let req = build_stun_binding_request(tx_id);
+                        let _ = socket.send_to(&req, target).await;
+                    }
+                }
+                deadline.saturating_duration_since(now)
+            } else {
+                retry_at.saturating_duration_since(now)
+            }
+        } else {
+            deadline.saturating_duration_since(now)
+        };
+
+        // Also cap sleep at `early_settle` once >=2 servers responded so we exit right at 250ms.
+        let wait_cap = if responded_servers.len() >= 2 {
+            let settle_at = time::Instant::from_std(started) + early_settle;
+            next_wait.min(settle_at.saturating_duration_since(now))
+        } else {
+            next_wait
+        };
+
+        match time::timeout(wait_cap, socket.recv_from(&mut buf)).await {
+            Ok(Ok((n, _from))) if n >= STUN_HEADER_LEN => {
+                let mut tx_id = [0u8; 12];
+                tx_id.copy_from_slice(&buf[8..20]);
+                if let Some(target) = pending.get(&tx_id).copied() {
+                    if let Some(mapped) = parse_stun_binding_response(&buf[..n], &tx_id) {
+                        pending.remove(&tx_id);
+                        if let SocketAddr::V6(sa6) = mapped {
+                            if sa6.port() > 0 && is_public_unicast_ipv6(*sa6.ip()) {
+                                responded_servers.insert(target);
+                                samples.push(mapped);
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) => break,
+            Err(_) => {
+                if responded_servers.len() >= 2 && started.elapsed() >= early_settle {
+                    break;
+                }
+                if !retried && started.elapsed() >= retry_after {
+                    retried = true;
+                    if responded_servers.len() < 2 {
+                        for (tx_id, target) in &pending {
+                            let req = build_stun_binding_request(tx_id);
+                            let _ = socket.send_to(&req, target).await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    samples
+}
+
+/// Fast single-socket IPv6 STUN reflexive endpoint probe against pure-numeric IPv6 STUN servers.
+/// Early-stops after >=2 distinct server responses once `250ms` have elapsed (hard cap `450ms`)
+/// so dual-egress NPTv6 prefixes are captured without delaying Stage 1 TTFF.
+pub async fn probe_socket_external_ipv6_addrs(socket: &UdpSocket) -> Vec<SocketAddr> {
+    let samples = probe_socket_ipv6_stun_samples(
+        socket,
+        SOCKET_IPV6_STUN_EARLY_SETTLE,
+        SOCKET_IPV6_STUN_RETRY_AFTER,
+        SOCKET_IPV6_STUN_MAX_TIMEOUT,
+    )
+    .await;
+    rank_reflexive_ipv6_endpoints(&samples, MAX_IPV6_REFLEXIVE_ADDRS)
+}
+
+/// Orthogonal IPv6 UDP STUN probe run concurrently inside `NatProfileCache::probe_and_store()`.
+/// Detects IPv6 UDP reachability, NPTv6 prefix rewriting, and port preservation on `[::]:0`.
+pub async fn probe_ipv6_udp_stun(local_v6_addrs: &[Ipv6Addr]) -> Ipv6StunProbeResult {
+    if local_v6_addrs.is_empty() {
+        return Ipv6StunProbeResult::default();
+    }
+    let Ok(socket) = UdpSocket::bind("[::]:0").await else {
+        return Ipv6StunProbeResult::default();
+    };
+    let local_port = socket.local_addr().map(|a| a.port()).unwrap_or(0);
+    let started = Instant::now();
+    let samples = probe_socket_ipv6_stun_samples(
+        &socket,
+        IPV6_STUN_SETTLE_AFTER,
+        IPV6_STUN_RETRY_AFTER,
+        IPV6_STUN_PROBE_TIMEOUT,
+    )
+    .await;
+    let res = summarize_ipv6_stun_samples(local_port, local_v6_addrs, &samples);
+    log::info!(
+        "vibe_p2p nat_probe_v6: reachable={} reflexive={} npt={} port_preserved={} samples={} elapsed_ms={}",
+        res.udp_reachable,
+        res.reflexive_addrs.len(),
+        res.npt_detected,
+        res.port_preserved,
+        samples.len(),
+        started.elapsed().as_millis()
+    );
+    res
+}
+
+async fn run_ipv4_stun_loop(
+    socket: &UdpSocket,
+    nat64_prefix: Option<[u8; 12]>,
+) -> (UdpNatType, Vec<Ipv4Addr>, usize, bool) {
     // Probe verified numeric public STUN nodes immediately (0ms DNS wait, immune to ZTNA Fake-IP).
     let numeric_targets = numeric_stun_targets();
     let mut seen_ips: HashSet<IpAddr> = HashSet::new();
     let mut pending: HashMap<[u8; 12], (usize, SocketAddr)> =
         HashMap::with_capacity(numeric_targets.len() + DEFAULT_STUN_HOSTS.len());
     let mut send_idx: usize = 0;
-    for target in numeric_targets {
+    let mut route_err_count: usize = 0;
+
+    for raw_target in numeric_targets {
+        let target = maybe_synthesize_nat64_target(nat64_prefix, raw_target);
         if !seen_ips.insert(target.ip()) {
             continue;
         }
         let mut tx_id = [0u8; 12];
         rand::thread_rng().fill_bytes(&mut tx_id);
         let req = build_stun_binding_request(&tx_id);
-        if socket.send_to(&req, target).await.is_ok() {
-            pending.insert(tx_id, (send_idx, target));
-            send_idx += 1;
+        match socket.send_to(&req, target).await {
+            Ok(_) => {
+                pending.insert(tx_id, (send_idx, target));
+                send_idx += 1;
+            }
+            Err(err) => {
+                if is_route_unreachable_err(&err) {
+                    route_err_count += 1;
+                }
+            }
         }
     }
     if pending.is_empty() {
-        return (UdpNatType::UdpBlocked, Vec::new());
+        return (UdpNatType::UdpBlocked, Vec::new(), 0, route_err_count > 0);
     }
 
+    let sent_ok_count = send_idx;
     let started = Instant::now();
     let deadline = time::Instant::now() + STUN_PROBE_TOTAL_TIMEOUT;
     let mut retried = false;
@@ -1377,7 +1979,7 @@ pub async fn probe_udp_nat_single_socket() -> (UdpNatType, Vec<Ipv4Addr>) {
                 }
                 if samples.len() < 2 {
                     let (etx, erx) = mpsc::channel::<SocketAddr>(16);
-                    tokio::spawn(resolve_fallback_stun_targets(etx));
+                    tokio::spawn(resolve_fallback_stun_targets(etx, nat64_prefix));
                     extra_rx = Some(erx);
                 }
                 deadline.saturating_duration_since(now)
@@ -1446,7 +2048,7 @@ pub async fn probe_udp_nat_single_socket() -> (UdpNatType, Vec<Ipv4Addr>) {
                             }
                             if samples.len() < 2 {
                                 let (etx, erx) = mpsc::channel::<SocketAddr>(16);
-                                tokio::spawn(resolve_fallback_stun_targets(etx));
+                                tokio::spawn(resolve_fallback_stun_targets(etx, nat64_prefix));
                                 extra_rx = Some(erx);
                             }
                         } else {
@@ -1461,13 +2063,55 @@ pub async fn probe_udp_nat_single_socket() -> (UdpNatType, Vec<Ipv4Addr>) {
     let nat = classify_udp_nat_ordered(&samples);
     let external_ipv4s = rank_external_ipv4s(&samples);
     log::info!(
-        "vibe_p2p nat_probe: udp_nat={} samples={} egress_ips={} elapsed_ms={}",
+        "vibe_p2p nat_probe: udp_nat={} nat64={} sent={} samples={} egress_ips={} elapsed_ms={}",
         nat.as_wire_str(),
+        nat64_prefix.is_some(),
+        sent_ok_count,
         samples.len(),
         external_ipv4s.len(),
         started.elapsed().as_millis()
     );
-    (nat, external_ipv4s)
+    (nat, external_ipv4s, sent_ok_count, false)
+}
+
+pub async fn probe_udp_nat_single_socket() -> (UdpNatType, Vec<Ipv4Addr>, Option<[u8; 12]>) {
+    let mut try_nat64 = false;
+
+    match UdpSocket::bind("0.0.0.0:0").await {
+        Ok(socket) => {
+            let (nat, external_ipv4s, sent_ok, route_err) = run_ipv4_stun_loop(&socket, None).await;
+            if sent_ok > 0 {
+                return (nat, external_ipv4s, None);
+            }
+            if route_err || sent_ok == 0 {
+                try_nat64 = true;
+            }
+        }
+        Err(_) => {
+            try_nat64 = true;
+        }
+    }
+
+    if try_nat64 {
+        if let Some(prefix) = discover_nat64_prefix().await {
+            if let Ok(sock6) = UdpSocket::bind("[::]:0").await {
+                let (nat, external_ipv4s, sent_ok, _) =
+                    run_ipv4_stun_loop(&sock6, Some(prefix)).await;
+                if sent_ok > 0 {
+                    return (nat, external_ipv4s, Some(prefix));
+                }
+                log::info!(
+                    "vibe_p2p nat_probe: nat64=true send_ok=0 udp_nat=udp_blocked (no route)"
+                );
+                return (UdpNatType::UdpBlocked, Vec::new(), Some(prefix));
+            }
+        }
+        log::info!(
+            "vibe_p2p nat_probe: ipv4_send_ok=0 nat64=false udp_nat=udp_blocked (no route)"
+        );
+    }
+
+    (UdpNatType::UdpBlocked, Vec::new(), None)
 }
 
 struct ResetAtomicBoolOnDrop<'a>(&'a AtomicBool);
@@ -1506,11 +2150,14 @@ impl NatProfileCache {
     }
 
     fn effective_ttl(&self, profile: &LocalNatProfile) -> Duration {
-        if profile.udp_nat == UdpNatType::Unknown
-            && profile.external_ipv4.is_none()
-            && profile.ipv6_addrs.is_empty()
-        {
-            self.negative_ttl
+        if matches!(profile.udp_nat, UdpNatType::Unknown | UdpNatType::UdpBlocked) {
+            if !profile.ipv6_udp_reachable && profile.ipv6_addrs.is_empty() {
+                self.negative_ttl
+            } else {
+                NAT_PARTIAL_NEGATIVE_CACHE_TTL
+                    .min(self.ttl)
+                    .max(self.negative_ttl)
+            }
         } else {
             self.ttl
         }
@@ -1588,21 +2235,33 @@ impl NatProfileCache {
         }
         let started_gen = self.generation.load(Ordering::Acquire);
 
-        let ((udp_nat, external_ipv4s), ipv6_addrs, (lan_ipv4s, egress_iface, physical_ifaces), gateway_ext_ipv4) =
-            tokio::join!(
-                probe_udp_nat_single_socket(),
-                discover_public_ipv6(),
-                async {
-                    tokio::task::spawn_blocking(|| {
-                        let lan = collect_lan_ipv4s();
-                        let (egress, phys) = collect_network_interface_overview();
-                        (lan, egress, phys)
-                    })
-                    .await
-                    .unwrap_or_else(|_| (Vec::new(), None, Vec::new()))
-                },
-                super::upnp::probe_gateway_external_ipv4(),
-            );
+        let (
+            (udp_nat, external_ipv4s, nat64_prefix),
+            (ipv6_addrs, ipv6_stun, ipv6_stun_probed),
+            (lan_ipv4s, egress_iface, physical_ifaces),
+            gateway_ext_ipv4,
+        ) = tokio::join!(
+            probe_udp_nat_single_socket(),
+            async {
+                let addrs = discover_public_ipv6().await;
+                if addrs.is_empty() {
+                    (addrs, Ipv6StunProbeResult::default(), false)
+                } else {
+                    let res = probe_ipv6_udp_stun(&addrs).await;
+                    (addrs, res, true)
+                }
+            },
+            async {
+                tokio::task::spawn_blocking(|| {
+                    let lan = collect_lan_ipv4s();
+                    let (egress, phys) = collect_network_interface_overview();
+                    (lan, egress, phys)
+                })
+                .await
+                .unwrap_or_else(|_| (Vec::new(), None, Vec::new()))
+            },
+            super::upnp::probe_gateway_external_ipv4(),
+        );
         let external_ipv4 = external_ipv4s.first().copied();
         let upnp_available = gateway_ext_ipv4
             .is_some_and(|ext_ip| super::upnp::verify_mapping_not_cgnat(ext_ip, external_ipv4));
@@ -1610,7 +2269,13 @@ impl NatProfileCache {
             udp_nat,
             external_ipv4,
             external_ipv4s,
+            nat64_prefix,
             ipv6_addrs,
+            ipv6_reflexive_addrs: ipv6_stun.reflexive_addrs,
+            ipv6_udp_reachable: ipv6_stun.udp_reachable,
+            ipv6_port_preserved: ipv6_stun.port_preserved,
+            ipv6_npt_detected: ipv6_stun.npt_detected,
+            ipv6_stun_probed,
             lan_ipv4s,
             upnp_available,
             egress_iface,
@@ -2414,5 +3079,174 @@ mod tests {
                 && e.ipv4.iter().any(|&(ip, prefix)| ip == Ipv4Addr::LOCALHOST && prefix == 8)
         });
         assert!(has_lo_v4, "expected UP loopback interface with 127.0.0.1/8");
+    }
+
+    #[test]
+    fn nat64_rfc7050_prefix_extraction_synthesis_and_non_96_safe_fallback() {
+        let expected = [RFC7050_IPV4ONLY_WKA_1, RFC7050_IPV4ONLY_WKA_2];
+
+        // 1. Standard RFC 6052 Well-Known Prefix `64:ff9b::/96`
+        let wkp_addrs = vec![
+            "[64:ff9b::192.0.0.170]:80".parse::<SocketAddr>().unwrap(),
+            "[64:ff9b::192.0.0.171]:80".parse::<SocketAddr>().unwrap(),
+        ];
+        let wkp_prefix = extract_nat64_prefix_96(&wkp_addrs, &expected)
+            .expect("WKP 64:ff9b::/96 must extract cleanly");
+        assert_eq!(wkp_prefix, [0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0]);
+
+        let synth = synthesize_nat64_addr(
+            wkp_prefix,
+            SocketAddrV4::new(Ipv4Addr::new(162, 159, 207, 0), 3478),
+        );
+        assert_eq!(synth.to_string(), "[64:ff9b::a29f:cf00]:3478");
+        assert_eq!(
+            maybe_synthesize_nat64_target(
+                Some(wkp_prefix),
+                "74.125.250.129:19302".parse().unwrap()
+            ),
+            "[64:ff9b::4a7d:fa81]:19302".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            maybe_synthesize_nat64_target(None, "74.125.250.129:19302".parse().unwrap()),
+            "74.125.250.129:19302".parse::<SocketAddr>().unwrap()
+        );
+
+        // 2. Carrier-specific GUA `/96` prefix (e.g. `2409:8c00:64::/96`)
+        let carrier_addrs = vec![
+            "[2409:8c00:64::c000:aa]:3478".parse::<SocketAddr>().unwrap(),
+            "[2409:8c00:64::c000:ab]:3478".parse::<SocketAddr>().unwrap(),
+        ];
+        let carrier_prefix = extract_nat64_prefix_96(&carrier_addrs, &expected)
+            .expect("carrier GUA /96 must extract cleanly");
+        let synth_carrier = synthesize_nat64_addr(
+            carrier_prefix,
+            SocketAddrV4::new(Ipv4Addr::new(203, 0, 113, 42), 51234),
+        );
+        assert_eq!(
+            synth_carrier,
+            "[2409:8c00:64::cb00:712a]:51234"
+                .parse::<SocketAddrV6>()
+                .unwrap()
+        );
+
+        // 3. Non-`/96` prefixes (RFC 6052 `/64`, `/48`, `/32`) MUST fail safely to `None`!
+        //    In `/64`, IPv4 bytes live at [9..13] (with byte 8 = u=0, bytes 13..16 = suffix 0).
+        let prefix_64_addrs = vec![
+            "[2001:db8:1234:5678:00c0:0000:aa00:0000]:80"
+                .parse::<SocketAddr>()
+                .unwrap(),
+            "[2001:db8:1234:5678:00c0:0000:ab00:0000]:80"
+                .parse::<SocketAddr>()
+                .unwrap(),
+        ];
+        assert_eq!(extract_nat64_prefix_96(&prefix_64_addrs, &expected), None);
+
+        // 4. Single-sample match, disjoint prefixes, IPv4-only, and IPv4-mapped `::ffff:0:0/96` -> `None`.
+        assert_eq!(extract_nat64_prefix_96(&wkp_addrs[..1], &expected), None);
+        let disjoint = vec![
+            "[64:ff9b::192.0.0.170]:80".parse::<SocketAddr>().unwrap(),
+            "[2409:8c00:64::192.0.0.171]:80"
+                .parse::<SocketAddr>()
+                .unwrap(),
+        ];
+        assert_eq!(extract_nat64_prefix_96(&disjoint, &expected), None);
+        let v4_only = vec![
+            "192.0.0.170:80".parse::<SocketAddr>().unwrap(),
+            "192.0.0.171:80".parse::<SocketAddr>().unwrap(),
+        ];
+        assert_eq!(extract_nat64_prefix_96(&v4_only, &expected), None);
+        let v4_mapped = vec![
+            "[::ffff:192.0.0.170]:80".parse::<SocketAddr>().unwrap(),
+            "[::ffff:192.0.0.171]:80".parse::<SocketAddr>().unwrap(),
+        ];
+        assert_eq!(extract_nat64_prefix_96(&v4_mapped, &expected), None);
+        let link_local = vec![
+            "[fe80::192.0.0.170]:80".parse::<SocketAddr>().unwrap(),
+            "[fe80::192.0.0.171]:80".parse::<SocketAddr>().unwrap(),
+        ];
+        assert_eq!(extract_nat64_prefix_96(&link_local, &expected), None);
+    }
+
+    #[test]
+    fn ipv6_stun_summary_nptv6_detection_port_preservation_and_candidate_ordering() {
+        // All numeric IPv6 STUN defaults parse as valid global unicast IPv6 targets.
+        let targets = numeric_ipv6_stun_targets();
+        assert_eq!(targets.len(), DEFAULT_NUMERIC_IPV6_STUN_ADDRS.len());
+
+        let local_gua: Ipv6Addr = "2404:f801:10:132::abcd".parse().unwrap();
+        let npt_egress_1: Ipv6Addr = "2404:f801:8050:1::abcd".parse().unwrap();
+        let npt_egress_3: Ipv6Addr = "2404:f801:8050:3::abcd".parse().unwrap();
+
+        // Multi-egress NPTv6 preserving port 51234 across 2 external prefixes.
+        let samples = vec![
+            SocketAddr::new(IpAddr::V6(npt_egress_3), 51234),
+            SocketAddr::new(IpAddr::V6(npt_egress_1), 51234),
+            SocketAddr::new(IpAddr::V6(npt_egress_1), 51234),
+            SocketAddr::new(IpAddr::V6("fe80::1".parse().unwrap()), 51234), // link-local ignored
+        ];
+        let summary = summarize_ipv6_stun_samples(51234, &[local_gua], &samples);
+        assert!(summary.udp_reachable);
+        assert!(summary.port_preserved);
+        assert!(summary.npt_detected);
+        // Frequency ranking puts npt_egress_1 (count=2) before npt_egress_3 (count=1).
+        assert_eq!(summary.reflexive_addrs, vec![npt_egress_1, npt_egress_3]);
+
+        // Direct non-NPTv6 GUA (reflexive matches local interface) with translated port -> npt=false, port_preserved=false.
+        let translated = vec![SocketAddr::new(IpAddr::V6(local_gua), 60001)];
+        let direct_summary = summarize_ipv6_stun_samples(51234, &[local_gua], &translated);
+        assert!(direct_summary.udp_reachable);
+        assert!(!direct_summary.port_preserved);
+        assert!(!direct_summary.npt_detected);
+
+        // Candidate ordering: reflexive first (preserving rank), local GUA fallback after, deduplicated.
+        let reflexive_eps = rank_reflexive_ipv6_endpoints(&samples, MAX_IPV6_REFLEXIVE_ADDRS);
+        let cands = build_l1_ipv6_candidates(&reflexive_eps, &[local_gua], 51234, 6);
+        assert_eq!(
+            cands,
+            vec![
+                format!("[{npt_egress_1}]:51234"),
+                format!("[{npt_egress_3}]:51234"),
+                format!("[{local_gua}]:51234"),
+            ]
+        );
+    }
+
+    #[test]
+    fn nat_profile_cache_anti_poisoning_negative_ttls_for_udp_blocked_and_unknown() {
+        let cache = NatProfileCache::with_ttls(Duration::from_secs(300), Duration::from_secs(15));
+        let v6: Ipv6Addr = "2409:8a00:1234::1".parse().unwrap();
+
+        // 1. Both stacks unreachable (UdpBlocked + no IPv6) -> 15s (NEVER 300s!)
+        let blocked_no_v6 = LocalNatProfile {
+            udp_nat: UdpNatType::UdpBlocked,
+            ..Default::default()
+        };
+        assert_eq!(cache.effective_ttl(&blocked_no_v6), Duration::from_secs(15));
+
+        // 2. IPv4 UdpBlocked WITH IPv6 interface/reachable -> 30s (NEVER 300s!)
+        let blocked_with_v6 = LocalNatProfile {
+            udp_nat: UdpNatType::UdpBlocked,
+            ipv6_addrs: vec![v6],
+            ipv6_udp_reachable: true,
+            ..Default::default()
+        };
+        assert_eq!(cache.effective_ttl(&blocked_with_v6), Duration::from_secs(30));
+
+        // 3. IPv4 Unknown WITH IPv6 -> 30s (NEVER 300s!)
+        let unknown_with_v6 = LocalNatProfile {
+            udp_nat: UdpNatType::Unknown,
+            ipv6_addrs: vec![v6],
+            ..Default::default()
+        };
+        assert_eq!(cache.effective_ttl(&unknown_with_v6), Duration::from_secs(30));
+
+        // 4. Verified IPv4 NAT (Eim / EdmSeq / EdmRand) -> 300s positive TTL.
+        let valid_edm = LocalNatProfile {
+            udp_nat: UdpNatType::EdmRand,
+            external_ipv4: Some(Ipv4Addr::new(198, 51, 100, 9)),
+            external_ipv4s: vec![Ipv4Addr::new(198, 51, 100, 9)],
+            ..Default::default()
+        };
+        assert_eq!(cache.effective_ttl(&valid_edm), Duration::from_secs(300));
     }
 }
