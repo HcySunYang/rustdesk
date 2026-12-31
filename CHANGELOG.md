@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed
+- **官网 Portal v4 常见问题页重构与全站 5 页导航/多端联系弹窗统一（PV4.2）**：
+  - **常见问题页 Apple 极简重构**（`portal/faq.html`、`portal/src/styles/pages.css`）：按 Figma `03 · FAQ Page` 重构为纯净亮白 Hero + `#F5F5F7` 浅雾灰 2×2 四大分类卡片（`支持平台与内测`、`日常使用与多端接管`、`连接与流量`、`隐私安全、键鼠共享与联动作息`）共 12 条人话问答及底部白色扫码引导条，实现全站用户可见文案零底层技术黑话、零 Emoji，准确呈现 Mac 与 iPhone/iPad 已开放及 Windows/Android 筹备内测口径，并保留 `data-release-macos` 与 `data-download-link` 动态水合钩子。
+  - **全站 5 页统一壳层与多端联系弹窗**（`portal/index.html`、`portal/faq.html`、`portal/network.html`、`portal/tailscale.html`、`portal/src/styles/pages.css`）：将 `network.html` 与 `tailscale.html` 顶栏收口为统一 5 项导航（补齐移动端独立「获取」入口与 `theme-color: #ffffff`）、补全 `index.html` 页脚「首页」链接使全站 5 页共享完全一致的单行页脚（`VibeRemote · 跨设备远程桌面与多机协作`）与新版 `#contact-modal`（Figma `04 · Contact & Beta Modal`），同时保持 `/network.html`、`/tailscale.html` 与 `/tailscale-agent-guide.md` 既有技术正文与交互功能零破坏；清理旧版联系弹窗遗留样式并补充窄屏响应式留白，全站通过 `npm run check`、零黑话/零 Emoji 扫描与 `390px` / `800px` / `1440px` 多视口浏览器验收。
 - **官网 Portal v4 Apple 极简重构：样式体系、6 屏首页与 8 模块全部功能页（PV4.1）**：
   - **Apple 极简令牌与共享壳层**（`portal/src/styles/{tokens,layout,pages,motion}.css`）：切换至 `#FFFFFF` / `#F5F5F7` 交替大留白与胶囊按钮体系，重构 68px 磨玻璃顶栏（5 项导航单行不换行、移动端「获取」语义独立唤起 `#contact-modal` 不直下 `.dmg`）、88px 单行页脚与多端内测联系弹窗，并完整保留 `faq.html` / `network.html` / `tailscale.html` 兼容样式。
   - **6 屏首页与 8 模块全部功能页**（`portal/index.html`、`portal/features.html`）：全面去技术黑话与零 Emoji（统一 1.75px 线性内联 SVG），以高保真真实客户端界面取代旧版锁屏截图（左侧边栏工作台、浅色双行顶栏与浅色磨玻璃控制中心 + 蓝圆悬浮球、对称双栏文件快传、浅色防窥开关、`K03`/`D01` 双机协作），并在首页 Hero、第 3 屏与全部功能页模块 02 三处统一复用单一 `Component/iPhone Remote Darkroom` 视觉组件；完整保留 `/releases/latest.json` 水合钩子与 4 端下载矩阵（macOS 直接下载、iPhone/iPad TestFlight 联系获取、Windows/Android 筹备内测预约）。

@@ -6,10 +6,9 @@
     <title>常见问题 — VibeRemote</title>
     <meta
       name="description"
-      content="VibeRemote 常见问题：Apple Silicon 芯片与 macOS 12.3+ 要求、内测邀请码、跨 Mac 键鼠共享与硬逃逸、联动作息（一键锁全桌、勿扰快捷指令、护电保活与有线 WoL）及企业网穿透说明。"
+      content="VibeRemote 常见问题：支持哪些设备与多端内测获取、同账号自动发现与多端接管、复杂网络稳连与流量控制、工位隐私防窥、跨 Mac 键鼠共享与双机联动作息。"
     />
-    <meta name="theme-color" content="#f4f7fc" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#0b101d" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#ffffff" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   </head>
@@ -17,7 +16,7 @@
     <header class="site-nav">
       <div class="container site-nav__inner">
         <a href="/" class="brand" aria-label="VibeRemote 返回首页">
-          <svg class="brand__mark" width="32" height="32" viewBox="0 0 128 128" fill="none" aria-hidden="true" focusable="false">
+          <svg class="brand__mark" width="30" height="30" viewBox="0 0 128 128" fill="none" aria-hidden="true" focusable="false">
             <defs>
               <linearGradient id="vprism-nav" x1="12" y1="12" x2="116" y2="116" gradientUnits="userSpaceOnUse">
                 <stop offset="0" stop-color="#312E81" />
@@ -25,9 +24,9 @@
                 <stop offset="1" stop-color="#38BDF8" />
               </linearGradient>
             </defs>
-            <path d="M64 8C89 8 103 8 111.5 16.5C120 25 120 39 120 64C120 89 120 103 111.5 111.5C103 120 89 120 64 120C39 120 25 120 16.5 111.5C8 103 8 89 8 64C8 39 8 25 16.5 16.5C25 8 39 8 64 8Z" fill="url(#vprism-nav)" />
-            <path d="M33 41H48L71 89H56L33 41Z" fill="#FFFFFF" fill-opacity="0.68" />
-            <path d="M80 41H95L71 89H56L80 41Z" fill="#FFFFFF" fill-opacity="0.94" />
+            <path d="M 64 8 C 89 8 103 8 111.5 16.5 C 120 25 120 39 120 64 C 120 89 120 103 111.5 111.5 C 103 120 89 120 64 120 C 39 120 25 120 16.5 111.5 C 8 103 8 89 8 64 C 8 39 8 25 16.5 16.5 C 25 8 39 8 64 8 Z" fill="url(#vprism-nav)" />
+            <path d="M 33 41 H 48 L 71 89 H 56 L 33 41 Z" fill="#FFFFFF" fill-opacity="0.68" />
+            <path d="M 80 41 H 95 L 71 89 H 56 L 80 41 Z" fill="#FFFFFF" fill-opacity="0.94" />
             <circle cx="94.5" cy="34.5" r="3" fill="#34D399" />
           </svg>
           <span class="brand__name">VibeRemote</span>
@@ -35,134 +34,174 @@
 
         <nav class="site-nav__links" aria-label="主导航">
           <a href="/" class="site-nav__link">首页</a>
-          <a href="/features.html" class="site-nav__link">全部能力</a>
-          <a href="/network.html" class="site-nav__link">网络与安全</a>
-          <a href="/tailscale.html" class="site-nav__link">Tailscale 指南</a>
+          <a href="/features.html" class="site-nav__link">全部功能</a>
+          <a href="/#platforms" class="site-nav__link">多端下载</a>
           <a href="/faq.html" class="site-nav__link is-active" aria-current="page">常见问题</a>
           <button type="button" class="site-nav__link site-nav__link--contact" data-contact-open>联系我们</button>
         </nav>
 
         <div class="site-nav__actions">
-          <div class="nav-mobile-links" aria-label="快捷导航">
-            <a href="/features.html" class="nav-mobile-link">能力</a>
-            <a href="/network.html" class="nav-mobile-link">网络</a>
-            <a href="/tailscale.html" class="nav-mobile-link">Tailscale</a>
+          <nav class="nav-mobile-links" aria-label="快捷导航">
+            <a href="/features.html" class="nav-mobile-link">功能</a>
+            <a href="/#platforms" class="nav-mobile-link">多端</a>
             <a href="/faq.html" class="nav-mobile-link is-active">问答</a>
-          </div>
-          <a href="/releases/VibeRemote-1.5.52-arm64.dmg" download data-download-link class="nav-cta" aria-label="下载 macOS 版">
-            <svg class="icon-apple" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">
-              <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.78-.96 2.84 1.04.08 2.08-.52 2.72-1.3" />
+          </nav>
+          <a
+            href="/releases/VibeRemote-1.5.53-arm64.dmg"
+            download
+            data-download-link
+            class="nav-cta nav-cta--desktop"
+            aria-label="下载 macOS 版"
+          >
+            <svg class="icon-apple" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">
+              <path d="M 18.71 19.5 c -.83 1.24 -1.71 2.45 -3.05 2.47 -1.34 .03 -1.77 -.79 -3.29 -.79 -1.53 0 -2 .77 -3.27 .82 -1.31 .05 -2.3 -1.32 -3.14 -2.53 C 4.25 17 2.94 12.45 4.7 9.39 c .87 -1.52 2.43 -2.48 4.12 -2.51 1.28 -.02 2.5 .87 3.29 .87 .78 0 2.26 -1.07 3.81 -.91 .65 .03 2.47 .26 3.64 1.98 -.09 .06 -2.17 1.28 -2.15 3.81 .03 3.02 2.65 4.03 2.68 4.04 -.03 .07 -.42 1.44 -1.38 2.83 M 15.97 6.33 c .64 -.78 1.08 -1.86 .96 -2.94 -.93 .04 -2.06 .62 -2.72 1.4 -.58 .68 -1.1 1.78 -.96 2.84 1.04 .08 2.08 -.52 2.72 -1.3" />
             </svg>
             <span class="nav-cta__full">下载 macOS 版</span>
-            <span class="nav-cta__short" aria-hidden="true">下载</span>
           </a>
+          <button
+            type="button"
+            class="nav-cta nav-cta--mobile"
+            data-contact-open
+          >
+            获取
+          </button>
         </div>
       </div>
     </header>
 
     <main>
-      <section class="sub-hero">
-        <div class="container">
-          <span class="sub-hero__badge">FAQ · 坦诚回答每一个顾虑</span>
-          <h1 class="sub-hero__title">常见问题</h1>
-          <p class="sub-hero__desc">芯片要求、内测方式、网络穿透、断网恢复与快捷键边界，一次讲清。</p>
+      <!-- FAQ Hero (White · Figma 03 · 80:309) -->
+      <section class="faq-hero" aria-labelledby="faq-title">
+        <div class="container faq-hero__inner">
+          <span class="band__kicker band__kicker--neutral">FAQ · 坦诚回答你的每一个问题</span>
+          <h1 id="faq-title" class="faq-hero__title">常见问题</h1>
+          <p class="faq-hero__desc">
+            支持哪些设备、怎么拿内测邀请码、多端接管、断网恢复与双机协作，一次说清。
+          </p>
         </div>
       </section>
 
-      <section class="container" aria-label="分类常见问题">
-        <div class="faq-groups">
-          <article class="faq-group">
-            <span class="faq-group__badge">系统与平台</span>
-            <div class="faq-item">
-              <h3>支持哪些系统和芯片？</h3>
-              <p>当前支持 Apple Silicon（M1–M4）Mac，要求 <span data-release-macos>macOS 12.3+</span>。暂不支持 Intel Mac、Windows、Linux 或 Android。</p>
-            </div>
-            <div class="faq-item">
-              <h3>有 iPhone / iPad 客户端吗？</h3>
-              <p>目前优先打磨 macOS 端远程办公与多屏协作体验，iOS / iPadOS 端处于后续规划中，尚未上线。</p>
-            </div>
-            <div class="faq-item">
-              <h3>覆盖升级需要重新授 macOS 权限吗？</h3>
-              <p>不需要。安装包经 Apple Developer ID 签名与官方公证，应用内自动更新保留录屏、辅助功能与输入监控权限。</p>
-            </div>
-          </article>
+      <!-- FAQ 2×2 Body + Contact Banner (Mist #F5F5F7 · Figma 03 · 80:314) -->
+      <section class="faq-body" aria-label="分类常见问题">
+        <div class="container">
+          <div class="faq-groups">
+            <!-- Group 01 · 支持平台与内测 -->
+            <article class="faq-group">
+              <h2 class="faq-group__badge faq-group__badge--indigo">支持平台与内测</h2>
 
-          <article class="faq-group">
-            <span class="faq-group__badge">内测与账号</span>
-            <div class="faq-item">
-              <h3>怎么获取内测邀请码？</h3>
-              <p>可直接下载公证安装包；当前为邀请码内测，扫码添加作者微信并备注「邀请码」即可开通。</p>
-            </div>
-            <div class="faq-item">
-              <h3>同账号下多台 Mac 需要每次输密码吗？</h3>
-              <p>不需要。同账号受信任设备登录即见「我的设备」卡片，一键进入桌面或双向文件传输，也支持快捷打开终端与端口转发。</p>
-            </div>
-            <div class="faq-item">
-              <h3>为什么不做陌生人远程协助验证码？</h3>
-              <p>VibeRemote 定位为个人多台 Mac 的高信任远控工具，砍掉陌生人协助以保持最小暴露面与界面纯净。</p>
-            </div>
-          </article>
+              <div class="faq-item">
+                <h3>目前支持哪些设备？未来会有 Windows 和 Android 吗？</h3>
+                <p>
+                  当前已开放 Apple Silicon（M1–M4）Mac（<span data-release-macos>macOS 12.3+</span>）以及 iPhone / iPad（TestFlight 内测）。Windows 与 Android 版本已在规划开发中，尚未正式上线，欢迎扫码联系提前预约内测。
+                </p>
+              </div>
 
-          <article class="faq-group">
-            <span class="faq-group__badge">网络与流量</span>
-            <div class="faq-item">
-              <h3>公司网络限制较严，连得上吗？</h3>
-              <p>默认优先 L0–L5 多级 P2P 打洞（绕过 Fake-IP 并攻克单侧对称 NAT），受限时走 TLS 1.3 WSS / 中继保底并在后台尝试热切直连。</p>
-            </div>
-            <div class="faq-item">
-              <h3>按量中继会不会很费流量？</h3>
-              <p>P2P 直连命中时中继流量为零；走中继时画面静止自动停编，也可在控制中心用 1–100 Mbps 滑块封顶并实时查看本次已用流量。</p>
-            </div>
-            <div class="faq-item">
-              <h3>跨 Mac 键鼠共享需要录屏权限或单独买对拷线吗？</h3>
-              <p>都不需要。键鼠共享走零视频轻量通道，不申请录屏权限，同 Wi-Fi / 局域网即可直接互通；手边有雷雳或 USB-C 线时插上会自动优先走雷雳网桥直连。</p>
-            </div>
-            <div class="faq-item">
-              <h3>支持复用我已安装的 Tailscale 或自建 Headscale 实现零服务端直连吗？</h3>
-              <p>支持（v1.5.38+）。两端处于同一 Tailnet 且已 Direct 打洞时自动 600 ms 零服务端直连（0 B 我方中继、保留 NaCl 端到端加密与 Ed25519 公钥钉扎），默认策略智能防海外 DERP 抢跑，被控端仅绑定 utun 网卡。详见 <a href="/tailscale.html">Tailscale 配置与 AI Agent 指南 →</a>。</p>
-            </div>
-          </article>
+              <div class="faq-item">
+                <h3>怎么获取内测邀请码或 iPhone / iPad 安装入口？</h3>
+                <p>
+                  macOS 版可直接下载安装包；扫码添加作者微信并备注「邀请码」或你想体验的设备平台，即可一对一开通或预约。
+                </p>
+              </div>
 
-          <article class="faq-group">
-            <span class="faq-group__badge">隐私、键鼠共享与联动作息</span>
-            <div class="faq-item">
-              <h3>开启隐私黑屏或改 HiDPI 分辨率，断网会卡死吗？</h3>
-              <p>不会。Gamma、扬声器静音与显示器原分辨率/刷新率均存快照，正常断开、锁屏或进程异常退出均自动还原。</p>
-            </div>
-            <div class="faq-item">
-              <h3>全屏快捷键透传会和常用办公或开发软件冲突吗？</h3>
-              <p>系统键透传支持独立开关；7 组远控功能热键全部可在控制中心自定义（切屏热键支持清空），随时按 Ctrl+Opt+Esc 可释放抓键并退出全屏。</p>
-            </div>
-            <div class="faq-item">
-              <h3>键鼠共享支持 Apple Magic Mouse 的平滑滚动和双指切屏吗？</h3>
-              <p>支持。键鼠共享直接还原 macOS 原生像素平滑滚动、惯性回弹与一致的自然滚动方向，不退化为机械滚轮；对端软件全屏时，双指左右滑动可直接切换对端桌面（Spaces）且不会误切本机屏幕，跨 macOS 15 至 27 自动对齐手势方向。</p>
-            </div>
-            <div class="faq-item">
-              <h3>两台同一 Apple ID 的 Mac 开键鼠共享，需要关闭通用剪贴板吗？</h3>
-              <p>不需要。VibeRemote 写入同步剪贴板时原生标记仅限本机（CurrentHostOnly），且跳过远端通用剪贴板探测并自动防迟到覆盖；同机与跨机复制粘贴均不会频繁弹出「Pasting from…」连接窗，也不影响从 iPhone 等其他设备继续使用通用剪贴板。</p>
-            </div>
-            <div class="faq-item">
-              <h3>键鼠共享切到另一台 Mac 后，断网或卡住会锁死本机鼠标吗？</h3>
-              <p>不会。除心跳超时与进程退出自动恢复本机光标外，随时按 ⌃⌥⌘Esc 或 600ms 内连按 3 次 Esc 都会在底层事件拦截入口立刻交还本机控制权。</p>
-            </div>
-            <div class="faq-item">
-              <h3>「联动作息」同步勿扰需要同一个 Apple ID 或完全磁盘访问权限吗？</h3>
-              <p>不需要。联动作息直接复用键鼠共享的加密长连接，跨不同 Apple ID 或受限企业网同样生效；系统勿扰通过内嵌的苹果官方预签名「快捷指令」一键导入实现，无需完全磁盘访问权限，暂不导入快捷指令时会议模式的双机静音也照常生效。</p>
-            </div>
-            <div class="faq-item">
-              <h3>解锁主力机时会自动输密码解锁旁机吗？开启保活会耗干电池吗？</h3>
-              <p>不会。VibeRemote 绝不存储或回放用户登录密码，解锁本机仅唤醒旁机亮屏就绪（可搭配 Apple Watch 自然解锁）；电源保活仅在插电且电量不低于 20% 时按宽限时长生效（允许屏幕熄灭），拔电或低电量自动释放，有线以太网副机还可选开 WoL 局域网唤醒兜底。</p>
-            </div>
-            <div class="faq-item">
-              <h3>会议模式或锁屏联动会把原本静音的 Mac 误打开声音吗？</h3>
-              <p>不会。三源音频静音仲裁器统一协调隐私屏、锁屏与会议模式，在首次静音前记录扬声器原始状态；联动前本身已静音的 Mac 退出会议或解锁时绝不会误开声，进程异常退出也会静默恢复。</p>
-            </div>
-          </article>
-        </div>
+              <div class="faq-item">
+                <h3>软件升级后，需要重新在系统里点一堆权限吗？</h3>
+                <p>
+                  不需要。macOS 安装包经过 Apple 官方签名公证，应用内自动更新会完整保留录屏、辅助功能与输入监控权限。
+                </p>
+              </div>
+            </article>
 
-        <div class="cross-cta">
-          <p class="cross-cta__text">还有其他问题，或需要申请内测邀请码？直接微信联系作者一对一解答。</p>
-          <button type="button" class="cross-cta__btn" data-contact-open>扫码联系作者 →</button>
+            <!-- Group 02 · 日常使用与多端接管 -->
+            <article class="faq-group">
+              <h2 class="faq-group__badge faq-group__badge--sky">日常使用与多端接管</h2>
+
+              <div class="faq-item">
+                <h3>每次连接自己的电脑，都需要手动输设备号和密码吗？</h3>
+                <p>
+                  不需要。登录同一账号后，首页会自动列出你的所有在线设备，点一下就能进桌面或传文件。
+                </p>
+              </div>
+
+              <div class="faq-item">
+                <h3>一台电脑正在被远控，我换手机连上去会冲突吗？</h3>
+                <p>
+                  不会。首页直接显示谁正在使用电脑；换设备连入确认后即可一键平稳接管，工位黑屏绝不闪亮，也支持远程一键断开所有连接。
+                </p>
+              </div>
+
+              <div class="faq-item">
+                <h3>为什么不做陌生人临时远程协助验证码？</h3>
+                <p>
+                  VibeRemote 专注服务你自己的多台设备，只允许同账号受信任设备互联，既更安全也让界面极致纯净。
+                </p>
+              </div>
+            </article>
+
+            <!-- Group 03 · 连接与流量 -->
+            <article class="faq-group">
+              <h2 class="faq-group__badge faq-group__badge--mint">连接与流量</h2>
+
+              <div class="faq-item">
+                <h3>公司网络限制很严，在外面或家里还能连上吗？</h3>
+                <p>
+                  可以。软件会自动优先尝试各种直连方式，限制严格时无缝切换加密线路保底，保证连得上、操作依然跟手。
+                </p>
+              </div>
+
+              <div class="faq-item">
+                <h3>远程控制会不会很费流量？</h3>
+                <p>
+                  直连时不走中转流量；走中转时画面静止自动省流，控制中心可随时查看本次已用流量并设定流量上限。
+                </p>
+              </div>
+
+              <div class="faq-item">
+                <h3>已经装了 Tailscale，可以配合使用吗？</h3>
+                <p>
+                  可以。两端处于同一私有网络时可自动复用直连，不经第三方中转，详细配置可查阅页脚的<a href="/tailscale.html" class="faq-inline-link">「Tailscale 指南」</a>。
+                </p>
+              </div>
+            </article>
+
+            <!-- Group 04 · 隐私安全、键鼠共享与联动作息 -->
+            <article class="faq-group">
+              <h2 class="faq-group__badge faq-group__badge--amber">隐私安全、键鼠共享与联动作息</h2>
+
+              <div class="faq-item">
+                <h3>开启隐私黑屏或改了清晰度比例，断网会卡死电脑吗？</h3>
+                <p>
+                  不会。黑屏、静音、原分辨率和虚拟屏均自动记下快照，正常断开、锁屏或意外退出均会自动还原。
+                </p>
+              </div>
+
+              <div class="faq-item">
+                <h3>跨 Mac 键鼠共享需要买专用线或开录屏权限吗？</h3>
+                <p>
+                  都不需要。同 Wi-Fi / 局域网直接互通且免录屏权限；插上雷雳或数据线自动走有线更跟手，连按 3 次 Esc 随时收回光标。
+                </p>
+              </div>
+
+              <div class="faq-item">
+                <h3>「双机联动作息」同步勿扰需要同 Apple ID 或存密码吗？</h3>
+                <p>
+                  都不需要。跨不同 Apple ID 同样生效；绝不存储开机密码；原静音电脑退出会议绝不误开声，拔电或低电量自动放手不偷耗电。
+                </p>
+              </div>
+            </article>
+          </div>
+
+          <!-- FAQ Contact Banner (White · Figma 03 · 80:365) -->
+          <div class="faq-contact-banner">
+            <div class="faq-contact-banner__copy">
+              <h2 class="faq-contact-banner__title">还有其他问题，或想申请多端内测资格？</h2>
+              <p class="faq-contact-banner__desc">
+                直接扫码加作者微信，备注「邀请码」或想体验的平台即可一对一解答。
+              </p>
+            </div>
+            <button type="button" class="btn-pill btn-pill--primary" data-contact-open>
+              扫码联系作者 →
+            </button>
+          </div>
         </div>
       </section>
     </main>
@@ -170,7 +209,7 @@
     <footer class="site-footer">
       <div class="container site-footer__inner">
         <div class="site-footer__brand">
-          <svg width="24" height="24" viewBox="0 0 128 128" fill="none" aria-hidden="true" focusable="false">
+          <svg width="22" height="22" viewBox="0 0 128 128" fill="none" aria-hidden="true" focusable="false">
             <defs>
               <linearGradient id="vprism-ft" x1="12" y1="12" x2="116" y2="116" gradientUnits="userSpaceOnUse">
                 <stop offset="0" stop-color="#312E81" />
@@ -178,19 +217,22 @@
                 <stop offset="1" stop-color="#38BDF8" />
               </linearGradient>
             </defs>
-            <path d="M64 8C89 8 103 8 111.5 16.5C120 25 120 39 120 64C120 89 120 103 111.5 111.5C103 120 89 120 64 120C39 120 25 120 16.5 111.5C8 103 8 89 8 64C8 39 8 25 16.5 16.5C25 8 39 8 64 8Z" fill="url(#vprism-ft)" />
-            <path d="M33 41H48L71 89H56L33 41Z" fill="#FFFFFF" fill-opacity="0.68" />
-            <path d="M80 41H95L71 89H56L80 41Z" fill="#FFFFFF" fill-opacity="0.94" />
+            <path d="M 64 8 C 89 8 103 8 111.5 16.5 C 120 25 120 39 120 64 C 120 89 120 103 111.5 111.5 C 103 120 89 120 64 120 C 39 120 25 120 16.5 111.5 C 8 103 8 89 8 64 C 8 39 8 25 16.5 16.5 C 25 8 39 8 64 8 Z" fill="url(#vprism-ft)" />
+            <path d="M 33 41 H 48 L 71 89 H 56 L 33 41 Z" fill="#FFFFFF" fill-opacity="0.68" />
+            <path d="M 80 41 H 95 L 71 89 H 56 L 80 41 Z" fill="#FFFFFF" fill-opacity="0.94" />
             <circle cx="94.5" cy="34.5" r="3" fill="#34D399" />
           </svg>
-          <span>VibeRemote · macOS 专属远程桌面</span>
+          <span>VibeRemote · 跨设备远程桌面与多机协作</span>
         </div>
+
         <div class="site-footer__meta">
           <a href="/" class="site-footer__link">首页</a>
           <span class="site-footer__sep" aria-hidden="true">·</span>
-          <a href="/features.html" class="site-footer__link">全部能力</a>
+          <a href="/features.html" class="site-footer__link">全部功能</a>
           <span class="site-footer__sep" aria-hidden="true">·</span>
-          <a href="/network.html" class="site-footer__link">网络与安全</a>
+          <a href="/faq.html" class="site-footer__link">常见问题</a>
+          <span class="site-footer__sep" aria-hidden="true">·</span>
+          <a href="/network.html" class="site-footer__link">连接与安全说明</a>
           <span class="site-footer__sep" aria-hidden="true">·</span>
           <a href="/tailscale.html" class="site-footer__link">Tailscale 指南</a>
           <span class="site-footer__sep" aria-hidden="true">·</span>
@@ -205,12 +247,13 @@
       </div>
     </footer>
 
+    <!-- Shared Contact & Multi-Platform Beta Modal (Figma 04 · 80:375) -->
     <div id="contact-modal" class="contact-modal" role="dialog" aria-modal="true" aria-labelledby="contact-modal-title" hidden>
       <div class="contact-modal__backdrop" data-contact-close></div>
       <div class="contact-modal__panel" role="document">
         <div class="contact-modal__top">
           <span class="contact-modal__spacer" aria-hidden="true"></span>
-          <svg width="42" height="42" viewBox="0 0 128 128" fill="none" aria-hidden="true" focusable="false">
+          <svg width="44" height="44" viewBox="0 0 128 128" fill="none" aria-hidden="true" focusable="false">
             <defs>
               <linearGradient id="vprism-modal" x1="12" y1="12" x2="116" y2="116" gradientUnits="userSpaceOnUse">
                 <stop offset="0" stop-color="#312E81" />
@@ -218,29 +261,50 @@
                 <stop offset="1" stop-color="#38BDF8" />
               </linearGradient>
             </defs>
-            <path d="M64 8C89 8 103 8 111.5 16.5C120 25 120 39 120 64C120 89 120 103 111.5 111.5C103 120 89 120 64 120C39 120 25 120 16.5 111.5C8 103 8 89 8 64C8 39 8 25 16.5 16.5C25 8 39 8 64 8Z" fill="url(#vprism-modal)" />
-            <path d="M33 41H48L71 89H56L33 41Z" fill="#FFFFFF" fill-opacity="0.68" />
-            <path d="M80 41H95L71 89H56L80 41Z" fill="#FFFFFF" fill-opacity="0.94" />
+            <path d="M 64 8 C 89 8 103 8 111.5 16.5 C 120 25 120 39 120 64 C 120 89 120 103 111.5 111.5 C 103 120 89 120 64 120 C 39 120 25 120 16.5 111.5 C 8 103 8 89 8 64 C 8 39 8 25 16.5 16.5 C 25 8 39 8 64 8 Z" fill="url(#vprism-modal)" />
+            <path d="M 33 41 H 48 L 71 89 H 56 L 33 41 Z" fill="#FFFFFF" fill-opacity="0.68" />
+            <path d="M 80 41 H 95 L 71 89 H 56 L 80 41 Z" fill="#FFFFFF" fill-opacity="0.94" />
             <circle cx="94.5" cy="34.5" r="3" fill="#34D399" />
           </svg>
-          <button type="button" class="contact-modal__close" data-contact-close aria-label="关闭联系我们弹窗">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true" focusable="false">
-              <path d="M18 6 6 18" /><path d="m6 6 12 12" />
+          <button type="button" class="contact-modal__close" data-contact-close aria-label="关闭弹窗">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false">
+              <path d="M 18 6 6 18" />
+              <path d="m 6 6 12 12" />
             </svg>
           </button>
         </div>
-        <h2 id="contact-modal-title" class="contact-modal__title">联系作者</h2>
-        <p class="contact-modal__sub">获取内测邀请码 · 实测反馈 · 合作交流</p>
+
+        <h2 id="contact-modal-title" class="contact-modal__title">获取内测资格与邀请码</h2>
+        <p class="contact-modal__sub">macOS 邀请码 · iPhone / iPad TestFlight · 全平台预约</p>
+
         <div class="contact-modal__chips">
-          <span class="contact-chip contact-chip--brand"><span class="contact-dot contact-dot--brand" aria-hidden="true"></span>申请内测邀请码</span>
-          <span class="contact-chip contact-chip--mint"><span class="contact-dot contact-dot--mint" aria-hidden="true"></span>实测反馈交流</span>
+          <span class="contact-chip contact-chip--brand">macOS / iOS 内测开通</span>
+          <span class="contact-chip contact-chip--mint">Windows / Android 预约</span>
         </div>
+
         <div class="contact-qr-frame contact-qr-frame--modal">
-          <img src="/contact-wechat-qr.jpg" width="888" height="1131" loading="lazy" decoding="async" alt="VibeRemote 作者微信二维码，扫码备注邀请码或合作" />
+          <img
+            src="/contact-wechat-qr.jpg"
+            width="888"
+            height="1131"
+            loading="lazy"
+            decoding="async"
+            alt="VibeRemote 作者微信二维码，扫码备注邀请码或想体验的平台"
+          />
         </div>
-        <p class="contact-modal__hint">打开微信「扫一扫」，备注「邀请码」或「反馈」</p>
+
+        <p class="contact-modal__hint">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
+            <path d="M 9.5 4 C 5.36 4 2 6.86 2 10.4 c 0 1.98 1.07 3.75 2.74 4.92 L 4 18 l 2.9 -1.45 c .82 .22 1.7 .35 2.6 .35 .33 0 .66 -.02 .98 -.05 -.21 -.56 -.33 -1.16 -.33 -1.78 0 -3.03 2.84 -5.48 6.35 -5.48 .24 0 .48 .01 .71 .04 C 16.67 6.39 13.42 4 9.5 4 z" fill="#07C160" />
+            <path d="M 16.5 11.2 c -2.93 0 -5.3 2.02 -5.3 4.5 0 2.49 2.37 4.5 5.3 4.5 .64 0 1.25 -.1 1.82 -.28 L 20.5 21 l -.54 -1.94 c 1.14 -.83 1.84 -2.04 1.84 -3.36 0 -2.48 -2.37 -4.5 -5.3 -4.5 z" fill="#07C160" />
+          </svg>
+          <span>打开微信「扫一扫」，备注「邀请码」或想体验的平台</span>
+        </p>
+
         <div class="contact-modal__actions">
-          <a href="/contact-wechat-qr.jpg" download="VibeRemote-WeChat-QR.jpg" class="btn-save-qr">保存二维码图片</a>
+          <a href="/contact-wechat-qr.jpg" download="VibeRemote-WeChat-QR.jpg" class="btn-save-qr">
+            <span>保存二维码图片</span>
+          </a>
           <button type="button" class="btn-modal-close" data-contact-close>关闭</button>
         </div>
       </div>
