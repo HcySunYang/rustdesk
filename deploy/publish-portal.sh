@@ -619,7 +619,7 @@ verify_local_portal_and_dmg() {
 
     [[ "${css_count}" -ge 1 ]] || vr_log_fail "portal/dist/assets/ 缺少带 content-hash 的 .css 文件！"
     [[ "${js_count}" -ge 1 ]] || vr_log_fail "portal/dist/assets/ 缺少带 content-hash 的 .js 文件！"
-    [[ "${webp_count}" -ge 3 ]] || vr_log_fail "portal/dist/assets/ 至少须包含 3 张 .webp 截图，当前检测到 ${webp_count} 张！"
+    [[ "${webp_count}" -ge 1 ]] || vr_log_fail "portal/dist/assets/ 至少须包含 1 张 .webp 截图（Portal v4 首页/功能页改用纯矢量精绘，network.html 保留 1 张），当前检测到 ${webp_count} 张！"
 
     # 扫描所有 HTML 页面与 assets/*.js：0 处 GitHub / RustDesk / fonts.googleapis
     local forbidden_hits=""
