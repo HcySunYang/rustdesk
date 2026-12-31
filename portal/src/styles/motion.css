@@ -1,253 +1,52 @@
 /* ==========================================================================
-   Hero 3-Card 3D Fan Deck Transitions & Pure CSS :has() Hover + Glass Sheen
+   VibeRemote Portal v4 · Subtle Apple Minimal Motion & Accessibility
    ========================================================================== */
 
-.hero-card {
-  transition:
-    transform 0.56s var(--ease-spring),
-    opacity 0.42s var(--ease-spring),
-    filter 0.42s var(--ease-spring),
-    box-shadow 0.42s var(--ease-spring);
-}
-
-/* Diagonal Glass Sheen */
-.hero-card::after {
-  content: "";
-  position: absolute;
-  inset: -10%;
-  pointer-events: none;
-  background: linear-gradient(
-    115deg,
-    transparent 24%,
-    rgba(255, 255, 255, 0.28) 47%,
-    rgba(255, 255, 255, 0.06) 54%,
-    transparent 72%
-  );
-  transform: translateX(-125%);
-  transition: transform 0.78s var(--ease-spring);
-}
-
-/* Desktop 3D Fan Deck (> 768px) */
-@media (min-width: 769px) {
-  /* Default active = center (1) */
-  .hero-deck[data-active="1"] .hero-card--left {
-    transform: translate3d(0, -50%, 0) rotateY(8deg) scale(0.92);
-    z-index: 10;
-    opacity: 0.94;
+@keyframes auroraBreath {
+  0%,
+  100% {
+    opacity: 0.84;
+    box-shadow: 0 0 8px rgba(79, 70, 229, 0.38), 0 0 16px rgba(56, 189, 248, 0.24);
   }
-
-  .hero-deck[data-active="1"] .hero-card--center {
-    transform: translate3d(-50%, -50%, 0) rotateY(0deg) scale(1);
-    z-index: 20;
+  50% {
     opacity: 1;
-  }
-
-  .hero-deck[data-active="1"] .hero-card--right {
-    transform: translate3d(0, -50%, 0) rotateY(-8deg) scale(0.92);
-    z-index: 10;
-    opacity: 0.94;
-  }
-
-  /* Pill-selected active = left (0) — scale(1) prevents GPU upscaling blur */
-  .hero-deck[data-active="0"] .hero-card--left {
-    transform: translate3d(28px, calc(-50% - 10px), 0) rotateY(0deg) scale(1);
-    z-index: 24;
-    opacity: 1;
-  }
-
-  .hero-deck[data-active="0"] .hero-card--center {
-    transform: translate3d(calc(-50% + 44px), -50%, 0) rotateY(-4deg) scale(0.88);
-    z-index: 14;
-    opacity: 0.9;
-    filter: brightness(0.94) saturate(0.94);
-  }
-
-  .hero-deck[data-active="0"] .hero-card--right {
-    transform: translate3d(16px, -50%, 0) rotateY(-10deg) scale(0.84);
-    z-index: 6;
-    opacity: 0.74;
-    filter: brightness(0.9);
-  }
-
-  /* Pill-selected active = right (2) — scale(1) prevents GPU upscaling blur */
-  .hero-deck[data-active="2"] .hero-card--right {
-    transform: translate3d(-28px, calc(-50% - 10px), 0) rotateY(0deg) scale(1);
-    z-index: 24;
-    opacity: 1;
-  }
-
-  .hero-deck[data-active="2"] .hero-card--center {
-    transform: translate3d(calc(-50% - 44px), -50%, 0) rotateY(4deg) scale(0.88);
-    z-index: 14;
-    opacity: 0.9;
-    filter: brightness(0.94) saturate(0.94);
-  }
-
-  .hero-deck[data-active="2"] .hero-card--left {
-    transform: translate3d(-16px, -50%, 0) rotateY(10deg) scale(0.84);
-    z-index: 6;
-    opacity: 0.74;
-    filter: brightness(0.9);
+    box-shadow: 0 0 14px rgba(79, 70, 229, 0.56), 0 0 24px rgba(52, 211, 153, 0.34);
   }
 }
 
-/* Pure CSS :has() Hover Fan Lift + Sheen on Fine Pointer Desktop */
-@media (min-width: 769px) and (hover: hover) and (pointer: fine) {
-  .hero-deck:has(.hero-card--left:hover) .hero-card--left {
-    transform: translate3d(24px, calc(-50% - 14px), 0) rotateY(0deg) scale(1);
-    z-index: 30;
+.ui-aurora-edge {
+  animation: auroraBreath 3.2s ease-in-out infinite;
+}
+
+@keyframes pulseSoft {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.92;
+  }
+  50% {
+    transform: scale(1.18);
     opacity: 1;
-    filter: none;
-  }
-
-  .hero-deck:has(.hero-card--left:hover) .hero-card--left::after {
-    transform: translateX(125%);
-  }
-
-  .hero-deck:has(.hero-card--left:hover) .hero-card--center {
-    transform: translate3d(calc(-50% + 48px), -50%, 0) rotateY(-4deg) scale(0.88);
-    z-index: 15;
-    opacity: 0.88;
-    filter: brightness(0.92) saturate(0.92);
-  }
-
-  .hero-deck:has(.hero-card--left:hover) .hero-card--right {
-    transform: translate3d(18px, -50%, 0) rotateY(-10deg) scale(0.84);
-    z-index: 5;
-    opacity: 0.72;
-    filter: brightness(0.88);
-  }
-
-  .hero-deck:has(.hero-card--right:hover) .hero-card--right {
-    transform: translate3d(-24px, calc(-50% - 14px), 0) rotateY(0deg) scale(1);
-    z-index: 30;
-    opacity: 1;
-    filter: none;
-  }
-
-  .hero-deck:has(.hero-card--right:hover) .hero-card--right::after {
-    transform: translateX(125%);
-  }
-
-  .hero-deck:has(.hero-card--right:hover) .hero-card--center {
-    transform: translate3d(calc(-50% - 48px), -50%, 0) rotateY(4deg) scale(0.88);
-    z-index: 15;
-    opacity: 0.88;
-    filter: brightness(0.92) saturate(0.92);
-  }
-
-  .hero-deck:has(.hero-card--right:hover) .hero-card--left {
-    transform: translate3d(-18px, -50%, 0) rotateY(10deg) scale(0.84);
-    z-index: 5;
-    opacity: 0.72;
-    filter: brightness(0.88);
-  }
-
-  .hero-deck:has(.hero-card--center:hover) .hero-card--center {
-    transform: translate3d(-50%, calc(-50% - 10px), 0) rotateY(0deg) scale(1);
-    z-index: 30;
-    opacity: 1;
-    filter: none;
-  }
-
-  .hero-deck:has(.hero-card--center:hover) .hero-card--center::after {
-    transform: translateX(125%);
-  }
-
-  .hero-deck:has(.hero-card--center:hover) .hero-card--left {
-    transform: translate3d(-14px, -50%, 0) rotateY(9deg) scale(0.9);
-    z-index: 10;
-    opacity: 0.9;
-    filter: brightness(0.96);
-  }
-
-  .hero-deck:has(.hero-card--center:hover) .hero-card--right {
-    transform: translate3d(14px, -50%, 0) rotateY(-9deg) scale(0.9);
-    z-index: 10;
-    opacity: 0.9;
-    filter: brightness(0.96);
   }
 }
 
-/* Mobile Deck (≤ 768px): Native Horizontal Swipe Carousel with Adjacent Card Peek */
-@media (max-width: 768px) {
-  .hero-deck {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    width: calc(100% + 40px);
-    max-width: none;
-    height: auto;
-    aspect-ratio: auto;
-    margin: 24px -20px 0;
-    padding: 4px 20px 10px;
-    perspective: none;
-    overflow-x: auto;
-    overflow-y: hidden;
-    scroll-snap-type: x mandatory;
-    scroll-padding-inline: 20px;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-    border-radius: 0;
-    box-shadow: none;
-  }
+.hero-eyebrow__dot--live {
+  animation: pulseSoft 2.8s ease-in-out infinite;
+}
 
-  .hero-deck::-webkit-scrollbar {
-    display: none;
-  }
+/* Smooth modal entry */
+.contact-modal:not([hidden]) .contact-modal__panel {
+  animation: modalRise 0.24s var(--ease-spring) both;
+}
 
-  .hero-card,
-  .hero-card--left,
-  .hero-card--center,
-  .hero-card--right {
-    position: relative;
-    inset: auto;
-    top: auto;
-    left: auto;
-    right: auto;
-    flex: 0 0 88%;
-    width: 88%;
-    height: auto;
-    aspect-ratio: 16 / 10;
+@keyframes modalRise {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
     opacity: 1;
-    transform: none;
-    filter: none;
-    pointer-events: auto;
-    z-index: 1;
-    scroll-snap-align: center;
-    scroll-snap-stop: always;
-    border-radius: 14px;
-    background: var(--bg-surface);
-    box-shadow: 0 10px 26px rgba(15, 23, 42, 0.12);
-  }
-
-  .hero-card::after {
-    display: none;
-  }
-
-  .hero-card img {
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-    object-position: center;
-    display: block;
-  }
-
-  .deck-pills {
-    margin-top: 14px;
-    max-width: 100%;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .deck-pills::-webkit-scrollbar {
-    display: none;
-  }
-
-  .deck-pill {
-    padding: 6px 13px;
-    font-size: 12.5px;
-    white-space: nowrap;
+    transform: translateY(0) scale(1);
   }
 }
 
@@ -263,9 +62,5 @@
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
-  }
-
-  .hero-card::after {
-    display: none;
   }
 }

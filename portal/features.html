@@ -3,13 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>全部能力 — VibeRemote</title>
+    <title>全部功能 — VibeRemote</title>
     <meta
       name="description"
-      content="VibeRemote macOS 全部已实装能力：液态玻璃悬浮控制中心、均衡流畅与 4:4:4 真彩清晰、跨 Mac 键鼠共享与联动作息（一键锁全桌、同步午休、双机会议静音加勿扰、护电保活与有线 WoL）、快捷键与剪贴板、文件快传、工位隐私防窥与进阶工具。"
+      content="从远程办公、手机与平板随手操控，到桌上两台 Mac 键鼠共享与联动作息，全面了解 VibeRemote 八大使用场景能力。"
     />
-    <meta name="theme-color" content="#f4f7fc" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#0b101d" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#ffffff" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   </head>
@@ -17,7 +16,7 @@
     <header class="site-nav">
       <div class="container site-nav__inner">
         <a href="/" class="brand" aria-label="VibeRemote 返回首页">
-          <svg class="brand__mark" width="32" height="32" viewBox="0 0 128 128" fill="none" aria-hidden="true" focusable="false">
+          <svg class="brand__mark" width="30" height="30" viewBox="0 0 128 128" fill="none" aria-hidden="true" focusable="false">
             <defs>
               <linearGradient id="vprism-nav" x1="12" y1="12" x2="116" y2="116" gradientUnits="userSpaceOnUse">
                 <stop offset="0" stop-color="#312E81" />
@@ -25,9 +24,9 @@
                 <stop offset="1" stop-color="#38BDF8" />
               </linearGradient>
             </defs>
-            <path d="M64 8C89 8 103 8 111.5 16.5C120 25 120 39 120 64C120 89 120 103 111.5 111.5C103 120 89 120 64 120C39 120 25 120 16.5 111.5C8 103 8 89 8 64C8 39 8 25 16.5 16.5C25 8 39 8 64 8Z" fill="url(#vprism-nav)" />
-            <path d="M33 41H48L71 89H56L33 41Z" fill="#FFFFFF" fill-opacity="0.68" />
-            <path d="M80 41H95L71 89H56L80 41Z" fill="#FFFFFF" fill-opacity="0.94" />
+            <path d="M 64 8 C 89 8 103 8 111.5 16.5 C 120 25 120 39 120 64 C 120 89 120 103 111.5 111.5 C 103 120 89 120 64 120 C 39 120 25 120 16.5 111.5 C 8 103 8 89 8 64 C 8 39 8 25 16.5 16.5 C 25 8 39 8 64 8 Z" fill="url(#vprism-nav)" />
+            <path d="M 33 41 H 48 L 71 89 H 56 L 33 41 Z" fill="#FFFFFF" fill-opacity="0.68" />
+            <path d="M 80 41 H 95 L 71 89 H 56 L 80 41 Z" fill="#FFFFFF" fill-opacity="0.94" />
             <circle cx="94.5" cy="34.5" r="3" fill="#34D399" />
           </svg>
           <span class="brand__name">VibeRemote</span>
@@ -35,297 +34,638 @@
 
         <nav class="site-nav__links" aria-label="主导航">
           <a href="/" class="site-nav__link">首页</a>
-          <a href="/features.html" class="site-nav__link is-active" aria-current="page">全部能力</a>
-          <a href="/network.html" class="site-nav__link">网络与安全</a>
-          <a href="/tailscale.html" class="site-nav__link">Tailscale 指南</a>
+          <a href="/features.html" class="site-nav__link is-active" aria-current="page">全部功能</a>
+          <a href="/#platforms" class="site-nav__link">多端下载</a>
           <a href="/faq.html" class="site-nav__link">常见问题</a>
           <button type="button" class="site-nav__link site-nav__link--contact" data-contact-open>联系我们</button>
         </nav>
 
         <div class="site-nav__actions">
-          <div class="nav-mobile-links" aria-label="快捷导航">
-            <a href="/features.html" class="nav-mobile-link is-active">能力</a>
-            <a href="/network.html" class="nav-mobile-link">网络</a>
-            <a href="/tailscale.html" class="nav-mobile-link">Tailscale</a>
+          <nav class="nav-mobile-links" aria-label="快捷导航">
+            <a href="/features.html" class="nav-mobile-link is-active">功能</a>
+            <a href="/#platforms" class="nav-mobile-link">多端</a>
             <a href="/faq.html" class="nav-mobile-link">问答</a>
-          </div>
-          <a href="/releases/VibeRemote-1.5.52-arm64.dmg" download data-download-link class="nav-cta" aria-label="下载 macOS 版">
-            <svg class="icon-apple" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">
-              <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.78-.96 2.84 1.04.08 2.08-.52 2.72-1.3" />
+          </nav>
+          <a
+            href="/releases/VibeRemote-1.5.53-arm64.dmg"
+            download
+            data-download-link
+            class="nav-cta nav-cta--desktop"
+            aria-label="下载 macOS 版"
+          >
+            <svg class="icon-apple" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">
+              <path d="M 18.71 19.5 c -.83 1.24 -1.71 2.45 -3.05 2.47 -1.34 .03 -1.77 -.79 -3.29 -.79 -1.53 0 -2 .77 -3.27 .82 -1.31 .05 -2.3 -1.32 -3.14 -2.53 C 4.25 17 2.94 12.45 4.7 9.39 c .87 -1.52 2.43 -2.48 4.12 -2.51 1.28 -.02 2.5 .87 3.29 .87 .78 0 2.26 -1.07 3.81 -.91 .65 .03 2.47 .26 3.64 1.98 -.09 .06 -2.17 1.28 -2.15 3.81 .03 3.02 2.65 4.03 2.68 4.04 -.03 .07 -.42 1.44 -1.38 2.83 M 15.97 6.33 c .64 -.78 1.08 -1.86 .96 -2.94 -.93 .04 -2.06 .62 -2.72 1.4 -.58 .68 -1.1 1.78 -.96 2.84 1.04 .08 2.08 -.52 2.72 -1.3" />
             </svg>
             <span class="nav-cta__full">下载 macOS 版</span>
-            <span class="nav-cta__short" aria-hidden="true">下载</span>
           </a>
+          <button
+            type="button"
+            class="nav-cta nav-cta--mobile"
+            data-contact-open
+          >
+            获取
+          </button>
         </div>
       </div>
     </header>
 
     <main>
-      <section class="sub-hero">
-        <div class="container">
-          <span class="sub-hero__badge">ALL CAPABILITIES · MACOS&nbsp;<span data-release-version>v1.5.52</span></span>
-          <h1 class="sub-hero__title">为高效 Mac 远程办公与多机协作打磨的全部能力</h1>
-          <p class="sub-hero__desc">无论是文档表格、设计创作还是代码开发，八大模块全部实装，每一项都有清晰开关。</p>
+      <!-- Features Sub-Hero (White) -->
+      <section class="features-hero" aria-labelledby="features-title">
+        <div class="container features-hero__inner">
+          <span class="band__kicker band__kicker--neutral">全部功能 · 按真实使用场景一目了然</span>
+          <h1 id="features-title" class="features-hero__title">一台好用的远控工具，真正能帮你做的每一件事</h1>
+          <p class="features-hero__desc">从远程办公、手机随手操控，到桌上两台 Mac 协同干活，八大场景能力一次讲清。</p>
 
-          <nav class="anchor-tabs" aria-label="能力模块导航">
-            <a href="#control-center" class="anchor-tab is-active" data-anchor-tab aria-current="true">悬浮控制中心</a>
-            <a href="#pipeline" class="anchor-tab" data-anchor-tab>画质与缩放</a>
+          <nav class="anchor-tabs" aria-label="八大功能导航">
+            <a href="#clarity" class="anchor-tab is-active" data-anchor-tab aria-current="true">高清远控与声音</a>
+            <a href="#mobile" class="anchor-tab" data-anchor-tab>手机与平板远控</a>
+            <a href="#multiscreen" class="anchor-tab" data-anchor-tab>多屏与虚拟屏</a>
             <a href="#input-share" class="anchor-tab" data-anchor-tab>跨 Mac 键鼠共享</a>
-            <a href="#desk-sync" class="anchor-tab" data-anchor-tab>跨 Mac 联动作息</a>
-            <a href="#shortcuts" class="anchor-tab" data-anchor-tab>快捷键与剪贴板</a>
-            <a href="#files" class="anchor-tab" data-anchor-tab>文件快传</a>
-            <a href="#workbench" class="anchor-tab" data-anchor-tab>设备工作台</a>
-            <a href="#privacy" class="anchor-tab" data-anchor-tab>防窥与进阶工具</a>
+            <a href="#desk-sync" class="anchor-tab" data-anchor-tab>双机联动作息</a>
+            <a href="#files" class="anchor-tab" data-anchor-tab>文件与剪贴板</a>
+            <a href="#privacy" class="anchor-tab" data-anchor-tab>防窥与无人值守</a>
+            <a href="#network-tools" class="anchor-tab" data-anchor-tab>稳连与进阶工具</a>
           </nav>
         </div>
       </section>
 
-      <section class="container pillar-list" aria-label="八大能力详解">
-        <article id="control-center" class="pillar-card">
-          <div class="pillar-card__copy">
-            <span class="pillar-card__num">01 · 星核悬浮控制中心（Ctrl+Opt+G）</span>
-            <h2 class="pillar-card__title">窗口、画质、码率、HiDPI 与外设，一处全掌控</h2>
-            <ul class="pillar-points">
-              <li>窗口秒切「全屏 / 适应 / 巡航小窗（⌥G）」，边处理本地事务边盯远端任务进度</li>
-              <li>顶部多屏页签支持向下拖出独立远控窗口，不遮挡远端 macOS 原生菜单栏</li>
-              <li>一键「HiDPI 匹配本机」自适应当前屏幕清晰度，断开后自动还原原分辨率与刷新率</li>
+      <!-- ====================================================================
+           Pillar 01 · 高清远控、声音同步与快捷键 (Mist)
+           ==================================================================== -->
+      <section id="clarity" class="v4-pillar-band v4-pillar-band--mist">
+        <div class="container v4-pillar">
+          <div class="v4-pillar__copy">
+            <span class="v4-pillar__kicker">01 · 高清远控、声音同步与快捷键</span>
+            <h2 class="v4-pillar__title">画面清晰、自带声音，操控跟本机一样顺手</h2>
+            <ul class="v4-pillar__bullets">
+              <li>同账号登录即见全部在线电脑，点一下秒进桌面，不用每次记设备号输密码</li>
+              <li>日常流畅与超清文字模式随手切换，看文档表格、网页和图片细字不发糊、色彩不发灰</li>
+              <li>直接同步播放远程电脑声音，无需安装虚拟声卡；完整保留 Mac 原生快捷键，随时可一键退回本机</li>
             </ul>
-            <div class="pillar-chips">
-              <span class="pillar-chip">巡航小窗 ⌥G</span>
-              <span class="pillar-chip">多屏独立窗</span>
-              <span class="pillar-chip">HiDPI 匹配本机</span>
-              <span class="pillar-chip">悬浮球自动贴边</span>
+            <div class="v4-pillar__chips">
+              <span class="v4-pillar__chip">一点秒连</span>
+              <span class="v4-pillar__chip">流畅 / 超清双模式</span>
+              <span class="v4-pillar__chip">自带声音同步</span>
+              <span class="v4-pillar__chip">原生快捷键</span>
             </div>
           </div>
-          <div class="pillar-card__media">
-            <div class="pillar-shot">
-              <img src="./src/assets/shots/exp-control-center-zoom.webp" width="1172" height="1088" decoding="async" alt="VibeRemote 展开的液态玻璃控制中心，展示窗口模式、画质预设、5K 缩放、码率流量账本、HiDPI 与外设开关" />
-            </div>
-          </div>
-        </article>
 
-        <article id="pipeline" class="pillar-card pillar-card--flip">
-          <div class="pillar-card__copy">
-            <span class="pillar-card__num">02 · 三档画质、5K 智能缩放与码率账本</span>
-            <h2 class="pillar-card__title">流畅 60fps 与 4:4:4 真彩清晰按需切换，流量清清楚楚</h2>
-            <ul class="pillar-points">
-              <li>「均衡流畅 60fps」与「极速省流 30fps」走 VideoToolbox ↔ Metal 零拷贝硬编硬解，滚动顺滑低耗</li>
-              <li>「真彩清晰 4:4:4」保留完整色彩采样与静态高清补帧，文档小字、图表细线与代码高亮绝不发虚</li>
-              <li>支持 5K/6K 清晰度缩放（自动 / 标准 1x / 原生 Retina）与 1–100 Mbps 码率上限滑块，实时显示当次流量与满载预估</li>
-            </ul>
-            <div class="pillar-chips">
-              <span class="pillar-chip">均衡流畅 60fps</span>
-              <span class="pillar-chip">4:4:4 真彩清晰</span>
-              <span class="pillar-chip">5K/6K 智能缩放</span>
-              <span class="pillar-chip">1–100 Mbps 账本</span>
-            </div>
-          </div>
-          <div class="pillar-card__media">
-            <div class="pillar-shot">
-              <img src="./src/assets/shots/exp-remote-desktop.webp" width="1605" height="1055" loading="lazy" decoding="async" alt="VibeRemote 高清远控 macOS 桌面，顶部展示分辨率 HiDPI 与常驻网络 HUD" />
-            </div>
-          </div>
-        </article>
-
-        <article id="input-share" class="pillar-card">
-          <div class="pillar-card__copy">
-            <span class="pillar-card__num">03 · 跨 Mac 键鼠共享（零视频软件 KVM）</span>
-            <h2 class="pillar-card__title">两台 Mac 共用一套键鼠，划过屏幕边缘即切控并直拖文件</h2>
-            <ul class="pillar-points">
-              <li>零视频采集建立轻量会话，直接操作眼前的两台物理 Mac，支持双机多屏拓扑拖拽摆位、自定义切出边缘与四角防误触死区</li>
-              <li>专为 Apple Magic Mouse 调校：保留像素级平滑滚动、惯性回弹与一致的自然滚动方向，远程全屏应用下双指左右滑动直接切换对端桌面（Spaces）且不误切本机</li>
-              <li>支持双向图文与 Finder 文件剪贴板及跨边缘直拖文件到对端 App，原生隔离 macOS 通用剪贴板防弹窗回环；插上雷雳 / USB-C 线自动优先直连，内置 ⌃⌥⌘Esc 与连按 3 次 Esc 本地硬逃逸防锁死</li>
-            </ul>
-            <div class="pillar-chips">
-              <span class="pillar-chip">Magic Mouse 双指切屏</span>
-              <span class="pillar-chip">多屏拖拽摆位</span>
-              <span class="pillar-chip">跨边缘直拖文件</span>
-              <span class="pillar-chip">雷雳优先直连</span>
-              <span class="pillar-chip">⌃⌥⌘Esc 硬逃逸</span>
-            </div>
-          </div>
-          <div class="pillar-card__media">
-            <div class="pillar-spec-box">
-              <span class="pillar-spec-box__badge">双机多屏拓扑 · 零视频软件 KVM</span>
-              <div class="kvm-topo" aria-hidden="true">
-                <div class="kvm-topo__group">
-                  <div class="kvm-topo__screens">
-                    <span class="kvm-topo__screen">屏 1</span>
-                    <span class="kvm-topo__screen kvm-topo__screen--edge">屏 2</span>
+          <div class="v4-pillar__media">
+            <div class="ui-v01" aria-hidden="true">
+              <div class="ui-v01__top">
+                <span>公司 MacBook Pro · 超清文字模式</span>
+                <strong>直连流畅 · 60fps</strong>
+              </div>
+              <div class="ui-v01__body">
+                <div class="ui-v01__sample">
+                  <strong>Aa 细小文字清晰锐利，色彩真实还原</strong>
+                  <p>看长文档、改数据表格、审设计图或浏览网页，静态清晰不发糊、滚动顺滑不拖影。</p>
+                </div>
+                <div class="ui-v01__row">
+                  <div class="ui-v01__subcard">
+                    <strong>系统声音同步播放</strong>
+                    <p>无需额外安装虚拟声卡，可随时一键静音</p>
                   </div>
-                  <span class="kvm-topo__label">本机 Mac</span>
-                </div>
-                <div class="kvm-topo__bridge">
-                  <span class="kvm-topo__aurora"></span>
-                  <span class="kvm-topo__badge">⇄ 3px 光带</span>
-                </div>
-                <div class="kvm-topo__group">
-                  <div class="kvm-topo__screens">
-                    <span class="kvm-topo__screen kvm-topo__screen--remote">外接屏</span>
-                    <span class="kvm-topo__screen kvm-topo__screen--remote">内屏</span>
+                  <div class="ui-v01__subcard">
+                    <strong>原生快捷键透传</strong>
+                    <div class="ui-keycaps">
+                      <span class="ui-keycap">⌘Tab</span>
+                      <span class="ui-keycap">⌘Space</span>
+                      <span class="ui-keycap">⌃←→</span>
+                      <span class="ui-keycap">⌃⌥Esc</span>
+                    </div>
                   </div>
-                  <span class="kvm-topo__label">对端 MacBook</span>
                 </div>
               </div>
-              <div class="pillar-spec-row">Magic Mouse：像素平滑滚动、惯性回弹与双指左右滑切全屏桌面（兼容 macOS 15–27）</div>
-              <div class="pillar-spec-row">边缘与热键：自定义屏边 + 60px 四角死区 · 3px 极光光带提示焦点</div>
-              <div class="pillar-spec-row">跨边拖文件：原生图标跟随光标，松手直投对端 Chatbox / IDE / Finder</div>
-              <div class="pillar-spec-row">链路与兜底：雷雳网桥 / 局域网优先 · ⌃⌥⌘Esc 或 3×Esc 秒还本机</div>
             </div>
           </div>
-        </article>
+        </div>
+      </section>
 
-        <article id="desk-sync" class="pillar-card pillar-card--flip">
-          <div class="pillar-card__copy">
-            <span class="pillar-card__num">04 · 跨 Mac 联动作息（Desk Sync）</span>
-            <h2 class="pillar-card__title">锁一台锁全桌，一键双机静音加勿扰</h2>
-            <ul class="pillar-points">
-              <li>按系统原生 ⌃⌘Q、Touch ID 或全局热键 ⌃⌥L，毫秒级同步对端退隐私屏、系统静音并锁屏；选「同步午休」后 300ms 自动熄屏，指纹解锁主力机即可唤醒旁机亮屏就绪</li>
-              <li>随时按 ⌃⌥M 开启会议模式，两台 Mac 同步系统静音并通过内置苹果官方预签名「快捷指令」切换勿扰（跨不同 Apple ID 生效，无需完全磁盘访问权限），支持 30 / 60 分钟自动结束与对端断网 +15s 本地兜底</li>
-              <li>内置三源音频静音仲裁器，原本已静音的 Mac 退出后绝不误开声；仅在插电且电量不低于 20% 时按宽限时长保活网络（允许熄屏省电），拔电或低电量自动释放，并可选配有线以太网 WoL 深度休眠唤醒</li>
-            </ul>
-            <div class="pillar-chips">
-              <span class="pillar-chip">一键锁全桌 ⌃⌥L</span>
-              <span class="pillar-chip">会议模式 ⌃⌥M</span>
-              <span class="pillar-chip">同步午休熄屏</span>
-              <span class="pillar-chip">官方快捷指令勿扰</span>
-              <span class="pillar-chip">插电保活 / 有线 WoL</span>
-            </div>
-          </div>
-          <div class="pillar-card__media">
-            <div class="pillar-spec-box desk-sync-showcase" data-desk-sync-showcase>
-              <div class="desk-sync-showcase__bar">
-                <span class="pillar-spec-box__badge">菜单栏快捷区 · 双机实时联动</span>
-                <span class="desk-sync-menubar-pill" data-ds-menubar>🔕 会议中 · 30m</span>
-              </div>
-
-              <div class="desk-sync-capsule" data-ds-capsule data-tone="amber" role="status" aria-live="polite">
-                🔕 会议模式已开启 · 双机静音 + 勿扰（30m）
-              </div>
-
-              <div class="desk-sync-pair" aria-label="双机状态预览">
-                <div class="desk-sync-node">
-                  <span class="desk-sync-node__name">本机 Mac</span>
-                  <strong class="desk-sync-node__state" data-ds-local>已静音 · 勿扰开启</strong>
+      <!-- ====================================================================
+           Pillar 02 · iPhone & iPad 移动远控 (White · Visual Left · Unified iPhone)
+           ==================================================================== -->
+      <section id="mobile" class="v4-pillar-band v4-pillar-band--white">
+        <div class="container v4-pillar v4-pillar--visual-left">
+          <div class="v4-pillar__media">
+            <div class="ui-v02">
+              <!-- Unified Component/iPhone Remote Darkroom (Features Instance) -->
+              <div class="iphone-darkroom-wrap iphone-darkroom-wrap--features" data-iphone-darkroom="features" aria-label="iPhone 远控暗房界面预览">
+                <div class="iphone-darkroom">
+                  <div class="iphone-darkroom__screen">
+                    <div class="iphone-darkroom__status">
+                      <span>9:41</span>
+                      <span class="iphone-darkroom__island"></span>
+                      <span>5G</span>
+                    </div>
+                    <div class="iphone-darkroom__signal-row">
+                      <span class="iphone-darkroom__signal"><i></i><i></i><i></i><i></i></span>
+                    </div>
+                    <div class="iphone-darkroom__viewport">
+                      <div class="iphone-darkroom__doc">
+                        <div class="iphone-darkroom__doc-head">
+                          <span class="iphone-darkroom__doc-title">项目周报 · 正在编辑</span>
+                          <span class="iphone-darkroom__doc-sync">已同步</span>
+                        </div>
+                        <p class="iphone-darkroom__doc-desc">文字与表格保持电脑原生比例呈现，双指随时放大查看每个细节。</p>
+                        <div class="iphone-darkroom__doc-cards">
+                          <div class="iphone-darkroom__mini">
+                            <span>文档审阅</span>
+                            <strong class="is-indigo">完成</strong>
+                          </div>
+                          <div class="iphone-darkroom__mini">
+                            <span>版本进度</span>
+                            <strong class="is-mint">94%</strong>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="iphone-darkroom__controls">
+                      <div class="iphone-darkroom__mouse iphone-darkroom__mouse--left">
+                        <span class="iphone-darkroom__mouse-outline">
+                          <span class="iphone-darkroom__mouse-fill iphone-darkroom__mouse-fill--l"></span>
+                        </span>
+                      </div>
+                      <div class="iphone-darkroom__mouse iphone-darkroom__mouse--right">
+                        <span class="iphone-darkroom__mouse-outline">
+                          <span class="iphone-darkroom__mouse-fill iphone-darkroom__mouse-fill--r"></span>
+                        </span>
+                      </div>
+                      <div class="iphone-darkroom__mouse iphone-darkroom__mouse--middle">
+                        <span class="iphone-darkroom__mouse-outline iphone-darkroom__mouse-outline--sm">
+                          <span class="iphone-darkroom__mouse-wheel"></span>
+                        </span>
+                      </div>
+                      <div class="iphone-darkroom__scroll-capsule">
+                        <svg width="8" height="8" viewBox="0 0 12 12" fill="currentColor"><path d="M 6 3 10 8 H 2 Z" /></svg>
+                        <span class="iphone-darkroom__scroll-thumb"></span>
+                        <svg width="8" height="8" viewBox="0 0 12 12" fill="currentColor"><path d="M 6 9 10 4 H 2 Z" /></svg>
+                      </div>
+                    </div>
+                    <div class="iphone-darkroom__bar">
+                      <div class="iphone-darkroom__spaces">
+                        <span class="iphone-darkroom__spaces-pill">
+                          <span>‹</span><span class="iphone-darkroom__spaces-sep">|</span><span>›</span>
+                        </span>
+                        <span class="iphone-darkroom__spaces-label">切桌面</span>
+                      </div>
+                      <span>展开所有窗口</span>
+                      <span>键盘</span>
+                      <span>操作</span>
+                    </div>
+                  </div>
                 </div>
-                <span class="desk-sync-pair__link" aria-hidden="true">⇄</span>
-                <div class="desk-sync-node desk-sync-node--remote">
-                  <span class="desk-sync-node__name">对端 Mac</span>
-                  <strong class="desk-sync-node__state" data-ds-remote>已静音 · 勿扰开启</strong>
+              </div>
+
+              <div class="ui-v02__cards">
+                <div class="ui-v02__card">
+                  <span>iPad 体验</span>
+                  <strong>连上妙控键盘与鼠标，直接当电脑用</strong>
+                  <p>外接键鼠自动直通，自动隐藏虚拟按键不挡画面。</p>
+                </div>
+                <div class="ui-v02__card">
+                  <span>系统画中画</span>
+                  <strong>切去回消息，电脑画面缩在角落继续盯</strong>
+                  <p>支持系统画中画小窗，跑完任务点一下立刻回到全屏。</p>
+                </div>
+                <div class="ui-v02__card">
+                  <span>多端不打架</span>
+                  <strong>首页直观显示谁在控制，一键平稳接管</strong>
+                  <p>换手机或另一台电脑连入平稳接管，工位黑屏绝不闪亮。</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="v4-pillar__copy">
+            <span class="v4-pillar__kicker">02 · iPhone &amp; iPad 移动远控（TestFlight 内测中）</span>
+            <h2 class="v4-pillar__title">出门在外，用手机和平板也能把电脑上的事办妥</h2>
+            <ul class="v4-pillar__bullets">
+              <li>呼出手机自带输入法（搜狗、苹果拼音、语音听写）直接对着电脑光标打字，也能一键切出完整电脑键盘</li>
+              <li>支持鼠标指针与直接触屏双模式、双指无损放大看细节、快捷切桌面，且绝不改乱电脑原有分辨率</li>
+              <li>支持系统画中画小窗与 iPad 外接键鼠直通；首页一眼看清占用状态，换设备连入一键平稳接管</li>
+            </ul>
+            <div class="v4-pillar__chips">
+              <span class="v4-pillar__chip">输入法直打</span>
+              <span class="v4-pillar__chip">完整电脑键盘</span>
+              <span class="v4-pillar__chip">系统画中画</span>
+              <span class="v4-pillar__chip">多端一键接管</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ====================================================================
+           Pillar 03 · 多屏协同、动态虚拟屏、置顶小窗与控制中心 (Mist)
+           ==================================================================== -->
+      <section id="multiscreen" class="v4-pillar-band v4-pillar-band--mist">
+        <div class="container v4-pillar">
+          <div class="v4-pillar__copy">
+            <span class="v4-pillar__kicker">03 · 多屏协同、动态虚拟屏、置顶小窗与控制中心</span>
+            <h2 class="v4-pillar__title">几块屏幕都从容掌控，没接显示器也能凭空加屏</h2>
+            <ul class="v4-pillar__bullets">
+              <li>多块显示器像浏览器标签页一样一键切换，拖出即可拆成独立窗口，实现双屏对双屏</li>
+              <li>电脑合盖或没接显示器时一键创建动态虚拟屏，用完断开自动清理，绝不残留垃圾设置</li>
+              <li>一键匹配当前屏幕清晰度（断开自动还原）、一键切置顶小窗，所有开关收在浅色悬浮控制中心里</li>
+            </ul>
+            <div class="v4-pillar__chips">
+              <span class="v4-pillar__chip">拖出独立窗</span>
+              <span class="v4-pillar__chip">动态虚拟屏</span>
+              <span class="v4-pillar__chip">置顶小窗</span>
+              <span class="v4-pillar__chip">浅色控制中心</span>
+            </div>
+          </div>
+
+          <div class="v4-pillar__media">
+            <div class="ui-v03">
+              <div class="ui-v03__tabs" aria-hidden="true">
+                <span class="ui-v03__tab ui-v03__tab--active">
+                  <span class="ui-dot ui-dot--indigo"></span>
+                  屏幕 1 · 主
+                </span>
+                <span class="ui-v03__tab">屏幕 2 · 拖出独立窗</span>
+                <span class="ui-v03__tab ui-v03__tab--mint">+ 新建虚拟屏</span>
+              </div>
+
+              <div class="ui-v03__grid">
+                <div class="ui-v03__left">
+                  <div class="bento-screen-virtual">
+                    <strong>+ 动态虚拟屏（最多多块）</strong>
+                    <p>电脑合盖或没接外接显示器照样扩展桌面，断开自动收掉不留残留。</p>
+                  </div>
+                  <div class="bento-screen-mini">
+                    <strong>置顶巡航小窗（⌥G）</strong>
+                    <p>电脑跑长任务时缩在角落盯着看，本地继续忙别的，一点回大窗。</p>
+                  </div>
+                </div>
+
+                <div class="ui-v03__cc">
+                  <span class="ui-v03__cc-title">控制中心 · 浅色磨玻璃</span>
+                  <div class="ui-v03__cc-btns" aria-hidden="true">
+                    <span class="ui-v03__cc-btn">全屏</span>
+                    <span class="ui-v03__cc-btn ui-v03__cc-btn--active">适应</span>
+                    <span class="ui-v03__cc-btn">巡航小窗</span>
+                  </div>
+                  <div class="ui-v03__cc-row">
+                    <span>自动匹配当前屏幕清晰度</span>
+                    <button type="button" class="ui-switch is-on" role="switch" aria-checked="true" aria-label="自动匹配当前屏幕清晰度" data-ui-switch></button>
+                  </div>
+                  <div class="ui-v03__cc-row">
+                    <span>本次流量 4.4 MB · 可设上限</span>
+                    <button type="button" class="ui-switch is-on" role="switch" aria-checked="true" aria-label="自定义流量上限" data-ui-switch></button>
+                  </div>
+                  <div class="ui-v03__cc-row">
+                    <span>断开自动恢复原分辨率</span>
+                    <button type="button" class="ui-switch is-on" role="switch" aria-checked="true" aria-label="断开自动恢复原分辨率" data-ui-switch></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ====================================================================
+           Pillar 04 · 跨 Mac 键鼠共享 (White · Visual Left · K03)
+           ==================================================================== -->
+      <section id="input-share" class="v4-pillar-band v4-pillar-band--white">
+        <div class="container v4-pillar v4-pillar--visual-left">
+          <div class="v4-pillar__media">
+            <div class="ui-k03 ui-k03--pillar" aria-hidden="true">
+              <div class="ui-k03__mac">
+                <div class="ui-k03__bar">
+                  <span>主力 Mac · 访达</span>
+                  <strong>→ 旁机</strong>
+                </div>
+                <div class="ui-k03__content">
+                  <div class="ui-k03__finder">
+                    <span class="ui-k03__finder-title">拖起文件，向右划过屏幕边缘</span>
+                    <div class="ui-k03__file ui-k03__file--selected">
+                      <span>季度汇报.key</span>
+                      <small>4.2 MB</small>
+                    </div>
+                    <div class="ui-k03__file ui-k03__file--selected">
+                      <span>活动封面.png</span>
+                      <small>2.8 MB</small>
+                    </div>
+                    <div class="ui-k03__file">
+                      <span>会议纪要.pdf</span>
+                      <small>860 KB</small>
+                    </div>
+                    <span class="ui-k03__hint ui-k03__hint--mint">连按 3 次 Esc 随时立刻收回光标</span>
+                  </div>
                 </div>
               </div>
 
-              <div class="desk-sync-actions" role="group" aria-label="切换联动作息场景预览">
-                <button type="button" class="desk-sync-act is-active" data-ds-scene="meeting" aria-pressed="true">🔕 会议模式 ⌃⌥M</button>
-                <button type="button" class="desk-sync-act" data-ds-scene="lock" aria-pressed="false">🔒 一键锁全桌 ⌃⌥L</button>
-                <button type="button" class="desk-sync-act" data-ds-scene="lunch" aria-pressed="false">🌙 同步午休熄屏</button>
-                <button type="button" class="desk-sync-act" data-ds-scene="wake" aria-pressed="false">☀️ 解锁亮旁机</button>
+              <span class="ui-aurora-edge"></span>
+
+              <div class="ui-k03__mac ui-k03__mac--remote">
+                <div class="ui-k03__bar">
+                  <span>旁边的 MacBook Pro</span>
+                  <strong class="is-mint">零录屏</strong>
+                </div>
+                <div class="ui-k03__content">
+                  <div class="ui-k03__dropzone">
+                    <strong>松手添加 2 个附件</strong>
+                    <p>直接投进访达、聊天框或文档应用</p>
+                    <span class="ui-k03__drag-badge">有线自动优先 · 剪贴板同步</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="v4-pillar__copy">
+            <span class="v4-pillar__kicker">04 · 跨 Mac 键鼠共享</span>
+            <h2 class="v4-pillar__title">桌上两台 Mac 共用一套键鼠，划过屏幕边直接切换并拖文件</h2>
+            <ul class="v4-pillar__bullets">
+              <li>不用买硬件切换器，也不占用录屏权限；光标划过屏幕边缘直接控旁边那台 Mac，自由摆放多屏相对位置</li>
+              <li>专为苹果鼠标与触控板调校：完整保留像素级平滑滚动、惯性回弹与双指切换桌面，绝不误切本机</li>
+              <li>剪贴板自动互通，文件直接跨屏幕边缘拖进另一台电脑的应用里；插数据线自动走有线，连按 3 次 Esc 随时收回光标</li>
+            </ul>
+            <div class="v4-pillar__chips">
+              <span class="v4-pillar__chip">一套键鼠控两台</span>
+              <span class="v4-pillar__chip">苹果鼠标平滑滚动</span>
+              <span class="v4-pillar__chip">跨屏直拖文件</span>
+              <span class="v4-pillar__chip">3×Esc 收回防卡死</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ====================================================================
+           Pillar 05 · 双机联动作息 (Mist · Interactive D01)
+           ==================================================================== -->
+      <section id="desk-sync" class="v4-pillar-band v4-pillar-band--mist">
+        <div class="container v4-pillar">
+          <div class="v4-pillar__copy">
+            <span class="v4-pillar__kicker">05 · 双机联动作息</span>
+            <h2 class="v4-pillar__title">锁一台锁全桌，开会一键两台电脑同时静音加勿扰</h2>
+            <ul class="v4-pillar__bullets">
+              <li>离开工位锁住主力机，旁边那台 Mac 自动同步静音并锁屏；选同步午休一起熄屏，回来指纹解锁顺带点亮旁机</li>
+              <li>临时拉会按一下快捷键，两台 Mac 同时静音并开启勿扰（支持 30 / 60 分钟自动结束），跨不同 Apple ID 照样生效</li>
+              <li>贴心保护日常状态：原本已静音的电脑退出后绝不误开声；拔电或低电量自动放手不耗电，绝不存储开机密码</li>
+            </ul>
+            <div class="v4-pillar__chips">
+              <span class="v4-pillar__chip">一键锁全桌</span>
+              <span class="v4-pillar__chip">开会静音+勿扰</span>
+              <span class="v4-pillar__chip">同步午休</span>
+              <span class="v4-pillar__chip">跨 Apple ID 生效</span>
+            </div>
+          </div>
+
+          <div class="v4-pillar__media">
+            <div class="ui-d01 ui-d01--pillar" data-desk-sync-showcase data-active-scene="meeting">
+              <div class="ui-d01__menubar">
+                <span class="ui-d01__menus">访达 &nbsp; 文件 &nbsp; 编辑 &nbsp; 显示</span>
+                <div class="ui-d01__menubar-right">
+                  <span class="ui-d01__status-chip" data-ds-menubar data-tone="amber">V · 会议中 28m · → MacBook Pro</span>
+                </div>
               </div>
 
-              <div class="pillar-spec-row">方向与权限：支持双向 / 仅发送 / 仅接收 · 复用既有菜单栏 · 无需完全磁盘访问</div>
-              <div class="pillar-spec-row">安全与护电：不存登录密码 · 原静音永不误开声 · 拔电或 &lt;20% 电量自动不阻睡</div>
+              <div class="ui-d01__body">
+                <div class="ui-d01__dropdown" role="group" aria-label="双机联动作息场景切换">
+                  <button type="button" class="ui-d01__menu-btn is-active" data-ds-scene="meeting" aria-pressed="true">
+                    <span>开启会议模式（双机静音 + 勿扰）</span>
+                    <span class="ui-d01__kbd">⌃⌥M</span>
+                  </button>
+                  <button type="button" class="ui-d01__menu-btn" data-ds-scene="lock" aria-pressed="false">
+                    <span>一键锁全桌（双机静音并锁屏）</span>
+                    <span class="ui-d01__kbd">⌃⌥L</span>
+                  </button>
+                  <button type="button" class="ui-d01__menu-btn" data-ds-scene="lunch" aria-pressed="false">
+                    <span>同步午休（锁屏并立即熄屏）</span>
+                  </button>
+                  <button type="button" class="ui-d01__menu-btn" data-ds-scene="wake" aria-pressed="false">
+                    <span>唤醒旁机亮屏就绪</span>
+                  </button>
+                </div>
+
+                <div class="ui-d01__capsules" aria-live="polite">
+                  <div class="ui-d01__cap ui-d01__cap--amber is-highlighted" data-ds-capsule-item="meeting">
+                    会议模式已开启 · 双机静音 + 勿扰
+                  </div>
+                  <div class="ui-d01__cap ui-d01__cap--indigo" data-ds-capsule-item="lock">
+                    已联动锁定 2 台 Mac 并静音
+                  </div>
+                  <div class="ui-d01__cap ui-d01__cap--mint" data-ds-capsule-item="wake">
+                    主力机解锁 · 旁机自动亮屏等你
+                  </div>
+                  <p class="ui-d01__pillar-note">跨不同 Apple ID 同样生效 · 原静音永不误开声 · 不存开机密码</p>
+                </div>
+              </div>
             </div>
           </div>
-        </article>
+        </div>
+      </section>
 
-        <article id="shortcuts" class="pillar-card">
-          <div class="pillar-card__copy">
-            <span class="pillar-card__num">05 · 外设、系统快捷键与双向富剪贴板</span>
-            <h2 class="pillar-card__title">完整保留 Mac 操控手感，文本截图文件跨机直接粘贴</h2>
-            <ul class="pillar-points">
-              <li>独立开关透传 Cmd+Tab、Cmd+Space、Cmd+~ 与 Ctrl+方向键，附带 Ctrl+Opt+Esc 本地逃逸安全阀</li>
-              <li>支持「双向剪贴板」（文本与 PNG 截图自动去重同步）及「文件复制粘贴」（Finder ⌘C / ⌘V 跨机传文件），原生标记仅限本机隔离 macOS 通用剪贴板，同 Apple ID 双机不弹「Pasting from…」等待窗</li>
-              <li>7 组远控功能热键（悬浮球、巡航小窗、切屏、文件、HUD、逃逸）全部支持在线自定义防冲突</li>
+      <!-- ====================================================================
+           Pillar 06 · 双向文件快传与剪贴板互通 (White · Visual Left · V06)
+           ==================================================================== -->
+      <section id="files" class="v4-pillar-band v4-pillar-band--white">
+        <div class="container v4-pillar v4-pillar--visual-left">
+          <div class="v4-pillar__media">
+            <div class="ui-v06" aria-hidden="true">
+              <div class="ui-v06__bar">
+                <strong>文件传输 · 公司 MacBook Pro</strong>
+                <span>进入桌面</span>
+              </div>
+              <div class="ui-v06__body">
+                <div class="ui-v06__panes">
+                  <div class="ui-v06__pane">
+                    <div class="ui-v06__pane-head">
+                      <strong>本机 Mac Studio</strong>
+                      <span class="ui-v06__btn ui-v06__btn--primary">发送 2 项 →</span>
+                    </div>
+                    <div class="ui-v06__item ui-v06__item--selected">季度规划.pdf · 12 MB</div>
+                    <div class="ui-v06__item ui-v06__item--selected">宣传片成片.mp4 · 718 MB</div>
+                    <div class="ui-v06__item">设计素材库 · 文件夹</div>
+                  </div>
+                  <div class="ui-v06__pane">
+                    <div class="ui-v06__pane-head">
+                      <strong>公司 MacBook Pro</strong>
+                      <span class="ui-v06__btn ui-v06__btn--mist">← 接收</span>
+                    </div>
+                    <div class="ui-v06__item">桌面 · 文件夹</div>
+                    <div class="ui-v06__item">汇报方案.zip · 1.9 GB</div>
+                    <div class="ui-v06__item">会议记录.docx · 240 KB</div>
+                  </div>
+                </div>
+
+                <div class="ui-v06__queue">
+                  <div class="ui-v06__queue-head">
+                    <strong>传输队列 · 宣传片成片.mp4</strong>
+                    <span>传输中 68% · 24.6 MB/s · 支持断点续传</span>
+                  </div>
+                  <div class="ui-v06__progress"><span></span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="v4-pillar__copy">
+            <span class="v4-pillar__kicker">06 · 双向文件快传与剪贴板互通</span>
+            <h2 class="v4-pillar__title">传大文件像拖本地文件夹一样简单，文字截图随手互贴</h2>
+            <ul class="v4-pillar__bullets">
+              <li>左右对称双栏文件传输窗口，像用访达一样直接拖入文件高速互传，大文件支持批量排队与断点续传</li>
+              <li>两台电脑之间剪贴板自动同步：文字、高清截图甚至文件都能直接在一台复制、去另一台粘贴</li>
+              <li>全程端到端加密传输，大文件往返无需借道网盘或聊天工具，且不干扰主桌面远程操作</li>
             </ul>
-            <div class="pillar-chips">
-              <span class="pillar-chip">⌘Tab / ⌃←→ 透传</span>
-              <span class="pillar-chip">双向图文剪贴板</span>
-              <span class="pillar-chip">Finder ⌘C/⌘V</span>
-              <span class="pillar-chip">7 组自定义热键</span>
+            <div class="v4-pillar__chips">
+              <span class="v4-pillar__chip">双栏拖拽快传</span>
+              <span class="v4-pillar__chip">断点续传</span>
+              <span class="v4-pillar__chip">跨机复制文字截图文件</span>
             </div>
           </div>
-          <div class="pillar-card__media">
-            <div class="pillar-spec-box">
-              <span class="pillar-spec-box__badge">控制中心 · 外设与快捷键</span>
-              <div class="pillar-spec-row">系统快捷键透传：Cmd+Tab / Ctrl+←→ · 逃逸 ⌃⌥Esc</div>
-              <div class="pillar-spec-row">双向剪贴板：文本与 Retina PNG 截图自动同步 · 隔离系统通用剪贴板防弹窗</div>
-              <div class="pillar-spec-row">文件复制粘贴：Finder ⌘C / ⌘V 跨机直传</div>
-              <div class="pillar-spec-row">自定义热键：⌃⌥G 悬浮球 · ⌥G 巡航小窗 · ⌥⌘B/N 切屏</div>
-            </div>
-          </div>
-        </article>
+        </div>
+      </section>
 
-        <article id="files" class="pillar-card pillar-card--flip">
-          <div class="pillar-card__copy">
-            <span class="pillar-card__num">06 · 对称双栏文件快传</span>
-            <h2 class="pillar-card__title">像用本地访达一样拖拽传输，端到端加密且断点续传</h2>
-            <ul class="pillar-points">
-              <li>左右对称双栏液态玻璃界面，直接从 macOS Finder 拖入文件即可高速传输</li>
-              <li>独立传输队列支持批量选择、断点续传与进度管理，不干扰主桌面远控窗口</li>
-              <li>内置目录导航、搜索筛选与排序切换，大文件往返无需借道网盘或聊天工具</li>
+      <!-- ====================================================================
+           Pillar 07 · 工位隐私防窥与无人值守 (Mist · V07)
+           ==================================================================== -->
+      <section id="privacy" class="v4-pillar-band v4-pillar-band--mist">
+        <div class="container v4-pillar">
+          <div class="v4-pillar__copy">
+            <span class="v4-pillar__kicker">07 · 工位隐私防窥与无人值守</span>
+            <h2 class="v4-pillar__title">把电脑放心留在公司，锁屏也能随时连回</h2>
+            <ul class="v4-pillar__bullets">
+              <li>远程连回公司电脑时，工位屏幕自动黑屏并关闭扬声器声音；断开时先自动还原屏幕与声音再锁屏</li>
+              <li>开启后台常驻服务与待机防休眠，哪怕电脑已经锁屏、桌前没人，你在外面也随时连得上</li>
+              <li>只连你自己的受信任设备，不搞陌生人访客码；经过 Apple 官方公证，应用内自动更新不掉权限</li>
             </ul>
-            <div class="pillar-chips">
-              <span class="pillar-chip">Finder 拖拽直传</span>
-              <span class="pillar-chip">断点续传</span>
-              <span class="pillar-chip">端到端加密</span>
+            <div class="v4-pillar__chips">
+              <span class="v4-pillar__chip">自动黑屏静音</span>
+              <span class="v4-pillar__chip">断开自动锁屏</span>
+              <span class="v4-pillar__chip">锁屏无人值守</span>
+              <span class="v4-pillar__chip">Apple 官方公证</span>
             </div>
           </div>
-          <div class="pillar-card__media">
-            <div class="pillar-shot">
-              <img src="./src/assets/shots/exp-file-transfer.webp" width="1320" height="760" loading="lazy" decoding="async" alt="VibeRemote 对称双栏液态玻璃文件传输界面" />
-            </div>
-          </div>
-        </article>
 
-        <article id="workbench" class="pillar-card">
-          <div class="pillar-card__copy">
-            <span class="pillar-card__num">07 · 我的设备工作台与 Apple 原生品质</span>
-            <h2 class="pillar-card__title">打开即见名下所有 Mac，权限自检与自动更新一步到位</h2>
-            <ul class="pillar-points">
-              <li>同账号受信任设备登录即见状态卡片，支持 ⌘1..9 快捷键秒连，告别反复手输 ID 与密码</li>
-              <li>左下角实时自检录屏、辅助功能与输入监控三项权限；Apple 官方公证覆盖升级不掉权限</li>
-              <li>内置 SHA-256 校验应用内自动更新，支持简体中文 / English 与浅色 / 深色系统外观自动跟随</li>
+          <div class="v4-pillar__media">
+            <div class="ui-v07">
+              <div class="ui-v07__head">
+                <svg width="26" height="26" viewBox="0 0 128 128" fill="none" aria-hidden="true" focusable="false">
+                  <defs>
+                    <linearGradient id="vprism-priv" x1="12" y1="12" x2="116" y2="116" gradientUnits="userSpaceOnUse">
+                      <stop offset="0" stop-color="#312E81" />
+                      <stop offset="0.5" stop-color="#4F46E5" />
+                      <stop offset="1" stop-color="#38BDF8" />
+                    </linearGradient>
+                  </defs>
+                  <path d="M 64 8 C 89 8 103 8 111.5 16.5 C 120 25 120 39 120 64 C 120 89 120 103 111.5 111.5 C 103 120 89 120 64 120 C 39 120 25 120 16.5 111.5 C 8 103 8 89 8 64 C 8 39 8 25 16.5 16.5 C 25 8 39 8 64 8 Z" fill="url(#vprism-priv)" />
+                  <path d="M 33 41 H 48 L 71 89 H 56 L 33 41 Z" fill="#FFFFFF" fill-opacity="0.68" />
+                  <path d="M 80 41 H 95 L 71 89 H 56 L 80 41 Z" fill="#FFFFFF" fill-opacity="0.94" />
+                  <circle cx="94.5" cy="34.5" r="3" fill="#34D399" />
+                </svg>
+                <div class="ui-v07__head-text">
+                  <strong>本机被控与隐私防窥</strong>
+                  <span>把电脑放心留在公司，锁屏也能随时连回</span>
+                </div>
+              </div>
+
+              <div class="ui-v07__row">
+                <div class="ui-v07__row-text">
+                  <strong>允许本设备被控</strong>
+                  <span>仅受信任的个人设备免确认直连</span>
+                </div>
+                <button type="button" class="ui-switch ui-switch--mint is-on" role="switch" aria-checked="true" aria-label="允许本设备被控" data-ui-switch></button>
+              </div>
+
+              <div class="ui-v07__row">
+                <div class="ui-v07__row-text">
+                  <strong>开启隐私黑屏时自动静音扬声器</strong>
+                  <span>防止工位网页音频或提示音外放</span>
+                </div>
+                <button type="button" class="ui-switch ui-switch--mint is-on" role="switch" aria-checked="true" aria-label="开启隐私黑屏时自动静音扬声器" data-ui-switch></button>
+              </div>
+
+              <div class="ui-v07__row">
+                <div class="ui-v07__row-text">
+                  <strong>连入自动开启隐私黑屏</strong>
+                  <span>远程连入时自动遮蔽公司物理屏幕</span>
+                </div>
+                <button type="button" class="ui-switch is-on" role="switch" aria-checked="true" aria-label="连入自动开启隐私黑屏" data-ui-switch></button>
+              </div>
+
+              <div class="ui-v07__row">
+                <div class="ui-v07__row-text">
+                  <strong>断开会话自动锁屏</strong>
+                  <span>先恢复显示与音量，再安全锁屏</span>
+                </div>
+                <button type="button" class="ui-switch is-on" role="switch" aria-checked="true" aria-label="断开会话自动锁屏" data-ui-switch></button>
+              </div>
+
+              <div class="ui-v07__row">
+                <div class="ui-v07__row-text">
+                  <strong>后台常驻与待机防休眠</strong>
+                  <span>锁屏无人操作也能随时连回，熄屏更省电</span>
+                </div>
+                <button type="button" class="ui-switch ui-switch--mint is-on" role="switch" aria-checked="true" aria-label="后台常驻与待机防休眠" data-ui-switch></button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ====================================================================
+           Pillar 08 · 跨网稳连与进阶效率工具 (White · Visual Left · V08)
+           ==================================================================== -->
+      <section id="network-tools" class="v4-pillar-band v4-pillar-band--white">
+        <div class="container v4-pillar v4-pillar--visual-left">
+          <div class="v4-pillar__media">
+            <div class="ui-v08">
+              <div class="ui-v08__net">
+                <strong>智能直连 · 自动选最快线路</strong>
+                <p>公司内网、家里宽带与手机 5G 均能稳连；能直连就自动直连不花中转流量，受限时无缝切换加密线路保底。</p>
+              </div>
+
+              <div class="ui-v08__tools">
+                <div class="ui-v08__tool">
+                  <span>效率工具</span>
+                  <strong>独立远程命令行终端</strong>
+                  <p>不必进入完整桌面，多标签快捷管理远端电脑。</p>
+                </div>
+                <div class="ui-v08__tool">
+                  <span>网页预览</span>
+                  <strong>一键映射本地网页</strong>
+                  <p>将远程电脑正在运行的本地网页映射到当前浏览器查看。</p>
+                </div>
+                <div class="ui-v08__tool">
+                  <span>私有网络</span>
+                  <strong>兼容 Tailscale 直连</strong>
+                  <p>已安装 Tailscale 时可自动复用私有网络直连，不经中转。</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="v4-pillar__copy">
+            <span class="v4-pillar__kicker">08 · 跨网稳连与进阶效率工具</span>
+            <h2 class="v4-pillar__title">家里公司都能稳连，也为进阶用户备齐趁手工具</h2>
+            <ul class="v4-pillar__bullets">
+              <li>自动挑选最快直连线路（直连不走服务器中转，又快又省流量），网络受限时无缝自动保底</li>
+              <li>除完整远程桌面外，还提供多标签独立远程终端与一键本地网页映射预览，按需点开即用</li>
+              <li>如果你平时已经安装了 Tailscale 私有网络，可直接自动复用实现纯私有直连，不经第三方中转</li>
             </ul>
-            <div class="pillar-chips">
-              <span class="pillar-chip">同账号免密直连</span>
-              <span class="pillar-chip">三项权限自检</span>
-              <span class="pillar-chip">Apple 官方公证</span>
-              <span class="pillar-chip">中英双语 / 浅深色</span>
+            <div class="v4-pillar__chips">
+              <span class="v4-pillar__chip">自动选最快线路</span>
+              <span class="v4-pillar__chip">流量透明可控</span>
+              <span class="v4-pillar__chip">远程终端与网页映射</span>
+              <span class="v4-pillar__chip">兼容 Tailscale</span>
             </div>
           </div>
-          <div class="pillar-card__media">
-            <div class="pillar-shot">
-              <img src="./src/assets/shots/hero-devices.webp" width="1401" height="821" loading="lazy" decoding="async" alt="VibeRemote 我的设备工作台、快捷入口与三项系统权限自检" />
-            </div>
-          </div>
-        </article>
+        </div>
+      </section>
 
-        <article id="privacy" class="pillar-card pillar-card--flip">
-          <div class="pillar-card__copy">
-            <span class="pillar-card__num">08 · 工位隐私防窥与专业进阶工具</span>
-            <h2 class="pillar-card__title">公司工位安心留守，也为研发与运维备齐终端与端口转发</h2>
-            <ul class="pillar-points">
-              <li>连入可自动开启隐私黑屏并静音被控端扬声器，断开先恢复显示与音量再自动锁屏，支持待机防休眠</li>
-              <li>除完整桌面外，工作台还提供「多页签独立远程终端」与「一键端口转发」（如 3000 / 5173 / 8080 直通本机）</li>
-              <li>安装包仅约 35 MB，坚持无广告弹窗、无游戏冗余的纯净克制体验</li>
-            </ul>
-            <div class="pillar-chips">
-              <span class="pillar-chip">黑屏静音锁屏</span>
-              <span class="pillar-chip">待机防休眠</span>
-              <span class="pillar-chip">独立远程终端</span>
-              <span class="pillar-chip">一键端口转发</span>
-            </div>
+      <!-- Features Cross CTA (Mist) -->
+      <section class="features-cross-cta" aria-label="继续探索">
+        <div class="container features-cross-cta__inner">
+          <h2 class="features-cross-cta__title">想了解支持哪些设备、怎么拿内测邀请码？</h2>
+          <div class="features-cross-cta__btns">
+            <a href="/faq.html" class="btn-pill btn-pill--dark">查看常见问题 →</a>
+            <a href="/#platforms" class="btn-pill btn-pill--secondary">返回首页下载与获取内测</a>
           </div>
-          <div class="pillar-card__media">
-            <div class="pillar-shot">
-              <img src="./src/assets/shots/exp-terminal.webp" width="1319" height="768" loading="lazy" decoding="async" alt="VibeRemote 多页签独立远程终端与一键端口转发进阶工具" />
-            </div>
-          </div>
-        </article>
-
-        <div class="cross-cta">
-          <p class="cross-cta__text">想了解复杂企业网如何稳定直连，以及工位防窥如何保证安全？</p>
-          <a href="/network.html" class="cross-cta__btn">继续查看：网络与安全架构 →</a>
         </div>
       </section>
     </main>
@@ -333,7 +673,7 @@
     <footer class="site-footer">
       <div class="container site-footer__inner">
         <div class="site-footer__brand">
-          <svg width="24" height="24" viewBox="0 0 128 128" fill="none" aria-hidden="true" focusable="false">
+          <svg width="22" height="22" viewBox="0 0 128 128" fill="none" aria-hidden="true" focusable="false">
             <defs>
               <linearGradient id="vprism-ft" x1="12" y1="12" x2="116" y2="116" gradientUnits="userSpaceOnUse">
                 <stop offset="0" stop-color="#312E81" />
@@ -341,21 +681,24 @@
                 <stop offset="1" stop-color="#38BDF8" />
               </linearGradient>
             </defs>
-            <path d="M64 8C89 8 103 8 111.5 16.5C120 25 120 39 120 64C120 89 120 103 111.5 111.5C103 120 89 120 64 120C39 120 25 120 16.5 111.5C8 103 8 89 8 64C8 39 8 25 16.5 16.5C25 8 39 8 64 8Z" fill="url(#vprism-ft)" />
-            <path d="M33 41H48L71 89H56L33 41Z" fill="#FFFFFF" fill-opacity="0.68" />
-            <path d="M80 41H95L71 89H56L80 41Z" fill="#FFFFFF" fill-opacity="0.94" />
+            <path d="M 64 8 C 89 8 103 8 111.5 16.5 C 120 25 120 39 120 64 C 120 89 120 103 111.5 111.5 C 103 120 89 120 64 120 C 39 120 25 120 16.5 111.5 C 8 103 8 89 8 64 C 8 39 8 25 16.5 16.5 C 25 8 39 8 64 8 Z" fill="url(#vprism-ft)" />
+            <path d="M 33 41 H 48 L 71 89 H 56 L 33 41 Z" fill="#FFFFFF" fill-opacity="0.68" />
+            <path d="M 80 41 H 95 L 71 89 H 56 L 80 41 Z" fill="#FFFFFF" fill-opacity="0.94" />
             <circle cx="94.5" cy="34.5" r="3" fill="#34D399" />
           </svg>
-          <span>VibeRemote · macOS 专属远程桌面</span>
+          <span>VibeRemote · 跨设备远程桌面与多机协作</span>
         </div>
+
         <div class="site-footer__meta">
           <a href="/" class="site-footer__link">首页</a>
           <span class="site-footer__sep" aria-hidden="true">·</span>
-          <a href="/network.html" class="site-footer__link">网络与安全</a>
-          <span class="site-footer__sep" aria-hidden="true">·</span>
-          <a href="/tailscale.html" class="site-footer__link">Tailscale 指南</a>
+          <a href="/features.html" class="site-footer__link">全部功能</a>
           <span class="site-footer__sep" aria-hidden="true">·</span>
           <a href="/faq.html" class="site-footer__link">常见问题</a>
+          <span class="site-footer__sep" aria-hidden="true">·</span>
+          <a href="/network.html" class="site-footer__link">连接与安全说明</a>
+          <span class="site-footer__sep" aria-hidden="true">·</span>
+          <a href="/tailscale.html" class="site-footer__link">Tailscale 指南</a>
           <span class="site-footer__sep" aria-hidden="true">·</span>
           <a href="/legal/terms.html" class="site-footer__link">用户协议</a>
           <span class="site-footer__sep" aria-hidden="true">·</span>
@@ -368,12 +711,13 @@
       </div>
     </footer>
 
+    <!-- Shared Contact & Multi-Platform Beta Modal (Figma 04 · 80:375) -->
     <div id="contact-modal" class="contact-modal" role="dialog" aria-modal="true" aria-labelledby="contact-modal-title" hidden>
       <div class="contact-modal__backdrop" data-contact-close></div>
       <div class="contact-modal__panel" role="document">
         <div class="contact-modal__top">
           <span class="contact-modal__spacer" aria-hidden="true"></span>
-          <svg width="42" height="42" viewBox="0 0 128 128" fill="none" aria-hidden="true" focusable="false">
+          <svg width="44" height="44" viewBox="0 0 128 128" fill="none" aria-hidden="true" focusable="false">
             <defs>
               <linearGradient id="vprism-modal" x1="12" y1="12" x2="116" y2="116" gradientUnits="userSpaceOnUse">
                 <stop offset="0" stop-color="#312E81" />
@@ -381,29 +725,50 @@
                 <stop offset="1" stop-color="#38BDF8" />
               </linearGradient>
             </defs>
-            <path d="M64 8C89 8 103 8 111.5 16.5C120 25 120 39 120 64C120 89 120 103 111.5 111.5C103 120 89 120 64 120C39 120 25 120 16.5 111.5C8 103 8 89 8 64C8 39 8 25 16.5 16.5C25 8 39 8 64 8Z" fill="url(#vprism-modal)" />
-            <path d="M33 41H48L71 89H56L33 41Z" fill="#FFFFFF" fill-opacity="0.68" />
-            <path d="M80 41H95L71 89H56L80 41Z" fill="#FFFFFF" fill-opacity="0.94" />
+            <path d="M 64 8 C 89 8 103 8 111.5 16.5 C 120 25 120 39 120 64 C 120 89 120 103 111.5 111.5 C 103 120 89 120 64 120 C 39 120 25 120 16.5 111.5 C 8 103 8 89 8 64 C 8 39 8 25 16.5 16.5 C 25 8 39 8 64 8 Z" fill="url(#vprism-modal)" />
+            <path d="M 33 41 H 48 L 71 89 H 56 L 33 41 Z" fill="#FFFFFF" fill-opacity="0.68" />
+            <path d="M 80 41 H 95 L 71 89 H 56 L 80 41 Z" fill="#FFFFFF" fill-opacity="0.94" />
             <circle cx="94.5" cy="34.5" r="3" fill="#34D399" />
           </svg>
-          <button type="button" class="contact-modal__close" data-contact-close aria-label="关闭联系我们弹窗">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true" focusable="false">
-              <path d="M18 6 6 18" /><path d="m6 6 12 12" />
+          <button type="button" class="contact-modal__close" data-contact-close aria-label="关闭弹窗">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false">
+              <path d="M 18 6 6 18" />
+              <path d="m 6 6 12 12" />
             </svg>
           </button>
         </div>
-        <h2 id="contact-modal-title" class="contact-modal__title">联系作者</h2>
-        <p class="contact-modal__sub">获取内测邀请码 · 实测反馈 · 合作交流</p>
+
+        <h2 id="contact-modal-title" class="contact-modal__title">获取内测资格与邀请码</h2>
+        <p class="contact-modal__sub">macOS 邀请码 · iPhone / iPad TestFlight · 全平台预约</p>
+
         <div class="contact-modal__chips">
-          <span class="contact-chip contact-chip--brand"><span class="contact-dot contact-dot--brand" aria-hidden="true"></span>申请内测邀请码</span>
-          <span class="contact-chip contact-chip--mint"><span class="contact-dot contact-dot--mint" aria-hidden="true"></span>实测反馈交流</span>
+          <span class="contact-chip contact-chip--brand">macOS / iOS 内测开通</span>
+          <span class="contact-chip contact-chip--mint">Windows / Android 预约</span>
         </div>
+
         <div class="contact-qr-frame contact-qr-frame--modal">
-          <img src="/contact-wechat-qr.jpg" width="888" height="1131" loading="lazy" decoding="async" alt="VibeRemote 作者微信二维码，扫码备注邀请码或合作" />
+          <img
+            src="/contact-wechat-qr.jpg"
+            width="888"
+            height="1131"
+            loading="lazy"
+            decoding="async"
+            alt="VibeRemote 作者微信二维码，扫码备注邀请码或想体验的平台"
+          />
         </div>
-        <p class="contact-modal__hint">打开微信「扫一扫」，备注「邀请码」或「反馈」</p>
+
+        <p class="contact-modal__hint">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
+            <path d="M 9.5 4 C 5.36 4 2 6.86 2 10.4 c 0 1.98 1.07 3.75 2.74 4.92 L 4 18 l 2.9 -1.45 c .82 .22 1.7 .35 2.6 .35 .33 0 .66 -.02 .98 -.05 -.21 -.56 -.33 -1.16 -.33 -1.78 0 -3.03 2.84 -5.48 6.35 -5.48 .24 0 .48 .01 .71 .04 C 16.67 6.39 13.42 4 9.5 4 z" fill="#07C160" />
+            <path d="M 16.5 11.2 c -2.93 0 -5.3 2.02 -5.3 4.5 0 2.49 2.37 4.5 5.3 4.5 .64 0 1.25 -.1 1.82 -.28 L 20.5 21 l -.54 -1.94 c 1.14 -.83 1.84 -2.04 1.84 -3.36 0 -2.48 -2.37 -4.5 -5.3 -4.5 z" fill="#07C160" />
+          </svg>
+          <span>打开微信「扫一扫」，备注「邀请码」或想体验的平台</span>
+        </p>
+
         <div class="contact-modal__actions">
-          <a href="/contact-wechat-qr.jpg" download="VibeRemote-WeChat-QR.jpg" class="btn-save-qr">保存二维码图片</a>
+          <a href="/contact-wechat-qr.jpg" download="VibeRemote-WeChat-QR.jpg" class="btn-save-qr">
+            <span>保存二维码图片</span>
+          </a>
           <button type="button" class="btn-modal-close" data-contact-close>关闭</button>
         </div>
       </div>

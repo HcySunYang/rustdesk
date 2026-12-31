@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed
+- **官网 Portal v4 Apple 极简重构：样式体系、6 屏首页与 8 模块全部功能页（PV4.1）**：
+  - **Apple 极简令牌与共享壳层**（`portal/src/styles/{tokens,layout,pages,motion}.css`）：切换至 `#FFFFFF` / `#F5F5F7` 交替大留白与胶囊按钮体系，重构 68px 磨玻璃顶栏（5 项导航单行不换行、移动端「获取」语义独立唤起 `#contact-modal` 不直下 `.dmg`）、88px 单行页脚与多端内测联系弹窗，并完整保留 `faq.html` / `network.html` / `tailscale.html` 兼容样式。
+  - **6 屏首页与 8 模块全部功能页**（`portal/index.html`、`portal/features.html`）：全面去技术黑话与零 Emoji（统一 1.75px 线性内联 SVG），以高保真真实客户端界面取代旧版锁屏截图（左侧边栏工作台、浅色双行顶栏与浅色磨玻璃控制中心 + 蓝圆悬浮球、对称双栏文件快传、浅色防窥开关、`K03`/`D01` 双机协作），并在首页 Hero、第 3 屏与全部功能页模块 02 三处统一复用单一 `Component/iPhone Remote Darkroom` 视觉组件；完整保留 `/releases/latest.json` 水合钩子与 4 端下载矩阵（macOS 直接下载、iPhone/iPad TestFlight 联系获取、Windows/Android 筹备内测预约）。
+  - **前端交互解耦**（`portal/src/main.ts`、`portal/src/tailscale-guide.ts`）：升级 `initDeskSyncShowcases()` 支持首页与功能页多实例双机作息切换，新增 `initHeroRemoteWindow()`（切屏/控制中心悬浮球展开收起）与独立顶层 `initUiSwitches()`（全站开关通用注册），并将 `/tailscale.html` Agent Prompt 交互拆至 `tailscale-guide.ts` 保持零破坏。
+- **双端版本同步与 `v1.5.53+127` 线上联发留证**：同步 `Cargo.toml` / `Cargo.lock`、`flutter/pubspec.yaml`、`portal/package.json` 及 `portal/*.html` 至 `v1.5.53` / `1.5.53+127`，并在 `docs/viberemote/infra/deployment-log.md` 留存 `IR-1 + IR-2` macOS 公证 DMG 官网发布（`TaskId=34156071014`）与 iOS TestFlight 上传（`1.5.53+127`）记录（零触碰 ECS）。
 - **全端版本同步与 `v1.5.52+126` 线上联发留证**：同步 `Cargo.toml` / `Cargo.lock`、`flutter/pubspec.yaml`、`portal/package.json` 及 `portal/*.html` 至 `v1.5.52` / `1.5.52+126`，并在 `docs/viberemote/infra/deployment-log.md` 留存 ECS `vr` 服务端（`vr-20261230T235222Z`，含 Alembic `0003` 迁移）、macOS 公证 DMG 官网发布（`TaskId=34153578151`）与 iOS TestFlight 上传（`1.5.52+126`）记录。
 - **iOS 远控一键切桌面空间（底栏 A2 双半键 + 三指/四指左右轻扫 · IOS-19）**：
   - **底栏 A2 双半键 `[◀ | ▶] 切桌面` 与「显示桌面」迁移**（`vibe_ios_bottom_action_bar.dart`、`vibe_ios_action_sheet.dart`、`vibe_ios_remote_page.dart`、`vibe_strings_ios.dart`）：保持底部 4 槽位暗房视觉节奏，将 Slot 1 升级为独立双半键 `[◀ | ▶] 切桌面`（左发 `Ctrl+←`、右发 `Ctrl+→`，在 iPhone 竖屏、横屏与 iPadOS 浮岛下左右独立热区均 `>= 44×44 pt`，`Listener` 0ms 单侧按压微高亮 + `selectionClick` 轻震动，支持无延迟连点跨屏）；原「显示桌面 (`⌘F3`)」无损迁移至「操作」面板快捷瓷砖行（`tileShowDesktopKey`，点击发送并自动收起面板）；统一扩展 `VibeIosBottomHotkeyAction` 与 `dispatchVibeIosBottomHotkey` 强制执行 `viewOnly` 与键盘权限门控，补全中英双语 `VibeL10n` 文案与手势速查。

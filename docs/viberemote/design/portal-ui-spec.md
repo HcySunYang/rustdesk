@@ -1,5 +1,6 @@
-# VibeRemote · 品牌 Logo 与产品门户官网设计规范（V1.0）
+# VibeRemote · 品牌 Logo 与产品门户官网设计规范（V1.0–V3.0 归档）
 
+> **⚠️ 最新活跃版本请见**：[**portal-v4-apple-minimal-spec.md**](./portal-v4-apple-minimal-spec.md)（V4.0 · Apple 极简风 + 全量人话能力 + 真实客户端高保真视觉 · Figma 页面 `71:209`）
 > **目标 Figma 文件**：[VibeRemote-Portal (Figma)](https://www.figma.com/design/YTHCJF5Xkb5eRVrMRsLoBE/VibeRemote-Portal?node-id=0-1)（`fileKey: YTHCJF5Xkb5eRVrMRsLoBE`）
 > **关联客户端视觉规范**：[macos-ui-spec.md](./macos-ui-spec.md)（`VibeGlass` 极光液态玻璃体系）
 > **关联云端上线方案**：[portal-launch-spec.md](../infra/portal-launch-spec.md)（阿里云独立私有 OSS + CDN 零侵入上线规范）

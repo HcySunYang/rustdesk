@@ -2,71 +2,80 @@
   "version": 1,
   "features": [
     {
-      "id": "ios-input-resilience",
-      "title": "iOS 远控鼠标与输入管线可靠性根治与异常诊断",
+      "id": "portal-v4-apple-minimal",
+      "title": "官网 Portal v4 重构（Apple 极简风 · 全量人话能力 · 真实客户端高保真视觉）",
       "specs": [
-        "docs/viberemote/input-resilience-spec.md"
+        "docs/viberemote/design/portal-v4-apple-minimal-spec.md#1",
+        "docs/viberemote/design/portal-v4-apple-minimal-spec.md#2",
+        "docs/viberemote/design/portal-v4-apple-minimal-spec.md#3"
       ],
       "decisions": [
-        "D1: VRI1 触发连续 3 次可靠输入未获 ACK 后，在当前 KcpStream 生命周期内直接熔断降级至可靠 KCP（不反复半开试探），直至重连或下次热切换建立新 KcpStream。",
-        "D2: 仅对释放/相位收尾类可靠事件（MouseUp / KeyUp / Trackpad ended / momentum_end）在 ACK 宽限窗（80ms）超时且期间未被同目标新按下覆盖时回退可靠 KCP 补发；过时 Down 不回放但计入熔断计数。",
-        "D3: macOS 服务端按 conn_id 精准追踪远控按下鼠标键并在断连/退出时补发释放；仅在隐私模式激活（本地物理 HID 已阻断）且远控无持有记录时自动清理幽灵 pressedMouseButtons，非隐私模式仅记录节流诊断日志不误伤本地物理操作。",
-        "D4: 正常高频鼠标路径维持零 INFO/DEBUG/WARN 日志，所有异常边沿诊断日志强制采用一次性状态翻转或 >=5s throttled_log!。"
+        "受众面向所有多设备用户，全站用户可见文案零底层技术黑话、零 Emoji（统一 1.75px 线性矢量 SVG）",
+        "视觉严格对齐 Figma Portal v4 Apple Minimal（页面 71:209），采用 #FFFFFF / #F5F5F7 交替大留白与胶囊按钮",
+        "全面淘汰旧版锁屏壁纸截图，改为精绘高保真界面并 100% 贴合真实发布客户端（浅色双行顶栏、浅色磨玻璃控制中心 + 蓝圆悬浮球、左侧边栏工作台、对称双栏快传、浅色防窥开关、K03/D01 双机协作）",
+        "全站 3 处 iPhone 暗房产品图统一复刻单一组件 Component/iPhone Remote Darkroom（82:314）",
+        "多端口径清晰：macOS 直接下载、iPhone/iPad 已开放 TestFlight 联系获取、Windows/Android 筹备内测联系预约",
+        "顶栏收口为 5 项，保留 /network.html 与 /tailscale.html 可访问并移至页脚进阶文档入口"
       ],
       "out_of_scope": [
-        "不修改 VRI1 既有报文格式与握手能力位，保持对存量客户端/服务端向后兼容",
-        "不改动 libs/hbb_common 子模块，不向 src/flutter_ffi.rs 新增 FRB 导出，不运行 flutter_rust_bridge_codegen",
-        "不改动 Windows / Linux / Android 平台输入路径",
-        "不在 iOS 远控视频画布上新增常驻诊断浮层或每帧 BackdropFilter"
+        "不重写 /network.html 与 /tailscale.html（含 tailscale-agent-guide.md）既有技术文档正文",
+        "不引入 React/Vue/Tailwind 等重型前端框架或外链字体 CDN",
+        "不修改 deploy/ 发布脚本，不执行线上 OSS/CDN --apply 部署",
+        "不修改 Rust / Flutter 客户端业务代码"
       ],
       "tasks": [
         {
-          "id": "IR-1",
-          "title": "Rust VRI1 释放回退/黑洞熔断 + macOS 防卡键/手势收尾与低频异常诊断",
+          "id": "PV4.1",
+          "title": "按 Figma v4 1:1 落地 Apple 极简样式体系、6 屏首页与 8 模块全部功能页",
           "status": "done",
           "depends": [],
-          "scope": "按 docs/viberemote/input-resilience-spec.md §2.1–§2.2 落地双端 Rust 根治与异常诊断：(1) src/vibe_p2p/fast_input.rs、src/kcp_stream.rs、src/client/io_loop.rs：将 Trackpad ended/momentum_end 纳入 is_release，实现带同目标序号守卫的 80ms ACK 宽限窗 KCP 释放回退通道（fallback_rx），以及连续 3 次可靠输入未获 ACK 的 VRI1 逻辑黑洞/高丢包熔断降级回 KCP；(2) libs/enigo/src/macos/macos_impl.rs、src/server/input_service.rs、src/server/connection.rs：按 conn_id 追踪远控按下鼠标键并在 on_close 与 handle_input 退出两处精准释放、暴露 Enigo::pressed_buttons_mask() 实现隐私模式下幽灵 pressedMouseButtons 自动自愈、追踪并自动取消悬空伴随滚动手势（CG_SCROLL_PHASE_CANCELLED），并在 Retina HiDPI 逻辑矩形（width/scale）越界坐标、权限丢包、VRI1 降级、幽灵按键等异常边沿补充 >=5s 节流 WARN 诊断日志；(3) 补齐覆盖上述所有边界条件的 Rust 单元与集成回归测试，并通过 L1 防劣化基准门禁。",
+          "scope": "重构 portal/src/styles/（Apple 极简令牌与桌面/平板/390px 响应式样式）、portal/index.html（统一 5 项导航、6 屏叙事、三层真实客户端 Hero 舞台、3 卡 Bento、iPhone/iPad 专屏、K03/D01 双 Mac 协作双卡、日常细节 6 格、4 端下载矩阵与联系区）、portal/features.html（严格覆盖 8 大全量能力并保持与首页同一套高保真客户端界面与统一 iPhone 暗房视觉组件）及 portal/src/main.ts 交互逻辑。",
           "refs": [
-            "docs/viberemote/input-resilience-spec.md#2.1",
-            "docs/viberemote/input-resilience-spec.md#2.2",
-            "docs/viberemote/anti-regression-benchmark-spec.md"
+            "docs/viberemote/design/portal-v4-apple-minimal-spec.md#2",
+            "docs/viberemote/design/portal-v4-apple-minimal-spec.md#3",
+            "docs/viberemote/design/portal-v4-apple-minimal-spec.md#4"
           ],
           "constraints": [
-            "生产代码严禁 unwrap()/expect()（仅允许测试与互斥锁防中毒）、严禁持锁跨 .await、严禁在高频正常路径输出无节流 INFO/DEBUG/WARN 日志",
-            "零新增 FRB 导出、零改动 libs/hbb_common、保持 VRI1 线上报文协议 100% 向后兼容",
-            "触及传输与高频输入热路径，交付前必须运行 L1 防劣化基准对比并严格 exit 0（ALL GATES PASS），未经批准禁止修改基线或放宽阈值"
+            "首页与全部功能页 0 底层技术黑话、0 系统 Emoji，图标全部为统一线宽内联 SVG",
+            "所有客户端界面视觉严格贴合真实发布版本（浅色控制中心非暗色、带左侧边栏工作台、3 处 iPhone 暗房结构 100% 统一）",
+            "完整保留 /releases/latest.json 动态水合钩子（data-download-link / data-release-*）与移动端复制链接行为",
+            "不引入外链字体、第三方图标 CDN 或重型框架，零横向溢出"
           ],
           "out_of_scope": [
-            "不改动 Flutter / Dart 层与 iOS Swift Runner",
-            "不改动 Windows / Linux / Android 端输入与 Enigo 实现"
+            "本任务不修改 faq.html、network.html、tailscale.html（归入 PV4.2 收口）",
+            "不执行线上 OSS/CDN 部署"
           ],
           "verify": [
-            "cargo test --offline -p base && cargo test --offline --lib（含新增 VRI1 释放回退/序号防误杀/3次无ACK黑洞熔断、macOS 远控按键归属释放/幽灵按键自愈/悬空滚动手势取消/越界坐标诊断回归单测全绿）",
-            "cargo check --offline --bin service",
-            "./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json 严格返回 exit 0（ALL GATES PASS）"
+            "(cd portal && npm run check) 通过且退出码为 0",
+            "对 portal/index.html、portal/features.html、portal/src/main.ts 执行禁用技术黑话与 Emoji 正则扫描，结果均为 0 命中",
+            "浏览器实测 1440px / 800px / 390px 下首页与全部功能页无横向溢出、顶栏单行不换行、3 处 iPhone 暗房视觉布局完全一致、双机联动切换交互正常"
           ]
         },
         {
-          "id": "IR-2",
-          "title": "iOS 触控状态机与悬浮鼠标键生命周期清理及 CursorModel 笔误修复",
-          "status": "done",
-          "depends": [],
-          "scope": "按 docs/viberemote/input-resilience-spec.md §2.3 落地 Flutter / iOS 端状态清理与回归测试：(1) flutter/lib/mobile/widgets/vibe_ios_touch_controller.dart 与 flutter/lib/mobile/pages/vibe_ios_remote_page.dart：为 VibeIosTouchGestureRegion 增加外部复位信号，在 didChangeAppLifecycleState(inactive/paused/hidden/detached)、重连态激活（vibeReconnectState.active）与切屏时主动调用 _machine.cancelAll() 清空残留多指指针与定时器；(2) flutter/lib/mobile/widgets/vibe_ios_floating_mouse_overlay.dart 与 vibe_ios_remote_page.dart：为悬浮鼠标层增加外部复位信号，在 App 切后台或进入重连态时清空内部左/右/中键与滚轮槽 pointerId 并补发对应 up / scrollCancel，且与 _releaseActiveTouchDrags 协调去重防止悬浮左键重复补发两次 up；(3) flutter/lib/models/model.dart：修复 CursorModel.clear() 重复赋值 _x = -10000 的笔误，完整复位 _x、_y、_displayOriginX、_displayOriginY；(4) 在 flutter/test/*_test.dart 补齐针对上述生命周期复位、悬浮左键防重与 CursorModel.clear() 的回归单测。",
+          "id": "PV4.2",
+          "title": "重构常见问题页、统一全站多端联系弹窗与子页导航，并完成全站质量门禁验收",
+          "status": "todo",
+          "depends": [
+            "PV4.1"
+          ],
+          "scope": "按 Figma 03/04 画板重构 portal/faq.html（2×2 四大分类 12 条人话问答，覆盖多端支持与内测、多端接管、连接流量、防窥与双机协作），在全站 5 页统一新版 5 项顶栏、页脚链接与多端内测联系弹窗（#contact-modal），统一 network.html 与 tailscale.html 的壳层导航与品牌口径，并完成全站构建、静态扫雷与多视口浏览器验收。",
           "refs": [
-            "docs/viberemote/input-resilience-spec.md#2.3",
-            "docs/viberemote/ios/remote-ux-v2-spec.md"
+            "docs/viberemote/design/portal-v4-apple-minimal-spec.md#3",
+            "docs/viberemote/design/portal-v4-apple-minimal-spec.md#5"
           ],
           "constraints": [
-            "严禁向远控视频画布新增每帧 BackdropFilter，严禁引入旧 RustDesk UI 或内部术语文案",
-            "零新增 FRB 导出，不改动 Rust 代码",
-            "100% 通过 vibe_l10n_guard_test.dart 与 vibe_legacy_ui_guard_test.dart"
+            "portal/faq.html 0 底层技术黑话、0 Emoji，准确反映 Mac + iPhone/iPad 已开放与 Windows/Android 筹备内测",
+            "保留 /network.html、/tailscale.html 与 /tailscale-agent-guide.md 既有技术正文与交互功能零破坏",
+            "全站所有页面共享同一套顶栏、页脚与多端联系弹窗体验，无死链与控制台报错"
           ],
           "out_of_scope": [
-            "不调整既有触控手势灵敏度曲线、长按阈值或双指滚动物理参数",
-            "不改动 macOS 桌面端 UI 与 Rust 核心"
+            "不重写 network.html / tailscale.html 技术文档主体内容",
+            "不执行 git add / commit / push，不执行线上发布"
           ],
           "verify": [
-            "(cd flutter && flutter analyze --no-pub && flutter test --no-pub) 全量通过（含新增生命周期触控/悬浮鼠标键释放与 CursorModel.clear 回归测试，以及 vibe_l10n_guard_test 与 vibe_legacy_ui_guard_test）"
+            "(cd portal && npm run check) 通过且 5 个 HTML 入口全部正常产出至 portal/dist/",
+            "对 portal/index.html、portal/features.html、portal/faq.html、portal/src/main.ts 执行技术黑话与 Emoji 全量扫描均为 0 命中",
+            "本地预览逐页检查 index/features/faq/network/tailscale 与 #contact-modal，确认控制台 0 报错、所有页内与跨页链接正常、390px/800px/1440px 布局清晰无裁切"
           ]
         }
       ]
