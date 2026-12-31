@@ -233,6 +233,34 @@ final List<_ForbiddenProductionRule> _forbiddenCopyRules = [
     RegExp(r'· E2EE'),
     'Remove redundant E2EE suffix from File Transfer route badge.',
   ),
+  _ForbiddenProductionRule(
+    'protocol-nptv6',
+    RegExp(r'\bNPTv6\b', caseSensitive: false),
+    'Never expose NPTv6 protocol jargon in production UI or user-facing string tables.',
+  ),
+  _ForbiddenProductionRule(
+    'protocol-nat64',
+    RegExp(r'\bNAT64\b', caseSensitive: false),
+    'Never expose NAT64 protocol jargon in production UI or user-facing string tables.',
+  ),
+];
+
+final List<_ForbiddenProductionRule> _forbiddenUiOnlyProtocolRules = [
+  _ForbiddenProductionRule(
+    'protocol-stun-in-ui',
+    RegExp(r'\bSTUN\b', caseSensitive: false),
+    'Never expose STUN protocol jargon in user-facing UI cards (keep only in sanitized diagnostic reports).',
+  ),
+  _ForbiddenProductionRule(
+    'protocol-nptv6-in-ui',
+    RegExp(r'\bNPTv6\b', caseSensitive: false),
+    'Never expose NPTv6 protocol jargon in user-facing UI cards.',
+  ),
+  _ForbiddenProductionRule(
+    'protocol-nat64-in-ui',
+    RegExp(r'\bNAT64\b', caseSensitive: false),
+    'Never expose NAT64 protocol jargon in user-facing UI cards.',
+  ),
 ];
 
 final List<_ForbiddenProductionRule> _forbiddenCodeStructureRules = [
@@ -573,6 +601,18 @@ void main() {
         violations.addAll(_scanViolations(relPath, source, _forbiddenCopyRules));
         violations.addAll(
           _scanViolations(relPath, source, _forbiddenCodeStructureRules),
+        );
+      }
+
+      for (final relPath in [
+        ..._macosProductionUiFiles,
+        'lib/mobile/widgets/vibe_ios_diagnostics_sheet.dart',
+      ]) {
+        final file = File('${flutterRoot.path}/$relPath');
+        expect(file.existsSync(), isTrue, reason: 'Missing expected file $relPath');
+        final source = file.readAsStringSync();
+        violations.addAll(
+          _scanViolations(relPath, source, _forbiddenUiOnlyProtocolRules),
         );
       }
 

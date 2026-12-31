@@ -51,6 +51,7 @@ class VibeIosDiagnosticsSheet extends StatefulWidget {
   static const Key sheetKey = Key('vibe_ios_diag_sheet');
   static const Key closeButtonKey = Key('vibe_ios_diag_close');
   static const Key transportBadgeKey = Key('vibe_ios_diag_transport_badge');
+  static const Key unreachableStripKey = Key('vibe_ios_diag_unreachable_strip');
   static const Key overviewStripKey = Key('vibe_ios_diag_overview_strip');
   static const Key qosAlertStripKey = Key('vibe_ios_diag_qos_strip');
   static const Key qosSwitchRelayButtonKey = Key('vibe_ios_diag_qos_switch');
@@ -132,8 +133,13 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
     if (hudLabel != '-') return hudLabel;
     final snapTransport = widget.snapshot.activeTransport.trim();
     if (snapTransport.isNotEmpty) {
+      final normalized = snapTransport.toLowerCase();
+      final effectiveDirect =
+          (normalized.startsWith('p2p/') && normalized != 'p2p/ts-relay')
+              ? true
+              : widget.currentlyDirect;
       return resolveHudTransportLabel(
-        direct: widget.currentlyDirect,
+        direct: effectiveDirect,
         streamType: snapTransport,
         isP2pUpgrading: widget.qualityMonitorModel.isP2pUpgrading,
         activeRelayMode: widget.snapshot.activeRelayMode,
@@ -233,6 +239,11 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
                   (widget.qualityMonitorModel.qosDegraded ||
                           widget.snapshot.qosDegraded) &&
                       isDirectRoute == true;
+              final showUnreachableStrip =
+                  widget.snapshot.physicallyUnreachable &&
+                      isDirectRoute == false &&
+                      !widget.snapshot.tempForceRelay &&
+                      !widget.snapshot.policyRelay;
 
               return Column(
                 mainAxisSize: MainAxisSize.min,
@@ -275,6 +286,10 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
                         children: [
                           if (qosDegraded) ...[
                             _buildQosAlertStrip(glass, l10n),
+                            const SizedBox(height: 12),
+                          ],
+                          if (showUnreachableStrip) ...[
+                            _buildUnreachableStrip(glass, l10n),
                             const SizedBox(height: 12),
                           ],
                           _sectionTitle(glass, l10n.iosDiagConnectionSection),
@@ -515,6 +530,38 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
             metricPill(l10n.p2pDiagMetricTraffic, trafficText),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildUnreachableStrip(VibeGlassTheme glass, VibeStrings l10n) {
+    return Container(
+      key: VibeIosDiagnosticsSheet.unreachableStripKey,
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+      decoration: BoxDecoration(
+        color: glass.amberSoft,
+        borderRadius: BorderRadius.circular(13),
+        border: Border.all(
+          color: glass.amber.withAlpha(glass.isDark ? 105 : 85),
+          width: 0.9,
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Icon(Icons.info_outline_rounded, size: 16, color: glass.amber),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              l10n.p2pDiagUnreachableTitle,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: glass.textPrimary,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

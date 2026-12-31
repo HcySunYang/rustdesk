@@ -54,7 +54,7 @@
         {
           "id": "C6.2",
           "title": "Flutter 脱敏诊断对齐、双静态守卫、iOS 构建预检与防劣化 L1 验收门禁",
-          "status": "todo",
+          "status": "done",
           "depends": [
             "C6.1"
           ],

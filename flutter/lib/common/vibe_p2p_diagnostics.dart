@@ -47,6 +47,9 @@ class VibeP2pDiagnosticsSnapshot {
     this.localNat = 'unknown',
     this.localStride,
     this.localIpv6Ready = false,
+    this.localNat64Active = false,
+    this.localIpv6UdpReachable = false,
+    this.localIpv6NptDetected = false,
     this.localUpnpReady = false,
     this.localLanCount = 0,
     this.localEgressMasked = const [],
@@ -55,6 +58,7 @@ class VibeP2pDiagnosticsSnapshot {
     this.remoteNat = 'unknown',
     this.remoteStride,
     this.remoteIpv6Ready = false,
+    this.remoteIpv6UdpReachable,
     this.remoteUpnpReady = false,
     this.remoteCapabilities = const [],
     this.stage = 'idle',
@@ -99,6 +103,9 @@ class VibeP2pDiagnosticsSnapshot {
   final String localNat;
   final int? localStride;
   final bool localIpv6Ready;
+  final bool localNat64Active;
+  final bool localIpv6UdpReachable;
+  final bool localIpv6NptDetected;
   final bool localUpnpReady;
   final int localLanCount;
   final List<String> localEgressMasked;
@@ -107,6 +114,7 @@ class VibeP2pDiagnosticsSnapshot {
   final String remoteNat;
   final int? remoteStride;
   final bool remoteIpv6Ready;
+  final bool? remoteIpv6UdpReachable;
   final bool remoteUpnpReady;
   final List<String> remoteCapabilities;
   final String stage;
@@ -158,7 +166,13 @@ class VibeP2pDiagnosticsSnapshot {
   bool get isEmpty =>
       peerIdMasked.isEmpty &&
       localNat == 'unknown' &&
+      !localIpv6Ready &&
+      !localNat64Active &&
+      !localIpv6UdpReachable &&
+      !localIpv6NptDetected &&
       remoteNat == 'unknown' &&
+      !remoteIpv6Ready &&
+      remoteIpv6UdpReachable == null &&
       activeTransport.isEmpty &&
       !fecEnabled &&
       !fastInputActive &&
@@ -189,6 +203,9 @@ class VibeP2pDiagnosticsSnapshot {
       localNat: _readString(json['local_nat'], fallback: 'unknown'),
       localStride: _readInt(json['local_stride']),
       localIpv6Ready: _readBool(json['local_ipv6_ready']),
+      localNat64Active: _readBool(json['local_nat64_active']),
+      localIpv6UdpReachable: _readBool(json['local_ipv6_udp_reachable']),
+      localIpv6NptDetected: _readBool(json['local_ipv6_npt_detected']),
       localUpnpReady: _readBool(json['local_upnp_ready']),
       localLanCount: _readInt(json['local_lan_count']) ?? 0,
       localEgressMasked: _readStringList(json['local_egress_masked']),
@@ -197,6 +214,8 @@ class VibeP2pDiagnosticsSnapshot {
       remoteNat: _readString(json['remote_nat'], fallback: 'unknown'),
       remoteStride: _readInt(json['remote_stride']),
       remoteIpv6Ready: _readBool(json['remote_ipv6_ready']),
+      remoteIpv6UdpReachable:
+          _readNullableBool(json['remote_ipv6_udp_reachable']),
       remoteUpnpReady: _readBool(json['remote_upnp_ready']),
       remoteCapabilities: _readStringList(json['remote_capabilities']),
       stage: _readString(json['stage'], fallback: 'idle'),
@@ -268,6 +287,9 @@ class VibeP2pDiagnosticsSnapshot {
     String? localNat,
     int? localStride,
     bool? localIpv6Ready,
+    bool? localNat64Active,
+    bool? localIpv6UdpReachable,
+    bool? localIpv6NptDetected,
     bool? localUpnpReady,
     int? localLanCount,
     List<String>? localEgressMasked,
@@ -276,6 +298,7 @@ class VibeP2pDiagnosticsSnapshot {
     String? remoteNat,
     int? remoteStride,
     bool? remoteIpv6Ready,
+    bool? remoteIpv6UdpReachable,
     bool? remoteUpnpReady,
     List<String>? remoteCapabilities,
     String? stage,
@@ -318,6 +341,10 @@ class VibeP2pDiagnosticsSnapshot {
       localNat: localNat ?? this.localNat,
       localStride: localStride ?? this.localStride,
       localIpv6Ready: localIpv6Ready ?? this.localIpv6Ready,
+      localNat64Active: localNat64Active ?? this.localNat64Active,
+      localIpv6UdpReachable:
+          localIpv6UdpReachable ?? this.localIpv6UdpReachable,
+      localIpv6NptDetected: localIpv6NptDetected ?? this.localIpv6NptDetected,
       localUpnpReady: localUpnpReady ?? this.localUpnpReady,
       localLanCount: localLanCount ?? this.localLanCount,
       localEgressMasked: localEgressMasked ?? this.localEgressMasked,
@@ -326,6 +353,8 @@ class VibeP2pDiagnosticsSnapshot {
       remoteNat: remoteNat ?? this.remoteNat,
       remoteStride: remoteStride ?? this.remoteStride,
       remoteIpv6Ready: remoteIpv6Ready ?? this.remoteIpv6Ready,
+      remoteIpv6UdpReachable:
+          remoteIpv6UdpReachable ?? this.remoteIpv6UdpReachable,
       remoteUpnpReady: remoteUpnpReady ?? this.remoteUpnpReady,
       remoteCapabilities: remoteCapabilities ?? this.remoteCapabilities,
       stage: stage ?? this.stage,
@@ -684,7 +713,7 @@ final RegExp _secretKvPattern = RegExp(
   caseSensitive: false,
 );
 final RegExp _ipv6CandidatePattern = RegExp(
-  r'(?<![0-9A-Fa-f:])(?:\[)?([0-9A-Fa-f:]*:[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*)(?:\])?(?![0-9A-Fa-f:])',
+  r'\[([0-9A-Fa-f:]*:[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*)\]|(?<![0-9A-Fa-f:])([0-9A-Fa-f:]*:[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*)(?![0-9A-Fa-f:])',
 );
 final RegExp _ipv4Pattern = RegExp(
   r'\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b',
@@ -704,10 +733,11 @@ String sanitizeVibeDiagnosticText(String input) {
     return '${m.group(1)}${m.group(2)}[REDACTED]';
   });
 
-  // Scrub IPv6 before IPv4 so IPv4-mapped IPv6 literals are redacted cleanly.
+  // Scrub IPv6 before IPv4 so IPv4-mapped / NAT64 IPv6 literals are redacted cleanly.
   out = out.replaceAllMapped(_ipv6CandidatePattern, (m) {
     final full = m.group(0) ?? '';
-    final candidate = m.group(1) ?? '';
+    final bracketed = m.group(1);
+    final candidate = bracketed ?? m.group(2) ?? '';
     // Strip trailing punctuation (e.g. `,` or `.`) that isn't part of the address.
     var cleaned = candidate;
     var suffix = '';
@@ -719,8 +749,9 @@ String sanitizeVibeDiagnosticText(String input) {
       cleaned = cleaned.substring(0, cleaned.length - 1);
     }
     if (_isValidIpv6(cleaned)) {
-      final hasBrackets = full.startsWith('[') && full.endsWith(']');
-      return hasBrackets ? '[[REDACTED_IPV6]]$suffix' : '[REDACTED_IPV6]$suffix';
+      return bracketed != null
+          ? '[[REDACTED_IPV6]]$suffix'
+          : '[REDACTED_IPV6]$suffix';
     }
     return full;
   });
@@ -795,6 +826,31 @@ String formatVibeDecodeLatencyText({
   return '-';
 }
 
+/// Formats a sanitized local IPv6 status tag for technical diagnostic reports:
+/// - `nptv6`: IPv6 STUN succeeded and detected NPTv6 prefix translation
+/// - `stun_ok`: IPv6 STUN reflexive address reachable without prefix translation
+/// - `local_only`: local global IPv6 interface exists, but STUN reachability is unconfirmed/failed
+/// - `off`: no local global IPv6 available
+String formatVibeLocalIpv6StatusTag(VibeP2pDiagnosticsSnapshot snapshot) {
+  if (snapshot.localIpv6NptDetected) return 'nptv6';
+  if (snapshot.localIpv6UdpReachable) return 'stun_ok';
+  if (snapshot.localIpv6Ready) return 'local_only';
+  return 'off';
+}
+
+/// Formats a sanitized remote IPv6 status tag for technical diagnostic reports:
+/// - `stun_ok`: remote peer confirmed IPv6 UDP STUN reachability (`true`)
+/// - `local_only`: remote peer has IPv6 ready but reported IPv6 UDP unreachable (`false`)
+/// - `ready`: legacy remote peer reported `remote_ipv6_ready=true` without
+///   `remote_ipv6_udp_reachable` (`null`)
+/// - `off`: remote peer has no IPv6 ready
+String formatVibeRemoteIpv6StatusTag(VibeP2pDiagnosticsSnapshot snapshot) {
+  if (snapshot.remoteIpv6UdpReachable == true) return 'stun_ok';
+  if (!snapshot.remoteIpv6Ready) return 'off';
+  if (snapshot.remoteIpv6UdpReachable == false) return 'local_only';
+  return 'ready';
+}
+
 /// Formats a support-ready, double-sanitized plain-text P2P diagnostic report.
 ///
 /// Never includes raw IP addresses, backup relay hostnames, passwords, or
@@ -857,7 +913,8 @@ String formatVibeSanitizedDiagnosticReport({
   );
   final localTags = <String>[
     localNatLabel,
-    'IPv6=${snapshot.localIpv6Ready ? "ready" : "off"}',
+    if (snapshot.localNat64Active) 'NAT64=on',
+    'IPv6=${formatVibeLocalIpv6StatusTag(snapshot)}',
     'UPnP=${snapshot.localUpnpReady ? "ready" : "off"}',
     'LAN=${snapshot.localLanCount}',
     if (snapshot.localEgressIface != null &&
@@ -875,7 +932,7 @@ String formatVibeSanitizedDiagnosticReport({
   );
   final remoteTags = <String>[
     remoteNatLabel,
-    'IPv6=${snapshot.remoteIpv6Ready ? "ready" : "off"}',
+    'IPv6=${formatVibeRemoteIpv6StatusTag(snapshot)}',
     'UPnP=${snapshot.remoteUpnpReady ? "ready" : "off"}',
   ];
   buf.writeln('${l10n.p2pReportFieldRemoteNat}: ${remoteTags.join(' · ')}');
@@ -1223,6 +1280,19 @@ bool _readBool(dynamic value) {
     return lower == 'true' || lower == '1' || lower == 'y';
   }
   return false;
+}
+
+bool? _readNullableBool(dynamic value) {
+  if (value == null) return null;
+  if (value is bool) return value;
+  if (value is num) return value != 0;
+  if (value is String) {
+    final lower = value.trim().toLowerCase();
+    if (lower == 'true' || lower == '1' || lower == 'y') return true;
+    if (lower == 'false' || lower == '0' || lower == 'n') return false;
+    return null;
+  }
+  return null;
 }
 
 int? _readInt(dynamic value) {

@@ -10,6 +10,7 @@ import 'package:flutter_hbb/desktop/pages/vibe_home_workbench.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_local_settings_panel.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_network_hud.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_p2p_diagnostics_card.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_diagnostics_sheet.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1560,5 +1561,435 @@ version=1.5.18 time=12:34:56
         isFalse,
       );
     });
+  });
+
+  group('Task C6.2 Cellular NAT64 & IPv6/NPTv6 Diagnostics Alignment', () {
+    test('fromJson parses NAT64 & IPv6 STUN/NPTv6 fields and keeps safe legacy defaults', () {
+      // Legacy payload omitting all 4 C6.1 keys -> safe defaults.
+      final legacy = VibeP2pDiagnosticsSnapshot.fromJson(_sampleFullPayload);
+      expect(legacy.localNat64Active, isFalse);
+      expect(legacy.localIpv6UdpReachable, isFalse);
+      expect(legacy.localIpv6NptDetected, isFalse);
+      expect(legacy.remoteIpv6UdpReachable, isNull);
+
+      // Cellular IPv6-only + NAT64 <-> Corporate NPTv6 Mac snapshot.
+      final cellular = VibeP2pDiagnosticsSnapshot.fromJson({
+        ..._sampleFullPayload,
+        'local_nat': 'udp_blocked',
+        'local_ipv6_ready': true,
+        'local_nat64_active': true,
+        'local_ipv6_udp_reachable': true,
+        'local_ipv6_npt_detected': false,
+        'remote_nat': 'edm_rand',
+        'remote_ipv6_ready': true,
+        'remote_ipv6_udp_reachable': true,
+        'remote_capabilities': [
+          'webrtc_ice_v1',
+          'kcp_punch_v1',
+          'hot_swap_v1',
+          'bidir_ipv6_v1',
+        ],
+        'active_transport': 'P2P/IPv6',
+      });
+      expect(cellular.localNat64Active, isTrue);
+      expect(cellular.localIpv6UdpReachable, isTrue);
+      expect(cellular.localIpv6NptDetected, isFalse);
+      expect(cellular.remoteIpv6UdpReachable, isTrue);
+      expect(cellular.remoteCapabilities, contains('bidir_ipv6_v1'));
+
+      // Explicit false for remote_ipv6_udp_reachable is preserved distinctly from null.
+      final remoteV6Blocked = VibeP2pDiagnosticsSnapshot.fromJson({
+        ..._sampleFullPayload,
+        'remote_ipv6_ready': true,
+        'remote_ipv6_udp_reachable': false,
+      });
+      expect(remoteV6Blocked.remoteIpv6UdpReachable, isFalse);
+
+      // copyWith updates all 4 new fields cleanly.
+      final updated = cellular.copyWith(
+        localNat64Active: false,
+        localIpv6NptDetected: true,
+        remoteIpv6UdpReachable: false,
+      );
+      expect(updated.localNat64Active, isFalse);
+      expect(updated.localIpv6UdpReachable, isTrue);
+      expect(updated.localIpv6NptDetected, isTrue);
+      expect(updated.remoteIpv6UdpReachable, isFalse);
+
+      // Snapshot with only C6.1 flags set is not considered empty.
+      const minimalNat64 = VibeP2pDiagnosticsSnapshot(localNat64Active: true);
+      expect(minimalNat64.isEmpty, isFalse);
+      const minimalRemoteV6 =
+          VibeP2pDiagnosticsSnapshot(remoteIpv6UdpReachable: false);
+      expect(minimalRemoteV6.isEmpty, isFalse);
+    });
+
+    test('formatVibeLocalIpv6StatusTag & formatVibeRemoteIpv6StatusTag cover all states', () {
+      // Local IPv6 status tag matrix
+      expect(
+        formatVibeLocalIpv6StatusTag(const VibeP2pDiagnosticsSnapshot()),
+        'off',
+      );
+      expect(
+        formatVibeLocalIpv6StatusTag(
+          const VibeP2pDiagnosticsSnapshot(
+            localIpv6Ready: true,
+            localIpv6UdpReachable: false,
+            localIpv6NptDetected: false,
+          ),
+        ),
+        'local_only',
+      );
+      expect(
+        formatVibeLocalIpv6StatusTag(
+          const VibeP2pDiagnosticsSnapshot(
+            localIpv6Ready: true,
+            localIpv6UdpReachable: true,
+            localIpv6NptDetected: false,
+          ),
+        ),
+        'stun_ok',
+      );
+      expect(
+        formatVibeLocalIpv6StatusTag(
+          const VibeP2pDiagnosticsSnapshot(
+            localIpv6Ready: true,
+            localIpv6UdpReachable: true,
+            localIpv6NptDetected: true,
+          ),
+        ),
+        'nptv6',
+      );
+
+      // Remote IPv6 status tag matrix
+      expect(
+        formatVibeRemoteIpv6StatusTag(const VibeP2pDiagnosticsSnapshot()),
+        'off',
+      );
+      expect(
+        formatVibeRemoteIpv6StatusTag(
+          const VibeP2pDiagnosticsSnapshot(
+            remoteIpv6Ready: true,
+            remoteIpv6UdpReachable: null,
+          ),
+        ),
+        'ready',
+      );
+      expect(
+        formatVibeRemoteIpv6StatusTag(
+          const VibeP2pDiagnosticsSnapshot(
+            remoteIpv6Ready: true,
+            remoteIpv6UdpReachable: false,
+          ),
+        ),
+        'local_only',
+      );
+      expect(
+        formatVibeRemoteIpv6StatusTag(
+          const VibeP2pDiagnosticsSnapshot(
+            remoteIpv6Ready: true,
+            remoteIpv6UdpReachable: true,
+          ),
+        ),
+        'stun_ok',
+      );
+    });
+
+    test('formatVibeSanitizedDiagnosticReport emits NAT64 & IPv6/NPTv6 tags and scrubs bracketed IPv6/NAT64 addresses', () {
+      final telemetry = QualityMonitorData()
+        ..speedBps = 2800000
+        ..delayMs = 34
+        ..frameDelayMs = 6
+        ..packetLossPct = 0.0;
+
+      // 1. iPhone cellular (NAT64 + IPv6 STUN ok) <-> Corp Mac (IPv6 STUN ok)
+      final cellularSnap = VibeP2pDiagnosticsSnapshot.fromJson({
+        ..._sampleFullPayload,
+        'local_nat': 'udp_blocked',
+        'local_nat64_active': true,
+        'local_ipv6_ready': true,
+        'local_ipv6_udp_reachable': true,
+        'local_ipv6_npt_detected': false,
+        'local_egress_iface': 'pdp_ip0',
+        'local_egress_masked': ['[64:ff9b::203.0.113.42]:3478'],
+        'remote_nat': 'edm_rand',
+        'remote_ipv6_ready': true,
+        'remote_ipv6_udp_reachable': true,
+        'remote_capabilities': ['hot_swap_v1', 'bidir_ipv6_v1'],
+        'active_transport': 'P2P/IPv6',
+      });
+
+      for (final l10n in [VibeL10n.zhCn, VibeL10n.en]) {
+        final report = formatVibeSanitizedDiagnosticReport(
+          snapshot: cellularSnap,
+          telemetry: telemetry,
+          transportLabel: 'P2P · IPv6',
+          l10n: l10n,
+        );
+        expect(report, contains('NAT64=on'));
+        expect(report, contains('IPv6=stun_ok'));
+        expect(report, contains('bidir_ipv6_v1'));
+        expect(report, contains('P2P · IPv6 (P2P/IPv6)'));
+        // Zero raw IPv4 or IPv6 literals survive, including NAT64-synthesized IPv6.
+        expect(report, isNot(contains('64:ff9b::')));
+        expect(report, isNot(contains('203.0.113.42')));
+        expect(
+          RegExp(r'\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b').hasMatch(report),
+          isFalse,
+        );
+      }
+
+      // 2. Corporate Mac behind NPTv6 (no NAT64) <-> Peer with local-only IPv6
+      final nptSnap = VibeP2pDiagnosticsSnapshot.fromJson({
+        ..._sampleFullPayload,
+        'local_nat': 'edm_rand',
+        'local_nat64_active': false,
+        'local_ipv6_ready': true,
+        'local_ipv6_udp_reachable': true,
+        'local_ipv6_npt_detected': true,
+        'local_egress_masked': ['[2404:f801:8050:1::42]:51234'],
+        'remote_nat': 'edm_rand',
+        'remote_ipv6_ready': true,
+        'remote_ipv6_udp_reachable': false,
+      });
+      final nptReport = formatVibeSanitizedDiagnosticReport(
+        snapshot: nptSnap,
+        telemetry: telemetry,
+        transportLabel: 'P2P · IPv6',
+        l10n: VibeL10n.en,
+      );
+      expect(nptReport, isNot(contains('NAT64=on')));
+      expect(nptReport, contains('Local NAT: Random Symmetric · IPv6=nptv6'));
+      expect(nptReport, contains('Remote NAT: Random Symmetric · IPv6=local_only'));
+      expect(nptReport, isNot(contains('2404:f801:8050')));
+      expect(nptReport, contains('[[REDACTED_IPV6]]:51234'));
+    });
+
+    for (final (label, glass, l10n) in [
+      ('Light zh-CN', VibeGlassTheme.light, VibeL10n.zhCn),
+      ('Dark en', VibeGlassTheme.dark, VibeL10n.en),
+    ]) {
+      testWidgets(
+          'VibeP2pDiagnosticsCard hides NAT64/NPTv6/STUN jargon on screen while exporting full sanitized tags ($label)',
+          (tester) async {
+        final ffi = _FakeFFI();
+        // Deliberately leave qualityMonitorModel without streamType and pass stale
+        // currentlyDirect: false to verify snapshot activeTransport P2P/IPv6 resolves Direct.
+        final snap = VibeP2pDiagnosticsSnapshot.fromJson({
+          ..._sampleFullPayload,
+          'local_nat': 'udp_blocked',
+          'local_nat64_active': true,
+          'local_ipv6_ready': true,
+          'local_ipv6_udp_reachable': true,
+          'local_ipv6_npt_detected': true,
+          'remote_ipv6_ready': true,
+          'remote_ipv6_udp_reachable': true,
+          'remote_capabilities': ['hot_swap_v1', 'bidir_ipv6_v1'],
+          'active_transport': 'P2P/IPv6',
+          'physically_unreachable': false,
+        });
+        String? copiedReport;
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            glass: glass,
+            l10n: l10n,
+            child: VibeP2pDiagnosticsCard(
+              snapshot: snap,
+              qualityMonitorModel: ffi.qualityMonitorModel,
+              currentlyDirect: false,
+              onClose: () {},
+              onCopyReport: (r) async => copiedReport = r,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text(l10n.p2pDiagRouteDirect), findsOneWidget);
+        expect(find.byKey(VibeP2pDiagnosticsCard.unreachableStripKey), findsNothing);
+
+        // Zero protocol jargon on screen in any Text widget.
+        final renderedTexts = tester
+            .widgetList<Text>(find.byType(Text))
+            .map((t) => t.data ?? '')
+            .join('\n');
+        for (final forbidden in const [
+          'NAT64',
+          'NPTv6',
+          'nptv6',
+          'STUN',
+          'stun_ok',
+          'local_only',
+          'bidir_ipv6',
+        ]) {
+          expect(renderedTexts, isNot(contains(forbidden)));
+        }
+
+        // Support report preserves all sanitized diagnostic tags.
+        final copyBtn = find.byKey(VibeP2pDiagnosticsCard.copyReportButtonKey);
+        await tester.ensureVisible(copyBtn);
+        await tester.tap(copyBtn);
+        await tester.pump();
+        expect(copiedReport, contains('NAT64=on'));
+        expect(copiedReport, contains('IPv6=nptv6'));
+        expect(copiedReport, contains('IPv6=stun_ok'));
+        expect(copiedReport, contains('bidir_ipv6_v1'));
+        await tester.pump(const Duration(seconds: 3));
+
+        // Unreachable Relay state renders calm end-user strip without protocol jargon,
+        // and hides it when user explicitly enables tempForceRelay.
+        final unreachableSnap = VibeP2pDiagnosticsSnapshot.fromJson({
+          ..._sampleFullPayload,
+          'local_nat': 'udp_blocked',
+          'local_ipv6_ready': false,
+          'remote_ipv6_ready': false,
+          'active_transport': 'Relay',
+          'active_relay_mode': 'default',
+          'physically_unreachable': true,
+          'unreachable_reason': 'udp_blocked',
+          'temp_force_relay': false,
+        });
+        await tester.pumpWidget(
+          _wrapTestApp(
+            glass: glass,
+            l10n: l10n,
+            child: VibeP2pDiagnosticsCard(
+              snapshot: unreachableSnap,
+              qualityMonitorModel: ffi.qualityMonitorModel,
+              currentlyDirect: false,
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(VibeP2pDiagnosticsCard.unreachableStripKey),
+          findsOneWidget,
+        );
+        expect(find.text(l10n.p2pDiagUnreachableTitle), findsOneWidget);
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            glass: glass,
+            l10n: l10n,
+            child: VibeP2pDiagnosticsCard(
+              snapshot: unreachableSnap.copyWith(tempForceRelay: true),
+              qualityMonitorModel: ffi.qualityMonitorModel,
+              currentlyDirect: false,
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          find.byKey(VibeP2pDiagnosticsCard.unreachableStripKey),
+          findsNothing,
+        );
+      });
+
+      testWidgets(
+          'VibeIosDiagnosticsSheet hides NAT64/NPTv6/STUN jargon on screen and shows calm unreachable hint only when unreachable ($label)',
+          (tester) async {
+        tester.view.physicalSize = const Size(393, 852);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final ffi = _FakeFFI();
+        final directSnap = VibeP2pDiagnosticsSnapshot.fromJson({
+          ..._sampleFullPayload,
+          'local_nat': 'udp_blocked',
+          'local_nat64_active': true,
+          'local_ipv6_ready': true,
+          'local_ipv6_udp_reachable': true,
+          'local_ipv6_npt_detected': true,
+          'remote_ipv6_ready': true,
+          'remote_ipv6_udp_reachable': true,
+          'active_transport': 'P2P/IPv6',
+          'physically_unreachable': false,
+        });
+        String? copiedReport;
+
+        await tester.pumpWidget(
+          _wrapTestApp(
+            glass: glass,
+            l10n: l10n,
+            child: VibeIosDiagnosticsSheet(
+              snapshot: directSnap,
+              qualityMonitorModel: ffi.qualityMonitorModel,
+              currentlyDirect: false,
+              onClose: () {},
+              onCopyReport: (r) async => copiedReport = r,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text(l10n.iosDiagRouteDirect), findsWidgets);
+        expect(find.byKey(VibeIosDiagnosticsSheet.unreachableStripKey), findsNothing);
+
+        final renderedDirectTexts = tester
+            .widgetList<Text>(find.byType(Text))
+            .map((t) => t.data ?? '')
+            .join('\n');
+        for (final forbidden in const [
+          'NAT64',
+          'NPTv6',
+          'nptv6',
+          'STUN',
+          'stun_ok',
+          'local_only',
+          'bidir_ipv6',
+        ]) {
+          expect(renderedDirectTexts, isNot(contains(forbidden)));
+        }
+
+        final copyBtn = find.byKey(VibeIosDiagnosticsSheet.copyReportButtonKey);
+        await tester.ensureVisible(copyBtn);
+        await tester.tap(copyBtn);
+        await tester.pump();
+        expect(copiedReport, contains('NAT64=on'));
+        expect(copiedReport, contains('IPv6=nptv6'));
+        expect(copiedReport, contains('IPv6=stun_ok'));
+        await tester.pump(const Duration(seconds: 3));
+
+        // Now verify unreachable Relay state shows calm user-facing strip with zero jargon.
+        final unreachableSnap = VibeP2pDiagnosticsSnapshot.fromJson({
+          ..._sampleFullPayload,
+          'local_nat': 'udp_blocked',
+          'local_ipv6_ready': false,
+          'remote_ipv6_ready': false,
+          'active_transport': 'Relay',
+          'active_relay_mode': 'default',
+          'physically_unreachable': true,
+          'unreachable_reason': 'udp_blocked',
+        });
+        await tester.pumpWidget(
+          _wrapTestApp(
+            glass: glass,
+            l10n: l10n,
+            child: VibeIosDiagnosticsSheet(
+              snapshot: unreachableSnap,
+              qualityMonitorModel: ffi.qualityMonitorModel,
+              currentlyDirect: false,
+              onClose: () {},
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(
+          find.byKey(VibeIosDiagnosticsSheet.unreachableStripKey),
+          findsOneWidget,
+        );
+        expect(find.text(l10n.p2pDiagUnreachableTitle), findsOneWidget);
+        final renderedUnreachableTexts = tester
+            .widgetList<Text>(find.byType(Text))
+            .map((t) => t.data ?? '')
+            .join('\n');
+        for (final forbidden in const ['NAT64', 'NPTv6', 'STUN', 'UDP']) {
+          expect(renderedUnreachableTexts, isNot(contains(forbidden)));
+        }
+      });
+    }
   });
 }
