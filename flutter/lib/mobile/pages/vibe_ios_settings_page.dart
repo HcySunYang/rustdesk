@@ -6,12 +6,15 @@ import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_update_controller.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_contact_modal.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
-/// Streamlined production Apple-only VibeGlass Settings pane for iOS & iPadOS.
+/// Pure Apple Liquid Glass V2.1 "Me" tab for iOS & iPadOS (`I05a`).
 ///
-/// Contains zero `BackdropFilter` layers, zero private server domains, and zero
-/// internal beta/TestFlight references.
+/// Features a personal profile glass card, a 2-column Bento status overview
+/// (`Signed-in Devices` | `System Permissions`), appearance & language
+/// controls, contact/feedback, and About — with zero `BackdropFilter` layers,
+/// zero purple/blue accents, and zero private domains.
 class VibeIosSettingsPage extends StatefulWidget {
   const VibeIosSettingsPage({
     super.key,
@@ -21,6 +24,8 @@ class VibeIosSettingsPage extends StatefulWidget {
     required this.onOpenAuth,
     required this.onOpenPassDialog,
     required this.onOpenAppSettings,
+    this.onOpenFeedback,
+    this.boundDevicesCountOverride,
     this.themeModeOverride,
     this.onThemeModeChanged,
     this.currentLangOverride,
@@ -33,6 +38,8 @@ class VibeIosSettingsPage extends StatefulWidget {
   final VoidCallback onOpenAuth;
   final VoidCallback onOpenPassDialog;
   final Future<void> Function() onOpenAppSettings;
+  final VoidCallback? onOpenFeedback;
+  final int? boundDevicesCountOverride;
   final ThemeMode? themeModeOverride;
   final Future<void> Function(ThemeMode mode)? onThemeModeChanged;
   final String? currentLangOverride;
@@ -108,6 +115,14 @@ class _VibeIosSettingsPageState extends State<VibeIosSettingsPage> {
     } catch (_) {}
   }
 
+  void _handleOpenFeedback() {
+    if (widget.onOpenFeedback != null) {
+      widget.onOpenFeedback!();
+      return;
+    }
+    showVibeContactModal(context);
+  }
+
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
@@ -118,10 +133,13 @@ class _VibeIosSettingsPageState extends State<VibeIosSettingsPage> {
     final displayVersion = widget.currentVersion.trim().isEmpty
         ? 'v1.0.0'
         : formatVibeUpdateVersion(widget.currentVersion);
+    final boundCount =
+        widget.boundDevicesCountOverride ?? user?.boundDevicesCount ?? 0;
+    final maxDevices = user?.maxDevices ?? 32;
 
     return ListView(
       key: const ValueKey('vibe-ios-settings-list'),
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 112),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 118),
       children: [
         Padding(
           padding: const EdgeInsets.only(bottom: 12),
@@ -129,15 +147,15 @@ class _VibeIosSettingsPageState extends State<VibeIosSettingsPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                l10n.workbenchNavSettings,
+                l10n.iosNavMe,
                 style: TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: -0.3,
+                  fontSize: 23,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.4,
                   color: glass.textPrimary,
                 ),
               ),
-              const SizedBox(height: 3),
+              const SizedBox(height: 2),
               Text(
                 l10n.iosSettingsSubtitle,
                 style: TextStyle(fontSize: 12.5, color: glass.textSecondary),
@@ -146,17 +164,24 @@ class _VibeIosSettingsPageState extends State<VibeIosSettingsPage> {
           ),
         ),
 
-        // 1. Account section
+        // 1. Personal Profile Card
         _SettingsGlassPanel(
           child: Row(
             children: [
               Container(
-                width: 46,
-                height: 46,
+                width: 48,
+                height: 48,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  gradient: isSignedIn ? glass.orbitGradient : null,
-                  color: isSignedIn ? null : glass.brandSoft,
+                  gradient: isSignedIn ? glass.primaryCtaGradient : null,
+                  color: isSignedIn ? null : glass.surfaceInset,
+                  border: Border.all(
+                    color: isSignedIn
+                        ? (glass.isDark
+                            ? const Color.fromRGBO(255, 255, 255, 0.30)
+                            : glass.primaryCtaTopHighlight)
+                        : glass.divider,
+                  ),
                 ),
                 alignment: Alignment.center,
                 child: isSignedIn
@@ -165,15 +190,13 @@ class _VibeIosSettingsPageState extends State<VibeIosSettingsPage> {
                         style: TextStyle(
                           fontSize: 17,
                           fontWeight: FontWeight.w700,
-                          color: glass.isDark
-                              ? const Color(0xFF0F172A)
-                              : Colors.white,
+                          color: glass.primaryCtaFg,
                         ),
                       )
                     : Icon(
                         Icons.person_outline_rounded,
                         size: 22,
-                        color: glass.brandOrbitStart,
+                        color: glass.textPrimary,
                       ),
               ),
               const SizedBox(width: 12),
@@ -188,7 +211,7 @@ class _VibeIosSettingsPageState extends State<VibeIosSettingsPage> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 15,
+                        fontSize: 15.5,
                         fontWeight: FontWeight.w700,
                         color: glass.textPrimary,
                       ),
@@ -218,11 +241,16 @@ class _VibeIosSettingsPageState extends State<VibeIosSettingsPage> {
                   onPressed:
                       isSignedIn ? widget.onOpenAccount : widget.onOpenAuth,
                   style: TextButton.styleFrom(
-                    backgroundColor: glass.brandSoft,
-                    foregroundColor: glass.brandOrbitStart,
+                    backgroundColor: isSignedIn
+                        ? glass.surfaceInset
+                        : glass.primaryCtaStart,
+                    foregroundColor: isSignedIn
+                        ? glass.textPrimary
+                        : glass.primaryCtaFg,
                     padding: const EdgeInsets.symmetric(horizontal: 14),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12),
+                      side: BorderSide(color: glass.divider),
                     ),
                   ),
                   child: Text(
@@ -251,14 +279,14 @@ class _VibeIosSettingsPageState extends State<VibeIosSettingsPage> {
                 icon: Icon(
                   Icons.vpn_key_outlined,
                   size: 16,
-                  color: glass.brandOrbitStart,
+                  color: glass.textPrimary,
                 ),
                 label: Text(
                   l10n.iosPassCodeQuickEntry,
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w600,
-                    color: glass.brandOrbitStart,
+                    color: glass.textPrimary,
                   ),
                 ),
               ),
@@ -267,13 +295,46 @@ class _VibeIosSettingsPageState extends State<VibeIosSettingsPage> {
         ],
         const SizedBox(height: 12),
 
-        // 2. Appearance Theme
+        // 2. 2-Column Bento Status Overview Cards (I05a)
+        Row(
+          key: const ValueKey('vibe-ios-me-bento-row'),
+          children: [
+            Expanded(
+              child: _MeBentoStatusCard(
+                key: const ValueKey('vibe-ios-me-bento-devices'),
+                icon: Icons.devices_rounded,
+                title: l10n.iosMeSignedInDevicesCardTitle,
+                value: isSignedIn
+                    ? l10n.iosMeSignedInDevicesCount(boundCount, maxDevices)
+                    : l10n.iosMeSignedInDevicesSignedOut,
+                valueColor: isSignedIn ? glass.textPrimary : glass.textMuted,
+                badgeColor: isSignedIn ? glass.textPrimary : glass.textMuted,
+                onTap: isSignedIn ? widget.onOpenAccount : widget.onOpenAuth,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: _MeBentoStatusCard(
+                key: const ValueKey('vibe-ios-settings-local-net-btn'),
+                icon: Icons.verified_user_outlined,
+                title: l10n.iosMePermissionsCardTitle,
+                value: l10n.iosMePermissionsReady,
+                valueColor: glass.mint,
+                badgeColor: glass.mint,
+                onTap: () => widget.onOpenAppSettings(),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+
+        // 3. Appearance Theme
         _SettingsGlassPanel(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _SettingsSectionTitle(
-                icon: Icons.palette_outlined,
+                icon: Icons.contrast_rounded,
                 title: l10n.settingsAppearanceTitle,
               ),
               const SizedBox(height: 10),
@@ -303,7 +364,7 @@ class _VibeIosSettingsPageState extends State<VibeIosSettingsPage> {
         ),
         const SizedBox(height: 12),
 
-        // 3. Language
+        // 4. Language
         _SettingsGlassPanel(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -339,94 +400,110 @@ class _VibeIosSettingsPageState extends State<VibeIosSettingsPage> {
         ),
         const SizedBox(height: 12),
 
-        // 4. System Permissions (compact entry to iOS Settings)
+        // 5. Feedback & About grouped card
         _SettingsGlassPanel(
-          child: Row(
+          padding: EdgeInsets.zero,
+          child: Column(
             children: [
-              Icon(
-                Icons.shield_outlined,
-                size: 20,
-                color: glass.brandOrbitStart,
-              ),
-              const SizedBox(width: 11),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      l10n.iosSettingsLocalNetworkTitle,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: glass.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      l10n.iosSettingsLocalNetworkDesc,
-                      style: TextStyle(
-                        fontSize: 12,
-                        height: 1.35,
-                        color: glass.textSecondary,
-                      ),
-                    ),
-                  ],
+              InkWell(
+                key: const ValueKey('vibe-ios-settings-feedback-btn'),
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(20),
                 ),
-              ),
-              const SizedBox(width: 8),
-              SizedBox(
-                height: 44,
-                child: TextButton(
-                  key: const ValueKey('vibe-ios-settings-local-net-btn'),
-                  onPressed: () => widget.onOpenAppSettings(),
-                  style: TextButton.styleFrom(
-                    backgroundColor: glass.brandSoft,
-                    foregroundColor: glass.brandOrbitStart,
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
+                onTap: _handleOpenFeedback,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 56),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            color: glass.surfaceInset,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: glass.divider),
+                          ),
+                          alignment: Alignment.center,
+                          child: Icon(
+                            Icons.chat_bubble_outline_rounded,
+                            size: 17,
+                            color: glass.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                l10n.iosMeFeedbackTitle,
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: glass.textPrimary,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                l10n.iosMeFeedbackSubtitle,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: glass.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          size: 18,
+                          color: glass.textMuted,
+                        ),
+                      ],
                     ),
                   ),
-                  child: Text(
-                    l10n.iosSettingsLocalNetworkBtn,
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
                 ),
               ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-
-        // 5. About
-        _SettingsGlassPanel(
-          child: Row(
-            children: [
-              const VibeBotBadge(size: 36),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              Divider(height: 1, indent: 62, color: glass.divider),
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 14,
+                ),
+                child: Row(
                   children: [
-                    Text(
-                      l10n.iosSettingsAboutTitle,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: glass.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      l10n.iosSettingsVersionLabel(displayVersion),
-                      key: const ValueKey('vibe-ios-settings-version-label'),
-                      style: glass.monoStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: glass.textSecondary,
+                    const VibeBotBadge(size: 34),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            l10n.iosSettingsAboutTitle,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: glass.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            l10n.iosSettingsVersionLabel(displayVersion),
+                            key: const ValueKey(
+                              'vibe-ios-settings-version-label',
+                            ),
+                            style: glass.monoStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: glass.textSecondary,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
@@ -440,20 +517,123 @@ class _VibeIosSettingsPageState extends State<VibeIosSettingsPage> {
   }
 }
 
+class _MeBentoStatusCard extends StatelessWidget {
+  const _MeBentoStatusCard({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.value,
+    required this.valueColor,
+    required this.badgeColor,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String value;
+  final Color valueColor;
+  final Color badgeColor;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    return Material(
+      color: glass.surfaceCard,
+      borderRadius: BorderRadius.circular(20),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 96),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: glass.isDark
+                  ? glass.glassBorderInner
+                  : glass.glassBorderOuter,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: glass.glassShadow,
+                blurRadius: 16,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 30,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      color: glass.surfaceInset,
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(color: glass.divider),
+                    ),
+                    alignment: Alignment.center,
+                    child: Icon(icon, size: 16, color: badgeColor),
+                  ),
+                  const Spacer(),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    size: 16,
+                    color: glass.textMuted,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Text(
+                value,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.2,
+                  color: valueColor,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: glass.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _SettingsGlassPanel extends StatelessWidget {
-  const _SettingsGlassPanel({required this.child});
+  const _SettingsGlassPanel({
+    required this.child,
+    this.padding = const EdgeInsets.all(16),
+  });
 
   final Widget child;
+  final EdgeInsetsGeometry padding;
 
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: padding,
       decoration: BoxDecoration(
-        color: glass.isDark
-            ? const Color.fromRGBO(28, 36, 56, 0.88)
-            : const Color.fromRGBO(255, 255, 255, 0.90),
+        color: glass.surfaceCard,
         borderRadius: BorderRadius.circular(20),
         border: Border.all(
           color: glass.isDark ? glass.glassBorderInner : glass.glassBorderOuter,
@@ -485,7 +665,7 @@ class _SettingsSectionTitle extends StatelessWidget {
     final glass = VibeGlassTheme.of(context);
     return Row(
       children: [
-        Icon(icon, size: 17, color: glass.brandOrbitStart),
+        Icon(icon, size: 17, color: glass.textPrimary),
         const SizedBox(width: 7),
         Expanded(
           child: Text(
@@ -531,9 +711,7 @@ class _IosSegmentedRow<T> extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: glass.isDark
-            ? const Color.fromRGBO(14, 19, 32, 0.56)
-            : const Color.fromRGBO(241, 245, 252, 0.92),
+        color: glass.surfaceInset,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(color: glass.divider),
       ),
@@ -551,12 +729,9 @@ class _IosSegmentedRow<T> extends StatelessWidget {
                 alignment: Alignment.center,
                 padding: const EdgeInsets.symmetric(horizontal: 6),
                 decoration: BoxDecoration(
-                  color: isSelected
-                      ? (glass.isDark
-                          ? const Color.fromRGBO(45, 58, 86, 0.95)
-                          : Colors.white)
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(11),
+                  gradient: isSelected ? glass.primaryCtaGradient : null,
+                  color: isSelected ? null : Colors.transparent,
+                  borderRadius: BorderRadius.circular(10),
                   boxShadow: isSelected
                       ? [
                           BoxShadow(
@@ -573,11 +748,9 @@ class _IosSegmentedRow<T> extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 12.5,
-                    fontWeight:
-                        isSelected ? FontWeight.w700 : FontWeight.w500,
-                    color: isSelected
-                        ? glass.brandOrbitStart
-                        : glass.textSecondary,
+                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                    color:
+                        isSelected ? glass.primaryCtaFg : glass.textSecondary,
                   ),
                 ),
               ),

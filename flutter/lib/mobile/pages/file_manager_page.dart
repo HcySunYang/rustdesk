@@ -2288,7 +2288,7 @@ class VibeIosFileTransferSurface extends StatelessWidget {
     return switch (category) {
       VibeIosFileCategory.folder => (
           Icons.folder_rounded,
-          const Color(0xFF38BDF8),
+          glass.textPrimary,
         ),
       VibeIosFileCategory.drive => (
           Icons.storage_rounded,
@@ -2308,7 +2308,7 @@ class VibeIosFileTransferSurface extends StatelessWidget {
         ),
       VibeIosFileCategory.shell => (
           Icons.terminal_rounded,
-          const Color(0xFFA855F7),
+          glass.textPrimary,
         ),
       VibeIosFileCategory.doc => (
           Icons.description_outlined,
@@ -2354,8 +2354,8 @@ class VibeIosFileTransferSurface extends StatelessWidget {
               child: TextButton.icon(
                 onPressed: count == 0 ? null : onTransferSelected,
                 style: TextButton.styleFrom(
-                  backgroundColor: glass.brandOrbitStart,
-                  foregroundColor: Colors.white,
+                  backgroundColor: glass.primaryCtaStart,
+                  foregroundColor: glass.primaryCtaFg,
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(11),
@@ -2727,14 +2727,14 @@ class _VibeIosSegmentButton extends StatelessWidget {
           decoration: BoxDecoration(
             color: selected
                 ? (glass.isDark
-                    ? const Color.fromRGBO(99, 102, 241, 0.34)
+                    ? const Color.fromRGBO(255, 255, 255, 0.14)
                     : Colors.white)
                 : Colors.transparent,
             borderRadius: BorderRadius.circular(11),
             border: selected
                 ? Border.all(
                     color: glass.isDark
-                        ? glass.brandOrbitStart.withAlpha(140)
+                        ? const Color.fromRGBO(255, 255, 255, 0.22)
                         : const Color.fromRGBO(15, 23, 42, 0.08),
                   )
                 : null,

@@ -55,15 +55,15 @@ class VibeIosBottomActionBar extends StatelessWidget {
   final bool landscapeCollapsed;
   final VoidCallback? onToggleLandscapeCollapsed;
 
-  static const Color kBarBackground = Color(0xFF0A0B0E);
-  static const Color kBarBorder = Color(0xFF222630);
-  static const Color kDualKeySurface = Color(0xFF171A23);
-  static const Color kDualKeyBorder = Color(0xFF2C3140);
-  static const Color kDualKeyPressedFill = Color.fromRGBO(79, 124, 255, 0.24);
-  static const Color kAccentActive = Color(0xFF4F7CFF);
+  static const Color kBarBackground = Color(0xFF0C0E12);
+  static const Color kBarBorder = Color.fromRGBO(255, 255, 255, 0.10);
+  static const Color kDualKeySurface = Color(0xFF1A1D24);
+  static const Color kDualKeyBorder = Color.fromRGBO(255, 255, 255, 0.12);
+  static const Color kDualKeyPressedFill = Color.fromRGBO(255, 255, 255, 0.18);
+  static const Color kAccentActive = Color(0xFFFFFFFF);
   static const Color kTextPrimary = Color(0xFFF3F5F9);
-  static const Color kTextSecondary = Color(0xFF9CA3B2);
-  static const Color kHandleBackground = Color.fromRGBO(10, 11, 14, 0.84);
+  static const Color kTextSecondary = Color(0xFF9CA3AF);
+  static const Color kHandleBackground = Color.fromRGBO(12, 14, 18, 0.88);
 
   static const double kPortraitContentHeight = 54.0;
   static const double kLandscapeVisualHeight = 42.0;

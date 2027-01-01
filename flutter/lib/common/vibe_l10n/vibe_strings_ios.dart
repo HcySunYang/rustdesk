@@ -369,6 +369,37 @@ abstract interface class VibeIosStrings {
   String get iosDiagOverviewFps;
   String get iosActionViewOnlyToastOn;
   String get iosActionViewOnlyToastOff;
+
+  // --- Pure Liquid Glass V2.1 iOS / iPadOS Redesign (PG-4) ---
+  String get iosNavMe;
+  String get iosNavRemoteHelp;
+  String get iosHeroEnterBtn;
+  String get iosHeroPrimaryMacTag;
+  String get iosOtherOnlineDevicesTitle;
+  String get iosOfflineDevicesTitle;
+  String get iosDetailEnterDesktopBtn;
+  String get iosDetailMoreToolsTitle;
+  String get iosDetailMoreToolsSubtitle;
+  String get iosDetailCopyIdAction;
+  String get iosDetailCopiedIdToast;
+  String get iosDetailDeviceInfoTitle;
+  String get iosDetailBackTooltip;
+  String get iosDetailMoreMenuTooltip;
+  String get iosRemoteHelpPassCodePill;
+  String get iosRemoteHelpModeDesktop;
+  String get iosRemoteHelpModeFile;
+  String get iosRemoteHelpModeTerminal;
+  String get iosRemoteHelpModePort;
+  String get iosRemoteHelpSubtitle;
+  String get iosRemoteHelpRecentTitle;
+  String get iosRemoteHelpRecentEmpty;
+  String get iosMeSignedInDevicesCardTitle;
+  String iosMeSignedInDevicesCount(int bound, int max);
+  String get iosMeSignedInDevicesSignedOut;
+  String get iosMePermissionsCardTitle;
+  String get iosMePermissionsReady;
+  String get iosMeFeedbackTitle;
+  String get iosMeFeedbackSubtitle;
 }
 
 mixin VibeIosStringsZhCn implements VibeIosStrings {
@@ -1082,6 +1113,65 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   String get iosActionViewOnlyToastOn => '已开启仅观看模式（防误触）';
   @override
   String get iosActionViewOnlyToastOff => '已恢复远程操控';
+
+  @override
+  String get iosNavMe => '我的';
+  @override
+  String get iosNavRemoteHelp => '远程帮助';
+  @override
+  String get iosHeroEnterBtn => '进入';
+  @override
+  String get iosHeroPrimaryMacTag => '主力 Mac';
+  @override
+  String get iosOtherOnlineDevicesTitle => '其他在线设备';
+  @override
+  String get iosOfflineDevicesTitle => '离线设备';
+  @override
+  String get iosDetailEnterDesktopBtn => '进入远程桌面';
+  @override
+  String get iosDetailMoreToolsTitle => '更多工具';
+  @override
+  String get iosDetailMoreToolsSubtitle => '常用开发与设备操作';
+  @override
+  String get iosDetailCopyIdAction => '复制设备 ID';
+  @override
+  String get iosDetailCopiedIdToast => '已复制设备 ID';
+  @override
+  String get iosDetailDeviceInfoTitle => '设备信息';
+  @override
+  String get iosDetailBackTooltip => '返回';
+  @override
+  String get iosDetailMoreMenuTooltip => '更多选项';
+  @override
+  String get iosRemoteHelpPassCodePill => '口令码';
+  @override
+  String get iosRemoteHelpModeDesktop => '远程桌面';
+  @override
+  String get iosRemoteHelpModeFile => '文件';
+  @override
+  String get iosRemoteHelpModeTerminal => '终端';
+  @override
+  String get iosRemoteHelpModePort => '端口';
+  @override
+  String get iosRemoteHelpSubtitle => '输入对方 9 位设备 ID，选择连接模式发起协助';
+  @override
+  String get iosRemoteHelpRecentTitle => '最近协助';
+  @override
+  String get iosRemoteHelpRecentEmpty => '暂无最近协助记录';
+  @override
+  String get iosMeSignedInDevicesCardTitle => '已登录设备';
+  @override
+  String iosMeSignedInDevicesCount(int bound, int max) => '$bound/$max 台';
+  @override
+  String get iosMeSignedInDevicesSignedOut => '未登录';
+  @override
+  String get iosMePermissionsCardTitle => '系统权限';
+  @override
+  String get iosMePermissionsReady => '已就绪';
+  @override
+  String get iosMeFeedbackTitle => '联系与反馈';
+  @override
+  String get iosMeFeedbackSubtitle => '问题反馈与使用建议';
 }
 
 mixin VibeIosStringsEn implements VibeIosStrings {
@@ -1860,4 +1950,64 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   String get iosActionViewOnlyToastOn => 'View-Only mode enabled';
   @override
   String get iosActionViewOnlyToastOff => 'Interactive control restored';
+
+  @override
+  String get iosNavMe => 'Me';
+  @override
+  String get iosNavRemoteHelp => 'Remote Assist';
+  @override
+  String get iosHeroEnterBtn => 'Enter';
+  @override
+  String get iosHeroPrimaryMacTag => 'Primary Mac';
+  @override
+  String get iosOtherOnlineDevicesTitle => 'Other Online Macs';
+  @override
+  String get iosOfflineDevicesTitle => 'Offline Devices';
+  @override
+  String get iosDetailEnterDesktopBtn => 'Enter Remote Desktop';
+  @override
+  String get iosDetailMoreToolsTitle => 'More Tools';
+  @override
+  String get iosDetailMoreToolsSubtitle => 'Quick tools & device actions';
+  @override
+  String get iosDetailCopyIdAction => 'Copy Device ID';
+  @override
+  String get iosDetailCopiedIdToast => 'Device ID copied';
+  @override
+  String get iosDetailDeviceInfoTitle => 'Device Info';
+  @override
+  String get iosDetailBackTooltip => 'Back';
+  @override
+  String get iosDetailMoreMenuTooltip => 'More options';
+  @override
+  String get iosRemoteHelpPassCodePill => 'Pass Code';
+  @override
+  String get iosRemoteHelpModeDesktop => 'Desktop';
+  @override
+  String get iosRemoteHelpModeFile => 'Files';
+  @override
+  String get iosRemoteHelpModeTerminal => 'Terminal';
+  @override
+  String get iosRemoteHelpModePort => 'Ports';
+  @override
+  String get iosRemoteHelpSubtitle =>
+      'Enter a 9-digit device ID and choose a session mode';
+  @override
+  String get iosRemoteHelpRecentTitle => 'Recent Sessions';
+  @override
+  String get iosRemoteHelpRecentEmpty => 'No recent sessions yet';
+  @override
+  String get iosMeSignedInDevicesCardTitle => 'Signed-in Devices';
+  @override
+  String iosMeSignedInDevicesCount(int bound, int max) => '$bound/$max';
+  @override
+  String get iosMeSignedInDevicesSignedOut => 'Not Signed In';
+  @override
+  String get iosMePermissionsCardTitle => 'Permissions';
+  @override
+  String get iosMePermissionsReady => 'Ready';
+  @override
+  String get iosMeFeedbackTitle => 'Contact & Feedback';
+  @override
+  String get iosMeFeedbackSubtitle => 'Share feedback or report an issue';
 }

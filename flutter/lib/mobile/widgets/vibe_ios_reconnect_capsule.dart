@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_reconnect_state.dart';
@@ -14,12 +16,14 @@ class VibeIosReconnectCapsule extends StatelessWidget {
     required this.onRetryNow,
     required this.onSwitchRelay,
     required this.onClose,
+    this.coverBytes,
   });
 
   final VibeReconnectState state;
   final VoidCallback onRetryNow;
   final VoidCallback onSwitchRelay;
   final VoidCallback onClose;
+  final Uint8List? coverBytes;
 
   static const Key capsuleKey = Key('vibe_ios_reconnect_capsule');
   static const Key statusDotKey = Key('vibe_ios_reconnect_status_dot');
@@ -34,6 +38,7 @@ class VibeIosReconnectCapsule extends StatelessWidget {
       bottom: false,
       child: VibeGlassReconnectCard(
         state: state,
+        coverBytes: coverBytes,
         onRetryNow: onRetryNow,
         onSwitchRelay: onSwitchRelay,
         onClose: onClose,

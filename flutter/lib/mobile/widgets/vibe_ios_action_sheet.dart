@@ -260,16 +260,18 @@ class VibeIosActionSheet extends StatefulWidget {
 
   // Locked Darkroom Palette (`remote-ux-v2-spec.md` §2)
   static const Color kSurfaceColor = Color.fromRGBO(28, 30, 36, 0.97);
-  static const Color kSurfaceOpaque = Color(0xFF1C1E24);
-  static const Color kCardColor = Color(0xFF282B33);
-  static const Color kTileColor = Color(0xFF2C2F38);
-  static const Color kDividerColor = Color(0xFF353944);
-  static const Color kAccentColor = Color(0xFF4F7CFF);
-  static const Color kEmeraldColor = Color(0xFF10B981);
-  static const Color kAmberColor = Color(0xFFF59E0B);
-  static const Color kCoralColor = Color(0xFFEF4444);
+  static const Color kSurfaceOpaque = Color(0xFF1A1D24);
+  static const Color kCardColor = Color(0xFF232630);
+  static const Color kTileColor = Color(0xFF262934);
+  static const Color kDividerColor = Color.fromRGBO(255, 255, 255, 0.10);
+  static const Color kAccentColor = Color(0xFFFFFFFF);
+  static const Color kAccentOnColor = Color(0xFF111318);
+  static const Color kSwitchTrackOn = Color(0xFFE5E7EB);
+  static const Color kEmeraldColor = Color(0xFF34D399);
+  static const Color kAmberColor = Color(0xFFFBBF24);
+  static const Color kCoralColor = Color(0xFFFB7185);
   static const Color kTextPrimary = Color(0xFFF3F5F9);
-  static const Color kTextSecondary = Color(0xFF9CA3B2);
+  static const Color kTextSecondary = Color(0xFF9CA3AF);
   static const Color kTextMuted = Color(0xFF6B7280);
 
   static const double kDrawerBreakpointWidth = 700.0;
@@ -428,17 +430,19 @@ class _VibeIosActionSheetState extends State<VibeIosActionSheet> {
   }
 
   ThemeData _buildLocalDarkroomTheme(ThemeData base) {
-    final darkScheme = ColorScheme.fromSeed(
-      seedColor: VibeIosActionSheet.kAccentColor,
-      brightness: Brightness.dark,
-    ).copyWith(
+    final darkScheme = const ColorScheme.dark(
+      primary: VibeIosActionSheet.kAccentColor,
+      onPrimary: VibeIosActionSheet.kAccentOnColor,
+      secondary: VibeIosActionSheet.kSwitchTrackOn,
+      onSecondary: VibeIosActionSheet.kAccentOnColor,
+      error: VibeIosActionSheet.kCoralColor,
+      onError: Colors.white,
       surface: VibeIosActionSheet.kSurfaceOpaque,
       onSurface: VibeIosActionSheet.kTextPrimary,
-      primary: VibeIosActionSheet.kAccentColor,
     );
     final nextExtensions = Map<Object, ThemeExtension<dynamic>>.of(
       base.extensions,
-    )..[VibeGlassTheme] = VibeGlassTheme.dark;
+    )..[VibeGlassTheme] = VibeGlassTheme.cinema;
     return base.copyWith(
       brightness: Brightness.dark,
       colorScheme: darkScheme,
@@ -448,8 +452,8 @@ class _VibeIosActionSheetState extends State<VibeIosActionSheet> {
       sliderTheme: base.sliderTheme.copyWith(
         activeTrackColor: VibeIosActionSheet.kAccentColor,
         inactiveTrackColor: VibeIosActionSheet.kDividerColor,
-        thumbColor: VibeIosActionSheet.kTextPrimary,
-        overlayColor: VibeIosActionSheet.kAccentColor.withAlpha(45),
+        thumbColor: VibeIosActionSheet.kAccentColor,
+        overlayColor: VibeIosActionSheet.kAccentColor.withAlpha(36),
       ),
       extensions: nextExtensions.values,
     );
@@ -2507,7 +2511,7 @@ class _VibeIosActionSheetState extends State<VibeIosActionSheet> {
                 : l10n.ccPrivacySubtitleUnavailable,
             value: widget.privacyModeActive,
             switchKey: VibeIosActionSheet.privacySwitchKey,
-            activeColor: VibeIosActionSheet.kEmeraldColor,
+            activeColor: VibeIosActionSheet.kCoralColor,
             onChanged: widget.privacyModeAvailable
                 ? widget.onTogglePrivacyMode
                 : null,
@@ -2842,9 +2846,12 @@ class _QuickTile extends StatelessWidget {
     final bg = active
         ? VibeIosActionSheet.kAccentColor
         : VibeIosActionSheet.kTileColor;
-    final fg = active ? Colors.white : VibeIosActionSheet.kTextPrimary;
-    final resolvedIconColor =
-        active ? Colors.white : (iconColor ?? VibeIosActionSheet.kTextPrimary);
+    final fg = active
+        ? VibeIosActionSheet.kAccentOnColor
+        : VibeIosActionSheet.kTextPrimary;
+    final resolvedIconColor = active
+        ? VibeIosActionSheet.kAccentOnColor
+        : (iconColor ?? VibeIosActionSheet.kTextPrimary);
 
     return Material(
       color: bg,
@@ -2893,7 +2900,7 @@ class _QuickTile extends StatelessWidget {
                     fontSize: 9.5,
                     fontWeight: FontWeight.w500,
                     color: active
-                        ? Colors.white.withAlpha(215)
+                        ? VibeIosActionSheet.kAccentOnColor.withAlpha(190)
                         : VibeIosActionSheet.kTextSecondary,
                     height: 1.1,
                   ),
@@ -2938,7 +2945,7 @@ class _TouchSegmentOption extends StatelessWidget {
                 icon,
                 size: 16,
                 color: selected
-                    ? Colors.white
+                    ? VibeIosActionSheet.kAccentOnColor
                     : VibeIosActionSheet.kTextSecondary,
               ),
               const SizedBox(width: 6),
@@ -2951,7 +2958,7 @@ class _TouchSegmentOption extends StatelessWidget {
                     fontSize: 13,
                     fontWeight: FontWeight.w700,
                     color: selected
-                        ? Colors.white
+                        ? VibeIosActionSheet.kAccentOnColor
                         : VibeIosActionSheet.kTextSecondary,
                   ),
                 ),
@@ -3077,7 +3084,7 @@ class _DarkSegmentButton extends StatelessWidget {
                 fontSize: 12,
                 fontWeight: FontWeight.w700,
                 color: selected
-                    ? Colors.white
+                    ? VibeIosActionSheet.kAccentOnColor
                     : VibeIosActionSheet.kTextPrimary,
               ),
             ),
@@ -3095,7 +3102,7 @@ class _DarkSwitchRow extends StatelessWidget {
     required this.value,
     required this.onChanged,
     this.switchKey,
-    this.activeColor = VibeIosActionSheet.kAccentColor,
+    this.activeColor = VibeIosActionSheet.kSwitchTrackOn,
   });
 
   final String title;
@@ -3108,6 +3115,9 @@ class _DarkSwitchRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final enabled = onChanged != null;
+    final thumbOnColor = activeColor.computeLuminance() > 0.55
+        ? VibeIosActionSheet.kAccentOnColor
+        : Colors.white;
     return ConstrainedBox(
       constraints: const BoxConstraints(minHeight: 46),
       child: Row(
@@ -3149,6 +3159,7 @@ class _DarkSwitchRow extends StatelessWidget {
             key: switchKey,
             value: value,
             activeTrackColor: activeColor,
+            activeThumbColor: thumbOnColor,
             onChanged: onChanged,
           ),
         ],
@@ -3242,7 +3253,9 @@ class _DarkChipButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fg = highlighted ? Colors.white : VibeIosActionSheet.kTextPrimary;
+    final fg = highlighted
+        ? VibeIosActionSheet.kAccentOnColor
+        : VibeIosActionSheet.kTextPrimary;
     return Material(
       color: highlighted
           ? VibeIosActionSheet.kAccentColor

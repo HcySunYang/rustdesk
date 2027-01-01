@@ -532,9 +532,7 @@ class _VibeIosAccountSheetState extends State<VibeIosAccountSheet> {
   }
 
   Color _sectionBg(VibeGlassTheme glass) {
-    return glass.isDark
-        ? const Color.fromRGBO(255, 255, 255, 0.05)
-        : const Color.fromRGBO(243, 246, 252, 0.90);
+    return glass.surfaceInset;
   }
 
   @override
@@ -547,8 +545,8 @@ class _VibeIosAccountSheetState extends State<VibeIosAccountSheet> {
     }
 
     final surfaceBg = glass.isDark
-        ? const Color.fromRGBO(24, 32, 52, 0.96)
-        : const Color.fromRGBO(255, 255, 255, 0.96);
+        ? const Color.fromRGBO(23, 25, 33, 0.97)
+        : const Color.fromRGBO(255, 255, 255, 0.97);
     final borderRadius = widget.isSheetPresentation
         ? const BorderRadius.vertical(top: Radius.circular(28))
         : BorderRadius.circular(26);
@@ -1023,9 +1021,11 @@ class _VibeIosAccountSheetState extends State<VibeIosAccountSheet> {
                 ),
               ),
               const SizedBox(width: 8),
-              Switch(
+              Switch.adaptive(
                 key: const ValueKey('vibe-ios-account-passwordless-switch'),
                 value: user.allowPasswordless,
+                activeTrackColor: glass.switchOnTrackStart,
+                activeThumbColor: glass.switchOnThumb,
                 onChanged: _busy ? null : _togglePasswordless,
               ),
             ],

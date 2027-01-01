@@ -181,13 +181,13 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
     final isTablet = screenSize.width >= VibeIosDiagnosticsSheet.tabletBreakpoint;
 
     final surfaceColor = glass.isDark
-        ? const Color.fromRGBO(28, 30, 36, 0.97)
+        ? const Color.fromRGBO(26, 29, 36, 0.97)
         : const Color.fromRGBO(255, 255, 255, 0.97);
     final sectionBg = glass.isDark
-        ? const Color(0xFF282B33)
-        : const Color.fromRGBO(243, 246, 252, 0.92);
+        ? const Color(0xFF232630)
+        : glass.surfaceInset;
     final sheetBorderColor = glass.isDark
-        ? const Color(0xFF353944)
+        ? const Color.fromRGBO(255, 255, 255, 0.10)
         : glass.glassBorderOuter;
 
     final panel = Container(
@@ -785,6 +785,8 @@ class _VibeIosDiagnosticsSheetState extends State<VibeIosDiagnosticsSheet> {
               Switch.adaptive(
                 key: VibeIosDiagnosticsSheet.tempForceRelaySwitchKey,
                 value: snap.policyRelay || snap.tempForceRelay,
+                activeTrackColor: glass.switchOnTrackStart,
+                activeThumbColor: glass.switchOnThumb,
                 onChanged: (snap.policyRelay ||
                         _togglingForceRelay ||
                         widget.onToggleTempForceRelay == null)

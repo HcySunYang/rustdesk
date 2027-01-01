@@ -104,13 +104,14 @@ class VibeIosLongPromptSheet extends StatefulWidget {
       onSendPrompt;
   final VoidCallback onClose;
 
-  static const Color kSurface = Color.fromRGBO(28, 30, 36, 0.97);
-  static const Color kCard = Color(0xFF282B33);
-  static const Color kTile = Color(0xFF2C2F38);
-  static const Color kDivider = Color(0xFF353944);
-  static const Color kAccent = Color(0xFF4F7CFF);
+  static const Color kSurface = Color.fromRGBO(26, 29, 36, 0.97);
+  static const Color kCard = Color(0xFF232630);
+  static const Color kTile = Color(0xFF262934);
+  static const Color kDivider = Color.fromRGBO(255, 255, 255, 0.10);
+  static const Color kAccent = Color(0xFFFFFFFF);
+  static const Color kAccentOnColor = Color(0xFF111318);
   static const Color kTextPrimary = Color(0xFFF3F5F9);
-  static const Color kTextSecondary = Color(0xFF9CA3B2);
+  static const Color kTextSecondary = Color(0xFF9CA3AF);
   static const Color kTextMuted = Color(0xFF6B7280);
 
   static const Key sheetKey = Key('vibe_ios_long_prompt_sheet');
@@ -516,7 +517,7 @@ class _VibeIosLongPromptSheetState extends State<VibeIosLongPromptSheet> {
                                 style: const TextStyle(
                                   fontSize: 13,
                                   fontWeight: FontWeight.w700,
-                                  color: Colors.white,
+                                  color: VibeIosLongPromptSheet.kAccentOnColor,
                                 ),
                               ),
                             ),
@@ -579,7 +580,7 @@ class _LongPromptModeButton extends StatelessWidget {
                 fontSize: 12.5,
                 fontWeight: FontWeight.w700,
                 color: selected
-                    ? Colors.white
+                    ? VibeIosLongPromptSheet.kAccentOnColor
                     : VibeIosLongPromptSheet.kTextSecondary,
               ),
             ),

@@ -892,8 +892,8 @@ class _TerminalPageState extends State<TerminalPage>
   bool get wantKeepAlive => true;
 }
 
-/// Dark deep-space background for iOS `VibeGlass` mobile terminal (`P05` Panel 3).
-const Color kVibeIosTerminalBackgroundColor = Color(0xFF0B1020);
+/// Pure OLED black background for iOS Pure Liquid Glass mobile terminal (`I07c`).
+const Color kVibeIosTerminalBackgroundColor = Color(0xFF000000);
 const double kVibeIosTerminalTopBarHeight = 46.0;
 
 /// Primary & expanded key rows for iOS `VibeGlass` mobile terminal extra-keys bar
@@ -972,15 +972,15 @@ class VibeIosTerminalTopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.vibeL10n;
-    const glass = VibeGlassTheme.dark;
+    const glass = VibeGlassTheme.cinema;
 
     return Container(
       key: topBarKey,
       decoration: const BoxDecoration(
-        color: Color.fromRGBO(15, 22, 40, 0.94),
+        color: Color(0xFF0C0E12),
         border: Border(
           bottom: BorderSide(
-            color: Color.fromRGBO(255, 255, 255, 0.12),
+            color: Color.fromRGBO(255, 255, 255, 0.10),
             width: 0.75,
           ),
         ),
@@ -1097,15 +1097,15 @@ class VibeIosTerminalExtraKeysBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.vibeL10n;
-    const glass = VibeGlassTheme.dark;
+    const glass = VibeGlassTheme.cinema;
 
     return Container(
       key: barKey,
       decoration: const BoxDecoration(
-        color: Color.fromRGBO(16, 23, 41, 0.96),
+        color: Color(0xFF0C0E12),
         border: Border(
           top: BorderSide(
-            color: Color.fromRGBO(255, 255, 255, 0.14),
+            color: Color.fromRGBO(255, 255, 255, 0.10),
             width: 0.75,
           ),
         ),
@@ -1207,15 +1207,13 @@ class VibeIosTerminalExtraKeysBar extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 8),
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            gradient: active ? glass.orbitGradient : null,
-            color: active
-                ? null
-                : const Color.fromRGBO(255, 255, 255, 0.08),
+            gradient: active ? glass.primaryCtaGradient : null,
+            color: active ? null : const Color(0xFF232630),
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
               color: active
-                  ? glass.brandOrbitStart
-                  : const Color.fromRGBO(255, 255, 255, 0.14),
+                  ? const Color.fromRGBO(255, 255, 255, 0.45)
+                  : const Color.fromRGBO(255, 255, 255, 0.10),
               width: 0.75,
             ),
           ),
@@ -1224,7 +1222,7 @@ class VibeIosTerminalExtraKeysBar extends StatelessWidget {
             style: glass.monoStyle(
               fontSize: 12.5,
               fontWeight: active ? FontWeight.w700 : FontWeight.w600,
-              color: active ? Colors.white : glass.textPrimary,
+              color: active ? glass.primaryCtaFg : glass.textPrimary,
             ),
           ),
         ),

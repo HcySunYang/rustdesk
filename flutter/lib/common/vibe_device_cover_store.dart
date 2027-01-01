@@ -630,6 +630,7 @@ class VibeDeviceCoverStore extends ChangeNotifier {
   final Map<String, String> _deviceTargetHashes = <String, String>{};
 
   Future<Directory?>? _resolvedDirFuture;
+  Directory? _resolvedDir;
   Future<VibeCoverAutoSyncOutcome>? _inFlightAutoSync;
   Timer? _autoSyncTimer;
   String _lastAutoUploadedHash = '';
@@ -740,6 +741,7 @@ class VibeDeviceCoverStore extends ChangeNotifier {
         if (dir != null && !await dir.exists()) {
           await dir.create(recursive: true);
         }
+        _resolvedDir = dir;
         return dir;
       } catch (_) {
         return null;
@@ -1429,22 +1431,32 @@ class VibeDeviceCoverStore extends ChangeNotifier {
       notifyListeners();
     }
     if (clearDisk) {
-      final dir = await _getCoverDir();
-      if (dir != null && !_disposed && _storeEpoch == myStoreEpoch) {
-        try {
-          if (await dir.exists()) {
-            await for (final entity in dir.list(followLinks: false)) {
-              if (_disposed || _storeEpoch != myStoreEpoch) break;
-              if (entity is File) {
-                try {
-                  await entity.delete();
-                } catch (_) {}
-              }
-            }
-          }
-        } catch (_) {}
+      final cachedDir = _resolvedDir;
+      if (cachedDir != null) {
+        // Atomically purge already-resolved cover directory synchronously so
+        // concurrent post-switch fetches/writes can never race with stale
+        // asynchronous directory deletions.
+        _deleteAllFilesInDirSync(cachedDir);
+      } else {
+        final dir = await _getCoverDir();
+        if (dir != null && !_disposed && _storeEpoch == myStoreEpoch) {
+          _deleteAllFilesInDirSync(dir);
+        }
       }
     }
+  }
+
+  static void _deleteAllFilesInDirSync(Directory dir) {
+    try {
+      if (!dir.existsSync()) return;
+      for (final entity in dir.listSync(followLinks: false)) {
+        if (entity is File) {
+          try {
+            entity.deleteSync();
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
   }
 
   @override

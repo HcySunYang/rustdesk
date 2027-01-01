@@ -636,4 +636,158 @@ void main() {
       expect(allowedOsc52, 1);
     });
   });
+
+  group('PG-4 Cold-Review R1: Dark & Cinema foreground contrast regressions', () {
+    for (final (label, glassTheme) in [
+      ('VibeGlassTheme.dark', VibeGlassTheme.dark),
+      ('VibeGlassTheme.cinema', VibeGlassTheme.cinema),
+    ]) {
+      testWidgets(
+          'VibeIosPortForwardSheet uses primaryCtaFg & switchOnThumb under $label',
+          (tester) async {
+        VibeL10n.setTestLocale(VibeLocale.zhCn);
+        tester.view.physicalSize = const Size(393, 852);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final adapter = _FakePortForwardAdapter();
+        final controller = VibePortForwardTunnelController(
+          peerId: '987654321',
+          adapter: adapter,
+          urlLauncher: (_) async => true,
+        );
+        addTearDown(controller.dispose);
+
+        await controller.togglePreset(3000, true);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData.dark(useMaterial3: true).copyWith(
+              extensions: [glassTheme],
+            ),
+            home: Scaffold(
+              body: VibeIosPortForwardSheet(
+                controller: controller,
+                deviceTitle: 'Mac Studio',
+                onClose: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Header hub icon badge uses dark primaryCtaFg (#111318), never Colors.white.
+        final hubIcon = tester.widget<Icon>(find.byIcon(Icons.hub_outlined).first);
+        expect(hubIcon.color, glassTheme.primaryCtaFg);
+        expect(hubIcon.color, isNot(Colors.white));
+
+        // 2. Preset switch uses switchOnTrackStart & switchOnThumb.
+        final sw = tester.widget<Switch>(
+          find.byKey(VibeIosPortForwardSheet.presetSwitchKey(3000)),
+        );
+        expect(sw.activeTrackColor, glassTheme.switchOnTrackStart);
+        expect(sw.activeThumbColor, glassTheme.switchOnThumb);
+
+        // 3. Active "Open in Safari" button uses primaryCtaFg for both text & icon.
+        final previewBtn = tester.widget<TextButton>(
+          find.byKey(VibeIosPortForwardSheet.presetPreviewButtonKey(3000)),
+        );
+        expect(
+          previewBtn.style?.foregroundColor?.resolve(<WidgetState>{}),
+          glassTheme.primaryCtaFg,
+        );
+        final previewIcon = tester.widget<Icon>(
+          find.descendant(
+            of: find.byKey(VibeIosPortForwardSheet.presetPreviewButtonKey(3000)),
+            matching: find.byIcon(Icons.open_in_browser_rounded),
+          ),
+        );
+        expect(previewIcon.color, glassTheme.primaryCtaFg);
+
+        // 4. Custom port "Add" button uses primaryCtaFg.
+        final addBtn = tester.widget<ElevatedButton>(
+          find.byKey(VibeIosPortForwardSheet.customAddButtonKey),
+        );
+        expect(
+          addBtn.style?.foregroundColor?.resolve(<WidgetState>{}),
+          glassTheme.primaryCtaFg,
+        );
+      });
+    }
+
+    testWidgets(
+        'VibeIosFileTransferSurface batch transfer button uses primaryCtaFg in dark mode',
+        (tester) async {
+      VibeL10n.setTestLocale(VibeLocale.en);
+      tester.view.physicalSize = const Size(393, 852);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final fileEntry = Entry()
+        ..entryType = 4
+        ..name = 'main.rs'
+        ..path = '/Users/dev/main.rs'
+        ..size = 4200
+        ..modifiedTime = 1735000000;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(useMaterial3: true).copyWith(
+            extensions: const [VibeGlassTheme.dark],
+          ),
+          home: Scaffold(
+            body: VibeIosFileTransferSurface(
+              peerTitle: 'Mac Studio',
+              showLocal: false,
+              breadcrumbSegments: const ['Users', 'dev'],
+              fullPath: '/Users/dev',
+              entries: [fileEntry],
+              selectionMode: true,
+              selectedEntries: {fileEntry},
+              jobs: const [],
+              queueExpanded: false,
+              onToggleQueueExpanded: () {},
+              onBack: () {},
+              onSegmentChanged: (_) {},
+              onRefresh: () {},
+              onGoHome: () {},
+              onGoParent: () {},
+              onTapBreadcrumbIndex: (_) {},
+              onPickFiles: () {},
+              onPickPhotos: () {},
+              onOpenMoreMenu: (_) {},
+              onTapEntry: (_) {},
+              onLongPressEntry: (_) {},
+              onQuickTransferEntry: (_) {},
+              onOpenEntryMenu: (_, __) {},
+              onTransferSelected: () {},
+              onDeleteSelected: () {},
+              onCancelSelection: () {},
+              onResumeJob: (_) {},
+              onCancelJob: (_) {},
+              onShareCompletedJob: (_) {},
+              onClearFinishedJobs: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final selectionBar = find.byKey(VibeIosFileTransferSurface.selectionBarKey);
+      final transferBtn = tester.widget<TextButton>(
+        find.descendant(
+          of: selectionBar,
+          matching: find.byWidgetPredicate((w) => w is TextButton),
+        ),
+      );
+      expect(
+        transferBtn.style?.foregroundColor?.resolve(<WidgetState>{}),
+        VibeGlassTheme.dark.primaryCtaFg,
+      );
+      expect(
+        transferBtn.style?.foregroundColor?.resolve(<WidgetState>{}),
+        isNot(Colors.white),
+      );
+    });
+  });
 }

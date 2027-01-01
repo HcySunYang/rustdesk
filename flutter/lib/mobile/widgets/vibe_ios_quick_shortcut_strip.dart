@@ -40,14 +40,14 @@ class VibeIosQuickShortcutStrip extends StatelessWidget {
   final VoidCallback onTapManage;
   final VoidCallback onTogglePin;
 
-  static const Color kStripBgSolid = Color(0xFF14171F);
-  static const Color kStripBgPinned = Color.fromRGBO(20, 23, 31, 0.94);
-  static const Color kStripBorder = Color(0xFF262B36);
-  static const Color kPillBg = Color(0xFF262932);
-  static const Color kPillBorder = Color(0xFF353944);
-  static const Color kAccent = Color(0xFF4F7CFF);
+  static const Color kStripBgSolid = Color(0xFF14161D);
+  static const Color kStripBgPinned = Color.fromRGBO(20, 22, 29, 0.94);
+  static const Color kStripBorder = Color.fromRGBO(255, 255, 255, 0.10);
+  static const Color kPillBg = Color(0xFF232630);
+  static const Color kPillBorder = Color.fromRGBO(255, 255, 255, 0.12);
+  static const Color kAccent = Color(0xFFFFFFFF);
   static const Color kTextPrimary = Color(0xFFF3F5F9);
-  static const Color kTextSecondary = Color(0xFF9CA3B2);
+  static const Color kTextSecondary = Color(0xFF9CA3AF);
 
   /// Visual strip height matching Figma `P13a` (`38pt`) and `P13b` (`40pt`).
   static const double kInKeyboardVisualHeight = 38.0;
@@ -276,7 +276,7 @@ class _StripIconButton extends StatelessWidget {
                   height: 28,
                   decoration: BoxDecoration(
                     color: active
-                        ? const Color.fromRGBO(79, 124, 255, 0.22)
+                        ? const Color.fromRGBO(255, 255, 255, 0.18)
                         : Colors.transparent,
                     borderRadius: BorderRadius.circular(8),
                     border: active

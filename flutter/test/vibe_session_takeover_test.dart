@@ -850,15 +850,21 @@ void main() {
         [('128490317', VibeIosConnectAction.desktop, true)],
       );
 
-      // 3. File transfer tap on foreign-controlled Mac skips Take Over dialog.
+      // 3. File transfer tap inside Device Detail on foreign-controlled Mac skips Take Over dialog.
       await tester.tap(
-        find.byKey(const ValueKey('vibe-ios-device-file-128490317')),
+        find.byKey(const ValueKey('vibe-ios-device-card-128490317')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('vibe-ios-detail-tool-file')),
       );
       await tester.pumpAndSettle();
       expect(
         connectCalls.last,
         ('128490317', VibeIosConnectAction.fileTransfer, false),
       );
+      await tester.tap(find.byKey(const Key('vibe-ios-detail-back-btn')));
+      await tester.pumpAndSettle();
 
       // 4. Desktop tap on self-controlled Mac skips Take Over dialog.
       final selfDesktopBtn =

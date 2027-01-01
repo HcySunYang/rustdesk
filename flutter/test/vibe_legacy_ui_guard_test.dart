@@ -107,6 +107,7 @@ const Set<String> _zeroBackdropFilterFiles = {
   'lib/mobile/widgets/vibe_ios_clipboard_coordinator.dart',
   'lib/mobile/widgets/vibe_ios_combo_editor_sheet.dart',
   'lib/mobile/widgets/vibe_ios_cursor_paint.dart',
+  'lib/mobile/widgets/vibe_ios_device_detail_page.dart',
   'lib/mobile/widgets/vibe_ios_diagnostics_sheet.dart',
   'lib/mobile/widgets/vibe_ios_direct_ime_controller.dart',
   'lib/mobile/widgets/vibe_ios_floating_mouse_overlay.dart',
@@ -131,13 +132,16 @@ const Set<String> _zeroGlassCardOverlayFiles = {
   'lib/desktop/widgets/vibe_pip_overlay.dart',
   'lib/desktop/widgets/vibe_port_forward_popover.dart',
   'lib/desktop/widgets/vibe_reconnect_capsule.dart',
+  'lib/mobile/pages/vibe_ios_home_page.dart',
   'lib/mobile/pages/vibe_ios_remote_page.dart',
+  'lib/mobile/pages/vibe_ios_settings_page.dart',
   'lib/mobile/pages/vibe_ios_port_forward_sheet.dart',
   'lib/mobile/widgets/vibe_ios_action_sheet.dart',
   'lib/mobile/widgets/vibe_ios_bottom_action_bar.dart',
   'lib/mobile/widgets/vibe_ios_clipboard_coordinator.dart',
   'lib/mobile/widgets/vibe_ios_combo_editor_sheet.dart',
   'lib/mobile/widgets/vibe_ios_cursor_paint.dart',
+  'lib/mobile/widgets/vibe_ios_device_detail_page.dart',
   'lib/mobile/widgets/vibe_ios_diagnostics_sheet.dart',
   'lib/mobile/widgets/vibe_ios_direct_ime_controller.dart',
   'lib/mobile/widgets/vibe_ios_floating_mouse_overlay.dart',
@@ -152,43 +156,10 @@ const Set<String> _zeroGlassCardOverlayFiles = {
 
 /// Minimal explicit allowlist (`relativePath -> Set<ruleId>`).
 ///
-/// `lib/common/vibe_glass/*` and all PG-2 business modals have ZERO allowlisted
-/// exceptions. Entries below are strictly scoped to files owned by upcoming
-/// Pure Liquid Glass V2.1 tasks PG-3 (macOS file transfer) and PG-4 (iOS
-/// remote/sheets) and must be removed as each task lands.
-const Map<String, Set<String>> _allowedLegacyUiViolations = {
-  // Pending PG-4 (iOS remote darkroom & sheets de-purple/blue refactor)
-  'lib/mobile/pages/vibe_ios_port_forward_sheet.dart': {
-    'legacy-purple-6366F1',
-  },
-  'lib/mobile/pages/vibe_ios_remote_page.dart': {
-    'legacy-blue-4F7CFF',
-  },
-  'lib/mobile/widgets/vibe_ios_action_sheet.dart': {
-    'legacy-blue-4F7CFF',
-  },
-  'lib/mobile/widgets/vibe_ios_bottom_action_bar.dart': {
-    'legacy-blue-4F7CFF',
-  },
-  'lib/mobile/widgets/vibe_ios_combo_editor_sheet.dart': {
-    'legacy-blue-4F7CFF',
-  },
-  'lib/mobile/widgets/vibe_ios_floating_mouse_overlay.dart': {
-    'legacy-blue-4F7CFF',
-  },
-  'lib/mobile/widgets/vibe_ios_keyboard_dock.dart': {
-    'legacy-blue-4F7CFF',
-  },
-  'lib/mobile/widgets/vibe_ios_prompt_bar.dart': {
-    'legacy-blue-4F7CFF',
-  },
-  'lib/mobile/widgets/vibe_ios_quick_shortcut_strip.dart': {
-    'legacy-blue-4F7CFF',
-  },
-  'lib/mobile/widgets/vibe_ios_virtual_mac_keyboard.dart': {
-    'legacy-blue-4F7CFF',
-  },
-};
+/// Pure Liquid Glass V2.1 (`PG-1`..`PG-4`) completed full de-purple/de-blue
+/// cleanup across all shared, macOS, and iOS modules: ZERO allowlisted
+/// exceptions remain.
+const Map<String, Set<String>> _allowedLegacyUiViolations = {};
 
 /// Strips `//` line comments and `/* ... */` block comments while preserving
 /// string literals (including Dart raw strings) and exact line numbers.

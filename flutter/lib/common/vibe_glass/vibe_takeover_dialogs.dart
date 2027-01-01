@@ -579,63 +579,82 @@ class _VibeDeviceControlledStripState extends State<VibeDeviceControlledStrip> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Icon(
-                Icons.cast_connected_rounded,
-                size: 15,
-                color: glass.brandOrbitStart,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  l10n.deviceInUseBadge,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: glass.brandOrbitStart,
-                  ),
-                ),
-              ),
-              if (widget.onDisconnectAll != null) ...[
-                const SizedBox(width: 8),
-                VibeGlassDialogButton(
-                  key: ValueKey(
-                    'vibe-device-disconnect-all-${widget.deviceId}',
-                  ),
-                  label: widget.isDisconnecting
-                      ? l10n.deviceDisconnectingLabel
-                      : l10n.deviceDisconnectAllButton,
-                  variant: VibeGlassButtonVariant.secondary,
-                  minHeight: widget.compact ? 32 : 26,
-                  horizontalPadding: widget.compact ? 10 : 10,
-                  icon: widget.isDisconnecting
-                      ? SizedBox(
-                          width: 12,
-                          height: 12,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 1.8,
-                            valueColor: AlwaysStoppedAnimation<Color>(
-                              glass.brandOrbitStart,
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final isNarrow = constraints.maxWidth < 210;
+              final disconnectBtn = widget.onDisconnectAll != null
+                  ? VibeGlassDialogButton(
+                      key: ValueKey(
+                        'vibe-device-disconnect-all-${widget.deviceId}',
+                      ),
+                      label: widget.isDisconnecting
+                          ? l10n.deviceDisconnectingLabel
+                          : l10n.deviceDisconnectAllButton,
+                      variant: VibeGlassButtonVariant.secondary,
+                      minHeight: widget.compact ? 32 : 26,
+                      horizontalPadding: widget.compact ? 8 : 10,
+                      icon: widget.isDisconnecting
+                          ? SizedBox(
+                              width: 12,
+                              height: 12,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 1.8,
+                                valueColor: AlwaysStoppedAnimation<Color>(
+                                  glass.brandOrbitStart,
+                                ),
+                              ),
+                            )
+                          : Icon(
+                              Icons.link_off_rounded,
+                              size: 13.5,
+                              color: glass.textPrimary,
                             ),
+                      textStyle: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      onPressed: widget.isDisconnecting
+                          ? null
+                          : widget.onDisconnectAll,
+                    )
+                  : null;
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.cast_connected_rounded,
+                        size: 15,
+                        color: glass.amber,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          l10n.deviceInUseBadge,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: glass.amber,
                           ),
-                        )
-                      : Icon(
-                          Icons.link_off_rounded,
-                          size: 13.5,
-                          color: glass.textPrimary,
                         ),
-                  textStyle: const TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
+                      ),
+                      if (!isNarrow && disconnectBtn != null) ...[
+                        const SizedBox(width: 8),
+                        disconnectBtn,
+                      ],
+                    ],
                   ),
-                  onPressed:
-                      widget.isDisconnecting ? null : widget.onDisconnectAll,
-                ),
-              ],
-            ],
+                  if (isNarrow && disconnectBtn != null) ...[
+                    const SizedBox(height: 6),
+                    SizedBox(width: double.infinity, child: disconnectBtn),
+                  ],
+                ],
+              );
+            },
           ),
           const SizedBox(height: 5),
           MouseRegion(

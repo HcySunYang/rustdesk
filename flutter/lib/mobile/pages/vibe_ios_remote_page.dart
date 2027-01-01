@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
+import 'package:flutter_hbb/common/vibe_device_cover_store.dart';
 import 'package:flutter_hbb/common/vibe_display_utils.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_form_dialogs.dart';
@@ -1056,29 +1057,83 @@ class VibeIosPipStateController extends ChangeNotifier {
 }
 
 /// Builds the locked Always-Dark Cinema Chrome [ThemeData] (`Brightness.dark` +
-/// [VibeGlassTheme.dark]) for the iOS/iPadOS remote desktop viewport so iOS
+/// [VibeGlassTheme.cinema]) for the iOS/iPadOS remote desktop viewport so iOS
 /// Light Mode never bleaches remote overlays, sheets, or controls.
 ThemeData buildVibeIosDarkroomTheme(ThemeData base) {
-  final darkScheme = ColorScheme.fromSeed(
-    seedColor: const Color(0xFF4F7CFF),
-    brightness: Brightness.dark,
-  ).copyWith(
-    surface: const Color(0xFF1C1E24),
-    onSurface: const Color(0xFFF3F5F9),
-    primary: const Color(0xFF4F7CFF),
+  const cinema = VibeGlassTheme.cinema;
+  const darkScheme = ColorScheme.dark(
+    primary: Color(0xFFFFFFFF),
+    onPrimary: Color(0xFF111318),
+    secondary: Color(0xFFE5E7EB),
+    onSecondary: Color(0xFF111318),
+    error: Color(0xFFFB7185),
+    onError: Colors.white,
+    surface: Color(0xFF1A1D24),
+    onSurface: Color(0xFFF3F5F9),
   );
   final nextExtensions = Map<Object, ThemeExtension<dynamic>>.of(
     base.extensions,
-  )..[VibeGlassTheme] = VibeGlassTheme.dark;
+  )..[VibeGlassTheme] = cinema;
   return base.copyWith(
     brightness: Brightness.dark,
     colorScheme: darkScheme,
     scaffoldBackgroundColor: kColorCanvas,
-    canvasColor: const Color(0xFF1C1E24),
-    cardColor: const Color(0xFF282B33),
-    dividerColor: const Color(0xFF353944),
+    canvasColor: const Color(0xFF1A1D24),
+    cardColor: const Color(0xFF232630),
+    dividerColor: const Color.fromRGBO(255, 255, 255, 0.10),
     extensions: nextExtensions.values,
   );
+}
+
+/// Ref-counted [ValueNotifier] for remote session cover backdrops (`I08a`).
+///
+/// External overlays (such as `VibeGlassLoadingCard` mounted in a global
+/// `SmartDialog` Overlay) may unmount one or more frames *after* the owning
+/// [VibeIosRemotePage] has been disposed. Calling [disposeWhenUnobserved]
+/// suppresses further writes and disposes immediately when no listeners remain,
+/// or deterministically the instant the last listener calls [removeListener] —
+/// eliminating `ValueNotifier was used after being disposed` exceptions.
+class VibeDeferredCoverNotifier extends ValueNotifier<Uint8List?> {
+  VibeDeferredCoverNotifier([super.value]);
+
+  bool _disposeRequested = false;
+  bool _isDisposed = false;
+
+  bool get isDisposed => _isDisposed;
+  bool get isDisposePending => _disposeRequested && !_isDisposed;
+
+  @override
+  set value(Uint8List? newValue) {
+    if (_disposeRequested || _isDisposed) return;
+    super.value = newValue;
+  }
+
+  void disposeWhenUnobserved() {
+    if (_isDisposed) return;
+    _disposeRequested = true;
+    if (!hasListeners) {
+      _isDisposed = true;
+      super.dispose();
+    }
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    if (_isDisposed) return;
+    super.removeListener(listener);
+    if (_disposeRequested && !hasListeners && !_isDisposed) {
+      _isDisposed = true;
+      super.dispose();
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_isDisposed) return;
+    _disposeRequested = true;
+    _isDisposed = true;
+    super.dispose();
+  }
 }
 
 /// Forces all descendants inside the remote viewport to inherit the locked
@@ -1138,7 +1193,7 @@ class VibeIosSoftKeyboardDismissBar extends StatelessWidget {
           const Icon(
             Icons.keyboard_rounded,
             size: 16,
-            color: Color(0xFF4F7CFF),
+            color: Color(0xFFFFFFFF),
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -1428,6 +1483,20 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   VibeP2pDiagnosticsSnapshot _diagSnapshot = VibeP2pDiagnosticsSnapshot.empty;
   Timer? _diagPollTimer;
   bool _isManualRetryingP2p = false;
+  final VibeDeferredCoverNotifier _vibeCachedCoverNotifier =
+      VibeDeferredCoverNotifier(null);
+
+  Future<void> _loadCachedCoverForSession() async {
+    Uint8List? coverBytes;
+    try {
+      coverBytes =
+          await VibeDeviceCoverStore.readCachedCoverBytesFromDisk(widget.id);
+    } catch (_) {
+      coverBytes = null;
+    }
+    if (!mounted) return;
+    _vibeCachedCoverNotifier.value = coverBytes;
+  }
 
   InputModel get inputModel => gFFI.inputModel;
   SessionID get sessionId => gFFI.sessionId;
@@ -1521,8 +1590,12 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       if (!mounted || gFFI.ffiModel.isVibeAutoReconnectBlocked) return;
-      gFFI.dialogManager
-          .showLoading(translate('Connecting...'), onCancel: closeConnection);
+      gFFI.dialogManager.showLoading(
+        translate('Connecting...'),
+        onCancel: closeConnection,
+        coverBytesListenable: _vibeCachedCoverNotifier,
+      );
+      unawaited(_loadCachedCoverForSession());
     });
 
     WakelockManager.enable(_uniqueKey);
@@ -1699,7 +1772,9 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     if (handedOff) {
       // Desktop session teardown already completed before pushReplacement into
       // FileManagerPage; never touch the global `gFFI` singleton now owned by
-      // FileManagerPage.
+      // FileManagerPage. Defer cover notifier disposal until any remaining
+      // overlay listener unmounts.
+      _vibeCachedCoverNotifier.disposeWhenUnobserved();
       return;
     }
 
@@ -1711,6 +1786,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     inputModel.keyboardInputAllowed = true;
     await gFFI.close();
     gFFI.dialogManager.dismissAll();
+    _vibeCachedCoverNotifier.disposeWhenUnobserved();
     await SystemChrome.setPreferredOrientations(const []);
     await SystemChrome.setEnabledSystemUIMode(
       SystemUiMode.manual,
@@ -4866,20 +4942,25 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
               bottom: reconnectBottomInset,
               child: ColoredBox(
                 color: const Color.fromRGBO(0, 0, 0, 0.45),
-                child: VibeIosReconnectCapsule(
-                  state: reconnectState,
-                  onRetryNow: () => gFFI.ffiModel.reconnect(
-                    gFFI.dialogManager,
-                    sessionId,
-                    reconnectState.forceRelay,
-                    silent: true,
-                  ),
-                  onSwitchRelay: () => gFFI.ffiModel.requestVibeSwitchToRelay(
-                    gFFI.dialogManager,
-                    sessionId,
-                  ),
-                  onClose: () => unawaited(
-                    _handleExitRemote(skipConfirm: true),
+                child: ValueListenableBuilder<Uint8List?>(
+                  valueListenable: _vibeCachedCoverNotifier,
+                  builder: (_, coverBytes, __) => VibeIosReconnectCapsule(
+                    state: reconnectState,
+                    coverBytes: coverBytes,
+                    onRetryNow: () => gFFI.ffiModel.reconnect(
+                      gFFI.dialogManager,
+                      sessionId,
+                      reconnectState.forceRelay,
+                      silent: true,
+                    ),
+                    onSwitchRelay: () =>
+                        gFFI.ffiModel.requestVibeSwitchToRelay(
+                      gFFI.dialogManager,
+                      sessionId,
+                    ),
+                    onClose: () => unawaited(
+                      _handleExitRemote(skipConfirm: true),
+                    ),
                   ),
                 ),
               ),

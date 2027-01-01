@@ -492,13 +492,15 @@ class _VibeGlassDialogButtonState extends State<VibeGlassDialogButton> {
           ),
           const SizedBox(width: 6),
         ],
-        Text(
-          widget.label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: widget.textStyle != null
-              ? defaultTextStyle.merge(widget.textStyle)
-              : defaultTextStyle,
+        Flexible(
+          child: Text(
+            widget.label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: widget.textStyle != null
+                ? defaultTextStyle.merge(widget.textStyle)
+                : defaultTextStyle,
+          ),
         ),
       ],
     );

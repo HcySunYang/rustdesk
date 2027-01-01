@@ -833,16 +833,16 @@ class _VibeIosComboEditorSheetState extends State<VibeIosComboEditorSheet> {
                                   child: Container(
                                     height: 44,
                                     decoration: BoxDecoration(
-                                      gradient: glass.orbitGradient,
+                                      gradient: glass.primaryCtaGradient,
                                       borderRadius: BorderRadius.circular(12),
                                     ),
                                     alignment: Alignment.center,
                                     child: Text(
                                       l10n.iosComboEditorAddBtn,
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontSize: 13,
                                         fontWeight: FontWeight.w700,
-                                        color: Colors.white,
+                                        color: glass.primaryCtaFg,
                                       ),
                                     ),
                                   ),
@@ -1727,16 +1727,17 @@ Future<bool> dispatchVibeIosQuickAction({
   return true;
 }
 
-// Locked darkroom palette tokens for quick shortcut manager & editor sheets.
-const Color _kDarkPanel = Color(0xF71C1E24);
-const Color _kDarkCard = Color(0xFF282B33);
-const Color _kDarkCardElevated = Color(0xFF2C2F38);
-const Color _kDarkDivider = Color(0xFF353944);
-const Color _kDarkAccent = Color(0xFF4F7CFF);
+// Locked Pure Liquid Glass darkroom palette tokens for quick shortcut manager & editor sheets.
+const Color _kDarkPanel = Color(0xF71A1D24);
+const Color _kDarkCard = Color(0xFF232630);
+const Color _kDarkCardElevated = Color(0xFF262934);
+const Color _kDarkDivider = Color.fromRGBO(255, 255, 255, 0.10);
+const Color _kDarkAccent = Color(0xFFFFFFFF);
+const Color _kDarkAccentOnColor = Color(0xFF111318);
 const Color _kDarkTextPrimary = Color(0xFFF3F5F9);
-const Color _kDarkTextSecondary = Color(0xFF9CA3B2);
+const Color _kDarkTextSecondary = Color(0xFF9CA3AF);
 const Color _kDarkTextMuted = Color(0xFF6B7280);
-const Color _kDarkDanger = Color(0xFFEF4444);
+const Color _kDarkDanger = Color(0xFFFB7185);
 
 /// Darkroom Quick Shortcut Management Sheet (`P13c`):
 /// drag-to-reorder `ReorderableListView`, enable switch, edit/delete actions,
@@ -2020,7 +2021,7 @@ class _VibeIosQuickShortcutManagerSheetState
                           style: const TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w700,
-                            color: Colors.white,
+                            color: _kDarkAccentOnColor,
                           ),
                         ),
                       ),
@@ -2295,7 +2296,8 @@ class _VibeIosQuickShortcutManagerSheetState
           Switch.adaptive(
             key: VibeIosQuickShortcutManagerSheet.toggleKey(action.id),
             value: action.enabled,
-            activeTrackColor: _kDarkAccent,
+            activeTrackColor: const Color(0xFFE5E7EB),
+            activeThumbColor: _kDarkAccentOnColor,
             onChanged: (v) => _handleToggleEnabled(action.id, v),
           ),
           Tooltip(
@@ -2776,7 +2778,7 @@ class _VibeIosQuickShortcutEditorSheetState
                           style: const TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w700,
-                            color: Colors.white,
+                            color: _kDarkAccentOnColor,
                           ),
                         ),
                       ),
@@ -2855,7 +2857,7 @@ class _VibeIosQuickShortcutEditorSheetState
           style: TextStyle(
             fontSize: 12.5,
             fontWeight: FontWeight.w600,
-            color: selected ? Colors.white : _kDarkTextSecondary,
+            color: selected ? _kDarkAccentOnColor : _kDarkTextSecondary,
           ),
         ),
       ),
@@ -3098,7 +3100,7 @@ class _VibeIosQuickShortcutEditorSheetState
           padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 11),
           decoration: BoxDecoration(
             color: selected
-                ? const Color.fromRGBO(79, 124, 255, 0.22)
+                ? const Color.fromRGBO(255, 255, 255, 0.16)
                 : _kDarkCard,
             borderRadius: BorderRadius.circular(10),
             border: Border.all(

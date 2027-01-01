@@ -348,14 +348,14 @@ class _VibeIosPortForwardSheetState extends State<VibeIosPortForwardSheet> {
           width: 38,
           height: 38,
           decoration: BoxDecoration(
-            gradient: glass.orbitGradient,
+            gradient: glass.primaryCtaGradient,
             borderRadius: BorderRadius.circular(11),
           ),
           alignment: Alignment.center,
-          child: const Icon(
+          child: Icon(
             Icons.hub_outlined,
             size: 20,
-            color: Colors.white,
+            color: glass.primaryCtaFg,
           ),
         ),
         const SizedBox(width: 11),
@@ -489,12 +489,12 @@ class _VibeIosPortForwardSheetState extends State<VibeIosPortForwardSheet> {
       decoration: BoxDecoration(
         color: glass.isDark
             ? const Color.fromRGBO(255, 255, 255, 0.05)
-            : const Color.fromRGBO(99, 102, 241, 0.06),
+            : glass.surfaceInset,
         borderRadius: BorderRadius.circular(13),
         border: Border.all(
           color: glass.isDark
               ? const Color.fromRGBO(255, 255, 255, 0.10)
-              : const Color.fromRGBO(99, 102, 241, 0.16),
+              : glass.glassBorderOuter,
         ),
       ),
       child: Row(
@@ -655,7 +655,8 @@ class _VibeIosPortForwardSheetState extends State<VibeIosPortForwardSheet> {
                   child: Switch.adaptive(
                     key: VibeIosPortForwardSheet.presetSwitchKey(preset.port),
                     value: isActive,
-                    activeTrackColor: glass.brandOrbitStart,
+                    activeTrackColor: glass.switchOnTrackStart,
+                    activeThumbColor: glass.switchOnThumb,
                     onChanged: isBusy
                         ? null
                         : (v) {
@@ -696,10 +697,11 @@ class _VibeIosPortForwardSheetState extends State<VibeIosPortForwardSheet> {
                   style: TextButton.styleFrom(
                     padding: const EdgeInsets.symmetric(horizontal: 12),
                     backgroundColor: isActive
-                        ? glass.brandOrbitStart
+                        ? glass.primaryCtaStart
                         : glass.brandSoft,
-                    foregroundColor:
-                        isActive ? Colors.white : glass.brandOrbitStart,
+                    foregroundColor: isActive
+                        ? glass.primaryCtaFg
+                        : glass.brandOrbitStart,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(11),
                     ),
@@ -707,7 +709,9 @@ class _VibeIosPortForwardSheetState extends State<VibeIosPortForwardSheet> {
                   icon: Icon(
                     Icons.open_in_browser_rounded,
                     size: 16,
-                    color: isActive ? Colors.white : glass.brandOrbitStart,
+                    color: isActive
+                        ? glass.primaryCtaFg
+                        : glass.brandOrbitStart,
                   ),
                   label: Text(
                     isActive
@@ -905,8 +909,8 @@ class _VibeIosPortForwardSheetState extends State<VibeIosPortForwardSheet> {
             onPressed: isBusy ? null : _submitCustomPort,
             style: ElevatedButton.styleFrom(
               elevation: 0,
-              backgroundColor: glass.brandOrbitStart,
-              foregroundColor: Colors.white,
+              backgroundColor: glass.primaryCtaStart,
+              foregroundColor: glass.primaryCtaFg,
               padding: const EdgeInsets.symmetric(horizontal: 14),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),

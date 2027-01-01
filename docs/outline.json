@@ -111,7 +111,7 @@
         {
           "id": "PG-4",
           "title": "iOS & iPadOS 端全面 Pure Liquid Glass 重构（主控大卡+双列封面 / 通顶详情 / 远程帮助 / 纯暗房远控与全套二级子页）",
-          "status": "todo",
+          "status": "done",
           "depends": [
             "PG-1",
             "PG-2"

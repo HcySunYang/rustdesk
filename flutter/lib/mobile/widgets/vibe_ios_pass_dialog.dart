@@ -142,9 +142,7 @@ class _VibeIosPassActivateDialogState extends State<VibeIosPassActivateDialog> {
         ? widget.currentUserName.trim()
         : l10n.workbenchDefaultUserName;
     final detectedCode = _effectiveCode;
-    final slotBg = glass.isDark
-        ? const Color.fromRGBO(14, 19, 32, 0.60)
-        : const Color.fromRGBO(243, 246, 252, 0.90);
+    final slotBg = glass.surfaceInset;
 
     return VibeGlassDialogShell(
       key: const ValueKey('vibe-ios-pass-dialog'),

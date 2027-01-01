@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/vibe_auth_service.dart';
+import 'package:flutter_hbb/common/vibe_device_cover_store.dart';
 import 'package:flutter_hbb/common/vibe_devices_controller.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
@@ -19,12 +21,13 @@ import 'package:flutter_hbb/mobile/pages/vibe_ios_port_forward_sheet.dart';
 import 'package:flutter_hbb/mobile/pages/vibe_ios_settings_page.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_account_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_auth_sheet.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_device_detail_page.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_pass_dialog.dart';
 import 'package:flutter_hbb/utils/http_service.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 
 /// Responsive width breakpoint separating iPhone single-column layout (`< 700`)
-/// and iPad split-sidebar + 2-column grid layout (`>= 700`).
+/// and iPad split-sidebar + multi-column grid layout (`>= 700`).
 const double kVibeIosTabletBreakpoint = 700.0;
 
 /// Formats an end-user-friendly metadata summary line for an iOS device card
@@ -52,7 +55,9 @@ SvcStatus resolveVibeIosGatewayStatus({
   return SvcStatus.connecting;
 }
 
-enum VibeIosNavTab { devices, settings }
+/// 3-slot Pure Apple Liquid Glass navigation tabs (`I01` / `I04` / `I05a`):
+/// My Devices | Remote Assist | Me.
+enum VibeIosNavTab { devices, remoteHelp, settings }
 
 enum VibeIosConnectAction {
   desktop,
@@ -110,7 +115,8 @@ class VibeIosHostBridge {
 
   static Future<String?> consumePendingLaunchUrl() async {
     try {
-      final raw = await channel.invokeMethod<String>('consumePendingLaunchUrl');
+      final raw =
+          await channel.invokeMethod<String>('consumePendingLaunchUrl');
       final trimmed = raw?.trim() ?? '';
       return trimmed.isEmpty ? null : trimmed;
     } catch (_) {
@@ -135,15 +141,18 @@ class VibeIosHostBridge {
   }
 }
 
-/// Mobile Starport Workbench for iOS & iPadOS (`P02` & `P07a` Light & Dark).
+/// Pure Apple Liquid Glass V2.1 Mobile Home Shell for iOS & iPadOS
+/// (`I01` / `I01-Dark` / `I02` / `I03` / `I04` / `I05a`).
 ///
-/// Consumes the shared [VibeDevicesController] and [VibeAuthService] with zero
-/// fabricated telemetry and pure translucent glass surfaces (zero per-frame blur).
+/// Consumes shared [VibeDevicesController], [VibeAuthService], and
+/// [VibeDeviceCoverStore] with zero fabricated telemetry, zero purple/blue
+/// legacy chrome, and zero per-frame `BackdropFilter`.
 class VibeIosHomePage extends StatefulWidget {
   const VibeIosHomePage({
     super.key,
     this.authService,
     this.devicesController,
+    this.coverStore,
     this.passLinkCoordinator,
     this.enableLiveRuntime = true,
     this.initialSvcStatus,
@@ -152,15 +161,20 @@ class VibeIosHomePage extends StatefulWidget {
     this.onConnectWithTakeover,
     this.onPortForward,
     this.onOpenAppSettings,
+    this.onOpenFeedback,
     this.onNotice,
     this.themeModeOverride,
     this.onThemeModeChanged,
     this.currentLangOverride,
     this.onLanguageChanged,
+    this.initialQuickToolsOrder,
+    this.onSaveQuickToolsOrder,
+    this.onPickCoverBytes,
   });
 
   final VibeAuthService? authService;
   final VibeDevicesController? devicesController;
+  final VibeDeviceCoverStore? coverStore;
   final VibePassLinkCoordinator? passLinkCoordinator;
   final bool enableLiveRuntime;
   final SvcStatus? initialSvcStatus;
@@ -169,11 +183,15 @@ class VibeIosHomePage extends StatefulWidget {
   final VibeIosConnectWithTakeoverCallback? onConnectWithTakeover;
   final Future<void> Function(VibeDeviceItem device)? onPortForward;
   final Future<void> Function()? onOpenAppSettings;
+  final VoidCallback? onOpenFeedback;
   final ValueChanged<String>? onNotice;
   final ThemeMode? themeModeOverride;
   final Future<void> Function(ThemeMode mode)? onThemeModeChanged;
   final String? currentLangOverride;
   final Future<void> Function(String lang)? onLanguageChanged;
+  final List<String>? initialQuickToolsOrder;
+  final Future<void> Function(List<String> order)? onSaveQuickToolsOrder;
+  final VibeIosPickCoverBytesCallback? onPickCoverBytes;
 
   @override
   State<VibeIosHomePage> createState() => _VibeIosHomePageState();
@@ -183,6 +201,8 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
   late final VibeAuthService _authService;
   late final VibeDevicesController _devicesController;
   late final bool _ownsDevicesController;
+  late final VibeDeviceCoverStore _coverStore;
+  late final bool _ownsCoverStore;
   late final VibePassLinkCoordinator _passLinkCoordinator;
 
   final TextEditingController _quickIdController = TextEditingController();
@@ -192,7 +212,13 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
   Timer? _statusTimer;
 
   VibeIosNavTab _activeTab = VibeIosNavTab.devices;
-  bool _quickConnectExpanded = false;
+  VibeIosConnectAction _remoteHelpMode = VibeIosConnectAction.desktop;
+  List<String> _quickToolsOrder =
+      List<String>.from(kVibeIosDefaultQuickToolsOrder);
+  final List<String> _recentAssistIds = <String>[];
+  String _lastSyncedAuthUid = '';
+  Completer<void>? _pendingCoverClearGate;
+
   bool _passDialogOpen = false;
   bool _pollingStatus = false;
 
@@ -203,10 +229,15 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
   void initState() {
     super.initState();
     _authService = widget.authService ?? VibeAuthService.instance;
+    _lastSyncedAuthUid = _authService.isLoggedIn
+        ? (_authService.currentUser?.uid.trim() ?? '')
+        : '';
     _passLinkCoordinator =
         widget.passLinkCoordinator ?? VibePassLinkCoordinator.instance;
     _svcStatus = widget.initialSvcStatus ??
-        (widget.enableLiveRuntime ? stateGlobal.svcStatus.value : SvcStatus.ready);
+        (widget.enableLiveRuntime
+            ? stateGlobal.svcStatus.value
+            : SvcStatus.ready);
 
     _ownsDevicesController = widget.devicesController == null;
     _devicesController = widget.devicesController ??
@@ -214,9 +245,18 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
           onUnauthorized: _handleAuthExpired,
         );
 
+    _ownsCoverStore = widget.coverStore == null;
+    _coverStore = widget.coverStore ?? VibeDeviceCoverStore.live();
+
+    _quickToolsOrder = _loadQuickToolsOrder();
+
     _authService.addListener(_onAuthChanged);
     _devicesController.addListener(_onDevicesChanged);
     _passLinkCoordinator.addListener(_onPassLinkChanged);
+
+    if (_devicesController.devices.isNotEmpty) {
+      unawaited(_coverStore.syncFromDevices(_devicesController.devices));
+    }
 
     if (widget.enableLiveRuntime) {
       stateGlobal.isInMainPage = true;
@@ -264,12 +304,96 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
     if (_ownsDevicesController) {
       _devicesController.dispose();
     }
+    if (_ownsCoverStore) {
+      _coverStore.dispose();
+    }
     _quickIdController.dispose();
     _quickIdFocus.dispose();
     super.dispose();
   }
 
+  List<String> _loadQuickToolsOrder() {
+    if (widget.initialQuickToolsOrder != null) {
+      return normalizeVibeIosQuickToolsOrder(widget.initialQuickToolsOrder!);
+    }
+    if (!widget.enableLiveRuntime) {
+      return List<String>.from(kVibeIosDefaultQuickToolsOrder);
+    }
+    try {
+      final raw =
+          bind.mainGetLocalOption(key: kVibeIosQuickToolsOrderKey).trim();
+      if (raw.isEmpty) {
+        return List<String>.from(kVibeIosDefaultQuickToolsOrder);
+      }
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return normalizeVibeIosQuickToolsOrder(
+          decoded.map((e) => e.toString()),
+        );
+      }
+    } catch (_) {}
+    return List<String>.from(kVibeIosDefaultQuickToolsOrder);
+  }
+
+  Future<void> _persistQuickToolsOrder(List<String> next) async {
+    final normalized = normalizeVibeIosQuickToolsOrder(next);
+    if (mounted) {
+      setState(() => _quickToolsOrder = normalized);
+    }
+    if (widget.onSaveQuickToolsOrder != null) {
+      await widget.onSaveQuickToolsOrder!(normalized);
+      return;
+    }
+    if (!widget.enableLiveRuntime) return;
+    try {
+      await bind.mainSetLocalOption(
+        key: kVibeIosQuickToolsOrderKey,
+        value: jsonEncode(normalized),
+      );
+    } catch (_) {}
+  }
+
+  void _reconcileAuthUidChange() {
+    final nextUid = _authService.isLoggedIn
+        ? (_authService.currentUser?.uid.trim() ?? '')
+        : '';
+    if (nextUid == _lastSyncedAuthUid) return;
+    final hadPreviousAccount = _lastSyncedAuthUid.isNotEmpty;
+    _lastSyncedAuthUid = nextUid;
+    if (hadPreviousAccount) {
+      _recentAssistIds.clear();
+      final gate = Completer<void>();
+      _pendingCoverClearGate = gate;
+      unawaited(
+        _coverStore.clearAll(clearDisk: true).whenComplete(() {
+          if (identical(_pendingCoverClearGate, gate)) {
+            _pendingCoverClearGate = null;
+          }
+          if (!gate.isCompleted) {
+            gate.complete();
+          }
+        }),
+      );
+    }
+  }
+
+  Future<void> _awaitPendingCoverClearThenRefresh({
+    bool forceClearDisk = false,
+  }) async {
+    _reconcileAuthUidChange();
+    final pendingGate = _pendingCoverClearGate;
+    if (pendingGate != null && !pendingGate.isCompleted) {
+      await pendingGate.future;
+    } else if (forceClearDisk) {
+      _recentAssistIds.clear();
+      await _coverStore.clearAll(clearDisk: true);
+    }
+    if (!mounted) return;
+    unawaited(_devicesController.refresh());
+  }
+
   void _onAuthChanged() {
+    _reconcileAuthUidChange();
     if (mounted) setState(() {});
   }
 
@@ -280,6 +404,9 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
         _svcStatus != SvcStatus.ready) {
       _svcStatus = SvcStatus.ready;
       stateGlobal.svcStatus.value = SvcStatus.ready;
+    }
+    if (_devicesController.devices.isNotEmpty) {
+      unawaited(_coverStore.syncFromDevices(_devicesController.devices));
     }
     setState(() {});
   }
@@ -466,7 +593,9 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
       context,
       authService: _authService,
       onDevicesMutated: () => unawaited(_devicesController.refresh()),
-      onSignedOut: () => unawaited(_devicesController.refresh()),
+      onSignedOut: () => unawaited(
+        _awaitPendingCoverClearThenRefresh(forceClearDisk: true),
+      ),
     );
   }
 
@@ -486,7 +615,7 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
       _passDialogOpen = false;
     }
     if (!mounted || result == null) return;
-    _onPassActivated(result);
+    await _onPassActivated(result);
   }
 
   Future<void> _maybeShowPassActivationDialog() async {
@@ -519,7 +648,7 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
       _passLinkCoordinator.clearPendingCode();
     }
     if (result != null) {
-      _onPassActivated(result);
+      await _onPassActivated(result);
     }
     if (mounted && _passLinkCoordinator.hasPendingCode) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -528,8 +657,26 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
     }
   }
 
-  void _onPassActivated(VibeLoginResult result) {
+  Future<void> _onPassActivated(VibeLoginResult result) async {
+    final nextUid = result.user.uid.trim();
+    final switchedAccount =
+        _lastSyncedAuthUid.isNotEmpty && _lastSyncedAuthUid != nextUid;
+    if (switchedAccount) {
+      _lastSyncedAuthUid = nextUid;
+      _recentAssistIds.clear();
+      await _coverStore.clearAll(clearDisk: true);
+    } else {
+      await _awaitPendingCoverClearThenRefresh();
+      if (!mounted) return;
+      _finishPassActivatedPostRefresh(result);
+      return;
+    }
+    if (!mounted) return;
     unawaited(_devicesController.refresh());
+    _finishPassActivatedPostRefresh(result);
+  }
+
+  void _finishPassActivatedPostRefresh(VibeLoginResult result) {
     if (_authService.isAdmin) {
       unawaited(
         _authService
@@ -564,6 +711,48 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
       if (trimID(item.id) == cleanId) return item;
     }
     return null;
+  }
+
+  void _recordRecentAssistId(String cleanId) {
+    if (cleanId.isEmpty) return;
+    void apply() {
+      _recentAssistIds.remove(cleanId);
+      _recentAssistIds.insert(0, cleanId);
+      if (_recentAssistIds.length > 8) {
+        _recentAssistIds.removeRange(8, _recentAssistIds.length);
+      }
+    }
+
+    if (mounted) {
+      setState(apply);
+    } else {
+      apply();
+    }
+  }
+
+  Future<void> _openDeviceDetail(VibeDeviceItem device) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => VibeIosDeviceDetailPage(
+          device: device,
+          devicesController: _devicesController,
+          coverStore: _coverStore,
+          localDeviceId: _effectiveLocalDeviceId,
+          quickToolsOrder: _quickToolsOrder,
+          onQuickToolsOrderChanged: (next) =>
+              unawaited(_persistQuickToolsOrder(next)),
+          onConnectAction: (dev, action) => _triggerConnect(
+            dev.id,
+            action,
+            device: dev,
+          ),
+          onDisconnectAll: _handleDisconnectAllRemoteSessions,
+          onPickCoverBytes: widget.onPickCoverBytes,
+          onNotice: (msg, {tone = VibeToastTone.neutral}) =>
+              _emitNotice(msg, tone: tone),
+        ),
+      ),
+    );
   }
 
   Future<void> _handleDisconnectAllRemoteSessions(VibeDeviceItem device) async {
@@ -617,6 +806,7 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
       return;
     }
 
+    _recordRecentAssistId(cleanId);
     final targetDevice = device ?? _findDeviceById(cleanId);
 
     if (action == VibeIosConnectAction.portForward) {
@@ -699,7 +889,7 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
     );
   }
 
-  void _submitQuickConnect() {
+  void _submitRemoteHelpConnect() {
     final cleanId = trimID(_quickIdController.text);
     if (cleanId.length < 6) {
       _emitNotice(
@@ -709,7 +899,7 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
       return;
     }
     _quickIdFocus.unfocus();
-    unawaited(_triggerConnect(cleanId, VibeIosConnectAction.desktop));
+    unawaited(_triggerConnect(cleanId, _remoteHelpMode));
   }
 
   String _gatewayStatusText(VibeStrings l10n) {
@@ -746,6 +936,20 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
     );
   }
 
+  Widget _buildActiveTabBody(
+    VibeGlassTheme glass,
+    VibeStrings l10n, {
+    required bool isTablet,
+  }) {
+    return switch (_activeTab) {
+      VibeIosNavTab.devices =>
+        _buildDevicesBody(glass, l10n, isTablet: isTablet),
+      VibeIosNavTab.remoteHelp =>
+        _buildRemoteHelpBody(glass, l10n, isTablet: isTablet),
+      VibeIosNavTab.settings => _buildSettingsBody(l10n),
+    };
+  }
+
   Widget _buildPhoneLayout(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
     final l10n = context.vibeL10n;
@@ -756,9 +960,7 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
           children: [
             _buildTopHeader(glass, l10n, compact: true),
             Expanded(
-              child: _activeTab == VibeIosNavTab.devices
-                  ? _buildDevicesBody(glass, l10n, isTablet: false)
-                  : _buildSettingsBody(l10n),
+              child: _buildActiveTabBody(glass, l10n, isTablet: false),
             ),
           ],
         ),
@@ -786,14 +988,14 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
     return Row(
       key: const ValueKey('vibe-ios-tablet-layout'),
       children: [
-        // Left liquid-glass navigation rail
+        // Left Pure Liquid Glass floating detached rail
         Container(
-          width: 260,
-          margin: const EdgeInsets.fromLTRB(16, 12, 0, 16),
-          padding: const EdgeInsets.all(16),
+          width: 248,
+          margin: const EdgeInsets.fromLTRB(14, 10, 0, 14),
+          padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
             color: glass.isDark
-                ? const Color.fromRGBO(24, 32, 52, 0.88)
+                ? const Color.fromRGBO(22, 25, 34, 0.92)
                 : const Color.fromRGBO(255, 255, 255, 0.88),
             borderRadius: BorderRadius.circular(24),
             border: Border.all(
@@ -841,14 +1043,23 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
               ),
               const SizedBox(height: 6),
               _TabletNavTile(
+                key: const ValueKey('vibe-ios-nav-remote-help'),
+                icon: Icons.support_agent_rounded,
+                label: l10n.iosNavRemoteHelp,
+                selected: _activeTab == VibeIosNavTab.remoteHelp,
+                onTap: () =>
+                    setState(() => _activeTab = VibeIosNavTab.remoteHelp),
+              ),
+              const SizedBox(height: 6),
+              _TabletNavTile(
                 key: const ValueKey('vibe-ios-nav-settings'),
-                icon: Icons.tune_rounded,
-                label: l10n.workbenchNavSettings,
+                icon: Icons.person_outline_rounded,
+                label: l10n.iosNavMe,
                 selected: _activeTab == VibeIosNavTab.settings,
-                onTap: () => setState(() => _activeTab = VibeIosNavTab.settings),
+                onTap: () =>
+                    setState(() => _activeTab = VibeIosNavTab.settings),
               ),
               const Spacer(),
-              // Show subtle service status only when connecting or offline (never expose domains)
               if (_svcStatus != SvcStatus.ready) ...[
                 Container(
                   key: const ValueKey('vibe-ios-connection-status-pill'),
@@ -857,9 +1068,7 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
                     vertical: 9,
                   ),
                   decoration: BoxDecoration(
-                    color: glass.isDark
-                        ? const Color.fromRGBO(255, 255, 255, 0.05)
-                        : const Color.fromRGBO(243, 246, 252, 0.90),
+                    color: glass.surfaceInset,
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(color: glass.divider),
                   ),
@@ -891,7 +1100,6 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
                 ),
                 const SizedBox(height: 10),
               ],
-              // Account entry button
               GestureDetector(
                 key: const ValueKey('vibe-ios-account-avatar-btn'),
                 behavior: HitTestBehavior.opaque,
@@ -900,11 +1108,9 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
                   padding: const EdgeInsets.all(10),
                   constraints: const BoxConstraints(minHeight: 54),
                   decoration: BoxDecoration(
-                    color: glass.brandSoft,
+                    color: glass.surfaceInset,
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: glass.brandOrbitStart.withAlpha(65),
-                    ),
+                    border: Border.all(color: glass.divider),
                   ),
                   child: Row(
                     children: [
@@ -952,9 +1158,7 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
         ),
         const SizedBox(width: 8),
         Expanded(
-          child: _activeTab == VibeIosNavTab.devices
-              ? _buildDevicesBody(glass, l10n, isTablet: true)
-              : _buildSettingsBody(l10n),
+          child: _buildActiveTabBody(glass, l10n, isTablet: true),
         ),
       ],
     );
@@ -970,7 +1174,7 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
     final gwColor = _gatewayStatusColor(glass);
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(16, compact ? 8 : 12, 16, 8),
+      padding: EdgeInsets.fromLTRB(16, compact ? 8 : 12, 16, 6),
       child: Row(
         children: [
           const VibeBotBadge(size: 30),
@@ -996,9 +1200,7 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
                         vertical: 5,
                       ),
                       decoration: BoxDecoration(
-                        color: glass.isDark
-                            ? const Color.fromRGBO(28, 36, 56, 0.85)
-                            : const Color.fromRGBO(255, 255, 255, 0.86),
+                        color: glass.surfaceCard,
                         borderRadius: BorderRadius.circular(999),
                         border: Border.all(
                           color: glass.isDark
@@ -1069,13 +1271,15 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
       height: size,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        gradient: isSignedIn ? glass.orbitGradient : null,
-        color: isSignedIn ? null : glass.brandSoft,
+        gradient: isSignedIn ? glass.primaryCtaGradient : null,
+        color: isSignedIn ? null : glass.surfaceInset,
         border: Border.all(
           color: isSignedIn
-              ? Colors.white.withAlpha(110)
-              : glass.brandOrbitStart.withAlpha(80),
-          width: 1.2,
+              ? (glass.isDark
+                  ? const Color.fromRGBO(255, 255, 255, 0.30)
+                  : glass.primaryCtaTopHighlight)
+              : glass.divider,
+          width: 1.0,
         ),
       ),
       alignment: Alignment.center,
@@ -1085,16 +1289,21 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
               style: TextStyle(
                 fontSize: size * 0.40,
                 fontWeight: FontWeight.w700,
-                color: glass.isDark ? const Color(0xFF0F172A) : Colors.white,
+                color: glass.primaryCtaFg,
               ),
             )
           : Icon(
               Icons.person_outline_rounded,
-              size: size * 0.56,
-              color: glass.brandOrbitStart,
+              size: size * 0.54,
+              color: glass.textPrimary,
             ),
     );
   }
+
+  // ---------------------------------------------------------------------------
+  // Tab 1: My Devices (I01 / I01-Dark)
+  // Primary Mac Full-Width Cover Hero + 2-Column Cover Bento Grid + Offline Rows
+  // ---------------------------------------------------------------------------
 
   Widget _buildDevicesBody(
     VibeGlassTheme glass,
@@ -1103,10 +1312,24 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
   }) {
     final devices = _devicesController.devices;
     final isSignedIn = _authService.isLoggedIn;
+    final onlineDevices = devices.where((d) => d.online).toList(growable: false);
+    final offlineDevices =
+        devices.where((d) => !d.online).toList(growable: false);
+    final VibeDeviceItem? heroDevice = onlineDevices.isNotEmpty
+        ? onlineDevices.first
+        : (devices.isNotEmpty ? devices.first : null);
+    final List<VibeDeviceItem> secondaryOnline = onlineDevices.length > 1
+        ? onlineDevices.sublist(1)
+        : const <VibeDeviceItem>[];
+    final List<VibeDeviceItem> remainingOffline = heroDevice != null
+        ? offlineDevices
+            .where((d) => d.id != heroDevice.id)
+            .toList(growable: false)
+        : offlineDevices;
 
     return RefreshIndicator(
       key: const ValueKey('vibe-ios-devices-refresh'),
-      color: glass.brandOrbitStart,
+      color: glass.textPrimary,
       onRefresh: () => _devicesController.refresh(),
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
@@ -1114,10 +1337,10 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
           16,
           isTablet ? 14 : 4,
           16,
-          isTablet ? 24 : 112,
+          isTablet ? 28 : 118,
         ),
         children: [
-          // Section title + Quick Connect toggle
+          // Section Header
           Row(
             children: [
               Expanded(
@@ -1127,9 +1350,9 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
                     Text(
                       l10n.workbenchNavDevices,
                       style: TextStyle(
-                        fontSize: isTablet ? 24 : 21,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.3,
+                        fontSize: isTablet ? 24 : 22,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.4,
                         color: glass.textPrimary,
                       ),
                     ),
@@ -1154,45 +1377,24 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
                 height: 44,
                 child: TextButton.icon(
                   key: const ValueKey('vibe-ios-quick-connect-toggle'),
-                  onPressed: () {
-                    setState(() {
-                      _quickConnectExpanded = !_quickConnectExpanded;
-                    });
-                    if (_quickConnectExpanded) {
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (mounted) _quickIdFocus.requestFocus();
-                      });
-                    }
-                  },
+                  onPressed: () =>
+                      setState(() => _activeTab = VibeIosNavTab.remoteHelp),
                   style: TextButton.styleFrom(
-                    backgroundColor: _quickConnectExpanded
-                        ? glass.brandSoft
-                        : (glass.isDark
-                            ? const Color.fromRGBO(28, 36, 56, 0.85)
-                            : const Color.fromRGBO(255, 255, 255, 0.88)),
-                    foregroundColor: _quickConnectExpanded
-                        ? glass.brandOrbitStart
-                        : glass.textPrimary,
+                    backgroundColor: glass.surfaceCard,
+                    foregroundColor: glass.textPrimary,
                     padding: const EdgeInsets.symmetric(horizontal: 12),
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(999),
                       side: BorderSide(
-                        color: _quickConnectExpanded
-                            ? glass.brandOrbitStart.withAlpha(90)
+                        color: glass.isDark
+                            ? glass.glassBorderInner
                             : glass.glassBorderOuter,
                       ),
                     ),
                   ),
-                  icon: Icon(
-                    _quickConnectExpanded
-                        ? Icons.close_rounded
-                        : Icons.bolt_rounded,
-                    size: 17,
-                  ),
+                  icon: const Icon(Icons.support_agent_rounded, size: 16),
                   label: Text(
-                    _quickConnectExpanded
-                        ? l10n.workbenchQuickConnectClose
-                        : l10n.workbenchQuickConnectOpen,
+                    l10n.iosNavRemoteHelp,
                     style: const TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w600,
@@ -1203,28 +1405,359 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
             ],
           ),
 
-          if (_quickConnectExpanded) ...[
-            const SizedBox(height: 10),
-            _buildQuickConnectBar(glass, l10n),
-          ],
-
-          // Signed-out prompt banner
           if (!isSignedIn) ...[
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             _buildSignInPromptBanner(glass, l10n),
           ],
 
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
 
           if (devices.isEmpty)
             _buildEmptyState(glass, l10n)
           else if (isTablet)
-            _buildTabletDeviceGrid(glass, l10n, devices)
-          else
-            ...devices.map(
-              (dev) => Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: _buildDeviceCard(glass, l10n, dev),
+            Column(
+              key: const ValueKey('vibe-ios-tablet-device-grid'),
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (heroDevice != null) ...[
+                  _buildHeroDeviceCard(
+                    glass,
+                    l10n,
+                    heroDevice,
+                    isTablet: true,
+                  ),
+                  const SizedBox(height: 14),
+                ],
+                if (secondaryOnline.isNotEmpty) ...[
+                  _buildSectionLabel(
+                    glass,
+                    l10n.iosOtherOnlineDevicesTitle,
+                  ),
+                  const SizedBox(height: 8),
+                  _buildTwoColumnCoverGrid(glass, l10n, secondaryOnline),
+                  const SizedBox(height: 14),
+                ],
+                if (remainingOffline.isNotEmpty) ...[
+                  _buildSectionLabel(glass, l10n.iosOfflineDevicesTitle),
+                  const SizedBox(height: 8),
+                  ...remainingOffline.map(
+                    (dev) => Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: _buildOfflineCompactRow(glass, l10n, dev),
+                    ),
+                  ),
+                ],
+              ],
+            )
+          else ...[
+            if (heroDevice != null) ...[
+              _buildHeroDeviceCard(glass, l10n, heroDevice, isTablet: false),
+              const SizedBox(height: 14),
+            ],
+            if (secondaryOnline.isNotEmpty) ...[
+              _buildSectionLabel(glass, l10n.iosOtherOnlineDevicesTitle),
+              const SizedBox(height: 8),
+              _buildTwoColumnCoverGrid(glass, l10n, secondaryOnline),
+              const SizedBox(height: 14),
+            ],
+            if (remainingOffline.isNotEmpty) ...[
+              _buildSectionLabel(glass, l10n.iosOfflineDevicesTitle),
+              const SizedBox(height: 8),
+              Column(
+                key: const ValueKey('vibe-ios-offline-section'),
+                children: remainingOffline
+                    .map(
+                      (dev) => Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: _buildOfflineCompactRow(glass, l10n, dev),
+                      ),
+                    )
+                    .toList(growable: false),
+              ),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSectionLabel(VibeGlassTheme glass, String label) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 12.5,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.1,
+          color: glass.textSecondary,
+        ),
+      ),
+    );
+  }
+
+  /// Primary Online Mac Full-Width Real Cover Hero Card (`I01` / `I01-Dark`).
+  Widget _buildHeroDeviceCard(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeDeviceItem device, {
+    required bool isTablet,
+  }) {
+    final hwBadge = device.hardwareBadge;
+    final heartbeat =
+        device.heartbeatLabel(_devicesController.serverTime, l10n);
+
+    return Container(
+      key: ValueKey('vibe-ios-hero-device-card-${device.id}'),
+      decoration: BoxDecoration(
+        color: glass.surfaceCard,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(
+          color: glass.isDark ? glass.glassBorderInner : glass.glassBorderOuter,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: glass.glassShadow,
+            blurRadius: 22,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // 16:10 (or slightly wider on iPad) real cover stage with floating glass bottom strip
+          GestureDetector(
+            key: ValueKey('vibe-ios-device-card-${device.id}'),
+            behavior: HitTestBehavior.opaque,
+            onTap: () => unawaited(_openDeviceDetail(device)),
+            child: AspectRatio(
+              aspectRatio: isTablet ? 2.2 : 1.56,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  VibeDeviceCoverView(
+                    store: _coverStore,
+                    deviceId: device.id,
+                    coverHash: device.coverHash,
+                    isDark: glass.isDark,
+                    offline: !device.online,
+                  ),
+                  // Subtle top/bottom gradient scrim for legibility
+                  const DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Color.fromRGBO(0, 0, 0, 0.24),
+                          Colors.transparent,
+                          Color.fromRGBO(0, 0, 0, 0.44),
+                        ],
+                        stops: [0.0, 0.42, 1.0],
+                      ),
+                    ),
+                  ),
+                  // Top-left status + chip badge, top-right detail affordance
+                  Positioned(
+                    top: 12,
+                    left: 12,
+                    right: 12,
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color.fromRGBO(17, 19, 24, 0.62),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: const Color.fromRGBO(255, 255, 255, 0.20),
+                              width: 0.6,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 6.5,
+                                height: 6.5,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: device.online
+                                      ? const Color(0xFF34D399)
+                                      : const Color(0xFF9CA3AF),
+                                ),
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                device.online
+                                    ? l10n.deviceStatusOnline
+                                    : l10n.deviceStatusOffline,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (hwBadge.isNotEmpty) ...[
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color.fromRGBO(17, 19, 24, 0.54),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color:
+                                      const Color.fromRGBO(255, 255, 255, 0.18),
+                                  width: 0.6,
+                                ),
+                              ),
+                              child: Text(
+                                hwBadge,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                        const Spacer(),
+                        Container(
+                          width: 30,
+                          height: 30,
+                          decoration: BoxDecoration(
+                            color: const Color.fromRGBO(17, 19, 24, 0.52),
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: const Color.fromRGBO(255, 255, 255, 0.22),
+                              width: 0.6,
+                            ),
+                          ),
+                          alignment: Alignment.center,
+                          child: const Icon(
+                            Icons.chevron_right_rounded,
+                            size: 18,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  // Floating Liquid Glass bottom dock inside the hero cover
+                  Positioned(
+                    left: 10,
+                    right: 10,
+                    bottom: 10,
+                    child: Container(
+                      padding: const EdgeInsets.fromLTRB(12, 9, 9, 9),
+                      decoration: BoxDecoration(
+                        gradient: glass.glassDockGradient,
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(
+                          color: glass.isDark
+                              ? const Color.fromRGBO(255, 255, 255, 0.16)
+                              : const Color.fromRGBO(255, 255, 255, 0.85),
+                          width: 0.8,
+                        ),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Color.fromRGBO(0, 0, 0, 0.16),
+                            blurRadius: 16,
+                            offset: Offset(0, 6),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  device.displayTitle,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 15.5,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: -0.2,
+                                    color: glass.textPrimary,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  heartbeat.isNotEmpty
+                                      ? '${formatID(device.id)} · $heartbeat'
+                                      : formatVibeIosDeviceMetadataLine(device),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: glass.monoStyle(
+                                    fontSize: 11,
+                                    color: glass.textSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          SizedBox(
+                            height: 44,
+                            child: VibeOrbitButton(
+                              key: ValueKey(
+                                'vibe-ios-device-desktop-${device.id}',
+                              ),
+                              label: l10n.iosHeroEnterBtn,
+                              icon: Icons.play_arrow_rounded,
+                              borderRadius: 13,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
+                              ),
+                              onPressed: () => unawaited(
+                                _triggerConnect(
+                                  device.id,
+                                  VibeIosConnectAction.desktop,
+                                  device: device,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (device.isRemotelyControlled)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+              child: VibeDeviceControlledStrip(
+                deviceId: device.id,
+                sessions: device.remoteSessions,
+                localDeviceId: _effectiveLocalDeviceId,
+                isDisconnecting: _devicesController.isDisconnecting(device.id),
+                compact: true,
+                onDisconnectAll: () => unawaited(
+                  _handleDisconnectAllRemoteSessions(device),
+                ),
               ),
             ),
         ],
@@ -1232,51 +1765,636 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
     );
   }
 
-  Widget _buildQuickConnectBar(VibeGlassTheme glass, VibeStrings l10n) {
+  /// 2-Column Real Cover Bento Grid for secondary online Macs (`I01` / `I01-Dark`).
+  Widget _buildTwoColumnCoverGrid(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    List<VibeDeviceItem> devices,
+  ) {
+    final rows = <Widget>[];
+    for (var i = 0; i < devices.length; i += 2) {
+      final left = devices[i];
+      final right = i + 1 < devices.length ? devices[i + 1] : null;
+      rows.add(
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: _buildBentoCoverCard(glass, l10n, left)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: right != null
+                    ? _buildBentoCoverCard(glass, l10n, right)
+                    : const SizedBox.shrink(),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return Column(
+      key: const ValueKey('vibe-ios-bento-online-grid'),
+      children: rows,
+    );
+  }
+
+  Widget _buildBentoCoverCard(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeDeviceItem device,
+  ) {
+    final hwBadge = device.hardwareBadge;
     return Container(
-      key: const ValueKey('vibe-ios-quick-connect-panel'),
-      padding: const EdgeInsets.all(10),
+      key: ValueKey('vibe-ios-device-card-${device.id}'),
       decoration: BoxDecoration(
-        color: glass.isDark
-            ? const Color.fromRGBO(28, 36, 56, 0.90)
-            : const Color.fromRGBO(255, 255, 255, 0.92),
+        color: glass.surfaceCard,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: glass.isDark ? glass.glassBorderInner : glass.glassBorderOuter,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: glass.glassShadow,
+            blurRadius: 16,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => unawaited(_openDeviceDetail(device)),
+            child: AspectRatio(
+              aspectRatio: 16 / 10,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  VibeDeviceCoverView(
+                    store: _coverStore,
+                    deviceId: device.id,
+                    coverHash: device.coverHash,
+                    isDark: glass.isDark,
+                    offline: !device.online,
+                  ),
+                  Positioned(
+                    top: 8,
+                    left: 8,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color.fromRGBO(17, 19, 24, 0.62),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 6,
+                            height: 6,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: device.online
+                                  ? const Color(0xFF34D399)
+                                  : const Color(0xFF9CA3AF),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            device.online
+                                ? l10n.deviceStatusOnline
+                                : l10n.deviceStatusOffline,
+                            style: const TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 9, 10, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => unawaited(_openDeviceDetail(device)),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        device.displayTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: glass.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        hwBadge.isNotEmpty ? hwBadge : formatID(device.id),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: glass.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (device.isRemotelyControlled) ...[
+                  const SizedBox(height: 8),
+                  VibeDeviceControlledStrip(
+                    deviceId: device.id,
+                    sessions: device.remoteSessions,
+                    localDeviceId: _effectiveLocalDeviceId,
+                    isDisconnecting:
+                        _devicesController.isDisconnecting(device.id),
+                    compact: true,
+                    onDisconnectAll: () => unawaited(
+                      _handleDisconnectAllRemoteSessions(device),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                SizedBox(
+                  height: 44,
+                  child: VibeOrbitButton(
+                    key: ValueKey('vibe-ios-device-desktop-${device.id}'),
+                    label: l10n.iosHeroEnterBtn,
+                    icon: Icons.play_arrow_rounded,
+                    borderRadius: 11,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    onPressed: () => unawaited(
+                      _triggerConnect(
+                        device.id,
+                        VibeIosConnectAction.desktop,
+                        device: device,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Compact single-line offline device row with 45% frosted dim thumbnail (`I01`).
+  Widget _buildOfflineCompactRow(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeDeviceItem device,
+  ) {
+    final heartbeat =
+        device.heartbeatLabel(_devicesController.serverTime, l10n);
+    final subtitle = heartbeat.isNotEmpty
+        ? '${l10n.deviceStatusOffline} · $heartbeat'
+        : l10n.deviceStatusOffline;
+
+    return Material(
+      key: ValueKey('vibe-ios-device-card-${device.id}'),
+      color: glass.surfaceCard,
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        onTap: () => unawaited(_openDeviceDetail(device)),
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 66),
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color:
+                  glass.isDark ? glass.glassBorderInner : glass.glassBorderOuter,
+            ),
+          ),
+          child: Row(
+            children: [
+              SizedBox(
+                width: 68,
+                height: 44,
+                child: VibeDeviceCoverView(
+                  store: _coverStore,
+                  deviceId: device.id,
+                  coverHash: device.coverHash,
+                  isDark: glass.isDark,
+                  offline: true,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      device.displayTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: glass.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: glass.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 18,
+                color: glass.textMuted,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Tab 2: Remote Assist (I04)
+  // Segmented Mode + Top-Right Pass Code Pill + 9-Digit ID + Recent w/ Covers
+  // ---------------------------------------------------------------------------
+
+  Widget _buildRemoteHelpBody(
+    VibeGlassTheme glass,
+    VibeStrings l10n, {
+    required bool isTablet,
+  }) {
+    final recentDevices = _resolveRecentAssistDevices();
+
+    return ListView(
+      key: const ValueKey('vibe-ios-remote-help-view'),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        isTablet ? 14 : 6,
+        16,
+        isTablet ? 28 : 118,
+      ),
+      children: [
+        // Header + Top-Right Pass Code Pill
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    l10n.iosNavRemoteHelp,
+                    style: TextStyle(
+                      fontSize: isTablet ? 24 : 22,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.4,
+                      color: glass.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    l10n.iosRemoteHelpSubtitle,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: glass.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            SizedBox(
+              height: 44,
+              child: TextButton.icon(
+                key: const ValueKey('vibe-ios-remote-help-pass-btn'),
+                onPressed: _openManualPassDialog,
+                style: TextButton.styleFrom(
+                  backgroundColor: glass.surfaceCard,
+                  foregroundColor: glass.textPrimary,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(999),
+                    side: BorderSide(
+                      color: glass.isDark
+                          ? glass.glassBorderInner
+                          : glass.glassBorderOuter,
+                    ),
+                  ),
+                ),
+                icon: const Icon(Icons.vpn_key_outlined, size: 15),
+                label: Text(
+                  l10n.iosRemoteHelpPassCodePill,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+
+        // Direct-Connect Glass Card
+        Container(
+          key: const ValueKey('vibe-ios-quick-connect-panel'),
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: glass.surfaceCard,
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(
+              color:
+                  glass.isDark ? glass.glassBorderInner : glass.glassBorderOuter,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: glass.glassShadow,
+                blurRadius: 18,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // 4-Mode Segmented Control
+              Container(
+                key: const ValueKey('vibe-ios-remote-help-mode-selector'),
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: glass.surfaceInset,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: glass.divider),
+                ),
+                child: Row(
+                  children: [
+                    _RemoteHelpModeChip(
+                      key: const ValueKey('vibe-ios-remote-help-mode-desktop'),
+                      label: l10n.iosRemoteHelpModeDesktop,
+                      selected:
+                          _remoteHelpMode == VibeIosConnectAction.desktop,
+                      onTap: () => setState(
+                        () => _remoteHelpMode = VibeIosConnectAction.desktop,
+                      ),
+                    ),
+                    _RemoteHelpModeChip(
+                      key: const ValueKey('vibe-ios-remote-help-mode-file'),
+                      label: l10n.iosRemoteHelpModeFile,
+                      selected:
+                          _remoteHelpMode == VibeIosConnectAction.fileTransfer,
+                      onTap: () => setState(
+                        () =>
+                            _remoteHelpMode = VibeIosConnectAction.fileTransfer,
+                      ),
+                    ),
+                    _RemoteHelpModeChip(
+                      key: const ValueKey('vibe-ios-remote-help-mode-terminal'),
+                      label: l10n.iosRemoteHelpModeTerminal,
+                      selected:
+                          _remoteHelpMode == VibeIosConnectAction.terminal,
+                      onTap: () => setState(
+                        () => _remoteHelpMode = VibeIosConnectAction.terminal,
+                      ),
+                    ),
+                    _RemoteHelpModeChip(
+                      key: const ValueKey('vibe-ios-remote-help-mode-port'),
+                      label: l10n.iosRemoteHelpModePort,
+                      selected:
+                          _remoteHelpMode == VibeIosConnectAction.portForward,
+                      onTap: () => setState(
+                        () =>
+                            _remoteHelpMode = VibeIosConnectAction.portForward,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+              // 9-Digit Device ID Input
+              TextField(
+                key: const ValueKey('vibe-ios-quick-connect-input'),
+                controller: _quickIdController,
+                focusNode: _quickIdFocus,
+                keyboardType: TextInputType.number,
+                inputFormatters: [IDTextInputFormatter()],
+                textInputAction: TextInputAction.go,
+                style: glass.monoStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                  color: glass.textPrimary,
+                ),
+                decoration: InputDecoration(
+                  hintText: l10n.iosQuickConnectPlaceholder,
+                  filled: true,
+                  fillColor: glass.surfaceInset,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 14,
+                  ),
+                ),
+                onSubmitted: (_) => _submitRemoteHelpConnect(),
+              ),
+              const SizedBox(height: 14),
+              // Primary Connect CTA
+              SizedBox(
+                height: 48,
+                child: VibeOrbitButton(
+                  key: const ValueKey('vibe-ios-quick-connect-submit'),
+                  label: l10n.workbenchRemoteHelpConnectNow,
+                  icon: Icons.arrow_forward_rounded,
+                  borderRadius: 14,
+                  onPressed: _submitRemoteHelpConnect,
+                ),
+              ),
+            ],
+          ),
+        ),
+
+        const SizedBox(height: 18),
+
+        // Recent Assisted Sessions with Real Cover Thumbnails
+        _buildSectionLabel(glass, l10n.iosRemoteHelpRecentTitle),
+        const SizedBox(height: 8),
+        if (recentDevices.isEmpty)
+          Container(
+            key: const ValueKey('vibe-ios-remote-help-recent-empty'),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+            decoration: BoxDecoration(
+              color: glass.surfaceCard,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: glass.isDark
+                    ? glass.glassBorderInner
+                    : glass.glassBorderOuter,
+              ),
+            ),
+            child: Text(
+              l10n.iosRemoteHelpRecentEmpty,
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12.5, color: glass.textSecondary),
+            ),
+          )
+        else
+          Column(
+            key: const ValueKey('vibe-ios-remote-help-recent'),
+            children: recentDevices
+                .map(
+                  (dev) => Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: _buildRecentAssistRow(glass, l10n, dev),
+                  ),
+                )
+                .toList(growable: false),
+          ),
+      ],
+    );
+  }
+
+  List<VibeDeviceItem> _resolveRecentAssistDevices() {
+    final result = <VibeDeviceItem>[];
+    final seen = <String>{};
+
+    for (final rawId in _recentAssistIds) {
+      final clean = trimID(rawId);
+      if (clean.isEmpty || !seen.add(clean)) continue;
+      final known = _findDeviceById(clean);
+      if (known != null) {
+        result.add(known);
+      } else {
+        result.add(
+          VibeDeviceItem(
+            id: clean,
+            alias: formatID(clean),
+            hostname: '',
+            platform: 'macOS',
+            online: true,
+          ),
+        );
+      }
+    }
+
+    for (final dev in _devicesController.devices) {
+      final clean = trimID(dev.id);
+      if (clean.isEmpty || !seen.add(clean)) continue;
+      result.add(dev);
+      if (result.length >= 6) break;
+    }
+
+    return result;
+  }
+
+  Widget _buildRecentAssistRow(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeDeviceItem device,
+  ) {
+    return Container(
+      key: ValueKey('vibe-ios-recent-row-${device.id}'),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
+      decoration: BoxDecoration(
+        color: glass.surfaceCard,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(
-          color: glass.brandOrbitStart.withAlpha(80),
+          color: glass.isDark ? glass.glassBorderInner : glass.glassBorderOuter,
         ),
       ),
       child: Row(
         children: [
+          SizedBox(
+            width: 58,
+            height: 38,
+            child: VibeDeviceCoverView(
+              store: _coverStore,
+              deviceId: device.id,
+              coverHash: device.coverHash,
+              isDark: glass.isDark,
+              offline: !device.online,
+              borderRadius: BorderRadius.circular(9),
+            ),
+          ),
+          const SizedBox(width: 11),
           Expanded(
-            child: TextField(
-              key: const ValueKey('vibe-ios-quick-connect-input'),
-              controller: _quickIdController,
-              focusNode: _quickIdFocus,
-              keyboardType: TextInputType.number,
-              inputFormatters: [IDTextInputFormatter()],
-              textInputAction: TextInputAction.go,
-              style: glass.monoStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                color: glass.textPrimary,
-              ),
-              decoration: InputDecoration(
-                isDense: true,
-                hintText: l10n.iosQuickConnectPlaceholder,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 12,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  device.displayTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: glass.textPrimary,
+                  ),
                 ),
-              ),
-              onSubmitted: (_) => _submitQuickConnect(),
+                const SizedBox(height: 2),
+                Text(
+                  formatID(device.id),
+                  style: glass.monoStyle(
+                    fontSize: 11.5,
+                    color: glass.textSecondary,
+                  ),
+                ),
+              ],
             ),
           ),
           const SizedBox(width: 8),
-          VibeGlassDialogButton(
-            key: const ValueKey('vibe-ios-quick-connect-submit'),
-            label: l10n.iosQuickConnectButton,
-            minHeight: 44,
-            onPressed: _submitQuickConnect,
+          SizedBox(
+            height: 44,
+            child: TextButton(
+              key: ValueKey('vibe-ios-recent-connect-${device.id}'),
+              onPressed: () => unawaited(
+                _triggerConnect(device.id, _remoteHelpMode, device: device),
+              ),
+              style: TextButton.styleFrom(
+                backgroundColor: glass.surfaceInset,
+                foregroundColor: glass.textPrimary,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(11),
+                  side: BorderSide(color: glass.divider),
+                ),
+              ),
+              child: Text(
+                l10n.iosQuickConnectButton,
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
           ),
         ],
       ),
@@ -1286,15 +2404,20 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
   Widget _buildSignInPromptBanner(VibeGlassTheme glass, VibeStrings l10n) {
     return Container(
       key: const ValueKey('vibe-ios-signin-banner'),
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(15),
       decoration: BoxDecoration(
-        color: glass.isDark
-            ? const Color.fromRGBO(28, 36, 56, 0.88)
-            : const Color.fromRGBO(255, 255, 255, 0.90),
-        borderRadius: BorderRadius.circular(18),
+        color: glass.surfaceCard,
+        borderRadius: BorderRadius.circular(20),
         border: Border.all(
           color: glass.isDark ? glass.glassBorderInner : glass.glassBorderOuter,
         ),
+        boxShadow: [
+          BoxShadow(
+            color: glass.glassShadow,
+            blurRadius: 16,
+            offset: const Offset(0, 6),
+          ),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1312,7 +2435,7 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
             l10n.iosSignInBannerSubtitle,
             style: TextStyle(fontSize: 12, color: glass.textSecondary),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -1344,9 +2467,7 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
       key: const ValueKey('vibe-ios-empty-state'),
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 32),
       decoration: BoxDecoration(
-        color: glass.isDark
-            ? const Color.fromRGBO(28, 36, 56, 0.82)
-            : const Color.fromRGBO(255, 255, 255, 0.86),
+        color: glass.surfaceCard,
         borderRadius: BorderRadius.circular(22),
         border: Border.all(
           color: glass.isDark ? glass.glassBorderInner : glass.glassBorderOuter,
@@ -1379,9 +2500,10 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
             const SizedBox(height: 14),
             VibeGlassDialogButton(
               key: const ValueKey('vibe-ios-empty-direct-connect-btn'),
-              label: l10n.workbenchEmptyDirectConnect,
+              label: l10n.iosNavRemoteHelp,
               minHeight: 44,
-              onPressed: () => setState(() => _quickConnectExpanded = true),
+              onPressed: () =>
+                  setState(() => _activeTab = VibeIosNavTab.remoteHelp),
             ),
           ],
         ],
@@ -1389,259 +2511,9 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
     );
   }
 
-  Widget _buildTabletDeviceGrid(
-    VibeGlassTheme glass,
-    VibeStrings l10n,
-    List<VibeDeviceItem> devices,
-  ) {
-    final rows = <Widget>[];
-    for (var i = 0; i < devices.length; i += 2) {
-      final left = devices[i];
-      final right = i + 1 < devices.length ? devices[i + 1] : null;
-      rows.add(
-        Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(child: _buildDeviceCard(glass, l10n, left)),
-              const SizedBox(width: 12),
-              Expanded(
-                child: right != null
-                    ? _buildDeviceCard(glass, l10n, right)
-                    : const SizedBox.shrink(),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-    return Column(
-      key: const ValueKey('vibe-ios-tablet-device-grid'),
-      children: rows,
-    );
-  }
-
-  Widget _buildDeviceCard(
-    VibeGlassTheme glass,
-    VibeStrings l10n,
-    VibeDeviceItem device,
-  ) {
-    final hwBadge = device.hardwareBadge;
-    final heartbeat = device.heartbeatLabel(_devicesController.serverTime, l10n);
-
-    return VibeGlassCard(
-      key: ValueKey('vibe-ios-device-card-${device.id}'),
-      padding: const EdgeInsets.all(14),
-      borderRadius: 22,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              VibeDeviceGlyph(
-                formFactor: device.formFactor,
-                online: device.online,
-                size: 48,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            device.displayTitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 15.5,
-                              fontWeight: FontWeight.w700,
-                              color: glass.textPrimary,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: device.online
-                                ? glass.mintSoft
-                                : glass.divider,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                width: 6,
-                                height: 6,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: device.online
-                                      ? glass.mint
-                                      : glass.textMuted,
-                                ),
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                device.online
-                                    ? l10n.deviceStatusOnline
-                                    : l10n.deviceStatusOffline,
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  color: device.online
-                                      ? glass.mint
-                                      : glass.textMuted,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 5),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        if (hwBadge.isNotEmpty)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 7,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: glass.brandSoft,
-                              borderRadius: BorderRadius.circular(7),
-                            ),
-                            child: Text(
-                              hwBadge,
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: glass.brandOrbitStart,
-                              ),
-                            ),
-                          ),
-                        if (heartbeat.isNotEmpty)
-                          Text(
-                            heartbeat,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: glass.textMuted,
-                            ),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      formatVibeIosDeviceMetadataLine(device),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: glass.monoStyle(
-                        fontSize: 11.5,
-                        color: glass.textSecondary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          if (device.isRemotelyControlled) ...[
-            const SizedBox(height: 10),
-            VibeDeviceControlledStrip(
-              deviceId: device.id,
-              sessions: device.remoteSessions,
-              localDeviceId: _effectiveLocalDeviceId,
-              isDisconnecting: _devicesController.isDisconnecting(device.id),
-              compact: true,
-              onDisconnectAll: () => unawaited(
-                _handleDisconnectAllRemoteSessions(device),
-              ),
-            ),
-          ],
-          const SizedBox(height: 12),
-          // Primary CTA: Enter Desktop (>= 44pt)
-          SizedBox(
-            height: 44,
-            child: VibeOrbitButton(
-              key: ValueKey('vibe-ios-device-desktop-${device.id}'),
-              label: l10n.workbenchActionDesktop,
-              icon: Icons.desktop_mac_rounded,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              onPressed: () => unawaited(
-                _triggerConnect(
-                  device.id,
-                  VibeIosConnectAction.desktop,
-                  device: device,
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 8),
-          // 3 quick action capsules (>= 44x44pt touch target each)
-          Row(
-            children: [
-              Expanded(
-                child: _DeviceQuickCapsule(
-                  key: ValueKey('vibe-ios-device-file-${device.id}'),
-                  icon: Icons.folder_open_rounded,
-                  label: l10n.workbenchActionFileShort,
-                  onTap: () => unawaited(
-                    _triggerConnect(
-                      device.id,
-                      VibeIosConnectAction.fileTransfer,
-                      device: device,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _DeviceQuickCapsule(
-                  key: ValueKey('vibe-ios-device-terminal-${device.id}'),
-                  icon: Icons.terminal_rounded,
-                  label: l10n.workbenchActionTerminalShort,
-                  onTap: () => unawaited(
-                    _triggerConnect(
-                      device.id,
-                      VibeIosConnectAction.terminal,
-                      device: device,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _DeviceQuickCapsule(
-                  key: ValueKey('vibe-ios-device-port-${device.id}'),
-                  icon: Icons.hub_outlined,
-                  label: l10n.workbenchActionPortShort,
-                  onTap: () => unawaited(
-                    _triggerConnect(
-                      device.id,
-                      VibeIosConnectAction.portForward,
-                      device: device,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
+  // ---------------------------------------------------------------------------
+  // Tab 3: Me (I05a)
+  // ---------------------------------------------------------------------------
 
   Widget _buildSettingsBody(VibeStrings l10n) {
     return VibeIosSettingsPage(
@@ -1651,6 +2523,7 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
       onOpenAuth: _openAuthSheet,
       onOpenPassDialog: _openManualPassDialog,
       onOpenAppSettings: _openAppSettings,
+      onOpenFeedback: widget.onOpenFeedback,
       themeModeOverride: widget.themeModeOverride,
       onThemeModeChanged: widget.onThemeModeChanged,
       currentLangOverride: widget.currentLangOverride,
@@ -1658,26 +2531,30 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
     );
   }
 
+  // ---------------------------------------------------------------------------
+  // iOS 26 Floating 3-Slot Liquid Glass Bottom Tab Bar
+  // ---------------------------------------------------------------------------
+
   Widget _buildPhoneBottomNav(VibeGlassTheme glass, VibeStrings l10n) {
     return Container(
       key: const ValueKey('vibe-ios-bottom-nav'),
-      height: 62,
-      padding: const EdgeInsets.all(6),
+      height: 64,
+      padding: const EdgeInsets.all(5),
       decoration: BoxDecoration(
         color: glass.isDark
-            ? const Color.fromRGBO(22, 30, 48, 0.94)
+            ? const Color.fromRGBO(23, 25, 33, 0.94)
             : const Color.fromRGBO(255, 255, 255, 0.94),
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(28),
         border: Border.all(
           color: glass.isDark ? glass.glassBorderInner : glass.glassBorderOuter,
         ),
         boxShadow: [
           BoxShadow(
             color: glass.isDark
-                ? const Color.fromRGBO(2, 6, 23, 0.45)
+                ? const Color.fromRGBO(0, 0, 0, 0.48)
                 : const Color.fromRGBO(15, 23, 42, 0.10),
-            blurRadius: 22,
-            offset: const Offset(0, 8),
+            blurRadius: 24,
+            offset: const Offset(0, 10),
           ),
         ],
       ),
@@ -1692,12 +2569,23 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
               onTap: () => setState(() => _activeTab = VibeIosNavTab.devices),
             ),
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: 4),
+          Expanded(
+            child: _BottomNavButton(
+              key: const ValueKey('vibe-ios-nav-remote-help'),
+              icon: Icons.support_agent_rounded,
+              label: l10n.iosNavRemoteHelp,
+              selected: _activeTab == VibeIosNavTab.remoteHelp,
+              onTap: () =>
+                  setState(() => _activeTab = VibeIosNavTab.remoteHelp),
+            ),
+          ),
+          const SizedBox(width: 4),
           Expanded(
             child: _BottomNavButton(
               key: const ValueKey('vibe-ios-nav-settings'),
-              icon: Icons.tune_rounded,
-              label: l10n.workbenchNavSettings,
+              icon: Icons.person_outline_rounded,
+              label: l10n.iosNavMe,
               selected: _activeTab == VibeIosNavTab.settings,
               onTap: () => setState(() => _activeTab = VibeIosNavTab.settings),
             ),
@@ -1708,52 +2596,45 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
   }
 }
 
-class _DeviceQuickCapsule extends StatelessWidget {
-  const _DeviceQuickCapsule({
+class _RemoteHelpModeChip extends StatelessWidget {
+  const _RemoteHelpModeChip({
     super.key,
-    required this.icon,
     required this.label,
+    required this.selected,
     required this.onTap,
   });
 
-  final IconData icon;
   final String label;
+  final bool selected;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Container(
-        height: 44,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        decoration: BoxDecoration(
-          color: glass.isDark
-              ? const Color.fromRGBO(255, 255, 255, 0.06)
-              : const Color.fromRGBO(243, 246, 252, 0.92),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: glass.divider),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 15, color: glass.textSecondary),
-            const SizedBox(width: 5),
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  color: glass.textPrimary,
-                ),
-              ),
+    return Expanded(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          height: 44,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          decoration: BoxDecoration(
+            gradient: selected ? glass.primaryCtaGradient : null,
+            color: selected ? null : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: selected ? glass.primaryCtaFg : glass.textSecondary,
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -1777,35 +2658,39 @@ class _BottomNavButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
+    final activePillBg = glass.isDark
+        ? const Color.fromRGBO(255, 255, 255, 0.14)
+        : const Color.fromRGBO(17, 19, 24, 0.08);
+    final activeFg = glass.textPrimary;
+
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 150),
-        height: 50,
+        height: 54,
+        padding: const EdgeInsets.symmetric(horizontal: 6),
         decoration: BoxDecoration(
-          color: selected ? glass.brandSoft : Colors.transparent,
-          borderRadius: BorderRadius.circular(18),
+          color: selected ? activePillBg : Colors.transparent,
+          borderRadius: BorderRadius.circular(22),
         ),
-        child: Row(
+        child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Icon(
               icon,
-              size: 19,
-              color: selected ? glass.brandOrbitStart : glass.textSecondary,
+              size: 20,
+              color: selected ? activeFg : glass.textSecondary,
             ),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  color: selected ? glass.brandOrbitStart : glass.textSecondary,
-                ),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? activeFg : glass.textSecondary,
               ),
             ),
           ],
@@ -1834,6 +2719,10 @@ class _TabletNavTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
+    final activePillBg = glass.isDark
+        ? const Color.fromRGBO(255, 255, 255, 0.12)
+        : const Color.fromRGBO(17, 19, 24, 0.07);
+
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
@@ -1842,7 +2731,7 @@ class _TabletNavTile extends StatelessWidget {
         height: 48,
         padding: const EdgeInsets.symmetric(horizontal: 12),
         decoration: BoxDecoration(
-          color: selected ? glass.brandSoft : Colors.transparent,
+          color: selected ? activePillBg : Colors.transparent,
           borderRadius: BorderRadius.circular(14),
         ),
         child: Row(
@@ -1850,7 +2739,7 @@ class _TabletNavTile extends StatelessWidget {
             Icon(
               icon,
               size: 19,
-              color: selected ? glass.brandOrbitStart : glass.textSecondary,
+              color: selected ? glass.textPrimary : glass.textSecondary,
             ),
             const SizedBox(width: 10),
             Expanded(
@@ -1861,7 +2750,7 @@ class _TabletNavTile extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 13.5,
                   fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  color: selected ? glass.brandOrbitStart : glass.textPrimary,
+                  color: selected ? glass.textPrimary : glass.textSecondary,
                 ),
               ),
             ),

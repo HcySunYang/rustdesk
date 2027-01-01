@@ -102,11 +102,11 @@ class VibeIosKeyboardDock extends StatelessWidget {
 
   static const double kHeaderHeight = 44.0;
   static const Color kHeaderBg = Color(0xFF1A1D24);
-  static const Color kHeaderBorder = Color(0xFF2B303C);
-  static const Color kCloseCircleBg = Color(0xFF282B33);
-  static const Color kAccent = Color(0xFF4F7CFF);
+  static const Color kHeaderBorder = Color.fromRGBO(255, 255, 255, 0.10);
+  static const Color kCloseCircleBg = Color(0xFF262934);
+  static const Color kAccent = Color(0xFFFFFFFF);
   static const Color kTextPrimary = Color(0xFFF3F5F9);
-  static const Color kTextSecondary = Color(0xFF9CA3B2);
+  static const Color kTextSecondary = Color(0xFF9CA3AF);
 
   static const Key dockKey = Key('vibe_ios_keyboard_dock');
   static const Key imeTabKey = Key('vibe_ios_kb_tab_ime');

@@ -564,16 +564,18 @@ class VibeIosVirtualMacKeyboard extends StatefulWidget {
   final Duration repeatInitialDelay;
   final Duration repeatInterval;
 
-  static const Color kBoardBg = Color(0xFF0E1015);
-  static const Color kKeycapBg = Color(0xFF262932);
+  static const Color kBoardBg = Color(0xFF0C0E12);
+  static const Color kKeycapBg = Color(0xFF262934);
   static const Color kKeycapPressed = Color(0xFF3A3F4D);
-  static const Color kKeycapFunction = Color(0xFF1D2028);
-  static const Color kBorder = Color(0xFF2B303C);
-  static const Color kAccent = Color(0xFF4F7CFF);
+  static const Color kKeycapFunction = Color(0xFF1D202A);
+  static const Color kBorder = Color.fromRGBO(255, 255, 255, 0.10);
+  static const Color kAccent = Color(0xFFFFFFFF);
+  static const Color kAccentEnd = Color(0xFFE5E7EB);
+  static const Color kAccentOnColor = Color(0xFF111318);
   static const Color kTextPrimary = Color(0xFFF3F5F9);
-  static const Color kTextSecondary = Color(0xFF9CA3B2);
+  static const Color kTextSecondary = Color(0xFF9CA3AF);
   static const Color kTextMuted = Color(0xFF6B7280);
-  static const Color kSuccess = Color(0xFF10B981);
+  static const Color kSuccess = Color(0xFF34D399);
   static const Color kDotInactive = Color(0xFF4B5263);
 
   static const double kPortraitContentHeight = 272.0;
@@ -754,7 +756,7 @@ class _VibeIosVirtualMacKeyboardState extends State<VibeIosVirtualMacKeyboard> {
                             ? const Icon(
                                 Icons.check_rounded,
                                 size: 12,
-                                color: Colors.white,
+                                color: VibeIosVirtualMacKeyboard.kAccentOnColor,
                               )
                             : null,
                       ),
@@ -1371,7 +1373,7 @@ class _ModifierPill extends StatelessWidget {
                 fontSize: compact ? 10.5 : 11.5,
                 fontWeight: FontWeight.w600,
                 color: active
-                    ? Colors.white
+                    ? VibeIosVirtualMacKeyboard.kAccentOnColor
                     : VibeIosVirtualMacKeyboard.kTextPrimary,
               ),
             ),
@@ -1530,21 +1532,33 @@ class _SingleKeycapState extends State<_SingleKeycap> {
 
   @override
   Widget build(BuildContext context) {
-    final Color bg;
-    if (_pressed) {
-      bg = widget.isAccentStyle
-          ? VibeIosVirtualMacKeyboard.kAccent
-          : VibeIosVirtualMacKeyboard.kKeycapPressed;
-    } else if (widget.isAccentStyle) {
-      bg = const Color.fromRGBO(79, 124, 255, 0.24);
+    final Color? bg;
+    final Gradient? gradient;
+    if (widget.isAccentStyle) {
+      bg = null;
+      gradient = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: _pressed
+            ? const [Color(0xFFE5E7EB), Color(0xFFD1D5DB)]
+            : const [
+                VibeIosVirtualMacKeyboard.kAccent,
+                VibeIosVirtualMacKeyboard.kAccentEnd,
+              ],
+      );
+    } else if (_pressed) {
+      bg = VibeIosVirtualMacKeyboard.kKeycapPressed;
+      gradient = null;
     } else if (widget.isFunctionStyle) {
       bg = VibeIosVirtualMacKeyboard.kKeycapFunction;
+      gradient = null;
     } else {
       bg = VibeIosVirtualMacKeyboard.kKeycapBg;
+      gradient = null;
     }
 
     final borderColor = widget.isAccentStyle
-        ? const Color.fromRGBO(79, 124, 255, 0.55)
+        ? const Color.fromRGBO(255, 255, 255, 0.45)
         : const Color(0x14FFFFFF);
 
     return GestureDetector(
@@ -1560,6 +1574,7 @@ class _SingleKeycapState extends State<_SingleKeycap> {
       child: DecoratedBox(
         decoration: BoxDecoration(
           color: bg,
+          gradient: gradient,
           borderRadius: BorderRadius.circular(6),
           border: Border.all(color: borderColor, width: 0.6),
         ),
@@ -1579,7 +1594,7 @@ class _SingleKeycapState extends State<_SingleKeycap> {
                         widget.fontSizeOverride ?? (widget.compact ? 12 : 14.5),
                     fontWeight: FontWeight.w600,
                     color: widget.isAccentStyle
-                        ? const Color(0xFFDCE6FF)
+                        ? VibeIosVirtualMacKeyboard.kAccentOnColor
                         : VibeIosVirtualMacKeyboard.kTextPrimary,
                   ),
                 ),

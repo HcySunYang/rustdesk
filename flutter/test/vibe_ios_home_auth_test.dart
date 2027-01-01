@@ -1,20 +1,31 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/vibe_auth_service.dart';
+import 'package:flutter_hbb/common/vibe_device_cover_store.dart';
 import 'package:flutter_hbb/common/vibe_devices_controller.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_form_dialogs.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
+import 'package:flutter_hbb/mobile/pages/terminal_page.dart';
 import 'package:flutter_hbb/mobile/pages/vibe_ios_home_page.dart';
+import 'package:flutter_hbb/mobile/pages/vibe_ios_remote_page.dart';
 import 'package:flutter_hbb/mobile/pages/vibe_ios_settings_page.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_account_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_auth_sheet.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_bottom_action_bar.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_combo_editor_sheet.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_device_detail_page.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_keyboard_dock.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_pass_dialog.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_virtual_mac_keyboard.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_test/flutter_test.dart' hide isMacOS;
+import 'package:image/image.dart' as img;
 
 class _MemoryIosPersistence implements VibeAuthPersistence {
   _MemoryIosPersistence({this.token = '', this.user});
@@ -614,10 +625,12 @@ void main() {
           findsNothing);
       expect(find.textContaining('TestFlight'), findsNothing);
 
-      // Quick Connect expand & submit
+      // Navigate to Remote Assist tab via header pill or 3-slot bottom nav & submit
       await tester
           .tap(find.byKey(const ValueKey('vibe-ios-quick-connect-toggle')));
       await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('vibe-ios-remote-help-view')),
+          findsOneWidget);
       await tester.enterText(
         find.byKey(const ValueKey('vibe-ios-quick-connect-input')),
         '888999000',
@@ -628,28 +641,40 @@ void main() {
       await tester.pump();
       expect(triggered, contains(('888999000', VibeIosConnectAction.desktop)));
 
-      // Collapse Quick Connect so device cards are cleanly in view
-      await tester
-          .tap(find.byKey(const ValueKey('vibe-ios-quick-connect-toggle')));
+      // Switch back to My Devices tab
+      await tester.tap(find.byKey(const ValueKey('vibe-ios-nav-devices')));
       await tester.pumpAndSettle();
 
-      // Trigger all 4 actions on first device card
-      for (final (keyName, expectedAction) in [
-        ('vibe-ios-device-desktop-128490317', VibeIosConnectAction.desktop),
-        ('vibe-ios-device-file-128490317', VibeIosConnectAction.fileTransfer),
-        ('vibe-ios-device-terminal-128490317', VibeIosConnectAction.terminal),
-        ('vibe-ios-device-port-128490317', VibeIosConnectAction.portForward),
+      // Primary Hero card one-tap Enter Desktop
+      await tester
+          .tap(find.byKey(const ValueKey('vibe-ios-device-desktop-128490317')));
+      await tester.pump();
+      expect(triggered, contains(('128490317', VibeIosConnectAction.desktop)));
+
+      // Open full-bleed Device Detail page (I02) and trigger File / Terminal / Port Bento tiles
+      await tester.tap(find.text('Office MacBook Pro'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(VibeIosDeviceDetailPage.pageKey), findsOneWidget);
+
+      for (final (toolKey, expectedAction) in [
+        (VibeIosDeviceDetailPage.toolTileKey('file'), VibeIosConnectAction.fileTransfer),
+        (VibeIosDeviceDetailPage.toolTileKey('terminal'), VibeIosConnectAction.terminal),
+        (VibeIosDeviceDetailPage.toolTileKey('port'), VibeIosConnectAction.portForward),
       ]) {
-        final finder = find.byKey(ValueKey(keyName));
+        final finder = find.byKey(toolKey);
         await tester.ensureVisible(finder);
         await tester.tap(finder);
         await tester.pump();
         expect(triggered, contains(('128490317', expectedAction)));
       }
 
-      // Open Settings tab and verify compact System Permissions entry works
+      await tester.tap(find.byKey(VibeIosDeviceDetailPage.backButtonKey));
+      await tester.pumpAndSettle();
+
+      // Open Me tab and verify Bento System Permissions card works
       await tester.tap(find.byKey(const ValueKey('vibe-ios-nav-settings')));
       await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('vibe-ios-me-bento-row')), findsOneWidget);
       await tester
           .tap(find.byKey(const ValueKey('vibe-ios-settings-local-net-btn')));
       await tester.pump();
@@ -699,8 +724,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester
-          .tap(find.byKey(const ValueKey('vibe-ios-device-port-128490317')));
+      // Open Device Detail -> tap Port Forwarding Bento card
+      await tester.tap(find.text('Office MacBook Pro'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(VibeIosDeviceDetailPage.toolTileKey('port')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('vibe_ios_pf_sheet')), findsOneWidget);
       await tester.tap(find.byKey(const Key('vibe_ios_pf_close')));
@@ -1247,6 +1274,7 @@ void main() {
         'mobile/pages/vibe_ios_settings_page.dart',
         'mobile/widgets/vibe_ios_auth_sheet.dart',
         'mobile/widgets/vibe_ios_account_sheet.dart',
+        'mobile/widgets/vibe_ios_device_detail_page.dart',
         'mobile/widgets/vibe_ios_pass_dialog.dart',
         'common/vibe_devices_controller.dart',
       ];
@@ -1520,4 +1548,633 @@ void main() {
       expect(homeDart, isNot(contains('mainGetConnectStatus')));
     });
   });
+
+  group('PG-4: Pure Liquid Glass V2.1 iOS / iPadOS redesign & cover pipeline', () {
+    testWidgets(
+        'I01/I02/I03: renders 3-slot nav, primary hero card, 2-col online cover Bento grid, offline dim row, full-bleed detail, cover upload/restore, and drag-reorder persistence',
+        (tester) async {
+      VibeL10n.setTestLocale(VibeLocale.zhCn);
+      tester.view.physicalSize = const Size(393, 852);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final coverClient = _FakeIosCoverApiClient();
+      final coverStore = VibeDeviceCoverStore(
+        apiClient: coverClient,
+        coverDirectoryProvider: () async => null,
+        resolveBaseUrl: () async => 'https://vr.example.com',
+        resolveAccessToken: () => 'tok_live',
+        getIsLoggedIn: () => true,
+        customImageProcessor: (bytes) async =>
+            VibeDeviceCoverProcessor.processCustomCoverBytes(bytes),
+      );
+      addTearDown(coverStore.dispose);
+
+      const multiDevices = <VibeDeviceItem>[
+        VibeDeviceItem(
+          id: '128490317',
+          alias: 'Office MacBook Pro',
+          hostname: 'office-mbp',
+          platform: 'macOS',
+          os: 'macOS 15.3',
+          cpu: 'Apple M3 Max',
+          memory: '64 GB',
+          online: true,
+          lastHeartbeatAt: 1700000090,
+          vrApiBacked: true,
+          presenceSource: VibePresenceSource.vrApi,
+        ),
+        VibeDeviceItem(
+          id: '334455667',
+          alias: 'Lab Mac Mini',
+          hostname: 'lab-mini',
+          platform: 'macOS',
+          os: 'macOS 15.3',
+          cpu: 'Apple M4 Pro',
+          memory: '48 GB',
+          online: true,
+          lastHeartbeatAt: 1700000088,
+          vrApiBacked: true,
+          presenceSource: VibePresenceSource.vrApi,
+        ),
+        VibeDeviceItem(
+          id: '245678901',
+          alias: 'Home Mac Studio',
+          hostname: 'home-studio',
+          platform: 'macOS',
+          os: 'macOS 15.3',
+          cpu: 'Apple M2 Ultra',
+          memory: '128 GB',
+          online: false,
+          lastHeartbeatAt: 1699996000,
+          vrApiBacked: true,
+          presenceSource: VibePresenceSource.vrApi,
+        ),
+      ];
+
+      final persistence = _MemoryIosPersistence(
+        token: 'tok_live',
+        user: const VibeUserProfile(
+          uid: 'u_pg4',
+          name: 'dev',
+          displayName: 'Alex',
+          maskedPhone: '138****8000',
+          maxDevices: 32,
+          boundDevicesCount: 4,
+        ),
+      );
+      final auth = VibeAuthService(
+        client: _FakeIosAuthClient(user: persistence.user),
+        persistence: persistence,
+        initialUser: persistence.user,
+      );
+      final controller = _buildTestDevicesController(devices: multiDevices);
+      addTearDown(controller.dispose);
+      await controller.refresh();
+
+      List<String>? persistedOrder;
+      final tinyImg = img.Image(width: 64, height: 36);
+      img.fill(tinyImg, color: img.ColorRgb8(42, 48, 60));
+      final sampleJpg = Uint8List.fromList(img.encodeJpg(tinyImg, quality: 80));
+
+      final notices = <String>[];
+      await tester.pumpWidget(
+        _wrapApp(
+          child: VibeIosHomePage(
+            authService: auth,
+            devicesController: controller,
+            coverStore: coverStore,
+            passLinkCoordinator: VibePassLinkCoordinator(),
+            enableLiveRuntime: false,
+            initialSvcStatus: SvcStatus.ready,
+            currentAppVersion: '1.5.56',
+            onSaveQuickToolsOrder: (order) async => persistedOrder = order,
+            onPickCoverBytes: () async => sampleJpg,
+            onNotice: notices.add,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 3-slot floating bottom nav: My Devices / Remote Assist / Me
+      expect(find.byKey(const ValueKey('vibe-ios-nav-devices')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('vibe-ios-nav-remote-help')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('vibe-ios-nav-settings')), findsOneWidget);
+
+      // I01 differentiated layout: Hero full-width card + 2-col Bento grid + Offline compact row with 45% dim veil
+      final heroId = controller.devices.firstWhere((d) => d.online).id;
+      expect(
+        find.byKey(ValueKey('vibe-ios-hero-device-card-$heroId')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('vibe-ios-bento-online-grid')),
+        findsOneWidget,
+      );
+      expect(find.text('Lab Mac Mini'), findsOneWidget);
+      expect(find.text('Office MacBook Pro'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('vibe-ios-offline-section')),
+        findsOneWidget,
+      );
+      expect(find.byKey(VibeDeviceCoverView.offlineDimVeilKey), findsOneWidget);
+
+      // Tap Hero card -> Full-bleed Device Detail (I02)
+      await tester.tap(find.text('Office MacBook Pro'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(VibeIosDeviceDetailPage.pageKey), findsOneWidget);
+      expect(
+        find.byKey(VibeIosDeviceDetailPage.enterDesktopButtonKey),
+        findsOneWidget,
+      );
+      expect(find.byKey(VibeIosDeviceDetailPage.bentoGridKey), findsOneWidget);
+
+      // Overflow menu -> Change Device Cover (L2 upload) & Restore Default Cover (DELETE)
+      await tester.tap(find.byKey(VibeIosDeviceDetailPage.moreMenuButtonKey));
+      await tester.pumpAndSettle();
+      await tester
+          .tap(find.byKey(const Key('vibe-ios-detail-change-cover-action')));
+      await tester.pumpAndSettle();
+      expect(coverClient.uploadCalls, 1);
+      expect(coverClient.lastUploadSource, 'custom');
+
+      await tester.tap(find.byKey(VibeIosDeviceDetailPage.moreMenuButtonKey));
+      await tester.pumpAndSettle();
+      await tester
+          .tap(find.byKey(const Key('vibe-ios-detail-restore-cover-action')));
+      await tester.pumpAndSettle();
+      expect(coverClient.deleteCalls, 1);
+
+      // Open More Tools Sheet (I03): verify NO redundant "调整顺序" button and direct drag reorder persists
+      final moreToolsTile = find.byKey(VibeIosDeviceDetailPage.moreToolsTileKey);
+      await tester.ensureVisible(moreToolsTile);
+      await tester.tap(moreToolsTile);
+      await tester.pumpAndSettle();
+      expect(find.byKey(VibeIosMoreToolsSheet.sheetKey), findsOneWidget);
+      expect(find.text('调整顺序'), findsNothing);
+      expect(find.text('自定义顺序'), findsNothing);
+
+      final reorderList = tester.widget<ReorderableListView>(
+        find.byKey(VibeIosMoreToolsSheet.reorderListKey),
+      );
+      expect(reorderList.onReorderItem, isNotNull);
+      reorderList.onReorderItem!(2, 0); // Move 'port' ahead of 'file'
+      await tester.pumpAndSettle();
+      expect(persistedOrder, ['port', 'file', 'terminal', 'copy_id']);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'I04/I05a: Remote Assist segmented modes, pass code pill, recent covers & Me Bento status cards',
+        (tester) async {
+      VibeL10n.setTestLocale(VibeLocale.zhCn);
+      tester.view.physicalSize = const Size(393, 852);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final persistence = _MemoryIosPersistence(
+        token: 'tok_live',
+        user: const VibeUserProfile(
+          uid: 'u_pg4_2',
+          name: 'dev',
+          displayName: 'Alex',
+          maskedPhone: '138****8000',
+          maxDevices: 32,
+          boundDevicesCount: 4,
+        ),
+      );
+      final auth = VibeAuthService(
+        client: _FakeIosAuthClient(user: persistence.user),
+        persistence: persistence,
+        initialUser: persistence.user,
+      );
+      final controller = _buildTestDevicesController(devices: _sampleDevices);
+      addTearDown(controller.dispose);
+      await controller.refresh();
+
+      final triggered = <(String, VibeIosConnectAction)>[];
+      await tester.pumpWidget(
+        _wrapApp(
+          child: VibeIosHomePage(
+            authService: auth,
+            devicesController: controller,
+            passLinkCoordinator: VibePassLinkCoordinator(),
+            enableLiveRuntime: false,
+            initialSvcStatus: SvcStatus.ready,
+            onConnectAction: (id, action, {device}) async {
+              triggered.add((id, action));
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Switch to Remote Assist tab via 3-slot bottom nav
+      await tester.tap(find.byKey(const ValueKey('vibe-ios-nav-remote-help')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('vibe-ios-remote-help-view')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey('vibe-ios-remote-help-pass-btn')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey('vibe-ios-remote-help-recent')),
+          findsOneWidget);
+
+      // Select Terminal mode & submit 9-digit ID
+      await tester
+          .tap(find.byKey(const ValueKey('vibe-ios-remote-help-mode-terminal')));
+      await tester.pump();
+      await tester.enterText(
+        find.byKey(const ValueKey('vibe-ios-quick-connect-input')),
+        '777888999',
+      );
+      await tester
+          .tap(find.byKey(const ValueKey('vibe-ios-quick-connect-submit')));
+      await tester.pump();
+      expect(triggered, contains(('777888999', VibeIosConnectAction.terminal)));
+
+      // Switch to Me tab (I05a) and verify 2-column Bento status cards
+      await tester.tap(find.byKey(const ValueKey('vibe-ios-nav-settings')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('vibe-ios-me-bento-row')), findsOneWidget);
+      expect(find.text('4/32 台'), findsOneWidget);
+      expect(find.text('已就绪'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    test('PG-4: Always-Dark Cinema chrome & OLED terminal enforce zero purple/blue tokens', () {
+      expect(VibeIosBottomActionBar.kAccentActive, const Color(0xFFFFFFFF));
+      expect(VibeIosKeyboardDock.kAccent, const Color(0xFFFFFFFF));
+      expect(VibeIosVirtualMacKeyboard.kAccent, const Color(0xFFFFFFFF));
+      expect(VibeIosVirtualMacKeyboard.kAccentOnColor, const Color(0xFF111318));
+      expect(kVibeIosTerminalBackgroundColor, const Color(0xFF000000));
+    });
+
+    testWidgets(
+        'PG-4 R1 (P2): Remote Assist immediately refreshes Recent list on submit with 0 bound devices',
+        (tester) async {
+      VibeL10n.setTestLocale(VibeLocale.zhCn);
+      tester.view.physicalSize = const Size(393, 852);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final auth = VibeAuthService(
+        client: _FakeIosAuthClient(),
+        persistence: _MemoryIosPersistence(),
+      );
+      final controller = _buildTestDevicesController(devices: const []);
+      addTearDown(controller.dispose);
+      await controller.refresh();
+
+      final triggered = <(String, VibeIosConnectAction)>[];
+      await tester.pumpWidget(
+        _wrapApp(
+          child: VibeIosHomePage(
+            authService: auth,
+            devicesController: controller,
+            passLinkCoordinator: VibePassLinkCoordinator(),
+            enableLiveRuntime: false,
+            initialSvcStatus: SvcStatus.ready,
+            onConnectAction: (id, action, {device}) async {
+              triggered.add((id, action));
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('vibe-ios-nav-remote-help')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('vibe-ios-remote-help-recent-empty')),
+        findsOneWidget,
+      );
+
+      await tester.enterText(
+        find.byKey(const ValueKey('vibe-ios-quick-connect-input')),
+        '555666777',
+      );
+      await tester
+          .tap(find.byKey(const ValueKey('vibe-ios-quick-connect-submit')));
+      await tester.pump();
+
+      expect(triggered, contains(('555666777', VibeIosConnectAction.desktop)));
+      // Without switching tabs, recent row must appear immediately.
+      expect(
+        find.byKey(const ValueKey('vibe-ios-recent-row-555666777')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets(
+        'PG-4 R1 (P1): Dark mode captcha slider & combo editor add CTA use primaryCtaFg (not white-on-white)',
+        (tester) async {
+      VibeL10n.setTestLocale(VibeLocale.en);
+      tester.view.physicalSize = const Size(393, 852);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final client = _FakeIosAuthClient()..requireCaptchaOnFirstSend = true;
+      final auth = VibeAuthService(
+        client: client,
+        persistence: _MemoryIosPersistence(),
+      );
+
+      await tester.pumpWidget(
+        _wrapApp(
+          locale: VibeLocale.en,
+          themeMode: ThemeMode.dark,
+          child: Scaffold(body: VibeIosAuthSheet(authService: auth)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const ValueKey('vibe-ios-auth-phone-input')),
+        '13900139000',
+      );
+      await tester
+          .tap(find.byKey(const ValueKey('vibe-ios-auth-agree-checkbox')));
+      await tester.pump();
+      await tester
+          .tap(find.byKey(const ValueKey('vibe-ios-auth-send-code-btn')));
+      await tester.pumpAndSettle();
+
+      final sliderArrow = tester.widget<Icon>(
+        find.descendant(
+          of: find.byKey(const ValueKey('vibe-ios-captcha-thumb')),
+          matching: find.byIcon(Icons.double_arrow_rounded),
+        ),
+      );
+      expect(sliderArrow.color, VibeGlassTheme.dark.primaryCtaFg);
+      expect(sliderArrow.color, isNot(Colors.white));
+
+      // Verify VibeIosComboEditorSheet add button uses primaryCtaFg under Always-Dark Cinema
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(useMaterial3: true).copyWith(
+            extensions: const [VibeGlassTheme.cinema],
+          ),
+          home: Scaffold(
+            body: VibeIosComboEditorSheet(
+              customCombos: const [],
+              onCombosChanged: (_) {},
+              onClose: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final addText = tester.widget<Text>(
+        find.descendant(
+          of: find.byKey(VibeIosComboEditorSheet.addButtonKey),
+          matching: find.byType(Text),
+        ),
+      );
+      expect(addText.style?.color, VibeGlassTheme.cinema.primaryCtaFg);
+      expect(addText.style?.color, isNot(Colors.white));
+    });
+
+    testWidgets(
+        'PG-4 R2 (P1-1): VIP Pass account switch A->B and 401 expiry clear disk+memory covers & recent assist IDs without race',
+        (tester) async {
+      VibeL10n.setTestLocale(VibeLocale.zhCn);
+      tester.view.physicalSize = const Size(393, 852);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final tempDir = Directory.systemTemp.createTempSync('vibe_ios_r2_');
+      addTearDown(() {
+        if (tempDir.existsSync()) {
+          tempDir.deleteSync(recursive: true);
+        }
+      });
+
+      // Seed a valid JPEG cover file on disk for Account A's device.
+      final tinyImg = img.Image(width: 32, height: 18);
+      img.fill(tinyImg, color: img.ColorRgb8(28, 32, 40));
+      final sampleJpg = Uint8List.fromList(img.encodeJpg(tinyImg, quality: 80));
+      final accountACoverFile = File(
+        '${tempDir.path}/${VibeDeviceCoverStore.buildCoverFileName('128490317', 'aabbccdd11223344')}',
+      );
+      accountACoverFile.writeAsBytesSync(sampleJpg);
+      expect(accountACoverFile.existsSync(), isTrue);
+
+      const userA = VibeUserProfile(
+        uid: 'u_account_a',
+        name: 'user_a',
+        displayName: 'Account A',
+        maskedPhone: '138****1111',
+      );
+      final client = _FakeIosAuthClient(user: userA);
+      final persistence = _MemoryIosPersistence(token: 'tok_a', user: userA);
+      final auth = VibeAuthService(
+        client: client,
+        persistence: persistence,
+        initialUser: userA,
+      );
+      final coverClient = _FakeIosCoverApiClient();
+      final coverStore = VibeDeviceCoverStore(
+        apiClient: coverClient,
+        coverDirectoryProvider: () async => tempDir,
+        resolveBaseUrl: () async => 'https://vr.example.com',
+        resolveAccessToken: () => persistence.token,
+        getIsLoggedIn: () => auth.isLoggedIn,
+      );
+      addTearDown(coverStore.dispose);
+
+      // Hydrate Account A's cover into memory from disk first.
+      await tester.runAsync(
+        () => coverStore.ensureCover(
+          deviceId: '128490317',
+          coverHash: 'aabbccdd11223344',
+        ),
+      );
+      expect(coverStore.memoryEntryCount, 1);
+
+      final coordinator = VibePassLinkCoordinator();
+      final controller = _buildTestDevicesController(devices: const []);
+      addTearDown(controller.dispose);
+
+      await tester.pumpWidget(
+        _wrapApp(
+          child: VibeIosHomePage(
+            authService: auth,
+            devicesController: controller,
+            coverStore: coverStore,
+            passLinkCoordinator: coordinator,
+            enableLiveRuntime: false,
+            initialSvcStatus: SvcStatus.ready,
+            onNotice: (_) {},
+            onConnectAction: (_, __, {device}) async {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Record a recent assist ID under Account A.
+      await tester.tap(find.byKey(const ValueKey('vibe-ios-nav-remote-help')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('vibe-ios-quick-connect-input')),
+        '555666777',
+      );
+      await tester
+          .tap(find.byKey(const ValueKey('vibe-ios-quick-connect-submit')));
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('vibe-ios-recent-row-555666777')),
+        findsOneWidget,
+      );
+
+      // Switch directly from Account A -> Account B (u_vip_ios) via VIP Pass Deep Link.
+      coordinator.submitUri(
+        Uri.parse('viberemote://activate?code=A7K9-M2P4-X8N3-Q5W6'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('vibe-ios-pass-dialog')), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('vibe-ios-pass-confirm-btn')));
+      await tester.pumpAndSettle();
+
+      expect(auth.currentUser?.uid, 'u_vip_ios');
+      expect(coverStore.memoryEntryCount, 0);
+      expect(accountACoverFile.existsSync(), isFalse);
+      expect(
+        find.byKey(const ValueKey('vibe-ios-recent-row-555666777')),
+        findsNothing,
+      );
+
+      // Seed another cover under Account B and trigger 401 session expiration.
+      final accountBCoverFile = File(
+        '${tempDir.path}/${VibeDeviceCoverStore.buildCoverFileName('999111222', '11223344aabbccdd')}',
+      );
+      accountBCoverFile.writeAsBytesSync(sampleJpg);
+      await tester.runAsync(
+        () => coverStore.ensureCover(
+          deviceId: '999111222',
+          coverHash: '11223344aabbccdd',
+        ),
+      );
+      expect(coverStore.memoryEntryCount, 1);
+      expect(accountBCoverFile.existsSync(), isTrue);
+
+      await auth.handleSessionExpired();
+      await tester.pumpAndSettle();
+
+      expect(auth.isLoggedIn, isFalse);
+      expect(coverStore.memoryEntryCount, 0);
+      expect(accountBCoverFile.existsSync(), isFalse);
+    });
+
+    testWidgets(
+        'PG-4 R2 (P1-2): VibeDeferredCoverNotifier stays alive while Overlay VibeGlassLoadingCard unmounts, preventing used-after-disposed crash',
+        (tester) async {
+      VibeL10n.setTestLocale(VibeLocale.zhCn);
+      final notifier = VibeDeferredCoverNotifier(null);
+      final showOverlay = ValueNotifier<bool>(true);
+      addTearDown(showOverlay.dispose);
+
+      await tester.pumpWidget(
+        _wrapApp(
+          child: ValueListenableBuilder<bool>(
+            valueListenable: showOverlay,
+            builder: (_, visible, __) {
+              if (!visible) return const SizedBox.shrink();
+              return Scaffold(
+                body: VibeGlassLoadingCard(
+                  title: '连接中…',
+                  coverBytesListenable: notifier,
+                  onCancel: () {},
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // Host page disposes while global Overlay VibeGlassLoadingCard is still mounted.
+      notifier.disposeWhenUnobserved();
+      expect(notifier.isDisposePending, isTrue);
+      expect(notifier.isDisposed, isFalse);
+
+      // Late async disk cover write after dispose request must be silently ignored.
+      notifier.value = Uint8List.fromList([0xFF, 0xD8, 0xFF]);
+      expect(notifier.value, isNull);
+
+      // Now unmount the Overlay loading card (ValueListenableBuilder removes its listener).
+      showOverlay.value = false;
+      await tester.pump();
+
+      // Zero FlutterError ("used after being disposed"), and notifier deterministically disposed.
+      expect(tester.takeException(), isNull);
+      expect(notifier.isDisposed, isTrue);
+    });
+  });
+}
+
+class _FakeIosCoverApiClient implements VibeCoverApiClient {
+  int uploadCalls = 0;
+  int deleteCalls = 0;
+  String lastUploadSource = '';
+
+  @override
+  Future<VibeCoverFetchResponse> fetchCover({
+    required Uri baseUri,
+    required String accessToken,
+    required String deviceId,
+    String? ifNoneMatch,
+  }) async {
+    return const VibeCoverFetchResponse(statusCode: 404);
+  }
+
+  @override
+  Future<VibeCoverUploadResult> uploadCover({
+    required Uri baseUri,
+    required String accessToken,
+    required String deviceId,
+    required Uint8List bytes,
+    required String contentType,
+    required String source,
+  }) async {
+    uploadCalls += 1;
+    lastUploadSource = source;
+    return VibeCoverUploadResult(
+      ok: true,
+      status: 'ok',
+      coverHash: 'a1b2c3d4e5f60708',
+      coverSource: source,
+      updatedAt: 1700000200,
+      statusCode: 200,
+    );
+  }
+
+  @override
+  Future<bool> deleteCover({
+    required Uri baseUri,
+    required String accessToken,
+    required String deviceId,
+  }) async {
+    deleteCalls += 1;
+    return true;
+  }
 }

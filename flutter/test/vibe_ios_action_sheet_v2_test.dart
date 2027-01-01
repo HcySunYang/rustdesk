@@ -1230,7 +1230,10 @@ void main() {
         find.byKey(VibeIosDiagnosticsSheet.sheetKey),
       );
       final deco = sheetContainer.decoration! as BoxDecoration;
-      expect(deco.color, const Color.fromRGBO(28, 30, 36, 0.97));
+      expect(deco.color, const Color.fromRGBO(26, 29, 36, 0.97));
+      // PG-4: Pure Liquid Glass Always-Dark Cinema uses frosted white accent (zero #4F7CFF).
+      expect(VibeIosActionSheet.kAccentColor, const Color(0xFFFFFFFF));
+      expect(VibeIosActionSheet.kAccentOnColor, const Color(0xFF111318));
     });
 
     testWidgets(

@@ -101,11 +101,11 @@ class VibeIosFloatingMouseOverlay extends StatefulWidget {
   final VoidCallback? onScrollCancel;
   final void Function(double stepDy) onScrollStep;
 
-  static const Color kButtonFillIdle = Color.fromRGBO(30, 34, 43, 0.78);
-  static const Color kButtonFillPressed = Color.fromRGBO(79, 124, 255, 0.85);
-  static const Color kButtonBorder = Color(0x26FFFFFF);
+  static const Color kButtonFillIdle = Color.fromRGBO(26, 29, 36, 0.84);
+  static const Color kButtonFillPressed = Color.fromRGBO(255, 255, 255, 0.92);
+  static const Color kButtonBorder = Color(0x28FFFFFF);
   static const Color kThumbColor = Color(0xE6F3F5F9);
-  static const Color kArrowColor = Color(0xCC9CA3B2);
+  static const Color kArrowColor = Color(0xCC9CA3AF);
 
   static const double kScrollStepPixels = 36.0;
   static const double kScrollDragSlopPt = 4.0;
@@ -472,7 +472,7 @@ class _VibeIosFloatingMouseOverlayState
                 borderRadius: BorderRadius.circular(railW / 2),
                 border: Border.all(
                   color: _scrollDragging
-                      ? const Color.fromRGBO(79, 124, 255, 0.70)
+                      ? const Color.fromRGBO(255, 255, 255, 0.65)
                       : VibeIosFloatingMouseOverlay.kButtonBorder,
                   width: 0.75,
                 ),
@@ -530,7 +530,7 @@ class _VibeIosFloatingMouseOverlayState
                       height: 30,
                       decoration: BoxDecoration(
                         color: _scrollDragging
-                            ? const Color(0xFF4F7CFF)
+                            ? const Color(0xFFFFFFFF)
                             : VibeIosFloatingMouseOverlay.kThumbColor,
                         borderRadius: BorderRadius.circular(6),
                       ),
@@ -634,9 +634,9 @@ class _VibeMouseWireframePainter extends CustomPainter {
     final bodyPath = Path()..addRRect(bodyRRect);
 
     final highlightColor =
-        pressed ? const Color(0xFFFFFFFF) : const Color(0xFFF3F5F9);
+        pressed ? const Color(0xFF111318) : const Color(0xFFF3F5F9);
     final outlineColor =
-        pressed ? const Color(0xE6FFFFFF) : const Color(0xB89CA3B2);
+        pressed ? const Color(0xCC111318) : const Color(0xB89CA3AF);
 
     canvas.save();
     canvas.clipPath(bodyPath);

@@ -548,9 +548,7 @@ class _VibeIosAuthSheetState extends State<VibeIosAuthSheet> {
   }
 
   Color _slotBackground(VibeGlassTheme glass) {
-    return glass.isDark
-        ? const Color.fromRGBO(14, 19, 32, 0.62)
-        : const Color.fromRGBO(243, 246, 252, 0.90);
+    return glass.surfaceInset;
   }
 
   @override
@@ -559,8 +557,8 @@ class _VibeIosAuthSheetState extends State<VibeIosAuthSheet> {
     final l10n = context.vibeL10n;
     final viewInsetsBottom = MediaQuery.viewInsetsOf(context).bottom;
     final surfaceBg = glass.isDark
-        ? const Color.fromRGBO(24, 32, 52, 0.96)
-        : const Color.fromRGBO(255, 255, 255, 0.96);
+        ? const Color.fromRGBO(23, 25, 33, 0.97)
+        : const Color.fromRGBO(255, 255, 255, 0.97);
 
     final borderRadius = widget.isSheetPresentation
         ? const BorderRadius.vertical(top: Radius.circular(28))
@@ -1668,14 +1666,14 @@ class _VibeIosSliderCaptchaCardState extends State<VibeIosSliderCaptchaCard> {
                         child: Container(
                           width: _thumbWidth,
                           decoration: BoxDecoration(
-                            gradient: glass.orbitGradient,
+                            gradient: glass.primaryCtaGradient,
                             borderRadius: BorderRadius.circular(10),
                           ),
                           alignment: Alignment.center,
-                          child: const Icon(
+                          child: Icon(
                             Icons.double_arrow_rounded,
                             size: 18,
-                            color: Colors.white,
+                            color: glass.primaryCtaFg,
                           ),
                         ),
                       ),
@@ -1750,13 +1748,21 @@ class _IosAuthPrimaryButton extends StatelessWidget {
         height: 48,
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          gradient: enabled ? glass.orbitGradient : null,
-          color: enabled ? null : glass.brandOrbitStart.withAlpha(90),
+          gradient: enabled ? glass.primaryCtaGradient : null,
+          color: enabled ? null : glass.surfaceInset,
           borderRadius: BorderRadius.circular(14),
+          border: enabled
+              ? Border.all(
+                  color: glass.isDark
+                      ? const Color.fromRGBO(255, 255, 255, 0.35)
+                      : glass.primaryCtaTopHighlight,
+                  width: 0.75,
+                )
+              : Border.all(color: glass.divider, width: 0.75),
           boxShadow: enabled
               ? [
                   BoxShadow(
-                    color: glass.brandOrbitStart.withAlpha(70),
+                    color: glass.glassShadow,
                     blurRadius: 14,
                     offset: const Offset(0, 5),
                   ),
@@ -1764,20 +1770,20 @@ class _IosAuthPrimaryButton extends StatelessWidget {
               : null,
         ),
         child: loading
-            ? const SizedBox(
+            ? SizedBox(
                 width: 20,
                 height: 20,
                 child: CircularProgressIndicator(
                   strokeWidth: 2.2,
-                  valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                  valueColor: AlwaysStoppedAnimation<Color>(glass.primaryCtaFg),
                 ),
               )
             : Text(
                 label,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w700,
-                  color: Colors.white,
+                  color: enabled ? glass.primaryCtaFg : glass.textMuted,
                 ),
               ),
       ),
