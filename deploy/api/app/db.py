@@ -27,6 +27,7 @@ from app.models import (
     Base,
     ConnectTicket,
     Device,
+    DeviceCover,
     InviteCode,
     SmsAuditLog,
     User,
@@ -42,9 +43,25 @@ MAX_REMOTE_SESSION_PEER_ID_LEN = 64
 MAX_REMOTE_SESSION_PEER_NAME_LEN = 64
 MAX_REMOTE_SESSION_PLATFORM_LEN = 32
 PENDING_DISCONNECT_TTL_SECONDS = 30
+MAX_DEVICE_COVER_BYTES = 131_072
+VALID_COVER_SOURCES = frozenset({"auto", "custom"})
+ALLOWED_COVER_CONTENT_TYPES = frozenset({"image/jpeg", "image/webp", "image/png"})
 _MAX_I32 = 2_147_483_647
 _MAX_UNIX_TS = 9_999_999_999
 AVATAR_COLORS = ("orbit", "aurora", "prism", "nebula", "cobalt", "jade")
+
+
+def detect_cover_image_content_type(data: bytes) -> str | None:
+    """Inspect magic bytes and return normalized MIME type for JPEG/WebP/PNG, else None."""
+    if not data:
+        return None
+    if len(data) >= 3 and data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if len(data) >= 8 and data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
 
 
 class DeviceLimitExceededError(Exception):
@@ -849,6 +866,11 @@ class Database:
             if user is None or user.status == "deleted":
                 return False
 
+            bound_device_ids = list(
+                db_sess.scalars(
+                    select(UserDevice.device_id).where(UserDevice.user_id == user_id)
+                ).all()
+            )
             db_sess.execute(
                 update(UserSession)
                 .where(and_(UserSession.user_id == user_id, UserSession.revoked_at.is_(None)))
@@ -857,6 +879,7 @@ class Database:
             db_sess.execute(delete(UserDevice).where(UserDevice.user_id == user_id))
             db_sess.execute(delete(AddressBook).where(AddressBook.user_id == user_id))
             db_sess.execute(delete(ConnectTicket).where(ConnectTicket.user_id == user_id))
+            self._cleanup_orphan_device_covers(db_sess, bound_device_ids)
 
             user.status = "deleted"
             user.phone_e164_enc = None
@@ -1070,6 +1093,7 @@ class Database:
 
             if ud is not None:
                 db_sess.delete(ud)
+                db_sess.flush()
 
             db_sess.execute(
                 delete(ConnectTicket).where(
@@ -1082,6 +1106,7 @@ class Database:
                     )
                 )
             )
+            self._cleanup_orphan_device_covers(db_sess, (device_id,))
             db_sess.commit()
             return True, revoked_count
 
@@ -1573,6 +1598,172 @@ class Database:
         with self._session_factory() as db_sess:
             rows = db_sess.scalars(select(Device).where(Device.id.in_(ids))).all()
             return {r.id: _device_to_dict(r) for r in rows}
+
+    # ------------------------------------------------------------------
+    # Device Covers (Multi-Tenant Isolated Storage)
+    # ------------------------------------------------------------------
+    def _cleanup_orphan_device_covers(
+        self, db_sess: Session, device_ids: Iterable[str]
+    ) -> int:
+        """Delete `DeviceCover` rows for devices that no longer have any `UserDevice` binding."""
+        ids = {d for d in device_ids if d}
+        if not ids:
+            return 0
+        still_bound = set(
+            db_sess.scalars(
+                select(UserDevice.device_id)
+                .where(UserDevice.device_id.in_(ids))
+                .distinct()
+            ).all()
+        )
+        orphan_ids = ids - still_bound
+        if not orphan_ids:
+            return 0
+        res = db_sess.execute(
+            delete(DeviceCover).where(DeviceCover.device_id.in_(orphan_ids))
+        )
+        return int(res.rowcount or 0)
+
+    def is_device_bound(self, user_id: str, device_id: str) -> bool:
+        with self._session_factory() as db_sess:
+            return db_sess.get(UserDevice, (user_id, device_id)) is not None
+
+    def get_device_covers_meta_for_ids(
+        self, device_ids: Iterable[str]
+    ) -> dict[str, dict[str, Any]]:
+        """Return lightweight cover metadata (excluding image_bytes) for given device IDs."""
+        ids = {d for d in device_ids if d}
+        if not ids:
+            return {}
+        with self._session_factory() as db_sess:
+            rows = db_sess.execute(
+                select(
+                    DeviceCover.device_id,
+                    DeviceCover.cover_hash,
+                    DeviceCover.cover_source,
+                    DeviceCover.updated_at,
+                ).where(DeviceCover.device_id.in_(ids))
+            ).all()
+            return {
+                str(r.device_id): {
+                    "cover_hash": str(r.cover_hash),
+                    "cover_source": str(r.cover_source),
+                    "updated_at": int(r.updated_at),
+                }
+                for r in rows
+            }
+
+    def upsert_device_cover(
+        self,
+        *,
+        user_id: str,
+        device_id: str,
+        cover_hash: str,
+        cover_source: str,
+        content_type: str,
+        image_bytes: bytes,
+    ) -> dict[str, Any]:
+        """Atomically store or update a bound device's cover image.
+
+        Enforces `user_devices` ownership and preserves an existing `custom` cover
+        against incoming `auto` reports.
+        """
+        if cover_source not in VALID_COVER_SOURCES:
+            raise ValueError(f"Unsupported cover_source: {cover_source}")
+        if content_type not in ALLOWED_COVER_CONTENT_TYPES:
+            raise ValueError(f"Unsupported content_type: {content_type}")
+        size_bytes = len(image_bytes)
+        if size_bytes <= 0 or size_bytes > MAX_DEVICE_COVER_BYTES:
+            raise ValueError(f"Invalid cover image size: {size_bytes}")
+
+        for attempt in range(2):
+            now = self.now()
+            with self._session_factory() as db_sess:
+                if db_sess.get(UserDevice, (user_id, device_id)) is None:
+                    raise DeviceNotBoundError("Device is not bound to current user")
+
+                stmt = select(DeviceCover).where(DeviceCover.device_id == device_id)
+                if not self._is_sqlite:
+                    stmt = stmt.with_for_update()
+                existing = db_sess.scalar(stmt)
+
+                if (
+                    existing is not None
+                    and existing.cover_source == "custom"
+                    and cover_source == "auto"
+                ):
+                    return {
+                        "status": "skipped_custom_preserved",
+                        "cover_hash": existing.cover_hash,
+                        "cover_source": existing.cover_source,
+                        "updated_at": int(existing.updated_at),
+                    }
+
+                if existing is None:
+                    db_sess.add(
+                        DeviceCover(
+                            device_id=device_id,
+                            cover_hash=cover_hash,
+                            cover_source=cover_source,
+                            content_type=content_type,
+                            size_bytes=size_bytes,
+                            image_bytes=image_bytes,
+                            updated_at=now,
+                        )
+                    )
+                    try:
+                        db_sess.commit()
+                    except IntegrityError:
+                        db_sess.rollback()
+                        if attempt == 0:
+                            continue
+                        raise
+                else:
+                    existing.cover_hash = cover_hash
+                    existing.cover_source = cover_source
+                    existing.content_type = content_type
+                    existing.size_bytes = size_bytes
+                    existing.image_bytes = image_bytes
+                    existing.updated_at = now
+                    db_sess.commit()
+
+                return {
+                    "status": "ok",
+                    "cover_hash": cover_hash,
+                    "cover_source": cover_source,
+                    "updated_at": now,
+                }
+
+        raise RuntimeError("Failed to upsert device cover after retry")
+
+    def get_device_cover(self, *, user_id: str, device_id: str) -> dict[str, Any] | None:
+        """Return full cover payload for a user-bound device, or None if no cover exists."""
+        with self._session_factory() as db_sess:
+            if db_sess.get(UserDevice, (user_id, device_id)) is None:
+                raise DeviceNotBoundError("Device is not bound to current user")
+            row = db_sess.get(DeviceCover, device_id)
+            if row is None:
+                return None
+            return {
+                "device_id": row.device_id,
+                "cover_hash": row.cover_hash,
+                "cover_source": row.cover_source,
+                "content_type": row.content_type,
+                "size_bytes": int(row.size_bytes),
+                "image_bytes": bytes(row.image_bytes),
+                "updated_at": int(row.updated_at),
+            }
+
+    def delete_device_cover(self, *, user_id: str, device_id: str) -> bool:
+        """Delete a user-bound device's cover record (idempotent)."""
+        with self._session_factory() as db_sess:
+            if db_sess.get(UserDevice, (user_id, device_id)) is None:
+                raise DeviceNotBoundError("Device is not bound to current user")
+            res = db_sess.execute(
+                delete(DeviceCover).where(DeviceCover.device_id == device_id)
+            )
+            db_sess.commit()
+            return bool(res.rowcount)
 
     # ------------------------------------------------------------------
     # SMS Audit Logs & Anti-Abuse Counters

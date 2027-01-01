@@ -4,7 +4,7 @@
 > **品牌 Logo 与门户规范**：[portal-ui-spec.md](./portal-ui-spec.md)（`V-Prism` 正式图标规范与门户官网设计）
 > **全站旧 UI 清扫规格（`Phase 1G`）**：[legacy-ui-cleanup-spec.md](./legacy-ui-cleanup-spec.md)（全产品残余弹窗、连接态、Toast、右键菜单、终端通知条与轻聊天浮窗的 Figma 先行设计规范 `L01`–`L04`）
 > **功能真相源**：[PRD.md](../PRD.md)（Phase 1A / 1B / 1.5 macOS 全部功能）
-> **状态**：`V1.3（M01–M06 已落地并走查；新增 Section 03 · L01–L04 全站旧 UI 清扫画板规划，随 Phase 1G 逐任务 Figma 先行写入）`
+> **状态**：`V1.3（历史归档；⚡ 2027-01-01 已由 [pure-liquid-glass-v2-spec.md](./pure-liquid-glass-v2-spec.md) 正式接管——双端全面升级为零紫色 Pure Apple Liquid Glass V2.1，对应 Figma 页面 138:1473 与 155:1473）`
 
 ---
 

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import re
@@ -11,13 +13,14 @@ from contextlib import asynccontextmanager
 from typing import Any, Callable
 
 from fastapi import FastAPI, Query, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from sqlalchemy.exc import IntegrityError
 
 from app.config import Settings, load_settings
 from app.release_cache import ReleaseCache, ReleaseFetcher
 from app.signal import SignalHub, register_signal_routes
 from app.db import (
+    ALLOWED_COVER_CONTENT_TYPES,
     AccessPassAdminTargetError,
     AccessPassExhaustedError,
     AccessPassExpiredError,
@@ -31,9 +34,12 @@ from app.db import (
     DeviceQuotaExceededError,
     InvalidInviteError,
     InviteRequiredError,
+    MAX_DEVICE_COVER_BYTES,
     PENDING_DISCONNECT_TTL_SECONDS,
     PhoneAlreadyRegisteredError,
     RegistrationClosedError,
+    VALID_COVER_SOURCES,
+    detect_cover_image_content_type,
     sanitize_remote_sessions,
 )
 from app.security import (
@@ -149,6 +155,54 @@ def _truncate_str(value: Any, max_len: int) -> str:
 
 def _has_control_chars(value: str) -> bool:
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def _if_none_match_matches(header_value: str | None, cover_hash: str) -> bool:
+    """Evaluate HTTP If-None-Match against a hex SHA-256 ETag value."""
+    if not header_value or not cover_hash:
+        return False
+    for raw_part in header_value.split(","):
+        candidate = raw_part.strip()
+        if not candidate:
+            continue
+        if candidate == "*":
+            return True
+        if candidate.startswith("W/") or candidate.startswith("w/"):
+            candidate = candidate[2:].strip()
+        if len(candidate) >= 2 and candidate[0] == '"' and candidate[-1] == '"':
+            candidate = candidate[1:-1]
+        if hmac.compare_digest(candidate, cover_hash):
+            return True
+    return False
+
+
+async def _read_bounded_binary_body(request: Request, max_bytes: int) -> bytes:
+    """Stream request body into memory while enforcing a hard byte limit."""
+    raw_content_length = request.headers.get("content-length")
+    if raw_content_length is not None:
+        try:
+            declared = int(raw_content_length.strip())
+        except ValueError:
+            declared = -1
+        if declared > max_bytes:
+            raise _RequestBodyError(
+                413,
+                f"Cover image exceeds {max_bytes} bytes limit",
+                "COVER_IMAGE_TOO_LARGE",
+            )
+
+    buf = bytearray()
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        if len(buf) + len(chunk) > max_bytes:
+            raise _RequestBodyError(
+                413,
+                f"Cover image exceeds {max_bytes} bytes limit",
+                "COVER_IMAGE_TOO_LARGE",
+            )
+        buf.extend(chunk)
+    return bytes(buf)
 
 
 def _build_user_payload(
@@ -2203,15 +2257,17 @@ def create_app(
             if pid:
                 ab_peers_map[pid] = peer
 
-        # STRICT multi-tenant scope: only fetch global `devices` telemetry for user-bound devices!
+        # STRICT multi-tenant scope: only fetch global `devices` telemetry & covers for user-bound devices!
         visible_ids = set(ud_map.keys()) | set(ab_peers_map.keys())
         devices_map = db.get_devices_map_for_ids(ud_map.keys())
+        covers_meta_map = db.get_device_covers_meta_for_ids(ud_map.keys())
 
         result: list[dict[str, Any]] = []
         for dev_id in visible_ids:
             peer = ab_peers_map.get(dev_id)
             ud = ud_map.get(dev_id)
             dev = devices_map.get(dev_id) if ud is not None else None
+            cover_meta = covers_meta_map.get(dev_id) if ud is not None else None
             last_hb = int(dev["last_heartbeat_at"]) if dev else 0
             online = _is_online(last_hb, now) if ud is not None else False
 
@@ -2254,6 +2310,9 @@ def create_app(
                     "memory": dev["memory"] if dev else "",
                     "version": dev["version"] if dev else "",
                     "tags": tags,
+                    "cover_hash": cover_meta["cover_hash"] if cover_meta else "",
+                    "cover_source": cover_meta["cover_source"] if cover_meta else "",
+                    "cover_updated_at": int(cover_meta["updated_at"]) if cover_meta else 0,
                 }
             )
 
@@ -2367,6 +2426,173 @@ def create_app(
                 "session_count": session_count,
             },
         )
+
+    # ------------------------------------------------------------------
+    # 8b. Device Cover Images (Multi-Tenant Isolated + ETag Caching)
+    # ------------------------------------------------------------------
+    @app.put("/api/vr/devices/{device_id}/cover")
+    async def vr_device_cover_put(
+        request: Request,
+        device_id: str,
+        source: str = Query(default="auto"),
+    ) -> JSONResponse:
+        auth = await authenticate_async(request)
+        if auth is None:
+            return unauthorized_response()
+        _tok, _sess, user = auth
+
+        if not DEVICE_ID_RE.fullmatch(device_id):
+            return _error_response(400, "Invalid device_id", "INVALID_DEVICE_ID")
+
+        normalized_source = source.strip().lower()
+        if normalized_source not in VALID_COVER_SOURCES:
+            return _error_response(
+                400,
+                "source must be 'auto' or 'custom'",
+                "INVALID_COVER_SOURCE",
+            )
+
+        is_bound = await asyncio.to_thread(db.is_device_bound, user["id"], device_id)
+        if not is_bound:
+            return _error_response(
+                403,
+                "Device is not bound to current account",
+                "DEVICE_NOT_BOUND",
+            )
+
+        raw_ct = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+        if raw_ct and raw_ct not in ALLOWED_COVER_CONTENT_TYPES:
+            return _error_response(
+                400,
+                "Unsupported cover Content-Type; expected image/jpeg, image/webp, or image/png",
+                "UNSUPPORTED_COVER_FORMAT",
+            )
+
+        try:
+            body = await _read_bounded_binary_body(request, MAX_DEVICE_COVER_BYTES)
+        except _RequestBodyError as exc:
+            return _error_response(exc.status_code, exc.message, exc.error_code)
+
+        if not body:
+            return _error_response(400, "Cover image body cannot be empty", "EMPTY_COVER_IMAGE")
+
+        detected_ct = detect_cover_image_content_type(body)
+        if detected_ct is None:
+            return _error_response(
+                400,
+                "Invalid image magic bytes; only JPEG, WebP, and PNG are allowed",
+                "INVALID_COVER_IMAGE",
+            )
+        if raw_ct and raw_ct != detected_ct:
+            return _error_response(
+                400,
+                "Content-Type does not match image magic bytes",
+                "COVER_CONTENT_TYPE_MISMATCH",
+            )
+
+        cover_hash = hashlib.sha256(body).hexdigest()
+        try:
+            result = await asyncio.to_thread(
+                db.upsert_device_cover,
+                user_id=user["id"],
+                device_id=device_id,
+                cover_hash=cover_hash,
+                cover_source=normalized_source,
+                content_type=detected_ct,
+                image_bytes=body,
+            )
+        except DeviceNotBoundError:
+            return _error_response(
+                403,
+                "Device is not bound to current account",
+                "DEVICE_NOT_BOUND",
+            )
+
+        if result["status"] == "skipped_custom_preserved":
+            return JSONResponse(
+                status_code=200,
+                content={
+                    "status": "skipped_custom_preserved",
+                    "cover_hash": result["cover_hash"],
+                },
+            )
+
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "ok",
+                "cover_hash": result["cover_hash"],
+                "cover_source": result["cover_source"],
+                "updated_at": result["updated_at"],
+            },
+        )
+
+    @app.get("/api/vr/devices/{device_id}/cover")
+    async def vr_device_cover_get(request: Request, device_id: str) -> Response:
+        auth = await authenticate_async(request)
+        if auth is None:
+            return unauthorized_response()
+        _tok, _sess, user = auth
+
+        if not DEVICE_ID_RE.fullmatch(device_id):
+            return _error_response(400, "Invalid device_id", "INVALID_DEVICE_ID")
+
+        try:
+            cover = await asyncio.to_thread(
+                db.get_device_cover,
+                user_id=user["id"],
+                device_id=device_id,
+            )
+        except DeviceNotBoundError:
+            return _error_response(
+                403,
+                "Device is not bound to current account",
+                "DEVICE_NOT_BOUND",
+            )
+
+        if cover is None:
+            return _error_response(404, "Device cover not found", "COVER_NOT_FOUND")
+
+        etag = f'"{cover["cover_hash"]}"'
+        cache_headers = {
+            "ETag": etag,
+            "Cache-Control": "private, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+        }
+        if _if_none_match_matches(request.headers.get("if-none-match"), cover["cover_hash"]):
+            return Response(status_code=304, headers=cache_headers)
+
+        return Response(
+            content=cover["image_bytes"],
+            status_code=200,
+            media_type=cover["content_type"],
+            headers=cache_headers,
+        )
+
+    @app.delete("/api/vr/devices/{device_id}/cover")
+    async def vr_device_cover_delete(request: Request, device_id: str) -> JSONResponse:
+        auth = await authenticate_async(request)
+        if auth is None:
+            return unauthorized_response()
+        _tok, _sess, user = auth
+
+        if not DEVICE_ID_RE.fullmatch(device_id):
+            return _error_response(400, "Invalid device_id", "INVALID_DEVICE_ID")
+
+        try:
+            await asyncio.to_thread(
+                db.delete_device_cover,
+                user_id=user["id"],
+                device_id=device_id,
+            )
+        except DeviceNotBoundError:
+            return _error_response(
+                403,
+                "Device is not bound to current account",
+                "DEVICE_NOT_BOUND",
+            )
+
+        return JSONResponse(status_code=200, content={"status": "deleted"})
 
     # ------------------------------------------------------------------
     # 9. Same-Account One-Time Connect Ticket (100% src/vibe_auth.rs compatible)

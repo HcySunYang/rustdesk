@@ -3868,6 +3868,12 @@ class MainFlutterWindow: NSWindow {
                         result(VibeMetalCanvasManager.shared.destroyCanvas(arguments: args))
                     }
 
+                case "vibeReadDesktopWallpaperCover":
+                    let args = call.arguments as? [String: Any]
+                    VibeMacCoverProvider.shared.readDesktopWallpaperCover(arguments: args) { payload in
+                        result(payload)
+                    }
+
                 default:
                     result(FlutterMethodNotImplemented)
                 }

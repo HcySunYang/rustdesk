@@ -961,15 +961,11 @@ def test_alembic_0002_upgrade_downgrade_roundtrip(
     with TestClient(app_0001) as c1:
         assert c1.get("/ready").status_code == 503
 
-    # Step 2: upgrade to 0002 -> table & index present, /ready returns 200
+    # Step 2: upgrade to 0002 -> access_passes table & index present
     alembic_command.upgrade(alembic_cfg, "0002_vip_access_passes")
     tables, indexes = _tables_and_indexes()
     assert "access_passes" in tables
     assert "idx_access_passes_user_id" in indexes
-
-    app_0002, _, _ = build_test_app(db_url=db_url, auto_create_tables=False)
-    with TestClient(app_0002) as c2:
-        assert c2.get("/ready").status_code == 200
 
     # Step 3: downgrade back to 0001 -> cleanly removed
     alembic_command.downgrade(alembic_cfg, "0001_initial_user_system")
@@ -977,11 +973,15 @@ def test_alembic_0002_upgrade_downgrade_roundtrip(
     assert "access_passes" not in tables
     assert "idx_access_passes_user_id" not in indexes
 
-    # Step 4: upgrade back to head (0002) -> cleanly restored
+    # Step 4: upgrade back to head -> cleanly restored & /ready returns 200
     alembic_command.upgrade(alembic_cfg, "head")
     tables, indexes = _tables_and_indexes()
     assert "access_passes" in tables
     assert "idx_access_passes_user_id" in indexes
+
+    app_head, _, _ = build_test_app(db_url=db_url, auto_create_tables=False)
+    with TestClient(app_head) as c_head:
+        assert c_head.get("/ready").status_code == 200
 
 
 # ======================================================================

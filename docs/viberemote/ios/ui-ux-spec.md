@@ -4,7 +4,7 @@
 > **功能规格真相源**：[spec.md](./spec.md) · [PRD.md](../PRD.md)（§4.3 & §6.2）
 > **视觉基准参照**：[macos-ui-spec.md](../design/macos-ui-spec.md) · [legacy-ui-cleanup-spec.md](../design/legacy-ui-cleanup-spec.md)
 > **状态**：`V1.2（IOS-0 全套 P01–P07 Light/Dark 16 块画板已于 2026-12-25 获用户视觉签字定稿，UI 视觉门禁已通过）`
-> **⚡ V2.0 远控会话接管声明（`2026-12-28`）**：基于首版 TestFlight 真机实测，**远控会话主视口、键盘/输入法、操作面板与主机分辨率策略**已由 [remote-ux-v2-spec.md](./remote-ux-v2-spec.md)（V2.0 · 暗房极简 × UU 对齐布局 × 直连输入法/电脑键盘 × 永不自动改主机分辨率，对应 Figma 新增 `Section I-03` `P08`–`P12` 与 `Phase 2B` 任务 `IOS-10`–`IOS-14`）正式替代原 `P03`/`P04` 远控白底顶栏/悬浮球/底部大 Prompt 框方案；本文件 `P01`/`P02`/`P05`/`P06`/`P07a`（认证、掌上星港、开发三件套、PiP & 账号中心）继续有效。
+> **⚡ V2.1 全端 Pure Liquid Glass 接管声明（`2027-01-01`）**：iOS / iPadOS 全端视觉色板、首页/详情/远程帮助/我的布局、设备封面图与远控内部全部二级页的零紫蓝升级，已由 [pure-liquid-glass-v2-spec.md](../design/pure-liquid-glass-v2-spec.md)（对应 Figma 页面 `155:1473`）正式替代；本文件与 [remote-ux-v2-spec.md](./remote-ux-v2-spec.md) 保留作为历史参考及主机原生分辨率 / 键盘直连算法底座。
 
 ---
 

@@ -169,6 +169,9 @@ class VibeDeviceItem {
     this.remoteSessions = const [],
     this.presenceSource = VibePresenceSource.unknown,
     this.vrApiBacked = false,
+    this.coverHash = '',
+    this.coverSource = '',
+    this.coverUpdatedAt = 0,
   });
 
   final String id;
@@ -191,6 +194,12 @@ class VibeDeviceItem {
   final List<VibeRemoteSessionInfo> remoteSessions;
   final VibePresenceSource presenceSource;
   final bool vrApiBacked;
+  final String coverHash;
+  final String coverSource;
+  final int coverUpdatedAt;
+
+  bool get hasCover => coverHash.trim().isNotEmpty;
+  bool get hasCustomCover => coverSource == 'custom' && hasCover;
 
   int get activeConnCount => activeConns.length;
 
@@ -353,6 +362,11 @@ class VibeDeviceItem {
       }
     }
 
+    final rawCoverUpdatedAt = json['cover_updated_at'];
+    final parsedCoverUpdatedAt = rawCoverUpdatedAt is num
+        ? rawCoverUpdatedAt.toInt()
+        : int.tryParse(rawCoverUpdatedAt?.toString() ?? '') ?? 0;
+
     return VibeDeviceItem(
       id: rawId,
       alias: (json['alias'] ?? '').toString(),
@@ -371,6 +385,9 @@ class VibeDeviceItem {
       remoteSessions: List<VibeRemoteSessionInfo>.unmodifiable(remoteSessions),
       presenceSource: VibePresenceSource.vrApi,
       vrApiBacked: true,
+      coverHash: (json['cover_hash'] ?? '').toString().trim(),
+      coverSource: (json['cover_source'] ?? '').toString().trim(),
+      coverUpdatedAt: parsedCoverUpdatedAt < 0 ? 0 : parsedCoverUpdatedAt,
     );
   }
 }
@@ -516,6 +533,11 @@ class VibeDevicesMerger {
       if (dev.remoteSessions.isNotEmpty) {
         acc.remoteSessions = dev.remoteSessions;
       }
+      if (dev.coverHash.isNotEmpty) {
+        acc.coverHash = dev.coverHash;
+        acc.coverSource = dev.coverSource;
+        acc.coverUpdatedAt = dev.coverUpdatedAt;
+      }
     }
 
     for (final peer in abPeers) {
@@ -585,6 +607,9 @@ class VibeDevicesMerger {
             : const <VibeRemoteSessionInfo>[],
         presenceSource: presenceSource,
         vrApiBacked: acc.vrApiBacked,
+        coverHash: acc.coverHash,
+        coverSource: acc.coverSource,
+        coverUpdatedAt: acc.coverUpdatedAt,
       ));
     }
 
@@ -676,6 +701,9 @@ class _DeviceAccumulator {
   int lastHeartbeatAt = 0;
   List<String> activeConns = const [];
   List<VibeRemoteSessionInfo> remoteSessions = const [];
+  String coverHash = '';
+  String coverSource = '';
+  int coverUpdatedAt = 0;
 
   void takePrimaryMetadata({
     required String alias,
@@ -777,6 +805,7 @@ class VibeDevicesController extends ChangeNotifier {
     VrDisconnectAllExecutor? disconnectAllExecutor,
     VoidCallback? onUnauthorized,
     ValueChanged<VibeReleaseHint>? onReleaseHint,
+    ValueChanged<List<VibeDeviceItem>>? onVrDevicesUpdated,
     this.refreshInterval = const Duration(seconds: 12),
     this.disconnectPollInterval = const Duration(milliseconds: 1500),
     this.disconnectPollTimeout = const Duration(seconds: 8),
@@ -793,7 +822,8 @@ class VibeDevicesController extends ChangeNotifier {
         _getRecentPeers = getRecentPeers,
         _disconnectAllExecutor = disconnectAllExecutor ?? _disconnectAllLive,
         _onUnauthorized = onUnauthorized,
-        _onReleaseHint = onReleaseHint;
+        _onReleaseHint = onReleaseHint,
+        _onVrDevicesUpdated = onVrDevicesUpdated;
 
   static bool _alwaysHasToken() => true;
 
@@ -802,6 +832,7 @@ class VibeDevicesController extends ChangeNotifier {
   factory VibeDevicesController.live({
     VoidCallback? onUnauthorized,
     ValueChanged<VibeReleaseHint>? onReleaseHint,
+    ValueChanged<List<VibeDeviceItem>>? onVrDevicesUpdated,
   }) {
     return VibeDevicesController(
       fetchVrDevices: _fetchLiveVrDevices,
@@ -825,6 +856,7 @@ class VibeDevicesController extends ChangeNotifier {
       disconnectAllExecutor: _disconnectAllLive,
       onUnauthorized: onUnauthorized,
       onReleaseHint: onReleaseHint,
+      onVrDevicesUpdated: onVrDevicesUpdated,
     );
   }
 
@@ -845,6 +877,7 @@ class VibeDevicesController extends ChangeNotifier {
   final VrDisconnectAllExecutor _disconnectAllExecutor;
   final VoidCallback? _onUnauthorized;
   final ValueChanged<VibeReleaseHint>? _onReleaseHint;
+  final ValueChanged<List<VibeDeviceItem>>? _onVrDevicesUpdated;
   final Duration refreshInterval;
   final Duration disconnectPollInterval;
   final Duration disconnectPollTimeout;
@@ -870,6 +903,8 @@ class VibeDevicesController extends ChangeNotifier {
   Worker? _userWorker;
 
   List<VibeDeviceItem> get devices => _devices;
+  List<VibeDeviceItem> get vrApiDevices =>
+      List<VibeDeviceItem>.unmodifiable(_vrApiDevices);
   VibeReleaseHint? get latestReleaseHint => _latestReleaseHint;
   int get serverTime => _serverTime;
   bool get wssEnabled => _wssEnabled;
@@ -1186,6 +1221,9 @@ class VibeDevicesController extends ChangeNotifier {
               _vrApiDevices = vrResp.devices;
               _serverTime = vrResp.serverTime;
               _vrApiActive = true;
+              _onVrDevicesUpdated?.call(
+                List<VibeDeviceItem>.unmodifiable(_vrApiDevices),
+              );
               final hint = vrResp.latestRelease;
               if (hint != null) {
                 _latestReleaseHint = hint;
