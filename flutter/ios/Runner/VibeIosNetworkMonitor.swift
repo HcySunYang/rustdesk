@@ -18,7 +18,10 @@ final class VibeIosNetworkMonitor: NSObject, FlutterStreamHandler {
   )
   private var monitor: NWPathMonitor?
   private var foregroundObserver: NSObjectProtocol?
+  private var backgroundObserver: NSObjectProtocol?
   private var eventSink: FlutterEventSink?
+  private var backgroundEnteredAt: Date?
+  private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
 
   private var hasInitialPath = false
   private var lastSatisfied = false
@@ -29,6 +32,7 @@ final class VibeIosNetworkMonitor: NSObject, FlutterStreamHandler {
   private var pendingReason: String?
   private var pendingSatisfied = true
   private var pendingInterfaceType = "none"
+  private var pendingBackgroundDurationMs = 0
 
   deinit {
     stop()
@@ -52,20 +56,44 @@ final class VibeIosNetworkMonitor: NSObject, FlutterStreamHandler {
   }
 
   private func start() {
-    let observer = NotificationCenter.default.addObserver(
-      forName: UIApplication.willEnterForegroundNotification,
+    let bgObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification,
       object: nil,
       queue: .main
     ) { [weak self] _ in
       guard let self = self else { return }
       self.stateLock.lock()
+      self.backgroundEnteredAt = Date()
+      self.stateLock.unlock()
+      // Request a standard iOS short background execution window (~25-30s) so
+      // brief app switches (e.g. copying text/screenshots in Safari/WeChat)
+      // keep active remote sockets alive without disconnecting on return.
+      self.beginShortBackgroundKeepAlive()
+    }
+
+    let fgObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.willEnterForegroundNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      guard let self = self else { return }
+      self.endBackgroundTaskIfNeeded()
+      self.stateLock.lock()
       let satisfied = self.hasInitialPath ? self.lastSatisfied : true
       let ifaceType = self.lastInterfaceType
+      let durationMs: Int
+      if let enteredAt = self.backgroundEnteredAt {
+        durationMs = max(0, Int(Date().timeIntervalSince(enteredAt) * 1000.0))
+      } else {
+        durationMs = 0
+      }
+      self.backgroundEnteredAt = nil
       self.stateLock.unlock()
       self.scheduleEmit(
         reason: "wake",
         satisfied: satisfied,
-        interfaceType: ifaceType
+        interfaceType: ifaceType,
+        backgroundDurationMs: durationMs
       )
     }
 
@@ -99,27 +127,35 @@ final class VibeIosNetworkMonitor: NSObject, FlutterStreamHandler {
         self.scheduleEmit(
           reason: "network",
           satisfied: satisfied,
-          interfaceType: ifaceType
+          interfaceType: ifaceType,
+          backgroundDurationMs: 0
         )
       }
     }
 
     stateLock.lock()
-    foregroundObserver = observer
+    backgroundObserver = bgObserver
+    foregroundObserver = fgObserver
     monitor = pathMonitor
     stateLock.unlock()
     pathMonitor.start(queue: monitorQueue)
   }
 
   private func stop() {
+    endBackgroundTaskIfNeeded()
+
     stateLock.lock()
-    let observer = foregroundObserver
+    let bgObserver = backgroundObserver
+    backgroundObserver = nil
+    let fgObserver = foregroundObserver
     foregroundObserver = nil
     let activeMonitor = monitor
     monitor = nil
     let workItem = debounceWorkItem
     debounceWorkItem = nil
     pendingReason = nil
+    pendingBackgroundDurationMs = 0
+    backgroundEnteredAt = nil
     hasInitialPath = false
     lastSatisfied = false
     lastSignature = ""
@@ -127,25 +163,74 @@ final class VibeIosNetworkMonitor: NSObject, FlutterStreamHandler {
     eventSink = nil
     stateLock.unlock()
 
-    if let observer = observer {
-      NotificationCenter.default.removeObserver(observer)
+    if let bgObserver = bgObserver {
+      NotificationCenter.default.removeObserver(bgObserver)
+    }
+    if let fgObserver = fgObserver {
+      NotificationCenter.default.removeObserver(fgObserver)
     }
     workItem?.cancel()
     activeMonitor?.cancel()
   }
 
+  private func beginShortBackgroundKeepAlive() {
+    let startTask = { [weak self] in
+      guard let self = self else { return }
+      self.endBackgroundTaskOnMain()
+      var taskId: UIBackgroundTaskIdentifier = .invalid
+      taskId = UIApplication.shared.beginBackgroundTask(
+        withName: "com.viberemote.ios.shortBackgroundKeepAlive"
+      ) { [weak self] in
+        self?.endBackgroundTaskIfNeeded()
+      }
+      self.stateLock.lock()
+      self.backgroundTaskId = taskId
+      self.stateLock.unlock()
+    }
+    if Thread.isMainThread {
+      startTask()
+    } else {
+      DispatchQueue.main.async(execute: startTask)
+    }
+  }
+
+  private func endBackgroundTaskIfNeeded() {
+    if Thread.isMainThread {
+      endBackgroundTaskOnMain()
+    } else {
+      DispatchQueue.main.async { [weak self] in
+        self?.endBackgroundTaskOnMain()
+      }
+    }
+  }
+
+  private func endBackgroundTaskOnMain() {
+    stateLock.lock()
+    let taskId = backgroundTaskId
+    backgroundTaskId = .invalid
+    stateLock.unlock()
+    if taskId != .invalid {
+      UIApplication.shared.endBackgroundTask(taskId)
+    }
+  }
+
   private func scheduleEmit(
     reason: String,
     satisfied: Bool,
-    interfaceType: String
+    interfaceType: String,
+    backgroundDurationMs: Int
   ) {
     stateLock.lock()
-    // Preserve explicit "wake" over "network" if both arrive within the 400ms window.
-    if pendingReason != "wake" {
+    // Preserve genuine primary-interface "network" changes over routine
+    // foreground "wake" when both arrive inside the 400ms debounce window.
+    if pendingReason != "network" {
       pendingReason = reason
     }
     pendingSatisfied = satisfied
     pendingInterfaceType = interfaceType
+    if backgroundDurationMs > pendingBackgroundDurationMs {
+      pendingBackgroundDurationMs = backgroundDurationMs
+    }
 
     debounceWorkItem?.cancel()
     let workItem = DispatchWorkItem { [weak self] in
@@ -154,8 +239,10 @@ final class VibeIosNetworkMonitor: NSObject, FlutterStreamHandler {
       let emitReason = self.pendingReason ?? reason
       let emitSatisfied = self.pendingSatisfied
       let emitInterfaceType = self.pendingInterfaceType
+      let emitBgDurationMs = self.pendingBackgroundDurationMs
       let sink = self.eventSink
       self.pendingReason = nil
+      self.pendingBackgroundDurationMs = 0
       self.debounceWorkItem = nil
       self.stateLock.unlock()
 
@@ -166,6 +253,7 @@ final class VibeIosNetworkMonitor: NSObject, FlutterStreamHandler {
           "reason": emitReason,
           "satisfied": emitSatisfied,
           "interfaceType": emitInterfaceType,
+          "backgroundDurationMs": emitBgDurationMs,
         ])
       }
     }

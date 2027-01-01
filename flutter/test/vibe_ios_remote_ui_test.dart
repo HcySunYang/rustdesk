@@ -1240,4 +1240,81 @@ void main() {
       },
     );
   });
+
+  group('iOS short-background wake reconnect gate', () {
+    test(
+      'preserves healthy connection on brief app switch and PiP restore, while reconnecting on real network change, active reconnect, or long background sleep',
+      () {
+        // Brief switch to WeChat/Safari/OpenCode (e.g. 4s) -> do NOT tear down live session.
+        expect(
+          shouldTriggerVibeIosWakeOrNetworkReconnect(
+            reason: 'wake',
+            satisfied: true,
+            reconnectAlreadyActive: false,
+            isPipActive: false,
+            backgroundDurationMs: 4000,
+          ),
+          isFalse,
+        );
+
+        // PiP kept app alive for 5 minutes -> do NOT tear down live PiP session on restore.
+        expect(
+          shouldTriggerVibeIosWakeOrNetworkReconnect(
+            reason: 'wake',
+            satisfied: true,
+            reconnectAlreadyActive: false,
+            isPipActive: true,
+            backgroundDurationMs: 300000,
+          ),
+          isFalse,
+        );
+
+        // Long non-PiP background (>= 25s, e.g. locked phone) -> proactive silent wake reconnect.
+        expect(
+          shouldTriggerVibeIosWakeOrNetworkReconnect(
+            reason: 'wake',
+            satisfied: true,
+            reconnectAlreadyActive: false,
+            isPipActive: false,
+            backgroundDurationMs: kVibeIosWakeReconnectMinBackgroundMs,
+          ),
+          isTrue,
+        );
+
+        // Already reconnecting -> wake immediately regardless of short duration.
+        expect(
+          shouldTriggerVibeIosWakeOrNetworkReconnect(
+            reason: 'wake',
+            satisfied: true,
+            reconnectAlreadyActive: true,
+            isPipActive: false,
+            backgroundDurationMs: 500,
+          ),
+          isTrue,
+        );
+
+        // Genuine primary network interface change (Wi-Fi <-> 5G) -> reconnect when satisfied.
+        expect(
+          shouldTriggerVibeIosWakeOrNetworkReconnect(
+            reason: 'network',
+            satisfied: true,
+            reconnectAlreadyActive: false,
+            isPipActive: true,
+            backgroundDurationMs: 0,
+          ),
+          isTrue,
+        );
+        expect(
+          shouldTriggerVibeIosWakeOrNetworkReconnect(
+            reason: 'network',
+            satisfied: false,
+            reconnectAlreadyActive: false,
+            isPipActive: false,
+            backgroundDurationMs: 0,
+          ),
+          isFalse,
+        );
+      },
+    );
+  });
 }

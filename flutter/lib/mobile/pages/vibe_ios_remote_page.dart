@@ -63,6 +63,37 @@ export 'package:flutter_hbb/mobile/widgets/vibe_ios_clipboard_coordinator.dart'
         kVibeIosClipboardMaxPngBytes,
         kVibeIosClipboardMaxTextBytes;
 
+/// Minimum non-PiP background duration (ms) before a routine iOS foreground
+/// `wake` event proactively triggers silent reconnect. Brief app switches
+/// (e.g. copying text/screenshots in Safari/WeChat/OpenCode) keep the live
+/// connection intact without tearing it down.
+const int kVibeIosWakeReconnectMinBackgroundMs = 25000;
+
+/// Pure decision gate for `networkPathChanged` (`network` | `wake`) events on
+/// iOS / iPadOS.
+///
+/// - Genuine primary-interface changes (`reason == 'network'`) reconnect
+///   immediately whenever `satisfied == true`.
+/// - Routine foreground returns (`reason == 'wake'`) never tear down a live,
+///   healthy session on brief app switches or PiP restores; they only trigger
+///   proactive reconnect when reconnect is already active or when the app
+///   remained in non-PiP background for `>= minWakeBackgroundMs`.
+bool shouldTriggerVibeIosWakeOrNetworkReconnect({
+  required String reason,
+  required bool satisfied,
+  required bool reconnectAlreadyActive,
+  required bool isPipActive,
+  required int backgroundDurationMs,
+  int minWakeBackgroundMs = kVibeIosWakeReconnectMinBackgroundMs,
+}) {
+  if (reason == 'network') {
+    return satisfied;
+  }
+  if (reconnectAlreadyActive) return true;
+  if (isPipActive) return false;
+  return backgroundDurationMs >= minWakeBackgroundMs;
+}
+
 /// Pure permission & toggle gate mirroring Rust Core's
 /// `can_send_ios_upstream_clipboard`.
 bool canSendVibeIosUpstreamClipboard({
@@ -1247,6 +1278,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   Worker? _iosDisplayWorker;
   Worker? _iosOutputPtrWorker;
   Worker? _iosReconnectWorker;
+  Worker? _iosFirstImageWaitWorker;
   bool _iosMetalSyncScheduled = false;
 
   // IOS-5 native network/wake EventChannel stream.
@@ -1256,6 +1288,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   late final VibeIosPipStateController _pipController;
   late final VibeIosClipboardCoordinator _clipboardCoordinator;
   AppLifecycleState _appLifecycleState = AppLifecycleState.resumed;
+  bool _wasPipActiveDuringBackground = false;
   OverlayEntry? _clipboardDeniedBannerEntry;
   Timer? _clipboardDeniedBannerTimer;
 
@@ -1523,12 +1556,31 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
           _resetRemoteInputForLifecycleOrReconnect(sendUp: true);
           _clipboardCoordinator.onSessionReconnecting();
         } else if (mounted && !gFFI.ffiModel.waitForFirstImage.value) {
-          unawaited(
-            _refreshSessionOptions().then((_) {
-              if (!mounted) return;
-              unawaited(_clipboardCoordinator.onSessionReady());
-            }),
-          );
+          // Defer one frame so `handlePeerInfo` finishes flipping
+          // `waitForFirstImage.value = true` synchronously right after
+          // `resetReconnectOnConnected()`; if a fresh video stream is still
+          // pending, `callbacksOnFirstImage` will invoke `onSessionReady()`.
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted ||
+                gFFI.ffiModel.vibeReconnectState.value.active ||
+                gFFI.ffiModel.waitForFirstImage.value) {
+              return;
+            }
+            unawaited(
+              _refreshSessionOptions().then((_) {
+                if (!mounted) return;
+                unawaited(_clipboardCoordinator.onSessionReady());
+              }),
+            );
+          });
+        }
+      },
+    );
+    _iosFirstImageWaitWorker = ever(
+      gFFI.ffiModel.waitForFirstImage,
+      (bool waiting) {
+        if (waiting) {
+          _clipboardCoordinator.onSessionReconnecting();
         }
       },
     );
@@ -1562,6 +1614,8 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _iosOutputPtrWorker = null;
     _iosReconnectWorker?.dispose();
     _iosReconnectWorker = null;
+    _iosFirstImageWaitWorker?.dispose();
+    _iosFirstImageWaitWorker = null;
     _pipController.removeListener(_onPipStateChanged);
 
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
@@ -1640,6 +1694,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       unawaited(_clipboardCoordinator.onAppLifecycleChanged(state));
       if (state == AppLifecycleState.paused ||
           state == AppLifecycleState.hidden) {
+        _wasPipActiveDuringBackground = _pipController.snapshot.isActive;
         _syncIosBackgroundRenderPause();
         _stopDiagnosticsPolling();
       }
@@ -1665,6 +1720,10 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
 
   void _onPipStateChanged() {
     if (!mounted) return;
+    if (_appLifecycleState != AppLifecycleState.resumed &&
+        _pipController.snapshot.isActive) {
+      _wasPipActiveDuringBackground = true;
+    }
     _syncIosBackgroundRenderPause();
     setState(() {});
   }
@@ -1711,6 +1770,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
                 break;
               case 'restored':
                 _appLifecycleState = AppLifecycleState.resumed;
+                _wasPipActiveDuringBackground = true;
                 gFFI.setIosBackgroundRenderPaused(false);
                 unawaited(
                   _clipboardCoordinator.onAppLifecycleChanged(
@@ -1762,7 +1822,25 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
           final reasonRaw = event['reason']?.toString().trim() ?? '';
           final reason = reasonRaw == 'wake' ? 'wake' : 'network';
           final satisfied = event['satisfied'] == true;
-          if (reason == 'wake' || satisfied) {
+          final bgDurationRaw = event['backgroundDurationMs'];
+          final bgDurationMs = bgDurationRaw is int
+              ? bgDurationRaw
+              : (bgDurationRaw is num
+                  ? bgDurationRaw.toInt()
+                  : int.tryParse(bgDurationRaw?.toString() ?? '') ?? 0);
+          final pipKeptAlive =
+              _pipController.snapshot.isActive || _wasPipActiveDuringBackground;
+          if (reason == 'wake') {
+            _wasPipActiveDuringBackground = false;
+          }
+          if (shouldTriggerVibeIosWakeOrNetworkReconnect(
+            reason: reason,
+            satisfied: satisfied,
+            reconnectAlreadyActive:
+                gFFI.ffiModel.vibeReconnectState.value.active,
+            isPipActive: pipKeptAlive,
+            backgroundDurationMs: bgDurationMs,
+          )) {
             unawaited(
               bind.mainSetCommon(key: 'vibe-network-changed', value: reason),
             );
@@ -4351,6 +4429,8 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _iosOutputPtrWorker = null;
     _iosReconnectWorker?.dispose();
     _iosReconnectWorker = null;
+    _iosFirstImageWaitWorker?.dispose();
+    _iosFirstImageWaitWorker = null;
     _pipController.removeListener(_onPipStateChanged);
     gFFI.iosPipSoftFrameCallback = null;
     _dismissClipboardDeniedBanner();

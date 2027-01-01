@@ -20,6 +20,12 @@ const Duration kVibeIosClipboardForegroundDebounce = Duration(milliseconds: 180)
 /// dispatching remote `⌘V`, giving the macOS server time to commit pasteboard.
 const Duration kVibeIosClipboardPasteSettleDelay = Duration(milliseconds: 80);
 
+/// Time window during which a freshly-sent iOS -> Mac clipboard payload is
+/// automatically replayed if the transport dies and reconnects right after
+/// foreground return (prevents silent packet loss on iOS background-suspended
+/// sockets without triggering a second iOS 16+ paste permission prompt).
+const Duration kVibeIosClipboardReconnectReplayWindow = Duration(seconds: 20);
+
 /// Returns `true` if a key combo represents a plain macOS Paste (`⌘V`).
 bool isVibeIosPasteCombo({
   required String keyCode,
@@ -516,6 +522,33 @@ enum VibeIosDownlinkOutcome {
   failed,
 }
 
+/// Memory-only envelope of an already-authorized iOS clipboard payload so an
+/// upstream upload interrupted by a dead-socket reconnect right after returning
+/// to foreground can be replayed on the new session without re-triggering the
+/// iOS 16+ paste permission dialog.
+///
+/// SECURITY: Never persisted to disk and never exposes payload in [toString].
+@immutable
+class _VibeIosCachedUpstream {
+  const _VibeIosCachedUpstream({
+    required this.changeCount,
+    required this.format,
+    required this.jsonPayload,
+    required this.digest,
+    required this.capturedAt,
+  });
+
+  final int changeCount;
+  final VibeIosClipboardFormat format;
+  final String jsonPayload;
+  final String? digest;
+  final DateTime capturedAt;
+
+  @override
+  String toString() =>
+      '_VibeIosCachedUpstream(format: $format, changeCount: $changeCount)';
+}
+
 /// Pure-Dart testable coordinator for iOS / iPadOS bidirectional clipboard
 /// synchronization (`docs/viberemote/ios/clipboard-sync-spec.md` §2.4).
 ///
@@ -543,7 +576,9 @@ class VibeIosClipboardCoordinator {
     void Function(VibeIosClipboardSyncOutcome outcome)? onAutoSyncOutcome,
     Duration foregroundDebounce = kVibeIosClipboardForegroundDebounce,
     Duration pasteSettleDelay = kVibeIosClipboardPasteSettleDelay,
+    Duration reconnectReplayWindow = kVibeIosClipboardReconnectReplayWindow,
     Future<void> Function(Duration duration)? delayFn,
+    DateTime Function()? clock,
   })  : _bridge = bridge,
         _sendUpstreamClipboard = sendUpstreamClipboard,
         _isSessionReady = isSessionReady,
@@ -555,7 +590,9 @@ class VibeIosClipboardCoordinator {
         _onAutoSyncOutcome = onAutoSyncOutcome,
         _foregroundDebounce = foregroundDebounce,
         _pasteSettleDelay = pasteSettleDelay,
-        _delay = delayFn ?? Future<void>.delayed;
+        _reconnectReplayWindow = reconnectReplayWindow,
+        _delay = delayFn ?? Future<void>.delayed,
+        _now = clock ?? DateTime.now;
 
   final VibeIosClipboardBridge _bridge;
   final Future<void> Function(String jsonPayload) _sendUpstreamClipboard;
@@ -568,7 +605,9 @@ class VibeIosClipboardCoordinator {
   final void Function(VibeIosClipboardSyncOutcome outcome)? _onAutoSyncOutcome;
   final Duration _foregroundDebounce;
   final Duration _pasteSettleDelay;
+  final Duration _reconnectReplayWindow;
   final Future<void> Function(Duration duration) _delay;
+  final DateTime Function() _now;
 
   int? _lastSyncedChangeCount;
   String? _lastSyncedDigest;
@@ -579,6 +618,8 @@ class VibeIosClipboardCoordinator {
   int? _lastObservedChangeCount;
   int? _backgroundedChangeCount;
   VibeIosDownlinkClipboardPayload? _pendingDownlink;
+  _VibeIosCachedUpstream? _lastSentUpstream;
+  _VibeIosCachedUpstream? _pendingUpstreamReplay;
 
   bool _isAppForegroundActive = true;
   bool _firstConnectSyncDone = false;
@@ -598,6 +639,7 @@ class VibeIosClipboardCoordinator {
   int? get lastRemoteWriteChangeCount => _lastRemoteWriteChangeCount;
   int? get backgroundedChangeCount => _backgroundedChangeCount;
   bool get hasPendingDownlink => _pendingDownlink != null;
+  bool get hasPendingUpstreamReplay => _pendingUpstreamReplay != null;
   bool get isAppForegroundActive => _isAppForegroundActive;
   bool get isSyncInFlight => _serialQueueDepth > 0;
   bool get hasPendingSessionReadySync => _pendingSessionReadySync;
@@ -619,9 +661,29 @@ class VibeIosClipboardCoordinator {
   /// Re-arms [onSessionReady] when the remote session enters reconnection so
   /// any local copies or staged downlinks accumulated during reconnection are
   /// reconciled once the transport is ready again.
+  ///
+  /// If an iOS -> Mac clipboard upload occurred within [_reconnectReplayWindow]
+  /// (e.g., user tapped "Allow Paste" right after returning from another app,
+  /// and the write hit a background-suspended dead socket that immediately
+  /// triggered reconnect), promotes the already-authorized in-memory payload
+  /// into `_pendingUpstreamReplay` and clears the stale synced marker so the
+  /// fresh connection replays it automatically with ZERO second iOS prompt.
   void onSessionReconnecting() {
     if (_disposed) return;
     _pendingSessionReadySync = true;
+    final recent = _lastSentUpstream;
+    if (_pendingUpstreamReplay == null && recent != null) {
+      final elapsed = _now().difference(recent.capturedAt);
+      if (elapsed <= _reconnectReplayWindow) {
+        _pendingUpstreamReplay = recent;
+        if (_lastSyncedChangeCount == recent.changeCount) {
+          _lastSyncedChangeCount = null;
+        }
+        if (recent.digest != null && _lastSyncedDigest == recent.digest) {
+          _lastSyncedDigest = null;
+        }
+      }
+    }
   }
 
   /// Invoked when the remote session becomes ready (after `firstImage` and
@@ -717,6 +779,9 @@ class VibeIosClipboardCoordinator {
 
       if (wasForeground) {
         _backgroundSnapshotEpoch++;
+        // Anything sent during the previous foreground session before leaving
+        // the app is no longer a post-resume dead-socket write.
+        _lastSentUpstream = null;
       }
 
       final shouldSnapshot =
@@ -817,8 +882,11 @@ class VibeIosClipboardCoordinator {
       }
 
       // If local did NOT change while backgrounded and a remote downlink was
-      // staged during background/PiP, commit it now without touching upstream.
-      if (!localChangedWhileBackgrounded && _pendingDownlink != null) {
+      // staged during background/PiP (with no pending local upstream replay),
+      // commit it now without touching upstream.
+      if (!localChangedWhileBackgrounded &&
+          _pendingUpstreamReplay == null &&
+          _pendingDownlink != null) {
         await _flushPendingDownlinkLocked();
         _pendingSessionReadySync = false;
         return VibeIosClipboardSyncOutcome(
@@ -894,8 +962,14 @@ class VibeIosClipboardCoordinator {
       return VibeIosDownlinkOutcome.ignoredInvalid;
     }
 
-    if (!_isAppForegroundActive || !_isSessionReady()) {
+    if (!_isAppForegroundActive ||
+        !_isSessionReady() ||
+        _pendingUpstreamReplay != null ||
+        _pendingSessionReadySync) {
       _pendingDownlink = payload;
+      if (_pendingUpstreamReplay == null && !_pendingSessionReadySync) {
+        _lastSentUpstream = null;
+      }
       return VibeIosDownlinkOutcome.deferredBackground;
     }
 
@@ -903,7 +977,10 @@ class VibeIosClipboardCoordinator {
       if (_disposed || !_canReceiveDownlink) {
         return VibeIosDownlinkOutcome.ignoredDisabled;
       }
-      if (!_isAppForegroundActive || !_isSessionReady()) {
+      if (!_isAppForegroundActive ||
+          !_isSessionReady() ||
+          _pendingUpstreamReplay != null ||
+          _pendingSessionReadySync) {
         _pendingDownlink = payload;
         return VibeIosDownlinkOutcome.deferredBackground;
       }
@@ -950,6 +1027,39 @@ class VibeIosClipboardCoordinator {
         _lastObservedChangeCount = peek.changeCount;
       }
 
+      // If an already-authorized local clipboard payload is awaiting replay
+      // after a dead-socket reconnect and still matches the current pasteboard,
+      // replay it directly without prompting iOS paste permission a second time.
+      final replay = _pendingUpstreamReplay;
+      if (replay != null && peek != null) {
+        if (peek.isActive &&
+            peek.hasContent &&
+            !peek.isRemoteWrite &&
+            peek.changeCount != _lastRemoteWriteChangeCount &&
+            peek.changeCount == replay.changeCount) {
+          if (!_isSessionReady()) {
+            await sendCmdV();
+            return VibeIosSmartPasteOutcome.sentDirect;
+          }
+          try {
+            await _sendUpstreamClipboard(replay.jsonPayload);
+          } catch (_) {
+            return VibeIosSmartPasteOutcome.failed;
+          }
+          _recordSyncedCached(replay);
+          if (_pasteSettleDelay > Duration.zero) {
+            await _delay(_pasteSettleDelay);
+          }
+          if (_disposed) return VibeIosSmartPasteOutcome.failed;
+          await sendCmdV();
+          return replay.format == VibeIosClipboardFormat.png
+              ? VibeIosSmartPasteOutcome.syncedPngAndSent
+              : VibeIosSmartPasteOutcome.syncedTextAndSent;
+        }
+        // Local clipboard changed or remote wrote over it -> drop stale replay.
+        _pendingUpstreamReplay = null;
+      }
+
       final bool needsUpstreamSync = peek != null &&
           peek.isActive &&
           peek.hasContent &&
@@ -979,12 +1089,20 @@ class VibeIosClipboardCoordinator {
             await sendCmdV();
             return VibeIosSmartPasteOutcome.sentDirect;
           }
+          if (!_isSessionReady()) {
+            // Session entered reconnection while the iOS paste alert was open:
+            // retain the already-authorized payload for automatic zero-prompt
+            // replay once reconnect completes instead of dropping it on a dead
+            // socket or polluting `_lastSyncedChangeCount`.
+            _stageUpstreamReplay(read, jsonPayload);
+            return VibeIosSmartPasteOutcome.failed;
+          }
           try {
             await _sendUpstreamClipboard(jsonPayload);
           } catch (_) {
             return VibeIosSmartPasteOutcome.failed;
           }
-          _recordSynced(read);
+          _recordSynced(read, jsonPayload);
           if (_pasteSettleDelay > Duration.zero) {
             await _delay(_pasteSettleDelay);
           }
@@ -1042,6 +1160,8 @@ class VibeIosClipboardCoordinator {
     _foregroundChangedTimer?.cancel();
     _foregroundChangedTimer = null;
     _pendingDownlink = null;
+    _lastSentUpstream = null;
+    _pendingUpstreamReplay = null;
   }
 
   // ---------------------------------------------------------------------------
@@ -1122,7 +1242,8 @@ class VibeIosClipboardCoordinator {
         kind: VibeIosClipboardSyncOutcomeKind.skippedNoSession,
       );
     }
-    if (!_canSendUpstream || !_isAutoClipboardSyncEnabled()) {
+    if (!_canSendUpstream ||
+        (!_isAutoClipboardSyncEnabled() && _pendingUpstreamReplay == null)) {
       return VibeIosClipboardSyncOutcome(
         trigger: trigger,
         kind: VibeIosClipboardSyncOutcomeKind.skippedDisabled,
@@ -1146,6 +1267,7 @@ class VibeIosClipboardCoordinator {
 
     if (peek.isRemoteWrite ||
         peek.changeCount == _lastRemoteWriteChangeCount) {
+      _pendingUpstreamReplay = null;
       return VibeIosClipboardSyncOutcome(
         trigger: trigger,
         kind: VibeIosClipboardSyncOutcomeKind.skippedRemoteWrite,
@@ -1153,9 +1275,52 @@ class VibeIosClipboardCoordinator {
       );
     }
     if (!peek.hasContent) {
+      _pendingUpstreamReplay = null;
       return VibeIosClipboardSyncOutcome(
         trigger: trigger,
         kind: VibeIosClipboardSyncOutcomeKind.skippedEmpty,
+        changeCount: peek.changeCount,
+      );
+    }
+
+    // Replay an already-authorized local clipboard payload that was interrupted
+    // by a dead-socket reconnect without prompting iOS paste permission again.
+    final replay = _pendingUpstreamReplay;
+    if (replay != null) {
+      if (peek.changeCount == replay.changeCount) {
+        if (!_isSessionReady()) {
+          _pendingSessionReadySync = true;
+          return VibeIosClipboardSyncOutcome(
+            trigger: trigger,
+            kind: VibeIosClipboardSyncOutcomeKind.skippedNoSession,
+            changeCount: peek.changeCount,
+          );
+        }
+        try {
+          await _sendUpstreamClipboard(replay.jsonPayload);
+        } catch (_) {
+          return VibeIosClipboardSyncOutcome(
+            trigger: trigger,
+            kind: VibeIosClipboardSyncOutcomeKind.failed,
+            changeCount: peek.changeCount,
+          );
+        }
+        _recordSyncedCached(replay);
+        return VibeIosClipboardSyncOutcome(
+          trigger: trigger,
+          kind: replay.format == VibeIosClipboardFormat.png
+              ? VibeIosClipboardSyncOutcomeKind.syncedPng
+              : VibeIosClipboardSyncOutcomeKind.syncedText,
+          changeCount: replay.changeCount,
+        );
+      }
+      _pendingUpstreamReplay = null;
+    }
+
+    if (!_isAutoClipboardSyncEnabled()) {
+      return VibeIosClipboardSyncOutcome(
+        trigger: trigger,
+        kind: VibeIosClipboardSyncOutcomeKind.skippedDisabled,
         changeCount: peek.changeCount,
       );
     }
@@ -1209,6 +1374,18 @@ class VibeIosClipboardCoordinator {
             changeCount: read.changeCount,
           );
         }
+        if (!_isSessionReady()) {
+          // Transport disconnected / started reconnecting while the iOS paste
+          // alert was displayed. Stage the already-read payload for zero-prompt
+          // replay once `onSessionReady()` fires instead of writing to a dead
+          // socket and polluting `_lastSyncedChangeCount`.
+          _stageUpstreamReplay(read, jsonPayload);
+          return VibeIosClipboardSyncOutcome(
+            trigger: trigger,
+            kind: VibeIosClipboardSyncOutcomeKind.skippedNoSession,
+            changeCount: read.changeCount,
+          );
+        }
         try {
           await _sendUpstreamClipboard(jsonPayload);
         } catch (_) {
@@ -1218,7 +1395,7 @@ class VibeIosClipboardCoordinator {
             changeCount: read.changeCount,
           );
         }
-        _recordSynced(read);
+        _recordSynced(read, jsonPayload);
         return VibeIosClipboardSyncOutcome(
           trigger: trigger,
           kind: read.format == VibeIosClipboardFormat.png
@@ -1330,6 +1507,14 @@ class VibeIosClipboardCoordinator {
               changeCount: read.changeCount,
             );
           }
+          if (!_isSessionReady()) {
+            _stageUpstreamReplay(read, jsonPayload);
+            return VibeIosClipboardSyncOutcome(
+              trigger: trigger,
+              kind: VibeIosClipboardSyncOutcomeKind.skippedNoSession,
+              changeCount: read.changeCount,
+            );
+          }
           try {
             await _sendUpstreamClipboard(jsonPayload);
           } catch (_) {
@@ -1339,7 +1524,7 @@ class VibeIosClipboardCoordinator {
               changeCount: read.changeCount,
             );
           }
-          _recordSynced(read);
+          _recordSynced(read, jsonPayload);
           if (sendCmdV != null) {
             if (_pasteSettleDelay > Duration.zero) {
               await _delay(_pasteSettleDelay);
@@ -1444,6 +1629,8 @@ class VibeIosClipboardCoordinator {
       }
       _lastDeniedChangeCount = null;
       _lastTooLargeChangeCount = null;
+      _lastSentUpstream = null;
+      _pendingUpstreamReplay = null;
       return payload.format == VibeIosClipboardFormat.png
           ? VibeIosDownlinkOutcome.writtenPng
           : VibeIosDownlinkOutcome.writtenText;
@@ -1462,11 +1649,50 @@ class VibeIosClipboardCoordinator {
     return digest == _lastSyncedDigest || digest == _lastRemoteWriteDigest;
   }
 
-  void _recordSynced(VibeIosClipboardReadResult read) {
-    _lastSyncedChangeCount = read.changeCount;
-    if (read.digest != null && read.digest!.isNotEmpty) {
-      _lastSyncedDigest = read.digest;
+  void _stageUpstreamReplay(
+    VibeIosClipboardReadResult read,
+    String jsonPayload,
+  ) {
+    final format = read.format;
+    if (format == null) return;
+    _pendingUpstreamReplay = _VibeIosCachedUpstream(
+      changeCount: read.changeCount,
+      format: format,
+      jsonPayload: jsonPayload,
+      digest: read.digest,
+      capturedAt: _now(),
+    );
+    _pendingSessionReadySync = true;
+    // D5: Freshly-read local content supersedes any older staged remote downlink.
+    _pendingDownlink = null;
+  }
+
+  void _recordSynced(VibeIosClipboardReadResult read, String jsonPayload) {
+    final format = read.format ?? VibeIosClipboardFormat.text;
+    _recordSyncedCached(
+      _VibeIosCachedUpstream(
+        changeCount: read.changeCount,
+        format: format,
+        jsonPayload: jsonPayload,
+        digest: read.digest,
+        capturedAt: _now(),
+      ),
+    );
+  }
+
+  void _recordSyncedCached(_VibeIosCachedUpstream sent) {
+    _lastSyncedChangeCount = sent.changeCount;
+    if (sent.digest != null && sent.digest!.isNotEmpty) {
+      _lastSyncedDigest = sent.digest;
     }
+    _lastSentUpstream = _VibeIosCachedUpstream(
+      changeCount: sent.changeCount,
+      format: sent.format,
+      jsonPayload: sent.jsonPayload,
+      digest: sent.digest,
+      capturedAt: _now(),
+    );
+    _pendingUpstreamReplay = null;
     _lastDeniedChangeCount = null;
     _lastTooLargeChangeCount = null;
     // Once local iOS clipboard has been pushed upstream as the latest shared

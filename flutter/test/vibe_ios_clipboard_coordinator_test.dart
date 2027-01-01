@@ -292,6 +292,7 @@ void main() {
     late bool viewOnly;
     late bool clipboardPerm;
     late bool keyboardPerm;
+    late DateTime fakeNow;
     late VibeIosClipboardCoordinator coordinator;
 
     setUp(() {
@@ -305,6 +306,7 @@ void main() {
       viewOnly = false;
       clipboardPerm = true;
       keyboardPerm = true;
+      fakeNow = DateTime.utc(2027, 1, 1, 12, 0, 0);
       coordinator = VibeIosClipboardCoordinator(
         bridge: bridge,
         sendUpstreamClipboard: (payload) async => sentUpstream.add(payload),
@@ -318,6 +320,7 @@ void main() {
         foregroundDebounce: const Duration(milliseconds: 25),
         pasteSettleDelay: const Duration(milliseconds: 80),
         delayFn: (d) async => recordedDelays.add(d),
+        clock: () => fakeNow,
       );
     });
 
@@ -1410,6 +1413,251 @@ void main() {
           VibeIosClipboardSyncOutcomeKind.skippedUnchanged,
         );
         expect(bridge.writtenPayloads, isEmpty);
+      },
+    );
+
+    test(
+      'Real-device regression 1: resumed Allow -> dying socket reconnects -> Mac sends old snapshot -> onSessionReady replays copied text with ZERO second readClipboard prompt',
+      () async {
+        // Initial connected session synced changeCount 10.
+        bridge.nextPeek = const VibeIosClipboardPeek(
+          changeCount: 10,
+          hasStrings: true,
+          isActive: true,
+        );
+        bridge.nextRead = const VibeIosClipboardReadResult(
+          status: VibeIosClipboardReadStatus.ok,
+          changeCount: 10,
+          format: VibeIosClipboardFormat.text,
+          text: 'old text 10',
+          digest: 'd10',
+        );
+        await coordinator.onSessionReady();
+        expect(bridge.readCalls, 1);
+
+        // User switches away, copies new text (11), switches back while socket
+        // is silently dead (isSessionReady still true at t=0).
+        await coordinator.onAppLifecycleChanged(AppLifecycleState.paused);
+        bridge.nextPeek = const VibeIosClipboardPeek(
+          changeCount: 11,
+          hasStrings: true,
+          isActive: true,
+        );
+        bridge.nextRead = const VibeIosClipboardReadResult(
+          status: VibeIosClipboardReadStatus.ok,
+          changeCount: 11,
+          format: VibeIosClipboardFormat.text,
+          text: 'my newly copied text',
+          digest: 'd11',
+        );
+
+        final resumed =
+            await coordinator.onAppLifecycleChanged(AppLifecycleState.resumed);
+        expect(resumed!.kind, VibeIosClipboardSyncOutcomeKind.syncedText);
+        expect(bridge.readCalls, 2);
+        expect(sentUpstream.length, 2);
+
+        // 500ms later, dead socket triggers reconnect.
+        fakeNow = fakeNow.add(const Duration(milliseconds: 500));
+        sessionReady = false;
+        coordinator.onSessionReconnecting();
+        expect(coordinator.hasPendingUpstreamReplay, isTrue);
+        expect(coordinator.lastSyncedChangeCount, isNull);
+
+        // Reconnect succeeds; Mac server immediately pushes its old clipboard
+        // snapshot on subscribe BEFORE onSessionReady() runs.
+        sessionReady = true;
+        final snapDl = await coordinator.handleDownlinkClipboard(const {
+          'format': 'text',
+          'content': 'mac old clipboard snapshot',
+        });
+        expect(snapDl, VibeIosDownlinkOutcome.deferredBackground);
+        expect(bridge.writtenPayloads, isEmpty);
+
+        // onSessionReady() replays the already-authorized text over the new
+        // live connection with 0 extra readClipboard() calls and discards Mac's
+        // stale connect snapshot.
+        final reconnected = await coordinator.onSessionReady();
+        expect(reconnected.kind, VibeIosClipboardSyncOutcomeKind.syncedText);
+        expect(bridge.readCalls, 2); // ZERO second iOS permission prompt!
+        expect(sentUpstream.length, 3);
+        expect(jsonDecode(sentUpstream.last)['text'], 'my newly copied text');
+        expect(coordinator.hasPendingUpstreamReplay, isFalse);
+        expect(coordinator.hasPendingDownlink, isFalse);
+        expect(bridge.writtenPayloads, isEmpty);
+        expect(coordinator.lastSyncedChangeCount, 11);
+      },
+    );
+
+    test(
+      'Real-device regression 2: session enters reconnect WHILE iOS Allow Paste alert is open -> stages replay without polluting dedup -> replays on onSessionReady with 0 extra reads',
+      () async {
+        bridge.nextPeek = const VibeIosClipboardPeek(
+          changeCount: 20,
+          hasStrings: true,
+          isActive: true,
+        );
+        final readCompleter = Completer<VibeIosClipboardReadResult>();
+        bridge.onRead = () => readCompleter.future;
+
+        final resumeFuture =
+            coordinator.onAppLifecycleChanged(AppLifecycleState.resumed);
+        await Future<void>.delayed(Duration.zero);
+        expect(bridge.readCalls, 1);
+
+        // While the user is looking at the iOS "Allow Paste" system dialog,
+        // the background-suspended socket dies and enters reconnect.
+        sessionReady = false;
+        coordinator.onSessionReconnecting();
+
+        // User taps "Allow Paste" -> readClipboard() completes with text.
+        readCompleter.complete(
+          const VibeIosClipboardReadResult(
+            status: VibeIosClipboardReadStatus.ok,
+            changeCount: 20,
+            format: VibeIosClipboardFormat.text,
+            text: 'allowed during reconnect',
+            digest: 'd20',
+          ),
+        );
+
+        final resumeOutcome = await resumeFuture;
+        expect(
+          resumeOutcome!.kind,
+          VibeIosClipboardSyncOutcomeKind.skippedNoSession,
+        );
+        expect(sentUpstream, isEmpty);
+        expect(coordinator.lastSyncedChangeCount, isNull);
+        expect(coordinator.hasPendingUpstreamReplay, isTrue);
+
+        // Reconnect finishes -> onSessionReady() replays with 0 extra reads.
+        sessionReady = true;
+        bridge.onRead = null;
+        final readyOutcome = await coordinator.onSessionReady();
+        expect(readyOutcome.kind, VibeIosClipboardSyncOutcomeKind.syncedText);
+        expect(bridge.readCalls, 1);
+        expect(sentUpstream.length, 1);
+        expect(
+          jsonDecode(sentUpstream.single)['text'],
+          'allowed during reconnect',
+        );
+      },
+    );
+
+    test(
+      'Real-device regression 3: handleSmartPaste right after reconnect replays pendingUpstreamReplay with 0 extra reads, waits 80ms, then sends Cmd+V',
+      () async {
+        bridge.nextPeek = const VibeIosClipboardPeek(
+          changeCount: 30,
+          hasStrings: true,
+          isActive: true,
+        );
+        bridge.nextRead = const VibeIosClipboardReadResult(
+          status: VibeIosClipboardReadStatus.ok,
+          changeCount: 30,
+          format: VibeIosClipboardFormat.text,
+          text: 'smart paste replay',
+          digest: 'd30',
+        );
+        await coordinator.onAppLifecycleChanged(AppLifecycleState.resumed);
+        expect(bridge.readCalls, 1);
+
+        // Socket dies and reconnects within replay window.
+        fakeNow = fakeNow.add(const Duration(seconds: 2));
+        sessionReady = false;
+        coordinator.onSessionReconnecting();
+        sessionReady = true;
+
+        // User taps Paste immediately before onSessionReady() finishes.
+        var cmdVCalls = 0;
+        final pasteOutcome = await coordinator.handleSmartPaste(
+          sendCmdV: () async => cmdVCalls++,
+        );
+        expect(pasteOutcome, VibeIosSmartPasteOutcome.syncedTextAndSent);
+        expect(bridge.readCalls, 1); // ZERO second iOS prompt!
+        expect(sentUpstream.length, 2);
+        expect(jsonDecode(sentUpstream.last)['text'], 'smart paste replay');
+        expect(recordedDelays, [const Duration(milliseconds: 80)]);
+        expect(cmdVCalls, 1);
+        expect(coordinator.hasPendingUpstreamReplay, isFalse);
+      },
+    );
+
+    test(
+      'Real-device regression 4: reconnect >20s after last sync does NOT resurrect old phone clipboard',
+      () async {
+        bridge.nextPeek = const VibeIosClipboardPeek(
+          changeCount: 40,
+          hasStrings: true,
+          isActive: true,
+        );
+        bridge.nextRead = const VibeIosClipboardReadResult(
+          status: VibeIosClipboardReadStatus.ok,
+          changeCount: 40,
+          format: VibeIosClipboardFormat.text,
+          text: 'old phone clip',
+          digest: 'd40',
+        );
+        await coordinator.onSessionReady();
+        expect(sentUpstream.length, 1);
+
+        // 5 minutes later, random network blip triggers reconnect.
+        fakeNow = fakeNow.add(const Duration(minutes: 5));
+        sessionReady = false;
+        coordinator.onSessionReconnecting();
+        expect(coordinator.hasPendingUpstreamReplay, isFalse);
+        expect(coordinator.lastSyncedChangeCount, 40);
+
+        sessionReady = true;
+        final ready = await coordinator.onSessionReady();
+        expect(ready.kind, VibeIosClipboardSyncOutcomeKind.skippedUnchanged);
+        expect(sentUpstream.length, 1);
+        expect(bridge.readCalls, 1);
+      },
+    );
+
+    test(
+      'Real-device regression 5: copying newer local content during reconnect drops stale replay and uploads fresh content',
+      () async {
+        bridge.nextPeek = const VibeIosClipboardPeek(
+          changeCount: 50,
+          hasStrings: true,
+          isActive: true,
+        );
+        bridge.nextRead = const VibeIosClipboardReadResult(
+          status: VibeIosClipboardReadStatus.ok,
+          changeCount: 50,
+          format: VibeIosClipboardFormat.text,
+          text: 'first copy 50',
+          digest: 'd50',
+        );
+        await coordinator.onAppLifecycleChanged(AppLifecycleState.resumed);
+
+        fakeNow = fakeNow.add(const Duration(seconds: 1));
+        sessionReady = false;
+        coordinator.onSessionReconnecting();
+        expect(coordinator.hasPendingUpstreamReplay, isTrue);
+
+        // User copies newer text (changeCount -> 51) before reconnect finishes.
+        sessionReady = true;
+        bridge.nextPeek = const VibeIosClipboardPeek(
+          changeCount: 51,
+          hasStrings: true,
+          isActive: true,
+        );
+        bridge.nextRead = const VibeIosClipboardReadResult(
+          status: VibeIosClipboardReadStatus.ok,
+          changeCount: 51,
+          format: VibeIosClipboardFormat.text,
+          text: 'newer copy 51',
+          digest: 'd51',
+        );
+
+        final ready = await coordinator.onSessionReady();
+        expect(ready.kind, VibeIosClipboardSyncOutcomeKind.syncedText);
+        expect(jsonDecode(sentUpstream.last)['text'], 'newer copy 51');
+        expect(coordinator.lastSyncedChangeCount, 51);
+        expect(coordinator.hasPendingUpstreamReplay, isFalse);
       },
     );
   });
