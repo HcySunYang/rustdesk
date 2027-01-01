@@ -55,7 +55,7 @@
         {
           "id": "PG-2",
           "title": "共享 Pure Liquid Glass V2.1 令牌底座与全站弹窗/菜单/Toast 体系去紫重构（Flutter Common）",
-          "status": "todo",
+          "status": "done",
           "depends": [],
           "scope": "按规格 §1.3 & §4.1 升级双端共享基础视觉层（对照 Figma S00 / S08a-b / S09 / S10 / I08b）：① 重构 flutter/lib/common/vibe_glass/vibe_glass_theme.dart，将 Light/Dark/Cinema 令牌全面切换为零紫色黑曜水晶 × 钛银磨砂体系（新增熏黑曜石/霜白水晶主钮、微倒角磨砂次钮、实体苹果白键帽、黑曜/钛银开关令牌）；② 全面升级 vibe_glass_widgets.dart（含黑曜版 V-Prism 徽章与微倒角玻璃按钮）、vibe_glass_dialogs.dart（连接中 Loading 支持传入模糊设备封面背景、等待首帧、重连卡片、4 态 msgBox、4 态黑曜胶囊 Toast）、vibe_glass_form_dialogs.dart（连接密码、3 段平滑固定密码强度条、文件 4 弹窗）、vibe_takeover_dialogs.dart（零紫色接管确认弹窗）、vibe_glass_menu.dart（统一磨玻璃右键/下拉菜单）、vibe_glass_chat_overlay.dart（轻聊天浮窗）及 common.dart 中 macOS/iOS MyTheme 控件色板；③ 同步升级公共业务弹窗（vibe_auth_modal.dart、vibe_account_center_modal.dart、vibe_update_dialog.dart、vibe_contact_modal.dart、vibe_tailscale_security_dialogs.dart）；④ 更新 flutter/lib/common/vibe_l10n/ 全部中英双语文案（「快速连接」→「远程帮助」、封面更换/恢复默认等）；⑤ 在 flutter/test/vibe_legacy_ui_guard_test.dart 新增零紫蓝硬编码色值静态守卫并更新全套弹窗/主题组件测。",
           "refs": [

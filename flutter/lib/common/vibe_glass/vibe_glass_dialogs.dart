@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 
 import 'package:bot_toast/bot_toast.dart';
 import 'package:flutter/gestures.dart';
@@ -73,34 +74,29 @@ Color vibeSubWindowBorderColor(BuildContext context) {
   return glass.isDark ? glass.glassBorderInner : glass.glassBorderOuter;
 }
 
-/// Applies the unified macOS `VibeGlass` Material base theme (`L01` Panel 06),
-/// replacing legacy `#0071FF` / `Colors.blue` defaults across checkboxes,
-/// radios, switches, inputs, buttons, progress indicators, and menus.
+/// Applies the unified Pure Liquid Glass V2.1 Material base theme across macOS
+/// and iOS (Obsidian Crystal × Frosted Titanium, zero purple/blue defaults)
+/// covering checkboxes, radios, switches, inputs, buttons, progress bars, and menus.
 ThemeData applyVibeGlassMacOSTheme(ThemeData base, VibeGlassTheme glass) {
   final isDark = glass.isDark;
   final primary = glass.brandOrbitStart;
+  final onPrimary = glass.primaryCtaFg;
   final secondary = glass.brandOrbitEnd;
   final surfaceBg = isDark
-      ? const Color.fromRGBO(30, 40, 62, 0.94)
-      : const Color.fromRGBO(255, 255, 255, 0.94);
-  final inputFill = isDark
-      ? const Color.fromRGBO(15, 23, 42, 0.62)
-      : const Color.fromRGBO(255, 255, 255, 0.90);
+      ? const Color.fromRGBO(22, 25, 34, 0.96)
+      : const Color.fromRGBO(255, 255, 255, 0.96);
+  final inputFill = glass.surfaceInset;
   final inputBorderColor = isDark
-      ? const Color.fromRGBO(255, 255, 255, 0.16)
-      : const Color.fromRGBO(15, 23, 42, 0.12);
-  final secondaryBtnBg = isDark
-      ? const Color.fromRGBO(255, 255, 255, 0.08)
-      : const Color.fromRGBO(255, 255, 255, 0.88);
-  final secondaryBtnBorder = isDark
-      ? const Color.fromRGBO(255, 255, 255, 0.16)
+      ? const Color.fromRGBO(255, 255, 255, 0.14)
       : const Color.fromRGBO(15, 23, 42, 0.10);
+  final secondaryBtnBg = glass.secondaryBtnStart;
+  final secondaryBtnBorder = glass.secondaryBtnBorder;
   final unselectedBorder = isDark
       ? const Color.fromRGBO(255, 255, 255, 0.28)
-      : const Color.fromRGBO(148, 163, 184, 0.85);
+      : const Color.fromRGBO(126, 132, 146, 0.72);
   final hoverTint = isDark
       ? const Color.fromRGBO(255, 255, 255, 0.08)
-      : const Color.fromRGBO(99, 102, 241, 0.08);
+      : const Color.fromRGBO(15, 23, 42, 0.05);
   final progressTrack = isDark
       ? const Color.fromRGBO(255, 255, 255, 0.10)
       : const Color.fromRGBO(15, 23, 42, 0.08);
@@ -111,8 +107,8 @@ ThemeData applyVibeGlassMacOSTheme(ThemeData base, VibeGlassTheme glass) {
           secondary: secondary,
           error: glass.coral,
           surface: surfaceBg,
-          onPrimary: Colors.white,
-          onSecondary: const Color(0xFF0F172A),
+          onPrimary: onPrimary,
+          onSecondary: onPrimary,
           onError: Colors.white,
           onSurface: glass.textPrimary,
         )
@@ -121,8 +117,8 @@ ThemeData applyVibeGlassMacOSTheme(ThemeData base, VibeGlassTheme glass) {
           secondary: secondary,
           error: glass.coral,
           surface: surfaceBg,
-          onPrimary: Colors.white,
-          onSecondary: Colors.white,
+          onPrimary: onPrimary,
+          onSecondary: onPrimary,
           onError: Colors.white,
           onSurface: glass.textPrimary,
         );
@@ -172,9 +168,9 @@ ThemeData applyVibeGlassMacOSTheme(ThemeData base, VibeGlassTheme glass) {
     elevatedButtonTheme: ElevatedButtonThemeData(
       style: ElevatedButton.styleFrom(
         backgroundColor: primary,
-        foregroundColor: Colors.white,
-        disabledBackgroundColor: primary.withAlpha(isDark ? 70 : 90),
-        disabledForegroundColor: Colors.white.withAlpha(180),
+        foregroundColor: onPrimary,
+        disabledBackgroundColor: primary.withAlpha(isDark ? 65 : 85),
+        disabledForegroundColor: onPrimary.withAlpha(175),
         elevation: 0,
         shadowColor: Colors.transparent,
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -200,7 +196,7 @@ ThemeData applyVibeGlassMacOSTheme(ThemeData base, VibeGlassTheme glass) {
     ),
     textButtonTheme: TextButtonThemeData(
       style: TextButton.styleFrom(
-        foregroundColor: primary,
+        foregroundColor: glass.textPrimary,
         disabledForegroundColor: glass.textMuted,
         splashFactory: NoSplash.splashFactory,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
@@ -225,9 +221,9 @@ ThemeData applyVibeGlassMacOSTheme(ThemeData base, VibeGlassTheme glass) {
         }
         return isDark
             ? const Color.fromRGBO(255, 255, 255, 0.06)
-            : const Color.fromRGBO(255, 255, 255, 0.90);
+            : const Color.fromRGBO(255, 255, 255, 0.94);
       }),
-      checkColor: const WidgetStatePropertyAll<Color>(Colors.white),
+      checkColor: WidgetStatePropertyAll<Color>(onPrimary),
     ),
     radioTheme: RadioThemeData(
       splashRadius: 0,
@@ -243,17 +239,20 @@ ThemeData applyVibeGlassMacOSTheme(ThemeData base, VibeGlassTheme glass) {
     ),
     switchTheme: SwitchThemeData(
       splashRadius: 0,
-      thumbColor: const WidgetStatePropertyAll<Color>(Colors.white),
+      thumbColor: WidgetStateProperty.resolveWith<Color?>((states) {
+        if (states.contains(WidgetState.selected)) {
+          return glass.switchOnThumb;
+        }
+        return Colors.white;
+      }),
       trackColor: WidgetStateProperty.resolveWith<Color?>((states) {
         if (states.contains(WidgetState.disabled)) {
           return glass.divider;
         }
         if (states.contains(WidgetState.selected)) {
-          return primary;
+          return glass.switchOnTrackStart;
         }
-        return isDark
-            ? const Color.fromRGBO(255, 255, 255, 0.16)
-            : const Color(0xFFCBD5E1);
+        return glass.switchOffTrack;
       }),
       trackOutlineColor:
           const WidgetStatePropertyAll<Color>(Colors.transparent),
@@ -285,40 +284,34 @@ class _VibeGlassSurfaceBox extends StatelessWidget {
     required this.child,
     this.borderRadius = 20,
     this.padding = const EdgeInsets.all(20),
-    this.borderColor,
-    this.shadows,
   });
 
   final Widget child;
   final double borderRadius;
   final EdgeInsetsGeometry padding;
-  final Color? borderColor;
-  final List<BoxShadow>? shadows;
 
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
     final isDark = glass.isDark;
     final baseFill = isDark
-        ? const Color.fromRGBO(30, 40, 62, 0.93)
-        : const Color.fromRGBO(255, 255, 255, 0.94);
-    final outerBorder = borderColor ??
-        (isDark
-            ? const Color.fromRGBO(255, 255, 255, 0.16)
-            : const Color.fromRGBO(15, 23, 42, 0.09));
+        ? const Color.fromRGBO(22, 25, 34, 0.95)
+        : const Color.fromRGBO(255, 255, 255, 0.95);
+    final outerBorder = isDark
+        ? const Color.fromRGBO(255, 255, 255, 0.13)
+        : const Color.fromRGBO(15, 23, 42, 0.08);
     final innerHighlight = isDark
-        ? const Color.fromRGBO(255, 255, 255, 0.08)
-        : const Color.fromRGBO(255, 255, 255, 0.85);
-    final boxShadows = shadows ??
-        [
-          BoxShadow(
-            color: isDark
-                ? const Color.fromRGBO(2, 6, 23, 0.52)
-                : const Color.fromRGBO(15, 23, 42, 0.13),
-            blurRadius: 28,
-            offset: const Offset(0, 12),
-          ),
-        ];
+        ? const Color.fromRGBO(255, 255, 255, 0.07)
+        : const Color.fromRGBO(255, 255, 255, 0.88);
+    final boxShadows = [
+      BoxShadow(
+        color: isDark
+            ? const Color.fromRGBO(0, 0, 0, 0.56)
+            : const Color.fromRGBO(15, 23, 42, 0.12),
+        blurRadius: 28,
+        offset: const Offset(0, 12),
+      ),
+    ];
 
     return Container(
       decoration: BoxDecoration(
@@ -334,16 +327,16 @@ class _VibeGlassSurfaceBox extends StatelessWidget {
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            stops: const [0.0, 0.42, 1.0],
+            stops: const [0.0, 0.40, 1.0],
             colors: isDark
                 ? const [
-                    Color.fromRGBO(255, 255, 255, 0.07),
+                    Color.fromRGBO(255, 255, 255, 0.06),
                     Color.fromRGBO(255, 255, 255, 0.0),
                     Color.fromRGBO(255, 255, 255, 0.0),
                   ]
                 : const [
-                    Color.fromRGBO(255, 255, 255, 0.65),
-                    Color.fromRGBO(255, 255, 255, 0.05),
+                    Color.fromRGBO(255, 255, 255, 0.72),
+                    Color.fromRGBO(255, 255, 255, 0.04),
                     Color.fromRGBO(255, 255, 255, 0.0),
                   ],
           ),
@@ -407,42 +400,47 @@ class _VibeGlassDialogButtonState extends State<VibeGlassDialogButton> {
     switch (widget.variant) {
       case VibeGlassButtonVariant.primary:
         if (enabled) {
-          gradient = glass.orbitGradient;
+          gradient = glass.primaryCtaGradient;
+          borderColor = isDark
+              ? const Color.fromRGBO(255, 255, 255, 0.30)
+              : glass.primaryCtaTopHighlight;
           shadows = [
             BoxShadow(
-              color: glass.brandOrbitStart.withAlpha(_hovered ? 96 : 60),
-              blurRadius: _hovered ? 14 : 10,
-              offset: const Offset(0, 4),
+              color: isDark
+                  ? Color.fromRGBO(255, 255, 255, _hovered ? 0.14 : 0.08)
+                  : Color.fromRGBO(17, 19, 24, _hovered ? 0.24 : 0.14),
+              blurRadius: _hovered ? 12 : 8,
+              offset: const Offset(0, 3),
             ),
           ];
-          fgColor = Colors.white;
+          fgColor = glass.primaryCtaFg;
         } else {
           bgColor = glass.brandOrbitStart.withAlpha(isDark ? 65 : 85);
-          fgColor = Colors.white.withAlpha(170);
+          fgColor = glass.primaryCtaFg.withAlpha(170);
         }
         break;
       case VibeGlassButtonVariant.secondary:
-        final baseBg = isDark
-            ? const Color.fromRGBO(255, 255, 255, 0.08)
-            : const Color.fromRGBO(255, 255, 255, 0.88);
-        bgColor = enabled && _hovered
-            ? Color.alphaBlend(
-                (isDark ? Colors.white : glass.brandOrbitStart)
-                    .withAlpha(isDark ? 16 : 14),
-                baseBg,
-              )
-            : baseBg;
+        if (enabled && !_hovered) {
+          gradient = glass.secondaryBtnGradient;
+        } else {
+          final baseBg = glass.secondaryBtnStart;
+          bgColor = enabled && _hovered
+              ? Color.alphaBlend(
+                  (isDark ? Colors.white : glass.textPrimary)
+                      .withAlpha(isDark ? 16 : 10),
+                  baseBg,
+                )
+              : baseBg;
+        }
         borderColor = enabled && _hovered
-            ? glass.brandOrbitStart.withAlpha(isDark ? 120 : 85)
-            : (isDark
-                ? const Color.fromRGBO(255, 255, 255, 0.16)
-                : const Color.fromRGBO(15, 23, 42, 0.10));
+            ? (isDark
+                ? const Color.fromRGBO(255, 255, 255, 0.26)
+                : const Color.fromRGBO(15, 23, 42, 0.18))
+            : glass.secondaryBtnBorder;
         fgColor = enabled ? glass.textPrimary : glass.textMuted;
         break;
       case VibeGlassButtonVariant.danger:
-        final dangerBase = isDark
-            ? const Color.fromRGBO(244, 63, 94, 0.90)
-            : const Color.fromRGBO(225, 29, 72, 0.92);
+        final dangerBase = glass.coral;
         bgColor = enabled
             ? (_hovered
                 ? Color.alphaBlend(Colors.white.withAlpha(18), dangerBase)
@@ -831,10 +829,12 @@ class _VibeOrbitSpinnerState extends State<VibeOrbitSpinner>
                 painter: _VibeOrbitRingPainter(
                   progress: _controller.value,
                   startColor: glass.brandOrbitStart,
-                  endColor: glass.brandOrbitEnd,
+                  endColor: glass.isDark
+                      ? const Color(0xFF9CA3AF)
+                      : const Color(0xFF525866),
                   trackColor: glass.isDark
                       ? const Color.fromRGBO(255, 255, 255, 0.12)
-                      : const Color.fromRGBO(99, 102, 241, 0.14),
+                      : const Color.fromRGBO(15, 23, 42, 0.10),
                   strokeWidth: widget.strokeWidth,
                 ),
               );
@@ -1142,7 +1142,59 @@ class _VibeGlassConnectionCard extends StatelessWidget {
   }
 }
 
-/// Centered connecting / verifying glass card (`L01` Panel 01).
+/// Full-bleed blurred device cover backdrop layered behind [VibeGlassLoadingCard]
+/// and [VibeGlassWaitingFrameCard] (`S08a` / `S08b` / `I08a`).
+///
+/// Uses [ImageFiltered] directly on the static device cover image rather than
+/// per-frame canvas blur so 60fps remote video stays stutter-free.
+class _VibeBlurredCoverBackdrop extends StatelessWidget {
+  const _VibeBlurredCoverBackdrop({
+    this.coverBytes,
+    this.backgroundCover,
+  });
+
+  final Uint8List? coverBytes;
+  final Widget? backgroundCover;
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    final Widget source = backgroundCover ??
+        Image.memory(
+          coverBytes!,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          filterQuality: FilterQuality.low,
+          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+        );
+
+    final scrim = glass.isDark
+        ? const Color.fromRGBO(15, 17, 23, 0.48)
+        : const Color.fromRGBO(246, 247, 251, 0.34);
+
+    return Positioned.fill(
+      key: VibeGlassLoadingCard.coverBackdropKey,
+      child: ClipRect(
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            Transform.scale(
+              scale: 1.08,
+              child: ImageFiltered(
+                imageFilter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+                child: source,
+              ),
+            ),
+            ColoredBox(color: scrim),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Centered connecting / verifying glass card (`S08a` / `S08b` / `I08a`),
+/// optionally layered over a blurred device cover image during initial connect.
 class VibeGlassLoadingCard extends StatefulWidget {
   const VibeGlassLoadingCard({
     super.key,
@@ -1151,13 +1203,25 @@ class VibeGlassLoadingCard extends StatefulWidget {
     this.showCancel = true,
     this.cancelLabel,
     this.onCancel,
+    this.coverBytes,
+    this.backgroundCover,
   });
+
+  static const Key coverBackdropKey = ValueKey('vibe-loading-cover-backdrop');
 
   final String title;
   final String? subtitle;
   final bool showCancel;
   final String? cancelLabel;
   final VoidCallback? onCancel;
+
+  /// Optional encoded device cover image bytes (JPEG/PNG/WebP) blurred behind
+  /// the connecting card to eliminate blank-screen flash before first video frame.
+  final Uint8List? coverBytes;
+
+  /// Optional custom cover widget blurred behind the connecting card (takes
+  /// precedence over [coverBytes]).
+  final Widget? backgroundCover;
 
   @override
   State<VibeGlassLoadingCard> createState() => _VibeGlassLoadingCardState();
@@ -1188,6 +1252,24 @@ class _VibeGlassLoadingCardState extends State<VibeGlassLoadingCard> {
     final l10n = context.vibeL10n;
     final resolvedTitle =
         widget.title.trim().isEmpty ? l10n.dialogLoadingFallback : widget.title;
+    final hasCover = widget.backgroundCover != null ||
+        (widget.coverBytes != null && widget.coverBytes!.isNotEmpty);
+
+    final card = _VibeGlassConnectionCard(
+      title: resolvedTitle,
+      subtitle: widget.subtitle,
+      actions: [
+        if (widget.showCancel)
+          VibeGlassDialogButton(
+            label: widget.cancelLabel ?? l10n.commonCancel,
+            variant: VibeGlassButtonVariant.secondary,
+            pill: true,
+            minHeight: 30,
+            horizontalPadding: 20,
+            onPressed: widget.onCancel,
+          ),
+      ],
+    );
 
     return FocusScope(
       node: _scopeNode,
@@ -1201,21 +1283,18 @@ class _VibeGlassLoadingCardState extends State<VibeGlassLoadingCard> {
         }
         return KeyEventResult.ignored;
       },
-      child: _VibeGlassConnectionCard(
-        title: resolvedTitle,
-        subtitle: widget.subtitle,
-        actions: [
-          if (widget.showCancel)
-            VibeGlassDialogButton(
-              label: widget.cancelLabel ?? l10n.commonCancel,
-              variant: VibeGlassButtonVariant.secondary,
-              pill: true,
-              minHeight: 30,
-              horizontalPadding: 20,
-              onPressed: widget.onCancel,
-            ),
-        ],
-      ),
+      child: hasCover
+          ? Stack(
+              fit: StackFit.expand,
+              children: [
+                _VibeBlurredCoverBackdrop(
+                  coverBytes: widget.coverBytes,
+                  backgroundCover: widget.backgroundCover,
+                ),
+                card,
+              ],
+            )
+          : card,
     );
   }
 }
@@ -1328,8 +1407,8 @@ class VibeGlassReconnectCard extends StatelessWidget {
   }
 }
 
-/// Seamless stage-2 "Connected · Waiting for first frame" card (`L01` Panel 02),
-/// replacing the legacy 50px green checkmark + "Successful" modal.
+/// Seamless stage-2 "Connected · Waiting for first frame" card (`S08a` / `S08b`),
+/// optionally continuing the blurred device cover backdrop from initial connect.
 class VibeGlassWaitingFrameCard extends StatefulWidget {
   const VibeGlassWaitingFrameCard({
     super.key,
@@ -1337,12 +1416,16 @@ class VibeGlassWaitingFrameCard extends StatefulWidget {
     this.title,
     this.cancelLabel,
     this.onCancel,
+    this.coverBytes,
+    this.backgroundCover,
   });
 
   final String message;
   final String? title;
   final String? cancelLabel;
   final VoidCallback? onCancel;
+  final Uint8List? coverBytes;
+  final Widget? backgroundCover;
 
   @override
   State<VibeGlassWaitingFrameCard> createState() =>
@@ -1379,6 +1462,110 @@ class _VibeGlassWaitingFrameCardState extends State<VibeGlassWaitingFrameCard> {
         math.max(240.0, (media?.size.width ?? 1024.0) - 32.0);
     final maxCardWidth = math.min(328.0, availableWidth);
     final minCardWidth = math.min(300.0, maxCardWidth);
+    final hasCover = widget.backgroundCover != null ||
+        (widget.coverBytes != null && widget.coverBytes!.isNotEmpty);
+
+    final Widget card = Center(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Material(
+          type: MaterialType.transparency,
+          child: ConstrainedBox(
+            constraints:
+                BoxConstraints(minWidth: minCardWidth, maxWidth: maxCardWidth),
+            child: _VibeGlassSurfaceBox(
+              borderRadius: glass.windowRadius,
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      _MiniStepPill(
+                        label: l10n.dialogStepChannelReady,
+                        fg: glass.mint,
+                        bg: glass.mintSoft,
+                        border: glass.mint.withAlpha(glass.isDark ? 76 : 62),
+                      ),
+                      Text(
+                        '→',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: glass.textMuted,
+                        ),
+                      ),
+                      _MiniStepPill(
+                        label: l10n.dialogStepWaitingFrame,
+                        fg: glass.textPrimary,
+                        bg: glass.surfaceInset,
+                        border: glass.borderHairline,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 26,
+                        height: 26,
+                        decoration: BoxDecoration(
+                          color: glass.mintSoft,
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(
+                            color: glass.mint.withAlpha(glass.isDark ? 76 : 64),
+                          ),
+                        ),
+                        child: Icon(
+                          Icons.desktop_mac_rounded,
+                          size: 15,
+                          color: glass.mint,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        widget.title ?? l10n.dialogConnectedTitle,
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          color: glass.textPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    widget.message,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: glass.textSecondary,
+                      height: 1.45,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  const VibeOrbitLinearProgress(height: 4),
+                  const SizedBox(height: 14),
+                  VibeGlassDialogButton(
+                    label: widget.cancelLabel ?? l10n.commonCancel,
+                    variant: VibeGlassButtonVariant.secondary,
+                    pill: true,
+                    minHeight: 30,
+                    horizontalPadding: 20,
+                    onPressed: widget.onCancel,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
 
     return FocusScope(
       node: _scopeNode,
@@ -1392,109 +1579,18 @@ class _VibeGlassWaitingFrameCardState extends State<VibeGlassWaitingFrameCard> {
         }
         return KeyEventResult.ignored;
       },
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Material(
-            type: MaterialType.transparency,
-            child: ConstrainedBox(
-              constraints:
-                  BoxConstraints(minWidth: minCardWidth, maxWidth: maxCardWidth),
-              child: _VibeGlassSurfaceBox(
-                borderRadius: glass.windowRadius,
-                padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Wrap(
-                      alignment: WrapAlignment.center,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 6,
-                      runSpacing: 4,
-                      children: [
-                        _MiniStepPill(
-                          label: l10n.dialogStepChannelReady,
-                          fg: glass.mint,
-                          bg: glass.mintSoft,
-                          border: glass.mint.withAlpha(glass.isDark ? 76 : 62),
-                        ),
-                        Text(
-                          '→',
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: glass.textMuted,
-                          ),
-                        ),
-                        _MiniStepPill(
-                          label: l10n.dialogStepWaitingFrame,
-                          fg: glass.brandOrbitStart,
-                          bg: glass.brandSoft,
-                          border: glass.brandOrbitStart
-                              .withAlpha(glass.isDark ? 80 : 60),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 26,
-                          height: 26,
-                          decoration: BoxDecoration(
-                            color: glass.mintSoft,
-                            borderRadius: BorderRadius.circular(9),
-                            border: Border.all(
-                              color:
-                                  glass.mint.withAlpha(glass.isDark ? 76 : 64),
-                            ),
-                          ),
-                          child: Icon(
-                            Icons.desktop_mac_rounded,
-                            size: 15,
-                            color: glass.mint,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          widget.title ?? l10n.dialogConnectedTitle,
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                            color: glass.textPrimary,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      widget.message,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: glass.textSecondary,
-                        height: 1.45,
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    const VibeOrbitLinearProgress(height: 4),
-                    const SizedBox(height: 14),
-                    VibeGlassDialogButton(
-                      label: widget.cancelLabel ?? l10n.commonCancel,
-                      variant: VibeGlassButtonVariant.secondary,
-                      pill: true,
-                      minHeight: 30,
-                      horizontalPadding: 20,
-                      onPressed: widget.onCancel,
-                    ),
-                  ],
+      child: hasCover
+          ? Stack(
+              fit: StackFit.expand,
+              children: [
+                _VibeBlurredCoverBackdrop(
+                  coverBytes: widget.coverBytes,
+                  backgroundCover: widget.backgroundCover,
                 ),
-              ),
-            ),
-          ),
-        ),
-      ),
+                card,
+              ],
+            )
+          : card,
     );
   }
 }
@@ -1571,11 +1667,27 @@ class VibeGlassMsgBoxContent extends StatelessWidget {
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
     final severity = resolveVibeMsgSeverity(type);
-    final (Color accent, Color softBg) = switch (severity) {
-      VibeGlassMsgSeverity.error => (glass.coral, glass.coralSoft),
-      VibeGlassMsgSeverity.warning => (glass.amber, glass.amberSoft),
-      VibeGlassMsgSeverity.success => (glass.mint, glass.mintSoft),
-      VibeGlassMsgSeverity.info => (glass.brandOrbitStart, glass.brandSoft),
+    final (Color accent, Color softBg, Color borderColor) = switch (severity) {
+      VibeGlassMsgSeverity.error => (
+          glass.coral,
+          glass.coralSoft,
+          glass.coral.withAlpha(glass.isDark ? 82 : 64),
+        ),
+      VibeGlassMsgSeverity.warning => (
+          glass.amber,
+          glass.amberSoft,
+          glass.amber.withAlpha(glass.isDark ? 82 : 64),
+        ),
+      VibeGlassMsgSeverity.success => (
+          glass.mint,
+          glass.mintSoft,
+          glass.mint.withAlpha(glass.isDark ? 82 : 64),
+        ),
+      VibeGlassMsgSeverity.info => (
+          glass.textPrimary,
+          glass.surfaceInset,
+          glass.borderHairline,
+        ),
     };
 
     return Row(
@@ -1588,7 +1700,7 @@ class VibeGlassMsgBoxContent extends StatelessWidget {
             color: softBg,
             borderRadius: BorderRadius.circular(glass.controlRadius),
             border: Border.all(
-              color: accent.withAlpha(glass.isDark ? 82 : 64),
+              color: borderColor,
               width: 1,
             ),
           ),
@@ -1689,7 +1801,9 @@ class VibeSelectableLinkText extends StatelessWidget {
   }
 }
 
-/// Compact floating frosted capsule toast (`L01` Panel 05), zero BackdropFilter.
+/// Unified Obsidian translucent frosted capsule toast (`S08a` / `S08b` / `I08b`),
+/// high-contrast on both Light workbenches and Dark 60fps remote canvases with
+/// zero per-frame blur.
 class VibeGlassToastBanner extends StatelessWidget {
   const VibeGlassToastBanner({
     super.key,
@@ -1703,38 +1817,18 @@ class VibeGlassToastBanner extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
-    final isDark = glass.isDark;
 
-    final (IconData icon, Color iconColor, Color badgeBg, Color borderColor) =
-        switch (tone) {
-      VibeToastTone.success => (
-          Icons.check_circle_outline_rounded,
-          glass.mint,
-          glass.mintSoft,
-          glass.mint.withAlpha(isDark ? 90 : 75),
-        ),
-      VibeToastTone.warning => (
-          Icons.warning_amber_rounded,
-          glass.amber,
-          glass.amberSoft,
-          glass.amber.withAlpha(isDark ? 90 : 78),
-        ),
-      VibeToastTone.error => (
-          Icons.cancel_outlined,
-          glass.coral,
-          glass.coralSoft,
-          glass.coral.withAlpha(isDark ? 95 : 82),
-        ),
-      VibeToastTone.neutral => (
-          Icons.info_outline_rounded,
-          glass.textSecondary,
-          isDark
-              ? const Color.fromRGBO(255, 255, 255, 0.10)
-              : const Color.fromRGBO(15, 23, 42, 0.06),
-          isDark
-              ? const Color.fromRGBO(255, 255, 255, 0.16)
-              : const Color.fromRGBO(15, 23, 42, 0.10),
-        ),
+    // Unified dark obsidian surface with semantic indicator colors matching S08a-b & I08b.
+    const Color neutralDot = Color(0xFF9CA3AF);
+    const Color successDot = Color(0xFF34D399);
+    const Color warningDot = Color(0xFFFBBF24);
+    const Color errorDot = Color(0xFFFB7185);
+
+    final (IconData icon, Color accentColor) = switch (tone) {
+      VibeToastTone.success => (Icons.check_circle_rounded, successDot),
+      VibeToastTone.warning => (Icons.warning_amber_rounded, warningDot),
+      VibeToastTone.error => (Icons.cancel_rounded, errorDot),
+      VibeToastTone.neutral => (Icons.info_rounded, neutralDot),
     };
 
     final media = MediaQuery.maybeOf(context);
@@ -1747,30 +1841,32 @@ class VibeGlassToastBanner extends StatelessWidget {
       type: MaterialType.transparency,
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: maxBannerWidth),
-        child: _VibeGlassSurfaceBox(
-          borderRadius: 999,
-          padding: const EdgeInsets.fromLTRB(8, 7, 14, 7),
-          borderColor: borderColor,
-          shadows: [
-            BoxShadow(
-              color: isDark
-                  ? const Color.fromRGBO(2, 6, 23, 0.42)
-                  : const Color.fromRGBO(15, 23, 42, 0.10),
-              blurRadius: 18,
-              offset: const Offset(0, 6),
-            ),
-          ],
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(10, 8, 15, 8),
+          decoration: BoxDecoration(
+            color: glass.toastSurface,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: glass.toastBorder, width: 1),
+            boxShadow: const [
+              BoxShadow(
+                color: Color.fromRGBO(0, 0, 0, 0.28),
+                blurRadius: 18,
+                offset: Offset(0, 6),
+              ),
+            ],
+          ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                width: 22,
-                height: 22,
+                width: 20,
+                height: 20,
                 decoration: BoxDecoration(
-                  color: badgeBg,
+                  color: accentColor.withAlpha(36),
                   shape: BoxShape.circle,
                 ),
-                child: Icon(icon, size: 14, color: iconColor),
+                alignment: Alignment.center,
+                child: Icon(icon, size: 13.5, color: accentColor),
               ),
               const SizedBox(width: 8),
               Flexible(
@@ -1782,7 +1878,7 @@ class VibeGlassToastBanner extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w500,
-                    color: glass.textPrimary,
+                    color: glass.toastText,
                     height: 1.35,
                     decoration: TextDecoration.none,
                   ),

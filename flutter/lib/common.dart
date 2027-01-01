@@ -263,18 +263,18 @@ class ColorThemeExtension extends ThemeExtension<ColorThemeExtension> {
 class MyTheme {
   MyTheme._();
 
-  static const Color grayBg = Color(0xFFEFEFF2);
-  static const Color accent = Color(0xFF0071FF);
-  static const Color accent50 = Color(0x770071FF);
-  static const Color accent80 = Color(0xAA0071FF);
-  static const Color canvasColor = Color(0xFF212121);
-  static const Color border = Color(0xFFCCCCCC);
-  static const Color idColor = Color(0xFF00B6F0);
+  static const Color grayBg = Color(0xFFF6F7FB);
+  static const Color accent = Color(0xFF1F2229);
+  static const Color accent50 = Color(0x801F2229);
+  static const Color accent80 = Color(0xCC1F2229);
+  static const Color canvasColor = Color(0xFF161922);
+  static const Color border = Color(0xFFE2E4EA);
+  static const Color idColor = Color(0xFF525866);
   static const Color darkGray = Color.fromARGB(255, 148, 148, 148);
-  static const Color cmIdColor = Color(0xFF21790B);
-  static const Color dark = Colors.black87;
-  static const Color button = Color(0xFF2C8CFF);
-  static const Color hoverBorder = Color(0xFF999999);
+  static const Color cmIdColor = Color(0xFF059669);
+  static const Color dark = Color(0xFF111318);
+  static const Color button = Color(0xFF2C2F36);
+  static const Color hoverBorder = Color(0xFF9CA3AF);
 
   // ListTile
   static const ListTileThemeData listTileTheme = ListTileThemeData(
@@ -469,7 +469,7 @@ class MyTheme {
         style:
             MenuStyle(backgroundColor: MaterialStatePropertyAll(Colors.white))),
     colorScheme: ColorScheme.light(
-        primary: Colors.blue, secondary: accent, background: grayBg),
+        primary: Color(0xFF1F2229), secondary: accent, background: grayBg),
     popupMenuTheme: PopupMenuThemeData(
         color: Colors.white,
         shape: RoundedRectangleBorder(
@@ -582,9 +582,9 @@ class MyTheme {
         style: MenuStyle(
             backgroundColor: MaterialStatePropertyAll(Color(0xFF121212)))),
     colorScheme: ColorScheme.dark(
-      primary: Colors.blue,
-      secondary: accent,
-      background: Color(0xFF24252B),
+      primary: Color(0xFFF3F4F6),
+      secondary: Color(0xFFD1D5DB),
+      background: Color(0xFF161922),
     ),
     popupMenuTheme: PopupMenuThemeData(
         shape: RoundedRectangleBorder(
@@ -935,7 +935,8 @@ class OverlayDialogManager {
       {bool clickMaskDismiss = false,
       bool showCancel = true,
       VoidCallback? onCancel,
-      String? tag}) {
+      String? tag,
+      Uint8List? coverBytes}) {
     if (tag == null) {
       tag = _tagCount.toString();
       _tagCount++;
@@ -954,6 +955,7 @@ class OverlayDialogManager {
           showCancel: showCancel,
           cancelLabel: translate('Cancel'),
           onCancel: showCancel ? cancel : null,
+          coverBytes: coverBytes,
         );
       }
 

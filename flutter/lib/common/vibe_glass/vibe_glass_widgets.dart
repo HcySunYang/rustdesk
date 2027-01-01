@@ -5,7 +5,8 @@ import 'package:flutter/material.dart';
 
 import 'vibe_glass_theme.dart';
 
-/// Full-canvas backdrop with Cloud Nebula Light / Deep Orbit Dark radial aurora glows.
+/// Full-canvas backdrop with restrained Titanium Pearl (Light) / Deep Obsidian
+/// (Dark) atmospheric luminance gradients — zero purple / zero neon cyan.
 class VibeAuroraBackdrop extends StatelessWidget {
   const VibeAuroraBackdrop({
     super.key,
@@ -48,26 +49,26 @@ class _VibeAuroraPainter extends CustomPainter {
     }
 
     final longest = math.max(size.width, size.height);
-    // Upper-left / top-center cool cyan-blue nebula glow
+    // Subtle upper-left cool titanium mist
     drawGlow(
       Offset(size.width * 0.24, size.height * 0.10),
       longest * 0.56,
       glass.auroraPrimary,
-      glass.isDark ? 0.90 : 0.95,
+      glass.isDark ? 0.85 : 0.90,
     );
-    // Upper-center subtle mint glow matching M01 / M01-Dark header
+    // Subtle upper-center pearl / slate highlight
     drawGlow(
       Offset(size.width * 0.58, size.height * 0.16),
       longest * 0.42,
       glass.auroraMint,
-      glass.isDark ? 0.80 : 0.72,
+      glass.isDark ? 0.65 : 0.55,
     );
-    // Bottom-right lavender / deep violet orbit glow
+    // Soft bottom-right obsidian / silver ambient depth
     drawGlow(
       Offset(size.width * 0.88, size.height * 0.88),
       longest * 0.56,
       glass.auroraSecondary,
-      glass.isDark ? 0.92 : 0.90,
+      glass.isDark ? 0.85 : 0.80,
     );
   }
 
@@ -123,15 +124,16 @@ class _VibeGlassCardState extends State<VibeGlassCard> {
         (widget.elevated ? glass.glassElevated : glass.glassSurface);
     final fill = widget.hoverable && _hovered
         ? Color.alphaBlend(
-            (glass.isDark ? Colors.white : glass.brandOrbitStart)
-                .withAlpha(glass.isDark ? 12 : 8),
+            (glass.isDark ? Colors.white : glass.textPrimary)
+                .withAlpha(glass.isDark ? 10 : 6),
             baseFill,
           )
         : baseFill;
     final innerBorder = widget.borderColor ??
         (widget.hoverable && _hovered
             ? Color.alphaBlend(
-                glass.brandOrbitStart.withAlpha(glass.isDark ? 95 : 70),
+                (glass.isDark ? Colors.white : glass.textPrimary)
+                    .withAlpha(glass.isDark ? 36 : 24),
                 glass.glassBorderInner,
               )
             : glass.glassBorderInner);
@@ -185,7 +187,8 @@ class _VibeGlassCardState extends State<VibeGlassCard> {
   }
 }
 
-/// Primary starlight gradient CTA button (e.g. "进入桌面").
+/// Primary Pure Liquid Glass CTA button: Smoked Obsidian Glass in Light mode
+/// and Frosted White Crystal Glass in Dark / Cinema mode (e.g. "进入桌面").
 class VibeOrbitButton extends StatefulWidget {
   const VibeOrbitButton({
     super.key,
@@ -215,6 +218,7 @@ class _VibeOrbitButtonState extends State<VibeOrbitButton> {
     final glass = VibeGlassTheme.of(context);
     final enabled = widget.onPressed != null;
     final radius = widget.borderRadius ?? glass.controlRadius;
+    final fgColor = enabled ? glass.primaryCtaFg : glass.textMuted;
 
     return MouseRegion(
       cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
@@ -235,16 +239,25 @@ class _VibeOrbitButtonState extends State<VibeOrbitButton> {
             duration: const Duration(milliseconds: 140),
             padding: widget.padding,
             decoration: BoxDecoration(
-              gradient: enabled ? glass.orbitGradient : null,
-              color: enabled ? null : glass.glassSurface,
+              gradient: enabled ? glass.primaryCtaGradient : null,
+              color: enabled ? null : glass.surfaceInset,
               borderRadius: BorderRadius.circular(radius),
+              border: enabled
+                  ? Border.all(
+                      color: glass.isDark
+                          ? const Color.fromRGBO(255, 255, 255, 0.32)
+                          : glass.primaryCtaTopHighlight,
+                      width: 0.75,
+                    )
+                  : Border.all(color: glass.borderHairline, width: 1),
               boxShadow: enabled
                   ? [
                       BoxShadow(
-                        color: glass.brandOrbitStart
-                            .withAlpha(_hovered ? 95 : 58),
-                        blurRadius: _hovered ? 16 : 10,
-                        offset: const Offset(0, 4),
+                        color: glass.isDark
+                            ? Color.fromRGBO(255, 255, 255, _hovered ? 0.14 : 0.08)
+                            : Color.fromRGBO(17, 19, 24, _hovered ? 0.24 : 0.16),
+                        blurRadius: _hovered ? 14 : 9,
+                        offset: const Offset(0, 3),
                       ),
                     ]
                   : null,
@@ -257,7 +270,7 @@ class _VibeOrbitButtonState extends State<VibeOrbitButton> {
                   Icon(
                     widget.icon,
                     size: 16,
-                    color: enabled ? Colors.white : glass.textMuted,
+                    color: fgColor,
                   ),
                   const SizedBox(width: 6),
                 ],
@@ -266,7 +279,7 @@ class _VibeOrbitButtonState extends State<VibeOrbitButton> {
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w600,
-                    color: enabled ? Colors.white : glass.textMuted,
+                    color: fgColor,
                   ),
                 ),
               ],
@@ -278,7 +291,7 @@ class _VibeOrbitButtonState extends State<VibeOrbitButton> {
   }
 }
 
-/// Secondary frosted glass capsule button or status chip.
+/// Secondary micro-beveled frosted titanium glass button or status chip.
 class VibeGlassCapsule extends StatefulWidget {
   const VibeGlassCapsule({
     super.key,
@@ -325,17 +338,21 @@ class _VibeGlassCapsuleState extends State<VibeGlassCapsule> {
     final glass = VibeGlassTheme.of(context);
     final interactive = widget.onPressed != null;
     final radius = widget.borderRadius ?? glass.controlRadius;
-    final baseBg = widget.backgroundColor ?? glass.glassElevated;
+    final useDefaultBevel = widget.backgroundColor == null;
+    final baseBg = widget.backgroundColor ?? glass.secondaryBtnStart;
     final bg = interactive && _hovered
         ? Color.alphaBlend(
-            glass.brandOrbitStart.withAlpha(glass.isDark ? 34 : 18),
+            (glass.isDark ? Colors.white : glass.textPrimary)
+                .withAlpha(glass.isDark ? 16 : 10),
             baseBg,
           )
         : baseBg;
     final border = widget.borderColor ??
         (interactive && _hovered
-            ? glass.brandOrbitStart.withAlpha(glass.isDark ? 120 : 85)
-            : glass.glassBorderOuter);
+            ? (glass.isDark
+                ? const Color.fromRGBO(255, 255, 255, 0.24)
+                : const Color.fromRGBO(15, 23, 42, 0.18))
+            : glass.secondaryBtnBorder);
     final resolvedTextColor = widget.textColor ?? glass.textPrimary;
 
     final labelStyle = widget.mono
@@ -354,9 +371,21 @@ class _VibeGlassCapsuleState extends State<VibeGlassCapsule> {
       duration: const Duration(milliseconds: 130),
       padding: widget.padding,
       decoration: BoxDecoration(
-        color: bg,
+        gradient: useDefaultBevel && !(interactive && _hovered)
+            ? glass.secondaryBtnGradient
+            : null,
+        color: (!useDefaultBevel || (interactive && _hovered)) ? bg : null,
         borderRadius: BorderRadius.circular(radius),
         border: Border.all(color: border, width: 1),
+        boxShadow: useDefaultBevel && !glass.isDark
+            ? const [
+                BoxShadow(
+                  color: Color.fromRGBO(15, 23, 42, 0.04),
+                  blurRadius: 3,
+                  offset: Offset(0, 1),
+                ),
+              ]
+            : null,
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -395,7 +424,8 @@ class _VibeGlassCapsuleState extends State<VibeGlassCapsule> {
   }
 }
 
-/// Subtle macOS keyboard shortcut keycap (e.g. `⌘ 1 秒连`).
+/// Physical Apple frosted keycap (Light: pearlescent white + 1.5px bottom depth;
+/// Dark / Cinema: obsidian keycap with hairline rim).
 class VibeKeycap extends StatelessWidget {
   const VibeKeycap({
     super.key,
@@ -410,18 +440,111 @@ class VibeKeycap extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: glass.isDark
-            ? const Color.fromRGBO(255, 255, 255, 0.05)
-            : const Color.fromRGBO(15, 23, 42, 0.04),
+        gradient: glass.keycapGradient,
         borderRadius: BorderRadius.circular(7),
-        border: Border.all(color: glass.divider, width: 1),
+        border: Border.all(color: glass.keycapBorder, width: 1),
+        boxShadow: [
+          BoxShadow(
+            color: glass.keycapBottomShadow,
+            blurRadius: 0,
+            offset: const Offset(0, 1.5),
+          ),
+        ],
       ),
       child: Text(
         text,
         style: glass.monoStyle(
           fontSize: 11,
-          color: glass.textMuted,
-          fontWeight: FontWeight.w500,
+          color: glass.textPrimary,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+}
+
+/// Pure Liquid Glass V2.1 Apple-style toggle switch (Light: Smoked Obsidian
+/// track + white thumb; Dark / Cinema: Frosted Silver track + dark thumb;
+/// optional [activeTrackColor] e.g. coral for privacy shield).
+class VibeGlassSwitch extends StatelessWidget {
+  const VibeGlassSwitch({
+    super.key,
+    required this.value,
+    required this.onChanged,
+    this.activeTrackColor,
+    this.activeThumbColor,
+    this.width = 40,
+    this.height = 24,
+  });
+
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+  final Color? activeTrackColor;
+  final Color? activeThumbColor;
+  final double width;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    final enabled = onChanged != null;
+    final thumbSize = height - 4.0;
+    final thumbColor = value
+        ? (activeThumbColor ??
+            (activeTrackColor != null ? Colors.white : glass.switchOnThumb))
+        : (glass.isDark
+            ? const Color.fromRGBO(255, 255, 255, 0.85)
+            : Colors.white);
+
+    return MouseRegion(
+      cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: enabled ? () => onChanged!(!value) : null,
+        child: Opacity(
+          opacity: enabled ? 1.0 : 0.48,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOutCubic,
+            width: width,
+            height: height,
+            padding: const EdgeInsets.all(2),
+            decoration: BoxDecoration(
+              gradient: value && activeTrackColor == null
+                  ? glass.switchOnGradient
+                  : null,
+              color: value
+                  ? activeTrackColor
+                  : glass.switchOffTrack,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: value
+                    ? Colors.transparent
+                    : glass.borderHairline,
+                width: 0.75,
+              ),
+            ),
+            child: AnimatedAlign(
+              duration: const Duration(milliseconds: 160),
+              curve: Curves.easeOutCubic,
+              alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+              child: Container(
+                width: thumbSize,
+                height: thumbSize,
+                decoration: BoxDecoration(
+                  color: thumbColor,
+                  shape: BoxShape.circle,
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color.fromRGBO(0, 0, 0, 0.22),
+                      blurRadius: 3,
+                      offset: Offset(0, 1),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -430,7 +553,8 @@ class VibeKeycap extends StatelessWidget {
 
 enum VibeBotMood { idle, warp, shield }
 
-/// Crisp Cozy Sci-Fi vector mascot helmet badge (zero external bitmap assets).
+/// Obsidian V-Prism brand mark (zero external bitmap assets, zero purple/blue,
+/// matching Figma `S00`).
 class VibeBotBadge extends StatelessWidget {
   const VibeBotBadge({
     super.key,
@@ -467,7 +591,7 @@ class _VibeBotPainter extends CustomPainter {
     canvas.save();
     canvas.scale(sx, sy);
 
-    // Continuous-curvature macOS squircle background (V-Prism brand mark)
+    // Continuous-curvature macOS squircle background (Obsidian V-Prism mark)
     final squircle = Path()
       ..moveTo(64, 4)
       ..cubicTo(92, 4, 106, 4, 115, 13)
@@ -482,14 +606,30 @@ class _VibeBotPainter extends CustomPainter {
 
     final bgPaint = Paint()
       ..shader = const LinearGradient(
-        colors: [Color(0xFF312E81), Color(0xFF4F46E5), Color(0xFF38BDF8)],
-        stops: [0.0, 0.5, 1.0],
+        colors: [Color(0xFF323640), Color(0xFF1B1E25), Color(0xFF101216)],
+        stops: [0.0, 0.52, 1.0],
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
-      ).createShader(const Rect.fromLTWH(8, 8, 112, 112));
+      ).createShader(const Rect.fromLTWH(4, 4, 120, 120));
     canvas.drawPath(squircle, bgPaint);
 
-    // Left translucent glass wing
+    // Subtle specular glass rim around the obsidian squircle
+    canvas.drawPath(
+      squircle,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0
+        ..shader = const LinearGradient(
+          colors: [
+            Color.fromRGBO(255, 255, 255, 0.28),
+            Color.fromRGBO(255, 255, 255, 0.04),
+          ],
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+        ).createShader(const Rect.fromLTWH(4, 4, 120, 120)),
+    );
+
+    // Left translucent frosted silver wing
     final leftWing = Path()
       ..moveTo(31, 39)
       ..lineTo(47, 39)
@@ -498,10 +638,10 @@ class _VibeBotPainter extends CustomPainter {
       ..close();
     canvas.drawPath(
       leftWing,
-      Paint()..color = const Color.fromRGBO(255, 255, 255, 0.68),
+      Paint()..color = const Color.fromRGBO(255, 255, 255, 0.58),
     );
 
-    // Right bright glass wing overlapping at the base
+    // Right bright crystal glass wing overlapping at the base
     final rightWing = Path()
       ..moveTo(81, 39)
       ..lineTo(97, 39)
@@ -510,10 +650,10 @@ class _VibeBotPainter extends CustomPainter {
       ..close();
     canvas.drawPath(
       rightWing,
-      Paint()..color = const Color.fromRGBO(255, 255, 255, 0.94),
+      Paint()..color = const Color.fromRGBO(255, 255, 255, 0.95),
     );
 
-    // Status accent dot (aurora mint by default, coral when privacy shield mood)
+    // Restrained semantic status dot (emerald by default, coral when privacy shield)
     final dotColor =
         mood == VibeBotMood.shield ? glass.coral : const Color(0xFF34D399);
     canvas.drawCircle(
@@ -534,8 +674,8 @@ class _VibeBotPainter extends CustomPainter {
 
 enum VibeDeviceFormFactor { laptop, desktop, mobile, other }
 
-/// Crisp Cozy Sci-Fi Apple device glyph (MacBook / Mac Studio / iOS) with
-/// mint online pulse badge.
+/// Anodized titanium Apple hardware glyph (MacBook / Mac Studio / iOS) with
+/// restrained emerald online badge.
 class VibeDeviceGlyph extends StatelessWidget {
   const VibeDeviceGlyph({
     super.key,
@@ -563,7 +703,7 @@ class VibeDeviceGlyph extends StatelessWidget {
             decoration: BoxDecoration(
               color: glass.isDark
                   ? const Color.fromRGBO(255, 255, 255, 0.05)
-                  : const Color.fromRGBO(248, 250, 255, 0.90),
+                  : glass.surfaceInset,
               borderRadius: BorderRadius.circular(16),
               border: Border.all(
                 color: online
@@ -588,7 +728,7 @@ class VibeDeviceGlyph extends StatelessWidget {
               height: 15,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: glass.isDark ? const Color(0xFF151E32) : Colors.white,
+                color: glass.isDark ? const Color(0xFF161922) : Colors.white,
                 border: Border.all(
                   color: online ? glass.mint : glass.textMuted.withAlpha(120),
                   width: 2.2,
@@ -596,7 +736,7 @@ class VibeDeviceGlyph extends StatelessWidget {
                 boxShadow: online
                     ? [
                         BoxShadow(
-                          color: glass.mint.withAlpha(110),
+                          color: glass.mint.withAlpha(100),
                           blurRadius: 6,
                         ),
                       ]
@@ -627,30 +767,43 @@ class _VibeDevicePainter extends CustomPainter {
     final h = size.height;
 
     final bodyLight =
-        glass.isDark ? const Color(0xFFDCE6F9) : const Color(0xFFEAF0FA);
+        glass.isDark ? const Color(0xFFD1D5DB) : const Color(0xFFE5E7EB);
     final bodyShadow =
-        glass.isDark ? const Color(0xFF9FB2D4) : const Color(0xFFCBD5E1);
+        glass.isDark ? const Color(0xFF9CA3AF) : const Color(0xFFD1D5DB);
     final outlinePaint = Paint()
       ..color = glass.isDark
-          ? const Color(0xFF7D93BA)
-          : const Color(0xFF94A3B8)
+          ? const Color(0xFF6B7280)
+          : const Color(0xFF9CA3AF)
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.2;
 
+    final screenOnlineGradient = LinearGradient(
+      colors: glass.isDark
+          ? const [Color(0xFF323642), Color(0xFF1B1E26)]
+          : const [Color(0xFF2C2F36), Color(0xFF15171C)],
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+    );
+    const screenOfflineGradient = LinearGradient(
+      colors: [Color(0xFF6B7280), Color(0xFF9CA3AF)],
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+    );
+
     switch (formFactor) {
       case VibeDeviceFormFactor.laptop:
-        // Soft orbit halo
+        // Subtle monochrome ring
         final halo = Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.6
-          ..shader = glass.orbitGradient.createShader(
-            Rect.fromLTWH(w * 0.1, h * 0.1, w * 0.8, h * 0.8),
-          );
+          ..strokeWidth = 1.3
+          ..color = (online ? glass.textPrimary : glass.textMuted)
+              .withAlpha(glass.isDark ? 36 : 24);
         canvas.drawArc(
           Rect.fromCenter(
-              center: Offset(w * 0.5, h * 0.50),
-              width: w * 0.78,
-              height: h * 0.58),
+            center: Offset(w * 0.5, h * 0.50),
+            width: w * 0.78,
+            height: h * 0.58,
+          ),
           math.pi * 0.85,
           math.pi * 1.30,
           false,
@@ -665,7 +818,7 @@ class _VibeDevicePainter extends CustomPainter {
         canvas.drawRRect(screenOuter, Paint()..color = bodyLight);
         canvas.drawRRect(screenOuter, outlinePaint);
 
-        // Glowing IDE screen
+        // Obsidian IDE screen
         final screenInner = RRect.fromRectAndRadius(
           Rect.fromLTWH(w * 0.25, h * 0.28, w * 0.50, h * 0.32),
           const Radius.circular(3),
@@ -673,26 +826,30 @@ class _VibeDevicePainter extends CustomPainter {
         canvas.drawRRect(
           screenInner,
           Paint()
-            ..shader = LinearGradient(
-              colors: online
-                  ? [glass.brandOrbitStart, glass.brandOrbitEnd]
-                  : [const Color(0xFF64748B), const Color(0xFF94A3B8)],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ).createShader(screenInner.outerRect),
+            ..shader = (online ? screenOnlineGradient : screenOfflineGradient)
+                .createShader(screenInner.outerRect),
         );
 
-        // Tiny code lines inside screen
+        // Crisp silver code lines inside screen
         final codePaint = Paint()
-          ..color = Colors.white.withAlpha(215)
+          ..color = Colors.white.withAlpha(210)
           ..strokeWidth = 1.6
           ..strokeCap = StrokeCap.round;
         canvas.drawLine(
-            Offset(w * 0.31, h * 0.36), Offset(w * 0.54, h * 0.36), codePaint);
+          Offset(w * 0.31, h * 0.36),
+          Offset(w * 0.54, h * 0.36),
+          codePaint,
+        );
         canvas.drawLine(
-            Offset(w * 0.31, h * 0.43), Offset(w * 0.64, h * 0.43), codePaint);
+          Offset(w * 0.31, h * 0.43),
+          Offset(w * 0.64, h * 0.43),
+          codePaint,
+        );
         canvas.drawLine(
-            Offset(w * 0.31, h * 0.50), Offset(w * 0.48, h * 0.50), codePaint);
+          Offset(w * 0.31, h * 0.50),
+          Offset(w * 0.48, h * 0.50),
+          codePaint,
+        );
 
         // Base keyboard deck
         final baseRect = RRect.fromRectAndRadius(
@@ -704,19 +861,18 @@ class _VibeDevicePainter extends CustomPainter {
         break;
 
       case VibeDeviceFormFactor.desktop:
-        // Mint/cyan base ring
         canvas.drawOval(
           Rect.fromCenter(
-              center: Offset(w * 0.5, h * 0.67),
-              width: w * 0.66,
-              height: h * 0.18),
+            center: Offset(w * 0.5, h * 0.67),
+            width: w * 0.66,
+            height: h * 0.18,
+          ),
           Paint()
-            ..color = (online ? glass.mint : glass.textMuted).withAlpha(55)
+            ..color = (online ? glass.mint : glass.textMuted).withAlpha(50)
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 2.0,
+            ..strokeWidth = 1.8,
         );
 
-        // Mac Studio rounded aluminum cube
         final cube = RRect.fromRectAndRadius(
           Rect.fromLTWH(w * 0.24, h * 0.31, w * 0.52, h * 0.34),
           const Radius.circular(8),
@@ -732,17 +888,15 @@ class _VibeDevicePainter extends CustomPainter {
         );
         canvas.drawRRect(cube, outlinePaint);
 
-        // Top highlight strip
         canvas.drawRRect(
           RRect.fromRectAndRadius(
             Rect.fromLTWH(w * 0.28, h * 0.35, w * 0.44, h * 0.08),
             const Radius.circular(4),
           ),
-          Paint()..color = Colors.white.withAlpha(glass.isDark ? 90 : 185),
+          Paint()..color = Colors.white.withAlpha(glass.isDark ? 85 : 185),
         );
 
-        // Front USB-C slots + LED dot
-        final portPaint = Paint()..color = const Color(0xFF475569);
+        final portPaint = Paint()..color = const Color(0xFF4B5563);
         canvas.drawRRect(
           RRect.fromRectAndRadius(
             Rect.fromLTWH(w * 0.33, h * 0.53, w * 0.07, h * 0.03),
@@ -778,13 +932,8 @@ class _VibeDevicePainter extends CustomPainter {
         canvas.drawRRect(
           screen,
           Paint()
-            ..shader = LinearGradient(
-              colors: online
-                  ? [glass.brandOrbitStart, glass.brandOrbitEnd]
-                  : [const Color(0xFF64748B), const Color(0xFF94A3B8)],
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-            ).createShader(screen.outerRect),
+            ..shader = (online ? screenOnlineGradient : screenOfflineGradient)
+                .createShader(screen.outerRect),
         );
         break;
 
@@ -795,17 +944,15 @@ class _VibeDevicePainter extends CustomPainter {
         );
         canvas.drawRRect(monitor, Paint()..color = bodyLight);
         canvas.drawRRect(monitor, outlinePaint);
+        final screen = RRect.fromRectAndRadius(
+          Rect.fromLTWH(w * 0.26, h * 0.28, w * 0.48, h * 0.30),
+          const Radius.circular(3),
+        );
         canvas.drawRRect(
-          RRect.fromRectAndRadius(
-            Rect.fromLTWH(w * 0.26, h * 0.28, w * 0.48, h * 0.30),
-            const Radius.circular(3),
-          ),
+          screen,
           Paint()
-            ..shader = LinearGradient(
-              colors: online
-                  ? [glass.brandOrbitStart, glass.brandOrbitEnd]
-                  : [const Color(0xFF64748B), const Color(0xFF94A3B8)],
-            ).createShader(monitor.outerRect),
+            ..shader = (online ? screenOnlineGradient : screenOfflineGradient)
+                .createShader(screen.outerRect),
         );
         canvas.drawLine(
           Offset(w * 0.40, h * 0.72),

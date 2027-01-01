@@ -133,6 +133,24 @@ void main() {
     });
   });
 
+  group('Pure Liquid Glass V2.1 bilingual strings (PG-2)', () {
+    test('Remote Assist & Device Cover copy aligns with D4/D5 in zh-CN and en',
+        () {
+      expect(VibeL10n.zhCn.workbenchQuickConnectOpen, '远程帮助');
+      expect(VibeL10n.en.workbenchQuickConnectOpen, 'Remote Assist');
+      expect(VibeL10n.zhCn.iosQuickConnectTitle, '远程帮助');
+      expect(VibeL10n.en.iosQuickConnectTitle, 'Remote Assist');
+      expect(VibeL10n.zhCn.deviceCoverChangeAction, '更换设备封面');
+      expect(VibeL10n.en.deviceCoverChangeAction, 'Change Cover');
+      expect(VibeL10n.zhCn.deviceCoverRestoreDefaultAction, '恢复默认封面');
+      expect(VibeL10n.en.deviceCoverRestoreDefaultAction, 'Restore Default Cover');
+      expect(VibeL10n.zhCn.takeoverOccupiedBadge, '设备正在被控制');
+      expect(VibeL10n.en.takeoverOccupiedBadge, 'Device In Use');
+      expect(VibeL10n.zhCn.toolsDragToReorderHint, isNotEmpty);
+      expect(VibeL10n.en.toolsDragToReorderHint, isNotEmpty);
+    });
+  });
+
   group('normalizeVibeSettingsLangValue (RC-2 regression)', () {
     test('maps both empty and default to custom-client followSystemValue', () {
       expect(

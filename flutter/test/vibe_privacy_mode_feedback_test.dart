@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart'
     show DialogBuilder, OverlayDialogManager, SessionID;
@@ -55,6 +57,7 @@ class _RecordingOverlayDialogManager extends OverlayDialogManager {
     bool showCancel = true,
     bool clickMaskDismiss = false,
     String? tag,
+    Uint8List? coverBytes,
   }) {
     showLoadingCalls++;
     return tag ?? 'loading';

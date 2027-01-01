@@ -65,9 +65,7 @@ class VibeTailscaleTofuDialog extends StatelessWidget {
       null,
       l10n,
     );
-    final insetBg = glass.isDark
-        ? const Color.fromRGBO(14, 19, 32, 0.52)
-        : const Color.fromRGBO(243, 246, 252, 0.90);
+    final insetBg = glass.surfaceInset;
 
     return VibeGlassDialogShell(
       key: dialogKey,
@@ -79,14 +77,15 @@ class VibeTailscaleTofuDialog extends StatelessWidget {
             width: 30,
             height: 30,
             decoration: BoxDecoration(
-              color: glass.brandSoft,
+              color: glass.surfaceInset,
               borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: glass.borderHairline, width: 1),
             ),
             alignment: Alignment.center,
             child: Icon(
               Icons.verified_user_outlined,
               size: 17,
-              color: glass.brandOrbitStart,
+              color: glass.textPrimary,
             ),
           ),
           const SizedBox(width: 10),
@@ -151,11 +150,14 @@ class VibeTailscaleTofuDialog extends StatelessWidget {
                   padding:
                       const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   decoration: BoxDecoration(
-                    color: glass.brandSoft,
+                    color: glass.isDark
+                        ? const Color.fromRGBO(255, 255, 255, 0.05)
+                        : Colors.white,
                     borderRadius: BorderRadius.circular(9),
                     border: Border.all(
-                      color: glass.brandOrbitStart
-                          .withAlpha(glass.isDark ? 95 : 65),
+                      color: glass.isDark
+                          ? const Color.fromRGBO(255, 255, 255, 0.14)
+                          : const Color.fromRGBO(15, 23, 42, 0.10),
                     ),
                   ),
                   child: SelectableText(
@@ -252,9 +254,7 @@ class VibeTailscalePkChangedDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
     final l10n = context.vibeL10n;
-    final insetBg = glass.isDark
-        ? const Color.fromRGBO(14, 19, 32, 0.52)
-        : const Color.fromRGBO(243, 246, 252, 0.90);
+    final insetBg = glass.surfaceInset;
 
     return VibeGlassDialogShell(
       key: dialogKey,

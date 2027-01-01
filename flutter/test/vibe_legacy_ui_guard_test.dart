@@ -35,8 +35,28 @@ final List<_ForbiddenLegacyRule> _legacyUiRules = [
   ),
   _ForbiddenLegacyRule(
     'legacy-blue-0071FF',
-    RegExp(r'0[xX][fF]{2}0071[fF]{2}|#0071[fF]{2}'),
-    'Replace hardcoded legacy #0071FF blue with VibeGlassTheme tokens.',
+    RegExp(r'0[xX][0-9a-fA-F]{2}0071[fF]{2}|#0071[fF]{2}|fromRGBO\(\s*0\s*,\s*113\s*,\s*255\b'),
+    'Replace hardcoded legacy #0071FF blue with Pure Liquid Glass V2.1 VibeGlassTheme tokens.',
+  ),
+  _ForbiddenLegacyRule(
+    'legacy-purple-6366F1',
+    RegExp(r'0[xX][0-9a-fA-F]{2}6366[fF]1|#6366[fF]1|fromRGBO\(\s*99\s*,\s*102\s*,\s*241\b'),
+    'Pure Liquid Glass V2.1 forbids legacy #6366F1 purple; use VibeGlassTheme monochrome or semantic tokens.',
+  ),
+  _ForbiddenLegacyRule(
+    'legacy-purple-4F46E5',
+    RegExp(r'0[xX][0-9a-fA-F]{2}4[fF]46[eE]5|#4[fF]46[eE]5|fromRGBO\(\s*79\s*,\s*70\s*,\s*229\b'),
+    'Pure Liquid Glass V2.1 forbids legacy #4F46E5 indigo; use VibeGlassTheme monochrome or semantic tokens.',
+  ),
+  _ForbiddenLegacyRule(
+    'legacy-purple-818CF8',
+    RegExp(r'0[xX][0-9a-fA-F]{2}818[cC][fF]8|#818[cC][fF]8|fromRGBO\(\s*129\s*,\s*140\s*,\s*248\b'),
+    'Pure Liquid Glass V2.1 forbids legacy #818CF8 purple; use VibeGlassTheme monochrome or semantic tokens.',
+  ),
+  _ForbiddenLegacyRule(
+    'legacy-blue-4F7CFF',
+    RegExp(r'0[xX][0-9a-fA-F]{2}4[fF]7[cC][fF]{2}|#4[fF]7[cC][fF]{2}|fromRGBO\(\s*79\s*,\s*124\s*,\s*255\b'),
+    'Pure Liquid Glass V2.1 forbids legacy #4F7CFF blue; use VibeGlassTheme monochrome or semantic tokens.',
   ),
   _ForbiddenLegacyRule(
     'CustomAlertDialog',
@@ -44,6 +64,11 @@ final List<_ForbiddenLegacyRule> _legacyUiRules = [
     'Use VibeGlassDialogShell from vibe_glass_dialogs.dart instead of CustomAlertDialog.',
   ),
 ];
+
+final List<_ForbiddenLegacyRule> _zeroPurpleBlueColorRules = _legacyUiRules
+    .where((r) =>
+        r.id.startsWith('legacy-blue-') || r.id.startsWith('legacy-purple-'))
+    .toList(growable: false);
 
 /// Files rendered directly over 60/120fps remote video canvases must never mount
 /// per-frame `BackdropFilter` layers (see `legacy-ui-cleanup-spec.md` §1.2 and
@@ -120,9 +145,49 @@ const Set<String> _zeroGlassCardOverlayFiles = {
 };
 
 /// Minimal explicit allowlist (`relativePath -> Set<ruleId>`).
-/// Currently empty — macOS & iOS `vibe_*` and `vibe_glass` modules have zero
-/// legacy UI violations. Any future exception MUST list exact file + rule + reason.
-const Map<String, Set<String>> _allowedLegacyUiViolations = {};
+///
+/// `lib/common/vibe_glass/*` and all PG-2 business modals have ZERO allowlisted
+/// exceptions. Entries below are strictly scoped to files owned by upcoming
+/// Pure Liquid Glass V2.1 tasks PG-3 (macOS file transfer) and PG-4 (iOS
+/// remote/sheets) and must be removed as each task lands.
+const Map<String, Set<String>> _allowedLegacyUiViolations = {
+  // Pending PG-3 (macOS file transfer view de-purple refactor)
+  'lib/desktop/widgets/vibe_file_transfer_view.dart': {
+    'legacy-purple-6366F1',
+    'legacy-purple-4F46E5',
+  },
+  // Pending PG-4 (iOS remote darkroom & sheets de-purple/blue refactor)
+  'lib/mobile/pages/vibe_ios_port_forward_sheet.dart': {
+    'legacy-purple-6366F1',
+  },
+  'lib/mobile/pages/vibe_ios_remote_page.dart': {
+    'legacy-blue-4F7CFF',
+  },
+  'lib/mobile/widgets/vibe_ios_action_sheet.dart': {
+    'legacy-blue-4F7CFF',
+  },
+  'lib/mobile/widgets/vibe_ios_bottom_action_bar.dart': {
+    'legacy-blue-4F7CFF',
+  },
+  'lib/mobile/widgets/vibe_ios_combo_editor_sheet.dart': {
+    'legacy-blue-4F7CFF',
+  },
+  'lib/mobile/widgets/vibe_ios_floating_mouse_overlay.dart': {
+    'legacy-blue-4F7CFF',
+  },
+  'lib/mobile/widgets/vibe_ios_keyboard_dock.dart': {
+    'legacy-blue-4F7CFF',
+  },
+  'lib/mobile/widgets/vibe_ios_prompt_bar.dart': {
+    'legacy-blue-4F7CFF',
+  },
+  'lib/mobile/widgets/vibe_ios_quick_shortcut_strip.dart': {
+    'legacy-blue-4F7CFF',
+  },
+  'lib/mobile/widgets/vibe_ios_virtual_mac_keyboard.dart': {
+    'legacy-blue-4F7CFF',
+  },
+};
 
 /// Strips `//` line comments and `/* ... */` block comments while preserving
 /// string literals (including Dart raw strings) and exact line numbers.
@@ -460,6 +525,51 @@ const bad3 = MyTheme.accent;
       violations,
       isEmpty,
       reason: 'BackdropFilter guard failed:\n${violations.join('\n')}',
+    );
+  });
+
+  test('zero-purple/blue static guard catches hex and RGB literals while ignoring comments', () {
+    const sample = '''
+/// Doc mentioning 0xFF6366F1, #4F46E5, 0xFF818CF8, 0xFF4F7CFF, #0071FF
+const ok1 = Color(0xFF1F2229);
+const bad1 = Color(0xFF6366F1);
+const bad2 = Color(0xFF4F46E5);
+const bad3 = Color(0xFF818CF8);
+const bad4 = Color(0xFF4F7CFF);
+const bad5 = Color.fromRGBO(99, 102, 241, 0.12);
+const bad6 = Color.fromRGBO(129, 140, 248, 0.18);
+const bad7 = Color.fromRGBO(79, 124, 255, 0.24);
+const bad8 = Color(0x770071FF);
+''';
+    final hits = _scanLegacyUiViolations(
+      'lib/common/vibe_glass/vibe_sample.dart',
+      sample,
+      _zeroPurpleBlueColorRules,
+    );
+    expect(hits, hasLength(8));
+    expect(hits[0], contains('[legacy-purple-6366F1]'));
+    expect(hits[1], contains('[legacy-purple-4F46E5]'));
+    expect(hits[2], contains('[legacy-purple-818CF8]'));
+    expect(hits[3], contains('[legacy-blue-4F7CFF]'));
+    expect(hits[4], contains('[legacy-purple-6366F1]'));
+    expect(hits[5], contains('[legacy-purple-818CF8]'));
+    expect(hits[6], contains('[legacy-blue-4F7CFF]'));
+    expect(hits[7], contains('[legacy-blue-0071FF]'));
+  });
+
+  test('lib/common.dart MyTheme contains zero legacy purple/blue hex literals', () {
+    final flutterRoot = _resolveFlutterRoot();
+    final file = File('${flutterRoot.path}/lib/common.dart');
+    expect(file.existsSync(), isTrue);
+    final hits = _scanLegacyUiViolations(
+      'lib/common.dart',
+      file.readAsStringSync(),
+      _zeroPurpleBlueColorRules,
+    );
+    expect(
+      hits,
+      isEmpty,
+      reason: 'lib/common.dart must not contain legacy purple/blue colors:\n${hits.join('\n')}',
     );
   });
 

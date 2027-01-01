@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_form_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_takeover_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -410,6 +411,48 @@ void main() {
       expect(find.text('+'), findsNWidgets(2));
       expect(find.text('Incorrect password'), findsOneWidget);
       expect(find.byType(BackdropFilter), findsNothing);
+    });
+  });
+
+  group('VibeTakeoverConfirmDialog (Pure Liquid Glass V2.1)', () {
+    testWidgets(
+        'renders amber occupied pill, neutral controller chip, and zero BackdropFilter',
+        (tester) async {
+      var confirmed = 0;
+      var canceled = 0;
+
+      for (final brightness in [Brightness.light, Brightness.dark]) {
+        await tester.pumpWidget(_wrapWithTheme(
+          VibeTakeoverConfirmDialog(
+            payload: const VibeRemoteOccupiedPayload(
+              count: 1,
+              controllers: [
+                VibeOccupiedControllerInfo(
+                  name: "Chunyang's iPhone",
+                  platform: 'iOS',
+                ),
+              ],
+            ),
+            onConfirm: () => confirmed++,
+            onCancel: () => canceled++,
+          ),
+          brightness: brightness,
+          locale: VibeLocale.zhCn,
+        ));
+        await tester.pump();
+
+        expect(find.text('设备正在被控制'), findsOneWidget);
+        expect(find.text("Chunyang's iPhone · iOS"), findsOneWidget);
+        expect(find.byType(BackdropFilter), findsNothing);
+      }
+
+      await tester.tap(find.byKey(const ValueKey('vibe-takeover-confirm-btn')));
+      await tester.pump();
+      expect(confirmed, 1);
+
+      await tester.tap(find.byKey(const ValueKey('vibe-takeover-cancel-btn')));
+      await tester.pump();
+      expect(canceled, 1);
     });
   });
 }

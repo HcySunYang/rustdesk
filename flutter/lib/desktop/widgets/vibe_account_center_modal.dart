@@ -889,7 +889,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
             : Icons.help_outline_rounded,
         tone: destructive
             ? VibeGlassBadgeTone.coral
-            : VibeGlassBadgeTone.indigo,
+            : VibeGlassBadgeTone.neutral,
         cancelLabel: ctx.vibeL10n.commonCancel,
         confirmLabel: confirmLabel,
         confirmVariant: destructive
@@ -914,8 +914,8 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
     final bannerSuccess = _bannerSuccessBuilder?.call(l10n);
 
     final surfaceColor = glass.isDark
-        ? const Color.fromRGBO(28, 36, 56, 0.90)
-        : const Color.fromRGBO(255, 255, 255, 0.92);
+        ? const Color.fromRGBO(22, 25, 34, 0.96)
+        : const Color.fromRGBO(255, 255, 255, 0.96);
 
     return Material(
       type: MaterialType.transparency,
@@ -1017,10 +1017,12 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
             height: 52,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              gradient: glass.orbitGradient,
+              gradient: glass.primaryCtaGradient,
               boxShadow: [
                 BoxShadow(
-                  color: glass.brandOrbitStart.withAlpha(65),
+                  color: glass.isDark
+                      ? const Color.fromRGBO(255, 255, 255, 0.10)
+                      : const Color.fromRGBO(17, 19, 24, 0.18),
                   blurRadius: 12,
                   offset: const Offset(0, 4),
                 ),
@@ -1032,7 +1034,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
               style: TextStyle(
                 fontSize: 19,
                 fontWeight: FontWeight.w700,
-                color: glass.isDark ? const Color(0xFF0F172A) : Colors.white,
+                color: glass.primaryCtaFg,
               ),
             ),
           ),
@@ -1474,8 +1476,9 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
           Switch(
             key: const ValueKey('vibe-account-passwordless-switch'),
             value: user.allowPasswordless,
-            activeThumbColor: Colors.white,
-            activeTrackColor: glass.mint,
+            activeThumbColor: glass.switchOnThumb,
+            activeTrackColor: glass.switchOnTrackStart,
+            inactiveTrackColor: glass.switchOffTrack,
             onChanged: _busy ? null : _togglePasswordless,
           ),
         ],
@@ -2754,9 +2757,7 @@ class _VibeAccountCenterModalState extends State<VibeAccountCenterModal> {
   }
 
   Color _slotBg(VibeGlassTheme glass) {
-    return glass.isDark
-        ? const Color.fromRGBO(14, 19, 32, 0.56)
-        : const Color.fromRGBO(243, 246, 252, 0.88);
+    return glass.surfaceInset;
   }
 }
 

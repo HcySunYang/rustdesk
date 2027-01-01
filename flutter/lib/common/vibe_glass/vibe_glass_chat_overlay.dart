@@ -68,16 +68,8 @@ Offset defaultVibeChatOverlayOffset(Size viewport) {
   );
 }
 
-LinearGradient _chatOrbitGradient(VibeGlassTheme glass) {
-  // Deepened Dark-mode teal stop matches L04-Dark for WCAG AA+ white-text contrast.
-  if (glass.isDark) {
-    return const LinearGradient(
-      colors: [Color(0xFF6366F1), Color(0xFF0D9488)],
-      begin: Alignment.centerLeft,
-      end: Alignment.centerRight,
-    );
-  }
-  return glass.orbitGradient;
+LinearGradient _chatPrimaryGradient(VibeGlassTheme glass) {
+  return glass.primaryCtaGradient;
 }
 
 String _formatChatTimestamp(DateTime dt) {
@@ -320,14 +312,14 @@ class _VibeGlassExpandedChatCard extends StatelessWidget {
     final l10n = context.vibeL10n;
 
     final shellFill = isDark
-        ? const Color.fromRGBO(28, 36, 56, 0.94)
-        : const Color.fromRGBO(255, 255, 255, 0.94);
+        ? const Color.fromRGBO(22, 25, 34, 0.96)
+        : const Color.fromRGBO(255, 255, 255, 0.96);
     final shellBorder = isDark
-        ? const Color.fromRGBO(255, 255, 255, 0.18)
-        : const Color.fromRGBO(15, 23, 42, 0.11);
+        ? const Color.fromRGBO(255, 255, 255, 0.13)
+        : const Color.fromRGBO(15, 23, 42, 0.09);
     final headerBg = isDark
-        ? const Color.fromRGBO(36, 48, 76, 0.72)
-        : const Color.fromRGBO(248, 250, 252, 0.86);
+        ? const Color.fromRGBO(28, 32, 43, 0.86)
+        : const Color.fromRGBO(246, 247, 251, 0.90);
 
     return Container(
       key: const ValueKey('vibe-chat-expanded-card'),
@@ -487,11 +479,11 @@ class _VibeGlassCollapsedChatPill extends StatelessWidget {
     final l10n = context.vibeL10n;
 
     final pillFill = isDark
-        ? const Color.fromRGBO(28, 36, 56, 0.94)
-        : const Color.fromRGBO(255, 255, 255, 0.95);
+        ? const Color.fromRGBO(22, 25, 34, 0.96)
+        : const Color.fromRGBO(255, 255, 255, 0.96);
     final pillBorder = isDark
-        ? const Color.fromRGBO(255, 255, 255, 0.20)
-        : const Color.fromRGBO(15, 23, 42, 0.12);
+        ? const Color.fromRGBO(255, 255, 255, 0.14)
+        : const Color.fromRGBO(15, 23, 42, 0.10);
 
     return GestureDetector(
       key: const ValueKey('vibe-chat-collapsed-pill'),
@@ -701,14 +693,12 @@ class VibeGlassChatBody extends StatelessWidget {
     final l10n = context.vibeL10n;
 
     final inputBarBg = isDark
-        ? const Color.fromRGBO(22, 30, 48, 0.85)
-        : const Color.fromRGBO(248, 250, 252, 0.85);
-    final inputFieldFill = isDark
-        ? const Color.fromRGBO(15, 23, 42, 0.78)
-        : const Color.fromRGBO(255, 255, 255, 0.92);
+        ? const Color.fromRGBO(22, 25, 34, 0.92)
+        : const Color.fromRGBO(246, 247, 251, 0.92);
+    final inputFieldFill = glass.surfaceInset;
     final inputBorder = isDark
-        ? const Color.fromRGBO(129, 140, 248, 0.34)
-        : const Color.fromRGBO(99, 102, 241, 0.28);
+        ? const Color.fromRGBO(255, 255, 255, 0.14)
+        : const Color.fromRGBO(15, 23, 42, 0.11);
 
     return ChangeNotifierProvider<ChatModel>.value(
       value: chatModel,
@@ -842,14 +832,14 @@ class VibeGlassChatBody extends StatelessWidget {
                                 width: 32,
                                 height: 32,
                                 decoration: BoxDecoration(
-                                  gradient: _chatOrbitGradient(glass),
+                                  gradient: _chatPrimaryGradient(glass),
                                   borderRadius: BorderRadius.circular(10),
                                 ),
                                 alignment: Alignment.center,
-                                child: const Icon(
+                                child: Icon(
                                   Icons.send_rounded,
                                   size: 14.5,
-                                  color: Colors.white,
+                                  color: glass.primaryCtaFg,
                                 ),
                               ),
                             ),
@@ -884,12 +874,10 @@ class _VibeGlassChatBubble extends StatelessWidget {
     final l10n = context.vibeL10n;
     final timeStr = _formatChatTimestamp(message.createdAt);
 
-    final peerFill = isDark
-        ? const Color(0xFF26324D)
-        : const Color.fromRGBO(241, 245, 249, 0.92);
+    final peerFill = glass.surfaceInset;
     final peerBorder = isDark
-        ? const Color.fromRGBO(255, 255, 255, 0.10)
-        : const Color.fromRGBO(15, 23, 42, 0.08);
+        ? const Color.fromRGBO(255, 255, 255, 0.09)
+        : const Color.fromRGBO(15, 23, 42, 0.07);
 
     final radius = isOwn
         ? const BorderRadius.only(
@@ -913,7 +901,7 @@ class _VibeGlassChatBubble extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(11, 7, 11, 6),
           decoration: BoxDecoration(
             color: isOwn ? null : peerFill,
-            gradient: isOwn ? _chatOrbitGradient(glass) : null,
+            gradient: isOwn ? _chatPrimaryGradient(glass) : null,
             borderRadius: radius,
             border: isOwn ? null : Border.all(color: peerBorder, width: 1),
           ),
@@ -927,7 +915,7 @@ class _VibeGlassChatBubble extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 12,
                   height: 1.4,
-                  color: isOwn ? Colors.white : glass.textPrimary,
+                  color: isOwn ? glass.primaryCtaFg : glass.textPrimary,
                 ),
               ),
               const SizedBox(height: 3),
@@ -936,7 +924,7 @@ class _VibeGlassChatBubble extends StatelessWidget {
                 style: glass.monoStyle(
                   fontSize: 9,
                   color: isOwn
-                      ? const Color.fromRGBO(255, 255, 255, 0.82)
+                      ? glass.primaryCtaFg.withAlpha(190)
                       : glass.textMuted,
                 ),
               ),

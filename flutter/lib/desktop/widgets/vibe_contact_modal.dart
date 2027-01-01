@@ -192,8 +192,8 @@ class _VibeContactModalState extends State<VibeContactModal> {
     final inlineFeedbackIsError =
         _inlineFeedbackKind == _ContactFeedbackKind.saveFailed;
     final surfaceColor = glass.isDark
-        ? const Color.fromRGBO(22, 30, 48, 0.94)
-        : const Color.fromRGBO(255, 255, 255, 0.94);
+        ? const Color.fromRGBO(22, 25, 34, 0.96)
+        : const Color.fromRGBO(255, 255, 255, 0.96);
 
     return Material(
       type: MaterialType.transparency,
@@ -435,11 +435,9 @@ class _VibeContactModalState extends State<VibeContactModal> {
                                   onPressed: _saving ? null : _handleSaveQr,
                                   style: OutlinedButton.styleFrom(
                                     foregroundColor: glass.textPrimary,
-                                    backgroundColor: glass.isDark
-                                        ? const Color(0xFF26324E)
-                                        : const Color(0xFFF1F5F9),
+                                    backgroundColor: glass.secondaryBtnStart,
                                     side: BorderSide(
-                                      color: glass.glassBorderOuter,
+                                      color: glass.secondaryBtnBorder,
                                       width: 1,
                                     ),
                                     shape: RoundedRectangleBorder(
@@ -455,13 +453,13 @@ class _VibeContactModalState extends State<VibeContactModal> {
                                           height: 14,
                                           child: CircularProgressIndicator(
                                             strokeWidth: 1.8,
-                                            color: glass.brandOrbitStart,
+                                            color: glass.textPrimary,
                                           ),
                                         )
                                       : Icon(
                                           Icons.download_rounded,
                                           size: 15,
-                                          color: glass.brandOrbitStart,
+                                          color: glass.textPrimary,
                                         ),
                                   label: Text(
                                     _saving
@@ -482,16 +480,14 @@ class _VibeContactModalState extends State<VibeContactModal> {
                               height: 40,
                               child: DecoratedBox(
                                 decoration: BoxDecoration(
-                                  gradient: glass.orbitGradient,
+                                  gradient: glass.primaryCtaGradient,
                                   borderRadius: BorderRadius.circular(12),
                                 ),
                                 child: TextButton(
                                   key: VibeContactModal.primaryCloseButtonKey,
                                   onPressed: () => Navigator.of(context).pop(),
                                   style: TextButton.styleFrom(
-                                    foregroundColor: glass.isDark
-                                        ? const Color(0xFF0F172A)
-                                        : Colors.white,
+                                    foregroundColor: glass.primaryCtaFg,
                                     padding: EdgeInsets.symmetric(
                                       horizontal: _isInvite ? 16 : 22,
                                     ),

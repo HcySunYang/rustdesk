@@ -44,10 +44,12 @@ void main() {
 
       expect(lightGlass, isNotNull);
       expect(darkGlass, isNotNull);
-      expect(lightGlass!.windowBg, const Color(0xFFF3F6FC));
-      expect(darkGlass!.windowBg, const Color(0xFF0E1320));
-      expect(lightGlass.brandOrbitStart, const Color(0xFF6366F1));
-      expect(darkGlass.brandOrbitStart, const Color(0xFF818CF8));
+      expect(lightGlass!.windowBg, const Color(0xFFF6F7FB));
+      expect(darkGlass!.windowBg, const Color(0xFF0F1117));
+      expect(lightGlass.brandOrbitStart, const Color(0xFF1F2229));
+      expect(darkGlass.brandOrbitStart, const Color(0xFFF3F4F6));
+      expect(lightGlass.primaryCtaFg, const Color(0xFFFFFFFF));
+      expect(darkGlass.primaryCtaFg, const Color(0xFF111318));
       expect(lightGlass.textPrimary, isNot(equals(darkGlass.textPrimary)));
 
       // Existing upstream theme extensions remain intact.

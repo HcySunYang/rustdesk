@@ -4,9 +4,13 @@ import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 
-/// Semantic accent tones for VibeGlass L2 form, auth, and confirm dialogs
-/// matching Figma `L02` / `L02-Dark`.
+/// Semantic accent tones for VibeGlass form, auth, and confirm dialogs
+/// matching Pure Liquid Glass V2.1 (`S09` / `S10`).
 enum VibeGlassBadgeTone {
+  /// Monochrome Obsidian / Frosted Titanium neutral accent (default).
+  neutral,
+
+  /// Backward-compatible alias for [neutral] (zero purple).
   indigo,
   mint,
   amber,
@@ -15,8 +19,9 @@ enum VibeGlassBadgeTone {
 
 Color _toneForeground(VibeGlassTheme glass, VibeGlassBadgeTone tone) {
   switch (tone) {
+    case VibeGlassBadgeTone.neutral:
     case VibeGlassBadgeTone.indigo:
-      return glass.brandOrbitStart;
+      return glass.textPrimary;
     case VibeGlassBadgeTone.mint:
       return glass.mint;
     case VibeGlassBadgeTone.amber:
@@ -28,8 +33,9 @@ Color _toneForeground(VibeGlassTheme glass, VibeGlassBadgeTone tone) {
 
 Color _toneSoftBg(VibeGlassTheme glass, VibeGlassBadgeTone tone) {
   switch (tone) {
+    case VibeGlassBadgeTone.neutral:
     case VibeGlassBadgeTone.indigo:
-      return glass.brandSoft;
+      return glass.surfaceInset;
     case VibeGlassBadgeTone.mint:
       return glass.mintSoft;
     case VibeGlassBadgeTone.amber:
@@ -61,7 +67,7 @@ class VibeGlassDialogHeader extends StatelessWidget {
     required this.icon,
     required this.title,
     this.subtitle,
-    this.tone = VibeGlassBadgeTone.indigo,
+    this.tone = VibeGlassBadgeTone.neutral,
   });
 
   final IconData icon;
@@ -72,6 +78,8 @@ class VibeGlassDialogHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
+    final isNeutral =
+        tone == VibeGlassBadgeTone.neutral || tone == VibeGlassBadgeTone.indigo;
     final fg = _toneForeground(glass, tone);
     final bg = _toneSoftBg(glass, tone);
 
@@ -85,7 +93,9 @@ class VibeGlassDialogHeader extends StatelessWidget {
             color: bg,
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
-              color: fg.withAlpha(glass.isDark ? 64 : 44),
+              color: isNeutral
+                  ? glass.borderHairline
+                  : fg.withAlpha(glass.isDark ? 64 : 44),
               width: 1,
             ),
           ),
@@ -148,12 +158,10 @@ class VibeGlassSemanticPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
-    final isNeutral = tone == null;
-    final bg = isNeutral
-        ? (glass.isDark
-            ? const Color.fromRGBO(255, 255, 255, 0.07)
-            : const Color.fromRGBO(15, 23, 42, 0.05))
-        : _toneSoftBg(glass, tone!);
+    final isNeutral = tone == null ||
+        tone == VibeGlassBadgeTone.neutral ||
+        tone == VibeGlassBadgeTone.indigo;
+    final bg = isNeutral ? glass.surfaceInset : _toneSoftBg(glass, tone!);
     final fg = isNeutral ? glass.textSecondary : _toneForeground(glass, tone!);
 
     return Container(
@@ -161,12 +169,12 @@ class VibeGlassSemanticPill extends StatelessWidget {
       decoration: BoxDecoration(
         color: bg,
         borderRadius: BorderRadius.circular(glass.pillRadius),
-        border: isNeutral
-            ? null
-            : Border.all(
-                color: fg.withAlpha(glass.isDark ? 64 : 46),
-                width: 0.75,
-              ),
+        border: Border.all(
+          color: isNeutral
+              ? glass.borderHairline
+              : fg.withAlpha(glass.isDark ? 64 : 46),
+          width: 0.75,
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -218,8 +226,8 @@ class VibeGlassCheckboxRow extends StatelessWidget {
     final glass = VibeGlassTheme.of(context);
     final enabled = onChanged != null;
     final uncheckedBg = glass.isDark
-        ? const Color.fromRGBO(15, 23, 42, 0.56)
-        : const Color.fromRGBO(255, 255, 255, 0.90);
+        ? glass.surfaceInset
+        : const Color.fromRGBO(255, 255, 255, 0.94);
     final uncheckedBorder = glass.isDark
         ? const Color.fromRGBO(255, 255, 255, 0.24)
         : const Color.fromRGBO(15, 23, 42, 0.22);
@@ -247,10 +255,10 @@ class VibeGlassCheckboxRow extends StatelessWidget {
                 ),
                 alignment: Alignment.center,
                 child: value
-                    ? const Icon(
+                    ? Icon(
                         Icons.check_rounded,
                         size: 12,
-                        color: Colors.white,
+                        color: glass.primaryCtaFg,
                       )
                     : null,
               ),
@@ -391,12 +399,10 @@ class _VibeGlassOtpCodeInputState extends State<VibeGlassOtpCodeInput> {
     final hasFocus = _effectiveFocusNode.hasFocus;
     final hasError = widget.errorText != null && widget.errorText!.isNotEmpty;
     final activeIndex = code.length.clamp(0, 5);
-    final slotFill = glass.isDark
-        ? const Color.fromRGBO(15, 23, 42, 0.62)
-        : const Color.fromRGBO(255, 255, 255, 0.94);
+    final slotFill = glass.surfaceInset;
     final defaultBorder = glass.isDark
-        ? const Color.fromRGBO(255, 255, 255, 0.16)
-        : const Color.fromRGBO(15, 23, 42, 0.12);
+        ? const Color.fromRGBO(255, 255, 255, 0.14)
+        : const Color.fromRGBO(15, 23, 42, 0.10);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -761,7 +767,7 @@ class VibeGlassWaitAcceptDialog extends StatelessWidget {
       title: VibeGlassDialogHeader(
         icon: Icons.schedule_rounded,
         title: title,
-        tone: VibeGlassBadgeTone.indigo,
+        tone: VibeGlassBadgeTone.neutral,
       ),
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -884,12 +890,10 @@ class VibeGlassAuditNoteField extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
-    final inputFill = glass.isDark
-        ? const Color.fromRGBO(15, 23, 42, 0.60)
-        : const Color.fromRGBO(255, 255, 255, 0.92);
+    final inputFill = glass.surfaceInset;
     final inputBorder = glass.isDark
-        ? const Color.fromRGBO(255, 255, 255, 0.16)
-        : const Color.fromRGBO(15, 23, 42, 0.12);
+        ? const Color.fromRGBO(255, 255, 255, 0.14)
+        : const Color.fromRGBO(15, 23, 42, 0.10);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -967,20 +971,12 @@ class VibeGlassKeycapWell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
-    final recessBg = glass.isDark
-        ? const Color.fromRGBO(11, 16, 29, 0.58)
-        : const Color.fromRGBO(241, 245, 249, 0.90);
+    final recessBg = glass.surfaceInset;
     final borderColor = highlighted
         ? glass.brandOrbitStart
         : (glass.isDark
-            ? const Color.fromRGBO(255, 255, 255, 0.14)
-            : const Color.fromRGBO(15, 23, 42, 0.10));
-    final capBg = glass.isDark
-        ? const Color.fromRGBO(38, 49, 74, 0.92)
-        : Colors.white;
-    final capBorder = glass.isDark
-        ? const Color.fromRGBO(255, 255, 255, 0.18)
-        : const Color.fromRGBO(15, 23, 42, 0.12);
+            ? const Color.fromRGBO(255, 255, 255, 0.12)
+            : const Color.fromRGBO(15, 23, 42, 0.09));
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 140),
@@ -1027,16 +1023,14 @@ class VibeGlassKeycapWell extends StatelessWidget {
                       vertical: 5,
                     ),
                     decoration: BoxDecoration(
-                      color: capBg,
+                      gradient: glass.keycapGradient,
                       borderRadius: BorderRadius.circular(9),
-                      border: Border.all(color: capBorder, width: 1),
+                      border: Border.all(color: glass.keycapBorder, width: 1),
                       boxShadow: [
                         BoxShadow(
-                          color: glass.isDark
-                              ? const Color.fromRGBO(2, 6, 23, 0.40)
-                              : const Color.fromRGBO(15, 23, 42, 0.08),
-                          blurRadius: 6,
-                          offset: const Offset(0, 2),
+                          color: glass.keycapBottomShadow,
+                          blurRadius: 0,
+                          offset: const Offset(0, 1.5),
                         ),
                       ],
                     ),
@@ -1173,12 +1167,10 @@ class _VibeGlassFileNameDialogState extends State<VibeGlassFileNameDialog> {
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
     final hasError = _errorText != null && _errorText!.isNotEmpty;
-    final inputFill = glass.isDark
-        ? const Color.fromRGBO(15, 23, 42, 0.62)
-        : const Color.fromRGBO(255, 255, 255, 0.92);
+    final inputFill = glass.surfaceInset;
     final defaultBorder = glass.isDark
-        ? const Color.fromRGBO(255, 255, 255, 0.16)
-        : const Color.fromRGBO(15, 23, 42, 0.12);
+        ? const Color.fromRGBO(255, 255, 255, 0.14)
+        : const Color.fromRGBO(15, 23, 42, 0.10);
 
     OutlineInputBorder makeBorder(Color color, {double width = 1.0}) {
       return OutlineInputBorder(
@@ -1195,7 +1187,7 @@ class _VibeGlassFileNameDialogState extends State<VibeGlassFileNameDialog> {
         icon: widget.icon,
         title: widget.title,
         subtitle: widget.subtitle,
-        tone: VibeGlassBadgeTone.indigo,
+        tone: VibeGlassBadgeTone.neutral,
       ),
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -1332,9 +1324,7 @@ class VibeGlassFileRemoveDialog extends StatelessWidget {
         splitIdx > 0 ? trimmed.substring(0, splitIdx).trim() : null;
     final String targetPath =
         splitIdx > 0 ? trimmed.substring(splitIdx + 2).trim() : trimmed;
-    final monoPillBg = glass.isDark
-        ? const Color.fromRGBO(11, 18, 34, 0.62)
-        : const Color.fromRGBO(241, 245, 249, 0.85);
+    final monoPillBg = glass.surfaceInset;
 
     return VibeGlassDialogShell(
       contentBoxConstraints: const BoxConstraints(maxWidth: 400),
@@ -1368,6 +1358,7 @@ class VibeGlassFileRemoveDialog extends StatelessWidget {
               decoration: BoxDecoration(
                 color: monoPillBg,
                 borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: glass.borderHairline, width: 0.75),
               ),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1377,7 +1368,7 @@ class VibeGlassFileRemoveDialog extends StatelessWidget {
                     child: Icon(
                       Icons.folder_outlined,
                       size: 14,
-                      color: glass.brandOrbitStart,
+                      color: glass.textSecondary,
                     ),
                   ),
                   const SizedBox(width: 7),
@@ -1494,9 +1485,7 @@ class VibeGlassFileOverwriteDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
-    final monoPillBg = glass.isDark
-        ? const Color.fromRGBO(11, 18, 34, 0.62)
-        : const Color.fromRGBO(241, 245, 249, 0.85);
+    final monoPillBg = glass.surfaceInset;
 
     return VibeGlassDialogShell(
       contentBoxConstraints: const BoxConstraints(maxWidth: 400),
@@ -1518,6 +1507,7 @@ class VibeGlassFileOverwriteDialog extends StatelessWidget {
             decoration: BoxDecoration(
               color: monoPillBg,
               borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: glass.borderHairline, width: 0.75),
             ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,

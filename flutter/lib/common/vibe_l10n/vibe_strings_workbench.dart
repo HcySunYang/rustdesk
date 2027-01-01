@@ -486,6 +486,19 @@ abstract interface class VibeWorkbenchStrings {
   String accountAdminPassRevokeAllConfirmMsg(String displayName);
   String get accountAdminPassRevokeAllConfirmBtn;
   String accountAdminPassRevokedAllToast(String displayName);
+
+  // --- Pure Liquid Glass V2.1 Device Cover, Reorder & Takeover Copy ---
+  String get workbenchAllDevicesNav;
+  String get deviceCoverChangeAction;
+  String get deviceCoverRestoreDefaultAction;
+  String get deviceCoverPickDialogTitle;
+  String get deviceCoverUpdatedToast;
+  String get deviceCoverRestoredToast;
+  String get deviceCoverInvalidImageError;
+  String get deviceCoverUpdateFailedToast;
+  String get deviceCoverRestoreFailedToast;
+  String get toolsDragToReorderHint;
+  String get takeoverOccupiedBadge;
 }
 
 mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
@@ -585,9 +598,9 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   @override
   String get workbenchDevicesSubtitle => '点击一键进入高清桌面 · 同步管理你的每一台 Mac';
   @override
-  String get workbenchQuickConnectOpen => '快速连接';
+  String get workbenchQuickConnectOpen => '远程帮助';
   @override
-  String get workbenchQuickConnectClose => '收起直连';
+  String get workbenchQuickConnectClose => '收起';
   @override
   String get workbenchRefreshDevices => '刷新状态';
   @override
@@ -1470,6 +1483,31 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   @override
   String accountAdminPassRevokedAllToast(String displayName) =>
       '已收回「$displayName」的全部权限并退出其在线设备';
+
+  // --- Pure Liquid Glass V2.1 Device Cover, Reorder & Takeover Copy ---
+  @override
+  String get workbenchAllDevicesNav => '全部设备';
+  @override
+  String get deviceCoverChangeAction => '更换设备封面';
+  @override
+  String get deviceCoverRestoreDefaultAction => '恢复默认封面';
+  @override
+  String get deviceCoverPickDialogTitle => '选择设备封面图片';
+  @override
+  String get deviceCoverUpdatedToast => '设备封面已更新';
+  @override
+  String get deviceCoverRestoredToast => '已恢复默认封面';
+  @override
+  String get deviceCoverInvalidImageError =>
+      '不支持的图片格式，请选择 JPG、PNG 或 WebP 图片';
+  @override
+  String get deviceCoverUpdateFailedToast => '封面更新失败，请重试';
+  @override
+  String get deviceCoverRestoreFailedToast => '恢复默认封面失败，请重试';
+  @override
+  String get toolsDragToReorderHint => '长按右侧把手拖动排序';
+  @override
+  String get takeoverOccupiedBadge => '设备正在被控制';
 }
 
 mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
@@ -1572,7 +1610,7 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
   String get workbenchDevicesSubtitle =>
       'One-click HD desktop · Manage all your Macs';
   @override
-  String get workbenchQuickConnectOpen => 'Quick Connect';
+  String get workbenchQuickConnectOpen => 'Remote Assist';
   @override
   String get workbenchQuickConnectClose => 'Hide';
   @override
@@ -2575,4 +2613,31 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
   @override
   String accountAdminPassRevokedAllToast(String displayName) =>
       'Revoked all access and signed out devices for "$displayName"';
+
+  // --- Pure Liquid Glass V2.1 Device Cover, Reorder & Takeover Copy ---
+  @override
+  String get workbenchAllDevicesNav => 'All Devices';
+  @override
+  String get deviceCoverChangeAction => 'Change Cover';
+  @override
+  String get deviceCoverRestoreDefaultAction => 'Restore Default Cover';
+  @override
+  String get deviceCoverPickDialogTitle => 'Choose Device Cover';
+  @override
+  String get deviceCoverUpdatedToast => 'Device cover updated';
+  @override
+  String get deviceCoverRestoredToast => 'Default cover restored';
+  @override
+  String get deviceCoverInvalidImageError =>
+      'Unsupported image format. Please choose a JPG, PNG, or WebP file.';
+  @override
+  String get deviceCoverUpdateFailedToast =>
+      'Failed to update cover. Please try again.';
+  @override
+  String get deviceCoverRestoreFailedToast =>
+      'Failed to restore default cover. Please try again.';
+  @override
+  String get toolsDragToReorderHint => 'Press and hold handle to reorder';
+  @override
+  String get takeoverOccupiedBadge => 'Device In Use';
 }

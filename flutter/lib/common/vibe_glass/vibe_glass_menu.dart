@@ -96,14 +96,14 @@ class VibeGlassMenuPanel extends StatelessWidget {
     final glass = VibeGlassTheme.of(context);
     final isDark = glass.isDark;
     final bgColor = isDark
-        ? const Color.fromRGBO(28, 38, 60, 0.94)
-        : const Color.fromRGBO(255, 255, 255, 0.95);
+        ? const Color.fromRGBO(24, 27, 34, 0.96)
+        : const Color.fromRGBO(255, 255, 255, 0.96);
     final outerBorder = isDark
-        ? const Color.fromRGBO(255, 255, 255, 0.18)
-        : const Color.fromRGBO(15, 23, 42, 0.10);
+        ? const Color.fromRGBO(255, 255, 255, 0.13)
+        : const Color.fromRGBO(15, 23, 42, 0.09);
     final innerRim = isDark
-        ? const Color.fromRGBO(255, 255, 255, 0.08)
-        : const Color.fromRGBO(255, 255, 255, 0.85);
+        ? const Color.fromRGBO(255, 255, 255, 0.07)
+        : const Color.fromRGBO(255, 255, 255, 0.88);
 
     return Material(
       type: MaterialType.transparency,
@@ -237,8 +237,8 @@ class _VibeGlassMenuItemRowState extends State<_VibeGlassMenuItemRow> {
       bgColor = glass.coralSoft;
     } else {
       bgColor = glass.isDark
-          ? const Color.fromRGBO(129, 140, 248, 0.18)
-          : const Color.fromRGBO(99, 102, 241, 0.10);
+          ? const Color.fromRGBO(255, 255, 255, 0.10)
+          : const Color.fromRGBO(15, 23, 42, 0.06);
     }
 
     final Color fgColor;
@@ -246,8 +246,6 @@ class _VibeGlassMenuItemRowState extends State<_VibeGlassMenuItemRow> {
       fgColor = glass.textMuted.withAlpha(140);
     } else if (item.danger) {
       fgColor = glass.coral;
-    } else if (_hovered) {
-      fgColor = glass.brandOrbitStart;
     } else {
       fgColor = glass.textPrimary;
     }
@@ -258,7 +256,7 @@ class _VibeGlassMenuItemRowState extends State<_VibeGlassMenuItemRow> {
     } else if (item.danger) {
       iconColor = glass.coral;
     } else if (_hovered || item.accent) {
-      iconColor = glass.brandOrbitStart;
+      iconColor = glass.textPrimary;
     } else {
       iconColor = glass.textSecondary;
     }
@@ -389,8 +387,8 @@ class _VibeGlassMenuToggleRowState extends State<_VibeGlassMenuToggleRow> {
     final enabled = item.enabled && !_updating;
     final bgColor = enabled && _hovered
         ? (glass.isDark
-            ? const Color.fromRGBO(129, 140, 248, 0.18)
-            : const Color.fromRGBO(99, 102, 241, 0.10))
+            ? const Color.fromRGBO(255, 255, 255, 0.10)
+            : const Color.fromRGBO(15, 23, 42, 0.06))
         : Colors.transparent;
     final accentIcon = _hovered || (item.accentWhenOn && _value);
 
@@ -419,7 +417,7 @@ class _VibeGlassMenuToggleRowState extends State<_VibeGlassMenuToggleRow> {
                   color: !enabled
                       ? glass.textMuted.withAlpha(130)
                       : (accentIcon
-                          ? glass.brandOrbitStart
+                          ? glass.textPrimary
                           : glass.textSecondary),
                 ),
                 const SizedBox(width: 8),
@@ -434,7 +432,7 @@ class _VibeGlassMenuToggleRowState extends State<_VibeGlassMenuToggleRow> {
                     fontWeight: _hovered ? FontWeight.w500 : FontWeight.w400,
                     color: !enabled
                         ? glass.textMuted.withAlpha(140)
-                        : (_hovered ? glass.brandOrbitStart : glass.textPrimary),
+                        : glass.textPrimary,
                     height: 1.25,
                   ),
                 ),
@@ -500,12 +498,8 @@ class _VibeMenuMiniSwitch extends StatelessWidget {
       height: 16,
       padding: const EdgeInsets.all(2),
       decoration: BoxDecoration(
-        gradient: value ? glass.orbitGradient : null,
-        color: value
-            ? null
-            : (glass.isDark
-                ? const Color.fromRGBO(255, 255, 255, 0.14)
-                : const Color.fromRGBO(15, 23, 42, 0.14)),
+        gradient: value ? glass.switchOnGradient : null,
+        color: value ? null : glass.switchOffTrack,
         borderRadius: BorderRadius.circular(999),
       ),
       child: AnimatedAlign(
@@ -514,8 +508,8 @@ class _VibeMenuMiniSwitch extends StatelessWidget {
         child: Container(
           width: 12,
           height: 12,
-          decoration: const BoxDecoration(
-            color: Colors.white,
+          decoration: BoxDecoration(
+            color: value ? glass.switchOnThumb : Colors.white,
             shape: BoxShape.circle,
           ),
         ),
@@ -538,23 +532,22 @@ class _VibeMenuCheckBadge extends StatelessWidget {
       height: 16,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: checked
-            ? glass.brandOrbitStart
-            : (glass.isDark
-                ? const Color.fromRGBO(255, 255, 255, 0.06)
-                : const Color.fromRGBO(15, 23, 42, 0.04)),
+        color: checked ? glass.mintSoft : Colors.transparent,
         borderRadius: BorderRadius.circular(5),
         border: checked
-            ? null
+            ? Border.all(
+                color: glass.mint.withAlpha(glass.isDark ? 95 : 70),
+                width: 0.75,
+              )
             : Border.all(
                 color: glass.isDark
-                    ? const Color.fromRGBO(255, 255, 255, 0.24)
-                    : const Color.fromRGBO(15, 23, 42, 0.20),
+                    ? const Color.fromRGBO(255, 255, 255, 0.22)
+                    : const Color.fromRGBO(15, 23, 42, 0.18),
                 width: 1,
               ),
       ),
       child: checked
-          ? const Icon(Icons.check_rounded, size: 11.5, color: Colors.white)
+          ? Icon(Icons.check_rounded, size: 11.5, color: glass.mint)
           : null,
     );
   }
@@ -756,13 +749,13 @@ class VibeGlassTerminalClipboardNotice extends StatelessWidget {
     final l10n = context.vibeL10n;
     final isDark = glass.isDark;
     final bgColor = isDark
-        ? const Color.fromRGBO(28, 38, 60, 0.94)
-        : const Color.fromRGBO(255, 255, 255, 0.95);
+        ? const Color.fromRGBO(24, 27, 34, 0.96)
+        : const Color.fromRGBO(255, 255, 255, 0.96);
     final outerBorder = isDark
-        ? const Color.fromRGBO(255, 255, 255, 0.18)
-        : const Color.fromRGBO(15, 23, 42, 0.12);
+        ? const Color.fromRGBO(255, 255, 255, 0.14)
+        : const Color.fromRGBO(15, 23, 42, 0.10);
     final innerRim = isDark
-        ? const Color.fromRGBO(255, 255, 255, 0.09)
+        ? const Color.fromRGBO(255, 255, 255, 0.07)
         : const Color.fromRGBO(255, 255, 255, 0.88);
 
     final title = persistAllowed

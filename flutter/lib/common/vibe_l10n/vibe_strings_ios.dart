@@ -392,7 +392,7 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   @override
   String get iosPassCodeQuickEntry => '通行码激活';
   @override
-  String get iosQuickConnectTitle => '快速直连设备';
+  String get iosQuickConnectTitle => '远程帮助';
   @override
   String get iosQuickConnectPlaceholder => '输入 9 位设备 ID，如 123 456 789';
   @override
@@ -1106,7 +1106,7 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   @override
   String get iosPassCodeQuickEntry => 'Access Pass';
   @override
-  String get iosQuickConnectTitle => 'Quick Direct Connect';
+  String get iosQuickConnectTitle => 'Remote Assist';
   @override
   String get iosQuickConnectPlaceholder => 'Enter 9-digit device ID, e.g. 123 456 789';
   @override

@@ -98,7 +98,7 @@ class VibeUpdateDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
     final surfaceColor = glass.isDark
-        ? const Color.fromRGBO(24, 32, 52, 0.96)
+        ? const Color.fromRGBO(22, 25, 34, 0.96)
         : const Color.fromRGBO(255, 255, 255, 0.96);
 
     return AnimatedBuilder(
@@ -866,27 +866,29 @@ class VibeUpdateDialog extends StatelessWidget {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
                 decoration: BoxDecoration(
-                  gradient: glass.orbitGradient,
+                  gradient: glass.primaryCtaGradient,
                   borderRadius: BorderRadius.circular(glass.controlRadius),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const SizedBox(
+                    SizedBox(
                       width: 14,
                       height: 14,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
-                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                        valueColor: AlwaysStoppedAnimation<Color>(
+                          glass.primaryCtaFg,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 8),
                     Text(
                       l10n.updateInstallingRestartBtn,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
-                        color: Colors.white,
+                        color: glass.primaryCtaFg,
                       ),
                     ),
                   ],
@@ -1033,7 +1035,7 @@ class _VibeGradientProgressBar extends StatelessWidget {
           heightFactor: 1.0,
           child: DecoratedBox(
             decoration: BoxDecoration(
-              gradient: glass.orbitGradient,
+              gradient: glass.primaryCtaGradient,
               borderRadius: BorderRadius.circular(999),
             ),
           ),
@@ -1105,11 +1107,11 @@ class VibeUpdateBanner extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
       decoration: BoxDecoration(
         color: glass.isDark
-            ? const Color.fromRGBO(32, 42, 68, 0.88)
-            : const Color.fromRGBO(255, 255, 255, 0.88),
+            ? const Color.fromRGBO(22, 25, 34, 0.94)
+            : const Color.fromRGBO(255, 255, 255, 0.94),
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: glass.brandOrbitStart.withAlpha(glass.isDark ? 95 : 55),
+          color: glass.isDark ? glass.glassBorderInner : glass.glassBorderOuter,
           width: 1,
         ),
         boxShadow: [

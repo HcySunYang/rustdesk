@@ -600,8 +600,8 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
     final surfaceColor = glass.isDark
-        ? const Color.fromRGBO(30, 40, 64, 0.88)
-        : const Color.fromRGBO(255, 255, 255, 0.90);
+        ? const Color.fromRGBO(22, 25, 34, 0.96)
+        : const Color.fromRGBO(255, 255, 255, 0.96);
 
     return PopScope(
       onPopInvokedWithResult: (didPop, _) {
@@ -1050,9 +1050,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
                 ? Icon(
                     Icons.check_rounded,
                     size: 13,
-                    color: glass.isDark
-                        ? const Color(0xFF0F172A)
-                        : Colors.white,
+                    color: glass.primaryCtaFg,
                   )
                 : null,
           ),
@@ -1599,10 +1597,12 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
             height: 60,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              gradient: glass.orbitGradient,
+              gradient: glass.primaryCtaGradient,
               boxShadow: [
                 BoxShadow(
-                  color: glass.brandOrbitStart.withAlpha(80),
+                  color: glass.isDark
+                      ? const Color.fromRGBO(255, 255, 255, 0.10)
+                      : const Color.fromRGBO(17, 19, 24, 0.18),
                   blurRadius: 16,
                   offset: const Offset(0, 6),
                 ),
@@ -1614,7 +1614,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
               style: TextStyle(
                 fontSize: 22,
                 fontWeight: FontWeight.w700,
-                color: glass.isDark ? const Color(0xFF0F172A) : Colors.white,
+                color: glass.primaryCtaFg,
               ),
             ),
           ),
@@ -1730,9 +1730,7 @@ class _VibeAuthModalState extends State<VibeAuthModal> {
   }
 
   Color _slotBackground(VibeGlassTheme glass) {
-    return glass.isDark
-        ? const Color.fromRGBO(14, 19, 32, 0.58)
-        : const Color.fromRGBO(243, 246, 252, 0.85);
+    return glass.surfaceInset;
   }
 }
 
@@ -1929,9 +1927,7 @@ class VibeOtpInputRowState extends State<VibeOtpInputRow> {
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
-    final slotBg = glass.isDark
-        ? const Color.fromRGBO(14, 19, 32, 0.62)
-        : const Color.fromRGBO(243, 246, 252, 0.90);
+    final slotBg = glass.surfaceInset;
 
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -2049,9 +2045,7 @@ class _VibeSliderCaptchaCardState extends State<VibeSliderCaptchaCard> {
       key: const ValueKey('vibe-captcha-card'),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: glass.isDark
-            ? const Color.fromRGBO(14, 19, 32, 0.56)
-            : const Color.fromRGBO(243, 246, 252, 0.92),
+        color: glass.surfaceInset,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: glass.glassBorderOuter),
       ),
@@ -2214,11 +2208,13 @@ class _VibeSliderCaptchaCardState extends State<VibeSliderCaptchaCard> {
                           child: Container(
                             width: _thumbWidth,
                             decoration: BoxDecoration(
-                              gradient: glass.orbitGradient,
+                              gradient: glass.primaryCtaGradient,
                               borderRadius: BorderRadius.circular(10),
                               boxShadow: [
                                 BoxShadow(
-                                  color: glass.brandOrbitStart.withAlpha(75),
+                                  color: glass.isDark
+                                      ? const Color.fromRGBO(255, 255, 255, 0.12)
+                                      : const Color.fromRGBO(17, 19, 24, 0.22),
                                   blurRadius: 8,
                                   offset: const Offset(0, 2),
                                 ),
@@ -2228,9 +2224,7 @@ class _VibeSliderCaptchaCardState extends State<VibeSliderCaptchaCard> {
                             child: Icon(
                               Icons.arrow_forward_rounded,
                               size: 18,
-                              color: glass.isDark
-                                  ? const Color(0xFF0F172A)
-                                  : Colors.white,
+                              color: glass.primaryCtaFg,
                             ),
                           ),
                         ),
@@ -2263,7 +2257,7 @@ class _AuthPrimaryButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
     final enabled = onPressed != null && !loading;
-    final inkColor = glass.isDark ? const Color(0xFF0F172A) : Colors.white;
+    final inkColor = glass.primaryCtaFg;
 
     return MouseRegion(
       cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
@@ -2275,13 +2269,21 @@ class _AuthPrimaryButton extends StatelessWidget {
           child: Container(
             height: 48,
             decoration: BoxDecoration(
-              gradient: glass.orbitGradient,
+              gradient: glass.primaryCtaGradient,
               borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: glass.isDark
+                    ? const Color.fromRGBO(255, 255, 255, 0.30)
+                    : glass.primaryCtaTopHighlight,
+                width: 0.75,
+              ),
               boxShadow: [
                 BoxShadow(
-                  color: glass.brandOrbitStart.withAlpha(glass.isDark ? 70 : 65),
-                  blurRadius: 16,
-                  offset: const Offset(0, 6),
+                  color: glass.isDark
+                      ? const Color.fromRGBO(255, 255, 255, 0.10)
+                      : const Color.fromRGBO(17, 19, 24, 0.20),
+                  blurRadius: 14,
+                  offset: const Offset(0, 5),
                 ),
               ],
             ),

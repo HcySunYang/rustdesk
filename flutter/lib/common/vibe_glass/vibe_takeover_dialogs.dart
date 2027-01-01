@@ -212,10 +212,26 @@ class VibeTakeoverConfirmDialog extends StatelessWidget {
           const BoxConstraints(minWidth: 320, maxWidth: 400),
       onSubmit: onConfirm,
       onCancel: onCancel,
-      title: VibeGlassDialogHeader(
-        icon: Icons.swap_horiz_rounded,
-        title: l10n.takeoverConfirmTitle,
-        tone: VibeGlassBadgeTone.indigo,
+      title: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          VibeGlassSemanticPill(
+            icon: Icons.circle,
+            label: l10n.takeoverOccupiedBadge,
+            tone: VibeGlassBadgeTone.amber,
+          ),
+          const SizedBox(height: 10),
+          Text(
+            l10n.takeoverConfirmTitle,
+            style: TextStyle(
+              fontSize: 15.5,
+              fontWeight: FontWeight.w700,
+              color: glass.textPrimary,
+              height: 1.3,
+            ),
+          ),
+        ],
       ),
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -241,7 +257,7 @@ class VibeTakeoverConfirmDialog extends StatelessWidget {
                     label: controller.platform.isNotEmpty
                         ? '${controller.name} · ${controller.platform}'
                         : controller.name,
-                    tone: VibeGlassBadgeTone.indigo,
+                    tone: VibeGlassBadgeTone.neutral,
                   ),
               ],
             ),
@@ -321,7 +337,7 @@ class VibeTakenOverDialog extends StatelessWidget {
       title: VibeGlassDialogHeader(
         icon: Icons.info_outline_rounded,
         title: l10n.takenOverDialogTitle,
-        tone: VibeGlassBadgeTone.indigo,
+        tone: VibeGlassBadgeTone.neutral,
       ),
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -342,7 +358,7 @@ class VibeTakenOverDialog extends StatelessWidget {
               label: payload.byPlatform.trim().isNotEmpty
                   ? '${payload.byName.trim()} · ${payload.byPlatform.trim()}'
                   : payload.byName.trim(),
-              tone: VibeGlassBadgeTone.indigo,
+              tone: VibeGlassBadgeTone.neutral,
             ),
           ],
         ],
@@ -391,7 +407,7 @@ class VibeDisconnectedByOwnerDialog extends StatelessWidget {
       title: VibeGlassDialogHeader(
         icon: Icons.link_off_rounded,
         title: l10n.disconnectedByOwnerDialogTitle,
-        tone: VibeGlassBadgeTone.indigo,
+        tone: VibeGlassBadgeTone.neutral,
       ),
       content: Text(
         l10n.disconnectedByOwnerDialogBody,
