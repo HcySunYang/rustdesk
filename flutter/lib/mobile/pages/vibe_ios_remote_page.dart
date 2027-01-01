@@ -183,6 +183,39 @@ VibeIosClipboardPreflightStatus validateVibeIosClipboardPayload({
 /// Serves as the pre-layout fallback and change-detection signal; once laid
 /// out, `VibeIosRemotePage` prefers the exact `RenderBox` top-edge measurement
 /// so the remote screen stays pixel-flush above dynamic-height panels.
+/// Pure exit-confirmation gate for [VibeIosRemotePage].
+///
+/// Only an established, interactive remote session (`isPeerInfoSet` with first
+/// frame received and not currently reconnecting) needs a single darkroom
+/// confirmation dialog. Exiting while still connecting, waiting for the first
+/// frame, or reconnecting disconnects immediately with zero extra prompts.
+bool shouldConfirmVibeIosRemoteExit({
+  required bool isPeerInfoSet,
+  required bool isWaitingForFirstImage,
+  required bool isReconnecting,
+}) {
+  return isPeerInfoSet && !isWaitingForFirstImage && !isReconnecting;
+}
+
+/// Computes the bottom inset reserved below the centered iOS reconnect card so
+/// the card stays centered in the unobstructed upper canvas above the bottom
+/// bar, pinned shortcut strip, open keyboard dock, or portrait Action Sheet.
+double computeVibeIosReconnectBottomInset({
+  required double viewportHeight,
+  required double reservedBottomHeight,
+  required double bottomPanelOcclusionHeight,
+  required bool showPinnedShortcutStrip,
+  double pinnedShortcutStripHeight =
+      VibeIosQuickShortcutStrip.kPinnedFloatingMouseOffset,
+  double minCardRegionHeight = 150.0,
+}) {
+  final baseBottom = reservedBottomHeight +
+      (showPinnedShortcutStrip ? pinnedShortcutStripHeight : 0.0);
+  final rawInset = math.max(baseBottom, bottomPanelOcclusionHeight);
+  final maxInset = math.max(0.0, viewportHeight - minCardRegionHeight);
+  return rawInset.clamp(0.0, maxInset).toDouble();
+}
+
 double computeVibeIosBottomPanelFallbackOcclusionHeight({
   required bool keyboardDockOpen,
   required VibeIosKeyboardDockTab keyboardDockTab,
@@ -1306,6 +1339,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   bool _diagnosticsOpen = false;
   bool _shortcutManagerOpen = false;
   bool _longPromptSheetOpen = false;
+  bool _exitConfirmInFlight = false;
   VibeIosPromptDeliveryMode _promptDeliveryMode =
       VibeIosPromptDeliveryMode.directInput;
 
@@ -2888,33 +2922,50 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     }
   }
 
-  Future<void> _handleExitRemote() async {
-    final l10n = VibeL10n.current;
-    final confirmed = await showGeneralDialog<bool>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: l10n.iosExitRemoteConfirmTitle,
-      barrierColor: const Color.fromRGBO(0, 0, 0, 0.62),
-      transitionDuration: const Duration(milliseconds: 140),
-      pageBuilder: (ctx, animation, secondaryAnimation) =>
-          VibeIosDarkroomShellScope(
-        child: VibeGlassConfirmDialog(
-          title: l10n.iosExitRemoteConfirmTitle,
-          message: l10n.iosExitRemoteConfirmBody,
-          icon: Icons.power_settings_new_rounded,
-          tone: VibeGlassBadgeTone.coral,
-          cancelLabel: l10n.commonCancel,
-          confirmLabel: l10n.iosExitRemoteBtn,
-          confirmVariant: VibeGlassButtonVariant.danger,
-          confirmKey: const ValueKey('vibe-ios-exit-remote-confirm-ok'),
-          onCancel: () => Navigator.of(ctx).pop(false),
-          onConfirm: () => Navigator.of(ctx).pop(true),
-        ),
-      ),
-    );
-    if (confirmed == true && mounted) {
-      clientClose(sessionId, gFFI);
+  Future<void> _handleExitRemote({bool skipConfirm = false}) async {
+    if (_exitConfirmInFlight) return;
+    final needsConfirm = !skipConfirm &&
+        shouldConfirmVibeIosRemoteExit(
+          isPeerInfoSet: gFFI.ffiModel.pi.isSet.value,
+          isWaitingForFirstImage: gFFI.ffiModel.waitForFirstImage.value,
+          isReconnecting: gFFI.ffiModel.vibeReconnectState.value.active,
+        );
+    if (needsConfirm) {
+      _exitConfirmInFlight = true;
+      bool? confirmed;
+      try {
+        final l10n = VibeL10n.current;
+        confirmed = await showGeneralDialog<bool>(
+          context: context,
+          barrierDismissible: true,
+          barrierLabel: l10n.iosExitRemoteConfirmTitle,
+          barrierColor: const Color.fromRGBO(0, 0, 0, 0.62),
+          transitionDuration: const Duration(milliseconds: 140),
+          pageBuilder: (ctx, animation, secondaryAnimation) =>
+              VibeIosDarkroomShellScope(
+            child: VibeGlassConfirmDialog(
+              title: l10n.iosExitRemoteConfirmTitle,
+              message: l10n.iosExitRemoteConfirmBody,
+              icon: Icons.power_settings_new_rounded,
+              tone: VibeGlassBadgeTone.coral,
+              cancelLabel: l10n.commonCancel,
+              confirmLabel: l10n.iosExitRemoteBtn,
+              confirmVariant: VibeGlassButtonVariant.danger,
+              confirmKey: const ValueKey('vibe-ios-exit-remote-confirm-ok'),
+              onCancel: () => Navigator.of(ctx).pop(false),
+              onConfirm: () => Navigator.of(ctx).pop(true),
+            ),
+          ),
+        );
+      } finally {
+        _exitConfirmInFlight = false;
+      }
+      if (confirmed != true || !mounted) {
+        return;
+      }
     }
+    if (!mounted) return;
+    await executeConfirmedClientClose(gFFI);
   }
 
   // -------------------------------------------------------------------------
@@ -4741,6 +4792,14 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         peripherals: _externalPeripherals,
         isPhysicalMouseActive: inputModel.isPhysicalMouse.value,
       );
+      final reconnectState = gFFI.ffiModel.vibeReconnectState.value;
+      final isReconnecting = reconnectState.active;
+      final reconnectBottomInset = computeVibeIosReconnectBottomInset(
+        viewportHeight: mediaSize.height,
+        reservedBottomHeight: reservedBottomHeight,
+        bottomPanelOcclusionHeight: bottomPanelOcclusionFallback,
+        showPinnedShortcutStrip: showPinnedShortcutStrip,
+      );
       final showFloatingMouse = shouldShowVibeIosFloatingMouseOverlay(
         effectiveMode: effectiveInputMode,
         showMouseButtons: _showMouseButtons,
@@ -4750,6 +4809,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         isVirtualDisplaySheetOpen: false,
         isComboEditorOpen: _shortcutManagerOpen || _longPromptSheetOpen,
         isViewOnly: gFFI.ffiModel.viewOnly,
+        isReconnecting: isReconnecting,
       );
       return Stack(
         fit: StackFit.expand,
@@ -4795,23 +4855,49 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
             ),
           ),
 
-          // 2. Top-left darkroom 4-bar link signal badge (tap -> diagnostics)
+          // 2. Centered Liquid Glass reconnect card (matching initial connect
+          // VibeGlassLoadingCard style) placed below the top-left signal badge
+          // so link diagnostics stay 1-tap reachable while reconnecting.
+          if (isReconnecting)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: reconnectBottomInset,
+              child: ColoredBox(
+                color: const Color.fromRGBO(0, 0, 0, 0.45),
+                child: VibeIosReconnectCapsule(
+                  state: reconnectState,
+                  onRetryNow: () => gFFI.ffiModel.reconnect(
+                    gFFI.dialogManager,
+                    sessionId,
+                    reconnectState.forceRelay,
+                    silent: true,
+                  ),
+                  onSwitchRelay: () => gFFI.ffiModel.requestVibeSwitchToRelay(
+                    gFFI.dialogManager,
+                    sessionId,
+                  ),
+                  onClose: () => unawaited(
+                    _handleExitRemote(skipConfirm: true),
+                  ),
+                ),
+              ),
+            ),
+
+          // 3. Top-left darkroom 4-bar link signal badge (tap -> diagnostics)
           if (_showSignalBadge)
             Positioned(
               top: mediaPadding.top + 8,
               left: mediaPadding.left + 12,
-              child: Obx(() {
-                final isReconnecting =
-                    gFFI.ffiModel.vibeReconnectState.value.active;
-                return VibeIosSignalBadge(
-                  qualityMonitorModel: gFFI.qualityMonitorModel,
-                  isReconnecting: isReconnecting,
-                  onTap: _openDiagnostics,
-                );
-              }),
+              child: VibeIosSignalBadge(
+                qualityMonitorModel: gFFI.qualityMonitorModel,
+                isReconnecting: isReconnecting,
+                onTap: _openDiagnostics,
+              ),
             ),
 
-          // 3. Top-right external peripheral passthrough micro-badge
+          // 4. Top-right external peripheral passthrough micro-badge
           if (_externalPeripherals.hasAnyPeripheral &&
               externalBadgeText != null)
             Positioned(
@@ -4819,33 +4905,6 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
               right: mediaPadding.right + 12,
               child: _buildExternalPeripheralMicroBadge(externalBadgeText),
             ),
-
-          // 4. Non-blocking reconnect capsule (top center, only when active)
-          Positioned(
-            top: 8,
-            left: 52,
-            right: 52,
-            child: Obx(() {
-              final reconnectState = gFFI.ffiModel.vibeReconnectState.value;
-              if (!reconnectState.active) {
-                return const SizedBox.shrink();
-              }
-              return VibeIosReconnectCapsule(
-                state: reconnectState,
-                onRetryNow: () => gFFI.ffiModel.reconnect(
-                  gFFI.dialogManager,
-                  sessionId,
-                  reconnectState.forceRelay,
-                  silent: true,
-                ),
-                onSwitchRelay: () => gFFI.ffiModel.requestVibeSwitchToRelay(
-                  gFFI.dialogManager,
-                  sessionId,
-                ),
-                onClose: () => clientClose(sessionId, gFFI),
-              );
-            }),
-          ),
 
           // 5. Floating left/right/middle mouse buttons & vertical scroll rail
           Positioned.fill(
@@ -5053,7 +5112,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         canPop: false,
         onPopInvokedWithResult: (didPop, _) {
           if (!didPop) {
-            clientClose(sessionId, gFFI);
+            unawaited(_handleExitRemote());
           }
         },
         child: Obx(() {

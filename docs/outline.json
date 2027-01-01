@@ -81,6 +81,55 @@
           ]
         }
       ]
+    },
+    {
+      "id": "remote-exit-and-reconnect-ux",
+      "title": "远控退出单次确认闭环与首连/重连同源液态玻璃卡片统一（iOS + macOS）",
+      "specs": [
+        "docs/viberemote/remote-session-exit-and-reconnect-ux-spec.md#1-第一性原理诊断与硬不变量",
+        "docs/viberemote/remote-session-exit-and-reconnect-ux-spec.md#2-分层架构与接口契约",
+        "docs/viberemote/remote-session-exit-and-reconnect-ux-spec.md#3-验收基线acceptance-baseline"
+      ],
+      "decisions": [
+        "D1: 在 dialog.dart 拆出 executeConfirmedClientClose(FFI) 解耦「确认弹窗」与「审计备注+断开收尾」，iOS 远控全部 3 处退出入口（操作面板/PopScope/重连取消）统一收敛至 _handleExitRemote 并带防重入守卫，彻底根治退出二次弹窗",
+        "D2: 活跃远控态保留 1 次暗房退出确认；首连中、等待首帧与断线重连态退出 0 弹窗直接断开返回，与首次连接「取消」行为 100% 一致",
+        "D3: 在 vibe_glass_dialogs.dart 提取首连/重连同源液态玻璃卡片骨架 _VibeGlassConnectionCard 并新增 VibeGlassReconnectCard，iOS（VibeIosReconnectCapsule）与 macOS（VibeReconnectCapsule）薄委托至该组件并居中渲染",
+        "D4: iOS 重连卡片居中于扣除底栏/软键盘坞/竖屏操作面板后的可见画布视口，位于信号诊断微标下层且不抢占键盘焦点，兼顾诊断可达性与输入法零抖动",
+        "D5: 重连期间隐藏 iOS 悬浮鼠标按键，并在矮视口（横屏/键盘展开/macOS PiP）自动切换紧凑排版确保零溢出"
+      ],
+      "out_of_scope": [
+        "不修改 Rust 重连退避算法、瞬态错误黑名单或会话接管弹窗逻辑",
+        "不修改首次连接阶段二 VibeGlassWaitingFrameCard 或 OverlayDialogManager 底层机制",
+        "不新增 FRB 导出、不修改 libs/hbb_common、不改动服务端 deploy/ 或非 Apple 平台代码"
+      ],
+      "tasks": [
+        {
+          "id": "RX-1",
+          "title": "退出确认单次闭环与首连/重连同源液态玻璃卡片统一（Flutter iOS + macOS）",
+          "status": "done",
+          "depends": [],
+          "scope": "① 在 flutter/lib/common/widgets/dialog.dart 拆出 executeConfirmedClientClose(FFI) 承接已确认断开收尾（可选连接结束审计备注 + dialogManager.dismissAll + closeConnection），并在 flutter/lib/mobile/pages/vibe_ios_remote_page.dart 新增纯决策函数 shouldConfirmVibeIosRemoteExit 与防重入统一退出入口 _handleExitRemote({bool skipConfirm = false})，收敛操作面板「退出远控」、PopScope 侧滑返回及重连卡片「取消」全部 3 处退出路径，根治退出二次弹窗；② 在 flutter/lib/common/vibe_glass/vibe_glass_dialogs.dart 提取首连/重连共享卡片骨架 _VibeGlassConnectionCard、公共文案解析 resolveVibeReconnectHeadline 与 VibeGlassReconnectCard（与 VibeGlassLoadingCard 共享 _VibeGlassSurfaceBox、VibeOrbitSpinner(showBrandCenter: true) 与 VibeGlassDialogButton 胶囊按钮，不抢焦点并支持矮视口紧凑排版与 iOS >=44pt 热区），将 VibeIosReconnectCapsule 与 macOS VibeReconnectCapsule 薄委托至 VibeGlassReconnectCard；③ 更新 vibe_ios_remote_page.dart（可见视口居中、柔和暗幕、信号微标之上保活与重连态隐藏悬浮鼠标按钮）与 desktop/pages/remote_page.dart（Positioned.fill 居中与柔和遮罩）；④ 补齐单测/组件测覆盖退出状态机、双端重连卡片四态/矮视口/键盘遮挡/PiP/0 BackdropFilter 及悬浮鼠标门控，全量通过 flutter analyze、flutter test 与 ./scripts/build-ios-dev.sh --check。",
+          "refs": [
+            "docs/viberemote/remote-session-exit-and-reconnect-ux-spec.md#21-退出确认解耦契约dialogdart--vibe_ios_remote_pagedart",
+            "docs/viberemote/remote-session-exit-and-reconnect-ux-spec.md#22-首连--重连同源卡片契约vibe_glass_dialogsdart--ios--macos-复用"
+          ],
+          "constraints": [
+            "0 Rust 改动、0 FRB 导出改动、0 libs/hbb_common 改动、0 deploy/ 改动",
+            "所有重连与退出浮层 0 每帧 BackdropFilter，必须通过 vibe_legacy_ui_guard_test.dart",
+            "100% 文本走强类型 VibeL10n 中英双语，必须通过 vibe_l10n_guard_test.dart",
+            "重连卡片挂载不得强抢键盘焦点，iOS 交互按钮触控热区 >= 44x44pt"
+          ],
+          "out_of_scope": [
+            "不改动 Rust 重连退避或接管状态机",
+            "不执行 TestFlight / DMG 正式发版（待实机验收后按发布流程执行）"
+          ],
+          "verify": [
+            "(cd flutter && flutter analyze --no-pub && flutter test --no-pub) 全量通过（含新增退出确认决策单测、VibeGlassReconnectCard / VibeIosReconnectCapsule / VibeReconnectCapsule 双语四态与窄/矮视口组件测、悬浮鼠标重连门控单测）",
+            "vibe_l10n_guard_test.dart 与 vibe_legacy_ui_guard_test.dart 双静态守卫通过",
+            "./scripts/build-ios-dev.sh --check 通过"
+          ]
+        }
+      ]
     }
   ]
 }

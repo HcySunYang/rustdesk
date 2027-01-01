@@ -59,8 +59,8 @@
     - 3 格琥珀黄（`#F59E0B`）：Relay 中继 或 `45ms < RTT <= 130ms`；
     - 1–2 格珊瑚红（`#EF4444`）：`RTT > 130ms` 或重连中；
   - **交互**：轻点徽章展开紧凑的「链路状态 & P2P 诊断 Sheet」（复用既有 `VibeIosDiagnosticsSheet` 并补齐 `P2P/Relay · RTT · FPS · 码率 · 本次流量` 顶部概览）；可在「操作 → 更多」开关隐藏。
-- **非阻断重连胶囊（仅断线重连态出现）**：
-  - 仅在 `vibeReconnectState.active == true` 时浮于顶部居中（安全区下方 `8pt`），保持暗房高对比度样式，正常态完全不可见。
+- **统一液态玻璃重连卡片（仅断线重连态出现）**：
+  - 仅在 `vibeReconnectState.active == true` 时出现，与首次连接 `VibeGlassLoadingCard` 同源（星轨旋转环 + 居中液态玻璃卡 + 胶囊操作按钮，详见 [remote-session-exit-and-reconnect-ux-spec.md](../remote-session-exit-and-reconnect-ux-spec.md)），居中于可见画布视口（自动避让底栏与软键盘）且不阻挡左上角信号微标，正常态完全不可见。
 - **底部固定 4 槽位操作栏（`VibeIosBottomActionBar`）**：
   - 贴底固定，内容区高 `54 pt` + `padding.bottom`（Home Indicator 安全区），背景 `#0A0B0E`，顶部 `0.5pt` 分割线 `#222630`；
   - 保持 4 槽位极简视觉节奏（选中态高亮 `#4F7CFF`，每枚独立可点热区严格 `>= 44 × 44 pt`）：
@@ -163,7 +163,7 @@
    - 隐私屏开启时：翡翠绿盾牌 `工位防窥黑屏保护中`；
    - 外接键鼠直通时附微标 `外接键鼠直通中`。
 2. **高频方圆快捷瓷砖横滑行（高 `76 pt`，每卡 `74 × 72 pt`，圆角 `14pt`，间距 `10pt`）**：
-   - **`退出远控`**（`#2C2F38`，图标白/微红，点击弹暗房二次确认或直接干净断开返回星港）
+   - **`退出远控`**（`#2C2F38`，图标白/微红，活跃连接态弹 1 次暗房确认后直接干净断开返回星港；重连态 0 弹窗直接退出，严禁二次弹窗，详见 [remote-session-exit-and-reconnect-ux-spec.md](../remote-session-exit-and-reconnect-ux-spec.md)）
    - **`旋转屏幕`**（一键在竖屏/横屏锁定间切换，小字提示当前 `竖/横/自动`）
    - **`声音`**（切换远程音频传输，开启态亮蓝色 `#4F7CFF`）
    - **`仅观看`**（切换 View-Only 防误触锁，开启态亮蓝色 `#4F7CFF`）

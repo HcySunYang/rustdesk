@@ -8,7 +8,7 @@ import 'package:flutter_hbb/mobile/widgets/vibe_ios_touch_controller.dart';
 ///
 /// Shown ONLY in relative trackpad mode when `showMouseButtons` is enabled and
 /// no keyboard, action sheet, diagnostics, virtual display sheet, combo editor,
-/// or view-only lock is active.
+/// reconnect overlay, or view-only lock is active.
 bool shouldShowVibeIosFloatingMouseOverlay({
   required VibeIosEffectiveInputMode effectiveMode,
   required bool showMouseButtons,
@@ -18,6 +18,7 @@ bool shouldShowVibeIosFloatingMouseOverlay({
   required bool isVirtualDisplaySheetOpen,
   required bool isComboEditorOpen,
   required bool isViewOnly,
+  bool isReconnecting = false,
 }) {
   return effectiveMode == VibeIosEffectiveInputMode.trackpad &&
       showMouseButtons &&
@@ -26,7 +27,8 @@ bool shouldShowVibeIosFloatingMouseOverlay({
       !isDiagnosticsOpen &&
       !isVirtualDisplaySheetOpen &&
       !isComboEditorOpen &&
-      !isViewOnly;
+      !isViewOnly &&
+      !isReconnecting;
 }
 
 /// Highlight role rendered inside the wireframe mouse icon.

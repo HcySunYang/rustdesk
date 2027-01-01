@@ -24,12 +24,22 @@ import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import 'address_book.dart';
 
-void clientClose(SessionID sessionId, FFI ffi) async {
+/// Performs the post-confirmation session teardown: prompts for an optional
+/// connection-end audit note when configured, dismisses active overlay dialogs,
+/// and closes the connection without showing a second close confirmation dialog.
+Future<void> executeConfirmedClientClose(FFI ffi) async {
   if (allowAskForNoteAtEndOfConnection(ffi, true)) {
     if (await showConnEndAuditDialogCloseCanceled(ffi: ffi)) {
       return;
     }
-    closeConnection();
+  }
+  ffi.dialogManager.dismissAll();
+  closeConnection();
+}
+
+void clientClose(SessionID sessionId, FFI ffi) async {
+  if (allowAskForNoteAtEndOfConnection(ffi, true)) {
+    await executeConfirmedClientClose(ffi);
   } else {
     msgBox(sessionId, 'info', 'Close', 'Are you sure to close the connection?',
         '', ffi.dialogManager);

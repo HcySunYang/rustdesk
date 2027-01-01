@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
+import 'package:flutter_hbb/common/vibe_reconnect_state.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 /// Four-tier VibeGlass dialog button variants matching Figma `L01` Panel 04.
@@ -1000,6 +1001,147 @@ class _VibeOrbitLinearProgressState extends State<VibeOrbitLinearProgress>
   }
 }
 
+/// Resolves the bilingual headline rendered by [VibeGlassReconnectCard] across
+/// both macOS and iOS/iPadOS sessions.
+String resolveVibeReconnectHeadline(
+  VibeStrings l10n,
+  VibeReconnectState state,
+) {
+  if (state.isConnecting) {
+    if (state.pendingRelaySwitch) return l10n.reconnectRelayQueued;
+    if (state.forceRelay) return l10n.reconnectConnectingRelay;
+    if (state.triggerReason == 'wake') return l10n.reconnectWakeRecovering;
+    if (state.triggerReason == 'network') {
+      return l10n.reconnectNetworkRecovering;
+    }
+    return l10n.reconnectConnecting;
+  }
+  final secs = state.countdownSeconds > 0 ? state.countdownSeconds : 1;
+  return l10n.reconnectCountdown(secs);
+}
+
+/// Shared visual frame for initial connection ([VibeGlassLoadingCard]) and
+/// automatic reconnection ([VibeGlassReconnectCard]) so both states share a
+/// single liquid-glass surface, V-Prism orbit spinner, typography, and pill
+/// button hierarchy without per-frame [BackdropFilter].
+class _VibeGlassConnectionCard extends StatelessWidget {
+  const _VibeGlassConnectionCard({
+    this.cardKey,
+    required this.title,
+    this.subtitle,
+    this.actions = const <Widget>[],
+  });
+
+  final Key? cardKey;
+  final String title;
+  final String? subtitle;
+  final List<Widget> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    final media = MediaQuery.maybeOf(context);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final rawWidth = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : (media?.size.width ?? 1024.0);
+        final rawHeight = constraints.maxHeight.isFinite
+            ? constraints.maxHeight
+            : (media?.size.height ?? 800.0);
+        final compactHeight = rawHeight <= 260.0;
+        final outerPadding = compactHeight ? 8.0 : 16.0;
+        final availableWidth =
+            math.max(200.0, rawWidth - outerPadding * 2);
+        final maxCardWidth = math.min(312.0, availableWidth);
+        final minCardWidth = math.min(276.0, maxCardWidth);
+        final spinnerSize = compactHeight ? 36.0 : 48.0;
+        final cardPadding = compactHeight
+            ? const EdgeInsets.fromLTRB(18, 14, 18, 14)
+            : const EdgeInsets.fromLTRB(22, 20, 22, 18);
+        final titleGap = compactHeight ? 8.0 : 12.0;
+        final actionsGap = compactHeight ? 10.0 : 14.0;
+        final trimmedSubtitle = subtitle?.trim() ?? '';
+
+        final card = Padding(
+          padding: EdgeInsets.all(outerPadding),
+          child: Material(
+            type: MaterialType.transparency,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minWidth: minCardWidth,
+                maxWidth: maxCardWidth,
+              ),
+              child: _VibeGlassSurfaceBox(
+                borderRadius: glass.windowRadius,
+                padding: cardPadding,
+                child: Column(
+                  key: cardKey,
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    VibeOrbitSpinner(
+                      size: spinnerSize,
+                      showBrandCenter: true,
+                    ),
+                    SizedBox(height: titleGap),
+                    Text(
+                      title,
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: compactHeight ? 13.5 : 14.5,
+                        fontWeight: FontWeight.w700,
+                        color: glass.textPrimary,
+                        height: 1.35,
+                      ),
+                    ),
+                    if (trimmedSubtitle.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        trimmedSubtitle,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: glass.textSecondary,
+                          height: 1.4,
+                        ),
+                      ),
+                    ],
+                    if (actions.isNotEmpty) ...[
+                      SizedBox(height: actionsGap),
+                      Wrap(
+                        alignment: WrapAlignment.center,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: actions,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+
+        return Center(
+          child: constraints.maxHeight.isFinite
+              ? SingleChildScrollView(
+                  physics: const ClampingScrollPhysics(),
+                  child: card,
+                )
+              : card,
+        );
+      },
+    );
+  }
+}
+
 /// Centered connecting / verifying glass card (`L01` Panel 01).
 class VibeGlassLoadingCard extends StatefulWidget {
   const VibeGlassLoadingCard({
@@ -1043,16 +1185,9 @@ class _VibeGlassLoadingCardState extends State<VibeGlassLoadingCard> {
 
   @override
   Widget build(BuildContext context) {
-    final glass = VibeGlassTheme.of(context);
     final l10n = context.vibeL10n;
     final resolvedTitle =
         widget.title.trim().isEmpty ? l10n.dialogLoadingFallback : widget.title;
-
-    final media = MediaQuery.maybeOf(context);
-    final availableWidth =
-        math.max(240.0, (media?.size.width ?? 1024.0) - 32.0);
-    final maxCardWidth = math.min(312.0, availableWidth);
-    final minCardWidth = math.min(276.0, maxCardWidth);
 
     return FocusScope(
       node: _scopeNode,
@@ -1066,66 +1201,129 @@ class _VibeGlassLoadingCardState extends State<VibeGlassLoadingCard> {
         }
         return KeyEventResult.ignored;
       },
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Material(
-            type: MaterialType.transparency,
-            child: ConstrainedBox(
-              constraints:
-                  BoxConstraints(minWidth: minCardWidth, maxWidth: maxCardWidth),
-              child: _VibeGlassSurfaceBox(
-                borderRadius: glass.windowRadius,
-                padding: const EdgeInsets.fromLTRB(22, 20, 22, 18),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    const VibeOrbitSpinner(size: 48, showBrandCenter: true),
-                    const SizedBox(height: 12),
-                    Text(
-                      resolvedTitle,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w700,
-                        color: glass.textPrimary,
-                        height: 1.35,
-                      ),
-                    ),
-                    if (widget.subtitle != null &&
-                        widget.subtitle!.trim().isNotEmpty) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        widget.subtitle!,
-                        textAlign: TextAlign.center,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: glass.textSecondary,
-                          height: 1.4,
-                        ),
-                      ),
-                    ],
-                    if (widget.showCancel) ...[
-                      const SizedBox(height: 14),
-                      VibeGlassDialogButton(
-                        label: widget.cancelLabel ?? l10n.commonCancel,
-                        variant: VibeGlassButtonVariant.secondary,
-                        pill: true,
-                        minHeight: 30,
-                        horizontalPadding: 20,
-                        onPressed: widget.onCancel,
-                      ),
-                    ],
-                  ],
-                ),
-              ),
+      child: _VibeGlassConnectionCard(
+        title: resolvedTitle,
+        subtitle: widget.subtitle,
+        actions: [
+          if (widget.showCancel)
+            VibeGlassDialogButton(
+              label: widget.cancelLabel ?? l10n.commonCancel,
+              variant: VibeGlassButtonVariant.secondary,
+              pill: true,
+              minHeight: 30,
+              horizontalPadding: 20,
+              onPressed: widget.onCancel,
             ),
-          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Centered liquid-glass reconnection card sharing the exact visual language of
+/// [VibeGlassLoadingCard] (`VibeOrbitSpinner` + `_VibeGlassSurfaceBox` + pill
+/// action buttons) without stealing keyboard focus or mounting per-frame blur.
+class VibeGlassReconnectCard extends StatelessWidget {
+  const VibeGlassReconnectCard({
+    super.key,
+    required this.state,
+    required this.onRetryNow,
+    required this.onSwitchRelay,
+    required this.onClose,
+    this.cardKey,
+    this.retryButtonKey,
+    this.relayButtonKey,
+    this.closeButtonKey,
+    this.ensureMobileTouchTarget = false,
+  });
+
+  final VibeReconnectState state;
+  final VoidCallback onRetryNow;
+  final VoidCallback onSwitchRelay;
+  final VoidCallback onClose;
+  final Key? cardKey;
+  final Key? retryButtonKey;
+  final Key? relayButtonKey;
+  final Key? closeButtonKey;
+  final bool ensureMobileTouchTarget;
+
+  Widget _buildPillAction({
+    Key? key,
+    required String label,
+    required VibeGlassButtonVariant variant,
+    required VoidCallback onPressed,
+    required double horizontalPadding,
+  }) {
+    final pill = VibeGlassDialogButton(
+      key: ensureMobileTouchTarget ? null : key,
+      label: label,
+      variant: variant,
+      pill: true,
+      minHeight: ensureMobileTouchTarget ? 34 : 30,
+      horizontalPadding: horizontalPadding,
+      onPressed: onPressed,
+    );
+    if (!ensureMobileTouchTarget) {
+      return pill;
+    }
+    return GestureDetector(
+      key: key,
+      behavior: HitTestBehavior.opaque,
+      onTap: onPressed,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+        child: Center(
+          widthFactor: 1.0,
+          heightFactor: 1.0,
+          child: pill,
         ),
       ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!state.active) return const SizedBox.shrink();
+
+    final l10n = context.vibeL10n;
+    final headline = resolveVibeReconnectHeadline(l10n, state);
+    final reason = state.reasonText.trim();
+    final showRetry = !state.isConnecting;
+    final showRelay = !state.forceRelay && !state.pendingRelaySwitch;
+    final actionCount = (showRetry ? 1 : 0) + (showRelay ? 1 : 0) + 1;
+    final horizontalPadding = actionCount >= 3 ? 14.0 : 18.0;
+
+    final actions = <Widget>[
+      if (showRetry)
+        _buildPillAction(
+          key: retryButtonKey,
+          label: l10n.reconnectRetryNow,
+          variant: VibeGlassButtonVariant.primary,
+          horizontalPadding: horizontalPadding,
+          onPressed: onRetryNow,
+        ),
+      if (showRelay)
+        _buildPillAction(
+          key: relayButtonKey,
+          label: l10n.reconnectSwitchRelay,
+          variant: VibeGlassButtonVariant.secondary,
+          horizontalPadding: horizontalPadding,
+          onPressed: onSwitchRelay,
+        ),
+      _buildPillAction(
+        key: closeButtonKey,
+        label: l10n.commonCancel,
+        variant: VibeGlassButtonVariant.secondary,
+        horizontalPadding: actionCount == 1 ? 20.0 : horizontalPadding,
+        onPressed: onClose,
+      ),
+    ];
+
+    return _VibeGlassConnectionCard(
+      cardKey: cardKey,
+      title: headline,
+      subtitle: reason.isNotEmpty ? reason : null,
+      actions: actions,
     );
   }
 }

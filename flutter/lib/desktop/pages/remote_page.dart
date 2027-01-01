@@ -2182,16 +2182,11 @@ class _RemotePageState extends State<RemotePage>
                     if (!reconnectState.active) {
                       return const SizedBox.shrink();
                     }
-                    final reconnectTop = resolveVibeCanvasOverlayTopOffset(
-                      baseTop: 12,
-                      useFullscreenTopBarOverlay:
-                          _useFullscreenOverlayDisplayTabBar,
-                    );
-                    return Positioned(
-                      top: reconnectTop,
-                      left: 16,
-                      right: 16,
-                      child: Center(
+                    final isDark =
+                        Theme.of(context).brightness == Brightness.dark;
+                    return Positioned.fill(
+                      child: ColoredBox(
+                        color: isDark ? Colors.black45 : Colors.black12,
                         child: VibeReconnectCapsule(
                           state: reconnectState,
                           onRetryNow: () => _ffi.ffiModel.reconnect(
