@@ -239,6 +239,7 @@ const String kOptionVibeIosShowSignalBadge = 'vibe-ios-show-signal-badge';
 const String kOptionVibeIosShortcutStripInKb = 'vibe-ios-shortcut-strip-in-kb';
 const String kOptionVibeIosShortcutStripPinned =
     'vibe-ios-shortcut-strip-pinned';
+const String kOptionVibeIosAutoClipboardSync = 'vibe-ios-auto-clipboard-sync';
 
 // builtin options
 const String kOptionHideServerSetting = "hide-server-settings";

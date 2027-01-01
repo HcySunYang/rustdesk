@@ -581,7 +581,15 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'cursor_position') {
         await parent.target?.cursorModel.updateCursorPosition(evt, peerId);
       } else if (name == 'clipboard') {
-        Clipboard.setData(ClipboardData(text: evt['content']));
+        final iosCb = parent.target?.iosDownlinkClipboardCallback;
+        if (iosCb != null) {
+          iosCb(evt);
+        } else if (!isIOS) {
+          final content = evt['content'];
+          if (content is String && content.isNotEmpty) {
+            Clipboard.setData(ClipboardData(text: content));
+          }
+        }
       } else if (name == 'permission') {
         updatePermission(evt, peerId);
       } else if (name == 'chat_client_mode') {
@@ -5415,6 +5423,7 @@ class FFI {
   bool get iosBackgroundRenderPaused => _iosBackgroundRenderGate.paused;
   void Function(int display, Uint8List bgra, int width, int height)?
       iosPipSoftFrameCallback;
+  void Function(Map<String, dynamic> event)? iosDownlinkClipboardCallback;
 
   void setIosBackgroundRenderPaused(bool paused) {
     _iosBackgroundRenderGate.setPaused(
@@ -5875,6 +5884,7 @@ class FFI {
     inputModel.disposeSideButtonTracking();
     _iosBackgroundRenderGate.reset();
     iosPipSoftFrameCallback = null;
+    iosDownlinkClipboardCallback = null;
     if (isIOS) {
       await iosRenderTexture.dispose();
     }

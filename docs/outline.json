@@ -55,7 +55,7 @@
         {
           "id": "IC-2",
           "title": "Flutter iOS 剪贴板协同状态机、切回自动同步、智能粘贴与设置引导（Flutter Client）",
-          "status": "todo",
+          "status": "done",
           "depends": [
             "IC-1"
           ],

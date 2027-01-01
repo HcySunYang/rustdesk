@@ -29,6 +29,7 @@ import 'package:flutter_hbb/mobile/pages/vibe_ios_home_page.dart'
 import 'package:flutter_hbb/mobile/pages/vibe_ios_port_forward_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_action_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_bottom_action_bar.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_clipboard_coordinator.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_combo_editor_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_cursor_paint.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_diagnostics_sheet.dart';
@@ -56,11 +57,11 @@ import 'package:flutter_keyboard_visibility/flutter_keyboard_visibility.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
-/// Upstream iOS clipboard payload limits aligned byte-for-byte with Rust Core
-/// `src/ui_session_interface.rs::build_ios_upstream_clipboard_message`.
-const int kVibeIosClipboardMaxTextBytes = 4 * 1024 * 1024;
-const int kVibeIosClipboardMaxPngBytes = 12 * 1024 * 1024;
-const int kVibeIosClipboardMaxPngBase64Bytes = 16 * 1024 * 1024;
+export 'package:flutter_hbb/mobile/widgets/vibe_ios_clipboard_coordinator.dart'
+    show
+        kVibeIosClipboardMaxPngBase64Bytes,
+        kVibeIosClipboardMaxPngBytes,
+        kVibeIosClipboardMaxTextBytes;
 
 /// Pure permission & toggle gate mirroring Rust Core's
 /// `can_send_ios_upstream_clipboard`.
@@ -1253,7 +1254,10 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
 
   // IOS-8 system Picture-in-Picture controller & lifecycle tracker.
   late final VibeIosPipStateController _pipController;
+  late final VibeIosClipboardCoordinator _clipboardCoordinator;
   AppLifecycleState _appLifecycleState = AppLifecycleState.resumed;
+  OverlayEntry? _clipboardDeniedBannerEntry;
+  Timer? _clipboardDeniedBannerTimer;
 
   // Manual resolution restore tracker (only populated on explicit manual
   // resolution changes; never triggered automatically on connect/rotate).
@@ -1347,6 +1351,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   VibeRetinaCaptureMode _retinaCaptureMode = VibeRetinaCaptureMode.auto;
   String _viewStyle = kRemoteViewStyleAdaptive;
   bool _clipboardSyncEnabled = true;
+  bool _autoClipboardSyncEnabled = true;
   bool _remoteMuted = false;
   bool _lockAfterDisconnect = false;
 
@@ -1378,6 +1383,8 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     );
     _shortcutStripInKb = VibeIosRemoteV2Preferences.loadShortcutStripInKb();
     _shortcutStripPinned = VibeIosRemoteV2Preferences.loadShortcutStripPinned();
+    _autoClipboardSyncEnabled =
+        VibeIosRemoteV2Preferences.loadAutoClipboardSync();
     _quickActions = VibeIosQuickActionsPreference.load(l10n: VibeL10n.current);
     _directImeController = VibeIosDirectImeController(
       onSendKey: _handleDirectImeSendKey,
@@ -1405,6 +1412,28 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     )..addListener(_onViewportSnapTick);
     _pipController = VibeIosPipStateController()..addListener(_onPipStateChanged);
     gFFI.iosPipSoftFrameCallback = _pipController.onSoftRgbaFrame;
+    _clipboardCoordinator = VibeIosClipboardCoordinator(
+      bridge: const MethodChannelVibeIosClipboardBridge(_iosHostChannel),
+      sendUpstreamClipboard: (jsonPayload) => bind.sessionSetCommon(
+        sessionId: _ownedSessionId,
+        key: 'vibe-ios-send-clipboard',
+        value: jsonPayload,
+      ),
+      isSessionReady: () =>
+          mounted &&
+          !_handedOffToFileTransfer &&
+          !gFFI.ffiModel.waitForFirstImage.value &&
+          !gFFI.ffiModel.vibeReconnectState.value.active,
+      isClipboardSyncEnabled: () => _clipboardSyncEnabled,
+      isAutoClipboardSyncEnabled: () => _autoClipboardSyncEnabled,
+      isViewOnly: () => gFFI.ffiModel.viewOnly,
+      isClipboardPermissionAllowed: () =>
+          gFFI.ffiModel.permissions['clipboard'] != false,
+      isKeyboardPermissionAllowed: () =>
+          gFFI.ffiModel.permissions['keyboard'] != false,
+      onAutoSyncOutcome: _handleAutoClipboardSyncOutcome,
+    );
+    gFFI.iosDownlinkClipboardCallback = _handleIosDownlinkClipboard;
     unawaited(
       _pipController.initialize(
         handleId: gFFI.iosRenderTexture.activeOutputPtr.value,
@@ -1448,7 +1477,12 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       }
       if (mounted) {
         registerSessionShortcutActions(gFFI);
-        _refreshSessionOptions();
+        unawaited(
+          _refreshSessionOptions().then((_) {
+            if (!mounted) return;
+            unawaited(_clipboardCoordinator.onSessionReady());
+          }),
+        );
         _syncTouchModeToFfiModel();
         unawaited(
           _pipController.syncSessionActiveHandle(
@@ -1487,6 +1521,14 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         if (state.active) {
           _virtualKeyboardController.clearModifiers();
           _resetRemoteInputForLifecycleOrReconnect(sendUp: true);
+          _clipboardCoordinator.onSessionReconnecting();
+        } else if (mounted && !gFFI.ffiModel.waitForFirstImage.value) {
+          unawaited(
+            _refreshSessionOptions().then((_) {
+              if (!mounted) return;
+              unawaited(_clipboardCoordinator.onSessionReady());
+            }),
+          );
         }
       },
     );
@@ -1530,6 +1572,11 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     final releaseModsFuture = _virtualKeyboardController.clearModifiersAndWait();
 
     final handedOff = _handedOffToFileTransfer;
+    _dismissClipboardDeniedBanner();
+    _clipboardCoordinator.dispose();
+    if (gFFI.iosDownlinkClipboardCallback == _handleIosDownlinkClipboard) {
+      gFFI.iosDownlinkClipboardCallback = null;
+    }
     if (!handedOff) {
       gFFI.iosPipSoftFrameCallback = null;
       gFFI.setIosBackgroundRenderPaused(false);
@@ -1590,6 +1637,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _appLifecycleState = state;
     if (shouldResetVibeIosInputForLifecycle(state)) {
       _virtualKeyboardController.clearModifiers();
+      unawaited(_clipboardCoordinator.onAppLifecycleChanged(state));
       if (state == AppLifecycleState.paused ||
           state == AppLifecycleState.hidden) {
         _syncIosBackgroundRenderPause();
@@ -1602,7 +1650,9 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       if (_diagnosticsOpen) {
         _startDiagnosticsPolling();
       }
-      gFFI.invokeMethod('try_sync_clipboard');
+      unawaited(
+        _clipboardCoordinator.onAppLifecycleChanged(AppLifecycleState.resumed),
+      );
       _scheduleIosMetalCanvasSync();
       if (gFFI.ffiModel.vibeReconnectState.value.active) {
         unawaited(
@@ -1635,6 +1685,12 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         (dynamic event) {
           if (!mounted || event is! Map) return;
           final type = event['type']?.toString() ?? '';
+          if (type == 'clipboardChanged') {
+            _clipboardCoordinator.onForegroundClipboardChanged(
+              VibeIosClipboardPeek.fromMap(event),
+            );
+            return;
+          }
           if (type == 'inputPeripheralsChanged') {
             _applyExternalPeripheralState(
               VibeIosExternalPeripheralState.fromMap(event),
@@ -1656,6 +1712,11 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
               case 'restored':
                 _appLifecycleState = AppLifecycleState.resumed;
                 gFFI.setIosBackgroundRenderPaused(false);
+                unawaited(
+                  _clipboardCoordinator.onAppLifecycleChanged(
+                    AppLifecycleState.resumed,
+                  ),
+                );
                 unawaited(
                   SystemChrome.setEnabledSystemUIMode(
                     SystemUiMode.manual,
@@ -2279,6 +2340,36 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       );
       return;
     }
+    if (isVibeIosPasteCombo(
+      keyCode: name,
+      ctrl: ctrl,
+      shift: shift,
+      alt: alt,
+      command: command,
+    )) {
+      final effective =
+          _virtualKeyboardController.filterOutLiveHeldModifiers(
+        ctrl: ctrl,
+        shift: shift,
+        alt: alt,
+        command: command,
+      );
+      unawaited(
+        _handleSmartPaste(
+          sendCmdV: () => bind.sessionInputKey(
+            sessionId: _ownedSessionId,
+            name: 'v',
+            down: false,
+            press: true,
+            alt: effective.alt,
+            ctrl: effective.ctrl,
+            shift: effective.shift,
+            command: effective.command,
+          ),
+        ),
+      );
+      return;
+    }
     unawaited(
       bind.sessionInputKey(
         sessionId: _ownedSessionId,
@@ -2390,6 +2481,10 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   Future<void> _handleTriggerQuickAction(VibeIosQuickAction action) async {
     final l10n = VibeL10n.current;
     final ffiModel = gFFI.ffiModel;
+    if (isVibeIosPasteQuickAction(action)) {
+      await _handleSmartPaste(sendCmdV: _sendRemoteCmdV);
+      return;
+    }
     await dispatchVibeIosQuickAction(
       action: action,
       viewOnly: ffiModel.viewOnly,
@@ -3759,6 +3854,96 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     } catch (_) {}
   }
 
+  void _handleToggleAutoClipboardSync(bool enabled) {
+    setState(() => _autoClipboardSyncEnabled = enabled);
+    unawaited(VibeIosRemoteV2Preferences.saveAutoClipboardSync(enabled));
+  }
+
+  void _handleOpenAppSettings() {
+    unawaited(VibeIosHostBridge.openAppSettings());
+  }
+
+  void _handleIosDownlinkClipboard(Map<String, dynamic> event) {
+    unawaited(_clipboardCoordinator.handleDownlinkClipboard(event));
+  }
+
+  void _handleAutoClipboardSyncOutcome(VibeIosClipboardSyncOutcome outcome) {
+    if (!mounted) return;
+    if (outcome.didSync) {
+      showToast(
+        VibeL10n.current.iosCcAutoClipboardSyncedToast,
+        tone: VibeToastTone.success,
+      );
+    }
+  }
+
+  Future<void> _sendRemoteCmdV() {
+    final effective = _virtualKeyboardController.filterOutLiveHeldModifiers(
+      ctrl: false,
+      shift: false,
+      alt: false,
+      command: true,
+    );
+    return bind.sessionInputKey(
+      sessionId: _ownedSessionId,
+      name: 'v',
+      down: false,
+      press: true,
+      alt: effective.alt,
+      ctrl: effective.ctrl,
+      shift: effective.shift,
+      command: effective.command,
+    );
+  }
+
+  Future<void> _handleSmartPaste({
+    required Future<void> Function() sendCmdV,
+  }) async {
+    final l10n = VibeL10n.current;
+    final outcome = await _clipboardCoordinator.handleSmartPaste(
+      sendCmdV: sendCmdV,
+    );
+    if (!mounted) return;
+    switch (outcome) {
+      case VibeIosSmartPasteOutcome.sentDirect:
+        break;
+      case VibeIosSmartPasteOutcome.syncedTextAndSent:
+      case VibeIosSmartPasteOutcome.syncedPngAndSent:
+        showToast(
+          l10n.iosCcAutoClipboardSyncedToast,
+          tone: VibeToastTone.success,
+        );
+        break;
+      case VibeIosSmartPasteOutcome.deniedAndSentExisting:
+        _showClipboardDeniedNotice(l10n.iosCcClipboardDeniedHintToast);
+        break;
+      case VibeIosSmartPasteOutcome.tooLargePng:
+        showToast(
+          l10n.iosCcClipboardImageTooLargeToast,
+          tone: VibeToastTone.error,
+        );
+        break;
+      case VibeIosSmartPasteOutcome.tooLargeText:
+        showToast(
+          l10n.iosCcClipboardTextTooLargeToast,
+          tone: VibeToastTone.error,
+        );
+        break;
+      case VibeIosSmartPasteOutcome.blockedByPermission:
+        showToast(
+          l10n.iosPromptViewOnlyToast,
+          tone: VibeToastTone.error,
+        );
+        break;
+      case VibeIosSmartPasteOutcome.failed:
+        showToast(
+          l10n.iosCcPasteToRemoteFailedToast,
+          tone: VibeToastTone.error,
+        );
+        break;
+    }
+  }
+
   bool get _canSendUpstreamClipboard {
     final ffiModel = gFFI.ffiModel;
     return canSendVibeIosUpstreamClipboard(
@@ -3771,88 +3956,206 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
 
   Future<void> _handlePasteToRemote() async {
     final l10n = VibeL10n.current;
-    final ffiModel = gFFI.ffiModel;
-    final clipboardPerm = ffiModel.permissions['clipboard'] != false;
-    final keyboardPerm = ffiModel.permissions['keyboard'] != false;
-    if (!canSendVibeIosUpstreamClipboard(
-      clipboardSyncEnabled: _clipboardSyncEnabled,
-      viewOnly: ffiModel.viewOnly,
-      clipboardPermissionAllowed: clipboardPerm,
-      keyboardPermissionAllowed: keyboardPerm,
-    )) {
-      showToast(l10n.iosCcPasteToRemoteFailedToast, tone: VibeToastTone.error);
-      return;
-    }
-    try {
-      Map<String, dynamic>? payload;
-      try {
-        final raw = await _iosHostChannel
-            .invokeMethod<dynamic>('vibeIosReadClipboard');
-        if (raw is Map) {
-          payload = raw.map((k, v) => MapEntry(k.toString(), v));
-        }
-      } on MissingPluginException {
-        payload = null;
-      }
-
-      if (payload == null) {
-        final data = await Clipboard.getData(Clipboard.kTextPlain);
-        final text = data?.text ?? '';
-        if (text.isNotEmpty) {
-          payload = <String, dynamic>{'format': 'text', 'text': text};
-        }
-      }
-
-      final preflight = validateVibeIosClipboardPayload(
-        clipboardSyncEnabled: _clipboardSyncEnabled,
-        viewOnly: ffiModel.viewOnly,
-        clipboardPermissionAllowed: clipboardPerm,
-        keyboardPermissionAllowed: keyboardPerm,
-        payload: payload,
-      );
-      switch (preflight) {
-        case VibeIosClipboardPreflightStatus.empty:
-          showToast(l10n.iosCcPasteToRemoteEmptyToast);
-          return;
-        case VibeIosClipboardPreflightStatus.disabledOrDenied:
-        case VibeIosClipboardPreflightStatus.tooLarge:
-        case VibeIosClipboardPreflightStatus.invalidFormat:
-          showToast(
-            l10n.iosCcPasteToRemoteFailedToast,
-            tone: VibeToastTone.error,
-          );
-          return;
-        case VibeIosClipboardPreflightStatus.ok:
-          break;
-      }
-
-      final format = payload!['format']?.toString() ?? '';
-      if (format == 'text') {
-        final text = payload['text']?.toString() ?? '';
-        await bind.sessionSetCommon(
-          sessionId: _ownedSessionId,
-          key: 'vibe-ios-send-clipboard',
-          value: jsonEncode(<String, dynamic>{'format': 'text', 'text': text}),
+    _closeAllDrawers();
+    final outcome = await _clipboardCoordinator.manualPasteToRemote(
+      sendCmdV: _sendRemoteCmdV,
+    );
+    if (!mounted) return;
+    switch (outcome.kind) {
+      case VibeIosClipboardSyncOutcomeKind.syncedText:
+      case VibeIosClipboardSyncOutcomeKind.syncedPng:
+        showToast(
+          l10n.iosCcPasteToRemotePastedToast,
+          tone: VibeToastTone.success,
         );
+        break;
+      case VibeIosClipboardSyncOutcomeKind.empty:
+      case VibeIosClipboardSyncOutcomeKind.skippedEmpty:
+        showToast(l10n.iosCcPasteToRemoteEmptyToast);
+        break;
+      case VibeIosClipboardSyncOutcomeKind.denied:
+        _showClipboardDeniedNotice(l10n.iosCcClipboardDeniedToast);
+        break;
+      case VibeIosClipboardSyncOutcomeKind.tooLargePng:
+        showToast(
+          l10n.iosCcClipboardImageTooLargeToast,
+          tone: VibeToastTone.error,
+        );
+        break;
+      case VibeIosClipboardSyncOutcomeKind.tooLargeText:
+        showToast(
+          l10n.iosCcClipboardTextTooLargeToast,
+          tone: VibeToastTone.error,
+        );
+        break;
+      default:
+        showToast(
+          l10n.iosCcPasteToRemoteFailedToast,
+          tone: VibeToastTone.error,
+        );
+        break;
+    }
+  }
+
+  Future<void> _handleSyncClipboardOnly() async {
+    final l10n = VibeL10n.current;
+    final outcome = await _clipboardCoordinator.manualSyncOnly();
+    if (!mounted) return;
+    switch (outcome.kind) {
+      case VibeIosClipboardSyncOutcomeKind.syncedText:
         showToast(
           l10n.iosCcPasteToRemoteSentTextToast,
           tone: VibeToastTone.success,
         );
-      } else if (format == 'png') {
-        final b64 = (payload['base64']?.toString() ?? '').trim();
-        await bind.sessionSetCommon(
-          sessionId: _ownedSessionId,
-          key: 'vibe-ios-send-clipboard',
-          value: jsonEncode(<String, dynamic>{'format': 'png', 'base64': b64}),
-        );
+        break;
+      case VibeIosClipboardSyncOutcomeKind.syncedPng:
         showToast(
           l10n.iosCcPasteToRemoteSentImageToast,
           tone: VibeToastTone.success,
         );
-      }
-    } catch (_) {
-      showToast(l10n.iosCcPasteToRemoteFailedToast, tone: VibeToastTone.error);
+        break;
+      case VibeIosClipboardSyncOutcomeKind.empty:
+      case VibeIosClipboardSyncOutcomeKind.skippedEmpty:
+        showToast(l10n.iosCcPasteToRemoteEmptyToast);
+        break;
+      case VibeIosClipboardSyncOutcomeKind.denied:
+        _showClipboardDeniedNotice(l10n.iosCcClipboardDeniedToast);
+        break;
+      case VibeIosClipboardSyncOutcomeKind.tooLargePng:
+        showToast(
+          l10n.iosCcClipboardImageTooLargeToast,
+          tone: VibeToastTone.error,
+        );
+        break;
+      case VibeIosClipboardSyncOutcomeKind.tooLargeText:
+        showToast(
+          l10n.iosCcClipboardTextTooLargeToast,
+          tone: VibeToastTone.error,
+        );
+        break;
+      default:
+        showToast(
+          l10n.iosCcPasteToRemoteFailedToast,
+          tone: VibeToastTone.error,
+        );
+        break;
     }
+  }
+
+  void _dismissClipboardDeniedBanner() {
+    _clipboardDeniedBannerTimer?.cancel();
+    _clipboardDeniedBannerTimer = null;
+    final existing = _clipboardDeniedBannerEntry;
+    _clipboardDeniedBannerEntry = null;
+    if (existing != null && existing.mounted) {
+      existing.remove();
+    }
+  }
+
+  /// Displays a compact, interactive darkroom notice (zero `BackdropFilter`)
+  /// when iOS paste permission is denied, with a direct `Open iOS Settings`
+  /// button so the user can switch "Paste from Other Apps" to "Allow".
+  void _showClipboardDeniedNotice(String message) {
+    _dismissClipboardDeniedBanner();
+    final overlayState = Overlay.maybeOf(context) ?? globalKey.currentState?.overlay;
+    if (overlayState == null) {
+      showToast(message, tone: VibeToastTone.error);
+      return;
+    }
+    final l10n = VibeL10n.current;
+    late final OverlayEntry entry;
+    entry = OverlayEntry(
+      builder: (ctx) => SafeArea(
+        child: Align(
+          alignment: const Alignment(0.0, 0.72),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Material(
+              color: Colors.transparent,
+              child: Container(
+                constraints: const BoxConstraints(maxWidth: 420),
+                padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+                decoration: BoxDecoration(
+                  color: VibeIosActionSheet.kSurfaceOpaque,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: VibeIosActionSheet.kAmberColor.withAlpha(140),
+                    width: 0.9,
+                  ),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color.fromRGBO(0, 0, 0, 0.42),
+                      blurRadius: 18,
+                      offset: Offset(0, 8),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.lock_outline_rounded,
+                      size: 18,
+                      color: VibeIosActionSheet.kAmberColor,
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        message,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w500,
+                          color: VibeIosActionSheet.kTextPrimary,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Material(
+                      color: VibeIosActionSheet.kAccentColor.withAlpha(36),
+                      borderRadius: BorderRadius.circular(10),
+                      child: InkWell(
+                        onTap: () {
+                          _dismissClipboardDeniedBanner();
+                          _handleOpenAppSettings();
+                        },
+                        borderRadius: BorderRadius.circular(10),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(
+                            minWidth: 44,
+                            minHeight: 44,
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            child: Center(
+                              child: Text(
+                                l10n.iosCcClipboardOpenSettingsBtn,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: VibeIosActionSheet.kAccentColor,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    _clipboardDeniedBannerEntry = entry;
+    overlayState.insert(entry);
+    _clipboardDeniedBannerTimer = Timer(
+      const Duration(milliseconds: 4500),
+      _dismissClipboardDeniedBanner,
+    );
   }
 
   void _handleTogglePrivacyMode(bool targetOn) {
@@ -4050,6 +4353,11 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _iosReconnectWorker = null;
     _pipController.removeListener(_onPipStateChanged);
     gFFI.iosPipSoftFrameCallback = null;
+    _dismissClipboardDeniedBanner();
+    _clipboardCoordinator.dispose();
+    if (gFFI.iosDownlinkClipboardCallback == _handleIosDownlinkClipboard) {
+      gFFI.iosDownlinkClipboardCallback = null;
+    }
     gFFI.setIosBackgroundRenderPaused(false);
     await _pipController.stopPip(teardown: true);
     await _virtualKeyboardController.clearModifiersAndWait();
@@ -4844,7 +5152,11 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
               : null,
           clipboardSyncEnabled: _clipboardSyncEnabled,
           onToggleClipboardSync: (v) => unawaited(_handleToggleClipboardSync(v)),
+          autoClipboardSyncEnabled: _autoClipboardSyncEnabled,
+          onToggleAutoClipboardSync: _handleToggleAutoClipboardSync,
           onPasteToRemote: () => unawaited(_handlePasteToRemote()),
+          onSyncClipboardOnly: () => unawaited(_handleSyncClipboardOnly()),
+          onOpenAppSettings: _handleOpenAppSettings,
           pasteToRemoteEnabled: _canSendUpstreamClipboard,
           externalPeripherals: _externalPeripherals,
           naturalScroll: _naturalScroll,

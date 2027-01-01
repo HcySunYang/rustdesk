@@ -67,12 +67,23 @@ abstract interface class VibeIosStrings {
   String get iosQualityPresetLowSubtitle;
   String get iosQualityFps120Hint;
   String get iosQualityFps120CodeClarityHint;
+  String get iosCcAutoClipboardSyncTitle;
+  String get iosCcAutoClipboardSyncSubtitle;
   String get iosCcPasteToRemoteBtn;
   String get iosCcPasteToRemoteSubtitle;
+  String get iosCcSyncClipboardOnlyBtn;
+  String get iosCcClipboardSettingsTip;
+  String get iosCcClipboardOpenSettingsBtn;
+  String get iosCcAutoClipboardSyncedToast;
+  String get iosCcPasteToRemotePastedToast;
   String get iosCcPasteToRemoteSentTextToast;
   String get iosCcPasteToRemoteSentImageToast;
   String get iosCcPasteToRemoteEmptyToast;
   String get iosCcPasteToRemoteFailedToast;
+  String get iosCcClipboardDeniedToast;
+  String get iosCcClipboardDeniedHintToast;
+  String get iosCcClipboardImageTooLargeToast;
+  String get iosCcClipboardTextTooLargeToast;
   String get iosCcExternalPeripheralsHintTitle;
   String get iosCcLockScreenNowBtn;
   String get iosCcLockScreenNowToast;
@@ -480,17 +491,40 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   String get iosQualityFps120CodeClarityHint =>
       '当前画质模式暂不支持 120 fps，切至「均衡流畅」即可启用';
   @override
-  String get iosCcPasteToRemoteBtn => '立即粘贴到远程';
+  String get iosCcAutoClipboardSyncTitle => '切回自动同步';
   @override
-  String get iosCcPasteToRemoteSubtitle => '读取本机剪贴板文本或截图直发远程 Mac';
+  String get iosCcAutoClipboardSyncSubtitle => '切回应用时自动同步手机复制的文本或截图';
   @override
-  String get iosCcPasteToRemoteSentTextToast => '已将剪贴板文本发送到远程 Mac';
+  String get iosCcPasteToRemoteBtn => '粘贴手机剪贴板到 Mac';
   @override
-  String get iosCcPasteToRemoteSentImageToast => '已将剪贴板图片发送到远程 Mac';
+  String get iosCcPasteToRemoteSubtitle => '同步手机剪贴板并在 Mac 当前光标处立即粘贴';
+  @override
+  String get iosCcSyncClipboardOnlyBtn => '仅同步到 Mac 剪贴板';
+  @override
+  String get iosCcClipboardSettingsTip =>
+      '提示：在系统设置中将「从其他 App 粘贴」设为「允许」，切回时即可免弹窗自动同步。';
+  @override
+  String get iosCcClipboardOpenSettingsBtn => '前往系统设置';
+  @override
+  String get iosCcAutoClipboardSyncedToast => '已同步剪贴板到 Mac';
+  @override
+  String get iosCcPasteToRemotePastedToast => '已粘贴到远程 Mac';
+  @override
+  String get iosCcPasteToRemoteSentTextToast => '已将剪贴板文本同步到 Mac';
+  @override
+  String get iosCcPasteToRemoteSentImageToast => '已将剪贴板图片同步到 Mac';
   @override
   String get iosCcPasteToRemoteEmptyToast => '本机剪贴板为空';
   @override
   String get iosCcPasteToRemoteFailedToast => '发送剪贴板失败，请稍后重试';
+  @override
+  String get iosCcClipboardDeniedToast => '未获得粘贴权限，可在系统设置中允许从其他 App 粘贴';
+  @override
+  String get iosCcClipboardDeniedHintToast => '未读取手机剪贴板，可在系统设置中允许粘贴';
+  @override
+  String get iosCcClipboardImageTooLargeToast => '图片过大，请通过文件传输发送';
+  @override
+  String get iosCcClipboardTextTooLargeToast => '剪贴板文本过大，超出传输上限';
   @override
   String get iosCcExternalPeripheralsHintTitle => '外接键鼠';
   @override
@@ -1185,21 +1219,49 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   String get iosQualityFps120CodeClarityHint =>
       '120 fps is unavailable in Code Clarity mode; switch to Balanced to enable';
   @override
-  String get iosCcPasteToRemoteBtn => 'Paste to Remote Now';
+  String get iosCcAutoClipboardSyncTitle => 'Auto-Sync on Return';
+  @override
+  String get iosCcAutoClipboardSyncSubtitle =>
+      'Automatically sync copied text or screenshots when returning';
+  @override
+  String get iosCcPasteToRemoteBtn => 'Paste Phone Clipboard to Mac';
   @override
   String get iosCcPasteToRemoteSubtitle =>
-      'Send local clipboard text or screenshot straight to remote Mac';
+      'Sync phone clipboard and paste at the Mac cursor';
+  @override
+  String get iosCcSyncClipboardOnlyBtn => 'Sync to Mac Clipboard Only';
+  @override
+  String get iosCcClipboardSettingsTip =>
+      'Tip: Set "Paste from Other Apps" to "Allow" in iOS Settings for automatic sync without prompts.';
+  @override
+  String get iosCcClipboardOpenSettingsBtn => 'Open iOS Settings';
+  @override
+  String get iosCcAutoClipboardSyncedToast => 'Synced clipboard to Mac';
+  @override
+  String get iosCcPasteToRemotePastedToast => 'Pasted to remote Mac';
   @override
   String get iosCcPasteToRemoteSentTextToast =>
-      'Sent clipboard text to remote Mac';
+      'Synced clipboard text to Mac';
   @override
   String get iosCcPasteToRemoteSentImageToast =>
-      'Sent clipboard image to remote Mac';
+      'Synced clipboard image to Mac';
   @override
   String get iosCcPasteToRemoteEmptyToast => 'Local clipboard is empty';
   @override
   String get iosCcPasteToRemoteFailedToast =>
       'Failed to send clipboard, please retry';
+  @override
+  String get iosCcClipboardDeniedToast =>
+      'Paste access denied. Allow "Paste from Other Apps" in iOS Settings';
+  @override
+  String get iosCcClipboardDeniedHintToast =>
+      'Phone clipboard not read. Allow pasting in iOS Settings';
+  @override
+  String get iosCcClipboardImageTooLargeToast =>
+      'Image is too large. Please send it via File Transfer';
+  @override
+  String get iosCcClipboardTextTooLargeToast =>
+      'Clipboard text exceeds the transfer limit';
   @override
   String get iosCcExternalPeripheralsHintTitle => 'External Peripherals';
   @override

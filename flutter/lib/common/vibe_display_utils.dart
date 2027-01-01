@@ -1192,6 +1192,27 @@ class VibeIosRemoteV2Preferences {
       writer: writer,
     );
   }
+
+  static bool loadAutoClipboardSync({String Function(String key)? reader}) {
+    try {
+      return _parseBoolDefaultTrue(
+        _readOption(kOptionVibeIosAutoClipboardSync, reader: reader),
+      );
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static Future<void> saveAutoClipboardSync(
+    bool enabled, {
+    Future<void> Function(String key, String value)? writer,
+  }) {
+    return _writeOption(
+      kOptionVibeIosAutoClipboardSync,
+      enabled ? 'Y' : 'N',
+      writer: writer,
+    );
+  }
 }
 
 /// Persistent preference for iOS/iPadOS touch interaction mode

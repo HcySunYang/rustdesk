@@ -195,7 +195,11 @@ VibeIosActionSheet _buildSheet({
   VoidCallback? onRestoreOriginalResolution,
   bool clipboardSyncEnabled = true,
   ValueChanged<bool>? onToggleClipboardSync,
+  bool autoClipboardSyncEnabled = true,
+  ValueChanged<bool>? onToggleAutoClipboardSync,
   VoidCallback? onPasteToRemote,
+  VoidCallback? onSyncClipboardOnly,
+  VoidCallback? onOpenAppSettings,
   bool pasteToRemoteEnabled = true,
   VibeIosExternalPeripheralState externalPeripherals =
       VibeIosExternalPeripheralState.none,
@@ -274,7 +278,11 @@ VibeIosActionSheet _buildSheet({
     onRestoreOriginalResolution: onRestoreOriginalResolution,
     clipboardSyncEnabled: clipboardSyncEnabled,
     onToggleClipboardSync: onToggleClipboardSync ?? (_) {},
+    autoClipboardSyncEnabled: autoClipboardSyncEnabled,
+    onToggleAutoClipboardSync: onToggleAutoClipboardSync ?? (_) {},
     onPasteToRemote: onPasteToRemote ?? () {},
+    onSyncClipboardOnly: onSyncClipboardOnly ?? () {},
+    onOpenAppSettings: onOpenAppSettings ?? () {},
     pasteToRemoteEnabled: pasteToRemoteEnabled,
     externalPeripherals: externalPeripherals,
     naturalScroll: naturalScroll,
@@ -1273,5 +1281,152 @@ void main() {
       expect(secHeight, lessThan(rootHeight));
       expect(sizeChangeNotifications, greaterThan(0));
     });
+  });
+
+  // -------------------------------------------------------------------------
+  // 5. IC-2 Peripherals Clipboard Controls & iOS Settings Guide
+  // -------------------------------------------------------------------------
+  group('IC-2 Peripherals clipboard controls & iOS Settings guide', () {
+    testWidgets(
+      'renders auto-sync switch, Paste+Cmd+V primary button, Sync Only secondary button, and iOS Settings guide with >=44pt targets',
+      (tester) async {
+        VibeL10n.setTestLocale(VibeLocale.zhCn);
+        await _setViewport(tester, const Size(393, 852));
+
+        final quality = _makeQualityMonitor();
+        bool? autoSyncArg;
+        var pasteCalls = 0;
+        var syncOnlyCalls = 0;
+        var openSettingsCalls = 0;
+
+        await tester.pumpWidget(
+          _wrapLightHost(
+            _buildSheet(
+              qualityMonitorModel: quality,
+              initialSubpage: VibeIosActionSubpage.peripherals,
+              clipboardSyncEnabled: true,
+              autoClipboardSyncEnabled: true,
+              onToggleAutoClipboardSync: (v) => autoSyncArg = v,
+              onPasteToRemote: () => pasteCalls++,
+              onSyncClipboardOnly: () => syncOnlyCalls++,
+              onOpenAppSettings: () => openSettingsCalls++,
+              pasteToRemoteEnabled: true,
+            ),
+            size: const Size(393, 852),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(BackdropFilter), findsNothing);
+        expect(
+          find.byKey(VibeIosActionSheet.autoClipboardSyncSwitchKey),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(VibeIosActionSheet.clipboardSettingsGuideKey),
+          findsOneWidget,
+        );
+        expect(find.text('切回自动同步'), findsOneWidget);
+        expect(find.text('粘贴手机剪贴板到 Mac'), findsOneWidget);
+        expect(find.text('仅同步到 Mac 剪贴板'), findsOneWidget);
+        expect(find.text('前往系统设置'), findsOneWidget);
+
+        _expectMinTouchTarget(
+          tester,
+          VibeIosActionSheet.pasteToRemoteButtonKey,
+        );
+        _expectMinTouchTarget(
+          tester,
+          VibeIosActionSheet.syncClipboardOnlyButtonKey,
+        );
+        _expectMinTouchTarget(
+          tester,
+          VibeIosActionSheet.openClipboardSettingsButtonKey,
+        );
+
+        await tester.tap(
+          find.byKey(VibeIosActionSheet.autoClipboardSyncSwitchKey),
+        );
+        await tester.tap(find.byKey(VibeIosActionSheet.pasteToRemoteButtonKey));
+        await tester.ensureVisible(
+          find.byKey(VibeIosActionSheet.syncClipboardOnlyButtonKey),
+        );
+        await tester.tap(
+          find.byKey(VibeIosActionSheet.syncClipboardOnlyButtonKey),
+        );
+        await tester.ensureVisible(
+          find.byKey(VibeIosActionSheet.openClipboardSettingsButtonKey),
+        );
+        await tester.tap(
+          find.byKey(VibeIosActionSheet.openClipboardSettingsButtonKey),
+        );
+        await tester.pump();
+
+        expect(autoSyncArg, isFalse);
+        expect(pasteCalls, 1);
+        expect(syncOnlyCalls, 1);
+        expect(openSettingsCalls, 1);
+      },
+    );
+
+    testWidgets(
+      'disables auto-sync, Paste, and Sync Only when master clipboard sync is off while keeping iOS Settings guide interactive',
+      (tester) async {
+        VibeL10n.setTestLocale(VibeLocale.en);
+        await _setViewport(tester, const Size(393, 852));
+
+        final quality = _makeQualityMonitor();
+        bool? autoSyncArg;
+        var pasteCalls = 0;
+        var syncOnlyCalls = 0;
+        var openSettingsCalls = 0;
+
+        await tester.pumpWidget(
+          _wrapLightHost(
+            _buildSheet(
+              qualityMonitorModel: quality,
+              initialSubpage: VibeIosActionSubpage.peripherals,
+              clipboardSyncEnabled: false,
+              autoClipboardSyncEnabled: true,
+              onToggleAutoClipboardSync: (v) => autoSyncArg = v,
+              onPasteToRemote: () => pasteCalls++,
+              onSyncClipboardOnly: () => syncOnlyCalls++,
+              onOpenAppSettings: () => openSettingsCalls++,
+              pasteToRemoteEnabled: false,
+            ),
+            size: const Size(393, 852),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Auto-Sync on Return'), findsOneWidget);
+        expect(find.text('Paste Phone Clipboard to Mac'), findsOneWidget);
+        expect(find.text('Sync to Mac Clipboard Only'), findsOneWidget);
+        expect(find.text('Open iOS Settings'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(VibeIosActionSheet.autoClipboardSyncSwitchKey),
+        );
+        await tester.tap(find.byKey(VibeIosActionSheet.pasteToRemoteButtonKey));
+        await tester.ensureVisible(
+          find.byKey(VibeIosActionSheet.syncClipboardOnlyButtonKey),
+        );
+        await tester.tap(
+          find.byKey(VibeIosActionSheet.syncClipboardOnlyButtonKey),
+        );
+        await tester.ensureVisible(
+          find.byKey(VibeIosActionSheet.openClipboardSettingsButtonKey),
+        );
+        await tester.tap(
+          find.byKey(VibeIosActionSheet.openClipboardSettingsButtonKey),
+        );
+        await tester.pump();
+
+        expect(autoSyncArg, isNull);
+        expect(pasteCalls, 0);
+        expect(syncOnlyCalls, 0);
+        expect(openSettingsCalls, 1);
+      },
+    );
   });
 }

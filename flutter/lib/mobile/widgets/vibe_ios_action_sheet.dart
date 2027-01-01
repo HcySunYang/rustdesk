@@ -124,7 +124,11 @@ class VibeIosActionSheet extends StatefulWidget {
     // Peripherals subpage
     required this.clipboardSyncEnabled,
     required this.onToggleClipboardSync,
+    this.autoClipboardSyncEnabled = true,
+    this.onToggleAutoClipboardSync,
     required this.onPasteToRemote,
+    this.onSyncClipboardOnly,
+    this.onOpenAppSettings,
     this.pasteToRemoteEnabled = true,
     this.externalPeripherals = VibeIosExternalPeripheralState.none,
     required this.naturalScroll,
@@ -218,7 +222,11 @@ class VibeIosActionSheet extends StatefulWidget {
   // Peripherals
   final bool clipboardSyncEnabled;
   final ValueChanged<bool> onToggleClipboardSync;
+  final bool autoClipboardSyncEnabled;
+  final ValueChanged<bool>? onToggleAutoClipboardSync;
   final VoidCallback onPasteToRemote;
+  final VoidCallback? onSyncClipboardOnly;
+  final VoidCallback? onOpenAppSettings;
   final bool pasteToRemoteEnabled;
   final VibeIosExternalPeripheralState externalPeripherals;
   final bool naturalScroll;
@@ -350,8 +358,16 @@ class VibeIosActionSheet extends StatefulWidget {
   // Peripherals subpage Keys
   static const Key clipboardSyncSwitchKey =
       Key('vibe_ios_action_clipboard_sync');
+  static const Key autoClipboardSyncSwitchKey =
+      Key('vibe_ios_action_auto_clipboard_sync');
   static const Key pasteToRemoteButtonKey =
       Key('vibe_ios_action_paste_remote');
+  static const Key syncClipboardOnlyButtonKey =
+      Key('vibe_ios_action_sync_clipboard_only');
+  static const Key clipboardSettingsGuideKey =
+      Key('vibe_ios_action_clipboard_settings_guide');
+  static const Key openClipboardSettingsButtonKey =
+      Key('vibe_ios_action_open_clipboard_settings');
   static const Key externalPeripheralsCardKey =
       Key('vibe_ios_action_external_peripherals');
   static const Key scrollNaturalKey = Key('vibe_ios_action_scroll_natural');
@@ -2278,6 +2294,21 @@ class _VibeIosActionSheetState extends State<VibeIosActionSheet> {
                 switchKey: VibeIosActionSheet.clipboardSyncSwitchKey,
                 onChanged: widget.onToggleClipboardSync,
               ),
+              const Divider(
+                height: 14,
+                thickness: 0.5,
+                color: VibeIosActionSheet.kDividerColor,
+              ),
+              _DarkSwitchRow(
+                title: l10n.iosCcAutoClipboardSyncTitle,
+                subtitle: l10n.iosCcAutoClipboardSyncSubtitle,
+                value: widget.clipboardSyncEnabled &&
+                    widget.autoClipboardSyncEnabled,
+                switchKey: VibeIosActionSheet.autoClipboardSyncSwitchKey,
+                onChanged: widget.clipboardSyncEnabled
+                    ? widget.onToggleAutoClipboardSync
+                    : null,
+              ),
               const SizedBox(height: 10),
               _DarkActionButton(
                 key: VibeIosActionSheet.pasteToRemoteButtonKey,
@@ -2293,6 +2324,65 @@ class _VibeIosActionSheetState extends State<VibeIosActionSheet> {
                 style: const TextStyle(
                   fontSize: 11,
                   color: VibeIosActionSheet.kTextSecondary,
+                ),
+              ),
+              const SizedBox(height: 8),
+              _DarkActionButton(
+                key: VibeIosActionSheet.syncClipboardOnlyButtonKey,
+                icon: Icons.sync_rounded,
+                label: l10n.iosCcSyncClipboardOnlyBtn,
+                onPressed: widget.pasteToRemoteEnabled &&
+                        widget.onSyncClipboardOnly != null
+                    ? widget.onSyncClipboardOnly
+                    : null,
+              ),
+              const SizedBox(height: 10),
+              Container(
+                key: VibeIosActionSheet.clipboardSettingsGuideKey,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: VibeIosActionSheet.kTileColor,
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(
+                    color: VibeIosActionSheet.kDividerColor,
+                    width: 0.75,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Padding(
+                          padding: EdgeInsets.only(top: 1),
+                          child: Icon(
+                            Icons.info_outline_rounded,
+                            size: 16,
+                            color: VibeIosActionSheet.kAccentColor,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            l10n.iosCcClipboardSettingsTip,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              height: 1.35,
+                              color: VibeIosActionSheet.kTextSecondary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    _DarkActionButton(
+                      key: VibeIosActionSheet.openClipboardSettingsButtonKey,
+                      icon: Icons.settings_outlined,
+                      label: l10n.iosCcClipboardOpenSettingsBtn,
+                      onPressed: widget.onOpenAppSettings,
+                    ),
+                  ],
                 ),
               ),
             ],
