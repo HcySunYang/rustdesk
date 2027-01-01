@@ -38,6 +38,123 @@ const WEBRTC_SUSPECT_GRACE: Duration = Duration::from_secs(3);
 // about every 2s, so this is several missed pings, and matches the 8s WebRTC arrives at.
 const KCP_PEER_SILENCE_LIMIT: Duration = Duration::from_secs(8);
 
+#[cfg(any(target_os = "ios", test))]
+const IOS_DOWNLINK_CLIPBOARD_MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
+#[cfg(any(target_os = "ios", test))]
+const IOS_DOWNLINK_CLIPBOARD_MAX_PNG_BYTES: usize = 12 * 1024 * 1024;
+#[cfg(any(target_os = "ios", test))]
+const IOS_DOWNLINK_CLIPBOARD_PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+
+#[cfg(any(target_os = "ios", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum IosDownlinkClipboard {
+    Text(String),
+    ImagePngBase64(String),
+}
+
+#[cfg(any(target_os = "ios", test))]
+enum IosDownlinkTextOutcome {
+    Empty,
+    Valid(String),
+    InvalidOrOversized,
+}
+
+#[cfg(any(target_os = "ios", test))]
+fn decode_ios_downlink_text(cb: &Clipboard) -> IosDownlinkTextOutcome {
+    let raw: std::borrow::Cow<'_, [u8]> = if cb.compress {
+        let decompressed = hbb_common::compress::decompress(&cb.content);
+        if decompressed.is_empty() {
+            return IosDownlinkTextOutcome::Empty;
+        }
+        std::borrow::Cow::Owned(decompressed)
+    } else {
+        if cb.content.is_empty() {
+            return IosDownlinkTextOutcome::Empty;
+        }
+        std::borrow::Cow::Borrowed(&cb.content)
+    };
+    if raw.len() > IOS_DOWNLINK_CLIPBOARD_MAX_TEXT_BYTES {
+        return IosDownlinkTextOutcome::InvalidOrOversized;
+    }
+    match raw {
+        std::borrow::Cow::Owned(bytes) => match String::from_utf8(bytes) {
+            Ok(s) => IosDownlinkTextOutcome::Valid(s),
+            Err(_) => IosDownlinkTextOutcome::InvalidOrOversized,
+        },
+        std::borrow::Cow::Borrowed(bytes) => match std::str::from_utf8(bytes) {
+            Ok(s) => IosDownlinkTextOutcome::Valid(s.to_owned()),
+            Err(_) => IosDownlinkTextOutcome::InvalidOrOversized,
+        },
+    }
+}
+
+#[cfg(any(target_os = "ios", test))]
+fn parse_ios_downlink_clipboard(cb: &Clipboard) -> Option<IosDownlinkClipboard> {
+    use hbb_common::base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
+
+    match cb.format.enum_value() {
+        Ok(ClipboardFormat::Text) => match decode_ios_downlink_text(cb) {
+            IosDownlinkTextOutcome::Valid(s) => Some(IosDownlinkClipboard::Text(s)),
+            IosDownlinkTextOutcome::Empty | IosDownlinkTextOutcome::InvalidOrOversized => None,
+        },
+        Ok(ClipboardFormat::ImagePng) => {
+            let raw: std::borrow::Cow<'_, [u8]> = if cb.compress {
+                let decompressed = hbb_common::compress::decompress(&cb.content);
+                if decompressed.is_empty() || decompressed.len() > IOS_DOWNLINK_CLIPBOARD_MAX_PNG_BYTES
+                {
+                    return None;
+                }
+                std::borrow::Cow::Owned(decompressed)
+            } else {
+                if cb.content.is_empty() || cb.content.len() > IOS_DOWNLINK_CLIPBOARD_MAX_PNG_BYTES {
+                    return None;
+                }
+                std::borrow::Cow::Borrowed(&cb.content)
+            };
+            if raw.len() < IOS_DOWNLINK_CLIPBOARD_PNG_MAGIC.len()
+                || &raw[..IOS_DOWNLINK_CLIPBOARD_PNG_MAGIC.len()] != IOS_DOWNLINK_CLIPBOARD_PNG_MAGIC
+            {
+                return None;
+            }
+            Some(IosDownlinkClipboard::ImagePngBase64(
+                BASE64_STANDARD.encode(raw.as_ref()),
+            ))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(any(target_os = "ios", test))]
+fn parse_ios_downlink_multi_clipboards(mcb: &MultiClipboards) -> Option<IosDownlinkClipboard> {
+    let mut saw_non_empty_text = false;
+    for cb in &mcb.clipboards {
+        if cb.format.enum_value() == Ok(ClipboardFormat::Text) {
+            match decode_ios_downlink_text(cb) {
+                IosDownlinkTextOutcome::Valid(text) => {
+                    return Some(IosDownlinkClipboard::Text(text));
+                }
+                IosDownlinkTextOutcome::InvalidOrOversized => {
+                    saw_non_empty_text = true;
+                }
+                IosDownlinkTextOutcome::Empty => {}
+            }
+        }
+    }
+    if saw_non_empty_text {
+        // Non-empty Text was present (e.g. oversized or invalid UTF-8); avoid
+        // silently replacing it with a secondary favicon/thumbnail PNG.
+        return None;
+    }
+    for cb in &mcb.clipboards {
+        if cb.format.enum_value() == Ok(ClipboardFormat::ImagePng) {
+            if let Some(parsed) = parse_ios_downlink_clipboard(cb) {
+                return Some(parsed);
+            }
+        }
+    }
+    None
+}
+
 #[inline]
 pub(crate) fn classify_close_reason_msgbox(reason: &str) -> (&'static str, &'static str, &str) {
     if let Some(payload) = reason.strip_prefix(client::VIBE_TAKEN_OVER_PREFIX) {
@@ -2875,13 +2992,15 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                         #[cfg(target_os = "ios")]
                         {
-                            let content = if cb.compress {
-                                hbb_common::compress::decompress(&cb.content)
-                            } else {
-                                cb.content.into()
-                            };
-                            if let Ok(content) = String::from_utf8(content) {
-                                self.handler.clipboard(content);
+                            if let Some(downlink) = parse_ios_downlink_clipboard(&cb) {
+                                match downlink {
+                                    IosDownlinkClipboard::Text(content) => {
+                                        self.handler.clipboard(content);
+                                    }
+                                    IosDownlinkClipboard::ImagePngBase64(base64) => {
+                                        self.handler.clipboard_png(base64);
+                                    }
+                                }
                             }
                         }
                         #[cfg(target_os = "android")]
@@ -2913,18 +3032,14 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
                         #[cfg(target_os = "ios")]
                         {
-                            if let Some(cb) = _mcb
-                                .clipboards
-                                .iter()
-                                .find(|c| c.format.enum_value() == Ok(ClipboardFormat::Text))
-                            {
-                                let content = if cb.compress {
-                                    hbb_common::compress::decompress(&cb.content)
-                                } else {
-                                    cb.content.to_vec()
-                                };
-                                if let Ok(content) = String::from_utf8(content) {
-                                    self.handler.clipboard(content);
+                            if let Some(downlink) = parse_ios_downlink_multi_clipboards(&_mcb) {
+                                match downlink {
+                                    IosDownlinkClipboard::Text(content) => {
+                                        self.handler.clipboard(content);
+                                    }
+                                    IosDownlinkClipboard::ImagePngBase64(base64) => {
+                                        self.handler.clipboard_png(base64);
+                                    }
                                 }
                             }
                         }
@@ -6023,5 +6138,260 @@ mod clip_file_toast_tests {
         assert!(should_accept_incoming_cliprdr_format_list(false, 7, 7));
         assert!(!should_accept_incoming_cliprdr_format_list(false, 7, 0));
         assert!(!should_accept_incoming_cliprdr_format_list(false, 7, 42));
+    }
+}
+
+#[cfg(test)]
+mod ios_downlink_clipboard_tests {
+    use super::*;
+    use hbb_common::{
+        base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine},
+        compress::compress as compress_func,
+    };
+
+    fn make_png(extra_len: usize) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(IOS_DOWNLINK_CLIPBOARD_PNG_MAGIC.len() + extra_len);
+        bytes.extend_from_slice(IOS_DOWNLINK_CLIPBOARD_PNG_MAGIC);
+        bytes.resize(IOS_DOWNLINK_CLIPBOARD_PNG_MAGIC.len() + extra_len, 0x42);
+        bytes
+    }
+
+    #[test]
+    fn parses_text_uncompressed_compressed_and_enforces_bounds() {
+        let plain = Clipboard {
+            compress: false,
+            content: b"hello mac -> ios".to_vec().into(),
+            format: ClipboardFormat::Text.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_ios_downlink_clipboard(&plain),
+            Some(IosDownlinkClipboard::Text("hello mac -> ios".to_owned()))
+        );
+
+        let repeated = "viberemote ".repeat(512);
+        let compressed = Clipboard {
+            compress: true,
+            content: compress_func(repeated.as_bytes()).into(),
+            format: ClipboardFormat::Text.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_ios_downlink_clipboard(&compressed),
+            Some(IosDownlinkClipboard::Text(repeated))
+        );
+
+        // Empty and invalid UTF-8 rejected.
+        let empty = Clipboard {
+            compress: false,
+            content: Vec::new().into(),
+            format: ClipboardFormat::Text.into(),
+            ..Default::default()
+        };
+        assert_eq!(parse_ios_downlink_clipboard(&empty), None);
+
+        let bad_utf8 = Clipboard {
+            compress: false,
+            content: vec![0xff, 0xfe, 0xfd].into(),
+            format: ClipboardFormat::Text.into(),
+            ..Default::default()
+        };
+        assert_eq!(parse_ios_downlink_clipboard(&bad_utf8), None);
+
+        // Exact 4 MiB boundary accepted; 4 MiB + 1 rejected (both raw and compressed).
+        let exact_limit = vec![b'a'; IOS_DOWNLINK_CLIPBOARD_MAX_TEXT_BYTES];
+        let at_limit = Clipboard {
+            compress: false,
+            content: exact_limit.into(),
+            format: ClipboardFormat::Text.into(),
+            ..Default::default()
+        };
+        assert!(matches!(
+            parse_ios_downlink_clipboard(&at_limit),
+            Some(IosDownlinkClipboard::Text(s)) if s.len() == IOS_DOWNLINK_CLIPBOARD_MAX_TEXT_BYTES
+        ));
+
+        let over_limit_raw = vec![b'a'; IOS_DOWNLINK_CLIPBOARD_MAX_TEXT_BYTES + 1];
+        let over_raw_cb = Clipboard {
+            compress: false,
+            content: over_limit_raw.clone().into(),
+            format: ClipboardFormat::Text.into(),
+            ..Default::default()
+        };
+        assert_eq!(parse_ios_downlink_clipboard(&over_raw_cb), None);
+
+        let over_compressed_cb = Clipboard {
+            compress: true,
+            content: compress_func(&over_limit_raw).into(),
+            format: ClipboardFormat::Text.into(),
+            ..Default::default()
+        };
+        assert_eq!(parse_ios_downlink_clipboard(&over_compressed_cb), None);
+    }
+
+    #[test]
+    fn parses_png_validates_magic_and_enforces_12mib_limit() {
+        let png = make_png(16);
+        let expected_b64 = BASE64_STANDARD.encode(&png);
+        let raw_png_cb = Clipboard {
+            compress: false,
+            content: png.clone().into(),
+            format: ClipboardFormat::ImagePng.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_ios_downlink_clipboard(&raw_png_cb),
+            Some(IosDownlinkClipboard::ImagePngBase64(expected_b64.clone()))
+        );
+
+        let compressed_png_cb = Clipboard {
+            compress: true,
+            content: compress_func(&png).into(),
+            format: ClipboardFormat::ImagePng.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_ios_downlink_clipboard(&compressed_png_cb),
+            Some(IosDownlinkClipboard::ImagePngBase64(expected_b64))
+        );
+
+        // Invalid magic and truncated (< 8 bytes) rejected.
+        let bad_magic = Clipboard {
+            compress: false,
+            content: b"\xff\xd8\xff\xe0jpegdata".to_vec().into(),
+            format: ClipboardFormat::ImagePng.into(),
+            ..Default::default()
+        };
+        assert_eq!(parse_ios_downlink_clipboard(&bad_magic), None);
+
+        let truncated = Clipboard {
+            compress: false,
+            content: b"\x89PNG\r\n".to_vec().into(),
+            format: ClipboardFormat::ImagePng.into(),
+            ..Default::default()
+        };
+        assert_eq!(parse_ios_downlink_clipboard(&truncated), None);
+
+        // Exact 12 MiB accepted; 12 MiB + 1 rejected.
+        let exact_png = make_png(
+            IOS_DOWNLINK_CLIPBOARD_MAX_PNG_BYTES - IOS_DOWNLINK_CLIPBOARD_PNG_MAGIC.len(),
+        );
+        let exact_png_cb = Clipboard {
+            compress: false,
+            content: exact_png.into(),
+            format: ClipboardFormat::ImagePng.into(),
+            ..Default::default()
+        };
+        assert!(matches!(
+            parse_ios_downlink_clipboard(&exact_png_cb),
+            Some(IosDownlinkClipboard::ImagePngBase64(_))
+        ));
+
+        let oversized_png = make_png(
+            IOS_DOWNLINK_CLIPBOARD_MAX_PNG_BYTES - IOS_DOWNLINK_CLIPBOARD_PNG_MAGIC.len() + 1,
+        );
+        let oversized_png_cb = Clipboard {
+            compress: false,
+            content: oversized_png.into(),
+            format: ClipboardFormat::ImagePng.into(),
+            ..Default::default()
+        };
+        assert_eq!(parse_ios_downlink_clipboard(&oversized_png_cb), None);
+
+        // Unsupported formats ignored cleanly.
+        let html_cb = Clipboard {
+            compress: false,
+            content: b"<b>hi</b>".to_vec().into(),
+            format: ClipboardFormat::Html.into(),
+            ..Default::default()
+        };
+        assert_eq!(parse_ios_downlink_clipboard(&html_cb), None);
+    }
+
+    #[test]
+    fn multi_clipboards_prefers_non_empty_text_and_falls_back_to_png_for_image_copies() {
+        let png = make_png(8);
+        let png_b64 = BASE64_STANDARD.encode(&png);
+
+        // Rich copy with both non-empty Text and ImagePng -> Text wins.
+        let text_and_png = MultiClipboards {
+            clipboards: vec![
+                Clipboard {
+                    compress: false,
+                    content: png.clone().into(),
+                    format: ClipboardFormat::ImagePng.into(),
+                    ..Default::default()
+                },
+                Clipboard {
+                    compress: false,
+                    content: b"copied paragraph".to_vec().into(),
+                    format: ClipboardFormat::Text.into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_ios_downlink_multi_clipboards(&text_and_png),
+            Some(IosDownlinkClipboard::Text("copied paragraph".to_owned()))
+        );
+
+        // Pure image copy with empty Text alongside ImagePng -> ImagePng wins.
+        let empty_text_and_png = MultiClipboards {
+            clipboards: vec![
+                Clipboard {
+                    compress: false,
+                    content: Vec::new().into(),
+                    format: ClipboardFormat::Text.into(),
+                    ..Default::default()
+                },
+                Clipboard {
+                    compress: false,
+                    content: png.clone().into(),
+                    format: ClipboardFormat::ImagePng.into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_ios_downlink_multi_clipboards(&empty_text_and_png),
+            Some(IosDownlinkClipboard::ImagePngBase64(png_b64.clone()))
+        );
+
+        // Pure ImagePng without Text -> ImagePng extracted.
+        let png_only = MultiClipboards {
+            clipboards: vec![Clipboard {
+                compress: false,
+                content: png.clone().into(),
+                format: ClipboardFormat::ImagePng.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_ios_downlink_multi_clipboards(&png_only),
+            Some(IosDownlinkClipboard::ImagePngBase64(png_b64))
+        );
+
+        // Oversized non-empty Text + secondary PNG icon -> must NOT fall back to icon.
+        let oversized_text_and_png = MultiClipboards {
+            clipboards: vec![
+                Clipboard {
+                    compress: false,
+                    content: vec![b'x'; IOS_DOWNLINK_CLIPBOARD_MAX_TEXT_BYTES + 1].into(),
+                    format: ClipboardFormat::Text.into(),
+                    ..Default::default()
+                },
+                Clipboard {
+                    compress: false,
+                    content: png.into(),
+                    format: ClipboardFormat::ImagePng.into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(parse_ios_downlink_multi_clipboards(&oversized_text_and_png), None);
     }
 }

@@ -1665,7 +1665,16 @@ impl InvokeUiSession for FlutterHandler {
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
     fn clipboard(&self, content: String) {
-        self.push_event("clipboard", &[("content", &content)], &[]);
+        self.push_event(
+            "clipboard",
+            &[("format", "text"), ("content", &content)],
+            &[],
+        );
+    }
+
+    #[cfg(target_os = "ios")]
+    fn clipboard_png(&self, base64: String) {
+        self.push_event("clipboard", &[("format", "png"), ("base64", &base64)], &[]);
     }
 
     fn switch_back(&self, peer_id: &str) {

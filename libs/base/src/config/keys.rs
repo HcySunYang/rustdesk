@@ -222,6 +222,7 @@ pub const OPTION_VIBE_IOS_NATIVE_METAL_CANVAS: &str = "vibe-ios-native-metal-can
 pub const OPTION_VIBE_IOS_AUTO_HIDPI: &str = "vibe-ios-auto-hidpi";
 pub const OPTION_VIBE_IOS_TOUCH_MODE: &str = "vibe-ios-touch-mode";
 pub const OPTION_VIBE_IOS_CUSTOM_COMBOS_JSON: &str = "vibe-ios-custom-combos-json";
+pub const OPTION_VIBE_IOS_AUTO_CLIPBOARD_SYNC: &str = "vibe-ios-auto-clipboard-sync";
 pub const OPTION_VIBE_KVM_CONFIG_JSON: &str = "vibe-kvm-config-json";
 pub const OPTION_VIBE_KVM_PREFER_TB_BRIDGE: &str = "vibe-kvm-prefer-tb-bridge";
 pub const OPTION_VIBE_KVM_DRAG_DROP: &str = "vibe-kvm-drag-drop";
@@ -329,6 +330,7 @@ pub const KEYS_LOCAL_SETTINGS: &[&str] = &[
     OPTION_VIBE_IOS_AUTO_HIDPI,
     OPTION_VIBE_IOS_TOUCH_MODE,
     OPTION_VIBE_IOS_CUSTOM_COMBOS_JSON,
+    OPTION_VIBE_IOS_AUTO_CLIPBOARD_SYNC,
 ];
 // DEFAULT_SETTINGS, OVERWRITE_SETTINGS
 pub const KEYS_SETTINGS: &[&str] = &[
@@ -489,5 +491,14 @@ mod tests {
              with no diagnostic: {:?}",
             both
         );
+    }
+
+    #[test]
+    fn ios_auto_clipboard_sync_key_registered_in_local_settings() {
+        assert_eq!(
+            super::OPTION_VIBE_IOS_AUTO_CLIPBOARD_SYNC,
+            "vibe-ios-auto-clipboard-sync"
+        );
+        assert!(super::KEYS_LOCAL_SETTINGS.contains(&super::OPTION_VIBE_IOS_AUTO_CLIPBOARD_SYNC));
     }
 }

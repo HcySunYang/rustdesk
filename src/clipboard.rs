@@ -744,13 +744,19 @@ impl ClipboardContext {
     }
 }
 
+pub const IOS_MULTI_CLIPBOARD_MIN_VERSION: &str = "1.5.55";
+
 pub fn is_support_multi_clipboard(peer_version: &str, peer_platform: &str) -> bool {
     use hbb_common::get_version_number;
     if get_version_number(peer_version) < get_version_number("1.3.0") {
         return false;
     }
-    if ["", &hbb_common::whoami::Platform::Ios.to_string()].contains(&peer_platform) {
+    if peer_platform.is_empty() {
         return false;
+    }
+    if peer_platform == hbb_common::whoami::Platform::Ios.to_string() {
+        return get_version_number(peer_version)
+            >= get_version_number(IOS_MULTI_CLIPBOARD_MIN_VERSION);
     }
     if "Android" == peer_platform && get_version_number(peer_version) < get_version_number("1.3.3")
     {
@@ -1141,6 +1147,59 @@ mod rgba_tests {
     #[test]
     fn macos_unique_pasteboard_local_only_and_remote_marker_detection() {
         assert!(crate::platform::macos::clipboard_test_unique_pasteboard_round_trip());
+    }
+
+    #[test]
+    fn ios_multi_clipboard_version_gating_and_fallback() {
+        use super::{get_msg_if_not_support_multi_clip, is_support_multi_clipboard};
+        use base::message_proto::{message, Clipboard, ClipboardFormat, MultiClipboards};
+
+        let ios = hbb_common::whoami::Platform::Ios.to_string();
+        assert!(!is_support_multi_clipboard("", &ios));
+        assert!(!is_support_multi_clipboard("1.2.9", &ios));
+        assert!(!is_support_multi_clipboard("1.5.54", &ios));
+        assert!(!is_support_multi_clipboard("1.5.54-1", &ios));
+        assert!(is_support_multi_clipboard("1.5.55", &ios));
+        assert!(is_support_multi_clipboard("1.5.55-1", &ios));
+        assert!(is_support_multi_clipboard("1.6.0", &ios));
+
+        // Non-iOS regression checks
+        assert!(!is_support_multi_clipboard("1.5.55", ""));
+        assert!(is_support_multi_clipboard("1.5.54", "Mac OS"));
+        assert!(!is_support_multi_clipboard("1.3.2", "Android"));
+        assert!(is_support_multi_clipboard("1.3.3", "Android"));
+
+        let multi = MultiClipboards {
+            clipboards: vec![
+                Clipboard {
+                    compress: false,
+                    content: b"\x89PNG\r\n\x1a\npng".to_vec().into(),
+                    format: ClipboardFormat::ImagePng.into(),
+                    ..Default::default()
+                },
+                Clipboard {
+                    compress: false,
+                    content: b"hello".to_vec().into(),
+                    format: ClipboardFormat::Text.into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        // Legacy iOS (< 1.5.55) falls back to single Text Clipboard message.
+        let legacy_msg = get_msg_if_not_support_multi_clip("1.5.54", &ios, &multi)
+            .expect("legacy iOS should receive Text fallback");
+        match legacy_msg.union {
+            Some(message::Union::Clipboard(cb)) => {
+                assert_eq!(cb.format.enum_value(), Ok(ClipboardFormat::Text));
+                assert_eq!(cb.content.as_ref(), b"hello");
+            }
+            other => panic!("expected Clipboard fallback, got {:?}", other),
+        }
+
+        // iOS >= 1.5.55 passes MultiClipboards through directly (`None`).
+        assert!(get_msg_if_not_support_multi_clip("1.5.55", &ios, &multi).is_none());
     }
 }
 

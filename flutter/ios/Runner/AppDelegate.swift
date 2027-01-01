@@ -9,6 +9,7 @@ import AVFoundation
   private var iosNetworkMonitor: VibeIosNetworkMonitor?
   private var iosInputObserver: VibeIosInputObserver?
   private var iosPipController: VibeIosPipController?
+  private var iosClipboardBridge: VibeIosClipboardBridge?
   private var iosEventsMultiplexer: VibeIosEventsMultiplexer?
   private var pendingLaunchUrl: String?
 
@@ -75,6 +76,8 @@ import AVFoundation
     guard let controller = window?.rootViewController as? FlutterViewController else {
       return
     }
+    let clipboardBridge = iosClipboardBridge ?? VibeIosClipboardBridge()
+    iosClipboardBridge = clipboardBridge
     let channel = FlutterMethodChannel(
       name: "viberemote/ios_host",
       binaryMessenger: controller.binaryMessenger
@@ -123,45 +126,34 @@ import AVFoundation
         DispatchQueue.main.async {
           result(VibeIosMetalCanvasManager.shared.destroyCanvas(arguments: args))
         }
-      case "vibeIosReadClipboard":
+      case "vibeIosPeekClipboard":
         DispatchQueue.main.async {
-          // Security: never log clipboard plaintext or image payloads.
-          let pasteboard = UIPasteboard.general
-          let maxTextBytes = 4 * 1024 * 1024
-          let maxPngBytes = 12 * 1024 * 1024
-
-          if pasteboard.hasStrings {
-            if let text = pasteboard.string, !text.isEmpty {
-              if text.utf8.count > maxTextBytes {
-                result(["format": "error", "reason": "too_large"])
-                return
-              }
-              result(["format": "text", "text": text])
-              return
-            }
-          }
-
-          if pasteboard.hasImages, let image = pasteboard.image {
-            DispatchQueue.global(qos: .userInitiated).async {
-              guard let pngData = image.pngData(), !pngData.isEmpty else {
-                DispatchQueue.main.async { result(nil) }
-                return
-              }
-              if pngData.count > maxPngBytes {
-                DispatchQueue.main.async {
-                  result(["format": "error", "reason": "too_large"])
-                }
-                return
-              }
-              let base64 = pngData.base64EncodedString()
-              DispatchQueue.main.async {
-                result(["format": "png", "base64": base64])
-              }
-            }
+          guard let bridge = self?.iosClipboardBridge else {
+            result(nil)
             return
           }
-
-          result(nil)
+          result(bridge.peekClipboard())
+        }
+      case "vibeIosReadClipboard":
+        DispatchQueue.main.async {
+          guard let bridge = self?.iosClipboardBridge else {
+            result(["status": "inactive", "changeCount": 0])
+            return
+          }
+          bridge.readClipboard { payload in
+            result(payload)
+          }
+        }
+      case "vibeIosWriteClipboard":
+        let args = call.arguments as? [String: Any]
+        DispatchQueue.main.async {
+          guard let bridge = self?.iosClipboardBridge else {
+            result(["ok": false, "reason": "not_ready"])
+            return
+          }
+          bridge.writeClipboard(arguments: args) { payload in
+            result(payload)
+          }
         }
       case "vibeIosGetInputPeripherals":
         DispatchQueue.main.async {
@@ -276,7 +268,7 @@ import AVFoundation
       let inputObserver = VibeIosInputObserver()
       let pipController = VibeIosPipController(controller: controller)
       let multiplexer = VibeIosEventsMultiplexer(
-        handlers: [monitor, inputObserver, pipController]
+        handlers: [monitor, inputObserver, pipController, clipboardBridge]
       )
       eventsChannel.setStreamHandler(multiplexer)
       iosEventsChannel = eventsChannel

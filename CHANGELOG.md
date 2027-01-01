@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **iOS 原生剪贴板桥接、Rust 双向图文通路与防回环协议（IC-1）**：
+  - **Swift 原生剪贴板桥接与事件流**（`flutter/ios/Runner/VibeIosClipboardBridge.swift`、`flutter/ios/Runner/AppDelegate.swift`、`flutter/ios/Runner.xcodeproj/project.pbxproj`）：新增独立 `VibeIosClipboardBridge` 并接入既有 `viberemote/ios_host` 与 `viberemote/ios_events`（零新增 Channel），提供零弹窗元数据探测 `vibeIosPeekClipboard`（`changeCount` / `hasStrings` / `hasImages` / `hasURLs` / `isRemoteWrite`）、前台受控读取 `vibeIosReadClipboard`（`Text` → 原始 `UTType.png` 优先于 `UIImage` 重编码 → `URL` 兜底、4 MiB 文本 / 12 MiB PNG 上限、SHA-256 摘要与单次拒绝止损 `status: ok|empty|denied|too_large|inactive`）、`.localOnly` 防回环写入 `vibeIosWriteClipboard` 及前台活跃态 `UIPasteboard.changedNotification` 元数据事件（全程零明文/URL/Base64 日志）。
+  - **Rust 配置键与 Mac → iOS 图文下行通路**（`libs/base/src/config/keys.rs`、`src/clipboard.rs`、`src/client/io_loop.rs`、`src/flutter.rs`、`src/ui_session_interface.rs`）：注册本地配置键 `vibe-ios-auto-clipboard-sync` 至 `KEYS_LOCAL_SETTINGS`；在 `is_support_multi_clipboard` 对 `Platform::Ios && peer_version >= 1.5.55` 放开 `MultiClipboards` 下行（`< 1.5.55` 兼容回退单文本）；升级 `target_os = "ios"` 下行解析与事件派发同时支持 `Text` 与 `ImagePng`（含 zstd 解压、PNG 魔数与 4 MiB / 12 MiB 边界校验及 `MultiClipboards` 非空文本优先策略），补齐 Rust 单元测试与 `docs/viberemote/ios/clipboard-sync-spec.md` 规格文档。
+
 ### Changed
 - **双端版本同步与 `v1.5.54+128` 线上联发留证**：同步 `Cargo.toml` / `Cargo.lock`、`flutter/pubspec.yaml`、`portal/package.json` 及 `portal/*.html` 至 `v1.5.54` / `1.5.54+128`，并在 `docs/viberemote/infra/deployment-log.md` 留存 `C6.1 + C6.2 + VR-1` macOS 公证 DMG 官网发布（`TaskId=34161889315`）与 iOS TestFlight 上传（`1.5.54+128`）记录（零触碰 ECS）。
 - **Flutter NAT64 / IPv6 STUN / NPTv6 脱敏诊断对齐与双静态守卫加固（C6.2）**：

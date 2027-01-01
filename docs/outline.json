@@ -1,4 +1,86 @@
 {
   "version": 1,
-  "features": []
+  "features": [
+    {
+      "id": "ios-clipboard-sync",
+      "title": "iOS / iPadOS 无感双向剪贴板同步与一键粘贴（对标 UU 远程）",
+      "specs": [
+        "docs/viberemote/ios/clipboard-sync-spec.md#1-问题定义与第一性原理诊断",
+        "docs/viberemote/ios/clipboard-sync-spec.md#2-分层架构与跨层接口契约",
+        "docs/viberemote/ios/clipboard-sync-spec.md#3-验收基线acceptance-baseline"
+      ],
+      "decisions": [
+        "D1: 采用 changeCount 零弹窗元数据预检 + 切回前台/首连/Split View 自动同步（默认开启，可由 vibe-ios-auto-clipboard-sync 单独关闭）",
+        "D2: 操作面板外设主按钮「粘贴手机剪贴板到 Mac」执行收起面板 + 上行同步 + 80ms 缓冲 + 发送 ⌘V（辅以「仅同步」）；快捷条「粘贴 (⌘V)」增加零弹窗 Peek 预同步（已同步时 0ms 直发）",
+        "D3: 沿用原生 UIPasteboard.general + 精准拒绝止损 + 一键跳转 iOS 设置引导「从其他 App 粘贴 → 允许」；本期不引入 UiKitView UIPasteControl",
+        "D4: macOS 服务端仅对 Platform::Ios && peer_version >= 1.5.55 开放 MultiClipboards 下行（支持 Text + PNG），老版本 iOS 保持原文本回退；iOS 上行继续沿用既有 Message::Clipboard（零新增 FRB、零改动 hbb_common）",
+        "D5: 后台期间若本机 changeCount 递增（用户在其他 App 复制了新内容），切回前台时本机新内容无条件优先并丢弃后台暂存的旧远端下行"
+      ],
+      "out_of_scope": [
+        "不引入原生 UiKitView UIPasteControl 按钮",
+        "不做云端剪贴板历史或剪贴板管理器 UI",
+        "不做 iOS 文件/视频剪贴板（Cliprdr）同步",
+        "不做图片自动有损压缩或降分辨率转码（超 12 MiB 明确提示走文件传输）",
+        "不做 Android / Windows / Linux 剪贴板适配"
+      ],
+      "tasks": [
+        {
+          "id": "IC-1",
+          "title": "原生 iOS 剪贴板桥接、Rust 双向图文通路与防回环协议（Swift + Rust Core）",
+          "status": "done",
+          "depends": [],
+          "scope": "新增独立 Swift 桥接模块 flutter/ios/Runner/VibeIosClipboardBridge.swift 并接入 AppDelegate.swift（注册至既有 viberemote/ios_host 与 viberemote/ios_events）：提供零弹窗元数据探测 vibeIosPeekClipboard（changeCount/hasStrings/hasImages/hasURLs/isRemoteWrite）、受控读取 vibeIosReadClipboard（支持 Text/原 PNG 优先于 UIImage 重编码/URL 兜底、4 MiB 文本与 12 MiB PNG 上限、SHA-256 摘要及精准 status: ok|empty|denied|too_large|inactive 判别）、防回环写入 vibeIosWriteClipboard（localOnly 写入 Text/PNG 并记录 lastRemoteWriteChangeCount + digest）及前台活跃态 UIPasteboard.changedNotification 元数据事件。Rust 侧在 libs/base/src/config/keys.rs 注册 vibe-ios-auto-clipboard-sync 配置键，在 src/clipboard.rs::is_support_multi_clipboard 对 Ios >= 1.5.55 放开 MultiClipboards 下行（< 1.5.55 兼容回退），并在 src/client/io_loop.rs 与 src/flutter.rs 升级 target_os = ios 下行解析以同时支持 Text 与 ImagePng 事件投递，补齐 Rust 单测并过 L1 防劣化跑分门禁。",
+          "refs": [
+            "docs/viberemote/ios/clipboard-sync-spec.md#22-contract-a--swift-原生桥接协议vibeiosclipboardbridgeswift",
+            "docs/viberemote/ios/clipboard-sync-spec.md#23-contract-b--rust-核心与版本兼容契约"
+          ],
+          "constraints": [
+            "零新增 FRB 导出（严禁改动 src/flutter_ffi.rs 导出签名或运行 flutter_rust_bridge_codegen），零改动 libs/hbb_common 子模块",
+            "Swift 与 Rust 任何日志路径严禁打印剪贴板文本明文、URL 或 Base64 载荷",
+            "vibeIosPeekClipboard 与 UIPasteboard.changedNotification 回调严禁读取 .string / .image / .url 以免触发无意义的 iOS 16+ 粘贴权限弹窗",
+            "生产 Rust 代码禁止 unwrap()/expect()（除互斥锁防中毒），热路径零无节流日志",
+            "触及共享 Rust 核心（src/clipboard.rs、src/client/io_loop.rs）交付前必须运行 L1 防劣化跑分门禁并取得 exit 0"
+          ],
+          "out_of_scope": [
+            "不包含 Flutter 侧生命周期协同状态机、快捷条智能粘贴与操作面板 UI 改造（归 IC-2）",
+            "不改动 macOS 桌面端剪贴板 UI 或文件剪贴板协议"
+          ],
+          "verify": [
+            "cargo test --offline -p base && cargo test --offline --lib 全量通过（含 iOS >= 1.5.55 / < 1.5.55 MultiClipboards 版本门控与 iOS Text/PNG 下行解析、魔数及大小边界单测）",
+            "cargo check --offline --bin service 编译通过",
+            "./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json 返回 exit 0（ALL GATES PASS）",
+            "确认 flutter/ios/Runner.xcodeproj/project.pbxproj 已正确纳入 VibeIosClipboardBridge.swift 且无明文日志泄露"
+          ]
+        },
+        {
+          "id": "IC-2",
+          "title": "Flutter iOS 剪贴板协同状态机、切回自动同步、智能粘贴与设置引导（Flutter Client）",
+          "status": "todo",
+          "depends": [
+            "IC-1"
+          ],
+          "scope": "新增纯 Dart 可单测协同状态机 flutter/lib/mobile/widgets/vibe_ios_clipboard_coordinator.dart 并集成至 vibe_ios_remote_page.dart 与 model.dart：替换死代码 try_sync_clipboard，实现切回前台（resumed）、首连就绪、以及前台 clipboardChanged（iPad Split View 等）下的零弹窗 Peek 门控自动上行同步；通过 changeCount + SHA-256 去重与 lastDeniedChangeCount 止损根治「拒绝粘贴双弹窗」与「误报剪贴板为空」Bug（严禁在 denied 时回退 Clipboard.getData）；将 Mac → iOS 文本与 PNG 下行事件统一接入 vibeIosWriteClipboard 并支持后台/PiP 暂存及切回时本机新复制优先裁决。在快捷条 default_paste（及 Cmd+V 组合键）增加零弹窗 Peek 预同步（有未同步新内容时先上行 + 80ms 缓冲再发 ⌘V，已同步 0ms 直发）；在 VibeIosActionSheet 外设子页新增「切回自动同步」开关、将主按钮「粘贴手机剪贴板到 Mac」升级为收起面板 + 同步并发送 ⌘V（辅以「仅同步到 Mac 剪贴板」），并新增 iOS 系统设置免弹窗引导卡片与一键前往设置（openAppSettings）。补齐 100% 中英双语 VibeL10n、Flutter 单测与组件测。",
+          "refs": [
+            "docs/viberemote/ios/clipboard-sync-spec.md#24-contract-c--flutter-协同状态机与交互流程",
+            "docs/viberemote/ios/clipboard-sync-spec.md#3-验收基线acceptance-baseline"
+          ],
+          "constraints": [
+            "所有新增可见文案 100% 走强类型 VibeL10n 中英双语，严格站在最终用户心智，严禁泄露底层架构术语或内部代码名词",
+            "远控视频画布之上严禁使用 BackdropFilter，保持暗房底栏固定 4 槽位不变",
+            "收到 status == denied 时严禁回退调用 Flutter Clipboard.getData，防止连续两次弹出 iOS 粘贴权限确认框",
+            "必须通过 vibe_l10n_guard_test.dart、vibe_legacy_ui_guard_test.dart 与 ./scripts/build-ios-dev.sh --check"
+          ],
+          "out_of_scope": [
+            "不引入原生 UiKitView UIPasteControl",
+            "不执行 TestFlight 正式上传或版本发布（待人工实机验收后按 release / testflight-release 流程执行）"
+          ],
+          "verify": [
+            "(cd flutter && flutter analyze --no-pub && flutter test --no-pub) 全量通过（含 VibeIosClipboardCoordinator 生命周期/去重/拒绝止损/后台冲突裁决/智能粘贴单测与 VibeIosActionSheet 外设子页组件测）",
+            "vibe_l10n_guard_test.dart 与 vibe_legacy_ui_guard_test.dart 双静态守卫通过",
+            "./scripts/build-ios-dev.sh --check 通过（含 Swift 编译与 Xcode 工程校验）"
+          ]
+        }
+      ]
+    }
+  ]
 }

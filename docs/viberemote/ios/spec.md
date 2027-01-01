@@ -4,7 +4,7 @@
 >
 > **强前置门禁**：严格执行 **「Figma 先行（`IOS-0` 视觉签字）→ 工程落地（`IOS-1`–`IOS-9`）」**。
 > **⚡ V2.0 远控交互与分辨率策略修正（`2026-12-28`）**：经首版 TestFlight 真机实测裁决，本文件 §2.2 中 **`B2`（自动修改 Mac HiDPI 分辨率）已正式废止**（改为 100% 遵循主机原生分辨率，永不自动修改电脑显示），**`B3`（常驻底部白色 Prompt 框 + 顶栏 + 悬浮球）已由 [remote-ux-v2-spec.md](./remote-ux-v2-spec.md) 升级替代**（暗房极简画布 + 左上角信号微标 + 底部固定 4 槽位栏 + 悬浮鼠标键 + 统一 `输入法|电脑键盘` 双模式键盘坞 + 分类「操作」Bottom Sheet），对应 `Phase 2B` 任务 `IOS-10`–`IOS-14`；其余全量底层能力（`A1`–`A13`、`B1`/`B4`/`B5`/`B6`/`B7` 与构建发布链）100% 沿用。
-> **关联文档**：[remote-ux-v2-spec.md](./remote-ux-v2-spec.md) · [ui-ux-spec.md](./ui-ux-spec.md) · [outline.md](../outline.md) · [roadmap.md](../roadmap.md) · [PRD.md](../PRD.md) · [p2p-traversal-spec.md](../p2p-traversal-spec.md) · [low-latency-spec.md](../low-latency-spec.md) · [tailscale-reuse/spec.md](../tailscale-reuse/spec.md) · [user-system-spec.md](../user-system-spec.md) · [vip-pass/spec.md](../vip-pass/spec.md) · [i18n-spec.md](../i18n-spec.md) · [anti-regression-benchmark-spec.md](../anti-regression-benchmark-spec.md)
+> **关联文档**：[remote-ux-v2-spec.md](./remote-ux-v2-spec.md) · [clipboard-sync-spec.md](./clipboard-sync-spec.md) · [ui-ux-spec.md](./ui-ux-spec.md) · [outline.md](../outline.md) · [roadmap.md](../roadmap.md) · [PRD.md](../PRD.md) · [p2p-traversal-spec.md](../p2p-traversal-spec.md) · [low-latency-spec.md](../low-latency-spec.md) · [tailscale-reuse/spec.md](../tailscale-reuse/spec.md) · [user-system-spec.md](../user-system-spec.md) · [vip-pass/spec.md](../vip-pass/spec.md) · [i18n-spec.md](../i18n-spec.md) · [anti-regression-benchmark-spec.md](../anti-regression-benchmark-spec.md)
 
 ---
 
