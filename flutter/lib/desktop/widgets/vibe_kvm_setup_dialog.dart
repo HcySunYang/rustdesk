@@ -1263,23 +1263,16 @@ class _VibeKvmSetupDialogState extends State<VibeKvmSetupDialog> {
                                 ),
                               ),
                               const SizedBox(width: 8),
-                              SizedBox(
-                                width: 40,
-                                height: 24,
-                                child: FittedBox(
-                                  fit: BoxFit.contain,
-                                  child: Switch(
-                                    key: const ValueKey(
-                                      'vibe-kvm-adv-scroll-invert',
-                                    ),
-                                    value: _layout.scrollInvert,
-                                    activeThumbColor: Colors.white,
-                                    activeTrackColor: glass.brandOrbitStart,
-                                    onChanged: (v) => setState(
-                                      () => _layout = _layout.copyWith(
-                                        scrollInvert: v,
-                                      ),
-                                    ),
+                              VibeGlassSwitch(
+                                key: const ValueKey(
+                                  'vibe-kvm-adv-scroll-invert',
+                                ),
+                                value: _layout.scrollInvert,
+                                width: 38,
+                                height: 22,
+                                onChanged: (v) => setState(
+                                  () => _layout = _layout.copyWith(
+                                    scrollInvert: v,
                                   ),
                                 ),
                               ),
@@ -1458,21 +1451,12 @@ class _KvmPrefSwitchRow extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 10),
-        SizedBox(
-          width: 42,
-          height: 25,
-          child: FittedBox(
-            fit: BoxFit.contain,
-            child: Switch(
-              key: switchKey,
-              value: value,
-              activeThumbColor: Colors.white,
-              activeTrackColor: glass.brandOrbitStart,
-              inactiveThumbColor: Colors.white,
-              inactiveTrackColor: glass.textMuted.withAlpha(110),
-              onChanged: onChanged,
-            ),
-          ),
+        VibeGlassSwitch(
+          key: switchKey,
+          value: value,
+          width: 38,
+          height: 22,
+          onChanged: onChanged,
         ),
       ],
     );

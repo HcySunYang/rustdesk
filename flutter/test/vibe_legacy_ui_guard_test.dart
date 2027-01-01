@@ -124,7 +124,13 @@ const Set<String> _zeroBackdropFilterFiles = {
 /// (which applies a `BackdropFilter` by default) over 60/120fps remote frames.
 const Set<String> _zeroGlassCardOverlayFiles = {
   'lib/common/vibe_glass/vibe_takeover_dialogs.dart',
+  'lib/desktop/widgets/vibe_canvas_drop_overlay.dart',
+  'lib/desktop/widgets/vibe_control_center.dart',
+  'lib/desktop/widgets/vibe_display_tab_bar.dart',
+  'lib/desktop/widgets/vibe_p2p_diagnostics_card.dart',
+  'lib/desktop/widgets/vibe_pip_overlay.dart',
   'lib/desktop/widgets/vibe_port_forward_popover.dart',
+  'lib/desktop/widgets/vibe_reconnect_capsule.dart',
   'lib/mobile/pages/vibe_ios_remote_page.dart',
   'lib/mobile/pages/vibe_ios_port_forward_sheet.dart',
   'lib/mobile/widgets/vibe_ios_action_sheet.dart',
@@ -151,11 +157,6 @@ const Set<String> _zeroGlassCardOverlayFiles = {
 /// Pure Liquid Glass V2.1 tasks PG-3 (macOS file transfer) and PG-4 (iOS
 /// remote/sheets) and must be removed as each task lands.
 const Map<String, Set<String>> _allowedLegacyUiViolations = {
-  // Pending PG-3 (macOS file transfer view de-purple refactor)
-  'lib/desktop/widgets/vibe_file_transfer_view.dart': {
-    'legacy-purple-6366F1',
-    'legacy-purple-4F46E5',
-  },
   // Pending PG-4 (iOS remote darkroom & sheets de-purple/blue refactor)
   'lib/mobile/pages/vibe_ios_port_forward_sheet.dart': {
     'legacy-purple-6366F1',

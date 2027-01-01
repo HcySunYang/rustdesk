@@ -644,6 +644,21 @@ abstract interface class VibeRemoteStrings {
   String get disconnectedByOwnerDialogTitle;
   String get disconnectedByOwnerDialogBody;
   String get disconnectedByOwnerReconnectButton;
+
+  // PG-3 macOS Native Tab Bar & Cascading Control Center
+  String get ccMenuDisplays;
+  String get ccMenuSwitchNextDisplay;
+  String get ccMenuQuality;
+  String get ccMenuWindowPip;
+  String get ccMenuAudio;
+  String get ccMenuPrivacyShield;
+  String get ccMenuPrivacyShieldActive;
+  String get ccMenuKeyboardClipboard;
+  String get ccMenuDevTools;
+  String get ccMenuUseBackupRelay;
+  String get ccMenuUseBackupRelayHint;
+  String get ccMenuDisconnect;
+  String get ccTabPrivacyBadge;
 }
 
 mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
@@ -1931,6 +1946,34 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   String get disconnectedByOwnerDialogBody => '已从其他设备断开此远程连接。';
   @override
   String get disconnectedByOwnerReconnectButton => '重新连接';
+
+  // PG-3 macOS Native Tab Bar & Cascading Control Center
+  @override
+  String get ccMenuDisplays => '显示屏';
+  @override
+  String get ccMenuSwitchNextDisplay => '切换下一个屏幕';
+  @override
+  String get ccMenuQuality => '画质';
+  @override
+  String get ccMenuWindowPip => '窗口与小窗';
+  @override
+  String get ccMenuAudio => '声音';
+  @override
+  String get ccMenuPrivacyShield => '工位安全护盾';
+  @override
+  String get ccMenuPrivacyShieldActive => '工位安全护盾 (防窥中)';
+  @override
+  String get ccMenuKeyboardClipboard => '键盘与剪贴板';
+  @override
+  String get ccMenuDevTools => '开发工具';
+  @override
+  String get ccMenuUseBackupRelay => '使用安全备用中继';
+  @override
+  String get ccMenuUseBackupRelayHint => '直连卡顿时可临时切换，仅本次会话生效';
+  @override
+  String get ccMenuDisconnect => '退出远控';
+  @override
+  String get ccTabPrivacyBadge => '防窥中';
 }
 
 mixin VibeRemoteStringsEn implements VibeRemoteStrings {
@@ -3316,4 +3359,33 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
       'This remote session was disconnected remotely.';
   @override
   String get disconnectedByOwnerReconnectButton => 'Reconnect';
+
+  // PG-3 macOS Native Tab Bar & Cascading Control Center
+  @override
+  String get ccMenuDisplays => 'Displays';
+  @override
+  String get ccMenuSwitchNextDisplay => 'Next Display';
+  @override
+  String get ccMenuQuality => 'Quality';
+  @override
+  String get ccMenuWindowPip => 'Window & Mini Window';
+  @override
+  String get ccMenuAudio => 'Audio';
+  @override
+  String get ccMenuPrivacyShield => 'Privacy Shield';
+  @override
+  String get ccMenuPrivacyShieldActive => 'Privacy Shield (On)';
+  @override
+  String get ccMenuKeyboardClipboard => 'Keyboard & Clipboard';
+  @override
+  String get ccMenuDevTools => 'Dev Tools';
+  @override
+  String get ccMenuUseBackupRelay => 'Use Backup Relay';
+  @override
+  String get ccMenuUseBackupRelayHint =>
+      'Switch temporarily for this session if direct link stutters';
+  @override
+  String get ccMenuDisconnect => 'Disconnect';
+  @override
+  String get ccTabPrivacyBadge => 'Shield On';
 }

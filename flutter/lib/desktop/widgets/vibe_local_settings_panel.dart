@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common.dart' hide Dialog;
 import 'package:flutter_hbb/common/vibe_control_center_state.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
@@ -134,7 +134,67 @@ class VibeLocalSettingsSnapshot {
   }
 }
 
-/// Live stateful M05 Card 3 panel bound directly to real RustDesk options.
+/// Navigation categories in the macOS Sequoia left-rail Settings window
+/// (Figma `S04a`–`S04d`).
+enum VibeLocalSettingsTab {
+  general,
+  security,
+  shortcuts,
+  crossMac,
+  network,
+}
+
+/// Opens the independent macOS Sequoia left-rail Settings floating modal
+/// (`S04a`–`S04d`), triggered via `⌘,`, top-bar gear, or menu bar Preferences.
+Future<void> showVibeLocalSettingsModal(
+  BuildContext context, {
+  required WidgetBuilder builder,
+}) async {
+  await showDialog<void>(
+    context: context,
+    barrierDismissible: true,
+    barrierColor: const Color.fromRGBO(10, 12, 18, 0.34),
+    builder: (dialogCtx) {
+      final glass = VibeGlassTheme.of(dialogCtx);
+      final screen = MediaQuery.sizeOf(dialogCtx);
+      final maxW = (screen.width - 48).clamp(520.0, 780.0);
+      final maxH = (screen.height - 48).clamp(440.0, 580.0);
+      return Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        insetPadding: const EdgeInsets.all(24),
+        child: Container(
+          key: const Key('vibe_local_settings_modal'),
+          width: maxW,
+          height: maxH,
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+            color: glass.surfaceCard,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: glass.isDark
+                  ? glass.glassBorderInner
+                  : glass.glassBorderOuter,
+              width: 1,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: glass.isDark
+                    ? const Color.fromRGBO(0, 0, 0, 0.56)
+                    : const Color.fromRGBO(15, 23, 42, 0.16),
+                blurRadius: 36,
+                offset: const Offset(0, 16),
+              ),
+            ],
+          ),
+          child: builder(dialogCtx),
+        ),
+      );
+    },
+  );
+}
+
+/// Live stateful macOS Sequoia left-rail settings panel bound to RustDesk options.
 class VibeLocalSettingsPanel extends StatefulWidget {
   const VibeLocalSettingsPanel({
     super.key,
@@ -145,6 +205,8 @@ class VibeLocalSettingsPanel extends StatefulWidget {
     required this.svcStatus,
     required this.onToggleService,
     required this.onRequestPermission,
+    this.initialTab = VibeLocalSettingsTab.general,
+    this.onClose,
     this.onPasswordChanged,
     this.onOpenContact,
     this.updateController,
@@ -163,6 +225,8 @@ class VibeLocalSettingsPanel extends StatefulWidget {
   final SvcStatus svcStatus;
   final Future<void> Function(bool allowIncoming) onToggleService;
   final ValueChanged<VibePermissionKind> onRequestPermission;
+  final VibeLocalSettingsTab initialTab;
+  final VoidCallback? onClose;
   final VoidCallback? onPasswordChanged;
   final VoidCallback? onOpenContact;
   final VibeUpdateController? updateController;
@@ -593,6 +657,19 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
     }
   }
 
+  Future<void> _handleTogglePassThrough(bool enabled) async {
+    final prev = _passThroughEnabled;
+    setState(() => _passThroughEnabled = enabled);
+    try {
+      await VibeSystemShortcutPassthrough.save(enabled);
+    } catch (e) {
+      debugPrint('Failed to persist $kOptionVibeSystemShortcutPassthrough: $e');
+      if (mounted) {
+        setState(() => _passThroughEnabled = prev);
+      }
+    }
+  }
+
   Future<void> _handleToggleCapsLockPassthrough(bool enabled) async {
     final prev = _capsLockPassthrough;
     setState(() => _capsLockPassthrough = enabled);
@@ -640,6 +717,10 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
     final updateController = widget.updateController;
     Widget buildView(VibeUpdateState? updateState) {
       return VibeLocalSettingsView(
+        initialTab: widget.initialTab,
+        onClose: widget.onClose,
+        passThroughEnabled: _passThroughEnabled,
+        onTogglePassThrough: _handleTogglePassThrough,
         snapshot: VibeLocalSettingsSnapshot(
           allowIncoming: !widget.svcStopped,
           privacyAutoMute: _privacyAutoMute,
@@ -718,7 +799,7 @@ class _VibeLocalSettingsPanelState extends State<VibeLocalSettingsPanel>
   }
 }
 
-/// Pure, testable Figma M05 Card 3 Local Host & Privacy Shield Settings view.
+/// Pure, testable macOS Sequoia Left-Rail Split Settings view (Figma `S04a`–`S04d`).
 class VibeLocalSettingsView extends StatefulWidget {
   const VibeLocalSettingsView({
     super.key,
@@ -732,6 +813,10 @@ class VibeLocalSettingsView extends StatefulWidget {
     required this.onToggleKeepAwakeWhenIdle,
     required this.onOpenHotkeyEditor,
     required this.onRequestPermission,
+    this.initialTab = VibeLocalSettingsTab.general,
+    this.onClose,
+    this.passThroughEnabled = true,
+    this.onTogglePassThrough,
     this.onEditPermanentPassword,
     this.onChangeThemeMode,
     this.onChangeLanguage,
@@ -764,6 +849,10 @@ class VibeLocalSettingsView extends StatefulWidget {
   final ValueChanged<bool> onToggleKeepAwakeWhenIdle;
   final VoidCallback onOpenHotkeyEditor;
   final ValueChanged<VibePermissionKind> onRequestPermission;
+  final VibeLocalSettingsTab initialTab;
+  final VoidCallback? onClose;
+  final bool passThroughEnabled;
+  final ValueChanged<bool>? onTogglePassThrough;
   final VoidCallback? onEditPermanentPassword;
   final ValueChanged<ThemeMode>? onChangeThemeMode;
   final ValueChanged<String>? onChangeLanguage;
@@ -786,6 +875,8 @@ class VibeLocalSettingsView extends StatefulWidget {
   final GlobalKey? tailscaleSectionKey;
 
   static const Key viewKey = Key('vibe_local_settings_view');
+  static Key tabKey(VibeLocalSettingsTab tab) =>
+      Key('vibe_local_settings_tab_${tab.name}');
   static const Key allowIncomingSwitchKey =
       Key('vibe_local_settings_allow_incoming');
   static const Key privacyAutoMuteSwitchKey =
@@ -798,6 +889,8 @@ class VibeLocalSettingsView extends StatefulWidget {
       Key('vibe_local_settings_keep_awake');
   static const Key autoMatchHiDpiSwitchKey =
       Key('vibe_local_settings_auto_hidpi');
+  static const Key passThroughSwitchKey =
+      Key('vibe_local_settings_passthrough');
   static const Key capsLockPassthroughSwitchKey =
       Key('vibe_local_settings_capslock_passthrough');
   static const Key rememberLastDisplaySwitchKey =
@@ -852,6 +945,22 @@ class VibeLocalSettingsView extends StatefulWidget {
 }
 
 class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
+  late VibeLocalSettingsTab _activeTab;
+
+  @override
+  void initState() {
+    super.initState();
+    _activeTab = widget.initialTab;
+  }
+
+  @override
+  void didUpdateWidget(covariant VibeLocalSettingsView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialTab != widget.initialTab) {
+      _activeTab = widget.initialTab;
+    }
+  }
+
   VibePermissionKind _nextPermissionTarget() {
     if (!widget.permissions.screenRecording) {
       return VibePermissionKind.screenRecording;
@@ -865,56 +974,247 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
     return VibePermissionKind.screenRecording;
   }
 
+  String _tabTitle(VibeLocalSettingsTab tab, VibeStrings l10n) => switch (tab) {
+        VibeLocalSettingsTab.general => l10n.workbenchSettingsTabGeneral,
+        VibeLocalSettingsTab.security => l10n.workbenchSettingsTabSecurity,
+        VibeLocalSettingsTab.shortcuts => l10n.workbenchSettingsTabShortcuts,
+        VibeLocalSettingsTab.crossMac => l10n.workbenchSettingsTabCrossMac,
+        VibeLocalSettingsTab.network => l10n.workbenchSettingsTabNetwork,
+      };
+
+  String _tabSubtitle(VibeLocalSettingsTab tab, VibeStrings l10n) =>
+      switch (tab) {
+        VibeLocalSettingsTab.general => l10n.workbenchSettingsGeneralSubtitle,
+        VibeLocalSettingsTab.security => l10n.workbenchSettingsSecuritySubtitle,
+        VibeLocalSettingsTab.shortcuts =>
+          l10n.workbenchSettingsShortcutsSubtitle,
+        VibeLocalSettingsTab.crossMac => l10n.workbenchSettingsCrossMacSubtitle,
+        VibeLocalSettingsTab.network => l10n.workbenchSettingsNetworkSubtitle,
+      };
+
+  IconData _tabIcon(VibeLocalSettingsTab tab) => switch (tab) {
+        VibeLocalSettingsTab.general => Icons.tune_rounded,
+        VibeLocalSettingsTab.security => Icons.shield_outlined,
+        VibeLocalSettingsTab.shortcuts => Icons.keyboard_command_key_rounded,
+        VibeLocalSettingsTab.crossMac => Icons.devices_other_rounded,
+        VibeLocalSettingsTab.network => Icons.hub_outlined,
+      };
+
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
     final l10n = context.vibeL10n;
     final snap = widget.snapshot;
 
-    return SingleChildScrollView(
+    return LayoutBuilder(
       key: VibeLocalSettingsView.viewKey,
-      padding: const EdgeInsets.all(20),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+      builder: (context, constraints) {
+        final railWidth = constraints.maxWidth < 680 ? 156.0 : 194.0;
+        final railBg = glass.isDark
+            ? const Color.fromRGBO(18, 21, 29, 0.96)
+            : const Color.fromRGBO(245, 246, 250, 0.96);
+
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // macOS Sequoia left navigation rail
+            Container(
+              width: railWidth,
+              decoration: BoxDecoration(
+                color: railBg,
+                border: Border(
+                  right: BorderSide(color: glass.borderHairline, width: 1),
+                ),
+              ),
+              padding: const EdgeInsets.fromLTRB(12, 16, 12, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    child: Row(
+                      children: [
+                        const VibeBotBadge(size: 20),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            l10n.settingsTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                              color: glass.textPrimary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  for (final tab in VibeLocalSettingsTab.values) ...[
+                    _buildRailItem(glass, l10n, tab),
+                    const SizedBox(height: 3),
+                  ],
+                  const Spacer(),
+                  if (widget.onClose != null)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: VibeGlassCapsule(
+                        label: l10n.commonDone,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 7,
+                        ),
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        onPressed: widget.onClose,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+
+            // Right grouped content pane
+            Expanded(
+              child: Container(
+                color: glass.surfaceCard,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(24, 18, 20, 12),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _tabTitle(_activeTab, l10n),
+                                  style: TextStyle(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: -0.25,
+                                    color: glass.textPrimary,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  _tabSubtitle(_activeTab, l10n),
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: glass.textSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (widget.onClose != null)
+                            IconButton(
+                              onPressed: widget.onClose,
+                              icon: Icon(
+                                Icons.close_rounded,
+                                size: 18,
+                                color: glass.textSecondary,
+                              ),
+                              tooltip: l10n.commonDone,
+                              splashRadius: 16,
+                            ),
+                        ],
+                      ),
+                    ),
+                    Divider(height: 1, color: glass.borderHairline),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+                        child: _buildActiveTabBody(glass, l10n, snap),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildRailItem(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeLocalSettingsTab tab,
+  ) {
+    final selected = _activeTab == tab;
+    final showPermWarnDot =
+        tab == VibeLocalSettingsTab.security && !widget.permissions.allReady;
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        key: VibeLocalSettingsView.tabKey(tab),
+        behavior: HitTestBehavior.opaque,
+        onTap: () => setState(() => _activeTab = tab),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: selected
+                ? (glass.isDark
+                    ? const Color.fromRGBO(255, 255, 255, 0.10)
+                    : Colors.white)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            border: selected
+                ? Border.all(
+                    color: glass.isDark
+                        ? const Color.fromRGBO(255, 255, 255, 0.12)
+                        : const Color.fromRGBO(15, 23, 42, 0.08),
+                    width: 1,
+                  )
+                : null,
+            boxShadow: selected && !glass.isDark
+                ? const [
+                    BoxShadow(
+                      color: Color.fromRGBO(15, 23, 42, 0.04),
+                      blurRadius: 6,
+                      offset: Offset(0, 2),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Row(
             children: [
-              _buildHeader(glass, l10n),
-              const SizedBox(height: 16),
-              _buildToggleCard(glass, l10n, snap),
-              if (widget.showDaemonSection) ...[
-                const SizedBox(height: 12),
-                _buildDaemonCard(glass, l10n, snap),
-              ],
-              const SizedBox(height: 12),
-              _buildClamshellTip(glass, l10n),
-              if (widget.deskSyncController != null) ...[
-                const SizedBox(height: 12),
-                KeyedSubtree(
-                  key: widget.deskSyncSectionKey,
-                  child: VibeDeskSyncSettingsCard(
-                    controller: widget.deskSyncController!,
+              Icon(
+                _tabIcon(tab),
+                size: 16,
+                color: selected ? glass.textPrimary : glass.textSecondary,
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Text(
+                  _tabTitle(tab, l10n),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    color: selected ? glass.textPrimary : glass.textSecondary,
                   ),
                 ),
-              ],
-              const SizedBox(height: 12),
-              _buildPreferencesCard(glass, l10n, snap),
-              if (widget.tailscaleController != null) ...[
-                const SizedBox(height: 12),
-                KeyedSubtree(
-                  key: widget.tailscaleSectionKey,
-                  child: VibeTailscaleSettingsCard(
-                    controller: widget.tailscaleController!,
+              ),
+              if (showPermWarnDot)
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    color: glass.amber,
+                    shape: BoxShape.circle,
                   ),
                 ),
-              ],
-              const SizedBox(height: 12),
-              _buildHotkeysShortcutCard(glass, l10n),
-              const SizedBox(height: 12),
-              _buildPermissionQuickJump(glass, l10n),
-              const SizedBox(height: 12),
-              _buildAboutContactCard(glass, l10n),
             ],
           ),
         ),
@@ -922,35 +1222,549 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
     );
   }
 
-  Widget _buildHeader(VibeGlassTheme glass, VibeStrings l10n) {
-    return Row(
+  Widget _buildActiveTabBody(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeLocalSettingsSnapshot snap,
+  ) {
+    return switch (_activeTab) {
+      VibeLocalSettingsTab.general => _buildGeneralTab(glass, l10n, snap),
+      VibeLocalSettingsTab.security => _buildSecurityTab(glass, l10n, snap),
+      VibeLocalSettingsTab.shortcuts => _buildShortcutsTab(glass, l10n, snap),
+      VibeLocalSettingsTab.crossMac => _buildCrossMacTab(glass, l10n),
+      VibeLocalSettingsTab.network => _buildNetworkTab(glass, l10n, snap),
+    };
+  }
+
+  Widget _buildGroupCard(
+    VibeGlassTheme glass, {
+    Key? key,
+    EdgeInsetsGeometry padding =
+        const EdgeInsets.symmetric(horizontal: 15, vertical: 12),
+    required Widget child,
+  }) {
+    return Container(
+      key: key,
+      padding: padding,
+      decoration: BoxDecoration(
+        color: glass.surfaceInset,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: glass.borderHairline, width: 1),
+      ),
+      child: child,
+    );
+  }
+
+  Widget _buildGeneralTab(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeLocalSettingsSnapshot snap,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const VibeBotBadge(size: 40, mood: VibeBotMood.shield),
-        const SizedBox(width: 12),
-        Expanded(
+        if (widget.showDaemonSection) ...[
+          _buildDaemonCard(glass, l10n, snap),
+          const SizedBox(height: 12),
+        ],
+        _buildGroupCard(
+          glass,
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                l10n.settingsTitle,
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: -0.2,
-                  color: glass.textPrimary,
-                ),
+              _SettingSwitchRow(
+                switchKey: VibeLocalSettingsView.keepAwakeWhenIdleSwitchKey,
+                title: l10n.settingsKeepAwakeTitle,
+                subtitle: l10n.settingsKeepAwakeSubtitle,
+                value: snap.keepAwakeWhenIdle,
+                onChanged: widget.onToggleKeepAwakeWhenIdle,
               ),
-              const SizedBox(height: 2),
-              Text(
-                l10n.settingsSubtitle,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: glass.textSecondary,
-                ),
+              Divider(height: 18, color: glass.borderHairline),
+              _SettingSwitchRow(
+                switchKey: VibeLocalSettingsView.autoMatchHiDpiSwitchKey,
+                title: l10n.settingsAutoHiDpiTitle,
+                subtitle: l10n.settingsAutoHiDpiSubtitle,
+                value: snap.autoMatchHiDpi,
+                onChanged: widget.onToggleAutoMatchHiDpi ?? (_) {},
+              ),
+              Divider(height: 18, color: glass.borderHairline),
+              _SettingSwitchRow(
+                switchKey: VibeLocalSettingsView.rememberLastDisplaySwitchKey,
+                title: l10n.settingsRememberLastDisplayTitle,
+                subtitle: l10n.settingsRememberLastDisplaySubtitle,
+                value: snap.rememberLastDisplay,
+                onChanged: widget.onToggleRememberLastDisplay ?? (_) {},
+              ),
+              Divider(height: 18, color: glass.borderHairline),
+              _SettingSwitchRow(
+                switchKey:
+                    VibeLocalSettingsView.confirmClosingRemoteWindowSwitchKey,
+                title: l10n.settingsConfirmCloseRemoteTitle,
+                subtitle: l10n.settingsConfirmCloseRemoteSubtitle,
+                value: snap.confirmClosingRemoteWindow,
+                onChanged: widget.onToggleConfirmClosingRemoteWindow ?? (_) {},
               ),
             ],
           ),
         ),
+        const SizedBox(height: 12),
+        _buildClamshellTip(glass, l10n),
+        const SizedBox(height: 12),
+        _buildPreferencesCard(glass, l10n, snap),
+        const SizedBox(height: 12),
+        _buildAboutContactCard(glass, l10n),
+      ],
+    );
+  }
+
+  Widget _buildSecurityTab(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeLocalSettingsSnapshot snap,
+  ) {
+    final pwdColor = snap.hasPermanentPassword ? glass.mint : glass.textMuted;
+    final pwdBg = snap.hasPermanentPassword ? glass.mintSoft : glass.divider;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildGroupCard(
+          glass,
+          child: Column(
+            children: [
+              _SettingSwitchRow(
+                switchKey: VibeLocalSettingsView.allowIncomingSwitchKey,
+                title: l10n.workbenchAllowIncoming,
+                subtitle: l10n.settingsAllowIncomingSubtitle,
+                value: snap.allowIncoming,
+                onChanged: widget.onToggleAllowIncoming,
+              ),
+              Divider(height: 18, color: glass.borderHairline),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                l10n.settingsPermanentPasswordTitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: glass.textPrimary,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: pwdBg,
+                                borderRadius:
+                                    BorderRadius.circular(glass.pillRadius),
+                              ),
+                              child: Text(
+                                snap.hasPermanentPassword
+                                    ? l10n.settingsPermanentPasswordSet
+                                    : l10n.settingsPermanentPasswordUnset,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: pwdColor,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          l10n.settingsPermanentPasswordSubtitle,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: glass.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  VibeGlassCapsule(
+                    key: VibeLocalSettingsView.editPasswordButtonKey,
+                    label: snap.hasPermanentPassword
+                        ? l10n.settingsPermanentPasswordEdit
+                        : l10n.settingsPermanentPasswordCreate,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                    fontSize: 11.5,
+                    onPressed: widget.onEditPermanentPassword,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        _buildGroupCard(
+          glass,
+          child: Column(
+            children: [
+              _SettingSwitchRow(
+                switchKey: VibeLocalSettingsView.defaultPrivacyModeSwitchKey,
+                title: l10n.settingsDefaultPrivacyTitle,
+                subtitle: l10n.settingsDefaultPrivacySubtitle,
+                value: snap.defaultPrivacyMode,
+                activeTrackColor: glass.coral,
+                onChanged: widget.onToggleDefaultPrivacyMode,
+              ),
+              Divider(height: 18, color: glass.borderHairline),
+              _SettingSwitchRow(
+                switchKey: VibeLocalSettingsView.privacyAutoMuteSwitchKey,
+                title: l10n.settingsPrivacyAutoMuteTitle,
+                subtitle: l10n.settingsPrivacyAutoMuteSubtitle,
+                value: snap.privacyAutoMute,
+                activeTrackColor: glass.coral,
+                onChanged: widget.onTogglePrivacyAutoMute,
+              ),
+              Divider(height: 18, color: glass.borderHairline),
+              _SettingSwitchRow(
+                switchKey: VibeLocalSettingsView.defaultLockAfterEndSwitchKey,
+                title: l10n.settingsDefaultLockTitle,
+                subtitle: l10n.settingsDefaultLockSubtitle,
+                value: snap.defaultLockAfterSessionEnd,
+                onChanged: widget.onToggleDefaultLockAfterEnd,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        _buildPermissionQuickJump(glass, l10n),
+      ],
+    );
+  }
+
+  Widget _buildShortcutsTab(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeLocalSettingsSnapshot snap,
+  ) {
+    final cfg = widget.hotkeyConfig;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildGroupCard(
+          glass,
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          l10n.workbenchSettingsPassthroughTitle,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: glass.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          l10n.workbenchSettingsPassthroughSubtitle,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: glass.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  VibeGlassSwitch(
+                    key: VibeLocalSettingsView.passThroughSwitchKey,
+                    value: widget.passThroughEnabled,
+                    onChanged: widget.onTogglePassThrough,
+                  ),
+                ],
+              ),
+              Divider(height: 18, color: glass.borderHairline),
+              _SettingSwitchRow(
+                switchKey: VibeLocalSettingsView.capsLockPassthroughSwitchKey,
+                title: l10n.settingsCapsLockPassthroughTitle,
+                subtitle: l10n.settingsCapsLockPassthroughSubtitle,
+                value: snap.capsLockPassthrough,
+                onChanged: widget.onToggleCapsLockPassthrough ?? (_) {},
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        _buildGroupCard(
+          glass,
+          child: Column(
+            children: [
+              _buildPhysicalKeycapShortcutRow(
+                glass,
+                l10n,
+                title: l10n.workbenchSettingsShortcutControlCenter,
+                tokens: _tokenizeKeycaps(cfg.toggleOrb.formatMacKeycaps()),
+                editKey: VibeLocalSettingsView.openHotkeysButtonKey,
+                onEdit: widget.onOpenHotkeyEditor,
+              ),
+              Divider(height: 18, color: glass.borderHairline),
+              _buildPhysicalKeycapShortcutRow(
+                glass,
+                l10n,
+                title: l10n.workbenchSettingsShortcutPip,
+                tokens: _tokenizeKeycaps(cfg.togglePip.formatMacKeycaps()),
+                onEdit: widget.onOpenHotkeyEditor,
+              ),
+              Divider(height: 18, color: glass.borderHairline),
+              _buildPhysicalKeycapShortcutRow(
+                glass,
+                l10n,
+                title: l10n.workbenchSettingsShortcutPrevDisplay,
+                tokens: cfg.switchDisplayPrev != null
+                    ? _tokenizeKeycaps(
+                        cfg.switchDisplayPrev!.formatMacKeycaps())
+                    : null,
+                onEdit: widget.onOpenHotkeyEditor,
+              ),
+              Divider(height: 18, color: glass.borderHairline),
+              _buildPhysicalKeycapShortcutRow(
+                glass,
+                l10n,
+                title: l10n.workbenchSettingsShortcutNextDisplay,
+                tokens: cfg.switchDisplayNext != null
+                    ? _tokenizeKeycaps(
+                        cfg.switchDisplayNext!.formatMacKeycaps())
+                    : null,
+                onEdit: widget.onOpenHotkeyEditor,
+              ),
+              Divider(height: 18, color: glass.borderHairline),
+              _buildPhysicalKeycapShortcutRow(
+                glass,
+                l10n,
+                title: l10n.workbenchSettingsLocalPrivacyEscapeTitle,
+                tokens: const ['⌃', '⌥', '⌘', 'Esc'],
+                onEdit: null,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  List<String> _tokenizeKeycaps(String formatted) {
+    final parts = formatted
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((s) => s.isNotEmpty)
+        .toList(growable: false);
+    return parts.isEmpty ? const ['-'] : parts;
+  }
+
+  Widget _buildPhysicalKeycapShortcutRow(
+    VibeGlassTheme glass,
+    VibeStrings l10n, {
+    required String title,
+    required List<String>? tokens,
+    Key? editKey,
+    VoidCallback? onEdit,
+  }) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+              color: glass.textPrimary,
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        if (tokens == null || tokens.isEmpty)
+          Text(
+            l10n.ccHotkeyUnset,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              color: glass.textMuted,
+            ),
+          )
+        else
+          for (int i = 0; i < tokens.length; i++) ...[
+            if (i > 0) const SizedBox(width: 4),
+            VibeKeycap(text: tokens[i]),
+          ],
+        if (onEdit != null) ...[
+          const SizedBox(width: 10),
+          VibeGlassCapsule(
+            key: editKey,
+            label: l10n.workbenchSettingsEditBtn,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            fontSize: 11.5,
+            onPressed: onEdit,
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildCrossMacTab(VibeGlassTheme glass, VibeStrings l10n) {
+    if (widget.deskSyncController != null) {
+      return KeyedSubtree(
+        key: widget.deskSyncSectionKey,
+        child: VibeDeskSyncSettingsCard(
+          controller: widget.deskSyncController!,
+        ),
+      );
+    }
+    return _buildGroupCard(
+      glass,
+      child: Row(
+        children: [
+          Icon(Icons.devices_other_rounded,
+              size: 18, color: glass.textSecondary),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              l10n.workbenchSettingsCrossMacSubtitle,
+              style: TextStyle(fontSize: 12.5, color: glass.textSecondary),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildNetworkTab(
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+    VibeLocalSettingsSnapshot snap,
+  ) {
+    final ready = snap.allowIncoming && snap.svcStatus == SvcStatus.ready;
+    final statusColor = ready
+        ? glass.mint
+        : (snap.allowIncoming ? glass.amber : glass.textMuted);
+    final statusBg = ready
+        ? glass.mintSoft
+        : (snap.allowIncoming ? glass.amberSoft : glass.divider);
+    final statusText = !snap.allowIncoming
+        ? l10n.workbenchSvcIncomingOff
+        : switch (snap.svcStatus) {
+            SvcStatus.ready => l10n.settingsSvcReady,
+            SvcStatus.connecting => l10n.settingsSvcConnecting,
+            SvcStatus.notReady => l10n.settingsSvcNotReady,
+          };
+    final statusSubtitle = !snap.allowIncoming
+        ? l10n.workbenchSettingsNetworkPausedHint
+        : switch (snap.svcStatus) {
+            SvcStatus.ready => l10n.workbenchSettingsNetworkDirectPriority,
+            SvcStatus.connecting => l10n.workbenchSettingsNetworkConnectingHint,
+            SvcStatus.notReady => l10n.workbenchSettingsNetworkNotReadyHint,
+          };
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildGroupCard(
+          glass,
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          l10n.workbenchSettingsNetworkStatusTitle,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: glass.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          statusSubtitle,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: glass.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: statusBg,
+                      borderRadius: BorderRadius.circular(glass.pillRadius),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            color: statusColor,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          statusText,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: statusColor,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              if (widget.onToggleAutoRelayOnQos != null) ...[
+                Divider(height: 18, color: glass.borderHairline),
+                _SettingSwitchRow(
+                  switchKey: VibeLocalSettingsView.autoRelayOnQosSwitchKey,
+                  title: l10n.settingsAutoRelayOnQosTitle,
+                  subtitle: l10n.settingsAutoRelayOnQosSubtitle,
+                  value: snap.autoRelayOnQos,
+                  onChanged: widget.onToggleAutoRelayOnQos!,
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (widget.tailscaleController != null) ...[
+          const SizedBox(height: 12),
+          KeyedSubtree(
+            key: widget.tailscaleSectionKey,
+            child: VibeTailscaleSettingsCard(
+              controller: widget.tailscaleController!,
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -960,107 +1774,14 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
     VibeStrings l10n,
     VibeLocalSettingsSnapshot snap,
   ) {
-    final pwdColor = snap.hasPermanentPassword ? glass.mint : glass.textMuted;
-    final pwdBg = snap.hasPermanentPassword ? glass.mintSoft : glass.divider;
-
-    return Container(
+    return _buildGroupCard(
+      glass,
       key: VibeLocalSettingsView.preferencesCardKey,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: glass.isDark
-            ? const Color.fromRGBO(255, 255, 255, 0.04)
-            : const Color.fromRGBO(255, 255, 255, 0.66),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: glass.glassBorderOuter, width: 1),
-      ),
       child: Column(
         children: [
-          // 1. Permanent password
+          // 1. Appearance theme
           Row(
             children: [
-              Icon(
-                Icons.key_rounded,
-                size: 17,
-                color: glass.brandOrbitStart,
-              ),
-              const SizedBox(width: 9),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            l10n.settingsPermanentPasswordTitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: glass.textPrimary,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: pwdBg,
-                            borderRadius:
-                                BorderRadius.circular(glass.pillRadius),
-                          ),
-                          child: Text(
-                            snap.hasPermanentPassword
-                                ? l10n.settingsPermanentPasswordSet
-                                : l10n.settingsPermanentPasswordUnset,
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
-                              color: pwdColor,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      l10n.settingsPermanentPasswordSubtitle,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: glass.textSecondary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 10),
-              VibeGlassCapsule(
-                key: VibeLocalSettingsView.editPasswordButtonKey,
-                label: snap.hasPermanentPassword
-                    ? l10n.settingsPermanentPasswordEdit
-                    : l10n.settingsPermanentPasswordCreate,
-                icon: Icons.edit_outlined,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                fontSize: 11.5,
-                onPressed: widget.onEditPermanentPassword,
-              ),
-            ],
-          ),
-          Divider(height: 20, color: glass.divider),
-          // 2. Appearance theme
-          Row(
-            children: [
-              Icon(
-                Icons.palette_outlined,
-                size: 17,
-                color: glass.brandOrbitStart,
-              ),
-              const SizedBox(width: 9),
               Expanded(
                 child: Text(
                   l10n.settingsAppearanceTitle,
@@ -1085,16 +1806,10 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               ),
             ],
           ),
-          Divider(height: 20, color: glass.divider),
-          // 3. Language
+          Divider(height: 18, color: glass.borderHairline),
+          // 2. Language
           Row(
             children: [
-              Icon(
-                Icons.translate_rounded,
-                size: 17,
-                color: glass.brandOrbitStart,
-              ),
-              const SizedBox(width: 9),
               Expanded(
                 child: Text(
                   l10n.settingsLanguageTitle,
@@ -1122,8 +1837,8 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               ),
             ],
           ),
-          Divider(height: 20, color: glass.divider),
-          // 4. Version / About + In-app update status
+          Divider(height: 18, color: glass.borderHairline),
+          // 3. Version / About + In-app update status
           _buildVersionUpdateRow(glass, l10n, snap),
         ],
       ),
@@ -1168,7 +1883,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               resolvedVersion,
               style: glass.monoStyle(
                 fontSize: 11,
-                color: glass.brandOrbitStart,
+                color: glass.textPrimary,
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -1203,7 +1918,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               child: CircularProgressIndicator(
                 strokeWidth: 1.8,
                 valueColor: AlwaysStoppedAnimation<Color>(
-                  glass.brandOrbitStart,
+                  glass.textPrimary,
                 ),
               ),
             ),
@@ -1267,14 +1982,8 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               width: 7,
               height: 7,
               decoration: BoxDecoration(
-                color: glass.brandOrbitStart,
+                color: glass.mint,
                 shape: BoxShape.circle,
-                boxShadow: [
-                  BoxShadow(
-                    color: glass.brandOrbitStart.withAlpha(120),
-                    blurRadius: 6,
-                  ),
-                ],
               ),
             ),
             const SizedBox(width: 6),
@@ -1286,7 +1995,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
                 style: TextStyle(
                   fontSize: 11.5,
                   fontWeight: FontWeight.w600,
-                  color: glass.brandOrbitStart,
+                  color: glass.textPrimary,
                 ),
               ),
             ),
@@ -1316,7 +2025,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               child: CircularProgressIndicator(
                 strokeWidth: 1.8,
                 valueColor: AlwaysStoppedAnimation<Color>(
-                  glass.brandOrbitStart,
+                  glass.textPrimary,
                 ),
               ),
             ),
@@ -1326,7 +2035,7 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
               style: glass.monoStyle(
                 fontSize: 11.5,
                 fontWeight: FontWeight.w600,
-                color: glass.brandOrbitStart,
+                color: glass.textPrimary,
               ),
             ),
             if (openHandler != null) ...[
@@ -1337,10 +2046,6 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
                 fontSize: 11.5,
-                textColor: glass.brandOrbitStart,
-                backgroundColor: glass.brandSoft,
-                borderColor:
-                    glass.brandOrbitStart.withAlpha(glass.isDark ? 95 : 55),
                 onPressed: openHandler,
               ),
             ],
@@ -1359,108 +2064,6 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
           onPressed: widget.onCheckForUpdates,
         );
     }
-  }
-
-  Widget _buildToggleCard(
-    VibeGlassTheme glass,
-    VibeStrings l10n,
-    VibeLocalSettingsSnapshot snap,
-  ) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: glass.isDark
-            ? const Color.fromRGBO(255, 255, 255, 0.04)
-            : const Color.fromRGBO(255, 255, 255, 0.66),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: glass.glassBorderOuter, width: 1),
-      ),
-      child: Column(
-        children: [
-          _SettingSwitchRow(
-            switchKey: VibeLocalSettingsView.allowIncomingSwitchKey,
-            title: l10n.workbenchAllowIncoming,
-            subtitle: l10n.settingsAllowIncomingSubtitle,
-            value: snap.allowIncoming,
-            activeColor: glass.mint,
-            onChanged: widget.onToggleAllowIncoming,
-          ),
-          Divider(height: 14, color: glass.divider),
-          _SettingSwitchRow(
-            switchKey: VibeLocalSettingsView.privacyAutoMuteSwitchKey,
-            title: l10n.settingsPrivacyAutoMuteTitle,
-            subtitle: l10n.settingsPrivacyAutoMuteSubtitle,
-            value: snap.privacyAutoMute,
-            activeColor: glass.coral,
-            onChanged: widget.onTogglePrivacyAutoMute,
-          ),
-          Divider(height: 14, color: glass.divider),
-          _SettingSwitchRow(
-            switchKey: VibeLocalSettingsView.defaultPrivacyModeSwitchKey,
-            title: l10n.settingsDefaultPrivacyTitle,
-            subtitle: l10n.settingsDefaultPrivacySubtitle,
-            value: snap.defaultPrivacyMode,
-            activeColor: glass.coral,
-            onChanged: widget.onToggleDefaultPrivacyMode,
-          ),
-          Divider(height: 14, color: glass.divider),
-          _SettingSwitchRow(
-            switchKey: VibeLocalSettingsView.defaultLockAfterEndSwitchKey,
-            title: l10n.settingsDefaultLockTitle,
-            subtitle: l10n.settingsDefaultLockSubtitle,
-            value: snap.defaultLockAfterSessionEnd,
-            activeColor: glass.brandOrbitStart,
-            onChanged: widget.onToggleDefaultLockAfterEnd,
-          ),
-          Divider(height: 14, color: glass.divider),
-          _SettingSwitchRow(
-            switchKey: VibeLocalSettingsView.keepAwakeWhenIdleSwitchKey,
-            title: l10n.settingsKeepAwakeTitle,
-            subtitle: l10n.settingsKeepAwakeSubtitle,
-            value: snap.keepAwakeWhenIdle,
-            activeColor: glass.amber,
-            onChanged: widget.onToggleKeepAwakeWhenIdle,
-          ),
-          Divider(height: 14, color: glass.divider),
-          _SettingSwitchRow(
-            switchKey: VibeLocalSettingsView.autoMatchHiDpiSwitchKey,
-            title: l10n.settingsAutoHiDpiTitle,
-            subtitle: l10n.settingsAutoHiDpiSubtitle,
-            value: snap.autoMatchHiDpi,
-            activeColor: glass.brandOrbitStart,
-            onChanged: widget.onToggleAutoMatchHiDpi ?? (_) {},
-          ),
-          Divider(height: 14, color: glass.divider),
-          _SettingSwitchRow(
-            switchKey: VibeLocalSettingsView.capsLockPassthroughSwitchKey,
-            title: l10n.settingsCapsLockPassthroughTitle,
-            subtitle: l10n.settingsCapsLockPassthroughSubtitle,
-            value: snap.capsLockPassthrough,
-            activeColor: glass.brandOrbitStart,
-            onChanged: widget.onToggleCapsLockPassthrough ?? (_) {},
-          ),
-          Divider(height: 14, color: glass.divider),
-          _SettingSwitchRow(
-            switchKey: VibeLocalSettingsView.rememberLastDisplaySwitchKey,
-            title: l10n.settingsRememberLastDisplayTitle,
-            subtitle: l10n.settingsRememberLastDisplaySubtitle,
-            value: snap.rememberLastDisplay,
-            activeColor: glass.brandOrbitStart,
-            onChanged: widget.onToggleRememberLastDisplay ?? (_) {},
-          ),
-          Divider(height: 14, color: glass.divider),
-          _SettingSwitchRow(
-            switchKey:
-                VibeLocalSettingsView.confirmClosingRemoteWindowSwitchKey,
-            title: l10n.settingsConfirmCloseRemoteTitle,
-            subtitle: l10n.settingsConfirmCloseRemoteSubtitle,
-            value: snap.confirmClosingRemoteWindow,
-            activeColor: glass.brandOrbitStart,
-            onChanged: widget.onToggleConfirmClosingRemoteWindow ?? (_) {},
-          ),
-        ],
-      ),
-    );
   }
 
   Widget _buildDaemonCard(
@@ -1498,33 +2101,15 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
             ? l10n.settingsDaemonInstallingBtn
             : l10n.settingsDaemonInstallBtn);
 
-    return Container(
+    return _buildGroupCard(
+      glass,
       key: VibeLocalSettingsView.daemonCardKey,
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: glass.isDark
-            ? const Color.fromRGBO(255, 255, 255, 0.04)
-            : const Color.fromRGBO(255, 255, 255, 0.66),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: glass.glassBorderOuter, width: 1),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Padding(
-                padding: const EdgeInsets.only(top: 1),
-                child: Icon(
-                  installed
-                      ? Icons.verified_user_outlined
-                      : Icons.admin_panel_settings_outlined,
-                  size: 17,
-                  color: installed ? glass.mint : glass.brandOrbitStart,
-                ),
-              ),
-              const SizedBox(width: 9),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1583,7 +2168,6 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
                 VibeGlassCapsule(
                   key: VibeLocalSettingsView.daemonActionButtonKey,
                   label: actionLabel,
-                  icon: Icons.delete_outline_rounded,
                   padding:
                       const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
                   fontSize: 11.5,
@@ -1600,18 +2184,10 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
                 VibeGlassCapsule(
                   key: VibeLocalSettingsView.daemonActionButtonKey,
                   label: actionLabel,
-                  icon: Icons.security_rounded,
                   padding:
                       const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
                   fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  textColor:
-                      actionEnabled ? glass.brandOrbitStart : glass.textMuted,
-                  backgroundColor:
-                      actionEnabled ? glass.brandSoft : glass.divider,
-                  borderColor: actionEnabled
-                      ? glass.brandOrbitStart.withAlpha(95)
-                      : glass.divider,
+                  fontWeight: FontWeight.w600,
                   onPressed: actionEnabled ? widget.onInstallDaemon : null,
                 ),
             ],
@@ -1658,11 +2234,9 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
             key: VibeLocalSettingsView.daemonFileVaultNoteKey,
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
             decoration: BoxDecoration(
-              color: glass.isDark
-                  ? const Color.fromRGBO(14, 19, 32, 0.45)
-                  : const Color.fromRGBO(243, 246, 252, 0.85),
+              color: glass.surfaceCard,
               borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: glass.divider, width: 1),
+              border: Border.all(color: glass.borderHairline, width: 1),
             ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1700,8 +2274,8 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
       padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
       decoration: BoxDecoration(
         color: glass.amberSoft,
-        borderRadius: BorderRadius.circular(13),
-        border: Border.all(color: glass.amber.withAlpha(90), width: 1),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: glass.amber.withAlpha(80), width: 1),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1710,16 +2284,16 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
             padding: const EdgeInsets.only(top: 1),
             child: Icon(
               Icons.tips_and_updates_outlined,
-              size: 16,
+              size: 15,
               color: glass.amber,
             ),
           ),
-          const SizedBox(width: 9),
+          const SizedBox(width: 8),
           Expanded(
             child: Text(
               l10n.settingsClamshellTip,
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 11.5,
                 fontWeight: FontWeight.w500,
                 color: glass.amber,
                 height: 1.4,
@@ -1731,122 +2305,126 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
     );
   }
 
-  Widget _buildHotkeysShortcutCard(VibeGlassTheme glass, VibeStrings l10n) {
-    final summary =
-        '${widget.hotkeyConfig.toggleOrb.formatMacKeycaps(separator: '')} · ${widget.hotkeyConfig.togglePip.formatMacKeycaps(separator: '')}';
-    return InkWell(
-      key: VibeLocalSettingsView.openHotkeysButtonKey,
-      onTap: widget.onOpenHotkeyEditor,
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: BoxDecoration(
-          color: glass.isDark
-              ? const Color.fromRGBO(255, 255, 255, 0.04)
-              : const Color.fromRGBO(255, 255, 255, 0.66),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: glass.glassBorderOuter, width: 1),
-        ),
-        child: Row(
-          children: [
-            Icon(
-              Icons.keyboard_command_key_rounded,
-              size: 17,
-              color: glass.brandOrbitStart,
-            ),
-            const SizedBox(width: 9),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    l10n.settingsHotkeysTitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: glass.textPrimary,
-                    ),
-                  ),
-                  const SizedBox(height: 1),
-                  Text(
-                    l10n.settingsHotkeysSubtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      color: glass.textSecondary,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            VibeKeycap(text: summary),
-            const SizedBox(width: 6),
-            Icon(
-              Icons.chevron_right_rounded,
-              size: 18,
-              color: glass.textMuted,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildPermissionQuickJump(VibeGlassTheme glass, VibeStrings l10n) {
     final perms = widget.permissions;
     final allReady = perms.allReady;
-    final accent = allReady ? glass.mint : glass.coral;
-    final summary = l10n.settingsPermissionsSummary(
-      screenRecording: perms.screenRecording,
-      accessibility: perms.accessibility,
-      inputMonitoring: perms.inputMonitoring,
-    );
+    final accent = allReady ? glass.mint : glass.amber;
 
-    return Container(
-      key: VibeLocalSettingsView.permissionJumpStripKey,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-      decoration: BoxDecoration(
-        color: allReady ? glass.mintSoft : glass.coralSoft,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: accent.withAlpha(85), width: 1),
-      ),
-      child: Row(
-        children: [
-          Icon(
-            allReady
-                ? Icons.verified_user_rounded
-                : Icons.privacy_tip_outlined,
-            size: 17,
-            color: accent,
-          ),
-          const SizedBox(width: 9),
-          Expanded(
-            child: Text(
-              summary,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: glass.monoStyle(
-                fontSize: 12,
-                color: accent,
-                fontWeight: FontWeight.w600,
+    Widget buildPermChip(
+      String label,
+      bool granted,
+      VibePermissionKind kind,
+    ) {
+      final color = granted ? glass.mint : glass.amber;
+      return MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: () => widget.onRequestPermission(kind),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                granted ? Icons.check_rounded : Icons.error_outline_rounded,
+                size: 13,
+                color: color,
               ),
-            ),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: color,
+                ),
+              ),
+            ],
           ),
-          const SizedBox(width: 8),
-          VibeGlassCapsule(
-            key: VibeLocalSettingsView.openSystemSettingsButtonKey,
-            label: l10n.settingsOpenSystemSettings,
-            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-            fontSize: 11.5,
-            fontWeight: FontWeight.w600,
-            textColor: accent,
-            backgroundColor: glass.glassElevated,
-            borderColor: accent.withAlpha(105),
-            onPressed: () => widget.onRequestPermission(_nextPermissionTarget()),
+        ),
+      );
+    }
+
+    return _buildGroupCard(
+      glass,
+      key: VibeLocalSettingsView.permissionJumpStripKey,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      l10n.workbenchPermissionsTitle,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: glass.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      allReady
+                          ? l10n.workbenchPermFooterReady
+                          : l10n.workbenchPermFooterMissing,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: accent,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              VibeGlassCapsule(
+                key: VibeLocalSettingsView.openSystemSettingsButtonKey,
+                label: l10n.settingsOpenSystemSettings,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                fontSize: 11.5,
+                onPressed: () =>
+                    widget.onRequestPermission(_nextPermissionTarget()),
+              ),
+            ],
+          ),
+          Divider(height: 18, color: glass.borderHairline),
+          Row(
+            children: [
+              Text(
+                l10n.workbenchSettingsPermissionsDetail,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: glass.textSecondary,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Wrap(
+                  alignment: WrapAlignment.end,
+                  spacing: 14,
+                  runSpacing: 6,
+                  children: [
+                    buildPermChip(
+                      l10n.workbenchPermScreenRecording,
+                      perms.screenRecording,
+                      VibePermissionKind.screenRecording,
+                    ),
+                    buildPermChip(
+                      l10n.workbenchPermAccessibility,
+                      perms.accessibility,
+                      VibePermissionKind.accessibility,
+                    ),
+                    buildPermChip(
+                      l10n.workbenchPermInputMonitoring,
+                      perms.inputMonitoring,
+                      VibePermissionKind.inputMonitoring,
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -1854,19 +2432,12 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
   }
 
   Widget _buildAboutContactCard(VibeGlassTheme glass, VibeStrings l10n) {
-    return Container(
+    return _buildGroupCard(
+      glass,
       key: VibeLocalSettingsView.contactCardKey,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-      decoration: BoxDecoration(
-        color: glass.isDark
-            ? const Color.fromRGBO(255, 255, 255, 0.05)
-            : const Color.fromRGBO(255, 255, 255, 0.78),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: glass.glassBorderOuter, width: 1),
-      ),
       child: Row(
         children: [
-          const VibeBotBadge(size: 34),
+          const VibeBotBadge(size: 32),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -1875,8 +2446,8 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
                 Text(
                   l10n.settingsContactCardTitle,
                   style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
                     color: glass.textPrimary,
                   ),
                 ),
@@ -1896,12 +2467,8 @@ class _VibeLocalSettingsViewState extends State<VibeLocalSettingsView> {
             key: VibeLocalSettingsView.contactButtonKey,
             label: l10n.workbenchContactTitle,
             icon: Icons.chat_bubble_outline_rounded,
-            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             fontSize: 12,
-            fontWeight: FontWeight.w700,
-            textColor: glass.brandOrbitStart,
-            backgroundColor: glass.brandSoft,
-            borderColor: glass.brandOrbitStart.withAlpha(85),
             onPressed: () {
               if (widget.onOpenContact != null) {
                 widget.onOpenContact!();
@@ -1922,7 +2489,7 @@ class _SettingSwitchRow extends StatelessWidget {
     required this.title,
     required this.subtitle,
     required this.value,
-    required this.activeColor,
+    this.activeTrackColor,
     required this.onChanged,
   });
 
@@ -1930,7 +2497,7 @@ class _SettingSwitchRow extends StatelessWidget {
   final String title;
   final String subtitle;
   final bool value;
-  final Color activeColor;
+  final Color? activeTrackColor;
   final ValueChanged<bool> onChanged;
 
   @override
@@ -1962,21 +2529,11 @@ class _SettingSwitchRow extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 12),
-        SizedBox(
-          height: 28,
-          child: Transform.scale(
-            scale: 0.82,
-            alignment: Alignment.centerRight,
-            child: Switch(
-              key: switchKey,
-              value: value,
-              activeThumbColor: Colors.white,
-              activeTrackColor: activeColor,
-              inactiveThumbColor: glass.textMuted,
-              inactiveTrackColor: glass.divider,
-              onChanged: onChanged,
-            ),
-          ),
+        VibeGlassSwitch(
+          key: switchKey,
+          value: value,
+          activeTrackColor: activeTrackColor,
+          onChanged: onChanged,
         ),
       ],
     );
@@ -2003,8 +2560,8 @@ class _VibeSegmentedPills<T> extends StatelessWidget {
         color: glass.isDark
             ? const Color.fromRGBO(255, 255, 255, 0.06)
             : const Color.fromRGBO(15, 23, 42, 0.05),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: glass.divider, width: 1),
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: glass.borderHairline, width: 1),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -2039,13 +2596,16 @@ class _VibeSegmentedPills<T> extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
           decoration: BoxDecoration(
             color: selected
-                ? (glass.isDark ? glass.brandSoft : Colors.white)
+                ? (glass.isDark
+                    ? const Color.fromRGBO(255, 255, 255, 0.14)
+                    : Colors.white)
                 : Colors.transparent,
-            borderRadius: BorderRadius.circular(7),
+            borderRadius: BorderRadius.circular(6.5),
             border: selected
                 ? Border.all(
-                    color: glass.brandOrbitStart
-                        .withAlpha(glass.isDark ? 95 : 55),
+                    color: glass.isDark
+                        ? const Color.fromRGBO(255, 255, 255, 0.14)
+                        : const Color.fromRGBO(15, 23, 42, 0.08),
                     width: 1,
                   )
                 : null,
@@ -2054,8 +2614,8 @@ class _VibeSegmentedPills<T> extends StatelessWidget {
             label,
             style: TextStyle(
               fontSize: 11.5,
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-              color: selected ? glass.brandOrbitStart : glass.textSecondary,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              color: selected ? glass.textPrimary : glass.textSecondary,
             ),
           ),
         ),

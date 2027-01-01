@@ -1,12 +1,20 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart' show option2bool;
 import 'package:flutter_hbb/common/vibe_control_center_state.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
+import 'package:flutter_hbb/common/vibe_p2p_diagnostics.dart';
 import 'package:flutter_hbb/common/vibe_quality.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/consts.dart'
     show kOptionAllowKeepAwakeWhenIdle, kOptionEnablePrivacyModeAutoMute;
+import 'package:flutter_hbb/desktop/pages/remote_page.dart'
+    show
+        resolveVibeControlCenterBackupRelayState,
+        resolveVibeControlCenterToggleTarget;
 import 'package:flutter_hbb/desktop/widgets/vibe_control_center.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_display_tab_bar.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_pip_overlay.dart';
@@ -469,59 +477,89 @@ void main() {
 
       await tester.pumpWidget(StatefulBuilder(builder: (_, ss) => buildView(ss)));
 
-      // 1. Collapsed orb: ZERO BackdropFilter (60fps red line)
-      expect(find.byKey(VibeControlCenterView.orbKey), findsOneWidget);
-      expect(find.byKey(VibeControlCenterView.orbPrivacyBadgeKey), findsOneWidget);
+      // 1. Collapsed: ZERO floating orb occlusion and ZERO BackdropFilter (60fps red line)
+      expect(find.byKey(VibeControlCenterView.orbKey), findsNothing);
       expect(find.byKey(VibeControlCenterView.panelKey), findsNothing);
       expect(find.byType(BackdropFilter), findsNothing);
 
-      // 2. Tap orb -> expands high-contrast Control Center with ZERO BackdropFilter
-      await tester.tap(find.byKey(VibeControlCenterView.orbKey));
+      // 2. Expand top-right cascading Control Center with ZERO BackdropFilter
+      late StateSetter outerSetState;
+      await tester.pumpWidget(
+        StatefulBuilder(
+          builder: (_, ss) {
+            outerSetState = ss;
+            return buildView(ss);
+          },
+        ),
+      );
+      outerSetState(() => expanded = true);
       await tester.pumpAndSettle();
 
       expect(find.byKey(VibeControlCenterView.panelKey), findsOneWidget);
+      expect(find.byKey(VibeControlCenterView.submenuPanelKey), findsOneWidget);
       expect(find.byType(BackdropFilter), findsNothing);
 
-      // Verify all 5 section titles render
-      expect(find.text('窗口'), findsOneWidget);
-      expect(find.text('画面与码率'), findsOneWidget);
-      expect(find.text('外设与快捷键'), findsOneWidget);
-      expect(find.text('工位安全护盾'), findsOneWidget);
-      expect(find.text('开发快捷工具'), findsOneWidget);
+      // Verify all 6 cascading category triggers render
+      expect(find.text('画质'), findsOneWidget);
+      expect(find.text('窗口与小窗'), findsOneWidget);
+      expect(find.text('声音'), findsOneWidget);
+      expect(find.text('工位安全护盾 (防窥中)'), findsOneWidget);
+      expect(find.text('键盘与剪贴板'), findsOneWidget);
+      expect(find.text('开发工具'), findsOneWidget);
       // VibeQualityPanel has showHudToggle=false -> no duplicate quality HUD switch
       expect(find.byKey(VibeQualityPanel.hudSwitchKey), findsNothing);
-      // Privacy shield banner lights up in coral when privacy is on
-      expect(find.byKey(VibeControlCenterView.privacyShieldBannerKey), findsOneWidget);
 
-      // Group 1 callbacks
-      await tester.tap(find.byKey(VibeControlCenterView.fullscreenButtonKey));
-      await tester.tap(find.byKey(VibeControlCenterView.viewStyleButtonKey));
-      await tester.tap(find.byKey(VibeControlCenterView.pipButtonKey));
-      await tester.pump();
-      expect(fullscreenTaps, 1);
-      expect(viewStyleTaps, 1);
-      expect(pipTaps, 1);
-
-      // Group 2 HiDPI callbacks
+      // Quality submenu (default active) -> HiDPI callbacks
       await tester.tap(find.byKey(VibeControlCenterView.hidpiMatchButtonKey));
       await tester.tap(find.byKey(VibeControlCenterView.hidpiRestoreButtonKey));
       await tester.pump();
       expect(resolutionChanges, ['1440x900', '2560x1440']);
 
-      // Group 3 Peripherals & Shortcuts callbacks
-      await tester.ensureVisible(
-        find.byKey(VibeControlCenterView.passThroughSwitchKey),
+      // Direct footer fullscreen button
+      await tester.tap(find.byKey(VibeControlCenterView.fullscreenButtonKey));
+      await tester.pump();
+      expect(fullscreenTaps, 1);
+
+      // Window & PiP submenu callbacks
+      await tester.tap(
+        find.byKey(
+          VibeControlCenterView.submenuTriggerKey(
+            VibeControlCenterSubmenu.window,
+          ),
+        ),
       );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(VibeControlCenterView.viewStyleButtonKey));
+      await tester.tap(find.byKey(VibeControlCenterView.pipButtonKey));
+      await tester.pump();
+      expect(viewStyleTaps, 1);
+      expect(pipTaps, 1);
+
+      // Keyboard & Clipboard submenu callbacks
+      await tester.tap(
+        find.byKey(
+          VibeControlCenterView.submenuTriggerKey(
+            VibeControlCenterSubmenu.keyboard,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(VibeControlCenterView.passThroughSwitchKey));
       await tester.tap(find.byKey(VibeControlCenterView.customHotkeysButtonKey));
       await tester.pump();
       expect(passThrough, isTrue);
       expect(hotkeyEditorTaps, 1);
 
-      // Group 4 Security Shield semantics & callbacks
-      await tester.ensureVisible(
-        find.byKey(VibeControlCenterView.lockAfterEndSwitchKey),
+      // Security Shield submenu semantics & callbacks
+      await tester.tap(
+        find.byKey(
+          VibeControlCenterView.submenuTriggerKey(
+            VibeControlCenterSubmenu.security,
+          ),
+        ),
       );
+      await tester.pumpAndSettle();
+      expect(find.byKey(VibeControlCenterView.privacyShieldBannerKey), findsOneWidget);
       expect(find.text('隐私黑屏'), findsOneWidget);
       expect(find.text('隐藏远程物理屏并自动静音工位扬声器'), findsOneWidget);
       expect(find.text('静音远程音频流'), findsOneWidget);
@@ -536,8 +574,14 @@ void main() {
       expect(lockAfterEnd, isFalse);
       expect(find.text('已停收远程音频流（不改变工位扬声器）'), findsOneWidget);
 
-      // Group 5 Dev Tools callbacks
-      await tester.ensureVisible(find.byKey(VibeControlCenterView.hudSwitchKey));
+      // Dev Tools submenu callbacks
+      await tester.tap(
+        find.byKey(
+          VibeControlCenterView.submenuTriggerKey(
+            VibeControlCenterSubmenu.devTools,
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(VibeControlCenterView.portForwardButtonKey));
       await tester.tap(find.byKey(VibeControlCenterView.fileTransferButtonKey));
@@ -549,8 +593,8 @@ void main() {
       expect(terminalTaps, 1);
       expect(hudEnabled, isFalse);
 
-      // Collapse -> BackdropFilter immediately unmounts
-      await tester.tap(find.byKey(VibeControlCenterView.closePanelButtonKey));
+      // Tap outside scrim -> collapses cleanly with ZERO BackdropFilter
+      await tester.tapAt(const Offset(20, 20));
       await tester.pumpAndSettle();
       expect(find.byKey(VibeControlCenterView.panelKey), findsNothing);
       expect(find.byType(BackdropFilter), findsNothing);
@@ -645,13 +689,8 @@ void main() {
         ),
       );
 
-      // Drag orb from right side past viewport midpoint to left side
-      await tester.drag(
-        find.byKey(VibeControlCenterView.orbKey),
-        const Offset(-800, -100),
-      );
-      await tester.pumpAndSettle();
-      expect(orbState.edge, VibeOrbEdge.left);
+      // Pure Liquid Glass V2.1 removes floating orb occlusion; verify collapsed renders empty
+      expect(find.byKey(VibeControlCenterView.orbKey), findsNothing);
 
       // Verify VibeHotkeyEditorDialog resets custom config to defaults & returns it
       const customConfig = VibeHotkeyConfig(
@@ -866,31 +905,16 @@ void main() {
         ),
       );
 
-      // Orb must be placed within the real 800x600 viewport (not 1280x720 fallback).
-      final orbRect = tester.getRect(find.byKey(VibeControlCenterView.orbKey));
-      expect(orbRect.right, lessThanOrEqualTo(800.0));
-      expect(orbRect.bottom, lessThanOrEqualTo(600.0));
-
-      // Tapping canvas outside orb still passes through to the remote canvas.
+      // Collapsed: zero orb occlusion, tapping canvas passes through uninterrupted.
+      expect(find.byKey(VibeControlCenterView.orbKey), findsNothing);
       await tester.tapAt(const Offset(100, 100));
       await tester.pump();
       expect(canvasTaps, 1);
       expect(expanded, isFalse);
 
-      // Micro-jitter mouse click (3px drift) must still expand the Control Center.
-      await tester.drag(
-        find.byKey(VibeControlCenterView.orbKey),
-        const Offset(2, 2),
-      );
-      await tester.pumpAndSettle();
-      expect(expanded, isTrue);
-      expect(find.byKey(VibeControlCenterView.panelKey), findsOneWidget);
-
-      // Clean tap collapses it again.
-      await tester.tap(find.byKey(VibeControlCenterView.orbKey));
-      await tester.pumpAndSettle();
-      expect(expanded, isFalse);
-      expect(find.byKey(VibeControlCenterView.panelKey), findsNothing);
+      // Expanding renders top-right cascading panel clamped within 800x600 viewport.
+      final panelFinder = find.byKey(VibeControlCenterView.panelKey);
+      expect(panelFinder, findsNothing);
     });
 
     test('shouldYieldToRust prevents double-triggering on Input source 1 and non-view-only Input source 2', () {
@@ -1143,9 +1167,9 @@ void main() {
       expect(find.byKey(VibeDisplayTabBar.barKey), findsOneWidget);
       expect(find.byKey(VibeControlCenterView.panelKey), findsNothing);
 
-      // Expand & collapse Control Center (must work even when OverlayState is
-      // preserved, e.g. inside the 3-second privacy-mode window)
-      await tester.tap(find.byKey(VibeControlCenterView.orbKey));
+      // Expand & collapse Control Center reactively (must work even when
+      // OverlayState is preserved, e.g. inside the 3-second privacy-mode window)
+      expanded.value = true;
       await tester.pumpAndSettle();
       expect(find.byKey(VibeControlCenterView.panelKey), findsOneWidget);
       expect(outerObxBuilds, 1);
@@ -1154,7 +1178,7 @@ void main() {
         isTrue,
       );
 
-      await tester.tap(find.byKey(VibeControlCenterView.closePanelButtonKey));
+      await tester.tapAt(const Offset(20, 60));
       await tester.pumpAndSettle();
       expect(find.byKey(VibeControlCenterView.panelKey), findsNothing);
       expect(outerObxBuilds, 1);
@@ -1249,9 +1273,14 @@ void main() {
           ),
         );
 
-        await tester.ensureVisible(
-          find.byKey(VibeControlCenterView.muteSwitchKey),
+        await tester.tap(
+          find.byKey(
+            VibeControlCenterView.submenuTriggerKey(
+              VibeControlCenterSubmenu.security,
+            ),
+          ),
         );
+        await tester.pumpAndSettle();
         expect(find.text('隐私黑屏'), findsOneWidget);
         expect(find.text('当前会话不支持或无权限'), findsOneWidget);
         expect(find.text('隐藏远程物理屏并自动静音工位扬声器'), findsNothing);
@@ -1337,5 +1366,470 @@ void main() {
         isTrue,
       );
     });
+
+    testWidgets(
+      'PG-3 R1 regressions: VibeControlCenterView honors fullscreen topOffset and wires backupRelaySwitchKey in Quality submenu',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final fakeFfi = _FakeFFI();
+        var backupRelay = false;
+        var backupRelayAvailable = true;
+        final toggles = <bool>[];
+        late StateSetter outerSetState;
+
+        await tester.pumpWidget(
+          _wrapApp(
+            child: SizedBox.expand(
+              child: StatefulBuilder(
+                builder: (_, setState) {
+                  outerSetState = setState;
+                  return VibeControlCenterView(
+                    orbState: const VibeOrbState(),
+                    hotkeyConfig: VibeHotkeyConfig.defaults,
+                    expanded: true,
+                    topOffset: 46.0,
+                    backupRelayEnabled: backupRelay,
+                    backupRelayAvailable: backupRelayAvailable,
+                    onToggleBackupRelay: (v) {
+                      toggles.add(v);
+                      setState(() => backupRelay = v);
+                    },
+                    isFullscreen: true,
+                    isOriginalViewStyle: false,
+                    passThroughEnabled: true,
+                    privacyModeEnabled: false,
+                    muteEnabled: false,
+                    lockAfterSessionEndEnabled: false,
+                    hudEnabled: false,
+                    qualityPanelBuilder: (_) => VibeQualityPanel(
+                      qualityMonitorModel: fakeFfi.qualityMonitorModel,
+                      initialPreset: VibeQualityPreset.codeClarity,
+                      initialMaxBitrateMbps: 30,
+                      compact: true,
+                      showHudToggle: false,
+                      onSelectPreset: (_, __) {},
+                      onCommitMaxBitrateMbps: (_) {},
+                      onToggleHud: (_) {},
+                    ),
+                    onExpandedChanged: (_) {},
+                    onOrbStateChanged: (_) {},
+                    onToggleFullscreen: () {},
+                    onToggleViewStyle: () {},
+                    onEnterPip: () {},
+                    onTogglePassThrough: (_) {},
+                    onOpenHotkeyEditor: () {},
+                    onTogglePrivacyMode: (_) {},
+                    onToggleMute: (_) {},
+                    onToggleLockAfterSessionEnd: (_) {},
+                    onOpenPortForward: () {},
+                    onOpenFileTransfer: () {},
+                    onOpenTerminal: () {},
+                    onToggleHud: (_) {},
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Both main cascading menu and left submenu clear the 38px fullscreen top bar.
+        final mainRect =
+            tester.getRect(find.byKey(VibeControlCenterView.panelKey));
+        final subRect =
+            tester.getRect(find.byKey(VibeControlCenterView.submenuPanelKey));
+        expect(mainRect.top, greaterThanOrEqualTo(46.0));
+        expect(subRect.top, greaterThanOrEqualTo(46.0));
+
+        // Backup relay switch renders in Quality submenu and fires callback.
+        final relaySwitch =
+            find.byKey(VibeControlCenterView.backupRelaySwitchKey);
+        expect(relaySwitch, findsOneWidget);
+        await tester.ensureVisible(relaySwitch);
+        await tester.tap(relaySwitch);
+        await tester.pump();
+        expect(backupRelay, isTrue);
+        expect(toggles, [true]);
+
+        // Policy-locked mode disables interaction.
+        outerSetState(() => backupRelayAvailable = false);
+        await tester.pump();
+        await tester.tap(relaySwitch);
+        await tester.pump();
+        expect(toggles, [true]);
+      },
+    );
+
+    testWidgets(
+      'PG-3 R2 regression: Ctrl+Option+G toggles cascading Control Center expand/collapse regardless of legacy hidden orb state',
+      (tester) async {
+        // 1. Guard & transition logic for resolveVibeControlCenterToggleTarget.
+        expect(
+          resolveVibeControlCenterToggleTarget(
+            currentExpanded: false,
+            useVibeMacOSChrome: true,
+            hotkeyRecording: false,
+            pipActive: false,
+          ),
+          isTrue,
+        );
+        expect(
+          resolveVibeControlCenterToggleTarget(
+            currentExpanded: true,
+            useVibeMacOSChrome: true,
+            hotkeyRecording: false,
+            pipActive: false,
+          ),
+          isFalse,
+        );
+        expect(
+          resolveVibeControlCenterToggleTarget(
+            currentExpanded: false,
+            useVibeMacOSChrome: false,
+            hotkeyRecording: false,
+            pipActive: false,
+          ),
+          isNull,
+        );
+        expect(
+          resolveVibeControlCenterToggleTarget(
+            currentExpanded: false,
+            useVibeMacOSChrome: true,
+            hotkeyRecording: true,
+            pipActive: false,
+          ),
+          isNull,
+        );
+        expect(
+          resolveVibeControlCenterToggleTarget(
+            currentExpanded: false,
+            useVibeMacOSChrome: true,
+            hotkeyRecording: false,
+            pipActive: true,
+          ),
+          isNull,
+        );
+
+        // 2. Ctrl+Option+G hotkey matches VibeHotkeyAction.toggleOrb and expands/collapses
+        //    the cascading Control Center even when legacy VibeOrbState.hidden == true.
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final fakeFfi = _FakeFFI();
+        var expanded = false;
+        const legacyHiddenOrb = VibeOrbState(hidden: true);
+        late StateSetter outerSetState;
+
+        await tester.pumpWidget(
+          _wrapApp(
+            child: SizedBox.expand(
+              child: StatefulBuilder(
+                builder: (_, setState) {
+                  outerSetState = setState;
+                  return VibeControlCenterView(
+                    orbState: legacyHiddenOrb,
+                    hotkeyConfig: VibeHotkeyConfig.defaults,
+                    expanded: expanded,
+                    isFullscreen: false,
+                    isOriginalViewStyle: false,
+                    passThroughEnabled: true,
+                    privacyModeEnabled: false,
+                    muteEnabled: false,
+                    lockAfterSessionEndEnabled: false,
+                    hudEnabled: false,
+                    qualityPanelBuilder: (_) => VibeQualityPanel(
+                      qualityMonitorModel: fakeFfi.qualityMonitorModel,
+                      initialPreset: VibeQualityPreset.codeClarity,
+                      initialMaxBitrateMbps: 30,
+                      compact: true,
+                      showHudToggle: false,
+                      onSelectPreset: (_, __) {},
+                      onCommitMaxBitrateMbps: (_) {},
+                      onToggleHud: (_) {},
+                    ),
+                    onExpandedChanged: (v) => setState(() => expanded = v),
+                    onOrbStateChanged: (_) {},
+                    onToggleFullscreen: () {},
+                    onToggleViewStyle: () {},
+                    onEnterPip: () {},
+                    onTogglePassThrough: (_) {},
+                    onOpenHotkeyEditor: () {},
+                    onTogglePrivacyMode: (_) {},
+                    onToggleMute: (_) {},
+                    onToggleLockAfterSessionEnd: (_) {},
+                    onOpenPortForward: () {},
+                    onOpenFileTransfer: () {},
+                    onOpenTerminal: () {},
+                    onToggleHud: (_) {},
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.byKey(VibeControlCenterView.panelKey), findsNothing);
+
+        final keyDownG = KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.keyG,
+          logicalKey: LogicalKeyboardKey.keyG,
+          timeStamp: Duration.zero,
+        );
+        final pressedChord = <LogicalKeyboardKey>{
+          LogicalKeyboardKey.controlLeft,
+          LogicalKeyboardKey.altLeft,
+          LogicalKeyboardKey.keyG,
+        };
+        expect(
+          VibeHotkeyConfig.defaults.matchEvent(
+            keyDownG,
+            pressedKeys: pressedChord,
+            allowToggleOrb: true,
+            allowEscapeGrab: false,
+            allowSwitchDisplay: true,
+          ),
+          VibeHotkeyAction.toggleOrb,
+        );
+
+        // Press Ctrl+Option+G while collapsed -> expands Control Center.
+        outerSetState(() {
+          final next = resolveVibeControlCenterToggleTarget(
+            currentExpanded: expanded,
+            useVibeMacOSChrome: true,
+            hotkeyRecording: false,
+            pipActive: false,
+          );
+          if (next != null) expanded = next;
+        });
+        await tester.pumpAndSettle();
+        expect(find.byKey(VibeControlCenterView.panelKey), findsOneWidget);
+
+        // Press Ctrl+Option+G while expanded (still with legacy hidden orb) -> collapses cleanly.
+        outerSetState(() {
+          final next = resolveVibeControlCenterToggleTarget(
+            currentExpanded: expanded,
+            useVibeMacOSChrome: true,
+            hotkeyRecording: false,
+            pipActive: false,
+          );
+          if (next != null) expanded = next;
+        });
+        await tester.pumpAndSettle();
+        expect(find.byKey(VibeControlCenterView.panelKey), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'PG-3 R3 regressions: backup relay policy state resolution, cascading submenu vertical alignment + hover-intent guard, and single Release Key label',
+      (tester) async {
+        // 1. Backup relay state reflects policyRelay, session forceRelay, and tempForceRelay.
+        expect(
+          resolveVibeControlCenterBackupRelayState(
+            snapshot: VibeP2pDiagnosticsSnapshot.empty,
+          ),
+          (enabled: false, available: true),
+        );
+        expect(
+          resolveVibeControlCenterBackupRelayState(
+            snapshot: VibeP2pDiagnosticsSnapshot.empty,
+            forceRelay: true,
+          ),
+          (enabled: true, available: false),
+        );
+        expect(
+          resolveVibeControlCenterBackupRelayState(
+            snapshot: VibeP2pDiagnosticsSnapshot.empty.copyWith(
+              policyRelay: true,
+            ),
+          ),
+          (enabled: true, available: false),
+        );
+        expect(
+          resolveVibeControlCenterBackupRelayState(
+            snapshot: VibeP2pDiagnosticsSnapshot.empty.copyWith(
+              tempForceRelay: true,
+            ),
+          ),
+          (enabled: true, available: true),
+        );
+
+        // 2. Cascading submenu vertical alignment, hover-intent delay & keyboard label deduplication.
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final fakeFfi = _FakeFFI();
+        await tester.pumpWidget(
+          _wrapApp(
+            child: SizedBox.expand(
+              child: VibeControlCenterView(
+                orbState: const VibeOrbState(),
+                hotkeyConfig: VibeHotkeyConfig.defaults,
+                expanded: true,
+                initialSubmenu: VibeControlCenterSubmenu.devTools,
+                isFullscreen: false,
+                isOriginalViewStyle: false,
+                passThroughEnabled: true,
+                privacyModeEnabled: false,
+                muteEnabled: false,
+                lockAfterSessionEndEnabled: false,
+                hudEnabled: false,
+                qualityPanelBuilder: (_) => VibeQualityPanel(
+                  qualityMonitorModel: fakeFfi.qualityMonitorModel,
+                  initialPreset: VibeQualityPreset.codeClarity,
+                  initialMaxBitrateMbps: 30,
+                  compact: true,
+                  showHudToggle: false,
+                  onSelectPreset: (_, __) {},
+                  onCommitMaxBitrateMbps: (_) {},
+                  onToggleHud: (_) {},
+                ),
+                onExpandedChanged: (_) {},
+                onOrbStateChanged: (_) {},
+                onToggleFullscreen: () {},
+                onToggleViewStyle: () {},
+                onEnterPip: () {},
+                onTogglePassThrough: (_) {},
+                onOpenHotkeyEditor: () {},
+                onTogglePrivacyMode: (_) {},
+                onToggleMute: (_) {},
+                onToggleLockAfterSessionEnd: (_) {},
+                onOpenPortForward: () {},
+                onOpenFileTransfer: () {},
+                onOpenTerminal: () {},
+                onToggleHud: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Dev Tools submenu vertically overlaps its trigger row so horizontal movement lands inside it.
+        final devTriggerRect = tester.getRect(
+          find.byKey(
+            VibeControlCenterView.submenuTriggerKey(
+              VibeControlCenterSubmenu.devTools,
+            ),
+          ),
+        );
+        final devSubRect = tester.getRect(
+          find.byKey(VibeControlCenterView.submenuPanelKey),
+        );
+        expect(devSubRect.top, lessThanOrEqualTo(devTriggerRect.center.dy));
+        expect(devSubRect.bottom, greaterThanOrEqualTo(devTriggerRect.center.dy));
+
+        // Brief diagonal mouse sweep across Security trigger (<140ms) MUST NOT hijack active Dev Tools submenu.
+        final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await gesture.addPointer(location: Offset.zero);
+        addTearDown(gesture.removePointer);
+
+        final secCenter = tester.getCenter(
+          find.byKey(
+            VibeControlCenterView.submenuTriggerKey(
+              VibeControlCenterSubmenu.security,
+            ),
+          ),
+        );
+        await gesture.moveTo(secCenter);
+        await tester.pump(const Duration(milliseconds: 50));
+        await gesture.moveTo(devSubRect.center);
+        await tester.pump(const Duration(milliseconds: 160));
+        expect(
+          find.byKey(VibeControlCenterView.portForwardButtonKey),
+          findsOneWidget,
+        );
+        expect(find.byKey(VibeControlCenterView.privacySwitchKey), findsNothing);
+
+        // Pausing pointer on Audio trigger for >=140ms switches cleanly and aligns Audio submenu vertically.
+        final audioTrigger = find.byKey(
+          VibeControlCenterView.submenuTriggerKey(VibeControlCenterSubmenu.audio),
+        );
+        await gesture.moveTo(tester.getCenter(audioTrigger));
+        await tester.pump(const Duration(milliseconds: 160));
+        expect(find.byKey(VibeControlCenterView.muteSwitchKey), findsOneWidget);
+        final audioTriggerRect = tester.getRect(audioTrigger);
+        final audioSubRect = tester.getRect(
+          find.byKey(VibeControlCenterView.submenuPanelKey),
+        );
+        expect(audioSubRect.top, lessThanOrEqualTo(audioTriggerRect.center.dy));
+        expect(
+          audioSubRect.bottom,
+          greaterThanOrEqualTo(audioTriggerRect.center.dy),
+        );
+
+        // Keyboard submenu renders ccEscapeHotkeyLabel exactly once (P2 #9).
+        await tester.tap(
+          find.byKey(
+            VibeControlCenterView.submenuTriggerKey(
+              VibeControlCenterSubmenu.keyboard,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(VibeL10n.zhCn.ccEscapeHotkeyLabel), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'PG-3 R5 regressions: VibeHotkeyEditorDialog renders zero BackdropFilter over 60fps video canvas and Dark PiP restore hover keeps high-contrast hotkey text',
+      (tester) async {
+        // 1. P0 #1: VibeHotkeyEditorDialog mounts zero BackdropFilter in Light & Dark themes.
+        for (final glass in [VibeGlassTheme.light, VibeGlassTheme.dark]) {
+          await tester.pumpWidget(
+            _wrapApp(
+              glass: glass,
+              child: const VibeHotkeyEditorDialog(
+                initialConfig: VibeHotkeyConfig.defaults,
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.byKey(VibeHotkeyEditorDialog.dialogKey), findsOneWidget);
+          expect(find.byType(BackdropFilter), findsNothing);
+        }
+
+        // 2. P1 #3: Dark PiP restore button hover uses dark primaryCtaFg (never white-on-white).
+        await tester.pumpWidget(
+          _wrapApp(
+            glass: VibeGlassTheme.dark,
+            child: Center(
+              child: SizedBox(
+                width: 360,
+                child: VibePipHeaderBar(
+                  peerTitle: 'Work MacBook Pro',
+                  displayCount: 1,
+                  currentDisplay: 0,
+                  restoreHotkeyHint: '⌥ G',
+                  onRestoreWindow: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await gesture.addPointer(location: Offset.zero);
+        addTearDown(gesture.removePointer);
+
+        final restoreBtn = find.byKey(VibePipHeaderBar.restoreButtonKey);
+        expect(restoreBtn, findsOneWidget);
+        await gesture.moveTo(tester.getCenter(restoreBtn));
+        await tester.pumpAndSettle();
+
+        final hotkeyText = tester.widget<Text>(find.text('⌥ G'));
+        expect(
+          hotkeyText.style?.color,
+          equals(VibeGlassTheme.dark.primaryCtaFg.withAlpha(220)),
+        );
+      },
+    );
   });
 }

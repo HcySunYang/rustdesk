@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/vibe_control_center_state.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_port_forward_controller.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_home_workbench.dart';
@@ -921,11 +922,7 @@ void main() {
         ),
       );
 
-      // 5 real switches + clamshell tip + preferences card; ZERO legacy advanced settings button
-      expect(find.text('允许本设备被控'), findsOneWidget);
-      expect(find.text('开启隐私黑屏时自动静音本机扬声器'), findsOneWidget);
-      expect(find.text('默认连入自动开启隐私黑屏'), findsOneWidget);
-      expect(find.text('默认断开会话自动锁屏'), findsOneWidget);
+      // 1. General tab: keepAwake, clamshellTip, preferencesCard, version; ZERO legacy gateway
       expect(find.text('空闲时防止系统休眠'), findsOneWidget);
       expect(find.byKey(VibeLocalSettingsView.clamshellTipKey), findsOneWidget);
       expect(find.byKey(VibeLocalSettingsView.preferencesCardKey), findsOneWidget);
@@ -942,46 +939,33 @@ void main() {
       expect(find.textContaining('62ms'), findsNothing);
       expect(find.textContaining('香港'), findsNothing);
 
-      // Toggle all 5 real switches
+      // Toggle keepAwake & preferences on General tab
+      await tester.tap(find.byKey(VibeLocalSettingsView.keepAwakeWhenIdleSwitchKey));
+      await tester.tap(find.text('深色'));
+      await tester.tap(find.text('English'));
+      await tester.pump();
+      expect(snap.keepAwakeWhenIdle, isTrue);
+      expect(snap.themeMode, ThemeMode.dark);
+      expect(snap.languageCode, 'en');
+
+      // 2. Security & Privacy tab: allowIncoming, permanent password, privacy switches & permissions
+      await tester.tap(
+        find.byKey(VibeLocalSettingsView.tabKey(VibeLocalSettingsTab.security)),
+      );
+      await tester.pumpAndSettle();
+
       await tester.tap(find.byKey(VibeLocalSettingsView.allowIncomingSwitchKey));
       await tester.tap(find.byKey(VibeLocalSettingsView.privacyAutoMuteSwitchKey));
       await tester.tap(find.byKey(VibeLocalSettingsView.defaultPrivacyModeSwitchKey));
       await tester.tap(find.byKey(VibeLocalSettingsView.defaultLockAfterEndSwitchKey));
-      await tester.tap(find.byKey(VibeLocalSettingsView.keepAwakeWhenIdleSwitchKey));
+      await tester.tap(find.byKey(VibeLocalSettingsView.editPasswordButtonKey));
       await tester.pump();
 
       expect(snap.allowIncoming, isFalse);
       expect(snap.privacyAutoMute, isFalse);
       expect(snap.defaultPrivacyMode, isTrue);
       expect(snap.defaultLockAfterSessionEnd, isFalse);
-      expect(snap.keepAwakeWhenIdle, isTrue);
-
-      // Preferences: permanent password, theme mode, language
-      await tester.ensureVisible(
-        find.byKey(VibeLocalSettingsView.editPasswordButtonKey),
-      );
-      await tester.tap(find.byKey(VibeLocalSettingsView.editPasswordButtonKey));
-      await tester.tap(find.text('深色'));
-      await tester.tap(find.text('English'));
-      await tester.pump();
       expect(passwordClicks, 1);
-      expect(snap.themeMode, ThemeMode.dark);
-      expect(snap.languageCode, 'en');
-
-      // Production Settings never exposes gateway expand or details
-      expect(
-        find.byKey(VibeLocalSettingsView.gatewayExpandButtonKey),
-        findsNothing,
-      );
-      expect(find.byKey(VibeLocalSettingsView.gatewayDetailsKey), findsNothing);
-
-      // Open custom hotkeys editor
-      await tester.ensureVisible(
-        find.byKey(VibeLocalSettingsView.openHotkeysButtonKey),
-      );
-      await tester.tap(find.byKey(VibeLocalSettingsView.openHotkeysButtonKey));
-      await tester.pump();
-      expect(hotkeyClicks, 1);
 
       // Permission quick jump targets first missing permission (accessibility)
       await tester.ensureVisible(
@@ -992,6 +976,267 @@ void main() {
       );
       await tester.pump();
       expect(requestedPerms, [VibePermissionKind.accessibility]);
+
+      // 3. Shortcuts tab: physical keycaps & custom hotkeys editor
+      await tester.tap(
+        find.byKey(VibeLocalSettingsView.tabKey(VibeLocalSettingsTab.shortcuts)),
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(VibeLocalSettingsView.openHotkeysButtonKey),
+      );
+      await tester.tap(find.byKey(VibeLocalSettingsView.openHotkeysButtonKey));
+      await tester.pump();
+      expect(hotkeyClicks, 1);
     });
+
+    testWidgets(
+      'PG-3 R1 regressions: reactive showVibeLocalSettingsModal updates allowIncoming/permissions live and shortcuts passthrough switch toggles state without opening hotkey editor',
+      (tester) async {
+        tester.view.physicalSize = const Size(1120, 820);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final allowIncoming = ValueNotifier<bool>(true);
+        final perms = ValueNotifier<VibePermissionSnapshot>(
+          const VibePermissionSnapshot(
+            screenRecording: true,
+            accessibility: false,
+            inputMonitoring: true,
+          ),
+        );
+        final passThrough = ValueNotifier<bool>(true);
+        var hotkeyEditorOpens = 0;
+        addTearDown(() {
+          allowIncoming.dispose();
+          perms.dispose();
+          passThrough.dispose();
+        });
+
+        await tester.pumpWidget(
+          _wrapApp(
+            child: Builder(
+              builder: (ctx) => Center(
+                child: ElevatedButton(
+                  key: const Key('open_reactive_settings_modal'),
+                  onPressed: () => showVibeLocalSettingsModal(
+                    ctx,
+                    builder: (dialogCtx) => ListenableBuilder(
+                      listenable: Listenable.merge([
+                        allowIncoming,
+                        perms,
+                        passThrough,
+                      ]),
+                      builder: (_, __) => VibeLocalSettingsView(
+                        initialTab: VibeLocalSettingsTab.security,
+                        onClose: () => Navigator.of(dialogCtx).pop(),
+                        passThroughEnabled: passThrough.value,
+                        onTogglePassThrough: (v) => passThrough.value = v,
+                        snapshot: VibeLocalSettingsSnapshot(
+                          allowIncoming: allowIncoming.value,
+                          privacyAutoMute: false,
+                          defaultPrivacyMode: false,
+                          defaultLockAfterSessionEnd: false,
+                          keepAwakeWhenIdle: false,
+                          gatewayHost: 'vr.example.test',
+                          wssEnabled: true,
+                          svcStatus: SvcStatus.ready,
+                        ),
+                        permissions: perms.value,
+                        hotkeyConfig: VibeHotkeyConfig.defaults,
+                        onToggleAllowIncoming: (v) => allowIncoming.value = v,
+                        onTogglePrivacyAutoMute: (_) {},
+                        onToggleDefaultPrivacyMode: (_) {},
+                        onToggleDefaultLockAfterEnd: (_) {},
+                        onToggleKeepAwakeWhenIdle: (_) {},
+                        onOpenHotkeyEditor: () => hotkeyEditorOpens++,
+                        onRequestPermission: (_) {},
+                      ),
+                    ),
+                  ),
+                  child: const Text('Open'),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.byKey(const Key('open_reactive_settings_modal')));
+        await tester.pumpAndSettle();
+
+        // 1. Toggling allowIncoming inside DialogRoute updates switch live.
+        expect(
+          tester
+              .widget<VibeGlassSwitch>(
+                find.byKey(VibeLocalSettingsView.allowIncomingSwitchKey),
+              )
+              .value,
+          isTrue,
+        );
+        await tester.tap(find.byKey(VibeLocalSettingsView.allowIncomingSwitchKey));
+        await tester.pumpAndSettle();
+        expect(allowIncoming.value, isFalse);
+        expect(
+          tester
+              .widget<VibeGlassSwitch>(
+                find.byKey(VibeLocalSettingsView.allowIncomingSwitchKey),
+              )
+              .value,
+          isFalse,
+        );
+
+        // 2. Updating macOS TCC permissions while modal remains open refreshes UI live.
+        expect(find.text('所有系统权限已就绪'), findsNothing);
+        perms.value = const VibePermissionSnapshot(
+          screenRecording: true,
+          accessibility: true,
+          inputMonitoring: true,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('所有系统权限已就绪'), findsOneWidget);
+
+        // 3. Shortcuts tab: passthrough switch toggles state directly & never opens hotkey editor.
+        await tester.tap(
+          find.byKey(VibeLocalSettingsView.tabKey(VibeLocalSettingsTab.shortcuts)),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          tester
+              .widget<VibeGlassSwitch>(
+                find.byKey(VibeLocalSettingsView.passThroughSwitchKey),
+              )
+              .value,
+          isTrue,
+        );
+        await tester.tap(find.byKey(VibeLocalSettingsView.passThroughSwitchKey));
+        await tester.pumpAndSettle();
+        expect(passThrough.value, isFalse);
+        expect(hotkeyEditorOpens, 0);
+        expect(
+          tester
+              .widget<VibeGlassSwitch>(
+                find.byKey(VibeLocalSettingsView.passThroughSwitchKey),
+              )
+              .value,
+          isFalse,
+        );
+      },
+    );
+
+    testWidgets(
+      'PG-3 R3 regressions: cleared display-switch hotkeys show ccHotkeyUnset and Network tab subtitle reflects paused / notReady states',
+      (tester) async {
+        tester.view.physicalSize = const Size(1120, 820);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final clearedHotkeys = VibeHotkeyConfig(
+          toggleOrb: VibeHotkeyBinding.defaultToggleOrb,
+          togglePip: VibeHotkeyBinding.defaultTogglePip,
+          escapeGrab: VibeHotkeyBinding.defaultEscapeGrab,
+          switchDisplayPrev: null,
+          switchDisplayNext: null,
+        );
+
+        Widget buildSettings(
+          VibeLocalSettingsSnapshot snap,
+          VibeLocalSettingsTab tab,
+        ) =>
+            _wrapApp(
+              child: VibeLocalSettingsView(
+                initialTab: tab,
+                snapshot: snap,
+                permissions: const VibePermissionSnapshot(
+                  screenRecording: true,
+                  accessibility: true,
+                  inputMonitoring: true,
+                ),
+                hotkeyConfig: clearedHotkeys,
+                onToggleAllowIncoming: (_) {},
+                onTogglePrivacyAutoMute: (_) {},
+                onToggleDefaultPrivacyMode: (_) {},
+                onToggleDefaultLockAfterEnd: (_) {},
+                onToggleKeepAwakeWhenIdle: (_) {},
+                onOpenHotkeyEditor: () {},
+                onRequestPermission: (_) {},
+              ),
+            );
+
+        // 1. Shortcuts tab shows ccHotkeyUnset for cleared Prev/Next display hotkeys (never fallback B/N).
+        await tester.pumpWidget(
+          buildSettings(
+            const VibeLocalSettingsSnapshot(
+              allowIncoming: true,
+              privacyAutoMute: false,
+              defaultPrivacyMode: false,
+              defaultLockAfterSessionEnd: false,
+              keepAwakeWhenIdle: false,
+              gatewayHost: 'vr.example.test',
+              wssEnabled: true,
+              svcStatus: SvcStatus.ready,
+            ),
+            VibeLocalSettingsTab.shortcuts,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(VibeL10n.zhCn.ccHotkeyUnset), findsNWidgets(2));
+        expect(find.text('B'), findsNothing);
+        expect(find.text('N'), findsNothing);
+
+        // 2. Network tab when paused (allowIncoming: false) never claims "Connected".
+        await tester.pumpWidget(
+          buildSettings(
+            const VibeLocalSettingsSnapshot(
+              allowIncoming: false,
+              privacyAutoMute: false,
+              defaultPrivacyMode: false,
+              defaultLockAfterSessionEnd: false,
+              keepAwakeWhenIdle: false,
+              gatewayHost: 'vr.example.test',
+              wssEnabled: true,
+              svcStatus: SvcStatus.ready,
+            ),
+            VibeLocalSettingsTab.network,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.text(VibeL10n.zhCn.workbenchSettingsNetworkDirectPriority),
+          findsNothing,
+        );
+        expect(
+          find.text(VibeL10n.zhCn.workbenchSettingsNetworkPausedHint),
+          findsOneWidget,
+        );
+
+        // 3. Network tab when notReady never claims "Connected".
+        await tester.pumpWidget(
+          buildSettings(
+            const VibeLocalSettingsSnapshot(
+              allowIncoming: true,
+              privacyAutoMute: false,
+              defaultPrivacyMode: false,
+              defaultLockAfterSessionEnd: false,
+              keepAwakeWhenIdle: false,
+              gatewayHost: 'vr.example.test',
+              wssEnabled: true,
+              svcStatus: SvcStatus.notReady,
+            ),
+            VibeLocalSettingsTab.network,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.text(VibeL10n.zhCn.workbenchSettingsNetworkDirectPriority),
+          findsNothing,
+        );
+        expect(
+          find.text(VibeL10n.zhCn.workbenchSettingsNetworkNotReadyHint),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }

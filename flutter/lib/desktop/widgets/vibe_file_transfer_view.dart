@@ -638,9 +638,9 @@ class _VibeRouteStatusPill extends StatelessWidget {
           fg = glass.isDark ? const Color(0xFF6EE7B7) : const Color(0xFF047857);
         } else if (direct == false) {
           label = l10n.ftRouteRelay;
-          dot = glass.brandOrbitStart;
-          bg = glass.brandSoft;
-          fg = glass.isDark ? const Color(0xFFC7D2FE) : const Color(0xFF4338CA);
+          dot = glass.amber;
+          bg = glass.amberSoft;
+          fg = glass.amber;
         } else {
           label = l10n.ftRouteConnecting;
           dot = glass.amber;
@@ -1773,9 +1773,7 @@ class _VibeFileBrowserPaneState extends State<_VibeFileBrowserPane> {
                 style: TextStyle(
                   fontSize: 10.5,
                   fontWeight: FontWeight.w600,
-                  color: glass.isDark
-                      ? const Color(0xFFC7D2FE)
-                      : const Color(0xFF4338CA),
+                  color: glass.textPrimary,
                 ),
               ),
             ),
@@ -2581,9 +2579,7 @@ class _VibeTransferQueueCardState extends State<VibeTransferQueueCard> {
                               overflow: TextOverflow.ellipsis,
                               style: glass.monoStyle(
                                 fontSize: 11.5,
-                                color: glass.isDark
-                                    ? const Color(0xFFC7D2FE)
-                                    : const Color(0xFF4338CA),
+                                color: glass.textPrimary,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
@@ -3271,7 +3267,7 @@ class _VibeDirectionalCtaState extends State<_VibeDirectionalCta> {
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
     final enabled = widget.enabled;
-    final fg = enabled ? Colors.white : glass.textMuted;
+    final fg = enabled ? glass.primaryCtaFg : glass.textMuted;
 
     return MouseRegion(
       cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
@@ -3433,7 +3429,7 @@ class _VibeCheckbox extends StatelessWidget {
           ),
         ),
         child: checked
-            ? const Icon(Icons.check_rounded, size: 12, color: Colors.white)
+            ? Icon(Icons.check_rounded, size: 12, color: glass.primaryCtaFg)
             : null,
       ),
     );
@@ -3448,18 +3444,21 @@ class _VibeFileBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
     if (kind == VibeFileKind.folder) {
       return Icon(
         Icons.folder_rounded,
         size: size,
-        color: const Color(0xFF38BDF8),
+        color: glass.isDark
+            ? const Color(0xFF9CA3AF)
+            : const Color(0xFF525866),
       );
     }
     if (kind == VibeFileKind.drive) {
       return Icon(
         Icons.storage_rounded,
         size: size - 1,
-        color: const Color(0xFF64748B),
+        color: glass.textSecondary,
       );
     }
 
@@ -3469,35 +3468,37 @@ class _VibeFileBadge extends StatelessWidget {
     final IconData glyph;
     switch (kind) {
       case VibeFileKind.archive:
-        bg = const Color(0xFFFEF3C7);
-        border = const Color(0xFFF59E0B);
-        fg = const Color(0xFFD97706);
+        bg = glass.amberSoft;
+        border = glass.amber.withAlpha(110);
+        fg = glass.amber;
         glyph = Icons.inventory_2_outlined;
         break;
       case VibeFileKind.code:
-        bg = const Color(0xFFEEF2FF);
-        border = const Color(0xFF6366F1);
-        fg = const Color(0xFF4F46E5);
+        bg = glass.surfaceInset;
+        border = glass.borderHairline;
+        fg = glass.textPrimary;
         glyph = Icons.code_rounded;
         break;
       case VibeFileKind.image:
-        bg = const Color(0xFFE6FBF3);
-        border = const Color(0xFF10B981);
-        fg = const Color(0xFF059669);
+        bg = glass.mintSoft;
+        border = glass.mint.withAlpha(110);
+        fg = glass.mint;
         glyph = Icons.image_outlined;
         break;
       case VibeFileKind.shell:
-        bg = const Color(0xFF0F172A);
-        border = const Color(0xFF334155);
-        fg = const Color(0xFF38BDF8);
+        bg = glass.isDark ? const Color(0xFF232630) : const Color(0xFF1F2229);
+        border = glass.isDark
+            ? const Color.fromRGBO(255, 255, 255, 0.14)
+            : const Color(0xFF2C2F36);
+        fg = const Color(0xFFF3F4F6);
         glyph = Icons.terminal_rounded;
         break;
       case VibeFileKind.doc:
       case VibeFileKind.folder:
       case VibeFileKind.drive:
-        bg = const Color(0xFFF1F5F9);
-        border = const Color(0xFF94A3B8);
-        fg = const Color(0xFF64748B);
+        bg = glass.surfaceInset;
+        border = glass.borderHairline;
+        fg = glass.textSecondary;
         glyph = Icons.description_outlined;
         break;
     }

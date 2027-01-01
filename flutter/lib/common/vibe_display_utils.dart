@@ -115,11 +115,13 @@ bool shouldRevealFullscreenVibeDisplayTabBar({
   required bool inputEscaped,
   required bool diagnosticsOpen,
   bool popupMenuOpen = false,
+  bool controlCenterExpanded = false,
 }) =>
     pointerHoveringOverlay ||
     inputEscaped ||
     diagnosticsOpen ||
-    popupMenuOpen;
+    popupMenuOpen ||
+    controlCenterExpanded;
 
 /// Resolves the top offset for floating canvas cards/banners (diagnostics card,
 /// QoS banner, reconnect capsule) so they never get occluded by the 38px

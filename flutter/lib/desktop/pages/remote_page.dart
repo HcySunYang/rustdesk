@@ -25,6 +25,7 @@ import '../../common/shared_state.dart';
 import '../../common/vibe_benchmark_recorder.dart';
 import '../../common/vibe_canvas_drop_controller.dart';
 import '../../common/vibe_control_center_state.dart';
+import '../../common/vibe_device_cover_store.dart';
 import '../../common/vibe_display_utils.dart';
 import '../../common/vibe_glass/vibe_glass_dialogs.dart';
 import '../../common/vibe_l10n/vibe_l10n.dart';
@@ -147,6 +148,9 @@ class _RemotePageState extends State<RemotePage>
   final Rx<VibeOrbState> _vibeOrbState = const VibeOrbState().obs;
   final Rx<VibeHotkeyConfig> _vibeHotkeyConfig = VibeHotkeyConfig.defaults.obs;
   final RxBool _vibeControlCenterExpanded = false.obs;
+  final DateTime _vibeSessionStartedAt = DateTime.now();
+  final ValueNotifier<Uint8List?> _vibeCachedCoverNotifier =
+      ValueNotifier<Uint8List?>(null);
   final RxBool _vibeDiagnosticsOpen = false.obs;
   final RxBool _vibeDiagnosticsDevBenchmark = false.obs;
   final Rx<VibeP2pDiagnosticsSnapshot> _vibeDiagnosticsSnapshot =
@@ -293,8 +297,12 @@ class _RemotePageState extends State<RemotePage>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual, overlays: []);
       if (!mounted || _ffi.ffiModel.isVibeAutoReconnectBlocked) return;
-      _ffi.dialogManager
-          .showLoading(translate('Connecting...'), onCancel: closeConnection);
+      _ffi.dialogManager.showLoading(
+        translate('Connecting...'),
+        onCancel: closeConnection,
+        coverBytesListenable: _vibeCachedCoverNotifier,
+      );
+      unawaited(_loadCachedCoverForSession());
     });
     WakelockManager.enable(_uniqueKey);
 
@@ -509,11 +517,11 @@ class _RemotePageState extends State<RemotePage>
     if (!_useVibeMacOSChrome) return;
     _ffi.shortcutModel.register(
       kShortcutActionToggleToolbar,
-      _toggleVibeOrbVisibility,
+      _toggleVibeControlCenter,
     );
     _ffi.shortcutModel.register(
       kVibeShortcutActionToggleOrb,
-      _toggleVibeOrbVisibility,
+      _toggleVibeControlCenter,
     );
     _ffi.shortcutModel.register(
       kVibeShortcutActionTogglePip,
@@ -820,6 +828,7 @@ class _RemotePageState extends State<RemotePage>
       if (_vibeDiagnosticsOpen.value) {
         _setVibeDiagnosticsOpen(false);
       }
+      unawaited(_refreshVibeDiagnosticsSnapshot());
     }
     if (_vibeControlCenterExpanded.value == expanded) return;
     _vibeControlCenterExpanded.value = expanded;
@@ -919,6 +928,10 @@ class _RemotePageState extends State<RemotePage>
 
   Future<void> _handleVibeToggleTempForceRelay(bool enabled) async {
     if (!mounted) return;
+    if (_vibeDiagnosticsSnapshot.value.policyRelay ||
+        widget.forceRelay == true) {
+      return;
+    }
     try {
       await applyVibeTempForceRelayToggle(
         bridge: _vibeDiagnosticsBridge,
@@ -1037,19 +1050,16 @@ class _RemotePageState extends State<RemotePage>
     unawaited(VibeOrbState.save(next));
   }
 
-  void _toggleVibeOrbVisibility() {
-    if (!mounted ||
-        !_useVibeMacOSChrome ||
-        _vibeHotkeyRecording ||
-        _vibePipController.isActive ||
-        stateGlobal.vibePipMode.isTrue) {
-      return;
-    }
-    final nextHidden = !_vibeOrbState.value.hidden;
-    if (nextHidden && _vibeControlCenterExpanded.value) {
-      _setVibeControlCenterExpanded(false);
-    }
-    _updateVibeOrbState(_vibeOrbState.value.copyWith(hidden: nextHidden));
+  void _toggleVibeControlCenter() {
+    if (!mounted) return;
+    final nextExpanded = resolveVibeControlCenterToggleTarget(
+      currentExpanded: _vibeControlCenterExpanded.value,
+      useVibeMacOSChrome: _useVibeMacOSChrome,
+      hotkeyRecording: _vibeHotkeyRecording,
+      pipActive: _vibePipController.isActive || stateGlobal.vibePipMode.isTrue,
+    );
+    if (nextExpanded == null) return;
+    _setVibeControlCenterExpanded(nextExpanded);
   }
 
   void _recallVibeOrb() {
@@ -1096,14 +1106,24 @@ class _RemotePageState extends State<RemotePage>
     if (_isWindowBlur && !_vibePipController.isActive) return false;
     if (event is! KeyDownEvent) return false;
 
-    if (_vibeDiagnosticsOpen.value &&
-        event.logicalKey == LogicalKeyboardKey.escape) {
-      _setVibeDiagnosticsOpen(false);
-      return true;
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (_vibeDiagnosticsOpen.value) {
+        _setVibeDiagnosticsOpen(false);
+        return true;
+      }
+      if (_vibeControlCenterExpanded.value) {
+        _setVibeControlCenterExpanded(false);
+        return true;
+      }
     }
 
-    final primaryWidget = FocusManager.instance.primaryFocus?.context?.widget;
-    if (primaryWidget is EditableText) return false;
+    final focusContext = FocusManager.instance.primaryFocus?.context;
+    if (focusContext != null &&
+        (focusContext.widget is EditableText ||
+            focusContext.findAncestorWidgetOfExactType<EditableText>() !=
+                null)) {
+      return false;
+    }
 
     final pressed = HardwareKeyboard.instance.logicalKeysPressed;
     final matched = _vibeHotkeyConfig.value.matchEvent(
@@ -1120,7 +1140,7 @@ class _RemotePageState extends State<RemotePage>
         _triggerVibeEscapeGrab();
         return true;
       case VibeHotkeyAction.toggleOrb:
-        _toggleVibeOrbVisibility();
+        _toggleVibeControlCenter();
         return true;
       case VibeHotkeyAction.togglePip:
         unawaited(_toggleVibePipMode());
@@ -1686,6 +1706,7 @@ class _RemotePageState extends State<RemotePage>
       _tabStateSubscription?.cancel();
       WidgetsBinding.instance.removeObserver(this);
     }
+    _vibeCachedCoverNotifier.dispose();
     super.dispose();
     debugPrint("REMOTE PAGE dispose session $sessionId ${widget.id}");
 
@@ -1907,6 +1928,18 @@ class _RemotePageState extends State<RemotePage>
     ));
   }
 
+  Future<void> _loadCachedCoverForSession() async {
+    Uint8List? coverBytes;
+    try {
+      coverBytes =
+          await VibeDeviceCoverStore.readCachedCoverBytesFromDisk(widget.id);
+    } catch (_) {
+      coverBytes = null;
+    }
+    if (!mounted) return;
+    _vibeCachedCoverNotifier.value = coverBytes;
+  }
+
   Widget _buildVibeDisplayTabBar({
     required VibeHotkeyConfig hotkeyConfig,
     required bool showOrbRecallButton,
@@ -1920,6 +1953,10 @@ class _RemotePageState extends State<RemotePage>
       showOrbRecallButton: showOrbRecallButton,
       orbShortcutHint: hotkeyConfig.toggleOrb.formatMacKeycaps(),
       onRecallOrb: _recallVibeOrb,
+      controlCenterExpanded: _vibeControlCenterExpanded.value,
+      onToggleControlCenter: () =>
+          _setVibeControlCenterExpanded(!_vibeControlCenterExpanded.value),
+      sessionStartedAt: _vibeSessionStartedAt,
       switchPrevShortcutHintOverride:
           hotkeyConfig.switchDisplayPrev?.formatMacKeycaps() ?? '',
       switchNextShortcutHintOverride:
@@ -2041,12 +2078,21 @@ class _RemotePageState extends State<RemotePage>
                           _ffi.ffiModel.pi.isSet.isFalse) {
                         return const SizedBox.shrink();
                       }
+                      final controlCenterExpanded =
+                          _vibeControlCenterExpanded.value;
+                      // Only subscribe to 2s diagnostics polling while expanded.
+                      final backupRelay = resolveVibeControlCenterBackupRelayState(
+                        snapshot: controlCenterExpanded
+                            ? _vibeDiagnosticsSnapshot.value
+                            : VibeP2pDiagnosticsSnapshot.empty,
+                        forceRelay: widget.forceRelay,
+                      );
                       return VibeFloatingControlCenter(
                         id: widget.id,
                         ffi: _ffi,
                         orbState: _vibeOrbState.value,
                         hotkeyConfig: hotkeyConfig,
-                        expanded: _vibeControlCenterExpanded.value,
+                        expanded: controlCenterExpanded,
                         onExpandedChanged: _setVibeControlCenterExpanded,
                         onOrbStateChanged: _updateVibeOrbState,
                         onHotkeyConfigChanged: _updateVibeHotkeyConfig,
@@ -2056,6 +2102,18 @@ class _RemotePageState extends State<RemotePage>
                         onOpenPortForward: () =>
                             unawaited(_openVibePortForwardPopover()),
                         onNativeMetalConfigChanged: _scheduleVibeMetalCanvasSync,
+                        onDisconnect: closeConnection,
+                        onSwitchNextDisplay: () => _ffi.shortcutModel
+                            .onTriggered(kShortcutActionSwitchDisplayNext),
+                        topOffset: resolveVibeCanvasOverlayTopOffset(
+                          baseTop: 8,
+                          useFullscreenTopBarOverlay:
+                              _useFullscreenOverlayDisplayTabBar,
+                        ),
+                        backupRelayEnabled: backupRelay.enabled,
+                        backupRelayAvailable: backupRelay.available,
+                        onToggleBackupRelay: (enabled) =>
+                            unawaited(_handleVibeToggleTempForceRelay(enabled)),
                         activePortForwardCount:
                             _vibeActivePortForwardCount.value,
                         forceRelay: widget.forceRelay,
@@ -2187,21 +2245,25 @@ class _RemotePageState extends State<RemotePage>
                     return Positioned.fill(
                       child: ColoredBox(
                         color: isDark ? Colors.black45 : Colors.black12,
-                        child: VibeReconnectCapsule(
-                          state: reconnectState,
-                          onRetryNow: () => _ffi.ffiModel.reconnect(
-                            _ffi.dialogManager,
-                            sessionId,
-                            reconnectState.forceRelay ||
-                                (widget.forceRelay ?? false),
-                            silent: true,
+                        child: ValueListenableBuilder<Uint8List?>(
+                          valueListenable: _vibeCachedCoverNotifier,
+                          builder: (_, coverBytes, __) => VibeReconnectCapsule(
+                            state: reconnectState,
+                            coverBytes: coverBytes,
+                            onRetryNow: () => _ffi.ffiModel.reconnect(
+                              _ffi.dialogManager,
+                              sessionId,
+                              reconnectState.forceRelay ||
+                                  (widget.forceRelay ?? false),
+                              silent: true,
+                            ),
+                            onSwitchRelay: () =>
+                                _ffi.ffiModel.requestVibeSwitchToRelay(
+                              _ffi.dialogManager,
+                              sessionId,
+                            ),
+                            onClose: closeConnection,
                           ),
-                          onSwitchRelay: () =>
-                              _ffi.ffiModel.requestVibeSwitchToRelay(
-                            _ffi.dialogManager,
-                            sessionId,
-                          ),
-                          onClose: closeConnection,
                         ),
                       ),
                     );
@@ -2318,9 +2380,11 @@ class _RemotePageState extends State<RemotePage>
               final showOrbRecallButton = _vibeOrbState.value.hidden;
               final inputEscaped = _vibeInputEscaped.value;
               final diagnosticsOpen = _vibeDiagnosticsOpen.value;
+              final controlCenterExpanded = _vibeControlCenterExpanded.value;
               return VibeFullscreenTopBarOverlay(
                 inputEscaped: inputEscaped,
                 diagnosticsOpen: diagnosticsOpen,
+                controlCenterExpanded: controlCenterExpanded,
                 barBuilder: (onPopupMenuOpenChanged) => _buildVibeDisplayTabBar(
                   hotkeyConfig: hotkeyConfig,
                   showOrbRecallButton: showOrbRecallButton,
@@ -2690,6 +2754,36 @@ class ImagePaint extends StatefulWidget {
 
   @override
   State<StatefulWidget> createState() => _ImagePaintState();
+}
+
+/// Resolves the backup-relay switch state for the macOS Control Center from
+/// the live P2P diagnostics snapshot and session-level `forceRelay` policy.
+@visibleForTesting
+({bool enabled, bool available}) resolveVibeControlCenterBackupRelayState({
+  required VibeP2pDiagnosticsSnapshot snapshot,
+  bool? forceRelay,
+}) {
+  final policyLocked = snapshot.policyRelay || (forceRelay == true);
+  return (
+    enabled: snapshot.tempForceRelay || policyLocked,
+    available: !policyLocked,
+  );
+}
+
+/// Resolves the next expanded state for the macOS cascading Control Center
+/// when `⌃⌥G` (or toolbar toggle) is triggered. Returns `null` when suppressed
+/// by platform chrome, hotkey recording, or Picture-in-Picture guards.
+@visibleForTesting
+bool? resolveVibeControlCenterToggleTarget({
+  required bool currentExpanded,
+  required bool useVibeMacOSChrome,
+  required bool hotkeyRecording,
+  required bool pipActive,
+}) {
+  if (!useVibeMacOSChrome || hotkeyRecording || pipActive) {
+    return null;
+  }
+  return !currentExpanded;
 }
 
 /// Resolves the raster resize scale and macOS Retina `pHYs` backing scale for a

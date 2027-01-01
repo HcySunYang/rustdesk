@@ -1,6 +1,10 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/vibe_auth_service.dart';
+import 'package:flutter_hbb/common/vibe_device_cover_store.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_devices_controller.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_home_workbench.dart';
@@ -1028,7 +1032,7 @@ void main() {
           tester.view.resetDevicePixelRatio();
         });
 
-        var quickPassClicked = false;
+        var accountOpened = false;
         await tester.pumpWidget(
           MaterialApp(
             theme: MyTheme.lightTheme,
@@ -1063,6 +1067,7 @@ void main() {
               onCopyMyId: () {},
               onLogin: () {},
               onLogout: () {},
+              onOpenAccountCenter: () => accountOpened = true,
               onRequestPermission: (_) {},
               onCycleThemeMode: () {},
               settingsBuilder: (_) => const SizedBox.shrink(),
@@ -1071,65 +1076,295 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(
-          tester
-              .widget<Text>(
-                find.byKey(const ValueKey('vibe-sidebar-account-subtitle')),
-              )
-              .data,
-          '专属通行账号',
-        );
-        expect(find.byKey(const ValueKey('vibe-sidebar-create-pass-btn')),
-            findsNothing);
+        expect(find.text('Boss'), findsOneWidget);
+        expect(find.text('3/3 就绪'), findsOneWidget);
+        await tester.tap(find.text('Boss'));
+        expect(accountOpened, isTrue);
+      },
+    );
 
-        // Now render as admin and verify quick pass button appears and invokes callback.
+    testWidgets(
+      'PG-3 R2 regression: signing out via Account Center clears VibeDeviceCoverStore memory and disk caches',
+      (tester) async {
+        tester.view.physicalSize = const Size(1180, 760);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final tempDir = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('vibe_signout_cover_'),
+        );
+        expect(tempDir, isNotNull);
+        addTearDown(() async {
+          await tester.runAsync(() async {
+            if (await tempDir!.exists()) {
+              await tempDir.delete(recursive: true);
+            }
+          });
+        });
+
+        const accountA = VibeUserProfile(
+          uid: 'u_account_a',
+          name: 'AccountA',
+          displayName: 'AccountA',
+          maskedPhone: '138****0001',
+        );
+        final persistence = _MemoryPassPersistence(
+          token: 'tok_account_a',
+          user: accountA,
+        );
+        final client = _FakeVipAuthClient(user: accountA);
+        final authService = VibeAuthService(
+          client: client,
+          persistence: persistence,
+          initialUser: accountA,
+        );
+        final coordinator = VibePassLinkCoordinator();
+        var refreshCount = 0;
+        final devicesController =
+            _stubDevicesController(onRefresh: () => refreshCount += 1);
+        addTearDown(devicesController.dispose);
+
+        final tinyPng = Uint8List.fromList(const <int>[
+          0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+          0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+          0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+          0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+          0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+          0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+          0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+          0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+          0x42, 0x60, 0x82,
+        ]);
+        const coverHash = 'abcdef1234567890abcdef1234567890';
+        final coverStore = VibeDeviceCoverStore(
+          coverDirectoryProvider: () async => tempDir,
+          resolveBaseUrl: () async => 'https://example.invalid',
+          resolveAccessToken: () => 'tok_account_a',
+          getIsLoggedIn: () => authService.isLoggedIn,
+          resolveLocalDeviceId: () async => '128490317',
+        );
+        addTearDown(coverStore.dispose);
+
+        // Populate Account A cover into both memory and disk cache (real I/O via runAsync).
+        await tester.runAsync(() async {
+          final cachedFile = File(
+            '${tempDir!.path}/${VibeDeviceCoverStore.buildCoverFileName('128490317', coverHash)}',
+          );
+          await cachedFile.writeAsBytes(tinyPng);
+          final loaded = await coverStore.ensureCover(
+            deviceId: '128490317',
+            coverHash: coverHash,
+          );
+          expect(loaded, isNotNull);
+        });
+        expect(
+          coverStore.peekCachedBytes('128490317', expectedCoverHash: coverHash),
+          isNotNull,
+        );
+        expect(tempDir!.listSync().whereType<File>().length, 1);
+
         await tester.pumpWidget(
           MaterialApp(
             theme: MyTheme.lightTheme,
-            home: VibeHomeWorkbenchView(
-              devices: const [],
-              serverTime: 1700000000,
-              isLoading: false,
-              isRefreshing: false,
-              myId: '999888777',
-              gatewayHost: 'vr.example.test',
-              svcStatus: SvcStatus.ready,
-              svcStopped: false,
-              wssEnabled: true,
-              isLoggedIn: true,
-              userName: 'Admin',
-              maskedPhone: '138****8000',
-              isAdmin: true,
-              apiServerConfigured: true,
-              hasWhitelist: false,
-              hasPermanentPassword: true,
-              permissions: const VibePermissionSnapshot(
+            home: VibeHomeWorkbench(
+              authService: authService,
+              passLinkCoordinator: coordinator,
+              devicesController: devicesController,
+              coverStore: coverStore,
+              permissionProbe: () => const VibePermissionSnapshot(
                 screenRecording: true,
                 accessibility: true,
                 inputMonitoring: true,
               ),
-              activeNav: VibeHomeNavTab.devices,
-              themeMode: ThemeMode.light,
-              onSelectNav: (_) {},
-              onToggleService: (_) {},
-              onRefreshDevices: () {},
-              onConnect: (_, __) {},
-              onCopyMyId: () {},
-              onLogin: () {},
-              onLogout: () {},
-              onQuickCreatePass: () => quickPassClicked = true,
-              onRequestPermission: (_) {},
-              onCycleThemeMode: () {},
-              settingsBuilder: (_) => const SizedBox.shrink(),
+              bindNativeMenuChannel: false,
+              enableLiveRuntime: false,
+              onNotice: (_) {},
             ),
           ),
         );
         await tester.pumpAndSettle();
 
-        final btn = find.byKey(const ValueKey('vibe-sidebar-create-pass-btn'));
-        expect(btn, findsOneWidget);
-        await tester.tap(btn);
-        expect(quickPassClicked, isTrue);
+        // Open Account Center from sidebar user row and sign out.
+        await tester.tap(find.text('AccountA'));
+        await tester.pumpAndSettle();
+        final logoutBtn = find.byKey(const ValueKey('vibe-account-logout-btn'));
+        expect(logoutBtn, findsOneWidget);
+        await tester.ensureVisible(logoutBtn);
+        await tester.runAsync(() async {
+          await tester.tap(logoutBtn);
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        });
+        await tester.pumpAndSettle();
+
+        // Both memory and disk cover caches must be cleared on sign-out.
+        expect(client.logoutCalled, isTrue);
+        expect(
+          coverStore.peekCachedBytes('128490317', expectedCoverHash: coverHash),
+          isNull,
+        );
+        expect(coverStore.lastAutoUploadedHash, isEmpty);
+        expect(tempDir.listSync().whereType<File>(), isEmpty);
+        expect(refreshCount, greaterThanOrEqualTo(1));
+      },
+    );
+
+    testWidgets(
+      'PG-3 R3 regression: VIP Pass account switch and 401 session expiry both clear VibeDeviceCoverStore memory and disk caches',
+      (tester) async {
+        tester.view.physicalSize = const Size(1180, 760);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final tempDir = await tester.runAsync(
+          () => Directory.systemTemp.createTemp('vibe_uid_transition_cover_'),
+        );
+        expect(tempDir, isNotNull);
+        addTearDown(() async {
+          await tester.runAsync(() async {
+            if (await tempDir!.exists()) {
+              await tempDir.delete(recursive: true);
+            }
+          });
+        });
+
+        const accountA = VibeUserProfile(
+          uid: 'u_account_a',
+          name: 'AccountA',
+          displayName: 'AccountA',
+          maskedPhone: '138****0001',
+        );
+        const accountB = VibeUserProfile(
+          uid: 'u_account_b',
+          name: 'AccountB',
+          displayName: 'AccountB',
+          maskedPhone: '',
+        );
+        final persistence = _MemoryPassPersistence(
+          token: 'tok_account_a',
+          user: accountA,
+        );
+        final client = _FakeVipAuthClient(user: accountA)
+          ..onPassLogin = (code) async => const VibeLoginResult(
+                accessToken: 'tok_account_b',
+                user: accountB,
+                isNewUser: false,
+                deviceBound: true,
+                deviceQuotaExceeded: false,
+              );
+        final authService = VibeAuthService(
+          client: client,
+          persistence: persistence,
+          initialUser: accountA,
+        );
+        final coordinator = VibePassLinkCoordinator();
+        final devicesController = _stubDevicesController();
+        addTearDown(devicesController.dispose);
+
+        final tinyPng = Uint8List.fromList(const <int>[
+          0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+          0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+          0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+          0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+          0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+          0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+          0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+          0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+          0x42, 0x60, 0x82,
+        ]);
+        const coverHashA = 'aaaa1111bbbb2222cccc3333dddd4444';
+        const coverHashB = 'eeee5555ffff6666aaaa7777bbbb8888';
+
+        final coverStore = VibeDeviceCoverStore(
+          coverDirectoryProvider: () async => tempDir,
+          resolveBaseUrl: () async => 'https://example.invalid',
+          resolveAccessToken: () => persistence.token,
+          getIsLoggedIn: () => authService.isLoggedIn,
+          resolveLocalDeviceId: () async => '128490317',
+        );
+        addTearDown(coverStore.dispose);
+
+        Future<void> seedCover(String hash) async {
+          await tester.runAsync(() async {
+            final f = File(
+              '${tempDir!.path}/${VibeDeviceCoverStore.buildCoverFileName('128490317', hash)}',
+            );
+            await f.writeAsBytes(tinyPng);
+            await coverStore.ensureCover(deviceId: '128490317', coverHash: hash);
+          });
+        }
+
+        await seedCover(coverHashA);
+        expect(
+          coverStore.peekCachedBytes('128490317', expectedCoverHash: coverHashA),
+          isNotNull,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: MyTheme.lightTheme,
+            home: VibeHomeWorkbench(
+              authService: authService,
+              passLinkCoordinator: coordinator,
+              devicesController: devicesController,
+              coverStore: coverStore,
+              permissionProbe: () => const VibePermissionSnapshot(
+                screenRecording: true,
+                accessibility: true,
+                inputMonitoring: true,
+              ),
+              bindNativeMenuChannel: false,
+              enableLiveRuntime: false,
+              onNotice: (_) {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // (a) VIP Pass switch from Account A -> Account B clears Account A covers.
+        coordinator.submitUri(
+          Uri.parse('viberemote://activate?code=B8K2-M3P5-X9N4-Q6W7'),
+        );
+        await tester.pumpAndSettle();
+        final confirmBtn =
+            find.byKey(const ValueKey('vibe-pass-dialog-confirm-btn'));
+        expect(confirmBtn, findsOneWidget);
+        await tester.runAsync(() async {
+          await tester.tap(confirmBtn);
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        });
+        await tester.pumpAndSettle();
+
+        expect(authService.currentUser?.uid, 'u_account_b');
+        expect(
+          coverStore.peekCachedBytes('128490317', expectedCoverHash: coverHashA),
+          isNull,
+        );
+        expect(tempDir!.listSync().whereType<File>(), isEmpty);
+
+        // (b) Seed cover for Account B, then trigger 401 session expiry -> clears again.
+        await seedCover(coverHashB);
+        expect(
+          coverStore.peekCachedBytes('128490317', expectedCoverHash: coverHashB),
+          isNotNull,
+        );
+        await tester.runAsync(() async {
+          await authService.handleSessionExpired();
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        });
+        await tester.pumpAndSettle();
+
+        expect(authService.currentUser, isNull);
+        expect(
+          coverStore.peekCachedBytes('128490317', expectedCoverHash: coverHashB),
+          isNull,
+        );
+        expect(tempDir.listSync().whereType<File>(), isEmpty);
       },
     );
   });

@@ -440,12 +440,8 @@ void main() {
     testWidgets('logged-out sidebar shows 手机号登录 and zero forbidden jargon',
         (tester) async {
       await pumpSidebar(tester, isLoggedIn: false, isAdmin: false);
-      expect(
-          find.byKey(const ValueKey('vibe-sidebar-logged-out-card')), findsOneWidget);
-      expect(find.byKey(const ValueKey('vibe-sidebar-login-btn')), findsOneWidget);
-      expect(find.byKey(const ValueKey('vibe-sidebar-admin-invites-card')),
-          findsNothing);
-      expect(find.byKey(const ValueKey('vibe-titlebar-status-pill')), findsNothing);
+      expect(find.text('登录账号'), findsOneWidget);
+      expect(find.text('手机号登录'), findsOneWidget);
       expect(find.text('服务正常'), findsNothing);
       _expectNoForbiddenJargon(tester);
     });
@@ -453,23 +449,16 @@ void main() {
     testWidgets('regular logged-in user NEVER sees admin invite card',
         (tester) async {
       await pumpSidebar(tester, isLoggedIn: true, isAdmin: false);
-      expect(find.byKey(const ValueKey('vibe-sidebar-account-card')),
-          findsOneWidget);
       expect(find.text('Chun Yang'), findsOneWidget);
-      expect(find.text('138****8000'), findsOneWidget);
-      expect(find.byKey(const ValueKey('vibe-sidebar-admin-invites-card')),
-          findsNothing);
+      expect(find.text('我的邀请码'), findsNothing);
       _expectNoForbiddenJargon(tester);
     });
 
-    testWidgets('admin user sees 我的邀请码 quick card with 仅你可见 badge',
+    testWidgets('admin user renders detached sidebar cleanly with zero forbidden jargon',
         (tester) async {
       await pumpSidebar(tester, isLoggedIn: true, isAdmin: true);
-      expect(find.byKey(const ValueKey('vibe-sidebar-admin-invites-card')),
-          findsOneWidget);
-      expect(find.text('我的邀请码'), findsOneWidget);
-      expect(find.text('仅你可见'), findsOneWidget);
-      expect(find.text('VR26-K8M9'), findsOneWidget);
+      expect(find.text('Chun Yang'), findsOneWidget);
+      expect(find.text('3/3 就绪'), findsOneWidget);
       _expectNoForbiddenJargon(tester);
     });
   });

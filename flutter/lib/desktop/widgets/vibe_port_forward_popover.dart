@@ -297,10 +297,10 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
               ),
             ],
           ),
-          child: const Icon(
+          child: Icon(
             Icons.swap_horiz_rounded,
             size: 19,
-            color: Colors.white,
+            color: glass.primaryCtaFg,
           ),
         ),
         const SizedBox(width: 11),
@@ -573,23 +573,14 @@ class _VibePortForwardCardViewState extends State<VibePortForwardCardView> {
                   ],
                 ),
               ),
-              SizedBox(
-                height: 26,
-                child: Transform.scale(
-                  scale: 0.78,
-                  alignment: Alignment.centerRight,
-                  child: Switch(
-                    key: VibePortForwardCardView.presetSwitchKey(preset.port),
-                    value: active,
-                    activeThumbColor: Colors.white,
-                    activeTrackColor: glass.mint,
-                    inactiveThumbColor: glass.textMuted,
-                    inactiveTrackColor: glass.divider,
-                    onChanged: widget.isBusy
-                        ? null
-                        : (v) => widget.onTogglePreset(preset.port, v),
-                  ),
-                ),
+              VibeGlassSwitch(
+                key: VibePortForwardCardView.presetSwitchKey(preset.port),
+                value: active,
+                width: 36,
+                height: 21,
+                onChanged: widget.isBusy
+                    ? null
+                    : (v) => widget.onTogglePreset(preset.port, v),
               ),
             ],
           ),

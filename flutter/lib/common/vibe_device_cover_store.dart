@@ -557,6 +557,47 @@ class VibeDeviceCoverStore extends ChangeNotifier {
     return '${safeId}_$safeHash.jpg';
   }
 
+  /// Reads the latest cached cover bytes for [deviceId] directly from the
+  /// shared disk cache (`<appSupportDir>/vibe_covers/<device_id>_*.jpg`).
+  ///
+  /// Designed for multi-window subwindows (such as macOS `RemotePage`) that run
+  /// in a separate Dart isolate and want instant blurred cover transitions on
+  /// connect without network round-trips.
+  static Future<Uint8List?> readCachedCoverBytesFromDisk(
+    String deviceId, {
+    VibeCoverDirectoryProvider? coverDirectoryProvider,
+  }) async {
+    final safeId = _sanitizeDeviceId(deviceId);
+    if (safeId.isEmpty) return null;
+    final dir = await (coverDirectoryProvider ?? _defaultCoverDirectory)();
+    if (dir == null) return null;
+    final prefix = '${safeId}_';
+    try {
+      if (!await dir.exists()) return null;
+      final candidates = <File>[];
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is! File) continue;
+        final name = p.basename(entity.path);
+        if (name.startsWith(prefix) && name.endsWith('.jpg')) {
+          candidates.add(entity);
+        }
+      }
+      if (candidates.isEmpty) return null;
+      candidates.sort((a, b) {
+        final ma = a.statSync().modified;
+        final mb = b.statSync().modified;
+        return mb.compareTo(ma);
+      });
+      for (final file in candidates) {
+        final bytes = await file.readAsBytes();
+        if (VibeDeviceCoverProcessor.isSupportedCoverImageBytes(bytes)) {
+          return bytes;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
   static String _sanitizeDeviceId(String raw) {
     final trimmed = trimID(raw);
     return trimmed.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '');
@@ -1531,6 +1572,8 @@ class _LiquidGlassCoverSheenPainter extends CustomPainter {
 /// blur (`ImageFiltered`, never per-frame `BackdropFilter`) for connection
 /// transition backgrounds.
 class VibeDeviceCoverView extends StatefulWidget {
+  static const Key offlineDimVeilKey = Key('vibe_device_cover_offline_veil');
+
   const VibeDeviceCoverView({
     super.key,
     required this.store,
@@ -1597,37 +1640,39 @@ class _VibeDeviceCoverViewState extends State<VibeDeviceCoverView> {
           allowStale: true,
         );
         final fallback = VibeDefaultDeviceCover(isDark: dark);
+        Widget cover;
         if (bytes == null || bytes.isEmpty) {
-          return fallback;
-        }
-
-        Widget image = Image.memory(
-          bytes,
-          fit: widget.fit,
-          width: double.infinity,
-          height: double.infinity,
-          gaplessPlayback: true,
-          filterQuality: FilterQuality.medium,
-          errorBuilder: (_, __, ___) => fallback,
-        );
-
-        if (widget.blurSigma > 0.0) {
-          image = ImageFiltered(
-            imageFilter: ui.ImageFilter.blur(
-              sigmaX: widget.blurSigma,
-              sigmaY: widget.blurSigma,
-              tileMode: TileMode.clamp,
-            ),
-            child: image,
+          cover = fallback;
+        } else {
+          cover = Image.memory(
+            bytes,
+            fit: widget.fit,
+            width: double.infinity,
+            height: double.infinity,
+            gaplessPlayback: true,
+            filterQuality: FilterQuality.medium,
+            errorBuilder: (_, __, ___) => fallback,
           );
+
+          if (widget.blurSigma > 0.0) {
+            cover = ImageFiltered(
+              imageFilter: ui.ImageFilter.blur(
+                sigmaX: widget.blurSigma,
+                sigmaY: widget.blurSigma,
+                tileMode: TileMode.clamp,
+              ),
+              child: cover,
+            );
+          }
         }
 
         if (widget.offline) {
-          image = Stack(
+          cover = Stack(
             fit: StackFit.expand,
             children: <Widget>[
-              image,
+              cover,
               ColoredBox(
+                key: VibeDeviceCoverView.offlineDimVeilKey,
                 color: dark
                     ? const Color(0x730F1117)
                     : const Color(0x73F6F7FB),
@@ -1636,7 +1681,7 @@ class _VibeDeviceCoverViewState extends State<VibeDeviceCoverView> {
           );
         }
 
-        return image;
+        return cover;
       },
     );
 

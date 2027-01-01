@@ -321,11 +321,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final sidebarEntry =
-          find.byKey(const ValueKey('vibe-sidebar-contact-entry'));
-      expect(sidebarEntry, findsOneWidget);
-      await tester.tap(sidebarEntry);
-      await tester.pump();
+      // Open S03b top-bar refractive menu and tap "联系与反馈"
+      await tester.tap(find.byIcon(Icons.more_horiz_rounded));
+      await tester.pumpAndSettle();
+      final contactMenuItem = find.text('联系与反馈');
+      expect(contactMenuItem, findsOneWidget);
+      await tester.tap(contactMenuItem);
+      await tester.pumpAndSettle();
       expect(contactOpened, 1);
     });
 

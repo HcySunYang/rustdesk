@@ -138,10 +138,10 @@ class VibeCanvasDropOverlay extends StatelessWidget {
                         ),
                       ],
                     ),
-                    child: const Icon(
+                    child: Icon(
                       Icons.cloud_upload_rounded,
                       size: 24,
-                      color: Colors.white,
+                      color: glass.primaryCtaFg,
                     ),
                   ),
                   const SizedBox(height: 14),

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/vibe_benchmark_recorder.dart';
@@ -590,19 +591,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Online trusted card -> Tailnet 直连
-      expect(
-        find.byKey(const ValueKey('vibe-device-tailnet-pill-111222333')),
-        findsOneWidget,
-      );
-      expect(find.text('Tailnet 直连'), findsOneWidget);
+      // Switch to S02b All Devices cover grid to inspect all cards + Tailnet discovery strip.
+      await tester.tap(find.byKey(const Key('vibe_sidebar_all_devices')));
+      await tester.pumpAndSettle();
 
-      // Offline trusted card -> Tailnet 离线直连 and remains clickable!
-      expect(
-        find.byKey(const ValueKey('vibe-device-tailnet-pill-444555666')),
-        findsOneWidget,
-      );
-      expect(find.text('Tailnet 离线直连'), findsOneWidget);
+      // Offline trusted card remains clickable over Tailnet direct!
       await tester.tap(find.byKey(const ValueKey('vibe-action-desktop-444555666')));
       expect(connectedTarget, '444555666');
 
@@ -616,7 +609,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('同 Tailnet 发现的 Mac'), findsOneWidget);
-      expect(find.text('Lab-MacMini'), findsOneWidget);
+      expect(find.textContaining('Lab-MacMini'), findsOneWidget);
       expect(find.text('ABCD-1234-EF56-7890'), findsNothing);
 
       final connectDiscoveredBtn =
@@ -732,13 +725,344 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.tap(find.byKey(const Key('vibe_sidebar_all_devices')));
+      await tester.pumpAndSettle();
+
       expect(
         find.byKey(const ValueKey('vibe-tailscale-discovered-section')),
         findsOneWidget,
       );
-      expect(find.text('Office-Mac-Dup'), findsNothing);
-      expect(find.text('New-Tailnet-Mac'), findsOneWidget);
+      expect(find.textContaining('Office-Mac-Dup'), findsNothing);
+      expect(find.textContaining('New-Tailnet-Mac'), findsOneWidget);
     });
+
+    testWidgets(
+      'PG-3 R1 regression: All Devices Tailnet discovery strip renders per-peer connect actions when 2+ Macs are discovered (first disabled, second connectable)',
+      (tester) async {
+        tester.view.physicalSize = const Size(1240, 820);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        VibeTailscaleDiscoveredPeer? connected;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: MyTheme.lightTheme,
+            home: VibeL10nScope(
+              locale: VibeLocale.zhCn,
+              strings: VibeL10n.zhCn,
+              child: VibeHomeWorkbenchView(
+                devices: [
+                  _makeDevice(id: '111222333', alias: 'Office-Mac', online: true),
+                ],
+                serverTime: 1700000080,
+                isLoading: false,
+                isRefreshing: false,
+                myId: '999888777',
+                gatewayHost: 'vr.example.test:9443',
+                svcStatus: SvcStatus.ready,
+                svcStopped: false,
+                wssEnabled: true,
+                isLoggedIn: true,
+                userName: 'tester',
+                apiServerConfigured: true,
+                hasWhitelist: true,
+                hasPermanentPassword: true,
+                permissions: const VibePermissionSnapshot(
+                  screenRecording: true,
+                  accessibility: true,
+                  inputMonitoring: true,
+                ),
+                activeNav: VibeHomeNavTab.devices,
+                themeMode: ThemeMode.light,
+                onSelectNav: (_) {},
+                onToggleService: (_) {},
+                onRefreshDevices: () {},
+                onConnect: (_, __) {},
+                onCopyMyId: () {},
+                onLogin: () {},
+                onLogout: () {},
+                onRequestPermission: (_) {},
+                onCycleThemeMode: () {},
+                settingsBuilder: (_) => const SizedBox(),
+                tailscaleRunning: true,
+                tailscalePolicy: VibeTailscalePolicy.auto,
+                tailscaleDiscoveredPeers: const [
+                  VibeTailscaleDiscoveredPeer(
+                    peerId: '701701701',
+                    deviceName: 'Blocked-Mac',
+                    tailscaleIp: '100.64.0.71',
+                    acceptingIncoming: false,
+                    path: 'direct',
+                  ),
+                  VibeTailscaleDiscoveredPeer(
+                    peerId: '702702702',
+                    deviceName: 'Ready-Mac-2',
+                    tailscaleIp: '100.64.0.72',
+                    acceptingIncoming: true,
+                    path: 'direct',
+                  ),
+                ],
+                onConnectTailnetDiscovered: (peer) => connected = peer,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('vibe_sidebar_all_devices')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Blocked-Mac'), findsOneWidget);
+        expect(find.text('Ready-Mac-2'), findsOneWidget);
+
+        // Peer 1 is not accepting incoming -> tapping its button does nothing.
+        final btn1 = find.byKey(
+          const ValueKey('vibe-tailscale-discovered-connect-701701701'),
+        );
+        expect(btn1, findsOneWidget);
+        await tester.ensureVisible(btn1);
+        await tester.tap(btn1);
+        expect(connected, isNull);
+
+        // Peer 2 IS accepting incoming -> tapping connects directly to Peer 2!
+        final btn2 = find.byKey(
+          const ValueKey('vibe-tailscale-discovered-connect-702702702'),
+        );
+        expect(btn2, findsOneWidget);
+        await tester.ensureVisible(btn2);
+        await tester.tap(btn2);
+        expect(connected?.peerId, '702702702');
+      },
+    );
+
+    testWidgets(
+      'PG-3 R2 regression: offline Tailnet-trusted Mac enables all 4 tools in S03a Quick Tools sheet and S02b card context menu',
+      (tester) async {
+        tester.view.physicalSize = const Size(1240, 820);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final actions = <(String, VibeConnectAction)>[];
+        var kvmClicks = 0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: MyTheme.lightTheme,
+            home: VibeL10nScope(
+              locale: VibeLocale.zhCn,
+              strings: VibeL10n.zhCn,
+              child: VibeHomeWorkbenchView(
+                devices: [
+                  _makeDevice(
+                    id: '111222333',
+                    alias: 'Tailnet-Offline-Mac',
+                    online: false,
+                  ),
+                ],
+                serverTime: 1700000080,
+                isLoading: false,
+                isRefreshing: false,
+                myId: '999888777',
+                gatewayHost: 'vr.example.test:9443',
+                svcStatus: SvcStatus.ready,
+                svcStopped: false,
+                wssEnabled: true,
+                isLoggedIn: true,
+                userName: 'tester',
+                apiServerConfigured: true,
+                hasWhitelist: true,
+                hasPermanentPassword: true,
+                permissions: const VibePermissionSnapshot(
+                  screenRecording: true,
+                  accessibility: true,
+                  inputMonitoring: true,
+                ),
+                activeNav: VibeHomeNavTab.devices,
+                themeMode: ThemeMode.light,
+                onSelectNav: (_) {},
+                onToggleService: (_) {},
+                onRefreshDevices: () {},
+                onConnect: (id, action) => actions.add((id, action)),
+                kvmSupported: true,
+                onKvmPrimaryAction: (_) => kvmClicks++,
+                onCopyMyId: () {},
+                onLogin: () {},
+                onLogout: () {},
+                onRequestPermission: (_) {},
+                onCycleThemeMode: () {},
+                settingsBuilder: (_) => const SizedBox(),
+                tailscaleRunning: true,
+                tailscalePolicy: VibeTailscalePolicy.auto,
+                tailscaleTrustedPeerIds: const {'111222333'},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Open S03a Quick Tools sheet via dock "..." button -> File Transfer & KVM are enabled.
+        await tester.tap(find.byKey(const Key('vibe_s01_more_tools_btn')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('vibe_s03a_quick_tools_sheet')), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('vibe-quick-tool-row-file')));
+        await tester.pumpAndSettle();
+        expect(actions, [('111222333', VibeConnectAction.fileTransfer)]);
+
+        // Re-open Quick Tools and verify KVM is enabled too.
+        await tester.tap(find.byKey(const Key('vibe_s01_more_tools_btn')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const ValueKey('vibe-quick-tool-row-kvm')));
+        await tester.pumpAndSettle();
+        expect(kvmClicks, 1);
+
+        // 2. Switch to S02b All Devices grid and right-click the offline Tailnet card.
+        await tester.tap(find.byKey(const Key('vibe_sidebar_all_devices')));
+        await tester.pumpAndSettle();
+        final card = find.byKey(const ValueKey('vibe-all-device-card-111222333'));
+        expect(card, findsOneWidget);
+        await tester.tap(card, buttons: kSecondaryMouseButton);
+        await tester.pumpAndSettle();
+
+        // All 4 connect actions must appear in the context menu; tap Terminal.
+        expect(find.text(VibeL10n.zhCn.workbenchActionDesktop), findsWidgets);
+        expect(find.text(VibeL10n.zhCn.workbenchActionFileTransfer), findsOneWidget);
+        expect(find.text(VibeL10n.zhCn.workbenchActionTerminal), findsOneWidget);
+        expect(find.text(VibeL10n.zhCn.workbenchActionPortForward), findsOneWidget);
+        await tester.tap(find.text(VibeL10n.zhCn.workbenchActionTerminal));
+        await tester.pumpAndSettle();
+        expect(
+          actions,
+          [
+            ('111222333', VibeConnectAction.fileTransfer),
+            ('111222333', VibeConnectAction.terminal),
+          ],
+        );
+      },
+    );
+
+    testWidgets(
+      'PG-3 R5 regression: Tailnet discovery shows when remoteDevices is empty, hides when Tailscale is inactive, and falls back to displayName/displayAddress when deviceName is empty',
+      (tester) async {
+        tester.view.physicalSize = const Size(1240, 820);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        VibeTailscaleDiscoveredPeer? connected;
+        const unnamedPeer = VibeTailscaleDiscoveredPeer(
+          peerId: '808808808',
+          deviceName: '',
+          tailscaleIp: '100.64.0.88',
+          listenPort: 21118,
+          acceptingIncoming: true,
+          path: 'direct',
+        );
+
+        Widget buildView({
+          required bool tailscaleRunning,
+          required VibeTailscalePolicy policy,
+        }) =>
+            MaterialApp(
+              theme: MyTheme.lightTheme,
+              home: VibeL10nScope(
+                locale: VibeLocale.zhCn,
+                strings: VibeL10n.zhCn,
+                child: VibeHomeWorkbenchView(
+                  devices: const [],
+                  serverTime: 1700000080,
+                  isLoading: false,
+                  isRefreshing: false,
+                  myId: '999888777',
+                  gatewayHost: 'vr.example.test:9443',
+                  svcStatus: SvcStatus.ready,
+                  svcStopped: false,
+                  wssEnabled: true,
+                  isLoggedIn: false,
+                  userName: '',
+                  apiServerConfigured: true,
+                  hasWhitelist: false,
+                  hasPermanentPassword: false,
+                  permissions: const VibePermissionSnapshot(
+                    screenRecording: true,
+                    accessibility: true,
+                    inputMonitoring: true,
+                  ),
+                  activeNav: VibeHomeNavTab.devices,
+                  themeMode: ThemeMode.light,
+                  onSelectNav: (_) {},
+                  onToggleService: (_) {},
+                  onRefreshDevices: () {},
+                  onConnect: (_, __) {},
+                  onCopyMyId: () {},
+                  onLogin: () {},
+                  onLogout: () {},
+                  onRequestPermission: (_) {},
+                  onCycleThemeMode: () {},
+                  settingsBuilder: (_) => const SizedBox(),
+                  tailscaleRunning: tailscaleRunning,
+                  tailscalePolicy: policy,
+                  tailscaleDiscoveredPeers: const [unnamedPeer],
+                  onConnectTailnetDiscovered: (peer) => connected = peer,
+                ),
+              ),
+            );
+
+        // 1. Active Tailscale with 0 account devices renders discovered peer directly with displayName + displayAddress fallback.
+        await tester.pumpWidget(
+          buildView(
+            tailscaleRunning: true,
+            policy: VibeTailscalePolicy.auto,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey('vibe-tailscale-discovered-section')),
+          findsOneWidget,
+        );
+        expect(find.text('808808808'), findsOneWidget);
+        expect(find.text('100.64.0.88:21118'), findsOneWidget);
+        await tester.tap(
+          find.byKey(const ValueKey('vibe-tailscale-discovered-connect-808808808')),
+        );
+        expect(connected?.peerId, '808808808');
+
+        // 2. Disabling Tailscale policy hides stale discovered peers cleanly.
+        await tester.pumpWidget(
+          buildView(
+            tailscaleRunning: true,
+            policy: VibeTailscalePolicy.off,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('vibe-tailscale-discovered-section')),
+          findsNothing,
+        );
+
+        // 3. Stopped Tailscale daemon also hides stale discovered peers cleanly.
+        await tester.pumpWidget(
+          buildView(
+            tailscaleRunning: false,
+            policy: VibeTailscalePolicy.auto,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('vibe-tailscale-discovered-section')),
+          findsNothing,
+        );
+      },
+    );
   });
 
   group('VibeTailscaleSettingsCard', () {

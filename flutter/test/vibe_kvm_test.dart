@@ -3,11 +3,13 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_devices_controller.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_home_workbench.dart';
 import 'package:flutter_hbb/desktop/pages/vibe_kvm_controller.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_kvm_setup_dialog.dart';
+import 'package:flutter_hbb/desktop/widgets/vibe_workbench_glass_views.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -1308,7 +1310,7 @@ void main() {
       await tester.drag(deadzoneSlider, const Offset(-300, 0));
       await tester.pumpAndSettle();
 
-      final prefDeadzoneSwitch = tester.widget<Switch>(
+      final prefDeadzoneSwitch = tester.widget<VibeGlassSwitch>(
         find.byKey(const ValueKey('vibe-kvm-pref-corner-deadzone')),
       );
       expect(prefDeadzoneSwitch.value, isFalse);
@@ -1326,7 +1328,7 @@ void main() {
         ),
         findsOneWidget,
       );
-      final restoredSwitch = tester.widget<Switch>(
+      final restoredSwitch = tester.widget<VibeGlassSwitch>(
         find.byKey(const ValueKey('vibe-kvm-pref-corner-deadzone')),
       );
       expect(restoredSwitch.value, isTrue);
@@ -1437,18 +1439,193 @@ void main() {
         ),
       );
 
-      expect(find.byKey(ValueKey('vibe-kvm-banner-active-${mac.id}')), findsOneWidget);
+      expect(find.text('Input Share Active'), findsOneWidget);
       expect(find.byKey(ValueKey('vibe-action-kvm-${mac.id}')), findsOneWidget);
-      // Mobile device card must NOT show macOS Input Share controls.
       expect(find.byKey(ValueKey('vibe-action-kvm-${phone.id}')), findsNothing);
 
       await tester.tap(find.byKey(ValueKey('vibe-action-kvm-${mac.id}')));
-      await tester.tap(find.byKey(ValueKey('vibe-kvm-layout-${mac.id}')));
+      await tester.tap(find.byKey(const Key('vibe_sidebar_kvm')));
       await tester.pump();
       expect(primaryTapped, isTrue);
       expect(configTapped, isTrue);
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets(
+      'PG-3 R4 regression: enforces macOS KVM eligibility & kvmSupported across S01, S02b, S03a, and sidebar',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 820);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final mac = VibeDeviceItem(
+          id: '111222333',
+          alias: 'Work MacBook Pro',
+          hostname: 'work-mbp',
+          username: 'dev',
+          platform: 'macOS',
+          os: 'macOS 15.3',
+          cpu: 'Apple M3 Max',
+          memory: '64 GB',
+          version: '1.5.4',
+          inAddressBook: true,
+          online: true,
+          lastHeartbeatAt: 1700000060,
+          presenceSource: VibePresenceSource.vrApi,
+          vrApiBacked: true,
+        );
+        final phone = VibeDeviceItem(
+          id: '444555666',
+          alias: 'My iPhone',
+          hostname: 'iphone',
+          username: 'dev',
+          platform: 'iOS',
+          os: 'iOS 18',
+          cpu: 'A18 Pro',
+          memory: '8 GB',
+          version: '1.5.4',
+          inAddressBook: true,
+          online: true,
+          lastHeartbeatAt: 1700000060,
+          presenceSource: VibePresenceSource.vrApi,
+          vrApiBacked: true,
+        );
+
+        expect(isVibeMacOsKvmEligibleDevice(mac), isTrue);
+        expect(isVibeMacOsKvmEligibleDevice(phone), isFalse);
+
+        final primaryTargets = <String>[];
+        final configTargets = <String>[];
+
+        Widget buildWorkbench({
+          required List<VibeDeviceItem> devices,
+          required bool kvmSupported,
+        }) =>
+            VibeL10nScope(
+              locale: VibeLocale.zhCn,
+              strings: VibeL10n.zhCn,
+              child: MaterialApp(
+                theme: MyTheme.lightTheme,
+                home: VibeHomeWorkbenchView(
+                  devices: devices,
+                  serverTime: 1700000080,
+                  isLoading: false,
+                  isRefreshing: false,
+                  myId: '999888777',
+                  gatewayHost: 'vr.example.test:9443',
+                  svcStatus: SvcStatus.ready,
+                  svcStopped: false,
+                  wssEnabled: true,
+                  isLoggedIn: true,
+                  userName: 'tester',
+                  apiServerConfigured: true,
+                  hasWhitelist: true,
+                  hasPermanentPassword: true,
+                  permissions: const VibePermissionSnapshot(
+                    screenRecording: true,
+                    accessibility: true,
+                    inputMonitoring: true,
+                  ),
+                  activeNav: VibeHomeNavTab.devices,
+                  themeMode: ThemeMode.light,
+                  onSelectNav: (_) {},
+                  onToggleService: (_) {},
+                  onRefreshDevices: () {},
+                  onConnect: (_, __) {},
+                  onCopyMyId: () {},
+                  onLogin: () {},
+                  onLogout: () {},
+                  onRequestPermission: (_) {},
+                  onCycleThemeMode: () {},
+                  settingsBuilder: (_) => const SizedBox(),
+                  kvmSupported: kvmSupported,
+                  onKvmPrimaryAction: (d) => primaryTargets.add(d.id),
+                  onKvmConfigure: (d) => configTargets.add(d.id),
+                ),
+              ),
+            );
+
+        // 1. Account with Mac + iPhone (kvmSupported: true): select iPhone on S01.
+        await tester.pumpWidget(
+          buildWorkbench(devices: [mac, phone], kvmSupported: true),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(VibeDetachedGlassSidebar.deviceNavKey(phone.id)));
+        await tester.pumpAndSettle();
+
+        // S01 dock omits KVM chip for iPhone.
+        expect(find.byKey(ValueKey('vibe-action-kvm-${phone.id}')), findsNothing);
+
+        // S03a Quick Tools omits both KVM tool row and KVM topology row for iPhone.
+        await tester.tap(find.byKey(VibeDeviceHeroStageView.moreToolsBtnKey));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('vibe-quick-tool-row-kvm')), findsNothing);
+        expect(
+          find.text(VibeL10n.zhCn.workbenchQuickToolsKvmLayoutTitle),
+          findsNothing,
+        );
+        await tester.tapAt(const Offset(10, 10));
+        await tester.pumpAndSettle();
+
+        // Clicking sidebar KVM while iPhone is selected routes to eligible Mac, NEVER iPhone.
+        await tester.tap(find.byKey(VibeDetachedGlassSidebar.kvmNavKey));
+        await tester.pump();
+        expect(configTargets, [mac.id]);
+        expect(primaryTargets, isEmpty);
+
+        // S02b All Devices shows KVM capsule on Mac card and hides it on iPhone card.
+        await tester.tap(find.byKey(VibeDetachedGlassSidebar.allDevicesNavKey));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(ValueKey('vibe-all-device-kvm-${mac.id}')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(ValueKey('vibe-all-device-kvm-${phone.id}')),
+          findsNothing,
+        );
+
+        // 2. When kvmSupported == false, all 4 KVM entry points are omitted/disabled even for a Mac.
+        primaryTargets.clear();
+        configTargets.clear();
+        await tester.pumpWidget(
+          buildWorkbench(devices: [mac], kvmSupported: false),
+        );
+        await tester.pumpAndSettle();
+
+        // Still on S02b All Devices: KVM capsule on Mac card is now omitted.
+        expect(
+          find.byKey(ValueKey('vibe-all-device-kvm-${mac.id}')),
+          findsNothing,
+        );
+
+        // Switch to S01 Mac detail: dock chip, sidebar badge/action, and S03a rows all omit/disable KVM.
+        await tester.tap(find.byKey(VibeDetachedGlassSidebar.deviceNavKey(mac.id)));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(ValueKey('vibe-action-kvm-${mac.id}')), findsNothing);
+        expect(
+          find.text(VibeL10n.zhCn.workbenchStatusReadyBadge),
+          findsNothing,
+        );
+        await tester.tap(find.byKey(VibeDetachedGlassSidebar.kvmNavKey));
+        await tester.pump();
+        expect(configTargets, isEmpty);
+        expect(primaryTargets, isEmpty);
+
+        await tester.tap(find.byKey(VibeDeviceHeroStageView.moreToolsBtnKey));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('vibe-quick-tool-row-kvm')), findsNothing);
+        expect(
+          find.text(VibeL10n.zhCn.workbenchQuickToolsKvmLayoutTitle),
+          findsNothing,
+        );
+      },
+    );
 
     testWidgets(
         'permission dialog checks Accessibility & Input Monitoring without falsely requiring Screen Recording',

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:bot_toast/bot_toast.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -1204,6 +1205,7 @@ class VibeGlassLoadingCard extends StatefulWidget {
     this.cancelLabel,
     this.onCancel,
     this.coverBytes,
+    this.coverBytesListenable,
     this.backgroundCover,
   });
 
@@ -1219,8 +1221,13 @@ class VibeGlassLoadingCard extends StatefulWidget {
   /// the connecting card to eliminate blank-screen flash before first video frame.
   final Uint8List? coverBytes;
 
+  /// Optional reactive cover bytes source so the connecting card can mount
+  /// synchronously and reveal the cached blurred cover in-place once disk I/O
+  /// finishes (eliminating any async overlay race with password/takeover/error dialogs).
+  final ValueListenable<Uint8List?>? coverBytesListenable;
+
   /// Optional custom cover widget blurred behind the connecting card (takes
-  /// precedence over [coverBytes]).
+  /// precedence over [coverBytes] and [coverBytesListenable]).
   final Widget? backgroundCover;
 
   @override
@@ -1252,8 +1259,6 @@ class _VibeGlassLoadingCardState extends State<VibeGlassLoadingCard> {
     final l10n = context.vibeL10n;
     final resolvedTitle =
         widget.title.trim().isEmpty ? l10n.dialogLoadingFallback : widget.title;
-    final hasCover = widget.backgroundCover != null ||
-        (widget.coverBytes != null && widget.coverBytes!.isNotEmpty);
 
     final card = _VibeGlassConnectionCard(
       title: resolvedTitle,
@@ -1271,6 +1276,25 @@ class _VibeGlassLoadingCardState extends State<VibeGlassLoadingCard> {
       ],
     );
 
+    Widget buildWithCover(Uint8List? liveBytes) {
+      final effectiveBytes =
+          (liveBytes != null && liveBytes.isNotEmpty) ? liveBytes : widget.coverBytes;
+      final hasCover = widget.backgroundCover != null ||
+          (effectiveBytes != null && effectiveBytes.isNotEmpty);
+      return hasCover
+          ? Stack(
+              fit: StackFit.expand,
+              children: [
+                _VibeBlurredCoverBackdrop(
+                  coverBytes: effectiveBytes,
+                  backgroundCover: widget.backgroundCover,
+                ),
+                card,
+              ],
+            )
+          : card;
+    }
+
     return FocusScope(
       node: _scopeNode,
       autofocus: true,
@@ -1283,18 +1307,12 @@ class _VibeGlassLoadingCardState extends State<VibeGlassLoadingCard> {
         }
         return KeyEventResult.ignored;
       },
-      child: hasCover
-          ? Stack(
-              fit: StackFit.expand,
-              children: [
-                _VibeBlurredCoverBackdrop(
-                  coverBytes: widget.coverBytes,
-                  backgroundCover: widget.backgroundCover,
-                ),
-                card,
-              ],
+      child: widget.coverBytesListenable != null
+          ? ValueListenableBuilder<Uint8List?>(
+              valueListenable: widget.coverBytesListenable!,
+              builder: (_, liveBytes, __) => buildWithCover(liveBytes),
             )
-          : card,
+          : buildWithCover(null),
     );
   }
 }
@@ -1309,6 +1327,7 @@ class VibeGlassReconnectCard extends StatelessWidget {
     required this.onRetryNow,
     required this.onSwitchRelay,
     required this.onClose,
+    this.coverBytes,
     this.cardKey,
     this.retryButtonKey,
     this.relayButtonKey,
@@ -1320,6 +1339,7 @@ class VibeGlassReconnectCard extends StatelessWidget {
   final VoidCallback onRetryNow;
   final VoidCallback onSwitchRelay;
   final VoidCallback onClose;
+  final Uint8List? coverBytes;
   final Key? cardKey;
   final Key? retryButtonKey;
   final Key? relayButtonKey;
@@ -1398,12 +1418,22 @@ class VibeGlassReconnectCard extends StatelessWidget {
       ),
     ];
 
-    return _VibeGlassConnectionCard(
+    final card = _VibeGlassConnectionCard(
       cardKey: cardKey,
       title: headline,
       subtitle: reason.isNotEmpty ? reason : null,
       actions: actions,
     );
+    if (coverBytes != null && coverBytes!.isNotEmpty) {
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          _VibeBlurredCoverBackdrop(coverBytes: coverBytes),
+          card,
+        ],
+      );
+    }
+    return card;
   }
 }
 

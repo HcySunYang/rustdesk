@@ -11,6 +11,7 @@ import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/vibe_control_center_state.dart';
 import 'package:flutter_hbb/common/vibe_display_utils.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
+import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
@@ -1302,8 +1303,8 @@ void main() {
       );
       await tester.pump();
 
-      // Collapsed: qualityMonitorModel has NO listener attached from VibeFloatingControlCenter!
-      expect(find.byKey(VibeControlCenterView.orbKey), findsOneWidget);
+      // Collapsed: zero floating orb occlusion and zero qualityMonitorModel listeners!
+      expect(find.byKey(VibeControlCenterView.orbKey), findsNothing);
       expect(find.byKey(VibeControlCenterView.panelKey), findsNothing);
       // ignore: invalid_use_of_protected_member
       expect(fakeFfi.qualityMonitorModel.hasListeners, isFalse);
@@ -1314,22 +1315,33 @@ void main() {
       // ignore: invalid_use_of_protected_member
       expect(fakeFfi.qualityMonitorModel.hasListeners, isFalse);
 
-      // Expand panel -> ListenableBuilder attaches and reflects live qualityMonitorModel.show
+      // Expand panel -> ListenableBuilder attaches and Dev Tools cascading submenu reflects live HUD state
       outerSetState(() => expanded = true);
       await tester.pumpAndSettle();
       expect(find.byKey(VibeControlCenterView.panelKey), findsOneWidget);
       // ignore: invalid_use_of_protected_member
       expect(fakeFfi.qualityMonitorModel.hasListeners, isTrue);
 
-      final hudSwitchOn =
-          tester.widget<Switch>(find.byKey(VibeControlCenterView.hudSwitchKey));
+      await tester.tap(
+        find.byKey(
+          VibeControlCenterView.submenuTriggerKey(
+            VibeControlCenterSubmenu.devTools,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final hudSwitchOn = tester.widget<VibeGlassSwitch>(
+        find.byKey(VibeControlCenterView.hudSwitchKey),
+      );
       expect(hudSwitchOn.value, isTrue);
 
       fakeFfi.qualityMonitorModel.setShow(false);
       await tester.pump();
 
-      final hudSwitchOff =
-          tester.widget<Switch>(find.byKey(VibeControlCenterView.hudSwitchKey));
+      final hudSwitchOff = tester.widget<VibeGlassSwitch>(
+        find.byKey(VibeControlCenterView.hudSwitchKey),
+      );
       expect(hudSwitchOff.value, isFalse);
 
       // Collapse again -> listener is detached!
@@ -1404,10 +1416,6 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text(expectedStrings.ccAutoHiDpiTitle), findsOneWidget);
-        expect(
-          find.text(expectedStrings.ccCapsLockPassthroughTitle),
-          findsOneWidget,
-        );
 
         final autoSwitch = find.byKey(VibeControlCenterView.autoMatchHiDpiSwitchKey);
         await tester.ensureVisible(autoSwitch);
@@ -1415,13 +1423,27 @@ void main() {
         await tester.pumpAndSettle();
         expect(autoHiDpi, isTrue);
 
+        // Switch cascading submenu to Keyboard & Clipboard
+        await tester.tap(
+          find.byKey(
+            VibeControlCenterView.submenuTriggerKey(
+              VibeControlCenterSubmenu.keyboard,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.text(expectedStrings.ccCapsLockPassthroughTitle),
+          findsOneWidget,
+        );
+
         final capsSwitch = find.byKey(VibeControlCenterView.capsLockSwitchKey);
         await tester.ensureVisible(capsSwitch);
         await tester.tap(capsSwitch);
         await tester.pumpAndSettle();
         expect(capsLock, isFalse);
 
-        // Now verify VibeLocalSettingsView renders both switches in this locale
+        // Now verify VibeLocalSettingsView renders both switches across General & Shortcuts tabs
         var settingsAutoHiDpi = false;
         var settingsCapsLock = true;
         await tester.pumpWidget(
@@ -1468,16 +1490,23 @@ void main() {
           find.text(expectedStrings.settingsAutoHiDpiTitle),
           findsOneWidget,
         );
-        expect(
-          find.text(expectedStrings.settingsCapsLockPassthroughTitle),
-          findsOneWidget,
-        );
 
         final sAuto = find.byKey(VibeLocalSettingsView.autoMatchHiDpiSwitchKey);
         await tester.ensureVisible(sAuto);
         await tester.tap(sAuto);
         await tester.pumpAndSettle();
         expect(settingsAutoHiDpi, isTrue);
+
+        await tester.tap(
+          find.byKey(
+            VibeLocalSettingsView.tabKey(VibeLocalSettingsTab.shortcuts),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.text(expectedStrings.settingsCapsLockPassthroughTitle),
+          findsOneWidget,
+        );
 
         final sCaps =
             find.byKey(VibeLocalSettingsView.capsLockPassthroughSwitchKey);

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -39,6 +40,12 @@ class VibeFloatingControlCenter extends StatefulWidget {
     this.onEnsureGrabInputSource,
     this.onOpenPortForward,
     this.onNativeMetalConfigChanged,
+    this.onDisconnect,
+    this.onSwitchNextDisplay,
+    this.topOffset = 8.0,
+    this.backupRelayEnabled = false,
+    this.backupRelayAvailable = true,
+    this.onToggleBackupRelay,
     this.activePortForwardCount = 0,
     this.forceRelay,
     this.loginMethod = '',
@@ -57,6 +64,12 @@ class VibeFloatingControlCenter extends StatefulWidget {
   final Future<void> Function()? onEnsureGrabInputSource;
   final VoidCallback? onOpenPortForward;
   final VoidCallback? onNativeMetalConfigChanged;
+  final VoidCallback? onDisconnect;
+  final VoidCallback? onSwitchNextDisplay;
+  final double topOffset;
+  final bool backupRelayEnabled;
+  final bool backupRelayAvailable;
+  final ValueChanged<bool>? onToggleBackupRelay;
   final int activePortForwardCount;
   final bool? forceRelay;
   final String loginMethod;
@@ -600,6 +613,23 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
           isOriginalViewStyle: _viewStyle == kRemoteViewStyleOriginal,
           activeDisplay: activeDisplay,
           activeDisplayPhysicalHiDpi: activeDisplayPhysicalHiDpi,
+          displayCount: pi.displays.length,
+          currentDisplayLabel: currentIdx >= 0 && currentIdx < pi.displays.length
+              ? formatDisplayTabLabel(
+                  currentIdx,
+                  isPrimary: currentIdx ==
+                      resolvePrimaryDisplayIndex(
+                        pi.displays.toList(growable: false),
+                      ),
+                )
+              : null,
+          onSwitchNextDisplay:
+              pi.displays.length > 1 ? widget.onSwitchNextDisplay : null,
+          onDisconnect: widget.onDisconnect,
+          topOffset: widget.topOffset,
+          backupRelayEnabled: widget.backupRelayEnabled,
+          backupRelayAvailable: widget.backupRelayAvailable,
+          onToggleBackupRelay: widget.onToggleBackupRelay,
           resolutions: pi.resolutions,
           localLogicalResolution: _resolveLocalLogical(context),
           canChangeResolution:
@@ -677,12 +707,21 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
   }
 }
 
-/// Pure, testable star-core floating orb + 5-group Liquid Glass Control Center.
+/// Categories in the top-right cascading macOS Control Center menu (`S06b`).
+enum VibeControlCenterSubmenu {
+  quality,
+  window,
+  audio,
+  security,
+  keyboard,
+  devTools,
+}
+
+/// Pure, testable top-right cascading Liquid Glass Control Center menu (`S06b`).
 ///
-/// Performance contract:
-/// - Both the collapsed star-core orb and the expanded control panel render
-///   ZERO per-frame [BackdropFilter] layers so 60fps remote video and the
-///   transparent native `CAMetalLayer` underlay stay smooth and readable.
+/// Replaces the legacy right-edge floating orb so the remote desktop and right
+/// scrollbar remain 100% unobstructed. Uses ZERO per-frame [BackdropFilter]
+/// layers so 60fps remote video and native `CAMetalLayer` stay stutter-free.
 class VibeControlCenterView extends StatefulWidget {
   const VibeControlCenterView({
     super.key,
@@ -713,6 +752,15 @@ class VibeControlCenterView extends StatefulWidget {
     required this.onToggleHud,
     this.activeDisplay,
     this.activeDisplayPhysicalHiDpi,
+    this.displayCount = 1,
+    this.currentDisplayLabel,
+    this.onSwitchNextDisplay,
+    this.onDisconnect,
+    this.topOffset = 8.0,
+    this.backupRelayEnabled = false,
+    this.backupRelayAvailable = true,
+    this.onToggleBackupRelay,
+    this.initialSubmenu = VibeControlCenterSubmenu.quality,
     this.resolutions = const [],
     this.localLogicalResolution,
     this.canChangeResolution = false,
@@ -749,6 +797,15 @@ class VibeControlCenterView extends StatefulWidget {
   final bool isOriginalViewStyle;
   final Display? activeDisplay;
   final bool? activeDisplayPhysicalHiDpi;
+  final int displayCount;
+  final String? currentDisplayLabel;
+  final VoidCallback? onSwitchNextDisplay;
+  final VoidCallback? onDisconnect;
+  final double topOffset;
+  final bool backupRelayEnabled;
+  final bool backupRelayAvailable;
+  final ValueChanged<bool>? onToggleBackupRelay;
+  final VibeControlCenterSubmenu initialSubmenu;
   final List<Resolution> resolutions;
   final Resolution? localLogicalResolution;
   final bool canChangeResolution;
@@ -800,9 +857,15 @@ class VibeControlCenterView extends StatefulWidget {
   static const Key orbKey = Key('vibe_star_core_orb');
   static const Key orbPrivacyBadgeKey = Key('vibe_orb_privacy_badge');
   static const Key panelKey = Key('vibe_control_center_panel');
+  static const Key submenuPanelKey = Key('vibe_control_center_submenu');
   static const Key scrimKey = Key('vibe_control_center_scrim');
   static const Key hideOrbButtonKey = Key('vibe_control_hide_orb');
   static const Key closePanelButtonKey = Key('vibe_control_close_panel');
+  static const Key disconnectButtonKey = Key('vibe_cc_disconnect');
+  static const Key switchNextDisplayKey = Key('vibe_cc_switch_next_display');
+
+  static Key submenuTriggerKey(VibeControlCenterSubmenu sub) =>
+      Key('vibe_cc_submenu_${sub.name}');
 
   // Group 1: Window
   static const Key fullscreenButtonKey = Key('vibe_cc_window_fullscreen');
@@ -816,6 +879,7 @@ class VibeControlCenterView extends StatefulWidget {
   static const Key hidpiMatchButtonKey = Key('vibe_cc_hidpi_match');
   static const Key hidpiRestoreButtonKey = Key('vibe_cc_hidpi_restore');
   static const Key autoMatchHiDpiSwitchKey = Key('vibe_cc_auto_hidpi_switch');
+  static const Key backupRelaySwitchKey = Key('vibe_cc_backup_relay_switch');
 
   // Group 3: Peripherals & Shortcuts
   static const Key passThroughSwitchKey = Key('vibe_cc_passthrough_switch');
@@ -842,977 +906,950 @@ class VibeControlCenterView extends StatefulWidget {
 }
 
 class _VibeControlCenterViewState extends State<VibeControlCenterView> {
-  Timer? _idleTimer;
-  bool _idleDocked = false;
-  bool _orbHovered = false;
-  Offset? _dragPosition;
-  double _dragDistance = 0.0;
+  static const Duration _hoverIntentDelay = Duration(milliseconds: 140);
+
+  late VibeControlCenterSubmenu _activeSubmenu;
+  Timer? _hoverIntentTimer;
+  VibeControlCenterSubmenu? _pendingHoverSubmenu;
 
   @override
   void initState() {
     super.initState();
-    _scheduleIdleDock();
+    _activeSubmenu = widget.initialSubmenu;
   }
 
   @override
   void didUpdateWidget(covariant VibeControlCenterView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.expanded) {
-      _cancelIdleDock(undock: true);
+    if (!oldWidget.expanded && widget.expanded) {
+      _cancelHoverIntent();
+      _activeSubmenu = widget.initialSubmenu;
     } else if (oldWidget.expanded && !widget.expanded) {
-      _scheduleIdleDock();
-    }
-    if (oldWidget.orbState.hidden && !widget.orbState.hidden) {
-      _cancelIdleDock(undock: true);
-      _scheduleIdleDock();
+      _cancelHoverIntent();
     }
   }
 
   @override
   void dispose() {
-    _idleTimer?.cancel();
-    _idleTimer = null;
+    _cancelHoverIntent();
     super.dispose();
   }
 
-  void _cancelIdleDock({bool undock = false}) {
-    _idleTimer?.cancel();
-    _idleTimer = null;
-    if (undock && _idleDocked && mounted) {
-      setState(() => _idleDocked = false);
+  void _cancelHoverIntent() {
+    _hoverIntentTimer?.cancel();
+    _hoverIntentTimer = null;
+    _pendingHoverSubmenu = null;
+  }
+
+  void _scheduleHoverSubmenu(VibeControlCenterSubmenu submenu) {
+    if (_activeSubmenu == submenu) {
+      _cancelHoverIntent();
+      return;
+    }
+    if (_pendingHoverSubmenu == submenu && _hoverIntentTimer?.isActive == true) {
+      return;
+    }
+    _cancelHoverIntent();
+    _pendingHoverSubmenu = submenu;
+    _hoverIntentTimer = Timer(_hoverIntentDelay, () {
+      if (!mounted || _pendingHoverSubmenu != submenu) return;
+      _hoverIntentTimer = null;
+      _pendingHoverSubmenu = null;
+      if (_activeSubmenu != submenu) {
+        setState(() => _activeSubmenu = submenu);
+      }
+    });
+  }
+
+  void _selectSubmenuImmediately(VibeControlCenterSubmenu submenu) {
+    _cancelHoverIntent();
+    if (_activeSubmenu != submenu) {
+      setState(() => _activeSubmenu = submenu);
     }
   }
 
-  void _scheduleIdleDock() {
-    _idleTimer?.cancel();
-    if (widget.expanded || _orbHovered || _dragPosition != null) return;
-    _idleTimer = Timer(widget.idleDockDuration, () {
-      if (!mounted) return;
-      if (widget.expanded || _orbHovered || _dragPosition != null) return;
-      setState(() => _idleDocked = true);
-    });
+  double _resolveSubmenuTopOffset({
+    required double edgeTop,
+    required double viewportHeight,
+  }) {
+    final hasSwitchDisplayRow =
+        widget.displayCount > 1 && widget.onSwitchNextDisplay != null;
+    // Main menu top padding (6) + display header (~28) + optional switch row (~34) + divider (9).
+    final double triggerListStart =
+        edgeTop + 43.0 + (hasSwitchDisplayRow ? 34.0 : 0.0);
+    const double rowHeight = 34.0;
+    final (int index, double estimatedHeight) = switch (_activeSubmenu) {
+      VibeControlCenterSubmenu.quality => (0, 340.0),
+      VibeControlCenterSubmenu.window => (1, 220.0),
+      VibeControlCenterSubmenu.audio => (2, 160.0),
+      VibeControlCenterSubmenu.security => (3, 250.0),
+      VibeControlCenterSubmenu.keyboard => (4, 260.0),
+      VibeControlCenterSubmenu.devTools => (5, 220.0),
+    };
+    final double triggerTop = triggerListStart + index * rowHeight;
+    // Align the submenu panel slightly above its trigger row so straight
+    // horizontal pointer movement always lands comfortably inside the submenu.
+    final double desiredTop = triggerTop - 16.0;
+    final double maxTop =
+        math.max(edgeTop, viewportHeight - estimatedHeight - 16.0);
+    return desiredTop.clamp(edgeTop, maxTop);
+  }
+
+  Widget _buildGlassMenuSurface({
+    required VibeGlassTheme glass,
+    required Widget child,
+    Key? key,
+    double borderRadius = 14,
+    EdgeInsetsGeometry padding = const EdgeInsets.all(6),
+  }) {
+    final bgColor = glass.isDark
+        ? const Color.fromRGBO(24, 27, 34, 0.96)
+        : const Color.fromRGBO(255, 255, 255, 0.97);
+    final outerBorder = glass.isDark
+        ? const Color.fromRGBO(255, 255, 255, 0.14)
+        : const Color.fromRGBO(15, 23, 42, 0.10);
+    final innerRim = glass.isDark
+        ? const Color.fromRGBO(255, 255, 255, 0.06)
+        : const Color.fromRGBO(255, 255, 255, 0.85);
+
+    return Material(
+      type: MaterialType.transparency,
+      child: Container(
+        key: key,
+        decoration: BoxDecoration(
+          color: bgColor,
+          borderRadius: BorderRadius.circular(borderRadius),
+          border: Border.all(color: outerBorder, width: 1),
+          boxShadow: [
+            BoxShadow(
+              color: glass.isDark
+                  ? const Color.fromRGBO(0, 0, 0, 0.56)
+                  : const Color.fromRGBO(15, 23, 42, 0.16),
+              blurRadius: 28,
+              offset: const Offset(0, 12),
+            ),
+          ],
+        ),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(borderRadius - 1),
+            border: Border.all(color: innerRim, width: 0.75),
+          ),
+          child: Padding(
+            padding: padding,
+            child: child,
+          ),
+        ),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final glass = VibeGlassTheme.of(context);
-    final showOrb = !widget.orbState.hidden || widget.expanded;
-
-    if (!showOrb && !widget.expanded) {
+    // Pure Liquid Glass V2.1: zero right-edge floating orb occlusion.
+    if (!widget.expanded) {
       return const SizedBox.shrink();
     }
 
+    final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
+
     return LayoutBuilder(
       builder: (context, constraints) {
-        final viewport = Size(
-          constraints.maxWidth.isFinite ? constraints.maxWidth : 1280.0,
-          constraints.maxHeight.isFinite ? constraints.maxHeight : 720.0,
+        final vw = constraints.maxWidth.isFinite ? constraints.maxWidth : 1280.0;
+        final vh =
+            constraints.maxHeight.isFinite ? constraints.maxHeight : 720.0;
+        const double edgeRight = 12.0;
+        final double edgeTop = widget.topOffset;
+        const double gap = 8.0;
+        final double mainWidth = (vw - edgeRight * 2).clamp(200.0, 238.0);
+        final double availableLeftForSubmenu =
+            vw - edgeRight - mainWidth - gap - 12.0;
+        final bool stackSideBySide = availableLeftForSubmenu >= 250.0;
+        final double submenuWidth = stackSideBySide
+            ? availableLeftForSubmenu.clamp(250.0, 316.0)
+            : (vw - 24.0).clamp(220.0, 316.0);
+        final double maxMenuHeight = (vh - edgeTop - 16.0).clamp(180.0, 620.0);
+        final double submenuTop = _resolveSubmenuTopOffset(
+          edgeTop: edgeTop,
+          viewportHeight: vh,
         );
-        final isDocked =
-            _idleDocked && !widget.expanded && !_orbHovered && _dragPosition == null;
-        final orbPos = _dragPosition ??
-            widget.orbState.resolvePosition(viewport, dockedIdle: isDocked);
-        final placement = VibeOrbState.computePanelPlacement(
-          orb: widget.orbState,
-          viewport: viewport,
-        );
+        final double submenuMaxHeight =
+            (vh - submenuTop - 16.0).clamp(160.0, 620.0);
 
         return Stack(
           clipBehavior: Clip.none,
           children: [
-            if (widget.expanded)
-              Positioned.fill(
-                child: GestureDetector(
-                  key: VibeControlCenterView.scrimKey,
-                  behavior: HitTestBehavior.translucent,
-                  onTap: () => widget.onExpandedChanged(false),
-                  child: const SizedBox.expand(),
-                ),
+            Positioned.fill(
+              child: GestureDetector(
+                key: VibeControlCenterView.scrimKey,
+                behavior: HitTestBehavior.translucent,
+                onTap: () => widget.onExpandedChanged(false),
+                child: const SizedBox.expand(),
               ),
-            if (widget.expanded)
+            ),
+
+            // Left-cascading submenu panel (vertically anchored near active trigger)
+            if (stackSideBySide)
               Positioned(
-                left: placement.left,
-                top: placement.top,
-                width: placement.width,
+                top: submenuTop,
+                right: edgeRight + mainWidth + gap,
+                width: submenuWidth,
                 child: ConstrainedBox(
-                  constraints: BoxConstraints(maxHeight: placement.maxHeight),
-                  child: _buildPanel(context, glass),
+                  constraints: BoxConstraints(maxHeight: submenuMaxHeight),
+                  child: _buildSubmenuPanel(context, glass, l10n),
                 ),
               ),
-            if (showOrb)
-              AnimatedPositioned(
-                duration: _dragPosition != null
-                    ? Duration.zero
-                    : const Duration(milliseconds: 220),
-                curve: Curves.easeOutCubic,
-                left: orbPos.dx,
-                top: orbPos.dy,
-                child: _buildStarCoreOrb(glass, viewport, isDocked),
+
+            // Top-right main cascading menu
+            Positioned(
+              top: edgeTop,
+              right: edgeRight,
+              width: mainWidth,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: maxMenuHeight),
+                child: _buildMainMenu(context, glass, l10n,
+                    embedSubmenuBelow: !stackSideBySide),
               ),
+            ),
           ],
         );
       },
     );
   }
 
-  Widget _buildStarCoreOrb(
-    VibeGlassTheme glass,
-    Size viewport,
-    bool isDocked,
-  ) {
-    final l10n = context.vibeL10n;
-    final orbTooltip = widget.expanded
-        ? l10n.ccCollapseTooltip
-        : l10n.ccOrbTooltip(widget.hotkeyConfig.toggleOrb.formatMacKeycaps());
-
-    return Tooltip(
-      message: orbTooltip,
-      waitDuration: const Duration(milliseconds: 500),
-      child: MouseRegion(
-        cursor: _dragPosition != null
-            ? SystemMouseCursors.grabbing
-            : SystemMouseCursors.click,
-        onEnter: (_) {
-          setState(() {
-            _orbHovered = true;
-            _idleDocked = false;
-          });
-          _cancelIdleDock();
-        },
-        onExit: (_) {
-          setState(() => _orbHovered = false);
-          _scheduleIdleDock();
-        },
-        child: GestureDetector(
-          key: VibeControlCenterView.orbKey,
-          behavior: HitTestBehavior.opaque,
-          onTap: () {
-            if (_dragDistance > 6.0) return;
-            _cancelIdleDock(undock: true);
-            widget.onExpandedChanged(!widget.expanded);
-          },
-          onPanStart: (_) {
-            _cancelIdleDock(undock: true);
-            final startPos =
-                widget.orbState.resolvePosition(viewport, dockedIdle: false);
-            setState(() {
-              _dragDistance = 0.0;
-              _dragPosition = startPos;
-            });
-          },
-          onPanUpdate: (details) {
-            final current = _dragPosition ??
-                widget.orbState.resolvePosition(viewport, dockedIdle: false);
-            final next = VibeOrbState.clampDragPosition(
-              current + details.delta,
-              viewport,
-            );
-            setState(() {
-              _dragDistance += details.delta.distance;
-              _dragPosition = next;
-            });
-          },
-          onPanEnd: (_) {
-            final finalPos = _dragPosition;
-            final moved = _dragDistance;
-            setState(() {
-              _dragPosition = null;
-              _dragDistance = 0.0;
-            });
-            if (finalPos != null && moved > 6.0) {
-              final snapped = VibeOrbState.snapFromDragOffset(
-                finalPos,
-                viewport,
-                hidden: widget.orbState.hidden,
-              );
-              widget.onOrbStateChanged(snapped);
-              _scheduleIdleDock();
-            } else {
-              // Desktop mouse pan slop is ~1px, so a slightly jittery click can
-              // win the pan arena instead of firing `onTap`. Treat micro-pan as tap.
-              _cancelIdleDock(undock: true);
-              widget.onExpandedChanged(!widget.expanded);
-            }
-          },
-          onPanCancel: () {
-            setState(() {
-              _dragPosition = null;
-              _dragDistance = 0.0;
-            });
-            _scheduleIdleDock();
-          },
-          child: AnimatedOpacity(
-            duration: const Duration(milliseconds: 220),
-            opacity: isDocked ? 0.52 : 1.0,
-            child: _VibeStarCoreOrbGraphic(
-              expanded: widget.expanded,
-              hovered: _orbHovered,
-              privacyActive: widget.privacyModeEnabled,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildPanel(BuildContext context, VibeGlassTheme glass) {
-    final l10n = context.vibeL10n;
-    final radius = glass.panelRadius;
-    final panelFill = glass.isDark
-        ? const Color.fromRGBO(20, 27, 45, 0.95)
-        : const Color.fromRGBO(255, 255, 255, 0.96);
-    return RepaintBoundary(
-      child: Container(
-        key: VibeControlCenterView.panelKey,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(radius),
-          border: Border.all(color: glass.glassBorderOuter, width: 1),
-          boxShadow: [
-            BoxShadow(
-              color: glass.glassShadow,
-              blurRadius: 24,
-              offset: const Offset(0, 10),
-            ),
-          ],
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(radius - 0.5),
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: panelFill,
-              borderRadius: BorderRadius.circular(radius - 0.5),
-              border: Border.all(color: glass.glassBorderInner, width: 1),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-              child: Material(
-                type: MaterialType.transparency,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildPanelHeader(glass, l10n),
-                    const SizedBox(height: 10),
-                    Flexible(
-                      child: SingleChildScrollView(
-                        physics: const ClampingScrollPhysics(),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            _buildWindowGroup(glass, l10n),
-                            const SizedBox(height: 12),
-                            _buildDisplayQualityGroup(context, glass, l10n),
-                            const SizedBox(height: 12),
-                            _buildPeripheralsGroup(glass, l10n),
-                            const SizedBox(height: 12),
-                            _buildSecurityShieldGroup(glass, l10n),
-                            const SizedBox(height: 12),
-                            _buildDevToolsGroup(glass, l10n),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildPanelHeader(VibeGlassTheme glass, VibeStrings l10n) {
-    final keycaps = widget.hotkeyConfig.toggleOrb.formatMacKeycaps();
-    return Row(
-      children: [
-        Container(
-          width: 24,
-          height: 24,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            gradient: glass.orbitGradient,
-          ),
-          child: const Icon(
-            Icons.blur_circular_rounded,
-            size: 14,
-            color: Colors.white,
-          ),
-        ),
-        const SizedBox(width: 8),
-        Flexible(
-          child: Text(
-            l10n.ccTitle,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
-              color: glass.textPrimary,
-            ),
-          ),
-        ),
-        const SizedBox(width: 8),
-        _KeycapBadge(label: keycaps),
-        const Spacer(),
-        Tooltip(
-          message: l10n.ccHideOrbTooltip(keycaps),
-          child: _PanelHeaderIconButton(
-            key: VibeControlCenterView.hideOrbButtonKey,
-            icon: Icons.visibility_off_outlined,
-            onPressed: () {
-              widget.onExpandedChanged(false);
-              widget.onOrbStateChanged(widget.orbState.copyWith(hidden: true));
-            },
-          ),
-        ),
-        const SizedBox(width: 4),
-        Tooltip(
-          message: l10n.ccCollapseTooltip,
-          child: _PanelHeaderIconButton(
-            key: VibeControlCenterView.closePanelButtonKey,
-            icon: Icons.close_rounded,
-            onPressed: () => widget.onExpandedChanged(false),
-          ),
-        ),
-      ],
-    );
-  }
-
-  // Group 1: Window
-  Widget _buildWindowGroup(VibeGlassTheme glass, VibeStrings l10n) {
-    return _SectionContainer(
-      title: l10n.ccGroupWindow,
-      icon: Icons.web_asset_rounded,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: _ModePillButton(
-                  key: VibeControlCenterView.fullscreenButtonKey,
-                  icon: widget.isFullscreen
-                      ? Icons.fullscreen_exit_rounded
-                      : Icons.fullscreen_rounded,
-                  label: widget.isFullscreen
-                      ? l10n.ccExitFullscreen
-                      : l10n.ccFullscreen,
-                  selected: widget.isFullscreen,
-                  onPressed: widget.onToggleFullscreen,
-                ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: _ModePillButton(
-                  key: VibeControlCenterView.viewStyleButtonKey,
-                  icon: widget.isOriginalViewStyle
-                      ? Icons.crop_original_rounded
-                      : Icons.fit_screen_rounded,
-                  label: widget.isOriginalViewStyle
-                      ? l10n.ccViewOriginal
-                      : l10n.ccViewFit,
-                  selected: !widget.isOriginalViewStyle,
-                  onPressed: widget.onToggleViewStyle,
-                ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: _ModePillButton(
-                  key: VibeControlCenterView.pipButtonKey,
-                  icon: Icons.picture_in_picture_alt_rounded,
-                  label: l10n.ccMiniWindow,
-                  subLabel: widget.hotkeyConfig.togglePip.formatMacKeycaps(),
-                  selected: false,
-                  accentHighlight: true,
-                  onPressed: widget.onEnterPip,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            decoration: BoxDecoration(
-              color: glass.isDark
-                  ? const Color.fromRGBO(255, 255, 255, 0.04)
-                  : const Color.fromRGBO(15, 23, 42, 0.03),
-              borderRadius: BorderRadius.circular(glass.controlRadius),
-              border: Border.all(color: glass.divider, width: 1),
-            ),
-            child: _SwitchRow(
-              switchKey: VibeControlCenterView.fullscreenAutoHideTopBarSwitchKey,
-              title: l10n.ccFullscreenAutoHideTopBarTitle,
-              subtitle: l10n.ccFullscreenAutoHideTopBarSubtitle,
-              value: widget.fullscreenAutoHideTopBarEnabled,
-              activeColor: glass.brandOrbitStart,
-              onChanged: widget.onToggleFullscreenAutoHideTopBar ?? (_) {},
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // Group 2: Display & Bitrate + HiDPI
-  Widget _buildDisplayQualityGroup(
+  Widget _buildMainMenu(
     BuildContext context,
     VibeGlassTheme glass,
-    VibeStrings l10n,
-  ) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        widget.qualityPanelBuilder(context),
-        if (widget.activeDisplay != null) ...[
-          const SizedBox(height: 8),
-          _buildHiDpiRow(glass, l10n, widget.activeDisplay!),
-        ],
-        const SizedBox(height: 6),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-          decoration: BoxDecoration(
-            color: glass.isDark
-                ? const Color.fromRGBO(255, 255, 255, 0.04)
-                : const Color.fromRGBO(15, 23, 42, 0.03),
-            borderRadius: BorderRadius.circular(glass.controlRadius),
-            border: Border.all(color: glass.divider, width: 1),
-          ),
-          child: _SwitchRow(
-            switchKey: VibeControlCenterView.autoMatchHiDpiSwitchKey,
-            title: l10n.ccAutoHiDpiTitle,
-            subtitle: l10n.ccAutoHiDpiSubtitle,
-            value: widget.autoMatchHiDpiEnabled,
-            activeColor: glass.brandOrbitStart,
-            onChanged: widget.onToggleAutoMatchHiDpi ?? (_) {},
-          ),
-        ),
-      ],
-    );
-  }
+    VibeStrings l10n, {
+    required bool embedSubmenuBelow,
+  }) {
+    final displayText = (widget.currentDisplayLabel?.trim().isNotEmpty ?? false)
+        ? widget.currentDisplayLabel!.trim()
+        : l10n.ccMenuDisplays;
 
-  Widget _buildHiDpiRow(
-    VibeGlassTheme glass,
-    VibeStrings l10n,
-    Display activeDisplay,
-  ) {
-    final logical = logicalResolutionOfDisplay(activeDisplay);
-    final resLabel = formatResolutionLabel(logical.width, logical.height);
-    final isHiDpi =
-        widget.activeDisplayPhysicalHiDpi ?? isDisplayHiDpi(activeDisplay);
-    final bestFit = pickBestFitResolution(
-      widget.localLogicalResolution,
-      widget.resolutions,
-      isVirtualDisplay: widget.isVirtualDisplayResolution,
-    );
-    final alreadyMatched = isCurrentResolutionMatched(
-      currentDisplay: activeDisplay,
-      targetResolution: bestFit,
-      isPhysicalHiDpi: widget.activeDisplayPhysicalHiDpi,
-    );
-    final canRestoreOriginal = widget.canChangeResolution &&
-        widget.isOriginalResolutionSet &&
-        !widget.isOriginalResolution &&
-        activeDisplay.originalWidth > 0 &&
-        activeDisplay.originalHeight > 0;
-    final canMatchNow = widget.canChangeResolution &&
-        bestFit != null &&
-        !alreadyMatched &&
-        widget.onChangeResolution != null;
-
-    return Container(
-      key: VibeControlCenterView.hidpiRowKey,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: glass.isDark
-            ? const Color.fromRGBO(255, 255, 255, 0.04)
-            : const Color.fromRGBO(15, 23, 42, 0.03),
-        borderRadius: BorderRadius.circular(glass.controlRadius),
-        border: Border.all(color: glass.divider, width: 1),
-      ),
-      child: Row(
-        children: [
-          Icon(
-            Icons.display_settings_rounded,
-            size: 15,
-            color: isHiDpi ? glass.mint : glass.amber,
-          ),
-          const SizedBox(width: 7),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        l10n.ccHiDpiTitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: glass.textPrimary,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 5,
-                        vertical: 1,
-                      ),
-                      decoration: BoxDecoration(
-                        color: isHiDpi ? glass.mintSoft : glass.amberSoft,
-                        borderRadius: BorderRadius.circular(glass.pillRadius),
-                      ),
-                      child: Text(
-                        isHiDpi ? 'HiDPI' : '1x',
-                        style: glass.monoStyle(
-                          fontSize: 9.5,
-                          color: isHiDpi ? glass.mint : glass.amber,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                if (resLabel.isNotEmpty)
-                  Text(
-                    l10n.ccHiDpiCurrent(resLabel),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: glass.monoStyle(
-                      fontSize: 10.5,
-                      color: glass.textMuted,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          if (canRestoreOriginal && widget.onChangeResolution != null) ...[
-            _CompactActionPill(
-              key: VibeControlCenterView.hidpiRestoreButtonKey,
-              label: l10n.ccHiDpiRestore,
-              tint: glass.amber,
-              softBg: glass.amberSoft,
-              onPressed: () => widget.onChangeResolution!(
-                activeDisplay.originalWidth,
-                activeDisplay.originalHeight,
-              ),
-            ),
-            const SizedBox(width: 5),
-          ],
-          _CompactActionPill(
-            key: VibeControlCenterView.hidpiMatchButtonKey,
-            label: alreadyMatched ? l10n.ccHiDpiMatched : l10n.ccHiDpiMatch,
-            tint: alreadyMatched ? glass.mint : glass.brandOrbitStart,
-            softBg: alreadyMatched ? glass.mintSoft : glass.brandSoft,
-            enabled: canMatchNow,
-            onPressed: canMatchNow
-                ? () => widget.onChangeResolution!(bestFit.width, bestFit.height)
-                : null,
-          ),
-        ],
-      ),
-    );
-  }
-
-  // Group 3: Peripherals & Shortcuts
-  Widget _buildPeripheralsGroup(VibeGlassTheme glass, VibeStrings l10n) {
-    final hotkeySummary =
-        '${widget.hotkeyConfig.toggleOrb.formatMacKeycaps(separator: '')} · ${widget.hotkeyConfig.togglePip.formatMacKeycaps(separator: '')}';
-    final fileCopyPasteEnabledInteractive = widget.clipboardSyncAvailable &&
-        widget.clipboardSyncEnabled &&
-        widget.fileCopyPasteInteractive;
-    final effectiveInputMonitoringStatus = widget.inputMonitoringStatus ??
-        (widget.inputMonitoringRequiredWarning
-            ? VibeInputMonitoringStatus.missingPermission
-            : VibeInputMonitoringStatus.ready);
-
-    return _SectionContainer(
-      title: l10n.ccGroupPeripherals,
-      icon: Icons.keyboard_command_key_rounded,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _SwitchRow(
-            switchKey: VibeControlCenterView.passThroughSwitchKey,
-            title: l10n.ccPassthroughTitle,
-            badgeText: 'Cmd+Tab / Ctrl+←→',
-            subtitleWidget: Row(
-              children: [
-                Flexible(
-                  child: Text(
-                    l10n.ccEscapeHotkeyLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 10.5, color: glass.textMuted),
-                  ),
-                ),
-                const SizedBox(width: 5),
-                _KeycapBadge(
-                  label: widget.hotkeyConfig.escapeGrab.formatMacKeycaps(),
-                ),
-              ],
-            ),
-            value: widget.passThroughEnabled,
-            activeColor: glass.brandOrbitStart,
-            onChanged: widget.onTogglePassThrough,
-          ),
-          if (widget.passThroughEnabled &&
-              effectiveInputMonitoringStatus ==
-                  VibeInputMonitoringStatus.missingPermission) ...[
-            const SizedBox(height: 6),
-            Container(
-              key: VibeControlCenterView.inputMonitoringHintKey,
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-              decoration: BoxDecoration(
-                color: glass.amberSoft,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: glass.amber.withAlpha(115),
-                  width: 0.8,
-                ),
-              ),
+    return _buildGlassMenuSurface(
+      glass: glass,
+      key: VibeControlCenterView.panelKey,
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // Current display header
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Padding(
-                    padding: const EdgeInsets.only(top: 1),
-                    child: Icon(
-                      Icons.warning_amber_rounded,
-                      size: 13.5,
-                      color: glass.amber,
-                    ),
+                  Icon(
+                    Icons.desktop_mac_outlined,
+                    size: 14,
+                    color: glass.textSecondary,
                   ),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      l10n.ccInputMonitoringHint,
+                      displayText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 10.5,
+                        fontSize: 12,
                         fontWeight: FontWeight.w600,
-                        color: glass.amber,
-                        height: 1.3,
+                        color: glass.textPrimary,
                       ),
                     ),
                   ),
                 ],
               ),
             ),
+            if (widget.displayCount > 1 &&
+                widget.onSwitchNextDisplay != null) ...[
+              _CascadingActionRow(
+                key: VibeControlCenterView.switchNextDisplayKey,
+                icon: Icons.swap_horiz_rounded,
+                label: l10n.ccMenuSwitchNextDisplay,
+                shortcut: widget.hotkeyConfig.switchDisplayNext
+                    ?.formatMacKeycaps(separator: ''),
+                onTap: () {
+                  widget.onSwitchNextDisplay?.call();
+                },
+              ),
+            ],
+            _buildMenuDivider(glass),
+
+            // 6 Left-Cascading Submenu Triggers
+            _buildSubmenuTrigger(
+              glass: glass,
+              submenu: VibeControlCenterSubmenu.quality,
+              icon: Icons.high_quality_outlined,
+              label: l10n.ccMenuQuality,
+            ),
+            _buildSubmenuTrigger(
+              glass: glass,
+              submenu: VibeControlCenterSubmenu.window,
+              icon: Icons.picture_in_picture_alt_rounded,
+              label: l10n.ccMenuWindowPip,
+            ),
+            _buildSubmenuTrigger(
+              glass: glass,
+              submenu: VibeControlCenterSubmenu.audio,
+              icon: widget.muteEnabled
+                  ? Icons.volume_off_rounded
+                  : Icons.volume_up_rounded,
+              label: l10n.ccMenuAudio,
+            ),
+            _buildSubmenuTrigger(
+              glass: glass,
+              submenu: VibeControlCenterSubmenu.security,
+              icon: Icons.shield_outlined,
+              label: widget.privacyModeEnabled
+                  ? l10n.ccMenuPrivacyShieldActive
+                  : l10n.ccMenuPrivacyShield,
+              accentColor: widget.privacyModeEnabled ? glass.coral : null,
+            ),
+            _buildSubmenuTrigger(
+              glass: glass,
+              submenu: VibeControlCenterSubmenu.keyboard,
+              icon: Icons.keyboard_command_key_rounded,
+              label: l10n.ccMenuKeyboardClipboard,
+            ),
+            _buildSubmenuTrigger(
+              glass: glass,
+              submenu: VibeControlCenterSubmenu.devTools,
+              icon: Icons.terminal_rounded,
+              label: l10n.ccMenuDevTools,
+            ),
+
+            if (embedSubmenuBelow) ...[
+              _buildMenuDivider(glass),
+              Padding(
+                padding: const EdgeInsets.all(6),
+                child: _buildActiveSubmenuContent(context, glass, l10n),
+              ),
+            ],
+
+            _buildMenuDivider(glass),
+
+            // Direct footer actions
+            _CascadingActionRow(
+              key: VibeControlCenterView.fullscreenButtonKey,
+              icon: widget.isFullscreen
+                  ? Icons.fullscreen_exit_rounded
+                  : Icons.fullscreen_rounded,
+              label: widget.isFullscreen
+                  ? l10n.ccExitFullscreen
+                  : l10n.ccFullscreen,
+              onTap: widget.onToggleFullscreen,
+            ),
+            if (widget.onDisconnect != null)
+              _CascadingActionRow(
+                key: VibeControlCenterView.disconnectButtonKey,
+                icon: Icons.logout_rounded,
+                label: l10n.ccMenuDisconnect,
+                danger: true,
+                onTap: () {
+                  widget.onExpandedChanged(false);
+                  widget.onDisconnect!();
+                },
+              ),
           ],
-          const SizedBox(height: 6),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMenuDivider(VibeGlassTheme glass) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 6),
+      child: Container(
+        height: 1,
+        color: glass.borderHairline,
+      ),
+    );
+  }
+
+  Widget _buildSubmenuTrigger({
+    required VibeGlassTheme glass,
+    required VibeControlCenterSubmenu submenu,
+    required IconData icon,
+    required String label,
+    Color? accentColor,
+  }) {
+    final active = _activeSubmenu == submenu;
+    final fg = active
+        ? glass.primaryCtaFg
+        : (accentColor ?? glass.textPrimary);
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => _scheduleHoverSubmenu(submenu),
+      onExit: (_) {
+        if (_pendingHoverSubmenu == submenu) {
+          _cancelHoverIntent();
+        }
+      },
+      child: GestureDetector(
+        key: VibeControlCenterView.submenuTriggerKey(submenu),
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _selectSubmenuImmediately(submenu),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 110),
+          margin: const EdgeInsets.symmetric(vertical: 1),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7.5),
+          decoration: BoxDecoration(
+            gradient: active ? glass.primaryCtaGradient : null,
+            borderRadius: BorderRadius.circular(9),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                Icons.chevron_left_rounded,
+                size: 14,
+                color: active
+                    ? glass.primaryCtaFg.withAlpha(200)
+                    : glass.textMuted,
+              ),
+              const SizedBox(width: 4),
+              Icon(icon, size: 14.5, color: fg),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                    color: fg,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSubmenuPanel(
+    BuildContext context,
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+  ) {
+    return _buildGlassMenuSurface(
+      glass: glass,
+      key: VibeControlCenterView.submenuPanelKey,
+      padding: const EdgeInsets.all(12),
+      child: SingleChildScrollView(
+        child: _buildActiveSubmenuContent(context, glass, l10n),
+      ),
+    );
+  }
+
+  Widget _buildActiveSubmenuContent(
+    BuildContext context,
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+  ) {
+    return switch (_activeSubmenu) {
+      VibeControlCenterSubmenu.quality =>
+        _buildQualitySubmenu(context, glass, l10n),
+      VibeControlCenterSubmenu.window => _buildWindowSubmenu(glass, l10n),
+      VibeControlCenterSubmenu.audio => _buildAudioSubmenu(glass, l10n),
+      VibeControlCenterSubmenu.security => _buildSecuritySubmenu(glass, l10n),
+      VibeControlCenterSubmenu.keyboard => _buildKeyboardSubmenu(glass, l10n),
+      VibeControlCenterSubmenu.devTools => _buildDevToolsSubmenu(glass, l10n),
+    };
+  }
+
+  Widget _buildQualitySubmenu(
+    BuildContext context,
+    VibeGlassTheme glass,
+    VibeStrings l10n,
+  ) {
+    final showHiDpiRow = widget.canChangeResolution &&
+        widget.activeDisplay != null &&
+        (widget.isVirtualDisplayResolution || widget.resolutions.length > 1);
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        widget.qualityPanelBuilder(context),
+        if (showHiDpiRow) ...[
+          Divider(height: 18, color: glass.borderHairline),
+          _buildHiDpiRow(glass, l10n),
+        ],
+        if (widget.onToggleAutoMatchHiDpi != null) ...[
+          const SizedBox(height: 10),
+          _SwitchRow(
+            switchKey: VibeControlCenterView.autoMatchHiDpiSwitchKey,
+            title: l10n.ccAutoHiDpiTitle,
+            subtitle: l10n.ccAutoHiDpiSubtitle,
+            value: widget.autoMatchHiDpiEnabled,
+            onChanged: widget.onToggleAutoMatchHiDpi,
+          ),
+        ],
+        if (widget.onToggleBackupRelay != null) ...[
+          Divider(height: 18, color: glass.borderHairline),
+          _SwitchRow(
+            switchKey: VibeControlCenterView.backupRelaySwitchKey,
+            title: l10n.ccMenuUseBackupRelay,
+            subtitle: l10n.ccMenuUseBackupRelayHint,
+            value: widget.backupRelayEnabled,
+            enabled: widget.backupRelayAvailable,
+            onChanged: widget.onToggleBackupRelay,
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildHiDpiRow(VibeGlassTheme glass, VibeStrings l10n) {
+    final display = widget.activeDisplay!;
+    final currentLogical = logicalResolutionOfDisplay(display);
+    final currentLabel =
+        formatResolutionLabel(currentLogical.width, currentLogical.height);
+    final bestFit = pickBestFitResolution(
+      widget.localLogicalResolution,
+      widget.resolutions,
+      isVirtualDisplay: widget.isVirtualDisplayResolution,
+    );
+    final matched = isCurrentResolutionMatched(
+      currentDisplay: display,
+      targetResolution: bestFit,
+      requireHiDpi: !widget.isVirtualDisplayResolution,
+      isPhysicalHiDpi: widget.activeDisplayPhysicalHiDpi,
+    );
+    final canRestore = widget.isOriginalResolutionSet &&
+        !widget.isOriginalResolution &&
+        display.originalWidth != kInvalidResolutionValue &&
+        display.originalHeight != kInvalidResolutionValue;
+
+    final effectiveHiDpi =
+        widget.activeDisplayPhysicalHiDpi ?? isDisplayHiDpi(display);
+    final hidpiBadgeLabel = effectiveHiDpi ? 'HiDPI' : '1x';
+
+    return Row(
+      key: VibeControlCenterView.hidpiRowKey,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      l10n.ccHiDpiTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: glass.textPrimary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5.5,
+                      vertical: 1.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: effectiveHiDpi ? glass.mintSoft : glass.surfaceInset,
+                      borderRadius: BorderRadius.circular(5),
+                      border: Border.all(
+                        color: effectiveHiDpi
+                            ? glass.mint.withAlpha(90)
+                            : glass.borderHairline,
+                        width: 0.75,
+                      ),
+                    ),
+                    child: Text(
+                      hidpiBadgeLabel,
+                      style: glass.monoStyle(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                        color:
+                            effectiveHiDpi ? glass.mint : glass.textSecondary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (currentLabel.isNotEmpty)
+                Text(
+                  l10n.ccHiDpiCurrent(currentLabel),
+                  style: glass.monoStyle(
+                    fontSize: 10.5,
+                    color: glass.textSecondary,
+                  ),
+                ),
+            ],
+          ),
+        ),
+        if (canRestore) ...[
+          _CompactActionPill(
+            key: VibeControlCenterView.hidpiRestoreButtonKey,
+            label: l10n.ccHiDpiRestore,
+            tint: glass.textSecondary,
+            softBg: glass.surfaceInset,
+            onPressed: widget.onChangeResolution == null
+                ? null
+                : () => widget.onChangeResolution!(
+                      display.originalWidth,
+                      display.originalHeight,
+                    ),
+          ),
+          const SizedBox(width: 6),
+        ],
+        if (bestFit != null)
+          _CompactActionPill(
+            key: VibeControlCenterView.hidpiMatchButtonKey,
+            label: matched ? l10n.ccHiDpiMatched : l10n.ccHiDpiMatch,
+            tint: matched ? glass.mint : glass.textPrimary,
+            softBg: matched ? glass.mintSoft : glass.surfaceInset,
+            onPressed: matched || widget.onChangeResolution == null
+                ? null
+                : () =>
+                    widget.onChangeResolution!(bestFit.width, bestFit.height),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildWindowSubmenu(VibeGlassTheme glass, VibeStrings l10n) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _CascadingActionRow(
+          key: VibeControlCenterView.pipButtonKey,
+          icon: Icons.picture_in_picture_alt_rounded,
+          label: l10n.ccMiniWindow,
+          shortcut: widget.hotkeyConfig.togglePip.formatMacKeycaps(separator: ''),
+          onTap: widget.onEnterPip,
+        ),
+        const SizedBox(height: 4),
+        _CascadingActionRow(
+          key: VibeControlCenterView.viewStyleButtonKey,
+          icon: widget.isOriginalViewStyle
+              ? Icons.fit_screen_rounded
+              : Icons.aspect_ratio_rounded,
+          label: widget.isOriginalViewStyle
+              ? l10n.ccViewOriginal
+              : l10n.ccViewFit,
+          onTap: widget.onToggleViewStyle,
+        ),
+        if (widget.onToggleFullscreenAutoHideTopBar != null) ...[
+          Divider(height: 16, color: glass.borderHairline),
+          _SwitchRow(
+            switchKey: VibeControlCenterView.fullscreenAutoHideTopBarSwitchKey,
+            title: l10n.ccFullscreenAutoHideTopBarTitle,
+            subtitle: l10n.ccFullscreenAutoHideTopBarSubtitle,
+            value: widget.fullscreenAutoHideTopBarEnabled,
+            onChanged: widget.onToggleFullscreenAutoHideTopBar,
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildAudioSubmenu(VibeGlassTheme glass, VibeStrings l10n) {
+    return _SwitchRow(
+      switchKey: VibeControlCenterView.muteSwitchKey,
+      title: l10n.ccMuteRemoteTitle,
+      subtitle: widget.muteEnabled ? l10n.ccMuteRemoteOn : l10n.ccMuteRemoteOff,
+      value: widget.muteEnabled,
+      enabled: widget.muteAvailable,
+      onChanged: widget.onToggleMute,
+    );
+  }
+
+  Widget _buildSecuritySubmenu(VibeGlassTheme glass, VibeStrings l10n) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (widget.privacyModeEnabled) ...[
+          Container(
+            key: VibeControlCenterView.privacyShieldBannerKey,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            margin: const EdgeInsets.only(bottom: 10),
+            decoration: BoxDecoration(
+              color: glass.coralSoft,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: glass.coral.withAlpha(90), width: 1),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.shield_rounded, size: 14, color: glass.coral),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    l10n.ccPrivacyActiveBadge,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: glass.coral,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        _SwitchRow(
+          switchKey: VibeControlCenterView.privacySwitchKey,
+          title: l10n.ccPrivacyTitle,
+          subtitle: widget.privacyModeAvailable
+              ? l10n.ccPrivacySubtitleAvailable
+              : l10n.ccPrivacySubtitleUnavailable,
+          value: widget.privacyModeEnabled,
+          enabled: widget.privacyModeAvailable,
+          activeTrackColor: glass.coral,
+          onChanged: widget.onTogglePrivacyMode,
+        ),
+        Divider(height: 16, color: glass.borderHairline),
+        _SwitchRow(
+          switchKey: VibeControlCenterView.muteSwitchKey,
+          title: l10n.ccMuteRemoteTitle,
+          subtitle:
+              widget.muteEnabled ? l10n.ccMuteRemoteOn : l10n.ccMuteRemoteOff,
+          value: widget.muteEnabled,
+          enabled: widget.muteAvailable,
+          onChanged: widget.onToggleMute,
+        ),
+        Divider(height: 16, color: glass.borderHairline),
+        _SwitchRow(
+          switchKey: VibeControlCenterView.lockAfterEndSwitchKey,
+          title: l10n.ccLockAfterEndTitle,
+          subtitle: l10n.ccLockAfterEndSubtitle,
+          value: widget.lockAfterSessionEndEnabled,
+          enabled: widget.lockAfterSessionEndAvailable,
+          onChanged: widget.onToggleLockAfterSessionEnd,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildKeyboardSubmenu(VibeGlassTheme glass, VibeStrings l10n) {
+    final showInputMonitoringHint = widget.passThroughEnabled &&
+        (widget.inputMonitoringRequiredWarning ||
+            widget.inputMonitoringStatus ==
+                VibeInputMonitoringStatus.missingPermission);
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _SwitchRow(
+          switchKey: VibeControlCenterView.passThroughSwitchKey,
+          title: l10n.ccPassthroughTitle,
+          subtitle: l10n.workbenchSettingsPassthroughSubtitle,
+          value: widget.passThroughEnabled,
+          onChanged: widget.onTogglePassThrough,
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Text(
+              l10n.ccEscapeHotkeyLabel,
+              style: TextStyle(
+                fontSize: 10.5,
+                color: glass.textMuted,
+              ),
+            ),
+            const Spacer(),
+            _KeycapBadge(
+              label: widget.hotkeyConfig.escapeGrab.formatMacKeycaps(),
+            ),
+          ],
+        ),
+        if (showInputMonitoringHint) ...[
+          const SizedBox(height: 8),
+          Container(
+            key: VibeControlCenterView.inputMonitoringHintKey,
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 7),
+            decoration: BoxDecoration(
+              color: glass.amberSoft,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: glass.amber.withAlpha(85), width: 1),
+            ),
+            child: Text(
+              l10n.ccInputMonitoringHint,
+              style: TextStyle(
+                fontSize: 11,
+                color: glass.amber,
+                height: 1.35,
+              ),
+            ),
+          ),
+        ],
+        if (widget.onToggleCapsLockPassthrough != null) ...[
+          Divider(height: 16, color: glass.borderHairline),
           _SwitchRow(
             switchKey: VibeControlCenterView.capsLockSwitchKey,
             title: l10n.ccCapsLockPassthroughTitle,
             subtitle: l10n.ccCapsLockPassthroughSubtitle,
             value: widget.capsLockPassthroughEnabled,
-            activeColor: glass.brandOrbitStart,
-            onChanged: widget.onToggleCapsLockPassthrough ?? (_) {},
+            onChanged: widget.onToggleCapsLockPassthrough,
           ),
-          const SizedBox(height: 6),
+        ],
+        if (widget.onToggleClipboardSync != null) ...[
+          Divider(height: 16, color: glass.borderHairline),
           _SwitchRow(
             switchKey: VibeControlCenterView.clipboardSwitchKey,
             title: l10n.ccClipboardTitle,
             subtitle: l10n.ccClipboardSubtitle,
             value: widget.clipboardSyncEnabled,
             enabled: widget.clipboardSyncAvailable,
-            activeColor: glass.mint,
-            onChanged: widget.onToggleClipboardSync ?? (_) {},
-          ),
-          if (widget.fileCopyPasteAvailable) ...[
-            const SizedBox(height: 4),
-            _SwitchRow(
-              switchKey: VibeControlCenterView.fileClipboardSwitchKey,
-              title: l10n.ccFileCopyPasteTitle,
-              subtitle: l10n.ccFileCopyPasteSubtitle,
-              value: widget.fileCopyPasteEnabled,
-              enabled: fileCopyPasteEnabledInteractive,
-              activeColor: glass.brandOrbitStart,
-              onChanged: widget.onToggleFileCopyPaste ?? (_) {},
-            ),
-          ],
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 6),
-            child: Divider(height: 1, thickness: 1, color: glass.divider),
-          ),
-          InkWell(
-            key: VibeControlCenterView.customHotkeysButtonKey,
-            borderRadius: BorderRadius.circular(10),
-            onTap: widget.onOpenHotkeyEditor,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.tune_rounded,
-                    size: 14,
-                    color: glass.textSecondary,
-                  ),
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: Text(
-                      l10n.ccCustomHotkeys,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                        color: glass.textPrimary,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  _KeycapBadge(label: hotkeySummary),
-                  const SizedBox(width: 4),
-                  Icon(
-                    Icons.chevron_right_rounded,
-                    size: 16,
-                    color: glass.textMuted,
-                  ),
-                ],
-              ),
-            ),
+            onChanged: widget.onToggleClipboardSync,
           ),
         ],
-      ),
+        if (widget.fileCopyPasteAvailable &&
+            widget.onToggleFileCopyPaste != null) ...[
+          Divider(height: 16, color: glass.borderHairline),
+          _SwitchRow(
+            switchKey: VibeControlCenterView.fileClipboardSwitchKey,
+            title: l10n.ccFileCopyPasteTitle,
+            subtitle: l10n.ccFileCopyPasteSubtitle,
+            value: widget.fileCopyPasteEnabled,
+            enabled: widget.clipboardSyncEnabled &&
+                widget.fileCopyPasteInteractive,
+            onChanged: widget.onToggleFileCopyPaste,
+          ),
+        ],
+        Divider(height: 16, color: glass.borderHairline),
+        _CascadingActionRow(
+          key: VibeControlCenterView.customHotkeysButtonKey,
+          icon: Icons.keyboard_command_key_rounded,
+          label: l10n.ccCustomHotkeys,
+          shortcut: widget.hotkeyConfig.toggleOrb.formatMacKeycaps(separator: ''),
+          onTap: widget.onOpenHotkeyEditor,
+        ),
+      ],
     );
   }
 
-  // Group 4: Workstation Security Shield
-  Widget _buildSecurityShieldGroup(VibeGlassTheme glass, VibeStrings l10n) {
-    return _SectionContainer(
-      title: l10n.ccGroupSecurity,
-      icon: Icons.shield_rounded,
-      iconColor: widget.privacyModeEnabled ? glass.coral : null,
-      trailing: widget.privacyModeEnabled
-          ? Container(
-              key: VibeControlCenterView.privacyShieldBannerKey,
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-              decoration: BoxDecoration(
-                color: glass.coralSoft,
-                borderRadius: BorderRadius.circular(glass.pillRadius),
-                border: Border.all(
-                  color: glass.coral.withAlpha(110),
-                  width: 0.8,
-                ),
-              ),
-              child: Text(
-                l10n.ccPrivacyActiveBadge,
-                style: TextStyle(
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
-                  color: glass.coral,
-                ),
-              ),
-            )
-          : null,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _SwitchRow(
-            switchKey: VibeControlCenterView.privacySwitchKey,
-            title: l10n.ccPrivacyTitle,
-            subtitle: widget.privacyModeAvailable
-                ? l10n.ccPrivacySubtitleAvailable
-                : l10n.ccPrivacySubtitleUnavailable,
-            value: widget.privacyModeEnabled,
-            enabled: widget.privacyModeAvailable,
-            activeColor: glass.coral,
-            onChanged: widget.onTogglePrivacyMode,
-          ),
-          const SizedBox(height: 4),
-          _SwitchRow(
-            switchKey: VibeControlCenterView.muteSwitchKey,
-            title: l10n.ccMuteRemoteTitle,
-            subtitle: widget.muteEnabled
-                ? l10n.ccMuteRemoteOn
-                : l10n.ccMuteRemoteOff,
-            value: widget.muteEnabled,
-            enabled: widget.muteAvailable,
-            activeColor: glass.brandOrbitStart,
-            onChanged: widget.onToggleMute,
-          ),
-          const SizedBox(height: 4),
-          _SwitchRow(
-            switchKey: VibeControlCenterView.lockAfterEndSwitchKey,
-            title: l10n.ccLockAfterEndTitle,
-            subtitle: l10n.ccLockAfterEndSubtitle,
-            value: widget.lockAfterSessionEndEnabled,
-            enabled: widget.lockAfterSessionEndAvailable,
-            activeColor: glass.mint,
-            onChanged: widget.onToggleLockAfterSessionEnd,
-          ),
-        ],
-      ),
-    );
-  }
-
-  // Group 5: Dev Quick Tools
-  Widget _buildDevToolsGroup(VibeGlassTheme glass, VibeStrings l10n) {
-    final portLabel = widget.activePortForwardCount > 0
+  Widget _buildDevToolsSubmenu(VibeGlassTheme glass, VibeStrings l10n) {
+    final pfLabel = widget.activePortForwardCount > 0
         ? l10n.ccPortForwardCount(widget.activePortForwardCount)
         : l10n.ccPortForward;
-    return _SectionContainer(
-      title: l10n.ccGroupDevTools,
-      icon: Icons.terminal_rounded,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: _DevToolPill(
-                  key: VibeControlCenterView.portForwardButtonKey,
-                  icon: Icons.swap_horiz_rounded,
-                  label: portLabel,
-                  highlighted: widget.activePortForwardCount > 0,
-                  onPressed: widget.onOpenPortForward,
-                ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: _DevToolPill(
-                  key: VibeControlCenterView.fileTransferButtonKey,
-                  icon: Icons.folder_copy_outlined,
-                  label: l10n.ccFileTransfer,
-                  onPressed: widget.onOpenFileTransfer,
-                ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: _DevToolPill(
-                  key: VibeControlCenterView.terminalButtonKey,
-                  icon: Icons.code_rounded,
-                  label: l10n.ccTerminal,
-                  onPressed: widget.onOpenTerminal,
-                ),
-              ),
-            ],
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Divider(height: 1, thickness: 1, color: glass.divider),
-          ),
-          _SwitchRow(
-            switchKey: VibeControlCenterView.hudSwitchKey,
-            title: l10n.qualityNetworkHud,
-            subtitle: l10n.ccHudSubtitle,
-            value: widget.hudEnabled,
-            activeColor: glass.mint,
-            onChanged: widget.onToggleHud,
-          ),
-        ],
-      ),
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _CascadingActionRow(
+          key: VibeControlCenterView.portForwardButtonKey,
+          icon: Icons.swap_horiz_rounded,
+          label: pfLabel,
+          onTap: widget.onOpenPortForward,
+        ),
+        const SizedBox(height: 4),
+        _CascadingActionRow(
+          key: VibeControlCenterView.fileTransferButtonKey,
+          icon: Icons.folder_outlined,
+          label: l10n.ccFileTransfer,
+          shortcut: widget.hotkeyConfig.openFileTransfer
+              ?.formatMacKeycaps(separator: ''),
+          onTap: widget.onOpenFileTransfer,
+        ),
+        const SizedBox(height: 4),
+        _CascadingActionRow(
+          key: VibeControlCenterView.terminalButtonKey,
+          icon: Icons.terminal_rounded,
+          label: l10n.ccTerminal,
+          onTap: widget.onOpenTerminal,
+        ),
+        Divider(height: 16, color: glass.borderHairline),
+        _SwitchRow(
+          switchKey: VibeControlCenterView.hudSwitchKey,
+          title: l10n.qualityNetworkHud,
+          subtitle: l10n.ccHudSubtitle,
+          value: widget.hudEnabled,
+          onChanged: widget.onToggleHud,
+        ),
+      ],
     );
   }
 }
 
-// ---------------------------------------------------------------------------
-// Star-Core Floating Orb Graphic (Zero BackdropFilter)
-// ---------------------------------------------------------------------------
-
-class _VibeStarCoreOrbGraphic extends StatelessWidget {
-  const _VibeStarCoreOrbGraphic({
-    required this.expanded,
-    required this.hovered,
-    required this.privacyActive,
+class _CascadingActionRow extends StatefulWidget {
+  const _CascadingActionRow({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.shortcut,
+    this.danger = false,
   });
 
-  final bool expanded;
-  final bool hovered;
-  final bool privacyActive;
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final String? shortcut;
+  final bool danger;
+
+  @override
+  State<_CascadingActionRow> createState() => _CascadingActionRowState();
+}
+
+class _CascadingActionRowState extends State<_CascadingActionRow> {
+  bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
-    final ringColor = privacyActive
-        ? glass.coral
-        : (expanded ? glass.brandOrbitEnd : glass.brandOrbitStart);
+    final fg = widget.danger ? glass.coral : glass.textPrimary;
+    final bg = !_hovered
+        ? Colors.transparent
+        : (widget.danger
+            ? glass.coralSoft
+            : (glass.isDark
+                ? const Color.fromRGBO(255, 255, 255, 0.09)
+                : const Color.fromRGBO(15, 23, 42, 0.06)));
 
-    return SizedBox(
-      width: kVibeOrbSize,
-      height: kVibeOrbSize,
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: [
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 160),
-            width: kVibeOrbSize,
-            height: kVibeOrbSize,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: LinearGradient(
-                colors: privacyActive
-                    ? [glass.coral, glass.brandOrbitStart]
-                    : [glass.brandOrbitStart, glass.brandOrbitEnd],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-              ),
-              border: Border.all(
-                color: Colors.white.withAlpha(hovered || expanded ? 220 : 150),
-                width: 1.5,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: ringColor.withAlpha(hovered || expanded ? 140 : 95),
-                  blurRadius: hovered || expanded ? 18 : 12,
-                  spreadRadius: privacyActive ? 1.5 : 0.5,
-                  offset: const Offset(0, 4),
-                ),
-              ],
-            ),
-            child: Center(
-              child: Container(
-                width: 30,
-                height: 30,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: glass.isDark
-                      ? const Color.fromRGBO(14, 19, 32, 0.72)
-                      : const Color.fromRGBO(15, 23, 42, 0.24),
-                  border: Border.all(
-                    color: Colors.white.withAlpha(110),
-                    width: 0.9,
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 110),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7.5),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(9),
+          ),
+          child: Row(
+            children: [
+              Icon(widget.icon, size: 14.5, color: fg),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  widget.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                    color: fg,
                   ),
                 ),
-                child: Icon(
-                  expanded
-                      ? Icons.close_rounded
-                      : Icons.blur_circular_rounded,
-                  size: 18,
-                  color: Colors.white,
-                ),
               ),
-            ),
+              if (widget.shortcut != null && widget.shortcut!.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                _KeycapBadge(label: widget.shortcut!),
+              ],
+            ],
           ),
-          if (privacyActive)
-            Positioned(
-              right: -2,
-              top: -2,
-              child: Container(
-                key: VibeControlCenterView.orbPrivacyBadgeKey,
-                width: 16,
-                height: 16,
-                decoration: BoxDecoration(
-                  color: glass.coral,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: Colors.white, width: 1.4),
-                ),
-                child: const Icon(
-                  Icons.shield_rounded,
-                  size: 9.5,
-                  color: Colors.white,
-                ),
-              ),
-            ),
-        ],
+        ),
       ),
     );
   }
@@ -2079,14 +2116,45 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
               maxWidth: 472,
               maxHeight: maxDialogHeight,
             ),
-            child: VibeGlassCard(
+            // Zero-BackdropFilter layered frosted glass surface over 60/120fps canvas.
+            child: Container(
               key: VibeHotkeyEditorDialog.dialogKey,
-              elevated: true,
-              borderRadius: glass.panelRadius,
-              padding: const EdgeInsets.all(18),
-              child: Material(
-                type: MaterialType.transparency,
-                child: Column(
+              decoration: BoxDecoration(
+                color: glass.isDark
+                    ? const Color.fromRGBO(24, 27, 34, 0.96)
+                    : const Color.fromRGBO(255, 255, 255, 0.97),
+                borderRadius: BorderRadius.circular(glass.panelRadius),
+                border: Border.all(
+                  color: glass.isDark
+                      ? const Color.fromRGBO(255, 255, 255, 0.14)
+                      : const Color.fromRGBO(15, 23, 42, 0.10),
+                  width: 1,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: glass.isDark
+                        ? const Color.fromRGBO(0, 0, 0, 0.56)
+                        : const Color.fromRGBO(15, 23, 42, 0.16),
+                    blurRadius: 28,
+                    offset: const Offset(0, 12),
+                  ),
+                ],
+              ),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(glass.panelRadius - 1),
+                  border: Border.all(
+                    color: glass.isDark
+                        ? const Color.fromRGBO(255, 255, 255, 0.06)
+                        : const Color.fromRGBO(255, 255, 255, 0.85),
+                    width: 0.75,
+                  ),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(18),
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -2327,6 +2395,8 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
                       ],
                     ),
                   ],
+                ),
+                  ),
                 ),
               ),
             ),
@@ -2613,365 +2683,70 @@ class _VibeHotkeyEditorDialogState extends State<VibeHotkeyEditorDialog> {
 // Internal UI Building Blocks
 // ---------------------------------------------------------------------------
 
-class _SectionContainer extends StatelessWidget {
-  const _SectionContainer({
-    required this.title,
-    required this.icon,
-    required this.child,
-    this.iconColor,
-    this.trailing,
-  });
-
-  final String title;
-  final IconData icon;
-  final Color? iconColor;
-  final Widget? trailing;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final glass = VibeGlassTheme.of(context);
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: glass.glassSurface,
-        borderRadius: BorderRadius.circular(glass.controlRadius + 4),
-        border: Border.all(color: glass.glassBorderOuter, width: 1),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Icon(
-                icon,
-                size: 14.5,
-                color: iconColor ?? glass.brandOrbitStart,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: glass.textPrimary,
-                  ),
-                ),
-              ),
-              if (trailing != null) ...[
-                const SizedBox(width: 6),
-                trailing!,
-              ],
-            ],
-          ),
-          const SizedBox(height: 8),
-          child,
-        ],
-      ),
-    );
-  }
-}
-
-class _ModePillButton extends StatefulWidget {
-  const _ModePillButton({
-    super.key,
-    required this.icon,
-    required this.label,
-    required this.selected,
-    required this.onPressed,
-    this.subLabel,
-    this.accentHighlight = false,
-  });
-
-  final IconData icon;
-  final String label;
-  final String? subLabel;
-  final bool selected;
-  final bool accentHighlight;
-  final VoidCallback onPressed;
-
-  @override
-  State<_ModePillButton> createState() => _ModePillButtonState();
-}
-
-class _ModePillButtonState extends State<_ModePillButton> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final glass = VibeGlassTheme.of(context);
-    final bg = widget.selected
-        ? glass.brandSoft
-        : (_hovered
-            ? (glass.isDark
-                ? const Color.fromRGBO(255, 255, 255, 0.09)
-                : const Color.fromRGBO(255, 255, 255, 0.85))
-            : (glass.isDark
-                ? const Color.fromRGBO(255, 255, 255, 0.04)
-                : const Color.fromRGBO(255, 255, 255, 0.58)));
-    final borderColor = widget.selected
-        ? glass.brandOrbitStart
-        : (widget.accentHighlight && _hovered
-            ? glass.brandOrbitStart.withAlpha(150)
-            : glass.divider);
-
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onPressed,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(glass.controlRadius - 1),
-            border: Border.all(
-              color: borderColor,
-              width: widget.selected ? 1.2 : 1,
-            ),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                widget.icon,
-                size: 16,
-                color: widget.selected || widget.accentHighlight
-                    ? glass.brandOrbitStart
-                    : glass.textSecondary,
-              ),
-              const SizedBox(height: 4),
-              Text(
-                widget.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight:
-                      widget.selected ? FontWeight.w700 : FontWeight.w500,
-                  color: glass.textPrimary,
-                ),
-              ),
-              if (widget.subLabel != null && widget.subLabel!.isNotEmpty) ...[
-                const SizedBox(height: 2),
-                Text(
-                  widget.subLabel!,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: glass.monoStyle(
-                    fontSize: 9.5,
-                    color: glass.textMuted,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _DevToolPill extends StatefulWidget {
-  const _DevToolPill({
-    super.key,
-    required this.icon,
-    required this.label,
-    required this.onPressed,
-    this.highlighted = false,
-  });
-
-  final IconData icon;
-  final String label;
-  final VoidCallback onPressed;
-  final bool highlighted;
-
-  @override
-  State<_DevToolPill> createState() => _DevToolPillState();
-}
-
-class _DevToolPillState extends State<_DevToolPill> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final glass = VibeGlassTheme.of(context);
-    final bg = _hovered
-        ? glass.brandSoft
-        : (widget.highlighted
-            ? glass.mintSoft
-            : (glass.isDark
-                ? const Color.fromRGBO(255, 255, 255, 0.04)
-                : const Color.fromRGBO(255, 255, 255, 0.62)));
-
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onPressed,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 120),
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(glass.controlRadius - 1),
-            border: Border.all(
-              color: _hovered
-                  ? glass.brandOrbitStart.withAlpha(140)
-                  : (widget.highlighted
-                      ? glass.mint.withAlpha(110)
-                      : glass.divider),
-            ),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                widget.icon,
-                size: 15.5,
-                color: _hovered
-                    ? glass.brandOrbitStart
-                    : (widget.highlighted ? glass.mint : glass.textSecondary),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                widget.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                  color: widget.highlighted && !_hovered
-                      ? glass.mint
-                      : glass.textPrimary,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _SwitchRow extends StatelessWidget {
   const _SwitchRow({
-    required this.switchKey,
+    this.switchKey,
     required this.title,
+    required this.subtitle,
     required this.value,
-    required this.activeColor,
     required this.onChanged,
-    this.subtitle,
-    this.subtitleWidget,
-    this.badgeText,
     this.enabled = true,
+    this.activeTrackColor,
   });
 
-  final Key switchKey;
+  final Key? switchKey;
   final String title;
-  final String? subtitle;
-  final Widget? subtitleWidget;
-  final String? badgeText;
+  final String subtitle;
   final bool value;
+  final ValueChanged<bool>? onChanged;
   final bool enabled;
-  final Color activeColor;
-  final ValueChanged<bool> onChanged;
+  final Color? activeTrackColor;
 
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
-    return Opacity(
-      opacity: enabled ? 1.0 : 0.48,
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 2,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                        color: glass.textPrimary,
-                      ),
-                    ),
-                    if (badgeText != null)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 1,
-                        ),
-                        decoration: BoxDecoration(
-                          color: glass.mintSoft,
-                          borderRadius: BorderRadius.circular(glass.pillRadius),
-                        ),
-                        child: Text(
-                          badgeText!,
-                          style: glass.monoStyle(
-                            fontSize: 9.5,
-                            color: glass.mint,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                  ],
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: enabled ? glass.textPrimary : glass.textMuted,
                 ),
-                if (subtitleWidget != null) ...[
-                  const SizedBox(height: 2),
-                  subtitleWidget!,
-                ] else if (subtitle != null) ...[
-                  const SizedBox(height: 1),
-                  Text(
-                    subtitle!,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      color: glass.textMuted,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          SizedBox(
-            height: 24,
-            child: Transform.scale(
-              scale: 0.76,
-              alignment: Alignment.centerRight,
-              child: Switch(
-                key: switchKey,
-                value: value,
-                activeThumbColor: Colors.white,
-                activeTrackColor: activeColor,
-                inactiveThumbColor: glass.textMuted,
-                inactiveTrackColor: glass.divider,
-                onChanged: enabled ? onChanged : null,
               ),
-            ),
+              if (subtitle.trim().isNotEmpty) ...[
+                const SizedBox(height: 1.5),
+                Text(
+                  subtitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    color: glass.textSecondary,
+                    height: 1.3,
+                  ),
+                ),
+              ],
+            ],
           ),
-        ],
-      ),
+        ),
+        const SizedBox(width: 10),
+        VibeGlassSwitch(
+          key: switchKey,
+          value: value,
+          activeTrackColor: activeTrackColor,
+          width: 36,
+          height: 21,
+          onChanged: enabled ? onChanged : null,
+        ),
+      ],
     );
   }
 }
@@ -2983,19 +2758,17 @@ class _CompactActionPill extends StatelessWidget {
     required this.tint,
     required this.softBg,
     required this.onPressed,
-    this.enabled = true,
   });
 
   final String label;
   final Color tint;
   final Color softBg;
   final VoidCallback? onPressed;
-  final bool enabled;
 
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
-    final clickable = enabled && onPressed != null;
+    final clickable = onPressed != null;
     return MouseRegion(
       cursor: clickable ? SystemMouseCursors.click : SystemMouseCursors.basic,
       child: GestureDetector(
@@ -3093,3 +2866,4 @@ class _PanelHeaderIconButton extends StatelessWidget {
     );
   }
 }
+

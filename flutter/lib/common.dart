@@ -936,7 +936,8 @@ class OverlayDialogManager {
       bool showCancel = true,
       VoidCallback? onCancel,
       String? tag,
-      Uint8List? coverBytes}) {
+      Uint8List? coverBytes,
+      ValueListenable<Uint8List?>? coverBytesListenable}) {
     if (tag == null) {
       tag = _tagCount.toString();
       _tagCount++;
@@ -956,6 +957,7 @@ class OverlayDialogManager {
           cancelLabel: translate('Cancel'),
           onCancel: showCancel ? cancel : null,
           coverBytes: coverBytes,
+          coverBytesListenable: coverBytesListenable,
         );
       }
 

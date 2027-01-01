@@ -859,10 +859,7 @@ void main() {
       );
       await tester.pump();
 
-      expect(
-        find.byKey(const ValueKey('vibe-sidebar-settings-update-dot')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const ValueKey('vibe-topbar-update-btn')), findsOneWidget);
       expect(find.byKey(VibeUpdateBanner.bannerKey), findsOneWidget);
 
       await tester.tap(find.byKey(VibeUpdateBanner.actionButtonKey));
@@ -1375,15 +1372,15 @@ void main() {
       await tester.pump();
 
       final updateBtnFinder =
-          find.byKey(const ValueKey('vibe-titlebar-update-button'));
-      final themeBtnFinder =
-          find.byKey(const ValueKey('vibe-theme-toggle-button'));
+          find.byKey(const ValueKey('vibe-topbar-update-btn'));
+      final settingsBtnFinder =
+          find.byKey(const ValueKey('vibe-topbar-settings-btn'));
       expect(updateBtnFinder, findsOneWidget);
-      expect(themeBtnFinder, findsOneWidget);
-      // Positioned directly to the left of the theme toggle button
+      expect(settingsBtnFinder, findsOneWidget);
+      // Positioned to the left of the settings gear inside the 3-icon glass group
       expect(
         tester.getRect(updateBtnFinder).right,
-        lessThan(tester.getRect(themeBtnFinder).left),
+        lessThan(tester.getRect(settingsBtnFinder).left),
       );
 
       // 1. Idle -> tap triggers manual check
@@ -1391,57 +1388,22 @@ void main() {
       await tester.pump();
       expect(checkClicks, 1);
 
-      // 2. Checking -> shows spinner inside 30x30 button
-      outerSetState(() {
-        state = VibeUpdateState.fromJson(_sampleEvent(phase: 'checking'));
-      });
-      await tester.pump();
-      expect(
-        find.descendant(
-          of: updateBtnFinder,
-          matching: find.byType(CircularProgressIndicator),
-        ),
-        findsOneWidget,
-      );
-
-      // 3. Available -> expands into brand version pill and opens dialog on tap
+      // 2. Available -> tap opens update dialog
       outerSetState(() {
         state = VibeUpdateState.fromJson(
           _sampleEvent(phase: 'available', latestVersion: '1.5.15'),
         );
       });
       await tester.pump();
-      expect(
-        find.descendant(of: updateBtnFinder, matching: find.text('v1.5.15')),
-        findsOneWidget,
-      );
       await tester.tap(updateBtnFinder);
       await tester.pump();
       expect(openClicks, 1);
 
-      // 4. Downloading -> shows percentage pill
-      outerSetState(() {
-        state = VibeUpdateState.fromJson(_sampleEvent(
-          phase: 'downloading',
-          sizeBytes: 36700160,
-          downloadedBytes: 18350080,
-        ));
-      });
-      await tester.pump();
-      expect(
-        find.descendant(of: updateBtnFinder, matching: find.text('50%')),
-        findsOneWidget,
-      );
-
-      // 5. Ready to install -> shows mint restart pill
+      // 3. Ready to install -> tap opens update dialog
       outerSetState(() {
         state = VibeUpdateState.fromJson(_sampleEvent(phase: 'ready_to_install'));
       });
       await tester.pump();
-      expect(
-        find.descendant(of: updateBtnFinder, matching: find.text('重启更新')),
-        findsOneWidget,
-      );
       await tester.tap(updateBtnFinder);
       await tester.pump();
       expect(openClicks, 2);

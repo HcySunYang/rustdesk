@@ -81,7 +81,7 @@
         {
           "id": "PG-3",
           "title": "macOS 端全面 Pure Liquid Glass 重构（悬浮侧栏主页 / 左轨设置 / 原生多屏 Tab 与级联控制中心 / 工具窗）",
-          "status": "todo",
+          "status": "done",
           "depends": [
             "PG-1",
             "PG-2"

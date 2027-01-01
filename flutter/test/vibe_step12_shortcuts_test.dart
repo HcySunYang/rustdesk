@@ -613,6 +613,16 @@ void main() {
         ),
       );
 
+      // Open Keyboard & Clipboard cascading submenu
+      await tester.tap(
+        find.byKey(
+          VibeControlCenterView.submenuTriggerKey(
+            VibeControlCenterSubmenu.keyboard,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
       // Dynamic escape keycap reflects customized binding
       expect(find.text('⌥ ⌘ Esc'), findsOneWidget);
 
@@ -845,6 +855,16 @@ void main() {
           },
         ),
       );
+
+      // Open Keyboard & Clipboard cascading submenu
+      await tester.tap(
+        find.byKey(
+          VibeControlCenterView.submenuTriggerKey(
+            VibeControlCenterSubmenu.keyboard,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
 
       // missingPermission banner is shown so the user can grant macOS permission.
       expect(

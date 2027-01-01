@@ -499,6 +499,75 @@ abstract interface class VibeWorkbenchStrings {
   String get deviceCoverRestoreFailedToast;
   String get toolsDragToReorderHint;
   String get takeoverOccupiedBadge;
+
+  // --- PG-3 macOS Pure Liquid Glass V2.1 Workbench & Sequoia Settings ---
+  String get workbenchSectionMyMacs;
+  String get workbenchSectionContinuity;
+  String get workbenchNavKvm;
+  String get workbenchNavDeskSync;
+  String get workbenchStatusDirectShort;
+  String get workbenchStatusInUseShort;
+  String get workbenchStatusReadyBadge;
+  String get workbenchAllowControlShort;
+  String get workbenchMenuPermissions;
+  String get workbenchMenuSwitchDarkGlass;
+  String get workbenchMenuSwitchLightGlass;
+  String get workbenchMenuPreferences;
+  String get workbenchMenuContactFeedback;
+  String get workbenchMenuCheckUpdates;
+  String get workbenchDeviceIdLabel;
+  String get workbenchCopyIdButton;
+  String get workbenchDeviceOfflineButton;
+  String get workbenchRemoteHelpMyIdentityTitle;
+  String get workbenchRemoteHelpConnectableBadge;
+  String get workbenchRemoteHelpThisDeviceId;
+  String get workbenchRemoteHelpFixedPassword;
+  String get workbenchRemoteHelpEditShort;
+  String get workbenchRemoteHelpCopyIdentity;
+  String get workbenchRemoteHelpCopiedIdentityToast;
+  String get workbenchRemoteHelpConnectCardTitle;
+  String get workbenchRemoteHelpConnectCardSubtitle;
+  String get workbenchRemoteHelpIdPlaceholder;
+  String get workbenchRemoteHelpConnectNow;
+  String get workbenchRemoteHelpRecentTitle;
+  String get workbenchRemoteHelpNoRecent;
+  String get workbenchQuickToolsTitle;
+  String get workbenchQuickToolsEscClose;
+  String get workbenchQuickToolsKvmSub;
+  String get workbenchQuickToolsFileSub;
+  String get workbenchQuickToolsTerminalSub;
+  String get workbenchQuickToolsPortSub;
+  String get workbenchQuickToolsKvmLayoutTitle;
+  String get workbenchQuickToolsKvmLayoutSub;
+  String get workbenchQuickToolsDeskSyncTitle;
+  String get workbenchQuickToolsDeskSyncSub;
+  String get workbenchQuickToolsRestartTitle;
+  String get workbenchQuickToolsRestartSub;
+  String get workbenchSettingsTabGeneral;
+  String get workbenchSettingsTabSecurity;
+  String get workbenchSettingsTabShortcuts;
+  String get workbenchSettingsTabCrossMac;
+  String get workbenchSettingsTabNetwork;
+  String get workbenchSettingsGeneralSubtitle;
+  String get workbenchSettingsSecuritySubtitle;
+  String get workbenchSettingsShortcutsSubtitle;
+  String get workbenchSettingsCrossMacSubtitle;
+  String get workbenchSettingsNetworkSubtitle;
+  String get workbenchSettingsManageBtn;
+  String get workbenchSettingsEditBtn;
+  String get workbenchSettingsPermissionsDetail;
+  String get workbenchSettingsLocalPrivacyEscapeTitle;
+  String get workbenchSettingsShortcutControlCenter;
+  String get workbenchSettingsShortcutPip;
+  String get workbenchSettingsShortcutPrevDisplay;
+  String get workbenchSettingsShortcutNextDisplay;
+  String get workbenchSettingsPassthroughTitle;
+  String get workbenchSettingsPassthroughSubtitle;
+  String get workbenchSettingsNetworkStatusTitle;
+  String get workbenchSettingsNetworkDirectPriority;
+  String get workbenchSettingsNetworkPausedHint;
+  String get workbenchSettingsNetworkConnectingHint;
+  String get workbenchSettingsNetworkNotReadyHint;
 }
 
 mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
@@ -1508,6 +1577,142 @@ mixin VibeWorkbenchStringsZhCn implements VibeWorkbenchStrings {
   String get toolsDragToReorderHint => '长按右侧把手拖动排序';
   @override
   String get takeoverOccupiedBadge => '设备正在被控制';
+
+  // --- PG-3 macOS Pure Liquid Glass V2.1 Workbench & Sequoia Settings ---
+  @override
+  String get workbenchSectionMyMacs => '我的 MAC';
+  @override
+  String get workbenchSectionContinuity => '协同与连接';
+  @override
+  String get workbenchNavKvm => '键鼠共享';
+  @override
+  String get workbenchNavDeskSync => '联动作息';
+  @override
+  String get workbenchStatusDirectShort => '直连';
+  @override
+  String get workbenchStatusInUseShort => '使用中';
+  @override
+  String get workbenchStatusReadyBadge => '就绪';
+  @override
+  String get workbenchAllowControlShort => '允许被控';
+  @override
+  String get workbenchMenuPermissions => '系统权限状态';
+  @override
+  String get workbenchMenuSwitchDarkGlass => '切换深色玻璃';
+  @override
+  String get workbenchMenuSwitchLightGlass => '切换浅色玻璃';
+  @override
+  String get workbenchMenuPreferences => '偏好设置';
+  @override
+  String get workbenchMenuContactFeedback => '联系与反馈';
+  @override
+  String get workbenchMenuCheckUpdates => '检查更新';
+  @override
+  String get workbenchDeviceIdLabel => '设备 ID';
+  @override
+  String get workbenchCopyIdButton => '复制 ID';
+  @override
+  String get workbenchDeviceOfflineButton => '设备离线';
+  @override
+  String get workbenchRemoteHelpMyIdentityTitle => '本机连接身份';
+  @override
+  String get workbenchRemoteHelpConnectableBadge => '可被远程连接';
+  @override
+  String get workbenchRemoteHelpThisDeviceId => '本设备 ID';
+  @override
+  String get workbenchRemoteHelpFixedPassword => '固定访问密码';
+  @override
+  String get workbenchRemoteHelpEditShort => '修改';
+  @override
+  String get workbenchRemoteHelpCopyIdentity => '复制本机连接信息';
+  @override
+  String get workbenchRemoteHelpCopiedIdentityToast => '已复制本机连接 ID';
+  @override
+  String get workbenchRemoteHelpConnectCardTitle => '发起远程连接';
+  @override
+  String get workbenchRemoteHelpConnectCardSubtitle => '输入对方设备 ID，选择桌面或开发工具会话模式';
+  @override
+  String get workbenchRemoteHelpIdPlaceholder => '输入 9 位设备 ID，如 882 104 391';
+  @override
+  String get workbenchRemoteHelpConnectNow => '立即连接';
+  @override
+  String get workbenchRemoteHelpRecentTitle => '最近直连';
+  @override
+  String get workbenchRemoteHelpNoRecent => '暂无最近连接记录';
+  @override
+  String get workbenchQuickToolsTitle => '快捷工具';
+  @override
+  String get workbenchQuickToolsEscClose => 'Esc 关闭';
+  @override
+  String get workbenchQuickToolsKvmSub => '与本机无缝跨屏控制';
+  @override
+  String get workbenchQuickToolsFileSub => '双向极速目录与文件传输';
+  @override
+  String get workbenchQuickToolsTerminalSub => '打开远程 Shell 命令行';
+  @override
+  String get workbenchQuickToolsPortSub => '映射远程开发端口至本机';
+  @override
+  String get workbenchQuickToolsKvmLayoutTitle => '键鼠摆位与多屏拓扑';
+  @override
+  String get workbenchQuickToolsKvmLayoutSub => '调整双机左右位置与边缘触发';
+  @override
+  String get workbenchQuickToolsDeskSyncTitle => '跨 Mac 联动作息';
+  @override
+  String get workbenchQuickToolsDeskSyncSub => '一键进入专注模式或同步锁屏';
+  @override
+  String get workbenchQuickToolsRestartTitle => '断开所有远控';
+  @override
+  String get workbenchQuickToolsRestartSub => '安全结束该设备当前的远程会话';
+  @override
+  String get workbenchSettingsTabGeneral => '常规';
+  @override
+  String get workbenchSettingsTabSecurity => '安全与防窥';
+  @override
+  String get workbenchSettingsTabShortcuts => '快捷键';
+  @override
+  String get workbenchSettingsTabCrossMac => '跨 Mac 联动';
+  @override
+  String get workbenchSettingsTabNetwork => '网络与直连';
+  @override
+  String get workbenchSettingsGeneralSubtitle => '后台服务、防休眠、画质适配与外观语言';
+  @override
+  String get workbenchSettingsSecuritySubtitle => '管理远程接入授权、工位黑屏护盾与系统权限';
+  @override
+  String get workbenchSettingsShortcutsSubtitle => '配置 macOS 系统键透传与本地控制热键';
+  @override
+  String get workbenchSettingsCrossMacSubtitle => '跨 Mac 键鼠共享与多机作息同步';
+  @override
+  String get workbenchSettingsNetworkSubtitle => '连接与直连策略、同网发现与备用中继';
+  @override
+  String get workbenchSettingsManageBtn => '管理';
+  @override
+  String get workbenchSettingsEditBtn => '编辑';
+  @override
+  String get workbenchSettingsPermissionsDetail => '权限明细';
+  @override
+  String get workbenchSettingsLocalPrivacyEscapeTitle => '本机解除隐私黑屏';
+  @override
+  String get workbenchSettingsShortcutControlCenter => '显隐控制中心';
+  @override
+  String get workbenchSettingsShortcutPip => '切换置顶巡航小窗';
+  @override
+  String get workbenchSettingsShortcutPrevDisplay => '切换上一个屏幕';
+  @override
+  String get workbenchSettingsShortcutNextDisplay => '切换下一个屏幕';
+  @override
+  String get workbenchSettingsPassthroughTitle => '远控时透传 macOS 系统快捷键';
+  @override
+  String get workbenchSettingsPassthroughSubtitle => '将 ⌘Space、⌃← / ⌃→ 直接送往远程 Mac';
+  @override
+  String get workbenchSettingsNetworkStatusTitle => '当前连接状态';
+  @override
+  String get workbenchSettingsNetworkDirectPriority => '已连上服务，优先建立点对点直连';
+  @override
+  String get workbenchSettingsNetworkPausedHint => '已暂停接受远程连接，仍可主动连接其他设备';
+  @override
+  String get workbenchSettingsNetworkConnectingHint => '正在连接服务，就绪后将优先建立点对点直连';
+  @override
+  String get workbenchSettingsNetworkNotReadyHint => '当前未连上服务，请检查网络或服务地址设置';
 }
 
 mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
@@ -2640,4 +2845,158 @@ mixin VibeWorkbenchStringsEn implements VibeWorkbenchStrings {
   String get toolsDragToReorderHint => 'Press and hold handle to reorder';
   @override
   String get takeoverOccupiedBadge => 'Device In Use';
+
+  // --- PG-3 macOS Pure Liquid Glass V2.1 Workbench & Sequoia Settings ---
+  @override
+  String get workbenchSectionMyMacs => 'MY MACS';
+  @override
+  String get workbenchSectionContinuity => 'CONTINUITY & HELP';
+  @override
+  String get workbenchNavKvm => 'Keyboard & Mouse';
+  @override
+  String get workbenchNavDeskSync => 'Desk Sync';
+  @override
+  String get workbenchStatusDirectShort => 'Direct';
+  @override
+  String get workbenchStatusInUseShort => 'In Use';
+  @override
+  String get workbenchStatusReadyBadge => 'Ready';
+  @override
+  String get workbenchAllowControlShort => 'Allow Control';
+  @override
+  String get workbenchMenuPermissions => 'Permissions';
+  @override
+  String get workbenchMenuSwitchDarkGlass => 'Switch to Dark Glass';
+  @override
+  String get workbenchMenuSwitchLightGlass => 'Switch to Light Glass';
+  @override
+  String get workbenchMenuPreferences => 'Settings';
+  @override
+  String get workbenchMenuContactFeedback => 'Contact & Feedback';
+  @override
+  String get workbenchMenuCheckUpdates => 'Check for Updates';
+  @override
+  String get workbenchDeviceIdLabel => 'Device ID';
+  @override
+  String get workbenchCopyIdButton => 'Copy ID';
+  @override
+  String get workbenchDeviceOfflineButton => 'Offline';
+  @override
+  String get workbenchRemoteHelpMyIdentityTitle => 'This Mac';
+  @override
+  String get workbenchRemoteHelpConnectableBadge => 'Ready to Connect';
+  @override
+  String get workbenchRemoteHelpThisDeviceId => 'This Device ID';
+  @override
+  String get workbenchRemoteHelpFixedPassword => 'Permanent Password';
+  @override
+  String get workbenchRemoteHelpEditShort => 'Edit';
+  @override
+  String get workbenchRemoteHelpCopyIdentity => 'Copy Connection Info';
+  @override
+  String get workbenchRemoteHelpCopiedIdentityToast => 'Connection ID copied';
+  @override
+  String get workbenchRemoteHelpConnectCardTitle => 'Connect to a Mac';
+  @override
+  String get workbenchRemoteHelpConnectCardSubtitle =>
+      'Enter a 9-digit device ID and choose a session mode';
+  @override
+  String get workbenchRemoteHelpIdPlaceholder =>
+      'Enter 9-digit ID, e.g. 882 104 391';
+  @override
+  String get workbenchRemoteHelpConnectNow => 'Connect Now';
+  @override
+  String get workbenchRemoteHelpRecentTitle => 'Recent';
+  @override
+  String get workbenchRemoteHelpNoRecent => 'No recent direct connections';
+  @override
+  String get workbenchQuickToolsTitle => 'Quick Tools';
+  @override
+  String get workbenchQuickToolsEscClose => 'Esc to Close';
+  @override
+  String get workbenchQuickToolsKvmSub =>
+      'Seamless cursor & keyboard sharing across Macs';
+  @override
+  String get workbenchQuickToolsFileSub => 'Fast two-way folder & file transfer';
+  @override
+  String get workbenchQuickToolsTerminalSub => 'Open a remote shell session';
+  @override
+  String get workbenchQuickToolsPortSub => 'Forward remote dev ports locally';
+  @override
+  String get workbenchQuickToolsKvmLayoutTitle => 'Display Topology & Edges';
+  @override
+  String get workbenchQuickToolsKvmLayoutSub =>
+      'Arrange Mac positions and screen edges';
+  @override
+  String get workbenchQuickToolsDeskSyncTitle => 'Cross-Mac Desk Sync';
+  @override
+  String get workbenchQuickToolsDeskSyncSub =>
+      'Sync Focus mode and lock screen together';
+  @override
+  String get workbenchQuickToolsRestartTitle => 'Disconnect All Sessions';
+  @override
+  String get workbenchQuickToolsRestartSub =>
+      'End active remote sessions on this Mac';
+  @override
+  String get workbenchSettingsTabGeneral => 'General';
+  @override
+  String get workbenchSettingsTabSecurity => 'Security & Privacy';
+  @override
+  String get workbenchSettingsTabShortcuts => 'Shortcuts';
+  @override
+  String get workbenchSettingsTabCrossMac => 'Cross-Mac';
+  @override
+  String get workbenchSettingsTabNetwork => 'Network & Direct';
+  @override
+  String get workbenchSettingsGeneralSubtitle =>
+      'Background service, keep awake, display & appearance';
+  @override
+  String get workbenchSettingsSecuritySubtitle =>
+      'Remote access control, privacy screen & macOS permissions';
+  @override
+  String get workbenchSettingsShortcutsSubtitle =>
+      'System shortcut passthrough and local hotkeys';
+  @override
+  String get workbenchSettingsCrossMacSubtitle =>
+      'Shared keyboard & mouse and cross-Mac Focus sync';
+  @override
+  String get workbenchSettingsNetworkSubtitle =>
+      'Connection status, direct peering and backup relay';
+  @override
+  String get workbenchSettingsManageBtn => 'Manage';
+  @override
+  String get workbenchSettingsEditBtn => 'Edit';
+  @override
+  String get workbenchSettingsPermissionsDetail => 'Permissions';
+  @override
+  String get workbenchSettingsLocalPrivacyEscapeTitle =>
+      'Local Privacy Screen Escape';
+  @override
+  String get workbenchSettingsShortcutControlCenter => 'Toggle Control Center';
+  @override
+  String get workbenchSettingsShortcutPip => 'Toggle Mini Window (PiP)';
+  @override
+  String get workbenchSettingsShortcutPrevDisplay => 'Previous Display';
+  @override
+  String get workbenchSettingsShortcutNextDisplay => 'Next Display';
+  @override
+  String get workbenchSettingsPassthroughTitle =>
+      'Forward macOS System Shortcuts';
+  @override
+  String get workbenchSettingsPassthroughSubtitle =>
+      'Send ⌘Space and ⌃← / ⌃→ directly to the remote Mac';
+  @override
+  String get workbenchSettingsNetworkStatusTitle => 'Connection Status';
+  @override
+  String get workbenchSettingsNetworkDirectPriority =>
+      'Connected · Direct peer-to-peer preferred';
+  @override
+  String get workbenchSettingsNetworkPausedHint =>
+      'Incoming connections paused · Outbound control still available';
+  @override
+  String get workbenchSettingsNetworkConnectingHint =>
+      'Connecting to service · Direct peer-to-peer preferred once ready';
+  @override
+  String get workbenchSettingsNetworkNotReadyHint =>
+      'Not connected · Check your network or service settings';
 }

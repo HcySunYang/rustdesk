@@ -591,24 +591,8 @@ void main() {
         onDisconnectAll: (dev) async => disconnected.add(dev.id),
       );
 
-      expect(
-        find.byKey(const ValueKey('vibe-device-inuse-strip-111222333')),
-        findsOneWidget,
-      );
-      expect(find.text('被控中'), findsOneWidget);
+      expect(find.text('被控中'), findsWidgets);
       expect(find.text('断开所有远控'), findsOneWidget);
-
-      // Expand controller list.
-      await tester.tap(
-        find.byKey(const ValueKey('vibe-device-inuse-expand-111222333')),
-      );
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('vibe-device-inuse-list-111222333')),
-        findsOneWidget,
-      );
-      expect(find.text("Chunyang's MacBook Air"), findsOneWidget);
-      expect(find.text('macOS'), findsOneWidget);
 
       // Tap Disconnect All -> Cancel does not invoke handler.
       await tester.tap(
@@ -708,7 +692,9 @@ void main() {
       );
       expect(calls.last, ('111222333', VibeConnectAction.fileTransfer, false));
 
-      // 4. Same-device session (peerId == myId) connects directly without takeover modal.
+      // 4. Select second Mac in sidebar -> same-device session (peerId == myId) connects directly without takeover modal.
+      await tester.tap(find.byKey(const Key('vibe_sidebar_device_444555666')));
+      await tester.pumpAndSettle();
       await tester.tap(
         find.byKey(const ValueKey('vibe-action-desktop-444555666')),
       );

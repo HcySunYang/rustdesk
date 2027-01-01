@@ -438,7 +438,7 @@ class _PipRestoreButtonState extends State<_PipRestoreButton> {
     final glass = VibeGlassTheme.of(context);
     final l10n = context.vibeL10n;
     final bg = _hovered ? glass.brandOrbitStart : glass.brandSoft;
-    final fg = _hovered ? Colors.white : glass.brandOrbitStart;
+    final fg = _hovered ? glass.primaryCtaFg : glass.brandOrbitStart;
 
     return Tooltip(
       message: l10n.pipRestoreTooltip(widget.hotkeyHint),
@@ -488,7 +488,7 @@ class _PipRestoreButtonState extends State<_PipRestoreButton> {
                     style: glass.monoStyle(
                       fontSize: 9.5,
                       color: _hovered
-                          ? Colors.white.withAlpha(220)
+                          ? glass.primaryCtaFg.withAlpha(220)
                           : glass.textSecondary,
                       fontWeight: FontWeight.w600,
                     ),

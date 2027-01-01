@@ -459,13 +459,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('My Devices'), findsAtLeastNWidgets(1));
-      expect(find.text('Allow Remote Control'), findsOneWidget);
-      expect(find.text('Screen Recording'), findsOneWidget);
+      expect(find.text('MY MACS'), findsOneWidget);
+      expect(find.text('Allow Control'), findsOneWidget);
+      expect(find.text('All Devices'), findsOneWidget);
       expectNoUnexpectedCjkText(tester);
 
       // Switch to Settings pane and verify English + endonyms + click callback.
-      await tester.tap(find.text('Settings').first);
+      await tester.tap(find.byKey(const ValueKey('vibe-topbar-settings-btn')));
       await tester.pumpAndSettle();
 
       expect(find.text('Language'), findsOneWidget);
@@ -683,11 +683,11 @@ void main() {
 
           expect(tester.takeException(), isNull);
           expect(
-            find.byKey(const ValueKey('vibe-titlebar-update-button')),
+            find.byKey(const ValueKey('vibe-topbar-update-btn')),
             findsOneWidget,
           );
           expect(
-            find.byKey(const ValueKey('vibe-settings-gear-button')),
+            find.byKey(const ValueKey('vibe-topbar-settings-btn')),
             findsOneWidget,
           );
           // Draggable spacer stays usable (> 0px) and settings button fits inside window
@@ -696,7 +696,7 @@ void main() {
           );
           expect(dragSpacerRect.width, greaterThan(0));
           final settingsRect = tester.getRect(
-            find.byKey(const ValueKey('vibe-settings-gear-button')),
+            find.byKey(const ValueKey('vibe-topbar-settings-btn')),
           );
           expect(settingsRect.right, lessThanOrEqualTo(viewport.width));
           expectNoUnexpectedCjkText(tester);

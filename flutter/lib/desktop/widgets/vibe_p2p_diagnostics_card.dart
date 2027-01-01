@@ -1075,23 +1075,15 @@ class _VibeP2pDiagnosticsCardState extends State<VibeP2pDiagnosticsCard> {
                 ),
               ),
               const SizedBox(width: 8),
-              SizedBox(
-                height: 26,
-                child: Transform.scale(
-                  scale: 0.78,
-                  alignment: Alignment.centerRight,
-                  child: Switch(
-                    key: VibeP2pDiagnosticsCard.tempForceRelaySwitchKey,
-                    value: forceRelayValue,
-                    activeThumbColor: Colors.white,
-                    activeTrackColor: glass.amber,
-                    inactiveThumbColor: glass.textMuted,
-                    inactiveTrackColor: glass.divider,
-                    onChanged: forceRelayDisabled
-                        ? null
-                        : (v) => unawaited(_handleTempForceRelay(v)),
-                  ),
-                ),
+              VibeGlassSwitch(
+                key: VibeP2pDiagnosticsCard.tempForceRelaySwitchKey,
+                value: forceRelayValue,
+                activeTrackColor: glass.amber,
+                width: 36,
+                height: 21,
+                onChanged: forceRelayDisabled
+                    ? null
+                    : (v) => unawaited(_handleTempForceRelay(v)),
               ),
             ],
           ),

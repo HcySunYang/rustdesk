@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart' show isMacOS;
 import 'package:flutter_hbb/common/vibe_display_utils.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
+import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_display_tab_bar.dart';
 import 'package:flutter_hbb/desktop/widgets/vibe_network_hud.dart';
@@ -1229,6 +1230,166 @@ void main() {
         // After menu closes and pointer is outside the bar, auto-hide finishes cleanly.
         await tester.pump(const Duration(milliseconds: 350));
         expect(find.byKey(VibeDisplayTabBar.barKey), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'PG-3 Pure Liquid Glass V2.1 tab bar renders peer title, coral privacy shield, and top-right Control Center capsule with zero BackdropFilter',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        var ccTaps = 0;
+        final displays = [
+          _makeDisplay(width: 2880, height: 1800, scaledWidth: 1440),
+          _makeDisplay(x: 2880, width: 3840, height: 2160, scaledWidth: 1920),
+        ];
+
+        await tester.pumpWidget(
+          _wrapWithTheme(
+            glass: VibeGlassTheme.dark,
+            child: VibeDisplayTabBar(
+              displays: displays,
+              currentDisplay: 0,
+              peerTitle: 'HOME Mac Mini',
+              privacyModeActive: true,
+              controlCenterExpanded: false,
+              onToggleControlCenter: () => ccTaps++,
+            ),
+          ),
+        );
+
+        expect(find.text('HOME Mac Mini'), findsOneWidget);
+        expect(
+          find.byKey(VibeDisplayTabBar.privacyShieldIndicatorKey),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(VibeDisplayTabBar.controlCenterButtonKey),
+          findsOneWidget,
+        );
+        expect(find.byType(BackdropFilter), findsNothing);
+
+        await tester.tap(find.byKey(VibeDisplayTabBar.controlCenterButtonKey));
+        await tester.pump();
+        expect(ccTaps, 1);
+      },
+    );
+
+    testWidgets(
+      'PG-3 R1 regression: VibeFullscreenTopBarOverlay stays revealed when controlCenterExpanded is true',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        expect(
+          shouldRevealFullscreenVibeDisplayTabBar(
+            pointerHoveringOverlay: false,
+            inputEscaped: false,
+            diagnosticsOpen: false,
+            controlCenterExpanded: true,
+          ),
+          isTrue,
+        );
+
+        final display = _makeDisplay(width: 2880, height: 1800, scaledWidth: 1440);
+        await tester.pumpWidget(
+          _wrapWithTheme(
+            glass: VibeGlassTheme.dark,
+            child: VibeFullscreenTopBarOverlay(
+              inputEscaped: false,
+              diagnosticsOpen: false,
+              controlCenterExpanded: true,
+              barBuilder: (_) => VibeDisplayTabBar(
+                displays: [display],
+                currentDisplay: 0,
+                controlCenterExpanded: true,
+                onToggleControlCenter: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.byKey(VibeDisplayTabBar.barKey), findsOneWidget);
+        expect(
+          find.byKey(VibeDisplayTabBar.controlCenterButtonKey),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'PG-3 R3 regression: split-screen 620px and 720px widths with all PG-3 props never overflow and preserve visible display tabs in ZH and EN',
+      (tester) async {
+        final fakeFfi = _FakeFFI();
+        final hudModel = fakeFfi.qualityMonitorModel;
+        hudModel.updateQualityStatus({
+          'speed': '12.4 MB/s',
+          'fps': {'0': 60},
+          'delay': 18,
+          'codec_format': 'VP9',
+          'chroma': 'I444',
+          'connection_type': 'direct',
+        });
+        final displays = [
+          _makeDisplay(x: 0, y: 0, width: 3456, height: 2234, scaledWidth: 1728),
+          _makeDisplay(x: 1728, y: 0, width: 2560, height: 1440),
+          _makeDisplay(x: 4288, y: 0, width: 1920, height: 1080),
+        ];
+
+        for (final locale in [VibeLocale.zhCn, VibeLocale.en]) {
+          final strings = locale == VibeLocale.zhCn ? VibeL10n.zhCn : VibeL10n.en;
+          for (final width in [620.0, 720.0]) {
+            tester.view.physicalSize = Size(width, 480);
+            tester.view.devicePixelRatio = 1.0;
+
+            await tester.pumpWidget(
+              VibeL10nScope(
+                locale: locale,
+                strings: strings,
+                child: _wrapWithTheme(
+                  glass: VibeGlassTheme.dark,
+                  child: VibeDisplayTabBar(
+                    displays: displays,
+                    currentDisplay: 0,
+                    peerTitle: 'MacBook Pro M3 Max',
+                    privacyModeActive: true,
+                    resolutions: [
+                      Resolution(1728, 1117),
+                      Resolution(1440, 900),
+                    ],
+                    localLogicalResolution: Resolution(1440, 900),
+                    qualityMonitorModel: hudModel,
+                    sessionStartedAt:
+                        DateTime.now().subtract(const Duration(minutes: 12)),
+                    onToggleControlCenter: () {},
+                  ),
+                ),
+              ),
+            );
+            await tester.pump();
+
+            // Zero RenderFlex overflow errors!
+            expect(tester.takeException(), isNull);
+            // Mandatory Control Center button, HUD, and Display Tab 0 remain visible with positive width.
+            expect(
+              find.byKey(VibeDisplayTabBar.controlCenterButtonKey),
+              findsOneWidget,
+            );
+            expect(find.byKey(VibeDisplayTabBar.hudSlotKey), findsOneWidget);
+            final tab0 = find.byKey(VibeDisplayTabBar.displayTabKey(0));
+            expect(tab0, findsOneWidget);
+            expect(tester.getSize(tab0).width, greaterThan(40.0));
+          }
+        }
+
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
       },
     );
   });

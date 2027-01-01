@@ -1,6 +1,4 @@
-import 'dart:typed_data';
-
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_hbb/common.dart'
     show DialogBuilder, OverlayDialogManager, SessionID;
 import 'package:flutter_hbb/common/shared_state.dart' show PrivacyModeState;
@@ -58,6 +56,7 @@ class _RecordingOverlayDialogManager extends OverlayDialogManager {
     bool clickMaskDismiss = false,
     String? tag,
     Uint8List? coverBytes,
+    ValueListenable<Uint8List?>? coverBytesListenable,
   }) {
     showLoadingCalls++;
     return tag ?? 'loading';

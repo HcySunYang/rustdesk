@@ -1053,5 +1053,90 @@ void main() {
       expect(find.byType(Image), findsOneWidget);
       expect(find.byType(BackdropFilter), findsNothing);
     });
+
+    test('readCachedCoverBytesFromDisk loads latest cached cover for subwindows',
+        () async {
+      final dir = await Directory.systemTemp.createTemp('vibe_cover_disk_test_');
+      addTearDown(() async {
+        if (await dir.exists()) {
+          await dir.delete(recursive: true);
+        }
+      });
+      final jpg = _makeValidJpeg();
+      final f1 = File(p.join(dir.path, '555666777_aaaaaaaa.jpg'));
+      await f1.writeAsBytes(jpg, flush: true);
+
+      final loaded = await VibeDeviceCoverStore.readCachedCoverBytesFromDisk(
+        '555 666 777',
+        coverDirectoryProvider: () async => dir,
+      );
+      expect(loaded, isNotNull);
+      expect(loaded, equals(jpg));
+
+      final missing = await VibeDeviceCoverStore.readCachedCoverBytesFromDisk(
+        '999000111',
+        coverDirectoryProvider: () async => dir,
+      );
+      expect(missing, isNull);
+    });
+
+    testWidgets(
+      'PG-3 R3 regression: VibeDeviceCoverView applies 45% offline dim veil even on L3 fallback with empty coverHash',
+      (tester) async {
+        final store = VibeDeviceCoverStore(
+          apiClient: _FakeCoverApiClient(),
+          coverDirectoryProvider: () async => null,
+          resolveBaseUrl: () async => '',
+          resolveAccessToken: () => '',
+          getIsLoggedIn: () => false,
+          resolveLocalDeviceId: () async => '111222333',
+        );
+        addTearDown(store.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: SizedBox(
+              width: 320,
+              height: 200,
+              child: VibeDeviceCoverView(
+                store: store,
+                deviceId: '999888777',
+                coverHash: '',
+                offline: true,
+                isDark: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.byType(VibeDefaultDeviceCover), findsOneWidget);
+        expect(
+          find.byKey(VibeDeviceCoverView.offlineDimVeilKey),
+          findsOneWidget,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: SizedBox(
+              width: 320,
+              height: 200,
+              child: VibeDeviceCoverView(
+                store: store,
+                deviceId: '999888777',
+                coverHash: '',
+                offline: false,
+                isDark: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.byType(VibeDefaultDeviceCover), findsOneWidget);
+        expect(
+          find.byKey(VibeDeviceCoverView.offlineDimVeilKey),
+          findsNothing,
+        );
+      },
+    );
   });
 }
