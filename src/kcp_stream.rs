@@ -5,7 +5,7 @@ use crate::vibe_p2p::{
         FecMode, VRF1_FLAG_FEEDBACK, VRF1_HDR_LEN,
     },
     video_channel::{
-        is_vrv1_packet, VideoChannel, VideoChannelEvent, VideoChannelInbound, VideoSendOutcome,
+        is_vrv1_packet, VideoChannel, VideoChannelEventRx, VideoChannelInbound, VideoSendOutcome,
         VRV1_MAX_PACKET_LEN,
     },
 };
@@ -625,7 +625,7 @@ pub struct KcpStream {
     fast_input_fallback_rx: Mutex<Option<mpsc::Receiver<Message>>>,
     video_channel: Arc<Mutex<Option<Arc<VideoChannel>>>>,
     video_rx: Mutex<Option<mpsc::Receiver<VideoChannelInbound>>>,
-    video_events_rx: Mutex<Option<mpsc::Receiver<VideoChannelEvent>>>,
+    video_events_rx: Mutex<Option<VideoChannelEventRx>>,
 }
 
 const KCP_IO_ERR_LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
@@ -959,11 +959,25 @@ impl KcpStream {
         self.video_rx.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
-    pub fn take_video_events_rx(&self) -> Option<mpsc::Receiver<VideoChannelEvent>> {
+    pub fn take_video_events_rx(&self) -> Option<VideoChannelEventRx> {
         self.video_events_rx
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take()
+    }
+
+    /// Sends an out-of-band `VRV1_KIND_PLI` non-blockingly on the active `VideoChannel`.
+    /// Returns `false` if no `VideoChannel` is armed/active or the socket would block.
+    pub fn request_video_keyframe(&self, display_id: u16) -> bool {
+        let Some(ch) = self
+            .video_channel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        else {
+            return false;
+        };
+        ch.request_keyframe(display_id)
     }
 
     pub fn try_send_video_frame(&self, msg: &Message) -> VideoSendOutcome {

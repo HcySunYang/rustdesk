@@ -581,8 +581,22 @@ impl crate::TraitCapturer for Capturer {
         let Some(inner) = self.inner.as_ref() else {
             return Err(io::ErrorKind::Other.into());
         };
+        if inner.is_stopped() {
+            log::warn!("macOS capture stream stopped or mismatched; recreating capturer");
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "macOS capture stream stopped",
+            ));
+        }
         let using_sck = inner.is_sck();
         let Some(mut frame) = self.slot.take_wait(timeout_ms)? else {
+            if inner.is_stopped() {
+                log::warn!("macOS capture stream stopped or mismatched; recreating capturer");
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "macOS capture stream stopped",
+                ));
+            }
             return Err(io::ErrorKind::WouldBlock.into());
         };
 

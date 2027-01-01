@@ -59,6 +59,59 @@ use std::{
 
 pub const OPTION_REFRESH: &'static str = "refresh";
 
+const MAX_CONSECUTIVE_EMPTY_ENCODES: u32 = 15;
+
+#[derive(Debug)]
+struct HandleOneFrameResult {
+    frame_result: static_refresh::FrameEncodeResult,
+    emitted_frame: bool,
+}
+
+impl Deref for HandleOneFrameResult {
+    type Target = static_refresh::FrameEncodeResult;
+
+    fn deref(&self) -> &Self::Target {
+        &self.frame_result
+    }
+}
+
+#[derive(Debug, Default)]
+struct EmptyEncodeCircuitBreaker {
+    consecutive_empty: u32,
+}
+
+impl EmptyEncodeCircuitBreaker {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            consecutive_empty: 0,
+        }
+    }
+
+    /// Records the outcome of a live-frame encode attempt.
+    /// Returns `true` once consecutive empty outputs reach `MAX_CONSECUTIVE_EMPTY_ENCODES`.
+    #[inline]
+    fn record(&mut self, emitted_frame: bool) -> bool {
+        if emitted_frame {
+            self.consecutive_empty = 0;
+            false
+        } else {
+            self.consecutive_empty = self.consecutive_empty.saturating_add(1);
+            self.consecutive_empty >= MAX_CONSECUTIVE_EMPTY_ENCODES
+        }
+    }
+
+    #[inline]
+    fn consecutive_empty(&self) -> u32 {
+        self.consecutive_empty
+    }
+}
+
+#[inline]
+fn should_switch_on_refresh_result(encoder_warmed_up: bool, emitted_frame: bool) -> bool {
+    encoder_warmed_up && !emitted_frame
+}
+
 mod static_refresh;
 
 #[cfg(windows)]
@@ -794,6 +847,7 @@ fn run(vs: VideoService) -> ResultType<()> {
     let mut first_frame = true;
     // Set once the encoder emits its first packet; until then it may legitimately return nothing.
     let mut encoder_warmed_up = false;
+    let mut empty_encode_breaker = EmptyEncodeCircuitBreaker::new();
     let capture_width = c.width;
     let capture_height = c.height;
     let mut static_refresh = static_refresh::StaticRefresh::new(
@@ -842,6 +896,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                             .map(|r| r.write_message(&msg, capture_width, capture_height));
                         let send_conn_ids = sp.send_video_frame(msg);
                         static_refresh.on_encoded(!send_conn_ids.is_empty());
+                        empty_encode_breaker.record(true);
                         send_counter += 1;
                     }
                     Ok(_) => {}
@@ -869,7 +924,8 @@ fn run(vs: VideoService) -> ResultType<()> {
             }
             if encoder.request_keyframe() {
                 sp.set_option_bool(OPTION_REFRESH, false);
-                if encoder_warmed_up {
+                let was_warmed_up = encoder_warmed_up;
+                if was_warmed_up {
                     let now = Instant::now();
                     let ms = now.duration_since(start).as_millis() as i64;
                     let result = handle_one_frame(
@@ -888,8 +944,17 @@ fn run(vs: VideoService) -> ResultType<()> {
                     if let Some(us) = result.encode_us {
                         encode_ring.push_us(us);
                     }
-                    if !result.send_conn_ids.is_empty() {
-                        frame_controller.set_send(now, result.send_conn_ids);
+                    if should_switch_on_refresh_result(was_warmed_up, result.emitted_frame) {
+                        log::warn!(
+                            "in-place keyframe refresh emitted 0 packets; switching capturer/encoder"
+                        );
+                        bail!("SWITCH");
+                    }
+                    if !result.frame_result.send_conn_ids.is_empty() {
+                        frame_controller.set_send(now, result.frame_result.send_conn_ids);
+                    }
+                    if result.emitted_frame {
+                        empty_encode_breaker.record(true);
                         send_counter += 1;
                     }
                 }
@@ -1057,8 +1122,32 @@ fn run(vs: VideoService) -> ResultType<()> {
                         encode_ring.push_us(us);
                     }
                     static_refresh.on_frame_encoded(&result);
-                    frame_controller.set_send(now, result.send_conn_ids);
-                    send_counter += 1;
+                    let emitted_frame = result.emitted_frame;
+                    if !result.frame_result.send_conn_ids.is_empty() {
+                        frame_controller.set_send(now, result.frame_result.send_conn_ids);
+                    }
+                    if emitted_frame {
+                        empty_encode_breaker.record(true);
+                        send_counter += 1;
+                    } else {
+                        let tripped = empty_encode_breaker.record(false);
+                        if empty_encode_breaker.consecutive_empty() >= 2 {
+                            hbb_common::throttled_log!(
+                                Duration::from_secs(5),
+                                warn,
+                                "encoder emitted 0 packets for live frame (consecutive={}/{})",
+                                empty_encode_breaker.consecutive_empty(),
+                                MAX_CONSECUTIVE_EMPTY_ENCODES
+                            );
+                        }
+                        if tripped {
+                            log::warn!(
+                                "encoder emitted 0 packets for {} consecutive live frames; switching encoder",
+                                MAX_CONSECUTIVE_EMPTY_ENCODES
+                            );
+                            bail!("SWITCH");
+                        }
+                    }
                 }
                 #[cfg(windows)]
                 {
@@ -1119,6 +1208,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                         let send_conn_ids = sp.send_video_frame(msg);
                         static_refresh.on_encoded(!send_conn_ids.is_empty());
                         frame_controller.set_send(now, send_conn_ids);
+                        empty_encode_breaker.record(true);
                         send_counter += 1;
                     }
                     Ok(_) => {}
@@ -1146,10 +1236,14 @@ fn run(vs: VideoService) -> ResultType<()> {
                         if let Some(us) = result.encode_us {
                             encode_ring.push_us(us);
                         }
-                        let send_conn_ids = result.send_conn_ids;
+                        let emitted_frame = result.emitted_frame;
+                        let send_conn_ids = result.frame_result.send_conn_ids;
                         static_refresh.on_encoded(!send_conn_ids.is_empty());
                         frame_controller.set_send(now, send_conn_ids);
-                        send_counter += 1;
+                        if emitted_frame {
+                            empty_encode_breaker.record(true);
+                            send_counter += 1;
+                        }
                     }
                 }
                 static_refresh.try_encode(
@@ -1522,7 +1616,7 @@ fn handle_one_frame(
     encoder_warmed_up: &mut bool,
     width: usize,
     height: usize,
-) -> ResultType<static_refresh::FrameEncodeResult> {
+) -> ResultType<HandleOneFrameResult> {
     sp.snapshot(|sps| {
         // so that new sub and old sub share the same encoder after switch
         if sps.has_subscribes() {
@@ -1535,6 +1629,7 @@ fn handle_one_frame(
     let mut send_conn_ids: HashSet<i32> = Default::default();
     let mut vpx_no_output = false;
     let mut encode_us = None;
+    let mut emitted_frame = false;
     let first = *first_frame;
     *first_frame = false;
     let encode_begin = Instant::now();
@@ -1542,16 +1637,20 @@ fn handle_one_frame(
         Ok(mut vf) => {
             *encode_fail_counter = 0;
             if vf.union.is_none() {
-                return Ok(static_refresh::FrameEncodeResult {
-                    send_conn_ids,
-                    vpx_no_output: false,
-                    encode_us: None,
+                return Ok(HandleOneFrameResult {
+                    frame_result: static_refresh::FrameEncodeResult {
+                        send_conn_ids,
+                        vpx_no_output: false,
+                        encode_us: None,
+                    },
+                    emitted_frame: false,
                 });
             }
             encode_us = Some(crate::vibe_p2p::telemetry::duration_to_us(
                 encode_begin.elapsed(),
             ));
             *encoder_warmed_up = true;
+            emitted_frame = true;
             vf.display = display as _;
             let mut msg = Message::new();
             msg.set_video_frame(vf);
@@ -1594,10 +1693,13 @@ fn handle_one_frame(
             }
         }
     }
-    Ok(static_refresh::FrameEncodeResult {
-        send_conn_ids,
-        vpx_no_output,
-        encode_us,
+    Ok(HandleOneFrameResult {
+        frame_result: static_refresh::FrameEncodeResult {
+            send_conn_ids,
+            vpx_no_output,
+            encode_us,
+        },
+        emitted_frame,
     })
 }
 
@@ -1852,8 +1954,9 @@ fn handle_screenshot(screenshot: Screenshot, msg: String, w: usize, h: usize, da
 #[cfg(test)]
 mod tests {
     use super::{
-        notify_video_frame_fetched, refresh_allowed, should_sync_encoder_fps, VideoFrameController,
-        FRAME_FETCHED_NOTIFIERS,
+        notify_video_frame_fetched, refresh_allowed, should_switch_on_refresh_result,
+        should_sync_encoder_fps, EmptyEncodeCircuitBreaker, VideoFrameController,
+        FRAME_FETCHED_NOTIFIERS, MAX_CONSECUTIVE_EMPTY_ENCODES,
     };
     use std::{
         collections::HashSet,
@@ -1991,5 +2094,49 @@ mod tests {
             qos.on_connection_close(conn_vrv1);
             qos.on_connection_close(conn_tcp);
         }
+    }
+
+    #[test]
+    fn empty_encode_circuit_breaker_tolerates_transient_drops_and_trips_at_threshold() {
+        let mut breaker = EmptyEncodeCircuitBreaker::new();
+        assert_eq!(breaker.consecutive_empty(), 0);
+
+        // Transient empty outputs below threshold never trip and reset cleanly on any emitted frame.
+        for i in 1..MAX_CONSECUTIVE_EMPTY_ENCODES {
+            assert!(
+                !breaker.record(false),
+                "breaker must not trip at {} < {}",
+                i,
+                MAX_CONSECUTIVE_EMPTY_ENCODES
+            );
+            assert_eq!(breaker.consecutive_empty(), i);
+        }
+        assert!(!breaker.record(true));
+        assert_eq!(breaker.consecutive_empty(), 0);
+
+        // Exactly MAX_CONSECUTIVE_EMPTY_ENCODES (15) consecutive empty live frames trips the breaker.
+        for i in 1..MAX_CONSECUTIVE_EMPTY_ENCODES {
+            assert!(!breaker.record(false), "unexpected early trip at {}", i);
+        }
+        assert!(breaker.record(false));
+        assert_eq!(breaker.consecutive_empty(), MAX_CONSECUTIVE_EMPTY_ENCODES);
+
+        // Subsequent emitted frame resets cleanly.
+        assert!(!breaker.record(true));
+        assert_eq!(breaker.consecutive_empty(), 0);
+    }
+
+    #[test]
+    fn refresh_switch_decision_depends_on_emitted_frame_even_in_decoupled_vrv1_mode() {
+        // Warmed-up encoder emitting 0 packets on EncodeInput::Repeat must trigger SWITCH.
+        assert!(should_switch_on_refresh_result(true, false));
+
+        // Warmed-up encoder emitting a valid frame must NOT trigger SWITCH even when
+        // send_conn_ids is empty in VRV1 decoupled mode (tracked via emitted_frame, not send_conn_ids).
+        assert!(!should_switch_on_refresh_result(true, true));
+
+        // Before warm-up, request_keyframe queues IDR for the next live frame (no Repeat run).
+        assert!(!should_switch_on_refresh_result(false, false));
+        assert!(!should_switch_on_refresh_result(false, true));
     }
 }

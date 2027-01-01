@@ -654,6 +654,9 @@ impl<T: InvokeUiSession> Remote<T> {
                                     direct = true;
                                     self.relay_rtt_ms.store(0, Ordering::Relaxed);
                                     qos_monitor.reset();
+                                    for thread in self.video_threads.values_mut() {
+                                        thread.keyframe_recovery.reset_throttles_on_hot_swap();
+                                    }
                                     crate::vibe_p2p::diag::record_path_switch(&diag_peer_id);
                                     crate::vibe_p2p::diag::update_transport(
                                         &diag_peer_id,
@@ -800,7 +803,10 @@ impl<T: InvokeUiSession> Remote<T> {
                                 self.data_count.fetch_add(bytes.len(), Ordering::Relaxed);
                                 self.rx_bytes_total
                                     .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-                                if !self.handle_vrv1_video_bytes(&bytes, &mut peer).await {
+                                if !self
+                                    .handle_vrv1_video_bytes(&bytes, &mut peer, kcp.as_ref())
+                                    .await
+                                {
                                     break;
                                 }
                             }
@@ -933,6 +939,32 @@ impl<T: InvokeUiSession> Remote<T> {
                                 continue;
                             }
                             fps_instant = Instant::now();
+                            if self.is_connected {
+                                let now = Instant::now();
+                                for (&display, thread) in self.video_threads.iter_mut() {
+                                    let discard_queue = *thread
+                                        .discard_queue
+                                        .read()
+                                        .unwrap_or_else(|e| e.into_inner());
+                                    if thread.keyframe_recovery.poll_watchdog(now, discard_queue) {
+                                        self.handler.refresh_video(display as _);
+                                        if let Some(k) = kcp.as_ref() {
+                                            let _ = k.request_video_keyframe(display as u16);
+                                        }
+                                        let awaiting_ms = thread.keyframe_recovery.awaiting_ms(now);
+                                        let attempts = thread.keyframe_recovery.recovery_attempts;
+                                        hbb_common::throttled_log!(
+                                            Duration::from_secs(5),
+                                            warn,
+                                            "video keyframe recovery watchdog display={} awaiting_ms={} attempts={} discard_queue={}",
+                                            display,
+                                            awaiting_ms,
+                                            attempts,
+                                            discard_queue
+                                        );
+                                    }
+                                }
+                            }
                             let bytes_in_window = self.data_count.swap(0, Ordering::Relaxed);
                             let speed_bps = ((bytes_in_window as u128) * 1000 / elapsed) as u64;
                             let speed = format!("{:.2}kB/s", speed_bps as f32 / 1024 as f32);
@@ -1648,13 +1680,21 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         Some(misc::Union::RefreshVideo(_)) => {
-                            self.video_threads.iter().for_each(|(_, v)| {
-                                *v.discard_queue.write().unwrap() = true;
+                            let now = Instant::now();
+                            self.video_threads.iter_mut().for_each(|(_, v)| {
+                                *v.discard_queue
+                                    .write()
+                                    .unwrap_or_else(|e| e.into_inner()) = true;
+                                v.keyframe_recovery.enter_awaiting_keyframe(now, true);
                             });
                         }
                         Some(misc::Union::RefreshVideoDisplay(display)) => {
                             if let Some(v) = self.video_threads.get_mut(&(display as usize)) {
-                                *v.discard_queue.write().unwrap() = true;
+                                *v.discard_queue
+                                    .write()
+                                    .unwrap_or_else(|e| e.into_inner()) = true;
+                                v.keyframe_recovery
+                                    .enter_awaiting_keyframe(Instant::now(), true);
                             }
                         }
                         _ => {}
@@ -2570,7 +2610,12 @@ impl<T: InvokeUiSession> Remote<T> {
         return false;
     }
 
-    async fn handle_vrv1_video_bytes(&mut self, data: &[u8], peer: &mut Stream) -> bool {
+    async fn handle_vrv1_video_bytes(
+        &mut self,
+        data: &[u8],
+        peer: &mut Stream,
+        kcp: Option<&crate::kcp_stream::KcpStream>,
+    ) -> bool {
         if !self.is_connected {
             return true;
         }
@@ -2610,6 +2655,9 @@ impl<T: InvokeUiSession> Remote<T> {
             Some(VRV1_CLIENT_QUEUE_CAP),
         ) {
             self.handler.refresh_video(display as _);
+            if let Some(k) = kcp {
+                let _ = k.request_video_keyframe(display as u16);
+            }
         }
         true
     }
@@ -2648,6 +2696,9 @@ impl<T: InvokeUiSession> Remote<T> {
                     };
                     if enqueue_video_frame_for_thread(thread, vf, Instant::now()) {
                         self.handler.refresh_video(display as _);
+                        if let Some(k) = kcp {
+                            let _ = k.request_video_keyframe(display as u16);
+                        }
                     }
                 }
                 Some(message::Union::Hash(hash)) => {
@@ -3924,6 +3975,7 @@ impl<T: InvokeUiSession> Remote<T> {
             video_telemetry: video_telemetry.clone(),
             fps_control: Default::default(),
             discard_queue: discard_queue.clone(),
+            keyframe_recovery: Default::default(),
         };
         let handler = self.handler.ui_handler.clone();
         crate::client::start_video_thread(
@@ -4165,27 +4217,101 @@ impl RemoveJob {
     }
 }
 
-const FORCE_PUSH_REFRESH_MIN_INTERVAL: Duration = Duration::from_millis(500);
+const KEYFRAME_RECOVERY_RETRY_INITIAL: Duration = Duration::from_millis(500);
+const KEYFRAME_RECOVERY_RETRY_SECOND: Duration = Duration::from_millis(1_000);
+const KEYFRAME_RECOVERY_RETRY_MAX: Duration = Duration::from_millis(2_000);
+
+#[inline]
+fn recovery_retry_interval(attempts: u32) -> Duration {
+    match attempts {
+        0 => KEYFRAME_RECOVERY_RETRY_INITIAL,
+        1 => KEYFRAME_RECOVERY_RETRY_SECOND,
+        _ => KEYFRAME_RECOVERY_RETRY_MAX,
+    }
+}
+
+#[derive(Debug, Default)]
+struct KeyframeRecoveryState {
+    awaiting_keyframe_since: Option<Instant>,
+    last_recovery_refresh_at: Option<Instant>,
+    recovery_attempts: u32,
+}
+
+impl KeyframeRecoveryState {
+    #[inline]
+    fn is_awaiting_keyframe(&self) -> bool {
+        self.awaiting_keyframe_since.is_some()
+    }
+
+    #[inline]
+    fn awaiting_ms(&self, now: Instant) -> u64 {
+        self.awaiting_keyframe_since
+            .map(|since| {
+                now.saturating_duration_since(since)
+                    .as_millis()
+                    .min(u64::MAX as u128) as u64
+            })
+            .unwrap_or(0)
+    }
+
+    fn on_keyframe_arrived(&mut self) {
+        self.awaiting_keyframe_since = None;
+        self.last_recovery_refresh_at = None;
+        self.recovery_attempts = 0;
+    }
+
+    fn enter_awaiting_keyframe(&mut self, now: Instant, just_requested: bool) {
+        self.awaiting_keyframe_since.get_or_insert(now);
+        if just_requested {
+            self.last_recovery_refresh_at = Some(now);
+        }
+    }
+
+    fn poll_recovery_refresh(&mut self, now: Instant) -> bool {
+        if self.awaiting_keyframe_since.is_none() {
+            return false;
+        }
+        match self.last_recovery_refresh_at {
+            None => {
+                self.last_recovery_refresh_at = Some(now);
+                true
+            }
+            Some(prev) => {
+                if now.saturating_duration_since(prev)
+                    >= recovery_retry_interval(self.recovery_attempts)
+                {
+                    self.last_recovery_refresh_at = Some(now);
+                    self.recovery_attempts = self.recovery_attempts.saturating_add(1);
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    fn poll_watchdog(&mut self, now: Instant, discard_queue: bool) -> bool {
+        if !self.is_awaiting_keyframe() && !discard_queue {
+            return false;
+        }
+        if discard_queue {
+            self.enter_awaiting_keyframe(now, false);
+        }
+        self.poll_recovery_refresh(now)
+    }
+
+    fn reset_throttles_on_hot_swap(&mut self) {
+        self.last_recovery_refresh_at = None;
+        self.recovery_attempts = 0;
+    }
+}
 
 #[derive(Debug, Default)]
 struct FpsControl {
     refresh_times: usize,
     last_refresh_instant: Option<Instant>,
-    last_overflow_refresh: Option<Instant>,
     idle_counter: usize,
     inactive_counter: usize,
-}
-
-impl FpsControl {
-    fn should_request_overflow_refresh(&mut self, now: Instant) -> bool {
-        let allowed = self
-            .last_overflow_refresh
-            .map_or(true, |prev| now.saturating_duration_since(prev) >= FORCE_PUSH_REFRESH_MIN_INTERVAL);
-        if allowed {
-            self.last_overflow_refresh = Some(now);
-        }
-        allowed
-    }
 }
 
 pub(crate) fn video_frame_is_key(vf: &VideoFrame) -> bool {
@@ -4198,10 +4324,12 @@ pub(crate) fn video_frame_is_key(vf: &VideoFrame) -> bool {
     }
 }
 
-const VRV1_CLIENT_QUEUE_CAP: usize = 6;
+// Must stay strictly greater than `1 + MAX_DISPLAY_READY_FRAMES (8) = 9` so a single
+// VRV1 NACK recovery flush never overflows the decode queue or evicts a fresh keyframe.
+const VRV1_CLIENT_QUEUE_CAP: usize = 16;
 
 /// Enqueues an incoming video frame onto `thread`'s bounded decode queue without blocking.
-/// Returns `true` when an overflow occurred and a throttled `refresh_video` should be sent.
+/// Returns `true` when recovery is needed and a backed-off keyframe refresh should be sent.
 fn enqueue_video_frame_for_thread(
     thread: &mut VideoThread,
     vf: VideoFrame,
@@ -4218,11 +4346,22 @@ fn enqueue_video_frame_for_thread_with_cap(
 ) -> bool {
     if video_frame_is_key(&vf) {
         let mut dropped = 0u32;
-        let video_queue = thread.video_queue.write().unwrap();
+        let video_queue = thread
+            .video_queue
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
         while video_queue.pop().is_some() {
             dropped = dropped.saturating_add(1);
         }
         let _ = video_queue.push(vf);
+        // Clear `discard_queue` under `video_queue.write()` (matching the
+        // `video_queue -> discard_queue` lock order in `dequeue_video_media_data`)
+        // so P-frames arriving immediately after this keyframe in the same burst
+        // are not spuriously dropped before the decode thread wakes up to pop `K`.
+        *thread
+            .discard_queue
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = false;
         drop(video_queue);
         if dropped > 0 {
             thread
@@ -4231,37 +4370,56 @@ fn enqueue_video_frame_for_thread_with_cap(
                 .unwrap_or_else(|e| e.into_inner())
                 .record_dropped_frame(dropped);
         }
+        thread.keyframe_recovery.on_keyframe_arrived();
         thread.video_sender.send(MediaData::VideoQueue).ok();
         false
     } else {
-        let evicted = if let Some(cap) = max_len {
-            let video_queue = thread.video_queue.write().unwrap();
-            let mut overflowed = false;
-            while video_queue.len() >= cap {
-                if video_queue.pop().is_some() {
-                    overflowed = true;
-                } else {
-                    break;
-                }
-            }
-            if video_queue.force_push(vf).is_some() {
-                overflowed = true;
-            }
-            overflowed
-        } else {
-            thread.video_queue.read().unwrap().force_push(vf).is_some()
-        };
-        if evicted {
+        let discard = *thread
+            .discard_queue
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        if thread.keyframe_recovery.is_awaiting_keyframe() || discard {
+            thread.keyframe_recovery.enter_awaiting_keyframe(now, false);
             thread
                 .video_telemetry
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .record_dropped_frame(1);
-            *thread.discard_queue.write().unwrap() = true;
-            thread.fps_control.should_request_overflow_refresh(now)
+            return thread.keyframe_recovery.poll_recovery_refresh(now);
+        }
+
+        // Tail-drop prefix-preserving overflow: NEVER pop from the front of `video_queue`
+        // on P-frame overflow so any unconsumed keyframe and contiguous GOP prefix stay intact.
+        let pushed = if let Some(cap) = max_len {
+            let video_queue = thread
+                .video_queue
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            if video_queue.len() >= cap {
+                false
+            } else {
+                video_queue.push(vf).is_ok()
+            }
         } else {
+            thread
+                .video_queue
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(vf)
+                .is_ok()
+        };
+
+        if pushed {
             thread.video_sender.send(MediaData::VideoQueue).ok();
             false
+        } else {
+            thread
+                .video_telemetry
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record_dropped_frame(1);
+            thread.keyframe_recovery.enter_awaiting_keyframe(now, false);
+            thread.keyframe_recovery.poll_recovery_refresh(now)
         }
     }
 }
@@ -4276,12 +4434,16 @@ struct VideoThread {
     video_telemetry: Arc<Mutex<crate::vibe_p2p::telemetry::ClientVideoTelemetryWindow>>,
     discard_queue: Arc<RwLock<bool>>,
     fps_control: FpsControl,
+    keyframe_recovery: KeyframeRecoveryState,
 }
 
 impl Drop for VideoThread {
     fn drop(&mut self) {
         // since channels are buffered, messages sent before the disconnect will still be properly received.
-        *self.discard_queue.write().unwrap() = true;
+        *self
+            .discard_queue
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = true;
     }
 }
 
@@ -4369,6 +4531,7 @@ mod tests {
                 video_telemetry: Default::default(),
                 discard_queue: Default::default(),
                 fps_control: Default::default(),
+                keyframe_recovery: Default::default(),
             },
         );
 
@@ -4655,6 +4818,7 @@ mod tests {
                 video_telemetry: Default::default(),
                 discard_queue: Default::default(),
                 fps_control: Default::default(),
+                keyframe_recovery: Default::default(),
             },
         );
 
@@ -4690,7 +4854,7 @@ mod tests {
             _ = tokio::task::yield_now() => false,
         };
         assert!(!consumed_early, "early VRV1 frame must stay buffered until is_connected");
-        assert!(remote.handle_vrv1_video_bytes(&vrv1_bytes, &mut peer).await);
+        assert!(remote.handle_vrv1_video_bytes(&vrv1_bytes, &mut peer, None).await);
         assert!(!remote.first_frame);
         assert!(!arrives(&mut far).await);
 
@@ -4707,7 +4871,7 @@ mod tests {
         else {
             panic!("buffered VRV1 frame must drain immediately once is_connected == true");
         };
-        assert!(remote.handle_vrv1_video_bytes(&bytes, &mut peer).await);
+        assert!(remote.handle_vrv1_video_bytes(&bytes, &mut peer, None).await);
         assert!(remote.first_frame);
 
         let raw = hbb_common::timeout(300, far.next())
@@ -4773,6 +4937,70 @@ mod tests {
             .read()
             .unwrap()
             .get_toggle_option("privacy-mode"));
+    }
+
+    #[tokio::test]
+    async fn refresh_video_and_refresh_display_enter_awaiting_keyframe_state() {
+        let (mut remote, mut peer, mut far) = remote_and_peer().await;
+        remote.is_connected = true;
+        for display in [0usize, 1usize] {
+            let (video_sender, _video_receiver) = std::sync::mpsc::channel();
+            remote.video_threads.insert(
+                display,
+                VideoThread {
+                    video_queue: Arc::new(RwLock::new(ArrayQueue::new(client::VIDEO_QUEUE_SIZE))),
+                    video_sender,
+                    decode_fps: Arc::new(RwLock::new(Some(60))),
+                    frame_count: Default::default(),
+                    decode_time_us: Default::default(),
+                    decode_frames: Default::default(),
+                    video_telemetry: Default::default(),
+                    discard_queue: Default::default(),
+                    fps_control: Default::default(),
+                    keyframe_recovery: Default::default(),
+                },
+            );
+        }
+
+        // RefreshVideoDisplay(0) only enters recovery on display 0.
+        let refresh_display_msg = crate::client::LoginConfigHandler::refresh_display(0);
+        assert!(
+            remote
+                .handle_msg_from_ui(Data::Message(refresh_display_msg), &mut peer, None)
+                .await
+        );
+        let _ = timeout(500, far.next()).await;
+
+        let t0_thread = remote.video_threads.get(&0).unwrap();
+        assert!(*t0_thread.discard_queue.read().unwrap());
+        assert!(t0_thread.keyframe_recovery.is_awaiting_keyframe());
+        assert!(t0_thread.keyframe_recovery.last_recovery_refresh_at.is_some());
+        assert_eq!(t0_thread.keyframe_recovery.recovery_attempts, 0);
+        let t1_thread = remote.video_threads.get(&1).unwrap();
+        assert!(!*t1_thread.discard_queue.read().unwrap());
+        assert!(!t1_thread.keyframe_recovery.is_awaiting_keyframe());
+
+        // RefreshVideo enters recovery on all displays without resetting existing attempts on display 0.
+        remote
+            .video_threads
+            .get_mut(&0)
+            .unwrap()
+            .keyframe_recovery
+            .recovery_attempts = 2;
+        let refresh_all_msg = crate::client::LoginConfigHandler::refresh();
+        assert!(
+            remote
+                .handle_msg_from_ui(Data::Message(refresh_all_msg), &mut peer, None)
+                .await
+        );
+        let _ = timeout(500, far.next()).await;
+
+        let t0_thread = remote.video_threads.get(&0).unwrap();
+        assert_eq!(t0_thread.keyframe_recovery.recovery_attempts, 2);
+        let t1_thread = remote.video_threads.get(&1).unwrap();
+        assert!(*t1_thread.discard_queue.read().unwrap());
+        assert!(t1_thread.keyframe_recovery.is_awaiting_keyframe());
+        assert!(t1_thread.keyframe_recovery.last_recovery_refresh_at.is_some());
     }
 }
 
@@ -5098,12 +5326,9 @@ mod video_queue_tests {
         vf
     }
 
-    #[test]
-    fn bounded_video_queue_skips_on_overflow_throttles_refresh_and_recovers_on_keyframe() {
-        assert_eq!(client::VIDEO_QUEUE_SIZE, 32);
-
+    fn make_test_video_thread() -> (VideoThread, std::sync::mpsc::Receiver<MediaData>) {
         let (video_sender, video_receiver) = std::sync::mpsc::channel();
-        let mut thread = VideoThread {
+        let thread = VideoThread {
             video_queue: Arc::new(RwLock::new(ArrayQueue::new(client::VIDEO_QUEUE_SIZE))),
             video_sender,
             decode_fps: Arc::new(RwLock::new(Some(60))),
@@ -5113,7 +5338,23 @@ mod video_queue_tests {
             video_telemetry: Default::default(),
             discard_queue: Default::default(),
             fps_control: Default::default(),
+            keyframe_recovery: Default::default(),
         };
+        (thread, video_receiver)
+    }
+
+    fn extract_h265_tag(vf: VideoFrame) -> u8 {
+        match vf.union {
+            Some(video_frame::Union::H265s(f)) => f.frames[0].data[0],
+            other => panic!("unexpected video frame union: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bounded_video_queue_skips_on_overflow_throttles_refresh_and_recovers_on_keyframe() {
+        assert_eq!(client::VIDEO_QUEUE_SIZE, 32);
+
+        let (mut thread, video_receiver) = make_test_video_thread();
 
         let t0 = Instant::now();
         // Fill all 32 slots without overflow or blocking.
@@ -5126,17 +5367,20 @@ mod video_queue_tests {
         }
         assert_eq!(thread.video_queue.read().unwrap().len(), client::VIDEO_QUEUE_SIZE);
         assert!(!*thread.discard_queue.read().unwrap());
+        assert!(!thread.keyframe_recovery.is_awaiting_keyframe());
 
-        // Next P-frame overflows: triggers exactly one refresh, marks discard_queue, stays bounded.
+        // Next P-frame overflows: tail-drops P-frame, triggers initial refresh, enters awaiting_keyframe
+        // without setting discard_queue (preserving any valid GOP prefix already in video_queue).
         assert!(enqueue_video_frame_for_thread(
             &mut thread,
             make_vf(false, 99),
             t0
         ));
         assert_eq!(thread.video_queue.read().unwrap().len(), client::VIDEO_QUEUE_SIZE);
-        assert!(*thread.discard_queue.read().unwrap());
+        assert!(thread.keyframe_recovery.is_awaiting_keyframe());
+        assert!(!*thread.discard_queue.read().unwrap());
 
-        // Immediate subsequent overflows within 500ms do NOT spam refresh_video (anti-IDR storm).
+        // Immediate subsequent P-frames within 500ms are dropped at ingress and do NOT spam refresh_video.
         for i in 10..15 {
             assert!(!enqueue_video_frame_for_thread(
                 &mut thread,
@@ -5144,20 +5388,22 @@ mod video_queue_tests {
                 t0 + Duration::from_millis(200)
             ));
         }
-        // After >= 500ms, another overflow may request a fresh IDR again.
+        // After >= 500ms, another incoming P-frame triggers backed-off retry #1.
         assert!(enqueue_video_frame_for_thread(
             &mut thread,
             make_vf(false, 15),
             t0 + Duration::from_millis(500)
         ));
 
-        // Fresh keyframe drains obsolete P-frames and enqueues onto the same FIFO video_queue.
+        // Fresh keyframe drains obsolete P-frames, clears recovery state, and enqueues onto FIFO video_queue.
         assert!(!enqueue_video_frame_for_thread(
             &mut thread,
             make_vf(true, 99),
             t0 + Duration::from_millis(550)
         ));
         assert_eq!(thread.video_queue.read().unwrap().len(), 1);
+        assert!(!thread.keyframe_recovery.is_awaiting_keyframe());
+        assert_eq!(thread.keyframe_recovery.recovery_attempts, 0);
         let mut decoded_tags = Vec::new();
         while let Ok(item) = video_receiver.try_recv() {
             assert!(matches!(item, MediaData::VideoQueue));
@@ -5165,38 +5411,20 @@ mod video_queue_tests {
                 crate::client::dequeue_video_media_data(item, &thread.video_queue, &thread.discard_queue)
             {
                 assert!(video_frame_is_key(&vf));
-                if let Some(video_frame::Union::H265s(f)) = vf.union {
-                    decoded_tags.push(f.frames[0].data[0]);
-                }
+                decoded_tags.push(extract_h265_tag(vf));
             }
         }
         assert_eq!(decoded_tags, vec![99]);
         assert!(!*thread.discard_queue.read().unwrap());
-        // 1 + 5 + 1 = 7 evicted P-frames + 32 obsolete P-frames drained by keyframe = 39 dropped.
+        // 1 + 5 + 1 = 7 dropped incoming P-frames + 32 obsolete P-frames drained by keyframe = 39 dropped.
         let telemetry_snap = thread.video_telemetry.lock().unwrap().drain_interval();
         assert_eq!(telemetry_snap.dropped_frames, 39);
     }
 
     #[test]
     fn keyframe_and_following_pframe_preserve_fifo_order_across_stale_tokens() {
-        let extract_tag = |vf: VideoFrame| match vf.union {
-            Some(video_frame::Union::H265s(f)) => f.frames[0].data[0],
-            other => panic!("unexpected video frame union: {other:?}"),
-        };
-
         for overflow_before_keyframe in [true, false] {
-            let (video_sender, video_receiver) = std::sync::mpsc::channel();
-            let mut thread = VideoThread {
-                video_queue: Arc::new(RwLock::new(ArrayQueue::new(client::VIDEO_QUEUE_SIZE))),
-                video_sender,
-                decode_fps: Arc::new(RwLock::new(Some(60))),
-                frame_count: Default::default(),
-                decode_time_us: Default::default(),
-                decode_frames: Default::default(),
-                video_telemetry: Default::default(),
-                discard_queue: Default::default(),
-                fps_control: Default::default(),
-            };
+            let (mut thread, video_receiver) = make_test_video_thread();
 
             let t0 = Instant::now();
             let old_p_count = if overflow_before_keyframe {
@@ -5207,7 +5435,11 @@ mod video_queue_tests {
             for i in 0..old_p_count {
                 let _ = enqueue_video_frame_for_thread(&mut thread, make_vf(false, i as u8), t0);
             }
-            assert_eq!(*thread.discard_queue.read().unwrap(), overflow_before_keyframe);
+            assert_eq!(
+                thread.keyframe_recovery.is_awaiting_keyframe(),
+                overflow_before_keyframe
+            );
+            assert!(!*thread.discard_queue.read().unwrap());
 
             // Enqueue keyframe K1 (101) followed immediately by P1 (102) while stale
             // MediaData::VideoQueue tokens from old P-frames are still sitting in video_receiver.
@@ -5229,7 +5461,7 @@ mod video_queue_tests {
                     &thread.video_queue,
                     &thread.discard_queue,
                 ) {
-                    decoded.push(extract_tag(vf));
+                    decoded.push(extract_h265_tag(vf));
                 }
             }
             assert_eq!(
@@ -5238,6 +5470,7 @@ mod video_queue_tests {
                 "overflow_before_keyframe={overflow_before_keyframe}: must decode strictly [K1, P1]"
             );
             assert!(!*thread.discard_queue.read().unwrap());
+            assert!(!thread.keyframe_recovery.is_awaiting_keyframe());
         }
 
         // Cover all 5 codec unions in video_frame_is_key.
@@ -5279,18 +5512,11 @@ mod video_queue_tests {
     #[test]
     fn vrv1_queue_cap_bounds_depth_without_changing_kcp_queue_size() {
         assert_eq!(client::VIDEO_QUEUE_SIZE, 32);
-        let (video_sender, _video_receiver) = std::sync::mpsc::channel::<MediaData>();
-        let mut thread = VideoThread {
-            video_queue: Arc::new(RwLock::new(ArrayQueue::new(client::VIDEO_QUEUE_SIZE))),
-            video_sender,
-            decode_fps: Default::default(),
-            frame_count: Default::default(),
-            decode_time_us: Default::default(),
-            decode_frames: Default::default(),
-            video_telemetry: Default::default(),
-            discard_queue: Default::default(),
-            fps_control: Default::default(),
-        };
+        assert_eq!(VRV1_CLIENT_QUEUE_CAP, 16);
+        assert!(VRV1_CLIENT_QUEUE_CAP > 9);
+        assert!(VRV1_CLIENT_QUEUE_CAP < client::VIDEO_QUEUE_SIZE);
+
+        let (mut thread, _video_receiver) = make_test_video_thread();
         let t0 = Instant::now();
         for i in 0..VRV1_CLIENT_QUEUE_CAP {
             assert!(!enqueue_video_frame_for_thread_with_cap(
@@ -5302,7 +5528,7 @@ mod video_queue_tests {
         }
         assert_eq!(thread.video_queue.read().unwrap().len(), VRV1_CLIENT_QUEUE_CAP);
 
-        // Next delta frame overflows the VRV1 low-latency cap (6) and requests refresh.
+        // Next delta frame overflows the VRV1 cap (16), tail-drops, enters awaiting_keyframe, and requests refresh.
         assert!(enqueue_video_frame_for_thread_with_cap(
             &mut thread,
             make_vf(false, 99),
@@ -5310,7 +5536,349 @@ mod video_queue_tests {
             Some(VRV1_CLIENT_QUEUE_CAP),
         ));
         assert_eq!(thread.video_queue.read().unwrap().len(), VRV1_CLIENT_QUEUE_CAP);
-        assert!(*thread.discard_queue.read().unwrap());
+        assert!(thread.keyframe_recovery.is_awaiting_keyframe());
+        assert!(!*thread.discard_queue.read().unwrap());
+    }
+
+    #[test]
+    fn vrv1_nine_frame_burst_enqueues_with_zero_drops_and_preserves_keyframe() {
+        // Simulates VRV1 NACK recovery flushing 1 keyframe + MAX_DISPLAY_READY_FRAMES (8) P-frames synchronously.
+        let (mut thread, video_receiver) = make_test_video_thread();
+        let t0 = Instant::now();
+
+        assert!(!enqueue_video_frame_for_thread_with_cap(
+            &mut thread,
+            make_vf(true, 10),
+            t0,
+            Some(VRV1_CLIENT_QUEUE_CAP),
+        ));
+        for tag in 11u8..=18u8 {
+            assert!(!enqueue_video_frame_for_thread_with_cap(
+                &mut thread,
+                make_vf(false, tag),
+                t0,
+                Some(VRV1_CLIENT_QUEUE_CAP),
+            ));
+        }
+
+        assert_eq!(thread.video_queue.read().unwrap().len(), 9);
+        assert!(!thread.keyframe_recovery.is_awaiting_keyframe());
+        assert!(!*thread.discard_queue.read().unwrap());
+        assert_eq!(
+            thread.video_telemetry.lock().unwrap().drain_interval().dropped_frames,
+            0
+        );
+
+        let mut decoded = Vec::new();
+        while let Ok(item) = video_receiver.try_recv() {
+            if let Some(vf) = crate::client::dequeue_video_media_data(
+                item,
+                &thread.video_queue,
+                &thread.discard_queue,
+            ) {
+                decoded.push((video_frame_is_key(&vf), extract_h265_tag(vf)));
+            }
+        }
+        assert_eq!(
+            decoded,
+            vec![
+                (true, 10),
+                (false, 11),
+                (false, 12),
+                (false, 13),
+                (false, 14),
+                (false, 15),
+                (false, 16),
+                (false, 17),
+                (false, 18),
+            ]
+        );
+    }
+
+    #[test]
+    fn vrv1_overflow_tail_drops_pframe_and_preserves_head_keyframe() {
+        let (mut thread, video_receiver) = make_test_video_thread();
+        let t0 = Instant::now();
+
+        // Fill VRV1_CLIENT_QUEUE_CAP (16) with [K(1), P(2)..P(16)].
+        assert!(!enqueue_video_frame_for_thread_with_cap(
+            &mut thread,
+            make_vf(true, 1),
+            t0,
+            Some(VRV1_CLIENT_QUEUE_CAP),
+        ));
+        for tag in 2u8..=(VRV1_CLIENT_QUEUE_CAP as u8) {
+            assert!(!enqueue_video_frame_for_thread_with_cap(
+                &mut thread,
+                make_vf(false, tag),
+                t0,
+                Some(VRV1_CLIENT_QUEUE_CAP),
+            ));
+        }
+        assert_eq!(thread.video_queue.read().unwrap().len(), VRV1_CLIENT_QUEUE_CAP);
+
+        // 17th frame (P17) overflows: MUST drop tail P17, keep head keyframe K(1) + P(2)..P(16) intact!
+        assert!(enqueue_video_frame_for_thread_with_cap(
+            &mut thread,
+            make_vf(false, 17),
+            t0 + Duration::from_millis(1),
+            Some(VRV1_CLIENT_QUEUE_CAP),
+        ));
+        assert_eq!(thread.video_queue.read().unwrap().len(), VRV1_CLIENT_QUEUE_CAP);
+        assert!(thread.keyframe_recovery.is_awaiting_keyframe());
+        assert!(!*thread.discard_queue.read().unwrap());
+        assert_eq!(
+            thread.video_telemetry.lock().unwrap().drain_interval().dropped_frames,
+            1
+        );
+
+        let mut decoded = Vec::new();
+        while let Ok(item) = video_receiver.try_recv() {
+            if let Some(vf) = crate::client::dequeue_video_media_data(
+                item,
+                &thread.video_queue,
+                &thread.discard_queue,
+            ) {
+                decoded.push((video_frame_is_key(&vf), extract_h265_tag(vf)));
+            }
+        }
+        assert_eq!(decoded.len(), VRV1_CLIENT_QUEUE_CAP);
+        assert_eq!(decoded[0], (true, 1), "head keyframe must never be evicted on P-frame overflow");
+        for (idx, &(is_key, tag)) in decoded.iter().enumerate().skip(1) {
+            assert!(!is_key);
+            assert_eq!(tag, (idx + 1) as u8);
+        }
+    }
+
+    #[test]
+    fn awaiting_keyframe_drops_pframes_at_ingress_and_recovers_after_rtt_suppression() {
+        let (mut thread, video_receiver) = make_test_video_thread();
+        let t0 = Instant::now();
+
+        // Seed [K(1), P(2)..P(16)] and overflow with P(17) at t0 (sends initial refresh).
+        assert!(!enqueue_video_frame_for_thread_with_cap(
+            &mut thread,
+            make_vf(true, 1),
+            t0,
+            Some(VRV1_CLIENT_QUEUE_CAP),
+        ));
+        for tag in 2u8..=(VRV1_CLIENT_QUEUE_CAP as u8) {
+            assert!(!enqueue_video_frame_for_thread_with_cap(
+                &mut thread,
+                make_vf(false, tag),
+                t0,
+                Some(VRV1_CLIENT_QUEUE_CAP),
+            ));
+        }
+        assert!(enqueue_video_frame_for_thread_with_cap(
+            &mut thread,
+            make_vf(false, 17),
+            t0,
+            Some(VRV1_CLIENT_QUEUE_CAP),
+        ));
+        // Drain existing tokens so we can assert incoming P-frames while awaiting do NOT wake decoder.
+        let mut initial_tokens = 0usize;
+        while video_receiver.try_recv().is_ok() {
+            initial_tokens += 1;
+        }
+        assert_eq!(initial_tokens, VRV1_CLIENT_QUEUE_CAP);
+
+        // Simulate RTT = 162ms suppression (< 500ms cooldown): P-frames dropped at ingress, queue untouched.
+        assert!(!enqueue_video_frame_for_thread_with_cap(
+            &mut thread,
+            make_vf(false, 18),
+            t0 + Duration::from_millis(162),
+            Some(VRV1_CLIENT_QUEUE_CAP),
+        ));
+        assert!(!enqueue_video_frame_for_thread_with_cap(
+            &mut thread,
+            make_vf(false, 19),
+            t0 + Duration::from_millis(499),
+            Some(VRV1_CLIENT_QUEUE_CAP),
+        ));
+        assert!(video_receiver.try_recv().is_err(), "dropped P-frames must not wake decode thread");
+        assert_eq!(thread.video_queue.read().unwrap().len(), VRV1_CLIENT_QUEUE_CAP);
+
+        // Deterministic backoff schedule: 500ms -> 1000ms -> 2000ms (unlimited retries, no 0fps deadlock).
+        assert!(enqueue_video_frame_for_thread_with_cap(
+            &mut thread,
+            make_vf(false, 20),
+            t0 + Duration::from_millis(500),
+            Some(VRV1_CLIENT_QUEUE_CAP),
+        ));
+        assert_eq!(thread.keyframe_recovery.recovery_attempts, 1);
+
+        assert!(!enqueue_video_frame_for_thread_with_cap(
+            &mut thread,
+            make_vf(false, 21),
+            t0 + Duration::from_millis(1_499),
+            Some(VRV1_CLIENT_QUEUE_CAP),
+        ));
+        assert!(enqueue_video_frame_for_thread_with_cap(
+            &mut thread,
+            make_vf(false, 22),
+            t0 + Duration::from_millis(1_500),
+            Some(VRV1_CLIENT_QUEUE_CAP),
+        ));
+        assert_eq!(thread.keyframe_recovery.recovery_attempts, 2);
+
+        assert!(!enqueue_video_frame_for_thread_with_cap(
+            &mut thread,
+            make_vf(false, 23),
+            t0 + Duration::from_millis(3_499),
+            Some(VRV1_CLIENT_QUEUE_CAP),
+        ));
+        assert!(enqueue_video_frame_for_thread_with_cap(
+            &mut thread,
+            make_vf(false, 24),
+            t0 + Duration::from_millis(3_500),
+            Some(VRV1_CLIENT_QUEUE_CAP),
+        ));
+        assert_eq!(thread.keyframe_recovery.recovery_attempts, 3);
+
+        // Stays capped at 2000ms indefinitely while connected.
+        assert!(!enqueue_video_frame_for_thread_with_cap(
+            &mut thread,
+            make_vf(false, 25),
+            t0 + Duration::from_millis(5_499),
+            Some(VRV1_CLIENT_QUEUE_CAP),
+        ));
+        assert!(enqueue_video_frame_for_thread_with_cap(
+            &mut thread,
+            make_vf(false, 26),
+            t0 + Duration::from_millis(5_500),
+            Some(VRV1_CLIENT_QUEUE_CAP),
+        ));
+        assert_eq!(thread.keyframe_recovery.recovery_attempts, 4);
+
+        // Keyframe arrival clears all recovery state cleanly.
+        assert!(!enqueue_video_frame_for_thread_with_cap(
+            &mut thread,
+            make_vf(true, 200),
+            t0 + Duration::from_millis(5_550),
+            Some(VRV1_CLIENT_QUEUE_CAP),
+        ));
+        assert!(!thread.keyframe_recovery.is_awaiting_keyframe());
+        assert_eq!(thread.keyframe_recovery.last_recovery_refresh_at, None);
+        assert_eq!(thread.keyframe_recovery.recovery_attempts, 0);
+    }
+
+    #[test]
+    fn refresh_video_display_lost_keyframe_recovers_on_static_screen_via_status_timer_watchdog() {
+        let (mut thread, video_receiver) = make_test_video_thread();
+        let t0 = Instant::now();
+
+        // Simulate outgoing RefreshVideoDisplay: sets discard_queue = true and enters awaiting_keyframe(just_requested=true).
+        *thread.discard_queue.write().unwrap() = true;
+        thread.keyframe_recovery.enter_awaiting_keyframe(t0, true);
+        assert!(thread.keyframe_recovery.is_awaiting_keyframe());
+        assert_eq!(thread.keyframe_recovery.recovery_attempts, 0);
+
+        // Zero subsequent frames arrive (static screen, lost keyframe).
+        // status_timer watchdog ticks recover deterministically with 500ms -> 1s -> 2s backoff.
+        assert!(!thread
+            .keyframe_recovery
+            .poll_watchdog(t0 + Duration::from_millis(400), true));
+        assert!(thread
+            .keyframe_recovery
+            .poll_watchdog(t0 + Duration::from_millis(500), true));
+        assert_eq!(thread.keyframe_recovery.recovery_attempts, 1);
+
+        assert!(!thread
+            .keyframe_recovery
+            .poll_watchdog(t0 + Duration::from_millis(1_400), true));
+        assert!(thread
+            .keyframe_recovery
+            .poll_watchdog(t0 + Duration::from_millis(1_500), true));
+        assert_eq!(thread.keyframe_recovery.recovery_attempts, 2);
+
+        assert!(!thread
+            .keyframe_recovery
+            .poll_watchdog(t0 + Duration::from_millis(3_400), true));
+        assert!(thread
+            .keyframe_recovery
+            .poll_watchdog(t0 + Duration::from_millis(3_500), true));
+        assert_eq!(thread.keyframe_recovery.recovery_attempts, 3);
+
+        assert!(thread
+            .keyframe_recovery
+            .poll_watchdog(t0 + Duration::from_millis(5_500), true));
+        assert_eq!(thread.keyframe_recovery.recovery_attempts, 4);
+
+        // When keyframe finally arrives followed immediately by P1 (before decode thread wakes up),
+        // BOTH enqueue cleanly, discard_queue clears, and recovery state resets to idle.
+        assert!(!enqueue_video_frame_for_thread_with_cap(
+            &mut thread,
+            make_vf(true, 77),
+            t0 + Duration::from_millis(5_560),
+            Some(VRV1_CLIENT_QUEUE_CAP),
+        ));
+        assert!(!*thread.discard_queue.read().unwrap());
+        assert!(!thread.keyframe_recovery.is_awaiting_keyframe());
+        assert_eq!(thread.keyframe_recovery.recovery_attempts, 0);
+
+        assert!(!enqueue_video_frame_for_thread_with_cap(
+            &mut thread,
+            make_vf(false, 78),
+            t0 + Duration::from_millis(5_561),
+            Some(VRV1_CLIENT_QUEUE_CAP),
+        ));
+        assert!(!thread
+            .keyframe_recovery
+            .poll_watchdog(t0 + Duration::from_millis(7_000), false));
+
+        // Defensive check: if discard_queue is somehow set without enter_awaiting_keyframe,
+        // poll_watchdog initializes awaiting_keyframe_since and immediately triggers recovery.
+        let t1 = t0 + Duration::from_millis(8_000);
+        assert!(thread.keyframe_recovery.poll_watchdog(t1, true));
+        assert_eq!(thread.keyframe_recovery.awaiting_keyframe_since, Some(t1));
+
+        let mut decoded = Vec::new();
+        while let Ok(item) = video_receiver.try_recv() {
+            if let Some(vf) = crate::client::dequeue_video_media_data(
+                item,
+                &thread.video_queue,
+                &thread.discard_queue,
+            ) {
+                decoded.push(extract_h265_tag(vf));
+            }
+        }
+        assert_eq!(decoded, vec![77, 78]);
+    }
+
+    #[test]
+    fn hot_swap_reset_clears_recovery_throttles_while_preserving_awaiting_state() {
+        let mut recovery = KeyframeRecoveryState::default();
+        let t0 = Instant::now();
+
+        // Not awaiting: hot-swap reset stays idle.
+        recovery.reset_throttles_on_hot_swap();
+        assert!(!recovery.is_awaiting_keyframe());
+        assert!(!recovery.poll_recovery_refresh(t0));
+
+        // Enter awaiting and consume initial + 500ms retry (next retry would normally wait 1000ms).
+        recovery.enter_awaiting_keyframe(t0, true);
+        assert!(recovery.poll_recovery_refresh(t0 + Duration::from_millis(500)));
+        assert_eq!(recovery.recovery_attempts, 1);
+        assert!(!recovery.poll_recovery_refresh(t0 + Duration::from_millis(600)));
+
+        // Hot-swap clears cooldown & attempts while preserving `awaiting_keyframe_since`.
+        recovery.reset_throttles_on_hot_swap();
+        assert_eq!(recovery.awaiting_keyframe_since, Some(t0));
+        assert_eq!(recovery.last_recovery_refresh_at, None);
+        assert_eq!(recovery.recovery_attempts, 0);
+
+        // Immediate post-swap recovery fires with zero pre-swap cooldown penalty.
+        assert!(recovery.poll_recovery_refresh(t0 + Duration::from_millis(600)));
+        assert_eq!(recovery.recovery_attempts, 0);
+        // Backoff restarts cleanly at 500ms -> 1000ms -> 2000ms.
+        assert!(!recovery.poll_recovery_refresh(t0 + Duration::from_millis(1_099)));
+        assert!(recovery.poll_recovery_refresh(t0 + Duration::from_millis(1_100)));
+        assert_eq!(recovery.recovery_attempts, 1);
+        assert!(recovery.poll_recovery_refresh(t0 + Duration::from_millis(2_100)));
+        assert_eq!(recovery.recovery_attempts, 2);
+        assert!(recovery.poll_recovery_refresh(t0 + Duration::from_millis(4_100)));
+        assert_eq!(recovery.recovery_attempts, 3);
     }
 }
 

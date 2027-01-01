@@ -674,9 +674,11 @@ impl EncoderApi for MacVtEncoder {
 
         let mut vf = VideoFrame::new();
         if packets.is_empty() {
-            // `rc == 0` with empty packets indicates a benign rate-control frame drop or empty
-            // repeat (not a hardware failure). Returning an empty VideoFrame lets video_service
-            // skip sending without incrementing encode_fail_counter or disabling zero-copy VT.
+            // `rc == 0` with empty packets indicates a benign rate-control frame drop, VT
+            // `kVTEncodeInfo_FrameDropped`, or empty repeat (not a hardware failure). Returning
+            // an empty VideoFrame (`vf.union == None`) lets `video_service` track consecutive
+            // empty outputs and enforce its deterministic `SWITCH` circuit breaker without
+            // permanently disabling zero-copy VT on a single transient drop.
             let _ = repeated;
             return Ok(vf);
         }

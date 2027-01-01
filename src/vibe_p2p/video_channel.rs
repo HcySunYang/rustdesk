@@ -5,13 +5,12 @@ use crate::vibe_p2p::{
 use base::message_proto::{message, video_frame, Message, VideoFrame};
 use hbb_common::{
     bytes::Bytes,
-    log,
     protobuf::Message as ProtoMessage,
     sodiumoxide::crypto::secretbox,
     tokio::{
         self,
         net::UdpSocket,
-        sync::{mpsc, Notify},
+        sync::{mpsc, watch, Notify},
         time::{self, Instant as TokioInstant},
     },
 };
@@ -83,7 +82,8 @@ const RX_MAINT_TICK: Duration = Duration::from_millis(5);
 const REORDER_HOLD_MS: u64 = 12;
 const TAIL_STALL_HOLD_MS: u64 = 35;
 const INBOUND_CHANNEL_CAP: usize = 256;
-const EVENT_CHANNEL_CAP: usize = 64;
+const PLI_EVENT_CHANNEL_CAP: usize = 32;
+const VRV1_WARN_LOG_INTERVAL: Duration = Duration::from_secs(5);
 const RAW_LOSS_NONE: u32 = u32::MAX;
 
 #[inline]
@@ -251,6 +251,69 @@ pub enum VideoChannelInbound {
 pub enum VideoChannelEvent {
     Pli { display_id: u16 },
     GccBitrateUpdate { target_bitrate_kbps: u32 },
+}
+
+/// Priority-separated receiver for server-side `VideoChannel` events:
+/// `Pli` uses a dedicated bounded `mpsc` queue that always takes priority over
+/// latest-value-wins `GccBitrateUpdate` updates delivered via `watch`.
+pub struct VideoChannelEventRx {
+    pli_rx: mpsc::Receiver<u16>,
+    gcc_rx: watch::Receiver<Option<u32>>,
+    pli_closed: bool,
+    gcc_closed: bool,
+}
+
+impl VideoChannelEventRx {
+    pub(crate) fn new(
+        pli_rx: mpsc::Receiver<u16>,
+        gcc_rx: watch::Receiver<Option<u32>>,
+    ) -> Self {
+        Self {
+            pli_rx,
+            gcc_rx,
+            pli_closed: false,
+            gcc_closed: false,
+        }
+    }
+
+    pub async fn recv(&mut self) -> Option<VideoChannelEvent> {
+        loop {
+            if self.pli_closed && self.gcc_closed {
+                return None;
+            }
+            if !self.pli_closed {
+                match self.pli_rx.try_recv() {
+                    Ok(display_id) => return Some(VideoChannelEvent::Pli { display_id }),
+                    Err(mpsc::error::TryRecvError::Disconnected) => {
+                        self.pli_closed = true;
+                        continue;
+                    }
+                    Err(mpsc::error::TryRecvError::Empty) => {}
+                }
+            }
+            tokio::select! {
+                biased;
+                res = self.pli_rx.recv(), if !self.pli_closed => {
+                    match res {
+                        Some(display_id) => return Some(VideoChannelEvent::Pli { display_id }),
+                        None => self.pli_closed = true,
+                    }
+                }
+                res = self.gcc_rx.changed(), if !self.gcc_closed => {
+                    match res {
+                        Ok(()) => {
+                            if let Some(target_bitrate_kbps) = *self.gcc_rx.borrow_and_update() {
+                                return Some(VideoChannelEvent::GccBitrateUpdate {
+                                    target_bitrate_kbps,
+                                });
+                            }
+                        }
+                        Err(_) => self.gcc_closed = true,
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1998,6 +2061,7 @@ impl RxFrameState {
 #[derive(Default)]
 struct DisplayGopState {
     awaiting_keyframe: bool,
+    idle_pli_retries: u32,
     last_pli_at: Option<Instant>,
     last_delivered_seq: Option<u64>,
     ready_frames: BTreeMap<u64, (u32, Bytes)>,
@@ -2005,8 +2069,13 @@ struct DisplayGopState {
     gap_since: Option<Instant>,
 }
 
+struct DeliveredFrame {
+    display_id: u16,
+    item: VideoChannelInbound,
+}
+
 struct RxActions {
-    delivered: Vec<VideoChannelInbound>,
+    delivered: Vec<DeliveredFrame>,
     nacks: Vec<NackEntry>,
     twcc: Option<TwccFeedback>,
     plis: Vec<(u16, u32)>,
@@ -2021,6 +2090,16 @@ impl RxActions {
             plis: Vec::new(),
         }
     }
+}
+
+/// Computes a bounded hard-cap lifetime for an in-flight frame so large keyframes actively
+/// streaming over a `GCC_MIN_BITRATE_KBPS` (1 Mbps) link are never killed mid-flight while
+/// stalled frames still expire fast via `idle_age >= timeout`.
+fn frame_hard_cap(orig_len: usize, total_data: u16, srtt_ms: f64) -> Duration {
+    let bytes = orig_len.max((total_data as usize).saturating_mul(VRV1_MAX_SHARD_PAYLOAD));
+    let expected_tx_ms = ((bytes as u64).saturating_mul(8) / (GCC_MIN_BITRATE_KBPS as u64))
+        .saturating_add((srtt_ms.max(1.0) * 2.0) as u64);
+    Duration::from_millis(expected_tx_ms.saturating_mul(2).clamp(1_200, 4_000))
 }
 
 struct RxEngine {
@@ -2094,7 +2173,10 @@ impl RxEngine {
     ) {
         let throttle = self.pli_throttle();
         let st = self.gop_by_display.entry(display_id).or_default();
-        st.awaiting_keyframe = true;
+        if !st.awaiting_keyframe {
+            st.awaiting_keyframe = true;
+            st.idle_pli_retries = 0;
+        }
         let can_send = st
             .last_pli_at
             .map_or(true, |prev| now.saturating_duration_since(prev) >= throttle);
@@ -2154,6 +2236,9 @@ impl RxEngine {
             .map_or((false, None), |st| (st.awaiting_keyframe, st.last_delivered_seq));
 
         if is_keyframe {
+            if let Some(st) = self.gop_by_display.get_mut(&display_id) {
+                st.idle_pli_retries = 0;
+            }
             if last_seq.is_none() && !self.frames.contains_key(&frame_id) {
                 if let Some(prev_k) = self.active_keyframe_seq(display_id) {
                     if display_seq_cmp(display_seq, prev_k) > 0 {
@@ -2263,7 +2348,7 @@ impl RxEngine {
         &mut self,
         display_id: u16,
         now: Instant,
-        delivered: &mut Vec<VideoChannelInbound>,
+        delivered: &mut Vec<DeliveredFrame>,
     ) {
         let Some(st) = self.gop_by_display.get_mut(&display_id) else {
             return;
@@ -2281,7 +2366,10 @@ impl RxEngine {
                 self.buffered_bytes = self.buffered_bytes.saturating_sub(len);
                 cur = next_seq;
                 st.last_delivered_seq = Some(cur);
-                delivered.push(VideoChannelInbound::Proto(payload));
+                delivered.push(DeliveredFrame {
+                    display_id,
+                    item: VideoChannelInbound::Proto(payload),
+                });
             }
         }
         st.gap_since = if st.ready_frames.is_empty() {
@@ -2315,10 +2403,13 @@ impl RxEngine {
         self.interval_frames_completed = self.interval_frames_completed.saturating_add(1);
 
         if frame.is_raw_payload {
-            actions.delivered.push(VideoChannelInbound::Raw {
+            actions.delivered.push(DeliveredFrame {
                 display_id: frame.display_id,
-                is_keyframe: frame.is_keyframe,
-                payload,
+                item: VideoChannelInbound::Raw {
+                    display_id: frame.display_id,
+                    is_keyframe: frame.is_keyframe,
+                    payload,
+                },
             });
             return;
         }
@@ -2342,6 +2433,7 @@ impl RxEngine {
             {
                 let st = self.gop_by_display.entry(did).or_default();
                 st.awaiting_keyframe = false;
+                st.idle_pli_retries = 0;
                 let min_valid = new_unwrapped.saturating_add(1);
                 let max_valid = new_unwrapped.saturating_add(MAX_DISPLAY_READY_FRAMES as u64);
                 let stale_keys: Vec<u64> = st
@@ -2367,7 +2459,10 @@ impl RxEngine {
             }
 
             self.purge_incomplete_proto_frames_for_display(did, frame.display_seq, false);
-            actions.delivered.push(VideoChannelInbound::Proto(payload));
+            actions.delivered.push(DeliveredFrame {
+                display_id: did,
+                item: VideoChannelInbound::Proto(payload),
+            });
             self.drain_contiguous_ready(did, now, &mut actions.delivered);
             return;
         }
@@ -2426,7 +2521,10 @@ impl RxEngine {
             if let Some(st) = self.gop_by_display.get_mut(&did) {
                 st.last_delivered_seq = Some(next_unwrapped);
             }
-            actions.delivered.push(VideoChannelInbound::Proto(payload));
+            actions.delivered.push(DeliveredFrame {
+                display_id: did,
+                item: VideoChannelInbound::Proto(payload),
+            });
             self.drain_contiguous_ready(did, now, &mut actions.delivered);
             return;
         }
@@ -2770,15 +2868,20 @@ impl RxEngine {
     fn maintenance_tick(&mut self, now: Instant) -> RxActions {
         let mut actions = RxActions::empty();
         let timeout = self.reassembly_timeout();
-        let hard_cap = Duration::from_millis(1_200);
+        let srtt_ms = self.srtt_ms_estimate;
         let expired_ids: Vec<u32> = self
             .frames
             .iter()
             .filter_map(|(&fid, frame)| {
                 let total_age = now.saturating_duration_since(frame.first_rx_at);
                 let idle_age = now.saturating_duration_since(frame.last_rx_at);
-                // Allow large IDR frames actively streaming across slow links their full NACK
-                // recovery budget after the last shard arrives, while enforcing a strict 1.2s hard cap.
+                let hard_cap = frame_hard_cap(
+                    frame.orig_len,
+                    frame.frag_cnt.min(u16::MAX as usize) as u16,
+                    srtt_ms,
+                );
+                // Allow large IDR frames actively streaming across slow links their dynamic
+                // transmission budget, while enforcing fast expiry when shards stop arriving.
                 (total_age >= hard_cap || (total_age >= timeout && idle_age >= timeout)).then_some(fid)
             })
             .collect();
@@ -2816,6 +2919,34 @@ impl RxEngine {
             self.purge_incomplete_proto_frames_for_display(did, max_seq, true);
             self.interval_frames_expired = self.interval_frames_expired.saturating_add(1);
             self.maybe_emit_pli(did, first_fid, now, &mut actions.plis);
+        }
+
+        // Periodic PLI self-healing while awaiting_keyframe with no in-flight keyframe
+        // (recovers lost PLI datagrams even when the remote desktop is completely static).
+        let base_interval = self.pli_throttle().max(Duration::from_millis(500));
+        let max_interval = Duration::from_millis(2_000);
+        for (&did, st) in &mut self.gop_by_display {
+            if !st.awaiting_keyframe {
+                continue;
+            }
+            let has_inflight_keyframe = self
+                .frames
+                .values()
+                .any(|f| !f.is_raw_payload && f.is_keyframe && f.display_id == did);
+            if has_inflight_keyframe {
+                continue;
+            }
+            let retry_interval = base_interval
+                .saturating_mul(1u32 << st.idle_pli_retries.min(2))
+                .min(max_interval);
+            let due = st
+                .last_pli_at
+                .map_or(true, |prev| now.saturating_duration_since(prev) >= retry_interval);
+            if due {
+                st.last_pli_at = Some(now);
+                st.idle_pli_retries = st.idle_pli_retries.saturating_add(1);
+                actions.plis.push((did, 0));
+            }
         }
 
         if self.twcc.should_flush(now) {
@@ -2874,13 +3005,15 @@ impl Default for VideoChannelStats {
 pub struct VideoChannel {
     active: Arc<AtomicBool>,
     epoch: Instant,
+    udp: Arc<UdpSocket>,
     tx_crypto: Arc<Mutex<VideoCryptoTx>>,
     rx_crypto: Mutex<VideoCryptoRx>,
     tx_engine: Arc<Mutex<TxEngine>>,
     rx_engine: Arc<Mutex<RxEngine>>,
     tx_notify: Arc<Notify>,
     inbound_tx: mpsc::Sender<VideoChannelInbound>,
-    event_tx: mpsc::Sender<VideoChannelEvent>,
+    pli_tx: mpsc::Sender<u16>,
+    gcc_tx: watch::Sender<Option<u32>>,
     stats: Arc<VideoChannelStats>,
     bg_tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
@@ -2893,7 +3026,7 @@ impl VideoChannel {
     ) -> (
         Arc<Self>,
         mpsc::Receiver<VideoChannelInbound>,
-        mpsc::Receiver<VideoChannelEvent>,
+        VideoChannelEventRx,
     ) {
         let now = Instant::now();
         let active = Arc::new(AtomicBool::new(true));
@@ -2903,7 +3036,9 @@ impl VideoChannel {
         let rx_engine = Arc::new(Mutex::new(RxEngine::new(now)));
         let tx_notify = Arc::new(Notify::new());
         let (inbound_tx, inbound_rx) = mpsc::channel(INBOUND_CHANNEL_CAP);
-        let (event_tx, event_rx) = mpsc::channel(EVENT_CHANNEL_CAP);
+        let (pli_tx, pli_rx) = mpsc::channel(PLI_EVENT_CHANNEL_CAP);
+        let (gcc_tx, gcc_rx) = watch::channel(None);
+        let event_rx = VideoChannelEventRx::new(pli_rx, gcc_rx);
         let stats = Arc::new(VideoChannelStats::default());
 
         let pacer_handle = tokio::spawn(run_tx_pacer_task(
@@ -2917,7 +3052,7 @@ impl VideoChannel {
         ));
         let maint_handle = tokio::spawn(run_rx_maint_task(
             active.clone(),
-            udp_socket,
+            udp_socket.clone(),
             rx_engine.clone(),
             tx_crypto.clone(),
             inbound_tx.clone(),
@@ -2926,13 +3061,15 @@ impl VideoChannel {
         let ch = Arc::new(Self {
             active,
             epoch: now,
+            udp: udp_socket,
             tx_crypto,
             rx_crypto,
             tx_engine,
             rx_engine,
             tx_notify,
             inbound_tx,
-            event_tx,
+            pli_tx,
+            gcc_tx,
             stats,
             bg_tasks: Mutex::new(vec![pacer_handle, maint_handle]),
         });
@@ -2988,6 +3125,30 @@ impl VideoChannel {
 
     pub fn srtt_ms(&self) -> u32 {
         (self.stats.srtt_ms_x10.load(Ordering::Relaxed).saturating_add(5)) / 10
+    }
+
+    /// Sends an out-of-band `VRV1_KIND_PLI` non-blockingly for `display_id`.
+    /// Returns `true` if the sealed PLI datagram was accepted by the UDP socket.
+    pub fn request_keyframe(&self, display_id: u16) -> bool {
+        if !self.is_active() {
+            return false;
+        }
+        let pt = encode_pli_plaintext(display_id, 0);
+        let sealed = {
+            let mut crypto = self.tx_crypto.lock().unwrap_or_else(|e| e.into_inner());
+            crypto.seal(VRV1_KIND_PLI, &pt)
+        };
+        let Some((_, pkt)) = sealed else {
+            return false;
+        };
+        let sent = self.udp.try_send(&pkt).is_ok();
+        if sent {
+            let mut rx = self.rx_engine.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(st) = rx.gop_by_display.get_mut(&display_id) {
+                st.last_pli_at = Some(Instant::now());
+            }
+        }
+        sent
     }
 
     /// Enqueues a RustDesk `Message` containing a `VideoFrame` onto the `VRV1` pacer.
@@ -3067,7 +3228,7 @@ impl VideoChannel {
                     let mut rx = self.rx_engine.lock().unwrap_or_else(|e| e.into_inner());
                     rx.on_data_or_fec(wire_seq, kind, &pt, pkt.len(), now)
                 };
-                self.dispatch_rx_actions(actions)
+                self.dispatch_rx_actions(actions, now)
             }
             VRV1_KIND_NACK => {
                 if let Some(entries) = decode_nack_plaintext(&pt) {
@@ -3112,9 +3273,7 @@ impl VideoChannel {
                         rx.srtt_ms_estimate = srtt_ms;
                     }
                     if let Some(target_bitrate_kbps) = maybe_update {
-                        let _ = self.event_tx.try_send(VideoChannelEvent::GccBitrateUpdate {
-                            target_bitrate_kbps,
-                        });
+                        self.gcc_tx.send_replace(Some(target_bitrate_kbps));
                     }
                     self.tx_notify.notify_one();
                 }
@@ -3122,9 +3281,7 @@ impl VideoChannel {
             }
             VRV1_KIND_PLI => {
                 if let Some((display_id, _dropped_id)) = decode_pli_plaintext(&pt) {
-                    let _ = self
-                        .event_tx
-                        .try_send(VideoChannelEvent::Pli { display_id });
+                    let _ = self.pli_tx.try_send(display_id);
                 }
                 Vec::new()
             }
@@ -3132,12 +3289,14 @@ impl VideoChannel {
         }
     }
 
-    fn dispatch_rx_actions(&self, actions: RxActions) -> Vec<Vec<u8>> {
-        for item in actions.delivered {
-            if self.inbound_tx.try_send(item).is_err() {
-                log::trace!("VRV1 inbound frame channel full; dropping frame");
-            }
-        }
+    fn dispatch_rx_actions(&self, mut actions: RxActions, now: Instant) -> Vec<Vec<u8>> {
+        deliver_inbound_or_recover(
+            &self.inbound_tx,
+            &self.rx_engine,
+            actions.delivered,
+            &mut actions.plis,
+            now,
+        );
         seal_control_actions(&self.tx_crypto, &actions.nacks, actions.twcc, &actions.plis)
     }
 
@@ -3165,6 +3324,45 @@ impl VideoChannel {
 impl Drop for VideoChannel {
     fn drop(&mut self) {
         self.deactivate();
+    }
+}
+
+fn deliver_inbound_or_recover(
+    inbound_tx: &mpsc::Sender<VideoChannelInbound>,
+    rx_engine: &Mutex<RxEngine>,
+    delivered: Vec<DeliveredFrame>,
+    plis: &mut Vec<(u16, u32)>,
+    now: Instant,
+) {
+    let mut dropped_displays: Vec<u16> = Vec::new();
+    for frame in delivered {
+        if dropped_displays.contains(&frame.display_id) {
+            continue;
+        }
+        match inbound_tx.try_send(frame.item) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                dropped_displays.push(frame.display_id);
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                break;
+            }
+        }
+    }
+    if !dropped_displays.is_empty() {
+        {
+            let mut rx = rx_engine.lock().unwrap_or_else(|e| e.into_inner());
+            for &display_id in &dropped_displays {
+                rx.clear_display_ready_frames(display_id);
+                rx.maybe_emit_pli(display_id, 0, now, plis);
+            }
+        }
+        hbb_common::throttled_log!(
+            VRV1_WARN_LOG_INTERVAL,
+            warn,
+            "VRV1 inbound frame channel full; dropped frame(s) for displays={:?}, marked awaiting_keyframe and emitted PLI",
+            dropped_displays,
+        );
     }
 }
 
@@ -3242,7 +3440,14 @@ async fn run_tx_pacer_task(
                 crypto.seal(kind, &pt)
             };
             if let Some((_, pkt)) = sealed {
-                let _ = udp.send(&pkt).await;
+                if let Err(err) = udp.send(&pkt).await {
+                    hbb_common::throttled_log!(
+                        VRV1_WARN_LOG_INTERVAL,
+                        warn,
+                        "VRV1 udp send failed: {}",
+                        err,
+                    );
+                }
             }
         }
 
@@ -3277,18 +3482,29 @@ async fn run_rx_maint_task(
         if !active.load(Ordering::Acquire) {
             break;
         }
-        let actions = {
-            let now = Instant::now();
+        let now = Instant::now();
+        let mut actions = {
             let mut rx = rx_engine.lock().unwrap_or_else(|e| e.into_inner());
             rx.maintenance_tick(now)
         };
-        for item in actions.delivered {
-            let _ = inbound_tx.try_send(item);
-        }
+        deliver_inbound_or_recover(
+            &inbound_tx,
+            &rx_engine,
+            actions.delivered,
+            &mut actions.plis,
+            now,
+        );
         let ctrl_pkts =
             seal_control_actions(&tx_crypto, &actions.nacks, actions.twcc, &actions.plis);
         for pkt in ctrl_pkts {
-            let _ = udp.send(&pkt).await;
+            if let Err(err) = udp.send(&pkt).await {
+                hbb_common::throttled_log!(
+                    VRV1_WARN_LOG_INTERVAL,
+                    warn,
+                    "VRV1 udp send failed: {}",
+                    err,
+                );
+            }
         }
     }
 }
@@ -3403,8 +3619,8 @@ mod tests {
             }
             let (kind, pt) = shard.encode_plaintext(1000 + idx as u32 * 50, 40);
             let actions = rx.on_data_or_fec(idx as u64 + 1, kind, &pt, 1180, now);
-            if let Some(item) = actions.delivered.into_iter().next() {
-                delivered = Some(item);
+            if let Some(frame) = actions.delivered.into_iter().next() {
+                delivered = Some(frame.item);
             }
         }
 
@@ -3461,8 +3677,8 @@ mod tests {
             let (kind, pt) = retx.encode_plaintext(2000, 40);
             let actions = rx.on_data_or_fec(seq, kind, &pt, 1180, t1);
             seq += 1;
-            if let Some(item) = actions.delivered.into_iter().next() {
-                delivered = Some(item);
+            if let Some(frame) = actions.delivered.into_iter().next() {
+                delivered = Some(frame.item);
             }
         }
         let Some(VideoChannelInbound::Raw { payload: got, .. }) = delivered else {
@@ -3532,7 +3748,7 @@ mod tests {
             let a = rx.on_data_or_fec(seq, k, &p, 900, now);
             seq += 1;
             assert_eq!(a.delivered.len(), 1);
-            match &a.delivered[0] {
+            match &a.delivered[0].item {
                 VideoChannelInbound::Proto(b) => assert_eq!(b.as_ref(), expected.as_slice()),
                 _ => panic!("expected Proto keyframe"),
             }
@@ -3551,7 +3767,7 @@ mod tests {
         let a_d1 = rx.on_data_or_fec(seq, k, &p, 900, now);
         seq += 1;
         assert_eq!(a_d1.delivered.len(), 1);
-        match &a_d1.delivered[0] {
+        match &a_d1.delivered[0].item {
             VideoChannelInbound::Proto(b) => assert_eq!(b.as_ref(), d1_p1.as_slice()),
             _ => panic!("expected Display 1 Proto P-frame"),
         }
@@ -3560,7 +3776,7 @@ mod tests {
         let (k, p) = d0_k3_shards[0].encode_plaintext(300, 40);
         let a_k3 = rx.on_data_or_fec(seq, k, &p, 900, now);
         assert_eq!(a_k3.delivered.len(), 1);
-        match &a_k3.delivered[0] {
+        match &a_k3.delivered[0].item {
             VideoChannelInbound::Proto(b) => assert_eq!(b.as_ref(), d0_k3.as_slice()),
             _ => panic!("expected Display 0 fast-cut Keyframe"),
         }
@@ -3606,8 +3822,8 @@ mod tests {
 
         // Deliver K0 -> immediate delivery.
         let (k, pt) = all_shards[0].encode_plaintext(100, 40);
-        for item in rx.on_data_or_fec(wire_seq, k, &pt, 960, now).delivered {
-            if let VideoChannelInbound::Proto(b) = item {
+        for frame in rx.on_data_or_fec(wire_seq, k, &pt, 960, now).delivered {
+            if let VideoChannelInbound::Proto(b) = frame.item {
                 delivered_order.push(b.to_vec());
             }
         }
@@ -3639,8 +3855,8 @@ mod tests {
         let retx = tx.retx_queue.pop_front().expect("retx shard");
         let (k, pt) = retx.encode_plaintext(500, 40);
         let a_rec = rx.on_data_or_fec(wire_seq, k, &pt, 1180, t_nack);
-        for item in a_rec.delivered {
-            if let VideoChannelInbound::Proto(b) = item {
+        for frame in a_rec.delivered {
+            if let VideoChannelInbound::Proto(b) = frame.item {
                 delivered_order.push(b.to_vec());
             }
         }
@@ -3734,7 +3950,7 @@ mod tests {
         let (k, pt) = k4_s[0].encode_plaintext(600, 40);
         let a4 = rx.on_data_or_fec(4, k, &pt, 960, t_gap_exp + Duration::from_millis(30));
         assert_eq!(a4.delivered.len(), 1);
-        match &a4.delivered[0] {
+        match &a4.delivered[0].item {
             VideoChannelInbound::Proto(b) => assert_eq!(b.as_ref(), k4_recover.as_slice()),
             _ => panic!("expected Proto recovery keyframe"),
         }
@@ -3899,7 +4115,7 @@ mod tests {
             let delivered: Vec<Vec<u8>> = a_rec
                 .delivered
                 .into_iter()
-                .map(|item| match item {
+                .map(|frame| match frame.item {
                     VideoChannelInbound::Proto(b) => b.to_vec(),
                     _ => panic!("expected Proto frame"),
                 })
@@ -4008,7 +4224,7 @@ mod tests {
             let delivered: Vec<Vec<u8>> = a_rec
                 .delivered
                 .into_iter()
-                .map(|item| match item {
+                .map(|frame| match frame.item {
                     VideoChannelInbound::Proto(b) => b.to_vec(),
                     _ => panic!("expected Proto frame"),
                 })
@@ -4362,5 +4578,239 @@ mod tests {
             ramped,
             gcc.target_bitrate_kbps()
         );
+    }
+
+    #[test]
+    fn vrv1_rx_idle_awaiting_keyframe_retries_pli_with_backoff_and_stops_on_keyframe() {
+        let t0 = Instant::now();
+        let mut tx = TxEngine::new(t0, 50_000);
+        tx.gcc.fec_mode = FecMode::Bypass;
+
+        let mut pop_frame = |is_key: bool, fill: u8| {
+            assert!(matches!(
+                tx.enqueue_frame(0, is_key, false, Bytes::from(vec![fill; 800]), t0),
+                VideoSendOutcome::Queued(_)
+            ));
+            let shards: Vec<_> = tx.data_queue.drain(..).collect();
+            assert_eq!(shards.len(), 1);
+            shards.into_iter().next().expect("single shard")
+        };
+
+        let k0 = pop_frame(true, 0x10);
+        let _p1_lost = pop_frame(false, 0x11);
+        let p2_gap = pop_frame(false, 0x12);
+        let k3_recover = pop_frame(true, 0x13);
+
+        let mut rx = RxEngine::new(t0);
+        let (k, pt) = k0.encode_plaintext(100, 40);
+        assert_eq!(rx.on_data_or_fec(1, k, &pt, 900, t0).delivered.len(), 1);
+
+        // Missing P1 creates a gap; P2 arrives at t0 + 16ms.
+        let t_p2 = t0 + Duration::from_millis(16);
+        let (k, pt) = p2_gap.encode_plaintext(200, 40);
+        assert!(rx.on_data_or_fec(2, k, &pt, 900, t_p2).delivered.is_empty());
+
+        // Gap timeout (srtt=40ms -> 180ms) fires at t_gap -> initial PLI, awaiting_keyframe=true.
+        let t_gap = t_p2 + Duration::from_millis(200);
+        let m0 = rx.maintenance_tick(t_gap);
+        assert_eq!(m0.plis, vec![(0, p2_gap.frame_id())]);
+        assert!(rx.gop_by_display[&0].awaiting_keyframe);
+        assert_eq!(rx.gop_by_display[&0].idle_pli_retries, 0);
+
+        // Completely static screen (zero packets arrive):
+        // Backoff schedule with srtt=40ms -> base=500ms -> 500ms, 1000ms, 2000ms, 2000ms...
+        assert!(rx
+            .maintenance_tick(t_gap + Duration::from_millis(499))
+            .plis
+            .is_empty());
+
+        let t_r1 = t_gap + Duration::from_millis(500);
+        assert_eq!(rx.maintenance_tick(t_r1).plis, vec![(0, 0)]);
+        assert_eq!(rx.gop_by_display[&0].idle_pli_retries, 1);
+
+        assert!(rx
+            .maintenance_tick(t_r1 + Duration::from_millis(999))
+            .plis
+            .is_empty());
+
+        let t_r2 = t_r1 + Duration::from_millis(1_000);
+        assert_eq!(rx.maintenance_tick(t_r2).plis, vec![(0, 0)]);
+        assert_eq!(rx.gop_by_display[&0].idle_pli_retries, 2);
+
+        assert!(rx
+            .maintenance_tick(t_r2 + Duration::from_millis(1_999))
+            .plis
+            .is_empty());
+
+        let t_r3 = t_r2 + Duration::from_millis(2_000);
+        assert_eq!(rx.maintenance_tick(t_r3).plis, vec![(0, 0)]);
+        assert_eq!(rx.gop_by_display[&0].idle_pli_retries, 3);
+
+        // Capped at 2_000ms for subsequent retries.
+        let t_r4 = t_r3 + Duration::from_millis(2_000);
+        assert_eq!(rx.maintenance_tick(t_r4).plis, vec![(0, 0)]);
+
+        // Recovery keyframe arrives -> clears awaiting_keyframe & idle_pli_retries, stops PLIs.
+        let t_k3 = t_r4 + Duration::from_millis(50);
+        let (k, pt) = k3_recover.encode_plaintext(900, 40);
+        let a_k3 = rx.on_data_or_fec(3, k, &pt, 900, t_k3);
+        assert_eq!(a_k3.delivered.len(), 1);
+        assert!(!rx.gop_by_display[&0].awaiting_keyframe);
+        assert_eq!(rx.gop_by_display[&0].idle_pli_retries, 0);
+        assert!(rx
+            .maintenance_tick(t_k3 + Duration::from_secs(5))
+            .plis
+            .is_empty());
+    }
+
+    #[test]
+    fn vrv1_rx_dynamic_hard_cap_protects_active_large_keyframe_and_expires_stalled() {
+        let t0 = Instant::now();
+        let mut tx = TxEngine::new(t0, 50_000);
+        tx.gcc.fec_mode = FecMode::Bypass;
+
+        // 250 KB keyframe (~220 shards): at GCC_MIN_BITRATE_KBPS (1 Mbps = 125 B/ms),
+        // transmission takes ~2000ms, well beyond the old fixed 1200ms hard cap.
+        let payload = vec![0x5Au8; 250_000];
+        assert_eq!(
+            tx.enqueue_frame(0, true, false, Bytes::from(payload.clone()), t0),
+            VideoSendOutcome::Queued(payload.len())
+        );
+        let shards: Vec<_> = tx.data_queue.drain(..).collect();
+        let fid = shards[0].frame_id();
+        assert!(shards.len() >= 215);
+
+        let mut rx = RxEngine::new(t0);
+        rx.srtt_ms_estimate = 50.0;
+        let mut wseq = 1u64;
+        let mut now = t0;
+
+        // Stream shards steadily at 8ms/shard (~1.76s total > 1200ms): must NOT be killed mid-flight!
+        let mut delivered_payload = None;
+        for (idx, shard) in shards.into_iter().enumerate() {
+            let (k, pt) = shard.encode_plaintext((idx as u32 + 1) * 8_000, 50);
+            let actions = rx.on_data_or_fec(wseq, k, &pt, 1_180, now);
+            wseq += 1;
+            if let Some(frame) = actions.delivered.into_iter().next() {
+                if let VideoChannelInbound::Proto(b) = frame.item {
+                    delivered_payload = Some(b);
+                }
+            }
+            if idx + 1 < 215 {
+                let maint = rx.maintenance_tick(now);
+                assert!(
+                    maint.plis.is_empty(),
+                    "actively streaming 250KB keyframe must not expire at {}ms (shard {idx})",
+                    now.saturating_duration_since(t0).as_millis()
+                );
+                assert!(rx.frames.contains_key(&fid));
+            }
+            now += Duration::from_millis(8);
+        }
+        assert!(
+            now.saturating_duration_since(t0) > Duration::from_millis(1_500),
+            "test must span past the old 1200ms hard cap"
+        );
+        let got = delivered_payload.expect("250KB keyframe must complete cleanly past 1200ms");
+        assert_eq!(got.as_ref(), payload.as_slice());
+
+        // Now start a second 250KB keyframe and stall after shard 0 -> must still expire fast
+        // once idle_age >= reassembly_timeout (270ms at srtt=50ms).
+        assert_eq!(
+            tx.enqueue_frame(0, true, false, Bytes::from(payload), now),
+            VideoSendOutcome::Queued(250_000)
+        );
+        let stalled_shards: Vec<_> = tx.data_queue.drain(..).collect();
+        let stalled_fid = stalled_shards[0].frame_id();
+        let (k, pt) = stalled_shards[0].encode_plaintext(999_000, 50);
+        let _ = rx.on_data_or_fec(wseq, k, &pt, 1_180, now);
+        assert!(rx.frames.contains_key(&stalled_fid));
+
+        let m_stalled = rx.maintenance_tick(now + Duration::from_millis(350));
+        assert!(!rx.frames.contains_key(&stalled_fid));
+        assert_eq!(m_stalled.plis, vec![(0, stalled_fid)]);
+    }
+
+    #[test]
+    fn vrv1_inbound_full_drop_marks_awaiting_keyframe_clears_ready_and_emits_pli() {
+        let now = Instant::now();
+        let (inbound_tx, _inbound_rx) = mpsc::channel(1);
+        inbound_tx
+            .try_send(VideoChannelInbound::Proto(Bytes::from_static(b"occupy")))
+            .expect("fill channel");
+
+        let rx_engine = Mutex::new(RxEngine::new(now));
+        {
+            let mut rx = rx_engine.lock().unwrap_or_else(|e| e.into_inner());
+            let st = rx.gop_by_display.entry(0).or_default();
+            st.awaiting_keyframe = false;
+            st.last_delivered_seq = Some(10);
+            let stashed = Bytes::from(vec![0xCCu8; 64]);
+            st.ready_frames.insert(12, (99, stashed.clone()));
+            st.ready_bytes = stashed.len();
+            st.gap_since = Some(now);
+            rx.buffered_bytes = stashed.len();
+        }
+
+        let mut plis = Vec::new();
+        deliver_inbound_or_recover(
+            &inbound_tx,
+            &rx_engine,
+            vec![DeliveredFrame {
+                display_id: 0,
+                item: VideoChannelInbound::Proto(Bytes::from_static(b"overflow")),
+            }],
+            &mut plis,
+            now,
+        );
+
+        assert_eq!(plis, vec![(0, 0)]);
+        let rx = rx_engine.lock().unwrap_or_else(|e| e.into_inner());
+        let st = rx.gop_by_display.get(&0).expect("display 0 state");
+        assert!(st.awaiting_keyframe);
+        assert!(st.ready_frames.is_empty());
+        assert_eq!(st.ready_bytes, 0);
+        assert!(st.gap_since.is_none());
+        assert_eq!(rx.buffered_bytes, 0);
+    }
+
+    #[tokio::test]
+    async fn vrv1_event_rx_prioritizes_pli_over_gcc_and_delivers_latest_bitrate() {
+        let (pli_tx, pli_rx) = mpsc::channel(PLI_EVENT_CHANNEL_CAP);
+        let (gcc_tx, gcc_rx) = watch::channel(None);
+        let mut ev_rx = VideoChannelEventRx::new(pli_rx, gcc_rx);
+
+        // Flood 100 rapid GCC bitrate updates + 1 critical PLI before consumer polls.
+        for i in 0..100u32 {
+            gcc_tx.send_replace(Some(1_000 + i * 100));
+        }
+        pli_tx.try_send(3).expect("pli_tx must never be full");
+
+        // PLI must always be delivered first (strict priority).
+        assert_eq!(
+            ev_rx.recv().await,
+            Some(VideoChannelEvent::Pli { display_id: 3 })
+        );
+        // Latest GCC bitrate update wins without intermediate queue buildup.
+        assert_eq!(
+            ev_rx.recv().await,
+            Some(VideoChannelEvent::GccBitrateUpdate {
+                target_bitrate_kbps: 10_900,
+            })
+        );
+
+        // Closing pli_tx alone must not close or busy-spin VideoChannelEventRx while gcc_tx lives.
+        drop(pli_tx);
+        gcc_tx.send_replace(Some(15_000));
+        assert_eq!(
+            ev_rx.recv().await,
+            Some(VideoChannelEvent::GccBitrateUpdate {
+                target_bitrate_kbps: 15_000,
+            })
+        );
+
+        // Closing both senders terminates cleanly with None.
+        drop(gcc_tx);
+        assert_eq!(ev_rx.recv().await, None);
     }
 }

@@ -954,7 +954,7 @@ impl Connection {
         let mut fast_input_rx: Option<mpsc::Receiver<Message>> =
             active_kcp.as_mut().and_then(|k| k.take_fast_input_rx());
         let mut video_events_rx: Option<
-            mpsc::Receiver<crate::vibe_p2p::video_channel::VideoChannelEvent>,
+            crate::vibe_p2p::video_channel::VideoChannelEventRx,
         > = active_kcp.as_mut().and_then(|k| k.take_video_events_rx());
         let mut next_test_delay_id: i64 = 1;
         let mut vri1_path_rtt = Vri1PathRttTracker::default();
@@ -981,7 +981,7 @@ impl Connection {
         }
 
         async fn recv_video_event(
-            rx: &mut Option<mpsc::Receiver<crate::vibe_p2p::video_channel::VideoChannelEvent>>,
+            rx: &mut Option<crate::vibe_p2p::video_channel::VideoChannelEventRx>,
         ) -> crate::vibe_p2p::video_channel::VideoChannelEvent {
             loop {
                 match rx.as_mut() {
@@ -1021,7 +1021,14 @@ impl Connection {
                     fast_input_rx = active_kcp.as_mut().and_then(|k| k.take_fast_input_rx());
                     video_events_rx = active_kcp.as_mut().and_then(|k| k.take_video_events_rx());
                     conn.is_relay = false;
-                    video_queue.set_relay_mode(false);
+                    let dropped_on_swap = video_queue.reset_on_hot_swap(false, Instant::now());
+                    for dropped in &dropped_on_swap {
+                        video_service::notify_video_frame_fetched(
+                            dropped.display,
+                            id,
+                            Some(dropped.instant.into()),
+                        );
+                    }
                     conn.pending_test_delay_id = None;
                     vri1_path_rtt.reset();
                     conn.stream.set_send_timeout(SEND_TIMEOUT_VIDEO);
@@ -9278,6 +9285,9 @@ struct VideoOutboundQueue {
     max_frame_age: Duration,
     awaiting_keyframe: HashSet<usize>,
     last_refresh_requested: HashMap<usize, Instant>,
+    require_keyframe_after_swap: bool,
+    post_swap_keyframe_seen: HashSet<usize>,
+    swap_requested_at: Option<Instant>,
 }
 
 impl VideoOutboundQueue {
@@ -9288,6 +9298,9 @@ impl VideoOutboundQueue {
             max_frame_age: VIDEO_FRAME_MAX_AGE_DIRECT,
             awaiting_keyframe: HashSet::new(),
             last_refresh_requested: HashMap::new(),
+            require_keyframe_after_swap: false,
+            post_swap_keyframe_seen: HashSet::new(),
+            swap_requested_at: None,
         };
         q.set_relay_mode(is_relay);
         q
@@ -9301,6 +9314,33 @@ impl VideoOutboundQueue {
             self.max_video_frames = VIDEO_OUTBOUND_QUEUE_CAP_DIRECT;
             self.max_frame_age = VIDEO_FRAME_MAX_AGE_DIRECT;
         }
+    }
+
+    /// Atomically resets queue state on Stage 2 hot-swap commit:
+    /// drains old transport `VideoFrame`s (preserving control messages like `Misc::SwitchDisplay`),
+    /// clears stale per-display throttle/awaiting state, and gates each display until its first
+    /// post-swap keyframe arrives so the new `VRV1` channel strictly starts from an IDR.
+    fn reset_on_hot_swap(&mut self, is_relay: bool, now: Instant) -> Vec<DroppedVideoFrame> {
+        self.set_relay_mode(is_relay);
+        let mut dropped = Vec::new();
+        let mut kept = VecDeque::with_capacity(self.items.len());
+        while let Some((inst, msg)) = self.items.pop_front() {
+            if let Some(message::Union::VideoFrame(vf)) = &msg.union {
+                dropped.push(DroppedVideoFrame {
+                    display: vf.display as usize,
+                    instant: inst,
+                });
+            } else {
+                kept.push_back((inst, msg));
+            }
+        }
+        self.items = kept;
+        self.awaiting_keyframe.clear();
+        self.last_refresh_requested.clear();
+        self.require_keyframe_after_swap = true;
+        self.post_swap_keyframe_seen.clear();
+        self.swap_requested_at = Some(now);
+        dropped
     }
 
     fn is_empty(&self) -> bool {
@@ -9391,9 +9431,21 @@ impl VideoOutboundQueue {
         };
         let display = vf.display as usize;
         if video_frame_contains_keyframe(vf) {
+            if self.require_keyframe_after_swap {
+                self.post_swap_keyframe_seen.insert(display);
+            }
             self.awaiting_keyframe.remove(&display);
             self.prune_display_video_frames(display, outcome);
             self.items.push_back((instant, msg));
+            return;
+        }
+
+        if self.require_keyframe_after_swap && !self.post_swap_keyframe_seen.contains(&display) {
+            outcome.dropped.push(DroppedVideoFrame { display, instant });
+            if let Some(swap_at) = self.swap_requested_at {
+                self.last_refresh_requested.entry(display).or_insert(swap_at);
+            }
+            self.record_throttled_refresh(display, now, outcome);
             return;
         }
 
@@ -10022,6 +10074,83 @@ mod test {
             }
             _ => panic!("expected display 1 frame followed by display 0 keyframe"),
         }
+    }
+
+    #[test]
+    fn test_video_outbound_queue_reset_on_hot_swap_drains_old_frames_and_gates_until_idr() {
+        let mut q = VideoOutboundQueue::new(true);
+        let t0 = Instant::now();
+        let mut out = VideoQueueDrainOutcome::default();
+
+        // Enqueue residual Relay video frames interleaved with Misc::SwitchDisplay.
+        q.push(t0, make_test_video_msg(0, true, 1, 32), t0, &mut out);
+        q.push(t0, make_test_video_msg(0, false, 2, 32), t0, &mut out);
+        q.push(t0, make_test_switch_display_msg(1), t0, &mut out);
+        q.push(t0, make_test_video_msg(1, false, 3, 32), t0, &mut out);
+        assert!(out.dropped.is_empty());
+        assert_eq!(q.video_frame_count(), 3);
+
+        // Stage 2 hot-swap commit: drains all 3 old Relay VideoFrames, preserves SwitchDisplay,
+        // switches limits to direct mode, and arms post-swap IDR gating.
+        let t_swap = t0 + Duration::from_millis(50);
+        let dropped_on_swap = q.reset_on_hot_swap(false, t_swap);
+        assert_eq!(dropped_on_swap.len(), 3);
+        assert_eq!(q.video_frame_count(), 0);
+        assert_eq!(q.max_video_frames, VIDEO_OUTBOUND_QUEUE_CAP_DIRECT);
+
+        // Residual pre-IDR P-frames within 500ms are dropped WITHOUT triggering a duplicate refresh
+        // (connection.rs already triggers refresh_video_display(None) at t_swap).
+        let mut out_early = VideoQueueDrainOutcome::default();
+        let t_early = t_swap + Duration::from_millis(120);
+        q.push(t_early, make_test_video_msg(0, false, 4, 32), t_early, &mut out_early);
+        assert_eq!(out_early.dropped.len(), 1);
+        assert!(
+            out_early.refresh_displays.is_empty(),
+            "must not double-refresh within 500ms of hot-swap"
+        );
+
+        // After 500ms without an IDR, a pre-IDR P-frame still drops AND triggers a throttled refresh.
+        let mut out_late = VideoQueueDrainOutcome::default();
+        let t_late = t_swap + VIDEO_DROP_REFRESH_MIN_INTERVAL;
+        q.push(t_late, make_test_video_msg(0, false, 5, 32), t_late, &mut out_late);
+        assert_eq!(out_late.dropped.len(), 1);
+        assert_eq!(out_late.refresh_displays, vec![0]);
+
+        // Post-swap IDR arrives for display 0 -> admitted, and subsequent P-frames for display 0 flow!
+        let mut out_idr = VideoQueueDrainOutcome::default();
+        let t_idr = t_late + Duration::from_millis(30);
+        q.push(t_idr, make_test_video_msg(0, true, 6, 32), t_idr, &mut out_idr);
+        q.push(t_idr, make_test_video_msg(0, false, 7, 32), t_idr, &mut out_idr);
+        assert!(out_idr.dropped.is_empty());
+        assert!(out_idr.refresh_displays.is_empty());
+
+        // Display 1 has not received its post-swap IDR yet -> still blocked independently.
+        let mut out_d1 = VideoQueueDrainOutcome::default();
+        q.push(t_idr, make_test_video_msg(1, false, 8, 32), t_idr, &mut out_d1);
+        assert_eq!(out_d1.dropped.len(), 1);
+        assert_eq!(out_d1.refresh_displays, vec![1]);
+
+        // Verify dequeue order: preserved SwitchDisplay -> display 0 IDR -> display 0 P-frame.
+        let mut out_pop = VideoQueueDrainOutcome::default();
+        let (_, first) = q.pop_next(t_idr, &mut out_pop).expect("SwitchDisplay");
+        assert!(is_switch_display_msg(&first));
+        let (_, second) = q.pop_next(t_idr, &mut out_pop).expect("display 0 IDR");
+        match &second.union {
+            Some(message::Union::VideoFrame(vf)) => {
+                assert_eq!(vf.display, 0);
+                assert!(video_frame_contains_keyframe(vf));
+            }
+            _ => panic!("expected display 0 IDR"),
+        }
+        let (_, third) = q.pop_next(t_idr, &mut out_pop).expect("display 0 P-frame");
+        match &third.union {
+            Some(message::Union::VideoFrame(vf)) => {
+                assert_eq!(vf.display, 0);
+                assert!(!video_frame_contains_keyframe(vf));
+            }
+            _ => panic!("expected display 0 P-frame"),
+        }
+        assert!(q.pop_next(t_idr, &mut out_pop).is_none());
     }
 
     #[tokio::test]

@@ -193,6 +193,18 @@ impl Capturer {
         matches!(self.backend, Backend::ScreenCaptureKit { .. })
     }
 
+    #[inline]
+    pub fn is_stopped(&self) -> bool {
+        match &self.backend {
+            Backend::ScreenCaptureKit { handle, .. } => unsafe {
+                MacSckCapturerIsStopped(*handle)
+            },
+            Backend::DisplayStream { stopped, .. } => {
+                *stopped.lock().unwrap_or_else(|e| e.into_inner())
+            }
+        }
+    }
+
     pub fn set_max_fps(&mut self, max_fps: u32) -> bool {
         match &self.backend {
             Backend::ScreenCaptureKit { handle, .. } if !handle.is_null() => {

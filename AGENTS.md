@@ -12,7 +12,7 @@
 - **产品需求总纲**：[`docs/viberemote/PRD.md`](docs/viberemote/PRD.md)
 - **性能与画质防劣化基准（硬门禁）**：[`docs/viberemote/anti-regression-benchmark-spec.md`](docs/viberemote/anti-regression-benchmark-spec.md)（当前锁定基线 `docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json`）
 - **阿里云三项目零侵入隔离规范与运维留证**：[`docs/viberemote/infra/aliyun-resource-spec.md`](docs/viberemote/infra/aliyun-resource-spec.md) · [`docs/viberemote/infra/deployment-log.md`](docs/viberemote/infra/deployment-log.md)
-- **专项技术与 UI 规格**：`docs/viberemote/` 下的 `p2p-traversal-spec.md`、`low-latency-spec.md`、`client-excellence-spec.md`、`keyboard-fidelity-spec.md`、`input-resilience-spec.md`、`privacy-mode-resilience-spec.md`、`session-takeover-spec.md`、`user-system-spec.md`、`auto-update-spec.md`、`i18n-spec.md`、`ios/`、`input-share/`、`desk-sync/`、`tailscale-reuse/`、`vip-pass/`、`design/`
+- **专项技术与 UI 规格**：`docs/viberemote/` 下的 `p2p-traversal-spec.md`、`low-latency-spec.md`、`video-resilience-spec.md`、`client-excellence-spec.md`、`keyboard-fidelity-spec.md`、`input-resilience-spec.md`、`privacy-mode-resilience-spec.md`、`session-takeover-spec.md`、`user-system-spec.md`、`auto-update-spec.md`、`i18n-spec.md`、`ios/`、`input-share/`、`desk-sync/`、`tailscale-reuse/`、`vip-pass/`、`design/`
 
 ## 技术栈与代码布局
 

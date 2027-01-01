@@ -6,6 +6,7 @@
 #import <VideoToolbox/VideoToolbox.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -115,8 +116,10 @@ struct AsyncEncodeMailbox {
     std::mutex mu;
     std::condition_variable cv;
     bool done = false;
+    bool frame_dropped = false;
     OSStatus status = noErr;
     std::vector<EncodedPacket> packets;
+    std::shared_ptr<std::atomic<uint64_t>> dropped_frame_count;
 };
 
 struct EncodeFrameContext {
@@ -126,6 +129,8 @@ struct EncodeFrameContext {
     void *cb_ctx = nullptr;
     OSStatus status = noErr;
     int32_t emitted_count = 0;
+    bool frame_dropped = false;
+    std::atomic<uint64_t> *dropped_frame_count = nullptr;
     std::vector<uint8_t> *annexb_scratch = nullptr;
     std::vector<uint8_t> *contiguous_scratch = nullptr;
     // Non-null only for heap-allocated async pipelined (in-flight = 1) submissions.
@@ -133,6 +138,25 @@ struct EncodeFrameContext {
     // if the encoder session times out or is destroyed before VT invokes the callback.
     std::shared_ptr<AsyncEncodeMailbox> async_mailbox;
 };
+
+constexpr uint64_t kDroppedFrameLogInterval = 30;
+
+void record_dropped_frame(
+    std::atomic<uint64_t> *counter,
+    bool frame_dropped,
+    bool sample_ready
+) {
+    if (counter == nullptr) {
+        return;
+    }
+    uint64_t total_drops = counter->fetch_add(1, std::memory_order_relaxed) + 1;
+    if (total_drops == 1 || (total_drops % kDroppedFrameLogInterval) == 0) {
+        NSLog(@"[VibeRemote VT] Encoder dropped or empty output (frame_dropped=%d, sample_ready=%d, total_drops=%llu)",
+              frame_dropped ? 1 : 0,
+              sample_ready ? 1 : 0,
+              static_cast<unsigned long long>(total_drops));
+    }
+}
 
 void vt_encode_output_callback(
     void *output_callback_refcon,
@@ -142,7 +166,6 @@ void vt_encode_output_callback(
     CMSampleBufferRef sample_buffer
 ) {
     (void)output_callback_refcon;
-    (void)info_flags;
 
     auto *ctx = reinterpret_cast<EncodeFrameContext *>(source_frame_refcon);
     if (ctx == nullptr) {
@@ -159,6 +182,7 @@ void vt_encode_output_callback(
     struct AsyncMailboxSignalGuard {
         std::shared_ptr<AsyncEncodeMailbox> mailbox;
         OSStatus status = noErr;
+        bool frame_dropped = false;
         std::vector<EncodedPacket> packets;
 
         ~AsyncMailboxSignalGuard() {
@@ -166,13 +190,14 @@ void vt_encode_output_callback(
                 {
                     std::lock_guard<std::mutex> lock(mailbox->mu);
                     mailbox->status = status;
+                    mailbox->frame_dropped = frame_dropped;
                     mailbox->packets = std::move(packets);
                     mailbox->done = true;
                 }
                 mailbox->cv.notify_all();
             }
         }
-    } async_guard{mailbox, noErr, {}};
+    } async_guard{mailbox, noErr, false, {}};
 
     if (status != noErr) {
         if (mailbox) {
@@ -182,7 +207,15 @@ void vt_encode_output_callback(
         }
         return;
     }
-    if (sample_buffer == nullptr || !CMSampleBufferDataIsReady(sample_buffer)) {
+    bool frame_dropped = (info_flags & kVTEncodeInfo_FrameDropped) != 0;
+    bool sample_ready = (sample_buffer != nullptr && CMSampleBufferDataIsReady(sample_buffer));
+    if (frame_dropped || !sample_ready) {
+        record_dropped_frame(ctx->dropped_frame_count, frame_dropped, sample_ready);
+        if (mailbox) {
+            async_guard.frame_dropped = true;
+        } else {
+            ctx->frame_dropped = true;
+        }
         return;
     }
 
@@ -249,11 +282,23 @@ void vt_encode_output_callback(
 
     CMBlockBufferRef data_buf = CMSampleBufferGetDataBuffer(sample_buffer);
     if (data_buf == nullptr) {
+        record_dropped_frame(ctx->dropped_frame_count, false, true);
+        if (mailbox) {
+            async_guard.frame_dropped = true;
+        } else {
+            ctx->frame_dropped = true;
+        }
         return;
     }
 
     size_t total_len = CMBlockBufferGetDataLength(data_buf);
     if (total_len == 0) {
+        record_dropped_frame(ctx->dropped_frame_count, false, true);
+        if (mailbox) {
+            async_guard.frame_dropped = true;
+        } else {
+            ctx->frame_dropped = true;
+        }
         return;
     }
 
@@ -310,6 +355,13 @@ void vt_encode_output_callback(
         } else if (ctx->cb != nullptr) {
             ctx->cb(ctx->cb_ctx, annexb.data(), annexb.size(), ctx->pts_ms, is_keyframe);
             ctx->emitted_count += 1;
+        }
+    } else {
+        record_dropped_frame(ctx->dropped_frame_count, false, true);
+        if (mailbox) {
+            async_guard.frame_dropped = true;
+        } else {
+            ctx->frame_dropped = true;
         }
     }
 }
@@ -372,6 +424,8 @@ struct MacVtEncoderState {
     SurfacePin last_surface;
     bool force_next_keyframe = true;
     int64_t last_vt_pts = -1;
+    std::shared_ptr<std::atomic<uint64_t>> dropped_frame_count =
+        std::make_shared<std::atomic<uint64_t>>(0);
     std::vector<uint8_t> annexb_scratch;
     std::vector<uint8_t> contiguous_scratch;
 
@@ -481,6 +535,7 @@ struct MacVtEncoderState {
                 return false;
             }
             force_next_keyframe = true;
+            dropped_frame_count = std::make_shared<std::atomic<uint64_t>>(0);
             return true;
         }
     }
@@ -542,6 +597,7 @@ int32_t encode_surface_impl(
         frame_ctx.pts_ms = pts_ms;
         frame_ctx.cb = cb;
         frame_ctx.cb_ctx = cb_ctx;
+        frame_ctx.dropped_frame_count = enc->dropped_frame_count.get();
         frame_ctx.annexb_scratch = &enc->annexb_scratch;
         frame_ctx.contiguous_scratch = &enc->contiguous_scratch;
 
@@ -701,12 +757,14 @@ int32_t encode_surface_async_impl(
             : nil;
 
         auto mailbox = std::make_shared<AsyncEncodeMailbox>();
+        mailbox->dropped_frame_count = enc->dropped_frame_count;
         auto *async_ctx = new (std::nothrow) EncodeFrameContext();
         if (async_ctx == nullptr) {
             return -1;
         }
         async_ctx->codec_id = enc->codec_id;
         async_ctx->pts_ms = pts_ms;
+        async_ctx->dropped_frame_count = mailbox->dropped_frame_count.get();
         async_ctx->async_mailbox = mailbox;
 
         VTEncodeInfoFlags info_flags = 0;

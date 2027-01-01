@@ -41,6 +41,8 @@ void MacSckCapturerDestroy(void *handle);
 
 bool MacSckCapturerSetMaxFps(void *handle, int32_t max_fps);
 
+bool MacSckCapturerIsStopped(void *handle);
+
 // Test helper for verifying Objective-C dirty-rect filtering across nil, NSValue, and CFDictionary.
 // mode: 0 = nil attachment, 1 = NSValue(CGRect) array, 2 = CGRectCreateDictionaryRepresentation array.
 bool MacSckDirtyRectsHasAreaForTest(const double *rects_xywh, size_t count, int32_t mode);
@@ -84,10 +86,14 @@ static bool sck_dirty_rects_has_area(id dirtyRectsObj) {
     return false;
 }
 
+static constexpr uint32_t kMaxConsecutiveDimMismatch = 5;
+
 API_AVAILABLE(macos(12.3))
 @interface VibeSckStreamDelegate : NSObject <SCStreamOutput, SCStreamDelegate> {
 @public
     std::atomic<bool> _stopped;
+    std::atomic<bool> _streamStopped;
+    std::atomic<uint32_t> _consecutiveDimMismatch;
     MacSckFrameCallback _callback;
     void *_ctx;
     size_t _expectedWidth;
@@ -100,6 +106,7 @@ API_AVAILABLE(macos(12.3))
                    expectedWidth:(size_t)expectedWidth
                   expectedHeight:(size_t)expectedHeight;
 - (void)markStopped;
+- (bool)isStreamStopped;
 
 @end
 
@@ -112,6 +119,8 @@ API_AVAILABLE(macos(12.3))
     self = [super init];
     if (self != nil) {
         _stopped.store(false, std::memory_order_relaxed);
+        _streamStopped.store(false, std::memory_order_relaxed);
+        _consecutiveDimMismatch.store(0, std::memory_order_relaxed);
         _callback = callback;
         _ctx = ctx;
         _expectedWidth = expectedWidth;
@@ -123,6 +132,11 @@ API_AVAILABLE(macos(12.3))
 
 - (void)markStopped {
     _stopped.store(true, std::memory_order_release);
+    _streamStopped.store(true, std::memory_order_release);
+}
+
+- (bool)isStreamStopped {
+    return _streamStopped.load(std::memory_order_acquire);
 }
 
 - (void)stream:(SCStream *)stream
@@ -149,7 +163,18 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
     }
     NSDictionary *attachmentDict = (__bridge NSDictionary *)attachments;
     NSNumber *statusValue = attachmentDict[SCStreamFrameInfoStatus];
-    if (statusValue == nil || statusValue.integerValue != SCFrameStatusComplete) {
+    if (statusValue == nil) {
+        return;
+    }
+    NSInteger frameStatus = statusValue.integerValue;
+    if (frameStatus == SCFrameStatusStopped) {
+        bool wasStreamStopped = _streamStopped.exchange(true, std::memory_order_acq_rel);
+        if (!wasStreamStopped) {
+            NSLog(@"[VibeRemote SCK] Stream reported SCFrameStatusStopped");
+        }
+        return;
+    }
+    if (frameStatus != SCFrameStatusComplete) {
         return;
     }
 
@@ -168,10 +193,21 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
     if (surface == NULL) {
         return;
     }
-    if (IOSurfaceGetWidth(surface) != _expectedWidth ||
-        IOSurfaceGetHeight(surface) != _expectedHeight) {
+    size_t surfaceWidth = IOSurfaceGetWidth(surface);
+    size_t surfaceHeight = IOSurfaceGetHeight(surface);
+    if (surfaceWidth != _expectedWidth || surfaceHeight != _expectedHeight) {
+        uint32_t mismatches =
+            _consecutiveDimMismatch.fetch_add(1, std::memory_order_acq_rel) + 1;
+        if (mismatches >= kMaxConsecutiveDimMismatch) {
+            bool wasStreamStopped = _streamStopped.exchange(true, std::memory_order_acq_rel);
+            if (!wasStreamStopped) {
+                NSLog(@"[VibeRemote SCK] Stream dimension mismatch %zux%zu != expected %zux%zu for %u consecutive frames; marking stopped",
+                      surfaceWidth, surfaceHeight, _expectedWidth, _expectedHeight, mismatches);
+            }
+        }
         return;
     }
+    _consecutiveDimMismatch.store(0, std::memory_order_relaxed);
 
     _deliveredFirstFrame = true;
     _callback(_ctx, surface);
@@ -179,6 +215,7 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
     (void)stream;
+    _streamStopped.store(true, std::memory_order_release);
     bool wasStopped = _stopped.exchange(true, std::memory_order_acq_rel);
     if (!wasStopped) {
         NSLog(@"[VibeRemote SCK] Stream stopped with error: %@", error);
@@ -484,6 +521,24 @@ bool MacSckCapturerSetMaxFps(void *handle, int32_t max_fps) {
     }
 
     return false;
+}
+
+bool MacSckCapturerIsStopped(void *handle) {
+    if (handle == nullptr) {
+        return true;
+    }
+
+    if (@available(macOS 12.3, *)) {
+        @autoreleasepool {
+            VibeSckCapturerHolder *holder = (__bridge VibeSckCapturerHolder *)handle;
+            if (holder == nil || holder.delegate == nil) {
+                return true;
+            }
+            return [holder.delegate isStreamStopped];
+        }
+    }
+
+    return true;
 }
 
 bool MacSckDirtyRectsHasAreaForTest(const double *rects_xywh, size_t count, int32_t mode) {

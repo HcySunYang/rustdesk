@@ -78,6 +78,60 @@
           ]
         }
       ]
+    },
+    {
+      "id": "video-pipeline-resilience",
+      "title": "视频管线抗卡死与零帧自愈根治（客户端队列与关键帧闭环 · VRV1/热切自愈 · macOS 采集编码保活）",
+      "specs": [
+        "docs/viberemote/video-resilience-spec.md#1",
+        "docs/viberemote/video-resilience-spec.md#2",
+        "docs/viberemote/video-resilience-spec.md#3"
+      ],
+      "decisions": [
+        "D1: 将 VRV1_CLIENT_QUEUE_CAP 提升至 16（> 1 + MAX_DISPLAY_READY_FRAMES）并将 P 帧溢出改为尾部丢弃保留队内连续 GOP 前缀，永不自踢尚未消费的关键帧",
+        "D2: 在 VideoThread 建立 KeyframeRecoveryState，结合 P 帧入口丢弃与 status_timer 1s 退避看门狗（500ms->1s->2s）及 VRV1 带外 PLI，彻底消灭 discard_queue == true 永久黑洞",
+        "D3: 服务端 Stage 2 热切调用 VideoOutboundQueue::reset_on_hot_swap 清空旧中继视频帧、保留控制消息并门控首个新通道 IDR",
+        "D4: VRV1 将 GccBitrateUpdate 拆至 watch 最新值覆盖通道与 Pli 彻底隔离，补齐空闲 awaiting_keyframe 周期 PLI 重试、码率感知动态 hard_cap（[1200ms, 4000ms]）及 inbound_tx 满队回退 PLI",
+        "D5: 保持 UdpQosMonitor 0fps 不误切中继（静止桌面合法），由三层状态机闭环与低频 WARN 日志解决卡死与留证",
+        "D6: 经 MacSckCapturerIsStopped C ABI 与 video_service 连续空包熔断直接复用现有 SWITCH 重建采集器/编码器，零改动 libs/hbb_common 与 FRB"
+      ],
+      "out_of_scope": [
+        "不修改 VRV1 / VRI1 线上报文格式或破坏旧对端互通",
+        "不修改 UdpQosMonitor 的 0fps 切中继阈值，不改动 Flutter UI 文案",
+        "不修改 libs/hbb_common 子模块，不新增 FRB 导出，不运行 flutter_rust_bridge_codegen",
+        "不改动 Windows / Linux / Android 平台采集与编码实现，不修改防劣化基线文件"
+      ],
+      "tasks": [
+        {
+          "id": "VR-1",
+          "title": "全链路视频抗卡死与零帧自愈架构根治（客户端队列/关键帧闭环 · VRV1与热切自愈 · macOS SCK/VT保活）",
+          "status": "done",
+          "depends": [],
+          "scope": "按 docs/viberemote/video-resilience-spec.md 一次性落地三层架构根治：1) Contract A（src/client/io_loop.rs、src/client.rs）：提升 VRV1_CLIENT_QUEUE_CAP 至 16、改 P 帧溢出为尾部丢弃保前缀、引入 KeyframeRecoveryState 与 P 帧入口 + status_timer 1s 退避自愈看门狗（含 VRV1 带外 PLI 与热切复位）；2) Contract B（src/vibe_p2p/video_channel.rs、src/kcp_stream.rs、src/server/connection.rs）：实现 VideoOutboundQueue::reset_on_hot_swap 清除旧中继帧与首 IDR 门控、RxEngine 空闲 awaiting_keyframe 周期 PLI 重试、码率感知动态 hard_cap（[1200ms, 4000ms]）、inbound_tx 满队回退 awaiting_keyframe+PLI、GccBitrateUpdate watch 与 Pli 独立保底通道、以及 udp.send 异常节流 WARN；3) Contract C（src/platform/macos_sck.mm、libs/scrap/src/quartz/、libs/scrap/src/common/quartz.rs、src/platform/macos_vt_zerocopy.mm、libs/scrap/src/common/macos_vt.rs、src/server/video_service.rs）：导出 MacSckCapturerIsStopped 并统一传播 SCStream/CGDisplayStream 停流与持续分辨率失配至 Capturer::frame() 触发重建、检测 kVTEncodeInfo_FrameDropped 并在 OPTION_REFRESH 零包及连续实时空编码超限时触发 SWITCH，修正 send_counter；补齐覆盖全部 P0/P1 场景的 Rust 回归单测并通过 L1/L2 防劣化门禁。",
+          "refs": [
+            "docs/viberemote/video-resilience-spec.md#2.1",
+            "docs/viberemote/video-resilience-spec.md#2.2",
+            "docs/viberemote/video-resilience-spec.md#2.3",
+            "docs/viberemote/video-resilience-spec.md#3"
+          ],
+          "constraints": [
+            "零改动 libs/hbb_common 与 src/flutter_ffi.rs，严禁运行 flutter_rust_bridge_codegen",
+            "生产代码严禁 unwrap()/expect()（除互斥锁防中毒），严禁持锁跨 .await，高频热路径严禁无节流日志",
+            "保持 VRV1/VRI1 线上协议 100% 前后向兼容，严禁在健康热路径引入额外拷贝或阻塞",
+            "防劣化基准测试（--all，涵盖 L1+L2）必须严格返回 exit 0（ALL GATES PASS），严禁修改基线文件或放宽阈值"
+          ],
+          "out_of_scope": [
+            "不改动 Flutter Dart 代码或 UI 文案",
+            "不执行线上发布或 git add/commit/push"
+          ],
+          "verify": [
+            "cargo test --offline -p base && cargo test --offline --lib 全部通过（含 VRV1 9 帧突发、尾部丢弃保关键帧、discard_queue 退避看门狗、热切清队列、空闲 PLI 重试、动态 hard_cap、inbound_tx 满回退、Pli 不被 GccBitrateUpdate 挤丢及 video_service 空编码熔断单测）",
+            "cargo check --offline --bin service 编译通过且零新增告警",
+            "./scripts/run-anti-regression-bench.sh --all --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json 返回 exit 0（ALL GATES PASS）",
+            "git diff libs/hbb_common src/flutter_ffi.rs 为空"
+          ]
+        }
+      ]
     }
   ]
 }

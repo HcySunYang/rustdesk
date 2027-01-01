@@ -5152,15 +5152,20 @@ pub(crate) fn dequeue_video_media_data(
 ) -> Option<VideoFrame> {
     match data {
         MediaData::VideoFrame(vf) => {
-            *discard_queue.write().unwrap() = false;
+            *discard_queue.write().unwrap_or_else(|e| e.into_inner()) = false;
             Some(*vf)
         }
         MediaData::VideoQueue => {
-            let vf = video_queue.read().unwrap().pop()?;
+            // Keep the read lock on `video_queue` across the `discard_queue` check so
+            // an incoming keyframe in `io_loop` (which acquires `video_queue.write()`
+            // before draining stale frames and clearing `discard_queue`) cannot race
+            // with an already-popped pre-refresh P-frame.
+            let queue = video_queue.read().unwrap_or_else(|e| e.into_inner());
+            let vf = queue.pop()?;
             if crate::client::io_loop::video_frame_is_key(&vf) {
-                *discard_queue.write().unwrap() = false;
+                *discard_queue.write().unwrap_or_else(|e| e.into_inner()) = false;
                 Some(vf)
-            } else if *discard_queue.read().unwrap() {
+            } else if *discard_queue.read().unwrap_or_else(|e| e.into_inner()) {
                 None
             } else {
                 Some(vf)
