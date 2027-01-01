@@ -794,6 +794,144 @@
           }
         ]
       }
+    },
+    {
+      "archivedAt": "2027-01-01T00:13:55.554Z",
+      "feature": {
+        "id": "cellular-ipv6-p2p-resilience",
+        "title": "蜂窝网络与 IPv6/NPTv6 全场景 P2P 根治（NAT64 感知探测 · 双向 L1 IPv6 打洞 · 防毒化状态机）",
+        "specs": [
+          "docs/viberemote/cellular-ipv6-p2p-spec.md#1",
+          "docs/viberemote/cellular-ipv6-p2p-spec.md#2",
+          "docs/viberemote/cellular-ipv6-p2p-spec.md#3"
+        ],
+        "decisions": [
+          "D1: 以 L1 双向 IPv6（VRP1 + 纯数字 IPv6 STUN + KcpStream）作为 IPv6 穿透主引擎，不向 DEFAULT_VIBE_ICE_SERVERS 塞入数字 IPv6 STUN（规避 webrtc-rs 0.13 剥离方括号解析失败且零改动 libs/hbb_common）",
+          "D2: 在 nat_probe.rs 执行 RFC 7050 NAT64 /96 前缀一次提取，O(1) 合成服务于 IPv4 STUN、L2 UPnP 与 L4/L5 穿透，使 IPv6-only 蜂窝端可直连纯 IPv4 对端",
+          "D3: 正交拆分 IPv4 与 IPv6 UDP 画像；UdpBlocked/Unknown 改走 15s/30s 短负缓存杜绝 300s 毒化；存在可用 IPv6 路径时绝不因 IPv4 UdpBlocked 缩减 Stage 1 偏好窗口或判定 physically_unreachable",
+          "D4: 通过新增 bidir_ipv6_v1 能力位与 #[serde(default)] 信令字段实现 100% 前后向兼容，零改动 deploy/api 与 FRB"
+        ],
+        "out_of_scope": [
+          "不修改 libs/hbb_common 子模块，不 fork 或升级 webrtc-rs",
+          "不修改 deploy/api 或阿里云 ECS vr 服务端容器配置",
+          "不新增任何 FRB 导出，不运行 flutter_rust_bridge_codegen",
+          "不自建公网 IPv6 STUN 服务器，暂不实现端口随机型 NAT66 生日攻击"
+        ],
+        "tasks": [
+          {
+            "id": "C6.1",
+            "title": "Rust 核心根治：正交 IPv4/IPv6 + NAT64 NAT 画像、防毒化负缓存、可达性矩阵与 L1 双向 IPv6 同时打洞",
+            "status": "done",
+            "depends": [],
+            "scope": "改造 src/vibe_p2p/nat_probe.rs（并发 IPv6 纯数字 STUN 反射地址与 NPTv6 检测、RFC 7050 NAT64 /96 前缀发现与 O(1) 目标合成、UdpBlocked/Unknown 15s/30s 短负缓存）、src/vibe_p2p/mod.rs 与 src/vibe_p2p/upgrade.rs（正交 IPv6 路径判定，修复 UdpBlocked 误杀 Stage 1 偏好窗口与 Stage 2 可达性）、src/vibe_p2p/signaling.rs 与 src/vibe_p2p/punch.rs（新增 bidir_ipv6_v1 能力位与 OfferPayload.ipv6_candidates、单 Socket IPv6 STUN 反射采集、双向 VRP1 同时打洞含 NPTv6 跨前缀 HMAC 源地址学习、L2/L4/L5 NAT64 透明拨号及新旧双向兼容）、src/vibe_p2p/diag.rs（补充 NAT64 / IPv6 STUN / NPTv6 脱敏诊断字段），并补齐单元测与 [::1] IPv6 环回集成测试。",
+            "refs": [
+              "docs/viberemote/cellular-ipv6-p2p-spec.md#2.1",
+              "docs/viberemote/cellular-ipv6-p2p-spec.md#2.2",
+              "docs/viberemote/cellular-ipv6-p2p-spec.md#2.3",
+              "docs/viberemote/cellular-ipv6-p2p-spec.md#2.4"
+            ],
+            "constraints": [
+              "零改动 libs/hbb_common 与 deploy/api，零新增 FRB 导出",
+              "生产代码零 unwrap()/expect()（除互斥锁防中毒），严禁持锁跨 .await 或高频路径无节流日志",
+              "L1 IPv6 的 STUN 反射探测、双向 VRP1 打洞与 KcpStream 必须全程复用同一已绑定 [::]:P Socket",
+              "NPTv6 跨前缀源地址学习必须严格校验 VRP1 HMAC-SHA256（punch_secret + trace_id），绝不放宽鉴权",
+              "Stage 1 控制端与被控端 IPv6 STUN 探测须与 WebRTC/WSS 初始化并发执行，不拖慢 TTFF"
+            ],
+            "out_of_scope": [
+              "本任务不改动 Flutter Dart UI 与文案（归入 C6.2）",
+              "不改动 DEFAULT_VIBE_ICE_SERVERS 中的 webrtc-rs STUN 列表"
+            ],
+            "verify": [
+              "cargo test --offline -p base && cargo test --offline --lib 全部通过（含 NAT64 /96 合成、IPv6 STUN/NPTv6、负缓存 TTL、可达性矩阵与 4 组 [::1] 双向 L1 IPv6 环回集成测试）",
+              "cargo check --offline --bin service 编译通过且零新增告警",
+              "git diff libs/hbb_common deploy/api src/flutter_ffi.rs 为空"
+            ]
+          },
+          {
+            "id": "C6.2",
+            "title": "Flutter 脱敏诊断对齐、双静态守卫、iOS 构建预检与防劣化 L1 验收门禁",
+            "status": "done",
+            "depends": [
+              "C6.1"
+            ],
+            "scope": "更新 flutter/lib/common/vibe_p2p_diagnostics.dart、flutter/lib/common/vibe_l10n/ 及诊断展示卡片/报告导出，解析并脱敏展示 NAT64 / IPv6 反射可达 / NPTv6 状态且确保用户视角文案零底层协议黑话泄露；补齐 flutter/test/vibe_p2p_diagnostics_test.dart 单测，并执行全量 Flutter 分析与单测、iOS 预检及防劣化 L1 跑分门禁验证。",
+            "refs": [
+              "docs/viberemote/cellular-ipv6-p2p-spec.md#2.5",
+              "docs/viberemote/cellular-ipv6-p2p-spec.md#3"
+            ],
+            "constraints": [
+              "100% 中英双语走强类型 VibeL10n，必须通过 vibe_l10n_guard_test.dart 与 vibe_legacy_ui_guard_test.dart",
+              "用户界面卡片严禁泄露 NPTv6 / NAT64 / STUN 等底层架构术语，仅在技术诊断文本报告中以脱敏标记输出",
+              "防劣化跑分必须拿到 exit 0（ALL GATES PASS），严禁修改基线文件或放宽阈值"
+            ],
+            "out_of_scope": [
+              "不执行线上发布、TestFlight 上传或 git commit/push"
+            ],
+            "verify": [
+              "(cd flutter && flutter analyze --no-pub && flutter test --no-pub) 全量通过",
+              "./scripts/build-ios-dev.sh --check 预检通过",
+              "./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json 返回 exit 0（ALL GATES PASS）"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "archivedAt": "2027-01-01T00:13:55.554Z",
+      "feature": {
+        "id": "video-pipeline-resilience",
+        "title": "视频管线抗卡死与零帧自愈根治（客户端队列与关键帧闭环 · VRV1/热切自愈 · macOS 采集编码保活）",
+        "specs": [
+          "docs/viberemote/video-resilience-spec.md#1",
+          "docs/viberemote/video-resilience-spec.md#2",
+          "docs/viberemote/video-resilience-spec.md#3"
+        ],
+        "decisions": [
+          "D1: 将 VRV1_CLIENT_QUEUE_CAP 提升至 16（> 1 + MAX_DISPLAY_READY_FRAMES）并将 P 帧溢出改为尾部丢弃保留队内连续 GOP 前缀，永不自踢尚未消费的关键帧",
+          "D2: 在 VideoThread 建立 KeyframeRecoveryState，结合 P 帧入口丢弃与 status_timer 1s 退避看门狗（500ms->1s->2s）及 VRV1 带外 PLI，彻底消灭 discard_queue == true 永久黑洞",
+          "D3: 服务端 Stage 2 热切调用 VideoOutboundQueue::reset_on_hot_swap 清空旧中继视频帧、保留控制消息并门控首个新通道 IDR",
+          "D4: VRV1 将 GccBitrateUpdate 拆至 watch 最新值覆盖通道与 Pli 彻底隔离，补齐空闲 awaiting_keyframe 周期 PLI 重试、码率感知动态 hard_cap（[1200ms, 4000ms]）及 inbound_tx 满队回退 PLI",
+          "D5: 保持 UdpQosMonitor 0fps 不误切中继（静止桌面合法），由三层状态机闭环与低频 WARN 日志解决卡死与留证",
+          "D6: 经 MacSckCapturerIsStopped C ABI 与 video_service 连续空包熔断直接复用现有 SWITCH 重建采集器/编码器，零改动 libs/hbb_common 与 FRB"
+        ],
+        "out_of_scope": [
+          "不修改 VRV1 / VRI1 线上报文格式或破坏旧对端互通",
+          "不修改 UdpQosMonitor 的 0fps 切中继阈值，不改动 Flutter UI 文案",
+          "不修改 libs/hbb_common 子模块，不新增 FRB 导出，不运行 flutter_rust_bridge_codegen",
+          "不改动 Windows / Linux / Android 平台采集与编码实现，不修改防劣化基线文件"
+        ],
+        "tasks": [
+          {
+            "id": "VR-1",
+            "title": "全链路视频抗卡死与零帧自愈架构根治（客户端队列/关键帧闭环 · VRV1与热切自愈 · macOS SCK/VT保活）",
+            "status": "done",
+            "depends": [],
+            "scope": "按 docs/viberemote/video-resilience-spec.md 一次性落地三层架构根治：1) Contract A（src/client/io_loop.rs、src/client.rs）：提升 VRV1_CLIENT_QUEUE_CAP 至 16、改 P 帧溢出为尾部丢弃保前缀、引入 KeyframeRecoveryState 与 P 帧入口 + status_timer 1s 退避自愈看门狗（含 VRV1 带外 PLI 与热切复位）；2) Contract B（src/vibe_p2p/video_channel.rs、src/kcp_stream.rs、src/server/connection.rs）：实现 VideoOutboundQueue::reset_on_hot_swap 清除旧中继帧与首 IDR 门控、RxEngine 空闲 awaiting_keyframe 周期 PLI 重试、码率感知动态 hard_cap（[1200ms, 4000ms]）、inbound_tx 满队回退 awaiting_keyframe+PLI、GccBitrateUpdate watch 与 Pli 独立保底通道、以及 udp.send 异常节流 WARN；3) Contract C（src/platform/macos_sck.mm、libs/scrap/src/quartz/、libs/scrap/src/common/quartz.rs、src/platform/macos_vt_zerocopy.mm、libs/scrap/src/common/macos_vt.rs、src/server/video_service.rs）：导出 MacSckCapturerIsStopped 并统一传播 SCStream/CGDisplayStream 停流与持续分辨率失配至 Capturer::frame() 触发重建、检测 kVTEncodeInfo_FrameDropped 并在 OPTION_REFRESH 零包及连续实时空编码超限时触发 SWITCH，修正 send_counter；补齐覆盖全部 P0/P1 场景的 Rust 回归单测并通过 L1/L2 防劣化门禁。",
+            "refs": [
+              "docs/viberemote/video-resilience-spec.md#2.1",
+              "docs/viberemote/video-resilience-spec.md#2.2",
+              "docs/viberemote/video-resilience-spec.md#2.3",
+              "docs/viberemote/video-resilience-spec.md#3"
+            ],
+            "constraints": [
+              "零改动 libs/hbb_common 与 src/flutter_ffi.rs，严禁运行 flutter_rust_bridge_codegen",
+              "生产代码严禁 unwrap()/expect()（除互斥锁防中毒），严禁持锁跨 .await，高频热路径严禁无节流日志",
+              "保持 VRV1/VRI1 线上协议 100% 前后向兼容，严禁在健康热路径引入额外拷贝或阻塞",
+              "防劣化基准测试（--all，涵盖 L1+L2）必须严格返回 exit 0（ALL GATES PASS），严禁修改基线文件或放宽阈值"
+            ],
+            "out_of_scope": [
+              "不改动 Flutter Dart 代码或 UI 文案",
+              "不执行线上发布或 git add/commit/push"
+            ],
+            "verify": [
+              "cargo test --offline -p base && cargo test --offline --lib 全部通过（含 VRV1 9 帧突发、尾部丢弃保关键帧、discard_queue 退避看门狗、热切清队列、空闲 PLI 重试、动态 hard_cap、inbound_tx 满回退、Pli 不被 GccBitrateUpdate 挤丢及 video_service 空编码熔断单测）",
+              "cargo check --offline --bin service 编译通过且零新增告警",
+              "./scripts/run-anti-regression-bench.sh --all --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json 返回 exit 0（ALL GATES PASS）",
+              "git diff libs/hbb_common src/flutter_ffi.rs 为空"
+            ]
+          }
+        ]
+      }
     }
   ]
 }

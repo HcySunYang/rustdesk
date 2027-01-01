@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed
+- **双端版本同步与 `v1.5.54+128` 线上联发留证**：同步 `Cargo.toml` / `Cargo.lock`、`flutter/pubspec.yaml`、`portal/package.json` 及 `portal/*.html` 至 `v1.5.54` / `1.5.54+128`，并在 `docs/viberemote/infra/deployment-log.md` 留存 `C6.1 + C6.2 + VR-1` macOS 公证 DMG 官网发布（`TaskId=34161889315`）与 iOS TestFlight 上传（`1.5.54+128`）记录（零触碰 ECS）。
 - **Flutter NAT64 / IPv6 STUN / NPTv6 脱敏诊断对齐与双静态守卫加固（C6.2）**：
   - **脱敏诊断模型、报告标签与 IPv6/NAT64 脱敏加固**（`flutter/lib/common/vibe_p2p_diagnostics.dart`）：在 `VibeP2pDiagnosticsSnapshot` 补齐 `local_nat64_active`、`local_ipv6_udp_reachable`、`local_ipv6_npt_detected` 与可空 `remote_ipv6_udp_reachable` 解析及前向兼容默认回退；新增 `formatVibeLocalIpv6StatusTag` / `formatVibeRemoteIpv6StatusTag` 并在脱敏文本诊断报告中按规格输出 `NAT64=on`、`IPv6=nptv6` / `IPv6=stun_ok` / `IPv6=local_only` / `IPv6=ready` / `IPv6=off` 标记；加固 `sanitizeVibeDiagnosticText` 对带端口括号 IPv6 与 NAT64 合成地址（如 `[64:ff9b::a.b.c.d]:port`）的脱敏清理，杜绝原始地址或残留括号泄露。
   - **macOS / iOS 连接状态卡片对齐与零黑话守卫**（`flutter/lib/desktop/widgets/vibe_p2p_diagnostics_card.dart`、`flutter/lib/mobile/widgets/vibe_ios_diagnostics_sheet.dart`、`flutter/test/vibe_p2p_diagnostics_test.dart`、`flutter/test/vibe_macos_production_guard_test.dart`）：修复 `activeTransport` 为 `P2P/IPv6` 等直连通道时受陈旧 `currentlyDirect=false` 影响的兜底识别，仅在真正 `physicallyUnreachable` 且非强制中继时展示既有双语 `VibeL10n` 纯用户视角提示条（零 `BackdropFilter`、零 `NAT64` / `NPTv6` / `STUN` 协议黑话泄露），并补齐双端 Light/Dark × 中英文单元测试与静态反泄露守卫。
