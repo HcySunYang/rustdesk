@@ -43,7 +43,9 @@ class StateGlobal {
   RxBool get fullscreen => _fullscreen;
   bool get isMinimized => _isMinimized;
   double get tabBarHeight =>
-      (fullscreen.isTrue || vibePipMode.isTrue)
+      (fullscreen.isTrue ||
+              vibePipMode.isTrue ||
+              (isMacOS && desktopType == DesktopType.remote))
           ? 0
           : kDesktopRemoteTabBarHeight;
   RxBool get showTabBar => _showTabBar;

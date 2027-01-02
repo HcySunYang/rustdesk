@@ -21,6 +21,23 @@ enum WindowType {
   Unknown
 }
 
+/// Pure policy deciding whether a new desktop session opens as a tab inside an
+/// existing window or in its own independent window.
+///
+/// On macOS, each remote desktop device always opens in an independent window
+/// ("one device, one window") so multiple remote Macs can be controlled side by
+/// side with a single unified `42px` top bar. Companion tools (file transfer,
+/// terminal, port forward) remain tabbed.
+bool resolveOpenRemoteConnInTabs({
+  required bool isMacOSHost,
+  required WindowType type,
+  required bool localOptionEnabled,
+}) {
+  if (type != WindowType.RemoteDesktop) return true;
+  if (isMacOSHost) return false;
+  return localOptionEnabled;
+}
+
 extension Index on int {
   WindowType get windowType {
     switch (this) {
@@ -291,9 +308,15 @@ class RustDeskMultiWindowManager {
     }
     final msg = jsonEncode(params);
 
-    // separate window for file transfer is not supported
-    bool openInTabs = type != WindowType.RemoteDesktop ||
-        mainGetLocalBoolOptionSync(kOptionOpenNewConnInTabs);
+    // On macOS, VibeRemote uses a dedicated single-window-per-device model so
+    // each remote Mac opens in its own independent window with a unified 42px
+    // top bar (allowing multiple simultaneous remote Macs side by side).
+    // Separate windows for file transfer / companion tools are not supported.
+    bool openInTabs = resolveOpenRemoteConnInTabs(
+      isMacOSHost: isMacOS,
+      type: type,
+      localOptionEnabled: mainGetLocalBoolOptionSync(kOptionOpenNewConnInTabs),
+    );
 
     if (windows.length > 1 || !openInTabs) {
       for (final windowId in windows) {

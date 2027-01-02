@@ -7,8 +7,9 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 
-/// Fixed height of the macOS top Liquid Glass multi-display tab bar.
-const double kVibeDisplayTabBarHeight = 38.0;
+/// Fixed height of the unified macOS top Liquid Glass remote session &
+/// multi-display tab bar (matches Figma V2.1 `S06a`/`S06d` `42px` spec).
+const double kVibeDisplayTabBarHeight = 42.0;
 
 /// Top-edge hover trigger band height (logical px) used to reveal the
 /// auto-hidden multi-display tab bar in macOS fullscreen 1:1 mode.
@@ -196,6 +197,46 @@ String formatDisplayTabLabel(
   final number = index + 1;
   return (l10n ?? VibeL10n.current)
       .displayTabLabel(number, isPrimary: isPrimary);
+}
+
+/// Single source of truth for whether the remote privacy shield can currently
+/// be toggled on or off for a session, shared by both [VibeRemoteDisplayTabBar]
+/// and [VibeFloatingControlCenter].
+bool isVibePrivacyModeAvailable({
+  required bool viewOnly,
+  required Map<String, dynamic> permissions,
+  required Map<String, dynamic> platformAdditions,
+  required bool privacyActive,
+}) {
+  if (viewOnly) return false;
+  final hasPrivacyPerm = permissions['privacy_mode'] != false;
+  if (!hasPrivacyPerm && !privacyActive) return false;
+  final privacyImpls =
+      platformAdditions[kPlatformAdditionsSupportedPrivacyModeImpl]
+          as List<dynamic>?;
+  return privacyImpls == null || privacyImpls.isNotEmpty;
+}
+
+/// Resolves a clean, concise macOS remote device title for the single-row top
+/// bar: prefers explicit [alias], otherwise strips mDNS/FQDN domain suffixes
+/// (such as `.local` or `.guest.corp`) from [hostname], falling back to
+/// [peerId].
+String formatShortRemotePeerTitle({
+  required String peerId,
+  String? alias,
+  String? hostname,
+}) {
+  final trimmedAlias = alias?.trim() ?? '';
+  if (trimmedAlias.isNotEmpty) return trimmedAlias;
+  final trimmedHost = hostname?.trim() ?? '';
+  if (trimmedHost.isNotEmpty) {
+    final dotIdx = trimmedHost.indexOf('.');
+    if (dotIdx > 0) {
+      return trimmedHost.substring(0, dotIdx);
+    }
+    return trimmedHost;
+  }
+  return peerId.trim();
 }
 
 /// Returns the logical resolution of a remote [display] (`width / scale`).

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
@@ -6,13 +7,16 @@ import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/vibe_display_utils.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
+import 'package:flutter_hbb/common/vibe_quality.dart';
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/display.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart'
     show allowDisplaySwitchInPrivacyMode;
 import 'package:flutter_hbb/consts.dart';
-import 'package:flutter_hbb/desktop/widgets/vibe_network_hud.dart';
+import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart'
+    show setMovable, startDragging, toggleMaximize;
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
@@ -22,11 +26,16 @@ class VibeRemoteDisplayTabBar extends StatefulWidget {
     super.key,
     required this.id,
     required this.ffi,
+    this.isConnecting = false,
+    this.showTrafficLightInset = false,
+    this.enableWindowDrag = false,
     this.showOrbRecallButton = false,
     this.orbShortcutHint,
     this.onRecallOrb,
     this.controlCenterExpanded = false,
     this.onToggleControlCenter,
+    this.onTogglePrivacyMode,
+    this.onPeerTitleSecondaryTap,
     this.sessionStartedAt,
     this.switchPrevShortcutHintOverride,
     this.switchNextShortcutHintOverride,
@@ -39,11 +48,16 @@ class VibeRemoteDisplayTabBar extends StatefulWidget {
 
   final String id;
   final FFI ffi;
+  final bool isConnecting;
+  final bool showTrafficLightInset;
+  final bool enableWindowDrag;
   final bool showOrbRecallButton;
   final String? orbShortcutHint;
   final VoidCallback? onRecallOrb;
   final bool controlCenterExpanded;
   final VoidCallback? onToggleControlCenter;
+  final VoidCallback? onTogglePrivacyMode;
+  final ValueChanged<Offset>? onPeerTitleSecondaryTap;
   final DateTime? sessionStartedAt;
   final String? switchPrevShortcutHintOverride;
   final String? switchNextShortcutHintOverride;
@@ -149,17 +163,6 @@ class _VibeRemoteDisplayTabBarState extends State<VibeRemoteDisplayTabBar> {
     openMonitorInNewTabOrWindow(displayIndex, widget.ffi.id, pi);
   }
 
-  void _handleChangeResolution(int width, int height) {
-    final pi = widget.ffi.ffiModel.pi;
-    if (pi.currentDisplay == kAllDisplayValue) return;
-    unawaited(bind.sessionChangeResolution(
-      sessionId: widget.ffi.sessionId,
-      display: pi.currentDisplay,
-      width: width,
-      height: height,
-    ));
-  }
-
   void _handleCreateVirtualDisplay(int width, int height, bool hidpi) {
     final pi = widget.ffi.ffiModel.pi;
     final existingVirtual = parseMacosVirtualDisplays(pi.platformAdditions);
@@ -252,18 +255,7 @@ class _VibeRemoteDisplayTabBarState extends State<VibeRemoteDisplayTabBar> {
               : widget.switchNextShortcutHintOverride!.trim())
           : _safeShortcutHint(kShortcutActionSwitchDisplayNext);
 
-      final activeDisplay =
-          (currentDisplay >= 0 && currentDisplay < displays.length)
-              ? displays[currentDisplay]
-              : null;
-      final activeDisplayPhysicalHiDpi = activeDisplay == null
-          ? null
-          : resolveDisplayPhysicalHiDpi(
-              display: activeDisplay,
-              displayIndex: currentDisplay,
-              platformAdditions: pi.platformAdditions,
-            );
-      final supportVirtualDisplay =
+      final supportVirtualDisplay = !widget.isConnecting &&
           pi.platformAdditions[kPlatformAdditionsSupportVirtualDisplay] == true;
       final macosVirtualDisplays =
           parseMacosVirtualDisplays(pi.platformAdditions);
@@ -287,50 +279,70 @@ class _VibeRemoteDisplayTabBarState extends State<VibeRemoteDisplayTabBar> {
         }
       }
 
-      String peerTitle = '';
+      String alias = '';
       try {
-        peerTitle = bind.mainGetPeerOptionSync(id: widget.id, key: 'alias').trim();
+        alias = bind.mainGetPeerOptionSync(id: widget.id, key: 'alias').trim();
       } catch (_) {}
-      if (peerTitle.isEmpty) {
-        peerTitle = pi.hostname.trim();
-      }
+      final peerTitle = formatShortRemotePeerTitle(
+        peerId: widget.id,
+        alias: alias,
+        hostname: pi.hostname,
+      );
+      final privacyActive = !widget.isConnecting && privacyMode.isNotEmpty;
+      final privacyAvailable = !widget.isConnecting &&
+          isVibePrivacyModeAvailable(
+            viewOnly: ffiModel.viewOnly,
+            permissions: ffiModel.permissions,
+            platformAdditions: pi.platformAdditions,
+            privacyActive: privacyActive,
+          );
 
       return VibeDisplayTabBar(
-        displays: displays,
+        displays: widget.isConnecting ? const [] : displays,
         currentDisplay: currentDisplay,
         peerTitle: peerTitle,
-        privacyModeActive: privacyMode.isNotEmpty,
-        sessionStartedAt: widget.sessionStartedAt,
+        showTrafficLightInset: widget.showTrafficLightInset,
+        enableWindowDrag: widget.enableWindowDrag,
+        onStartWindowDrag:
+            widget.enableWindowDrag ? () => startDragging(false) : null,
+        onEndWindowDrag:
+            widget.enableWindowDrag ? () => setMovable(false, false) : null,
+        onDoubleTapTitleBar: widget.enableWindowDrag
+            ? () => toggleMaximize(false).then(stateGlobal.setMaximized)
+            : null,
+        onPeerTitleSecondaryTap: widget.isConnecting
+            ? null
+            : widget.onPeerTitleSecondaryTap,
+        privacyModeActive: privacyActive,
+        onTogglePrivacyMode:
+            privacyAvailable ? widget.onTogglePrivacyMode : null,
+        sessionStartedAt: widget.isConnecting ? null : widget.sessionStartedAt,
         controlCenterExpanded: widget.controlCenterExpanded,
-        onToggleControlCenter: widget.onToggleControlCenter,
-        resolutions: pi.resolutions,
+        onToggleControlCenter:
+            widget.isConnecting ? null : widget.onToggleControlCenter,
         canSwitchDisplay: canSwitch,
         canDetachDisplay: canDetach,
-        canChangeResolution: ffiModel.keyboard,
-        isVirtualDisplayResolution: ffiModel.isVirtualDisplayResolution,
-        isOriginalResolutionSet: ffiModel.isOriginalResolutionSet,
-        isOriginalResolution: ffiModel.isOriginalResolution,
         localLogicalResolution: _resolveLocalLogical(context),
-        activeDisplayPhysicalHiDpi: activeDisplayPhysicalHiDpi,
         showVirtualDisplayButton: supportVirtualDisplay,
         macosVirtualDisplays: macosVirtualDisplays,
         maxVirtualDisplays: maxVirtualDisplays,
         canManageVirtualDisplays: canManageVirtualDisplays,
-        qualityMonitorModel: widget.ffi.qualityMonitorModel,
+        qualityMonitorModel:
+            widget.isConnecting ? null : widget.ffi.qualityMonitorModel,
         switchPrevShortcutHint: prevHint,
         switchNextShortcutHint: nextHint,
         onSwitchDisplay: _handleSwitchDisplay,
         onDetachDisplay: _handleDetachDisplay,
-        onChangeResolution: _handleChangeResolution,
         onCreateVirtualDisplay: _handleCreateVirtualDisplay,
         onRemoveVirtualDisplay: _handleRemoveVirtualDisplay,
         onRemoveAllVirtualDisplays: _handleRemoveAllVirtualDisplays,
-        showOrbRecallButton: widget.showOrbRecallButton,
+        showOrbRecallButton:
+            !widget.isConnecting && widget.showOrbRecallButton,
         orbShortcutHint: widget.orbShortcutHint,
         onRecallOrb: widget.onRecallOrb,
-        inputEscaped: widget.inputEscaped,
+        inputEscaped: !widget.isConnecting && widget.inputEscaped,
         onResumeEscapedInput: widget.onResumeEscapedInput,
-        onHudTap: widget.onHudTap,
+        onHudTap: widget.isConnecting ? null : widget.onHudTap,
         diagnosticsOpen: widget.diagnosticsOpen,
         onPopupMenuOpenChanged: widget.onPopupMenuOpenChanged,
       );
@@ -338,30 +350,33 @@ class _VibeRemoteDisplayTabBarState extends State<VibeRemoteDisplayTabBar> {
   }
 }
 
-/// Ultra-thin Liquid Glass multi-display tab bar for macOS remote desktop sessions.
+/// Unified `42px` Liquid Glass remote session titlebar & multi-display tab bar
+/// for macOS ("one device, one window", matching Figma V2.1 `S06a`/`S06d`).
 ///
-/// Positioned directly above the remote video canvas (38px height) so it never
-/// occludes the remote macOS menu bar. Avoids per-frame [BackdropFilter] passes
-/// to keep 60fps remote video playback smooth.
+/// Positioned directly above the remote video canvas so it never occludes the
+/// remote macOS menu bar, integrates traffic-light safe padding and native
+/// window dragging, and strictly avoids per-frame [BackdropFilter] passes to
+/// preserve 60fps remote video playback.
 class VibeDisplayTabBar extends StatelessWidget {
   const VibeDisplayTabBar({
     super.key,
     required this.displays,
     required this.currentDisplay,
     this.peerTitle = '',
+    this.showTrafficLightInset = false,
+    this.enableWindowDrag = false,
+    this.onStartWindowDrag,
+    this.onEndWindowDrag,
+    this.onDoubleTapTitleBar,
+    this.onPeerTitleSecondaryTap,
     this.privacyModeActive = false,
+    this.onTogglePrivacyMode,
     this.sessionStartedAt,
     this.controlCenterExpanded = false,
     this.onToggleControlCenter,
-    this.resolutions = const [],
     this.canSwitchDisplay = true,
     this.canDetachDisplay = true,
-    this.canChangeResolution = true,
-    this.isVirtualDisplayResolution = false,
-    this.isOriginalResolutionSet = false,
-    this.isOriginalResolution = true,
     this.localLogicalResolution,
-    this.activeDisplayPhysicalHiDpi,
     this.showVirtualDisplayButton = false,
     this.macosVirtualDisplays = const <VibeMacosVirtualDisplayInfo>[],
     this.maxVirtualDisplays = kDefaultMacosVirtualDisplayMaxCount,
@@ -371,7 +386,6 @@ class VibeDisplayTabBar extends StatelessWidget {
     this.switchNextShortcutHint,
     this.onSwitchDisplay,
     this.onDetachDisplay,
-    this.onChangeResolution,
     this.onVirtualDisplayPressed,
     this.onCreateVirtualDisplay,
     this.onRemoveVirtualDisplay,
@@ -389,19 +403,20 @@ class VibeDisplayTabBar extends StatelessWidget {
   final List<Display> displays;
   final int currentDisplay;
   final String peerTitle;
+  final bool showTrafficLightInset;
+  final bool enableWindowDrag;
+  final VoidCallback? onStartWindowDrag;
+  final VoidCallback? onEndWindowDrag;
+  final VoidCallback? onDoubleTapTitleBar;
+  final ValueChanged<Offset>? onPeerTitleSecondaryTap;
   final bool privacyModeActive;
+  final VoidCallback? onTogglePrivacyMode;
   final DateTime? sessionStartedAt;
   final bool controlCenterExpanded;
   final VoidCallback? onToggleControlCenter;
-  final List<Resolution> resolutions;
   final bool canSwitchDisplay;
   final bool canDetachDisplay;
-  final bool canChangeResolution;
-  final bool isVirtualDisplayResolution;
-  final bool isOriginalResolutionSet;
-  final bool isOriginalResolution;
   final Resolution? localLogicalResolution;
-  final bool? activeDisplayPhysicalHiDpi;
   final bool showVirtualDisplayButton;
   final List<VibeMacosVirtualDisplayInfo> macosVirtualDisplays;
   final int maxVirtualDisplays;
@@ -411,7 +426,6 @@ class VibeDisplayTabBar extends StatelessWidget {
   final String? switchNextShortcutHint;
   final ValueChanged<int>? onSwitchDisplay;
   final ValueChanged<int>? onDetachDisplay;
-  final void Function(int width, int height)? onChangeResolution;
   final VoidCallback? onVirtualDisplayPressed;
   final void Function(int width, int height, bool hidpi)?
       onCreateVirtualDisplay;
@@ -433,9 +447,6 @@ class VibeDisplayTabBar extends StatelessWidget {
   static const Key removeAllVirtualKey = Key('vibe_virtual_remove_all');
   static const Key virtualLimitReachedKey = Key('vibe_virtual_limit_reached');
   static const Key virtualHeadlessHintKey = Key('vibe_virtual_headless_hint');
-  static const Key hidpiCapsuleKey = Key('vibe_hidpi_capsule');
-  static const Key hidpiMatchLocalKey = Key('vibe_hidpi_match_local');
-  static const Key hidpiRestoreOriginalKey = Key('vibe_hidpi_restore_original');
   static const Key hudSlotKey = Key('vibe_tab_bar_hud_slot');
   static const Key recallOrbButtonKey = Key('vibe_tab_bar_recall_orb');
   static const Key controlCenterButtonKey = Key('vibe_tab_bar_control_center');
@@ -453,20 +464,6 @@ class VibeDisplayTabBar extends StatelessWidget {
       Key('vibe_virtual_tab_remove_$slot');
   static Key virtualTabBadgeKey(int index) =>
       Key('vibe_virtual_tab_badge_$index');
-
-  Display? get _activeDisplay {
-    if (currentDisplay == kAllDisplayValue) return null;
-    if (currentDisplay >= 0 && currentDisplay < displays.length) {
-      return displays[currentDisplay];
-    }
-    return null;
-  }
-
-  bool get _showHiDpiCapsule =>
-      canChangeResolution &&
-      currentDisplay != kAllDisplayValue &&
-      _activeDisplay != null &&
-      (isVirtualDisplayResolution || resolutions.length > 1);
 
   String? _shortcutHintSuffix(VibeStrings l10n) {
     final prev = switchPrevShortcutHint?.trim() ?? '';
@@ -491,320 +488,289 @@ class VibeDisplayTabBar extends StatelessWidget {
     final shortcutHint = _shortcutHintSuffix(l10n);
     final canDetachTab =
         canDetachDisplay && canSwitchDisplay && displays.length > 1;
-    final showAllPill = displays.length > 1 && canDetachDisplay;
+    final showAllTab = displays.length > 1 && canDetachDisplay;
+    final showShieldIcon = privacyModeActive || onTogglePrivacyMode != null;
+    final hasMinimalStatusSlot =
+        qualityMonitorModel != null || sessionStartedAt != null;
 
     final barBg = glass.isDark
-        ? const Color(0xFF14171F)
-        : const Color(0xFFECEEF3);
+        ? const Color(0xFF1C1E26)
+        : const Color(0xFFE7E9EE);
+    final leftPad = showTrafficLightInset ? 80.0 : 14.0;
 
     return RepaintBoundary(
       child: Container(
         key: barKey,
         height: kVibeDisplayTabBarHeight,
-        decoration: BoxDecoration(
-          color: barBg,
-          border: Border(
-            bottom: BorderSide(
-              color: glass.borderHairline,
-              width: 1,
+        color: barBg,
+        child: Stack(
+          children: [
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: Container(
+                height: 1,
+                color: glass.borderHairline,
+              ),
             ),
-          ),
-        ),
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final budget = _computeTabBarBudget(
-              innerWidth: constraints.maxWidth.isFinite
-                  ? constraints.maxWidth
-                  : 1280.0,
-              hasPeerTitle: peerTitle.trim().isNotEmpty,
-              privacyModeActive: privacyModeActive,
-              inputEscaped: inputEscaped,
-              hasHiDpiCapsule: _showHiDpiCapsule,
-              hasQualityHud: qualityMonitorModel != null,
-              hasSessionDuration: sessionStartedAt != null,
-              hasControlCenterButton: onToggleControlCenter != null,
-              hasRecallOrbButton:
-                  onToggleControlCenter == null && showOrbRecallButton,
-            );
-            final showPeerCluster = budget.showPeerTitle;
-            return Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (showPeerCluster) ...[
-                  Center(
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        ConstrainedBox(
-                          constraints: BoxConstraints(
+            if (enableWindowDrag)
+              Positioned.fill(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onPanStart: onStartWindowDrag == null
+                      ? null
+                      : (_) => onStartWindowDrag!(),
+                  onPanEnd: onEndWindowDrag == null
+                      ? null
+                      : (_) => onEndWindowDrag!(),
+                  onPanCancel: onEndWindowDrag,
+                  onDoubleTap: onDoubleTapTitleBar,
+                  child: const SizedBox.expand(),
+                ),
+              ),
+            Padding(
+              padding: EdgeInsets.only(left: leftPad, right: 12),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final budget = _computeTabBarBudget(
+                    innerWidth: constraints.maxWidth.isFinite
+                        ? constraints.maxWidth
+                        : 1280.0,
+                    hasPeerTitle: peerTitle.trim().isNotEmpty,
+                    hasShieldIcon: showShieldIcon,
+                    inputEscaped: inputEscaped,
+                    hasStatusSlot: hasMinimalStatusSlot,
+                    hasControlCenterButton: onToggleControlCenter != null,
+                    hasRecallOrbButton:
+                        onToggleControlCenter == null && showOrbRecallButton,
+                  );
+
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (budget.showPeerTitle || showShieldIcon) ...[
+                        Center(
+                          child: _PeerIdentityCluster(
+                            peerTitle:
+                                budget.showPeerTitle ? peerTitle.trim() : '',
                             maxWidth: budget.peerTitleMaxWidth,
+                            privacyModeActive: privacyModeActive,
+                            showShieldIcon: showShieldIcon,
+                            enableWindowDrag: enableWindowDrag,
+                            onStartWindowDrag: onStartWindowDrag,
+                            onEndWindowDrag: onEndWindowDrag,
+                            onDoubleTapTitleBar: onDoubleTapTitleBar,
+                            onTogglePrivacyMode: onTogglePrivacyMode,
+                            onSecondaryTap: onPeerTitleSecondaryTap,
                           ),
-                          child: Text(
-                            peerTitle.trim(),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: glass.textPrimary,
+                        ),
+                        const SizedBox(width: 12),
+                      ],
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.bottomLeft,
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            physics: const ClampingScrollPhysics(),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                for (int i = 0; i < displays.length; i++) ...[
+                                  () {
+                                    final virtualInfo =
+                                        findVirtualDisplayForDisplay(
+                                      displays[i],
+                                      macosVirtualDisplays,
+                                    );
+                                    final canRemoveVirtualTab =
+                                        virtualInfo != null &&
+                                            !virtualInfo.headless &&
+                                            displays.length > 1 &&
+                                            canManageVirtualDisplays &&
+                                            onRemoveVirtualDisplay != null;
+                                    return _DisplayTabPill(
+                                      key: displayTabKey(i),
+                                      index: i,
+                                      display: displays[i],
+                                      isPrimary: i == primaryIndex,
+                                      selected: currentDisplay == i,
+                                      canSwitch: canSwitchDisplay,
+                                      canDetach: canDetachTab,
+                                      shortcutHint: shortcutHint,
+                                      virtualDisplayInfo: virtualInfo,
+                                      onTap: canSwitchDisplay
+                                          ? () => onSwitchDisplay?.call(i)
+                                          : null,
+                                      onDetach: canDetachTab
+                                          ? () => onDetachDisplay?.call(i)
+                                          : null,
+                                      onRemoveVirtual: canRemoveVirtualTab
+                                          ? () => onRemoveVirtualDisplay!(
+                                                virtualInfo.slot,
+                                              )
+                                          : null,
+                                    );
+                                  }(),
+                                  const SizedBox(width: 4),
+                                ],
+                                if (showAllTab) ...[
+                                  _AllDisplaysTab(
+                                    key: allDisplaysTabKey,
+                                    selected:
+                                        currentDisplay == kAllDisplayValue,
+                                    canSwitch: canSwitchDisplay,
+                                    displayCount: displays.length,
+                                    onTap: canSwitchDisplay
+                                        ? () => onSwitchDisplay
+                                            ?.call(kAllDisplayValue)
+                                        : null,
+                                  ),
+                                  const SizedBox(width: 4),
+                                ],
+                                if (showVirtualDisplayButton)
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 4),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.center,
+                                      children: [
+                                        if (displays.isNotEmpty) ...[
+                                          Container(
+                                            width: 1,
+                                            height: 16,
+                                            margin: const EdgeInsets.symmetric(
+                                              horizontal: 4,
+                                            ),
+                                            color: glass.borderHairline,
+                                          ),
+                                        ],
+                                        _AddVirtualDisplayMenuPill(
+                                          key: addVirtualDisplayKey,
+                                          localLogicalResolution:
+                                              localLogicalResolution,
+                                          macosVirtualDisplays:
+                                              macosVirtualDisplays,
+                                          maxVirtualDisplays:
+                                              maxVirtualDisplays,
+                                          canManageVirtualDisplays:
+                                              canManageVirtualDisplays,
+                                          onLegacyPressed:
+                                              onVirtualDisplayPressed,
+                                          onCreateVirtualDisplay:
+                                              onCreateVirtualDisplay,
+                                          onRemoveVirtualDisplay:
+                                              onRemoveVirtualDisplay,
+                                          onRemoveAllVirtualDisplays:
+                                              onRemoveAllVirtualDisplays,
+                                          onPopupMenuOpenChanged:
+                                              onPopupMenuOpenChanged,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                              ],
                             ),
                           ),
                         ),
-                        if (privacyModeActive) ...[
-                          const SizedBox(width: 6),
-                          Tooltip(
-                            message: l10n.ccTabPrivacyBadge,
-                            child: Icon(
-                              Icons.shield_rounded,
-                              key: privacyShieldIndicatorKey,
-                              size: 13.5,
-                              color: glass.coral,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                ] else if (privacyModeActive) ...[
-                  Center(
-                    child: Tooltip(
-                      message: l10n.ccTabPrivacyBadge,
-                      child: Icon(
-                        Icons.shield_rounded,
-                        key: privacyShieldIndicatorKey,
-                        size: 13.5,
-                        color: glass.coral,
                       ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                ],
-                Expanded(
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    physics: const ClampingScrollPhysics(),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        for (int i = 0; i < displays.length; i++) ...[
-                          () {
-                            final virtualInfo = findVirtualDisplayForDisplay(
-                              displays[i],
-                              macosVirtualDisplays,
-                            );
-                            final canRemoveVirtualTab = virtualInfo != null &&
-                                !virtualInfo.headless &&
-                                displays.length > 1 &&
-                                canManageVirtualDisplays &&
-                                onRemoveVirtualDisplay != null;
-                            return _DisplayTabPill(
-                              key: displayTabKey(i),
-                              index: i,
-                              display: displays[i],
-                              isPrimary: i == primaryIndex,
-                              selected: currentDisplay == i,
-                              canSwitch: canSwitchDisplay,
-                              canDetach: canDetachTab,
-                              shortcutHint: shortcutHint,
-                              virtualDisplayInfo: virtualInfo,
-                              onTap: canSwitchDisplay
-                                  ? () => onSwitchDisplay?.call(i)
-                                  : null,
-                              onDetach: canDetachTab
-                                  ? () => onDetachDisplay?.call(i)
-                                  : null,
-                              onRemoveVirtual: canRemoveVirtualTab
-                                  ? () =>
-                                      onRemoveVirtualDisplay!(virtualInfo.slot)
-                                  : null,
-                            );
-                          }(),
-                          const SizedBox(width: 4),
-                        ],
-                        if (showAllPill) ...[
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 5),
-                            child: _AllDisplaysPill(
-                              key: allDisplaysTabKey,
-                              selected: currentDisplay == kAllDisplayValue,
-                              canSwitch: canSwitchDisplay,
-                              displayCount: displays.length,
-                              onTap: canSwitchDisplay
-                                  ? () =>
-                                      onSwitchDisplay?.call(kAllDisplayValue)
-                                  : null,
-                            ),
+                      if (inputEscaped) ...[
+                        const SizedBox(width: 8),
+                        Center(
+                          child: _EscapedInputPill(
+                            key: escapedInputPillKey,
+                            onPressed: onResumeEscapedInput,
                           ),
-                          const SizedBox(width: 4),
-                        ],
-                        if (showVirtualDisplayButton)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 5),
-                            child: _AddVirtualDisplayMenuPill(
-                              key: addVirtualDisplayKey,
-                              localLogicalResolution: localLogicalResolution,
-                              macosVirtualDisplays: macosVirtualDisplays,
-                              maxVirtualDisplays: maxVirtualDisplays,
-                              canManageVirtualDisplays:
-                                  canManageVirtualDisplays,
-                              onLegacyPressed: onVirtualDisplayPressed,
-                              onCreateVirtualDisplay: onCreateVirtualDisplay,
-                              onRemoveVirtualDisplay: onRemoveVirtualDisplay,
-                              onRemoveAllVirtualDisplays:
-                                  onRemoveAllVirtualDisplays,
-                              onPopupMenuOpenChanged: onPopupMenuOpenChanged,
-                            ),
-                          ),
+                        ),
                       ],
-                    ),
-                  ),
-                ),
-                if (inputEscaped) ...[
-                  const SizedBox(width: 6),
-                  Center(
-                    child: _EscapedInputPill(
-                      key: escapedInputPillKey,
-                      onPressed: onResumeEscapedInput,
-                    ),
-                  ),
-                ],
-                if (budget.showHiDpi) ...[
-                  const SizedBox(width: 6),
-                  Center(
-                    child: _HiDpiResolutionCapsule(
-                      key: hidpiCapsuleKey,
-                      activeDisplay: _activeDisplay!,
-                      physicalHiDpi: activeDisplayPhysicalHiDpi,
-                      resolutions: resolutions,
-                      localLogicalResolution: localLogicalResolution,
-                      isVirtualDisplayResolution: isVirtualDisplayResolution,
-                      isOriginalResolutionSet: isOriginalResolutionSet,
-                      isOriginalResolution: isOriginalResolution,
-                      onChangeResolution: onChangeResolution,
-                      onPopupMenuOpenChanged: onPopupMenuOpenChanged,
-                    ),
-                  ),
-                ],
-                if (budget.showHud) ...[
-                  const SizedBox(width: 6),
-                  Center(
-                    child: ConstrainedBox(
-                      key: hudSlotKey,
-                      constraints: BoxConstraints(maxWidth: budget.hudMaxWidth),
-                      child: VibeNetworkHud(
-                        qualityMonitorModel: qualityMonitorModel!,
-                        onTap: onHudTap,
-                        diagnosticsOpen: diagnosticsOpen,
-                      ),
-                    ),
-                  ),
-                ],
-                if (budget.showSessionDuration) ...[
-                  const SizedBox(width: 6),
-                  Center(
-                    child: _SessionDurationLabel(
-                      startedAt: sessionStartedAt!,
-                      onTap: onHudTap,
-                    ),
-                  ),
-                ],
-                if (onToggleControlCenter != null) ...[
-                  const SizedBox(width: 8),
-                  Center(
-                    child: _ControlCenterCapsuleButton(
-                      key: controlCenterButtonKey,
-                      expanded: controlCenterExpanded,
-                      shortcutHint: orbShortcutHint,
-                      onPressed: onToggleControlCenter!,
-                    ),
-                  ),
-                ] else if (showOrbRecallButton) ...[
-                  const SizedBox(width: 6),
-                  Center(
-                    child: _RecallOrbButton(
-                      key: recallOrbButtonKey,
-                      shortcutHint: orbShortcutHint,
-                      onPressed: onRecallOrb,
-                    ),
-                  ),
-                ],
-              ],
-            );
-          },
+                      if (budget.showStatusSlot) ...[
+                        const SizedBox(width: 8),
+                        Center(
+                          child: _MinimalSignalTimerSlot(
+                            key: hudSlotKey,
+                            qualityMonitorModel: qualityMonitorModel,
+                            sessionStartedAt: sessionStartedAt,
+                            diagnosticsOpen: diagnosticsOpen,
+                            onTap: onHudTap,
+                          ),
+                        ),
+                      ],
+                      if (onToggleControlCenter != null) ...[
+                        const SizedBox(width: 10),
+                        Center(
+                          child: _ControlCenterCapsuleButton(
+                            key: controlCenterButtonKey,
+                            expanded: controlCenterExpanded,
+                            shortcutHint: orbShortcutHint,
+                            onPressed: onToggleControlCenter!,
+                          ),
+                        ),
+                      ] else if (showOrbRecallButton) ...[
+                        const SizedBox(width: 8),
+                        Center(
+                          child: _RecallOrbButton(
+                            key: recallOrbButtonKey,
+                            shortcutHint: orbShortcutHint,
+                            onPressed: onRecallOrb,
+                          ),
+                        ),
+                      ],
+                    ],
+                  );
+                },
+              ),
+            ),
+          ],
         ),
       ),
     );
   }
+
   static _TabBarLayoutBudget _computeTabBarBudget({
     required double innerWidth,
     required bool hasPeerTitle,
-    required bool privacyModeActive,
+    required bool hasShieldIcon,
     required bool inputEscaped,
-    required bool hasHiDpiCapsule,
-    required bool hasQualityHud,
-    required bool hasSessionDuration,
+    required bool hasStatusSlot,
     required bool hasControlCenterButton,
     required bool hasRecallOrbButton,
   }) {
     final double minTabWidth =
         innerWidth >= 520 ? 180.0 : (innerWidth >= 360 ? 120.0 : 80.0);
     double mandatory = 0.0;
-    if (privacyModeActive) mandatory += 22.0;
+    if (hasShieldIcon) mandatory += 28.0;
     if (inputEscaped) mandatory += 128.0;
     if (hasControlCenterButton) {
-      mandatory += 148.0;
+      mandatory += 116.0;
     } else if (hasRecallOrbButton) {
-      mandatory += 98.0;
+      mandatory += 42.0;
     }
 
     double remaining =
         (innerWidth - minTabWidth - mandatory).clamp(0.0, double.infinity);
 
-    bool showHud = false;
-    double hudBaseAlloc = 0.0;
-    if (hasQualityHud && remaining >= 96.0) {
-      showHud = true;
-      hudBaseAlloc = remaining < 128.0 ? remaining : 128.0;
-      remaining -= hudBaseAlloc;
-    }
-
-    bool showHiDpi = false;
-    const double hiDpiSlot = 132.0;
-    if (hasHiDpiCapsule && remaining >= hiDpiSlot) {
-      showHiDpi = true;
-      remaining -= hiDpiSlot;
+    bool showStatusSlot = false;
+    const double statusSlotCost = 112.0;
+    if (hasStatusSlot && remaining >= statusSlotCost) {
+      showStatusSlot = true;
+      remaining -= statusSlotCost;
     }
 
     bool showPeerTitle = false;
     double peerTitleMaxWidth = 0.0;
-    if (hasPeerTitle && remaining >= 90.0) {
+    if (hasPeerTitle && remaining >= 72.0) {
       showPeerTitle = true;
-      final alloc = remaining.clamp(90.0, 150.0);
-      peerTitleMaxWidth = alloc - 10.0;
+      final alloc = remaining.clamp(72.0, 146.0);
+      peerTitleMaxWidth = alloc - 8.0;
       remaining -= alloc;
     }
-
-    bool showSessionDuration = false;
-    const double durationSlot = 72.0;
-    if (hasSessionDuration && remaining >= durationSlot) {
-      showSessionDuration = true;
-      remaining -= durationSlot;
-    }
-
-    final double hudMaxWidth = showHud
-        ? ((hudBaseAlloc - 6.0) + remaining).clamp(90.0, 420.0)
-        : 0.0;
 
     return (
       showPeerTitle: showPeerTitle,
       peerTitleMaxWidth: peerTitleMaxWidth,
-      showHiDpi: showHiDpi,
-      showHud: showHud,
-      hudMaxWidth: hudMaxWidth,
-      showSessionDuration: showSessionDuration,
+      showStatusSlot: showStatusSlot,
     );
   }
 }
@@ -812,11 +778,148 @@ class VibeDisplayTabBar extends StatelessWidget {
 typedef _TabBarLayoutBudget = ({
   bool showPeerTitle,
   double peerTitleMaxWidth,
-  bool showHiDpi,
-  bool showHud,
-  double hudMaxWidth,
-  bool showSessionDuration,
+  bool showStatusSlot,
 });
+
+class _PeerIdentityCluster extends StatefulWidget {
+  const _PeerIdentityCluster({
+    required this.peerTitle,
+    required this.maxWidth,
+    required this.privacyModeActive,
+    required this.showShieldIcon,
+    this.enableWindowDrag = false,
+    this.onStartWindowDrag,
+    this.onEndWindowDrag,
+    this.onDoubleTapTitleBar,
+    this.onTogglePrivacyMode,
+    this.onSecondaryTap,
+  });
+
+  final String peerTitle;
+  final double maxWidth;
+  final bool privacyModeActive;
+  final bool showShieldIcon;
+  final bool enableWindowDrag;
+  final VoidCallback? onStartWindowDrag;
+  final VoidCallback? onEndWindowDrag;
+  final VoidCallback? onDoubleTapTitleBar;
+  final VoidCallback? onTogglePrivacyMode;
+  final ValueChanged<Offset>? onSecondaryTap;
+
+  @override
+  State<_PeerIdentityCluster> createState() => _PeerIdentityClusterState();
+}
+
+class _PeerIdentityClusterState extends State<_PeerIdentityCluster> {
+  bool _shieldHovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = VibeGlassTheme.of(context);
+    final l10n = context.vibeL10n;
+
+    Widget? titleWidget;
+    if (widget.peerTitle.isNotEmpty) {
+      titleWidget = ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: widget.maxWidth),
+        child: Text(
+          widget.peerTitle,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            color: glass.textPrimary,
+            letterSpacing: -0.1,
+          ),
+        ),
+      );
+      if (widget.enableWindowDrag) {
+        titleWidget = GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onPanStart: widget.onStartWindowDrag == null
+              ? null
+              : (_) => widget.onStartWindowDrag!(),
+          onPanEnd: widget.onEndWindowDrag == null
+              ? null
+              : (_) => widget.onEndWindowDrag!(),
+          onPanCancel: widget.onEndWindowDrag,
+          onDoubleTap: widget.onDoubleTapTitleBar,
+          child: titleWidget,
+        );
+      }
+    }
+
+    Widget content = Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        if (titleWidget != null) titleWidget,
+        if (widget.showShieldIcon) ...[
+          if (widget.peerTitle.isNotEmpty) const SizedBox(width: 6),
+          Tooltip(
+            message: widget.privacyModeActive
+                ? l10n.ccTabPrivacyBadge
+                : l10n.ccTabPrivacyOffTooltip,
+            waitDuration: const Duration(milliseconds: 350),
+            child: MouseRegion(
+              cursor: widget.onTogglePrivacyMode != null
+                  ? SystemMouseCursors.click
+                  : SystemMouseCursors.basic,
+              onEnter: (_) => setState(() => _shieldHovered = true),
+              onExit: (_) => setState(() => _shieldHovered = false),
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: widget.onTogglePrivacyMode,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 110),
+                  width: 22,
+                  height: 22,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: _shieldHovered && widget.onTogglePrivacyMode != null
+                        ? (widget.privacyModeActive
+                            ? glass.coralSoft
+                            : (glass.isDark
+                                ? const Color.fromRGBO(255, 255, 255, 0.08)
+                                : const Color.fromRGBO(15, 23, 42, 0.06)))
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Icon(
+                    widget.privacyModeActive
+                        ? Icons.shield_rounded
+                        : Icons.verified_user_outlined,
+                    key: VibeDisplayTabBar.privacyShieldIndicatorKey,
+                    size: 14,
+                    color: widget.privacyModeActive
+                        ? glass.coral
+                        : (_shieldHovered
+                            ? glass.textPrimary
+                            : glass.textSecondary),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+
+    if (widget.onSecondaryTap != null) {
+      content = Listener(
+        onPointerDown: (e) {
+          if (e.kind == ui.PointerDeviceKind.mouse && e.buttons == 2) {
+            widget.onSecondaryTap!(e.position);
+          }
+        },
+        child: content,
+      );
+    }
+
+    return content;
+  }
+}
 
 class _DisplayTabPill extends StatefulWidget {
   const _DisplayTabPill({
@@ -977,51 +1080,59 @@ class _DisplayTabPillState extends State<_DisplayTabPill> {
     final logicalRes = logicalResolutionOfDisplay(widget.display);
     final resLabel = formatResolutionLabel(logicalRes.width, logicalRes.height);
     final virtualInfo = widget.virtualDisplayInfo;
-    final showDetach = widget.canDetach && (widget.selected || _hovered);
-    final showRemoveVirtual = virtualInfo != null &&
+    final hasDetachSlot = widget.canDetach;
+    final hasRemoveVirtualSlot = virtualInfo != null &&
         !virtualInfo.headless &&
-        widget.onRemoveVirtual != null &&
-        (widget.selected || _hovered);
+        widget.onRemoveVirtual != null;
 
     final Color bgColor;
     final Color borderColor;
     if (widget.selected) {
       bgColor = glass.isDark
-          ? const Color(0xFF232630)
+          ? const Color(0xFF2A2D38)
           : const Color(0xFFFFFFFF);
       borderColor = glass.isDark
-          ? const Color.fromRGBO(255, 255, 255, 0.14)
-          : const Color.fromRGBO(15, 23, 42, 0.10);
+          ? const Color.fromRGBO(255, 255, 255, 0.10)
+          : const Color.fromRGBO(0, 0, 0, 0.06);
     } else if (_hovered && widget.canSwitch) {
       bgColor = glass.isDark
-          ? const Color.fromRGBO(255, 255, 255, 0.07)
-          : const Color.fromRGBO(15, 23, 42, 0.05);
+          ? const Color.fromRGBO(255, 255, 255, 0.06)
+          : const Color.fromRGBO(15, 23, 42, 0.045);
       borderColor = Colors.transparent;
     } else {
       bgColor = Colors.transparent;
       borderColor = Colors.transparent;
     }
 
+    // Reserve fixed right padding & fixed-width action slots regardless of
+    // hover or selection state so display tabs NEVER jitter horizontally.
     Widget pill = AnimatedContainer(
-      duration: const Duration(milliseconds: 130),
+      duration: const Duration(milliseconds: 120),
       curve: Curves.easeOutCubic,
-      height: widget.selected ? 31 : 27,
-      margin: EdgeInsets.only(bottom: widget.selected ? 0 : 4),
+      height: 34,
+      margin: const EdgeInsets.only(top: 8),
       padding: EdgeInsets.only(
-        left: 10,
-        right: (showDetach || showRemoveVirtual) ? 6 : 10,
+        left: 12,
+        right: (hasDetachSlot || hasRemoveVirtualSlot) ? 6 : 12,
       ),
       decoration: BoxDecoration(
         color: bgColor,
-        borderRadius: widget.selected
-            ? const BorderRadius.vertical(top: Radius.circular(8))
-            : BorderRadius.circular(7),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(10)),
         border: widget.selected
             ? Border(
                 top: BorderSide(color: borderColor, width: 1),
                 left: BorderSide(color: borderColor, width: 1),
                 right: BorderSide(color: borderColor, width: 1),
               )
+            : null,
+        boxShadow: widget.selected && !glass.isDark
+            ? const [
+                BoxShadow(
+                  color: Color.fromRGBO(15, 23, 42, 0.04),
+                  blurRadius: 4,
+                  offset: Offset(0, -1),
+                ),
+              ]
             : null,
       ),
       child: Row(
@@ -1030,7 +1141,7 @@ class _DisplayTabPillState extends State<_DisplayTabPill> {
         children: [
           Icon(
             Icons.desktop_mac_outlined,
-            size: 12.5,
+            size: 13.5,
             color: widget.selected
                 ? glass.textPrimary
                 : (widget.canSwitch ? glass.textSecondary : glass.textMuted),
@@ -1039,9 +1150,11 @@ class _DisplayTabPillState extends State<_DisplayTabPill> {
           Text(
             label,
             style: TextStyle(
-              fontSize: 11.5,
+              fontSize: 12,
               fontWeight: widget.selected ? FontWeight.w600 : FontWeight.w500,
-              color: widget.canSwitch ? glass.textPrimary : glass.textMuted,
+              color: widget.selected
+                  ? glass.textPrimary
+                  : (widget.canSwitch ? glass.textSecondary : glass.textMuted),
               height: 1.1,
             ),
           ),
@@ -1069,18 +1182,7 @@ class _DisplayTabPillState extends State<_DisplayTabPill> {
               ),
             ),
           ],
-          if (resLabel.isNotEmpty) ...[
-            const SizedBox(width: 5),
-            Text(
-              resLabel,
-              style: glass.monoStyle(
-                fontSize: 10,
-                color:
-                    widget.selected ? glass.textSecondary : glass.textMuted,
-              ),
-            ),
-          ],
-          if (showDetach) ...[
+          if (hasDetachSlot) ...[
             const SizedBox(width: 4),
             Tooltip(
               message: l10n.displayDetachTooltip,
@@ -1093,30 +1195,37 @@ class _DisplayTabPillState extends State<_DisplayTabPill> {
                   key: VibeDisplayTabBar.detachButtonKey(widget.index),
                   behavior: HitTestBehavior.opaque,
                   onTap: widget.onDetach,
-                  child: Container(
-                    width: 18,
-                    height: 18,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: _detachHovered
-                          ? glass.brandOrbitStart
-                              .withAlpha(glass.isDark ? 85 : 40)
-                          : Colors.transparent,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(
-                      Icons.open_in_new_rounded,
-                      size: 11.5,
-                      color: _detachHovered
-                          ? glass.brandOrbitStart
-                          : glass.textSecondary,
+                  child: AnimatedOpacity(
+                    duration: const Duration(milliseconds: 120),
+                    opacity: (_hovered || _detachHovered)
+                        ? 1.0
+                        : (widget.selected ? 0.55 : 0.36),
+                    child: Container(
+                      width: 20,
+                      height: 20,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: _detachHovered
+                            ? (glass.isDark
+                                ? const Color.fromRGBO(255, 255, 255, 0.12)
+                                : const Color.fromRGBO(15, 23, 42, 0.08))
+                            : Colors.transparent,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.north_east_rounded,
+                        size: 12.5,
+                        color: _detachHovered
+                            ? glass.textPrimary
+                            : glass.textSecondary,
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
           ],
-          if (showRemoveVirtual) ...[
+          if (hasRemoveVirtualSlot) ...[
             const SizedBox(width: 2),
             Tooltip(
               message: l10n.displayVirtualRemoveTooltip,
@@ -1129,21 +1238,25 @@ class _DisplayTabPillState extends State<_DisplayTabPill> {
                   key: VibeDisplayTabBar.removeVirtualTabKey(virtualInfo.slot),
                   behavior: HitTestBehavior.opaque,
                   onTap: widget.onRemoveVirtual,
-                  child: Container(
-                    width: 18,
-                    height: 18,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: _removeHovered
-                          ? glass.amber.withAlpha(glass.isDark ? 75 : 38)
-                          : Colors.transparent,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(
-                      Icons.close_rounded,
-                      size: 12,
-                      color:
-                          _removeHovered ? glass.amber : glass.textSecondary,
+                  child: AnimatedOpacity(
+                    duration: const Duration(milliseconds: 120),
+                    opacity: (_hovered || _removeHovered) ? 1.0 : 0.45,
+                    child: Container(
+                      width: 20,
+                      height: 20,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: _removeHovered
+                            ? glass.amber.withAlpha(glass.isDark ? 75 : 38)
+                            : Colors.transparent,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.close_rounded,
+                        size: 12.5,
+                        color:
+                            _removeHovered ? glass.amber : glass.textSecondary,
+                      ),
                     ),
                   ),
                 ),
@@ -1259,8 +1372,8 @@ class _DetachDragPreviewOverlay extends StatelessWidget {
   }
 }
 
-class _AllDisplaysPill extends StatefulWidget {
-  const _AllDisplaysPill({
+class _AllDisplaysTab extends StatefulWidget {
+  const _AllDisplaysTab({
     super.key,
     required this.selected,
     required this.canSwitch,
@@ -1274,32 +1387,33 @@ class _AllDisplaysPill extends StatefulWidget {
   final VoidCallback? onTap;
 
   @override
-  State<_AllDisplaysPill> createState() => _AllDisplaysPillState();
+  State<_AllDisplaysTab> createState() => _AllDisplaysTabState();
 }
 
-class _AllDisplaysPillState extends State<_AllDisplaysPill> {
+class _AllDisplaysTabState extends State<_AllDisplaysTab> {
   bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
-    final bgColor = widget.selected
-        ? Color.alphaBlend(
-            glass.brandOrbitStart.withAlpha(glass.isDark ? 48 : 26),
-            glass.isDark
-                ? const Color.fromRGBO(28, 36, 56, 0.90)
-                : const Color.fromRGBO(255, 255, 255, 0.94),
-          )
-        : (_hovered && widget.canSwitch
-            ? (glass.isDark
-                ? const Color.fromRGBO(36, 46, 70, 0.84)
-                : const Color.fromRGBO(255, 255, 255, 0.88))
-            : (glass.isDark
-                ? const Color.fromRGBO(24, 32, 50, 0.72)
-                : const Color.fromRGBO(255, 255, 255, 0.68)));
-    final borderColor = widget.selected
-        ? glass.brandOrbitStart.withAlpha(glass.isDark ? 190 : 160)
-        : (glass.isDark ? glass.glassBorderInner : glass.glassBorderOuter);
+    final Color bgColor;
+    final Color borderColor;
+    if (widget.selected) {
+      bgColor = glass.isDark
+          ? const Color(0xFF2A2D38)
+          : const Color(0xFFFFFFFF);
+      borderColor = glass.isDark
+          ? const Color.fromRGBO(255, 255, 255, 0.10)
+          : const Color.fromRGBO(0, 0, 0, 0.06);
+    } else if (_hovered && widget.canSwitch) {
+      bgColor = glass.isDark
+          ? const Color.fromRGBO(255, 255, 255, 0.06)
+          : const Color.fromRGBO(15, 23, 42, 0.045);
+      borderColor = Colors.transparent;
+    } else {
+      bgColor = Colors.transparent;
+      borderColor = Colors.transparent;
+    }
 
     return Tooltip(
       message: context.vibeL10n.displayAllTooltip(widget.displayCount),
@@ -1313,37 +1427,60 @@ class _AllDisplaysPillState extends State<_AllDisplaysPill> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: Container(
-            height: 26,
-            padding: const EdgeInsets.symmetric(horizontal: 9),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            curve: Curves.easeOutCubic,
+            height: 34,
+            margin: const EdgeInsets.only(top: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 11),
             alignment: Alignment.center,
             decoration: BoxDecoration(
               color: bgColor,
-              borderRadius: BorderRadius.circular(glass.pillRadius),
-              border: Border.all(
-                color: borderColor,
-                width: widget.selected ? 1.1 : 0.9,
-              ),
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(10)),
+              border: widget.selected
+                  ? Border(
+                      top: BorderSide(color: borderColor, width: 1),
+                      left: BorderSide(color: borderColor, width: 1),
+                      right: BorderSide(color: borderColor, width: 1),
+                    )
+                  : null,
+              boxShadow: widget.selected && !glass.isDark
+                  ? const [
+                      BoxShadow(
+                        color: Color.fromRGBO(15, 23, 42, 0.04),
+                        blurRadius: 4,
+                        offset: Offset(0, -1),
+                      ),
+                    ]
+                  : null,
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
                 Icon(
                   Icons.grid_view_rounded,
-                  size: 12,
+                  size: 13,
                   color: widget.selected
-                      ? glass.brandOrbitStart
-                      : glass.textSecondary,
+                      ? glass.textPrimary
+                      : (widget.canSwitch
+                          ? glass.textSecondary
+                          : glass.textMuted),
                 ),
-                const SizedBox(width: 4),
+                const SizedBox(width: 5),
                 Text(
                   context.vibeL10n.displayAllLabel,
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 12,
                     fontWeight:
                         widget.selected ? FontWeight.w600 : FontWeight.w500,
-                    color:
-                        widget.canSwitch ? glass.textPrimary : glass.textMuted,
+                    color: widget.selected
+                        ? glass.textPrimary
+                        : (widget.canSwitch
+                            ? glass.textSecondary
+                            : glass.textMuted),
+                    height: 1.1,
                   ),
                 ),
               ],
@@ -1438,31 +1575,22 @@ class _AddVirtualDisplayMenuPillState
   Widget _buildPillButton(VibeGlassTheme glass) {
     final bgColor = _hovered
         ? (glass.isDark
-            ? const Color.fromRGBO(36, 46, 70, 0.86)
-            : const Color.fromRGBO(255, 255, 255, 0.92))
-        : (glass.isDark
-            ? const Color.fromRGBO(24, 32, 50, 0.65)
-            : const Color.fromRGBO(255, 255, 255, 0.64));
+            ? const Color.fromRGBO(255, 255, 255, 0.09)
+            : const Color.fromRGBO(15, 23, 42, 0.06))
+        : Colors.transparent;
 
-    return Container(
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 110),
       width: 26,
       height: 26,
       alignment: Alignment.center,
       decoration: BoxDecoration(
         color: bgColor,
-        borderRadius: BorderRadius.circular(glass.pillRadius),
-        border: Border.all(
-          color: _hovered
-              ? glass.brandOrbitStart.withAlpha(glass.isDark ? 120 : 90)
-              : (glass.isDark
-                  ? glass.glassBorderInner
-                  : glass.glassBorderOuter),
-          width: 0.9,
-        ),
+        borderRadius: BorderRadius.circular(7),
       ),
       child: Icon(
         Icons.add_rounded,
-        size: 14.5,
+        size: 16,
         color: _hovered ? glass.textPrimary : glass.textSecondary,
       ),
     );
@@ -1815,343 +1943,6 @@ class _AddVirtualDisplayMenuPillState
   }
 }
 
-enum _HiDpiMenuActionType { matchLocal, restoreOriginal, selectResolution }
-
-class _HiDpiMenuAction {
-  const _HiDpiMenuAction({
-    required this.type,
-    required this.width,
-    required this.height,
-  });
-
-  final _HiDpiMenuActionType type;
-  final int width;
-  final int height;
-}
-
-class _HiDpiResolutionCapsule extends StatefulWidget {
-  const _HiDpiResolutionCapsule({
-    super.key,
-    required this.activeDisplay,
-    this.physicalHiDpi,
-    required this.resolutions,
-    required this.localLogicalResolution,
-    required this.isVirtualDisplayResolution,
-    required this.isOriginalResolutionSet,
-    required this.isOriginalResolution,
-    required this.onChangeResolution,
-    this.onPopupMenuOpenChanged,
-  });
-
-  final Display activeDisplay;
-  final bool? physicalHiDpi;
-  final List<Resolution> resolutions;
-  final Resolution? localLogicalResolution;
-  final bool isVirtualDisplayResolution;
-  final bool isOriginalResolutionSet;
-  final bool isOriginalResolution;
-  final void Function(int width, int height)? onChangeResolution;
-  final ValueChanged<bool>? onPopupMenuOpenChanged;
-
-  @override
-  State<_HiDpiResolutionCapsule> createState() =>
-      _HiDpiResolutionCapsuleState();
-}
-
-class _HiDpiResolutionCapsuleState extends State<_HiDpiResolutionCapsule> {
-  bool _hovered = false;
-  bool _menuOpen = false;
-
-  void _setMenuOpen(bool open) {
-    if (_menuOpen == open) return;
-    _menuOpen = open;
-    widget.onPopupMenuOpenChanged?.call(open);
-  }
-
-  @override
-  void dispose() {
-    if (_menuOpen) {
-      _menuOpen = false;
-      widget.onPopupMenuOpenChanged?.call(false);
-    }
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final glass = VibeGlassTheme.of(context);
-    final currentLogical = logicalResolutionOfDisplay(widget.activeDisplay);
-    final currentLabel =
-        formatResolutionLabel(currentLogical.width, currentLogical.height);
-    final isHiDpi =
-        widget.physicalHiDpi ?? isDisplayHiDpi(widget.activeDisplay);
-
-    final bestFit = pickBestFitResolution(
-      widget.localLogicalResolution,
-      widget.resolutions,
-      isVirtualDisplay: widget.isVirtualDisplayResolution,
-    );
-    final alreadyMatched = isCurrentResolutionMatched(
-      currentDisplay: widget.activeDisplay,
-      targetResolution: bestFit,
-      isPhysicalHiDpi: isHiDpi,
-    );
-    final canRestoreOriginal = widget.isOriginalResolutionSet &&
-        !widget.isOriginalResolution &&
-        widget.activeDisplay.originalWidth > 0 &&
-        widget.activeDisplay.originalHeight > 0;
-
-    final surfaceColor = _hovered
-        ? (glass.isDark
-            ? const Color.fromRGBO(34, 44, 68, 0.90)
-            : const Color.fromRGBO(255, 255, 255, 0.94))
-        : (glass.isDark
-            ? const Color.fromRGBO(22, 30, 48, 0.82)
-            : const Color.fromRGBO(255, 255, 255, 0.84));
-
-    final l10n = context.vibeL10n;
-    return Tooltip(
-      message: l10n.displayHiDpiTooltip,
-      waitDuration: const Duration(milliseconds: 450),
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
-        child: PopupMenuButton<_HiDpiMenuAction>(
-          tooltip: '',
-          padding: EdgeInsets.zero,
-          constraints: const BoxConstraints(minWidth: 230, maxWidth: 340),
-          offset: const Offset(0, 32),
-          color: glass.isDark
-              ? const Color(0xFF1A2236)
-              : const Color(0xFFFBFCFF),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-            side: BorderSide(
-              color: glass.isDark
-                  ? glass.glassBorderInner
-                  : glass.glassBorderOuter,
-            ),
-          ),
-          onOpened: () => _setMenuOpen(true),
-          onCanceled: () => _setMenuOpen(false),
-          onSelected: (action) {
-            _setMenuOpen(false);
-            widget.onChangeResolution?.call(action.width, action.height);
-          },
-          itemBuilder: (ctx) {
-            final menuL10n = ctx.vibeL10n;
-            final items = <PopupMenuEntry<_HiDpiMenuAction>>[];
-            if (bestFit != null) {
-              final targetLabel =
-                  formatResolutionLabel(bestFit.width, bestFit.height);
-              items.add(
-                PopupMenuItem<_HiDpiMenuAction>(
-                  key: VibeDisplayTabBar.hidpiMatchLocalKey,
-                  enabled: !alreadyMatched,
-                  height: 36,
-                  value: _HiDpiMenuAction(
-                    type: _HiDpiMenuActionType.matchLocal,
-                    width: bestFit.width,
-                    height: bestFit.height,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        alreadyMatched
-                            ? Icons.check_circle_rounded
-                            : Icons.fit_screen_rounded,
-                        size: 15,
-                        color: alreadyMatched
-                            ? glass.mint
-                            : glass.brandOrbitStart,
-                      ),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(
-                          alreadyMatched
-                              ? menuL10n.displayHiDpiMatched(targetLabel)
-                              : menuL10n.displayHiDpiMatch(targetLabel),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: glass.textPrimary,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            }
-            if (canRestoreOriginal) {
-              final origLabel = formatResolutionLabel(
-                widget.activeDisplay.originalWidth,
-                widget.activeDisplay.originalHeight,
-              );
-              items.add(
-                PopupMenuItem<_HiDpiMenuAction>(
-                  key: VibeDisplayTabBar.hidpiRestoreOriginalKey,
-                  height: 36,
-                  value: _HiDpiMenuAction(
-                    type: _HiDpiMenuActionType.restoreOriginal,
-                    width: widget.activeDisplay.originalWidth,
-                    height: widget.activeDisplay.originalHeight,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.settings_backup_restore_rounded,
-                        size: 15,
-                        color: glass.amber,
-                      ),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(
-                          menuL10n.displayHiDpiRestore(origLabel),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: glass.textPrimary,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            }
-            if (items.isNotEmpty && widget.resolutions.isNotEmpty) {
-              items.add(const PopupMenuDivider(height: 8));
-            }
-            for (final r in widget.resolutions) {
-              final isCurrent = r.width == currentLogical.width &&
-                  r.height == currentLogical.height;
-              items.add(
-                PopupMenuItem<_HiDpiMenuAction>(
-                  enabled: !(isCurrent && isHiDpi),
-                  height: 32,
-                  value: _HiDpiMenuAction(
-                    type: _HiDpiMenuActionType.selectResolution,
-                    width: r.width,
-                    height: r.height,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      SizedBox(
-                        width: 16,
-                        child: isCurrent
-                            ? Icon(
-                                Icons.check_rounded,
-                                size: 14,
-                                color: glass.brandOrbitStart,
-                              )
-                            : null,
-                      ),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          formatResolutionLabel(r.width, r.height),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: glass.monoStyle(
-                            fontSize: 12,
-                            color: isCurrent
-                                ? glass.textPrimary
-                                : glass.textSecondary,
-                            fontWeight:
-                                isCurrent ? FontWeight.w700 : FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            }
-            return items;
-          },
-          child: Container(
-            height: 26,
-            padding: const EdgeInsets.symmetric(horizontal: 9),
-            decoration: BoxDecoration(
-              color: surfaceColor,
-              borderRadius: BorderRadius.circular(glass.pillRadius),
-              border: Border.all(
-                color: canRestoreOriginal
-                    ? glass.amber.withAlpha(glass.isDark ? 150 : 120)
-                    : (glass.isDark
-                        ? glass.glassBorderInner
-                        : glass.glassBorderOuter),
-                width: 0.9,
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                if (canRestoreOriginal) ...[
-                  Container(
-                    width: 5.5,
-                    height: 5.5,
-                    decoration: BoxDecoration(
-                      color: glass.amber,
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                  const SizedBox(width: 5),
-                ],
-                Text(
-                  currentLabel.isNotEmpty
-                      ? currentLabel
-                      : l10n.displayResolutionFallback,
-                  style: glass.monoStyle(
-                    fontSize: 11,
-                    color: glass.textPrimary,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(width: 5),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 5,
-                    vertical: 1,
-                  ),
-                  decoration: BoxDecoration(
-                    color: isHiDpi ? glass.brandSoft : glass.amberSoft,
-                    borderRadius: BorderRadius.circular(glass.pillRadius),
-                  ),
-                  child: Text(
-                    isHiDpi ? 'HiDPI' : '1x',
-                    style: glass.monoStyle(
-                      fontSize: 9.5,
-                      color: isHiDpi ? glass.brandOrbitStart : glass.amber,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 2),
-                Icon(
-                  Icons.keyboard_arrow_down_rounded,
-                  size: 14,
-                  color: glass.textMuted,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _EscapedInputPill extends StatefulWidget {
   const _EscapedInputPill({
     super.key,
@@ -2223,28 +2014,51 @@ class _EscapedInputPillState extends State<_EscapedInputPill> {
   }
 }
 
-class _SessionDurationLabel extends StatefulWidget {
-  const _SessionDurationLabel({
-    required this.startedAt,
+class _MinimalSignalTimerSlot extends StatefulWidget {
+  const _MinimalSignalTimerSlot({
+    super.key,
+    required this.qualityMonitorModel,
+    required this.sessionStartedAt,
+    required this.diagnosticsOpen,
     this.onTap,
   });
 
-  final DateTime startedAt;
+  final QualityMonitorModel? qualityMonitorModel;
+  final DateTime? sessionStartedAt;
+  final bool diagnosticsOpen;
   final VoidCallback? onTap;
 
   @override
-  State<_SessionDurationLabel> createState() => _SessionDurationLabelState();
+  State<_MinimalSignalTimerSlot> createState() =>
+      _MinimalSignalTimerSlotState();
 }
 
-class _SessionDurationLabelState extends State<_SessionDurationLabel> {
+class _MinimalSignalTimerSlotState extends State<_MinimalSignalTimerSlot> {
   Timer? _timer;
+  bool _hovered = false;
 
   @override
   void initState() {
     super.initState();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
-    });
+    _syncTimer();
+  }
+
+  @override
+  void didUpdateWidget(covariant _MinimalSignalTimerSlot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.sessionStartedAt != widget.sessionStartedAt) {
+      _syncTimer();
+    }
+  }
+
+  void _syncTimer() {
+    _timer?.cancel();
+    _timer = null;
+    if (widget.sessionStartedAt != null) {
+      _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) setState(() {});
+      });
+    }
   }
 
   @override
@@ -2253,8 +2067,8 @@ class _SessionDurationLabelState extends State<_SessionDurationLabel> {
     super.dispose();
   }
 
-  String _formatElapsed() {
-    final elapsed = DateTime.now().difference(widget.startedAt);
+  String _formatElapsed(DateTime startedAt) {
+    final elapsed = DateTime.now().difference(startedAt);
     final totalSecs = elapsed.inSeconds < 0 ? 0 : elapsed.inSeconds;
     final h = (totalSecs ~/ 3600).toString().padLeft(2, '0');
     final m = ((totalSecs % 3600) ~/ 60).toString().padLeft(2, '0');
@@ -2262,23 +2076,196 @@ class _SessionDurationLabelState extends State<_SessionDurationLabel> {
     return '$h:$m:$s';
   }
 
-  @override
-  Widget build(BuildContext context) {
+  VibeMetricSeverity _worstSeverity(
+    VibeMetricSeverity a,
+    VibeMetricSeverity b,
+    VibeMetricSeverity c,
+  ) {
+    if (a == VibeMetricSeverity.critical ||
+        b == VibeMetricSeverity.critical ||
+        c == VibeMetricSeverity.critical) {
+      return VibeMetricSeverity.critical;
+    }
+    if (a == VibeMetricSeverity.warn ||
+        b == VibeMetricSeverity.warn ||
+        c == VibeMetricSeverity.warn) {
+      return VibeMetricSeverity.warn;
+    }
+    return VibeMetricSeverity.normal;
+  }
+
+  Widget _buildContent(BuildContext context) {
     final glass = VibeGlassTheme.of(context);
-    final text = Text(
-      _formatElapsed(),
-      style: glass.monoStyle(
-        fontSize: 11,
-        color: glass.textSecondary,
-        fontWeight: FontWeight.w500,
+    final l10n = context.vibeL10n;
+    final model = widget.qualityMonitorModel;
+
+    int? rttMs;
+    VibeMetricSeverity severity = VibeMetricSeverity.normal;
+    bool showLatencyInline = false;
+
+    if (model != null) {
+      final data = model.data;
+      final transport = model.hudTransportLabel(l10n);
+      final isDirectRoute = resolveIsDirectRoute(transportLabel: transport);
+      final qosDegraded = data.qosDegraded && isDirectRoute == true;
+
+      rttMs = data.delayMs ??
+          (data.delay != null ? int.tryParse(data.delay!.trim()) : null);
+      final rttSeverity = classifyRttSeverity(rttMs);
+      final frmSeverity = classifyFrameDelaySeverity(data.frameDelayMs);
+      final lossSeverity = classifyPacketLossSeverity(data.packetLossPct);
+      severity = qosDegraded
+          ? VibeMetricSeverity.critical
+          : _worstSeverity(rttSeverity, frmSeverity, lossSeverity);
+      showLatencyInline = model.show && rttMs != null;
+    }
+
+    final (Color signalColor, int activeBars) = switch (severity) {
+      VibeMetricSeverity.critical => (glass.coral, 1),
+      VibeMetricSeverity.warn => (glass.amber, 2),
+      VibeMetricSeverity.normal => (glass.mint, 3),
+    };
+
+    final Color bg = widget.diagnosticsOpen
+        ? (glass.isDark
+            ? const Color.fromRGBO(255, 255, 255, 0.12)
+            : const Color.fromRGBO(15, 23, 42, 0.08))
+        : (_hovered
+            ? (glass.isDark
+                ? const Color.fromRGBO(255, 255, 255, 0.07)
+                : const Color.fromRGBO(15, 23, 42, 0.05))
+            : Colors.transparent);
+
+    final monoBase = glass
+        .monoStyle(
+          fontSize: 11.5,
+          color: glass.textSecondary,
+          fontWeight: FontWeight.w500,
+        )
+        .copyWith(fontFeatures: const [ui.FontFeature.tabularFigures()]);
+
+    final latencyColor = switch (severity) {
+      VibeMetricSeverity.critical => glass.coral,
+      VibeMetricSeverity.warn => glass.amber,
+      VibeMetricSeverity.normal => glass.textSecondary,
+    };
+
+    final child = AnimatedContainer(
+      duration: const Duration(milliseconds: 110),
+      height: 26,
+      padding: const EdgeInsets.symmetric(horizontal: 7),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(7),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          _SignalBarsIcon(
+            activeBars: activeBars,
+            activeColor: signalColor,
+            inactiveColor: glass.isDark
+                ? const Color.fromRGBO(255, 255, 255, 0.18)
+                : const Color.fromRGBO(15, 23, 42, 0.16),
+          ),
+          if (showLatencyInline) ...[
+            const SizedBox(width: 6),
+            Text(
+              '${rttMs}ms',
+              style: monoBase.copyWith(
+                color: latencyColor,
+                fontWeight: severity == VibeMetricSeverity.normal
+                    ? FontWeight.w500
+                    : FontWeight.w600,
+              ),
+            ),
+          ],
+          if (widget.sessionStartedAt != null) ...[
+            if (showLatencyInline) ...[
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 5),
+                child: Text(
+                  '·',
+                  style: monoBase.copyWith(color: glass.textMuted),
+                ),
+              ),
+            ] else
+              const SizedBox(width: 6),
+            Text(
+              _formatElapsed(widget.sessionStartedAt!),
+              style: monoBase,
+            ),
+          ],
+        ],
       ),
     );
-    if (widget.onTap == null) return text;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: text,
+
+    if (widget.onTap == null) return child;
+    return Tooltip(
+      message: l10n.hudClickForDiagnosticsTooltip,
+      waitDuration: const Duration(milliseconds: 400),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: child,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final model = widget.qualityMonitorModel;
+    if (model == null) {
+      return _buildContent(context);
+    }
+    return ListenableBuilder(
+      listenable: model,
+      builder: (context, _) => _buildContent(context),
+    );
+  }
+}
+
+class _SignalBarsIcon extends StatelessWidget {
+  const _SignalBarsIcon({
+    required this.activeBars,
+    required this.activeColor,
+    required this.inactiveColor,
+  });
+
+  final int activeBars;
+  final Color activeColor;
+  final Color inactiveColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 13,
+      height: 12,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          _bar(height: 5.0, active: activeBars >= 1),
+          _bar(height: 8.5, active: activeBars >= 2),
+          _bar(height: 12.0, active: activeBars >= 3),
+        ],
+      ),
+    );
+  }
+
+  Widget _bar({required double height, required bool active}) {
+    return Container(
+      width: 2.6,
+      height: height,
+      decoration: BoxDecoration(
+        color: active ? activeColor : inactiveColor,
+        borderRadius: BorderRadius.circular(1.3),
       ),
     );
   }
@@ -2328,40 +2315,50 @@ class _ControlCenterCapsuleButtonState
           onTap: widget.onPressed,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 120),
-            height: 26,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
+            height: 28,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
             decoration: BoxDecoration(
               gradient: active ? glass.primaryCtaGradient : null,
               color: active
                   ? null
                   : (_hovered
                       ? (glass.isDark
-                          ? const Color.fromRGBO(255, 255, 255, 0.14)
-                          : const Color.fromRGBO(255, 255, 255, 0.96))
+                          ? const Color.fromRGBO(255, 255, 255, 0.16)
+                          : const Color.fromRGBO(255, 255, 255, 0.98))
                       : (glass.isDark
-                          ? const Color.fromRGBO(255, 255, 255, 0.08)
-                          : const Color.fromRGBO(255, 255, 255, 0.78))),
+                          ? const Color.fromRGBO(255, 255, 255, 0.10)
+                          : const Color.fromRGBO(255, 255, 255, 0.86))),
               borderRadius: BorderRadius.circular(999),
               border: Border.all(
                 color: active
                     ? glass.primaryCtaTopHighlight
                     : (glass.isDark
-                        ? const Color.fromRGBO(255, 255, 255, 0.14)
-                        : const Color.fromRGBO(15, 23, 42, 0.10)),
+                        ? const Color.fromRGBO(255, 255, 255, 0.15)
+                        : const Color.fromRGBO(15, 23, 42, 0.09)),
                 width: 0.9,
               ),
+              boxShadow: !active && !glass.isDark
+                  ? const [
+                      BoxShadow(
+                        color: Color.fromRGBO(15, 23, 42, 0.05),
+                        blurRadius: 6,
+                        offset: Offset(0, 1),
+                      ),
+                    ]
+                  : null,
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.tune_rounded, size: 12.5, color: fg),
-                const SizedBox(width: 5),
+                Icon(Icons.tune_rounded, size: 13.5, color: fg),
+                const SizedBox(width: 6),
                 Text(
                   l10n.ccTitle,
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 12,
                     fontWeight: FontWeight.w600,
                     color: fg,
+                    height: 1.1,
                   ),
                 ),
               ],

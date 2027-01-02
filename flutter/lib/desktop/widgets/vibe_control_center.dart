@@ -21,6 +21,72 @@ import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
+/// Single source of truth for toggling macOS remote privacy shield from either
+/// the Control Center menu or the unified top-bar shield button.
+void toggleVibePrivacyMode({
+  required String id,
+  required FFI ffi,
+  required bool targetOn,
+}) {
+  final ffiModel = ffi.ffiModel;
+  final pi = ffiModel.pi;
+  final sessionId = ffi.sessionId;
+  final privacyModeState = PrivacyModeState.find(id);
+  final hasPerm = ffiModel.permissions['privacy_mode'] != false;
+  if (ffiModel.viewOnly) return;
+  if (targetOn && !hasPerm) return;
+  if (!hasPerm && privacyModeState.isEmpty) return;
+
+  bool checkDisplayAllowed(String implKey) {
+    if (!targetOn ||
+        allowDisplaySwitchInPrivacyMode(pi, implKey) ||
+        (pi.currentDisplay == 0 &&
+            !bind.sessionIsMultiUiSession(sessionId: sessionId))) {
+      return true;
+    }
+    msgBox(
+      sessionId,
+      'custom-nook-nocancel-hasclose',
+      'info',
+      VibeL10n.current.ccPrivacySwitchToPrimaryFirst,
+      '',
+      ffi.dialogManager,
+    );
+    return false;
+  }
+
+  final privacyModeImpls =
+      pi.platformAdditions[kPlatformAdditionsSupportedPrivacyModeImpl]
+          as List<dynamic>?;
+  if (privacyModeImpls == null) {
+    if (!checkDisplayAllowed(kPrivacyModeImplMag)) return;
+    togglePrivacyModeTime = DateTime.now();
+    ffiModel.recordManualPrivacyToggleIntent(targetOn);
+    unawaited(
+      bind.sessionToggleOption(sessionId: sessionId, value: 'privacy-mode'),
+    );
+    return;
+  }
+  if (privacyModeImpls.isEmpty) return;
+
+  String implKey;
+  if (!targetOn && privacyModeState.isNotEmpty) {
+    implKey = privacyModeState.value;
+  } else {
+    implKey = (privacyModeImpls.first as List<dynamic>)[0] as String;
+  }
+  if (!checkDisplayAllowed(implKey)) return;
+  togglePrivacyModeTime = DateTime.now();
+  ffiModel.recordManualPrivacyToggleIntent(targetOn);
+  unawaited(
+    bind.sessionTogglePrivacyMode(
+      sessionId: sessionId,
+      implKey: implKey,
+      on: targetOn,
+    ),
+  );
+}
+
 /// Session-wired macOS floating star-core orb + 5-group Liquid Glass Control
 /// Center (M03) that replaces the legacy `RemoteToolbar` on macOS default
 /// desktop sessions.
@@ -39,6 +105,8 @@ class VibeFloatingControlCenter extends StatefulWidget {
     required this.onHotkeyRecordingChanged,
     this.onEnsureGrabInputSource,
     this.onOpenPortForward,
+    this.onOpenDiagnostics,
+    this.onCopyDiagnostics,
     this.onNativeMetalConfigChanged,
     this.onDisconnect,
     this.onSwitchNextDisplay,
@@ -63,6 +131,8 @@ class VibeFloatingControlCenter extends StatefulWidget {
   final ValueChanged<bool> onHotkeyRecordingChanged;
   final Future<void> Function()? onEnsureGrabInputSource;
   final VoidCallback? onOpenPortForward;
+  final VoidCallback? onOpenDiagnostics;
+  final VoidCallback? onCopyDiagnostics;
   final VoidCallback? onNativeMetalConfigChanged;
   final VoidCallback? onDisconnect;
   final VoidCallback? onSwitchNextDisplay;
@@ -405,63 +475,7 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
   }
 
   void _handleTogglePrivacyMode(bool targetOn) {
-    final ffiModel = widget.ffi.ffiModel;
-    final pi = ffiModel.pi;
-    final sessionId = widget.ffi.sessionId;
-    final privacyModeState = PrivacyModeState.find(widget.id);
-    final hasPerm = ffiModel.permissions['privacy_mode'] != false;
-    if (ffiModel.viewOnly) return;
-    if (targetOn && !hasPerm) return;
-    if (!hasPerm && privacyModeState.isEmpty) return;
-
-    bool checkDisplayAllowed(String implKey) {
-      if (!targetOn ||
-          allowDisplaySwitchInPrivacyMode(pi, implKey) ||
-          (pi.currentDisplay == 0 &&
-              !bind.sessionIsMultiUiSession(sessionId: sessionId))) {
-        return true;
-      }
-      msgBox(
-        sessionId,
-        'custom-nook-nocancel-hasclose',
-        'info',
-        VibeL10n.current.ccPrivacySwitchToPrimaryFirst,
-        '',
-        widget.ffi.dialogManager,
-      );
-      return false;
-    }
-
-    final privacyModeImpls =
-        pi.platformAdditions[kPlatformAdditionsSupportedPrivacyModeImpl]
-            as List<dynamic>?;
-    if (privacyModeImpls == null) {
-      if (!checkDisplayAllowed(kPrivacyModeImplMag)) return;
-      togglePrivacyModeTime = DateTime.now();
-      ffiModel.recordManualPrivacyToggleIntent(targetOn);
-      unawaited(
-        bind.sessionToggleOption(sessionId: sessionId, value: 'privacy-mode'),
-      );
-      return;
-    }
-    if (privacyModeImpls.isEmpty) return;
-
-    String implKey;
-    if (!targetOn && privacyModeState.isNotEmpty) {
-      implKey = privacyModeState.value;
-    } else {
-      implKey = (privacyModeImpls.first as List<dynamic>)[0] as String;
-    }
-    if (!checkDisplayAllowed(implKey)) return;
-    togglePrivacyModeTime = DateTime.now();
-    ffiModel.recordManualPrivacyToggleIntent(targetOn);
-    unawaited(
-      bind.sessionTogglePrivacyMode(
-        sessionId: sessionId,
-        implKey: implKey,
-        on: targetOn,
-      ),
-    );
+    toggleVibePrivacyMode(id: widget.id, ffi: widget.ffi, targetOn: targetOn);
   }
 
   Future<void> _handleToggleMute(bool enabled) async {
@@ -561,13 +575,12 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
     return Obx(() {
       final isFullscreen = stateGlobal.fullscreen.value;
       final privacyActive = privacyModeState.value.isNotEmpty;
-      final hasPrivacyPerm = ffiModel.permissions['privacy_mode'] != false;
-      final privacyImpls =
-          pi.platformAdditions[kPlatformAdditionsSupportedPrivacyModeImpl]
-              as List<dynamic>?;
-      final privacyAvailable = !ffiModel.viewOnly &&
-          (hasPrivacyPerm || privacyActive) &&
-          (privacyImpls == null || privacyImpls.isNotEmpty);
+      final privacyAvailable = isVibePrivacyModeAvailable(
+        viewOnly: ffiModel.viewOnly,
+        permissions: ffiModel.permissions,
+        platformAdditions: pi.platformAdditions,
+        privacyActive: privacyActive,
+      );
       final muteAvailable = ffiModel.permissions['audio'] != false;
       final lockAvailable =
           ffiModel.keyboard && !ffiModel.isPeerAndroid && !ffiModel.viewOnly;
@@ -686,6 +699,18 @@ class _VibeFloatingControlCenterState extends State<VibeFloatingControlCenter> {
           activePortForwardCount: widget.activePortForwardCount,
           onOpenFileTransfer: () => _openCompanionTool(isFileTransfer: true),
           onOpenTerminal: () => _openCompanionTool(isTerminal: true),
+          onOpenDiagnostics: widget.onOpenDiagnostics == null
+              ? null
+              : () {
+                  widget.onExpandedChanged(false);
+                  widget.onOpenDiagnostics!();
+                },
+          onCopyDiagnostics: widget.onCopyDiagnostics == null
+              ? null
+              : () {
+                  widget.onExpandedChanged(false);
+                  widget.onCopyDiagnostics!();
+                },
           onToggleHud: _handleToggleHud,
         );
       }
@@ -749,6 +774,8 @@ class VibeControlCenterView extends StatefulWidget {
     required this.onOpenPortForward,
     required this.onOpenFileTransfer,
     required this.onOpenTerminal,
+    this.onOpenDiagnostics,
+    this.onCopyDiagnostics,
     required this.onToggleHud,
     this.activeDisplay,
     this.activeDisplayPhysicalHiDpi,
@@ -850,6 +877,8 @@ class VibeControlCenterView extends StatefulWidget {
   final VoidCallback onOpenPortForward;
   final VoidCallback onOpenFileTransfer;
   final VoidCallback onOpenTerminal;
+  final VoidCallback? onOpenDiagnostics;
+  final VoidCallback? onCopyDiagnostics;
   final ValueChanged<bool> onToggleHud;
   final int activePortForwardCount;
   final Duration idleDockDuration;
@@ -878,6 +907,7 @@ class VibeControlCenterView extends StatefulWidget {
   static const Key hidpiRowKey = Key('vibe_cc_hidpi_row');
   static const Key hidpiMatchButtonKey = Key('vibe_cc_hidpi_match');
   static const Key hidpiRestoreButtonKey = Key('vibe_cc_hidpi_restore');
+  static const Key resolutionSelectorKey = Key('vibe_cc_resolution_selector');
   static const Key autoMatchHiDpiSwitchKey = Key('vibe_cc_auto_hidpi_switch');
   static const Key backupRelaySwitchKey = Key('vibe_cc_backup_relay_switch');
 
@@ -899,6 +929,9 @@ class VibeControlCenterView extends StatefulWidget {
   static const Key portForwardButtonKey = Key('vibe_cc_dev_port_forward');
   static const Key fileTransferButtonKey = Key('vibe_cc_dev_file_transfer');
   static const Key terminalButtonKey = Key('vibe_cc_dev_terminal');
+  static const Key diagnosticsButtonKey = Key('vibe_cc_dev_diagnostics');
+  static const Key copyDiagnosticsButtonKey =
+      Key('vibe_cc_dev_copy_diagnostics');
   static const Key hudSwitchKey = Key('vibe_cc_dev_hud_switch');
 
   @override
@@ -979,12 +1012,12 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
         edgeTop + 43.0 + (hasSwitchDisplayRow ? 34.0 : 0.0);
     const double rowHeight = 34.0;
     final (int index, double estimatedHeight) = switch (_activeSubmenu) {
-      VibeControlCenterSubmenu.quality => (0, 340.0),
+      VibeControlCenterSubmenu.quality => (0, 390.0),
       VibeControlCenterSubmenu.window => (1, 220.0),
       VibeControlCenterSubmenu.audio => (2, 160.0),
       VibeControlCenterSubmenu.security => (3, 250.0),
       VibeControlCenterSubmenu.keyboard => (4, 260.0),
-      VibeControlCenterSubmenu.devTools => (5, 220.0),
+      VibeControlCenterSubmenu.devTools => (5, 310.0),
     };
     final double triggerTop = triggerListStart + index * rowHeight;
     // Align the submenu panel slightly above its trigger row so straight
@@ -1429,93 +1462,215 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
     final effectiveHiDpi =
         widget.activeDisplayPhysicalHiDpi ?? isDisplayHiDpi(display);
     final hidpiBadgeLabel = effectiveHiDpi ? 'HiDPI' : '1x';
+    final showManualResolutionPicker =
+        widget.resolutions.length > 1 && widget.onChangeResolution != null;
 
-    return Row(
+    return Column(
       key: VibeControlCenterView.hidpiRowKey,
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Flexible(
-                    child: Text(
-                      l10n.ccHiDpiTitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: glass.textPrimary,
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          l10n.ccHiDpiTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: glass.textPrimary,
+                          ),
+                        ),
                       ),
-                    ),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5.5,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: effectiveHiDpi
+                              ? glass.mintSoft
+                              : glass.surfaceInset,
+                          borderRadius: BorderRadius.circular(5),
+                          border: Border.all(
+                            color: effectiveHiDpi
+                                ? glass.mint.withAlpha(90)
+                                : glass.borderHairline,
+                            width: 0.75,
+                          ),
+                        ),
+                        child: Text(
+                          hidpiBadgeLabel,
+                          style: glass.monoStyle(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                            color: effectiveHiDpi
+                                ? glass.mint
+                                : glass.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 5.5,
-                      vertical: 1.5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: effectiveHiDpi ? glass.mintSoft : glass.surfaceInset,
-                      borderRadius: BorderRadius.circular(5),
-                      border: Border.all(
-                        color: effectiveHiDpi
-                            ? glass.mint.withAlpha(90)
-                            : glass.borderHairline,
-                        width: 0.75,
-                      ),
-                    ),
-                    child: Text(
-                      hidpiBadgeLabel,
+                  if (currentLabel.isNotEmpty)
+                    Text(
+                      l10n.ccHiDpiCurrent(currentLabel),
                       style: glass.monoStyle(
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w700,
-                        color:
-                            effectiveHiDpi ? glass.mint : glass.textSecondary,
+                        fontSize: 10.5,
+                        color: glass.textSecondary,
                       ),
                     ),
-                  ),
                 ],
               ),
-              if (currentLabel.isNotEmpty)
-                Text(
-                  l10n.ccHiDpiCurrent(currentLabel),
-                  style: glass.monoStyle(
-                    fontSize: 10.5,
+            ),
+            if (canRestore) ...[
+              _CompactActionPill(
+                key: VibeControlCenterView.hidpiRestoreButtonKey,
+                label: l10n.ccHiDpiRestore,
+                tint: glass.textSecondary,
+                softBg: glass.surfaceInset,
+                onPressed: widget.onChangeResolution == null
+                    ? null
+                    : () => widget.onChangeResolution!(
+                          display.originalWidth,
+                          display.originalHeight,
+                        ),
+              ),
+              const SizedBox(width: 6),
+            ],
+            if (bestFit != null)
+              _CompactActionPill(
+                key: VibeControlCenterView.hidpiMatchButtonKey,
+                label: matched ? l10n.ccHiDpiMatched : l10n.ccHiDpiMatch,
+                tint: matched ? glass.mint : glass.textPrimary,
+                softBg: matched ? glass.mintSoft : glass.surfaceInset,
+                onPressed: matched || widget.onChangeResolution == null
+                    ? null
+                    : () => widget.onChangeResolution!(
+                          bestFit.width,
+                          bestFit.height,
+                        ),
+              ),
+          ],
+        ),
+        if (showManualResolutionPicker) ...[
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  l10n.ccResolutionSelectLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
                     color: glass.textSecondary,
                   ),
                 ),
+              ),
+              PopupMenuButton<Resolution>(
+                key: VibeControlCenterView.resolutionSelectorKey,
+                tooltip: '',
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 168, maxWidth: 220),
+                offset: const Offset(0, 28),
+                color: glass.isDark
+                    ? const Color(0xFF1A1E29)
+                    : const Color(0xFFFBFCFF),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(color: glass.borderHairline),
+                ),
+                onSelected: (r) =>
+                    widget.onChangeResolution?.call(r.width, r.height),
+                itemBuilder: (_) {
+                  return [
+                    for (final r in widget.resolutions)
+                      () {
+                        final isCurrent = r.width == currentLogical.width &&
+                            r.height == currentLogical.height;
+                        return PopupMenuItem<Resolution>(
+                          value: r,
+                          height: 30,
+                          enabled: !(isCurrent && effectiveHiDpi),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              SizedBox(
+                                width: 15,
+                                child: isCurrent
+                                    ? Icon(
+                                        Icons.check_rounded,
+                                        size: 13.5,
+                                        color: glass.textPrimary,
+                                      )
+                                    : null,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                formatResolutionLabel(r.width, r.height),
+                                style: glass.monoStyle(
+                                  fontSize: 11.5,
+                                  color: isCurrent
+                                      ? glass.textPrimary
+                                      : glass.textSecondary,
+                                  fontWeight: isCurrent
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }(),
+                  ];
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: glass.surfaceInset,
+                    borderRadius: BorderRadius.circular(7),
+                    border: Border.all(color: glass.borderHairline, width: 0.8),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        currentLabel.isNotEmpty
+                            ? currentLabel
+                            : l10n.displayResolutionFallback,
+                        style: glass.monoStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: glass.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        size: 13.5,
+                        color: glass.textSecondary,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ],
           ),
-        ),
-        if (canRestore) ...[
-          _CompactActionPill(
-            key: VibeControlCenterView.hidpiRestoreButtonKey,
-            label: l10n.ccHiDpiRestore,
-            tint: glass.textSecondary,
-            softBg: glass.surfaceInset,
-            onPressed: widget.onChangeResolution == null
-                ? null
-                : () => widget.onChangeResolution!(
-                      display.originalWidth,
-                      display.originalHeight,
-                    ),
-          ),
-          const SizedBox(width: 6),
         ],
-        if (bestFit != null)
-          _CompactActionPill(
-            key: VibeControlCenterView.hidpiMatchButtonKey,
-            label: matched ? l10n.ccHiDpiMatched : l10n.ccHiDpiMatch,
-            tint: matched ? glass.mint : glass.textPrimary,
-            softBg: matched ? glass.mintSoft : glass.surfaceInset,
-            onPressed: matched || widget.onChangeResolution == null
-                ? null
-                : () =>
-                    widget.onChangeResolution!(bestFit.width, bestFit.height),
-          ),
       ],
     );
   }
@@ -1765,6 +1920,26 @@ class _VibeControlCenterViewState extends State<VibeControlCenterView> {
           label: l10n.ccTerminal,
           onTap: widget.onOpenTerminal,
         ),
+        if (widget.onOpenDiagnostics != null ||
+            widget.onCopyDiagnostics != null) ...[
+          Divider(height: 16, color: glass.borderHairline),
+          if (widget.onOpenDiagnostics != null)
+            _CascadingActionRow(
+              key: VibeControlCenterView.diagnosticsButtonKey,
+              icon: Icons.network_check_rounded,
+              label: l10n.ccViewDiagnostics,
+              onTap: widget.onOpenDiagnostics!,
+            ),
+          if (widget.onCopyDiagnostics != null) ...[
+            if (widget.onOpenDiagnostics != null) const SizedBox(height: 4),
+            _CascadingActionRow(
+              key: VibeControlCenterView.copyDiagnosticsButtonKey,
+              icon: Icons.content_copy_rounded,
+              label: l10n.ccCopyDiagnostics,
+              onTap: widget.onCopyDiagnostics!,
+            ),
+          ],
+        ],
         Divider(height: 16, color: glass.borderHairline),
         _SwitchRow(
           switchKey: VibeControlCenterView.hudSwitchKey,

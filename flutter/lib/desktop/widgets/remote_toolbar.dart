@@ -1553,7 +1553,10 @@ class ScreenAdjustor {
             : 0.0;
         final windowEdge = kWindowBorderWidth + resizePadding;
         horizontalEdges = windowEdge * 2;
-        verticalEdges = kDesktopRemoteTabBarHeight +
+        verticalEdges =
+            ((isMacOS && desktopType == DesktopType.remote)
+                ? 0.0
+                : kDesktopRemoteTabBarHeight) +
             canvasModel.extraTopInset +
             windowEdge * 2;
       } else {

@@ -659,6 +659,10 @@ abstract interface class VibeRemoteStrings {
   String get ccMenuUseBackupRelayHint;
   String get ccMenuDisconnect;
   String get ccTabPrivacyBadge;
+  String get ccTabPrivacyOffTooltip;
+  String get ccViewDiagnostics;
+  String get ccCopyDiagnostics;
+  String get ccResolutionSelectLabel;
 }
 
 mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
@@ -1315,7 +1319,7 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   @override
   String get ccTerminal => '辅助终端';
   @override
-  String get ccHudSubtitle => '顶栏实时展示连接方式、帧率、延迟与丢包';
+  String get ccHudSubtitle => '在顶栏信号旁显示实时延迟';
   @override
   String get ccHotkeyEditorSubtitle => '避开 Cursor / VS Code 常用组合键冲突';
   @override
@@ -1974,6 +1978,14 @@ mixin VibeRemoteStringsZhCn implements VibeRemoteStrings {
   String get ccMenuDisconnect => '退出远控';
   @override
   String get ccTabPrivacyBadge => '防窥中';
+  @override
+  String get ccTabPrivacyOffTooltip => '开启防窥模式';
+  @override
+  String get ccViewDiagnostics => '查看连接诊断';
+  @override
+  String get ccCopyDiagnostics => '复制诊断摘要';
+  @override
+  String get ccResolutionSelectLabel => '选择分辨率';
 }
 
 mixin VibeRemoteStringsEn implements VibeRemoteStrings {
@@ -2678,7 +2690,7 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String get ccTerminal => 'Terminal';
   @override
   String get ccHudSubtitle =>
-      'Live connection status, FPS, latency, and packet loss in top bar';
+      'Show live latency next to top bar signal';
   @override
   String get ccHotkeyEditorSubtitle =>
       'Avoids common Cursor & VS Code shortcut conflicts';
@@ -3388,4 +3400,12 @@ mixin VibeRemoteStringsEn implements VibeRemoteStrings {
   String get ccMenuDisconnect => 'Disconnect';
   @override
   String get ccTabPrivacyBadge => 'Shield On';
+  @override
+  String get ccTabPrivacyOffTooltip => 'Enable Privacy Shield';
+  @override
+  String get ccViewDiagnostics => 'Connection Diagnostics';
+  @override
+  String get ccCopyDiagnostics => 'Copy Diagnostics';
+  @override
+  String get ccResolutionSelectLabel => 'Resolution';
 }

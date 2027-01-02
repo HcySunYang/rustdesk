@@ -23,11 +23,11 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
 import '../../common.dart';
+import '../../common/vibe_display_utils.dart' show kVibeDisplayTabBarHeight;
 import '../../common/vibe_glass/vibe_glass_theme.dart';
 import '../../common/vibe_glass/vibe_glass_widgets.dart';
 import '../../common/vibe_l10n/vibe_l10n.dart';
 import '../../common/widgets/keyboard_shortcuts/page_body.dart';
-import '../../consts.dart';
 import '../../utils/platform_channel.dart';
 
 class DesktopKeyboardShortcutsPage extends StatefulWidget {
@@ -57,8 +57,8 @@ class _DesktopKeyboardShortcutsPageState
   void dispose() {
     if (isMacOS && desktopType == DesktopType.remote) {
       unawaited(RdPlatformChannel.instance.setMacOSTitleBarMetrics(
-        height: kDesktopRemoteTabBarHeight,
-        leftInset: 10.0,
+        height: kVibeDisplayTabBarHeight,
+        leftInset: 14.0,
       ));
     }
     super.dispose();

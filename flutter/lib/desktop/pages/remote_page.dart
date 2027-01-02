@@ -28,6 +28,7 @@ import '../../common/vibe_control_center_state.dart';
 import '../../common/vibe_device_cover_store.dart';
 import '../../common/vibe_display_utils.dart';
 import '../../common/vibe_glass/vibe_glass_dialogs.dart';
+import '../../common/vibe_glass/vibe_glass_menu.dart';
 import '../../common/vibe_l10n/vibe_l10n.dart';
 import '../../common/vibe_p2p_diagnostics.dart';
 import '../../common/vibe_port_forward_controller.dart';
@@ -1940,22 +1941,121 @@ class _RemotePageState extends State<RemotePage>
     _vibeCachedCoverNotifier.value = coverBytes;
   }
 
+  Future<void> _handleVibeCopyDiagnosticsReport() async {
+    await _refreshVibeDiagnosticsSnapshot();
+    if (!mounted) return;
+    final l10n = VibeL10n.current;
+    final cur = CurrentDisplayState.find(widget.id).value;
+    final isGpu = cur >= 0 ? _ffi.textureModel.getIsGpuTexture(cur).value : null;
+    final report = formatVibeSanitizedDiagnosticReport(
+      snapshot: _vibeDiagnosticsSnapshot.value,
+      telemetry: _ffi.qualityMonitorModel.data,
+      transportLabel: _ffi.qualityMonitorModel.hudTransportLabel(l10n),
+      l10n: l10n,
+      isNativeMetalActive: _vibeMetalHoleActive.value,
+      isGpuTextureActive: isGpu,
+    );
+    await Clipboard.setData(ClipboardData(text: report));
+    if (mounted) {
+      showToast(
+        l10n.p2pDiagReportCopiedToast,
+        tone: VibeToastTone.success,
+      );
+    }
+  }
+
+  void _handleVibeTogglePrivacyFromTopBar() {
+    final privacyModeState = PrivacyModeState.find(widget.id);
+    final targetOn = privacyModeState.value.isEmpty;
+    toggleVibePrivacyMode(
+      id: widget.id,
+      ffi: _ffi,
+      targetOn: targetOn,
+    );
+  }
+
+  void _showVibePeerContextMenu(Offset globalPosition) {
+    if (!mounted || !_ffi.ffiModel.pi.isSet.isTrue) return;
+    final pi = _ffi.ffiModel.pi;
+    final perms = _ffi.ffiModel.permissions;
+    final entries = <VibeGlassMenuEntry>[];
+
+    if (perms['restart'] != false &&
+        (pi.platform == kPeerPlatformLinux ||
+            pi.platform == kPeerPlatformWindows ||
+            pi.platform == kPeerPlatformMacOS)) {
+      entries.add(VibeGlassMenuItem(
+        label: translate('Restart remote device'),
+        icon: Icons.restart_alt_rounded,
+        onTap: () => showRestartRemoteDevice(
+          pi,
+          widget.id,
+          sessionId,
+          _ffi.dialogManager,
+        ),
+      ));
+    }
+
+    if (perms['keyboard'] != false && !_ffi.ffiModel.viewOnly) {
+      entries.add(VibeGlassMenuItem(
+        label: translate('Insert Lock'),
+        icon: Icons.lock_outline_rounded,
+        onTap: () => bind.sessionLockScreen(sessionId: sessionId),
+      ));
+    }
+
+    if (entries.isNotEmpty) {
+      entries.add(const VibeGlassMenuDivider());
+    }
+
+    entries.addAll([
+      VibeGlassMenuItem(
+        label: translate('Copy Fingerprint'),
+        icon: Icons.fingerprint_rounded,
+        trailingLabel: 'SHA-256',
+        onTap: () => onCopyFingerprint(FingerprintState.find(widget.id).value),
+      ),
+      VibeGlassMenuItem(
+        label: VibeL10n.current.ccMenuDisconnect,
+        icon: Icons.close_rounded,
+        danger: true,
+        onTap: closeConnection,
+      ),
+    ]);
+
+    showVibeGlassContextMenu(
+      context: context,
+      globalPosition: globalPosition,
+      minWidth: 224,
+      entries: entries,
+    );
+  }
+
   Widget _buildVibeDisplayTabBar({
     required VibeHotkeyConfig hotkeyConfig,
     required bool showOrbRecallButton,
     required bool inputEscaped,
     required bool diagnosticsOpen,
+    bool isConnecting = false,
+    bool isFullscreenOverlay = false,
     ValueChanged<bool>? onPopupMenuOpenChanged,
   }) {
+    final inFullscreen = isFullscreenOverlay || stateGlobal.fullscreen.value;
+
     return VibeRemoteDisplayTabBar(
       id: widget.id,
       ffi: _ffi,
+      isConnecting: isConnecting,
+      showTrafficLightInset: isMacOS && !inFullscreen,
+      enableWindowDrag: isMacOS && !inFullscreen,
       showOrbRecallButton: showOrbRecallButton,
       orbShortcutHint: hotkeyConfig.toggleOrb.formatMacKeycaps(),
       onRecallOrb: _recallVibeOrb,
       controlCenterExpanded: _vibeControlCenterExpanded.value,
       onToggleControlCenter: () =>
           _setVibeControlCenterExpanded(!_vibeControlCenterExpanded.value),
+      onTogglePrivacyMode: _handleVibeTogglePrivacyFromTopBar,
+      onPeerTitleSecondaryTap: isConnecting ? null : _showVibePeerContextMenu,
       sessionStartedAt: _vibeSessionStartedAt,
       switchPrevShortcutHintOverride:
           hotkeyConfig.switchDisplayPrev?.formatMacKeycaps() ?? '',
@@ -2101,6 +2201,9 @@ class _RemotePageState extends State<RemotePage>
                         onEnsureGrabInputSource: _ensureMacOSGrabInputSource,
                         onOpenPortForward: () =>
                             unawaited(_openVibePortForwardPopover()),
+                        onOpenDiagnostics: () => _setVibeDiagnosticsOpen(true),
+                        onCopyDiagnostics: () =>
+                            unawaited(_handleVibeCopyDiagnosticsReport()),
                         onNativeMetalConfigChanged: _scheduleVibeMetalCanvasSync,
                         onDisconnect: closeConnection,
                         onSwitchNextDisplay: () => _ffi.shortcutModel
@@ -2360,6 +2463,18 @@ class _RemotePageState extends State<RemotePage>
                     diagnosticsOpen: _vibeDiagnosticsOpen.value,
                   );
                 }
+                if (_useVibeMacOSChrome &&
+                    !stateGlobal.fullscreen.value &&
+                    !stateGlobal.vibePipMode.value &&
+                    _ffi.ffiModel.pi.isSet.isFalse) {
+                  return _buildVibeDisplayTabBar(
+                    hotkeyConfig: _vibeHotkeyConfig.value,
+                    showOrbRecallButton: false,
+                    inputEscaped: false,
+                    diagnosticsOpen: false,
+                    isConnecting: true,
+                  );
+                }
                 return const SizedBox.shrink();
               }),
               Expanded(child: dropEnabledCanvas),
@@ -2390,6 +2505,7 @@ class _RemotePageState extends State<RemotePage>
                   showOrbRecallButton: showOrbRecallButton,
                   inputEscaped: inputEscaped,
                   diagnosticsOpen: diagnosticsOpen,
+                  isFullscreenOverlay: true,
                   onPopupMenuOpenChanged: onPopupMenuOpenChanged,
                 ),
               );

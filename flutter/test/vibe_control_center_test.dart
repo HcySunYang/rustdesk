@@ -1831,5 +1831,125 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'Control Center exposes manual resolution picker (Quality submenu) and diagnostics + copy report actions (DevTools submenu)',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 760);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final fakeFfi = _FakeFFI();
+        final resChanges = <(int, int)>[];
+        var openDiagCalls = 0;
+        var copyDiagCalls = 0;
+
+        final display = fakeFfi.ffiModel.evtToDisplay({
+          'x': 0,
+          'y': 0,
+          'width': 2880,
+          'height': 1800,
+          'scaled_width': 1440,
+          'original_width': 1728,
+          'original_height': 1117,
+        });
+
+        await tester.pumpWidget(
+          _wrapApp(
+            child: SizedBox.expand(
+              child: VibeControlCenterView(
+                orbState: const VibeOrbState(),
+                hotkeyConfig: VibeHotkeyConfig.defaults,
+                expanded: true,
+                isFullscreen: false,
+                isOriginalViewStyle: false,
+                activeDisplay: display,
+                activeDisplayPhysicalHiDpi: true,
+                canChangeResolution: true,
+                resolutions: [
+                  Resolution(1728, 1117),
+                  Resolution(1440, 900),
+                  Resolution(1920, 1080),
+                ],
+                localLogicalResolution: Resolution(1440, 900),
+                onChangeResolution: (w, h) => resChanges.add((w, h)),
+                passThroughEnabled: true,
+                privacyModeEnabled: false,
+                muteEnabled: false,
+                lockAfterSessionEndEnabled: false,
+                hudEnabled: true,
+                qualityPanelBuilder: (_) => VibeQualityPanel(
+                  qualityMonitorModel: fakeFfi.qualityMonitorModel,
+                  initialPreset: VibeQualityPreset.codeClarity,
+                  initialMaxBitrateMbps: 30,
+                  compact: true,
+                  showHudToggle: false,
+                  onSelectPreset: (_, __) {},
+                  onCommitMaxBitrateMbps: (_) {},
+                  onToggleHud: (_) {},
+                ),
+                onExpandedChanged: (_) {},
+                onOrbStateChanged: (_) {},
+                onToggleFullscreen: () {},
+                onToggleViewStyle: () {},
+                onEnterPip: () {},
+                onTogglePassThrough: (_) {},
+                onOpenHotkeyEditor: () {},
+                onTogglePrivacyMode: (_) {},
+                onToggleMute: (_) {},
+                onToggleLockAfterSessionEnd: (_) {},
+                onOpenPortForward: () {},
+                onOpenFileTransfer: () {},
+                onOpenTerminal: () {},
+                onOpenDiagnostics: () => openDiagCalls++,
+                onCopyDiagnostics: () => copyDiagCalls++,
+                onToggleHud: (_) {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Quality submenu: manual resolution dropdown selector works cleanly.
+        final selector =
+            find.byKey(VibeControlCenterView.resolutionSelectorKey);
+        expect(selector, findsOneWidget);
+        await tester.ensureVisible(selector);
+        await tester.tap(selector);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('1920×1080'));
+        await tester.pumpAndSettle();
+        expect(resChanges, [(1920, 1080)]);
+
+        // DevTools submenu: view diagnostics + copy diagnostic report actions work.
+        await tester.tap(
+          find.byKey(
+            VibeControlCenterView.submenuTriggerKey(
+              VibeControlCenterSubmenu.devTools,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(VibeControlCenterView.diagnosticsButtonKey),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(VibeControlCenterView.copyDiagnosticsButtonKey),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.byKey(VibeControlCenterView.diagnosticsButtonKey));
+        await tester.pump();
+        expect(openDiagCalls, 1);
+
+        await tester.tap(
+          find.byKey(VibeControlCenterView.copyDiagnosticsButtonKey),
+        );
+        await tester.pump();
+        expect(copyDiagCalls, 1);
+      },
+    );
   });
 }

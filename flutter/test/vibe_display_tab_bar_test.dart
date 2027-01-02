@@ -1,7 +1,8 @@
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/common.dart' show isMacOS;
+import 'package:flutter_hbb/common.dart' show DesktopType, desktopType, isMacOS;
+import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/vibe_display_utils.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
@@ -11,10 +12,26 @@ import 'package:flutter_hbb/desktop/widgets/vibe_network_hud.dart';
 import 'package:flutter_hbb/models/desktop_render_texture.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
+import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_test/flutter_test.dart' hide isMacOS;
+import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
 final _testSessionId = UuidValue('00000000-0000-4000-8000-000000000010');
+
+class _TestableFfiModel extends FfiModel {
+  _TestableFfiModel(super.parent);
+
+  bool testViewOnly = false;
+
+  @override
+  bool get viewOnly => testViewOnly;
+
+  void setTestViewOnly(bool value) {
+    testViewOnly = value;
+    notifyListeners();
+  }
+}
 
 class _FakeFFI implements FFI {
   _FakeFFI({this.connType = ConnType.defaultConn});
@@ -26,7 +43,7 @@ class _FakeFFI implements FFI {
   UuidValue get sessionId => _testSessionId;
 
   @override
-  late final FfiModel ffiModel = FfiModel(WeakReference(this));
+  late final _TestableFfiModel ffiModel = _TestableFfiModel(WeakReference(this));
 
   @override
   late final CanvasModel canvasModel = CanvasModel(WeakReference(this));
@@ -412,7 +429,6 @@ void main() {
           child: VibeDisplayTabBar(
             displays: displays,
             currentDisplay: 0,
-            resolutions: [Resolution(1680, 1050), Resolution(1440, 900)],
             localLogicalResolution: Resolution(1440, 900),
             showVirtualDisplayButton: true,
             switchPrevShortcutHint: 'Cmd+Option+Shift+Left',
@@ -434,10 +450,19 @@ void main() {
       );
 
       expect(find.text('屏幕 1 · 主'), findsOneWidget);
-      expect(find.text('1440×900'), findsWidgets);
       expect(find.text('屏幕 2'), findsOneWidget);
-      expect(find.text('1920×1080'), findsOneWidget);
       expect(find.text('全部'), findsOneWidget);
+      // Concise tabs omit inline resolution clutter (kept in tooltip).
+      expect(find.text('1440×900'), findsNothing);
+      expect(find.text('1920×1080'), findsNothing);
+
+      // Unified attached tab geometry: All tab matches display tab height & baseline.
+      final tab0Rect =
+          tester.getRect(find.byKey(VibeDisplayTabBar.displayTabKey(0)));
+      final allTabRect =
+          tester.getRect(find.byKey(VibeDisplayTabBar.allDisplaysTabKey));
+      expect(tab0Rect.height, allTabRect.height);
+      expect(tab0Rect.bottom, allTabRect.bottom);
 
       // Tap display 2 tab -> switch callback
       await tester.tap(find.byKey(VibeDisplayTabBar.displayTabKey(1)));
@@ -586,108 +611,160 @@ void main() {
       expect(detached, isEmpty);
     });
 
-    testWidgets('allows clicking 匹配本机 HiDPI when remote display is same logical size in LoDPI', (tester) async {
+    testWidgets('display tabs maintain strictly zero width/position jitter on hover and selection change', (tester) async {
       tester.view.physicalSize = const Size(1280, 720);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      final changes = <(int, int)>[];
-      final lodpiDisplay = _makeDisplay(width: 1440, height: 900);
-      final resolutions = [
-        Resolution(1680, 1050),
-        Resolution(1440, 900),
+      final displays = [
+        _makeDisplay(x: 0, y: 0, width: 2880, height: 1800, scaledWidth: 1440),
+        _makeDisplay(x: 1440, y: 0, width: 2560, height: 1440),
       ];
 
       await tester.pumpWidget(
         _wrapWithTheme(
           glass: VibeGlassTheme.light,
           child: VibeDisplayTabBar(
-            displays: [lodpiDisplay],
+            displays: displays,
             currentDisplay: 0,
-            resolutions: resolutions,
-            localLogicalResolution: Resolution(1440, 900),
-            onChangeResolution: (w, h) => changes.add((w, h)),
+            showVirtualDisplayButton: true,
+            onSwitchDisplay: (_) {},
+            onDetachDisplay: (_) {},
           ),
         ),
       );
+      await tester.pump();
 
-      expect(find.text('1x'), findsOneWidget);
-      expect(find.text('HiDPI'), findsNothing);
+      final tab0RectInitial =
+          tester.getRect(find.byKey(VibeDisplayTabBar.displayTabKey(0)));
+      final tab1RectInitial =
+          tester.getRect(find.byKey(VibeDisplayTabBar.displayTabKey(1)));
+      final allRectInitial =
+          tester.getRect(find.byKey(VibeDisplayTabBar.allDisplaysTabKey));
+      final addRectInitial =
+          tester.getRect(find.byKey(VibeDisplayTabBar.addVirtualDisplayKey));
 
-      await tester.tap(find.byKey(VibeDisplayTabBar.hidpiCapsuleKey));
+      // Hover inactive Display 2 tab -> zero width change & zero shift of All / +
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: tab1RectInitial.center);
       await tester.pumpAndSettle();
-      expect(find.text('匹配本机 HiDPI (1440×900)'), findsOneWidget);
-      expect(find.text('已匹配本机 HiDPI (1440×900)'), findsNothing);
 
-      await tester.tap(find.byKey(VibeDisplayTabBar.hidpiMatchLocalKey));
-      await tester.pumpAndSettle();
-      expect(changes, [(1440, 900)]);
-    });
-
-    testWidgets('HiDPI capsule triggers match-local, restore-original, and manual resolution selection', (tester) async {
-      tester.view.physicalSize = const Size(1280, 720);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-
-      final changes = <(int, int)>[];
-      final display = _makeDisplay(
-        width: 2880,
-        height: 1800,
-        scaledWidth: 1440,
-        originalWidth: 1728,
-        originalHeight: 1117,
+      expect(
+        tester.getRect(find.byKey(VibeDisplayTabBar.displayTabKey(0))),
+        tab0RectInitial,
       );
-      final resolutions = [
-        Resolution(1728, 1117),
-        Resolution(1680, 1050),
-        Resolution(1440, 900),
-      ];
+      expect(
+        tester.getRect(find.byKey(VibeDisplayTabBar.displayTabKey(1))),
+        tab1RectInitial,
+      );
+      expect(
+        tester.getRect(find.byKey(VibeDisplayTabBar.allDisplaysTabKey)),
+        allRectInitial,
+      );
+      expect(
+        tester.getRect(find.byKey(VibeDisplayTabBar.addVirtualDisplayKey)),
+        addRectInitial,
+      );
 
+      // Switch active selection to Display 2 -> zero width/position shift
       await tester.pumpWidget(
         _wrapWithTheme(
           glass: VibeGlassTheme.light,
           child: VibeDisplayTabBar(
-            displays: [display],
-            currentDisplay: 0,
-            resolutions: resolutions,
-            localLogicalResolution: Resolution(1680, 1050),
-            isOriginalResolutionSet: true,
-            isOriginalResolution: false,
-            onChangeResolution: (w, h) => changes.add((w, h)),
+            displays: displays,
+            currentDisplay: 1,
+            showVirtualDisplayButton: true,
+            onSwitchDisplay: (_) {},
+            onDetachDisplay: (_) {},
           ),
         ),
       );
-
-      expect(find.byKey(VibeDisplayTabBar.hidpiCapsuleKey), findsOneWidget);
-      expect(find.text('HiDPI'), findsOneWidget);
-      expect(find.text('1x'), findsNothing);
-
-      // Open menu -> tapping already-active HiDPI resolution row is disabled (no-op)
-      await tester.tap(find.byKey(VibeDisplayTabBar.hidpiCapsuleKey));
       await tester.pumpAndSettle();
-      expect(find.byKey(VibeDisplayTabBar.hidpiMatchLocalKey), findsOneWidget);
-      expect(find.byKey(VibeDisplayTabBar.hidpiRestoreOriginalKey), findsOneWidget);
 
-      await tester.tap(find.text('1440×900').last);
-      await tester.pumpAndSettle();
-      expect(changes, isEmpty);
-
-      // Click "匹配本机 HiDPI (1680×1050)"
-      await tester.tap(find.byKey(VibeDisplayTabBar.hidpiMatchLocalKey));
-      await tester.pumpAndSettle();
-      expect(changes, [(1680, 1050)]);
-
-      // Re-open menu -> click "恢复原始分辨率 (1728×1117)"
-      await tester.tap(find.byKey(VibeDisplayTabBar.hidpiCapsuleKey));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(VibeDisplayTabBar.hidpiRestoreOriginalKey));
-      await tester.pumpAndSettle();
-      expect(changes, [(1680, 1050), (1728, 1117)]);
+      expect(
+        tester.getRect(find.byKey(VibeDisplayTabBar.allDisplaysTabKey)).left,
+        closeTo(allRectInitial.left, 1.5),
+      );
+      expect(
+        tester.getRect(find.byKey(VibeDisplayTabBar.addVirtualDisplayKey)).left,
+        closeTo(addRectInitial.left, 1.5),
+      );
     });
 
-    testWidgets('embeds VibeNetworkHud in rightmost slot and avoids overflow in narrow Light & Dark viewports', (tester) async {
+    test('one-device-one-window policy & short peer title formatting', () {
+      // macOS RemoteDesktop always opens one independent window per device.
+      expect(
+        resolveOpenRemoteConnInTabs(
+          isMacOSHost: true,
+          type: WindowType.RemoteDesktop,
+          localOptionEnabled: true,
+        ),
+        isFalse,
+      );
+      // Companion tools stay tabbed on macOS.
+      expect(
+        resolveOpenRemoteConnInTabs(
+          isMacOSHost: true,
+          type: WindowType.FileTransfer,
+          localOptionEnabled: false,
+        ),
+        isTrue,
+      );
+      expect(
+        resolveOpenRemoteConnInTabs(
+          isMacOSHost: true,
+          type: WindowType.Terminal,
+          localOptionEnabled: false,
+        ),
+        isTrue,
+      );
+      // Short peer title prefers alias, strips FQDN/mDNS suffixes, falls back to peerId.
+      expect(
+        formatShortRemotePeerTitle(
+          peerId: '1872498532',
+          alias: 'HOME Mac Mini',
+          hostname: 'chunyanhuosmini.guest.corp',
+        ),
+        'HOME Mac Mini',
+      );
+      expect(
+        formatShortRemotePeerTitle(
+          peerId: '1872498532',
+          alias: '',
+          hostname: 'chunyanhuosmini.guest.corp',
+        ),
+        'chunyanhuosmini',
+      );
+      expect(
+        formatShortRemotePeerTitle(
+          peerId: '1872498532',
+          alias: '',
+          hostname: 'Mac-Studio.local',
+        ),
+        'Mac-Studio',
+      );
+      expect(
+        formatShortRemotePeerTitle(
+          peerId: '1872498532',
+          alias: '',
+          hostname: '',
+        ),
+        '1872498532',
+      );
+
+      // Single 42px top bar on macOS RemoteDesktop windows: tabBarHeight == 0.
+      final prevDesktopType = desktopType;
+      addTearDown(() => desktopType = prevDesktopType);
+      desktopType = DesktopType.remote;
+      if (isMacOS) {
+        expect(stateGlobal.tabBarHeight, 0.0);
+        expect(kVibeDisplayTabBarHeight, 42.0);
+      }
+    });
+
+    testWidgets('embeds minimal signal + latency + timer slot (zero 400px HUD bloat) and opens diagnostics on tap', (tester) async {
       final fakeFfi = _FakeFFI();
       final hudModel = fakeFfi.qualityMonitorModel;
       fakeFfi.ffiModel.setConnectionType('peer-1', true, false, 'WebSocket');
@@ -703,6 +780,7 @@ void main() {
         'chroma': '4:4:4',
       });
 
+      var diagTaps = 0;
       final displays = [
         _makeDisplay(x: 0, y: 0, width: 3456, height: 2234, scaledWidth: 1728),
         _makeDisplay(x: 1728, y: 0, width: 2560, height: 1440),
@@ -720,9 +798,11 @@ void main() {
               child: VibeDisplayTabBar(
                 displays: displays,
                 currentDisplay: 0,
-                resolutions: [Resolution(1728, 1117), Resolution(1440, 900)],
                 localLogicalResolution: Resolution(1440, 900),
                 qualityMonitorModel: hudModel,
+                sessionStartedAt:
+                    DateTime.now().subtract(const Duration(minutes: 6)),
+                onHudTap: () => diagTaps++,
               ),
             ),
           );
@@ -730,11 +810,21 @@ void main() {
 
           expect(tester.takeException(), isNull);
           expect(find.byKey(VibeDisplayTabBar.hudSlotKey), findsOneWidget);
-          expect(find.byKey(VibeNetworkHud.pillKey), findsOneWidget);
-          expect(find.text('WSS'), findsOneWidget);
-          expect(find.text('60 fps'), findsOneWidget);
+          // Minimal signal+timer slot replaces the bloated multi-metric pill.
+          expect(find.byKey(VibeNetworkHud.pillKey), findsNothing);
+          expect(find.text('38ms'), findsOneWidget);
         }
       }
+
+      await tester.tap(find.byKey(VibeDisplayTabBar.hudSlotKey));
+      await tester.pump();
+      expect(diagTaps, 1);
+
+      // Toggling HUD off hides inline latency while keeping signal + timer clickable.
+      hudModel.setShow(false);
+      await tester.pump();
+      expect(find.text('38ms'), findsNothing);
+      expect(find.byKey(VibeDisplayTabBar.hudSlotKey), findsOneWidget);
 
       tester.view.resetPhysicalSize();
       tester.view.resetDevicePixelRatio();
@@ -794,62 +884,6 @@ void main() {
         ),
         isTrue,
       );
-    });
-
-    testWidgets('treats 5K Retina in 1x logical capture as HiDPI & already matched when physicalHiDpi is true', (tester) async {
-      tester.view.physicalSize = const Size(1280, 720);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-
-      final changes = <(int, int)>[];
-      // 5K Retina host running S2 1x logical capture: width=2560, height=1440, scale=1.0.
-      final captured1xRetina = _makeDisplay(width: 2560, height: 1440);
-      final resolutions = [
-        Resolution(2560, 1440),
-        Resolution(1920, 1080),
-      ];
-
-      await tester.pumpWidget(
-        _wrapWithTheme(
-          glass: VibeGlassTheme.light,
-          child: VibeDisplayTabBar(
-            displays: [captured1xRetina],
-            currentDisplay: 0,
-            resolutions: resolutions,
-            localLogicalResolution: Resolution(2560, 1440),
-            activeDisplayPhysicalHiDpi: true,
-            onChangeResolution: (w, h) => changes.add((w, h)),
-          ),
-        ),
-      );
-
-      expect(
-        find.descendant(
-          of: find.byKey(VibeDisplayTabBar.hidpiCapsuleKey),
-          matching: find.text('2560×1440'),
-        ),
-        findsOneWidget,
-      );
-      expect(find.text('HiDPI'), findsOneWidget);
-      expect(find.text('1x'), findsNothing);
-
-      await tester.tap(find.byKey(VibeDisplayTabBar.hidpiCapsuleKey));
-      await tester.pumpAndSettle();
-      expect(find.text('已匹配本机 HiDPI (2560×1440)'), findsOneWidget);
-      expect(find.text('匹配本机 HiDPI (2560×1440)'), findsNothing);
-
-      // Both "已匹配本机 HiDPI" and the current 2560×1440 row are disabled (no-op).
-      await tester.tap(find.byKey(VibeDisplayTabBar.hidpiMatchLocalKey));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('2560×1440').last);
-      await tester.pumpAndSettle();
-      expect(changes, isEmpty);
-
-      // Selecting a different resolution still works normally.
-      await tester.tap(find.text('1920×1080'));
-      await tester.pumpAndSettle();
-      expect(changes, [(1920, 1080)]);
     });
 
     testWidgets('hides virtual display + button by default and shows only when enabled', (tester) async {
@@ -1028,7 +1062,7 @@ void main() {
         isTrue,
       );
 
-      // P1-3: Floating canvas cards/banners offset below 38px fullscreen overlay bar.
+      // P1-3: Floating canvas cards/banners offset below 42px fullscreen overlay bar.
       expect(
         resolveVibeCanvasOverlayTopOffset(
           baseTop: 10,
@@ -1041,14 +1075,14 @@ void main() {
           baseTop: 10,
           useFullscreenTopBarOverlay: true,
         ),
-        48.0,
+        kVibeDisplayTabBarHeight + 10.0,
       );
       expect(
         resolveVibeCanvasOverlayTopOffset(
           baseTop: 12,
           useFullscreenTopBarOverlay: true,
         ),
-        50.0,
+        kVibeDisplayTabBarHeight + 12.0,
       );
 
       final store = <String, String>{};
@@ -1154,7 +1188,7 @@ void main() {
     );
 
     testWidgets(
-      'P1-2: opening HiDPI popup menu keeps fullscreen bar mounted beyond 320ms so selection succeeds',
+      'P1-2: opening virtual display popup menu keeps fullscreen bar mounted beyond 320ms so selection succeeds',
       (tester) async {
         tester.view.physicalSize = const Size(1280, 720);
         tester.view.devicePixelRatio = 1.0;
@@ -1164,10 +1198,6 @@ void main() {
         final changes = <(int, int)>[];
         final displays = [
           _makeDisplay(width: 2880, height: 1800, scaledWidth: 1440),
-        ];
-        final resolutions = [
-          Resolution(1680, 1050),
-          Resolution(1440, 900),
         ];
 
         await tester.pumpWidget(
@@ -1190,9 +1220,10 @@ void main() {
                       barBuilder: (onPopupMenuOpenChanged) => VibeDisplayTabBar(
                         displays: displays,
                         currentDisplay: 0,
-                        resolutions: resolutions,
+                        showVirtualDisplayButton: true,
                         localLogicalResolution: Resolution(1680, 1050),
-                        onChangeResolution: (w, h) => changes.add((w, h)),
+                        onCreateVirtualDisplay: (w, h, _) =>
+                            changes.add((w, h)),
                         onPopupMenuOpenChanged: onPopupMenuOpenChanged,
                       ),
                     ),
@@ -1208,22 +1239,22 @@ void main() {
         await mouse.addPointer(location: const Offset(400, 300));
         await tester.pump();
 
-        // Hover top edge -> reveal bar -> open HiDPI popup menu.
+        // Hover top edge -> reveal bar -> open virtual display popup menu.
         await mouse.moveTo(const Offset(400, 2));
         await tester.pump();
-        expect(find.byKey(VibeDisplayTabBar.hidpiCapsuleKey), findsOneWidget);
+        expect(find.byKey(VibeDisplayTabBar.addVirtualDisplayKey), findsOneWidget);
 
-        await tester.tap(find.byKey(VibeDisplayTabBar.hidpiCapsuleKey));
+        await tester.tap(find.byKey(VibeDisplayTabBar.addVirtualDisplayKey));
         await tester.pumpAndSettle();
-        expect(find.byKey(VibeDisplayTabBar.hidpiMatchLocalKey), findsOneWidget);
+        expect(find.byKey(VibeDisplayTabBar.addVirtualLocalKey), findsOneWidget);
 
-        // Move mouse down into popup menu area (y=120, outside 38px bar) and wait > 320ms.
+        // Move mouse down into popup menu area (y=120, outside 42px bar) and wait > 320ms.
         await mouse.moveTo(const Offset(400, 120));
         await tester.pump(const Duration(milliseconds: 500));
 
         // Bar MUST stay mounted so PopupMenuButtonState receives the selection.
         expect(find.byKey(VibeDisplayTabBar.barKey), findsOneWidget);
-        await tester.tap(find.byKey(VibeDisplayTabBar.hidpiMatchLocalKey));
+        await tester.tap(find.byKey(VibeDisplayTabBar.addVirtualLocalKey));
         await tester.pumpAndSettle();
         expect(changes, [(1680, 1050)]);
 
@@ -1359,10 +1390,6 @@ void main() {
                     currentDisplay: 0,
                     peerTitle: 'MacBook Pro M3 Max',
                     privacyModeActive: true,
-                    resolutions: [
-                      Resolution(1728, 1117),
-                      Resolution(1440, 900),
-                    ],
                     localLogicalResolution: Resolution(1440, 900),
                     qualityMonitorModel: hudModel,
                     sessionStartedAt:
@@ -1390,6 +1417,274 @@ void main() {
 
         tester.view.resetPhysicalSize();
         tester.view.resetDevicePixelRatio();
+      },
+    );
+
+    testWidgets(
+      'RT-2 P1-1 regression: empty bar area, peer title, and connecting bar trigger native window drag & double-tap maximize without breaking tab detach or peer context menu',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 720);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        var dragStarted = 0;
+        var dragEnded = 0;
+        var doubleTapped = 0;
+        var secondaryTapped = 0;
+        final detached = <int>[];
+
+        final displays = [
+          _makeDisplay(x: 0, y: 0, width: 2880, height: 1800, scaledWidth: 1440),
+          _makeDisplay(x: 1440, y: 0, width: 2560, height: 1440),
+        ];
+
+        await tester.pumpWidget(
+          _wrapWithTheme(
+            glass: VibeGlassTheme.light,
+            child: VibeDisplayTabBar(
+              displays: displays,
+              currentDisplay: 0,
+              peerTitle: 'HOME Mac Mini',
+              showTrafficLightInset: true,
+              enableWindowDrag: true,
+              showVirtualDisplayButton: true,
+              onStartWindowDrag: () => dragStarted++,
+              onEndWindowDrag: () => dragEnded++,
+              onDoubleTapTitleBar: () => doubleTapped++,
+              onPeerTitleSecondaryTap: (_) => secondaryTapped++,
+              onDetachDisplay: detached.add,
+              onSwitchDisplay: (_) {},
+              onToggleControlCenter: () {},
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // 1. Empty titlebar region between "+" button and right-side Control Center.
+        final addRect =
+            tester.getRect(find.byKey(VibeDisplayTabBar.addVirtualDisplayKey));
+        final ccRect =
+            tester.getRect(find.byKey(VibeDisplayTabBar.controlCenterButtonKey));
+        final emptyMid = Offset((addRect.right + ccRect.left) / 2, 21.0);
+        expect(ccRect.left - addRect.right, greaterThan(100.0));
+
+        await tester.dragFrom(emptyMid, const Offset(40, 0));
+        await tester.pumpAndSettle();
+        expect(dragStarted, 1);
+        expect(dragEnded, 1);
+
+        await tester.tapAt(emptyMid);
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tapAt(emptyMid);
+        await tester.pumpAndSettle();
+        expect(doubleTapped, 1);
+
+        // 2. Dragging & double-tapping peer title text also moves/maximizes window.
+        final peerTitleCenter = tester.getCenter(find.text('HOME Mac Mini'));
+        final dragEndedBeforePeerDrag = dragEnded;
+        await tester.dragFrom(peerTitleCenter, const Offset(30, 0));
+        await tester.pumpAndSettle();
+        expect(dragStarted, 2);
+        expect(dragEnded, greaterThan(dragEndedBeforePeerDrag));
+
+        await tester.tapAt(peerTitleCenter);
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tapAt(peerTitleCenter);
+        await tester.pumpAndSettle();
+        expect(doubleTapped, 2);
+
+        // Right-clicking peer title still triggers secondary context menu.
+        final rightClick = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+          buttons: 2,
+        );
+        addTearDown(rightClick.removePointer);
+        await rightClick.down(peerTitleCenter);
+        await rightClick.up();
+        await tester.pump();
+        expect(secondaryTapped, 1);
+
+        // 3. Vertical drag on a display tab still detaches without firing window drag.
+        final tab2Center =
+            tester.getCenter(find.byKey(VibeDisplayTabBar.displayTabKey(1)));
+        final detachGesture = await tester.startGesture(tab2Center);
+        await detachGesture.moveBy(const Offset(0, 56));
+        await tester.pump();
+        await detachGesture.up();
+        await tester.pump();
+        expect(detached, [1]);
+        expect(dragStarted, 2);
+
+        // 4. Connecting-state bar (displays: []) allows dragging & double-tapping center.
+        await tester.pumpWidget(
+          _wrapWithTheme(
+            glass: VibeGlassTheme.light,
+            child: VibeDisplayTabBar(
+              displays: const [],
+              currentDisplay: 0,
+              peerTitle: 'HOME Mac Mini',
+              showTrafficLightInset: true,
+              enableWindowDrag: true,
+              onStartWindowDrag: () => dragStarted++,
+              onEndWindowDrag: () => dragEnded++,
+              onDoubleTapTitleBar: () => doubleTapped++,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        const centerPoint = Offset(640, 21);
+        final dragEndedBeforeConnDrag = dragEnded;
+        await tester.dragFrom(centerPoint, const Offset(40, 0));
+        await tester.pumpAndSettle();
+        expect(dragStarted, 3);
+        expect(dragEnded, greaterThan(dragEndedBeforeConnDrag));
+
+        await tester.tapAt(centerPoint);
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tapAt(centerPoint);
+        await tester.pumpAndSettle();
+        expect(doubleTapped, 3);
+      },
+    );
+
+    testWidgets(
+      'RT-2 P1-2 regression: VibeRemoteDisplayTabBar reactively updates privacy shield availability when FfiModel permissions or viewOnly change',
+      (tester) async {
+        // Pure SSOT truth table checks.
+        expect(
+          isVibePrivacyModeAvailable(
+            viewOnly: false,
+            permissions: const {'privacy_mode': true},
+            platformAdditions: const {},
+            privacyActive: false,
+          ),
+          isTrue,
+        );
+        expect(
+          isVibePrivacyModeAvailable(
+            viewOnly: true,
+            permissions: const {'privacy_mode': true},
+            platformAdditions: const {},
+            privacyActive: false,
+          ),
+          isFalse,
+        );
+        expect(
+          isVibePrivacyModeAvailable(
+            viewOnly: false,
+            permissions: const {'privacy_mode': false},
+            platformAdditions: const {},
+            privacyActive: false,
+          ),
+          isFalse,
+        );
+        // If privacy mode is already active, turning it OFF remains available even if permission flips false.
+        expect(
+          isVibePrivacyModeAvailable(
+            viewOnly: false,
+            permissions: const {'privacy_mode': false},
+            platformAdditions: const {},
+            privacyActive: true,
+          ),
+          isTrue,
+        );
+        expect(
+          isVibePrivacyModeAvailable(
+            viewOnly: false,
+            permissions: const {'privacy_mode': true},
+            platformAdditions: const {
+              kPlatformAdditionsSupportedPrivacyModeImpl: [],
+            },
+            privacyActive: false,
+          ),
+          isFalse,
+        );
+
+        // Live VibeRemoteDisplayTabBar reactive rebuild test via ChangeNotifierProvider<FfiModel>.
+        const peerId = 'rt2-privacy-reactive-peer';
+        final fakeFfi = _FakeFFI();
+        final ffiModel = fakeFfi.ffiModel;
+        ffiModel.pi.version = '1.4.0';
+        ffiModel.pi.hostname = 'Mac-Studio.local';
+        ffiModel.pi.displays.add(
+          _makeDisplay(width: 2880, height: 1800, scaledWidth: 1440),
+        );
+        ffiModel.permissions['privacy_mode'] = true;
+
+        PrivacyModeState.init(peerId);
+        PrivacyModeState.find(peerId).value = '';
+        CurrentDisplayState.init(peerId);
+        CurrentDisplayState.find(peerId).value = 0;
+        addTearDown(() => removeSharedStates(peerId));
+
+        var toggleCalls = 0;
+        await tester.pumpWidget(
+          ChangeNotifierProvider<FfiModel>.value(
+            value: ffiModel,
+            child: _wrapWithTheme(
+              glass: VibeGlassTheme.light,
+              child: VibeRemoteDisplayTabBar(
+                id: peerId,
+                ffi: fakeFfi,
+                onTogglePrivacyMode: () => toggleCalls++,
+                onToggleControlCenter: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Initially permitted -> shield icon present and clickable.
+        expect(
+          find.byKey(VibeDisplayTabBar.privacyShieldIndicatorKey),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(VibeDisplayTabBar.privacyShieldIndicatorKey),
+        );
+        await tester.pump();
+        expect(toggleCalls, 1);
+
+        // Revoke privacy_mode permission dynamically -> shield disappears reactively.
+        ffiModel.permissions['privacy_mode'] = false;
+        ffiModel.notifyListeners();
+        await tester.pump();
+        expect(
+          find.byKey(VibeDisplayTabBar.privacyShieldIndicatorKey),
+          findsNothing,
+        );
+
+        // Re-grant permission dynamically -> shield reappears and fires callback.
+        ffiModel.permissions['privacy_mode'] = true;
+        ffiModel.notifyListeners();
+        await tester.pump();
+        expect(
+          find.byKey(VibeDisplayTabBar.privacyShieldIndicatorKey),
+          findsOneWidget,
+        );
+
+        // Enter viewOnly mode dynamically -> shield disappears reactively.
+        ffiModel.setTestViewOnly(true);
+        await tester.pump();
+        expect(
+          find.byKey(VibeDisplayTabBar.privacyShieldIndicatorKey),
+          findsNothing,
+        );
+
+        // Exit viewOnly mode -> shield reappears and toggles cleanly.
+        ffiModel.setTestViewOnly(false);
+        await tester.pump();
+        expect(
+          find.byKey(VibeDisplayTabBar.privacyShieldIndicatorKey),
+          findsOneWidget,
+        );
+        await tester.tap(
+          find.byKey(VibeDisplayTabBar.privacyShieldIndicatorKey),
+        );
+        await tester.pump();
+        expect(toggleCalls, 2);
       },
     );
   });

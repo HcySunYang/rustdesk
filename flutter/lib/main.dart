@@ -8,6 +8,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/vibe_auth_service.dart'
     show redactSensitiveUriForLog;
+import 'package:flutter_hbb/common/vibe_display_utils.dart'
+    show kVibeDisplayTabBarHeight;
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
@@ -313,6 +315,7 @@ void runMultiWindow(
       kAppTypeDesktopPortForward ||
       kAppTypeDesktopTerminal =>
         (kVibeSubWindowTitleBarHeight, 16.0),
+      kAppTypeDesktopRemote => (kVibeDisplayTabBarHeight, 14.0),
       _ => (kDesktopRemoteTabBarHeight, 10.0),
     };
     await RdPlatformChannel.instance.setMacOSTitleBarMetrics(

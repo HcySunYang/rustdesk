@@ -543,9 +543,13 @@ class _DesktopTabState extends State<DesktopTab>
             tabType == DesktopTabType.main &&
             state.value.tabs.length == 1 &&
             !bind.isIncomingOnly();
+        final hideForMacRemoteSingleBar = isMacOS &&
+            tabType == DesktopTabType.remoteScreen &&
+            state.value.tabs.length <= 1;
         if (stateGlobal.showTabBar.isTrue &&
             stateGlobal.vibePipMode.isFalse &&
             !hideForMacStarportHome &&
+            !hideForMacRemoteSingleBar &&
             !(kUseCompatibleUiMode && isHideSingleItem())) {
           if (widget.customBarBuilder != null) {
             return widget.customBarBuilder!(context);
