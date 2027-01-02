@@ -27,7 +27,12 @@ use hbb_common::{
 };
 use rdev::{Event, EventType::*, KeyCode};
 #[cfg(all(
-    any(feature = "vram", target_os = "macos", target_os = "ios"),
+    any(
+        feature = "vram",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android"
+    ),
     feature = "flutter"
 ))]
 use std::ffi::c_void;
@@ -1922,7 +1927,12 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn get_rgba(&self, display: usize) -> *const u8;
     fn next_rgba(&self, display: usize);
     #[cfg(all(
-        any(feature = "vram", target_os = "macos", target_os = "ios"),
+        any(
+            feature = "vram",
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "android"
+        ),
         feature = "flutter"
     ))]
     fn on_texture(&self, display: usize, texture: *mut c_void);

@@ -956,12 +956,8 @@ class FfiModel with ChangeNotifier {
 
   _handleUseTextureRender(
       Map<String, dynamic> evt, SessionID sessionId, String peerId) {
-    if (isIOS) {
+    if (isIOS || isAndroid) {
       parent.target?.iosRenderTexture.refreshOption();
-      parent.target?.imageModel.setUseTextureRender(false);
-    } else if (isAndroid) {
-      // Android native GLES 3.0 underlay canvas arrives in AND-4; keep soft RGBA
-      // rendering via ImageModel so Android never falls into desktop textureModel.
       parent.target?.imageModel.setUseTextureRender(false);
     } else {
       final useTexture = isMacOS
@@ -5596,7 +5592,7 @@ class FFI {
     if (isDesktop && connType == ConnType.defaultConn) {
       textureModel.updateCurrentDisplay(display ?? 0);
     }
-    if (isIOS && connType == ConnType.defaultConn) {
+    if ((isIOS || isAndroid) && connType == ConnType.defaultConn) {
       iosRenderTexture.attachSession(
         sessionId: sessionId,
         peerId: id,
@@ -5713,8 +5709,10 @@ class FFI {
             }
             final rgba = platformFFI.getRgba(sessionId, display, sz);
             if (rgba != null) {
-              if (isIOS) {
+              if (isIOS || isAndroid) {
                 iosRenderTexture.onSoftRgbaEvent(display);
+              }
+              if (isIOS) {
                 final pipCb = iosPipSoftFrameCallback;
                 if (pipCb != null) {
                   final rect = ffiModel.pi.getDisplayRect(display);
@@ -5757,7 +5755,10 @@ class FFI {
               debugPrint('the gpuTexture is not supported.');
               return;
             }
-            if (isIOS) {
+            if (shouldRouteTextureEventToMobileNativeCanvas(
+              isIOSHost: isIOS,
+              isAndroidHost: isAndroid,
+            )) {
               iosRenderTexture.onGpuTextureEvent(display, gpuTexture);
             } else {
               textureModel.setTextureType(
@@ -5803,7 +5804,7 @@ class FFI {
         await canvasModel.updateViewStyle();
         await canvasModel.updateScrollStyle();
         await canvasModel.initializeEdgeScrollEdgeThickness();
-        if (isIOS &&
+        if ((isIOS || isAndroid) &&
             iosRenderTexture.isGpuTextureActive.value &&
             imageModel.image == null) {
           await initializeCursorAndCanvas(this);
@@ -5820,6 +5821,7 @@ class FFI {
   bool get hasActiveVideoFrame => resolveVibeHasActiveVideoFrame(
         hasSoftImage: imageModel.image != null,
         isIOSHost: isIOS,
+        isAndroidHost: isAndroid,
         isIosGpuTextureActive: iosRenderTexture.isGpuTextureActive.value,
         isPeerInfoSet: ffiModel.pi.isSet.value,
       );
@@ -5889,7 +5891,7 @@ class FFI {
     _iosBackgroundRenderGate.reset();
     iosPipSoftFrameCallback = null;
     iosDownlinkClipboardCallback = null;
-    if (isIOS) {
+    if (isIOS || isAndroid) {
       await iosRenderTexture.dispose();
     }
     if (closeSession) {

@@ -14,6 +14,7 @@ lazy_static! {
     static ref JVM: RwLock<Option<JavaVM>> = RwLock::new(None);
     static ref MAIN_SERVICE_CTX: RwLock<Option<GlobalRef>> = RwLock::new(None); // MainService -> video service / audio service / info
     static ref APPLICATION_CONTEXT: RwLock<Option<GlobalRef>> = RwLock::new(None);
+    static ref DECODER_BRIDGE_CLASS: RwLock<Option<GlobalRef>> = RwLock::new(None);
     static ref VIDEO_RAW: Mutex<FrameRaw> = Mutex::new(FrameRaw::new("video", MAX_VIDEO_FRAME_TIMEOUT));
     static ref AUDIO_RAW: Mutex<FrameRaw> = Mutex::new(FrameRaw::new("audio", MAX_AUDIO_FRAME_TIMEOUT));
     static ref NDK_CONTEXT_INITED: Mutex<bool> = Default::default();
@@ -201,6 +202,8 @@ pub struct MediaCodecInfo {
     pub nv12: bool,
     #[serde(default)]
     pub low_latency: Option<bool>, // api 30+, decoder
+    #[serde(default)]
+    pub adaptive_playback: Option<bool>, // decoder FEATURE_AdaptivePlayback
     pub min_bitrate: u32,
     pub max_bitrate: u32,
     pub min_width: usize,
@@ -453,6 +456,16 @@ pub extern "system" fn Java_ffi_FFI_onAppStart(mut env: JNIEnv, _class: JClass, 
             if let Ok(mut jvm_lock) = JVM.write() {
                 *jvm_lock = Some(jvm);
             }
+            if let Ok(cls) = env.find_class("com/carriez/flutter_hbb/VibeAndroidHardwareDecoderBridge")
+            {
+                if let Ok(global_cls) = env.new_global_ref(cls) {
+                    if let Ok(mut lock) = DECODER_BRIDGE_CLASS.write() {
+                        *lock = Some(global_cls);
+                    }
+                }
+            } else if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
             init_ndk_context_once(java_vm, context_jobject);
             if let Err(error) = base::fs::android::initialize(call_document_storage) {
                 log::error!("Unable to initialize document storage: {}", error);
@@ -494,4 +507,27 @@ fn call_document_storage(request: &str) -> hbb_common::ResultType<String> {
         env.exception_clear()?;
     }
     Ok(result?)
+}
+
+/// Runs `f` with an attached JNI environment and the cached `GlobalRef` to
+/// `com.carriez.flutter_hbb.VibeAndroidHardwareDecoderBridge` (resolved on the
+/// app ClassLoader during `onAppStart`).
+pub fn with_decoder_bridge_env<R, F>(f: F) -> JniResult<R>
+where
+    F: FnOnce(&mut JNIEnv, &JClass) -> JniResult<R>,
+{
+    let bridge_cls = DECODER_BRIDGE_CLASS
+        .read()
+        .map_err(|_| JniError::ThrowFailed(-1))?
+        .clone()
+        .ok_or(JniError::ThrowFailed(-1))?;
+    let jvm_guard = JVM.read().map_err(|_| JniError::ThrowFailed(-1))?;
+    let jvm = jvm_guard.as_ref().ok_or(JniError::ThrowFailed(-1))?;
+    let mut env = jvm.attach_current_thread_as_daemon()?;
+    let cls_ref: &JClass = bridge_cls.as_obj().into();
+    let res = f(&mut env, cls_ref);
+    if res.is_err() && env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+    res
 }

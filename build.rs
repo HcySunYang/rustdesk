@@ -123,6 +123,22 @@ fn build_android_ifaddrs() {
     println!("cargo:rerun-if-changed={}", file);
 }
 
+fn build_android_gl_canvas() {
+    let file = "src/platform/android_gl_canvas.cpp";
+    let header = "src/platform/android_yuv_mailbox.hpp";
+    cc::Build::new()
+        .cpp(true)
+        .flag("-std=c++17")
+        .file(file)
+        .compile("android_gl_canvas");
+    println!("cargo:rustc-link-lib=EGL");
+    println!("cargo:rustc-link-lib=GLESv3");
+    println!("cargo:rustc-link-lib=android");
+    println!("cargo:rustc-link-lib=log");
+    println!("cargo:rerun-if-changed={}", file);
+    println!("cargo:rerun-if-changed={}", header);
+}
+
 fn install_android_deps() {
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
     if target_os != "android" {
@@ -231,6 +247,19 @@ fn main() {
     }
     if target_os == "android" {
         build_android_ifaddrs();
+        build_android_gl_canvas();
+    } else if target_os == "macos" || target_os == "linux" {
+        // Host-only C++17 test shim so `cargo test --offline --lib` directly exercises
+        // `VibeAndroidYuvMailbox` concurrency & tight-copy invariants; unreferenced in release builds.
+        let file = "src/platform/android_yuv_mailbox_ffi.cpp";
+        let header = "src/platform/android_yuv_mailbox.hpp";
+        cc::Build::new()
+            .cpp(true)
+            .flag("-std=c++17")
+            .file(file)
+            .compile("android_yuv_mailbox_ffi");
+        println!("cargo:rerun-if-changed={}", file);
+        println!("cargo:rerun-if-changed={}", header);
     }
     for var in [
         "VR_APP_NAME",

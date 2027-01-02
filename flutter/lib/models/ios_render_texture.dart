@@ -7,10 +7,11 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:get/get.dart';
 
 import '../common.dart';
+import '../common/vibe_mobile_host_channel.dart';
 import './platform_model.dart';
 
-/// Local option keys controlling the iOS native `CAMetalLayer` zero-copy canvas
-/// pipeline (IOS-4).
+/// Local option keys controlling the mobile native underlay canvas pipeline
+/// (iOS `CAMetalLayer` / Android GLES 3.0 `SurfaceView`).
 const String kOptionVibeIosNativeMetalCanvas = 'vibe-ios-native-metal-canvas';
 const String kOptionVibeIosMetalCasStrength = 'vibe-metal-cas-strength';
 const String kOptionVibeIosMetalScalingFilter = 'vibe-metal-scaling-filter';
@@ -28,6 +29,32 @@ bool isVibeIosNativeMetalCanvasOptionEnabled({
   } catch (_) {
     return true;
   }
+}
+
+/// Reads `vibe-android-native-gl-canvas` from local options. Defaults to `true`
+/// unless explicitly set to `"N"` (case-insensitive).
+bool isVibeAndroidNativeGlCanvasOptionEnabled({
+  String Function(String key)? reader,
+}) {
+  try {
+    final raw = reader != null
+        ? reader(kOptionVibeAndroidNativeGlCanvas)
+        : bind.mainGetLocalOption(key: kOptionVibeAndroidNativeGlCanvas);
+    return raw.trim().toUpperCase() != 'N';
+  } catch (_) {
+    return true;
+  }
+}
+
+/// Resolves the active mobile native underlay canvas option for the current platform.
+bool isVibeMobileNativeCanvasOptionEnabled({
+  bool? androidOverride,
+  String Function(String key)? reader,
+}) {
+  final useAndroid = androidOverride ?? isAndroid;
+  return useAndroid
+      ? isVibeAndroidNativeGlCanvasOptionEnabled(reader: reader)
+      : isVibeIosNativeMetalCanvasOptionEnabled(reader: reader);
 }
 
 /// Parses `vibe-metal-cas-strength` (`"0".."50"`) into `[0.0, 0.5]`.
@@ -98,9 +125,11 @@ Future<void> normalizeLegacyVibeIosMetalOptions({
   }
 }
 
-/// Pure activation gate for the iOS native `CAMetalLayer` underlay canvas.
+/// Pure activation gate for the mobile native underlay canvas
+/// (iOS `CAMetalLayer` or Android GLES 3.0 `SurfaceView`).
 bool shouldUseVibeIosNativeMetalCanvas({
   required bool isIOSHost,
+  bool isAndroidHost = false,
   required bool optionEnabled,
   required bool gpuTextureSupported,
   required bool isGpuTextureActive,
@@ -110,7 +139,7 @@ bool shouldUseVibeIosNativeMetalCanvas({
   bool isDisconnectOverlayActive = false,
   bool isSoftFallbackActive = false,
 }) {
-  if (!isIOSHost) {
+  if (!isIOSHost && !isAndroidHost) {
     return false;
   }
   if (!optionEnabled || !gpuTextureSupported) {
@@ -129,16 +158,27 @@ bool shouldUseVibeIosNativeMetalCanvas({
 }
 
 /// Pure gate indicating whether the remote session currently has a live video
-/// frame (either software RGBA `ImageModel.image` or an active iOS zero-copy
-/// `CAMetalLayer` texture frame) so mobile pinch-zoom, mouse-mode cursor pan,
+/// frame (either software RGBA `ImageModel.image` or an active mobile zero-copy
+/// native underlay texture frame) so mobile pinch-zoom, mouse-mode cursor pan,
 /// and canvas config persistence remain functional when `imageModel.image == null`.
 bool resolveVibeHasActiveVideoFrame({
   required bool hasSoftImage,
   required bool isIOSHost,
+  bool isAndroidHost = false,
   required bool isIosGpuTextureActive,
   required bool isPeerInfoSet,
 }) {
-  return hasSoftImage || (isIOSHost && isIosGpuTextureActive && isPeerInfoSet);
+  return hasSoftImage ||
+      ((isIOSHost || isAndroidHost) && isIosGpuTextureActive && isPeerInfoSet);
+}
+
+/// Pure routing decision for `EventToUI_Texture` so mobile platforms (iOS & Android)
+/// ALWAYS route to `iosRenderTexture` and NEVER fall through to desktop `textureModel`.
+bool shouldRouteTextureEventToMobileNativeCanvas({
+  required bool isIOSHost,
+  required bool isAndroidHost,
+}) {
+  return isIOSHost || isAndroidHost;
 }
 
 /// Lower overshoot multiplier allowed during active pinch-zoom rubber-banding
@@ -347,8 +387,10 @@ abstract class IosMetalCanvasBackend {
 }
 
 class _DefaultIosMetalCanvasBackend implements IosMetalCanvasBackend {
-  static const MethodChannel _iosHostChannel =
-      MethodChannel('viberemote/ios_host');
+  MethodChannel get _hostChannel => VibeMobileHostChannel.hostChannel;
+
+  String _method(String capability) =>
+      VibeMobileHostChannel.resolveMethodName(capability, android: isAndroid);
 
   @override
   bool get isSupported {
@@ -362,8 +404,8 @@ class _DefaultIosMetalCanvasBackend implements IosMetalCanvasBackend {
   @override
   Future<int?> createCanvas() async {
     try {
-      final res = await _iosHostChannel
-          .invokeMethod<dynamic>('vibeIosCreateMetalCanvas');
+      final res =
+          await _hostChannel.invokeMethod<dynamic>(_method('createNativeCanvas'));
       if (res is Map) {
         final rawOutputPtr = res['outputPtr'];
         if (rawOutputPtr is int && rawOutputPtr != 0) {
@@ -374,7 +416,7 @@ class _DefaultIosMetalCanvasBackend implements IosMetalCanvasBackend {
     } on MissingPluginException {
       return null;
     } on PlatformException catch (err) {
-      debugPrint('Failed to create iOS native Metal canvas: $err');
+      debugPrint('Failed to create mobile native canvas: $err');
       return null;
     }
   }
@@ -388,15 +430,15 @@ class _DefaultIosMetalCanvasBackend implements IosMetalCanvasBackend {
       return false;
     }
     try {
-      final ok = await _iosHostChannel.invokeMethod<dynamic>(
-        'vibeIosUpdateMetalCanvasLayout',
+      final ok = await _hostChannel.invokeMethod<dynamic>(
+        _method('updateNativeCanvasLayout'),
         layout.toMethodArguments(outputPtr),
       );
       return ok == true;
     } on MissingPluginException {
       return false;
     } on PlatformException catch (err) {
-      debugPrint('Failed to update iOS native Metal canvas layout: $err');
+      debugPrint('Failed to update mobile native canvas layout: $err');
       return false;
     }
   }
@@ -418,15 +460,15 @@ class _DefaultIosMetalCanvasBackend implements IosMetalCanvasBackend {
       args['casStrength'] = casStrength.clamp(0.0, 0.5);
     }
     try {
-      final ok = await _iosHostChannel.invokeMethod<dynamic>(
-        'vibeIosSetMetalCanvasShaderOptions',
+      final ok = await _hostChannel.invokeMethod<dynamic>(
+        _method('setNativeCanvasShaderOptions'),
         args,
       );
       return ok == true;
     } on MissingPluginException {
       return false;
     } on PlatformException catch (err) {
-      debugPrint('Failed to set iOS native Metal shader options: $err');
+      debugPrint('Failed to set mobile native canvas shader options: $err');
       return false;
     }
   }
@@ -437,15 +479,15 @@ class _DefaultIosMetalCanvasBackend implements IosMetalCanvasBackend {
       return false;
     }
     try {
-      final ok = await _iosHostChannel.invokeMethod<dynamic>(
-        'vibeIosDestroyMetalCanvas',
+      final ok = await _hostChannel.invokeMethod<dynamic>(
+        _method('destroyNativeCanvas'),
         <String, int>{'outputPtr': outputPtr},
       );
       return ok == true;
     } on MissingPluginException {
       return false;
     } on PlatformException catch (err) {
-      debugPrint('Failed to destroy iOS native Metal canvas: $err');
+      debugPrint('Failed to destroy mobile native canvas: $err');
       return false;
     }
   }
@@ -499,7 +541,7 @@ class IosRenderTextureController {
     if (_optionReader != null) {
       return _optionReader!();
     }
-    return isVibeIosNativeMetalCanvasOptionEnabled(reader: _localOptionReader);
+    return isVibeMobileNativeCanvasOptionEnabled(reader: _localOptionReader);
   }
 
   String _readLocalOption(String key) {

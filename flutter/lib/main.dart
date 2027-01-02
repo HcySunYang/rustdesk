@@ -200,7 +200,9 @@ void runMobileApp() async {
   if (isIOS) {
     await normalizeLegacyVibeIosMetalOptions();
     gFFI.iosRenderTexture.refreshOption();
-  } else if (!isAndroid) {
+  } else if (isAndroid) {
+    gFFI.iosRenderTexture.refreshOption();
+  } else {
     checkUpdate();
   }
   if (isAndroid) androidChannelInit();

@@ -38,6 +38,7 @@ cfg_if! {
     }
 }
 
+pub mod android_mc;
 pub mod android_wire;
 pub mod codec;
 pub mod convert;

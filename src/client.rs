@@ -3402,12 +3402,85 @@ mod audio_format_tests {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 const MAX_MAC_VT_NEED_KEYFRAME_FRAMES: usize = 120;
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+#[cfg(any(target_os = "android", test))]
+const MAX_ANDROID_MC_NO_OUTPUT_FRAMES: usize = 60;
+
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
 const MAC_VT_NEED_KEYFRAME_REFRESH_INTERVAL: std::time::Duration =
     std::time::Duration::from_millis(300);
+
+/// Pure state transition for Android's asynchronous `MediaCodec` decode outcomes,
+/// decoupling normal warmup / transient backpressure (`Ok(false)`) from real decode
+/// errors (`Err(...)`) so first-frame async cold start never permanently blacklists hw decode.
+#[cfg(any(target_os = "android", test))]
+#[inline]
+fn apply_android_video_decode_outcome(
+    res: &ResultType<bool>,
+    first_frame: &mut bool,
+    fail_counter: &mut usize,
+    need_keyframe_frames: &mut usize,
+    no_output_frames: &mut usize,
+) {
+    let mut preserve_first_frame = false;
+    match res {
+        Ok(true) => {
+            *fail_counter = 0;
+            *need_keyframe_frames = 0;
+            *no_output_frames = 0;
+        }
+        Ok(false) => {
+            // Asynchronous MediaCodec priming / transient input queue backpressure:
+            // preserve first_frame and do not increment fail_counter within bounded budget.
+            *no_output_frames = no_output_frames.saturating_add(1);
+            if *no_output_frames < MAX_ANDROID_MC_NO_OUTPUT_FRAMES {
+                preserve_first_frame = true;
+            } else if *fail_counter < usize::MAX {
+                *fail_counter += 1;
+                hbb_common::throttled_log!(
+                    std::time::Duration::from_secs(2),
+                    warn,
+                    "Android async MediaCodec produced no output for {} consecutive frames, fail counter: {}",
+                    *no_output_frames,
+                    *fail_counter
+                );
+            }
+        }
+        Err(e) => {
+            *no_output_frames = 0;
+            let msg = e.to_string();
+            let is_need_keyframe =
+                msg.contains("mac_vt_need_keyframe") || msg.contains("android_mc_need_keyframe");
+            if is_need_keyframe {
+                preserve_first_frame = true;
+                *need_keyframe_frames = need_keyframe_frames.saturating_add(1);
+                if *need_keyframe_frames >= 120 && *fail_counter < usize::MAX {
+                    *fail_counter += 1;
+                    hbb_common::throttled_log!(
+                        std::time::Duration::from_secs(2),
+                        warn,
+                        "Hardware decoder awaited keyframe for {} frames, fail counter: {}",
+                        *need_keyframe_frames,
+                        *fail_counter
+                    );
+                }
+            } else if *fail_counter < usize::MAX {
+                if *first_frame && *fail_counter < MAX_DECODE_FAIL_COUNTER {
+                    log::error!("decode first frame failed");
+                    *fail_counter = MAX_DECODE_FAIL_COUNTER;
+                } else {
+                    *fail_counter += 1;
+                }
+                log::error!("Failed to handle video frame, fail counter: {}", *fail_counter);
+            }
+        }
+    }
+    if !preserve_first_frame {
+        *first_frame = false;
+    }
+}
 
 /// Video handler for the [`Client`].
 pub struct VideoHandler {
@@ -3418,8 +3491,10 @@ pub struct VideoHandler {
     record: bool,
     _display: usize, // useful for debug
     fail_counter: usize,
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     need_keyframe_frames: usize,
+    #[cfg(target_os = "android")]
+    no_output_frames: usize,
     first_frame: bool,
 }
 
@@ -3452,8 +3527,10 @@ impl VideoHandler {
             record: false,
             _display,
             fail_counter: 0,
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
             need_keyframe_frames: 0,
+            #[cfg(target_os = "android")]
+            no_output_frames: 0,
             first_frame: true,
         }
     }
@@ -3479,60 +3556,73 @@ impl VideoHandler {
                     pixelbuffer,
                     chroma,
                 );
-                #[cfg(any(target_os = "macos", target_os = "ios"))]
-                let mut preserve_first_frame = false;
-                if res.as_ref().is_ok_and(|x| *x) {
-                    self.fail_counter = 0;
+                #[cfg(target_os = "android")]
+                apply_android_video_decode_outcome(
+                    &res,
+                    &mut self.first_frame,
+                    &mut self.fail_counter,
+                    &mut self.need_keyframe_frames,
+                    &mut self.no_output_frames,
+                );
+                #[cfg(not(target_os = "android"))]
+                {
                     #[cfg(any(target_os = "macos", target_os = "ios"))]
-                    {
-                        self.need_keyframe_frames = 0;
-                    }
-                } else {
-                    #[cfg(any(target_os = "macos", target_os = "ios"))]
-                    let is_need_keyframe = res
-                        .as_ref()
-                        .err()
-                        .map_or(false, |e| e.to_string().contains("mac_vt_need_keyframe"));
-                    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-                    let is_need_keyframe = false;
-                    if is_need_keyframe {
+                    let mut preserve_first_frame = false;
+                    if res.as_ref().is_ok_and(|x| *x) {
+                        self.fail_counter = 0;
                         #[cfg(any(target_os = "macos", target_os = "ios"))]
                         {
-                            preserve_first_frame = true;
-                            self.need_keyframe_frames = self.need_keyframe_frames.saturating_add(1);
-                            if self.need_keyframe_frames >= MAX_MAC_VT_NEED_KEYFRAME_FRAMES
-                                && self.fail_counter < usize::MAX
+                            self.need_keyframe_frames = 0;
+                        }
+                    } else {
+                        #[cfg(any(target_os = "macos", target_os = "ios"))]
+                        let is_need_keyframe = res.as_ref().err().map_or(false, |e| {
+                            let msg = e.to_string();
+                            msg.contains("mac_vt_need_keyframe")
+                                || msg.contains("android_mc_need_keyframe")
+                        });
+                        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+                        let is_need_keyframe = false;
+                        if is_need_keyframe {
+                            #[cfg(any(target_os = "macos", target_os = "ios"))]
                             {
-                                self.fail_counter += 1;
-                                hbb_common::throttled_log!(
-                                    std::time::Duration::from_secs(2),
-                                    warn,
-                                    "Apple VT decoder awaited keyframe for {} frames, fail counter: {}",
-                                    self.need_keyframe_frames,
-                                    self.fail_counter
-                                );
+                                preserve_first_frame = true;
+                                self.need_keyframe_frames =
+                                    self.need_keyframe_frames.saturating_add(1);
+                                if self.need_keyframe_frames >= MAX_MAC_VT_NEED_KEYFRAME_FRAMES
+                                    && self.fail_counter < usize::MAX
+                                {
+                                    self.fail_counter += 1;
+                                    hbb_common::throttled_log!(
+                                        std::time::Duration::from_secs(2),
+                                        warn,
+                                        "Hardware decoder awaited keyframe for {} frames, fail counter: {}",
+                                        self.need_keyframe_frames,
+                                        self.fail_counter
+                                    );
+                                }
                             }
+                        } else if self.fail_counter < usize::MAX {
+                            if self.first_frame && self.fail_counter < MAX_DECODE_FAIL_COUNTER {
+                                log::error!("decode first frame failed");
+                                self.fail_counter = MAX_DECODE_FAIL_COUNTER;
+                            } else {
+                                self.fail_counter += 1;
+                            }
+                            log::error!(
+                                "Failed to handle video frame, fail counter: {}",
+                                self.fail_counter
+                            );
                         }
-                    } else if self.fail_counter < usize::MAX {
-                        if self.first_frame && self.fail_counter < MAX_DECODE_FAIL_COUNTER {
-                            log::error!("decode first frame failed");
-                            self.fail_counter = MAX_DECODE_FAIL_COUNTER;
-                        } else {
-                            self.fail_counter += 1;
-                        }
-                        log::error!(
-                            "Failed to handle video frame, fail counter: {}",
-                            self.fail_counter
-                        );
                     }
-                }
-                #[cfg(any(target_os = "macos", target_os = "ios"))]
-                if !preserve_first_frame {
-                    self.first_frame = false;
-                }
-                #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-                {
-                    self.first_frame = false;
+                    #[cfg(any(target_os = "macos", target_os = "ios"))]
+                    if !preserve_first_frame {
+                        self.first_frame = false;
+                    }
+                    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+                    {
+                        self.first_frame = false;
+                    }
                 }
                 if self.record {
                     self.recorder.lock().unwrap().as_mut().map(|r| {
@@ -3562,9 +3652,13 @@ impl VideoHandler {
         let format = format.unwrap_or(self.decoder.format());
         self.decoder = Decoder::new(format, luid);
         self.fail_counter = 0;
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         {
             self.need_keyframe_frames = 0;
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.no_output_frames = 0;
         }
         self.first_frame = true;
     }
@@ -5214,7 +5308,7 @@ pub fn start_video_thread<F, T>(
         let mut count = 0;
         let mut duration = std::time::Duration::ZERO;
         let mut skip_beginning = 0;
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         let mut last_need_keyframe_refresh: Option<std::time::Instant> = None;
         loop {
             if let Ok(data) = video_receiver.recv() {
@@ -5267,7 +5361,7 @@ pub fn start_video_thread<F, T>(
                                     let decode_us = crate::vibe_p2p::telemetry::duration_to_us(
                                         decode_begin.elapsed(),
                                     );
-                                    #[cfg(any(target_os = "macos", target_os = "ios"))]
+                                    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
                                     {
                                         last_need_keyframe_refresh = None;
                                     }
@@ -5337,18 +5431,33 @@ pub fn start_video_thread<F, T>(
                                     );
                                 }
                                 Err(e) => {
-                                    #[cfg(any(target_os = "macos", target_os = "ios"))]
-                                    let is_need_keyframe =
-                                        e.to_string().contains("mac_vt_need_keyframe");
-                                    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+                                    #[cfg(any(
+                                        target_os = "macos",
+                                        target_os = "ios",
+                                        target_os = "android"
+                                    ))]
+                                    let is_need_keyframe = {
+                                        let msg = e.to_string();
+                                        msg.contains("mac_vt_need_keyframe")
+                                            || msg.contains("android_mc_need_keyframe")
+                                    };
+                                    #[cfg(not(any(
+                                        target_os = "macos",
+                                        target_os = "ios",
+                                        target_os = "android"
+                                    )))]
                                     let is_need_keyframe = false;
                                     if is_need_keyframe {
-                                        #[cfg(any(target_os = "macos", target_os = "ios"))]
+                                        #[cfg(any(
+                                            target_os = "macos",
+                                            target_os = "ios",
+                                            target_os = "android"
+                                        ))]
                                         {
                                             hbb_common::throttled_log!(
                                                 std::time::Duration::from_secs(2),
                                                 debug,
-                                                "Apple VT decoder awaiting keyframe: {}",
+                                                "Hardware decoder awaiting keyframe: {}",
                                                 e
                                             );
                                             if last_need_keyframe_refresh.map_or(true, |t| {
@@ -5401,7 +5510,7 @@ pub fn start_video_thread<F, T>(
                         }
                     }
                     MediaData::Reset => {
-                        #[cfg(any(target_os = "macos", target_os = "ios"))]
+                        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
                         {
                             last_need_keyframe_refresh = None;
                         }
@@ -7325,6 +7434,123 @@ mod webrtc_race_tests {
         assert_eq!(handler.rgb.w, w);
         assert_eq!(handler.rgb.h, h);
         assert_eq!(handler.fail_counter, 0);
+    }
+}
+
+#[cfg(test)]
+mod android_async_warmup_tests {
+    use super::*;
+
+    #[test]
+    fn first_frame_ok_false_warmup_preserves_first_frame_and_never_blacklists_hw() {
+        let mut first_frame = true;
+        let mut fail_counter = 0usize;
+        let mut need_keyframe_frames = 0usize;
+        let mut no_output_frames = 0usize;
+
+        // First 5 frames during async MediaCodec cold start return Ok(false) (STATUS_NO_OUTPUT).
+        for i in 1..=5 {
+            apply_android_video_decode_outcome(
+                &Ok(false),
+                &mut first_frame,
+                &mut fail_counter,
+                &mut need_keyframe_frames,
+                &mut no_output_frames,
+            );
+            assert!(
+                first_frame,
+                "first_frame must be preserved during warmup frame {i}"
+            );
+            assert_eq!(
+                fail_counter, 0,
+                "fail_counter must stay 0 during warmup frame {i}"
+            );
+            assert_eq!(no_output_frames, i);
+        }
+
+        // First decoded frame clears warmup counter and leaves first_frame mode.
+        apply_android_video_decode_outcome(
+            &Ok(true),
+            &mut first_frame,
+            &mut fail_counter,
+            &mut need_keyframe_frames,
+            &mut no_output_frames,
+        );
+        assert!(!first_frame);
+        assert_eq!(fail_counter, 0);
+        assert_eq!(no_output_frames, 0);
+
+        // Steady-state transient input backpressure (Ok(false) x 3) must not blacklist hw decode.
+        for _ in 0..3 {
+            apply_android_video_decode_outcome(
+                &Ok(false),
+                &mut first_frame,
+                &mut fail_counter,
+                &mut need_keyframe_frames,
+                &mut no_output_frames,
+            );
+        }
+        assert_eq!(fail_counter, 0);
+        assert_eq!(no_output_frames, 3);
+    }
+
+    #[test]
+    fn prolonged_no_output_beyond_budget_converges_to_fallback() {
+        let mut first_frame = true;
+        let mut fail_counter = 0usize;
+        let mut need_keyframe_frames = 0usize;
+        let mut no_output_frames = 0usize;
+
+        for _ in 0..(MAX_ANDROID_MC_NO_OUTPUT_FRAMES - 1) {
+            apply_android_video_decode_outcome(
+                &Ok(false),
+                &mut first_frame,
+                &mut fail_counter,
+                &mut need_keyframe_frames,
+                &mut no_output_frames,
+            );
+        }
+        assert_eq!(fail_counter, 0);
+
+        for _ in 0..MAX_DECODE_FAIL_COUNTER {
+            apply_android_video_decode_outcome(
+                &Ok(false),
+                &mut first_frame,
+                &mut fail_counter,
+                &mut need_keyframe_frames,
+                &mut no_output_frames,
+            );
+        }
+        assert!(fail_counter >= MAX_DECODE_FAIL_COUNTER);
+    }
+
+    #[test]
+    fn genuine_first_frame_error_still_fast_fails_while_need_keyframe_stays_protected() {
+        let mut first_frame = true;
+        let mut fail_counter = 0usize;
+        let mut need_keyframe_frames = 0usize;
+        let mut no_output_frames = 0usize;
+
+        apply_android_video_decode_outcome(
+            &Err(anyhow!("android_mc_need_keyframe")),
+            &mut first_frame,
+            &mut fail_counter,
+            &mut need_keyframe_frames,
+            &mut no_output_frames,
+        );
+        assert!(first_frame);
+        assert_eq!(fail_counter, 0);
+        assert_eq!(need_keyframe_frames, 1);
+
+        apply_android_video_decode_outcome(
+            &Err(anyhow!("android_mc H265 degraded to software")),
+            &mut first_frame,
+            &mut fail_counter,
+            &mut need_keyframe_frames,
+            &mut no_output_frames,
+        );
+        assert!(!first_frame);
+        assert_eq!(fail_counter, MAX_DECODE_FAIL_COUNTER);
     }
 }
 

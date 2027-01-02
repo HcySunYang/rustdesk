@@ -288,7 +288,7 @@ class _RemotePageState extends State<_LegacyMobileRemotePage>
   }
 
   bool _computeUseIosNativeMetalCanvas() {
-    if (!isIOS) {
+    if (!(isIOS || isAndroid)) {
       return false;
     }
     final iosTex = gFFI.iosRenderTexture;
@@ -303,6 +303,7 @@ class _RemotePageState extends State<_LegacyMobileRemotePage>
     final isSoftFallbackActive = iosTex.isSoftFallbackActive.value;
     return shouldUseVibeIosNativeMetalCanvas(
       isIOSHost: isIOS,
+      isAndroidHost: isAndroid,
       optionEnabled: optionEnabled,
       gpuTextureSupported: iosTex.isGpuTextureSupported,
       isGpuTextureActive: isGpuActive,
@@ -315,12 +316,12 @@ class _RemotePageState extends State<_LegacyMobileRemotePage>
   }
 
   void _onIosCanvasModelChanged() {
-    if (!mounted || !isIOS) return;
+    if (!mounted || !(isIOS || isAndroid)) return;
     _scheduleIosMetalCanvasSync();
   }
 
   void _scheduleIosMetalCanvasSync() {
-    if (!mounted || !isIOS) return;
+    if (!mounted || !(isIOS || isAndroid)) return;
     if (_iosMetalSyncScheduled) return;
     _iosMetalSyncScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -330,7 +331,7 @@ class _RemotePageState extends State<_LegacyMobileRemotePage>
   }
 
   void _syncIosMetalCanvasNow() {
-    if (!mounted || !isIOS) return;
+    if (!mounted || !(isIOS || isAndroid)) return;
     final useNativeMetal = _computeUseIosNativeMetalCanvas();
     if (!useNativeMetal) {
       unawaited(gFFI.iosRenderTexture.hideAll());

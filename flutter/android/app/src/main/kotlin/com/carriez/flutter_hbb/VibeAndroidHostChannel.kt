@@ -81,6 +81,7 @@ class VibeAndroidHostChannel(
         },
     )
     private val displayController = VibeAndroidDisplayController(activity) { sendEvent(it) }
+    private val videoCanvasManager = VibeAndroidVideoCanvasManager(activity)
 
     @Volatile
     private var pendingLaunchUrl: String? = null
@@ -98,6 +99,7 @@ class VibeAndroidHostChannel(
     }
 
     fun dispose() {
+        videoCanvasManager.dispose()
         displayController.dispose()
         pipController.dispose()
         clipboardBridge.dispose()
@@ -215,6 +217,23 @@ class VibeAndroidHostChannel(
                 val url = args?.get("url") as? String
                 val partialSheet = args?.get("partialSheet") as? Boolean
                 result.success(browserLauncher.openUrl(url, partialSheet = partialSheet))
+            }
+
+            // 1b. Native Underlay SurfaceView + GLES 3.0 Video Canvas (AND-4)
+            "createNativeCanvas" -> result.success(videoCanvasManager.createCanvas())
+            "updateNativeCanvasLayout" -> result.success(videoCanvasManager.updateLayout(args))
+            "setNativeCanvasShaderOptions" -> result.success(videoCanvasManager.setShaderOptions(args))
+            "destroyNativeCanvas" -> {
+                val outputPtr = (args?.get("outputPtr") as? Number)?.toLong() ?: 0L
+                result.success(videoCanvasManager.destroyCanvas(outputPtr))
+            }
+            "setFlutterTextureViewFallback" -> {
+                val enabled = (args?.get("enabled") as? Boolean)
+                    ?: (call.arguments as? Boolean)
+                    ?: false
+                val prefs = activity.getSharedPreferences(KEY_SHARED_PREFERENCES, Activity.MODE_PRIVATE)
+                prefs.edit().putBoolean(MainActivity.KEY_USE_FLUTTER_TEXTURE_VIEW, enabled).apply()
+                result.success(true)
             }
 
             // 2. Sole Android Bidirectional Clipboard Bridge (Text / URL / FileProvider PNG)

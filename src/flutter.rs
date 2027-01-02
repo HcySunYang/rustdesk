@@ -246,7 +246,12 @@ struct SessionHandler {
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum RenderType {
     PixelBuffer,
-    #[cfg(any(feature = "vram", target_os = "macos", target_os = "ios"))]
+    #[cfg(any(
+        feature = "vram",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android"
+    ))]
     Texture,
 }
 
@@ -302,7 +307,12 @@ struct DisplaySessionInfo {
     // TextureRgba pointer in flutter native.
     texture_rgba_ptr: TextureRgbaPtr,
     size: (usize, usize),
-    #[cfg(any(feature = "vram", target_os = "macos", target_os = "ios"))]
+    #[cfg(any(
+        feature = "vram",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android"
+    ))]
     gpu_output_ptr: usize,
     notify_render_type: Option<RenderType>,
 }
@@ -341,7 +351,7 @@ fn macos_rgba_buffer_valid(w: usize, h: usize, align: usize, raw_len: usize) -> 
 struct VideoRenderer {
     is_support_multi_ui_session: bool,
     map_display_sessions: Arc<RwLock<HashMap<usize, DisplaySessionInfo>>>,
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
     dropped_displays: Arc<RwLock<HashSet<usize>>>,
     #[cfg(all(target_os = "macos", test))]
     pixel_format_fn: fn(*const c_void) -> u32,
@@ -397,7 +407,7 @@ impl Default for VideoRenderer {
         Self {
             map_display_sessions: Default::default(),
             is_support_multi_ui_session: false,
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
             dropped_displays: Default::default(),
             #[cfg(all(target_os = "macos", test))]
             pixel_format_fn: scrap::macos_vt::mac_cv_pixel_buffer_format,
@@ -418,12 +428,12 @@ impl VideoRenderer {
             if let Some(info) = sessions_lock.get_mut(&display) {
                 info.size = (width, height);
                 info.notify_render_type = None;
-                #[cfg(any(target_os = "macos", target_os = "ios"))]
+                #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
                 {
                     has_ptr = info.texture_rgba_ptr != usize::default()
                         || info.gpu_output_ptr != usize::default();
                 }
-                #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+                #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
                 {
                     has_ptr = info.texture_rgba_ptr != usize::default();
                 }
@@ -433,7 +443,12 @@ impl VideoRenderer {
                     DisplaySessionInfo {
                         texture_rgba_ptr: usize::default(),
                         size: (width, height),
-                        #[cfg(any(feature = "vram", target_os = "macos", target_os = "ios"))]
+                        #[cfg(any(
+                            feature = "vram",
+                            target_os = "macos",
+                            target_os = "ios",
+                            target_os = "android"
+                        ))]
                         gpu_output_ptr: usize::default(),
                         notify_render_type: None,
                     },
@@ -441,11 +456,11 @@ impl VideoRenderer {
                 has_ptr = false;
             }
         }
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         {
             return has_ptr && self.dropped_displays.write().unwrap().remove(&display);
         }
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
         {
             let _ = has_ptr;
             false
@@ -473,7 +488,12 @@ impl VideoRenderer {
                     if info.texture_rgba_ptr != usize::default() {
                         info.texture_rgba_ptr = usize::default();
                     }
-                    #[cfg(any(feature = "vram", target_os = "macos", target_os = "ios"))]
+                    #[cfg(any(
+                        feature = "vram",
+                        target_os = "macos",
+                        target_os = "ios",
+                        target_os = "android"
+                    ))]
                     if info.gpu_output_ptr != usize::default() {
                         return false;
                     }
@@ -501,7 +521,12 @@ impl VideoRenderer {
                         DisplaySessionInfo {
                             texture_rgba_ptr: ptr as _,
                             size: (0, 0),
-                            #[cfg(any(feature = "vram", target_os = "macos", target_os = "ios"))]
+                            #[cfg(any(
+                                feature = "vram",
+                                target_os = "macos",
+                                target_os = "ios",
+                                target_os = "android"
+                            ))]
                             gpu_output_ptr: usize::default(),
                             notify_render_type: None,
                         },
@@ -509,7 +534,7 @@ impl VideoRenderer {
                 }
             }
         }
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         {
             if ptr == 0 {
                 self.dropped_displays.write().unwrap().remove(&display);
@@ -520,7 +545,7 @@ impl VideoRenderer {
                 false
             }
         }
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
         {
             let _ = was_unregistered;
             false
@@ -554,30 +579,46 @@ impl VideoRenderer {
                 .map_or(false, scrap::macos_vt::is_vibe_metal_canvas_handle)
     }
 
-    #[cfg(any(feature = "vram", target_os = "macos", target_os = "ios"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
+    #[inline]
+    fn is_native_canvas_handle(handle_id: u64) -> bool {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            scrap::macos_vt::is_vibe_metal_canvas_handle(handle_id)
+        }
+        #[cfg(target_os = "android")]
+        {
+            scrap::android_mc::is_vibe_android_gl_canvas_handle(handle_id)
+        }
+    }
+
+    #[cfg(any(
+        feature = "vram",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android"
+    ))]
     pub fn register_gpu_output(&self, display: usize, ptr: usize) -> bool {
         let was_unregistered;
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         let mut handle_class_changed = false;
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         let mut unregistered_metal_canvas = false;
         {
             let mut sessions_lock = self.map_display_sessions.write().unwrap();
             if ptr == 0 {
                 if let Some(info) = sessions_lock.get_mut(&display) {
                     if info.gpu_output_ptr != usize::default() {
-                        #[cfg(any(target_os = "macos", target_os = "ios"))]
+                        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
                         {
                             unregistered_metal_canvas =
-                                scrap::macos_vt::is_vibe_metal_canvas_handle(
-                                    info.gpu_output_ptr as u64,
-                                );
+                                Self::is_native_canvas_handle(info.gpu_output_ptr as u64);
                         }
                         info.gpu_output_ptr = usize::default();
                     }
                     if info.texture_rgba_ptr != usize::default() {
                         drop(sessions_lock);
-                        #[cfg(any(target_os = "macos", target_os = "ios"))]
+                        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
                         if unregistered_metal_canvas {
                             self.dropped_displays.write().unwrap().insert(display);
                         }
@@ -588,14 +629,13 @@ impl VideoRenderer {
                 was_unregistered = false;
             } else if let Some(info) = sessions_lock.get_mut(&display) {
                 was_unregistered = info.gpu_output_ptr == usize::default();
-                #[cfg(any(target_os = "macos", target_os = "ios"))]
+                #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
                 {
-                    handle_class_changed =
-                        scrap::macos_vt::is_vibe_metal_canvas_handle(info.gpu_output_ptr as u64)
-                            != scrap::macos_vt::is_vibe_metal_canvas_handle(ptr as u64);
+                    handle_class_changed = Self::is_native_canvas_handle(info.gpu_output_ptr as u64)
+                        != Self::is_native_canvas_handle(ptr as u64);
                 }
                 if info.gpu_output_ptr != usize::default() && info.gpu_output_ptr != ptr {
-                    #[cfg(any(target_os = "macos", target_os = "ios"))]
+                    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
                     if handle_class_changed {
                         log::info!(
                             "gpu_output_ptr switched render backend for display #{}: {} -> {}",
@@ -610,7 +650,7 @@ impl VideoRenderer {
                             ptr
                         );
                     }
-                    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+                    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
                     log::error!(
                         "gpu_output_ptr is not null and not equal to ptr, replace {} to {}",
                         info.gpu_output_ptr,
@@ -621,10 +661,9 @@ impl VideoRenderer {
                 info.notify_render_type = None;
             } else {
                 was_unregistered = true;
-                #[cfg(any(target_os = "macos", target_os = "ios"))]
+                #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
                 {
-                    handle_class_changed =
-                        scrap::macos_vt::is_vibe_metal_canvas_handle(ptr as u64);
+                    handle_class_changed = Self::is_native_canvas_handle(ptr as u64);
                 }
                 sessions_lock.insert(
                     display,
@@ -637,7 +676,7 @@ impl VideoRenderer {
                 );
             }
         }
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "android"))]
         {
             if ptr == 0 {
                 if unregistered_metal_canvas {
@@ -655,7 +694,7 @@ impl VideoRenderer {
                 false
             }
         }
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
         {
             let _ = was_unregistered;
             false
@@ -761,7 +800,12 @@ impl VideoRenderer {
         notify
     }
 
-    #[cfg(any(feature = "vram", target_os = "macos", target_os = "ios"))]
+    #[cfg(any(
+        feature = "vram",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android"
+    ))]
     pub fn on_texture(&self, display: usize, texture: *mut c_void) -> bool {
         #[cfg(target_os = "macos")]
         {
@@ -871,7 +915,56 @@ impl VideoRenderer {
             self.dropped_displays.write().unwrap().remove(&display);
             notify
         }
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        #[cfg(target_os = "android")]
+        {
+            let handle_id = {
+                let read_lock = self.map_display_sessions.read().unwrap();
+                let opt_info = if !self.is_support_multi_ui_session {
+                    read_lock.values().next()
+                } else {
+                    read_lock.get(&display)
+                };
+                opt_info.map(|info| info.gpu_output_ptr).unwrap_or(0)
+            };
+            if handle_id == 0
+                || texture.is_null()
+                || !scrap::android_mc::is_vibe_android_gl_canvas_handle(handle_id as u64)
+            {
+                self.dropped_displays.write().unwrap().insert(display);
+                return false;
+            }
+            let delivered = if texture as usize == scrap::android_mc::ANDROID_GL_YUV_FRAME_TOKEN {
+                crate::platform::android_gl::request_render_mailbox(handle_id as u64)
+            } else {
+                crate::platform::android_gl::has_canvas(handle_id as u64)
+            };
+            if !delivered {
+                self.dropped_displays.write().unwrap().insert(display);
+                return false;
+            }
+            let notify = {
+                let mut write_lock = self.map_display_sessions.write().unwrap();
+                let opt_info = if !self.is_support_multi_ui_session {
+                    write_lock.values_mut().next()
+                } else {
+                    write_lock.get_mut(&display)
+                };
+                match opt_info {
+                    Some(info) if info.gpu_output_ptr == handle_id => {
+                        if info.notify_render_type != Some(RenderType::Texture) {
+                            info.notify_render_type = Some(RenderType::Texture);
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                }
+            };
+            self.dropped_displays.write().unwrap().remove(&display);
+            notify
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
         {
             let mut write_lock = self.map_display_sessions.write().unwrap();
             let opt_info = if !self.is_support_multi_ui_session {
@@ -1399,21 +1492,23 @@ impl InvokeUiSession for FlutterHandler {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb) {
         self.on_rgba_soft_render(display, rgba);
-        #[cfg(target_os = "ios")]
-        {
-            for session in self.session_handlers.read().unwrap().values() {
-                let mut write_lock = session.renderer.map_display_sessions.write().unwrap();
-                for info in write_lock.values_mut() {
-                    if info.notify_render_type == Some(RenderType::Texture) {
-                        info.notify_render_type = Some(RenderType::PixelBuffer);
-                    }
+        for session in self.session_handlers.read().unwrap().values() {
+            let mut write_lock = session.renderer.map_display_sessions.write().unwrap();
+            for info in write_lock.values_mut() {
+                if info.notify_render_type == Some(RenderType::Texture) {
+                    info.notify_render_type = Some(RenderType::PixelBuffer);
                 }
             }
         }
     }
 
     #[inline]
-    #[cfg(any(feature = "vram", target_os = "macos", target_os = "ios"))]
+    #[cfg(any(
+        feature = "vram",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android"
+    ))]
     fn on_texture(&self, display: usize, texture: *mut c_void) {
         if !self.use_texture_render.load(Ordering::Relaxed) {
             return;
@@ -2426,7 +2521,14 @@ pub fn session_register_pixelbuffer_texture(session_id: SessionID, display: usiz
 
 #[inline]
 pub fn session_register_gpu_texture(_session_id: SessionID, _display: usize, _output_ptr: usize) {
-    #[cfg(any(feature = "vram", target_os = "macos", target_os = "ios"))]
+    #[cfg(target_os = "android")]
+    crate::platform::android_gl::ensure_android_gl_registered();
+    #[cfg(any(
+        feature = "vram",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android"
+    ))]
     {
         let mut refresh_session: Option<FlutterSession> = None;
         for s in sessions::get_sessions() {
@@ -2456,7 +2558,12 @@ pub fn session_register_gpu_texture(_session_id: SessionID, _display: usize, _ou
 }
 
 #[inline]
-#[cfg(not(any(feature = "vram", target_os = "macos", target_os = "ios")))]
+#[cfg(not(any(
+    feature = "vram",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "android"
+)))]
 pub fn get_adapter_luid() -> Option<i64> {
     None
 }
@@ -2485,7 +2592,20 @@ pub fn get_adapter_luid() -> Option<i64> {
     }
 }
 
-#[cfg(all(feature = "vram", not(any(target_os = "macos", target_os = "ios"))))]
+#[cfg(target_os = "android")]
+pub fn get_adapter_luid() -> Option<i64> {
+    crate::platform::android_gl::ensure_android_gl_registered();
+    if crate::ui_interface::use_texture_render() && scrap::android_mc::android_gl_canvas_enabled() {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+#[cfg(all(
+    feature = "vram",
+    not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+))]
 pub fn get_adapter_luid() -> Option<i64> {
     if !crate::ui_interface::use_texture_render() {
         return None;

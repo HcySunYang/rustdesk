@@ -105,7 +105,7 @@
         {
           "id": "AND-4",
           "title": "Android 控制端单轨零拷贝硬解（MediaCodec → SurfaceTexture）与统一 GLES 3.0 画布（含 VP9 I444 3-Slot Mailbox）",
-          "status": "todo",
+          "status": "done",
           "depends": [
             "AND-3"
           ],

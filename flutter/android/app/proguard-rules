@@ -3,6 +3,11 @@
 
 # Keep JNI entrypoints and callbacks invoked from libviberemote_core.so
 -keep class ffi.FFI { *; }
+-keep class com.carriez.flutter_hbb.VibeAndroidHardwareDecoderBridge { *; }
+-keep class com.carriez.flutter_hbb.VibeAndroidGlNative { *; }
+-keepclassmembers class com.carriez.flutter_hbb.VibeAndroidVideoCanvasManager {
+    public void onNativeMailboxFrameReady();
+}
 -keepclassmembers class * {
     @androidx.annotation.Keep *;
 }

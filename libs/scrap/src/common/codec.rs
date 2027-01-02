@@ -5,6 +5,12 @@ use std::{
     time::Instant,
 };
 
+#[cfg(target_os = "android")]
+use crate::android_mc::{
+    android_gl_canvas_enabled, has_hw_decoder, map_vpx_color_metadata, publish_android_yuv_frame,
+    AndroidMcDecoder, AndroidMcFallbackDecision, AndroidMcFallbackTracker,
+    ANDROID_GL_YUV_FRAME_TOKEN,
+};
 #[cfg(feature = "hwcodec")]
 use crate::hwcodec::*;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -158,6 +164,16 @@ pub struct Decoder {
     h264_media_codec: MediaCodecDecoder,
     #[cfg(feature = "mediacodec")]
     h265_media_codec: MediaCodecDecoder,
+    #[cfg(target_os = "android")]
+    h264_android_mc: Option<AndroidMcDecoder>,
+    #[cfg(target_os = "android")]
+    h265_android_mc: Option<AndroidMcDecoder>,
+    #[cfg(target_os = "android")]
+    av1_android_mc: Option<AndroidMcDecoder>,
+    #[cfg(target_os = "android")]
+    android_mc_fallback: AndroidMcFallbackTracker,
+    #[cfg(target_os = "android")]
+    android_gl_yuv: bool,
     format: CodecFormat,
     valid: bool,
     #[cfg(feature = "hwcodec")]
@@ -549,6 +565,15 @@ impl Decoder {
             decoding.ability_h264 |= 1;
             decoding.ability_h265 |= 1;
         }
+        #[cfg(target_os = "android")]
+        if _use_texture_render && _luid.unwrap_or_default() != 0 && android_gl_canvas_enabled() {
+            if has_hw_decoder(CodecFormat::H264) {
+                decoding.ability_h264 |= 1;
+            }
+            if has_hw_decoder(CodecFormat::H265) {
+                decoding.ability_h265 |= 1;
+            }
+        }
         #[cfg(feature = "mediacodec")]
         if enable_hwcodec_option() {
             decoding.ability_h264 =
@@ -588,6 +613,10 @@ impl Decoder {
         let (mut h264_mac_vt, mut h265_mac_vt) = (None, None);
         #[cfg(feature = "mediacodec")]
         let (mut h264_media_codec, mut h265_media_codec) = (None, None);
+        #[cfg(target_os = "android")]
+        let (mut h264_android_mc, mut h265_android_mc, mut av1_android_mc) = (None, None, None);
+        #[cfg(target_os = "android")]
+        let android_gl_yuv = _luid.unwrap_or_default() != 0 && android_gl_canvas_enabled();
         let mut valid = false;
 
         match format {
@@ -610,11 +639,18 @@ impl Decoder {
                 valid = vp9.is_some();
             }
             CodecFormat::AV1 => {
-                match AomDecoder::new() {
-                    Ok(v) => av1 = Some(v),
-                    Err(e) => log::error!("create AV1 decoder failed: {}", e),
+                #[cfg(target_os = "android")]
+                if !valid && android_gl_yuv && has_hw_decoder(CodecFormat::AV1) {
+                    av1_android_mc = AndroidMcDecoder::new(CodecFormat::AV1);
+                    valid = av1_android_mc.is_some();
                 }
-                valid = av1.is_some();
+                if !valid {
+                    match AomDecoder::new() {
+                        Ok(v) => av1 = Some(v),
+                        Err(e) => log::error!("create AV1 decoder failed: {}", e),
+                    }
+                    valid = av1.is_some();
+                }
             }
             CodecFormat::H264 => {
                 #[cfg(feature = "vram")]
@@ -637,6 +673,14 @@ impl Decoder {
                         Err(e) => log::error!("create H264 mac_vt decoder failed: {}", e),
                     }
                     valid = h264_mac_vt.is_some();
+                }
+                #[cfg(target_os = "android")]
+                if !valid && android_gl_yuv {
+                    h264_android_mc = AndroidMcDecoder::new(format);
+                    if h264_android_mc.is_none() {
+                        log::warn!("create H264 android_mc decoder failed");
+                    }
+                    valid = h264_android_mc.is_some();
                 }
                 #[cfg(feature = "hwcodec")]
                 if !valid {
@@ -676,6 +720,14 @@ impl Decoder {
                         Err(e) => log::error!("create H265 mac_vt decoder failed: {}", e),
                     }
                     valid = h265_mac_vt.is_some();
+                }
+                #[cfg(target_os = "android")]
+                if !valid && android_gl_yuv {
+                    h265_android_mc = AndroidMcDecoder::new(format);
+                    if h265_android_mc.is_none() {
+                        log::warn!("create H265 android_mc decoder failed");
+                    }
+                    valid = h265_android_mc.is_some();
                 }
                 #[cfg(feature = "hwcodec")]
                 if !valid {
@@ -729,6 +781,16 @@ impl Decoder {
             h264_media_codec,
             #[cfg(feature = "mediacodec")]
             h265_media_codec,
+            #[cfg(target_os = "android")]
+            h264_android_mc,
+            #[cfg(target_os = "android")]
+            h265_android_mc,
+            #[cfg(target_os = "android")]
+            av1_android_mc,
+            #[cfg(target_os = "android")]
+            android_mc_fallback: AndroidMcFallbackTracker::new(),
+            #[cfg(target_os = "android")]
+            android_gl_yuv,
             format,
             valid,
             #[cfg(feature = "hwcodec")]
@@ -772,19 +834,55 @@ impl Decoder {
         match frame {
             video_frame::Union::Vp8s(vp8s) => {
                 if let Some(vp8) = &mut self.vp8 {
-                    Decoder::handle_vpxs_video_frame(vp8, vp8s, rgb, chroma)
+                    #[cfg(target_os = "android")]
+                    let android_gl_yuv = self.android_gl_yuv;
+                    #[cfg(not(target_os = "android"))]
+                    let android_gl_yuv = false;
+                    Decoder::handle_vpxs_video_frame(
+                        vp8,
+                        vp8s,
+                        rgb,
+                        _texture,
+                        _pixelbuffer,
+                        chroma,
+                        android_gl_yuv,
+                    )
                 } else {
                     bail!("vp8 decoder not available");
                 }
             }
             video_frame::Union::Vp9s(vp9s) => {
                 if let Some(vp9) = &mut self.vp9 {
-                    Decoder::handle_vpxs_video_frame(vp9, vp9s, rgb, chroma)
+                    #[cfg(target_os = "android")]
+                    let android_gl_yuv = self.android_gl_yuv;
+                    #[cfg(not(target_os = "android"))]
+                    let android_gl_yuv = false;
+                    Decoder::handle_vpxs_video_frame(
+                        vp9,
+                        vp9s,
+                        rgb,
+                        _texture,
+                        _pixelbuffer,
+                        chroma,
+                        android_gl_yuv,
+                    )
                 } else {
                     bail!("vp9 decoder not available");
                 }
             }
             video_frame::Union::Av1s(av1s) => {
+                #[cfg(target_os = "android")]
+                if self.av1_android_mc.is_some() {
+                    *chroma = Some(Chroma::I420);
+                    return self.handle_android_mc_video_frame(
+                        CodecFormat::AV1,
+                        av1s,
+                        rgb,
+                        _texture,
+                        _pixelbuffer,
+                        chroma,
+                    );
+                }
                 if let Some(av1) = &mut self.av1 {
                     Decoder::handle_av1s_video_frame(av1, av1s, rgb, chroma)
                 } else {
@@ -795,7 +893,8 @@ impl Decoder {
                 feature = "hwcodec",
                 feature = "vram",
                 target_os = "macos",
-                target_os = "ios"
+                target_os = "ios",
+                target_os = "android"
             ))]
             video_frame::Union::H264s(h264s) => {
                 *chroma = Some(Chroma::I420);
@@ -814,6 +913,17 @@ impl Decoder {
                         _pixelbuffer,
                     );
                 }
+                #[cfg(target_os = "android")]
+                if self.h264_android_mc.is_some() {
+                    return self.handle_android_mc_video_frame(
+                        CodecFormat::H264,
+                        h264s,
+                        rgb,
+                        _texture,
+                        _pixelbuffer,
+                        chroma,
+                    );
+                }
                 #[cfg(feature = "hwcodec")]
                 if self.h264_ram.is_some() {
                     return self.handle_hwram_with_mac_vt_fallback_guard(
@@ -828,7 +938,8 @@ impl Decoder {
                 feature = "hwcodec",
                 feature = "vram",
                 target_os = "macos",
-                target_os = "ios"
+                target_os = "ios",
+                target_os = "android"
             ))]
             video_frame::Union::H265s(h265s) => {
                 *chroma = Some(Chroma::I420);
@@ -847,6 +958,17 @@ impl Decoder {
                         _pixelbuffer,
                     );
                 }
+                #[cfg(target_os = "android")]
+                if self.h265_android_mc.is_some() {
+                    return self.handle_android_mc_video_frame(
+                        CodecFormat::H265,
+                        h265s,
+                        rgb,
+                        _texture,
+                        _pixelbuffer,
+                        chroma,
+                    );
+                }
                 #[cfg(feature = "hwcodec")]
                 if self.h265_ram.is_some() {
                     return self.handle_hwram_with_mac_vt_fallback_guard(
@@ -857,7 +979,7 @@ impl Decoder {
                 }
                 Err(anyhow!("don't support h265!"))
             }
-            #[cfg(feature = "mediacodec")]
+            #[cfg(all(feature = "mediacodec", not(target_os = "android")))]
             video_frame::Union::H264s(h264s) => {
                 *chroma = Some(Chroma::I420);
                 if let Some(decoder) = &mut self.h264_media_codec {
@@ -866,7 +988,7 @@ impl Decoder {
                     Err(anyhow!("don't support h264!"))
                 }
             }
-            #[cfg(feature = "mediacodec")]
+            #[cfg(all(feature = "mediacodec", not(target_os = "android")))]
             video_frame::Union::H265s(h265s) => {
                 *chroma = Some(Chroma::I420);
                 if let Some(decoder) = &mut self.h265_media_codec {
@@ -884,7 +1006,10 @@ impl Decoder {
         decoder: &mut VpxDecoder,
         vpxs: &EncodedVideoFrames,
         rgb: &mut ImageRgb,
+        #[allow(unused_variables)] texture: &mut ImageTexture,
+        #[allow(unused_variables)] pixelbuffer: &mut bool,
         chroma: &mut Option<Chroma>,
+        #[allow(unused_variables)] android_gl_yuv: bool,
     ) -> ResultType<bool> {
         let mut last_frame = vpxcodec::Image::new();
         for vpx in vpxs.frames.iter() {
@@ -900,7 +1025,56 @@ impl Decoder {
         if last_frame.is_null() {
             Ok(false)
         } else {
-            *chroma = Some(last_frame.chroma());
+            let frame_chroma = last_frame.chroma();
+            *chroma = Some(frame_chroma);
+            #[cfg(target_os = "android")]
+            if android_gl_yuv {
+                let inner = last_frame.inner();
+                let is_i444 = inner.fmt == crate::common::vpx::vpx_img_fmt::VPX_IMG_FMT_I444;
+                let is_i420 = inner.fmt == crate::common::vpx::vpx_img_fmt::VPX_IMG_FMT_I420;
+                if (is_i444 || is_i420)
+                    && inner.d_w > 0
+                    && inner.d_h > 0
+                    && inner.stride[0] > 0
+                    && inner.stride[1] > 0
+                    && inner.stride[2] > 0
+                {
+                    let w = inner.d_w;
+                    let h = inner.d_h;
+                    let (chroma_w, chroma_h) = if is_i444 {
+                        (w, h)
+                    } else {
+                        ((w + 1) / 2, (h + 1) / 2)
+                    };
+                    let (ycbcr_matrix, gamut_mode, full_range) =
+                        map_vpx_color_metadata(inner.cs as u32, inner.range as u32);
+                    // Synchronous tight copy into C++ Triple-Buffered Mailbox while
+                    // `last_frame` is alive on the decode thread — zero UAF, zero CPU RGBA.
+                    let published = publish_android_yuv_frame(
+                        inner.planes[0] as *const u8,
+                        inner.stride[0] as u32,
+                        inner.planes[1] as *const u8,
+                        inner.stride[1] as u32,
+                        inner.planes[2] as *const u8,
+                        inner.stride[2] as u32,
+                        w,
+                        h,
+                        chroma_w,
+                        chroma_h,
+                        ycbcr_matrix,
+                        gamut_mode,
+                        full_range,
+                        is_i444,
+                    );
+                    if published {
+                        *pixelbuffer = false;
+                        texture.texture = ANDROID_GL_YUV_FRAME_TOKEN as *mut std::ffi::c_void;
+                        texture.w = w as usize;
+                        texture.h = h as usize;
+                        return Ok(true);
+                    }
+                }
+            }
             last_frame.to(rgb);
             Ok(true)
         }
@@ -1070,6 +1244,89 @@ impl Decoder {
                     }
                 }
                 Err(anyhow!("mac_vt {:?} decode failed: {}", format, code))
+            }
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn handle_android_mc_video_frame(
+        &mut self,
+        format: CodecFormat,
+        frames: &EncodedVideoFrames,
+        rgb: &mut ImageRgb,
+        texture: &mut ImageTexture,
+        pixelbuffer: &mut bool,
+        chroma: &mut Option<Chroma>,
+    ) -> ResultType<bool> {
+        let status = match format {
+            CodecFormat::H264 => self
+                .h264_android_mc
+                .as_mut()
+                .map(|d| d.decode(frames, texture)),
+            CodecFormat::H265 => self
+                .h265_android_mc
+                .as_mut()
+                .map(|d| d.decode(frames, texture)),
+            CodecFormat::AV1 => self
+                .av1_android_mc
+                .as_mut()
+                .map(|d| d.decode(frames, texture)),
+            _ => None,
+        };
+        let Some(status) = status else {
+            return Err(anyhow!("don't support {:?}!", format));
+        };
+
+        match self.android_mc_fallback.record(status) {
+            AndroidMcFallbackDecision::ContinueFrame => {
+                *pixelbuffer = false;
+                Ok(true)
+            }
+            AndroidMcFallbackDecision::ContinueNoOutput => Ok(false),
+            AndroidMcFallbackDecision::RequestKeyframe => {
+                Err(anyhow!("android_mc_need_keyframe"))
+            }
+            AndroidMcFallbackDecision::RetryHardwareError => {
+                hbb_common::throttled_log!(
+                    std::time::Duration::from_secs(2),
+                    warn,
+                    "android_mc {:?} transient decode error (count={}, decoded_any={})",
+                    format,
+                    self.android_mc_fallback.consecutive_errors(),
+                    self.android_mc_fallback.decoded_any()
+                );
+                Err(anyhow!("android_mc {:?} transient decode error", format))
+            }
+            AndroidMcFallbackDecision::DegradeToSoftware => {
+                log::warn!(
+                    "android_mc {:?} degrading to software decode (err_count={}, decoded_any={})",
+                    format,
+                    self.android_mc_fallback.consecutive_errors(),
+                    self.android_mc_fallback.decoded_any()
+                );
+                match format {
+                    CodecFormat::H264 => {
+                        self.h264_android_mc = None;
+                        self.valid = false;
+                    }
+                    CodecFormat::H265 => {
+                        self.h265_android_mc = None;
+                        self.valid = false;
+                    }
+                    CodecFormat::AV1 => {
+                        self.av1_android_mc = None;
+                        if self.av1.is_none() {
+                            self.av1 = AomDecoder::new().ok();
+                        }
+                        if let Some(av1) = &mut self.av1 {
+                            *pixelbuffer = true;
+                            return Decoder::handle_av1s_video_frame(av1, frames, rgb, chroma);
+                        }
+                        self.valid = false;
+                    }
+                    _ => {}
+                }
+                Err(anyhow!("android_mc {:?} degraded to software", format))
             }
         }
     }

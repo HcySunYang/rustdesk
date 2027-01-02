@@ -37,6 +37,18 @@ class VibeMobileHostChannel {
         return android ? 'shareLocalFile' : 'vibeIosShareFile';
       case 'openInAppBrowser':
         return android ? 'openInAppBrowser' : 'vibeIosOpenInAppSafari';
+      case 'createNativeCanvas':
+        return android ? 'createNativeCanvas' : 'vibeIosCreateMetalCanvas';
+      case 'updateNativeCanvasLayout':
+        return android
+            ? 'updateNativeCanvasLayout'
+            : 'vibeIosUpdateMetalCanvasLayout';
+      case 'setNativeCanvasShaderOptions':
+        return android
+            ? 'setNativeCanvasShaderOptions'
+            : 'vibeIosSetMetalCanvasShaderOptions';
+      case 'destroyNativeCanvas':
+        return android ? 'destroyNativeCanvas' : 'vibeIosDestroyMetalCanvas';
       case 'peekClipboard':
         return android ? 'peekClipboard' : 'vibeIosPeekClipboard';
       case 'readClipboard':

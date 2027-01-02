@@ -4109,7 +4109,12 @@ impl<T: InvokeUiSession> Remote<T> {
                     handler.on_rgba(display, data);
                 } else {
                     #[cfg(all(
-                        any(feature = "vram", target_os = "macos", target_os = "ios"),
+                        any(
+                            feature = "vram",
+                            target_os = "macos",
+                            target_os = "ios",
+                            target_os = "android"
+                        ),
                         feature = "flutter"
                     ))]
                     handler.on_texture(display, _texture);
@@ -5213,7 +5218,12 @@ mod privacy_mode_tests {
         }
         fn next_rgba(&self, _display: usize) {}
         #[cfg(all(
-            any(feature = "vram", target_os = "macos", target_os = "ios"),
+            any(
+                feature = "vram",
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "android"
+            ),
             feature = "flutter"
         ))]
         fn on_texture(&self, _display: usize, _texture: *mut c_void) {}

@@ -198,10 +198,19 @@ fn ios_use_texture_render_from_option(opt: &str) -> bool {
     opt != "N"
 }
 
+#[cfg(any(target_os = "android", test))]
+#[inline]
+fn android_use_texture_render_from_option(opt: &str) -> bool {
+    opt != "N"
+}
+
 #[inline]
 pub fn use_texture_render() -> bool {
     #[cfg(target_os = "android")]
-    return false;
+    return cfg!(feature = "flutter")
+        && android_use_texture_render_from_option(&LocalConfig::get_option(
+            keys::OPTION_VIBE_ANDROID_NATIVE_GL_CANVAS,
+        ));
     #[cfg(target_os = "ios")]
     return cfg!(feature = "flutter")
         && ios_use_texture_render_from_option(&LocalConfig::get_option(
@@ -1227,7 +1236,9 @@ pub fn deploy_device(token: String, new_id: Option<String>) -> DeployResult {
 #[inline]
 pub fn has_hwcodec() -> bool {
     // Has real hardware codec using gpu
-    (cfg!(feature = "hwcodec") && cfg!(not(target_os = "ios"))) || cfg!(feature = "mediacodec")
+    (cfg!(feature = "hwcodec") && cfg!(not(target_os = "ios")))
+        || cfg!(feature = "mediacodec")
+        || cfg!(target_os = "android")
 }
 
 #[inline]
@@ -1807,8 +1818,8 @@ pub fn is_remote_modify_enabled_by_control_permissions() -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ios_use_texture_render_from_option, macos_use_texture_render_from_option,
-        validate_windows_service_video_save_directory,
+        android_use_texture_render_from_option, ios_use_texture_render_from_option,
+        macos_use_texture_render_from_option, validate_windows_service_video_save_directory,
     };
 
     #[test]
@@ -1823,6 +1834,13 @@ mod tests {
         assert!(ios_use_texture_render_from_option(""));
         assert!(ios_use_texture_render_from_option("Y"));
         assert!(!ios_use_texture_render_from_option("N"));
+    }
+
+    #[test]
+    fn android_texture_render_defaults_on_and_allows_explicit_opt_out() {
+        assert!(android_use_texture_render_from_option(""));
+        assert!(android_use_texture_render_from_option("Y"));
+        assert!(!android_use_texture_render_from_option("N"));
     }
 
     #[test]

@@ -1972,6 +1972,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       _wasPipActiveDuringBackground = true;
     }
     _syncIosBackgroundRenderPause();
+    _scheduleIosMetalCanvasSync();
     setState(() {});
   }
 
@@ -2436,7 +2437,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   // -------------------------------------------------------------------------
 
   bool _computeUseIosNativeMetalCanvas() {
-    if (!isIOS || _obscuredBySubRoute || _handedOffToFileTransfer) {
+    if (!(isIOS || isAndroid) || _obscuredBySubRoute || _handedOffToFileTransfer) {
       return false;
     }
     final iosTex = gFFI.iosRenderTexture;
@@ -2450,6 +2451,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     final isSoftFallbackActive = iosTex.isSoftFallbackActive.value;
     return shouldUseVibeIosNativeMetalCanvas(
       isIOSHost: isIOS,
+      isAndroidHost: isAndroid,
       optionEnabled: optionEnabled,
       gpuTextureSupported: iosTex.isGpuTextureSupported,
       isGpuTextureActive: isGpuActive,
@@ -2499,12 +2501,12 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         _resetBottomOcclusionBaselineAndResync();
       }
     }
-    if (!isIOS) return;
+    if (!(isIOS || isAndroid)) return;
     _scheduleIosMetalCanvasSync();
   }
 
   void _scheduleIosMetalCanvasSync() {
-    if (!mounted || !isIOS) return;
+    if (!mounted || !(isIOS || isAndroid)) return;
     if (_iosMetalSyncScheduled) return;
     _iosMetalSyncScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -2514,7 +2516,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   }
 
   void _syncIosMetalCanvasNow() {
-    if (!mounted || !isIOS) return;
+    if (!mounted || !(isIOS || isAndroid)) return;
     final useNativeMetal = _computeUseIosNativeMetalCanvas();
     if (!useNativeMetal) {
       unawaited(gFFI.iosRenderTexture.hideAll());
