@@ -6,6 +6,7 @@ import 'package:flutter_hbb/common/vibe_glass/vibe_glass_form_dialogs.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_modal_sheet.dart';
 
 const double _kIosAccountTabletBreakpoint = 700.0;
 
@@ -60,14 +61,14 @@ Future<void> showVibeIosAccountSheet(
     );
   }
 
-  return showModalBottomSheet<void>(
+  return showVibeIosModalSheet<void>(
     context: context,
-    isScrollControlled: true,
-    backgroundColor: Colors.transparent,
+    barrierLabel: context.vibeL10n.accountBarrierLabel,
     barrierColor: Colors.black.withAlpha(isDark ? 155 : 78),
-    builder: (ctx) => VibeIosAccountSheet(
+    builder: (ctx, scrollController) => VibeIosAccountSheet(
       authService: authService,
       isSheetPresentation: true,
+      scrollController: scrollController,
       onDevicesMutated: onDevicesMutated,
       onSignedOut: onSignedOut,
     ),
@@ -79,12 +80,14 @@ class VibeIosAccountSheet extends StatefulWidget {
     super.key,
     required this.authService,
     this.isSheetPresentation = true,
+    this.scrollController,
     this.onDevicesMutated,
     this.onSignedOut,
   });
 
   final VibeAuthService authService;
   final bool isSheetPresentation;
+  final ScrollController? scrollController;
   final VoidCallback? onDevicesMutated;
   final VoidCallback? onSignedOut;
 
@@ -583,61 +586,65 @@ class _VibeIosAccountSheetState extends State<VibeIosAccountSheet> {
             top: false,
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+                maxHeight: computeVibeIosModalSheetMaxHeight(context),
               ),
-              child: SingleChildScrollView(
-                padding: EdgeInsets.fromLTRB(
-                  18,
-                  widget.isSheetPresentation ? 10 : 20,
-                  18,
-                  20,
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (widget.isSheetPresentation) ...[
-                      Center(
-                        child: Container(
-                          width: 38,
-                          height: 4,
-                          decoration: BoxDecoration(
-                            color: glass.textMuted.withAlpha(110),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                    ],
-                    _buildProfileCard(glass, l10n, user),
-                    if (successMsg != null) ...[
-                      const SizedBox(height: 10),
-                      _buildFeedbackBanner(glass, successMsg, isError: false),
-                    ],
-                    if (errorMsg != null) ...[
-                      const SizedBox(height: 10),
-                      _buildFeedbackBanner(glass, errorMsg, isError: true),
-                    ],
-                    const SizedBox(height: 14),
-                    _buildDevicesSection(glass, l10n),
-                    const SizedBox(height: 14),
-                    _buildSecuritySection(glass, l10n, user),
-                    if (widget.authService.isAdmin) ...[
-                      const SizedBox(height: 14),
-                      _buildAdminInvitesSection(glass, l10n),
-                      const SizedBox(height: 14),
-                      _buildAdminPassesSection(glass, l10n),
-                    ],
-                    const SizedBox(height: 16),
-                    VibeGlassDialogButton(
-                      key: const ValueKey('vibe-ios-account-signout-btn'),
-                      label: l10n.accountSignOutBtn,
-                      variant: VibeGlassButtonVariant.dangerSoft,
-                      minHeight: 46,
-                      onPressed: _busy ? null : _confirmSignOut,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (widget.isSheetPresentation)
+                    const VibeIosSheetGrabber(
+                      pillKey: ValueKey('vibe-ios-account-grabber'),
+                      topPadding: 10,
+                      bottomPadding: 10,
                     ),
-                  ],
-                ),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      controller: widget.scrollController,
+                      padding: EdgeInsets.fromLTRB(
+                        18,
+                        widget.isSheetPresentation ? 2 : 20,
+                        18,
+                        20,
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _buildProfileCard(glass, l10n, user),
+                          if (successMsg != null) ...[
+                            const SizedBox(height: 10),
+                            _buildFeedbackBanner(glass, successMsg,
+                                isError: false),
+                          ],
+                          if (errorMsg != null) ...[
+                            const SizedBox(height: 10),
+                            _buildFeedbackBanner(glass, errorMsg,
+                                isError: true),
+                          ],
+                          const SizedBox(height: 14),
+                          _buildDevicesSection(glass, l10n),
+                          const SizedBox(height: 14),
+                          _buildSecuritySection(glass, l10n, user),
+                          if (widget.authService.isAdmin) ...[
+                            const SizedBox(height: 14),
+                            _buildAdminInvitesSection(glass, l10n),
+                            const SizedBox(height: 14),
+                            _buildAdminPassesSection(glass, l10n),
+                          ],
+                          const SizedBox(height: 16),
+                          VibeGlassDialogButton(
+                            key: const ValueKey('vibe-ios-account-signout-btn'),
+                            label: l10n.accountSignOutBtn,
+                            variant: VibeGlassButtonVariant.dangerSoft,
+                            minHeight: 46,
+                            onPressed: _busy ? null : _confirmSignOut,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),

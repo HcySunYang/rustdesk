@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
 import 'package:flutter_hbb/common/vibe_port_forward_controller.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_modal_sheet.dart';
 
 /// Responsive breakpoint matching `kVibeIosTabletBreakpoint` (iPhone sheet vs
 /// iPad centered glass dialog).
@@ -64,16 +65,14 @@ Future<void> showVibeIosPortForwardSheet({
         },
       );
     } else {
-      await showModalBottomSheet<void>(
+      await showVibeIosModalSheet<void>(
         context: context,
-        isScrollControlled: true,
-        useSafeArea: true,
-        backgroundColor: Colors.transparent,
+        barrierLabel: context.vibeL10n.iosPfSheetTitle,
         barrierColor: Colors.black.withAlpha(isDark ? 155 : 85),
-        builder: (ctx) {
+        builder: (ctx, scrollController) {
           final bottomInset = MediaQuery.viewInsetsOf(ctx).bottom;
-          final maxHeight = (MediaQuery.sizeOf(ctx).height * 0.88).clamp(
-            360.0,
+          final maxHeight = computeVibeIosModalSheetMaxHeight(ctx).clamp(
+            260.0,
             760.0,
           );
           return Padding(
@@ -84,6 +83,7 @@ Future<void> showVibeIosPortForwardSheet({
                 controller: controller,
                 deviceTitle: deviceTitle,
                 isDialogPresentation: false,
+                scrollController: scrollController,
                 onClose: () => Navigator.of(ctx).pop(),
               ),
             ),
@@ -110,12 +110,14 @@ class VibeIosPortForwardSheet extends StatefulWidget {
     required this.controller,
     required this.deviceTitle,
     this.isDialogPresentation = false,
+    this.scrollController,
     this.onClose,
   });
 
   final VibePortForwardTunnelController controller;
   final String deviceTitle;
   final bool isDialogPresentation;
+  final ScrollController? scrollController;
   final VoidCallback? onClose;
 
   static const Key sheetKey = Key('vibe_ios_pf_sheet');
@@ -220,16 +222,10 @@ class _VibeIosPortForwardSheetState extends State<VibeIosPortForwardSheet> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 if (!widget.isDialogPresentation)
-                  Center(
-                    child: Container(
-                      margin: const EdgeInsets.only(top: 10, bottom: 4),
-                      width: 36,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: glass.textMuted.withAlpha(110),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                    ),
+                  const VibeIosSheetGrabber(
+                    pillKey: ValueKey('vibe_ios_pf_grabber'),
+                    topPadding: 10,
+                    bottomPadding: 4,
                   ),
                 Padding(
                   padding: EdgeInsets.fromLTRB(
@@ -242,6 +238,7 @@ class _VibeIosPortForwardSheetState extends State<VibeIosPortForwardSheet> {
                 ),
                 Flexible(
                   child: SingleChildScrollView(
+                    controller: widget.scrollController,
                     physics: const ClampingScrollPhysics(),
                     padding: const EdgeInsets.fromLTRB(18, 0, 18, 16),
                     child: Column(

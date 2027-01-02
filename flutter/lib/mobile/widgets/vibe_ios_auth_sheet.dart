@@ -9,6 +9,7 @@ import 'package:flutter_hbb/common/vibe_auth_service.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_widgets.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_ios_modal_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_pass_dialog.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -77,14 +78,14 @@ Future<bool?> showVibeIosAuthSheet(
     );
   }
 
-  return showModalBottomSheet<bool>(
+  return showVibeIosModalSheet<bool>(
     context: context,
-    isScrollControlled: true,
-    backgroundColor: Colors.transparent,
+    barrierLabel: context.vibeL10n.authBarrierLabel,
     barrierColor: Colors.black.withAlpha(isDark ? 155 : 78),
-    builder: (ctx) => VibeIosAuthSheet(
+    builder: (ctx, scrollController) => VibeIosAuthSheet(
       authService: service,
       isSheetPresentation: true,
+      scrollController: scrollController,
       defaultDeviceName: defaultDeviceName,
       urlLauncher: urlLauncher,
       onNotice: onNotice,
@@ -98,6 +99,7 @@ class VibeIosAuthSheet extends StatefulWidget {
     super.key,
     required this.authService,
     this.isSheetPresentation = true,
+    this.scrollController,
     this.defaultDeviceName,
     this.urlLauncher,
     this.onNotice,
@@ -106,6 +108,7 @@ class VibeIosAuthSheet extends StatefulWidget {
 
   final VibeAuthService authService;
   final bool isSheetPresentation;
+  final ScrollController? scrollController;
   final String? defaultDeviceName;
   final Future<void> Function(Uri uri)? urlLauncher;
   final ValueChanged<String>? onNotice;
@@ -602,36 +605,37 @@ class _VibeIosAuthSheetState extends State<VibeIosAuthSheet> {
             top: false,
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+                maxHeight: computeVibeIosModalSheetMaxHeight(context),
               ),
-              child: SingleChildScrollView(
-                padding: EdgeInsets.fromLTRB(
-                  20,
-                  widget.isSheetPresentation ? 10 : 22,
-                  20,
-                  20,
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (widget.isSheetPresentation) ...[
-                      Center(
-                        child: Container(
-                          key: const ValueKey('vibe-ios-auth-grabber'),
-                          width: 38,
-                          height: 4,
-                          decoration: BoxDecoration(
-                            color: glass.textMuted.withAlpha(110),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                        ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (widget.isSheetPresentation)
+                    const VibeIosSheetGrabber(
+                      pillKey: ValueKey('vibe-ios-auth-grabber'),
+                      topPadding: 10,
+                      bottomPadding: 12,
+                    ),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      controller: widget.scrollController,
+                      padding: EdgeInsets.fromLTRB(
+                        20,
+                        widget.isSheetPresentation ? 2 : 22,
+                        20,
+                        20,
                       ),
-                      const SizedBox(height: 14),
-                    ],
-                    stepBody,
-                  ],
-                ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          stepBody,
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
