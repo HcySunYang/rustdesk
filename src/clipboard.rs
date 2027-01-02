@@ -1205,31 +1205,23 @@ mod rgba_tests {
 
 #[cfg(target_os = "android")]
 pub fn handle_msg_clipboard(mut cb: Clipboard) {
-    use hbb_common::protobuf::Message;
-
     if cb.compress {
         cb.content = bytes::Bytes::from(hbb_common::compress::decompress(&cb.content));
     }
-    let multi_clips = MultiClipboards {
-        clipboards: vec![cb],
-        ..Default::default()
-    };
-    if let Ok(bytes) = multi_clips.write_to_bytes() {
-        let _ = scrap::android::ffi::call_clipboard_manager_update_clipboard(&bytes);
+    if let Some(text) = scrap::android_wire::extract_text_from_clipboard(&cb) {
+        let _ = scrap::android::ffi::call_host_update_clipboard_text(&text);
     }
 }
 
 #[cfg(target_os = "android")]
 pub fn handle_msg_multi_clipboards(mut mcb: MultiClipboards) {
-    use hbb_common::protobuf::Message;
-
     for cb in mcb.clipboards.iter_mut() {
         if cb.compress {
             cb.content = bytes::Bytes::from(hbb_common::compress::decompress(&cb.content));
         }
     }
-    if let Ok(bytes) = mcb.write_to_bytes() {
-        let _ = scrap::android::ffi::call_clipboard_manager_update_clipboard(&bytes);
+    if let Some(text) = scrap::android_wire::extract_text_from_multi_clipboards(&mcb) {
+        let _ = scrap::android::ffi::call_host_update_clipboard_text(&text);
     }
 }
 

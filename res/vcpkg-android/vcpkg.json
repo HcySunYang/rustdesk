@@ -1,0 +1,23 @@
+{
+  "$comment": "VibeRemote Android arm64-v8a isolated vcpkg manifest (zero FFmpeg). Install into $VCPKG_ROOT/installed-android to avoid clobbering arm64-osx / arm64-ios.",
+  "dependencies": [
+    "aom",
+    "cpu-features",
+    "libjpeg-turbo",
+    "libvpx",
+    "libyuv",
+    "opus"
+  ],
+  "vcpkg-configuration": {
+    "default-registry": {
+      "kind": "builtin",
+      "baseline": "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+    },
+    "overlay-ports": [
+      "../vcpkg"
+    ],
+    "overlay-triplets": [
+      "../vcpkg-triplets"
+    ]
+  }
+}

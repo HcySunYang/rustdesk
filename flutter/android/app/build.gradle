@@ -1,8 +1,6 @@
-import com.google.protobuf.gradle.*
 import groovy.json.JsonSlurper
 
 plugins {
-    id "com.google.protobuf" version "0.9.4"
     id "com.android.application"
     id "kotlin-android"
     id "dev.flutter.flutter-gradle-plugin"
@@ -11,7 +9,9 @@ plugins {
 def keystoreProperties = new Properties()
 def keystorePropertiesFile = rootProject.file('key.properties')
 if (keystorePropertiesFile.exists()) {
-    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+    keystorePropertiesFile.withInputStream { stream ->
+        keystoreProperties.load(stream)
+    }
 }
 
 def localProperties = new Properties()
@@ -22,41 +22,63 @@ if (localPropertiesFile.exists()) {
     }
 }
 
-def flutterVersionCode = localProperties.getProperty('flutter.versionCode')
-if (flutterVersionCode == null) {
-    flutterVersionCode = '1'
+def flutterVersionCode = localProperties.getProperty('flutter.versionCode') ?: '1'
+def flutterVersionName = localProperties.getProperty('flutter.versionName') ?: '1.0.0'
+
+def resolvedApplicationId = (
+    System.getenv('VR_ANDROID_APPLICATION_ID')?.trim()
+        ?: keystoreProperties.getProperty('applicationId')?.trim()
+        ?: 'dev.viberemote.android.local'
+)
+
+def releaseStoreFilePath = keystoreProperties.getProperty('storeFile')?.trim()
+def releaseStoreFile = releaseStoreFilePath ? rootProject.file(releaseStoreFilePath) : null
+def hasReleaseSigning = (
+    keystorePropertiesFile.exists()
+        && releaseStoreFile != null
+        && releaseStoreFile.exists()
+        && keystoreProperties.getProperty('storePassword')?.trim()
+        && keystoreProperties.getProperty('keyAlias')?.trim()
+        && keystoreProperties.getProperty('keyPassword')?.trim()
+)
+
+String resolveCargoBinary() {
+    def envCargo = System.getenv('CARGO')?.trim()
+    if (envCargo && new File(envCargo).canExecute()) {
+        return envCargo
+    }
+    def homeCargo = new File(System.getProperty('user.home'), '.cargo/bin/cargo')
+    if (homeCargo.canExecute()) {
+        return homeCargo.absolutePath
+    }
+    return 'cargo'
 }
 
-def flutterVersionName = localProperties.getProperty('flutter.versionName')
-if (flutterVersionName == null) {
-    flutterVersionName = '1.0'
-}
-
-// Add rustls-platform-verifier Android support
+// Resolve rustls-platform-verifier Android maven repository offline relative to repo root
 String findRustlsPlatformVerifierMavenDir() {
+    def repoRootDir = rootProject.projectDir.parentFile.parentFile
+    def cargoBin = resolveCargoBinary()
     def dependencyText = providers.exec {
-        it.workingDir = new File("../..")
-        commandLine("cargo", "metadata", "--format-version", "1")
+        it.workingDir = repoRootDir
+        commandLine(cargoBin, "metadata", "--offline", "--format-version", "1")
     }.standardOutput.asText.get()
 
     def dependencyJson = new JsonSlurper().parseText(dependencyText)
     def pkg = dependencyJson.packages.find { it.name == "rustls-platform-verifier-android" }
-    
+
     if (pkg == null) {
         throw new GradleException("rustls-platform-verifier-android package not found in cargo metadata!")
     }
-    
+
     def manifestPath = file(pkg.manifest_path)
     def mavenDir = new File(manifestPath.parentFile, "maven")
-    
+
     if (!mavenDir.exists()) {
         throw new GradleException("Maven directory not found at: ${mavenDir.path}")
     }
-    
-    println("✓ Found rustls-platform-verifier maven repo at: ${mavenDir.path}")
+
     return mavenDir.path
 }
-
 
 repositories {
     maven {
@@ -65,61 +87,50 @@ repositories {
     }
 }
 
-protobuf {
-    protoc {
-        artifact = 'com.google.protobuf:protoc:3.20.1'
-    }
-
-    generateProtoTasks {
-        all().configureEach { task ->
-            task.builtins {
-                java {
-                    option "lite"
-                }
-            }
-        }
-    }
-}
-
 android {
     namespace "com.carriez.flutter_hbb"
     compileSdkVersion 36
+    ndkVersion "28.2.13676358"
+
     sourceSets {
         main.java.srcDirs += 'src/main/kotlin'
-
-        main.proto.srcDirs += '../../../libs/base/protos'
-        main.proto.includes += "message.proto"
     }
 
     compileOptions {
         coreLibraryDesugaringEnabled true
-        targetCompatibility JavaVersion.VERSION_1_8
-        sourceCompatibility JavaVersion.VERSION_1_8
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId "com.carriez.flutter_hbb"
-        minSdkVersion 22
+        applicationId resolvedApplicationId
+        minSdkVersion 28
         targetSdkVersion 36
         versionCode flutterVersionCode.toInteger()
         versionName flutterVersionName
+        ndk {
+            abiFilters "arm64-v8a"
+        }
     }
 
     signingConfigs {
-      release {
-        keyAlias keystoreProperties['keyAlias']
-        keyPassword keystoreProperties['keyPassword']
-        storeFile keystoreProperties['storeFile'] ? file(keystoreProperties['storeFile']) : null
-        storePassword keystoreProperties['storePassword']
-      }
+        if (hasReleaseSigning) {
+            release {
+                keyAlias keystoreProperties.getProperty('keyAlias').trim()
+                keyPassword keystoreProperties.getProperty('keyPassword').trim()
+                storeFile releaseStoreFile
+                storePassword keystoreProperties.getProperty('storePassword').trim()
+            }
+        }
     }
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig signingConfigs.release
+            signingConfig hasReleaseSigning ? signingConfigs.release : signingConfigs.debug
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules'
         }
     }
@@ -131,10 +142,7 @@ flutter {
 
 dependencies {
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
-    implementation 'com.google.protobuf:protobuf-javalite:3.20.1'
-    implementation "androidx.media:media:1.6.0"
-    implementation 'com.github.getActivity:XXPermissions:18.5'
-    implementation("org.jetbrains.kotlin:kotlin-stdlib") { version { strictly("1.9.10") } }
-    implementation 'com.caverock:androidsvg-aar:1.4'
+    implementation "androidx.core:core-ktx:1.15.0"
+    implementation "androidx.media:media:1.7.0"
     implementation "rustls:rustls-platform-verifier:0.1.1"
 }

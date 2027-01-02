@@ -89,6 +89,15 @@ flutter/ios/exportOptions.plist
 *.xcarchive
 *.notary.zip
 
+# VibeRemote local Android signing, native jniLibs & builds (NEVER commit)
+**/key.properties
+flutter/android/key.properties
+flutter/android/app/src/main/jniLibs/
+*.jks
+*.keystore
+*.apk
+*.aab
+
 # VibeRemote static portal & contact QR assets
 portal/dist/
 portal/node_modules/

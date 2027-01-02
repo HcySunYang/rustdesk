@@ -1,122 +1,178 @@
-package hbb;
-import android.view.KeyEvent
+package com.carriez.flutter_hbb
+
 import android.view.KeyCharacterMap
-import hbb.MessageOuterClass.KeyboardMode
-import hbb.MessageOuterClass.ControlKey
+import android.view.KeyEvent
 
+/**
+ * Pure scalar KeyEvent converter mirrored with `libs/scrap/src/common/android_wire.rs`.
+ * Zero Protobuf dependency on the Kotlin side.
+ */
 object KeyEventConverter {
-    fun toAndroidKeyEvent(keyEventProto: hbb.MessageOuterClass.KeyEvent): KeyEvent {
-        var chrValue = 0
-        var modifiers = 0
+    // KeyboardMode enum values (libs/base/protos/message.proto)
+    const val MODE_LEGACY = 0
+    const val MODE_MAP = 1
+    const val MODE_TRANSLATE = 2
+    const val MODE_AUTO = 3
 
-        val keyboardMode = keyEventProto.getMode()
+    // KeyEvent.union discriminator (libs/scrap/src/common/android_wire.rs)
+    const val UNION_NONE = 0
+    const val UNION_CONTROL_KEY = 1
+    const val UNION_CHR = 2
+    const val UNION_UNICODE = 3
+    const val UNION_SEQ = 4
 
-        if (keyEventProto.hasChr()) {
-            if (keyboardMode == KeyboardMode.Map || keyboardMode == KeyboardMode.Translate) {
-                chrValue = keyEventProto.getChr()
-            } else {
-                chrValue = convertUnicodeToKeyCode(keyEventProto.getChr() as Int)
+    // Modifier bitmask (libs/scrap/src/common/android_wire.rs)
+    private const val MOD_ALT = 1 shl 0
+    private const val MOD_CONTROL = 1 shl 1
+    private const val MOD_CAPS_LOCK = 1 shl 2
+    private const val MOD_META = 1 shl 3
+    private const val MOD_NUM_LOCK = 1 shl 4
+    private const val MOD_RSHIFT = 1 shl 5
+    private const val MOD_SHIFT = 1 shl 6
+    private const val MOD_RALT = 1 shl 7
+    private const val MOD_RCONTROL = 1 shl 8
+
+    // ControlKey enum values (libs/base/protos/message.proto)
+    const val CONTROL_KEY_ALT = 1
+    const val CONTROL_KEY_BACKSPACE = 2
+    const val CONTROL_KEY_CAPS_LOCK = 3
+    const val CONTROL_KEY_CONTROL = 4
+    const val CONTROL_KEY_DELETE = 5
+    const val CONTROL_KEY_DOWN_ARROW = 6
+    const val CONTROL_KEY_END = 7
+    const val CONTROL_KEY_ESCAPE = 8
+    const val CONTROL_KEY_F1 = 9
+    const val CONTROL_KEY_F10 = 10
+    const val CONTROL_KEY_F11 = 11
+    const val CONTROL_KEY_F12 = 12
+    const val CONTROL_KEY_F2 = 13
+    const val CONTROL_KEY_F3 = 14
+    const val CONTROL_KEY_F4 = 15
+    const val CONTROL_KEY_F5 = 16
+    const val CONTROL_KEY_F6 = 17
+    const val CONTROL_KEY_F7 = 18
+    const val CONTROL_KEY_F8 = 19
+    const val CONTROL_KEY_F9 = 20
+    const val CONTROL_KEY_HOME = 21
+    const val CONTROL_KEY_LEFT_ARROW = 22
+    const val CONTROL_KEY_META = 23
+    const val CONTROL_KEY_PAGE_DOWN = 25
+    const val CONTROL_KEY_PAGE_UP = 26
+    const val CONTROL_KEY_RETURN = 27
+    const val CONTROL_KEY_RIGHT_ARROW = 28
+    const val CONTROL_KEY_SHIFT = 29
+    const val CONTROL_KEY_SPACE = 30
+    const val CONTROL_KEY_TAB = 31
+    const val CONTROL_KEY_UP_ARROW = 32
+    const val CONTROL_KEY_CLEAR = 44
+    const val CONTROL_KEY_PAUSE = 46
+    const val CONTROL_KEY_INSERT = 58
+    const val CONTROL_KEY_NUM_LOCK = 63
+    const val CONTROL_KEY_RSHIFT = 73
+    const val CONTROL_KEY_RCONTROL = 74
+    const val CONTROL_KEY_RALT = 75
+    const val CONTROL_KEY_VOLUME_MUTE = 76
+    const val CONTROL_KEY_VOLUME_UP = 77
+    const val CONTROL_KEY_VOLUME_DOWN = 78
+    const val CONTROL_KEY_POWER = 79
+    const val CONTROL_KEY_LOCK_SCREEN = 101
+    const val CONTROL_KEY_OPEN_NOTIFICATIONS = 102
+
+    fun toAndroidKeyEvent(
+        down: Boolean,
+        press: Boolean,
+        mode: Int,
+        unionKind: Int,
+        code: Int,
+        modifiersMask: Int,
+    ): KeyEvent {
+        val keyCode = when (unionKind) {
+            UNION_CHR -> {
+                if (mode == MODE_MAP || mode == MODE_TRANSLATE) {
+                    code
+                } else {
+                    convertUnicodeToKeyCode(code)
+                }
             }
-        } else if (keyEventProto.hasControlKey()) {
-            chrValue = convertControlKeyToKeyCode(keyEventProto.getControlKey())
+            UNION_UNICODE -> convertUnicodeToKeyCode(code)
+            UNION_CONTROL_KEY -> convertControlKeyToKeyCode(code)
+            else -> 0
         }
 
-        var modifiersList = keyEventProto.getModifiersList()
-
-        if (modifiersList != null) {
-            for (modifier in keyEventProto.getModifiersList()) {
-                val modifierValue = convertModifier(modifier)
-                modifiers = modifiers or modifierValue
-            }
-        }
-
-        var action = 0
-        if (keyEventProto.getDown() || keyEventProto.getPress()) {
-            action = KeyEvent.ACTION_DOWN
-        } else {
-            action = KeyEvent.ACTION_UP
-        }
-
-        return KeyEvent(0, 0, action, chrValue, 0, modifiers)
+        val modifiers = convertModifierMask(modifiersMask)
+        val action = if (down || press) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
+        return KeyEvent(0, 0, action, keyCode, 0, modifiers)
     }
 
-    private fun convertModifier(controlKey: hbb.MessageOuterClass.ControlKey): Int {
-        // Add logic to map ControlKey values to Android KeyEvent key codes.
-        // You'll need to provide the mapping for each key.
-        return when (controlKey) {
-            ControlKey.Alt -> KeyEvent.META_ALT_ON
-            ControlKey.Control -> KeyEvent.META_CTRL_ON
-            ControlKey.CapsLock -> KeyEvent.META_CAPS_LOCK_ON
-            ControlKey.Meta -> KeyEvent.META_META_ON
-            ControlKey.NumLock -> KeyEvent.META_NUM_LOCK_ON
-            ControlKey.RShift -> KeyEvent.META_SHIFT_RIGHT_ON
-            ControlKey.Shift -> KeyEvent.META_SHIFT_ON
-            ControlKey.RAlt -> KeyEvent.META_ALT_RIGHT_ON
-            ControlKey.RControl -> KeyEvent.META_CTRL_RIGHT_ON
-            else -> 0 // Default to unknown.
-        }
+    private fun convertModifierMask(mask: Int): Int {
+        var meta = 0
+        if ((mask and MOD_ALT) != 0) meta = meta or KeyEvent.META_ALT_ON
+        if ((mask and MOD_CONTROL) != 0) meta = meta or KeyEvent.META_CTRL_ON
+        if ((mask and MOD_CAPS_LOCK) != 0) meta = meta or KeyEvent.META_CAPS_LOCK_ON
+        if ((mask and MOD_META) != 0) meta = meta or KeyEvent.META_META_ON
+        if ((mask and MOD_NUM_LOCK) != 0) meta = meta or KeyEvent.META_NUM_LOCK_ON
+        if ((mask and MOD_RSHIFT) != 0) meta = meta or KeyEvent.META_SHIFT_RIGHT_ON
+        if ((mask and MOD_SHIFT) != 0) meta = meta or KeyEvent.META_SHIFT_ON
+        if ((mask and MOD_RALT) != 0) meta = meta or KeyEvent.META_ALT_RIGHT_ON
+        if ((mask and MOD_RCONTROL) != 0) meta = meta or KeyEvent.META_CTRL_RIGHT_ON
+        return meta
     }
-
-    private val tag = "KeyEventConverter"
 
     private fun convertUnicodeToKeyCode(unicode: Int): Int {
+        if (unicode <= 0 || unicode > Char.MAX_VALUE.code) return 0
         val charMap = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
-        android.util.Log.d(tag, "unicode: $unicode")
         val events = charMap.getEvents(charArrayOf(unicode.toChar()))
-        if (events != null && events.size > 0) {
-            android.util.Log.d(tag, "keycode ${events[0].keyCode}")
+        if (events != null && events.isNotEmpty()) {
             return events[0].keyCode
         }
         return 0
     }
 
-    private fun convertControlKeyToKeyCode(controlKey: hbb.MessageOuterClass.ControlKey): Int {
-        // Add logic to map ControlKey values to Android KeyEvent key codes.
-        // You'll need to provide the mapping for each key.
+    private fun convertControlKeyToKeyCode(controlKey: Int): Int {
         return when (controlKey) {
-            ControlKey.Alt -> KeyEvent.KEYCODE_ALT_LEFT
-            ControlKey.Backspace -> KeyEvent.KEYCODE_DEL
-            ControlKey.Control -> KeyEvent.KEYCODE_CTRL_LEFT
-            ControlKey.CapsLock -> KeyEvent.KEYCODE_CAPS_LOCK
-            ControlKey.Meta -> KeyEvent.KEYCODE_META_LEFT
-            ControlKey.NumLock -> KeyEvent.KEYCODE_NUM_LOCK
-            ControlKey.RShift -> KeyEvent.KEYCODE_SHIFT_RIGHT
-            ControlKey.Shift -> KeyEvent.KEYCODE_SHIFT_LEFT
-            ControlKey.RAlt -> KeyEvent.KEYCODE_ALT_RIGHT
-            ControlKey.RControl -> KeyEvent.KEYCODE_CTRL_RIGHT
-            ControlKey.DownArrow -> KeyEvent.KEYCODE_DPAD_DOWN
-            ControlKey.LeftArrow -> KeyEvent.KEYCODE_DPAD_LEFT
-            ControlKey.RightArrow -> KeyEvent.KEYCODE_DPAD_RIGHT
-            ControlKey.UpArrow -> KeyEvent.KEYCODE_DPAD_UP
-            ControlKey.End -> KeyEvent.KEYCODE_MOVE_END
-            ControlKey.Home -> KeyEvent.KEYCODE_MOVE_HOME
-            ControlKey.PageUp -> KeyEvent.KEYCODE_PAGE_UP
-            ControlKey.PageDown -> KeyEvent.KEYCODE_PAGE_DOWN
-            ControlKey.Insert -> KeyEvent.KEYCODE_INSERT
-            ControlKey.Escape -> KeyEvent.KEYCODE_ESCAPE
-            ControlKey.F1 -> KeyEvent.KEYCODE_F1
-            ControlKey.F2 -> KeyEvent.KEYCODE_F2
-            ControlKey.F3 -> KeyEvent.KEYCODE_F3
-            ControlKey.F4 -> KeyEvent.KEYCODE_F4
-            ControlKey.F5 -> KeyEvent.KEYCODE_F5
-            ControlKey.F6 -> KeyEvent.KEYCODE_F6
-            ControlKey.F7 -> KeyEvent.KEYCODE_F7
-            ControlKey.F8 -> KeyEvent.KEYCODE_F8
-            ControlKey.F9 -> KeyEvent.KEYCODE_F9
-            ControlKey.F10 -> KeyEvent.KEYCODE_F10
-            ControlKey.F11 -> KeyEvent.KEYCODE_F11
-            ControlKey.F12 -> KeyEvent.KEYCODE_F12
-            ControlKey.Space -> KeyEvent.KEYCODE_SPACE
-            ControlKey.Tab -> KeyEvent.KEYCODE_TAB
-            ControlKey.Return -> KeyEvent.KEYCODE_ENTER
-            ControlKey.Delete -> KeyEvent.KEYCODE_FORWARD_DEL
-            ControlKey.Clear -> KeyEvent.KEYCODE_CLEAR
-            ControlKey.Pause -> KeyEvent.KEYCODE_BREAK
-            ControlKey.VolumeMute -> KeyEvent.KEYCODE_VOLUME_MUTE
-            ControlKey.VolumeUp -> KeyEvent.KEYCODE_VOLUME_UP
-            ControlKey.VolumeDown -> KeyEvent.KEYCODE_VOLUME_DOWN
-            ControlKey.Power -> KeyEvent.KEYCODE_POWER
-            else -> 0 // Default to unknown.
+            CONTROL_KEY_ALT -> KeyEvent.KEYCODE_ALT_LEFT
+            CONTROL_KEY_BACKSPACE -> KeyEvent.KEYCODE_DEL
+            CONTROL_KEY_CONTROL -> KeyEvent.KEYCODE_CTRL_LEFT
+            CONTROL_KEY_CAPS_LOCK -> KeyEvent.KEYCODE_CAPS_LOCK
+            CONTROL_KEY_META -> KeyEvent.KEYCODE_META_LEFT
+            CONTROL_KEY_NUM_LOCK -> KeyEvent.KEYCODE_NUM_LOCK
+            CONTROL_KEY_RSHIFT -> KeyEvent.KEYCODE_SHIFT_RIGHT
+            CONTROL_KEY_SHIFT -> KeyEvent.KEYCODE_SHIFT_LEFT
+            CONTROL_KEY_RALT -> KeyEvent.KEYCODE_ALT_RIGHT
+            CONTROL_KEY_RCONTROL -> KeyEvent.KEYCODE_CTRL_RIGHT
+            CONTROL_KEY_DOWN_ARROW -> KeyEvent.KEYCODE_DPAD_DOWN
+            CONTROL_KEY_LEFT_ARROW -> KeyEvent.KEYCODE_DPAD_LEFT
+            CONTROL_KEY_RIGHT_ARROW -> KeyEvent.KEYCODE_DPAD_RIGHT
+            CONTROL_KEY_UP_ARROW -> KeyEvent.KEYCODE_DPAD_UP
+            CONTROL_KEY_END -> KeyEvent.KEYCODE_MOVE_END
+            CONTROL_KEY_HOME -> KeyEvent.KEYCODE_MOVE_HOME
+            CONTROL_KEY_PAGE_UP -> KeyEvent.KEYCODE_PAGE_UP
+            CONTROL_KEY_PAGE_DOWN -> KeyEvent.KEYCODE_PAGE_DOWN
+            CONTROL_KEY_INSERT -> KeyEvent.KEYCODE_INSERT
+            CONTROL_KEY_ESCAPE -> KeyEvent.KEYCODE_ESCAPE
+            CONTROL_KEY_F1 -> KeyEvent.KEYCODE_F1
+            CONTROL_KEY_F2 -> KeyEvent.KEYCODE_F2
+            CONTROL_KEY_F3 -> KeyEvent.KEYCODE_F3
+            CONTROL_KEY_F4 -> KeyEvent.KEYCODE_F4
+            CONTROL_KEY_F5 -> KeyEvent.KEYCODE_F5
+            CONTROL_KEY_F6 -> KeyEvent.KEYCODE_F6
+            CONTROL_KEY_F7 -> KeyEvent.KEYCODE_F7
+            CONTROL_KEY_F8 -> KeyEvent.KEYCODE_F8
+            CONTROL_KEY_F9 -> KeyEvent.KEYCODE_F9
+            CONTROL_KEY_F10 -> KeyEvent.KEYCODE_F10
+            CONTROL_KEY_F11 -> KeyEvent.KEYCODE_F11
+            CONTROL_KEY_F12 -> KeyEvent.KEYCODE_F12
+            CONTROL_KEY_SPACE -> KeyEvent.KEYCODE_SPACE
+            CONTROL_KEY_TAB -> KeyEvent.KEYCODE_TAB
+            CONTROL_KEY_RETURN -> KeyEvent.KEYCODE_ENTER
+            CONTROL_KEY_DELETE -> KeyEvent.KEYCODE_FORWARD_DEL
+            CONTROL_KEY_CLEAR -> KeyEvent.KEYCODE_CLEAR
+            CONTROL_KEY_PAUSE -> KeyEvent.KEYCODE_BREAK
+            CONTROL_KEY_VOLUME_MUTE -> KeyEvent.KEYCODE_VOLUME_MUTE
+            CONTROL_KEY_VOLUME_UP -> KeyEvent.KEYCODE_VOLUME_UP
+            CONTROL_KEY_VOLUME_DOWN -> KeyEvent.KEYCODE_VOLUME_DOWN
+            CONTROL_KEY_POWER -> KeyEvent.KEYCODE_POWER
+            else -> 0
         }
     }
 }

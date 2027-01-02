@@ -38,6 +38,7 @@ cfg_if! {
     }
 }
 
+pub mod android_wire;
 pub mod codec;
 pub mod convert;
 #[cfg(feature = "hwcodec")]
@@ -213,7 +214,6 @@ impl Frame<'_> {
 pub enum EncodeInput<'a> {
     YUV(&'a [u8]),
     Texture((*mut c_void, usize)),
-    #[cfg(any(all(windows, feature = "vram"), target_os = "macos"))]
     Repeat,
 }
 

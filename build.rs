@@ -151,7 +151,6 @@ fn install_android_deps() {
         "cargo:rustc-link-search={}",
         path.join("lib").to_str().unwrap()
     );
-    println!("cargo:rustc-link-lib=ndk_compat");
     println!("cargo:rustc-link-lib=c++");
     println!("cargo:rustc-link-lib=OpenSLES");
 }

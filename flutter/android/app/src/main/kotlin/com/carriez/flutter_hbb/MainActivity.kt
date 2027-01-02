@@ -15,6 +15,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.ClipboardManager
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Build
 import android.os.IBinder
@@ -34,7 +35,6 @@ import android.util.DisplayMetrics
 import androidx.annotation.RequiresApi
 import org.json.JSONArray
 import org.json.JSONObject
-import com.hjq.permissions.XXPermissions
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.android.FlutterView
 import io.flutter.embedding.engine.FlutterEngine
@@ -48,9 +48,6 @@ import java.io.FileOutputStream
 class MainActivity : FlutterActivity() {
     companion object {
         var flutterMethodChannel: MethodChannel? = null
-        private var _rdClipboardManager: RdClipboardManager? = null
-        val rdClipboardManager: RdClipboardManager?
-            get() = _rdClipboardManager;
     }
 
     private val channelTag = "mChannel"
@@ -74,10 +71,9 @@ class MainActivity : FlutterActivity() {
     )
 
     private var pendingPicker: PendingPicker? = null
+    private var pendingRuntimePermission: String? = null
+    private var pendingSpecialPermission: String? = null
     private val documentPicker by lazy { DocumentPicker(this) }
-
-    private var isAudioStart = false
-    private val audioRecordHandle = AudioRecordHandle(this, { false }, { isAudioStart })
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -127,8 +123,43 @@ class MainActivity : FlutterActivity() {
         startActivityForResult(intent, REQ_INVOKE_PERMISSION_ACTIVITY_MEDIA_PROJECTION)
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_RUNTIME_PERMISSION) {
+            val fallbackPermission = pendingRuntimePermission
+            pendingRuntimePermission = null
+            if (permissions.isNotEmpty()) {
+                for (index in permissions.indices) {
+                    val granted = index < grantResults.size &&
+                        grantResults[index] == PackageManager.PERMISSION_GRANTED
+                    notifyAndroidPermissionResult(permissions[index], granted)
+                }
+            } else if (fallbackPermission != null) {
+                notifyAndroidPermissionResult(
+                    fallbackPermission,
+                    isSystemPermissionGranted(this, fallbackPermission)
+                )
+            }
+        }
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_SPECIAL_PERMISSION) {
+            val permission = pendingSpecialPermission
+            pendingSpecialPermission = null
+            if (permission != null) {
+                notifyAndroidPermissionResult(
+                    permission,
+                    isSystemPermissionGranted(this, permission)
+                )
+            }
+            return
+        }
         if (documentPicker.onResult(requestCode, resultCode, data)) return
         if (requestCode == REQ_IMPORT_FILES) {
             val pending = pendingPicker as? PendingPicker.ImportFiles ?: return
@@ -247,10 +278,6 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (_rdClipboardManager == null) {
-            _rdClipboardManager = RdClipboardManager(getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-            FFI.setClipboardManager(_rdClipboardManager!!)
-        }
     }
 
     override fun onDestroy() {
@@ -319,14 +346,29 @@ class MainActivity : FlutterActivity() {
                 }
                 "check_permission" -> {
                     if (call.arguments is String) {
-                        result.success(XXPermissions.isGranted(context, call.arguments as String))
+                        result.success(isSystemPermissionGranted(context, call.arguments as String))
                     } else {
                         result.success(false)
                     }
                 }
                 "request_permission" -> {
-                    if (call.arguments is String) {
-                        requestPermission(context, call.arguments as String)
+                    val permission = call.arguments as? String
+                    if (permission != null) {
+                        if (isSpecialSettingsPermission(permission)) {
+                            pendingSpecialPermission = permission
+                            if (!requestSystemPermission(this, permission)) {
+                                if (pendingSpecialPermission == permission) {
+                                    pendingSpecialPermission = null
+                                }
+                            }
+                        } else {
+                            pendingRuntimePermission = permission
+                            if (!requestSystemPermission(this, permission)) {
+                                if (pendingRuntimePermission == permission) {
+                                    pendingRuntimePermission = null
+                                }
+                            }
+                        }
                         result.success(true)
                     } else {
                         result.success(false)
@@ -389,23 +431,13 @@ class MainActivity : FlutterActivity() {
 
                 }
                 "try_sync_clipboard" -> {
-                    rdClipboardManager?.syncClipboard(true)
                     result.success(true)
                 }
                 GET_START_ON_BOOT_OPT -> {
-                    val prefs = getSharedPreferences(KEY_SHARED_PREFERENCES, MODE_PRIVATE)
-                    result.success(prefs.getBoolean(KEY_START_ON_BOOT_OPT, false))
+                    result.success(false)
                 }
                 SET_START_ON_BOOT_OPT -> {
-                    if (call.arguments is Boolean) {
-                        val prefs = getSharedPreferences(KEY_SHARED_PREFERENCES, MODE_PRIVATE)
-                        val edit = prefs.edit()
-                        edit.putBoolean(KEY_START_ON_BOOT_OPT, call.arguments as Boolean)
-                        edit.apply()
-                        result.success(true)
-                    } else {
-                        result.success(false)
-                    }
+                    result.success(false)
                 }
                 SYNC_APP_DIR_CONFIG_PATH -> {
                     if (call.arguments is String) {
@@ -460,7 +492,7 @@ class MainActivity : FlutterActivity() {
                             var errorCode = "import_failed"
                             try {
                                 val temporaryFile = File.createTempFile(
-                                    ".rustdesk-import-",
+                                    ".viberemote-import-",
                                     ".tmp",
                                     destination.parentFile
                                 )
@@ -564,7 +596,7 @@ class MainActivity : FlutterActivity() {
                                 val parent = destination.parentFile
                                     ?: throw IllegalStateException("The destination has no parent")
                                 temporary = File.createTempFile(
-                                    ".rustdesk-import-dir-",
+                                    ".viberemote-import-dir-",
                                     ".tmp",
                                     parent
                                 ).also {
@@ -580,7 +612,7 @@ class MainActivity : FlutterActivity() {
                                         throw IllegalStateException("The destination already exists")
                                     }
                                     val backupFile = File.createTempFile(
-                                        ".rustdesk-import-backup-",
+                                        ".viberemote-import-backup-",
                                         ".tmp",
                                         parent
                                     )
@@ -658,21 +690,7 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 GET_VALUE -> {
-                    if (call.arguments is String) {
-                        if (call.arguments == KEY_IS_SUPPORT_VOICE_CALL) {
-                            result.success(isSupportVoiceCall())
-                        } else {
-                            result.error("-1", "No such key", null)
-                        }
-                    } else {
-                        result.success(null)
-                    }
-                }
-                "on_voice_call_started" -> {
-                    onVoiceCallStarted()
-                }
-                "on_voice_call_closed" -> {
-                    onVoiceCallClosed()
+                    result.success(false)
                 }
                 else -> {
                     result.error("-1", "No such method", null)
@@ -980,46 +998,6 @@ class MainActivity : FlutterActivity() {
         result.put("h", h)
         result.put("codecs", codecArray)
         FFI.setCodecInfo(result.toString())
-    }
-
-    private fun onVoiceCallStarted() {
-        var ok = false
-        mainService?.let {
-            ok = it.onVoiceCallStarted()
-        } ?: let {
-            isAudioStart = true
-            ok = audioRecordHandle.onVoiceCallStarted(null)
-        }
-        if (!ok) {
-            // Rarely happens, So we just add log and msgbox here.
-            Log.e(logTag, "onVoiceCallStarted fail")
-            flutterMethodChannel?.invokeMethod("msgbox", mapOf(
-                "type" to "custom-nook-nocancel-hasclose-error",
-                "title" to "Voice call",
-                "text" to audioRecordHandle.getVoiceCallStartError()))
-        } else {
-            Log.d(logTag, "onVoiceCallStarted success")
-        }
-    }
-
-    private fun onVoiceCallClosed() {
-        var ok = false
-        mainService?.let {
-            ok = it.onVoiceCallClosed()
-        } ?: let {
-            isAudioStart = false
-            ok = audioRecordHandle.onVoiceCallClosed(null)
-        }
-        if (!ok) {
-            // Rarely happens, So we just add log and msgbox here.
-            Log.e(logTag, "onVoiceCallClosed fail")
-            flutterMethodChannel?.invokeMethod("msgbox", mapOf(
-                "type" to "custom-nook-nocancel-hasclose-error",
-                "title" to "Voice call",
-                "text" to "Failed to stop voice call."))
-        } else {
-            Log.d(logTag, "onVoiceCallClosed success")
-        }
     }
 
     override fun onStop() {

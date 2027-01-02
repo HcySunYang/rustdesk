@@ -1067,7 +1067,7 @@ fn get_original_resolution_with(
     .into()
 }
 
-pub(super) fn get_sync_displays() -> Vec<DisplayInfo> {
+pub(crate) fn get_sync_displays() -> Vec<DisplayInfo> {
     SYNC_DISPLAYS.lock().unwrap().displays.clone()
 }
 

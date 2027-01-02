@@ -1,5 +1,6 @@
 <resources>
-    <string name="app_name">RustDesk</string>
-    <string name="accessibility_service_description">Allow other devices to control your phone using virtual touch, when RustDesk screen sharing is established</string>
-    <string name="foreground_service_special_use_subtype">Keeps the RustDesk remote desktop host available for authorized unattended connections and foreground notifications without starting screen capture before user approval.</string>
+    <string name="app_name">VibeRemote</string>
+    <string name="accessibility_service_label">VibeRemote Remote Assist</string>
+    <string name="accessibility_service_description">Allow trusted family or devices to help control your phone using virtual touch when VibeRemote remote assistance is enabled.</string>
+    <string name="foreground_service_special_use_subtype">Keeps an active VibeRemote remote desktop session or user-enabled remote assistance host connected with a visible foreground notification.</string>
 </resources>

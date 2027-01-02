@@ -1211,6 +1211,75 @@
           }
         ]
       }
+    },
+    {
+      "archivedAt": "2027-01-02T06:18:27.606Z",
+      "feature": {
+        "id": "macos-unified-remote-topbar",
+        "title": "macOS 远控会话单行 42px 顶栏重构与一机一窗体验升级",
+        "specs": [
+          "docs/viberemote/design/pure-liquid-glass-v2-spec.md#4.2"
+        ],
+        "decisions": [
+          "D1 · 一机一窗：macOS 远控桌面支持同时连接多台设备、每台设备独立窗口，彻底移除外层 28px 历史多设备 Tab 栏，由单一 42px 原生附着式顶栏承载交通灯、窗口拖拽与多屏切换。",
+          "D2 · 统一附着式「全部」Tab（方案 2A）与零抖动槽位：多屏时「全部」入口采用与屏幕 1/2 相同的 34px 附着式页签；「拖出独立窗口 ↗」与虚拟屏「×」永久占固定槽位，悬停仅做透明度过渡，0px 布局抖动。",
+          "D3 · 分辨率收口至控制中心（方案 3A）：移除顶栏常驻分辨率胶囊，在「控制中心 → 画质」内补齐手动分辨率下拉选择器，与匹配本机 HiDPI / 恢复原始分辨率闭环。",
+          "D4 · 顶栏极简网络信号 + 控制中心诊断闭环：顶栏仅保留 3 格动态信号柱、可选等宽延迟与会话计时器（点击展开实时诊断卡），同时在「控制中心 → 开发工具」提供「查看连接诊断」与「复制诊断摘要」。"
+        ],
+        "out_of_scope": [
+          "不做 Windows / Linux / Android 适配，不改动文件传输/终端/端口转发等伴生工具窗口的标签页机制。",
+          "零新增 FRB 导出，零改动 libs/hbb_common 与 Rust 核心代码。",
+          "不执行线上发版或 Git 提交。"
+        ],
+        "tasks": [
+          {
+            "id": "RT-1",
+            "title": "Figma S06 单行 42px 顶栏与控制中心双模式视觉稿更新及走查定稿",
+            "status": "done",
+            "depends": [],
+            "scope": "在 Figma `macOS · V2.1 Pure Liquid Glass`（138:1473）的 Section 06（148:1473）更新 S06a、S06b、S06d（Light & Dark 双模式）：补齐统一附着式「全部」Tab、固定槽位 ↗ 零抖动交互标注、极简 3 格信号柱 + 等宽延迟 + 计时器、控制中心「画质」手动分辨率下拉与「开发工具」查看/复制诊断菜单，并同步更新 pure-liquid-glass-v2-spec.md。",
+            "refs": [
+              "docs/viberemote/design/pure-liquid-glass-v2-spec.md#2.1",
+              "docs/viberemote/design/pure-liquid-glass-v2-spec.md#4.2"
+            ],
+            "constraints": [
+              "100% 遵循 Pure Apple Liquid Glass V2.1 零紫蓝令牌（黑曜水晶 × 钛银磨砂）与 ui-copy-discipline 用户视角文案红线。",
+              "严禁在远控视频画布上引入每帧 BackdropFilter 设计假设。"
+            ],
+            "out_of_scope": [
+              "不改动 Section 01–05、Section 07–10 及 iOS 页面画板。"
+            ],
+            "verify": [
+              "导出更新后的 Figma S06a、S06b、S06d（Light & Dark）高清截图并完成用户视觉走查定稿。"
+            ]
+          },
+          {
+            "id": "RT-2",
+            "title": "Flutter macOS 一机一窗单行 42px 顶栏、零抖动 Tab 与控制中心闭环落地",
+            "status": "done",
+            "depends": [
+              "RT-1"
+            ],
+            "scope": "落地 macOS 远控一机一窗独立窗口策略（resolveOpenRemoteConnInTabs）、隐藏外层 28px Tab 栏、对齐 42px 原生交通灯与 CanvasModel.effectiveTopToEdge、按定稿 Figma 精修 VibeDisplayTabBar（零抖动固定槽位、附着式全部 Tab、极简信号/延迟/计时器、无框 +、连接态顶栏）及控制中心手动分辨率下拉与诊断/复制入口，并补全全量回归单测。",
+            "refs": [
+              "docs/viberemote/design/pure-liquid-glass-v2-spec.md#4.2"
+            ],
+            "constraints": [
+              "严禁向 src/flutter_ffi.rs 新增 FRB 或修改 libs/hbb_common。",
+              "远控视频画布及顶栏/控制中心严禁使用 BackdropFilter。",
+              "全部文案 100% 走强类型 VibeL10n 并通过 vibe_l10n_guard_test.dart 与 vibe_legacy_ui_guard_test.dart。"
+            ],
+            "out_of_scope": [
+              "不改动 Rust 核心传输/编解码管线。"
+            ],
+            "verify": [
+              "flutter analyze --no-pub 对本次改动文件 0 warning / 0 error。",
+              "flutter test --no-pub 全量单测与双静态守卫全绿（含零抖动、一机一窗、极简信号槽与控制中心诊断/分辨率单测）。",
+              "对照定稿 Figma S06 完成最终视觉一致性对齐。"
+            ]
+          }
+        ]
+      }
     }
   ]
 }

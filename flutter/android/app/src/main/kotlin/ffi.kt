@@ -5,16 +5,13 @@ package ffi
 import android.content.Context
 import java.nio.ByteBuffer
 
-import com.carriez.flutter_hbb.RdClipboardManager
-
 object FFI {
     init {
-        System.loadLibrary("rustdesk")
+        System.loadLibrary("viberemote_core")
     }
 
     external fun init(ctx: Context)
     external fun onAppStart(ctx: Context)
-    external fun setClipboardManager(clipboardManager: RdClipboardManager)
     external fun startServer(app_dir: String, home_dir: String, custom_client_config: String)
     external fun startService()
     external fun onVideoFrameUpdate(buf: ByteBuffer)
@@ -26,7 +23,7 @@ object FFI {
     external fun setCodecInfo(info: String)
     external fun getLocalOption(key: String): String
     external fun getBuildinOption(key: String): String
-    external fun onClipboardUpdate(clips: ByteBuffer)
+    external fun onClipboardTextUpdate(isClient: Boolean, text: String)
     external fun isServiceClipboardEnabled(): Boolean
     external fun setDocumentLogsEnabled(enabled: Boolean)
     external fun setInputServiceOpen(open: Boolean)

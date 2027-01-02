@@ -2,67 +2,209 @@
   "version": 1,
   "features": [
     {
-      "id": "macos-unified-remote-topbar",
-      "title": "macOS 远控会话单行 42px 顶栏重构与一机一窗体验升级",
+      "id": "android-app",
+      "title": "VibeRemote Android App（控制端 1:1 对标 iOS + 按需远程协助被控端双模）",
       "specs": [
-        "docs/viberemote/design/pure-liquid-glass-v2-spec.md#4.2"
+        "docs/viberemote/android/spec.md"
       ],
       "decisions": [
-        "D1 · 一机一窗：macOS 远控桌面支持同时连接多台设备、每台设备独立窗口，彻底移除外层 28px 历史多设备 Tab 栏，由单一 42px 原生附着式顶栏承载交通灯、窗口拖拽与多屏切换。",
-        "D2 · 统一附着式「全部」Tab（方案 2A）与零抖动槽位：多屏时「全部」入口采用与屏幕 1/2 相同的 34px 附着式页签；「拖出独立窗口 ↗」与虚拟屏「×」永久占固定槽位，悬停仅做透明度过渡，0px 布局抖动。",
-        "D3 · 分辨率收口至控制中心（方案 3A）：移除顶栏常驻分辨率胶囊，在「控制中心 → 画质」内补齐手动分辨率下拉选择器，与匹配本机 HiDPI / 恢复原始分辨率闭环。",
-        "D4 · 顶栏极简网络信号 + 控制中心诊断闭环：顶栏仅保留 3 格动态信号柱、可选等宽延迟与会话计时器（点击展开实时诊断卡），同时在「控制中心 → 开发工具」提供「查看连接诊断」与「复制诊断摘要」。"
+        "D1 · 平台边界：macOS（主控/被控）+ iOS（纯控制端）+ Android 9+ arm64-v8a（控制端 1:1 对标 iOS + 按需远程协助被控端），仍严禁 Windows/Linux 与 iOS 被控端。",
+        "D2 · 单一状态机 FGS 与按需零打扰：合并 MainService 与控制保活为单一 VibeForegroundService（specialUse|mediaProjection，单通知槽位）；彻底删语音通话/BootReceiver/androidsvg-aar/XXPermissions/Gradle protobuf 插件/RdClipboardManager；被控默认关闭零权限打扰。",
+        "D3 · 包名隔离与零入库密钥：保留 namespace 与 package ffi，默认 applicationId = dev.viberemote.android.local，生产包名与 Keystore 通过 gitignored 且 0600 的 key.properties / deploy/secrets/ 注入。",
+        "D4 · 全栈零 FFmpeg 双向零拷贝视频：控制端用 Kotlin MediaCodec → SurfaceTexture 单轨零拷贝 + libvpx NEON（arm64-android-gcc）I444 3-Slot Mailbox Staging → Underlay SurfaceView + GLES 3.0；被控端用 EncoderCfg::AndroidMc（VirtualDisplay → MediaCodec InputSurface，API 34+ 严禁重建 VirtualDisplay，关键帧强制前置缓存 SPS/PPS）。",
+        "D5 · 跨端反连与零破坏：锁屏复用 ControlKey::LockScreen=101，通知栏在自有 libs/base/protos/message.proto 新增 OpenNotifications=102；保留既有 vibe_ios_*.dart 与 vibe_strings_ios.dart 文件名不重命名；彻底废除 Android FLAG_ALT_FOCUSABLE_IM 窗口锁。",
+        "D6 · 一步到位交付与防抹除发布：完成 AND-1 至 AND-6 全量开发与门禁验收后统一签发首版正式 APK；官网直链 + Rust/Kotlin 混合五重自更新，publish-portal.sh 强制 OSS Read-Modify-Write 防双端互相抹除。"
       ],
       "out_of_scope": [
-        "不做 Windows / Linux / Android 适配，不改动文件传输/终端/端口转发等伴生工具窗口的标签页机制。",
-        "零新增 FRB 导出，零改动 libs/hbb_common 与 Rust 核心代码。",
-        "不执行线上发版或 Git 提交。"
+        "不做 Windows / Linux 适配，不做 iOS 被控端，不做 armv7 / x86_64 构建。",
+        "不做语音通话、开机后台静默自启、游戏串流或 144Hz 手柄映射。",
+        "Phase 1 不上架 Google Play（仅预留 Gradle flavor 结构，不接入 Play Billing / FCM）。",
+        "严禁向 src/flutter_ffi.rs 新增 FRB 导出或修改 libs/hbb_common。"
       ],
       "tasks": [
         {
-          "id": "RT-1",
-          "title": "Figma S06 单行 42px 顶栏与控制中心双模式视觉稿更新及走查定稿",
+          "id": "AND-1",
+          "title": "Android 工具链与插件升级、零 FFmpeg/NEON 基建、去 Protobuf 与干净工程骨架重建",
           "status": "done",
           "depends": [],
-          "scope": "在 Figma `macOS · V2.1 Pure Liquid Glass`（138:1473）的 Section 06（148:1473）更新 S06a、S06b、S06d（Light & Dark 双模式）：补齐统一附着式「全部」Tab、固定槽位 ↗ 零抖动交互标注、极简 3 格信号柱 + 等宽延迟 + 计时器、控制中心「画质」手动分辨率下拉与「开发工具」查看/复制诊断菜单，并同步更新 pure-liquid-glass-v2-spec.md。",
+          "scope": "① 补齐本机 Android 构建环境（rustup aarch64-linux-android、cargo-ndk、NDK r28c、SDK 36 及隔离的 ~/vcpkg/installed-android 软链，独立无 FFmpeg 的 Android vcpkg manifest + VCPKG_CMAKE_SYSTEM_VERSION 28 triplet）。② 修复 Rust 编译链阻断：res/vcpkg/libvpx/portfile.cmake 改为 arm64-android-gcc（开启 ARMv8 NEON、删无效 --enable-thumb）；删除 build.rs:154 不存在的 -lndk_compat；解锁 libs/scrap/src/common/mod.rs EncodeInput::Repeat；在 Rust JNI 层解包 KeyEvent 标量与被控文本剪贴板，彻底移除 Gradle protobuf 插件、protoc:3.20.1、protobuf-javalite 与 RdClipboardManager；修复 libs/scrap/src/android/ffi.rs 的 ndk_context（仅在 Java_ffi_FFI_onAppStart 一次性用 Application GlobalRef 初始化，移除 JNI_OnLoad NULL 初始化与 Service 覆盖）。③ 修复 Flutter 3.44.9 × AGP 8.10.1 插件编译炸弹：删死依赖 sqflite、撤 pubspec.yaml:130 flutter_plugin_android_lifecycle: 2.0.17 锁死升级纯 v2、升级 file_picker 纯 v2、移除 Android uni_links 与废弃 qr_code_scanner。④ 重建 flutter/android/ 骨架：删 jcenter 换 mavenCentral、删 kotlin-stdlib strictly(1.9.10)、删 XXPermissions/androidsvg-aar/jitpack、对齐 JDK 17、提升 -Xmx4G 关 Jetifier、修 findRustlsPlatformVerifierMavenDir 相对 CWD 与 cargo --offline；删语音通话/FOREGROUND_SERVICE_MICROPHONE/BootReceiver/RustDesk 品牌残留；隔离 namespace 与默认 applicationId=dev.viberemote.android.local（补 key.properties.example，无 key.properties 时 Release 回退 debug 签名）；移除 Manifest package=，补 supportsPictureInPicture、resizeableActivity、viberemote://、${applicationId}.fileprovider 与 network_security_config.xml（仅放行 127.0.0.1 明文）；统一 libviberemote_core.so 加载名与 darwin-x86_64 NDK libc++_shared.so 拷贝；加固根 .gitignore 并新建 scripts/build-android-dev.sh（含 llvm-nm 校验 libvpx NEON 符号与 perl/NDK 预检）。",
           "refs": [
-            "docs/viberemote/design/pure-liquid-glass-v2-spec.md#2.1",
-            "docs/viberemote/design/pure-liquid-glass-v2-spec.md#4.2"
+            "docs/viberemote/android/spec.md#1.2",
+            "docs/viberemote/android/spec.md#3.1",
+            "docs/viberemote/android/spec.md#3.6"
           ],
           "constraints": [
-            "100% 遵循 Pure Apple Liquid Glass V2.1 零紫蓝令牌（黑曜水晶 × 钛银磨砂）与 ui-copy-discipline 用户视角文案红线。",
-            "严禁在远控视频画布上引入每帧 BackdropFilter 设计假设。"
+            "严禁直接运行上游 flutter/build_android_deps.sh，必须隔离 ~/vcpkg/installed-android 防止踩踏 arm64-osx / arm64-ios 依赖。",
+            "严禁在 Git 跟踪文件中写入真实生产包名、Keystore 路径或签名口令；保留 package ffi 维持 Java_ffi_FFI_* 符号兼容。",
+            "零新增 FRB 导出，零改动 libs/hbb_common。"
           ],
           "out_of_scope": [
-            "不改动 Section 01–05、Section 07–10 及 iOS 页面画板。"
+            "暂不实现业务功能、硬编解码画布与正式发包。"
           ],
           "verify": [
-            "导出更新后的 Figma S06a、S06b、S06d（Light & Dark）高清截图并完成用户视觉走查定稿。"
+            "./scripts/build-android-dev.sh --check 全绿（含 llvm-nm 验证 libvpx.a 含 vpx_.*_neon 符号、vcpkg 隔离与防泄密校验）。",
+            "构建 arm64-v8a Debug APK 成功且在 Android arm64 模拟器/真机冷启动零 UnsatisfiedLinkError / 崩溃且零权限弹窗。",
+            "既有 macOS/iOS vcpkg 目录与 cargo test --offline -p base 未受影响，(cd flutter && flutter analyze --no-pub && flutter test --no-pub) 保持全绿。"
           ]
         },
         {
-          "id": "RT-2",
-          "title": "Flutter macOS 一机一窗单行 42px 顶栏、零抖动 Tab 与控制中心闭环落地",
-          "status": "done",
+          "id": "AND-2",
+          "title": "Rust 双模解锁、单一 VibeForegroundService、防崩解耦与 Flutter 统一 3-Tab MVP 闭环",
+          "status": "todo",
           "depends": [
-            "RT-1"
+            "AND-1"
           ],
-          "scope": "落地 macOS 远控一机一窗独立窗口策略（resolveOpenRemoteConnInTabs）、隐藏外层 28px Tab 栏、对齐 42px 原生交通灯与 CanvasModel.effectiveTopToEdge、按定稿 Figma 精修 VibeDisplayTabBar（零抖动固定槽位、附着式全部 Tab、极简信号/延迟/计时器、无框 +、连接态顶栏）及控制中心手动分辨率下拉与诊断/复制入口，并补全全量回归单测。",
+          "scope": "① Rust 双模运行加固：保留 server/rendezvous_mediator/ipc/hbbs_http/vibe_p2p 被控端编译（屏蔽 macOS 独占 vibe_kvm/vibe_desk_sync/privacy_mode 被控端），收敛 libs/scrap/src/android/ffi.rs 的 unwrap()；在项目自有 libs/base/protos/message.proto 的 enum ControlKey 尾部前移新增向后兼容枚举 OpenNotifications = 102（供 AND-5A 与 AND-5B 彻底并行解耦）；android_ifaddrs.c 符号重命名为内部私有 vibe_android_getifaddrs/freeifaddrs 防 API 28+ bionic 冲突；修复 Android 11+ nat_probe.rs（ifaddrs + Android 网卡分类）、upnp.rs、tailscale/probe.rs（tun* + InterfaceOnly + 监听启动 + OS_CODE_ANDROID）及 rendezvous_mediator 切网重启钩子；解锁 Android port_forward（127.0.0.1 隔离会话）；将 audio_playback_recovery 扩展至 Android（根治 oboe 耳机插拔静音）；屏蔽 Android test_av1() 防老人机冷启动 ANR；为 Android 设置 VP9 线程数保底 clamp(2, 4)；修复 get_sysinfo() 真实设备型号与 OS 上报。② Android 原生底座合并：将 MainService 与控制保活合并为单一状态机 VibeForegroundService（specialUse|mediaProjection，ROLE_CLIENT_SESSION/ROLE_HOST_STANDBY/ROLE_HOST_CAPTURING，前台启动，单通知槽位 NOTIFY_ID=1）；保留 mChannel 仅处理 SAF 文件与 sync_app_dir，落地 VibeMobileHostChannel 最小接口与剪贴板/设置跳转兜底（防 AND-2 剪贴板倒退）；彻底移除 Android enable_soft_keyboard 对 FLAG_ALT_FOCUSABLE_IM 的窗口锁与 remote_page 7 处调用（防密码/2FA 弹窗软键盘永久锁死）。③ Flutter 跨端路由与防崩：放开 useVibeGlassUi（同步更新 vibe_ios_home_auth_test.dart:1230）、HomePage（统一 3-Tab）、connect()、model.dart（重连胶囊/P2P Toast）；修复 main.dart（跳过上游 checkUpdate、移 android_needs_deploy、补 botToastBuilder）；ServerModel 防崩改造（scrollToBottom 检查 hasClients、删语音来电弹窗、androidUpdatekeepScreenOn 去悬浮窗前置、增 startAssistService/stopAssistService）；修复 vibe_auth_service / vibe_devices_controller（formFactor 识别 mobile）/ vibe_benchmark_recorder / shortcut_model（禁语音通话快捷键）。",
           "refs": [
-            "docs/viberemote/design/pure-liquid-glass-v2-spec.md#4.2"
+            "docs/viberemote/android/spec.md#2",
+            "docs/viberemote/android/spec.md#3.1",
+            "docs/viberemote/android/spec.md#3.3",
+            "docs/viberemote/android/spec.md#3.4"
           ],
           "constraints": [
-            "严禁向 src/flutter_ffi.rs 新增 FRB 或修改 libs/hbb_common。",
-            "远控视频画布及顶栏/控制中心严禁使用 BackdropFilter。",
-            "全部文案 100% 走强类型 VibeL10n 并通过 vibe_l10n_guard_test.dart 与 vibe_legacy_ui_guard_test.dart。"
+            "零新增 src/flutter_ffi.rs FRB 导出，零改动 libs/hbb_common。",
+            "保留既有 vibe_ios_*.dart 与 vibe_strings_ios.dart 文件名不重命名。",
+            "共享 Rust 核心改动须保持 macOS L1 防劣化基准 exit 0。"
           ],
           "out_of_scope": [
-            "不改动 Rust 核心传输/编解码管线。"
+            "暂不实现完整控制端原生 5 件套、零拷贝硬编解码画布与适老化协助 UI。"
           ],
           "verify": [
-            "flutter analyze --no-pub 对本次改动文件 0 warning / 0 error。",
-            "flutter test --no-pub 全量单测与双静态守卫全绿（含零抖动、一机一窗、极简信号槽与控制中心诊断/分辨率单测）。",
-            "对照定稿 Figma S06 完成最终视觉一致性对齐。"
+            "cargo test --offline -p base && cargo test --offline --lib && cargo check --offline --bin service 全绿（含 nat_probe / tailscale tun* / port_forward / get_sysinfo / codec_thread_num Android 单测）。",
+            "(cd flutter && flutter analyze --no-pub && flutter test --no-pub) 全绿。",
+            "运行 ./scripts/run-anti-regression-bench.sh --l1 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json 返回 exit 0。",
+            "Android APK 完成登录、P2P/WSS 连接远程 Mac、密码/2FA 弹窗可正常弹软键盘、基础远控/终端/文件/音频正常，且其他端正确展示 Android 手机标识。"
+          ]
+        },
+        {
+          "id": "AND-3",
+          "title": "Android 控制端原生 5 件套、多形态适配、文件/终端/外设平台化与 VibeL10n 双语守卫",
+          "status": "todo",
+          "depends": [
+            "AND-2"
+          ],
+          "scope": "① 在 VibeMobileHostChannel 下补全 Android 控制端 5 大原生模块：VibeAndroidHostChannel（viberemote:// 冷热 Deep Link、FileProvider 分享、Chrome Custom Tabs 含 Partial Sheet 与无 Chrome 机型兜底）；VibeAndroidNetworkMonitor（registerDefaultNetworkCallback + VPN/Tailscale 组合签名 + 400ms 防抖，同步驱动控制端与被控端秒重连）；VibeAndroidInputObserver（InputManager 过滤虚拟设备 + requestPointerCapture 原始相对鼠标 + 隐藏本地光标 + evdev 硬件键盘映射与 PC 键盘 Ctrl↔⌘ 开关 + 中文/语音 IME 直发）；VibeAndroidClipboardBridge（唯一剪贴板桥：零提示 ClipDescription 探测 + Text/URL/FileProvider PNG 双向同步 + 防回环 + onWindowFocusChanged 补偿）；VibeAndroidPipController（PictureInPictureParams 自动进入 + [0.4184,2.39] 宽高比钳位 + 隐藏 Flutter Chrome + onStop() 识别用户手动滑关 PiP 并回收会话与 FGS 角色）。② 多形态与系统体验：120Hz 高刷（preferredDisplayModeId）、刘海/Edge-to-Edge、200dp 手势排除区与 Predictive Back 防误退、Jetpack WindowManager 折叠屏悬停（上屏远控+下屏键盘触控板）与平板自由多窗。③ Flutter 跨端细节：file_manager_page 复用 VibeGlass 外壳同时保留 Android SAF 导入/导出并放开 file_model.dart:1468；逐项改造 terminal_page.dart 13 处与 input_model.dart 11 处 isIOS 门控；保留 vibe_strings_ios.dart 不改名（通用文案去 iOS 化），新增 vibe_strings_android.dart 并接入 vibe_l10n_guard_test 与新增 Android 反向文案静态守卫。",
+          "refs": [
+            "docs/viberemote/android/spec.md#1.2",
+            "docs/viberemote/android/spec.md#3.3",
+            "docs/viberemote/android/spec.md#3.5"
+          ],
+          "constraints": [
+            "严禁重命名既有 vibe_ios_*.dart 与 vibe_strings_ios.dart；新增 UI 命名 vibe_android_*.dart 并纳入零 BackdropFilter / 零旧样式守卫。",
+            "Android 用户可见文案零出现 iOS / iPhone / iPad / Safari / TestFlight 或 RustDesk 字样。",
+            "Chrome Custom Tabs 白名单严禁放行非回环明文 HTTP、凭据 URI 或危险 Scheme。"
+          ],
+          "out_of_scope": [
+            "不包含控制端硬解零拷贝画布（AND-4）、被控端硬编/适老化 UI（AND-5A）、三端反连 Android UI（AND-5B）与发布/自更新（AND-6）。"
+          ],
+          "verify": [
+            "(cd flutter && flutter analyze --no-pub && flutter test --no-pub) 全绿（含平台化文案与 Android 反向文案守卫、URL 白名单、剪贴板协调器、PiP 状态机与外设直通单测）。",
+            "真机/模拟器验证切网秒重连、PiP 自动进入/恢复/手动划关回收与超宽屏钳位、图文剪贴板、外接键鼠 PointerCapture、Custom Tabs 预览 127.0.0.1 H5、SAF 文件传输、终端与主流 IME 输入。"
+          ]
+        },
+        {
+          "id": "AND-4",
+          "title": "Android 控制端单轨零拷贝硬解（MediaCodec → SurfaceTexture）与统一 GLES 3.0 画布（含 VP9 I444 3-Slot Mailbox）",
+          "status": "todo",
+          "depends": [
+            "AND-3"
+          ],
+          "scope": "① 修复 MainActivity.kt:971-973 丢弃全部解码器的 Bug 并补充 video/av01，通过 Kotlin MediaCodecList 获取真硬件解码器名与 FEATURE_LowLatency / FEATURE_AdaptivePlayback。② 实现控制端单轨零拷贝解码：Kotlin VibeAndroidHardwareDecoder（MediaCodec + 高通/联发科/麒麟/Exynos 低延迟参数 + isRecoverable 自愈）绑定 Surface(SurfaceTexture) → GL_TEXTURE_EXTERNAL_OES（API 28–36 零分叉，淘汰 AImageReader/AHardwareBuffer 双轨）；Rust 侧 libs/scrap/src/common/android_mc.rs 负责 Annex-B SPS/PPS/VPS 预解析提取宽高/CSD 并经复用 DirectByteBuffer 单一 JNI 投递，连续失败自动降级软解。③ 实现 VP9 I444 零 UAF 路径：解码线程在 last_frame 存活期内同步紧致拷贝 Y/U/V（去 padding）至 C++ Triple-Buffered Mailbox Staging（附 color_space/full_range 元数据），GL 线程经双 PBO 上传 3×GL_R8（跳过 CPU libyuv 转 RGBA）。④ 实现 Underlay SurfaceView + GLSL ES 3.00 统一着色器：MainActivity 保持不透明 Window，在 onFlutterSurfaceViewCreated（Attach 前）静态设 setZOrderMediaOverlay(true) + TRANSLUCENT（保留异常 ROM 回退 FlutterTextureView 逃生开关）；VibeAndroidVideoSurfaceView 默认 View.GONE，仅远控期 VISIBLE，surfaceDestroyed 同步 glFinish 释放资源；1:1 复刻 VibeIosMetalCanvasShaders.metal（1:1 Point / 9-tap Catmull-Rom / 5-tap CAS / Display P3 广色域）与 Surface.setFrameRate() 120Hz 同步；解锁 Rust use_texture_render/has_hwcodec/session_register_gpu_texture/on_texture 并泛化 model.dart 原生画布路由（严禁 Android EventToUI_Texture 误落桌面 textureModel），配置 vibe-android-native-gl-canvas 逃生开关。",
+          "refs": [
+            "docs/viberemote/android/spec.md#3.2",
+            "docs/viberemote/android/spec.md#3.3"
+          ],
+          "constraints": [
+            "零新增 FRB 导出（复用 session_register_gpu_texture bit 62 与独立 C ABI/JNI）。",
+            "严禁跨线程传递 vpx_image_t 裸指针；严禁设 windowIsTranslucent=true 或在运行期动态改 SurfaceView Z-Order。",
+            "不引入 FFmpeg hwcodec；不得劣化 macOS L1/L2 防劣化基准。"
+          ],
+          "out_of_scope": [
+            "不重构 iOS VideoToolbox/Metal 实现，不修改 macOS 桌面画布渲染管线。"
+          ],
+          "verify": [
+            "Rust 与 Android 原生编译通过，补齐 Annex-B 解析、硬件解码器筛选、Mailbox 线程安全与降级状态机单元测试。",
+            "运行 ./scripts/run-anti-regression-bench.sh --l1 --l2 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json 返回 exit 0。",
+            "Android 真机实测 2K 60fps H.264/HEVC 硬解零拷贝、VP9 I444 代码清晰模式、模式切换零黑屏闪烁、PiP 无缝渲染及关闭逃生开关回退软解 RGBA 均正常。"
+          ]
+        },
+        {
+          "id": "AND-5A",
+          "title": "Android 被控端（远程协助/老人手机帮扶）零拷贝硬编、BAL 合规审批与 VibeGlass 适老化 UI",
+          "status": "todo",
+          "depends": [
+            "AND-2"
+          ],
+          "scope": "① 标准 EncoderApi 被控零拷贝硬编：在 libs/scrap/src/common/codec.rs 新增 EncoderCfg::AndroidMc / AndroidSurfaceEncoder（实现 EncoderApi、按 MediaCodecList 宣告 H.264/HEVC、set_quality/set_max_bitrate 节流调码率、request_keyframe、StaticRefresh max_repeat_frames=0）；Kotlin 侧补全 VirtualDisplay → MediaCodec.createInputSurface()（COLOR_FormatSurface + KEY_REPEAT_PREVIOUS_FRAME_AFTER=100_000 + 缓存 csdAnnexB 并在每个关键帧缺失 SPS 时强制前置拼接 + generation 过滤旋转旧帧），配置 vibe-android-host-hw-encode 逃生开关回退软编；修复旋转判断漏判 height Bug，且 API 34+ 严格复用 VirtualDisplay（新建 MediaCodec → resize + setSurface → 释放旧编码器，严禁二次 createVirtualDisplay 抛 SecurityException）。② BAL 合规与后台审批：删除一切后台 startActivity()；MediaProjection 被回收时上报明确等待状态 + 发 IMPORTANCE_HIGH 通知用户点按合规重授权；Rust 新增独立 JNI Java_ffi_FFI_cmLoginRes(conn_id, accept)（零新 FRB），通知栏「允许 / 拒绝」绑定独立 BroadcastReceiver（唯一 requestCode + clientID）实现后台直授或一步合规重授权。③ 输入与系统动作修复：修复 InputService.onServiceConnected 基于现有 serviceInfo 增量更新；修改 InputService.kt:526/532/538 改为调节 STREAM_MUSIC 媒体音量；InputService 在 down||press 且 IME 块之前拦截 LockScreen(101) → GLOBAL_ACTION_LOCK_SCREEN 与 AND-2 已定义的 OpenNotifications(102) → GLOBAL_ACTION_NOTIFICATIONS。④ VibeGlass 适老化协助 UI：在「远程协助」Tab 落地默认关闭的「让家人帮我（允许本机被控）」大卡（同账号免密就绪态 + 临时 6 位协助码 + 正在被协助一键断开红钮）、极简 2 步权限体检（采用 Android 14/15 正确双跳顺序：① 先点无障碍触发受限提示 → ② 再点应用信息右上角 ⋮ 允许受限设置 → 返回开启）及 VibeGlassDialogShell 适老化大字确认弹窗。",
+          "refs": [
+            "docs/viberemote/android/spec.md#3.2",
+            "docs/viberemote/android/spec.md#3.3",
+            "docs/viberemote/android/spec.md#3.5"
+          ],
+          "constraints": [
+            "零新增 FRB 导出，零改动 libs/hbb_common，零引入 FFmpeg hwcodec。",
+            "未开启「允许本机被控」时绝不申请录屏/无障碍/悬浮窗权限；严禁后台调用 startActivity()。",
+            "全部适老化文案走 VibeL10n 并通过双静态守卫，不得劣化 macOS L1/L2 防劣化基准。"
+          ],
+          "out_of_scope": [
+            "不做语音通话与开机静默自启；不包含控制端三端 UI 适配（归属 AND-5B）与发布/自更新（归属 AND-6）。"
+          ],
+          "verify": [
+            "cargo test --offline -p base && cargo test --offline --lib 与 (cd flutter && flutter analyze --no-pub && flutter test --no-pub) 全绿（含 AndroidSurfaceEncoder 关键帧 SPS 拼接、generation 过滤、OpenNotifications/LockScreen 拦截与适老化状态机单测）。",
+            "运行 ./scripts/run-anti-regression-bench.sh --l1 --l2 --compare docs/viberemote/benchmarks/baseline-v1.5.40+108-macos27.3.json 返回 exit 0。",
+            "真机验证默认零弹窗、Android 14/15 受限设置双跳引导、旋转不断流（不抛 SecurityException）、30fps 低发热硬编推流、后台通知栏一键同意与 MediaProjection 回收自愈。"
+          ]
+        },
+        {
+          "id": "AND-5B",
+          "title": "跨端（macOS / iOS / Android）反连 Android 被控手机体验闭环",
+          "status": "todo",
+          "depends": [
+            "AND-2"
+          ],
+          "scope": "① 统一控制端协议触发：通过既有 session_set_common(session_id, \"vibe-android-global-action\", \"notifications\") 发送 OpenNotifications(102) 与既有 bind.sessionLockScreen() 发送 LockScreen(101)（零新增 FRB）。② iOS & Android 移动控制端反连 Android：vibe_ios_remote_page 在 isPeerAndroid 时以会话态自动覆盖有效触控模式为 direct（不改写用户对 Mac 的持久化偏好）；VibeIosBottomActionBar（保留原类名）在 isPeerAndroid 下切换为 5 槽导航条（返回|主页|多任务|键盘|操作，360dp 窄屏 >=44dp 防溢出）；VibeIosActionSheet 首屏暴露音量+/音量-/下拉通知栏/电源/锁屏，隐藏 Mac 专属项（虚拟屏/隐私黑屏/Retina）。③ macOS 控制端反连 Android：移除 vibe_control_center.dart:586 对 Android 锁屏的屏蔽；彻底替换 remote_page 旧紫色 DraggableMobileActions 为底部居中 VibeGlass 暗房悬浮手机控制坞并接入 VibeFloatingControlCenter 显隐开关；修复 VibeMetalCanvas 在手机 9:20↔20:9 旋转时的居中偏移重算、aspectFit 防 1–3 帧异步拉伸与 PiP 窗口宽高比同步。",
+          "refs": [
+            "docs/viberemote/android/spec.md#3.3",
+            "docs/viberemote/android/spec.md#3.5"
+          ],
+          "constraints": [
+            "零新增 FRB 导出，零改动 libs/hbb_common，零破坏 macOS 控制 Mac 与 iOS 控制 Mac 的既有交互及单测。",
+            "保留既有 vibe_ios_* 文件名与类名，双静态守卫（vibe_l10n_guard_test & vibe_legacy_ui_guard_test）100% 全绿。"
+          ],
+          "out_of_scope": [
+            "不修改 Android 被控端原生编码与权限服务（归属 AND-5A）。"
+          ],
+          "verify": [
+            "(cd flutter && flutter analyze --no-pub && flutter test --no-pub) 全绿（含移动控端 isPeerAndroid 直触覆盖、5 槽底栏窄屏不溢出、macOS 手机控制坞显隐、锁屏放开与旋转视口居中重算单测）。",
+            "端到端实测：macOS / iOS / Android 控制端连入 Android 被控手机，完整操控返回/主页/多任务/媒体音量/下拉通知栏/电源/锁屏、中文输入与竖横屏旋转零裁切黑边。"
+          ]
+        },
+        {
+          "id": "AND-6",
+          "title": "后端/官网防互相抹除发布、Rust+Kotlin 混合五重自更新与首版发包就绪验收",
+          "status": "todo",
+          "depends": [
+            "AND-4",
+            "AND-5A",
+            "AND-5B"
+          ],
+          "scope": "① 多端版本与防抹除发布链：扩展 releases/latest.json（V1.2 新增 android 子对象，含双语 releaseNotes / releaseNotesEn，100% 兼容旧 macOS 客户端）；改造 deploy/publish-portal.sh 支持 --dmg / --apk / 双端同发与 --rollback <ver> --platform macos|android，写入 latest.json 前强制从 OSS Read-Modify-Write 合并（fail-closed，杜绝单发或回滚抹掉另一端版本），补 .apk MIME。② 后端与官网：deploy/api/app/release_cache.py 同时解析 macOS 与 android 节点，GET /api/vr/devices 保留 latest_release 并增量追加 latest_releases；VibeDevicesController 按运行平台分流读取；portal/src/main.ts 拆分 isSafeDmgReleaseUrl 与 isSafeApkReleaseUrl，激活官网 Android 下载卡、Android 手机 UA 首页直达下载与微信内置浏览器提示。③ Rust + Kotlin 混合五重安全自更新（0 新增 FRB）：将已冷审的 src/vibe_updater.rs 扩展至 any(macos, android) 负责第 1–4 重防线（编译期 VR_PORTAL_URL、TLS 同源 + Referer、防降级 + minAndroidSdk、有界下载 + O_NOFOLLOW + SHA-256 + vibe-update-state 状态机），Flutter 复用 VibeUpdateController；Kotlin VibeAndroidUpdater 负责第 5 重防线（PackageManager.GET_SIGNING_CERTIFICATES 拒多签 + packageName 与证书指纹同源校验 + FileProvider 安装）。④ 编写 deploy/release-android-apk.sh（默认 --dry-run，--apply 构建并 apksigner 硬验签，预留 direct/play flavor 结构）并完成全栈回归验收，达到随时签发首版正式 APK 状态。",
+          "refs": [
+            "docs/viberemote/android/spec.md#3.6",
+            "docs/viberemote/android/spec.md#4"
+          ],
+          "constraints": [
+            "严禁触碰同机 YangLao / SunnyNest(CIT) 与现有 ECS 服务；官网与发布脚本默认仅跑 --dry-run，未经用户明确授权严禁执行 --apply 推送线上。",
+            "严禁将 .jks / key.properties / 真实域名凭据提交进 Git 或打印至输出。"
+          ],
+          "out_of_scope": [
+            "暂不上架 Google Play；不执行未经授权的线上 --apply 发布与 Git commit。"
+          ],
+          "verify": [
+            "pytest deploy/api/tests/ 全绿（含 latest.json V1.2 向后兼容与多端 latest_releases 回归测试）。",
+            "(cd portal && npm run check) 全绿（含拆分后的 .dmg / .apk URL 校验与 Android UA 测试）。",
+            "publish-portal.sh 单元测试/dry-run 验证单发 macOS、单发 Android 与独立回滚均 100% 保留另一端 latest.json 字段。",
+            "cargo test 与 (cd flutter && flutter analyze --no-pub && flutter test --no-pub) 全绿（含混合自更新五重校验、证书指纹与防降级单测）；./deploy/release-android-apk.sh --dry-run 与本地 Release APK apksigner 验签全绿。"
           ]
         }
       ]

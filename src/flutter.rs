@@ -2054,8 +2054,6 @@ pub fn update_text_clipboard_required() {
         .filter(|s| s.connection_round_state.lock().unwrap().is_connected())
         .any(|s| s.is_default() && s.is_text_clipboard_required())
         || crate::vibe_kvm::is_text_clipboard_required();
-    #[cfg(target_os = "android")]
-    let _ = scrap::android::ffi::call_clipboard_manager_enable_client_clipboard(is_required);
     Client::set_is_text_clipboard_required(is_required);
 }
 

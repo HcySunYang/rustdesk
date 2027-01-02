@@ -25,7 +25,8 @@ import android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
 import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
 import android.widget.ImageView
 import android.widget.PopupMenu
-import com.caverock.androidsvg.SVG
+import android.content.ClipboardManager
+import android.content.Context
 import ffi.FFI
 import kotlin.math.abs
 
@@ -93,27 +94,6 @@ class FloatingWindowService : Service(), View.OnTouchListener {
         floatingView = ImageView(this)
         viewCreated = true
         originalDrawable = resources.getDrawable(R.drawable.floating_window, null)
-        if (customSvg.isNotEmpty()) {
-            try {
-                val svg = SVG.getFromString(customSvg)
-                Log.d(logTag, "custom svg info: ${svg.documentWidth} x ${svg.documentHeight}");
-                // This make the svg render clear
-               svg.documentWidth = viewWidth * 1f
-               svg.documentHeight = viewHeight * 1f
-                originalDrawable = svg.renderToPicture().let {
-                    BitmapDrawable(
-                        resources,
-                        Bitmap.createBitmap(it.width, it.height, Bitmap.Config.ARGB_8888)
-                            .also { bitmap ->
-                                it.draw(Canvas(bitmap))
-                            })
-                }
-                floatingView.setLayerType(View.LAYER_TYPE_SOFTWARE, null);
-                Log.d(logTag, "custom svg loaded")
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-        }
         val originalBitmap = Bitmap.createBitmap(
             originalDrawable.intrinsicWidth,
             originalDrawable.intrinsicHeight,
@@ -302,11 +282,11 @@ class FloatingWindowService : Service(), View.OnTouchListener {
 
      private fun showPopupMenu() {
          val popupMenu = PopupMenu(this, floatingView)
-         val idShowRustDesk = 0
-         popupMenu.menu.add(0, idShowRustDesk, 0, translate("Show RustDesk"))
+         val idShowApp = 0
+         popupMenu.menu.add(0, idShowApp, 0, translate("Show VibeRemote"))
          // For host side, clipboard sync
          val idSyncClipboard = 1
-         val isServiceSyncEnabled = (MainActivity.rdClipboardManager?.isCaptureStarted ?: false) && FFI.isServiceClipboardEnabled()
+         val isServiceSyncEnabled = MainService.isStart && FFI.isServiceClipboardEnabled()
          if (isServiceSyncEnabled) {
              popupMenu.menu.add(0, idSyncClipboard, 0, translate("Update client clipboard"))
          }
@@ -317,7 +297,7 @@ class FloatingWindowService : Service(), View.OnTouchListener {
          }
          popupMenu.setOnMenuItemClickListener { menuItem ->
              when (menuItem.itemId) {
-                 idShowRustDesk -> {
+                 idShowApp -> {
                      openMainActivity()
                      true
                  }
@@ -354,7 +334,14 @@ class FloatingWindowService : Service(), View.OnTouchListener {
     }
 
     private fun syncClipboard() {
-        MainActivity.rdClipboardManager?.syncClipboard(false)
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        val clip = cm.primaryClip ?: return
+        if (clip.itemCount > 0) {
+            val text = clip.getItemAt(0)?.coerceToText(this)?.toString()
+            if (!text.isNullOrEmpty()) {
+                FFI.onClipboardTextUpdate(false, text)
+            }
+        }
     }
 
     private fun stopMainService() {

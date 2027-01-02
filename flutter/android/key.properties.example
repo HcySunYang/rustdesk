@@ -1,0 +1,9 @@
+# Local Android release signing & production applicationId configuration.
+# Copy this file to `flutter/android/key.properties` (gitignored, chmod 600)
+# and fill in real values. NEVER commit `key.properties` or any `.jks`/`.keystore`.
+
+applicationId=art.example.viberemote.android
+storeFile=../../deploy/secrets/viberemote-release.jks
+storePassword=CHANGE_ME
+keyAlias=viberemote
+keyPassword=CHANGE_ME

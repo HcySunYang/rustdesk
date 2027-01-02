@@ -27,7 +27,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:get/get.dart';
 import 'package:get/get_rx/src/rx_workers/utils/debouncer.dart';
 import 'package:provider/provider.dart';
-import 'package:uni_links/uni_links.dart';
+import 'package:uni_links_platform_interface/uni_links_platform_interface.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:uuid/uuid.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -1676,14 +1676,14 @@ class AndroidPermissionManager {
     gFFI.invokeMethod(AndroidChannel.kStartAction, action);
   }
 
-  /// We use XXPermissions to request permissions,
-  /// for supported types, see https://github.com/getActivity/XXPermissions/blob/e46caea32a64ad7819df62d448fb1c825481cd28/library/src/main/java/com/hjq/permissions/Permission.java
-  static Future<bool> request(String type) {
-    if (isDesktop || isWeb) {
+  static Future<bool> request(
+    String type, {
+    bool skipPlatformCheck = false,
+    void Function(String type)? invoker,
+  }) {
+    if (!skipPlatformCheck && (isDesktop || isWeb)) {
       return Future.value(true);
     }
-
-    gFFI.invokeMethod("request_permission", type);
 
     // clear last task
     if (_completer?.isCompleted == false) {
@@ -1691,27 +1691,42 @@ class AndroidPermissionManager {
     }
     _timer?.cancel();
 
+    final completer = Completer<bool>();
     _current = type;
-    _completer = Completer<bool>();
+    _completer = completer;
 
     _timer = Timer(Duration(seconds: 120), () {
-      if (_completer == null) return;
-      if (!_completer!.isCompleted) {
-        _completer!.complete(false);
+      if (_completer != completer) return;
+      if (!completer.isCompleted) {
+        completer.complete(false);
       }
       _completer = null;
       _current = "";
     });
-    return _completer!.future;
+
+    // Initialize state before invoking native so synchronous/immediate callbacks
+    // never race ahead of `_current` / `_completer`.
+    if (invoker != null) {
+      invoker(type);
+    } else {
+      gFFI.invokeMethod("request_permission", type);
+    }
+    return completer.future;
   }
 
-  static complete(String type, bool res) {
+  static void complete(String type, bool res) {
+    if (_completer == null || _completer!.isCompleted) {
+      return;
+    }
     if (type != _current) {
-      res = false;
+      return;
     }
     _timer?.cancel();
-    _completer?.complete(res);
+    _timer = null;
+    final completer = _completer!;
+    _completer = null;
     _current = "";
+    completer.complete(res);
   }
 }
 
@@ -2368,12 +2383,12 @@ var webInitialLink = "";
 /// initUniLinks should only be used on macos/windows.
 /// we use dbus for linux currently.
 Future<bool> initUniLinks() async {
-  if (isLinux) {
+  if (isLinux || isAndroid || isIOS) {
     return false;
   }
   // check cold boot
   try {
-    final initialLink = await getInitialLink();
+    final initialLink = await UniLinksPlatform.instance.getInitialLink();
     final safeInitialLink =
         initialLink == null ? null : redactSensitiveUriForLog(initialLink);
     print("initialLink: $safeInitialLink");
@@ -2398,11 +2413,12 @@ Future<bool> initUniLinks() async {
 ///
 /// Returns a [StreamSubscription] which can listen the uni links.
 StreamSubscription? listenUniLinks({handleByFlutter = true}) {
-  if (isLinux || isWeb) {
+  if (isLinux || isWeb || isAndroid || isIOS) {
     return null;
   }
 
-  final sub = uriLinkStream.listen((Uri? uri) {
+  final sub = UniLinksPlatform.instance.linkStream.listen((String? link) {
+    final uri = (link == null || link.isEmpty) ? null : Uri.tryParse(link);
     final safeUri = uri == null ? null : redactSensitiveUriForLog(uri.toString());
     debugPrint("A uri was received: $safeUri. handleByFlutter $handleByFlutter");
     if (uri != null) {

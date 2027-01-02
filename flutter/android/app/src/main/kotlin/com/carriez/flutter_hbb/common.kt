@@ -1,37 +1,34 @@
 package com.carriez.flutter_hbb
 
-import android.Manifest.permission.*
+import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.AudioRecord
 import android.media.AudioRecord.READ_BLOCKING
-import android.media.MediaCodecList
-import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
-import android.provider.Settings.*
+import android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS
 import android.util.DisplayMetrics
 import android.util.Log
 import android.view.WindowManager
 import androidx.annotation.RequiresApi
-import androidx.core.content.ContextCompat.getSystemService
-import com.hjq.permissions.Permission
-import com.hjq.permissions.XXPermissions
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import ffi.FFI
 import java.nio.ByteBuffer
-import java.util.*
-
+import java.util.Locale
 
 // intent action, extra
 const val ACT_REQUEST_MEDIA_PROJECTION = "REQUEST_MEDIA_PROJECTION"
 const val ACT_INIT_MEDIA_PROJECTION_AND_SERVICE = "INIT_MEDIA_PROJECTION_AND_SERVICE"
 const val ACT_LOGIN_REQ_NOTIFY = "LOGIN_REQ_NOTIFY"
-const val EXT_INIT_FROM_BOOT = "EXT_INIT_FROM_BOOT"
 const val EXT_MEDIA_PROJECTION_RES_INTENT = "MEDIA_PROJECTION_RES_INTENT"
 const val EXT_MEDIA_PROJECTION_RESULT_RECEIVER = "MEDIA_PROJECTION_RESULT_RECEIVER"
 const val EXT_LOGIN_REQ_NOTIFY = "LOGIN_REQ_NOTIFY"
@@ -43,6 +40,8 @@ const val REQ_EXPORT_FILE = 301
 const val REQ_IMPORT_FILES = 302
 const val REQ_IMPORT_DIRECTORY = 303
 const val REQ_EXPORT_FILES = 304
+const val REQ_RUNTIME_PERMISSION = 401
+const val REQ_SPECIAL_PERMISSION = 402
 
 // Activity responseCode
 const val RES_FAILED = -100
@@ -60,10 +59,7 @@ const val IMPORT_DIRECTORY = "import_directory"
 const val EXPORT_FILES = "export_files"
 const val GET_VALUE = "get_value"
 
-const val KEY_IS_SUPPORT_VOICE_CALL = "KEY_IS_SUPPORT_VOICE_CALL"
-
 const val KEY_SHARED_PREFERENCES = "KEY_SHARED_PREFERENCES"
-const val KEY_START_ON_BOOT_OPT = "KEY_START_ON_BOOT_OPT"
 const val KEY_APP_DIR_CONFIG_PATH = "KEY_APP_DIR_CONFIG_PATH"
 
 @SuppressLint("ConstantLocale")
@@ -74,24 +70,87 @@ data class Info(
     var width: Int, var height: Int, var scale: Int, var dpi: Int
 )
 
-fun isSupportVoiceCall(): Boolean {
-    // https://developer.android.com/reference/android/media/MediaRecorder.AudioSource#VOICE_COMMUNICATION
-    return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-}
-
-fun requestPermission(context: Context, type: String) {
-    XXPermissions.with(context)
-        .permission(type)
-        .request { _, all ->
-            if (all) {
-                Handler(Looper.getMainLooper()).post {
-                    MainActivity.flutterMethodChannel?.invokeMethod(
-                        "on_android_permission_result",
-                        mapOf("type" to type, "result" to all)
-                    )
-                }
+fun isSystemPermissionGranted(context: Context, permission: String): Boolean {
+    return when (permission) {
+        Manifest.permission.SYSTEM_ALERT_WINDOW -> Settings.canDrawOverlays(context)
+        Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS -> {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isIgnoringBatteryOptimizations(context.packageName) ?: false
+        }
+        Manifest.permission.POST_NOTIFICATIONS -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
             }
         }
+        else -> ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    }
+}
+
+fun notifyAndroidPermissionResult(permission: String, granted: Boolean) {
+    Handler(Looper.getMainLooper()).post {
+        MainActivity.flutterMethodChannel?.invokeMethod(
+            "on_android_permission_result",
+            mapOf("type" to permission, "result" to granted)
+        )
+    }
+}
+
+fun isSpecialSettingsPermission(permission: String): Boolean {
+    return permission == Manifest.permission.SYSTEM_ALERT_WINDOW ||
+        permission == Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+}
+
+/**
+ * Launches the system permission prompt or settings screen.
+ * Returns true if an asynchronous Activity / permission callback is pending,
+ * or false if the result has already been delivered synchronously via
+ * [notifyAndroidPermissionResult].
+ */
+fun requestSystemPermission(activity: Activity, permission: String): Boolean {
+    if (isSystemPermissionGranted(activity, permission)) {
+        notifyAndroidPermissionResult(permission, true)
+        return false
+    }
+    return when (permission) {
+        Manifest.permission.SYSTEM_ALERT_WINDOW -> {
+            try {
+                activity.startActivityForResult(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + activity.packageName)
+                    ),
+                    REQ_SPECIAL_PERMISSION
+                )
+                true
+            } catch (e: Exception) {
+                Log.w("common", "Failed to launch overlay permission settings: ${e.message}")
+                notifyAndroidPermissionResult(permission, false)
+                false
+            }
+        }
+        Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS -> {
+            try {
+                activity.startActivityForResult(
+                    Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:" + activity.packageName)
+                    ),
+                    REQ_SPECIAL_PERMISSION
+                )
+                true
+            } catch (e: Exception) {
+                Log.w("common", "Failed to launch battery optimization settings: ${e.message}")
+                notifyAndroidPermissionResult(permission, false)
+                false
+            }
+        }
+        else -> {
+            ActivityCompat.requestPermissions(activity, arrayOf(permission), REQ_RUNTIME_PERMISSION)
+            true
+        }
+    }
 }
 
 fun startAction(context: Context, action: String) {
@@ -144,8 +203,7 @@ class AudioReader(val bufSize: Int, private val maxFrames: Int) {
     }
 }
 
-
-fun getScreenSize(windowManager: WindowManager) : Pair<Int, Int>{
+fun getScreenSize(windowManager: WindowManager): Pair<Int, Int> {
     var w = 0
     var h = 0
     @Suppress("DEPRECATION")
@@ -162,7 +220,7 @@ fun getScreenSize(windowManager: WindowManager) : Pair<Int, Int>{
     return Pair(w, h)
 }
 
- fun translate(input: String): String {
+fun translate(input: String): String {
     Log.d("common", "translate:$LOCAL_NAME")
     return FFI.translateLocale(LOCAL_NAME, input)
 }

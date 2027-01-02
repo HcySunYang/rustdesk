@@ -32,9 +32,6 @@ import java.util.*
 import java.lang.Character
 import kotlin.math.abs
 import kotlin.math.max
-import hbb.MessageOuterClass.KeyEvent
-import hbb.MessageOuterClass.KeyboardMode
-import hbb.KeyEventConverter
 import ffi.FFI
 
 // const val BUTTON_UP = 2
@@ -444,33 +441,35 @@ class InputService : AccessibilityService() {
     }
 
     @RequiresApi(Build.VERSION_CODES.N)
-    fun onKeyEvent(data: ByteArray) {
-        val keyEvent = KeyEvent.parseFrom(data)
-        val keyboardMode = keyEvent.getMode()
-
+    fun onKeyEvent(
+        down: Boolean,
+        press: Boolean,
+        mode: Int,
+        unionKind: Int,
+        code: Int,
+        modifiersMask: Int,
+        seq: String,
+    ) {
         var textToCommit: String? = null
 
-        // [down] indicates the key's state(down or up).
-        // [press] indicates a click event(down and up).
-        // https://github.com/rustdesk/rustdesk/blob/3a7594755341f023f56fa4b6a43b60d6b47df88d/flutter/lib/models/input_model.dart#L688
-        if (keyEvent.hasSeq()) {
-            textToCommit = keyEvent.getSeq()
-        } else if (keyboardMode == KeyboardMode.Legacy) {
-            if (keyEvent.hasChr() && (keyEvent.getDown() || keyEvent.getPress())) {
-                val chr = keyEvent.getChr()
-                if (chr != null) {
-                    textToCommit = String(Character.toChars(chr))
-                }
+        if (unionKind == KeyEventConverter.UNION_SEQ && seq.isNotEmpty()) {
+            textToCommit = seq
+        } else if (mode == KeyEventConverter.MODE_LEGACY) {
+            if (unionKind == KeyEventConverter.UNION_CHR && (down || press) && Character.isValidCodePoint(code)) {
+                textToCommit = String(Character.toChars(code))
             }
-        } else if (keyboardMode == KeyboardMode.Translate) {
-        } else {
         }
-
-        Log.d(logTag, "onKeyEvent $keyEvent textToCommit:$textToCommit")
 
         var ke: KeyEventAndroid? = null
         if (Build.VERSION.SDK_INT < 33 || textToCommit == null) {
-            ke = KeyEventConverter.toAndroidKeyEvent(keyEvent)
+            ke = KeyEventConverter.toAndroidKeyEvent(
+                down = down,
+                press = press,
+                mode = mode,
+                unionKind = unionKind,
+                code = code,
+                modifiersMask = modifiersMask,
+            )
         }
         ke?.let { event ->
             if (tryHandleVolumeKeyEvent(event)) {
@@ -484,13 +483,11 @@ class InputService : AccessibilityService() {
             getInputMethod()?.let { inputMethod ->
                 inputMethod.getCurrentInputConnection()?.let { inputConnection ->
                     if (textToCommit != null) {
-                        textToCommit?.let { text ->
-                            inputConnection.commitText(text, 1, null)
-                        }
+                        inputConnection.commitText(textToCommit, 1, null)
                     } else {
                         ke?.let { event ->
                             inputConnection.sendKeyEvent(event)
-                            if (keyEvent.getPress()) {
+                            if (press) {
                                 val actionUpEvent = KeyEventAndroid(KeyEventAndroid.ACTION_UP, event.keyCode)
                                 inputConnection.sendKeyEvent(actionUpEvent)
                             }
@@ -507,7 +504,7 @@ class InputService : AccessibilityService() {
                     for (item in possibleNodes) {
                         val success = trySendKeyEvent(event, item, textToCommit)
                         if (success) {
-                            if (keyEvent.getPress()) {
+                            if (press) {
                                 val actionUpEvent = KeyEventAndroid(KeyEventAndroid.ACTION_UP, event.keyCode)
                                 trySendKeyEvent(actionUpEvent, item, textToCommit)
                             }
