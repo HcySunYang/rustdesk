@@ -819,22 +819,17 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // 1. Verify English controlled strip renders cleanly without overflow.
+      // 1. Verify I01 English inline controlled pills & coral Disconnect actions
+      //    render cleanly without overflow (zero bulky outer strip).
       expect(
         find.byKey(const ValueKey('vibe-device-inuse-strip-128490317')),
         findsOneWidget,
       );
       expect(find.text('In Use'), findsNWidgets(2));
-      expect(find.text('Disconnect All'), findsNWidgets(2));
+      expect(find.text('Disconnect'), findsNWidgets(2));
+      expect(find.text('In use by Mac Studio'), findsOneWidget);
 
-      // Expand controller list.
-      await tester.tap(
-        find.byKey(const ValueKey('vibe-device-inuse-expand-128490317')),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('Mac Studio'), findsOneWidget);
-
-      // 2. Desktop tap on foreign-controlled Mac opens Take Over dialog.
+      // 2. Desktop tap on Hero foreign-controlled Mac opens Take Over dialog.
       await tester.tap(
         find.byKey(const ValueKey('vibe-ios-device-desktop-128490317')),
       );
@@ -850,11 +845,17 @@ void main() {
         [('128490317', VibeIosConnectAction.desktop, true)],
       );
 
-      // 3. File transfer tap inside Device Detail on foreign-controlled Mac skips Take Over dialog.
+      // 3. Open Device Detail on foreign-controlled Mac -> verify full expandable
+      //    session list & file transfer skips Take Over dialog.
       await tester.tap(
         find.byKey(const ValueKey('vibe-ios-device-card-128490317')),
       );
       await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('vibe-device-inuse-expand-128490317')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Mac Studio'), findsOneWidget);
       await tester.tap(
         find.byKey(const Key('vibe-ios-detail-tool-file')),
       );
@@ -866,12 +867,15 @@ void main() {
       await tester.tap(find.byKey(const Key('vibe-ios-detail-back-btn')));
       await tester.pumpAndSettle();
 
-      // 4. Desktop tap on self-controlled Mac skips Take Over dialog.
-      final selfDesktopBtn =
-          find.byKey(const ValueKey('vibe-ios-device-desktop-222333444'));
-      await tester.ensureVisible(selfDesktopBtn);
+      // 4. Open secondary Bento card for self-controlled Mac -> Desktop tap
+      //    inside Detail skips Take Over dialog.
+      final selfCard =
+          find.byKey(const ValueKey('vibe-ios-device-card-222333444'));
+      await tester.ensureVisible(selfCard);
       await tester.pumpAndSettle();
-      await tester.tap(selfDesktopBtn);
+      await tester.tap(selfCard);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('vibe-ios-detail-desktop-btn')));
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('vibe-takeover-confirm-dialog')),
@@ -881,8 +885,10 @@ void main() {
         connectCalls.last,
         ('222333444', VibeIosConnectAction.desktop, false),
       );
+      await tester.tap(find.byKey(const Key('vibe-ios-detail-back-btn')));
+      await tester.pumpAndSettle();
 
-      // 5. Disconnect All -> confirm -> polls until cleared -> emits success toast.
+      // 5. Inline coral Disconnect -> confirm -> polls until cleared -> emits success toast.
       final disconnectBtn =
           find.byKey(const ValueKey('vibe-device-disconnect-all-128490317'));
       await tester.ensureVisible(disconnectBtn);

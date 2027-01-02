@@ -982,6 +982,79 @@ void main() {
         equals(wallJpg),
       );
     });
+
+    test('startup fast retry uploads immediately after delayed auth/serverId instead of waiting 5 minutes', () async {
+      final wallJpg = _makeValidJpeg(r: 60, g: 160, b: 120);
+      const wallHash = '0123456789abcdef0123456789abcdef';
+      var loggedInNow = false;
+      var localIdNow = '';
+      var uploadCount = 0;
+
+      api.onUpload = ({
+        required baseUri,
+        required accessToken,
+        required deviceId,
+        required bytes,
+        required contentType,
+        required source,
+      }) async {
+        uploadCount++;
+        return const VibeCoverUploadResult(
+          ok: true,
+          status: 'ok',
+          coverHash: wallHash,
+          coverSource: 'auto',
+          updatedAt: 1767226500,
+          statusCode: 200,
+        );
+      };
+
+      final store = VibeDeviceCoverStore(
+        apiClient: api,
+        coverDirectoryProvider: () async => tempDir,
+        resolveBaseUrl: () async => 'https://vr.example.com:9443',
+        resolveAccessToken: () => loggedInNow ? 'tok-startup' : '',
+        getIsLoggedIn: () => loggedInNow,
+        resolveLocalDeviceId: () async => localIdNow,
+        autoSyncRetryDelays: const <Duration>[
+          Duration(milliseconds: 25),
+          Duration(milliseconds: 50),
+          Duration(milliseconds: 100),
+        ],
+        macWallpaperReader: ({String? lastUploadedHash}) async =>
+            VibeMacWallpaperPayload(
+          bytes: wallJpg,
+          coverHash: wallHash,
+          width: 960,
+          height: 540,
+        ),
+      );
+      addTearDown(store.dispose);
+
+      // t=0: Auth & serverId are still initializing -> initial attempt skips
+      store.startAutoWallpaperSync(interval: const Duration(hours: 1));
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(uploadCount, 0);
+
+      // Auth & serverId become ready before first fast retry fires
+      loggedInNow = true;
+      localIdNow = '111222333';
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+
+      expect(uploadCount, 1);
+      expect(store.lastAutoUploadedHash, wallHash);
+      expect(
+        store.peekCachedBytes('111222333', expectedCoverHash: wallHash),
+        equals(wallJpg),
+      );
+
+      // Further retry slots must not re-fire once upload succeeded
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(uploadCount, 1);
+
+      // stopAutoWallpaperSync / dispose cleanly cancels pending fast retries
+      store.stopAutoWallpaperSync();
+    });
   });
 
   group('VibeDeviceCoverView & VibeDefaultDeviceCover widgets', () {

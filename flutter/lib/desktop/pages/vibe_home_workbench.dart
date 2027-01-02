@@ -311,7 +311,10 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
         _syncNativeStatusBarMenu();
         if (mounted) setState(() {});
       });
-      _userNameWorker = ever<String>(gFFI.userModel.userName, (_) {
+      _userNameWorker = ever<String>(gFFI.userModel.userName, (nextName) {
+        if (nextName.trim().isNotEmpty) {
+          unawaited(_coverStore.syncLocalMacWallpaperCover());
+        }
         if (mounted) setState(() {});
       });
 
@@ -397,7 +400,12 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     bool force = false,
     VibeLocale? localeOverride,
   }) {
-    if (!isMacOS || isWeb || !widget.bindNativeMenuChannel) return;
+    if (!widget.enableLiveRuntime ||
+        !isMacOS ||
+        isWeb ||
+        !widget.bindNativeMenuChannel) {
+      return;
+    }
     final locale = localeOverride ?? VibeL10n.locale;
     final snapshot = VibeTrayMenuSnapshot.fromDevices(
       allowIncoming: !_svcStopped.value,
@@ -952,6 +960,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       final switchedAccount = previousUid.isNotEmpty && previousUid != nextUid;
       _lastAuthUid = nextUid;
       if (switchedAccount) {
+        _devicesController.clearLastUsed();
         await _coverStore.clearAll(clearDisk: true);
       }
       if (!mounted) return;
@@ -985,24 +994,33 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     final hadPreviousAccount = _lastAuthUid.isNotEmpty;
     _lastAuthUid = nextUid;
     if (hadPreviousAccount) {
+      _devicesController.clearLastUsed();
       unawaited(_coverStore.clearAll(clearDisk: true));
     }
   }
 
   void _onAuthChanged() {
     _reconcileAuthUidChange();
+    if (widget.enableLiveRuntime && _authService.isLoggedIn) {
+      unawaited(_coverStore.syncLocalMacWallpaperCover());
+    }
     if (mounted) setState(() {});
   }
 
   Future<void> _refreshAuthState() async {
     final me = await _authService.refreshProfile(quiet: true);
-    if (mounted && me != null && _authService.isAdmin) {
-      try {
-        await _authService.fetchInvites();
-      } catch (_) {}
-      try {
-        await _authService.fetchAdminPasses();
-      } catch (_) {}
+    if (mounted && me != null) {
+      if (widget.enableLiveRuntime) {
+        unawaited(_coverStore.syncLocalMacWallpaperCover());
+      }
+      if (_authService.isAdmin) {
+        try {
+          await _authService.fetchInvites();
+        } catch (_) {}
+        try {
+          await _authService.fetchAdminPasses();
+        } catch (_) {}
+      }
     }
   }
 
@@ -1033,6 +1051,9 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       unawaited(_updateController.onAppResumed());
       unawaited(_deskSyncController.onAppResumed());
       unawaited(_devicesController.refresh(quiet: true));
+      if (widget.enableLiveRuntime) {
+        unawaited(_coverStore.syncLocalMacWallpaperCover());
+      }
     }
   }
 
@@ -1048,6 +1069,10 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     if (mounted) {
       _devicesController.recompute();
       _syncNativeStatusBarMenu();
+      if (widget.enableLiveRuntime &&
+          trimID(gFFI.serverModel.serverId.text).isNotEmpty) {
+        unawaited(_coverStore.syncLocalMacWallpaperCover());
+      }
       setState(() {});
     }
   }
@@ -1440,6 +1465,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
     }
 
     if (widget.onConnectExecutor != null) {
+      _devicesController.markDeviceUsed(trimmed);
       await widget.onConnectExecutor!(
         trimmed,
         action,
@@ -1448,6 +1474,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
       return;
     }
 
+    _devicesController.markDeviceUsed(trimmed);
     await connect(
       context,
       trimmed,
@@ -1556,6 +1583,7 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
   }
 
   Future<void> _handleAfterSignOut() async {
+    _devicesController.clearLastUsed();
     await _coverStore.clearAll(clearDisk: true);
     if (mounted) {
       await _devicesController.refresh();
@@ -1643,7 +1671,12 @@ class _VibeHomeWorkbenchState extends State<VibeHomeWorkbench>
         }
       },
       onToggleService: _handleToggleService,
-      onRefreshDevices: () => _devicesController.refresh(),
+      onRefreshDevices: () {
+        if (widget.enableLiveRuntime) {
+          unawaited(_coverStore.syncLocalMacWallpaperCover());
+        }
+        _devicesController.refresh();
+      },
       onConnect: _handleConnect,
       onConnectWithTakeover: (peerId, action, {required bool takeoverActiveSession}) {
         unawaited(

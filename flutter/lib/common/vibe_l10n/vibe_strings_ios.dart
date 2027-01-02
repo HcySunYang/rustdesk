@@ -375,6 +375,15 @@ abstract interface class VibeIosStrings {
   String get iosNavRemoteHelp;
   String get iosHeroEnterBtn;
   String get iosHeroPrimaryMacTag;
+  String iosHeaderOnlinePill(int count);
+  String get iosHeaderAllOfflinePill;
+  String get iosHeroLastUsedSubtitle;
+  String get iosHeroPrimarySubtitle;
+  String get iosCardTapToEnter;
+  String get iosStatusControlledPill;
+  String iosCardControlledByShort(String controller);
+  String iosCardControlledCountShort(int count);
+  String get iosCardDisconnectShort;
   String get iosOtherOnlineDevicesTitle;
   String get iosOfflineDevicesTitle;
   String get iosDetailEnterDesktopBtn;
@@ -1123,7 +1132,25 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   @override
   String get iosHeroPrimaryMacTag => '主力 Mac';
   @override
-  String get iosOtherOnlineDevicesTitle => '其他在线设备';
+  String iosHeaderOnlinePill(int count) => '$count 在线';
+  @override
+  String get iosHeaderAllOfflinePill => '全部离线';
+  @override
+  String get iosHeroLastUsedSubtitle => '上次使用 · 点击卡片看全部工具';
+  @override
+  String get iosHeroPrimarySubtitle => '主力设备 · 点击卡片看全部工具';
+  @override
+  String get iosCardTapToEnter => '点按进入';
+  @override
+  String get iosStatusControlledPill => '被控中';
+  @override
+  String iosCardControlledByShort(String controller) => '$controller控制中';
+  @override
+  String iosCardControlledCountShort(int count) => '$count 台控制中';
+  @override
+  String get iosCardDisconnectShort => '断开';
+  @override
+  String get iosOtherOnlineDevicesTitle => '其他在线 Mac';
   @override
   String get iosOfflineDevicesTitle => '离线设备';
   @override
@@ -1959,6 +1986,24 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   String get iosHeroEnterBtn => 'Enter';
   @override
   String get iosHeroPrimaryMacTag => 'Primary Mac';
+  @override
+  String iosHeaderOnlinePill(int count) => '$count Online';
+  @override
+  String get iosHeaderAllOfflinePill => 'All Offline';
+  @override
+  String get iosHeroLastUsedSubtitle => 'Last used · Tap for all tools';
+  @override
+  String get iosHeroPrimarySubtitle => 'Primary Mac · Tap for all tools';
+  @override
+  String get iosCardTapToEnter => 'Tap to open';
+  @override
+  String get iosStatusControlledPill => 'In Use';
+  @override
+  String iosCardControlledByShort(String controller) => 'In use by $controller';
+  @override
+  String iosCardControlledCountShort(int count) => '$count active';
+  @override
+  String get iosCardDisconnectShort => 'Disconnect';
   @override
   String get iosOtherOnlineDevicesTitle => 'Other Online Macs';
   @override

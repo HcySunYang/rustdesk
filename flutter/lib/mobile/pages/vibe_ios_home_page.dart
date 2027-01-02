@@ -362,6 +362,7 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
     _lastSyncedAuthUid = nextUid;
     if (hadPreviousAccount) {
       _recentAssistIds.clear();
+      _devicesController.clearLastUsed();
       final gate = Completer<void>();
       _pendingCoverClearGate = gate;
       unawaited(
@@ -386,6 +387,7 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
       await pendingGate.future;
     } else if (forceClearDisk) {
       _recentAssistIds.clear();
+      _devicesController.clearLastUsed();
       await _coverStore.clearAll(clearDisk: true);
     }
     if (!mounted) return;
@@ -394,6 +396,9 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
 
   void _onAuthChanged() {
     _reconcileAuthUidChange();
+    if (_authService.isLoggedIn && _devicesController.devices.isNotEmpty) {
+      unawaited(_coverStore.syncFromDevices(_devicesController.devices));
+    }
     if (mounted) setState(() {});
   }
 
@@ -664,6 +669,7 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
     if (switchedAccount) {
       _lastSyncedAuthUid = nextUid;
       _recentAssistIds.clear();
+      _devicesController.clearLastUsed();
       await _coverStore.clearAll(clearDisk: true);
     } else {
       await _awaitPendingCoverClearThenRefresh();
@@ -810,6 +816,7 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
     final targetDevice = device ?? _findDeviceById(cleanId);
 
     if (action == VibeIosConnectAction.portForward) {
+      _devicesController.markDeviceUsed(cleanId);
       if (widget.onPortForward != null && targetDevice != null) {
         await widget.onPortForward!(targetDevice);
         return;
@@ -848,6 +855,8 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
         takeoverActiveSession = true;
       }
     }
+
+    _devicesController.markDeviceUsed(cleanId);
 
     if (widget.onConnectWithTakeover != null) {
       await widget.onConnectWithTakeover!(
@@ -1340,41 +1349,66 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
           isTablet ? 28 : 118,
         ),
         children: [
-          // Section Header
+          // Section Header (`I01`: title + inline soft-mint `N 在线` pill + sleek glass pill)
           Row(
             children: [
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      l10n.workbenchNavDevices,
-                      style: TextStyle(
-                        fontSize: isTablet ? 24 : 22,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: -0.4,
-                        color: glass.textPrimary,
+                    Flexible(
+                      child: Text(
+                        l10n.workbenchNavDevices,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: isTablet ? 26 : 25,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.5,
+                          color: glass.textPrimary,
+                        ),
                       ),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      devices.isEmpty
-                          ? l10n.workbenchDevicesSubtitle
-                          : l10n.iosOnlineDevicesCount(
-                              _devicesController.onlineCount,
-                              devices.length,
-                            ),
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        color: glass.textSecondary,
+                    if (devices.isNotEmpty) ...[
+                      const SizedBox(width: 9),
+                      Container(
+                        key: const ValueKey('vibe-ios-online-count-pill'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _devicesController.onlineCount > 0
+                              ? (glass.isDark
+                                  ? const Color.fromRGBO(52, 211, 153, 0.16)
+                                  : const Color.fromRGBO(16, 185, 129, 0.12))
+                              : glass.surfaceInset,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          _devicesController.onlineCount > 0
+                              ? l10n.iosHeaderOnlinePill(
+                                  _devicesController.onlineCount,
+                                )
+                              : l10n.iosHeaderAllOfflinePill,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: _devicesController.onlineCount > 0
+                                ? (glass.isDark
+                                    ? const Color(0xFF34D399)
+                                    : const Color(0xFF059669))
+                                : glass.textSecondary,
+                          ),
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ),
               const SizedBox(width: 8),
               SizedBox(
-                height: 44,
+                height: 36,
                 child: TextButton.icon(
                   key: const ValueKey('vibe-ios-quick-connect-toggle'),
                   onPressed: () =>
@@ -1382,7 +1416,11 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
                   style: TextButton.styleFrom(
                     backgroundColor: glass.surfaceCard,
                     foregroundColor: glass.textPrimary,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 0,
+                    ),
+                    tapTargetSize: MaterialTapTargetSize.padded,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(999),
                       side: BorderSide(
@@ -1392,11 +1430,11 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
                       ),
                     ),
                   ),
-                  icon: const Icon(Icons.support_agent_rounded, size: 16),
+                  icon: const Icon(Icons.support_agent_rounded, size: 15),
                   label: Text(
                     l10n.iosNavRemoteHelp,
                     style: const TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 12,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -1496,7 +1534,72 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
     );
   }
 
-  /// Primary Online Mac Full-Width Real Cover Hero Card (`I01` / `I01-Dark`).
+  String _formatShortControlledLabel(
+    VibeDeviceItem device,
+    VibeStrings l10n,
+  ) {
+    final sessions = device.remoteSessions;
+    if (sessions.length == 1) {
+      return l10n.iosCardControlledByShort(sessions.first.displayLabel(l10n));
+    }
+    return l10n.iosCardControlledCountShort(sessions.length);
+  }
+
+  Widget _buildCoverStatusPill(
+    VibeStrings l10n,
+    VibeDeviceItem device, {
+    bool compact = false,
+  }) {
+    final controlled = device.isRemotelyControlled;
+    final bgColor = controlled
+        ? const Color.fromRGBO(146, 64, 14, 0.80)
+        : const Color.fromRGBO(17, 19, 24, 0.60);
+    final borderColor = controlled
+        ? const Color.fromRGBO(251, 191, 36, 0.36)
+        : const Color.fromRGBO(255, 255, 255, 0.20);
+    final dotColor = controlled
+        ? const Color(0xFFFBBF24)
+        : (device.online ? const Color(0xFF34D399) : const Color(0xFF9CA3AF));
+    final label = controlled
+        ? l10n.iosStatusControlledPill
+        : (device.online ? l10n.deviceStatusOnline : l10n.deviceStatusOffline);
+
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 8 : 9.5,
+        vertical: compact ? 3.5 : 4.5,
+      ),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: borderColor, width: 0.6),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: compact ? 6 : 6.5,
+            height: compact ? 6 : 6.5,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: dotColor,
+            ),
+          ),
+          SizedBox(width: compact ? 4.5 : 5),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: compact ? 10.5 : 11,
+              fontWeight: FontWeight.w600,
+              color: Colors.white,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Primary / Last-Used Online Mac Full-Width Real Cover Hero Card (`I01` / `I01-Dark`).
   Widget _buildHeroDeviceCard(
     VibeGlassTheme glass,
     VibeStrings l10n,
@@ -1504,8 +1607,12 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
     required bool isTablet,
   }) {
     final hwBadge = device.hardwareBadge;
-    final heartbeat =
-        device.heartbeatLabel(_devicesController.serverTime, l10n);
+    final controlled = device.isRemotelyControlled;
+    final isDisconnecting = _devicesController.isDisconnecting(device.id);
+    final amberTextColor =
+        glass.isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309);
+    final coralTextColor =
+        glass.isDark ? const Color(0xFFFB7185) : const Color(0xFFE11D48);
 
     return Container(
       key: ValueKey('vibe-ios-hero-device-card-${device.id}'),
@@ -1524,248 +1631,232 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
         ],
       ),
       clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // 16:10 (or slightly wider on iPad) real cover stage with floating glass bottom strip
-          GestureDetector(
-            key: ValueKey('vibe-ios-device-card-${device.id}'),
-            behavior: HitTestBehavior.opaque,
-            onTap: () => unawaited(_openDeviceDetail(device)),
-            child: AspectRatio(
-              aspectRatio: isTablet ? 2.2 : 1.56,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  VibeDeviceCoverView(
-                    store: _coverStore,
-                    deviceId: device.id,
-                    coverHash: device.coverHash,
-                    isDark: glass.isDark,
-                    offline: !device.online,
-                  ),
-                  // Subtle top/bottom gradient scrim for legibility
-                  const DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          Color.fromRGBO(0, 0, 0, 0.24),
-                          Colors.transparent,
-                          Color.fromRGBO(0, 0, 0, 0.44),
-                        ],
-                        stops: [0.0, 0.42, 1.0],
-                      ),
-                    ),
-                  ),
-                  // Top-left status + chip badge, top-right detail affordance
-                  Positioned(
-                    top: 12,
-                    left: 12,
-                    right: 12,
-                    child: Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 9,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color.fromRGBO(17, 19, 24, 0.62),
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(
-                              color: const Color.fromRGBO(255, 255, 255, 0.20),
-                              width: 0.6,
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                width: 6.5,
-                                height: 6.5,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: device.online
-                                      ? const Color(0xFF34D399)
-                                      : const Color(0xFF9CA3AF),
-                                ),
-                              ),
-                              const SizedBox(width: 5),
-                              Text(
-                                device.online
-                                    ? l10n.deviceStatusOnline
-                                    : l10n.deviceStatusOffline,
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (hwBadge.isNotEmpty) ...[
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: const Color.fromRGBO(17, 19, 24, 0.54),
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(
-                                  color:
-                                      const Color.fromRGBO(255, 255, 255, 0.18),
-                                  width: 0.6,
-                                ),
-                              ),
-                              child: Text(
-                                hwBadge,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                        const Spacer(),
-                        Container(
-                          width: 30,
-                          height: 30,
-                          decoration: BoxDecoration(
-                            color: const Color.fromRGBO(17, 19, 24, 0.52),
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                              color: const Color.fromRGBO(255, 255, 255, 0.22),
-                              width: 0.6,
-                            ),
-                          ),
-                          alignment: Alignment.center,
-                          child: const Icon(
-                            Icons.chevron_right_rounded,
-                            size: 18,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  // Floating Liquid Glass bottom dock inside the hero cover
-                  Positioned(
-                    left: 10,
-                    right: 10,
-                    bottom: 10,
-                    child: Container(
-                      padding: const EdgeInsets.fromLTRB(12, 9, 9, 9),
-                      decoration: BoxDecoration(
-                        gradient: glass.glassDockGradient,
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(
-                          color: glass.isDark
-                              ? const Color.fromRGBO(255, 255, 255, 0.16)
-                              : const Color.fromRGBO(255, 255, 255, 0.85),
-                          width: 0.8,
-                        ),
-                        boxShadow: const [
-                          BoxShadow(
-                            color: Color.fromRGBO(0, 0, 0, 0.16),
-                            blurRadius: 16,
-                            offset: Offset(0, 6),
-                          ),
-                        ],
-                      ),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  device.displayTitle,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 15.5,
-                                    fontWeight: FontWeight.w700,
-                                    letterSpacing: -0.2,
-                                    color: glass.textPrimary,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  heartbeat.isNotEmpty
-                                      ? '${formatID(device.id)} · $heartbeat'
-                                      : formatVibeIosDeviceMetadataLine(device),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: glass.monoStyle(
-                                    fontSize: 11,
-                                    color: glass.textSecondary,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          SizedBox(
-                            height: 44,
-                            child: VibeOrbitButton(
-                              key: ValueKey(
-                                'vibe-ios-device-desktop-${device.id}',
-                              ),
-                              label: l10n.iosHeroEnterBtn,
-                              icon: Icons.play_arrow_rounded,
-                              borderRadius: 13,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 10,
-                              ),
-                              onPressed: () => unawaited(
-                                _triggerConnect(
-                                  device.id,
-                                  VibeIosConnectAction.desktop,
-                                  device: device,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (device.isRemotelyControlled)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-              child: VibeDeviceControlledStrip(
+      child: GestureDetector(
+        key: ValueKey('vibe-ios-device-card-${device.id}'),
+        behavior: HitTestBehavior.opaque,
+        onTap: () => unawaited(_openDeviceDetail(device)),
+        child: AspectRatio(
+          aspectRatio: isTablet ? 2.2 : 1.54,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              VibeDeviceCoverView(
+                store: _coverStore,
                 deviceId: device.id,
-                sessions: device.remoteSessions,
-                localDeviceId: _effectiveLocalDeviceId,
-                isDisconnecting: _devicesController.isDisconnecting(device.id),
-                compact: true,
-                onDisconnectAll: () => unawaited(
-                  _handleDisconnectAllRemoteSessions(device),
+                coverHash: device.coverHash,
+                isDark: glass.isDark,
+                offline: !device.online,
+              ),
+              // Subtle top/bottom gradient scrim for legibility
+              const DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Color.fromRGBO(0, 0, 0, 0.22),
+                      Colors.transparent,
+                      Color.fromRGBO(0, 0, 0, 0.36),
+                    ],
+                    stops: [0.0, 0.44, 1.0],
+                  ),
                 ),
               ),
-            ),
-        ],
+              // Top-left status pill (`在线` / amber `被控中`), top-right hardware chip pill
+              Positioned(
+                top: 12,
+                left: 12,
+                right: 12,
+                child: Row(
+                  children: [
+                    _buildCoverStatusPill(l10n, device),
+                    const Spacer(),
+                    if (hwBadge.isNotEmpty)
+                      Flexible(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9.5,
+                            vertical: 4.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color.fromRGBO(17, 19, 24, 0.54),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: const Color.fromRGBO(255, 255, 255, 0.18),
+                              width: 0.6,
+                            ),
+                          ),
+                          child: Text(
+                            hwBadge,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              // Floating Liquid Glass bottom dock inside the hero cover (zero outer strip)
+              Positioned(
+                left: 12,
+                right: 12,
+                bottom: 12,
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+                  decoration: BoxDecoration(
+                    gradient: glass.glassDockGradient,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: glass.isDark
+                          ? const Color.fromRGBO(255, 255, 255, 0.16)
+                          : const Color.fromRGBO(255, 255, 255, 0.85),
+                      width: 0.8,
+                    ),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color.fromRGBO(0, 0, 0, 0.14),
+                        blurRadius: 16,
+                        offset: Offset(0, 6),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              device.displayTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -0.25,
+                                color: glass.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            if (controlled)
+                              Row(
+                                key: ValueKey(
+                                  'vibe-device-inuse-strip-${device.id}',
+                                ),
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      _formatShortControlledLabel(device, l10n),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: amberTextColor,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  GestureDetector(
+                                    key: ValueKey(
+                                      'vibe-device-disconnect-all-${device.id}',
+                                    ),
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: isDisconnecting
+                                        ? null
+                                        : () => unawaited(
+                                              _handleDisconnectAllRemoteSessions(
+                                                device,
+                                              ),
+                                            ),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 2,
+                                        vertical: 1,
+                                      ),
+                                      child: isDisconnecting
+                                          ? SizedBox(
+                                              width: 12,
+                                              height: 12,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 1.8,
+                                                valueColor:
+                                                    AlwaysStoppedAnimation<
+                                                        Color>(coralTextColor),
+                                              ),
+                                            )
+                                          : Text(
+                                              l10n.iosCardDisconnectShort,
+                                              style: TextStyle(
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.w700,
+                                                color: coralTextColor,
+                                              ),
+                                            ),
+                                    ),
+                                  ),
+                                ],
+                              )
+                            else
+                              Text(
+                                device.hasRecentUsage
+                                    ? l10n.iosHeroLastUsedSubtitle
+                                    : l10n.iosHeroPrimarySubtitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: glass.textSecondary,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      SizedBox(
+                        height: 40,
+                        child: VibeOrbitButton(
+                          key: ValueKey(
+                            'vibe-ios-device-desktop-${device.id}',
+                          ),
+                          label: l10n.iosHeroEnterBtn,
+                          icon: Icons.play_arrow_rounded,
+                          borderRadius: 999,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 15,
+                            vertical: 8,
+                          ),
+                          onPressed: () => unawaited(
+                            _triggerConnect(
+                              device.id,
+                              VibeIosConnectAction.desktop,
+                              device: device,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
 
   /// 2-Column Real Cover Bento Grid for secondary online Macs (`I01` / `I01-Dark`).
+  ///
+  /// Uses [IntrinsicHeight] + [CrossAxisAlignment.stretch] with a fixed 3-row
+  /// body so idle and remotely-controlled cards are mathematically guaranteed
+  /// to share identical pixel height.
   Widget _buildTwoColumnCoverGrid(
     VibeGlassTheme glass,
     VibeStrings l10n,
@@ -1778,17 +1869,19 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
       rows.add(
         Padding(
           padding: const EdgeInsets.only(bottom: 12),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(child: _buildBentoCoverCard(glass, l10n, left)),
-              const SizedBox(width: 12),
-              Expanded(
-                child: right != null
-                    ? _buildBentoCoverCard(glass, l10n, right)
-                    : const SizedBox.shrink(),
-              ),
-            ],
+          child: IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: _buildBentoCoverCard(glass, l10n, left)),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: right != null
+                      ? _buildBentoCoverCard(glass, l10n, right)
+                      : const SizedBox.shrink(),
+                ),
+              ],
+            ),
           ),
         ),
       );
@@ -1805,6 +1898,20 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
     VibeDeviceItem device,
   ) {
     final hwBadge = device.hardwareBadge;
+    final heartbeat =
+        device.heartbeatLabel(_devicesController.serverTime, l10n);
+    final metaLine = (hwBadge.isNotEmpty && heartbeat.isNotEmpty)
+        ? '$hwBadge · $heartbeat'
+        : (hwBadge.isNotEmpty
+            ? hwBadge
+            : (heartbeat.isNotEmpty ? heartbeat : formatID(device.id)));
+    final controlled = device.isRemotelyControlled;
+    final isDisconnecting = _devicesController.isDisconnecting(device.id);
+    final amberTextColor =
+        glass.isDark ? const Color(0xFFFBBF24) : const Color(0xFFB45309);
+    final coralTextColor =
+        glass.isDark ? const Color(0xFFFB7185) : const Color(0xFFE11D48);
+
     return Container(
       key: ValueKey('vibe-ios-device-card-${device.id}'),
       decoration: BoxDecoration(
@@ -1822,13 +1929,13 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
         ],
       ),
       clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () => unawaited(_openDeviceDetail(device)),
-            child: AspectRatio(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => unawaited(_openDeviceDetail(device)),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            AspectRatio(
               aspectRatio: 16 / 10,
               child: Stack(
                 fit: StackFit.expand,
@@ -1843,120 +1950,128 @@ class _VibeIosHomePageState extends State<VibeIosHomePage> {
                   Positioned(
                     top: 8,
                     left: 8,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color.fromRGBO(17, 19, 24, 0.62),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 6,
-                            height: 6,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: device.online
-                                  ? const Color(0xFF34D399)
-                                  : const Color(0xFF9CA3AF),
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            device.online
-                                ? l10n.deviceStatusOnline
-                                : l10n.deviceStatusOffline,
-                            style: const TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                    child: _buildCoverStatusPill(l10n, device, compact: true),
                   ),
                 ],
               ),
             ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 9, 10, 10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => unawaited(_openDeviceDetail(device)),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        device.displayTitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w700,
-                          color: glass.textPrimary,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        hwBadge.isNotEmpty ? hwBadge : formatID(device.id),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: glass.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (device.isRemotelyControlled) ...[
-                  const SizedBox(height: 8),
-                  VibeDeviceControlledStrip(
-                    deviceId: device.id,
-                    sessions: device.remoteSessions,
-                    localDeviceId: _effectiveLocalDeviceId,
-                    isDisconnecting:
-                        _devicesController.isDisconnecting(device.id),
-                    compact: true,
-                    onDisconnectAll: () => unawaited(
-                      _handleDisconnectAllRemoteSessions(device),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    device.displayTitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.2,
+                      color: glass.textPrimary,
                     ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    metaLine,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: glass.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    height: 22,
+                    child: controlled
+                        ? Row(
+                            key: ValueKey(
+                              'vibe-device-inuse-strip-${device.id}',
+                            ),
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  _formatShortControlledLabel(device, l10n),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: amberTextColor,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              GestureDetector(
+                                key: ValueKey(
+                                  'vibe-device-disconnect-all-${device.id}',
+                                ),
+                                behavior: HitTestBehavior.opaque,
+                                onTap: isDisconnecting
+                                    ? null
+                                    : () => unawaited(
+                                          _handleDisconnectAllRemoteSessions(
+                                            device,
+                                          ),
+                                        ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 2,
+                                    vertical: 1,
+                                  ),
+                                  child: isDisconnecting
+                                      ? SizedBox(
+                                          width: 13,
+                                          height: 13,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 1.8,
+                                            valueColor:
+                                                AlwaysStoppedAnimation<Color>(
+                                              coralTextColor,
+                                            ),
+                                          ),
+                                        )
+                                      : Text(
+                                          l10n.iosCardDisconnectShort,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                            color: coralTextColor,
+                                          ),
+                                        ),
+                                ),
+                              ),
+                            ],
+                          )
+                        : Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  l10n.iosCardTapToEnter,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w500,
+                                    color: glass.textMuted,
+                                  ),
+                                ),
+                              ),
+                              Icon(
+                                Icons.chevron_right_rounded,
+                                size: 16,
+                                color: glass.textMuted,
+                              ),
+                            ],
+                          ),
                   ),
                 ],
-                const SizedBox(height: 8),
-                SizedBox(
-                  height: 44,
-                  child: VibeOrbitButton(
-                    key: ValueKey('vibe-ios-device-desktop-${device.id}'),
-                    label: l10n.iosHeroEnterBtn,
-                    icon: Icons.play_arrow_rounded,
-                    borderRadius: 11,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 8,
-                    ),
-                    onPressed: () => unawaited(
-                      _triggerConnect(
-                        device.id,
-                        VibeIosConnectAction.desktop,
-                        device: device,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

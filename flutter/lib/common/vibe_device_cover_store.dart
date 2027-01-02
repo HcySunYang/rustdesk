@@ -467,6 +467,11 @@ class VibeDeviceCoverStore extends ChangeNotifier {
     DateTime Function()? now,
     this.memoryCapacity = kVibeCoverDefaultMemoryCapacity,
     this.failureRetryBackoff = const Duration(seconds: 30),
+    this.autoSyncRetryDelays = const <Duration>[
+      Duration(seconds: 3),
+      Duration(seconds: 10),
+      Duration(seconds: 30),
+    ],
   })  : _apiClient = apiClient ?? HttpVibeCoverApiClient(),
         _coverDirectoryProvider =
             coverDirectoryProvider ?? _defaultCoverDirectory,
@@ -491,7 +496,14 @@ class VibeDeviceCoverStore extends ChangeNotifier {
       resolveBaseUrl: VibeAuthService.resolveLiveApiBaseUrl,
       resolveAccessToken: () =>
           bind.mainGetLocalOption(key: 'access_token').trim(),
-      getIsLoggedIn: () => gFFI.userModel.isLogin,
+      // On cold launch, `access_token` is already persisted synchronously on
+      // disk while `gFFI.userModel.isLogin` waits on async `/api/currentUser`.
+      // Checking both avoids a 5-minute startup upload race while still
+      // immediately becoming false on logout/401 (when `access_token` is
+      // cleared to '').
+      getIsLoggedIn: () =>
+          gFFI.userModel.isLogin ||
+          bind.mainGetLocalOption(key: 'access_token').trim().isNotEmpty,
       resolveLocalDeviceId: () async {
         final fromModel = trimID(gFFI.serverModel.serverId.text);
         if (fromModel.isNotEmpty) return fromModel;
@@ -620,6 +632,7 @@ class VibeDeviceCoverStore extends ChangeNotifier {
   final DateTime Function() _now;
   final int memoryCapacity;
   final Duration failureRetryBackoff;
+  final List<Duration> autoSyncRetryDelays;
 
   final LinkedHashMap<String, _CoverMemoryEntry> _memoryCache =
       LinkedHashMap<String, _CoverMemoryEntry>();
@@ -633,6 +646,8 @@ class VibeDeviceCoverStore extends ChangeNotifier {
   Directory? _resolvedDir;
   Future<VibeCoverAutoSyncOutcome>? _inFlightAutoSync;
   Timer? _autoSyncTimer;
+  Timer? _autoSyncRetryTimer;
+  int _autoSyncRetryAttempt = 0;
   String _lastAutoUploadedHash = '';
   String _cachedLocalDeviceId = '';
   int _storeEpoch = 0;
@@ -1135,22 +1150,62 @@ class VibeDeviceCoverStore extends ChangeNotifier {
   }
 
   /// Starts periodic L1 macOS wallpaper cover sync (safe no-op on non-macOS).
+  ///
+  /// When the initial attempt fails transiently or starts before auth /
+  /// `serverId` finishes initializing, schedules bounded fast retries
+  /// ([autoSyncRetryDelays]) so the cover uploads within seconds rather than
+  /// waiting the full 5-minute periodic interval.
   void startAutoWallpaperSync({
     Duration interval = const Duration(minutes: 5),
   }) {
     if (_disposed) return;
     _autoSyncTimer?.cancel();
-    unawaited(syncLocalMacWallpaperCover());
+    _autoSyncRetryTimer?.cancel();
+    _autoSyncRetryTimer = null;
+    _autoSyncRetryAttempt = 0;
     _autoSyncTimer = Timer.periodic(interval, (_) {
       if (!_disposed) {
-        unawaited(syncLocalMacWallpaperCover());
+        unawaited(_triggerManagedAutoWallpaperSync());
       }
     });
+    unawaited(_triggerManagedAutoWallpaperSync());
   }
 
   void stopAutoWallpaperSync() {
     _autoSyncTimer?.cancel();
     _autoSyncTimer = null;
+    _autoSyncRetryTimer?.cancel();
+    _autoSyncRetryTimer = null;
+    _autoSyncRetryAttempt = 0;
+  }
+
+  Future<VibeCoverAutoSyncOutcome> _triggerManagedAutoWallpaperSync() async {
+    final outcome = await syncLocalMacWallpaperCover();
+    if (_disposed || _autoSyncTimer == null) {
+      return outcome;
+    }
+    if (outcome == VibeCoverAutoSyncOutcome.uploaded ||
+        outcome == VibeCoverAutoSyncOutcome.skippedUnchanged ||
+        outcome == VibeCoverAutoSyncOutcome.skippedCustomPreserved) {
+      _autoSyncRetryTimer?.cancel();
+      _autoSyncRetryTimer = null;
+      _autoSyncRetryAttempt = 0;
+      return outcome;
+    }
+    if ((outcome == VibeCoverAutoSyncOutcome.skippedUnauthenticated ||
+            outcome == VibeCoverAutoSyncOutcome.failed) &&
+        _lastAutoUploadedHash.isEmpty &&
+        _autoSyncRetryTimer == null &&
+        _autoSyncRetryAttempt < autoSyncRetryDelays.length) {
+      final delay = autoSyncRetryDelays[_autoSyncRetryAttempt++];
+      _autoSyncRetryTimer = Timer(delay, () {
+        _autoSyncRetryTimer = null;
+        if (!_disposed && _autoSyncTimer != null) {
+          unawaited(_triggerManagedAutoWallpaperSync());
+        }
+      });
+    }
+    return outcome;
   }
 
   /// Reads the local macOS wallpaper via `VibeMacCoverProvider` and uploads to
@@ -1231,6 +1286,9 @@ class VibeDeviceCoverStore extends ChangeNotifier {
         (!force &&
             _lastAutoUploadedHash.isNotEmpty &&
             payload.coverHash == _lastAutoUploadedHash)) {
+      _autoSyncRetryTimer?.cancel();
+      _autoSyncRetryTimer = null;
+      _autoSyncRetryAttempt = 0;
       return VibeCoverAutoSyncOutcome.skippedUnchanged;
     }
 
@@ -1262,6 +1320,9 @@ class VibeDeviceCoverStore extends ChangeNotifier {
 
       if (result.skippedCustomPreserved) {
         _lastAutoUploadedHash = payload.coverHash;
+        _autoSyncRetryTimer?.cancel();
+        _autoSyncRetryTimer = null;
+        _autoSyncRetryAttempt = 0;
         return VibeCoverAutoSyncOutcome.skippedCustomPreserved;
       }
 
@@ -1271,6 +1332,9 @@ class VibeDeviceCoverStore extends ChangeNotifier {
       final writeEpoch = _bumpDeviceEpoch(resolvedId);
       _deviceTargetHashes[resolvedId] = effectiveHash;
       _lastAutoUploadedHash = effectiveHash;
+      _autoSyncRetryTimer?.cancel();
+      _autoSyncRetryTimer = null;
+      _autoSyncRetryAttempt = 0;
       _putMemory(resolvedId, effectiveHash, bytes);
       notifyListeners();
       await _writeDiskCover(
@@ -1425,6 +1489,9 @@ class VibeDeviceCoverStore extends ChangeNotifier {
     _memoryCache.clear();
     _inFlightFetches.clear();
     _failedFetchUntil.clear();
+    _autoSyncRetryTimer?.cancel();
+    _autoSyncRetryTimer = null;
+    _autoSyncRetryAttempt = 0;
     _lastAutoUploadedHash = '';
     _cachedLocalDeviceId = '';
     if (!_disposed) {
@@ -1465,6 +1532,9 @@ class VibeDeviceCoverStore extends ChangeNotifier {
     _storeEpoch++;
     _autoSyncTimer?.cancel();
     _autoSyncTimer = null;
+    _autoSyncRetryTimer?.cancel();
+    _autoSyncRetryTimer = null;
+    _autoSyncRetryAttempt = 0;
     _deviceEpochs.clear();
     _deviceTargetHashes.clear();
     _memoryCache.clear();

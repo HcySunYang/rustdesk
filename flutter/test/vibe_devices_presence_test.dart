@@ -567,6 +567,104 @@ void main() {
 
       controller.dispose();
     });
+
+    test('D10: last-used device ordering promotes most recently connected online Mac ahead of alphabetical peers',
+        () async {
+      Map<String, int> persisted = <String, int>{};
+      var nowMs = 1767300000000;
+      final recentPeers = <Peer>[
+        Peer.fromJson({
+          'id': '333333333',
+          'hostname': 'chunyanhuosmini',
+          'platform': 'Mac OS',
+        }),
+      ];
+
+      final controller = VibeDevicesController(
+        fetchVrDevices: () async => VrDevicesResponse(
+          ttlSeconds: 90,
+          serverTime: 1767300000,
+          devices: [
+            VibeDeviceItem.fromVrApiJson({
+              'id': '111111111',
+              'in_address_book': true,
+              'online': true,
+              'last_heartbeat_at': 1767299995,
+              'alias': '192.168.124.15',
+              'platform': 'Mac OS',
+            }),
+            VibeDeviceItem.fromVrApiJson({
+              'id': '222222222',
+              'in_address_book': true,
+              'online': true,
+              'last_heartbeat_at': 1767299995,
+              'alias': 'Chunyangs-MacBook-Pro',
+              'platform': 'Mac OS',
+            }),
+            VibeDeviceItem.fromVrApiJson({
+              'id': '333333333',
+              'in_address_book': true,
+              'online': true,
+              'last_heartbeat_at': 1767299995,
+              'alias': 'chunyanhuosmini',
+              'platform': 'Mac OS',
+            }),
+            VibeDeviceItem.fromVrApiJson({
+              'id': '444444444',
+              'in_address_book': true,
+              'online': false,
+              'last_heartbeat_at': 1767290000,
+              'alias': 'Offline-Studio',
+              'platform': 'Mac OS',
+            }),
+          ],
+        ),
+        queryHbbsOnlines: (_) async {},
+        loadLocalPeers: () {},
+        getWssEnabled: () async => true,
+        getIsLoggedIn: () => true,
+        getMyId: () => '999888777',
+        getAbPeers: () => const [],
+        getFavPeers: () => const [],
+        getRecentPeers: () => recentPeers,
+        loadLastUsedAtMs: () => persisted,
+        saveLastUsedAtMs: (next) async {
+          persisted = Map<String, int>.from(next);
+        },
+        now: () => DateTime.fromMillisecondsSinceEpoch(nowMs),
+      );
+
+      await controller.refresh();
+
+      // 1) Upgrade fallback before first explicit connect: recentPeers rank wins over alphabetical '192.168.124.15'.
+      expect(
+        controller.devices.map((d) => d.id).toList(),
+        ['333333333', '111111111', '222222222', '444444444'],
+      );
+      expect(controller.devices.first.hasRecentUsage, isTrue);
+
+      // 2) Explicitly connecting to Chunyangs-MacBook-Pro promotes it immediately to #1 and persists.
+      nowMs += 5000;
+      controller.markDeviceUsed('222222222');
+      expect(
+        controller.devices.map((d) => d.id).toList(),
+        ['222222222', '333333333', '111111111', '444444444'],
+      );
+      expect(persisted['222222222'], greaterThan(0));
+
+      // 3) Marking an offline device used NEVER elevates it above online devices.
+      nowMs += 5000;
+      controller.markDeviceUsed('444444444');
+      expect(controller.devices.first.id, '222222222');
+      expect(controller.devices.last.id, '444444444');
+
+      // 4) clearLastUsed resets persisted recency cleanly (e.g. sign-out / account switch).
+      controller.clearLastUsed();
+      expect(persisted, isEmpty);
+      expect(controller.devices.first.id, '333333333');
+
+      controller.dispose();
+    });
   });
 
   group('sanitizeGatewayHost', () {

@@ -172,6 +172,7 @@ class VibeDeviceItem {
     this.coverHash = '',
     this.coverSource = '',
     this.coverUpdatedAt = 0,
+    this.lastUsedAtMs = 0,
   });
 
   final String id;
@@ -197,9 +198,11 @@ class VibeDeviceItem {
   final String coverHash;
   final String coverSource;
   final int coverUpdatedAt;
+  final int lastUsedAtMs;
 
   bool get hasCover => coverHash.trim().isNotEmpty;
   bool get hasCustomCover => coverSource == 'custom' && hasCover;
+  bool get hasRecentUsage => lastUsedAtMs > 0 || isRecent;
 
   int get activeConnCount => activeConns.length;
 
@@ -497,6 +500,7 @@ class VibeDevicesMerger {
     required bool vrApiActive,
     required Set<String> hbbsOnlineIds,
     required Set<String> hbbsOfflineIds,
+    Map<String, int> lastUsedAtMsById = const <String, int>{},
   }) {
     final normalizedMyId = trimID(myId);
     final builders = <String, _DeviceAccumulator>{};
@@ -558,16 +562,21 @@ class VibeDevicesMerger {
       acc.peerOnline = acc.peerOnline || peer.online;
     }
 
-    for (final peer in recentPeers) {
+    for (var i = 0; i < recentPeers.length; i++) {
+      final peer = recentPeers[i];
       final id = trimID(peer.id);
       if (id.isEmpty) continue;
       final acc = ensure(id);
       acc.isRecent = true;
+      if (acc.recentPeerRank < 0 || i < acc.recentPeerRank) {
+        acc.recentPeerRank = i;
+      }
       acc.takeFallbackMetadata(peer);
       acc.peerOnline = acc.peerOnline || peer.online;
     }
 
     final merged = <VibeDeviceItem>[];
+    final recentRankById = <String, int>{};
     for (final acc in builders.values) {
       // Never list the local machine itself as a connectable remote device
       // (its own ID & status are already shown in the left sidebar).
@@ -581,6 +590,11 @@ class VibeDevicesMerger {
         hbbsOnlineIds: hbbsOnlineIds,
         hbbsOfflineIds: hbbsOfflineIds,
       );
+      final rawLastUsed = lastUsedAtMsById[acc.id] ?? 0;
+      final lastUsedAtMs = rawLastUsed > 0 ? rawLastUsed : 0;
+      if (acc.recentPeerRank >= 0) {
+        recentRankById[acc.id] = acc.recentPeerRank;
+      }
 
       merged.add(VibeDeviceItem(
         id: acc.id,
@@ -610,6 +624,7 @@ class VibeDevicesMerger {
         coverHash: acc.coverHash,
         coverSource: acc.coverSource,
         coverUpdatedAt: acc.coverUpdatedAt,
+        lastUsedAtMs: lastUsedAtMs,
       ));
     }
 
@@ -620,6 +635,18 @@ class VibeDevicesMerger {
       final bPinned = b.inAddressBook || b.isFavorite;
       if (aPinned != bPinned) return aPinned ? -1 : 1;
       if (a.online != b.online) return a.online ? -1 : 1;
+      // Primary ordering: most recently connected / used online device first.
+      if (a.lastUsedAtMs != b.lastUsedAtMs) {
+        return b.lastUsedAtMs.compareTo(a.lastUsedAtMs);
+      }
+      // Upgrade fallback before first explicit connect: Rust PeerConfig recent order.
+      final aRank = recentRankById[a.id];
+      final bRank = recentRankById[b.id];
+      if (aRank != null || bRank != null) {
+        if (aRank == null) return 1;
+        if (bRank == null) return -1;
+        if (aRank != bRank) return aRank.compareTo(bRank);
+      }
       final titleCmp =
           a.displayTitle.toLowerCase().compareTo(b.displayTitle.toLowerCase());
       if (titleCmp != 0) return titleCmp;
@@ -695,6 +722,7 @@ class _DeviceAccumulator {
   bool inAddressBook = false;
   bool isFavorite = false;
   bool isRecent = false;
+  int recentPeerRank = -1;
   bool vrApiBacked = false;
   bool vrApiOnline = false;
   bool peerOnline = false;
@@ -806,6 +834,9 @@ class VibeDevicesController extends ChangeNotifier {
     VoidCallback? onUnauthorized,
     ValueChanged<VibeReleaseHint>? onReleaseHint,
     ValueChanged<List<VibeDeviceItem>>? onVrDevicesUpdated,
+    Map<String, int> Function()? loadLastUsedAtMs,
+    Future<void> Function(Map<String, int>)? saveLastUsedAtMs,
+    DateTime Function()? now,
     this.refreshInterval = const Duration(seconds: 12),
     this.disconnectPollInterval = const Duration(milliseconds: 1500),
     this.disconnectPollTimeout = const Duration(seconds: 8),
@@ -823,9 +854,55 @@ class VibeDevicesController extends ChangeNotifier {
         _disconnectAllExecutor = disconnectAllExecutor ?? _disconnectAllLive,
         _onUnauthorized = onUnauthorized,
         _onReleaseHint = onReleaseHint,
-        _onVrDevicesUpdated = onVrDevicesUpdated;
+        _onVrDevicesUpdated = onVrDevicesUpdated,
+        _saveLastUsedAtMs = saveLastUsedAtMs,
+        _now = now ?? DateTime.now {
+    if (loadLastUsedAtMs != null) {
+      try {
+        final loaded = loadLastUsedAtMs();
+        for (final entry in loaded.entries) {
+          final id = trimID(entry.key);
+          if (id.isNotEmpty && entry.value > 0) {
+            _lastUsedAtMs[id] = entry.value;
+          }
+        }
+      } catch (_) {}
+    }
+  }
+
+  static const String kLastUsedOptionKey = 'vibe-device-last-used-ms';
+  static const int _kMaxLastUsedEntries = 64;
 
   static bool _alwaysHasToken() => true;
+
+  static Map<String, int> _loadLiveLastUsedAtMs() {
+    try {
+      final raw = bind.getLocalFlutterOption(k: kLastUsedOptionKey);
+      if (raw.trim().isEmpty) return const <String, int>{};
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return const <String, int>{};
+      final result = <String, int>{};
+      decoded.forEach((k, v) {
+        final id = trimID(k.toString());
+        final ts = v is num ? v.toInt() : int.tryParse(v.toString()) ?? 0;
+        if (id.isNotEmpty && ts > 0) {
+          result[id] = ts;
+        }
+      });
+      return result;
+    } catch (_) {
+      return const <String, int>{};
+    }
+  }
+
+  static Future<void> _saveLiveLastUsedAtMs(Map<String, int> map) async {
+    try {
+      await bind.setLocalFlutterOption(
+        k: kLastUsedOptionKey,
+        v: jsonEncode(map),
+      );
+    } catch (_) {}
+  }
 
   /// Creates a production controller wired to RustDesk's existing `gFFI`,
   /// `bind`, and `http_service`.
@@ -857,6 +934,8 @@ class VibeDevicesController extends ChangeNotifier {
       onUnauthorized: onUnauthorized,
       onReleaseHint: onReleaseHint,
       onVrDevicesUpdated: onVrDevicesUpdated,
+      loadLastUsedAtMs: _loadLiveLastUsedAtMs,
+      saveLastUsedAtMs: _saveLiveLastUsedAtMs,
     );
   }
 
@@ -878,6 +957,8 @@ class VibeDevicesController extends ChangeNotifier {
   final VoidCallback? _onUnauthorized;
   final ValueChanged<VibeReleaseHint>? _onReleaseHint;
   final ValueChanged<List<VibeDeviceItem>>? _onVrDevicesUpdated;
+  final Future<void> Function(Map<String, int>)? _saveLastUsedAtMs;
+  final DateTime Function() _now;
   final Duration refreshInterval;
   final Duration disconnectPollInterval;
   final Duration disconnectPollTimeout;
@@ -887,6 +968,7 @@ class VibeDevicesController extends ChangeNotifier {
   VibeReleaseHint? _latestReleaseHint;
   final Set<String> _hbbsOnlineIds = <String>{};
   final Set<String> _hbbsOfflineIds = <String>{};
+  final Map<String, int> _lastUsedAtMs = <String, int>{};
   final Set<String> _disconnectingDeviceIds = <String>{};
 
   String _resolvedMyId = '';
@@ -1313,6 +1395,47 @@ class VibeDevicesController extends ChangeNotifier {
     return live;
   }
 
+  /// Records [deviceId] as the most recently connected / used device so it
+  /// rises immediately to the Hero / primary position on both iOS and macOS.
+  void markDeviceUsed(String deviceId) {
+    if (_disposed) return;
+    final cleanId = trimID(deviceId);
+    if (cleanId.isEmpty) return;
+    var nextTs = _now().millisecondsSinceEpoch;
+    var currentMax = 0;
+    for (final v in _lastUsedAtMs.values) {
+      if (v > currentMax) currentMax = v;
+    }
+    if (nextTs <= currentMax) {
+      nextTs = currentMax + 1;
+    }
+    _lastUsedAtMs[cleanId] = nextTs;
+    if (_lastUsedAtMs.length > _kMaxLastUsedEntries) {
+      final sorted = _lastUsedAtMs.entries.toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+      _lastUsedAtMs
+        ..clear()
+        ..addEntries(sorted.take(_kMaxLastUsedEntries));
+    }
+    final saver = _saveLastUsedAtMs;
+    if (saver != null) {
+      unawaited(saver(Map<String, int>.from(_lastUsedAtMs)));
+    }
+    recompute();
+  }
+
+  /// Clears persisted "last used" ordering (e.g. on sign-out or account switch).
+  void clearLastUsed() {
+    if (_disposed) return;
+    if (_lastUsedAtMs.isEmpty) return;
+    _lastUsedAtMs.clear();
+    final saver = _saveLastUsedAtMs;
+    if (saver != null) {
+      unawaited(saver(const <String, int>{}));
+    }
+    recompute();
+  }
+
   /// Re-runs pure merging over all currently cached device sources.
   void recompute({bool notify = true}) {
     if (_disposed) return;
@@ -1326,6 +1449,7 @@ class VibeDevicesController extends ChangeNotifier {
       vrApiActive: _vrApiActive,
       hbbsOnlineIds: _hbbsOnlineIds,
       hbbsOfflineIds: _hbbsOfflineIds,
+      lastUsedAtMsById: _lastUsedAtMs,
     );
     if (notify) {
       notifyListeners();

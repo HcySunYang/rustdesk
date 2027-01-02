@@ -2129,6 +2129,153 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(notifier.isDisposed, isTrue);
     });
+
+    testWidgets(
+        'D9 & D10: I01 2-col Bento cards stay exact equal pixel height when one is remotely controlled, and connecting promotes device to Last Used Hero',
+        (tester) async {
+      VibeL10n.setTestLocale(VibeLocale.zhCn);
+      tester.view.physicalSize = const Size(393, 852);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final auth = VibeAuthService(
+        client: _FakeIosAuthClient(),
+        persistence: _MemoryIosPersistence(),
+      );
+      await auth.refreshProfile(quiet: true);
+
+      final devices = <VibeDeviceItem>[
+        const VibeDeviceItem(
+          id: '111111111',
+          alias: 'HOME Mac Mini',
+          hostname: 'home-mini',
+          platform: 'Mac OS',
+          cpu: 'Apple M4 Pro',
+          inAddressBook: true,
+          online: true,
+          vrApiBacked: true,
+          lastHeartbeatAt: 1767300000,
+        ),
+        const VibeDeviceItem(
+          id: '222222222',
+          alias: "Chunyang's MBP",
+          hostname: 'mbp-m3',
+          platform: 'Mac OS',
+          cpu: 'Apple M3 Max',
+          inAddressBook: true,
+          online: true,
+          vrApiBacked: true,
+          lastHeartbeatAt: 1767300000,
+        ),
+        const VibeDeviceItem(
+          id: '333333333',
+          alias: '公司 Mac Studio',
+          hostname: 'studio-m2',
+          platform: 'Mac OS',
+          cpu: 'Apple M2 Ultra',
+          inAddressBook: true,
+          online: true,
+          vrApiBacked: true,
+          lastHeartbeatAt: 1767300000,
+          remoteSessions: [
+            VibeRemoteSessionInfo(
+              connId: 7,
+              peerId: '999000111',
+              peerName: '霍总',
+            ),
+          ],
+        ),
+      ];
+
+      final controller = VibeDevicesController(
+        fetchVrDevices: () async => VrDevicesResponse(
+          ttlSeconds: 90,
+          serverTime: 1767300005,
+          devices: devices,
+        ),
+        queryHbbsOnlines: (_) async {},
+        loadLocalPeers: () {},
+        getWssEnabled: () async => true,
+        getIsLoggedIn: () => true,
+        getMyId: () => '999888777',
+        getAbPeers: () => const [],
+        getFavPeers: () => const [],
+        getRecentPeers: () => const [],
+      );
+      await controller.refresh();
+      addTearDown(controller.dispose);
+
+      // Promote HOME Mac Mini initially so MBP & Studio sit side-by-side in the 2-column Bento row.
+      controller.markDeviceUsed('111111111');
+
+      await tester.pumpWidget(
+        _wrapApp(
+          locale: VibeLocale.zhCn,
+          child: VibeIosHomePage(
+            authService: auth,
+            devicesController: controller,
+            passLinkCoordinator: VibePassLinkCoordinator(),
+            enableLiveRuntime: false,
+            initialSvcStatus: SvcStatus.ready,
+            onConnectWithTakeover: (
+              id,
+              action, {
+              device,
+              takeoverActiveSession = false,
+            }) async {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1) Header inline online mint pill (`3 在线`)
+      expect(
+        find.byKey(const ValueKey('vibe-ios-online-count-pill')),
+        findsOneWidget,
+      );
+      expect(find.text('3 在线'), findsOneWidget);
+
+      // 2) Hero card shows Last Used subtitle and zero outer controlled strip.
+      expect(
+        find.byKey(const ValueKey('vibe-ios-hero-device-card-111111111')),
+        findsOneWidget,
+      );
+      expect(find.text('上次使用 · 点击卡片看全部工具'), findsOneWidget);
+
+      // 3) Secondary 2-col row: idle MBP (left) vs controlled Studio (right)
+      //    MUST share exact identical pixel height!
+      final leftCardFinder =
+          find.byKey(const ValueKey('vibe-ios-device-card-222222222'));
+      final rightCardFinder =
+          find.byKey(const ValueKey('vibe-ios-device-card-333333333'));
+      expect(leftCardFinder, findsOneWidget);
+      expect(rightCardFinder, findsOneWidget);
+      expect(find.text('点按进入'), findsOneWidget);
+      expect(find.text('被控中'), findsOneWidget);
+      expect(find.text('霍总控制中'), findsOneWidget);
+      expect(find.text('断开'), findsOneWidget);
+
+      final leftSize = tester.getSize(leftCardFinder);
+      final rightSize = tester.getSize(rightCardFinder);
+      expect(leftSize.height, equals(rightSize.height));
+
+      // 4) Connecting to Chunyang's MBP promotes it immediately to the top Hero slot!
+      await tester.tap(leftCardFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('vibe-ios-detail-desktop-btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('vibe-ios-detail-back-btn')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('vibe-ios-hero-device-card-222222222')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    });
   });
 }
 
