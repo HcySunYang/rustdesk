@@ -2,9 +2,6 @@ package com.carriez.flutter_hbb
 
 import android.app.Activity
 import android.content.ClipData
-import android.content.ClipDescription
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -12,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
+import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
@@ -23,17 +21,24 @@ import java.io.File
  * Android native bridge for `VibeMobileHostChannel` (`spec.md` §3.3).
  *
  * Registers `viberemote/android_host` (MethodChannel) and `viberemote/android_events`
- * (EventChannel), mirroring iOS `viberemote/ios_host` / `viberemote/ios_events`.
- *
- * AND-2 delivers the minimal functional foundation:
- *   - Settings navigation (`openAppSettings`, accessibility & battery optimization settings)
- *   - Deep-link capture (`viberemote://` cold & warm launch via `consumePendingLaunchUrl` / `onOpenUrl`)
- *   - Safe allowlisted browser launch (`https://` and loopback `http://127.0.0.1:<port>`)
- *   - FileProvider local file sharing (`shareLocalFile`)
- *   - Plain-text clipboard bridge (`peekClipboard`, `readClipboard`, `writeClipboard`) preventing
- *     any clipboard regression in AND-2 before AND-3's full PNG/FileProvider/loopback bridge
- *   - Single state-machine `VibeForegroundService` role control (`setClientSessionActive`,
- *     `hostStartAssist`, `hostStopAssist`, `hostGetStatus`, etc.)
+ * (EventChannel), orchestrating all 5 Android client native modules + multi-form-factor
+ * display/posture capabilities:
+ *   1. HostChannel & Browser Launcher: `viberemote://` cold/warm deep links,
+ *      `FileProvider` file sharing, Chrome Custom Tabs (with Partial Sheet &
+ *      non-Chrome fallback) strictly gated by [VibeAndroidUrlAllowlist].
+ *   2. [VibeAndroidNetworkMonitor]: `registerDefaultNetworkCallback` + VPN/Tailscale
+ *      composite signature + 400ms debounce, driving client & host reconnect.
+ *   3. [VibeAndroidInputObserver]: `InputManager` peripheral detection (filtering
+ *      virtual devices) + `requestPointerCapture()` raw relative mouse + hidden cursor.
+ *   4. [VibeAndroidClipboardBridge]: Sole clipboard bridge (zero-prompt
+ *      `ClipDescription` peek + Text/URL/FileProvider PNG bidirectional sync +
+ *      loopback prevention + `onWindowFocusChanged` compensation).
+ *   5. [VibeAndroidPipController]: `PictureInPictureParams` auto-enter +
+ *      `[0.4184, 2.39]` aspect clamp + `onStop()` user-dismissed detection reclaiming
+ *      session & `VibeForegroundService` client role.
+ *   6. [VibeAndroidDisplayController]: 120Hz `preferredDisplayModeId`, Edge-to-Edge /
+ *      cutout, 200dp gesture exclusion zones, and Jetpack WindowManager foldable
+ *      tabletop posture streaming (`postureChanged`).
  */
 class VibeAndroidHostChannel(
     private val activity: Activity,
@@ -45,7 +50,6 @@ class VibeAndroidHostChannel(
         private const val TAG = "VibeAndroidHostChannel"
         const val HOST_CHANNEL = "viberemote/android_host"
         const val EVENTS_CHANNEL = "viberemote/android_events"
-        private const val MAX_CLIPBOARD_TEXT_BYTES = 4 * 1024 * 1024
 
         @Volatile
         private var activeInstance: VibeAndroidHostChannel? = null
@@ -65,20 +69,18 @@ class VibeAndroidHostChannel(
     private val eventChannel = EventChannel(messenger, EVENTS_CHANNEL)
     private var eventSink: EventChannel.EventSink? = null
 
-    private val clipboardManager: ClipboardManager? by lazy {
-        activity.applicationContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-    }
-    private val clipboardTracker = VibeAndroidClipboardTracker()
-    private val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
-        val peek = peekClipboard(fromListener = true)
-        sendEvent(
-            buildMap {
-                put("type", "clipboardChanged")
-                putAll(peek)
-            }
-        )
-    }
-    private var clipboardListenerRegistered = false
+    private val browserLauncher = VibeAndroidBrowserLauncher(activity)
+    private val networkMonitor = VibeAndroidNetworkMonitor(activity) { sendEvent(it) }
+    private val inputObserver = VibeAndroidInputObserver(activity) { sendEvent(it) }
+    private val clipboardBridge = VibeAndroidClipboardBridge(activity) { sendEvent(it) }
+    private val pipController = VibeAndroidPipController(
+        activity = activity,
+        onEmitEvent = { sendEvent(it) },
+        onReleaseClientSession = {
+            VibeForegroundService.releaseRole(VibeForegroundService.ROLE_CLIENT_SESSION)
+        },
+    )
+    private val displayController = VibeAndroidDisplayController(activity) { sendEvent(it) }
 
     @Volatile
     private var pendingLaunchUrl: String? = null
@@ -87,11 +89,21 @@ class VibeAndroidHostChannel(
         activeInstance = this
         methodChannel.setMethodCallHandler(this)
         eventChannel.setStreamHandler(this)
-        registerClipboardListener()
+        clipboardBridge.start()
+        inputObserver.start()
+        networkMonitor.start()
+        displayController.applyEdgeToEdgeAndCutout()
+        displayController.applyHighRefreshRate()
+        displayController.startPostureMonitor()
     }
 
     fun dispose() {
-        unregisterClipboardListener()
+        displayController.dispose()
+        pipController.dispose()
+        clipboardBridge.dispose()
+        inputObserver.stop()
+        networkMonitor.stop()
+        browserLauncher.dispose()
         methodChannel.setMethodCallHandler(null)
         eventChannel.setStreamHandler(null)
         eventSink = null
@@ -114,24 +126,52 @@ class VibeAndroidHostChannel(
         }
     }
 
-    private fun registerClipboardListener() {
-        if (clipboardListenerRegistered) return
-        try {
-            clipboardManager?.addPrimaryClipChangedListener(clipboardListener)
-            clipboardListenerRegistered = true
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to register clipboard listener: ${e.message}")
+    // -------------------------------------------------------------------------
+    // Activity lifecycle hooks called from MainActivity
+    // -------------------------------------------------------------------------
+
+    fun onActivityStarted() {
+        pipController.onActivityStarted()
+    }
+
+    fun onActivityResumed() {
+        displayController.applyHighRefreshRate()
+        networkMonitor.onAppForegrounded()
+        pipController.onActivityResumed()
+    }
+
+    fun onActivityPaused() {
+        inputObserver.onActivityPausedOrPip()
+    }
+
+    fun onActivityStopped() {
+        if (!activity.isInPictureInPictureMode) {
+            networkMonitor.onAppBackgrounded()
+        }
+        pipController.onActivityStopped()
+    }
+
+    fun onWindowFocusChanged(hasFocus: Boolean) {
+        inputObserver.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            clipboardBridge.onWindowFocusGained()
         }
     }
 
-    private fun unregisterClipboardListener() {
-        if (!clipboardListenerRegistered) return
-        try {
-            clipboardManager?.removePrimaryClipChangedListener(clipboardListener)
-        } catch (_: Exception) {
-        }
-        clipboardListenerRegistered = false
+    fun onUserLeaveHint() {
+        pipController.onUserLeaveHint()
     }
+
+    fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean) {
+        if (isInPictureInPictureMode) {
+            inputObserver.onActivityPausedOrPip()
+        }
+        pipController.onPictureInPictureModeChanged(isInPictureInPictureMode)
+    }
+
+    // -------------------------------------------------------------------------
+    // EventChannel multiplexing
+    // -------------------------------------------------------------------------
 
     fun sendEvent(payload: Map<String, Any?>) {
         mainHandler.post {
@@ -144,15 +184,23 @@ class VibeAndroidHostChannel(
 
     override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
         eventSink = events
+        // Immediately replay current peripheral & posture snapshots to new listener.
+        sendEvent(inputObserver.currentSnapshotMap())
+        sendEvent(displayController.getCurrentPostureMap())
     }
 
     override fun onCancel(arguments: Any?) {
         eventSink = null
     }
 
+    // -------------------------------------------------------------------------
+    // MethodChannel dispatch
+    // -------------------------------------------------------------------------
+
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        val args = call.arguments as? Map<*, *>
         when (call.method) {
-            // System & links
+            // 1. System, Deep Links, FileProvider Share & Chrome Custom Tabs
             "openAppSettings" -> result.success(openAppSettings())
             "consumePendingLaunchUrl" -> {
                 val url = pendingLaunchUrl
@@ -160,25 +208,92 @@ class VibeAndroidHostChannel(
                 result.success(url)
             }
             "shareLocalFile" -> {
-                val path = (call.arguments as? Map<*, *>)?.get("path") as? String
+                val path = args?.get("path") as? String
                 result.success(shareLocalFile(path))
             }
             "openInAppBrowser" -> {
-                val url = (call.arguments as? Map<*, *>)?.get("url") as? String
-                result.success(openInAppBrowser(url))
+                val url = args?.get("url") as? String
+                val partialSheet = args?.get("partialSheet") as? Boolean
+                result.success(browserLauncher.openUrl(url, partialSheet = partialSheet))
             }
 
-            // Minimal plain-text clipboard bridge (prevents AND-2 clipboard regression)
-            "peekClipboard" -> result.success(peekClipboard())
-            "readClipboard" -> result.success(readClipboard())
-            "writeClipboard" -> {
-                val args = call.arguments as? Map<*, *>
-                result.success(writeClipboard(args))
+            // 2. Sole Android Bidirectional Clipboard Bridge (Text / URL / FileProvider PNG)
+            "peekClipboard" -> result.success(clipboardBridge.peekClipboard())
+            "readClipboard" -> clipboardBridge.readClipboard { payload ->
+                result.success(payload)
+            }
+            "writeClipboard" -> clipboardBridge.writeClipboard(args) { payload ->
+                result.success(payload)
             }
 
-            // Single VibeForegroundService lifecycle
+            // 3. External Peripherals & PointerCapture
+            "getInputPeripherals" -> result.success(inputObserver.currentSnapshotMap())
+            "setPointerCapture" -> {
+                val enabled = (args?.get("enabled") as? Boolean)
+                    ?: (call.arguments as? Boolean)
+                    ?: false
+                result.success(inputObserver.setPointerCapture(enabled))
+            }
+
+            // 4. Activity Picture-in-Picture (PiP)
+            "isPipSupported" -> result.success(pipController.isPipSupported())
+            "getPipAutoStart" -> result.success(pipController.getAutoStart())
+            "setPipAutoStart" -> {
+                val enabled = args?.get("enabled") as? Boolean ?: false
+                val sessionActive = args?.get("sessionActive") as? Boolean
+                val width = (args?.get("aspectWidth") as? Number)?.toInt()
+                val height = (args?.get("aspectHeight") as? Number)?.toInt()
+                result.success(
+                    pipController.setAutoStart(
+                        enabled = enabled,
+                        sessionActive = sessionActive,
+                        width = width,
+                        height = height,
+                    )
+                )
+            }
+            "startPip" -> {
+                val autoStart = args?.get("autoStart") as? Boolean
+                val width = (args?.get("aspectWidth") as? Number)?.toInt()
+                val height = (args?.get("aspectHeight") as? Number)?.toInt()
+                result.success(
+                    pipController.startPip(
+                        autoStart = autoStart,
+                        width = width,
+                        height = height,
+                    )
+                )
+            }
+            "stopPip" -> {
+                val teardown = args?.get("teardown") as? Boolean ?: false
+                result.success(pipController.stopPip(teardown = teardown))
+            }
+            "updatePipAspectRatio" -> {
+                val width = (args?.get("width") as? Number)?.toInt() ?: 0
+                val height = (args?.get("height") as? Number)?.toInt() ?: 0
+                result.success(pipController.updateAspectRatio(width, height))
+            }
+
+            // 5. Multi-Form-Factor Display, Gesture Exclusion & Foldable Posture
+            "setGestureExclusionZones" -> {
+                val enabled = (args?.get("enabled") as? Boolean)
+                    ?: (call.arguments as? Boolean)
+                    ?: false
+                val topRatio = (args?.get("topRatio") as? Number)?.toDouble() ?: 0.25
+                val bottomRatio = (args?.get("bottomRatio") as? Number)?.toDouble() ?: 0.75
+                result.success(
+                    displayController.setGestureExclusionZones(
+                        enabled = enabled,
+                        topRatio = topRatio,
+                        bottomRatio = bottomRatio,
+                    )
+                )
+            }
+            "getPosture" -> result.success(displayController.getCurrentPostureMap())
+
+            // 6. Single VibeForegroundService lifecycle
             "setClientSessionActive" -> {
-                val active = (call.arguments as? Map<*, *>)?.get("active") as? Boolean
+                val active = (args?.get("active") as? Boolean)
                     ?: (call.arguments as? Boolean)
                     ?: false
                 if (active) {
@@ -194,8 +309,7 @@ class VibeAndroidHostChannel(
             }
             "hostGetStatus" -> result.success(VibeForegroundService.statusMap())
             "hostStartAssist" -> {
-                val requestCapture = (call.arguments as? Map<*, *>)?.get("requestMediaProjection") as? Boolean
-                    ?: false
+                val requestCapture = args?.get("requestMediaProjection") as? Boolean ?: false
                 val ok = VibeForegroundService.acquireRole(
                     activity,
                     VibeForegroundService.ROLE_HOST_STANDBY
@@ -233,8 +347,7 @@ class VibeAndroidHostChannel(
                 result.success(true)
             }
             "hostCancelNotification" -> {
-                val id = (call.arguments as? Map<*, *>)?.get("id") as? Int
-                    ?: (call.arguments as? Int)
+                val id = (args?.get("id") as? Int) ?: (call.arguments as? Int)
                 if (id != null) {
                     VibeForegroundService.instance?.cancelNotification(id)
                 }
@@ -254,20 +367,6 @@ class VibeAndroidHostChannel(
                     )
                 )
             }
-
-            // Safe AND-2 defaults for AND-3 / AND-4 capabilities so shared remote UI stays crash-free
-            "isPipSupported",
-            "getPipAutoStart",
-            "setPipAutoStart",
-            "setPointerCapture" -> result.success(false)
-            "stopPip" -> result.success(true)
-            "startPip" -> result.success(mapOf("ok" to false, "reason" to "unsupported"))
-            "getInputPeripherals" -> result.success(
-                mapOf(
-                    "hasExternalKeyboard" to false,
-                    "hasExternalMouse" to false,
-                )
-            )
             else -> result.notImplemented()
         }
     }
@@ -292,38 +391,6 @@ class VibeAndroidHostChannel(
         }
     }
 
-    private fun isAllowedBrowserUri(uri: Uri): Boolean {
-        val scheme = uri.scheme?.lowercase() ?: return false
-        if (!uri.userInfo.isNullOrEmpty()) return false
-        val host = uri.host?.lowercase() ?: return false
-        if (host.isEmpty() || host.any { it.isWhitespace() }) return false
-        return when (scheme) {
-            "https" -> uri.port == -1 || uri.port in 1..65535
-            "http" -> host == "127.0.0.1" && uri.port in 1..65535
-            else -> false
-        }
-    }
-
-    private fun openInAppBrowser(rawUrl: String?): Boolean {
-        val trimmed = rawUrl?.trim().orEmpty()
-        if (trimmed.isEmpty()) return false
-        val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return false
-        if (!isAllowedBrowserUri(uri)) {
-            Log.w(TAG, "Rejected disallowed browser URI scheme/host")
-            return false
-        }
-        return try {
-            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                addCategory(Intent.CATEGORY_BROWSABLE)
-            }
-            activity.startActivity(intent)
-            true
-        } catch (e: Exception) {
-            Log.w(TAG, "openInAppBrowser failed: ${e.message}")
-            false
-        }
-    }
-
     private fun canonicalAppFile(path: String): File? {
         val candidate = runCatching { File(path).canonicalFile }.getOrNull() ?: return null
         if (!candidate.isFile) return null
@@ -339,6 +406,15 @@ class VibeAndroidHostChannel(
         }
     }
 
+    private fun resolveMimeType(file: File): String {
+        val ext = file.extension.lowercase()
+        if (ext.isNotEmpty()) {
+            val guessed = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            if (!guessed.isNullOrBlank()) return guessed
+        }
+        return "*/*"
+    }
+
     private fun shareLocalFile(path: String?): Boolean {
         val trimmed = path?.trim().orEmpty()
         if (trimmed.isEmpty()) return false
@@ -349,9 +425,11 @@ class VibeAndroidHostChannel(
                 "${activity.packageName}.fileprovider",
                 file
             )
+            val mimeType = resolveMimeType(file)
             val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "*/*"
+                type = mimeType
                 putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newUri(activity.contentResolver, file.name, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             activity.startActivity(Intent.createChooser(intent, null))
@@ -359,125 +437,6 @@ class VibeAndroidHostChannel(
         } catch (e: Exception) {
             Log.w(TAG, "shareLocalFile failed: ${e.message}")
             false
-        }
-    }
-
-    private fun extractMimeTypes(desc: ClipDescription?): List<String> {
-        if (desc == null) return emptyList()
-        val count = desc.mimeTypeCount
-        if (count <= 0) return emptyList()
-        val mimeTypes = ArrayList<String>(count)
-        for (i in 0 until count) {
-            desc.getMimeType(i)?.let { mimeTypes.add(it) }
-        }
-        return mimeTypes
-    }
-
-    private fun peekClipboard(fromListener: Boolean = false): Map<String, Any> {
-        val cm = clipboardManager
-        val desc = try {
-            cm?.primaryClipDescription
-        } catch (_: Exception) {
-            null
-        }
-        val mimeTypes = extractMimeTypes(desc)
-        val flags = VibeAndroidClipboardGuard.classifyPeek(mimeTypes)
-        val timestamp = desc?.timestamp
-        val obs = clipboardTracker.observe(
-            timestamp = timestamp,
-            hasContent = flags.hasContent,
-            fromListener = fromListener,
-        )
-        return mapOf(
-            "changeCount" to obs.changeCount,
-            "hasStrings" to flags.hasStrings,
-            "hasImages" to flags.hasImages,
-            "hasURLs" to false,
-            "hasContent" to flags.hasContent,
-            "isActive" to true,
-            "isRemoteWrite" to obs.isRemoteWrite,
-        )
-    }
-
-    private fun readClipboard(): Map<String, Any> {
-        val cm = clipboardManager ?: return mapOf("status" to "inactive")
-        val desc = try {
-            cm.primaryClipDescription
-        } catch (_: Exception) {
-            null
-        }
-        val mimeTypes = extractMimeTypes(desc)
-        val flags = VibeAndroidClipboardGuard.classifyPeek(mimeTypes)
-        val obs = clipboardTracker.observe(
-            timestamp = desc?.timestamp,
-            hasContent = flags.hasContent,
-            fromListener = false,
-        )
-        val count = obs.changeCount
-        if (!flags.hasStrings) {
-            // Skip primaryClip access for non-text/image-only/empty clips so we neither
-            // trigger an Android 12+ paste toast nor coerce content:// URIs into text.
-            return mapOf("status" to "empty", "changeCount" to count)
-        }
-        val clip = try {
-            cm.primaryClip
-        } catch (_: Exception) {
-            return mapOf("status" to "denied", "changeCount" to count)
-        }
-        if (clip == null || clip.itemCount <= 0) {
-            return mapOf("status" to "empty", "changeCount" to count)
-        }
-        val item = clip.getItemAt(0)
-        val text = VibeAndroidClipboardGuard.extractPlainText(
-            mimeTypes = mimeTypes,
-            itemText = item?.text,
-            itemHtmlText = item?.htmlText,
-            hasUri = item?.uri != null,
-            hasIntent = item?.intent != null,
-            coercedText = { item?.coerceToText(activity) },
-        ).orEmpty()
-        if (text.isEmpty()) {
-            return mapOf("status" to "empty", "changeCount" to count)
-        }
-        val byteLen = text.toByteArray(Charsets.UTF_8).size
-        if (byteLen > MAX_CLIPBOARD_TEXT_BYTES) {
-            return mapOf(
-                "status" to "too_large",
-                "format" to "text",
-                "byteLength" to byteLen,
-                "changeCount" to count,
-            )
-        }
-        return mapOf(
-            "status" to "ok",
-            "format" to "text",
-            "text" to text,
-            "byteLength" to byteLen,
-            "changeCount" to count,
-        )
-    }
-
-    private fun writeClipboard(args: Map<*, *>?): Map<String, Any> {
-        val cm = clipboardManager ?: return mapOf("ok" to false, "reason" to "not_ready")
-        val format = args?.get("format")?.toString()?.lowercase().orEmpty()
-        if (format != "text") {
-            return mapOf("ok" to false, "reason" to "unsupported")
-        }
-        val text = args?.get("text")?.toString().orEmpty()
-        if (text.isEmpty()) {
-            return mapOf("ok" to false, "reason" to "empty")
-        }
-        if (text.toByteArray(Charsets.UTF_8).size > MAX_CLIPBOARD_TEXT_BYTES) {
-            return mapOf("ok" to false, "reason" to "too_large")
-        }
-        return try {
-            cm.setPrimaryClip(ClipData.newPlainText("VibeRemote", text))
-            val afterTs = runCatching { cm.primaryClipDescription?.timestamp }.getOrNull()
-            val newChangeCount = clipboardTracker.recordRemoteWrite(afterTs)
-            mapOf("ok" to true, "changeCount" to newChangeCount)
-        } catch (e: Exception) {
-            Log.w(TAG, "writeClipboard failed: ${e.message}")
-            mapOf("ok" to false, "reason" to "failed")
         }
     }
 }

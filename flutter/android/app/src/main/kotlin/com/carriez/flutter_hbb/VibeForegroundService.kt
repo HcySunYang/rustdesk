@@ -206,6 +206,7 @@ class VibeForegroundService : Service() {
     private var isHalfScale: Boolean? = null
 
     private val audioRecordHandle = AudioRecordHandle(this, { isStart }, { isAudioStart })
+    private var hostNetworkMonitor: VibeAndroidNetworkMonitor? = null
 
     private lateinit var notificationManager: NotificationManager
     private var notificationChannelId: String = ""
@@ -333,6 +334,8 @@ class VibeForegroundService : Service() {
         initNotificationChannel()
         // Immediately satisfy Android's 5s startForeground() contract before onStartCommand().
         updateForegroundNotification(stateMachine.currentDesiredMask)
+        // Drive Rust P2P & host signaling instant reconnect even when MainActivity is stopped.
+        hostNetworkMonitor = VibeAndroidNetworkMonitor(this) {}.also { it.start() }
     }
 
     override fun onBind(intent: Intent): IBinder = binder
@@ -388,6 +391,8 @@ class VibeForegroundService : Service() {
 
     override fun onDestroy() {
         Log.d(TAG, "onDestroy")
+        hostNetworkMonitor?.stop()
+        hostNetworkMonitor = null
         stopCaptureResourcesOnly()
         virtualDisplay?.release()
         virtualDisplay = null

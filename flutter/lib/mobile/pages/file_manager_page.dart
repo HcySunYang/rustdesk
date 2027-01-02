@@ -23,6 +23,54 @@ import '../../common/widgets/dialog.dart';
 import '../../consts.dart';
 import '../../utils/android_documents.dart';
 
+/// Returns whether [path] is a real POSIX app-storage file eligible for
+/// `FileProvider` / `UIActivityViewController` native sharing.
+///
+/// Android SAF virtual paths (`/@rustdesk/...`) cannot be resolved through
+/// `FileProvider.getUriForFile()` and must not be routed to `shareLocalFile`.
+bool isMobileLocalFileShareable({
+  required bool isAndroidPlatform,
+  required String path,
+}) {
+  final trimmed = path.trim();
+  if (trimmed.isEmpty) return false;
+  if (isAndroidPlatform && AndroidDocuments.isPath(trimmed)) return false;
+  return true;
+}
+
+/// Resolves a real writable POSIX staging directory for mobile file/photo
+/// imports (`File.copy()`). Skips Android SAF virtual paths (`/@rustdesk/...`)
+/// and falls back to [resolveAndroidWorkspace] on Android or
+/// [resolveIosDocsDir] on iOS.
+Future<String?> resolveMobileLocalImportDir({
+  required bool isAndroidPlatform,
+  required String activeLocalPath,
+  required String homePath,
+  required Future<String?> Function() resolveAndroidWorkspace,
+  required Future<String?> Function() resolveIosDocsDir,
+}) async {
+  bool isWritablePosix(String candidate) {
+    if (candidate.isEmpty) return false;
+    if (isAndroidPlatform && AndroidDocuments.isPath(candidate)) return false;
+    return true;
+  }
+
+  final active = activeLocalPath.trim();
+  if (isWritablePosix(active)) return active;
+  final home = homePath.trim();
+  if (isWritablePosix(home)) return home;
+
+  try {
+    final fallback = isAndroidPlatform
+        ? await resolveAndroidWorkspace()
+        : await resolveIosDocsDir();
+    final trimmed = fallback?.trim() ?? '';
+    return isWritablePosix(trimmed) ? trimmed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 class FileManagerPage extends StatefulWidget {
   FileManagerPage(
       {Key? key,
@@ -81,9 +129,8 @@ class _FileManagerPageState extends State<FileManagerPage> {
   final model = gFFI.fileModel;
   final selectMode = SelectMode.none.obs;
 
-  // On iOS, default to Remote Mac view (matching Figma P05 Panel 2);
-  // keep Android's historical Local-first default unchanged.
-  var showLocal = !isIOS;
+  // On iOS & Android, default to Remote view (matching Figma P05 Panel 2).
+  var showLocal = !(isIOS || isAndroid);
   bool _iosQueueExpanded = false;
   bool _iosPickingMedia = false;
 
@@ -318,7 +365,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (isIOS) {
+    if (isIOS || isAndroid) {
       return _buildIosVibeFileManager(context);
     }
     return WillPopScope(
@@ -573,17 +620,15 @@ class _FileManagerPageState extends State<FileManagerPage> {
   // iOS VibeGlass Bidirectional File Transfer (Figma P05 Panel 2)
   // ---------------------------------------------------------------------------
 
-  Future<String?> _resolveIosLocalImportDir() async {
-    final activeLocal = model.localController.directory.value.path.trim();
-    if (activeLocal.isNotEmpty) return activeLocal;
-    final home = model.localController.homePath.trim();
-    if (home.isNotEmpty) return home;
-    try {
-      final docs = await getApplicationDocumentsDirectory();
-      return docs.path;
-    } catch (_) {
-      return null;
-    }
+  Future<String?> _resolveIosLocalImportDir() {
+    return resolveMobileLocalImportDir(
+      isAndroidPlatform: isAndroid,
+      activeLocalPath: model.localController.directory.value.path,
+      homePath: model.localController.homePath,
+      resolveAndroidWorkspace: AndroidDocuments.workspace,
+      resolveIosDocsDir: () async =>
+          (await getApplicationDocumentsDirectory()).path,
+    );
   }
 
   Future<void> _iosImportAndMaybeUploadPaths(List<String> sourcePaths) async {
@@ -664,6 +709,10 @@ class _FileManagerPageState extends State<FileManagerPage> {
   }
 
   Future<void> _iosPickFromFiles() async {
+    if (isAndroid && showLocal && !AndroidDocuments.isPath(currentDir.path)) {
+      await _importFiles();
+      return;
+    }
     if (_iosPickingMedia) return;
     _iosPickingMedia = true;
     try {
@@ -786,11 +835,39 @@ class _FileManagerPageState extends State<FileManagerPage> {
     final l10n = context.vibeL10n;
     final canMutateDir = currentDir.path != '/';
     final isSelecting = selectMode.value != SelectMode.none;
+    final isAndroidSafLocal = isAndroid && showLocal;
+    final canUseAndroidSaf =
+        isAndroidSafLocal && !AndroidDocuments.isPath(currentDir.path);
     showVibeGlassContextMenu(
       context: context,
       globalPosition: anchor,
       alignRight: true,
       entries: [
+        if (isAndroidSafLocal) ...[
+          VibeGlassMenuItem(
+            icon: Icons.storage_outlined,
+            label: l10n.androidFtAppStorageMenu,
+            onTap: () => unawaited(_changeLocalStorage(workspace: true)),
+          ),
+          VibeGlassMenuItem(
+            icon: Icons.folder_open_outlined,
+            label: l10n.androidFtOtherFoldersMenu,
+            onTap: () => unawaited(_changeLocalStorage(workspace: false)),
+          ),
+          if (canUseAndroidSaf && currentDir.path.isNotEmpty)
+            VibeGlassMenuItem(
+              icon: Icons.drive_folder_upload_outlined,
+              label: l10n.androidFtImportFolderMenu,
+              onTap: () => unawaited(_importFolder()),
+            ),
+          if (currentDir.path.isNotEmpty)
+            VibeGlassMenuItem(
+              icon: Icons.article_outlined,
+              label: l10n.androidFtExportLogsMenu,
+              onTap: () => unawaited(_exportLogs()),
+            ),
+          const VibeGlassMenuDivider(),
+        ],
         VibeGlassMenuItem(
           icon: Icons.create_new_folder_outlined,
           label: l10n.iosFtNewFolderBtn,
@@ -859,11 +936,25 @@ class _FileManagerPageState extends State<FileManagerPage> {
             onTap: () =>
                 _iosTransferSingleEntry(entry, isLocalSide: isLocalSide),
           ),
-        if (isLocalSide && entry.isFile)
+        if (isLocalSide &&
+            entry.isFile &&
+            isMobileLocalFileShareable(
+              isAndroidPlatform: isAndroid,
+              path: entry.path,
+            ))
           VibeGlassMenuItem(
-            icon: Icons.ios_share_rounded,
+            icon: isAndroid ? Icons.share_rounded : Icons.ios_share_rounded,
             label: l10n.iosFtShareSaveBtn,
             onTap: () => unawaited(_iosShareLocalFile(entry.path)),
+          ),
+        if (isAndroid &&
+            isLocalSide &&
+            entry.isFile &&
+            !AndroidDocuments.isPath(currentDir.path))
+          VibeGlassMenuItem(
+            icon: Icons.save_alt_rounded,
+            label: l10n.androidFtSaveAsBtn,
+            onTap: () => unawaited(_exportFile(entry)),
           ),
         if (canRename)
           VibeGlassMenuItem(
@@ -974,7 +1065,16 @@ class _FileManagerPageState extends State<FileManagerPage> {
             if (entry.isDirectory || entry.isDrive) {
               unawaited(ctrl.openDirectory(entry.path));
             } else if (showLocal) {
-              unawaited(_iosShareLocalFile(entry.path));
+              if (isMobileLocalFileShareable(
+                isAndroidPlatform: isAndroid,
+                path: entry.path,
+              )) {
+                unawaited(_iosShareLocalFile(entry.path));
+              } else {
+                // External Android SAF files cannot be shared via FileProvider;
+                // tapping directly queues upload to the remote peer cleanly.
+                _iosTransferSingleEntry(entry, isLocalSide: true);
+              }
             } else {
               _iosTransferSingleEntry(entry, isLocalSide: false);
             }
@@ -990,13 +1090,32 @@ class _FileManagerPageState extends State<FileManagerPage> {
           },
           onQuickTransferEntry: (entry) =>
               _iosTransferSingleEntry(entry, isLocalSide: showLocal),
-          onShareEntry: showLocal
+          onShareEntry: (showLocal &&
+                  isMobileLocalFileShareable(
+                    isAndroidPlatform: isAndroid,
+                    path: dir.path,
+                  ))
               ? (entry) => unawaited(_iosShareLocalFile(entry.path))
               : null,
           onOpenEntryMenu: _iosShowEntryMenu,
           onTransferSelected: activeSelected == null
               ? null
               : () => _iosTransferSelected(activeSelected),
+          onExportSelected: (isAndroid &&
+                  showLocal &&
+                  !AndroidDocuments.isPath(currentDir.path) &&
+                  activeSelected != null &&
+                  activeSelected.isLocal &&
+                  activeSelected.items.isNotEmpty)
+              ? () {
+                  if (activeSelected.items.length == 1 &&
+                      activeSelected.items.single.isFile) {
+                    unawaited(_exportFile(activeSelected.items.single));
+                  } else {
+                    unawaited(_exportItems(activeSelected));
+                  }
+                }
+              : null,
           onDeleteSelected: activeSelected == null
               ? null
               : () async {
@@ -1687,6 +1806,7 @@ class VibeIosFileTransferSurface extends StatelessWidget {
     required this.onOpenEntryMenu,
     this.onShareEntry,
     this.onTransferSelected,
+    this.onExportSelected,
     this.onDeleteSelected,
     this.onCancelSelection,
     this.onResumeJob,
@@ -1721,6 +1841,7 @@ class VibeIosFileTransferSurface extends StatelessWidget {
   final void Function(Entry entry, Offset anchor) onOpenEntryMenu;
   final ValueChanged<Entry>? onShareEntry;
   final VoidCallback? onTransferSelected;
+  final VoidCallback? onExportSelected;
   final VoidCallback? onDeleteSelected;
   final VoidCallback? onCancelSelection;
   final ValueChanged<JobProgress>? onResumeJob;
@@ -1923,7 +2044,9 @@ class VibeIosFileTransferSurface extends StatelessWidget {
                   child: _VibeIosSegmentButton(
                     key: segmentLocalKey,
                     selected: showLocal,
-                    icon: Icons.phone_iphone_rounded,
+                    icon: isAndroid
+                        ? Icons.phone_android_rounded
+                        : Icons.phone_iphone_rounded,
                     label: l10n.iosFtSegmentLocal,
                     onTap: () => onSegmentChanged(true),
                   ),
@@ -2226,7 +2349,9 @@ class VibeIosFileTransferSurface extends StatelessWidget {
                       tooltip: l10n.iosFtShareSaveBtn,
                       onPressed: () => onShareEntry!(entry),
                       icon: Icon(
-                        Icons.ios_share_rounded,
+                        isAndroid
+                            ? Icons.share_rounded
+                            : Icons.ios_share_rounded,
                         size: 19,
                         color: glass.brandOrbitStart,
                       ),
@@ -2349,6 +2474,31 @@ class VibeIosFileTransferSurface extends StatelessWidget {
                 ),
               ),
             ),
+            if (onExportSelected != null) ...[
+              const SizedBox(width: 6),
+              SizedBox(
+                height: 44,
+                child: OutlinedButton.icon(
+                  onPressed: count == 0 ? null : onExportSelected,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: glass.textPrimary,
+                    side: BorderSide(color: glass.divider),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                  ),
+                  icon: const Icon(Icons.save_alt_rounded, size: 17),
+                  label: Text(
+                    l10n.androidFtExportSelectedBtn,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ],
             SizedBox(
               height: 44,
               child: TextButton.icon(

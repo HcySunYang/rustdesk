@@ -91,11 +91,12 @@ class VibeAndroidClipboardTrackerTest {
     }
 
     @Test
-    fun imageOnlyContentUriClipIsNotAdvertisedOrCoercedToText() {
+    fun imageOnlyContentUriClipAdvertisesImageWithoutCoercingToText() {
         val peek = VibeAndroidClipboardGuard.classifyPeek(listOf("image/png"))
         assertFalse(peek.hasStrings)
-        assertFalse(peek.hasImages)
-        assertFalse(peek.hasContent)
+        assertTrue(peek.hasImages)
+        assertFalse(peek.hasURLs)
+        assertTrue(peek.hasContent)
 
         val extracted = VibeAndroidClipboardGuard.extractPlainText(
             mimeTypes = listOf("image/jpeg"),
@@ -106,6 +107,36 @@ class VibeAndroidClipboardTrackerTest {
             coercedText = { throw AssertionError("must not coerce image-only content:// URI to text") },
         )
         assertNull(extracted)
+
+        val uriListPeek = VibeAndroidClipboardGuard.classifyPeek(listOf("text/uri-list"))
+        assertFalse(uriListPeek.hasStrings)
+        assertFalse(uriListPeek.hasImages)
+        assertTrue(uriListPeek.hasURLs)
+        assertTrue(uriListPeek.hasContent)
+    }
+
+    @Test
+    fun pngMagicAndSha256ValidationWorkDeterministically() {
+        val validPng = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01)
+        val jpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0x00, 0x10, 0x4A, 0x46)
+        assertTrue(VibeAndroidClipboardGuard.hasValidPngMagic(validPng))
+        assertFalse(VibeAndroidClipboardGuard.hasValidPngMagic(jpegBytes))
+        assertFalse(VibeAndroidClipboardGuard.hasValidPngMagic(byteArrayOf(0x89.toByte(), 0x50)))
+
+        val digest = VibeAndroidClipboardGuard.sha256Hex("hello".toByteArray(Charsets.UTF_8))
+        assertEquals("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", digest)
+    }
+
+    @Test
+    fun imageUriSchemeGuardAllowsOnlyContentUrisAndRejectsFileUris() {
+        assertTrue(VibeAndroidClipboardGuard.isAllowedImageUriScheme("content"))
+        assertTrue(VibeAndroidClipboardGuard.isAllowedImageUriScheme("CONTENT"))
+        assertFalse(VibeAndroidClipboardGuard.isAllowedImageUriScheme("file"))
+        assertFalse(VibeAndroidClipboardGuard.isAllowedImageUriScheme("FILE"))
+        assertFalse(VibeAndroidClipboardGuard.isAllowedImageUriScheme("android.resource"))
+        assertFalse(VibeAndroidClipboardGuard.isAllowedImageUriScheme("http"))
+        assertFalse(VibeAndroidClipboardGuard.isAllowedImageUriScheme(""))
+        assertFalse(VibeAndroidClipboardGuard.isAllowedImageUriScheme(null))
     }
 
     @Test

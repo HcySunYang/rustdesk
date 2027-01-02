@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common.dart' show isAndroid;
 import 'package:flutter_hbb/common/vibe_display_utils.dart';
 import 'package:flutter_hbb/common/vibe_glass/vibe_glass_theme.dart';
 import 'package:flutter_hbb/common/vibe_l10n/vibe_l10n.dart';
@@ -154,6 +155,12 @@ class VibeIosActionSheet extends StatefulWidget {
     required this.onToggleShowSignalBadge,
     required this.shortcutStripInKb,
     required this.onToggleShortcutStripInKb,
+    this.showIosClipboardSettingsGuide,
+    this.showAndroidPeripheralControls,
+    this.androidPointerCaptureEnabled = true,
+    this.onToggleAndroidPointerCapture,
+    this.androidPcKeyboardSwapEnabled = false,
+    this.onToggleAndroidPcKeyboardSwap,
     this.initialSubpage = VibeIosActionSubpage.root,
     this.panelKey,
   });
@@ -255,8 +262,19 @@ class VibeIosActionSheet extends StatefulWidget {
   final ValueChanged<bool> onToggleShowSignalBadge;
   final bool shortcutStripInKb;
   final ValueChanged<bool> onToggleShortcutStripInKb;
+  final bool? showIosClipboardSettingsGuide;
+  final bool? showAndroidPeripheralControls;
+  final bool androidPointerCaptureEnabled;
+  final ValueChanged<bool>? onToggleAndroidPointerCapture;
+  final bool androidPcKeyboardSwapEnabled;
+  final ValueChanged<bool>? onToggleAndroidPcKeyboardSwap;
   final VibeIosActionSubpage initialSubpage;
   final GlobalKey? panelKey;
+
+  static const Key androidPointerCaptureSwitchKey =
+      Key('vibe_android_action_pointer_capture');
+  static const Key androidPcKeyboardSwapSwitchKey =
+      Key('vibe_android_action_pc_keyboard_swap');
 
   // Locked Darkroom Palette (`remote-ux-v2-spec.md` §2)
   static const Color kSurfaceColor = Color.fromRGBO(28, 30, 36, 0.97);
@@ -2340,58 +2358,90 @@ class _VibeIosActionSheetState extends State<VibeIosActionSheet> {
                     ? widget.onSyncClipboardOnly
                     : null,
               ),
-              const SizedBox(height: 10),
-              Container(
-                key: VibeIosActionSheet.clipboardSettingsGuideKey,
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: VibeIosActionSheet.kTileColor,
-                  borderRadius: BorderRadius.circular(11),
-                  border: Border.all(
-                    color: VibeIosActionSheet.kDividerColor,
-                    width: 0.75,
+              if (widget.showIosClipboardSettingsGuide ?? !isAndroid) ...[
+                const SizedBox(height: 10),
+                Container(
+                  key: VibeIosActionSheet.clipboardSettingsGuideKey,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: VibeIosActionSheet.kTileColor,
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(
+                      color: VibeIosActionSheet.kDividerColor,
+                      width: 0.75,
+                    ),
                   ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Padding(
-                          padding: EdgeInsets.only(top: 1),
-                          child: Icon(
-                            Icons.info_outline_rounded,
-                            size: 16,
-                            color: VibeIosActionSheet.kAccentColor,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            l10n.iosCcClipboardSettingsTip,
-                            style: const TextStyle(
-                              fontSize: 11.5,
-                              height: 1.35,
-                              color: VibeIosActionSheet.kTextSecondary,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Padding(
+                            padding: EdgeInsets.only(top: 1),
+                            child: Icon(
+                              Icons.info_outline_rounded,
+                              size: 16,
+                              color: VibeIosActionSheet.kAccentColor,
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    _DarkActionButton(
-                      key: VibeIosActionSheet.openClipboardSettingsButtonKey,
-                      icon: Icons.settings_outlined,
-                      label: l10n.iosCcClipboardOpenSettingsBtn,
-                      onPressed: widget.onOpenAppSettings,
-                    ),
-                  ],
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              l10n.iosCcClipboardSettingsTip,
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                height: 1.35,
+                                color: VibeIosActionSheet.kTextSecondary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      _DarkActionButton(
+                        key: VibeIosActionSheet.openClipboardSettingsButtonKey,
+                        icon: Icons.settings_outlined,
+                        label: l10n.iosCcClipboardOpenSettingsBtn,
+                        onPressed: widget.onOpenAppSettings,
+                      ),
+                    ],
+                  ),
                 ),
-              ),
+              ],
             ],
           ),
         ),
+        if (widget.showAndroidPeripheralControls ?? isAndroid) ...[
+          const SizedBox(height: 10),
+          _DarkCard(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _DarkSwitchRow(
+                  title: l10n.androidPointerCaptureTitle,
+                  subtitle: l10n.androidPointerCaptureSubtitle,
+                  value: widget.androidPointerCaptureEnabled,
+                  switchKey: VibeIosActionSheet.androidPointerCaptureSwitchKey,
+                  onChanged: widget.onToggleAndroidPointerCapture,
+                ),
+                const Divider(
+                  height: 8,
+                  thickness: 0.5,
+                  color: VibeIosActionSheet.kDividerColor,
+                ),
+                _DarkSwitchRow(
+                  title: l10n.androidPcKeyboardSwapTitle,
+                  subtitle: l10n.androidPcKeyboardSwapSubtitle,
+                  value: widget.androidPcKeyboardSwapEnabled,
+                  switchKey: VibeIosActionSheet.androidPcKeyboardSwapSwitchKey,
+                  onChanged: widget.onToggleAndroidPcKeyboardSwap,
+                ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 10),
         Container(
           key: VibeIosActionSheet.externalPeripheralsCardKey,

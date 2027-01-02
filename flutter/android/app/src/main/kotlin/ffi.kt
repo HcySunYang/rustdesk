@@ -28,4 +28,5 @@ object FFI {
     external fun isServiceClipboardEnabled(): Boolean
     external fun setDocumentLogsEnabled(enabled: Boolean)
     external fun setInputServiceOpen(open: Boolean)
+    external fun notifyNetworkChanged()
 }

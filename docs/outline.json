@@ -79,7 +79,7 @@
         {
           "id": "AND-3",
           "title": "Android 控制端原生 5 件套、多形态适配、文件/终端/外设平台化与 VibeL10n 双语守卫",
-          "status": "todo",
+          "status": "done",
           "depends": [
             "AND-2"
           ],

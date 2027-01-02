@@ -26,6 +26,63 @@ import '../consts.dart';
 /// Mouse button enum.
 enum MouseButtons { left, right, wheel, back, forward }
 
+/// Returns whether Android's PC keyboard `Ctrl <-> ⌘` swap should be applied
+/// for the current session (only when running on Android, toggled on via
+/// `vibe-android-pc-keyboard-swap`, and controlling a macOS peer).
+bool isAndroidPcKeyboardSwapActive({
+  required bool isAndroidPlatform,
+  required bool swapEnabled,
+  required String? peerPlatform,
+}) {
+  return isAndroidPlatform &&
+      swapEnabled &&
+      peerPlatform == kPeerPlatformMacOS;
+}
+
+/// Remaps USB HID keyboard usages (either full 32-bit `0x000700xx` or 16-bit
+/// `0x00xx`) for Android PC Keyboard Mode (`Ctrl <-> ⌘`).
+///
+/// Swaps Left Control (`0xE0`) <-> Left Meta (`0xE3`) and Right Control
+/// (`0xE4`) <-> Right Meta (`0xE7`) while preserving all other keys unchanged.
+int remapAndroidPcKeyboardUsbHid(int usbHid, {required bool swapCtrlCmd}) {
+  if (!swapCtrlCmd) return usbHid;
+  final highBits = usbHid & ~0xFFFF;
+  final low16 = usbHid & 0xFFFF;
+  final mappedLow = switch (low16) {
+    0x00E0 => 0x00E3, // Control Left -> Meta Left (⌘)
+    0x00E3 => 0x00E0, // Meta Left (⌘) -> Control Left
+    0x00E4 => 0x00E7, // Control Right -> Meta Right (⌘)
+    0x00E7 => 0x00E4, // Meta Right (⌘) -> Control Right
+    _ => low16,
+  };
+  return highBits | mappedLow;
+}
+
+/// Remaps Flutter [LogicalKeyboardKey] for Android PC Keyboard Mode (`Ctrl <-> ⌘`).
+LogicalKeyboardKey remapAndroidPcKeyboardLogicalKey(
+  LogicalKeyboardKey key, {
+  required bool swapCtrlCmd,
+}) {
+  if (!swapCtrlCmd) return key;
+  if (key == LogicalKeyboardKey.controlLeft) return LogicalKeyboardKey.metaLeft;
+  if (key == LogicalKeyboardKey.metaLeft) return LogicalKeyboardKey.controlLeft;
+  if (key == LogicalKeyboardKey.controlRight) {
+    return LogicalKeyboardKey.metaRight;
+  }
+  if (key == LogicalKeyboardKey.metaRight) {
+    return LogicalKeyboardKey.controlRight;
+  }
+  return key;
+}
+
+/// Returns whether an Android [PhysicalKeyboardKey.usbHidUsage] represents a
+/// genuine external hardware keyboard evdev/HID scan code (including hardware
+/// Backspace `0x0007002A` and Enter `0x00070028`) rather than a synthetic
+/// Android IME soft-keyboard code (`0x11000000xx`).
+bool isValidAndroidHardwareUsbHidUsage(int usbHidUsage) {
+  return (usbHidUsage >> 20) == 0 && usbHidUsage >= 0x00070004;
+}
+
 const _kMouseEventDown = 'mousedown';
 const _kMouseEventUp = 'mouseup';
 const _kMouseEventMove = 'mousemove';
@@ -507,6 +564,14 @@ class ToReleaseKeys {
   }
 }
 
+/// Returns whether a pointer event carries an Android stylus side button
+/// (`kPrimaryStylusButton` / `kSecondaryStylusButton`), which maps to a remote
+/// right-click without participating in the touch left-click state machine.
+bool isStylusSideButtonEvent(ui.PointerDeviceKind kind, int buttons) {
+  return kind == ui.PointerDeviceKind.stylus &&
+      (buttons & (kPrimaryStylusButton | kSecondaryStylusButton)) != 0;
+}
+
 class InputModel {
   // Side mouse button support for Linux.
   // Flutter's Linux embedder drops X11 button 8/9 events, so we capture them
@@ -590,6 +655,36 @@ class InputModel {
   var ctrl = false;
   var alt = false;
   var command = false;
+  var androidPcKeyboardSwap = false;
+
+  bool get _shouldSwapAndroidPcCtrlCmd => isAndroidPcKeyboardSwapActive(
+        isAndroidPlatform: isAndroid,
+        swapEnabled: androidPcKeyboardSwap,
+        peerPlatform: peerPlatform,
+      );
+
+  void refreshAndroidPcKeyboardSwap() {
+    if (!isAndroid) return;
+    try {
+      setAndroidPcKeyboardSwap(
+        bind.mainGetLocalOption(key: kOptionVibeAndroidPcKeyboardSwap) == 'Y',
+      );
+    } catch (_) {
+      setAndroidPcKeyboardSwap(false);
+    }
+  }
+
+  /// Updates Android PC Keyboard Mode (`Ctrl <-> ⌘`) cleanly, releasing any
+  /// currently held modifier keys so toggling mid-session never strands `ctrl`
+  /// or `command` in a mismatched state.
+  void setAndroidPcKeyboardSwap(bool enabled) {
+    if (androidPcKeyboardSwap == enabled) return;
+    if (ctrl || command) {
+      toReleaseKeys.release(handleKeyEvent);
+      resetModifiers();
+    }
+    androidPcKeyboardSwap = enabled;
+  }
 
   final ToReleaseRawKeys toReleaseRawKeys = ToReleaseRawKeys();
   final ToReleaseKeys toReleaseKeys = ToReleaseKeys();
@@ -636,6 +731,11 @@ class InputModel {
   // mouse
   final isPhysicalMouse = false.obs;
   int _lastButtons = 0;
+  int? _stylusSecondaryButtonPointer;
+  @visibleForTesting
+  bool? testIsAndroidOverride;
+
+  bool get _isAndroidRuntime => testIsAndroidOverride ?? isAndroid;
   int _pressedMouseButtons = 0;
   Offset lastMousePos = Offset.zero;
   int _lastWheelTsUs = 0;
@@ -807,53 +907,62 @@ class InputModel {
     _trackpadSpeedInner = _trackpadSpeed / 100.0;
   }
 
-  void handleKeyDownEventModifiers(KeyEvent e) {
-    KeyUpEvent upEvent(e) => KeyUpEvent(
-          physicalKey: e.physicalKey,
-          logicalKey: e.logicalKey,
-          timeStamp: e.timeStamp,
+  void handleKeyDownEventModifiers(
+    KeyEvent e, {
+    bool? swapAndroidPcCtrlCmdOverride,
+  }) {
+    final swapCtrlCmd =
+        swapAndroidPcCtrlCmdOverride ?? _shouldSwapAndroidPcCtrlCmd;
+    final logicalKey = remapAndroidPcKeyboardLogicalKey(
+      e.logicalKey,
+      swapCtrlCmd: swapCtrlCmd,
+    );
+    KeyUpEvent upEvent(KeyEvent evt) => KeyUpEvent(
+          physicalKey: evt.physicalKey,
+          logicalKey: evt.logicalKey,
+          timeStamp: evt.timeStamp,
         );
-    if (e.logicalKey == LogicalKeyboardKey.altLeft) {
+    if (logicalKey == LogicalKeyboardKey.altLeft) {
       if (!alt) {
         alt = true;
       }
       toReleaseKeys.lastLAltKeyEvent = upEvent(e);
-    } else if (e.logicalKey == LogicalKeyboardKey.altRight) {
+    } else if (logicalKey == LogicalKeyboardKey.altRight) {
       if (!alt) {
         alt = true;
       }
       toReleaseKeys.lastLAltKeyEvent = upEvent(e);
-    } else if (e.logicalKey == LogicalKeyboardKey.controlLeft) {
+    } else if (logicalKey == LogicalKeyboardKey.controlLeft) {
       if (!ctrl) {
         ctrl = true;
       }
       toReleaseKeys.lastLCtrlKeyEvent = upEvent(e);
-    } else if (e.logicalKey == LogicalKeyboardKey.controlRight) {
+    } else if (logicalKey == LogicalKeyboardKey.controlRight) {
       if (!ctrl) {
         ctrl = true;
       }
       toReleaseKeys.lastRCtrlKeyEvent = upEvent(e);
-    } else if (e.logicalKey == LogicalKeyboardKey.shiftLeft) {
+    } else if (logicalKey == LogicalKeyboardKey.shiftLeft) {
       if (!shift) {
         shift = true;
       }
       toReleaseKeys.lastLShiftKeyEvent = upEvent(e);
-    } else if (e.logicalKey == LogicalKeyboardKey.shiftRight) {
+    } else if (logicalKey == LogicalKeyboardKey.shiftRight) {
       if (!shift) {
         shift = true;
       }
       toReleaseKeys.lastRShiftKeyEvent = upEvent(e);
-    } else if (e.logicalKey == LogicalKeyboardKey.metaLeft) {
+    } else if (logicalKey == LogicalKeyboardKey.metaLeft) {
       if (!command) {
         command = true;
       }
       toReleaseKeys.lastLCommandKeyEvent = upEvent(e);
-    } else if (e.logicalKey == LogicalKeyboardKey.metaRight) {
+    } else if (logicalKey == LogicalKeyboardKey.metaRight) {
       if (!command) {
         command = true;
       }
       toReleaseKeys.lastRCommandKeyEvent = upEvent(e);
-    } else if (e.logicalKey == LogicalKeyboardKey.superKey) {
+    } else if (logicalKey == LogicalKeyboardKey.superKey) {
       if (!command) {
         command = true;
       }
@@ -861,32 +970,41 @@ class InputModel {
     }
   }
 
-  void handleKeyUpEventModifiers(KeyEvent e) {
-    if (e.logicalKey == LogicalKeyboardKey.altLeft) {
+  void handleKeyUpEventModifiers(
+    KeyEvent e, {
+    bool? swapAndroidPcCtrlCmdOverride,
+  }) {
+    final swapCtrlCmd =
+        swapAndroidPcCtrlCmdOverride ?? _shouldSwapAndroidPcCtrlCmd;
+    final logicalKey = remapAndroidPcKeyboardLogicalKey(
+      e.logicalKey,
+      swapCtrlCmd: swapCtrlCmd,
+    );
+    if (logicalKey == LogicalKeyboardKey.altLeft) {
       alt = false;
       toReleaseKeys.lastLAltKeyEvent = null;
-    } else if (e.logicalKey == LogicalKeyboardKey.altRight) {
+    } else if (logicalKey == LogicalKeyboardKey.altRight) {
       alt = false;
       toReleaseKeys.lastRAltKeyEvent = null;
-    } else if (e.logicalKey == LogicalKeyboardKey.controlLeft) {
+    } else if (logicalKey == LogicalKeyboardKey.controlLeft) {
       ctrl = false;
       toReleaseKeys.lastLCtrlKeyEvent = null;
-    } else if (e.logicalKey == LogicalKeyboardKey.controlRight) {
+    } else if (logicalKey == LogicalKeyboardKey.controlRight) {
       ctrl = false;
       toReleaseKeys.lastRCtrlKeyEvent = null;
-    } else if (e.logicalKey == LogicalKeyboardKey.shiftLeft) {
+    } else if (logicalKey == LogicalKeyboardKey.shiftLeft) {
       shift = false;
       toReleaseKeys.lastLShiftKeyEvent = null;
-    } else if (e.logicalKey == LogicalKeyboardKey.shiftRight) {
+    } else if (logicalKey == LogicalKeyboardKey.shiftRight) {
       shift = false;
       toReleaseKeys.lastRShiftKeyEvent = null;
-    } else if (e.logicalKey == LogicalKeyboardKey.metaLeft) {
+    } else if (logicalKey == LogicalKeyboardKey.metaLeft) {
       command = false;
       toReleaseKeys.lastLCommandKeyEvent = null;
-    } else if (e.logicalKey == LogicalKeyboardKey.metaRight) {
+    } else if (logicalKey == LogicalKeyboardKey.metaRight) {
       command = false;
       toReleaseKeys.lastRCommandKeyEvent = null;
-    } else if (e.logicalKey == LogicalKeyboardKey.superKey) {
+    } else if (logicalKey == LogicalKeyboardKey.superKey) {
       command = false;
       toReleaseKeys.lastSuperKeyEvent = null;
     }
@@ -1078,26 +1196,13 @@ class InputModel {
         if (isIOS) {
           isMobileAndMapMode = true;
         } else {
-          // The physicalKey.usbHidUsage may be not correct for soft keyboard on Android.
-          // iOS does not have this issue.
-          // 1. Open the soft keyboard on Android
-          // 2. Switch to input method like zh/ko/ja
-          // 3. Click Backspace and Enter on the soft keyboard or physical keyboard
-          // 4. The physicalKey.usbHidUsage is not correct.
-          // PhysicalKeyboardKey#8ac83(usbHidUsage: "0x1100000042", debugName: "Key with ID 0x1100000042")
-          // LogicalKeyboardKey#2604c(keyId: "0x10000000d", keyLabel: "Enter", debugName: "Enter")
-          //
-          // The correct PhysicalKeyboardKey should be
-          // PhysicalKeyboardKey#e14a9(usbHidUsage: "0x00070028", debugName: "Enter")
-          // https://github.com/flutter/flutter/issues/157771
-          // We cannot use the debugName to determine the key is correct or not, because it's null in release mode.
-          // The normal `usbHidUsage` for keyboard shoud be between [0x00000010, 0x000c029f]
-          // https://github.com/flutter/flutter/blob/c051b69e2a2224300e20d93dbd15f4b91e8844d1/packages/flutter/lib/src/services/keyboard_key.g.dart#L5332 - 5600
-          final isNormalHsbHidUsage = (e.physicalKey.usbHidUsage >> 20) == 0;
-          isMobileAndMapMode = isNormalHsbHidUsage &&
-              // No need to check `!['Backspace', 'Enter'].contains(e.logicalKey.keyLabel)`
-              // But we still add it for more reliability.
-              !['Backspace', 'Enter'].contains(e.logicalKey.keyLabel);
+          // On Android, external hardware keyboards emit genuine USB HID usages
+          // (`0x00070004..0x000Cxxxx`, including hardware Backspace `0x0007002A`
+          // and Enter `0x00070028`), whereas Android soft keyboards emit
+          // synthetic `0x11000000xx` usages (`>> 20 != 0`) which route through
+          // legacy/IME handling cleanly.
+          isMobileAndMapMode =
+              isValidAndroidHardwareUsbHidUsage(e.physicalKey.usbHidUsage);
         }
       }
     }
@@ -1127,10 +1232,14 @@ class InputModel {
             up: e is KeyUpEvent,
             mapMode: true);
       }
+      final mappedUsbHid = remapAndroidPcKeyboardUsbHid(
+        e.physicalKey.usbHidUsage & 0xFFFF,
+        swapCtrlCmd: _shouldSwapAndroidPcCtrlCmd,
+      );
       // FIXME: e.character is wrong for dead keys, eg: ^ in de
       newKeyboardMode(
           e.character ?? '',
-          e.physicalKey.usbHidUsage & 0xFFFF,
+          mappedUsbHid,
           // Show repeat event be converted to "release+press" events?
           e is KeyDownEvent || e is KeyRepeatEvent,
           iosCapsLock);
@@ -1507,9 +1616,18 @@ class InputModel {
 
   void sendKey(KeyEvent e, {bool? down, bool? press}) {
     // for maximum compatibility
-    final label = physicalKeyMap[e.physicalKey.usbHidUsage] ??
-        logicalKeyMap[e.logicalKey.keyId] ??
-        e.logicalKey.keyLabel;
+    final swapCtrlCmd = _shouldSwapAndroidPcCtrlCmd;
+    final mappedUsbHid = remapAndroidPcKeyboardUsbHid(
+      e.physicalKey.usbHidUsage,
+      swapCtrlCmd: swapCtrlCmd,
+    );
+    final mappedLogical = remapAndroidPcKeyboardLogicalKey(
+      e.logicalKey,
+      swapCtrlCmd: swapCtrlCmd,
+    );
+    final label = physicalKeyMap[mappedUsbHid] ??
+        logicalKeyMap[mappedLogical.keyId] ??
+        mappedLogical.keyLabel;
     inputKey(label, down: down, press: press ?? false);
   }
 
@@ -1789,16 +1907,26 @@ class InputModel {
     _relativeMouse.onWindowFocus();
   }
 
+  bool _isSupportedHoverOrPointingDevice(ui.PointerDeviceKind kind) {
+    if (kind == ui.PointerDeviceKind.mouse) return true;
+    // Android tablets & foldables: stylus hover previews cursor & side button maps to right click.
+    if (_isAndroidRuntime && kind == ui.PointerDeviceKind.stylus) return true;
+    return false;
+  }
+
   void onPointHoverImage(PointerHoverEvent e) {
     _stopFling = true;
     if (isViewOnly && !showMyCursor) return;
-    if (e.kind != ui.PointerDeviceKind.mouse) return;
+    if (!_isSupportedHoverOrPointingDevice(e.kind)) return;
 
     // May fix https://github.com/rustdesk/rustdesk/issues/13009
-    if (isIOS && e.synthesized && e.position == Offset.zero && e.buttons == 0) {
-      // iOS may emit a synthesized hover event at (0,0) when the mouse is disconnected.
-      // Ignore this event to prevent cursor jumping.
-      debugPrint('Ignored synthesized hover at (0,0) on iOS');
+    if ((isIOS || _isAndroidRuntime) &&
+        e.synthesized &&
+        e.position == Offset.zero &&
+        e.buttons == 0) {
+      // Mobile OSes may emit a synthesized hover event at (0,0) when the mouse disconnects
+      // or pointer capture transitions. Ignore to prevent cursor jumping.
+      debugPrint('Ignored synthesized hover at (0,0) on mobile');
       return;
     }
 
@@ -1806,6 +1934,16 @@ class InputModel {
     // This avoids unnecessary tracking when not in relative mode.
     if (_relativeMouse.enabled.value) {
       _relativeMouse.updatePointerRegionTopLeftGlobal(e);
+    }
+
+    if (e.kind == ui.PointerDeviceKind.stylus) {
+      // Stylus hover MUST emit a pure cursor move only (never pass through
+      // `_getMouseEvent`, because `kPrimaryStylusButton == kSecondaryMouseButton`
+      // would misinterpret holding the side button in mid-air as a right click).
+      final canvasPosition = _pointerPositionForRemoteCanvas(e);
+      handleMouse(getMouseEventMove(), canvasPosition,
+          edgeScroll: useEdgeScroll);
+      return;
     }
 
     if (!isPhysicalMouse.value) {
@@ -2116,6 +2254,22 @@ class InputModel {
     if (isViewOnly && !showMyCursor) return;
     if (isViewCamera) return;
 
+    // Android stylus side-button right click (`kPrimaryStylusButton` / `kSecondaryStylusButton`).
+    // Tracked independently of mouse `_lastButtons` and preceded by a cursor move
+    // to `canvasPosition` so right-click lands at exact stylus coordinates.
+    if (_isAndroidRuntime &&
+        !isViewOnly &&
+        isStylusSideButtonEvent(e.kind, e.buttons)) {
+      final canvasPosition = _pointerPositionForRemoteCanvas(e);
+      _stylusSecondaryButtonPointer = e.pointer;
+      handleMouse(getMouseEventMove(), canvasPosition);
+      handleMouse(
+        {'type': _kMouseEventDown, 'buttons': kSecondaryMouseButton},
+        canvasPosition,
+      );
+      return;
+    }
+
     // Track mouse down events for duplicate detection on iOS.
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     if (e.kind == ui.PointerDeviceKind.mouse) {
@@ -2161,6 +2315,18 @@ class InputModel {
       _relativeMouse.updatePointerRegionTopLeftGlobal(e);
     }
 
+    if (_isAndroidRuntime &&
+        _stylusSecondaryButtonPointer != null &&
+        _stylusSecondaryButtonPointer == e.pointer) {
+      final canvasPosition = _pointerPositionForRemoteCanvas(e);
+      _stylusSecondaryButtonPointer = null;
+      handleMouse(
+        {'type': _kMouseEventUp, 'buttons': kSecondaryMouseButton},
+        canvasPosition,
+      );
+      return;
+    }
+
     if (e.kind != ui.PointerDeviceKind.mouse) return;
     if (isPhysicalMouse.value) {
       // In relative mouse mode, send button events without position.
@@ -2172,6 +2338,20 @@ class InputModel {
         final canvasPosition = _pointerPositionForRemoteCanvas(e);
         handleMouse(_getMouseEvent(e, _kMouseEventUp), canvasPosition);
       }
+    }
+  }
+
+  /// Releases any active Android stylus side-button right-click if the OS
+  /// cancels the pointer (e.g. palm rejection or system gesture takeover).
+  void onPointCancelImage(PointerCancelEvent e) {
+    if (_stylusSecondaryButtonPointer != null &&
+        _stylusSecondaryButtonPointer == e.pointer) {
+      final canvasPosition = _pointerPositionForRemoteCanvas(e);
+      _stylusSecondaryButtonPointer = null;
+      handleMouse(
+        {'type': _kMouseEventUp, 'buttons': kSecondaryMouseButton},
+        canvasPosition,
+      );
     }
   }
 

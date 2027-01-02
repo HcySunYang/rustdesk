@@ -119,6 +119,7 @@ const Set<String> _zeroBackdropFilterFiles = {
   'lib/mobile/widgets/vibe_ios_signal_badge.dart',
   'lib/mobile/widgets/vibe_ios_touch_controller.dart',
   'lib/mobile/widgets/vibe_ios_virtual_mac_keyboard.dart',
+  'lib/mobile/widgets/vibe_android_tabletop_dock.dart',
 };
 
 /// Remote-video overlay modules must also avoid mounting `VibeGlassCard`
@@ -152,6 +153,7 @@ const Set<String> _zeroGlassCardOverlayFiles = {
   'lib/mobile/widgets/vibe_ios_signal_badge.dart',
   'lib/mobile/widgets/vibe_ios_touch_controller.dart',
   'lib/mobile/widgets/vibe_ios_virtual_mac_keyboard.dart',
+  'lib/mobile/widgets/vibe_android_tabletop_dock.dart',
 };
 
 /// Minimal explicit allowlist (`relativePath -> Set<ruleId>`).

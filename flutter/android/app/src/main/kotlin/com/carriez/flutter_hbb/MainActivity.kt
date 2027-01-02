@@ -99,8 +99,14 @@ class MainActivity : FlutterActivity() {
         vibeAndroidHostChannel?.handleIncomingIntent(intent, isWarmLaunch = true)
     }
 
+    override fun onStart() {
+        super.onStart()
+        vibeAndroidHostChannel?.onActivityStarted()
+    }
+
     override fun onResume() {
         super.onResume()
+        vibeAndroidHostChannel?.onActivityResumed()
         val inputPer = InputService.isOpen
         activity.runOnUiThread {
             flutterMethodChannel?.invokeMethod(
@@ -109,6 +115,35 @@ class MainActivity : FlutterActivity() {
             )
         }
         VibeAndroidHostChannel.emitHostStateChanged()
+    }
+
+    override fun onPause() {
+        vibeAndroidHostChannel?.onActivityPaused()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        vibeAndroidHostChannel?.onActivityStopped()
+        super.onStop()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        vibeAndroidHostChannel?.onWindowFocusChanged(hasFocus)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        vibeAndroidHostChannel?.onUserLeaveHint()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: android.content.res.Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        vibeAndroidHostChannel?.onPictureInPictureModeChanged(isInPictureInPictureMode)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

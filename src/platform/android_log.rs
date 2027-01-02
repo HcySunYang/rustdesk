@@ -34,6 +34,14 @@ pub extern "system" fn Java_ffi_FFI_setDocumentLogsEnabled(
     PUBLIC_LOGS_ENABLED.store(enabled != jni::sys::JNI_FALSE, Ordering::Relaxed);
 }
 
+#[no_mangle]
+pub extern "system" fn Java_ffi_FFI_notifyNetworkChanged(
+    _env: jni::JNIEnv,
+    _class: jni::objects::JClass,
+) {
+    crate::vibe_p2p::upgrade::notify_network_changed();
+}
+
 pub fn initialize() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {

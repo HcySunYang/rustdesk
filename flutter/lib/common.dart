@@ -833,6 +833,11 @@ class OverlayDialogManager {
 
   OverlayEntry? _mobileActionsOverlayEntry;
   RxBool mobileActionsOverlayVisible = true.obs;
+  final RxBool hasOpenDialogs = false.obs;
+
+  void _syncHasOpenDialogs() {
+    hasOpenDialogs.value = _dialogs.isNotEmpty;
+  }
 
   setMobileActionsOverlayVisible(bool v, {store = true}) {
     if (store) {
@@ -858,11 +863,13 @@ class OverlayDialogManager {
       BackButtonInterceptor.removeByName(key);
     });
     _dialogs.clear();
+    _syncHasOpenDialogs();
   }
 
   void dismissByTag(String tag) {
     _dialogs[tag]?.complete(null);
     _dialogs.remove(tag);
+    _syncHasOpenDialogs();
     BackButtonInterceptor.removeByName(tag);
   }
 
@@ -890,9 +897,11 @@ class OverlayDialogManager {
 
     final dialog = Dialog<T>();
     _dialogs[dialogTag] = dialog;
+    _syncHasOpenDialogs();
 
     close([res]) {
       _dialogs.remove(dialogTag);
+      _syncHasOpenDialogs();
       try {
         dialog.complete(res);
       } catch (e) {

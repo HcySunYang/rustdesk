@@ -1465,9 +1465,9 @@ class JobController {
     }
 
     if (!isAutoStart) {
-      if (!(isDesktop || isWebDesktop || isIOS)) {
-        // Don't add to job table if not auto start on mobile (non-iOS).
-        // iOS VibeGlass file manager renders a collapsible resume queue tray.
+      if (!(isDesktop || isWebDesktop || isIOS || isAndroid)) {
+        // Don't add to job table if not auto start on unsupported platforms.
+        // iOS & Android VibeGlass file manager render a collapsible resume queue tray.
         return;
       }
 

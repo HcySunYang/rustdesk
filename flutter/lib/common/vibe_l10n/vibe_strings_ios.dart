@@ -441,15 +441,15 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   String get iosQuickConnectInvalidId => '请输入有效的设备 ID';
 
   @override
-  String get iosAuthDeviceNameDefault => '我的 iPhone';
+  String get iosAuthDeviceNameDefault => '我的手机';
   @override
   String get iosAuthOnboardingSubtitle => '给账号和这台设备起个好记的名字';
   @override
   String get iosAuthOnboardingDeviceLabel => '这台设备的名称';
   @override
-  String get iosAuthOnboardingDeviceHint => '如：随身 iPhone / iPad Pro';
+  String get iosAuthOnboardingDeviceHint => '如：随身手机 / 平板';
   @override
-  String get iosAuthOtpAutoFillHint => '支持 iOS 短信验证码自动填充';
+  String get iosAuthOtpAutoFillHint => '支持短信验证码自动填充';
   @override
   String iosPassDialogCodeMaskedLabel(String maskedCode) => '通行码 $maskedCode';
   @override
@@ -477,7 +477,7 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   @override
   String get iosSettingsLocalNetworkTitle => '系统权限';
   @override
-  String get iosSettingsLocalNetworkDesc => '在 iOS 设置中管理本地网络等权限';
+  String get iosSettingsLocalNetworkDesc => '在系统设置中管理本地网络与应用权限';
   @override
   String get iosSettingsLocalNetworkBtn => '前往设置';
   @override
@@ -504,7 +504,7 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   @override
   String get iosPipRestoredToast => '已从画中画回到远程桌面';
   @override
-  String get iosPipUnsupportedToast => '当前设备或系统设置不支持画中画，请在 iOS 设置中开启';
+  String get iosPipUnsupportedToast => '当前设备或系统设置不支持画中画，请在系统设置中开启';
   @override
   String get iosPipNotReadyToast => '画中画尚未就绪，请等待远程画面出现后重试';
   @override
@@ -666,7 +666,7 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   @override
   String get iosPfSheetTitle => '一键端口转发';
   @override
-  String iosPfSheetSubtitle(String deviceTitle) => '$deviceTitle · 应用内 Safari 测 H5';
+  String iosPfSheetSubtitle(String deviceTitle) => '$deviceTitle · 应用内预览网页';
   @override
   String get iosPfOpenInSafariBtn => '应用内预览';
   @override
@@ -715,7 +715,7 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   @override
   String get iosFtEmptyDirTitle => '当前目录为空';
   @override
-  String get iosFtEmptyDirSubtitle => '可从上方导入 iOS 文件/相册或新建文件夹';
+  String get iosFtEmptyDirSubtitle => '可从上方导入本机文件/相册或新建文件夹';
   @override
   String get iosFtQueueTitle => '传输与断点续传队列';
   @override
@@ -1061,7 +1061,7 @@ mixin VibeIosStringsZhCn implements VibeIosStrings {
   @override
   String get iosActionToolsPortForwardSubtitle => '映射本机 127.0.0.1 并在应用内预览网页';
   @override
-  String get iosActionToolsFileTransferSubtitle => 'Mac 与 iPhone 双向文件与相册传输';
+  String get iosActionToolsFileTransferSubtitle => '远端与本机双向文件与相册传输';
   @override
   String get iosActionToolsTerminalSubtitle => '打开远程命令行终端';
   @override
@@ -1232,16 +1232,16 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   String get iosQuickConnectInvalidId => 'Please enter a valid device ID';
 
   @override
-  String get iosAuthDeviceNameDefault => 'My iPhone';
+  String get iosAuthDeviceNameDefault => 'My Phone';
   @override
   String get iosAuthOnboardingSubtitle =>
       'Give your account and this device a friendly name';
   @override
   String get iosAuthOnboardingDeviceLabel => 'Device Name';
   @override
-  String get iosAuthOnboardingDeviceHint => 'e.g. Personal iPhone / iPad Pro';
+  String get iosAuthOnboardingDeviceHint => 'e.g. Personal Phone / Tablet';
   @override
-  String get iosAuthOtpAutoFillHint => 'Supports iOS SMS AutoFill';
+  String get iosAuthOtpAutoFillHint => 'Supports SMS AutoFill';
   @override
   String iosPassDialogCodeMaskedLabel(String maskedCode) => 'Pass $maskedCode';
   @override
@@ -1272,7 +1272,7 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   String get iosSettingsLocalNetworkTitle => 'System Permissions';
   @override
   String get iosSettingsLocalNetworkDesc =>
-      'Manage Local Network and app permissions in iOS Settings';
+      'Manage network and app permissions in System Settings';
   @override
   String get iosSettingsLocalNetworkBtn => 'Settings';
   @override
@@ -1303,7 +1303,7 @@ mixin VibeIosStringsEn implements VibeIosStrings {
       'Returned to remote desktop from Picture in Picture';
   @override
   String get iosPipUnsupportedToast =>
-      'Picture in Picture is unavailable on this device or disabled in iOS Settings';
+      'Picture in Picture is unavailable on this device or disabled in System Settings';
   @override
   String get iosPipNotReadyToast =>
       'Picture in Picture is not ready yet — wait for video and retry';
@@ -1369,10 +1369,10 @@ mixin VibeIosStringsEn implements VibeIosStrings {
       'Failed to send clipboard, please retry';
   @override
   String get iosCcClipboardDeniedToast =>
-      'Paste access denied. Allow "Paste from Other Apps" in iOS Settings';
+      'Clipboard access denied. Allow pasting in System Settings';
   @override
   String get iosCcClipboardDeniedHintToast =>
-      'Phone clipboard not read. Allow pasting in iOS Settings';
+      'Phone clipboard not read. Allow pasting in System Settings';
   @override
   String get iosCcClipboardImageTooLargeToast =>
       'Image is too large. Please send it via File Transfer';
@@ -1493,7 +1493,7 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   String get iosPfSheetTitle => 'Port Forwarding';
   @override
   String iosPfSheetSubtitle(String deviceTitle) =>
-      '$deviceTitle · In-App Safari H5';
+      '$deviceTitle · In-App Web Preview';
   @override
   String get iosPfOpenInSafariBtn => 'Preview';
   @override
@@ -1516,7 +1516,7 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   @override
   String get iosFtSegmentRemote => 'Remote Mac';
   @override
-  String get iosFtSegmentLocal => 'On iPhone';
+  String get iosFtSegmentLocal => 'This Device';
   @override
   String get iosFtUploadFilesBtn => 'Files';
   @override
@@ -1547,7 +1547,7 @@ mixin VibeIosStringsEn implements VibeIosStrings {
   String get iosFtEmptyDirTitle => 'Empty Folder';
   @override
   String get iosFtEmptyDirSubtitle =>
-      'Import from iOS Files / Photos or create a new folder above';
+      'Import files / photos or create a new folder above';
   @override
   String get iosFtQueueTitle => 'Transfer & Resume Queue';
   @override

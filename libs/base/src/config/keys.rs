@@ -223,6 +223,10 @@ pub const OPTION_VIBE_IOS_AUTO_HIDPI: &str = "vibe-ios-auto-hidpi";
 pub const OPTION_VIBE_IOS_TOUCH_MODE: &str = "vibe-ios-touch-mode";
 pub const OPTION_VIBE_IOS_CUSTOM_COMBOS_JSON: &str = "vibe-ios-custom-combos-json";
 pub const OPTION_VIBE_IOS_AUTO_CLIPBOARD_SYNC: &str = "vibe-ios-auto-clipboard-sync";
+pub const OPTION_VIBE_ANDROID_NATIVE_GL_CANVAS: &str = "vibe-android-native-gl-canvas";
+pub const OPTION_VIBE_ANDROID_POINTER_CAPTURE: &str = "vibe-android-pointer-capture";
+pub const OPTION_VIBE_ANDROID_PC_KEYBOARD_SWAP: &str = "vibe-android-pc-keyboard-swap";
+pub const OPTION_VIBE_ANDROID_HOST_HW_ENCODE: &str = "vibe-android-host-hw-encode";
 pub const OPTION_VIBE_KVM_CONFIG_JSON: &str = "vibe-kvm-config-json";
 pub const OPTION_VIBE_KVM_PREFER_TB_BRIDGE: &str = "vibe-kvm-prefer-tb-bridge";
 pub const OPTION_VIBE_KVM_DRAG_DROP: &str = "vibe-kvm-drag-drop";
@@ -331,6 +335,10 @@ pub const KEYS_LOCAL_SETTINGS: &[&str] = &[
     OPTION_VIBE_IOS_TOUCH_MODE,
     OPTION_VIBE_IOS_CUSTOM_COMBOS_JSON,
     OPTION_VIBE_IOS_AUTO_CLIPBOARD_SYNC,
+    OPTION_VIBE_ANDROID_NATIVE_GL_CANVAS,
+    OPTION_VIBE_ANDROID_POINTER_CAPTURE,
+    OPTION_VIBE_ANDROID_PC_KEYBOARD_SWAP,
+    OPTION_VIBE_ANDROID_HOST_HW_ENCODE,
 ];
 // DEFAULT_SETTINGS, OVERWRITE_SETTINGS
 pub const KEYS_SETTINGS: &[&str] = &[
@@ -500,5 +508,31 @@ mod tests {
             "vibe-ios-auto-clipboard-sync"
         );
         assert!(super::KEYS_LOCAL_SETTINGS.contains(&super::OPTION_VIBE_IOS_AUTO_CLIPBOARD_SYNC));
+    }
+
+    #[test]
+    fn android_local_option_keys_registered() {
+        let keys = [
+            (
+                super::OPTION_VIBE_ANDROID_NATIVE_GL_CANVAS,
+                "vibe-android-native-gl-canvas",
+            ),
+            (
+                super::OPTION_VIBE_ANDROID_POINTER_CAPTURE,
+                "vibe-android-pointer-capture",
+            ),
+            (
+                super::OPTION_VIBE_ANDROID_PC_KEYBOARD_SWAP,
+                "vibe-android-pc-keyboard-swap",
+            ),
+            (
+                super::OPTION_VIBE_ANDROID_HOST_HW_ENCODE,
+                "vibe-android-host-hw-encode",
+            ),
+        ];
+        for (actual, expected) in keys {
+            assert_eq!(actual, expected);
+            assert!(super::KEYS_LOCAL_SETTINGS.contains(&actual));
+        }
     }
 }

@@ -240,6 +240,10 @@ const String kOptionVibeIosShortcutStripInKb = 'vibe-ios-shortcut-strip-in-kb';
 const String kOptionVibeIosShortcutStripPinned =
     'vibe-ios-shortcut-strip-pinned';
 const String kOptionVibeIosAutoClipboardSync = 'vibe-ios-auto-clipboard-sync';
+const String kOptionVibeAndroidNativeGlCanvas = 'vibe-android-native-gl-canvas';
+const String kOptionVibeAndroidPointerCapture = 'vibe-android-pointer-capture';
+const String kOptionVibeAndroidPcKeyboardSwap = 'vibe-android-pc-keyboard-swap';
+const String kOptionVibeAndroidHostHwEncode = 'vibe-android-host-hw-encode';
 
 // builtin options
 const String kOptionHideServerSetting = "hide-server-settings";

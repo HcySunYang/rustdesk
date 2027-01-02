@@ -2341,7 +2341,10 @@ class _VibeIosTouchGestureRegionState extends State<VibeIosTouchGestureRegion> {
           ? VibeIosTouchMode.direct
           : VibeIosTouchMode.trackpad;
 
+  final Set<int> _ignoredStylusPointers = <int>{};
+
   void _handleExternalReset() {
+    _ignoredStylusPointers.clear();
     _machine.cancelAll();
   }
 
@@ -2372,10 +2375,12 @@ class _VibeIosTouchGestureRegionState extends State<VibeIosTouchGestureRegion> {
       ..isCanvasZoomed = widget.isCanvasZoomed
       ..shouldIgnoreTouch = widget.shouldIgnoreTouch;
     if (widget.resetRevision != oldWidget.resetRevision) {
+      _ignoredStylusPointers.clear();
       _machine.cancelAll();
     }
     if (widget.effectiveMode ==
         VibeIosEffectiveInputMode.peripheralPassthrough) {
+      _ignoredStylusPointers.clear();
       _machine.cancelAll();
     } else if (_machine.mode != _resolvedTouchMode) {
       _machine.updateMode(_resolvedTouchMode);
@@ -2386,6 +2391,7 @@ class _VibeIosTouchGestureRegionState extends State<VibeIosTouchGestureRegion> {
   @override
   void dispose() {
     widget.resetListenable?.removeListener(_handleExternalReset);
+    _ignoredStylusPointers.clear();
     _machine.dispose();
     super.dispose();
   }
@@ -2398,39 +2404,58 @@ class _VibeIosTouchGestureRegionState extends State<VibeIosTouchGestureRegion> {
     }
     return Listener(
       behavior: HitTestBehavior.opaque,
-      onPointerDown: (e) => _machine.handlePointerDown(
-        pointer: e.pointer,
-        kind: e.kind,
-        localPosition: e.localPosition,
-        globalPosition: e.position,
-        timestampMs: e.timeStamp != Duration.zero
-            ? e.timeStamp.inMilliseconds
-            : DateTime.now().millisecondsSinceEpoch,
-      ),
-      onPointerMove: (e) => _machine.handlePointerMove(
-        pointer: e.pointer,
-        kind: e.kind,
-        localPosition: e.localPosition,
-        globalPosition: e.position,
-        timestampMs: e.timeStamp != Duration.zero
-            ? e.timeStamp.inMilliseconds
-            : DateTime.now().millisecondsSinceEpoch,
-        timestampUs: e.timeStamp != Duration.zero
-            ? e.timeStamp.inMicroseconds
-            : DateTime.now().microsecondsSinceEpoch,
-      ),
-      onPointerUp: (e) => _machine.handlePointerUp(
-        pointer: e.pointer,
-        kind: e.kind,
-        localPosition: e.localPosition,
-        timestampMs: e.timeStamp != Duration.zero
-            ? e.timeStamp.inMilliseconds
-            : DateTime.now().millisecondsSinceEpoch,
-      ),
-      onPointerCancel: (e) => _machine.handlePointerCancel(
-        pointer: e.pointer,
-        kind: e.kind,
-      ),
+      onPointerDown: (e) {
+        if (e.kind == PointerDeviceKind.stylus &&
+            (e.buttons & (kPrimaryStylusButton | kSecondaryStylusButton)) !=
+                0) {
+          // Stylus side-button right-click is owned by outer RawPointerMouseRegion;
+          // suppress it here so it never double-fires a touch left-click.
+          _ignoredStylusPointers.add(e.pointer);
+          return;
+        }
+        _machine.handlePointerDown(
+          pointer: e.pointer,
+          kind: e.kind,
+          localPosition: e.localPosition,
+          globalPosition: e.position,
+          timestampMs: e.timeStamp != Duration.zero
+              ? e.timeStamp.inMilliseconds
+              : DateTime.now().millisecondsSinceEpoch,
+        );
+      },
+      onPointerMove: (e) {
+        if (_ignoredStylusPointers.contains(e.pointer)) return;
+        _machine.handlePointerMove(
+          pointer: e.pointer,
+          kind: e.kind,
+          localPosition: e.localPosition,
+          globalPosition: e.position,
+          timestampMs: e.timeStamp != Duration.zero
+              ? e.timeStamp.inMilliseconds
+              : DateTime.now().millisecondsSinceEpoch,
+          timestampUs: e.timeStamp != Duration.zero
+              ? e.timeStamp.inMicroseconds
+              : DateTime.now().microsecondsSinceEpoch,
+        );
+      },
+      onPointerUp: (e) {
+        if (_ignoredStylusPointers.remove(e.pointer)) return;
+        _machine.handlePointerUp(
+          pointer: e.pointer,
+          kind: e.kind,
+          localPosition: e.localPosition,
+          timestampMs: e.timeStamp != Duration.zero
+              ? e.timeStamp.inMilliseconds
+              : DateTime.now().millisecondsSinceEpoch,
+        );
+      },
+      onPointerCancel: (e) {
+        if (_ignoredStylusPointers.remove(e.pointer)) return;
+        _machine.handlePointerCancel(
+          pointer: e.pointer,
+          kind: e.kind,
+        );
+      },
       child: widget.child,
     );
   }

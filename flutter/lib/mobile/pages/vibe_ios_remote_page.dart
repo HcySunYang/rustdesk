@@ -29,6 +29,7 @@ import 'package:flutter_hbb/mobile/pages/terminal_page.dart';
 import 'package:flutter_hbb/mobile/pages/vibe_ios_home_page.dart'
     show VibeIosHostBridge;
 import 'package:flutter_hbb/mobile/pages/vibe_ios_port_forward_sheet.dart';
+import 'package:flutter_hbb/mobile/widgets/vibe_android_tabletop_dock.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_action_sheet.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_bottom_action_bar.dart';
 import 'package:flutter_hbb/mobile/widgets/vibe_ios_clipboard_coordinator.dart';
@@ -604,6 +605,76 @@ class _MethodChannelVibeIosPipHostBackend implements VibeIosPipHostBackend {
   }
 }
 
+/// Pure decision gate governing whether Android `View.requestPointerCapture()`
+/// should be active right now. Returns `false` whenever ANY modal, drawer,
+/// dialog, sub-route, keyboard dock, PiP, reconnect overlay, or view-only lock
+/// is active so the local mouse cursor is never hidden over interactive Flutter UI.
+bool shouldEnableAndroidPointerCapture({
+  required bool pointerCaptureEnabled,
+  required bool hasExternalMouse,
+  required AppLifecycleState lifecycleState,
+  required bool isPipActive,
+  required bool isWaitingForFirstImage,
+  required bool hasOverlayDialog,
+  required bool controlCenterOpen,
+  required bool diagnosticsOpen,
+  required bool shortcutManagerOpen,
+  required bool longPromptSheetOpen,
+  required bool portForwardSheetOpen,
+  required bool exitConfirmInFlight,
+  required bool keyboardDockOpen,
+  required bool obscuredBySubRoute,
+  required bool isReconnecting,
+  required bool viewOnly,
+}) {
+  return pointerCaptureEnabled &&
+      hasExternalMouse &&
+      lifecycleState == AppLifecycleState.resumed &&
+      !isPipActive &&
+      !isWaitingForFirstImage &&
+      !hasOverlayDialog &&
+      !controlCenterOpen &&
+      !diagnosticsOpen &&
+      !shortcutManagerOpen &&
+      !longPromptSheetOpen &&
+      !portForwardSheetOpen &&
+      !exitConfirmInFlight &&
+      !keyboardDockOpen &&
+      !obscuredBySubRoute &&
+      !isReconnecting &&
+      !viewOnly;
+}
+
+/// Converts Android `PointerCapture` `AXIS_HSCROLL` / `AXIS_VSCROLL` detent
+/// deltas (`±1.0` per wheel notch) into RustDesk `type: "wheel"` line units.
+///
+/// - Never multiplies by Windows `WHEEL_DELTA` (`120`), which caused 120-line
+///   jumps per notch on macOS `ScrollUnit::Line`.
+/// - Aligns polarity with Rust `MOUSE_TYPE_WHEEL` (where positive `y` scrolls
+///   upward / traditional wheel-up; natural scrolling inverts both axes).
+/// - Preserves non-zero sign for fractional high-resolution wheel ticks and
+///   clamps safely to `[-24, 24]` lines per event.
+({int x, int y}) computeAndroidCapturedWheelDelta({
+  required double scrollX,
+  required double scrollY,
+  required bool naturalScroll,
+  int linesPerNotch = 3,
+}) {
+  int scaleAxis(double raw) {
+    if (raw == 0.0 || !raw.isFinite) return 0;
+    final oriented = naturalScroll ? -raw : raw;
+    final scaled = oriented * linesPerNotch;
+    final rounded = scaled.round();
+    final nonZero = rounded == 0 ? (oriented > 0 ? 1 : -1) : rounded;
+    return nonZero.clamp(-24, 24);
+  }
+
+  return (
+    x: scaleAxis(scrollX),
+    y: scaleAxis(scrollY),
+  );
+}
+
 /// Pure policy deciding whether Flutter software/Impeller frame & cursor
 /// decoding must pause on iOS to prevent background GPU termination.
 bool shouldPauseVibeIosFlutterRendering({
@@ -999,6 +1070,17 @@ class VibeIosPipStateController extends ChangeNotifier {
           ),
         );
         return 'stopped';
+      case 'dismissed':
+        _sessionActive = false;
+        _updateSnapshot(
+          _snapshot.copyWith(
+            status: _snapshot.supported
+                ? VibeIosPipStatus.inactive
+                : VibeIosPipStatus.unsupported,
+            clearFailureReason: true,
+          ),
+        );
+        return 'dismissed';
       case 'failed':
         if (reason == 'unsupported') {
           _updateSnapshot(
@@ -1386,6 +1468,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   Worker? _iosOutputPtrWorker;
   Worker? _iosReconnectWorker;
   Worker? _iosFirstImageWaitWorker;
+  Worker? _androidDialogWorker;
   bool _iosMetalSyncScheduled = false;
 
   // IOS-5 native network/wake EventChannel stream.
@@ -1495,6 +1578,15 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   bool _autoClipboardSyncEnabled = true;
   bool _remoteMuted = false;
   bool _lockAfterDisconnect = false;
+
+  // AND-3: Android Pointer Capture, PC Keyboard Ctrl<->Cmd swap & Foldable Tabletop posture.
+  bool _androidPointerCaptureEnabled = true;
+  bool _androidPcKeyboardSwapEnabled = false;
+  bool _portForwardSheetOpen = false;
+  bool? _lastPointerCaptureRequested;
+  VibeAndroidPostureState _androidPosture = VibeAndroidPostureState.flat;
+  VibeAndroidTabletopPanelMode _tabletopPanelMode =
+      VibeAndroidTabletopPanelMode.trackpad;
 
   // P2P Diagnostics bridge & polling state.
   final VibeP2pDiagnosticsBridge _diagBridge =
@@ -1643,6 +1735,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
           }),
         );
         _syncTouchModeToFfiModel();
+        _syncAndroidPipAspectRatio();
         unawaited(
           _pipController.syncSessionActiveHandle(
             gFFI.iosRenderTexture.activeOutputPtr.value,
@@ -1662,6 +1755,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       _cancelViewportSnapAnimation();
       _inputResetCoordinator.resetTouchGestureRegion();
       gFFI.iosRenderTexture.updateCurrentDisplay(d);
+      _syncAndroidPipAspectRatio();
       _scheduleIosMetalCanvasSync();
     });
     _iosOutputPtrWorker =
@@ -1677,6 +1771,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _iosReconnectWorker = ever(
       gFFI.ffiModel.vibeReconnectState,
       (state) {
+        _syncAndroidPointerCapture();
         if (state.active) {
           _virtualKeyboardController.clearModifiers();
           _resetRemoteInputForLifecycleOrReconnect(sendUp: true);
@@ -1708,13 +1803,23 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         if (waiting) {
           _clipboardCoordinator.onSessionReconnecting();
         }
+        _syncAndroidPointerCapture();
       },
     );
+    if (isAndroid) {
+      _androidDialogWorker = ever(
+        gFFI.dialogManager.hasOpenDialogs,
+        (_) => _syncAndroidPointerCapture(),
+      );
+    }
 
     _subscribeIosNativeEvents();
     unawaited(_queryInitialExternalPeripherals());
     if (isAndroid) {
+      _loadAndroidControlPreferences();
       unawaited(VibeMobileHostChannel.setClientSessionActive(true));
+      unawaited(VibeMobileHostChannel.setGestureExclusionZones(enabled: true));
+      unawaited(_queryInitialAndroidPosture());
     }
   }
 
@@ -1745,6 +1850,8 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _iosReconnectWorker = null;
     _iosFirstImageWaitWorker?.dispose();
     _iosFirstImageWaitWorker = null;
+    _androidDialogWorker?.dispose();
+    _androidDialogWorker = null;
     _pipController.removeListener(_onPipStateChanged);
 
     HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
@@ -1765,9 +1872,10 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       gFFI.setIosBackgroundRenderPaused(false);
       unawaited(_pipController.stopPip(teardown: true));
       if (isAndroid) {
-        // Synchronously release ROLE_CLIENT_SESSION before any await so a
-        // rapid reconnect / route replacement strictly preserves [true, false, true]
-        // FIFO ordering on `VibeMobileHostChannel`.
+        // Synchronously release PointerCapture, gesture exclusions, and ROLE_CLIENT_SESSION
+        // before any await so rapid reconnect / route replacement preserves FIFO ordering.
+        unawaited(VibeMobileHostChannel.setPointerCapture(false));
+        unawaited(VibeMobileHostChannel.setGestureExclusionZones(enabled: false));
         unawaited(VibeMobileHostChannel.setClientSessionActive(false));
       }
       unawaited(gFFI.iosRenderTexture.hideAll());
@@ -1837,6 +1945,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       }
       _resetRemoteInputForLifecycleOrReconnect(sendUp: true);
       _iosMetalSyncScheduled = false;
+      _syncAndroidPointerCapture();
     } else if (state == AppLifecycleState.resumed) {
       gFFI.setIosBackgroundRenderPaused(false);
       if (_diagnosticsOpen) {
@@ -1846,6 +1955,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         _clipboardCoordinator.onAppLifecycleChanged(AppLifecycleState.resumed),
       );
       _scheduleIosMetalCanvasSync();
+      _syncAndroidPointerCapture();
       if (gFFI.ffiModel.vibeReconnectState.value.active) {
         unawaited(
           bind.mainSetCommon(key: 'vibe-network-changed', value: 'wake'),
@@ -1881,6 +1991,26 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         (dynamic event) {
           if (!mounted || event is! Map) return;
           final type = event['type']?.toString() ?? '';
+          if (type == 'clipboardFocusReady') {
+            if (_appLifecycleState == AppLifecycleState.resumed) {
+              if (!_clipboardCoordinator.isAppForegroundActive) {
+                unawaited(
+                  _clipboardCoordinator.onAppLifecycleChanged(
+                    AppLifecycleState.resumed,
+                  ),
+                );
+              } else {
+                // Multi-Window / Split-Screen / Freeform / DeX (Multi-Resume) or
+                // Notification Shade dismissal: AppLifecycleState stayed `resumed`
+                // while Android suppressed OnPrimaryClipChangedListener during the
+                // unfocused period -> forward the post-focus zero-prompt peek.
+                _clipboardCoordinator.onForegroundClipboardChanged(
+                  VibeIosClipboardPeek.fromMap(event),
+                );
+              }
+            }
+            return;
+          }
           if (type == 'clipboardChanged') {
             _clipboardCoordinator.onForegroundClipboardChanged(
               VibeIosClipboardPeek.fromMap(event),
@@ -1893,6 +2023,20 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
             );
             return;
           }
+          if (type == 'capturedPointer') {
+            final captured = VibeAndroidCapturedPointerEvent.fromMap(event);
+            if (captured != null) {
+              _handleAndroidCapturedPointer(captured);
+            }
+            return;
+          }
+          if (type == 'postureChanged') {
+            final nextPosture = VibeAndroidPostureState.fromMap(event);
+            if (nextPosture != _androidPosture) {
+              setState(() => _androidPosture = nextPosture);
+            }
+            return;
+          }
           if (type == 'pipStateChanged') {
             final pipState = _pipController.handleNativeEvent(event);
             if (pipState == null) return;
@@ -1900,6 +2044,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
             switch (pipState) {
               case 'active':
                 _closeAllDrawers();
+                _syncAndroidPointerCapture();
                 showToast(
                   l10n.iosPipActiveToast,
                   tone: VibeToastTone.success,
@@ -1921,6 +2066,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
                   ),
                 );
                 _scheduleIosMetalCanvasSync();
+                _syncAndroidPointerCapture();
                 _physicalFocusNode.requestFocus();
                 showToast(
                   l10n.iosPipRestoredToast,
@@ -1929,9 +2075,15 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
                 break;
               case 'stopped':
                 _syncIosBackgroundRenderPause();
+                _syncAndroidPointerCapture();
                 if (_appLifecycleState == AppLifecycleState.resumed) {
                   _scheduleIosMetalCanvasSync();
                 }
+                break;
+              case 'dismissed':
+                _syncAndroidPointerCapture();
+                showToast(l10n.androidPipDismissedToast);
+                unawaited(_handleExitRemote(skipConfirm: true));
                 break;
               case 'failed':
                 final reason = event['reason']?.toString() ?? '';
@@ -2023,6 +2175,167 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     setState(() {
       _externalPeripherals = next;
     });
+    _syncAndroidPointerCapture();
+  }
+
+  void _loadAndroidControlPreferences() {
+    try {
+      final rawCapture =
+          bind.mainGetLocalOption(key: kOptionVibeAndroidPointerCapture);
+      _androidPointerCaptureEnabled = rawCapture != 'N';
+    } catch (_) {
+      _androidPointerCaptureEnabled = true;
+    }
+    try {
+      final rawSwap =
+          bind.mainGetLocalOption(key: kOptionVibeAndroidPcKeyboardSwap);
+      _androidPcKeyboardSwapEnabled = rawSwap == 'Y';
+    } catch (_) {
+      _androidPcKeyboardSwapEnabled = false;
+    }
+    inputModel.androidPcKeyboardSwap = _androidPcKeyboardSwapEnabled;
+  }
+
+  Future<void> _queryInitialAndroidPosture() async {
+    final map = await VibeMobileHostChannel.getPosture();
+    if (!mounted || map.isEmpty) return;
+    final next = VibeAndroidPostureState.fromMap(map);
+    if (next != _androidPosture) {
+      setState(() => _androidPosture = next);
+    }
+  }
+
+  void _syncAndroidPointerCapture({bool force = false}) {
+    if (!isAndroid || !mounted) return;
+    final wantCapture = shouldEnableAndroidPointerCapture(
+      pointerCaptureEnabled: _androidPointerCaptureEnabled,
+      hasExternalMouse: _externalPeripherals.hasExternalMouse,
+      lifecycleState: _appLifecycleState,
+      isPipActive: _pipController.snapshot.isActive,
+      isWaitingForFirstImage: gFFI.ffiModel.waitForFirstImage.value,
+      hasOverlayDialog: gFFI.dialogManager.hasOpenDialogs.value,
+      controlCenterOpen: _controlCenterOpen,
+      diagnosticsOpen: _diagnosticsOpen,
+      shortcutManagerOpen: _shortcutManagerOpen,
+      longPromptSheetOpen: _longPromptSheetOpen,
+      portForwardSheetOpen: _portForwardSheetOpen,
+      exitConfirmInFlight: _exitConfirmInFlight,
+      keyboardDockOpen: _keyboardDockOpen,
+      obscuredBySubRoute: _obscuredBySubRoute,
+      isReconnecting: gFFI.ffiModel.vibeReconnectState.value.active,
+      viewOnly: gFFI.ffiModel.viewOnly,
+    );
+    if (!force && wantCapture == _lastPointerCaptureRequested) return;
+    _lastPointerCaptureRequested = wantCapture;
+    unawaited(VibeMobileHostChannel.setPointerCapture(wantCapture));
+  }
+
+  void _syncAndroidPipAspectRatio() {
+    if (!isAndroid || !mounted) return;
+    final pi = gFFI.ffiModel.pi;
+    final displays = pi.displays;
+    final idx = CurrentDisplayState.find(widget.id).value;
+    if (idx >= 0 && idx < displays.length) {
+      final d = displays[idx];
+      if (d.width > 0 && d.height > 0) {
+        unawaited(
+          VibeMobileHostChannel.updatePipAspectRatio(
+            width: d.width,
+            height: d.height,
+          ),
+        );
+      }
+    }
+  }
+
+  void _handleAndroidCapturedPointer(VibeAndroidCapturedPointerEvent event) {
+    if (gFFI.ffiModel.viewOnly) return;
+    switch (event.kind) {
+      case VibeAndroidCapturedPointerKind.move:
+        if (inputModel.relativeMouseMode.value &&
+            inputModel.isRelativeMouseModeSupported) {
+          unawaited(
+            inputModel.sendMobileRelativeMouseMove(
+              event.dx * _pointerSensitivity,
+              event.dy * _pointerSensitivity,
+            ),
+          );
+        } else {
+          _handleRelativeCursorMoveWithEdgePush(
+            Offset(
+              event.dx * _pointerSensitivity,
+              event.dy * _pointerSensitivity,
+            ),
+            isDragActive: event.buttons != 0,
+          );
+        }
+        break;
+      case VibeAndroidCapturedPointerKind.down:
+        final btn = _parseCapturedMouseButton(event.buttonName);
+        if (btn != null) {
+          unawaited(inputModel.sendMouse('down', btn));
+        }
+        break;
+      case VibeAndroidCapturedPointerKind.up:
+        final btn = _parseCapturedMouseButton(event.buttonName);
+        if (btn != null) {
+          unawaited(inputModel.sendMouse('up', btn));
+        }
+        break;
+      case VibeAndroidCapturedPointerKind.scroll:
+        final wheel = computeAndroidCapturedWheelDelta(
+          scrollX: event.scrollX,
+          scrollY: event.scrollY,
+          naturalScroll: _naturalScroll,
+        );
+        if (wheel.x != 0 || wheel.y != 0) {
+          unawaited(
+            bind.sessionSendMouse(
+              sessionId: sessionId,
+              msg: jsonEncode(
+                inputModel.modify(<String, dynamic>{
+                  'id': inputModel.id,
+                  'type': 'wheel',
+                  if (wheel.x != 0) 'x': '${wheel.x}',
+                  if (wheel.y != 0) 'y': '${wheel.y}',
+                }),
+              ),
+            ),
+          );
+        }
+        break;
+    }
+  }
+
+  MouseButtons? _parseCapturedMouseButton(String? name) => switch (name) {
+        'left' => MouseButtons.left,
+        'right' => MouseButtons.right,
+        'wheel' => MouseButtons.wheel,
+        'back' => MouseButtons.back,
+        'forward' => MouseButtons.forward,
+        _ => null,
+      };
+
+  void _handleToggleAndroidPointerCapture(bool enabled) {
+    setState(() => _androidPointerCaptureEnabled = enabled);
+    unawaited(
+      bind.mainSetLocalOption(
+        key: kOptionVibeAndroidPointerCapture,
+        value: enabled ? 'Y' : 'N',
+      ),
+    );
+    _syncAndroidPointerCapture();
+  }
+
+  void _handleToggleAndroidPcKeyboardSwap(bool enabled) {
+    setState(() => _androidPcKeyboardSwapEnabled = enabled);
+    inputModel.setAndroidPcKeyboardSwap(enabled);
+    unawaited(
+      bind.mainSetLocalOption(
+        key: kOptionVibeAndroidPcKeyboardSwap,
+        value: enabled ? 'Y' : 'N',
+      ),
+    );
   }
 
   String? _externalPeripheralBadgeText(VibeStrings l10n) {
@@ -2649,6 +2962,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       _softKbTimer?.cancel();
       _mobileFocusNode.unfocus();
     }
+    _syncAndroidPointerCapture();
   }
 
   void _handleSwitchKeyboardDockTab(VibeIosKeyboardDockTab tab) {
@@ -2686,6 +3000,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         !gFFI.chatModel.inputNode.hasFocus) {
       _physicalFocusNode.requestFocus();
     }
+    _syncAndroidPointerCapture();
   }
 
   Future<void> _handleTriggerQuickAction(VibeIosQuickAction action) async {
@@ -2902,6 +3217,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         _resetRemoteInputForLifecycleOrReconnect(sendUp: true);
       }
       if (mounted) setState(() {});
+      _syncAndroidPointerCapture();
       final l10n = VibeL10n.current;
       showToast(
         next ? l10n.iosActionViewOnlyToastOn : l10n.iosActionViewOnlyToastOff,
@@ -2950,6 +3266,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       _shortcutManagerOpen = false;
       _longPromptSheetOpen = true;
     });
+    _syncAndroidPointerCapture();
   }
 
   Future<bool> _handleSendLongPrompt(
@@ -3030,6 +3347,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         );
     if (needsConfirm) {
       _exitConfirmInFlight = true;
+      _syncAndroidPointerCapture();
       bool? confirmed;
       try {
         final l10n = VibeL10n.current;
@@ -3057,6 +3375,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         );
       } finally {
         _exitConfirmInFlight = false;
+        _syncAndroidPointerCapture();
       }
       if (confirmed != true || !mounted) {
         return;
@@ -3080,6 +3399,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       _longPromptSheetOpen = false;
       _controlCenterOpen = true;
     });
+    _syncAndroidPointerCapture();
   }
 
   void _openDiagnostics() {
@@ -3091,6 +3411,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       _diagnosticsOpen = true;
     });
     _startDiagnosticsPolling();
+    _syncAndroidPointerCapture();
   }
 
   void _openShortcutManager() {
@@ -3102,6 +3423,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
       _longPromptSheetOpen = false;
       _shortcutManagerOpen = true;
     });
+    _syncAndroidPointerCapture();
   }
 
   void _closeAllDrawers() {
@@ -3120,6 +3442,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     if (!gFFI.chatModel.inputNode.hasFocus) {
       _physicalFocusNode.requestFocus();
     }
+    _syncAndroidPointerCapture();
   }
 
   void _handleToggleActionsSheet() {
@@ -4526,18 +4849,26 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
   }
 
   void _handleOpenPortForward() {
+    if (_portForwardSheetOpen) return;
+    _portForwardSheetOpen = true;
     _closeAllDrawers();
+    _syncAndroidPointerCapture();
     final deviceTitle = gFFI.ffiModel.pi.hostname.isNotEmpty
         ? gFFI.ffiModel.pi.hostname
         : widget.id;
     final controller = _ensurePortForwardController();
-    unawaited(
-      showVibeIosPortForwardSheet(
-        context: context,
-        controller: controller,
-        deviceTitle: deviceTitle,
-      ),
-    );
+    unawaited(() async {
+      try {
+        await showVibeIosPortForwardSheet(
+          context: context,
+          controller: controller,
+          deviceTitle: deviceTitle,
+        );
+      } finally {
+        _portForwardSheetOpen = false;
+        _syncAndroidPointerCapture();
+      }
+    }());
   }
 
   String _resolveSessionLoginMethod() {
@@ -4580,6 +4911,8 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     _iosReconnectWorker = null;
     _iosFirstImageWaitWorker?.dispose();
     _iosFirstImageWaitWorker = null;
+    _androidDialogWorker?.dispose();
+    _androidDialogWorker = null;
     _pipController.removeListener(_onPipStateChanged);
     gFFI.iosPipSoftFrameCallback = null;
     _dismissClipboardDeniedBanner();
@@ -4600,6 +4933,8 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
     gFFI.cursorModel.disposeImages();
     inputModel.keyboardInputAllowed = true;
     if (isAndroid) {
+      unawaited(VibeMobileHostChannel.setPointerCapture(false));
+      unawaited(VibeMobileHostChannel.setGestureExclusionZones(enabled: false));
       unawaited(VibeMobileHostChannel.setClientSessionActive(false));
     }
     await bind.sessionClose(sessionId: _ownedSessionId);
@@ -4628,12 +4963,15 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
 
   Future<void> _handleOpenTerminal() async {
     if (_obscuredBySubRoute || _handedOffToFileTransfer) return;
+    // Mark obscured BEFORE `_closeAllDrawers()` so Android PointerCapture never
+    // briefly re-engages while transitioning into TerminalPage.
+    setState(() => _obscuredBySubRoute = true);
     _closeAllDrawers();
+    _syncAndroidPointerCapture();
     final connToken = bind.sessionGetConnToken(sessionId: _ownedSessionId);
     final resolvedLoginMethod = _resolveSessionLoginMethod();
     final forceRelay = widget.forceRelay ?? false;
     final navigator = Navigator.of(context);
-    setState(() => _obscuredBySubRoute = true);
     await gFFI.iosRenderTexture.hideAll();
     if (!mounted) return;
     try {
@@ -4659,6 +4997,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         );
         setState(() => _obscuredBySubRoute = false);
         _scheduleIosMetalCanvasSync();
+        _syncAndroidPointerCapture();
       }
     }
   }
@@ -4911,84 +5250,189 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
         isViewOnly: gFFI.ffiModel.viewOnly,
         isReconnecting: isReconnecting,
       );
+      final isAndroidPipPureCanvas =
+          isAndroid && _pipController.snapshot.isActive;
+      final isAndroidTabletop =
+          isAndroid && !isAndroidPipPureCanvas && _androidPosture.isTabletopActive;
+
+      final remoteViewport = _buildRawPointerAndKeyBody(
+        overlayContext,
+        OrientationBuilder(
+          builder: (ctx, orientation) {
+            if (_currentOrientation != orientation) {
+              _currentOrientation = orientation;
+              _edgeCrawlController.stop();
+              _cancelViewportSnapAnimation();
+              Timer(const Duration(milliseconds: 200), () async {
+                if (!mounted) return;
+                await gFFI.canvasModel.updateViewStyle();
+                if (!mounted) return;
+                _resetBottomOcclusionBaselineAndResync();
+                _scheduleIosMetalCanvasSync();
+              });
+            }
+            _scheduleIosMetalCanvasSync();
+            return VibeIosCanvasSafeAreaFrame(
+              viewportKey: _canvasViewportKey,
+              useNativeMetal: useNativeMetal,
+              child: VibeIosTouchGestureRegion(
+                effectiveMode: effectiveInputMode,
+                baseSensitivity: _pointerSensitivity,
+                isViewOnly: gFFI.ffiModel.viewOnly,
+                isCanvasZoomed: _isCanvasZoomedNow,
+                shouldIgnoreTouch: inputModel.shouldIgnoreTouchTap,
+                resetListenable: _inputResetCoordinator.touchResetSignal,
+                callbacks: _buildTouchCallbacks(),
+                child: _buildCanvasStack(
+                  useNativeMetal: useNativeMetal,
+                  effectiveInputMode: effectiveInputMode,
+                ),
+              ),
+            );
+          },
+        ),
+      );
+
+      // Android PiP mode renders ONLY the remote canvas with zero Flutter Chrome.
+      if (isAndroidPipPureCanvas) {
+        return Stack(
+          fit: StackFit.expand,
+          children: [remoteViewport],
+        );
+      }
+
+      Widget buildReconnectOverlay(double bottomInset) => Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: bottomInset,
+            child: ColoredBox(
+              color: const Color.fromRGBO(0, 0, 0, 0.45),
+              child: ValueListenableBuilder<Uint8List?>(
+                valueListenable: _vibeCachedCoverNotifier,
+                builder: (_, coverBytes, __) => VibeIosReconnectCapsule(
+                  state: reconnectState,
+                  coverBytes: coverBytes,
+                  onRetryNow: () => gFFI.ffiModel.reconnect(
+                    gFFI.dialogManager,
+                    sessionId,
+                    reconnectState.forceRelay,
+                    silent: true,
+                  ),
+                  onSwitchRelay: () => gFFI.ffiModel.requestVibeSwitchToRelay(
+                    gFFI.dialogManager,
+                    sessionId,
+                  ),
+                  onClose: () => unawaited(
+                    _handleExitRemote(skipConfirm: true),
+                  ),
+                ),
+              ),
+            ),
+          );
+
+      Widget buildModalSheetsOverlay() => Positioned.fill(
+            child: Stack(
+              children: [
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _closeAllDrawers,
+                  child: const ColoredBox(
+                    color: Color.fromRGBO(2, 6, 23, 0.48),
+                  ),
+                ),
+                if (_diagnosticsOpen) _buildDiagnosticsOverlay(),
+                if (_shortcutManagerOpen)
+                  VibeIosQuickShortcutManagerSheet(
+                    actions: _quickActions,
+                    onActionsChanged: (next) =>
+                        unawaited(_handleQuickActionsChanged(next)),
+                    onTestSend: _handleTriggerQuickAction,
+                    onClose: _closeAllDrawers,
+                    onToast: (msg) =>
+                        showToast(msg, tone: VibeToastTone.success),
+                  ),
+                if (_longPromptSheetOpen)
+                  VibeIosLongPromptSheet(
+                    deliveryMode: _promptDeliveryMode,
+                    onSelectDeliveryMode: (mode) =>
+                        setState(() => _promptDeliveryMode = mode),
+                    onSendPrompt: _handleSendLongPrompt,
+                    onClose: _closeAllDrawers,
+                  ),
+              ],
+            ),
+          );
+
+      // Android Foldable Tabletop Mode: upper half = remote desktop, lower half = trackpad/keyboard,
+      // wrapped in VibeAndroidTabletopLayout so reconnect cards & modal overlays (e.g. diagnostics)
+      // render and dismiss cleanly above the split.
+      if (isAndroidTabletop) {
+        final topHeight = _androidPosture.hingeTop.clamp(
+          160.0,
+          (mediaSize.height - 180.0).clamp(160.0, mediaSize.height),
+        );
+        return VibeAndroidTabletopLayout(
+          topHeight: topHeight,
+          hingeHeight: _androidPosture.hingeHeight,
+          upperChild: Stack(
+            fit: StackFit.expand,
+            children: [
+              remoteViewport,
+              if (isReconnecting) buildReconnectOverlay(0.0),
+              if (_showSignalBadge)
+                Positioned(
+                  top: mediaPadding.top + 8,
+                  left: mediaPadding.left + 12,
+                  child: VibeIosSignalBadge(
+                    qualityMonitorModel: gFFI.qualityMonitorModel,
+                    isReconnecting: isReconnecting,
+                    onTap: _openDiagnostics,
+                  ),
+                ),
+            ],
+          ),
+          lowerChild: VibeAndroidTabletopDock(
+            mode: _tabletopPanelMode,
+            isViewOnly: gFFI.ffiModel.viewOnly,
+            onSelectMode: (mode) => setState(() => _tabletopPanelMode = mode),
+            virtualController: _virtualKeyboardController,
+            onVirtualSendKey: _handleVirtualKeyboardSendKey,
+            onVirtualSendString: _handleVirtualKeyboardSendString,
+            onTrackpadDelta: (delta) => _handleRelativeCursorMoveWithEdgePush(
+              delta * _pointerSensitivity,
+              isDragActive: false,
+            ),
+            onTrackpadLeftClick: () {
+              if (gFFI.ffiModel.viewOnly) return;
+              unawaited(inputModel.tap(MouseButtons.left));
+            },
+            onTrackpadRightClick: () {
+              if (gFFI.ffiModel.viewOnly) return;
+              unawaited(inputModel.tap(MouseButtons.right));
+            },
+          ),
+          overlays: [
+            if (_diagnosticsOpen ||
+                _shortcutManagerOpen ||
+                _longPromptSheetOpen)
+              buildModalSheetsOverlay(),
+          ],
+        );
+      }
+
       return Stack(
         fit: StackFit.expand,
         children: [
           // 1. Remote video canvas & dual touch region (scoped inside
           // RawPointerMouseRegion + RawKeyFocusScope so overlay UI bars and
           // TextFields never leak mouse/keyboard events to the remote Mac).
-          _buildRawPointerAndKeyBody(
-            overlayContext,
-            OrientationBuilder(
-              builder: (ctx, orientation) {
-                if (_currentOrientation != orientation) {
-                  _currentOrientation = orientation;
-                  _edgeCrawlController.stop();
-                  _cancelViewportSnapAnimation();
-                  Timer(const Duration(milliseconds: 200), () async {
-                    if (!mounted) return;
-                    await gFFI.canvasModel.updateViewStyle();
-                    if (!mounted) return;
-                    _resetBottomOcclusionBaselineAndResync();
-                    _scheduleIosMetalCanvasSync();
-                  });
-                }
-                _scheduleIosMetalCanvasSync();
-                return VibeIosCanvasSafeAreaFrame(
-                  viewportKey: _canvasViewportKey,
-                  useNativeMetal: useNativeMetal,
-                  child: VibeIosTouchGestureRegion(
-                    effectiveMode: effectiveInputMode,
-                    baseSensitivity: _pointerSensitivity,
-                    isViewOnly: gFFI.ffiModel.viewOnly,
-                    isCanvasZoomed: _isCanvasZoomedNow,
-                    shouldIgnoreTouch: inputModel.shouldIgnoreTouchTap,
-                    resetListenable: _inputResetCoordinator.touchResetSignal,
-                    callbacks: _buildTouchCallbacks(),
-                    child: _buildCanvasStack(
-                      useNativeMetal: useNativeMetal,
-                      effectiveInputMode: effectiveInputMode,
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
+          remoteViewport,
 
           // 2. Centered Liquid Glass reconnect card (matching initial connect
           // VibeGlassLoadingCard style) placed below the top-left signal badge
           // so link diagnostics stay 1-tap reachable while reconnecting.
-          if (isReconnecting)
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              bottom: reconnectBottomInset,
-              child: ColoredBox(
-                color: const Color.fromRGBO(0, 0, 0, 0.45),
-                child: ValueListenableBuilder<Uint8List?>(
-                  valueListenable: _vibeCachedCoverNotifier,
-                  builder: (_, coverBytes, __) => VibeIosReconnectCapsule(
-                    state: reconnectState,
-                    coverBytes: coverBytes,
-                    onRetryNow: () => gFFI.ffiModel.reconnect(
-                      gFFI.dialogManager,
-                      sessionId,
-                      reconnectState.forceRelay,
-                      silent: true,
-                    ),
-                    onSwitchRelay: () =>
-                        gFFI.ffiModel.requestVibeSwitchToRelay(
-                      gFFI.dialogManager,
-                      sessionId,
-                    ),
-                    onClose: () => unawaited(
-                      _handleExitRemote(skipConfirm: true),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+          if (isReconnecting) buildReconnectOverlay(reconnectBottomInset),
 
           // 3. Top-left darkroom 4-bar link signal badge (tap -> diagnostics)
           if (_showSignalBadge)
@@ -5173,38 +5617,7 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
           if (_diagnosticsOpen ||
               _shortcutManagerOpen ||
               _longPromptSheetOpen)
-            Positioned.fill(
-              child: Stack(
-                children: [
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: _closeAllDrawers,
-                    child: const ColoredBox(
-                      color: Color.fromRGBO(2, 6, 23, 0.48),
-                    ),
-                  ),
-                  if (_diagnosticsOpen) _buildDiagnosticsOverlay(),
-                  if (_shortcutManagerOpen)
-                    VibeIosQuickShortcutManagerSheet(
-                      actions: _quickActions,
-                      onActionsChanged: (next) =>
-                          unawaited(_handleQuickActionsChanged(next)),
-                      onTestSend: _handleTriggerQuickAction,
-                      onClose: _closeAllDrawers,
-                      onToast: (msg) =>
-                          showToast(msg, tone: VibeToastTone.success),
-                    ),
-                  if (_longPromptSheetOpen)
-                    VibeIosLongPromptSheet(
-                      deliveryMode: _promptDeliveryMode,
-                      onSelectDeliveryMode: (mode) =>
-                          setState(() => _promptDeliveryMode = mode),
-                      onSendPrompt: _handleSendLongPrompt,
-                      onClose: _closeAllDrawers,
-                    ),
-                ],
-              ),
-            ),
+            buildModalSheetsOverlay(),
         ],
       );
     });
@@ -5427,6 +5840,10 @@ class _VibeIosRemotePageState extends State<VibeIosRemotePage>
           },
           shortcutStripInKb: _shortcutStripInKb,
           onToggleShortcutStripInKb: _handleToggleShortcutStripInKb,
+          androidPointerCaptureEnabled: _androidPointerCaptureEnabled,
+          onToggleAndroidPointerCapture: _handleToggleAndroidPointerCapture,
+          androidPcKeyboardSwapEnabled: _androidPcKeyboardSwapEnabled,
+          onToggleAndroidPcKeyboardSwap: _handleToggleAndroidPcKeyboardSwap,
         );
       }),
     );

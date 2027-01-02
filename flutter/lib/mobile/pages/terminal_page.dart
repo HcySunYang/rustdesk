@@ -48,7 +48,7 @@ Widget _buildTerminalViewForPlatform({
       reportTouchInput: reportTouchInput,
       shortcuts: shortcuts,
       onKeyEvent: onKeyEvent,
-      backgroundOpacity: isIOS ? 0.0 : _terminalBackgroundOpacity,
+      backgroundOpacity: isMobile ? 0.0 : _terminalBackgroundOpacity,
       padding: padding,
       onSecondaryTapDown: onSecondaryTapDown,
     );
@@ -61,7 +61,7 @@ Widget _buildTerminalViewForPlatform({
     deleteDetection: deleteDetection,
     shortcuts: shortcuts,
     onKeyEvent: onKeyEvent,
-    backgroundOpacity: isIOS ? 0.0 : _terminalBackgroundOpacity,
+    backgroundOpacity: isMobile ? 0.0 : _terminalBackgroundOpacity,
     padding: padding,
     onSecondaryTapDown: onSecondaryTapDown,
   );
@@ -258,7 +258,7 @@ class _TerminalPageState extends State<TerminalPage>
   void _showTerminalClipboardNotice(
     TerminalClipboardNoticeRequest<int> request,
   ) {
-    if (isIOS) {
+    if (isMobile) {
       if (mounted) {
         setState(() => _iosClipboardNoticeRequest = request);
       }
@@ -368,7 +368,7 @@ class _TerminalPageState extends State<TerminalPage>
 
   void _closeTerminalClipboardNotice() {
     if (!_terminalClipboardNotice.beginClose()) return;
-    if (isIOS) {
+    if (isMobile) {
       if (mounted) {
         setState(() => _iosClipboardNoticeRequest = null);
       }
@@ -418,7 +418,7 @@ class _TerminalPageState extends State<TerminalPage>
   }
 
   EdgeInsets _calculatePadding(double heightPx) {
-    final topExtra = isIOS ? kVibeIosTerminalTopBarHeight : 0.0;
+    final topExtra = isMobile ? kVibeIosTerminalTopBarHeight : 0.0;
     if (_cellHeight == null) {
       return EdgeInsets.fromLTRB(
         5.0,
@@ -487,10 +487,12 @@ class _TerminalPageState extends State<TerminalPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    return WillPopScope(
-      onWillPop: () async {
-        _requestCloseTerminal();
-        return false; // Prevent default back behavior
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          _requestCloseTerminal();
+        }
       },
       child: buildBody(),
     );
@@ -499,7 +501,7 @@ class _TerminalPageState extends State<TerminalPage>
   Widget buildBody() {
     final scaffold = Scaffold(
       resizeToAvoidBottomInset: false, // Disable automatic layout adjustment; manually control UI updates to prevent flickering when the keyboard shows/hides
-      backgroundColor: isIOS
+      backgroundColor: isMobile
           ? kVibeIosTerminalBackgroundColor
           : Theme.of(context).scaffoldBackgroundColor,
       body: Stack(
@@ -513,7 +515,7 @@ class _TerminalPageState extends State<TerminalPage>
                   final heightPx = constraints.maxHeight;
                   return _buildTerminalViewForPlatform(
                     reportMouseInput: isWebDesktop || isAndroid,
-                    reportTouchInput: isIOS,
+                    reportTouchInput: isMobile,
                     terminal: _terminalModel.terminal,
                     controller: _terminalModel.terminalController,
                     textStyle: _getTerminalStyle(),
@@ -546,7 +548,7 @@ class _TerminalPageState extends State<TerminalPage>
               ),
             ),
           ),
-          if (isIOS)
+          if (isMobile)
             Positioned(
               top: 0,
               left: 0,
@@ -577,7 +579,7 @@ class _TerminalPageState extends State<TerminalPage>
                 },
               ),
             ),
-          if (isIOS && _iosClipboardNoticeRequest != null)
+          if (isMobile && _iosClipboardNoticeRequest != null)
             Positioned(
               top: MediaQuery.paddingOf(context).top +
                   kVibeIosTerminalTopBarHeight +
@@ -608,7 +610,7 @@ class _TerminalPageState extends State<TerminalPage>
               ),
             ),
           if (_showTerminalExtraKeys)
-            isIOS ? _buildIosFloatingKeyboard() : _buildFloatingKeyboard(),
+            isMobile ? _buildIosFloatingKeyboard() : _buildFloatingKeyboard(),
         ],
       ),
     );
@@ -877,6 +879,12 @@ class _TerminalPageState extends State<TerminalPage>
     if (isIOS) {
       return const TerminalStyle(
         fontFamily: 'Menlo',
+        fontSize: 13.5,
+      );
+    }
+    if (isAndroid) {
+      return const TerminalStyle(
+        fontFamily: 'monospace',
         fontSize: 13.5,
       );
     }

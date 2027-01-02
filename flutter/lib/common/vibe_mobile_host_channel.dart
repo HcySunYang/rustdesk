@@ -55,6 +55,14 @@ class VibeMobileHostChannel {
         return android ? 'getPipAutoStart' : 'vibeIosGetPipAutoStart';
       case 'getInputPeripherals':
         return android ? 'getInputPeripherals' : 'vibeIosGetInputPeripherals';
+      case 'setPointerCapture':
+        return 'setPointerCapture';
+      case 'updatePipAspectRatio':
+        return 'updatePipAspectRatio';
+      case 'setGestureExclusionZones':
+        return 'setGestureExclusionZones';
+      case 'getPosture':
+        return 'getPosture';
       default:
         return capability;
     }
@@ -94,6 +102,7 @@ class VibeMobileHostChannel {
 
   static Future<bool> openInAppBrowser(
     Uri uri, {
+    bool? partialSheet,
     MethodChannel? channel,
   }) async {
     final target = channel ?? hostChannel;
@@ -104,7 +113,10 @@ class VibeMobileHostChannel {
     try {
       final opened = await target.invokeMethod<bool>(
         method,
-        <String, dynamic>{'url': uri.toString()},
+        <String, dynamic>{
+          'url': uri.toString(),
+          if (partialSheet != null) 'partialSheet': partialSheet,
+        },
       );
       return opened == true;
     } catch (_) {
@@ -274,5 +286,82 @@ class VibeMobileHostChannel {
     } catch (_) {
       return false;
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Android Pointer Capture, PiP Aspect Ratio, Gesture Exclusion & Foldable Posture
+  // ---------------------------------------------------------------------------
+
+  static Future<bool> setPointerCapture(
+    bool enabled, {
+    MethodChannel? channel,
+  }) async {
+    if (!isAndroid && channel == null) return false;
+    final target = channel ?? androidHostChannel;
+    try {
+      final ok = await target.invokeMethod<bool>(
+        'setPointerCapture',
+        <String, dynamic>{'enabled': enabled},
+      );
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> updatePipAspectRatio({
+    required int width,
+    required int height,
+    MethodChannel? channel,
+  }) async {
+    if (!isAndroid && channel == null) return false;
+    if (width <= 0 || height <= 0) return false;
+    final target = channel ?? androidHostChannel;
+    try {
+      final ok = await target.invokeMethod<bool>(
+        'updatePipAspectRatio',
+        <String, dynamic>{'width': width, 'height': height},
+      );
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> setGestureExclusionZones({
+    required bool enabled,
+    double topRatio = 0.25,
+    double bottomRatio = 0.75,
+    MethodChannel? channel,
+  }) async {
+    if (!isAndroid && channel == null) return false;
+    final target = channel ?? androidHostChannel;
+    try {
+      final ok = await target.invokeMethod<bool>(
+        'setGestureExclusionZones',
+        <String, dynamic>{
+          'enabled': enabled,
+          'topRatio': topRatio,
+          'bottomRatio': bottomRatio,
+        },
+      );
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<Map<String, dynamic>> getPosture({
+    MethodChannel? channel,
+  }) async {
+    if (!isAndroid && channel == null) return const <String, dynamic>{};
+    final target = channel ?? androidHostChannel;
+    try {
+      final raw = await target.invokeMethod<dynamic>('getPosture');
+      if (raw is Map) {
+        return raw.map((k, v) => MapEntry(k.toString(), v));
+      }
+    } catch (_) {}
+    return const <String, dynamic>{};
   }
 }

@@ -249,6 +249,7 @@ const leaked = '未翻译字面量';
         'common/vibe_l10n/vibe_strings_desk_sync.dart',
         'common/vibe_l10n/vibe_strings_tailscale.dart',
         'common/vibe_l10n/vibe_strings_ios.dart',
+        'common/vibe_l10n/vibe_strings_android.dart',
       ];
 
       final violations = <String>[];
@@ -277,6 +278,100 @@ const leaked = '未翻译字面量';
         isEmpty,
         reason:
             'Found stray CJK characters in English VibeStrings mixins:\n'
+            '${violations.join('\n')}',
+      );
+    });
+
+    test(
+        'Android reverse copy guard: zero iOS / iPhone / iPad / Safari / TestFlight / RustDesk leakage',
+        () {
+      final libDir = _resolveLibDir();
+      final forbiddenAndroidCopy = RegExp(
+        r'\b(iOS|iPhone|iPad|Safari|TestFlight|RustDesk)\b',
+        caseSensitive: false,
+      );
+      final stringLiteralPattern = RegExp(r"'([^'\\]*(?:\\.[^'\\]*)*)'");
+      final violations = <String>[];
+
+      // 1. `vibe_strings_android.dart`: ZERO forbidden tokens anywhere in string literals.
+      final androidStringsFile =
+          File('${libDir.path}/common/vibe_l10n/vibe_strings_android.dart');
+      expect(androidStringsFile.existsSync(), isTrue);
+      final androidLines = androidStringsFile.readAsLinesSync();
+      for (var i = 0; i < androidLines.length; i++) {
+        final line = androidLines[i];
+        if (line.trimLeft().startsWith('//')) continue;
+        for (final m in stringLiteralPattern.allMatches(line)) {
+          final literal = m.group(1) ?? '';
+          if (forbiddenAndroidCopy.hasMatch(literal)) {
+            violations.add(
+              'vibe_strings_android.dart:${i + 1} -> ${line.trim()}',
+            );
+          }
+        }
+      }
+
+      // 2. Shared `vibe_strings_ios.dart`: ZERO forbidden tokens in any shared
+      //    string literal (only the 2 strictly iOS-16-gated clipboard settings
+      //    guide getters are exempt, and their `!isAndroid` gate is verified below).
+      final iosStringsFile =
+          File('${libDir.path}/common/vibe_l10n/vibe_strings_ios.dart');
+      expect(iosStringsFile.existsSync(), isTrue);
+      const iosOnlyExemptGetters = <String>{
+        'iosCcClipboardSettingsTip',
+        'iosCcClipboardOpenSettingsBtn',
+      };
+      final iosLines = iosStringsFile.readAsLinesSync();
+      String? currentGetter;
+      final getterDeclPattern = RegExp(r'\bString\s+get\s+([A-Za-z0-9_]+)\b');
+      for (var i = 0; i < iosLines.length; i++) {
+        final line = iosLines[i];
+        if (line.trimLeft().startsWith('//')) continue;
+        final declMatch = getterDeclPattern.firstMatch(line);
+        if (declMatch != null) {
+          currentGetter = declMatch.group(1);
+        }
+        if (iosOnlyExemptGetters.contains(currentGetter)) continue;
+        for (final m in stringLiteralPattern.allMatches(line)) {
+          final literal = m.group(1) ?? '';
+          if (forbiddenAndroidCopy.hasMatch(literal)) {
+            violations.add(
+              'vibe_strings_ios.dart:${i + 1} ($currentGetter) -> ${line.trim()}',
+            );
+          }
+        }
+      }
+
+      // Verify the 2 exempt iOS-only clipboard settings getters stay strictly
+      // hidden on Android inside `vibe_ios_action_sheet.dart`.
+      final actionSheetSrc = File(
+        '${libDir.path}/mobile/widgets/vibe_ios_action_sheet.dart',
+      ).readAsStringSync();
+      expect(
+        actionSheetSrc,
+        contains('widget.showIosClipboardSettingsGuide ?? !isAndroid'),
+        reason:
+            'iOS-16-only clipboard settings guide must remain hidden on Android.',
+      );
+
+      // 3. Android native `res/values/strings.xml`: zero forbidden brand/platform leakage.
+      final flutterRoot = libDir.parent;
+      final androidStringsXml = File(
+        '${flutterRoot.path}/android/app/src/main/res/values/strings.xml',
+      );
+      expect(androidStringsXml.existsSync(), isTrue);
+      final xmlContent = androidStringsXml.readAsStringSync();
+      if (forbiddenAndroidCopy.hasMatch(xmlContent)) {
+        violations.add(
+          'android/app/src/main/res/values/strings.xml contains forbidden platform/brand token',
+        );
+      }
+
+      expect(
+        violations,
+        isEmpty,
+        reason:
+            'Android reverse copy guard detected cross-platform or legacy brand leakage:\n'
             '${violations.join('\n')}',
       );
     });
